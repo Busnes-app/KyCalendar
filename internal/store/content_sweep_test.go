@@ -436,6 +436,10 @@ func TestFeedSubscribedAfterSetupIsSealed(t *testing.T) {
 			t.Fatalf("%q: a feed subscribed after setup is stored in plaintext", summary)
 		}
 		noPlaintext(t, r.data)
+		// A refresh stores the sizes its row derives (E4), before any read records them.
+		if c, err := store.SizesForTest(f.unlocked(), st, feed.ID, "ev1.ics"); err != nil || c.Stored != c.Derived || c.Stored != c.Fresh || c.Stored.Plain != int64(len(data)) {
+			t.Fatalf("%q: sizes %+v (%v)", summary, c, err)
+		}
 		o, err := cs.GetObject(f.unlocked(), feed.ID, "ev1.ics")
 		if err != nil || o.Locked || !bytes.Equal(o.Data, data) {
 			t.Fatalf("unlocked read: %v %q", err, o.Data)

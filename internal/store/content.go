@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
@@ -166,30 +167,170 @@ func objectETag(data, sealed []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// ErrTooLarge is a write whose merged plaintext would pass calendar.MaxObjectSize: a worker's
+// new base measured with the alarms it keeps (E4). It is refused as the same plaintext is.
+var ErrTooLarge = errors.New("store: calendar object too large")
+
+// ErrWorkerPatch is a patch a writer without the key may not make (E5): anything but a set of
+// LOCATION or the room link. It is refused before anything is sealed.
+var ErrWorkerPatch = errors.New("store: a worker may patch only LOCATION and the room link")
+
+// maxWorkerPatches caps the patches written after an object's newest base (E4).
+const maxWorkerPatches = 16
+
+// WorkerContent is what a writer without the calendar's key changes in an existing sealed
+// object's content (E4, E5), attached with WithWorkerContent. Without it, such a write changes
+// readable properties only.
+type WorkerContent struct {
+	// Base: the written object's content replaces the stored content, as an organizer's update
+	// replaces an attendee's copy. KeepAlarms keeps the alarms of the newest unmarked base.
+	Base, KeepAlarms bool
+	// Patch: operations on properties the writer never reads (skeleton.WorkerOp only).
+	Patch []skeleton.Op
+}
+
+type workerContentKey struct{}
+
+// WithWorkerContent attaches wc to the next object write in ctx.
+func WithWorkerContent(ctx context.Context, wc *WorkerContent) context.Context {
+	return context.WithValue(ctx, workerContentKey{}, wc)
+}
+
+func workerContentOf(ctx context.Context) *WorkerContent {
+	wc, _ := ctx.Value(workerContentKey{}).(*WorkerContent)
+	return wc
+}
+
 // sealedWrite is how a write stores its object: the bytes of data and the sealed columns.
 type sealedWrite struct {
 	data, sealed []byte
 	version      int64
 	plainSize    sql.NullInt64
+	records      map[uint64]skeleton.Record // content_sizes: each part's recorded sizes, by Seq (E4)
+	alarms       int64                      // alarm_bytes (E4)
+	// skeletonOnly: a writer without the key over a sealed object, so messages it plans carry
+	// only readable properties and patch (scheduling_outbox.worker_patch).
+	skeletonOnly bool
+	patch        []skeleton.Op
+	dropKeys     []string     // worker keys to delete once this write is chosen
+	dropped      string       // why a worker's content part was dropped: audited
+	fallback     *sealedWrite // the same write without its patch, for a quota that refuses it
+}
+
+// counted is the size the write counts against quotas: the merged plaintext (E4).
+func (w sealedWrite) counted() int64 {
+	if w.plainSize.Valid {
+		return w.plainSize.Int64
+	}
+	return int64(len(w.data))
+}
+
+func (w sealedWrite) sizesJSON() string {
+	if len(w.records) == 0 {
+		return "{}"
+	}
+	b, _ := json.Marshal(w.records)
+	return string(b)
+}
+
+// parseRecords reads content_sizes. A row sealed before CE3 holds "{}" (or an older format):
+// no records, so Derive bounds it until an unlocked read records it (E4).
+func parseRecords(s string) map[uint64]skeleton.Record {
+	var r map[uint64]skeleton.Record
+	if json.Unmarshal([]byte(s), &r) != nil {
+		return nil
+	}
+	return r
+}
+
+// record notes the Record of the part w seals as seq.
+func (w *sealedWrite) record(seq int64, r skeleton.Record) {
+	m := make(map[uint64]skeleton.Record, len(w.records)+1)
+	for k, v := range w.records {
+		m[k] = v
+	}
+	m[uint64(seq)] = r
+	w.records = m
+}
+
+// recordBase notes base plaintext raw, sealed as seq.
+func (w *sealedWrite) recordBase(seq int64, raw []byte) error {
+	shape, err := skeleton.Measure(raw)
+	if err != nil {
+		return err
+	}
+	w.record(seq, skeleton.Record{Base: shape})
+	return nil
+}
+
+// derive sets plain_size and alarm_bytes from w's skeleton, parts and records (skeleton.Derive),
+// keeping only the records of parts w still has. Every write of a sealed row stores its result,
+// so the stored sizes are always what the stored row derives (E4).
+func (w *sealedWrite) derive() error {
+	if w.sealed == nil {
+		w.plainSize, w.records, w.alarms = sql.NullInt64{}, nil, 0
+		return nil
+	}
+	parts, err := contentkey.DecodeParts(w.sealed)
+	if err != nil {
+		return err
+	}
+	kept := map[uint64]skeleton.Record{}
+	in := make([]skeleton.Part, 0, len(parts))
+	for _, p := range parts {
+		sp := skeleton.Part{Base: p.Kind == contentkey.PartBase, KeepAlarms: p.KeepAlarms, Seq: p.Seq, Sealed: int64(len(p.Sealed))}
+		if r, ok := w.records[p.Seq]; ok {
+			kept[p.Seq], sp.Record = r, &r
+		}
+		in = append(in, sp)
+	}
+	t, err := skeleton.Derive(w.data, in)
+	if err != nil {
+		return err
+	}
+	w.records, w.alarms = kept, t.Alarms
+	w.plainSize = sql.NullInt64{Int64: t.Plain, Valid: true}
+	return nil
+}
+
+// prevObject is the stored row a write replaces.
+type prevObject struct {
+	uid          string
+	data, sealed []byte
+	records      map[uint64]skeleton.Record
 }
 
 // sealForWrite decides what o's write stores (E2, E4, E10). An unlocked holder seals the whole
-// body as one new base. Any other writer to a sealed row changes readable properties only: its
-// object's skeleton replaces data and the parts stay, so it can never put content in data or
-// drop content it could not read. A worker's new object in a calendar with a key stays legacy
-// until CE3 seals it to the calendar's public key; the sweep seals it later.
+// body as one new base. Any other writer to a sealed row changes readable properties only
+// (its object's skeleton replaces data and the parts stay, so it can never put content in data
+// or drop content it could not read), unless it brings WorkerContent: a new base, or a patch. A
+// worker's new object in a calendar with a key is a base sealed to the calendar's public key.
+// Every path ends in derive, so what it stores is what the row derives.
 func (c *calendarStore) sealForWrite(ctx context.Context, tx *sql.Tx, o *CalendarObject) (sealedWrite, error) {
+	w, err := c.sealParts(ctx, tx, o)
+	if err != nil {
+		return w, err
+	}
+	if w.fallback != nil {
+		if err := w.fallback.derive(); err != nil {
+			return w, err
+		}
+	}
+	return w, w.derive()
+}
+
+func (c *calendarStore) sealParts(ctx context.Context, tx *sql.Tx, o *CalendarObject) (sealedWrite, error) {
 	w := sealedWrite{data: o.Data}
-	var prevData, prevSealed []byte
-	var prevSize sql.NullInt64
-	var prevUID string
-	err := tx.QueryRowContext(ctx, c.q(`SELECT uid, data, sealed, parts_version, plain_size FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
-		o.CalendarID, o.Name).Scan(&prevUID, &prevData, &prevSealed, &w.version, &prevSize)
+	var prev prevObject
+	var sizes string
+	err := tx.QueryRowContext(ctx, c.q(`SELECT uid, data, sealed, parts_version, content_sizes FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
+		o.CalendarID, o.Name).Scan(&prev.uid, &prev.data, &prev.sealed, &w.version, &sizes)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return w, err
 	}
+	prev.records = parseRecords(sizes)
 	if o.UID == "" {
-		o.UID = prevUID // an in-place rewrite keeps the object's UID
+		o.UID = prev.uid // an in-place rewrite keeps the object's UID
 	}
 	if err := c.store.keyCalendarTx(ctx, tx, o.CalendarID); err != nil {
 		return w, err
@@ -218,24 +359,31 @@ func (c *calendarStore) sealForWrite(ctx context.Context, tx *sql.Tx, o *Calenda
 		if w.sealed, err = contentkey.EncodeParts([]contentkey.Part{part}); err != nil {
 			return w, err
 		}
-		w.data, w.plainSize = skel, sql.NullInt64{Int64: int64(len(o.Data)), Valid: true}
-		return w, c.dropWorkerKeys(ctx, tx, o.CalendarID, prevSealed)
+		w.data = skel
+		if err := w.recordBase(w.version, o.Data); err != nil {
+			return w, err
+		}
+		return w, c.dropWorkerKeys(ctx, tx, o.CalendarID, prev.sealed)
 	}
-	if prevSealed != nil && o.UID != prevUID && keyed {
+	if prev.sealed != nil && o.UID != prev.uid && keyed {
 		// A new object under the old name: the old parts are bound to the old UID.
-		if err := c.dropWorkerKeys(ctx, tx, o.CalendarID, prevSealed); err != nil {
+		if err := c.dropWorkerKeys(ctx, tx, o.CalendarID, prev.sealed); err != nil {
 			return w, err
 		}
 		return c.workerBase(ctx, tx, o, w, version, pub)
 	}
-	if prevSealed != nil {
-		skel, err := skeleton.Split(o.Data)
-		if err != nil {
-			return w, err
+	if prev.sealed != nil {
+		readable, err := readableOnly(o, w, prev)
+		if err != nil || !keyed {
+			return readable, err
 		}
-		w.data, w.sealed = skel, prevSealed
-		w.plainSize = sql.NullInt64{Int64: prevSize.Int64 + int64(len(skel)) - int64(len(prevData)), Valid: true}
-		return w, nil
+		switch wc := workerContentOf(ctx); {
+		case wc != nil && wc.Base:
+			return c.workerSupersede(ctx, tx, o, w, prev, wc.KeepAlarms, version, pub)
+		case wc != nil && len(wc.Patch) > 0:
+			return c.workerPatch(ctx, tx, o, readable, prev, wc.Patch, version, pub)
+		}
+		return readable, nil
 	}
 	if keyed && unlockOf(ctx) == nil {
 		return c.workerBase(ctx, tx, o, w, version, pub)
@@ -243,37 +391,170 @@ func (c *calendarStore) sealForWrite(ctx context.Context, tx *sql.Tx, o *Calenda
 	return w, nil
 }
 
-// workerBase seals a worker's whole new object to the calendar's public key (E4): a fresh
-// worker key, wrapped to the current calendar key version, used for this one object and ended
-// at once, so it opens nothing else. A delivered invitation, an inbound iMIP message, a booking
-// or a feed object in a calendar with a key is never stored in plaintext.
+// readableOnly is a keyless write over a sealed row that changes readable properties alone: its
+// skeleton replaces data and the parts stay (E2). Its sizes derive from the new skeleton, so an
+// override, alarm or component it adds or removes moves them as the merge does (E4).
+func readableOnly(o *CalendarObject, w sealedWrite, prev prevObject) (sealedWrite, error) {
+	skel, err := skeleton.Split(o.Data)
+	if err != nil {
+		return w, err
+	}
+	w.data, w.sealed, w.skeletonOnly, w.records = skel, prev.sealed, true, prev.records
+	return w, w.derive()
+}
+
+// sealWorker seals plaintext as part p of o under a fresh worker key wrapped to the calendar's
+// current key version, used for this one part and ended at once, so it opens nothing else (E4).
+func (c *calendarStore) sealWorker(ctx context.Context, tx *sql.Tx, o *CalendarObject, p contentkey.Part, plaintext []byte, version uint32, pub []byte) (contentkey.Part, error) {
+	wk, err := contentkey.NewWorkerKey()
+	if err != nil {
+		return p, err
+	}
+	wrapped, err := wk.WrapFor(o.CalendarID, version, pub)
+	if err != nil {
+		return p, err
+	}
+	now := time.Now().UTC()
+	if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO worker_keys (id, calendar_id, wrapped, created_at, ended_at, key_version) VALUES (?, ?, ?, ?, ?, ?)`),
+		wk.ID, o.CalendarID, wrapped, now, now, version); err != nil {
+		return p, err
+	}
+	return wk.Seal(p, o.CalendarID, version, o.UID, plaintext)
+}
+
+// workerBase seals a worker's whole new object to the calendar's public key (E4). A delivered
+// invitation, an inbound iMIP message, a booking or a feed object in a calendar with a key is
+// never stored in plaintext.
 func (c *calendarStore) workerBase(ctx context.Context, tx *sql.Tx, o *CalendarObject, w sealedWrite, version uint32, pub []byte) (sealedWrite, error) {
 	skel, err := skeleton.Split(o.Data)
 	if err != nil {
 		return w, err
 	}
-	wk, err := contentkey.NewWorkerKey()
-	if err != nil {
-		return w, err
-	}
-	wrapped, err := wk.WrapFor(o.CalendarID, version, pub)
-	if err != nil {
-		return w, err
-	}
-	now := time.Now().UTC()
-	if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO worker_keys (id, calendar_id, wrapped, created_at, ended_at, key_version) VALUES (?, ?, ?, ?, ?, ?)`),
-		wk.ID, o.CalendarID, wrapped, now, now, version); err != nil {
-		return w, err
-	}
 	w.version++
-	part, err := wk.Seal(contentkey.Part{Kind: contentkey.PartBase, Seq: uint64(w.version)}, o.CalendarID, version, o.UID, o.Data)
+	part, err := c.sealWorker(ctx, tx, o, contentkey.Part{Kind: contentkey.PartBase, Seq: uint64(w.version)}, o.Data, version, pub)
 	if err != nil {
 		return w, err
 	}
 	if w.sealed, err = contentkey.EncodeParts([]contentkey.Part{part}); err != nil {
 		return w, err
 	}
-	w.data, w.plainSize = skel, sql.NullInt64{Int64: int64(len(o.Data)), Valid: true}
+	w.data = skel
+	return w, w.recordBase(w.version, o.Data)
+}
+
+// workerSupersede writes a worker's new base over a sealed object (E4): an unmarked base
+// replaces every part; a keep-alarms base (an organizer's update to an attendee's copy) keeps
+// only the newest unmarked base, whose alarms it shows. Its plain_size derives with the kept
+// alarms (bounded by the kept base's sealed length if it has no record); past
+// calendar.MaxObjectSize the write is refused (ErrTooLarge), never stored as a bare skeleton.
+func (c *calendarStore) workerSupersede(ctx context.Context, tx *sql.Tx, o *CalendarObject, w sealedWrite, prev prevObject, keepAlarms bool, version uint32, pub []byte) (sealedWrite, error) {
+	parts, err := contentkey.DecodeParts(prev.sealed)
+	if err != nil {
+		return w, err
+	}
+	var kept []contentkey.Part
+	if keepAlarms {
+		for _, p := range parts {
+			if p.Kind == contentkey.PartBase && !p.KeepAlarms && (len(kept) == 0 || p.Seq > kept[0].Seq) {
+				kept = []contentkey.Part{p}
+			}
+		}
+	}
+	for _, p := range parts {
+		if p.WorkerKey != "" && (len(kept) == 0 || p.Seq != kept[0].Seq) {
+			w.dropKeys = append(w.dropKeys, p.WorkerKey)
+		}
+	}
+	skel, err := skeleton.Split(o.Data)
+	if err != nil {
+		return w, err
+	}
+	w.version++
+	part, err := c.sealWorker(ctx, tx, o, contentkey.Part{Kind: contentkey.PartBase, KeepAlarms: len(kept) > 0, Seq: uint64(w.version)}, o.Data, version, pub)
+	if err != nil {
+		return w, err
+	}
+	if w.sealed, err = contentkey.EncodeParts(append(kept, part)); err != nil {
+		return w, err
+	}
+	w.data, w.records = skel, prev.records
+	if err := w.recordBase(w.version, o.Data); err != nil {
+		return w, err
+	}
+	if err := w.derive(); err != nil {
+		return w, err
+	}
+	if w.plainSize.Int64 > calendar.MaxObjectSize {
+		return w, ErrTooLarge
+	}
+	return w, nil
+}
+
+// workerPatch appends ops as a patch to a sealed object (E4, E5) on top of readable, the same
+// write's readable change. A patch with an earlier patch's label replaces it. Past 16 patches
+// since the newest base, or past calendar.MaxObjectSize, the patch is dropped (readable stays)
+// and audited; fallback drops it when the quota refuses it.
+func (c *calendarStore) workerPatch(ctx context.Context, tx *sql.Tx, o *CalendarObject, readable sealedWrite, prev prevObject, ops []skeleton.Op, version uint32, pub []byte) (sealedWrite, error) {
+	for _, op := range ops {
+		if !skeleton.WorkerOp(op) {
+			return readable, ErrWorkerPatch
+		}
+	}
+	plaintext, err := skeleton.EncodePatch(ops)
+	if err != nil {
+		return readable, err
+	}
+	parts, err := contentkey.DecodeParts(prev.sealed)
+	if err != nil {
+		return readable, err
+	}
+	label := skeleton.Label(ops)
+	var newest uint64
+	for _, p := range parts {
+		if p.Kind == contentkey.PartBase && p.Seq > newest {
+			newest = p.Seq
+		}
+	}
+	w := readable
+	w.patch = ops // only the write that stores the patch carries it to the outbox
+	var kept []contentkey.Part
+	patches := 0
+	for _, p := range parts {
+		if p.Kind == contentkey.PartPatch && p.Label == label {
+			w.dropKeys = append(w.dropKeys, p.WorkerKey) // superseded: a later link or location
+			continue
+		}
+		if p.Kind == contentkey.PartPatch && p.Seq > newest {
+			patches++
+		}
+		kept = append(kept, p)
+	}
+	drop := func(reason string) (sealedWrite, error) {
+		readable.dropped = reason
+		return readable, nil
+	}
+	if patches >= maxWorkerPatches {
+		return drop("cap")
+	}
+	w.version++
+	part, err := c.sealWorker(ctx, tx, o, contentkey.Part{Kind: contentkey.PartPatch, Label: label, Seq: uint64(w.version)}, plaintext, version, pub)
+	if err != nil {
+		return readable, err
+	}
+	if w.sealed, err = contentkey.EncodeParts(append(kept, part)); err != nil {
+		return readable, err
+	}
+	w.record(w.version, skeleton.Record{Edits: skeleton.Edits(ops)})
+	if err := w.derive(); err != nil {
+		return readable, err
+	}
+	if w.plainSize.Int64 > calendar.MaxObjectSize {
+		readable.dropKeys = append(readable.dropKeys, part.WorkerKey) // its key was stored with it
+		return drop("size")
+	}
+	fb := readable
+	fb.dropped, fb.dropKeys = "quota", []string{part.WorkerKey}
+	w.fallback = &fb
 	return w, nil
 }
 
@@ -287,28 +568,59 @@ func (c *calendarStore) dropWorkerKeys(ctx context.Context, tx *sql.Tx, calendar
 	if err != nil {
 		return nil // unreadable parts name nothing we could match
 	}
+	var ids []string
 	for _, p := range parts {
-		if p.WorkerKey == "" {
+		ids = append(ids, p.WorkerKey)
+	}
+	return c.deleteWorkerKeys(ctx, tx, calendarID, ids)
+}
+
+func (c *calendarStore) deleteWorkerKeys(ctx context.Context, tx *sql.Tx, calendarID string, ids []string) error {
+	for _, id := range ids {
+		if id == "" {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM worker_keys WHERE id = ? AND calendar_id = ?`), p.WorkerKey, calendarID); err != nil {
+		if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM worker_keys WHERE id = ? AND calendar_id = ?`), id, calendarID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// stored finishes a chosen write inside tx: the worker keys it replaced go, and a dropped content
+// part is audited with the object only, never the content (E4).
+func (c *calendarStore) stored(ctx context.Context, tx *sql.Tx, calendarID, name string, w sealedWrite) error {
+	if err := c.deleteWorkerKeys(ctx, tx, calendarID, w.dropKeys); err != nil {
+		return err
+	}
+	if w.dropped == "" {
+		return nil
+	}
+	var kind, owner string
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT owner_kind, owner_id FROM calendars WHERE id = ?`), calendarID).Scan(&kind, &owner); err != nil {
+		return err
+	}
+	if kind != "user" {
+		owner = "system"
+	}
+	return c.store.insertAudit(ctx, tx, AuditRecord{UserID: owner, Action: "content_part_dropped", Resource: "object:" + calendarID + "/" + name, Details: "reason=" + w.dropped})
+}
+
 // rewriteData is a worker's in-place rewrite of an object's data, under the rule sealForWrite
 // applies to writers without a key.
 func (c *calendarStore) rewriteData(ctx context.Context, tx *sql.Tx, calendarID, name string, data []byte) error {
 	ctx = context.WithValue(ctx, unlockKey{}, (*Unlock)(nil)) // never the request's key: it may not hold this calendar
+	ctx = WithWorkerContent(ctx, nil)
 	w, err := c.sealForWrite(ctx, tx, &CalendarObject{CalendarID: calendarID, Name: name, Data: data})
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, c.q(`UPDATE calendar_objects SET data = ?, etag = ?, sealed = ?, parts_version = ?, plain_size = ?, modified_at = ? WHERE calendar_id = ? AND name = ?`),
-		w.data, objectETag(w.data, w.sealed), w.sealed, w.version, w.plainSize, time.Now().UTC(), calendarID, name)
-	return err
+	_, err = tx.ExecContext(ctx, c.q(`UPDATE calendar_objects SET data = ?, etag = ?, sealed = ?, parts_version = ?, plain_size = ?, content_sizes = ?, alarm_bytes = ?, modified_at = ? WHERE calendar_id = ? AND name = ?`),
+		w.data, objectETag(w.data, w.sealed), w.sealed, w.version, w.plainSize, w.sizesJSON(), w.alarms, time.Now().UTC(), calendarID, name)
+	if err != nil {
+		return err
+	}
+	return c.stored(ctx, tx, calendarID, name, w)
 }
 
 // openObjects merges each sealed object for the request (E2). A request that cannot open one
@@ -323,50 +635,136 @@ func (c *calendarStore) openObjects(ctx context.Context, list []*CalendarObject)
 		if _, err := u.Account(ctx); err != nil && !errors.Is(err, ErrLocked) && !errors.Is(err, ErrNoAccountKey) {
 			return err
 		}
-		merged, err := c.openObject(ctx, u, o)
+		merged, layers, err := c.openObject(ctx, u, o)
 		switch {
 		case errors.Is(err, ErrLocked):
 			o.Locked = true
 		case err != nil:
 			return err
 		default:
+			if o.Sealed != nil {
+				c.fold(ctx, u, o, merged, layers)
+			}
 			o.Data = merged
 		}
 	}
 	return nil
 }
 
-func (c *calendarStore) openObject(ctx context.Context, u *Unlock, o *CalendarObject) ([]byte, error) {
-	merged, err := c.openParts(ctx, u, o)
+// foldHook, when set by a test, runs between a fold's read of the row and its write.
+var foldHook func()
+
+// fold replaces an object's parts with one base under the calendar's AES key once an unlocked
+// read has merged them (E4), so patches and a second base never pile up on an object someone
+// opens. A lone base without a record (sealed before CE3) keeps its part and gets its record,
+// so later keyless writes derive exact sizes. It is best effort and changes neither the ETag nor
+// what any reader is served. It writes only if the row still holds the parts, skeleton and
+// parts_version it read, so a fold never puts stale content over a write that landed in
+// between; the next read folds that.
+func (c *calendarStore) fold(ctx context.Context, u *Unlock, o *CalendarObject, merged []byte, layers []skeleton.Layer) {
+	parts, err := contentkey.DecodeParts(o.Sealed)
+	if err != nil {
+		return
+	}
+	var pv int64
+	var sizes string
+	if err := c.store.db.QueryRowContext(ctx, c.q(`SELECT parts_version, content_sizes FROM calendar_objects WHERE calendar_id = ? AND name = ? AND sealed = ? AND data = ?`),
+		o.CalendarID, o.Name, o.Sealed, o.Data).Scan(&pv, &sizes); err != nil {
+		return
+	}
+	w := sealedWrite{data: o.Data, sealed: o.Sealed}
+	if len(parts) == 1 {
+		if _, ok := parseRecords(sizes)[parts[0].Seq]; ok || len(layers) != 1 {
+			return
+		}
+		if w.recordBase(int64(parts[0].Seq), layers[0].Plaintext) != nil {
+			return
+		}
+	} else {
+		version, pub, keyed, err := c.store.currentCalendarKey(ctx, c.store.db, o.CalendarID)
+		if err != nil || !keyed {
+			return
+		}
+		k, err := u.calendarKey(ctx, c.store, c.store.db, o.CalendarID, version)
+		if err != nil || !k.Matches(pub) {
+			return
+		}
+		// The newest part's sequence number is pv, so a later write's part (pv+1 on) stays newer.
+		part, err := k.Seal(contentkey.Part{Kind: contentkey.PartBase, Seq: uint64(pv)}, o.UID, merged)
+		if err != nil {
+			return
+		}
+		if w.sealed, err = contentkey.EncodeParts([]contentkey.Part{part}); err != nil {
+			return
+		}
+		if w.recordBase(pv, merged) != nil {
+			return
+		}
+	}
+	if w.derive() != nil {
+		return
+	}
+	if foldHook != nil {
+		foldHook()
+	}
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	// Writers hold calendar-total from their read of the row to their commit; a fold that ran in
+	// between would delete worker keys the writer's kept parts still name. Busy: skip, fold later.
+	if !c.store.tryLockKey(ctx, tx, "calendar-total") {
+		return
+	}
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_objects SET sealed = ?, plain_size = ?, content_sizes = ?, alarm_bytes = ?
+WHERE calendar_id = ? AND name = ? AND parts_version = ? AND sealed = ? AND data = ?`),
+		w.sealed, w.plainSize, w.sizesJSON(), w.alarms, o.CalendarID, o.Name, pv, o.Sealed, o.Data)
+	if err != nil {
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return
+	}
+	if len(parts) > 1 && c.dropWorkerKeys(ctx, tx, o.CalendarID, o.Sealed) != nil {
+		return
+	}
+	if tx.Commit() == nil {
+		o.Sealed = w.sealed
+	}
+}
+
+func (c *calendarStore) openObject(ctx context.Context, u *Unlock, o *CalendarObject) ([]byte, []skeleton.Layer, error) {
+	merged, layers, err := c.openParts(ctx, u, o)
 	if !errors.Is(err, errWorkerKeyGone) {
-		return merged, err
+		return merged, layers, err
 	}
 	// A write replaced the object after it was read and dropped the worker keys its old parts
 	// named: read the object again, once.
 	err = c.store.db.QueryRowContext(ctx, c.q(`SELECT uid, data, sealed, etag FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
 		o.CalendarID, o.Name).Scan(&o.UID, &o.Data, &o.Sealed, &o.ETag)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrLocked // deleted meanwhile
+		return nil, nil, ErrLocked // deleted meanwhile
 	} else if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if o.Sealed == nil {
-		return o.Data, nil
+		return o.Data, nil, nil
 	}
-	merged, err = c.openParts(ctx, u, o)
+	merged, layers, err = c.openParts(ctx, u, o)
 	if errors.Is(err, errWorkerKeyGone) {
-		return nil, ErrLocked
+		return nil, nil, ErrLocked
 	}
-	return merged, err
+	return merged, layers, err
 }
 
 // errWorkerKeyGone: a part names a worker key that no longer exists.
 var errWorkerKeyGone = errors.New("store: worker key gone")
 
-func (c *calendarStore) openParts(ctx context.Context, u *Unlock, o *CalendarObject) ([]byte, error) {
+func (c *calendarStore) openParts(ctx context.Context, u *Unlock, o *CalendarObject) ([]byte, []skeleton.Layer, error) {
 	parts, err := contentkey.DecodeParts(o.Sealed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	layers := make([]skeleton.Layer, 0, len(parts))
 	for _, p := range parts {
@@ -375,7 +773,7 @@ func (c *calendarStore) openParts(ctx context.Context, u *Unlock, o *CalendarObj
 			k, err = u.calendarKey(ctx, c.store, c.store.db, o.CalendarID, p.KeyVersion)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		gone := false
 		pt, err := k.Open(p, o.UID, func(id string) ([]byte, error) {
@@ -385,14 +783,15 @@ func (c *calendarStore) openParts(ctx context.Context, u *Unlock, o *CalendarObj
 			return wrapped, err
 		})
 		if gone {
-			return nil, errWorkerKeyGone
+			return nil, nil, errWorkerKeyGone
 		}
 		if err != nil {
-			return nil, ErrLocked
+			return nil, nil, ErrLocked
 		}
 		layers = append(layers, skeleton.Layer{Base: p.Kind == contentkey.PartBase, KeepAlarms: p.KeepAlarms, Seq: p.Seq, Plaintext: pt})
 	}
-	return skeleton.Merge(o.Data, layers)
+	merged, err := skeleton.Merge(o.Data, layers)
+	return merged, layers, err
 }
 
 // Content is the store's content-key surface (E3, E6, E11, E12).

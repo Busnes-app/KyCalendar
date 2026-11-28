@@ -159,12 +159,19 @@ func (s *SQLStore) sweepRow(ctx context.Context, tx *sql.Tx, version uint32, pub
 	}
 	// The legacy ETag is the plaintext's SHA-256, which lets a database reader confirm a guess,
 	// so the row takes the sealed write's ETag and logs a change: clients refetch it once.
+	m := sealedWrite{data: skel, sealed: sealed}
+	if err := m.recordBase(seq, r.data); err != nil {
+		return false, err
+	}
+	if err := m.derive(); err != nil {
+		return false, err
+	}
 	etag := objectETag(skel, sealed)
 	if r.subscribed {
 		etag = feedETag(feedKey, r.cal, r.name, r.data)
 	}
-	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE calendar_objects SET data = ?, sealed = ?, parts_version = ?, plain_size = ?, etag = ?
-WHERE calendar_id = ? AND name = ? AND sealed IS NULL AND etag = ?`), skel, sealed, seq, int64(len(r.data)), etag, r.cal, r.name, r.etag)
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE calendar_objects SET data = ?, sealed = ?, parts_version = ?, plain_size = ?, content_sizes = ?, alarm_bytes = ?, etag = ?
+WHERE calendar_id = ? AND name = ? AND sealed IS NULL AND etag = ?`), skel, sealed, seq, m.plainSize, m.sizesJSON(), m.alarms, etag, r.cal, r.name, r.etag)
 	if err != nil {
 		return false, err
 	}

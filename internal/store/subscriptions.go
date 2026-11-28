@@ -257,15 +257,18 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 				return err
 			}
 		}
+		if err := w.derive(); err != nil {
+			return err
+		}
 		if err := c.dropWorkerKeys(ctx, tx, calendarID, cur.sealed); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_objects (`+objectCols+`, sealed, parts_version, plain_size, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+calendarOrg+`)
+		_, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_objects (`+objectCols+`, sealed, parts_version, plain_size, content_sizes, alarm_bytes, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+calendarOrg+`)
 ON CONFLICT (calendar_id, name) DO UPDATE SET component = excluded.component, uid = excluded.uid, etag = excluded.etag, data = excluded.data,
 first_start = excluded.first_start, last_end = excluded.last_end, modified_at = excluded.modified_at,
-sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = excluded.plain_size`),
+sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = excluded.plain_size, content_sizes = excluded.content_sizes, alarm_bytes = excluded.alarm_bytes`),
 			o.CalendarID, o.Name, o.Component, o.UID, o.ETag, w.data, o.FirstStart, o.LastEnd, o.ModifiedAt, "", "", "",
-			w.sealed, w.version, w.plainSize, o.CalendarID)
+			w.sealed, w.version, w.plainSize, w.sizesJSON(), w.alarms, o.CalendarID)
 		if err != nil {
 			return err
 		}
