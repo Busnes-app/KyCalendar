@@ -167,7 +167,7 @@ func Derive(skel []byte, parts []Part) (Total, error) {
 	if n != nil {
 		t.Plain += n.Top
 	} else {
-		t.Plain += parts[newest].Sealed
+		t.Plain += unrecorded(parts[newest])
 	}
 	loc := map[*ical.Component]int64{}
 	room := map[*ical.Component]int64{}
@@ -189,12 +189,12 @@ func Derive(skel []byte, parts []Part) (Total, error) {
 		// Without a record, everything a component takes from one base is no more than its sealed
 		// length: Merge takes it from one of the base's components.
 		if n == nil {
-			t.Plain += parts[newest].Sealed
-			t.Alarms += parts[newest].Sealed
+			t.Plain += unrecorded(parts[newest])
+			t.Alarms += unrecorded(parts[newest])
 		}
 		if a == nil && alarms != newest && hasAlarm(c) {
-			t.Plain += parts[alarms].Sealed
-			t.Alarms += parts[alarms].Sealed
+			t.Plain += unrecorded(parts[alarms])
+			t.Alarms += unrecorded(parts[alarms])
 		}
 		var from []Comp
 		if src != nil {
@@ -229,6 +229,12 @@ func Derive(skel []byte, parts []Part) (Total, error) {
 	}
 	return t, nil
 }
+
+// unrecorded bounds what Merge writes from an unrecorded part's plaintext: its raw bytes plus
+// what the writer adds, at most a CR per line (a property line has at least 3 bytes) and 3 bytes
+// per fold (at least 71 bytes apart), so under 4/3 of the sealed length, which is never less than
+// the plaintext. Twice is the bound.
+func unrecorded(p Part) int64 { return 2 * p.Sealed }
 
 func shapeOf(p Part) *Shape {
 	if p.Record == nil {

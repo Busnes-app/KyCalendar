@@ -294,3 +294,39 @@ func TestCancelledCopyDropsItsAlarmsFromTheSize(t *testing.T) {
 	}
 	checkSizes(t, f, "mtg.ics", "after the update")
 }
+
+// A pre-CE3 copy whose alarm is one unfolded 700 KiB line grows when Merge re-folds it, so its
+// sealed length alone does not bound what the merge serves. An update that fits beside the sealed
+// length but not beside the re-folded alarm is refused, before and after the read that records
+// the row's sizes, and the bound never counts less than the merged object.
+func TestUnrecordedBoundCoversRefolding(t *testing.T) {
+	st := newTestStore(t)
+	f := newContentFixture(t, st, "usr_rf", true)
+	note := strings.Repeat("a", 700<<10)
+	body := strings.Replace(attendeeCopy, "DESCRIPTION:private wake-up note\r\n", "DESCRIPTION:"+note+"\r\n", 1)
+	if _, err := f.put(t, f.unlocked(), "mtg.ics", body); err != nil {
+		t.Fatal(err)
+	}
+	preCE3(t, f, "mtg.ics")
+	sealed := len(partsOf(t, st, f.cal.ID, "mtg.ics")[0].Sealed)
+	update := func(n int) string { return organizerUpdate("Merger with Acme", "", pad(n)+skeletonAlarm) }
+	over := update(calendar.MaxObjectSize - sealed - len(update(0)) - 2000)
+	before := sizesOf(t, f, "mtg.ics")
+	keep := &store.WorkerContent{Base: true, KeepAlarms: true}
+	if err := f.workerPut(t, "mtg.ics", over, keep); !errors.Is(err, store.ErrTooLarge) {
+		t.Fatalf("an update the re-folded alarm takes past the limit: %v", err)
+	}
+	if after := sizesOf(t, f, "mtg.ics"); after.etag != before.etag || after.sizes != before.sizes {
+		t.Fatal("a refused update changed the row")
+	}
+	if err := f.workerEdit(t, "mtg.ics", func(*ical.Calendar) {}, nil); err != nil { // bounded, readable only
+		t.Fatal(err)
+	}
+	if r, o := sizesOf(t, f, "mtg.ics"), f.read(t, "mtg.ics"); r.plain < int64(len(o.Data)) {
+		t.Fatalf("unrecorded row: plain_size %d below the merged object's %d bytes", r.plain, len(o.Data))
+	}
+	checkSizes(t, f, "mtg.ics", "after the read recorded it")
+	if err := f.workerPut(t, "mtg.ics", over, keep); !errors.Is(err, store.ErrTooLarge) {
+		t.Fatalf("once recorded, the same update: %v", err)
+	}
+}
