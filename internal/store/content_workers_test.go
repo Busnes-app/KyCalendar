@@ -179,7 +179,7 @@ func TestKeptAlarmsCountTowardsTheLimit(t *testing.T) {
 		t.Fatalf("alarm_bytes %d: %v", alarmBytes, err)
 	}
 	update := func(n int) string {
-		return organizerUpdate("Merger with Acme", "", "X-PAD:"+strings.Repeat("b", n)+"\r\n"+skeletonAlarm)
+		return organizerUpdate("Merger with Acme", "", pad(n)+skeletonAlarm)
 	}
 	// plain_size is the update without its own alarm skeletons plus the kept alarms.
 	own := int64(len(skeletonAlarm))
@@ -196,6 +196,21 @@ func TestKeptAlarmsCountTowardsTheLimit(t *testing.T) {
 	if got := countedUsage(t, st); got != calendar.MaxObjectSize {
 		t.Fatalf("counted usage %d, want %d", got, calendar.MaxObjectSize)
 	}
+	sizeIsMerged(t, f, "mtg.ics", "at the limit")
+}
+
+// pad is n bytes of X-PAD lines short enough that no writer folds them (n is 0 or at least 9).
+func pad(n int) string {
+	var b strings.Builder
+	for n > 0 {
+		k := min(67, n-8)
+		if r := n - 8 - k; r > 0 && r < 9 {
+			k -= 9
+		}
+		b.WriteString("X-PAD:" + strings.Repeat("b", k) + "\r\n")
+		n -= 8 + k
+	}
+	return b.String()
 }
 
 const series = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:ser\r\nDTSTAMP:20261127T000000Z\r\nDTSTART:20261201T090000Z\r\nDTEND:20261201T100000Z\r\nRRULE:FREQ=DAILY;COUNT=60\r\nSUMMARY:Secret board meeting\r\nDESCRIPTION:Merger with Acme\r\nLOCATION:Room 42\r\nORGANIZER:mailto:me@example.com\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"

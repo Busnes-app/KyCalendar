@@ -2,68 +2,317 @@ package skeleton
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"slices"
 
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 )
 
-// Sizes is what a writer without the key needs to keep an object's plaintext size exact
-// (content encryption E4): for each label a worker patch can carry (LocationLabel,
-// ConferenceLabel), the bytes the content it would replace adds to the merged object, and for
-// each kind of master component (InheritLabel), what its content adds to an override that has
-// none of its own, and for each override the base carries, what its own content adds. Every
-// size is measured as Merge writes the object.
-type Sizes map[string]int64
+// Sizes are derived, never tallied (content encryption E4): each sealed part records, when it is
+// written, what it brings to a merge (a base its Shape, a patch its Edits), and Derive computes
+// the merged object's size from the skeleton and those records by Merge's own rules. Every write
+// stores Derive's result, so no sequence of writes can drift from it.
 
-// ConferenceLabel is the label of a conference patch (E5).
-const ConferenceLabel = "conference"
-
-// LocationLabel is the label of a patch setting LOCATION on one component (E5).
-func LocationLabel(component, recurrenceID string) string {
-	return Label([]Op{{Op: "set", Component: component, RecurrenceID: recurrenceID, Property: ical.PropLocation}})
+// Shape is what one base brings to the objects it is merged into, as Merge writes them.
+type Shape struct {
+	Len   int64  `json:"len"`           // plaintext bytes, which the fast path serves
+	Own   string `json:"own"`           // SHA-256 hex of the base's own skeleton
+	Top   int64  `json:"top,omitempty"` // the calendar's own content properties
+	Comps []Comp `json:"comps,omitempty"`
 }
 
-// InheritLabel names the content an override of component inherits from its master.
-func InheritLabel(component string) string { return "inherit " + component }
-
-// OverrideLabel names the content one component shows: the master's is InheritLabel.
-func OverrideLabel(component, recurrenceID string) string {
-	if recurrenceID == "" {
-		return InheritLabel(component)
-	}
-	return "override " + component + " " + recurrenceID
+// Comp is one component's content: its content property bytes, LOCATION's and the room link's
+// share of them (the properties a patch replaces), and its nested children, in order.
+type Comp struct {
+	Name     string `json:"n"`
+	ID       string `json:"id,omitempty"` // RECURRENCE-ID, or a VTIMEZONE's TZID
+	Content  int64  `json:"c,omitempty"`
+	Location int64  `json:"l,omitempty"`
+	Room     int64  `json:"r,omitempty"`
+	Kids     []Comp `json:"k,omitempty"`
 }
 
-// Measure is raw's Sizes and the bytes of its VALARMs (alarm_bytes, E4).
-func Measure(raw []byte) (Sizes, int64, error) {
+// Edit is one patch operation's effect: LOCATION's new bytes on each Component with
+// RecurrenceID, or, for a room link (Room set), the most it adds to each VEVENT (Adds).
+type Edit struct {
+	Component    string `json:"comp,omitempty"`
+	RecurrenceID string `json:"rid,omitempty"`
+	Location     int64  `json:"l,omitempty"`
+	Conference   bool   `json:"conf,omitempty"`
+	Room         int64  `json:"r,omitempty"`
+}
+
+// Record is one part's recorded sizes: Base for a base, Edits for a patch.
+type Record struct {
+	Base  *Shape `json:"base,omitempty"`
+	Edits []Edit `json:"edits,omitempty"`
+}
+
+// Part is a sealed part as Derive sees it: its readable header, its sealed length (never less
+// than its plaintext) and its Record, nil when none was recorded (a row sealed before CE3).
+type Part struct {
+	Base, KeepAlarms bool
+	Seq              uint64
+	Sealed           int64
+	Record           *Record
+}
+
+// Total is Derive's result. Exact is false when a base had no Record and its share was bounded
+// by its sealed length: never less than the merged object, and recomputed by the next unlocked
+// read.
+type Total struct {
+	Plain, Alarms int64
+	Exact         bool
+}
+
+// ErrUnrecorded is a patch without a Record: its effect cannot be bounded without the key.
+var ErrUnrecorded = errors.New("skeleton: a patch without recorded sizes")
+
+// Measure is raw's Shape, raw being a base's plaintext.
+func Measure(raw []byte) (*Shape, error) {
 	cal, err := decode(raw)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	sizes := Sizes{}
-	var alarms int64
+	own, err := encode(strip(cal.Component))
+	if err != nil {
+		return nil, err
+	}
+	s := &Shape{Len: int64(len(raw)), Own: digest(own), Top: contentSize(cal.Component)}
 	for _, c := range cal.Children {
-		if c.Name != ical.CompEvent && c.Name != ical.CompToDo {
-			continue
+		comp := measure(c)
+		if c.Name == ical.CompTimezone {
+			comp.ID, _ = c.Props.Text(ical.PropTimezoneID)
+		} else {
+			comp.ID = recurrenceID(c)
 		}
-		rid := recurrenceID(c)
-		if n := propsSize(c.Props[ical.PropLocation], ical.PropLocation); n > 0 {
-			sizes[LocationLabel(c.Name, rid)] = n
+		if c.Name == ical.CompEvent || c.Name == ical.CompToDo {
+			comp.Location = propsSize(c.Props[ical.PropLocation], ical.PropLocation)
 		}
-		for _, a := range c.Children {
-			if a.Name == ical.CompAlarm {
-				alarms += size(a)
+		if c.Name == ical.CompEvent {
+			bare := &ical.Calendar{Component: &ical.Component{Name: ical.CompCalendar, Props: ical.Props{}, Children: []*ical.Component{clone(c)}}}
+			calendar.SetConference(bare, "")
+			comp.Room = size(c) - size(bare.Children[0])
+		}
+		s.Comps = append(s.Comps, comp)
+	}
+	return s, nil
+}
+
+func measure(c *ical.Component) Comp {
+	out := Comp{Name: c.Name, Content: contentSize(c)}
+	for _, k := range c.Children {
+		out.Kids = append(out.Kids, measure(k))
+	}
+	return out
+}
+
+// contentSize is the bytes c's content properties take, without its children.
+func contentSize(c *ical.Component) int64 {
+	var n int64
+	for name, ps := range c.Props {
+		if !isReadable(c.Name, name) {
+			n += propsSize(ps, name)
+		}
+	}
+	return n
+}
+
+// Edits is the Record of a patch of ops.
+func Edits(ops []Op) []Edit {
+	var out []Edit
+	for _, op := range ops {
+		op = op.norm()
+		if op.Op == "conference" {
+			out = append(out, Edit{Conference: true, Room: Adds(op, 1)})
+		} else {
+			out = append(out, Edit{Component: op.Component, RecurrenceID: op.RecurrenceID, Location: Adds(op, 0)})
+		}
+	}
+	return out
+}
+
+// Derive is the merged object's size and its VALARMs' bytes, from the skeleton and the parts,
+// by Merge's rules: content from the newest base by name and RECURRENCE-ID (an override the base
+// lacks takes the master's), alarms by position from the newest unmarked base, then the patches
+// after the newest base in order. A lone base whose own skeleton is skel is served as its bytes.
+func Derive(skel []byte, parts []Part) (Total, error) {
+	parts = slices.Clone(parts)
+	slices.SortFunc(parts, func(a, b Part) int { return cmpSeq(a.Seq, b.Seq) })
+	newest, alarms := -1, -1
+	for i, p := range parts {
+		if p.Base {
+			newest = i
+			if !p.KeepAlarms {
+				alarms = i
 			}
 		}
-		sizes[OverrideLabel(c.Name, rid)] = size(c) - size(strip(c))
 	}
-	bare := &ical.Calendar{Component: clone(cal.Component)}
-	calendar.SetConference(bare, "")
-	if n := size(cal.Component) - size(bare.Component); n > 0 {
-		sizes[ConferenceLabel] = n
+	if newest < 0 {
+		return Total{}, errors.New("skeleton: no base")
 	}
-	return sizes, alarms, nil
+	if alarms < 0 {
+		alarms = newest
+	}
+	cal, err := decode(skel)
+	if err != nil {
+		return Total{}, err
+	}
+	n, a := shapeOf(parts[newest]), shapeOf(parts[alarms])
+	t := Total{Plain: int64(len(skel)), Exact: n != nil && a != nil}
+	if n != nil {
+		t.Plain += n.Top
+	} else {
+		t.Plain += parts[newest].Sealed
+	}
+	loc := map[*ical.Component]int64{}
+	room := map[*ical.Component]int64{}
+	for _, c := range cal.Children {
+		var src *Comp
+		if n != nil {
+			if src = findComp(n.Comps, c); src == nil {
+				continue // Merge adds nothing to it
+			}
+			t.Plain += src.Content
+			loc[c], room[c] = src.Location, src.Room
+		}
+		var alarmKids []Comp
+		if a != nil {
+			if as := findComp(a.Comps, c); as != nil {
+				alarmKids = as.Kids
+			}
+		}
+		// Without a record, everything a component takes from one base is no more than its sealed
+		// length: Merge takes it from one of the base's components.
+		if n == nil {
+			t.Plain += parts[newest].Sealed
+			t.Alarms += parts[newest].Sealed
+		}
+		if a == nil && alarms != newest && hasAlarm(c) {
+			t.Plain += parts[alarms].Sealed
+			t.Alarms += parts[alarms].Sealed
+		}
+		var from []Comp
+		if src != nil {
+			from = src.Kids
+		}
+		content, al := kids(c.Children, from, alarmKids, a != nil)
+		t.Plain += content
+		t.Alarms += al
+	}
+	for _, p := range parts[newest+1:] {
+		if p.Base {
+			continue
+		}
+		if p.Record == nil || len(p.Record.Edits) == 0 {
+			return Total{}, ErrUnrecorded
+		}
+		for _, e := range p.Record.Edits {
+			for _, c := range cal.Children {
+				switch {
+				case e.Conference && c.Name == ical.CompEvent:
+					t.Plain += e.Room - room[c]
+					room[c] = e.Room
+				case !e.Conference && c.Name == e.Component && recurrenceID(c) == e.RecurrenceID:
+					t.Plain += e.Location - loc[c]
+					loc[c] = e.Location
+				}
+			}
+		}
+	}
+	if len(parts) == 1 && n != nil && n.Own == digest(skel) {
+		t.Plain = n.Len
+	}
+	return t, nil
+}
+
+func shapeOf(p Part) *Shape {
+	if p.Record == nil {
+		return nil
+	}
+	return p.Record.Base
+}
+
+// kids is what Merge adds to skeleton children skel: each takes the content of the child of
+// the same name at the same position, VALARMs from alarmsFrom (when known), the rest from from.
+// It also returns the merged VALARMs' bytes.
+func kids(skel []*ical.Component, from, alarmsFrom []Comp, alarmsKnown bool) (content, alarms int64) {
+	seen := map[string]int{}
+	for _, ch := range skel {
+		pool := from
+		if ch.Name == ical.CompAlarm {
+			pool = alarmsFrom
+		}
+		var add int64
+		if k := nth(pool, ch.Name, seen[ch.Name]); k != nil && (ch.Name != ical.CompAlarm || alarmsKnown) {
+			sub, _ := kids(ch.Children, k.Kids, k.Kids, true)
+			add = k.Content + sub
+		}
+		seen[ch.Name]++
+		content += add
+		if ch.Name == ical.CompAlarm {
+			alarms += size(ch) + add
+		}
+	}
+	return content, alarms
+}
+
+func nth(pool []Comp, name string, i int) *Comp {
+	for j := range pool {
+		if pool[j].Name == name {
+			if i == 0 {
+				return &pool[j]
+			}
+			i--
+		}
+	}
+	return nil
+}
+
+func hasAlarm(c *ical.Component) bool {
+	for _, k := range c.Children {
+		if k.Name == ical.CompAlarm {
+			return true
+		}
+	}
+	return false
+}
+
+// findComp is Merge's find over a Shape: the component with c's name and RECURRENCE-ID (a time
+// zone's TZID), else for an override the last master.
+func findComp(in []Comp, c *ical.Component) *Comp {
+	if c.Name == ical.CompTimezone {
+		id, _ := c.Props.Text(ical.PropTimezoneID)
+		for i := range in {
+			if in[i].Name == c.Name && in[i].ID == id {
+				return &in[i]
+			}
+		}
+		return nil
+	}
+	rid := recurrenceID(c)
+	var master *Comp
+	for i := range in {
+		if in[i].Name != c.Name {
+			continue
+		}
+		switch in[i].ID {
+		case rid:
+			return &in[i]
+		case "":
+			master = &in[i]
+		}
+	}
+	return master
+}
+
+func digest(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Adds is the most bytes op can add to an object with events VEVENTs where nothing it replaces
@@ -135,61 +384,4 @@ func WorkerOp(op Op) bool {
 	op = op.norm()
 	return op.Op == "conference" ||
 		op.Op == "set" && op.Property == ical.PropLocation && (op.Component == ical.CompEvent || op.Component == ical.CompToDo)
-}
-
-// Count is how many components named name raw holds at its top level.
-func Count(raw []byte, name string) (int, error) {
-	cal, err := decode(raw)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, c := range cal.Children {
-		if c.Name == name {
-			n++
-		}
-	}
-	return n, nil
-}
-
-// OverrideContent is the content bytes the overrides (components with a RECURRENCE-ID) that next
-// adds bring to the merged object, less those of the overrides it drops (E2). Merge gives an
-// override the base's content for its RECURRENCE-ID, or the master's when the base has none.
-func OverrideContent(prev, next []byte, sizes Sizes) (int64, error) {
-	before, err := decode(prev)
-	if err != nil {
-		return 0, err
-	}
-	after, err := decode(next)
-	if err != nil {
-		return 0, err
-	}
-	overrides := func(cal *ical.Calendar) map[[2]string]bool {
-		m := map[[2]string]bool{}
-		for _, c := range cal.Children {
-			if rid := recurrenceID(c); rid != "" && (c.Name == ical.CompEvent || c.Name == ical.CompToDo) {
-				m[[2]string{c.Name, rid}] = true
-			}
-		}
-		return m
-	}
-	content := func(k [2]string) int64 {
-		if n, ok := sizes[OverrideLabel(k[0], k[1])]; ok {
-			return n
-		}
-		return sizes[InheritLabel(k[0])]
-	}
-	had, has := overrides(before), overrides(after)
-	var n int64
-	for k := range has {
-		if !had[k] {
-			n += content(k)
-		}
-	}
-	for k := range had {
-		if !has[k] {
-			n -= content(k)
-		}
-	}
-	return n, nil
 }

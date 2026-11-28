@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 // SetBetweenSCIMWritesForTest runs f between UpdateSCIMUser's removal and grant transactions and
@@ -115,4 +118,66 @@ func SetBeforeObjectWriteForTest(f func()) func() {
 	old := beforeObjectWrite
 	beforeObjectWrite = f
 	return func() { beforeObjectWrite = old }
+}
+
+// SizesCheck is one sealed row's stored sizes beside two recomputations (E4): Derived from the
+// stored skeleton, parts and records, and Fresh from records made again from the opened parts.
+type SizesCheck struct {
+	Stored, Derived, Fresh Sizes
+	Merged                 []byte // what ctx's reader is served, read without folding
+}
+
+// Sizes are plain_size, alarm_bytes and content_sizes.
+type Sizes struct {
+	Plain, Alarms int64
+	Records       string
+}
+
+// SizesForTest recomputes calendarID/name's sizes; ctx must unlock the calendar.
+func SizesForTest(ctx context.Context, st Store, calendarID, name string) (SizesCheck, error) {
+	s := st.(*SQLStore)
+	var out SizesCheck
+	o := &CalendarObject{CalendarID: calendarID, Name: name}
+	var plain sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT uid, data, sealed, plain_size, alarm_bytes, content_sizes FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
+		calendarID, name).Scan(&o.UID, &o.Data, &o.Sealed, &plain, &out.Stored.Alarms, &out.Stored.Records); err != nil {
+		return out, err
+	}
+	if o.Sealed == nil || !plain.Valid {
+		return out, errors.New("not a sealed row")
+	}
+	out.Stored.Plain = plain.Int64
+	w := sealedWrite{data: o.Data, sealed: o.Sealed, records: parseRecords(out.Stored.Records)}
+	if err := w.derive(); err != nil {
+		return out, err
+	}
+	out.Derived = Sizes{w.plainSize.Int64, w.alarms, w.sizesJSON()}
+	u := unlockOf(ctx)
+	if _, err := u.Account(ctx); err != nil {
+		return out, err
+	}
+	merged, layers, err := s.calendars.openParts(ctx, u, o)
+	if err != nil {
+		return out, err
+	}
+	out.Merged = merged
+	fresh := sealedWrite{data: o.Data, sealed: o.Sealed}
+	for _, l := range layers {
+		if l.Base {
+			err = fresh.recordBase(int64(l.Seq), l.Plaintext)
+		} else {
+			var ops []skeleton.Op
+			if ops, err = skeleton.DecodePatch(l.Plaintext); err == nil {
+				fresh.record(int64(l.Seq), skeleton.Record{Edits: skeleton.Edits(ops)})
+			}
+		}
+		if err != nil {
+			return out, err
+		}
+	}
+	if err := fresh.derive(); err != nil {
+		return out, err
+	}
+	out.Fresh = Sizes{fresh.plainSize.Int64, fresh.alarms, fresh.sizesJSON()}
+	return out, nil
 }
