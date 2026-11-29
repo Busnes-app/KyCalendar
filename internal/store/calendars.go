@@ -316,7 +316,11 @@ func (c *calendarStore) PutObject(ctx context.Context, o *CalendarObject, ifMatc
 }
 
 func (c *calendarStore) PutObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner) (bool, error) {
-	return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil)
+	uid := o.UID
+	return retryDeadlock(func() (bool, error) {
+		o.UID = uid // an attempt may fill it from the row it read
+		return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil)
+	})
 }
 
 // beforeObjectWrite, when set by a test, runs in an object write between its reads and its write.
@@ -568,7 +572,10 @@ func (c *calendarStore) DeleteObject(ctx context.Context, calendarID, name, ifMa
 }
 
 func (c *calendarStore) DeleteObjectPlanned(ctx context.Context, calendarID, name, ifMatch string, lim OwnerLimits, plan Planner) error {
-	return c.deleteObjectPlanned(ctx, calendarID, name, ifMatch, lim, plan, nil)
+	_, err := retryDeadlock(func() (struct{}, error) {
+		return struct{}{}, c.deleteObjectPlanned(ctx, calendarID, name, ifMatch, lim, plan, nil)
+	})
+	return err
 }
 
 func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, name, ifMatch string, lim OwnerLimits, plan Planner, tx *sql.Tx) error {

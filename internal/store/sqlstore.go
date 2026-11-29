@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
 )
@@ -225,7 +227,8 @@ func orgLockKey(org OrgID) string {
 // (the install-wide key sorts first), and returns how many it found. total also takes the
 // install-wide key; it must be set on the first call in a transaction. Locks already held are
 // taken again at no cost. One taken later in a transaction is out of order: PostgreSQL resolves a
-// deadlock across orgs by failing one side (40P01), which only a cross-org invitation can meet.
+// deadlock across orgs by failing one side (40P01), which only a cross-org invitation can meet;
+// the object writes run again whole (retryDeadlock).
 func (s *SQLStore) lockOrgsOf(ctx context.Context, tx *sql.Tx, total bool, query string, args ...any) (int, error) {
 	if s.driver != "postgres" {
 		return 1, nil
@@ -257,6 +260,23 @@ func (s *SQLStore) lockOrgsOf(ctx context.Context, tx *sql.Tx, total bool, query
 		}
 	}
 	return found, nil
+}
+
+// deadlockAttempts bounds how often a write runs whole when PostgreSQL picks it as a deadlock
+// victim (40P01). Its transaction was rolled back, so running it again is safe; a write that
+// charges a user in another org takes that org's lock after its own, and two such writes in
+// opposite directions can meet.
+const deadlockAttempts = 3
+
+func retryDeadlock[T any](f func() (T, error)) (T, error) {
+	for i := 1; ; i++ {
+		v, err := f()
+		var pe *pgconn.PgError
+		if i < deadlockAttempts && errors.As(err, &pe) && pe.Code == "40P01" {
+			continue
+		}
+		return v, err
+	}
 }
 
 // lockCalendarOrg takes the write lock of calendarID's org (ErrNotFound: no such calendar).
