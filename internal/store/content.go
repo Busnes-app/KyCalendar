@@ -712,9 +712,10 @@ func (c *calendarStore) fold(ctx context.Context, u *Unlock, o *CalendarObject, 
 		return
 	}
 	defer tx.Rollback()
-	// Writers hold calendar-total from their read of the row to their commit; a fold that ran in
+	// Writers hold their org's write lock from their read of the row to their commit; a fold that ran in
 	// between would delete worker keys the writer's kept parts still name. Busy: skip, fold later.
-	if !c.store.tryLockKey(ctx, tx, "calendar-total") {
+	var org OrgID
+	if tx.QueryRowContext(ctx, c.q(`SELECT org_id FROM calendars WHERE id = ?`), o.CalendarID).Scan(&org) != nil || !c.store.tryLockKey(ctx, tx, orgLockKey(org)) {
 		return
 	}
 	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_objects SET sealed = ?, plain_size = ?, content_sizes = ?, alarm_bytes = ?

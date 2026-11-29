@@ -149,11 +149,9 @@ func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, calendar
 		return err
 	}
 	defer tx.Rollback()
-	// The same lock order as PutObject: instance, owner, then the calendar row in bump.
-	{
-		if err := c.store.lockKey(ctx, tx, "calendar-total"); err != nil {
-			return err
-		}
+	// The same lock order as PutObject: org, owner, then the calendar row in bump.
+	if err := c.store.lockCalendarOrg(ctx, tx, lim.MaxTotalBytes > 0, calendarID); err != nil {
+		return err
 	}
 	var ownerKind, ownerID string
 	var subscribed int

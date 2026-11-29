@@ -17,7 +17,7 @@ import (
 // Conservatively include every notice for the same trusted sender/UID: recipient address or
 // grant changes must not create unreserved growth. Actual delivery still checks stable recipient,
 // organizer, recurrence and sequence bindings. Legacy and paid content never enter this set.
-// ponytail: scan the quota-bounded copy set under calendar-total; index/cache only if measured.
+// ponytail: scan the quota-bounded copy set under the org write lock; index/cache only if measured.
 func (c *calendarStore) cancellationGrowth(ctx context.Context, tx *sql.Tx, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
 	return c.cancellationGrowthOf(ctx, tx, "", excludeCalendar, excludeName, extra)
 }

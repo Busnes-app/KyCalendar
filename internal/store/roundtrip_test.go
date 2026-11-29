@@ -102,7 +102,7 @@ func fixtureSource(t *testing.T) string {
 	return path
 }
 
-func onPostgres(t *testing.T) string {
+func onPostgres(t testing.TB) string {
 	t.Helper()
 	dsn := os.Getenv("KY_TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -112,7 +112,7 @@ func onPostgres(t *testing.T) string {
 }
 
 // pgTarget is an empty PostgreSQL schema's DSN, dropped when the test ends.
-func pgTarget(t *testing.T) string {
+func pgTarget(t testing.TB) string {
 	t.Helper()
 	dsn := onPostgres(t)
 	admin, err := sql.Open("pgx", dsn)

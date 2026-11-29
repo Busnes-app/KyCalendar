@@ -14,7 +14,7 @@ import (
 var ErrTargetPopulated = errors.New("store: the PostgreSQL target already holds data; migrate into an empty database")
 
 // seeded are the rows migrations write themselves; a target holding only these is empty.
-var seeded = map[string]int64{"calendar_meta": 1, "calendar_usage": 1}
+var seeded = map[string]int64{"calendar_meta": 1}
 
 // MigrateFromSQLite copies the SQLite database at src, which must be at this build's schema
 // (the caller migrates a private copy), into the PostgreSQL database at dsn. Everything runs

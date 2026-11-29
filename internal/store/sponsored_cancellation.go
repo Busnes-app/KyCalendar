@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // Resolve the receipt's address to the same unique active user used by delivery. Stored
@@ -23,7 +24,7 @@ ORDER BY calendar_id, name`, recipientID, uid, deliveryID, recipientID)
 type CancellationChange struct{ Previous, Next *CalendarObject }
 
 // An ETag alone is insufficient: a paid rewrite can return to identical bytes. Recheck charge
-// metadata and identity under calendar-total, and bind sponsored cleanup to its pending receipt.
+// metadata and identity under the org write locks, and bind sponsored cleanup to its pending receipt.
 func (c *calendarStore) checkCancellationCopy(ctx context.Context, tx *sql.Tx, deliveryID, recipientID string, o *CalendarObject) error {
 	var n int
 	err := tx.QueryRowContext(ctx, c.q(`SELECT COUNT(*) FROM calendar_objects o
@@ -43,7 +44,14 @@ AND `+cancellationRecipient),
 }
 
 func (c *calendarStore) ApplyInternalCancellation(ctx context.Context, deliveryID, recipientID string, changes []CancellationChange, lim OwnerLimits) error {
-	tx, err := c.store.lockedTx(ctx, "calendar-total")
+	// The orgs of the recipient, of the sender whose pending body this releases, and of every
+	// calendar a change writes.
+	args := []any{recipientID, deliveryID}
+	for _, change := range changes {
+		args = append(args, change.Previous.CalendarID)
+	}
+	tx, err := c.store.orgTx(ctx, lim.MaxTotalBytes > 0, `SELECT org_id FROM users WHERE id = ? OR id = (SELECT sender_id FROM scheduling_outbox WHERE id = ?)
+UNION SELECT org_id FROM calendars WHERE id IN (''`+strings.Repeat(", ?", len(changes))+`)`, args...)
 	if err != nil {
 		return err
 	}
