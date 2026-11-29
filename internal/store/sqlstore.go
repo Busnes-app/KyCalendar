@@ -206,6 +206,108 @@ func (s *SQLStore) tryLockKey(ctx context.Context, tx *sql.Tx, key string) bool 
 	return tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, key).Scan(&ok) == nil && ok
 }
 
+// totalLock is the install-wide write lock. It is the default org's write lock, so a
+// single-tenant install serialises exactly as before, and a write checking the install-wide byte
+// cap (OwnerLimits.MaxTotalBytes) takes it before any other org's.
+const totalLock = "calendar-total"
+
+// orgLockKey is the advisory key every quota-checked write in org takes first: object writes,
+// bookings, feed replacement, purge batches and storage-pool transitions. Orgs never wait on
+// each other's writes (C1).
+func orgLockKey(org OrgID) string {
+	if org == DefaultOrg {
+		return totalLock
+	}
+	return totalLock + ":" + string(org)
+}
+
+// lockOrgsOf takes the write lock of every org the query's single column names, in key order
+// (the install-wide key sorts first), and returns how many it found. total also takes the
+// install-wide key; it must be set on the first call in a transaction. Locks already held are
+// taken again at no cost. One taken later in a transaction is out of order: PostgreSQL resolves a
+// deadlock across orgs by failing one side (40P01), which only a cross-org invitation can meet.
+func (s *SQLStore) lockOrgsOf(ctx context.Context, tx *sql.Tx, total bool, query string, args ...any) (int, error) {
+	if s.driver != "postgres" {
+		return 1, nil
+	}
+	rows, err := tx.QueryContext(ctx, s.rebind(query), args...)
+	if err != nil {
+		return 0, err
+	}
+	var keys []string
+	for rows.Next() {
+		var org OrgID
+		if err := rows.Scan(&org); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		keys = append(keys, orgLockKey(org))
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	found := len(keys)
+	if total {
+		keys = append(keys, totalLock)
+	}
+	slices.Sort(keys)
+	for _, k := range slices.Compact(keys) {
+		if err := s.lockKey(ctx, tx, k); err != nil {
+			return 0, err
+		}
+	}
+	return found, nil
+}
+
+// lockCalendarOrg takes the write lock of calendarID's org (ErrNotFound: no such calendar).
+func (s *SQLStore) lockCalendarOrg(ctx context.Context, tx *sql.Tx, total bool, calendarID string) error {
+	n, err := s.lockOrgsOf(ctx, tx, total, `SELECT org_id FROM calendars WHERE id = ?`, calendarID)
+	if err == nil && n == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// lockUserOrgs takes the write lock of each named user's org; "" and deleted users name none.
+func (s *SQLStore) lockUserOrgs(ctx context.Context, tx *sql.Tx, users ...string) error {
+	users = slices.DeleteFunc(slices.Clone(users), func(u string) bool { return u == "" })
+	if len(users) == 0 {
+		return nil
+	}
+	_, err := s.lockOrgsOf(ctx, tx, false, `SELECT DISTINCT org_id FROM users WHERE id IN (?`+strings.Repeat(", ?", len(users)-1)+`)`, toAny(users)...)
+	return err
+}
+
+func toAny(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
+}
+
+// lockCalendarRow row-locks calendar id until tx ends, as bump does. SQLite needs nothing.
+func (s *SQLStore) lockCalendarRow(ctx context.Context, tx *sql.Tx, id string) error {
+	if s.driver != "postgres" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT 1 FROM calendars WHERE id = $1 FOR UPDATE`, id)
+	return err
+}
+
+// orgTx begins a transaction holding the write lock of every org query names.
+func (s *SQLStore) orgTx(ctx context.Context, total bool, query string, args ...any) (*sql.Tx, error) {
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.lockOrgsOf(ctx, tx, total, query, args...); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
 // lockedTx begins a transaction already holding the advisory locks on keys, in order. Callers
 // holding two take local-admins before user-names.
 func (s *SQLStore) lockedTx(ctx context.Context, keys ...string) (*sql.Tx, error) {
@@ -465,7 +567,7 @@ func (u *userStore) DeleteSCIMUser(ctx context.Context, scope SCIMScope, id stri
 
 // deleteUser deletes the user id if it matches the users clause.
 func (u *userStore) deleteUser(ctx context.Context, id, clause string, args ...any) error {
-	tx, err := u.store.lockedTx(ctx, "calendar-total")
+	tx, err := u.store.orgTx(ctx, false, `SELECT org_id FROM users WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}

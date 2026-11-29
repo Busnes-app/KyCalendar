@@ -453,8 +453,17 @@ func LoadFromEnv() (*Config, error) {
 	// and it is several times the event bytes it stores; leave room for everything else. The
 	// cap bounds calendar objects only: it keeps one tenant from outgrowing every capsule, it
 	// does not prove the whole database fits. 0 turns it off.
-	if calCfg.MaxBytesTotal = int64(getEnvInt("KY_CALENDAR_MAX_BYTES_TOTAL", DefaultMaxBytesTotal)); calCfg.MaxBytesTotal < 0 {
+	// Multi-tenant has none: an install-wide cap would serialise every org's writes (C1). Org
+	// quotas and the storage pool bound it, and backups do not travel in one capsule.
+	defaultTotal := DefaultMaxBytesTotal
+	if ten.Multi {
+		defaultTotal = 0
+	}
+	if calCfg.MaxBytesTotal = int64(getEnvInt("KY_CALENDAR_MAX_BYTES_TOTAL", defaultTotal)); calCfg.MaxBytesTotal < 0 {
 		return nil, fmt.Errorf("KY_CALENDAR_MAX_BYTES_TOTAL must not be negative")
+	}
+	if ten.Multi && calCfg.MaxBytesTotal != 0 {
+		return nil, fmt.Errorf("KY_CALENDAR_MAX_BYTES_TOTAL must be 0 or unset with KYCALENDAR_TENANCY=multi: org quotas bound a multi-tenant install")
 	}
 	// Under an instance cap one owner (a user or a group calendar) gets a tenth of it by default,
 	// so no single owner can fill the instance for everyone.

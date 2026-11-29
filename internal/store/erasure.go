@@ -11,7 +11,7 @@ import (
 const maxCalendarSlugLen = 64
 
 // transferCalendars runs after the user's deletion, inside the same transaction and under
-// calendar-total. The erased user's memberships and credentials are already gone; another
+// the org's write lock. The erased user's memberships and credentials are already gone; another
 // erasure cannot select a successor until this transaction commits. Single-tenant deletion
 // keeps its original behavior. Missing mode fails closed as elsewhere in the store.
 func (u *userStore) transferCalendars(ctx context.Context, tx *sql.Tx, erased string) error {

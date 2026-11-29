@@ -98,6 +98,12 @@ func (c contentStore) sweepBatch(ctx context.Context, batch []sweepRow, feedKey 
 	for _, r := range batch {
 		k, seen := cals[r.cal]
 		if !seen {
+			// The calendar row before its objects, as every writer takes them (bump, then the
+			// object): the other order deadlocks with a writer (H1). The batch is in calendar
+			// order, so two sweeps take them in one order too.
+			if err := s.lockCalendarRow(ctx, tx, r.cal); err != nil {
+				return 0, err
+			}
 			var err error
 			if k.version, k.pub, k.keyed, err = s.currentCalendarKey(ctx, tx, r.cal); err != nil {
 				return 0, err

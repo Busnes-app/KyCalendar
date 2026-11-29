@@ -17,14 +17,14 @@ import (
 )
 
 // migrationTables is every table, in foreign-key order, that a PostgreSQL snapshot and
-// migrate-postgres copy. calendar_usage and org_usage follow calendar_objects: the target's usage rows are
-// deleted before the copy, so the object triggers find nothing to add to, and the copied
+// migrate-postgres copy. org_usage follows calendar_objects (calendar_usage is a view of it): the
+// target's usage rows are deleted before the copy, so the object triggers find nothing to add to, and the copied
 // rows land last. TestMigrationTablesCoverTheSchema fails when a table is missing.
 var migrationTables = []string{
 	"orgs", // first: every org-owned row names one
 	"users", "sessions", "mfa_challenges", "device_pairings",
 	"groups", "group_members", "audit_records", "server_settings",
-	"calendars", "calendar_meta", "calendar_objects", "calendar_usage", "org_usage", "calendar_changes",
+	"calendars", "calendar_meta", "calendar_objects", "org_usage", "calendar_changes",
 	"calendar_grants", "calendar_subscriptions",
 	"app_passwords", "mcp_events",
 	"scheduling_outbox", "invitation_byte_budget", "cancellation_reservations",
@@ -396,7 +396,7 @@ func verifyCopy(ctx context.Context, dst dbConn, cols map[string][]column, want 
 	return checkUsage(ctx, dst)
 }
 
-// checkUsage proves the copied calendar_usage row equals the bytes the objects hold.
+// checkUsage proves the copied usage equals the bytes the objects hold.
 func checkUsage(ctx context.Context, q dbConn) error {
 	var usage, sum int64
 	if err := q.QueryRowContext(ctx, `SELECT bytes FROM calendar_usage WHERE id = 1`).Scan(&usage); err != nil {

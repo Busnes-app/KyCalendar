@@ -55,7 +55,7 @@ type orgGuard struct {
 	refreshing        bool // pool_inflight with an unexpired ceiling and no stale sequence
 }
 
-// orgLimits applies the quotas of calendarID's org to a write, under calendar-total:
+// orgLimits applies the quotas of calendarID's org to a write, under the org's write lock:
 // max_bytes_per_user replaces a per-owner byte cap, and max_bytes gives a guard to check before
 // commit.
 func (c *calendarStore) orgLimits(ctx context.Context, tx *sql.Tx, calendarID string, lim OwnerLimits) (OwnerLimits, *orgGuard, error) {

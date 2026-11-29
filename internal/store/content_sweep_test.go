@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -444,5 +445,53 @@ func TestFeedSubscribedAfterSetupIsSealed(t *testing.T) {
 		if err != nil || o.Locked || !bytes.Equal(o.Data, data) {
 			t.Fatalf("unlocked read: %v %q", err, o.Data)
 		}
+	}
+}
+
+// PostgreSQL (H1): a sweep batch that starts while a writer holds the calendar row waits for
+// it, instead of locking an object the writer is about to write and then waiting on the
+// calendar row: that order deadlocks (40P01) and fails the user's save or the batch.
+func TestSweepWaitsForAWriterInOneLockOrder(t *testing.T) {
+	if os.Getenv("KY_TEST_POSTGRES_DSN") == "" {
+		t.Skip("PostgreSQL only: SQLite's one connection serializes them")
+	}
+	st := newTestStore(t)
+	a := newContentFixture(t, st, "usr_lo", false)
+	legacyCorpus(t, a, 2)
+	setUp(t, a)
+	held, release := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	restore := store.SetBeforeObjectWriteForTest(func() {
+		if once.CompareAndSwap(false, true) {
+			close(held)
+			<-release
+		}
+	})
+	defer restore()
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := a.put(t, a.unlocked(), "ev000.ics", strings.ReplaceAll(sealedEvent, "UID:ev1", "UID:ev000"))
+		wrote <- err
+	}()
+	<-held
+	read := make(chan struct{})
+	restoreRead := store.SetSweepReadHookForTest(func() { close(read) })
+	defer restoreRead()
+	swept := make(chan error, 1)
+	go func() {
+		_, _, _, err := st.Content().SweepOnce(context.Background(), store.SweepCursor{}, 10, feedKey)
+		swept <- err
+	}()
+	<-read
+	time.Sleep(300 * time.Millisecond) // the batch reaches its first lock
+	close(release)
+	if err := <-wrote; err != nil {
+		t.Fatalf("the writer: %v", err)
+	}
+	if err := <-swept; err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	if snapshot(t, st, a.cal.ID)["ev001.ics"].sealed == nil {
+		t.Fatal("the sweep sealed nothing after the writer committed")
 	}
 }

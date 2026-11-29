@@ -47,7 +47,7 @@ var (
 type BookingCheck func(objs [][]byte, holds []*Booking) error
 
 // BookingStore keeps booking types and bookings. Hold, Confirm, Reschedule and Cancel run in one
-// transaction under the calendar-total lock every object write takes, so their check sees every
+// transaction under the owner's org write lock every object write takes, so their check sees every
 // committed event and hold and nothing commits in between.
 type BookingStore interface {
 	ListTypes(ctx context.Context, userID string) ([]*BookingType, error)
@@ -255,7 +255,7 @@ func without(holds []*Booking, id string) []*Booking {
 	return out
 }
 
-// run calls check, inside tx (which holds calendar-total, the lock every object write takes
+// run calls check, inside tx (which holds the org write lock every object write takes
 // first), over what is committed now.
 func (s *bookingStore) run(ctx context.Context, tx *sql.Tx, userID, selfID string, now, from, to int64, skipCal, skipName string, check BookingCheck) error {
 	objs, err := s.ownerEvents(ctx, tx, userID, from, to, skipCal, skipName)
@@ -270,11 +270,15 @@ func (s *bookingStore) run(ctx context.Context, tx *sql.Tx, userID, selfID strin
 }
 
 func (s *bookingStore) Hold(ctx context.Context, b *Booking, now, from, to int64, maxPerEmail int, check BookingCheck) error {
-	tx, err := s.c.store.lockedTx(ctx, "calendar-total")
+	tx, err := s.c.store.orgTx(ctx, false, `SELECT org_id FROM users WHERE id = ?`, b.UserID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// The per-address hold count spans every org.
+	if err := s.c.store.lockKey(ctx, tx, "booking-holds:"+b.EmailHash); err != nil {
+		return err
+	}
 	if err := s.run(ctx, tx, b.UserID, "", now, from, to, "", "", check); err != nil {
 		return err
 	}
@@ -299,6 +303,11 @@ func (s *bookingStore) DeleteHold(ctx context.Context, id string) error {
 	return err
 }
 
+// bookingTx begins a transaction holding the write lock of booking id's owner's org.
+func (s *bookingStore) bookingTx(ctx context.Context, id string, lim OwnerLimits) (*sql.Tx, error) {
+	return s.c.store.orgTx(ctx, lim.MaxTotalBytes > 0, `SELECT u.org_id FROM bookings b JOIN users u ON u.id = b.user_id WHERE b.id = ?`, id)
+}
+
 // locked reads booking id inside tx and requires status (and, for a hold, still open at now).
 func (s *bookingStore) locked(ctx context.Context, tx *sql.Tx, id, status string, now int64) (*Booking, error) {
 	b, err := scanBooking(tx.QueryRowContext(ctx, s.q(`SELECT `+bookingCols+` FROM bookings WHERE id = ?`), id))
@@ -312,7 +321,7 @@ func (s *bookingStore) locked(ctx context.Context, tx *sql.Tx, id, status string
 }
 
 func (s *bookingStore) Confirm(ctx context.Context, id string, now, from, to int64, check BookingCheck, o *CalendarObject, manageHash string, lim OwnerLimits, plan Planner) error {
-	tx, err := s.c.store.lockedTx(ctx, "calendar-total")
+	tx, err := s.bookingTx(ctx, id, lim)
 	if err != nil {
 		return err
 	}
@@ -335,7 +344,7 @@ calendar_id = ?, object_name = ?, uid = ? WHERE id = ?`), manageHash, o.Calendar
 }
 
 func (s *bookingStore) Reschedule(ctx context.Context, id string, start, end, now, from, to int64, check BookingCheck, o *CalendarObject, ifMatch string, lim OwnerLimits, plan Planner) error {
-	tx, err := s.c.store.lockedTx(ctx, "calendar-total")
+	tx, err := s.bookingTx(ctx, id, lim)
 	if err != nil {
 		return err
 	}
@@ -357,7 +366,7 @@ func (s *bookingStore) Reschedule(ctx context.Context, id string, start, end, no
 }
 
 func (s *bookingStore) Cancel(ctx context.Context, id string, lim OwnerLimits, plan Planner) error {
-	tx, err := s.c.store.lockedTx(ctx, "calendar-total")
+	tx, err := s.bookingTx(ctx, id, lim)
 	if err != nil {
 		return err
 	}

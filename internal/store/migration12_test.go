@@ -79,7 +79,9 @@ func TestCalendarUsageTracksEveryWrite(t *testing.T) {
 	check("refused", 3)
 }
 
-// Migration 12 backfills the counter from objects stored before it.
+// Migration 12 backfills the counter from objects stored before it, and migration 46 turns it
+// into a view of org_usage with the same total and no per-row trigger (C1: no row every org's
+// writes lock).
 func TestMigration12BackfillsUsage(t *testing.T) {
 	ctx := context.Background()
 	cfg := testdb.Config(t)
@@ -96,11 +98,7 @@ func TestMigration12BackfillsUsage(t *testing.T) {
 	_ = st.Close()
 
 	db := rawDB(t, cfg)
-	drop := []string{"DROP TRIGGER calendar_usage_insert", "DROP TRIGGER calendar_usage_update", "DROP TRIGGER calendar_usage_delete"}
-	if cfg.Driver == "postgres" {
-		drop = []string{"DROP TRIGGER calendar_usage_track ON calendar_objects", "DROP FUNCTION calendar_usage_track()"}
-	}
-	for _, q := range append(drop, "DROP TABLE calendar_usage", "DELETE FROM schema_migrations WHERE version = 12") {
+	for _, q := range []string{"DROP VIEW calendar_usage", "DELETE FROM schema_migrations WHERE version IN (12, 46)"} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -112,5 +110,13 @@ func TestMigration12BackfillsUsage(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	if counter, actual := usage(t, db); counter != 8 || actual != 8 {
 		t.Fatalf("counter %d, actual %d, want 8", counter, actual)
+	}
+	triggers := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'calendar_usage%'`
+	if cfg.Driver == "postgres" {
+		triggers = `SELECT COUNT(*) FROM pg_trigger WHERE tgname LIKE 'calendar_usage%'`
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, triggers).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("calendar_usage triggers left: %d (%v)", n, err)
 	}
 }

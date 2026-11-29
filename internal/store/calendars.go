@@ -338,12 +338,10 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 		defer tx.Rollback()
 	}
 
-	{
-		// ponytail: calendar_usage already serializes object writes; take that lock first
-		// so sponsorship transfers and every quota check see one committed state.
-		if err := c.store.lockKey(ctx, tx, "calendar-total"); err != nil {
-			return false, err
-		}
+	// The org's write lock first, so sponsorship transfers and every quota check see one
+	// committed state of the org (and of the install, under its byte cap).
+	if err := c.store.lockCalendarOrg(ctx, tx, lim.MaxTotalBytes > 0, o.CalendarID); err != nil {
+		return false, err
 	}
 	installLimits := lim
 	lim, guard, err := c.orgLimits(ctx, tx, o.CalendarID, lim)
@@ -404,6 +402,21 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	}
 	reserve, err := c.cancellationReserve(ctx, tx, o, rows)
 	if err != nil {
+		return false, err
+	}
+	// Every user this write charges, from here to the queue, under their org's lock: an
+	// invitation copy is charged to a sender who may sit in another org.
+	charged := []string{o.InvitationSender, o.InvitationRecipient}
+	if ownerKind == "user" {
+		charged = append(charged, ownerID)
+	}
+	if reserve != nil {
+		charged = append(charged, reserve.sender)
+	}
+	for _, m := range rows {
+		charged = append(charged, m.SenderID)
+	}
+	if err := c.store.lockUserOrgs(ctx, tx, charged...); err != nil {
 		return false, err
 	}
 	kind, id := ownerKind, ownerID
@@ -562,11 +575,14 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 	ownTx := tx == nil
 	if ownTx {
 		var err error
-		tx, err = c.store.lockedTx(ctx, "calendar-total")
+		tx, err = c.store.beginTx(ctx)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
+	}
+	if err := c.store.lockCalendarOrg(ctx, tx, false, calendarID); err != nil {
+		return err
 	}
 	_, guard, err := c.orgLimits(ctx, tx, calendarID, lim)
 	if err != nil {
@@ -595,6 +611,13 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 			return err
 		}
 		if _, rows, err = plan(previous); err != nil {
+			return err
+		}
+		senders := make([]string, 0, len(rows))
+		for _, m := range rows {
+			senders = append(senders, m.SenderID)
+		}
+		if err := c.store.lockUserOrgs(ctx, tx, senders...); err != nil {
 			return err
 		}
 	}

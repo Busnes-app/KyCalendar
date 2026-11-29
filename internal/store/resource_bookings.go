@@ -99,7 +99,7 @@ func (c *calendarStore) resourceDefs(ctx context.Context, tx *sql.Tx, ids []stri
 }
 
 // settleResources answers for every resource o names, inside o's write transaction (which holds
-// calendar-total, so busy rows cannot change underneath). It rewrites o.Data with the answers
+// the org's write lock, so busy rows cannot change underneath). It rewrites o.Data with the answers
 // and patches queued REQUEST bodies to carry them. The returned func writes the ledger once the
 // object row exists.
 func (c *calendarStore) settleResources(ctx context.Context, tx *sql.Tx, o *CalendarObject, rows []*OutboxMessage) (func() error, error) {
@@ -488,10 +488,10 @@ func (s *resourceStore) IsApprover(ctx context.Context, userID string) (bool, er
 }
 
 // Decide accepts or declines pending booking id as approverID, and writes the answer into the
-// organizer's event, in one transaction under calendar-total. A booking approverID does not
+// organizer's event, in one transaction under the org's write lock. A booking approverID does not
 // approve is ErrNotFound; one no longer pending is ErrBookingState.
 func (s *resourceStore) Decide(ctx context.Context, id, approverID string, accept bool) error {
-	tx, err := s.store.lockedTx(ctx, "calendar-total")
+	tx, err := s.store.orgTx(ctx, false, `SELECT c.org_id FROM resource_bookings b JOIN calendars c ON c.id = b.calendar_id WHERE b.id = ?`, id)
 	if err != nil {
 		return err
 	}
