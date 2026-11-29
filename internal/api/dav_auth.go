@@ -138,42 +138,53 @@ func (f *davFailures) release(key string) {
 	}
 }
 
+// davReserveWait is how long a request waits for a full failure key to free up before 429, and
+// davReservePoll how often it looks again.
+const (
+	davReserveWait = 2 * time.Second
+	davReservePoll = 25 * time.Millisecond
+)
+
 // davOfficeBudget names the office budget for the per-IP failure key DAV and /mcp share.
 const davOfficeBudget = "dav-fail"
 
-// davIPAttempt checks the per-IP failure key prefix+<address> before any lookup or secret
-// check, and answers 429 itself when it is full. An office request (allowlisted network, office
-// budget left) uses prefix+<address>|<hash of name> instead, so one stale device locks out only
-// its own account or token; name is caller-chosen, so the key holds a fixed-size hash, never the
-// name, and the office budget bounds how many such keys one office can mint. Only a request the
-// caller reports as failed counts (H7): valid requests in flight never fill the key, so a burst
-// of syncs behind one address is never refused. Concurrent guesses can overshoot the 10 by
-// at most the requests in flight, against 256-bit secrets.
-func (s *Server) davIPAttempt(w http.ResponseWriter, r *http.Request, prefix, name string, now time.Time) (davTry, bool) {
+// reserveDAVFailure reserves one failure on the per-IP key prefix+<address>, before any lookup or
+// secret check. An office request (allowlisted network, office budget left) uses
+// prefix+<address>|<hash of name> instead, so one stale device locks out only its own account
+// or token; name is caller-chosen, so the key holds a fixed-size hash, never the name, and the
+// office budget bounds how many such keys one office can mint. It answers 429 itself when the
+// key is full. The returned release hands the reservation (and the office budget) back.
+func (s *Server) reserveDAVFailure(w http.ResponseWriter, r *http.Request, prefix, name string, now time.Time) (release func(), ok bool) {
 	key := prefix + s.limitIP(r)
 	refundOffice, office := s.officeExempt(r, davOfficeBudget)
 	if office {
 		key += "|" + crypto.SHA256Hex([]byte(strings.ToLower(name)))[:32]
 	}
-	if limited, _ := s.davLimited(w, r, key, davFailsPerIP, now); limited {
-		refundOffice()
-		return davTry{}, false
+	releaseKey, ok, wait, err := s.davReserve(r.Context(), key, davFailsPerIP, now)
+	// A full key may be full of requests still in flight, every one of which hands its
+	// reservation back when its secret is right: a burst of valid syncs behind one address waits
+	// for those, briefly, instead of being refused (H7). Real failures stay counted, so a key
+	// full of them still answers 429 once the wait is over.
+	for deadline := time.Now().Add(davReserveWait); err == nil && !ok && time.Now().Before(deadline); {
+		select {
+		case <-r.Context().Done():
+			err = r.Context().Err()
+		case <-time.After(davReservePoll):
+			releaseKey, ok, wait, err = s.davReserve(r.Context(), key, davFailsPerIP, time.Now())
+		}
 	}
-	return davTry{s: s, r: r, key: key, now: now, refundOffice: refundOffice}, true
+	if err != nil || !ok {
+		refundOffice()
+		if err != nil {
+			davUnavailable(w, err)
+			return nil, false
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		http.Error(w, "Too many failed attempts", http.StatusTooManyRequests)
+		return nil, false
+	}
+	return func() { releaseKey(); refundOffice() }, true
 }
-
-// davTry is one checked request: pass hands the office unit back, fail counts the failure
-// on the per-IP key and keeps the unit spent.
-type davTry struct {
-	s            *Server
-	r            *http.Request
-	key          string
-	now          time.Time
-	refundOffice func()
-}
-
-func (a davTry) pass() { a.refundOffice() }
-func (a davTry) fail() { a.s.davFail(a.r.Context(), a.key, davFailsPerIP, a.now) }
 
 // davUnavailable answers a credential check the database could not make: 503, never 401, so
 // a client keeps its credentials and nothing counts as a failure.
@@ -222,8 +233,8 @@ func (s *Server) withDAVAuth(next http.Handler) http.Handler {
 			return
 		}
 		now := time.Now()
-		attempt, ok := s.davIPAttempt(w, r, "ip:", username, now)
-		if !ok {
+		release, reserved := s.reserveDAVFailure(w, r, "ip:", username, now)
+		if !reserved {
 			return
 		}
 		id, secret, parsed := apppass.Parse(token)
@@ -232,7 +243,7 @@ func (s *Server) withDAVAuth(next http.Handler) http.Handler {
 		if parsed {
 			var err error
 			if user, secretOK, err = s.resolveAppPassword(r.Context(), username, id, secret); err != nil {
-				attempt.pass()
+				release()
 				davUnavailable(w, err)
 				return
 			}
@@ -242,16 +253,13 @@ func (s *Server) withDAVAuth(next http.Handler) http.Handler {
 		if user != nil {
 			resource = user.ID
 			if limited, err := s.davLimited(w, r, "user:"+user.ID, davFailsPerUser, now); limited {
-				if secretOK || err != nil { // the right secret is no guess; a wrong one counts
-					attempt.pass()
-				} else {
-					attempt.fail()
+				if secretOK || err != nil { // the right secret is no guess; a wrong one stays counted
+					release()
 				}
 				return
 			}
 		}
 		if user == nil || !secretOK || user.Status != "active" {
-			attempt.fail()
 			if user != nil && !secretOK {
 				s.davFail(r.Context(), "user:"+user.ID, davFailsPerUser, now)
 			}
@@ -262,7 +270,7 @@ func (s *Server) withDAVAuth(next http.Handler) http.Handler {
 			davChallenge(w)
 			return
 		}
-		attempt.pass()
+		release()
 		if !user.OrgActive { // after the right secret, so only the token's holder learns it
 			s.writeAPIError(w, errOrgNotServing)
 			return
