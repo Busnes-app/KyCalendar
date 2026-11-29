@@ -26,17 +26,18 @@ func TestCalDAVRequestXMLLimits(t *testing.T) {
 	nested := func(n int) string {
 		return `<d:propfind xmlns:d="DAV:"><d:prop>` + strings.Repeat("<x>", n) + strings.Repeat("</x>", n) + `</d:prop></d:propfind>`
 	}
-	multiget := func(n int, repeat bool) string {
+	multigetWith := func(n int, repeat bool, inner string) string {
 		var b strings.Builder
 		b.WriteString(`<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop>`)
 		for i := range n {
 			if repeat {
 				i = 0
 			}
-			fmt.Fprintf(&b, "<d:href>%se%d.ics</d:href>", cal, i)
+			fmt.Fprintf(&b, "<d:href>%se%d.ics%s</d:href>", cal, i, inner)
 		}
 		return b.String() + `</c:calendar-multiget>`
 	}
+	multiget := func(n int, repeat bool) string { return multigetWith(n, repeat, "") }
 	wide := `<d:propfind xmlns:d="DAV:"><d:prop>` + strings.Repeat("<d:getetag/>", 4100) + `</d:prop></d:propfind>`
 	for name, c := range map[string]struct {
 		method, path, body string
@@ -50,6 +51,8 @@ func TestCalDAVRequestXMLLimits(t *testing.T) {
 		"multiget 200":          {"REPORT", cal, multiget(200, false), http.StatusMultiStatus},
 		"multiget 201":          {"REPORT", cal, multiget(201, false), http.StatusBadRequest},
 		"multiget one href 600": {"REPORT", cal, multiget(600, true), http.StatusMultiStatus},
+		// Markup inside an href does not hide it: the decoder still reads its text.
+		"multiget 201 with markup": {"REPORT", cal, multigetWith(201, false, "<d:x/>"), http.StatusBadRequest},
 	} {
 		if got := send(c.method, c.path, c.body); got != c.want {
 			t.Errorf("%s: %d, want %d", name, got, c.want)

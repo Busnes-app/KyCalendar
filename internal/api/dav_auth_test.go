@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/apppass"
@@ -124,6 +125,23 @@ func TestDAVAuthConcurrentValidRequestsAreNotLockedOut(t *testing.T) {
 	}
 	if code := davFrom(srv, "203.0.113.9", "alice", token); code == http.StatusTooManyRequests {
 		t.Fatal("nine failures after the bursts blocked the address")
+	}
+}
+
+// A key full of confirmed failures can never free up, so it is refused at once, with no wait
+// and no polling of the shared store (H7 review).
+func TestDAVAuthFullOfFailuresAnswersAtOnce(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	token := davUser(t, st, "alice", "user")
+	for range 10 {
+		davFrom(srv, "203.0.113.7", "alice", "kc_bad_bad")
+	}
+	for _, pass := range []string{"kc_bad_bad", token} {
+		start := time.Now()
+		code := davFrom(srv, "203.0.113.7", "alice", pass)
+		if d := time.Since(start); code != http.StatusTooManyRequests || d > 100*time.Millisecond {
+			t.Fatalf("a key full of failures: %d after %v", code, d)
+		}
 	}
 }
 

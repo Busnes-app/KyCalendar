@@ -3,7 +3,7 @@
 ## Unreleased
 
 - CalDAV: a burst of valid requests from one address (an office behind one NAT) is no longer
-  refused or locked out: a request that finds the limit full of requests in flight waits briefly
+  refused or locked out: a request that finds the limit full of requests still in flight waits briefly
   for them, and a refused attempt no longer leaves a count behind. Request XML is
   capped (128 KiB, 32 levels, 4096 elements, 200 resources per multiget), and an answer too large
   to buffer is refused whole with 507 instead of being cut off.

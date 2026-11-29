@@ -72,13 +72,16 @@ func xmlShape(body []byte) string {
 			if depth == 1 {
 				multiget = t.Name.Space == caldavNamespace && t.Name.Local == davMultigetLocalName
 			}
-			inHref, href = multiget && depth == 2 && t.Name.Space == davNamespace && t.Name.Local == "href", href[:0]
+			if multiget && depth == 2 {
+				inHref, href = t.Name.Space == davNamespace && t.Name.Local == "href", href[:0]
+			}
 		case xml.CharData:
-			if inHref {
+			// Only an href's own text, as the decoder reads it; markup inside it changes nothing.
+			if inHref && depth == 2 {
 				href = append(href, t...)
 			}
 		case xml.EndElement:
-			if inHref {
+			if inHref && depth == 2 {
 				hrefs[string(bytes.TrimSpace(href))] = true
 				if len(hrefs) > davMaxMultigetHrefs {
 					return "calendar-multiget names more than " + strconv.Itoa(davMaxMultigetHrefs) + " resources"
