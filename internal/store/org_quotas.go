@@ -76,7 +76,7 @@ FROM calendars c JOIN orgs o ON o.id = c.org_id WHERE c.id = ?`), calendarID).
 		return lim, nil, err
 	}
 	q := parseOrgQuotas(raw)
-	if q.MaxBytesPerUser != nil && lim.MaxBytes > 0 {
+	if q.MaxBytesPerUser != nil {
 		lim.MaxBytes = *q.MaxBytesPerUser
 	}
 	var pool *int64
@@ -105,11 +105,8 @@ FROM calendars c JOIN orgs o ON o.id = c.org_id WHERE c.id = ?`), calendarID).
 	return lim, guard, err
 }
 
-// senderByteLimit applies the sender's own org quota to the install's per-user limit.
+// senderByteLimit applies the sender's own org quota to the install's per-user limit (0: none).
 func (c *calendarStore) senderByteLimit(ctx context.Context, tx *sql.Tx, sender string, fallback int64) (int64, error) {
-	if fallback <= 0 {
-		return fallback, nil
-	}
 	var raw string
 	err := tx.QueryRowContext(ctx, c.q(`SELECT o.quotas_json FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=?`), sender).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -8,6 +8,10 @@
   `SELECT bytes FROM calendar_usage` still reports the instance total. Multi-tenant mode refuses
   `KY_CALENDAR_MAX_BYTES_TOTAL` (organisation quotas bound it). The encryption sweep now takes a
   calendar's lock before its events, in the same order as a save.
+- Multi-tenant mode: an organisation's calendars are bounded by its storage pool (and its own
+  per-person quota, if set), not by an install-wide per-person default, so a hosted organisation
+  can save up to the storage it has. `KYCALENDAR_S3_PREFIX` (default `kycalendar`) puts backup
+  copies under the app's own first key segment, so the suite's apps can share one bucket.
 - The bundled `postgres` service is now PostgreSQL 18, pinned by digest. An install that ran 17
   moves its data on the next `docker compose up` by dump and restore, keeping the 17 volume for
   rollback; it needs about twice the data's size free ([PostgreSQL 17 to 18](docs/RUNNING.md#postgresql-17-to-18)).
