@@ -55,7 +55,7 @@ type orgGuard struct {
 	refreshing        bool // pool_inflight with an unexpired ceiling and no stale sequence
 }
 
-// orgLimits applies the quotas of calendarID's org to a write, under calendar-total:
+// orgLimits applies the quotas of calendarID's org to a write, under the org's write lock:
 // max_bytes_per_user replaces a per-owner byte cap, and max_bytes gives a guard to check before
 // commit.
 func (c *calendarStore) orgLimits(ctx context.Context, tx *sql.Tx, calendarID string, lim OwnerLimits) (OwnerLimits, *orgGuard, error) {
@@ -76,7 +76,7 @@ FROM calendars c JOIN orgs o ON o.id = c.org_id WHERE c.id = ?`), calendarID).
 		return lim, nil, err
 	}
 	q := parseOrgQuotas(raw)
-	if q.MaxBytesPerUser != nil && lim.MaxBytes > 0 {
+	if q.MaxBytesPerUser != nil {
 		lim.MaxBytes = *q.MaxBytesPerUser
 	}
 	var pool *int64
@@ -105,11 +105,8 @@ FROM calendars c JOIN orgs o ON o.id = c.org_id WHERE c.id = ?`), calendarID).
 	return lim, guard, err
 }
 
-// senderByteLimit applies the sender's own org quota to the install's per-user limit.
+// senderByteLimit applies the sender's own org quota to the install's per-user limit (0: none).
 func (c *calendarStore) senderByteLimit(ctx context.Context, tx *sql.Tx, sender string, fallback int64) (int64, error) {
-	if fallback <= 0 {
-		return fallback, nil
-	}
 	var raw string
 	err := tx.QueryRowContext(ctx, c.q(`SELECT o.quotas_json FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=?`), sender).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {

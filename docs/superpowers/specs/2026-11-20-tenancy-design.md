@@ -898,7 +898,7 @@ home region with a finer slug; every org lives in one. KyCalendar's part of C1â€
   checks each credential type; `TestCellsDecideWhichOrgsServe` checks the mirror and the move.
 - **Object storage prefix.** The first multi-tenant start records the first of `KY_CELLS` as the
   install's storage cell (`tenancy_storage_cell`); later starts refuse a `KY_CELLS` without it.
-  Every object key is under `cells/<storage cell>/` (backup copies: `cells/<cell>/platform/backups/`),
+  Every object key is under `<KYCALENDAR_S3_PREFIX>/cells/<storage cell>/` (prefix default `kycalendar`; backup copies: `kycalendar/cells/<cell>/platform/backups/`),
   so deployments sharing a bucket never list or prune each other's keys, and adding or reordering
   cells never moves them.
 - **Not built:** the check of `KY_CELLS` against KyIdentity's region map for KyCalendar. KyCalendar
