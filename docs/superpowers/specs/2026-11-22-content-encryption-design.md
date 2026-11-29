@@ -5,7 +5,7 @@ Date: 2026-11-22. Status: proposed design, docs only. Build step CE1 follows thi
 and CE1b (`internal/skeleton`, the split and merge) is in #195. They change when this spec does.
 Nothing reads or writes the new formats yet.
 
-For the hosted product, the draft
+For the hosted product, the approved
 [client-side E2EE design](2026-11-29-calendar-client-e2ee-design.md) replaces the parts of this
 spec that need the server to unwrap keys, and keeps its formats, skeleton and part lists.
 

@@ -1,6 +1,7 @@
 # Client-side end-to-end encryption and shared calendar keys, KyCalendar design
 
-Date: 2026-11-29. **Status: draft for the owner's approval.** Docs only; nothing here is built.
+Date: 2026-11-29. **Status: approved by the owner, 29 Nov 2026.** A council review still comes before any build
+PR (Review status). Docs only; nothing here is built.
 
 This spec designs true client-side end-to-end encryption (E2EE) for KyCalendar: devices hold the
 keys and the server never decrypts. It also designs shared and group calendar keying (CE5). It
@@ -54,7 +55,7 @@ content.
 - **Native apps talk to a local bridge.** On a desktop, `kycalendar-bridge` serves CalDAV on
   loopback to Apple Calendar, Thunderbird, Outlook (through a CalDAV plug-in) and others, and
   syncs sealed objects with the server. On Android, an app syncs into the system calendar. iPhone
-  is an open question (Q7).
+  gets its own app, which is not a launch blocker (Q7).
 - **Producers that are not the user seal to public keys.** These are inbound invitations, booking
   pages, rooms, feeds and KyMessages room links. They seal to a calendar's or an account's public
   key, so they can write content but never read it. When the producer is a browser (the booking
@@ -147,8 +148,7 @@ content.
 
 - **A departing member's personal calendars** are readable only by their holders. Erasure deletes
   their wraps. Shared calendars pass to another holder, who already has their own wrap.
-- **Org admins get no key to members' content.** Q5 asks whether business plans need an opt-in
-  org recovery key.
+- **Org admins get no key to members' content.** There is no org recovery key at launch (Q5).
 - **`export-org`** exports skeletons, sealed parts, wraps and log proofs: an archive that each
   member opens on their own device with `kycalendar open-export` (at-rest Readers, now run on the
   client). The server can't produce a readable export, and the export says so instead of looking
@@ -383,7 +383,26 @@ tests pass.
 In hosted mode this design also changes the shape of H9 (P8), M2 (EE8), M3 (EE13) and M10 (EE3).
 Each still needs its own fix in any mode that keeps the at-rest path.
 
-## Open questions, with recommendations
+## Owner answers (29 Nov 2026)
+
+The owner approved this spec and answered every question below.
+
+| Q | Answer |
+|---|---|
+| Q1 | As recommended: attendee addresses stay readable. |
+| Q2 | Plain iMIP at launch, with the sender notice (EE10). |
+| Q3 | As recommended: feeds are fetched by the server, and disclosed. |
+| Q4 | As recommended: `admin-signed` is the business default. |
+| Q5 | As recommended: no org recovery key at launch. |
+| Q6 | As recommended: write-through, read-only offline. |
+| Q7 | The iOS app is not a launch blocker. Until it ships, the launch claim names the supported platforms and points iPhone users to the web app. |
+| Q8 | As recommended: single-tenant keeps at-rest mode. |
+| Q9 | As recommended: format v2. |
+| Q10 | As recommended: `cmd/kycalendar-bridge` in this repo. |
+| Q11 | As recommended: re-seal history off by default, offered per calendar. |
+| Q12 | As recommended: "private times" calendars after launch, if customers ask. |
+
+The questions and recommendations as put to the owner:
 
 1. **Metadata contract: do attendee addresses stay readable?** Recommend yes. Sealing them would
    move resource answers, replies and internal delivery onto clients, and the mail system sees the
@@ -408,7 +427,8 @@ Each still needs its own fix in any mode that keeps the at-rest path.
    background loopback server isn't allowed (unverified in detail). Recommend a KyCalendar iOS
    app with its own calendar UI that also mirrors into an EventKit calendar on the device, with
    background refresh as iOS allows. Until it ships, the launch claim names the supported
-   platforms and points iPhone users to the web app. Owner: is the iOS app a launch blocker?
+   platforms and points iPhone users to the web app. The owner asked: is the iOS app a launch
+   blocker? (Answer: no.)
 8. **Does single-tenant keep at-rest mode?** Recommend yes, named "encryption at rest" in its own
    docs, with E2EE also available. Hosted is E2EE only (EE1).
 9. **Format v2 or extend v1?** Recommend v2 (EE4). Org binding and signed wraps change AADs, and
@@ -423,5 +443,5 @@ Each still needs its own fix in any mode that keeps the at-rest path.
 
 ## Review status
 
-The council reviews this spec before any build PR. Every Critical and High finding of that review
+The owner approved this spec on 29 Nov 2026. The council still reviews it before any build PR. Every Critical and High finding of that review
 needs a fix in the spec, or the owner's written acceptance.
