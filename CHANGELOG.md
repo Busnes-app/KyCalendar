@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- PostgreSQL: event writes in one organisation no longer wait on writes in another. Each
+  organisation has its own write lock; a single-tenant install keeps its one lock, as before.
+  Migration 46 turns `calendar_usage` into a view summing the organisations' usage, so
+  `SELECT bytes FROM calendar_usage` still reports the instance total. Multi-tenant mode refuses
+  `KY_CALENDAR_MAX_BYTES_TOTAL` (organisation quotas bound it). The encryption sweep now takes a
+  calendar's lock before its events, in the same order as a save.
 - The bundled `postgres` service is now PostgreSQL 18, pinned by digest. An install that ran 17
   moves its data on the next `docker compose up` by dump and restore, keeping the 17 volume for
   rollback; it needs about twice the data's size free ([PostgreSQL 17 to 18](docs/RUNNING.md#postgresql-17-to-18)).

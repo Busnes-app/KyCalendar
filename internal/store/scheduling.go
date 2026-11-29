@@ -74,7 +74,7 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 	var inviteBytes, adding int64
 	var fresh []*OutboxMessage
 	seen, invitees := map[string]bool{}, map[string]bool{}
-	// calendar-total serializes every producer. Resolve dedupe and reserve quotas before
+	// The senders' org write locks serialize their producers. Resolve dedupe and reserve quotas before
 	// inserting bodies: a refused large fan-out must not allocate its bytes in SQL/WAL.
 	for _, m := range rows {
 		if seen[m.DedupeKey] {

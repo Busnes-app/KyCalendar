@@ -38,7 +38,7 @@ var storageRefreshWaits = []time.Duration{
 
 // RetryStorageRefresh runs fn and, if it fails with ErrStorageGrantRefreshing, retries with
 // bounded backoff while respecting ctx. Callers must invoke it outside any DB transaction so
-// ApplyStorageGrant can acquire calendar-total and commit between attempts.
+// ApplyStorageGrant can acquire the org's write lock and commit between attempts.
 func RetryStorageRefresh(ctx context.Context, fn func() error) error {
 	err := fn()
 	for _, wait := range storageRefreshWaits {
@@ -68,7 +68,7 @@ const storageCustomer = `id = ? AND id <> '` + string(DefaultOrg) + `'
 AND id <> COALESCE((SELECT value FROM server_settings WHERE key = 'tenancy_staff_org'), '')
 AND COALESCE((SELECT value FROM server_settings WHERE key = 'tenancy_mode'), '') <> 'single'`
 
-// BeginStorageReport snapshots orgUsed and allocates a sequence under calendar-total.
+// BeginStorageReport snapshots orgUsed and allocates a sequence under the org's write lock.
 // While the request is ambiguous, writes may not exceed its snapshot: otherwise the
 // report could release an old reservation while unreported writes still spent it.
 // No SQL lock is held across a network request. Retries return the exact frozen report.
@@ -76,7 +76,7 @@ func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64
 	if want < 0 || want > maxStorageReportBytes {
 		return StorageReport{}, ErrStorageGrant
 	}
-	tx, err := s.lockedTx(ctx, "calendar-total")
+	tx, err := s.lockedTx(ctx, orgLockKey(org))
 	if err != nil {
 		return StorageReport{}, err
 	}
@@ -130,7 +130,7 @@ func (s *SQLStore) ApplyStorageGrant(ctx context.Context, org OrgID, seq, ceilin
 	if seq <= 0 || ceiling < 0 || ttl <= 0 || ttl > StorageGrantTTL {
 		return ErrStorageGrant
 	}
-	tx, err := s.lockedTx(ctx, "calendar-total")
+	tx, err := s.lockedTx(ctx, orgLockKey(org))
 	if err != nil {
 		return err
 	}
@@ -163,7 +163,7 @@ func (s *SQLStore) StaleStorageReport(ctx context.Context, org OrgID, seq, remot
 	if seq <= 0 || remoteSeq < seq {
 		return ErrStorageGrant
 	}
-	tx, err := s.lockedTx(ctx, "calendar-total")
+	tx, err := s.lockedTx(ctx, orgLockKey(org))
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (s *SQLStore) AdvanceStorageSequence(ctx context.Context, org OrgID, past i
 	if past < 0 || past == math.MaxInt64 {
 		return ErrStorageSequence
 	}
-	tx, err := s.lockedTx(ctx, "calendar-total")
+	tx, err := s.lockedTx(ctx, orgLockKey(org))
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func (s *SQLStore) ForgetStorageGrant(ctx context.Context, org OrgID, seq int64)
 	if seq <= 0 {
 		return ErrStorageGrant
 	}
-	tx, err := s.lockedTx(ctx, "calendar-total")
+	tx, err := s.lockedTx(ctx, orgLockKey(org))
 	if err != nil {
 		return err
 	}

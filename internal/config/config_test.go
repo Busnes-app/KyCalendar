@@ -526,6 +526,9 @@ func TestMultiTenantStartupRequirements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg.Calendar.MaxBytesTotal != 0 {
+		t.Fatalf("multi-tenant install-wide cap %d, want none", cfg.Calendar.MaxBytesTotal)
+	}
 	if !cfg.Tenancy.Multi || cfg.Tenancy.StaffOrg != "org-staff" || fmt.Sprint(cfg.Tenancy.Cells) != "[us-east-2 us-east-3]" || len(files) != 0 {
 		t.Fatalf("tenancy %+v, %d files in KY_DATA_DIR", cfg.Tenancy, len(files))
 	}
@@ -543,6 +546,7 @@ func TestMultiTenantStartupRequirements(t *testing.T) {
 		"a cell twice":           {"KY_CELLS", "us-east-2,us-east-2", "KY_CELLS"},
 		"33 cells":               {"KY_CELLS", cells(33), "KY_CELLS"},
 		"another mode":           {"KYCALENDAR_TENANCY", "Multi", "KYCALENDAR_TENANCY"},
+		"an install-wide cap":    {"KY_CALENDAR_MAX_BYTES_TOTAL", "41943040", "KY_CALENDAR_MAX_BYTES_TOTAL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := multiEnv(t)

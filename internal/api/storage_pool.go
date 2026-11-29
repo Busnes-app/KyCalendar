@@ -12,7 +12,7 @@ import (
 
 // SyncStoragePool is called by the elected org worker after a successful mirror poll.
 // Each bounded batch is snapshotted durably before HTTP, so takeover retries exact bytes.
-// No network call holds calendar-total. The mirror job and early-refresh job share the
+// No network call holds an org's write lock. The mirror job and early-refresh job share the
 // same persisted snapshots and idempotent result handling.
 func (s *Server) SyncStoragePool(ctx context.Context) {
 	if err := s.syncStoragePool(ctx); err != nil {
