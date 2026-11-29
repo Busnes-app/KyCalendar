@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- CalDAV: a burst of valid requests from one address (an office behind one NAT) is no longer
+  refused or locked out: a request that finds the limit full of requests still in flight waits briefly
+  for them, and a refused attempt no longer leaves a count behind. Request XML is
+  capped (128 KiB, 32 levels, 4096 elements, 200 resources per multiget), and an answer too large
+  to buffer is refused whole with 507 instead of being cut off.
+- `export-org` refuses a calendar holding encrypted content instead of exporting unreadable
+  skeletons. An export-only sign-in can unlock encrypted calendars for its download, and the
+  download is no longer cut off at the 14-second request deadline.
+- Group-calendar access lists and removals answer only within the caller's own organisation,
+  administrators included.
 - PostgreSQL: event writes in one organisation no longer wait on writes in another. Each
   organisation has its own write lock; a single-tenant install keeps its one lock, as before.
   Migration 46 turns `calendar_usage` into a view summing the organisations' usage, so

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -84,6 +85,7 @@ var longRoutes = map[string]string{
 	"POST /api/backup/export-capsule":  "depositWriteBudget (16 min): snapshot, seal and download a capsule",
 	"POST /api/backup/pair-remote":     "pairWriteBudget (1 min): the KyRecovery claim (30 s client) and the pin",
 	"POST /api/calendars/{id}/import":  "importWriteBudget (5 min): a CSV written one event at a time",
+	"GET /api/export":                  "exportWriteBudget (10 min): every calendar of the member, streamed as a zip",
 	"POST /api/subscriptions":          "feedWriteBudget (2 min): the first fetch of a published calendar",
 	"PATCH /api/subscriptions/{id}":    "feedWriteBudget (2 min): a fetch of the changed link",
 	"POST /api/calendars/{id}/refresh": "feedWriteBudget (2 min): a fetch on demand",
@@ -125,6 +127,13 @@ func (s *Server) withDeadline(next http.Handler, d time.Duration) http.Handler {
 		case <-done:
 			tw.mu.Lock()
 			defer tw.mu.Unlock()
+			if tw.overflow {
+				s.securityHeaders(w.Header())
+				w.Header().Set("Cache-Control", "no-store")
+				s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"code": "response_too_large",
+					"error": "The answer is too large to send at once. Ask for fewer items."})
+				return
+			}
 			if !tw.wroteHeader {
 				tw.code, tw.sent = http.StatusOK, tw.h.Clone()
 			}
@@ -149,11 +158,17 @@ type deadlineWriter struct {
 	mu sync.Mutex
 	h  http.Header
 	// sent is h as it stood at WriteHeader: as with net/http, later changes are not sent.
-	sent                  http.Header
-	buf                   bytes.Buffer
-	code                  int
-	wroteHeader, timedOut bool
+	sent                            http.Header
+	buf                             bytes.Buffer
+	code                            int
+	wroteHeader, timedOut, overflow bool
 }
+
+// maxBufferedResponse caps what one deadline-bound handler may buffer (H8): past it the
+// handler's writes fail and the client gets a 507, never a cut-off body.
+var maxBufferedResponse = 32 << 20
+
+var errResponseTooLarge = errors.New("api: response over the buffered limit")
 
 func (tw *deadlineWriter) Header() http.Header { return tw.h }
 
@@ -165,6 +180,11 @@ func (tw *deadlineWriter) Write(p []byte) (int, error) {
 	}
 	if !tw.wroteHeader {
 		tw.wroteHeader, tw.code, tw.sent = true, http.StatusOK, tw.h.Clone()
+	}
+	if tw.overflow || tw.buf.Len()+len(p) > maxBufferedResponse {
+		tw.overflow = true
+		tw.buf.Reset()
+		return 0, errResponseTooLarge
 	}
 	return tw.buf.Write(p)
 }

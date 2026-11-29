@@ -78,20 +78,25 @@ func (c *coordinationStore) TakeAttempt(ctx context.Context, key string, limit i
 		return 0, 0, false, errors.New("store: invalid security window")
 	}
 	now := c.nowMillis()
-	// hits stops at limit+1: a full window stays full without growing.
+	// A full window is not touched: a refused attempt takes nothing, so it has nothing to hand
+	// back, and releases of the admitted ones bring the window back to zero (H7).
 	q := `INSERT INTO security_windows (key, hits, expires_at) VALUES (?, 1, ` + now + ` + ?)
 ON CONFLICT (key) DO UPDATE SET
-hits = CASE WHEN security_windows.expires_at <= ` + now + ` THEN 1
-            WHEN security_windows.hits <= ? THEN security_windows.hits + 1 ELSE security_windows.hits END,
+hits = CASE WHEN security_windows.expires_at <= ` + now + ` THEN 1 ELSE security_windows.hits + 1 END,
 expires_at = CASE WHEN security_windows.expires_at <= ` + now + ` THEN ` + now + ` + ? ELSE security_windows.expires_at END
-RETURNING hits, expires_at, expires_at - ` + now
-	var hits, gen, left int64
+WHERE security_windows.expires_at <= ` + now + ` OR security_windows.hits < ?
+RETURNING expires_at, expires_at - ` + now
+	var gen, left int64
 	ms := window.Milliseconds()
-	err := c.store.db.QueryRowContext(ctx, c.store.rebind(q), key, ms, limit, ms).Scan(&hits, &gen, &left)
+	err := c.store.db.QueryRowContext(ctx, c.store.rebind(q), key, ms, ms, limit).Scan(&gen, &left)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, wait, err := c.AttemptHits(ctx, key)
+		return 0, wait, false, err
+	}
 	if err != nil {
 		return 0, 0, false, err
 	}
-	return gen, time.Duration(left) * time.Millisecond, hits <= int64(limit), nil
+	return gen, time.Duration(left) * time.Millisecond, true, nil
 }
 
 func (c *coordinationStore) ReleaseAttempt(ctx context.Context, key string, gen int64) error {

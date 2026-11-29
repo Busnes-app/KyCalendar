@@ -399,6 +399,9 @@ func TestOfficeBudgetBoundsDAVFailureKeys(t *testing.T) {
 	if len(keys) > api.OfficeBudgetForTest+1 {
 		t.Fatalf("%d failure keys, want at most the budget plus the shared per-IP key", len(keys))
 	}
+	if confirmed := api.DAVConfirmKeysForTest(srv); len(confirmed) > len(keys) {
+		t.Fatalf("%d confirmation windows for %d failure keys", len(confirmed), len(keys))
+	}
 	for _, k := range keys {
 		if strings.Contains(k, "junk") {
 			t.Fatalf("key %q carries the caller's name", k)

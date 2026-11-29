@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/apppass"
@@ -67,8 +68,27 @@ type davFailures struct {
 }
 
 type davFailure struct {
-	count int
-	since time.Time
+	count     int
+	confirmed int // of count, the reservations whose check failed: they are never handed back
+	since     time.Time
+}
+
+// confirm marks one of key's reservations as a failure its check confirmed.
+func (f *davFailures) confirm(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if e, ok := f.seen[key]; ok && e.confirmed < e.count {
+		e.confirmed++
+		f.seen[key] = e
+	}
+}
+
+// mayFree reports whether key holds reservations still in flight, which may be handed back.
+func (f *davFailures) mayFree(key string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.seen[key]
+	return ok && e.confirmed < e.count
 }
 
 func (f *davFailures) blocked(key string, limit int, now time.Time) (bool, time.Duration) {
@@ -138,6 +158,17 @@ func (f *davFailures) release(key string) {
 	}
 }
 
+// A request that finds its failure key full waits for reservations in flight only while the
+// key's confirmed failures are under the limit, at most davReserveTries times with backoff from
+// davReservePoll, and only while fewer than davMaxWaiters requests of this process wait.
+const (
+	davReserveTries = 6
+	davReservePoll  = 25 * time.Millisecond
+	davMaxWaiters   = 64
+)
+
+var davWaiters atomic.Int32
+
 // davOfficeBudget names the office budget for the per-IP failure key DAV and /mcp share.
 const davOfficeBudget = "dav-fail"
 
@@ -146,25 +177,75 @@ const davOfficeBudget = "dav-fail"
 // prefix+<address>|<hash of name> instead, so one stale device locks out only its own account
 // or token; name is caller-chosen, so the key holds a fixed-size hash, never the name, and the
 // office budget bounds how many such keys one office can mint. It answers 429 itself when the
-// key is full. The returned release hands the reservation (and the office budget) back.
-func (s *Server) reserveDAVFailure(w http.ResponseWriter, r *http.Request, prefix, name string, now time.Time) (release func(), ok bool) {
+// key is full. The returned release hands the reservation (and the office budget) back; fail
+// records the reservation as a confirmed failure, which keeps it counted.
+func (s *Server) reserveDAVFailure(w http.ResponseWriter, r *http.Request, prefix, name string, now time.Time) (release, fail func(), ok bool) {
 	key := prefix + s.limitIP(r)
 	refundOffice, office := s.officeExempt(r, davOfficeBudget)
 	if office {
 		key += "|" + crypto.SHA256Hex([]byte(strings.ToLower(name)))[:32]
 	}
 	releaseKey, ok, wait, err := s.davReserve(r.Context(), key, davFailsPerIP, now)
+	// A full key may be full of requests still in flight, each of which hands its reservation
+	// back when its secret is right: a burst of valid syncs behind one address waits for them,
+	// briefly, instead of being refused (H7). A key whose confirmed failures fill it never frees
+	// up, so it answers 429 at once, and the wait is bounded per request and per process.
+	if err == nil && !ok && s.davMayFree(r.Context(), key, now) {
+		if davWaiters.Add(1) <= davMaxWaiters {
+			pause := davReservePoll
+			for try := 0; try < davReserveTries && err == nil && !ok; try++ {
+				select {
+				case <-r.Context().Done():
+					err = r.Context().Err()
+				case <-time.After(pause):
+					releaseKey, ok, wait, err = s.davReserve(r.Context(), key, davFailsPerIP, time.Now())
+				}
+				pause *= 2
+			}
+		}
+		davWaiters.Add(-1)
+	}
 	if err != nil || !ok {
 		refundOffice()
 		if err != nil {
 			davUnavailable(w, err)
-			return nil, false
+			return nil, nil, false
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		http.Error(w, "Too many failed attempts", http.StatusTooManyRequests)
-		return nil, false
+		return nil, nil, false
 	}
-	return func() { releaseKey(); refundOffice() }, true
+	return func() { releaseKey(); refundOffice() }, func() { s.davConfirm(r.Context(), key, now) }, true
+}
+
+// davConfirm records that a reservation on key was a failure its check confirmed: in the entry
+// itself in one process, in a companion window (davConfirmPrefix+key, one per failure key, so
+// the office budget bounds them too) on PostgreSQL.
+func (s *Server) davConfirm(ctx context.Context, key string, now time.Time) {
+	if s.shared == nil {
+		s.davFails.confirm(key)
+		return
+	}
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowTimeout)
+	defer cancel()
+	if _, _, _, err := s.shared.TakeAttempt(c, davConfirmPrefix+key, davFailsPerIP, davFailWindow); err != nil {
+		log.Printf("[SECURITY] DAV failure confirmation not recorded: %v", err)
+	}
+}
+
+const davConfirmPrefix = "dav-confirmed:"
+
+// davMayFree reports whether a full key holds fewer confirmed failures than its limit, so
+// reservations in flight may still free it. A window the database cannot answer is no reason to
+// wait.
+func (s *Server) davMayFree(ctx context.Context, key string, now time.Time) bool {
+	if s.shared == nil {
+		return s.davFails.mayFree(key)
+	}
+	c, cancel := windowContext(ctx)
+	defer cancel()
+	hits, _, err := s.shared.AttemptHits(c, davConfirmPrefix+key)
+	return err == nil && hits < davFailsPerIP
 }
 
 // davUnavailable answers a credential check the database could not make: 503, never 401, so
@@ -214,7 +295,7 @@ func (s *Server) withDAVAuth(next http.Handler) http.Handler {
 			return
 		}
 		now := time.Now()
-		release, reserved := s.reserveDAVFailure(w, r, "ip:", username, now)
+		release, fail, reserved := s.reserveDAVFailure(w, r, "ip:", username, now)
 		if !reserved {
 			return
 		}
@@ -236,11 +317,14 @@ func (s *Server) withDAVAuth(next http.Handler) http.Handler {
 			if limited, err := s.davLimited(w, r, "user:"+user.ID, davFailsPerUser, now); limited {
 				if secretOK || err != nil { // the right secret is no guess; a wrong one stays counted
 					release()
+				} else {
+					fail()
 				}
 				return
 			}
 		}
 		if user == nil || !secretOK || user.Status != "active" {
+			fail()
 			if user != nil && !secretOK {
 				s.davFail(r.Context(), "user:"+user.ID, davFailsPerUser, now)
 			}
