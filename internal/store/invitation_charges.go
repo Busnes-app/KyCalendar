@@ -45,7 +45,7 @@ func (c *calendarStore) ownerUsage(ctx context.Context, tx *sql.Tx, kind, id, ex
 	return n, used, nil
 }
 
-// invitationCharge runs after planning, under calendar-total. Client edits inherit the stored
+// invitationCharge runs after planning, under the org write locks. Client edits inherit the stored
 // sponsorship; only delivery of a pending REQUEST can establish it. Any answer transfers the
 // whole copy once, including an answer to one occurrence. Erasing an answer cannot charge back.
 func (c *calendarStore) invitationCharge(ctx context.Context, tx *sql.Tx, o *CalendarObject, exists bool) error {

@@ -31,7 +31,7 @@ func TestMultiTenantRunAgainstVersionedS3(t *testing.T) {
 	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(u))
 	t.Cleanup(proxy.Close)
 	t.Cleanup(backup.SetObjectHTTPForTest(proxy.Client()))
-	objects := config.ObjectStorageConfig{Endpoint: proxy.URL, Bucket: os.Getenv("KY_TEST_S3_BUCKET"), AccessKey: os.Getenv("KY_TEST_S3_ACCESS_KEY"), SecretKey: os.Getenv("KY_TEST_S3_SECRET_KEY")}
+	objects := config.ObjectStorageConfig{Endpoint: proxy.URL, Bucket: os.Getenv("KY_TEST_S3_BUCKET"), AccessKey: os.Getenv("KY_TEST_S3_ACCESS_KEY"), SecretKey: os.Getenv("KY_TEST_S3_SECRET_KEY"), Prefix: "kycalendar"}
 	c := objects.S3()
 	c.HTTP = proxy.Client()
 	client, err := s3.New(c)
@@ -39,7 +39,7 @@ func TestMultiTenantRunAgainstVersionedS3(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	t.Cleanup(func() { _ = client.DeletePrefix(context.Background(), backup.ObjectPrefix(testCell)) })
+	t.Cleanup(func() { _ = client.DeletePrefix(context.Background(), backup.ObjectPrefix("kycalendar", testCell)) })
 	cfg, st, rc := multiInstance(t, objects)
 	before := tree(t, cfg.Database.DataDir)
 	var keys []string
@@ -50,7 +50,7 @@ func TestMultiTenantRunAgainstVersionedS3(t *testing.T) {
 		}
 		keys = append(keys, res.LocalPath)
 	}
-	page, err := client.ListObjectVersions(ctx, backup.ObjectPrefix(testCell), s3.VersionCursor{})
+	page, err := client.ListObjectVersions(ctx, backup.ObjectPrefix("kycalendar", testCell), s3.VersionCursor{})
 	if err != nil {
 		t.Fatal(err)
 	}

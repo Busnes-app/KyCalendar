@@ -623,6 +623,37 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// CE3: a message planned from a sealed object's skeleton carries the writer's content patch,
 	// so a recipient's copy keeps its content (NULL: the body is the sender's whole content).
 	{Version: 45, Name: "outbox_worker_patch", SQLite: `ALTER TABLE scheduling_outbox ADD COLUMN worker_patch TEXT;`, Postgres: `ALTER TABLE scheduling_outbox ADD COLUMN worker_patch TEXT;`},
+	// KyCalendar C1: the install total is the sum of the orgs' totals, so no write in one org
+	// waits on a row every org's writes lock until commit.
+	{Version: 46, Name: "calendar_usage_view", SQLite: calendarUsageView(false), Postgres: calendarUsageView(true)},
+}
+
+// calendarUsageView replaces migration 12's one-row table with a view summing org_usage, which
+// the same triggers keep with the same bytes per object (migrations 37 and 43). Readers keep
+// `SELECT bytes FROM calendar_usage WHERE id = 1`. PostgreSQL also skips the org row's update
+// for a write that changes no bytes.
+func calendarUsageView(postgres bool) string {
+	view := `DROP TABLE calendar_usage;
+CREATE VIEW calendar_usage AS SELECT 1 AS id, CAST(COALESCE(SUM(bytes), 0) AS BIGINT) AS bytes FROM org_usage;`
+	if !postgres {
+		return `DROP TRIGGER calendar_usage_insert;
+DROP TRIGGER calendar_usage_update;
+DROP TRIGGER calendar_usage_delete;
+` + view
+	}
+	n, o := ObjectBytes("NEW"), ObjectBytes("OLD")
+	return `DROP TRIGGER calendar_usage_track ON calendar_objects;
+DROP FUNCTION calendar_usage_track();
+` + view + `
+CREATE OR REPLACE FUNCTION org_usage_track() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN UPDATE org_usage SET bytes = bytes + ` + n + ` WHERE org_id = NEW.org_id;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF ` + n + ` <> ` + o + ` THEN UPDATE org_usage SET bytes = bytes + ` + n + ` - ` + o + ` WHERE org_id = NEW.org_id; END IF;
+    ELSE UPDATE org_usage SET bytes = bytes - ` + o + ` WHERE org_id = OLD.org_id;
+    END IF;
+    RETURN NULL;
+END $$;`
 }
 
 // storagePool is the product-side shared state of KyIdentity's reserved-byte grant.

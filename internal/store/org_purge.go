@@ -10,8 +10,8 @@ import (
 )
 
 // purgeBatchRows and purgeBatchBytes bound one object batch of a purge. Each batch holds
-// calendar-total, the lock every object write in every org takes, so other orgs wait at most
-// one batch (tenancy spec D12).
+// the org's write lock, so the org's own writers wait at most one batch (tenancy spec D12);
+// other orgs never wait.
 var purgeBatchRows, purgeBatchBytes = 500, int64(4 << 20)
 
 // ErrNotPurgeable refuses a purge of an org that is not deleted, or of the staff or default org.
@@ -113,7 +113,7 @@ func (s *SQLStore) purgeOrg(ctx context.Context, org OrgID) error {
 // purgeObjectBatch deletes up to purgeBatchRows of org's objects, stopping past purgeBatchBytes;
 // the usage triggers follow in the same transaction.
 func (s *SQLStore) purgeObjectBatch(ctx context.Context, org OrgID) (int, error) {
-	tx, err := s.lockedTx(ctx, "calendar-total")
+	tx, err := s.lockedTx(ctx, orgLockKey(org))
 	if err != nil {
 		return 0, err
 	}

@@ -23,7 +23,7 @@ var tableClass = map[string]string{
 	"orgs": "p", "org_usage": "o",
 	"users": "o", "sessions": "d", "mfa_challenges": "d", "device_pairings": "o",
 	"groups": "o", "group_members": "o", "audit_records": "o", "server_settings": "p",
-	"calendars": "o", "calendar_meta": "p", "calendar_objects": "o", "calendar_usage": "p", "calendar_changes": "d",
+	"calendars": "o", "calendar_meta": "p", "calendar_objects": "o", "calendar_changes": "d",
 	"calendar_grants": "o", "calendar_subscriptions": "d",
 	"app_passwords": "d", "mcp_events": "d",
 	"scheduling_outbox": "o", "invitation_byte_budget": "o", "cancellation_reservations": "d",

@@ -17,7 +17,7 @@ import (
 // Conservatively include every notice for the same trusted sender/UID: recipient address or
 // grant changes must not create unreserved growth. Actual delivery still checks stable recipient,
 // organizer, recurrence and sequence bindings. Legacy and paid content never enter this set.
-// ponytail: scan the quota-bounded copy set under calendar-total; index/cache only if measured.
+// ponytail: scan the quota-bounded copy set under the org write lock; index/cache only if measured.
 func (c *calendarStore) cancellationGrowth(ctx context.Context, tx *sql.Tx, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
 	return c.cancellationGrowthOf(ctx, tx, "", excludeCalendar, excludeName, extra)
 }
@@ -282,7 +282,7 @@ func (c *calendarStore) checkCancellationGrowth(ctx context.Context, tx *sql.Tx,
 		adding[m.SenderID] += n
 		totalAdding += n
 	}
-	if lim.MaxBytes > 0 {
+	{
 		checked := map[string]bool{}
 		for _, sender := range senders {
 			if checked[sender] {
@@ -292,6 +292,9 @@ func (c *calendarStore) checkCancellationGrowth(ctx context.Context, tx *sql.Tx,
 			maxBytes, err := c.senderByteLimit(ctx, tx, sender, lim.MaxBytes)
 			if err != nil {
 				return err
+			}
+			if maxBytes <= 0 {
+				continue
 			}
 			_, used, err := c.ownerUsage(ctx, tx, "user", sender, "", "")
 			if err != nil {

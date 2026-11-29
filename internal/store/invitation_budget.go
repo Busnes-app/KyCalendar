@@ -25,7 +25,7 @@ func (e InviteLimitError) Error() string {
 
 // admitInvitees counts n new invitees in sender's window, a security_windows row on database
 // time, in the write's own transaction: every replica counts against one limit, a write that
-// fails spends nothing, and no second connection is taken while calendar-total is held.
+// fails spends nothing, and no second connection is taken while the org write lock is held.
 func (c *calendarStore) admitInvitees(ctx context.Context, tx *sql.Tx, sender string, n int) error {
 	if n == 0 {
 		return nil
@@ -58,7 +58,7 @@ func (e InviteByteLimitError) Error() string {
 	return fmt.Sprintf("You have reached the %d MiB hourly invitation byte budget. You can send invitations again at %s UTC.", InviteBytesLimit>>20, e.Until.UTC().Format("15:04"))
 }
 
-// Admission commits with the queue under calendar-total. Failed saves spend no bytes, and
+// Admission commits with the queue under the sender's org write lock. Failed saves spend no bytes, and
 // deduplicated rows are not billed twice.
 func (c *calendarStore) admitInviteBytes(ctx context.Context, tx *sql.Tx, sender string, adding int64, now time.Time) error {
 	if adding == 0 {
