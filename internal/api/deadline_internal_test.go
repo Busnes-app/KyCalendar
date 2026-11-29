@@ -50,6 +50,39 @@ func TestStalledHandlerAnswersAtTheDeadline(t *testing.T) {
 	}
 }
 
+// A deadline-bound answer past maxBufferedResponse is refused whole with a 507, never sent
+// cut off, and the buffer stops growing (H8).
+func TestOversizedAnswerIsRefusedWhole(t *testing.T) {
+	s, _ := davInternalServer(t)
+	old := maxBufferedResponse
+	maxBufferedResponse = 1 << 10
+	defer func() { maxBufferedResponse = old }()
+	var writeErr error
+	s.mux.HandleFunc("GET /test/big", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusMultiStatus)
+		for range 4 {
+			if _, err := w.Write(make([]byte, 600)); err != nil {
+				writeErr = err
+				return
+			}
+		}
+	})
+	s.mux.HandleFunc("GET /test/small", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(make([]byte, 1<<10))
+	})
+	h := s.withDeadline(http.HandlerFunc(s.serve), requestDeadline)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/test/big", nil))
+	if w.Code != http.StatusInsufficientStorage || writeErr == nil || w.Body.Len() > 512 {
+		t.Fatalf("oversized answer: %d, write error %v, %d bytes", w.Code, writeErr, w.Body.Len())
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/test/small", nil))
+	if w.Code != http.StatusOK || w.Body.Len() != 1<<10 {
+		t.Fatalf("answer at the limit: %d, %d bytes", w.Code, w.Body.Len())
+	}
+}
+
 // A shared-window statement takes the request's own deadline where it has one, and
 // windowTimeout only without one (code review round 2, F1).
 func TestWindowStatementsUseTheRequestDeadline(t *testing.T) {

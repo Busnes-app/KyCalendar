@@ -134,6 +134,14 @@ func DAVFailKeysForTest(s *Server) []string {
 	return keys
 }
 
+// DAVConfirmKeysForTest lists the PostgreSQL companion windows of confirmed DAV failures.
+func DAVConfirmKeysForTest(s *Server) []string {
+	if s.shared == nil {
+		return nil
+	}
+	return sharedKeysForTest(s, davConfirmPrefix)
+}
+
 // OfficeBudgetForTest is what allowlisted networks share per per-IP limit each minute.
 const OfficeBudgetForTest = officeBudget
 

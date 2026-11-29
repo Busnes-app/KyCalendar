@@ -85,7 +85,11 @@ func (c *calendarStore) GetSubscription(ctx context.Context, calendarID string) 
 }
 
 func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, limit int) ([]*Subscription, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.orgServes("c.org_id")+` ORDER BY s.next_check_at LIMIT ?`), now.UTC(), limit)
+	order := `s.next_check_at`
+	if len(c.store.cells) > 0 {
+		order = `ROW_NUMBER() OVER (PARTITION BY c.org_id ORDER BY s.next_check_at, s.calendar_id), s.next_check_at, s.calendar_id`
+	}
+	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.orgServes("c.org_id")+` ORDER BY `+order+` LIMIT ?`), now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}

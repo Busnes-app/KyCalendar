@@ -186,7 +186,9 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) grantableCalendar(w http.ResponseWriter, r *http.Request) *store.Calendar {
 	user := sessionUser(r.Context())
 	c, err := s.store.Calendars().GetCalendarByID(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) || (err == nil && c.OwnerKind != "group") {
+	// Another org's calendar answers as a missing one, administrators included: staff reach
+	// customer data only through audited ?org= reads (H12).
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (c.OwnerKind != "group" || c.OrgID != store.OrgOf(user))) {
 		s.writeError(w, http.StatusNotFound, "No such group calendar")
 		return nil
 	}

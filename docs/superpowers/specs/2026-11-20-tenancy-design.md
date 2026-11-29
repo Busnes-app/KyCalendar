@@ -749,7 +749,9 @@ KyCalendar (below). v1 also adds an operator command,
 manifest of IDs. Staff run it on the account holder's request, like T open question 9 (c). See open
 question 1. Once content encryption lands (its CE6), the export of an encrypted account holds
 skeletons and sealed content, which each member opens offline with their recovery code
-(`kycalendar open-export`).
+(`kycalendar open-export`). Until that archive exists, `export-org` refuses (non-zero exit, the
+calendar named) any calendar holding sealed content, rather than write its skeletons as the
+export (H9, `TestExportOrgRefusesSealedContent`).
 
 **Export-only sign-in.** While an org is `deletion_scheduled`, KyIdentity signs in the people
 allowed to export with tokens that carry `"export_only": true`. KyCalendar enforces the claim from
@@ -760,8 +762,11 @@ the token, whatever the mirror says:
   existing account of that org. It never creates an account or grants a role. A mirror still
   saying `active` refuses it, so such a token never opens an ordinary session.
 - It opens an export-only session (`sessions.export_only`, migration 39) for at most an hour. That
-  session reaches `GET /api/export`, `GET /api/auth/me` (which reports `exportOnly`) and
-  `POST /api/auth/logout`. Every other route answers `403 export_only`. The session ends when the
+  session reaches `GET /api/export`, `GET /api/auth/me` (which reports `exportOnly`),
+  `POST /api/auth/logout`, and `GET /api/encryption` and `POST /api/encryption/unlock`, so a member
+  with sealed calendars can unlock them for the export (H9). Every other route answers
+  `403 export_only`. The export streams outside the 14-second request deadline, for up to 10
+  minutes. The session ends when the
   org leaves `deletion_scheduled`.
 - The sign-in lands on `GET /api/export`: a zip of the caller's own calendars, one `.ics` each,
   with every object that cannot be merged copied as stored beside it, and `manifest.json`. It is

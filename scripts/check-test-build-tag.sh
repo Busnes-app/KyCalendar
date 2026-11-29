@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# The suite end-to-end build tag opens multi-tenant startup, so it may appear only in the gate
-# files, e2e/, docs and these checks, and no release path may pass build tags at all
+# The suite end-to-end build tag (kye2e) and the private hosted build tag (kyhosted) open
+# multi-tenant startup, so they may appear only in the gate files, e2e/, docs and these checks,
+# and no release path may pass build tags at all
 # (docs/superpowers/specs/2026-11-24-multi-tenant-e2e-design.md, Mechanism).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 tag=kye2e
 fail=0
 
-stray=$(git grep -l -i "$tag" -- . \
+stray=$(git grep -l -i -e "$tag" -e kyhosted -- . \
   ':!internal/config/gate_release.go' ':!internal/config/gate_kye2e.go' ':!internal/config/gate_kye2e_test.go' \
+  ':!internal/config/gate_hosted.go' ':!internal/config/gate_hosted_test.go' ':!cmd/server/gate_hosted_test.go' \
   ':!e2e/' ':!*.md' ':!scripts/check-test-build-tag.sh' ':!scripts/check-release-image.sh' || true)
 if [ -n "$stray" ]; then
-  echo "::error::the $tag build tag appears outside the gate files and e2e/:" >&2
+  echo "::error::the $tag or kyhosted build tag appears outside the gate files and e2e/:" >&2
   echo "$stray" >&2
   fail=1
 fi
@@ -26,16 +28,27 @@ if found=$(grep -n -H -E -- '(^|[^[:alnum:]_])-{1,2}tags([=[:space:]"]|$)|GOFLAG
   fail=1
 fi
 
-# Both gate files exist and say what they must.
-{ grep -qx '//go:build !kye2e' internal/config/gate_release.go && grep -qx 'const multiTenantBuild = false' internal/config/gate_release.go; } ||
-  { echo "::error::internal/config/gate_release.go must be //go:build !$tag with multiTenantBuild = false" >&2; fail=1; }
-grep -qx '//go:build kye2e' internal/config/gate_kye2e.go ||
-  { echo "::error::internal/config/gate_kye2e.go must be //go:build $tag" >&2; fail=1; }
+# The three gate files exist and say what they must.
+gate() { # file build-line multiTenantBuild hostedBuild
+  { grep -qx "//go:build $2" "$1" && grep -qx "const multiTenantBuild = $3" "$1" && grep -qx "const hostedBuild = $4" "$1"; } ||
+    { echo "::error::$1 must be //go:build $2 with multiTenantBuild = $3, hostedBuild = $4" >&2; fail=1; }
+}
+gate internal/config/gate_release.go '!kye2e && !kyhosted' false false
+gate internal/config/gate_kye2e.go 'kye2e && !kyhosted' true false
+gate internal/config/gate_hosted.go 'kyhosted && !kye2e' true true
 [ "$fail" -eq 0 ] || exit 1
 
 # The test build opens the gate, and only under a .test issuer (the untagged suite checks the
 # release build refuses).
 go test -count=1 -tags "$tag" -run '^TestE2EBuild' ./internal/config/
+# The hosted build runs only multi, only with its own issuers and commands; both tags together
+# do not compile.
+go vet -tags kyhosted ./...
+go test -count=1 -tags kyhosted -run '^TestHostedBuild' ./internal/config/ ./cmd/server/
+if out=$(go build -tags "$tag",kyhosted ./internal/config/ 2>&1); then
+  echo "::error::kye2e and kyhosted together compiled; they must not" >&2; exit 1
+fi
+grep -q 'undefined: multiTenantBuild' <<<"$out" || { echo "::error::kye2e,kyhosted failed for another reason:" >&2; echo "$out" >&2; exit 1; }
 # Default CodeQL discovery needs an untagged package. The tagged harness must compile too.
 go -C e2e/suite list .
 go -C e2e/suite vet -tags "$tag" ./...
