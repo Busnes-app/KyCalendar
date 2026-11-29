@@ -38,11 +38,11 @@ var ErrExportOnly = errors.New("export-only session")
 // and one download needs minutes.
 const ExportOnlyTTL = time.Hour
 
-// exportOnlyRoute is a route an export-only session may reach: who am I, sign out, and the
-// export itself.
+// exportOnlyRoute is a route an export-only session may reach: who am I, sign out, the export
+// itself, and unlocking the account's sealed content for it (H9), or the export is refused.
 func exportOnlyRoute(r *http.Request) bool {
-	return r.Method == http.MethodGet && (r.URL.Path == "/api/auth/me" || r.URL.Path == "/api/export") ||
-		r.Method == http.MethodPost && r.URL.Path == "/api/auth/logout"
+	return r.Method == http.MethodGet && (r.URL.Path == "/api/auth/me" || r.URL.Path == "/api/export" || r.URL.Path == "/api/encryption") ||
+		r.Method == http.MethodPost && (r.URL.Path == "/api/auth/logout" || r.URL.Path == "/api/encryption/unlock")
 }
 
 // SignedOut reports whether an AuthenticateRequest error means no valid session. Any other

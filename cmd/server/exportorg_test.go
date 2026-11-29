@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -14,8 +15,10 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 func exportFixture(t *testing.T, st store.Store, calID, name, summary string) {
@@ -266,5 +269,47 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 	outB := filepath.Join(t.TempDir(), "b")
 	if mb, err := exportOrg(ctx, st, "org-b", outB, time.Now()); err != nil || mb.Items != 1 {
 		t.Fatalf("org-b, deletion scheduled: %+v %v", mb, err)
+	}
+}
+
+// export-org opens nothing sealed, so a calendar holding sealed content is refused by name and
+// nothing is written, never exported as readable skeletons that look complete (H9).
+func TestExportOrgRefusesSealedContent(t *testing.T) {
+	cfg := testdb.Config(t)
+	st, err := store.Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_alice", Username: "alice", Role: "user", Status: "active", SSOProvider: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := davbackend.EnsureDefault(ctx, st, "usr_alice", 0); err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.Calendars().GetCalendarBySlug(ctx, "user", "usr_alice", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exportFixture(t, st, c.ID, "a1", "Alice dentist")
+	driver, q := "sqlite", `UPDATE calendar_objects SET sealed = ?, plain_size = LENGTH(data) WHERE calendar_id = ?`
+	if cfg.Driver == "postgres" {
+		driver, q = "pgx", `UPDATE calendar_objects SET sealed = $1, plain_size = LENGTH(data) WHERE calendar_id = $2`
+	}
+	db, err := sql.Open(driver, cfg.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(q, []byte{1}, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "export")
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now()); !errors.Is(err, calexport.ErrSealed) || !strings.Contains(err.Error(), c.ID) {
+		t.Fatalf("export of a sealed calendar: %v", err)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused export left %s: %v", out, err)
 	}
 }

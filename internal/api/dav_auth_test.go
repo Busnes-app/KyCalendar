@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/apppass"
@@ -89,6 +91,57 @@ func TestDAVAuthLockout(t *testing.T) {
 	w := davDo(srv, "PROPFIND", "/dav/", "alice", token)
 	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("want 429 after 10 failures, got %d", w.Code)
+	}
+}
+
+// Valid requests in flight from one address never count as failures: a burst of syncs behind
+// one office NAT is answered, and leaves the address unblocked (H7).
+func TestDAVAuthConcurrentValidRequestsAreNotLockedOut(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	token := davUser(t, st, "alice", "user")
+	for range 3 {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		codes := make(chan int, 40)
+		for range 40 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				codes <- davFrom(srv, "203.0.113.9", "alice", token)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(codes)
+		for code := range codes {
+			if code == http.StatusTooManyRequests || code == http.StatusUnauthorized {
+				t.Fatalf("a valid request in a burst got %d", code)
+			}
+		}
+	}
+	for range 9 {
+		davFrom(srv, "203.0.113.9", "alice", "kc_bad_bad")
+	}
+	if code := davFrom(srv, "203.0.113.9", "alice", token); code == http.StatusTooManyRequests {
+		t.Fatal("nine failures after the bursts blocked the address")
+	}
+}
+
+// A key full of confirmed failures can never free up, so it is refused at once, with no wait
+// and no polling of the shared store (H7 review).
+func TestDAVAuthFullOfFailuresAnswersAtOnce(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	token := davUser(t, st, "alice", "user")
+	for range 10 {
+		davFrom(srv, "203.0.113.7", "alice", "kc_bad_bad")
+	}
+	for _, pass := range []string{"kc_bad_bad", token} {
+		start := time.Now()
+		code := davFrom(srv, "203.0.113.7", "alice", pass)
+		if d := time.Since(start); code != http.StatusTooManyRequests || d > 100*time.Millisecond {
+			t.Fatalf("a key full of failures: %d after %v", code, d)
+		}
 	}
 }
 

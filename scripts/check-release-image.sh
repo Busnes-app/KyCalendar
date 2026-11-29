@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: check-release-image.sh <image>
-# Fails unless the image is a release build: its binary carries no end-to-end build tag, and a
+# Fails unless the image is a release build: its binary carries no end-to-end or hosted build tag, and a
 # complete multi-tenant configuration still meets the last gate's refusal
 # (docs/superpowers/specs/2026-11-24-multi-tenant-e2e-design.md, Mechanism).
 set -euo pipefail
@@ -13,8 +13,8 @@ docker cp -q "$cid:/app/kycalendar" "$dir/kycalendar"
 info=$(go version -m "$dir/kycalendar")
 grep -q -P '^\tpath\tgithub.com/Busnes-app/kycalendar/cmd/server$' <<<"$info" ||
   { echo "::error::$image: no build info for kycalendar:" >&2; echo "$info" >&2; exit 1; }
-if tags=$(grep -P '^\tbuild\t-tags=' <<<"$info") && grep -q -w kye2e <<<"$tags"; then
-  echo "::error::$image was built with the end-to-end test tag: $tags" >&2
+if tags=$(grep -P '^\tbuild\t-tags=' <<<"$info") && grep -q -w -E 'kye2e|kyhosted' <<<"$tags"; then
+  echo "::error::$image was built with the end-to-end test or hosted tag: $tags" >&2
   exit 1
 fi
 

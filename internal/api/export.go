@@ -2,6 +2,7 @@ package api
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -31,8 +32,14 @@ type exportedCalendar struct {
 // handleExport is GET /api/export: a zip of the caller's own calendars, one .ics each, with
 // every object that cannot be merged copied as stored beside it, and manifest.json (tenancy
 // spec, Export). It is the one product route an export-only session reaches.
+// exportWriteBudget is how long a member's download may stream: it is exempt from the request
+// deadline, whose buffer would hold the whole zip and cut a large one off at 14 seconds.
+const exportWriteBudget = 10 * time.Minute
+
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), exportWriteBudget)
+	defer cancel()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(exportWriteBudget))
 	user := sessionUser(ctx)
 	cals, err := s.store.Calendars().ListCalendarsByOwner(ctx, "user", user.ID)
 	if err != nil {

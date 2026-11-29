@@ -87,7 +87,7 @@ func (s *Server) withMCPAuth(next http.Handler) http.Handler {
 		if parsed {
 			tokenName = id
 		}
-		release, reserved := s.reserveDAVFailure(w, r, "mcp-ip:", tokenName, now)
+		release, fail, reserved := s.reserveDAVFailure(w, r, "mcp-ip:", tokenName, now)
 		if !reserved {
 			return
 		}
@@ -106,6 +106,8 @@ func (s *Server) withMCPAuth(next http.Handler) http.Handler {
 			if limited, err := s.davLimited(w, r, "mcp-user:"+user.ID, davFailsPerUser, now); limited {
 				if secretOK || err != nil { // the right secret is no guess; a wrong one stays counted
 					release()
+				} else {
+					fail()
 				}
 				return
 			}
@@ -119,6 +121,7 @@ func (s *Server) withMCPAuth(next http.Handler) http.Handler {
 			}
 		}
 		if !allowed {
+			fail()
 			if user != nil && !secretOK {
 				s.davFail(r.Context(), "mcp-user:"+user.ID, davFailsPerUser, now)
 			}

@@ -376,3 +376,29 @@ func TestSQLiteInstanceLockCreatesTheDataDirectory(t *testing.T) {
 		t.Fatalf("WithSQLiteInstance on a missing directory: won=%v ran=%v err=%v", won, ran, err)
 	}
 }
+
+// A refused attempt takes nothing, so once every admitted attempt is handed back the window is
+// empty: refusals under concurrency never leave a residue that locks the key out (H7).
+func TestRefusedAttemptLeavesNothingToHandBack(t *testing.T) {
+	_, a, _ := openTwice(t)
+	ctx := context.Background()
+	c := a.Coordination()
+	var gens []int64
+	for i := range 8 {
+		gen, _, ok, err := c.TakeAttempt(ctx, "dav:ip:x", 5, time.Minute)
+		if err != nil || ok != (i < 5) {
+			t.Fatalf("attempt %d: ok %v, %v", i, ok, err)
+		}
+		if ok {
+			gens = append(gens, gen)
+		}
+	}
+	for _, gen := range gens {
+		if err := c.ReleaseAttempt(ctx, "dav:ip:x", gen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if hits, _, err := c.AttemptHits(ctx, "dav:ip:x"); err != nil || hits != 0 {
+		t.Fatalf("hits %d after every admitted attempt was handed back, %v", hits, err)
+	}
+}
