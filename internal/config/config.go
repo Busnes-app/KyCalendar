@@ -320,6 +320,10 @@ func postgresGuards(postgres bool) error {
 
 // LoadFromEnv initializes a Config struct populated from environment variables with sensible defaults.
 func LoadFromEnv() (*Config, error) {
+	// A hosted build serves multi-tenant only (ky-kubernetes docs/HOSTED-BUILD.md), unset included.
+	if hostedBuild && os.Getenv("KYCALENDAR_TENANCY") != "multi" {
+		return nil, errHostedMode
+	}
 	// The backup variables carry the product prefix (root AGENTS.md); a retired name left in
 	// .env would otherwise switch backups off without a word.
 	for _, old := range []string{"KY_BACKUP_DIR", "KY_BACKUP_KEEP", "KY_BACKUP_DEPOSIT_INTERVAL", "KY_BACKUP_ALLOW_PRIVATE_RECOVERY"} {
@@ -362,7 +366,11 @@ func LoadFromEnv() (*Config, error) {
 		return nil, ErrMultiTenantGated
 	}
 	if multiTenantBuild {
-		if err := testIssuer(getEnv("KY_KYSIGNON_ISSUER", "")); err != nil {
+		check := testIssuer
+		if hostedBuild {
+			check = hostedIssuer
+		}
+		if err := check(getEnv("KY_KYSIGNON_ISSUER", "")); err != nil {
 			return nil, err
 		}
 	}
