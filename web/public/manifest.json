@@ -1,6 +1,6 @@
 {
-  "short_name": "KyCalendar",
-  "name": "KyCalendar",
+  "short_name": "Calendar",
+  "name": "Zentri Calendar",
   "icons": [
     {
       "src": "/app-icon-192.png",

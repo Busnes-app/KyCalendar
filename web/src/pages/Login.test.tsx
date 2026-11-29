@@ -17,6 +17,15 @@ describe('Login', () => {
     expect(screen.getByRole('link', { name: 'Continue with Acme' }).getAttribute('href')).toBe('/api/sso/kysignon/login?step_up=1');
   });
 
+  it('ends with the brand line, naming busnes.app LLC only where it operates the install', () => {
+    const { container, rerender } = render(<Login appName="Zentri Calendar" onSuccess={() => {}} />);
+    const legal = () => container.querySelector('.ky-auth-body > :last-child');
+    expect(legal()?.className).toBe('ky-auth-legal');
+    expect(legal()?.textContent).toBe('Built on Ky Technologies.');
+    rerender(<Login appName="Zentri Calendar" operated onSuccess={() => {}} />);
+    expect(legal()?.textContent).toBe('Operated by busnes.app LLC and built on Ky Technologies.');
+  });
+
   it('renders the provider name as text, not markup', () => {
     render(<Login appName="Cal" onSuccess={() => {}} signinName="<b>x</b>" />);
     expect(screen.getByRole('link', { name: 'Continue with <b>x</b>' })).toBeTruthy();

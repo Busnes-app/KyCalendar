@@ -561,3 +561,15 @@ func TestSignInTrailingSlashIsAnotherIssuer(t *testing.T) {
 		t.Fatalf("bound to %q", v)
 	}
 }
+
+// The public settings carry the brand-line switch before sign-in, off unless configured.
+func TestPublicSettingsReportOperatedByBusnes(t *testing.T) {
+	srv, _, cfg := setupTestServer(t)
+	if w := call(t, srv, "GET", "/api/settings", "", nil); !bytes.Contains(w.Body.Bytes(), []byte(`"operated_by_busnes":false`)) {
+		t.Fatalf("default: %s", w.Body.String())
+	}
+	cfg.Server.OperatedByBusnes = true
+	if w := call(t, srv, "GET", "/api/settings", "", nil); !bytes.Contains(w.Body.Bytes(), []byte(`"operated_by_busnes":true`)) {
+		t.Fatalf("set: %s", w.Body.String())
+	}
+}

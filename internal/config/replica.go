@@ -69,6 +69,8 @@ var replicaFields = map[string]replicaField{
 	"Server.ReadTimeout":  perHost("read timeout"),
 	"Server.WriteTimeout": perHost("write timeout"),
 	"Server.Environment":  {"KY_ENV", func(c *Config) string { return c.Server.Environment }},
+	// Every replica shows the same brand line.
+	"Server.OperatedByBusnes": {"KY_OPERATED_BY_BUSNES", func(c *Config) string { return strconv.FormatBool(c.Server.OperatedByBusnes) }},
 
 	"Database.Driver":          perHost("KY_DB_DRIVER"),
 	"Database.DSN":             perHost("KY_DB_DSN"),

@@ -199,3 +199,20 @@ describe('App when the server cannot answer', () => {
     expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
   });
 });
+
+// No runtime name override (branding spec Q2): app_name (KY_APP_NAME) is never the display name.
+describe('App brand', () => {
+  it('names the app from the brand config and passes the operator switch to About', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const path = String(input).split('?')[0];
+      if (path === '/api/auth/me') return new Response(JSON.stringify({ authenticated: true, user: { id: 'u1', username: 'u', role: 'admin' } }), { status: 200 });
+      if (path === '/api/settings') return new Response(JSON.stringify({ app_name: 'KyCalendar', operated_by_busnes: true }), { status: 200 });
+      return new Response('{}', { status: 200 });
+    });
+    render(<App />);
+    await screen.findByRole('navigation', { name: 'Primary' });
+    expect(screen.queryByText('KyCalendar')).toBeNull();
+    expect(screen.getAllByText('Zentri Calendar').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Operated by busnes.app LLC and built on Ky Technologies.').length).toBeGreaterThan(0);
+  });
+});

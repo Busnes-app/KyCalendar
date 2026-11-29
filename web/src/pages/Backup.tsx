@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '../components/ui';
 import { secureFetch } from '../api';
+import { names } from '../brand';
 
 export interface DepositReceipt {
   capsule_id: string;
@@ -426,7 +427,7 @@ export const Backup: React.FC = () => {
     <div className="dr-page">
       <PageHeader
         title="Backups"
-        lede="Sealed, encrypted backups of this KyCalendar. Only the suite's recovery custodians, together, can open one."
+        lede={`Sealed, encrypted backups of this ${names.calendar}. Only the suite's recovery custodians, together, can open one.`}
         action={
           <button type="button" className="btn-secondary" onClick={() => { acted.current = false; if (!loadingStatus) void fetchStatus(); }} aria-disabled={loadingStatus}>
             <RefreshCw size={14} className={loadingStatus ? 'animate-spin' : ''} aria-hidden="true" />

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { JSON_HEADERS, failure, send } from "../admin";
 import { CopyButton, EmptyState, Modal, PageHeader } from "../components/ui";
+import { names } from '../brand';
 
 interface Ref {
   id: string;
@@ -65,7 +66,7 @@ export default function Resources() {
     <section>
       <PageHeader
         title="Rooms and equipment"
-        lede="People add a room or equipment to an event, and KyCalendar answers for it: accepted when it is free and they may book it, or sent to its approvers."
+        lede={`People add a room or equipment to an event, and ${names.calendar} answers for it: accepted when it is free and they may book it, or sent to its approvers.`}
         action={
           <button type="button" className="ky-page-action" onClick={() => setEditing({ ...BLANK })}>
             <Plus aria-hidden="true" />

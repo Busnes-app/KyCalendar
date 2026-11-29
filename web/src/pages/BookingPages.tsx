@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { CopyButton, EmptyState, Modal } from '../components/ui';
 import { JSON_HEADERS, failure, send } from '../admin';
+import { names } from '../brand';
 
 export interface Window {
   day: number;
@@ -189,10 +190,10 @@ function TypeForm({ draft, calendars, available, meetings, onSave, onCancel, sav
         <div className="field">
           <label className="check-row">
             <input type="checkbox" checked={d.meeting_room} onChange={(e) => set('meeting_room', e.target.checked)} aria-describedby="bt-room-hint" />
-            Add a KyMessages meeting room
+            Add a {names.chat} meeting room
           </label>
           <span className="field-hint" id="bt-room-hint">
-            Each booking gets a video room. The person booking joins as a guest with their own link, when KyMessages lets guests join;
+            Each booking gets a video room. The person booking joins as a guest with their own link, when {names.chat} lets guests join;
             otherwise the room is for your organisation only and their invitation says nothing about it.
           </span>
         </div>

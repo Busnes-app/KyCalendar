@@ -28,6 +28,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"captcha_provider": s.config.Captcha.Provider,
 		"sso_enabled":      s.config.SSO.Enabled,
 		"scheduling":       s.sched != nil,
+		// The sign-in brand line names busnes.app LLC only where it runs the install.
+		"operated_by_busnes": s.config.Server.OperatedByBusnes,
 	}
 	// The login button shows only for a live provider with SSO enabled.
 	if p := s.signin.Load(); p != nil && s.config.SSO.Enabled {

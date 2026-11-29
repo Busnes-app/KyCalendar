@@ -1,4 +1,5 @@
 import { secureFetch } from './api';
+import { names } from './brand';
 
 // SubscriptionInfo marks a read-only calendar mirroring an ICS link; the link itself is never sent.
 export interface SubscriptionInfo { host: string; refreshed_at: string | null; checked_at: string | null; error?: string }
@@ -163,7 +164,7 @@ export const chatLink = (email: string) =>
   send('/api/suite/chat', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ email }) })
     .then((r) => parse<{ url?: unknown }>(r))
     .then((b) => {
-      if (typeof b?.url !== 'string' || !b.url.startsWith('https://')) throw new ApiError(502, 'refused', 'KyMessages refused to open the chat');
+      if (typeof b?.url !== 'string' || !b.url.startsWith('https://')) throw new ApiError(502, 'refused', `${names.chat} refused to open the chat`);
       return b.url;
     });
 

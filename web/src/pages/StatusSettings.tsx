@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ApiError, saveStatusSettings, statusSettings, type Manual, type StatusSettings as Settings } from '../calendarApi';
 import { statusText } from '../components/StatusLabel';
+import { names } from '../brand';
 
 const FOR = [
   { label: '1 hour', hours: 1 },
@@ -37,7 +38,7 @@ export function StatusSettings() {
     }
   }
 
-  if (off) return <div className="card"><p>Status needs KyMessages and a KyIdentity sign-in. Ask your administrator.</p></div>;
+  if (off) return <div className="card"><p>Status needs {names.chat} and a {names.account} sign-in. Ask your administrator.</p></div>;
   if (!settings) return <div className="card">{error ? <p role="alert">{error}</p> : <p role="status">Loading…</p>}</div>;
   return (
     <>

@@ -5,6 +5,14 @@
 - Content encryption: the end of an account's transition window now waits for saves in flight
   in its organisation, so nothing saved after the rotation is sealed under the retired key, and
   one account whose rotation fails no longer holds back every account due after it.
+- The web app shows as **Zentri Calendar** (ky-ui 0.13.0 brand config, branding spec batch 1):
+  the page title, install name, sidebar, sign-in, About and the web copy use the Zentri names
+  (Zentri Calendar, Mail, Drive, Chat, Account). The display name no longer follows
+  `KY_APP_NAME`. Sign-in ends with the brand line and About's "Developed by Busnes.app" becomes
+  it: "Built on Ky Technologies.", or "Operated by busnes.app LLC and built on Ky
+  Technologies." when the new `KY_OPERATED_BY_BUSNES` (default false) is set; public
+  `/api/settings` reports it as `operated_by_busnes`. Server-sent text, env vars, iCalendar
+  PRODIDs and the image stay Ky. CI runs ky-ui's `check-brand.mjs` on `web/`.
 - CalDAV: a burst of valid requests from one address (an office behind one NAT) is no longer
   refused or locked out: a request that finds the limit full of requests still in flight waits briefly
   for them, and a refused attempt no longer leaves a count behind. Request XML is

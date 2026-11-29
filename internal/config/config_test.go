@@ -46,6 +46,19 @@ func postgresEnv(t *testing.T) {
 	t.Setenv("KYCALENDAR_SCHEDULING", "false")
 }
 
+// The operator line is false on a self-hosted install, so only an explicit setting turns it on.
+func TestOperatedByBusnesDefaultsOff(t *testing.T) {
+	t.Setenv("KY_DATA_DIR", t.TempDir())
+	cfg, err := config.LoadFromEnv()
+	if err != nil || cfg.Server.OperatedByBusnes {
+		t.Fatalf("default: operated=%v err=%v", cfg != nil && cfg.Server.OperatedByBusnes, err)
+	}
+	t.Setenv("KY_OPERATED_BY_BUSNES", "true")
+	if cfg, err = config.LoadFromEnv(); err != nil || !cfg.Server.OperatedByBusnes {
+		t.Fatalf("set: err=%v", err)
+	}
+}
+
 func TestConfigLoadFromEnvOverrides(t *testing.T) {
 	postgresEnv(t)
 	t.Setenv("KY_PORT", "9090")

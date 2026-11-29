@@ -5,6 +5,7 @@ import { App } from './App';
 import { BookingPublic } from './pages/BookingPublic';
 import { watchForUpdate } from './ky-ui/update.js';
 import { NEW_LINK_KEY } from './eventForm';
+import { names } from './brand';
 
 // Keep registration in the bundled script so script-src 'self' permits it.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
@@ -13,7 +14,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   }, { once: true });
 }
 
-watchForUpdate({ name: 'KyCalendar' });
+watchForUpdate({ name: names.calendar });
 
 // /new is the "New meeting" deep link: keep its query for the calendar to open once signed in
 // (sign-in, SSO included, returns to /), and leave the path. Nothing is stored server-side.

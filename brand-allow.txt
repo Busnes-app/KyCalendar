@@ -1,0 +1,3 @@
+# Old product names that stay, each with its reason (ky-ui check-brand.mjs).
+web/src/calendarApi\.ts:^\s+(files|resources)\?: .*; // .*\b(KyDrive|KyCalendar)\b  # code comment after a type field, not copy
+web/src/components/EventDialog\.tsx:^\s+(meetings|status|drive)\?: (boolean|string); // .*\b(KyMessages|KyDrive)\b  # code comment after a prop type, not copy

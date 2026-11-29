@@ -26,6 +26,7 @@ import { PlanView, TodayView, useDay, useModel } from './TaskDay';
 
 export { TASKS_CHANGED } from '../components/CaptureBox';
 import { TASKS_CHANGED } from '../components/CaptureBox';
+import { names } from '../brand';
 
 type Smart = 'today' | 'upcoming' | 'all' | 'overdue' | 'someday' | 'flagged' | 'completed' | 'habits' | 'goals' | 'insights';
 export type TaskView = { kind: 'smart'; id: Smart } | { kind: 'list' | 'area' | 'view'; id: string };
@@ -460,7 +461,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
       {review === 'habits' && <HabitsView tasks={open} colors={colors} onOpen={(t) => setDialog({ task: t })} />}
       {!isToday && !review && flat.length === 0 && !error && (
         <EmptyState title={q ? 'No tasks match' : view.kind === 'smart' && view.id === 'completed' ? 'Nothing completed yet' : view.kind === 'smart' && view.id === 'flagged' ? 'No flagged mail' : 'Nothing here'}>
-          {q ? 'Try fewer words or another view.' : view.kind === 'smart' && view.id === 'flagged' ? 'Tasks you flag in KyPost appear here.' : view.kind === 'smart' && view.id === 'completed' ? 'Tasks you complete appear here.' : 'Add one above, or press n anywhere.'}
+          {q ? 'Try fewer words or another view.' : view.kind === 'smart' && view.id === 'flagged' ? `Tasks you flag in ${names.mail} appear here.` : view.kind === 'smart' && view.id === 'completed' ? 'Tasks you complete appear here.' : 'Add one above, or press n anywhere.'}
         </EmptyState>
       )}
       {board && !review && <TaskBoard tasks={topLevel(shown ?? [])} listName={view.kind === 'list' ? () => '' : listName} onOpen={(t) => setDialog({ task: t })} onMove={(t, st) => void patchTask(t, { status: st }).then(() => load(), (e) => setError(e instanceof Error ? e.message : 'The task could not be saved.'))} />}
@@ -570,7 +571,7 @@ function AreasDialog({ areas, lists, onSaved, onClose }: { areas: Area[]; lists:
   const areaOf = (id: string) => draft.find((a) => a.lists.includes(id))?.id ?? '';
   const assign = (list: string, area: string) => setDraft(draft.map((a) => ({ ...a, lists: a.id === area ? [...a.lists.filter((x) => x !== list), list] : a.lists.filter((x) => x !== list) })));
   return (
-    <Modal title="Areas" description="Areas group your lists, such as Work, Personal, Health or Learning. Only KyCalendar shows them." onClose={onClose}>
+    <Modal title="Areas" description={`Areas group your lists, such as Work, Personal, Health or Learning. Only ${names.calendar} shows them.`} onClose={onClose}>
       <form className="kc-form" onSubmit={(e) => { e.preventDefault(); void saveAreas(draft).then(onSaved, (err) => setError(err instanceof Error ? err.message : 'Could not save')); }}>
         <ul className="tk-areas">
           {draft.map((a) => (

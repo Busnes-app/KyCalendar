@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { PageHeader } from '../components/ui';
 import { JSON_HEADERS, REAUTH, failure, send } from '../admin';
+import { names } from '../brand';
 
 interface SettingsProps {
   settings: any;
@@ -123,7 +124,7 @@ interface BookingAdmin {
 
 const BOOKING_ROUTE = '/api/admin/booking';
 const PREREQ: Record<string, string> = {
-  kypost_unpaired: 'KyCalendar is not paired with KyPost, which mails the booking emails and invitations. Pair KyPost (see Sign-in) to turn this on.',
+  kypost_unpaired: `${names.calendar} is not paired with ${names.mail}, which mails the booking emails and invitations. Pair ${names.mail} (see Sign-in) to turn this on.`,
   scheduling_off: 'Invitations are off on this server (KYCALENDAR_SCHEDULING). Booking pages send invitations, so they need it on.',
 };
 
@@ -166,7 +167,7 @@ const BookingPagesCard: React.FC = () => {
       <h2 className="section-title" id="booking-heading">Booking pages</h2>
       <p className="field-hint card-body">
         Members can publish a link where people outside your organisation pick a free time with them. Visitors see free times only, confirm by
-        email, and get an ordinary invitation sent from the member's mailbox through KyPost.
+        email, and get an ordinary invitation sent from the member's mailbox through {names.mail}.
       </p>
       <div className="form form-wide">
         <label className="check-row">

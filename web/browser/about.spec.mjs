@@ -14,9 +14,10 @@ test('about: the licence line opens the version and licence', async ({ browser }
   await expect(page.locator('.fc')).toBeVisible();
   const link = page.getByRole('button', { name: /MIT License/ });
   await link.click();
-  const about = page.getByRole('dialog', { name: 'About KyCalendar' });
+  const about = page.getByRole('dialog', { name: 'About Zentri Calendar' });
   await expect(about).toBeVisible();
   await expect(about.locator('.ky-about-version')).toHaveText(/^v\d+\.\d+\.\d+/);
+  await expect(about.locator('.ky-about-meta').first()).toHaveText('Built on Ky Technologies.');
   await expect(about.getByLabel('MIT License')).toHaveValue(/^MIT License\n\nCopyright \(c\) 2026 Busnes\.app/);
   await page.screenshot({ path: testInfo.outputPath('about.png') });
   await page.keyboard.press('Escape');
