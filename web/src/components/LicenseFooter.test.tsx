@@ -18,6 +18,15 @@ describe('LicenseFooter', () => {
     expect(dialog.hasAttribute('open')).toBe(false);
   });
 
+  it('shows the brand line, naming busnes.app LLC only where it operates the install', () => {
+    const { rerender } = render(<LicenseFooter />);
+    expect(screen.getByRole('dialog', { hidden: true }).getAttribute('aria-label')).toBe('About Zentri Calendar');
+    expect(screen.getByText('Built on Ky Technologies.')).toBeTruthy();
+    expect(screen.queryByText(/busnes\.app LLC/)).toBeNull();
+    rerender(<LicenseFooter operated />);
+    expect(screen.getByText('Operated by busnes.app LLC and built on Ky Technologies.')).toBeTruthy();
+  });
+
   it('shows no version badge without a version', () => {
     render(<LicenseFooter />);
     fireEvent.click(screen.getByRole('button', { name: /MIT License/ }));

@@ -3,9 +3,12 @@ import { LicenseFooter } from './LicenseFooter';
 import { AppRail, type SuiteApp } from './AppRail';
 import { SettingsMenu } from './SettingsMenu';
 import { LogOut, Users, LayoutDashboard, Archive, CalendarDays, UsersRound, UserRound, KeyRound, Server, DoorOpen, ListChecks, Plus } from 'lucide-react';
+import { names } from '../brand';
 
 interface AppHeaderProps {
   appName: string;
+  /** The install is operated by busnes.app LLC (KY_OPERATED_BY_BUSNES). */
+  operated?: boolean;
   activeTab: string;
   onTabChange: (tab: string) => void;
   user: any;
@@ -48,7 +51,7 @@ export function useScrollCue() {
   return setEl;
 }
 
-export const AppHeader: React.FC<AppHeaderProps> = ({ appName, activeTab, onTabChange, user, onLogout, sidebarSlot, version, apps = [], approver = false, onCapture }) => {
+export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false, activeTab, onTabChange, user, onLogout, sidebarSlot, version, apps = [], approver = false, onCapture }) => {
   const slotCue = useScrollCue();
   const slotRef = useCallback((el: HTMLDivElement | null) => { sidebarSlot?.(el); slotCue(el); }, [sidebarSlot, slotCue]);
   // Administrators run the instance and never see calendars; everyday users see nothing else.
@@ -85,7 +88,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ appName, activeTab, onTabC
       <div className="ky-mobile-head">
         <div className="ky-brand">
           <img className="brand-mark" src="/app-icon.png" width={28} height={28} alt="" />
-          <span>{appName || 'KyCalendar'}</span>
+          <span>{appName || names.calendar}</span>
         </div>
         {user && <div className="ky-mobile-actions">{actions('ky-settings-menu-phone')}</div>}
       </div>
@@ -130,7 +133,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ appName, activeTab, onTabC
             <div className="ky-user-actions">{actions('ky-settings-menu')}</div>
           </div>
         )}
-        <LicenseFooter version={version} />
+        <LicenseFooter version={version} operated={operated} />
       </div>
     </header>
   );

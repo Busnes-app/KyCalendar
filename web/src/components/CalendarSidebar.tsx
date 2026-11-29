@@ -8,6 +8,7 @@ import {
   ApiError, HOLDS, MAX_IMPORT_BYTES, browserDateOrder, browserZone, canAddEvents, createCalendar, holdsOf, deleteCalendar, importCSV, patchCalendar, refreshSubscription, subscribeCalendar,
   updateSubscriptionLink, type CalendarInfo, type Holds, type ImportResult,
 } from '../calendarApi';
+import { names } from '../brand';
 
 interface Props {
   calendars: CalendarInfo[];
@@ -68,7 +69,7 @@ function SubscriptionForm({ calendar, color, onSaved, onCancel }: { calendar?: C
           <input id={`${id}-color`} type="color" value={form.color} onChange={(e) => setForm({ ...form, color: e.target.value })} />
         </>
       )}
-      <p className="kc-hint">Anyone with the link can read this calendar. Events are read-only here, and anything you connect to KyCalendar, your AI agent included, can see them.</p>
+      <p className="kc-hint">Anyone with the link can read this calendar. Events are read-only here, and anything you connect to {names.calendar}, your AI agent included, can see them.</p>
       {calendar ? (
         <div className="kc-actions">
           <button type="submit" className="btn-sm" disabled={busy}>Save link</button>

@@ -24,6 +24,7 @@ import './ky-ui/shell.css';
 import './ky-ui/appearance.css';
 import './ky-ui/appearance-themes.css';
 import { secureFetch } from './api';
+import { names } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
@@ -149,7 +150,7 @@ export const App: React.FC = () => {
   if (loading) {
     return (
       <div className="app-loading" role="status">
-        Loading {settings?.app_name || 'KyCalendar'}…
+        Loading {names.calendar}…
       </div>
     );
   }
@@ -160,10 +161,10 @@ export const App: React.FC = () => {
         <div className="ky-auth-body">
           <div className="ky-auth-brand">
             <img className="brand-mark" src="/app-icon.png" width={56} height={56} alt="" />
-            <h1>{settings?.app_name || 'KyCalendar'}</h1>
+            <h1>{names.calendar}</h1>
           </div>
           <div className="ky-auth-card" role="alert">
-            <p>{settings?.app_name || 'KyCalendar'} is temporarily unavailable. You have not been signed out; try again in a moment.</p>
+            <p>{names.calendar} is temporarily unavailable. You have not been signed out; try again in a moment.</p>
             <button type="button" className="ky-auth-submit" onClick={() => { if (!retrying) void checkAuth(true); }} aria-disabled={retrying}>
               {retrying ? 'Trying…' : 'Try again'}
             </button>
@@ -176,7 +177,8 @@ export const App: React.FC = () => {
   if (!user) {
     return (
       <Login
-        appName={settings?.app_name || 'KyCalendar'}
+        appName={names.calendar}
+        operated={settings?.operated_by_busnes === true}
         signinName={settings?.signin_name}
         stepUp={signedOut}
         notice={notice}
@@ -207,7 +209,8 @@ export const App: React.FC = () => {
   return (
     <div className="ky-app">
       <AppHeader
-        appName={settings?.app_name || 'KyCalendar'}
+        appName={names.calendar}
+        operated={settings?.operated_by_busnes === true}
         activeTab={activeTab}
         onTabChange={go}
         user={user}
@@ -236,7 +239,7 @@ export const App: React.FC = () => {
         {activeTab === 'scim' && <SCIMAdmin />}
         {activeTab === 'backup' && <Backup />}
         {activeTab === 'server-settings' && <Settings settings={settings} />}
-        <LicenseFooter className="ky-content-foot" version={settings?.version}>
+        <LicenseFooter className="ky-content-foot" version={settings?.version} operated={settings?.operated_by_busnes === true}>
           <AppRail apps={apps} />
         </LicenseFooter>
       </main>

@@ -3,10 +3,13 @@ import { Key, AlertCircle, LogIn } from 'lucide-react';
 import { CaptchaWidget } from '../components/CaptchaWidget';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { ensureCSRF, secureFetch } from '../api';
+import { brandLine } from '../brand';
 
 interface LoginProps {
   onSuccess: (user: any) => void;
   appName: string;
+  /** The install is operated by busnes.app LLC (KY_OPERATED_BY_BUSNES). */
+  operated?: boolean;
   /** The configured provider's button label; no button without one. */
   signinName?: string;
   /** The SSO link asks the provider to check the credentials again (after signing out). */
@@ -15,7 +18,7 @@ interface LoginProps {
   notice?: string;
 }
 
-export const Login: React.FC<LoginProps> = ({ onSuccess, appName, signinName, stepUp = false, notice }) => {
+export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = false, signinName, stepUp = false, notice }) => {
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [captchaToken, setCaptchaToken] = useState<string>('');
@@ -67,7 +70,7 @@ export const Login: React.FC<LoginProps> = ({ onSuccess, appName, signinName, st
       <div className="ky-auth-body">
         <div className="ky-auth-brand">
           <img className="brand-mark" src="/app-icon.png" width={56} height={56} alt="" />
-          <h1>{appName || 'KyCalendar'}</h1>
+          <h1>{appName}</h1>
           <p>Your calendars, on your own server.</p>
         </div>
 
@@ -126,6 +129,7 @@ export const Login: React.FC<LoginProps> = ({ onSuccess, appName, signinName, st
             )}
           </form>
         </div>
+        <p className="ky-auth-legal">{brandLine(operated)}</p>
       </div>
     </main>
   );

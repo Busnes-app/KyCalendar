@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { send } from '../admin';
 import { CopyButton, EmptyState, PageHeader } from '../components/ui';
+import { names } from '../brand';
 
 interface SCIMUser {
   id: string;
@@ -36,7 +37,7 @@ export const SCIMAdmin: React.FC = () => {
     <section>
       <PageHeader
         title="Directory (SCIM)"
-        lede="Your identity provider can create, update and disable people and groups here over SCIM 2.0. People it provisions are read-only in KyCalendar."
+        lede={`Your identity provider can create, update and disable people and groups here over SCIM 2.0. People it provisions are read-only in ${names.calendar}.`}
       />
       {error && <p role="alert">Could not load the SCIM status. Reload the page to try again.</p>}
       {status && (

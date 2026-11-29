@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { findResources, type Bookable, type EventInfo, type ResourceRef } from '../calendarApi';
+import { names } from '../brand';
 
 const KIND = { room: 'Room', equipment: 'Equipment' } as const;
 
@@ -165,7 +166,7 @@ export function RoomPicker({ rooms, onChange, start, end, event, repeats, place 
             </ul>
           ))}
           {busy > 0 && free.length > 0 && <p className="kc-hint">{busy === 1 ? '1 more is busy then.' : `${busy} more are busy then.`}</p>}
-          {repeats && <p className="kc-hint">For a repeating event, KyCalendar checks every occurrence when you save.</p>}
+          {repeats && <p className="kc-hint">For a repeating event, {names.calendar} checks every occurrence when you save.</p>}
         </div>
       )}
     </>

@@ -8,6 +8,7 @@ import { dateOnly, localRFC3339 } from '../taskParse';
 import { buildRule, presetLabel, readRule, type Preset, type Rule } from '../taskRepeat';
 import { linkify } from '../linkify';
 import { HabitPanel } from './TaskInsights';
+import { names } from '../brand';
 
 const STATUS: { value: Status; label: string }[] = [
   { value: 'NEEDS-ACTION', label: 'Not started' },
@@ -143,7 +144,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
           </>
         )}
         {task?.source === 'kypost' && task.url && (
-          <p className="tk-source"><a href={task.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} aria-hidden="true" /> Open the email in KyPost</a></p>
+          <p className="tk-source"><a href={task.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} aria-hidden="true" /> Open the email in {names.mail}</a></p>
         )}
         <div className="kc-pair">
           <div className="field">
@@ -269,7 +270,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
             </ul>
             {drive && !readOnly && (
               <button type="button" className="btn-secondary btn-sm" onClick={() => void pickFromDrive(drive).then((p) => setFiles((now) => [...now, ...p.filter((x) => !now.some((f) => f.url === x.url))].slice(0, 20)))}>
-                Add file from KyDrive
+                Add file from {names.drive}
               </button>
             )}
           </fieldset>

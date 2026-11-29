@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { secureFetch } from "../api";
 import { REAUTH } from "../admin";
 import { CodeBlock, CopyButton, EmptyState } from "../components/ui";
+import { names } from '../brand';
 
 type AgentScope = "mcp:read" | "mcp:write-own" | "mcp:write-any";
 type Scope = "dav" | AgentScope;
@@ -299,7 +300,7 @@ function AgentSetup({ token, onDone }: { token: string; onDone: () => void }) {
         <code>{token}</code>
         <CopyButton text={token} label="Copy the agent token" />
       </div>
-      <p className="field-hint">The agent loses access if it does not use KyCalendar for 90 days; create a new token then.</p>
+      <p className="field-hint">The agent loses access if it does not use {names.calendar} for 90 days; create a new token then.</p>
       <div className="setup-grid">
         <section aria-labelledby="setup-openclaw">
           <h3 className="setup-title" id="setup-openclaw">OpenClaw</h3>

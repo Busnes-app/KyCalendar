@@ -1,6 +1,7 @@
 import React from 'react';
 import { Key, Archive, Users, ArrowRight, UsersRound, UserRound, CalendarDays } from 'lucide-react';
 import { PageHeader } from '../components/ui';
+import { names } from '../brand';
 
 interface DashboardProps {
   settings: any;
@@ -70,7 +71,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ settings, user, onNavigate
     <section>
       <PageHeader
         title={`Welcome, ${user?.display_name || user?.username}`}
-        lede={`Manage who can sign in to ${settings?.app_name || 'KyCalendar'}, who shares which calendars, and how it is backed up. Administrators never see calendars or events.`}
+        lede={`Manage who can sign in to ${names.calendar}, who shares which calendars, and how it is backed up. Administrators never see calendars or events.`}
       />
 
       <div className="tiles">

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The web app shows as **Zentri Calendar** (ky-ui 0.13.0 brand config, branding spec batch 1):
+  the page title, install name, sidebar, sign-in, About and the web copy use the Zentri names
+  (Zentri Calendar, Mail, Drive, Chat, Account). The display name no longer follows
+  `KY_APP_NAME`. Sign-in ends with the brand line and About's "Developed by Busnes.app" becomes
+  it: "Built on Ky Technologies.", or "Operated by busnes.app LLC and built on Ky
+  Technologies." when the new `KY_OPERATED_BY_BUSNES` (default false) is set; public
+  `/api/settings` reports it as `operated_by_busnes`. Server-sent text, env vars, iCalendar
+  PRODIDs and the image stay Ky. CI runs ky-ui's `check-brand.mjs` on `web/`.
 - PostgreSQL: event writes in one organisation no longer wait on writes in another. Each
   organisation has its own write lock; a single-tenant install keeps its one lock, as before.
   Migration 46 turns `calendar_usage` into a view summing the organisations' usage, so

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { send } from "../admin";
+import { names } from '../brand';
 
 interface Status {
   connected: boolean;
@@ -19,18 +20,18 @@ function isStatus(v: unknown): v is Status {
 
 const REASONS: Record<string, string> = {
   pending: "Not checked yet.",
-  scheduling_off: "Scheduling is off (KYCALENDAR_SCHEDULING=false), so KyPost is not looked up.",
-  no_kyidentity: "Sign-in is not Single Sign On (KyIdentity). Use it, or set KYCALENDAR_KYPOST_URL and KYCALENDAR_KYPOST_SECRET_FILE.",
-  no_peer: "KyIdentity has no KyPost paired with KyCalendar.",
-  unauthorized: "KyIdentity refused KyCalendar's client ID and secret.",
-  unreachable: "KyIdentity could not be reached. Retrying.",
-  invalid_peer: "KyIdentity's KyPost address is not a plain https:// address.",
+  scheduling_off: `Scheduling is off (KYCALENDAR_SCHEDULING=false), so ${names.mail} is not looked up.`,
+  no_kyidentity: `Sign-in is not Single Sign On (${names.account}). Use it, or set KYCALENDAR_KYPOST_URL and KYCALENDAR_KYPOST_SECRET_FILE.`,
+  no_peer: `${names.account} has no ${names.mail} paired with ${names.calendar}.`,
+  unauthorized: `${names.account} refused ${names.calendar}'s client ID and secret.`,
+  unreachable: `${names.account} could not be reached. Retrying.`,
+  invalid_peer: `${names.account}'s ${names.mail} address is not a plain https:// address.`,
   no_credentials: "The sign-in client secret could not be read.",
 };
 
 function connection(s: Status): string {
   if (!s.connected) return `Not connected: ${REASONS[s.reason ?? ""] ?? s.reason ?? "unknown reason"}`;
-  return s.source === "environment" ? "Connected through KYCALENDAR_KYPOST_URL" : "Connected through KyIdentity";
+  return s.source === "environment" ? "Connected through KYCALENDAR_KYPOST_URL" : `Connected through ${names.account}`;
 }
 
 function scheduling(s: Status): string {
@@ -39,8 +40,8 @@ function scheduling(s: Status): string {
 }
 
 function hint(s: Status): string | null {
-  if (s.scheduling_mode === "auto" && !s.scheduling && s.connected) return "Restart KyCalendar to turn scheduling on.";
-  if (s.scheduling && !s.connected) return "Invitations to people outside this server fail until KyPost is connected.";
+  if (s.scheduling_mode === "auto" && !s.scheduling && s.connected) return `Restart ${names.calendar} to turn scheduling on.`;
+  if (s.scheduling && !s.connected) return `Invitations to people outside this server fail until ${names.mail} is connected.`;
   return null;
 }
 
@@ -61,11 +62,11 @@ export default function KyPostStatus() {
   return (
     <section className="card" aria-labelledby="kypost-title">
       <div className="card-header">
-        <h2 className="card-title" id="kypost-title">KyPost</h2>
+        <h2 className="card-title" id="kypost-title">{names.mail}</h2>
         {status && <span className="ky-status" data-ky-status={status.connected ? "success" : undefined}>{status.connected ? "Connected" : "Not connected"}</span>}
       </div>
       <div className="card-body">
-        {error && <p role="alert">Could not load the KyPost status. Reload the page to try again.</p>}
+        {error && <p role="alert">Could not load the {names.mail} status. Reload the page to try again.</p>}
         {status && (
           <>
             <dl className="facts">

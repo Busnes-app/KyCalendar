@@ -72,6 +72,9 @@ run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds
 - With `KY_ENV=production` the server refuses to start unless `KY_APP_URL` is `https://`.
   `KY_ALLOW_INSECURE_HTTP=true` accepts plain HTTP anyway; sessions and app passwords then
   cross the network in the clear.
+- `KY_OPERATED_BY_BUSNES=true` is for installs busnes.app LLC runs: sign-in and About then say
+  "Operated by busnes.app LLC and built on Ky Technologies." Unset (the default), they say
+  "Built on Ky Technologies."
 - The container runs as UID/GID 10001 on a read-only root filesystem with no capabilities;
   only `/app/data`, `/app/backups` and a `/tmp` tmpfs are writable. An install from before
   this change has `./data` and `./backups` owned by root, and the server cannot open its

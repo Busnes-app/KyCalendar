@@ -293,7 +293,7 @@ describe('EventDialog', () => {
       render(<EventDialog calendars={cals} initial={newForm()} onDone={onDone} onClose={vi.fn()} scheduling meetings me="me@example.com" />);
       const toggle = screen.getByRole('switch', { name: 'Video meeting' }) as HTMLInputElement;
       expect(toggle.checked).toBe(false);
-      expect(screen.getByText(/get their own guest link in their invitation when KyMessages lets guests join/)).toBeTruthy();
+      expect(screen.getByText(/get their own guest link in their invitation when Zentri Chat lets guests join/)).toBeTruthy();
       fireEvent.change(screen.getByLabelText('People'), { target: { value: 'ann@example.com' } });
       fireEvent.click(screen.getByRole('button', { name: 'Invite' }));
       expect(toggle.checked).toBe(true);
@@ -327,7 +327,7 @@ describe('EventDialog', () => {
       expect(screen.getByRole('status').textContent).toBe('Meeting link pending');
       cleanup();
       render(<EventDialog calendars={cals} event={{ ...single, meeting: true, meeting_error: 'no_user' }} initial={formFromEvent(single, 'all')} onDone={vi.fn()} onClose={vi.fn()} meetings me="me@example.com" />);
-      expect(screen.getByRole('alert').textContent).toMatch(/no KyMessages account/);
+      expect(screen.getByRole('alert').textContent).toMatch(/no Zentri Chat account/);
     });
 
     it('gives an invitee Join and no switch, and never links anything but https', () => {
@@ -350,8 +350,8 @@ describe('EventDialog', () => {
       return text;
     };
     it('says which attendees cannot join and why, or that they get their own link', () => {
-      expect(line({ ...single, guests: ['out@x.test'], guests_error: 'guests_off' })).toContain('out@x.test cannot join: KyMessages does not let people outside the organisation join meetings.');
-      expect(line({ ...single, guests: ['out@x.test', 'eve@y.test'], guests_error: 'guests_unsupported' })).toContain('out@x.test, eve@y.test cannot join: this KyMessages cannot take guests yet.');
+      expect(line({ ...single, guests: ['out@x.test'], guests_error: 'guests_off' })).toContain('out@x.test cannot join: Zentri Chat does not let people outside the organisation join meetings.');
+      expect(line({ ...single, guests: ['out@x.test', 'eve@y.test'], guests_error: 'guests_unsupported' })).toContain('out@x.test, eve@y.test cannot join: this Zentri Chat cannot take guests yet.');
       expect(line({ ...single, guests: ['out@x.test'] })).toContain('out@x.test can join as guests, each with their own link sent only in their invitation.');
     });
   });
@@ -392,7 +392,7 @@ describe('EventDialog', () => {
       const open = vi.spyOn(window, 'open').mockReturnValue(null);
       render(<EventDialog calendars={cals} event={invite} initial={formFromEvent(invite, 'all')} onDone={vi.fn()} onClose={vi.fn()} scheduling chat me="me@example.com" />);
       fireEvent.click(await screen.findByRole('button', { name: 'Chat with ann@example.com' }));
-      expect((await screen.findByRole('alert')).textContent).toBe("This person isn't on KyMessages yet.");
+      expect((await screen.findByRole('alert')).textContent).toBe("This person isn't on Zentri Chat yet.");
       cleanup();
       vi.restoreAllMocks();
       suite({ status: 200, body: { url: 'javascript:alert(1)' } });
@@ -433,7 +433,7 @@ describe('EventDialog', () => {
       const onDone = vi.fn();
       render(<EventDialog calendars={cals} event={linked} initial={formFromEvent(linked, 'all')} onDone={onDone} onClose={vi.fn()} drive="https://drive.example" />);
       expect(screen.getByText(/outside your organisation see the file/)).toBeTruthy();
-      fireEvent.click(screen.getByRole('button', { name: 'Add file from KyDrive' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add file from Zentri Drive' }));
       expect(String(open.mock.calls[0][0])).toMatch(/^https:\/\/drive\.example\/pick\?origin=.+&mode=link$/);
       window.dispatchEvent(new MessageEvent('message', { origin: 'https://drive.example', source: popup, data: { type: 'kydrive.picked', files: [{ name: 'Budget', size: 1, url: 'https://drive.example/l/#b' }] } }));
       await screen.findByRole('link', { name: 'Budget' });
@@ -446,7 +446,7 @@ describe('EventDialog', () => {
       const calls = capture();
       const onDone = vi.fn();
       render(<EventDialog calendars={cals} event={linked} initial={formFromEvent(linked, 'all')} onDone={onDone} onClose={vi.fn()} />);
-      expect(screen.queryByRole('button', { name: 'Add file from KyDrive' })).toBeNull(); // no KyDrive in the suite
+      expect(screen.queryByRole('button', { name: 'Add file from Zentri Drive' })).toBeNull(); // no Zentri Drive in the suite
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(calls).toHaveLength(1));
       expect(calls[0].body).not.toHaveProperty('files');

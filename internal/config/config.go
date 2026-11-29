@@ -224,6 +224,9 @@ type ServerConfig struct {
 	ReadTimeout  time.Duration `json:"read_timeout"`
 	WriteTimeout time.Duration `json:"write_timeout"`
 	Environment  string        `json:"environment"`
+	// OperatedByBusnes (KY_OPERATED_BY_BUSNES, default off) shows "Operated by busnes.app LLC"
+	// on sign-in and About; a self-hosted install shows only "Built on Ky Technologies.".
+	OperatedByBusnes bool `json:"operated_by_busnes"`
 }
 
 // DatabaseConfig holds connection settings for pluggable storage (SQLite, PostgreSQL, MySQL).
@@ -539,6 +542,8 @@ func LoadFromEnv() (*Config, error) {
 			ReadTimeout:  15 * time.Second,
 			WriteTimeout: 15 * time.Second,
 			Environment:  env,
+			// The brand line names busnes.app LLC only where it runs the install.
+			OperatedByBusnes: getEnvBool("KY_OPERATED_BY_BUSNES", false),
 		},
 		Database: DatabaseConfig{
 			Driver:          driver,

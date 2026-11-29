@@ -1,0 +1,15 @@
+// Zentri display names and the brand line, from ky-ui's brand.json. No runtime name override:
+// the app_name setting (KY_APP_NAME) is not the display name.
+import brand from './ky-ui/brand.json';
+
+const p = brand.products;
+export const names = {
+  calendar: p.kycalendar.name,
+  mail: p.kypost.name,
+  drive: p.kydrive.name,
+  chat: p.kymessage.name,
+  account: p.kyidentity.name,
+};
+
+/** The sign-in and About line; only an install busnes.app LLC operates names the operator. */
+export const brandLine = (operated: boolean) => operated ? brand.strings.operatorLine : brand.strings.technologyLine;

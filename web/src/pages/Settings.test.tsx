@@ -82,7 +82,7 @@ describe('Settings', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
       String(input) === BOOKING ? json({ allowed: false, available: false, prerequisite: 'kypost_unpaired' }) : json({ networks: '', environment: '', exempted: 0 }));
     render(<Settings settings={{}} />);
-    expect((await screen.findByRole('note')).textContent).toMatch(/not paired with KyPost/);
+    expect((await screen.findByRole('note')).textContent).toMatch(/not paired with Zentri Mail/);
     expect((screen.getByRole('switch', { name: 'Allow booking pages' }) as HTMLInputElement).disabled).toBe(true);
   });
 
