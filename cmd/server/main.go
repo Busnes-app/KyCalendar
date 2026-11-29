@@ -362,12 +362,16 @@ func workerOptions(st store.Store) worker.Options {
 // the same answer again, KyPost dedupes on the outbox key as its event ID), a KyMessages PUT
 // reconciles and closing a closed room succeeds, and suite groups write only differences.
 func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client recoveryclient.Depositor, backupTick time.Duration) []worker.Job {
-	jobs := []worker.Job{
-		{Name: "prune", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) { prune(ctx, st) }},
-		{Name: "subscriptions", Every: time.Minute, Run: func(ctx context.Context) {
+	refreshSubscriptions := srv.RefreshDueSubscriptions
+	if !cfg.Tenancy.Multi {
+		refreshSubscriptions = func(ctx context.Context) {
 			srv.RefreshDueSubscriptions(ctx)
 			srv.PruneBookings(ctx)
-		}},
+		}
+	}
+	jobs := []worker.Job{
+		{Name: "prune", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) { prune(ctx, st) }},
+		{Name: "subscriptions", Every: time.Minute, Run: refreshSubscriptions},
 		{Name: "deliveries", Every: 5 * time.Second, Run: srv.DeliverScheduled},
 		{Name: "meetings", Every: 5 * time.Second, Run: func(ctx context.Context) {
 			srv.SyncMeetings(ctx)
@@ -386,6 +390,9 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 				log.Printf("expired rate windows, CAPTCHA salts and KyPost event IDs not removed: %v", err)
 			}
 		}},
+	}
+	if cfg.Tenancy.Multi {
+		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings})
 	}
 	if j, ok := backupJob(cfg, st, client, backupTick); ok {
 		jobs = append(jobs, j)
