@@ -282,7 +282,7 @@ func (c *calendarStore) checkCancellationGrowth(ctx context.Context, tx *sql.Tx,
 		adding[m.SenderID] += n
 		totalAdding += n
 	}
-	if lim.MaxBytes > 0 {
+	{
 		checked := map[string]bool{}
 		for _, sender := range senders {
 			if checked[sender] {
@@ -292,6 +292,9 @@ func (c *calendarStore) checkCancellationGrowth(ctx context.Context, tx *sql.Tx,
 			maxBytes, err := c.senderByteLimit(ctx, tx, sender, lim.MaxBytes)
 			if err != nil {
 				return err
+			}
+			if maxBytes <= 0 {
+				continue
 			}
 			_, used, err := c.ownerUsage(ctx, tx, "user", sender, "", "")
 			if err != nil {

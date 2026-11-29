@@ -133,6 +133,7 @@ var replicaFields = map[string]replicaField{
 	"ObjectStorage.Bucket":    {"KYCALENDAR_S3_BUCKET", func(c *Config) string { return c.ObjectStorage.Bucket }},
 	"ObjectStorage.Region":    {"KYCALENDAR_S3_REGION", func(c *Config) string { return c.ObjectStorage.Region }},
 	"ObjectStorage.AccessKey": {"KYCALENDAR_S3_ACCESS_KEY", func(c *Config) string { return c.ObjectStorage.AccessKey }},
+	"ObjectStorage.Prefix":    {"KYCALENDAR_S3_PREFIX", func(c *Config) string { return c.ObjectStorage.Prefix }},
 	// Keyed like every value (ReplicaFingerprint), as KY_SESSION_SECRET is.
 	"ObjectStorage.SecretKey": {"KYCALENDAR_S3_SECRET_KEY_FILE", func(c *Config) string { return c.ObjectStorage.SecretKey }},
 }

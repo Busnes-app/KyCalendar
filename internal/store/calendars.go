@@ -446,17 +446,19 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	if reserve != nil {
 		senders = append(senders, reserve.sender)
 	}
-	if reserve != nil && lim.MaxBytes > 0 && (kind != "user" || id != reserve.sender) {
+	if reserve != nil && (kind != "user" || id != reserve.sender) {
 		maxBytes, err := c.senderByteLimit(ctx, tx, reserve.sender, installLimits.MaxBytes)
 		if err != nil {
 			return false, err
 		}
-		_, used, err := c.ownerUsage(ctx, tx, "user", reserve.sender, o.CalendarID, o.Name)
-		if err != nil {
-			return false, err
-		}
-		if used+reserved > maxBytes {
-			return false, ErrQuotaExceeded
+		if maxBytes > 0 {
+			_, used, err := c.ownerUsage(ctx, tx, "user", reserve.sender, o.CalendarID, o.Name)
+			if err != nil {
+				return false, err
+			}
+			if used+reserved > maxBytes {
+				return false, ErrQuotaExceeded
+			}
 		}
 	}
 

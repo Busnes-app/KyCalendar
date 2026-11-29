@@ -133,7 +133,15 @@ type ObjectStorageConfig struct {
 	Region    string
 	AccessKey string
 	SecretKey string
+	Prefix    string // KYCALENDAR_S3_PREFIX, default "kycalendar": every key is under "<Prefix>/"
 }
+
+// DefaultObjectPrefix is KYCALENDAR_S3_PREFIX when unset.
+const DefaultObjectPrefix = "kycalendar"
+
+// objectPrefix is one key segment, so no app's keys can sit inside another app's in a shared
+// bucket (the suite's per-app prefix rule, as KYPOST_S3_PREFIX and KYDRIVE_S3_PREFIX).
+var objectPrefix = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 // Configured reports whether an object store is set.
 func (o ObjectStorageConfig) Configured() bool { return o.Endpoint != "" }
@@ -153,9 +161,20 @@ func objectStorage() (ObjectStorageConfig, error) {
 		AccessKey: getEnv("KYCALENDAR_S3_ACCESS_KEY", ""),
 	}
 	file := getEnv("KYCALENDAR_S3_SECRET_KEY_FILE", "")
+	prefix, prefixSet := os.LookupEnv("KYCALENDAR_S3_PREFIX")
 	if o == (ObjectStorageConfig{}) && file == "" {
+		if prefixSet {
+			return o, errors.New("KYCALENDAR_S3_PREFIX needs KYCALENDAR_S3_ENDPOINT and the rest of KYCALENDAR_S3_*")
+		}
 		return o, nil
 	}
+	if !prefixSet {
+		prefix = DefaultObjectPrefix
+	}
+	if !objectPrefix.MatchString(prefix) || strings.Contains(prefix, "..") {
+		return ObjectStorageConfig{}, errors.New("KYCALENDAR_S3_PREFIX must be one key segment: lowercase letters, digits, '.', '_' or '-', no slash and no '..'")
+	}
+	o.Prefix = prefix
 	if o.Endpoint == "" || o.Bucket == "" || o.AccessKey == "" || file == "" {
 		return ObjectStorageConfig{}, errors.New("KYCALENDAR_S3_*: set KYCALENDAR_S3_ENDPOINT, KYCALENDAR_S3_BUCKET, KYCALENDAR_S3_ACCESS_KEY and KYCALENDAR_S3_SECRET_KEY_FILE together")
 	}
@@ -466,10 +485,15 @@ func LoadFromEnv() (*Config, error) {
 		return nil, fmt.Errorf("KY_CALENDAR_MAX_BYTES_TOTAL must be 0 or unset with KYCALENDAR_TENANCY=multi: org quotas bound a multi-tenant install")
 	}
 	// Under an instance cap one owner (a user or a group calendar) gets a tenth of it by default,
-	// so no single owner can fill the instance for everyone.
+	// so no single owner can fill the instance for everyone. Multi-tenant has no install-wide
+	// per-owner default: the org's storage pool and its own max_bytes_per_user bound it, so an
+	// org can fill the pool it pays for (0 = no install cap).
 	defaultPerUser := int64(16 << 20)
 	if calCfg.MaxBytesTotal > 0 {
 		defaultPerUser = min(defaultPerUser, max(calCfg.MaxBytesTotal/10, 1))
+	}
+	if ten.Multi {
+		defaultPerUser = 0
 	}
 	calCfg.MaxBytesPerUser = int64(getEnvInt("KY_CALENDAR_MAX_BYTES_PER_USER", int(defaultPerUser)))
 	for key, v := range map[string]int64{
@@ -477,7 +501,7 @@ func LoadFromEnv() (*Config, error) {
 		"KY_CALENDAR_MAX_CALENDARS_PER_USER": int64(calCfg.MaxCalendarsPerUser),
 		"KY_CALENDAR_MAX_BYTES_PER_USER":     calCfg.MaxBytesPerUser,
 	} {
-		if v <= 0 {
+		if v < 0 || (v == 0 && !(ten.Multi && key == "KY_CALENDAR_MAX_BYTES_PER_USER")) {
 			return nil, fmt.Errorf("%s must be positive", key)
 		}
 	}

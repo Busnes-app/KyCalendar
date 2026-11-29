@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -513,4 +514,40 @@ func TestRetryStorageRefresh(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 250*time.Millisecond {
 		t.Fatalf("context cancel: err=%v calls=%d elapsed=%v", err, calls, time.Since(start))
 	}
+}
+
+// A hosted org saves up to its storage pool: multi mode sets no install per-owner byte cap
+// (config: KY_CALENDAR_MAX_BYTES_PER_USER defaults to 0), so one person fills past the
+// single-tenant 16 MiB default and stops only at the pool. The org's own max_bytes_per_user
+// still applies with no install cap.
+func TestHostedOrgSavesUpToItsPool(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		w := poolWorld(t, s)
+		hosted := OwnerLimits{MaxObjects: 20000} // config.LoadFromEnv in multi mode
+		const size = 1<<20 - 4096
+		pool := int64(20 << 20)
+		poolGrant(t, s, pool)
+		put := func(owner, name string) error {
+			_, err := s.Calendars().PutObject(ctx, object(w.cal[owner], name, size), "", false, hosted)
+			return err
+		}
+		poolSQL(t, s, `UPDATE orgs SET quotas_json='{"max_bytes_per_user":1000}' WHERE id='org-a'`)
+		if err := put("bob", "own-cap"); !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatalf("the org's max_bytes_per_user with no install cap: %v", err)
+		}
+		poolSQL(t, s, `UPDATE orgs SET quotas_json='{}' WHERE id='org-a'`)
+		n := 0
+		for ; int64(n+1)*size <= pool; n++ {
+			if err := put("alice", fmt.Sprintf("e%d", n)); err != nil {
+				t.Fatalf("save %d (%d bytes stored) under a %d-byte pool: %v", n, int64(n)*size, pool, err)
+			}
+		}
+		if int64(n)*size <= 16<<20 {
+			t.Fatalf("only %d saves fit", n)
+		}
+		if err := put("bob", "over"); !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatalf("past the pool: %v", err)
+		}
+	})
 }

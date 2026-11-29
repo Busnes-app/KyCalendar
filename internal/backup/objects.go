@@ -20,7 +20,7 @@ import (
 // spec D15), under its storage cell (Cells), so deployments sharing a bucket never see or prune
 // each other's. Keys are <prefix><20-digit Unix nanoseconds>-<local copy name>, so key order
 // is write order.
-func ObjectPrefix(cell string) string { return "cells/" + cell + "/platform/backups/" }
+func ObjectPrefix(app, cell string) string { return app + "/cells/" + cell + "/platform/backups/" }
 
 // objectHTTP is the S3 client's transport; nil is the library's default. Tests set it.
 var objectHTTP *http.Client
