@@ -38,6 +38,23 @@ func addOrg(t *testing.T, cfg *config.Config, id string) {
 	}
 }
 
+// execSQL runs q (no arguments) on cfg's database: rows the store has no writer for.
+func execSQL(t *testing.T, cfg *config.Config, q string) {
+	t.Helper()
+	driver := "sqlite"
+	if cfg.Database.Driver == "postgres" {
+		driver = "pgx"
+	}
+	db, err := sql.Open(driver, cfg.Database.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(q); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // crossOrgExempt is every route without a cross-org row, and why no other org's ID can reach
 // it. TestEveryRouteIsInTheCrossOrgMatrix fails on a new route that is in neither list.
 var crossOrgExempt = map[string]string{}
@@ -138,6 +155,10 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 	must(st.Bookings().CreateType(ctx, &store.BookingType{ID: "bt_b", UserID: "usr_b", Slug: strings.Repeat("b", 32), Title: "B", Zone: "UTC", CalendarID: "cal_b", Windows: "[]", DurationMin: 30}, 1))
 	must(st.Tasks().CreateView(ctx, &store.TaskView{ID: "view_b", UserID: "usr_b", Name: "B", Query: "b"}, 1))
 	must(st.TaskGoals().CreateGoal(ctx, &store.TaskGoal{ID: "goal_b", UserID: "usr_b", Title: "B", Period: "week", Starts: "2026-11-16", Ends: "2026-11-22"}, 1))
+	// Org B's group calendar and grant: group calendars are off in multi-tenant mode (D9), so
+	// the store makes them only in the default org.
+	execSQL(t, cfg, `INSERT INTO calendars (id, owner_kind, owner_id, slug, name, created_at, org_id) VALUES ('cal_gb', 'group', 'cal_gb', 'gb', 'GB', CURRENT_TIMESTAMP, 'org-b')`)
+	execSQL(t, cfg, `INSERT INTO calendar_grants (calendar_id, group_id, role, org_id) VALUES ('cal_gb', 'grp_b', 'manager', 'org-b')`)
 	passB, _ := seedToken(t, st, "usr_b", store.ScopeMCPRead)
 	a := st.Org(store.DefaultOrg)
 	must(a.AddGroupMember(ctx, "grp_a", "usr_manager"))
@@ -148,6 +169,10 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 		{route: "PUT /api/calendars/{id}/grants/{group}", other: "/api/calendars/cal_g/grants/grp_b", missing: "/api/calendars/cal_g/grants/grp_none", body: `{"role":"reader"}`, as: manager},
 		{route: "DELETE /api/calendars/{id}/grants/{group}", other: "/api/calendars/cal_b/grants/grp_b", missing: "/api/calendars/cal_none/grants/grp_none", as: manager},
 		{route: "GET /api/calendars/{id}/grants", other: "/api/calendars/cal_b/grants", missing: "/api/calendars/cal_none/grants", as: manager},
+		// An administrator reaches no other org's grants either (H12).
+		{route: "GET /api/calendars/{id}/grants", other: "/api/calendars/cal_gb/grants", missing: "/api/calendars/cal_none/grants", as: admin},
+		{route: "DELETE /api/calendars/{id}/grants/{group}", other: "/api/calendars/cal_gb/grants/grp_b", missing: "/api/calendars/cal_none/grants/grp_b", as: admin},
+		{route: "PUT /api/calendars/{id}/grants/{group}", other: "/api/calendars/cal_gb/grants/grp_b", missing: "/api/calendars/cal_none/grants/grp_b", body: `{"role":"reader"}`, as: admin},
 		{route: "PATCH /api/calendars/{id}", other: "/api/calendars/cal_b", missing: "/api/calendars/cal_none", body: `{"name":"X"}`, as: manager},
 		{route: "DELETE /api/calendars/{id}", other: "/api/calendars/cal_b", missing: "/api/calendars/cal_none", as: manager},
 		{route: "GET /api/events", other: "/api/events?calendar=cal_b&start=2026-10-01T00:00:00Z&end=2026-11-01T00:00:00Z&tz=UTC", missing: "/api/events?calendar=cal_none&start=2026-10-01T00:00:00Z&end=2026-11-01T00:00:00Z&tz=UTC", as: manager},
@@ -224,6 +249,7 @@ func orgBSnapshot(t *testing.T, st store.Store) string {
 	}
 	add(st.Calendars().GetSubscription(ctx, "sub_b"))
 	add(st.Calendars().ListGrants(ctx, "cal_b"))
+	add(st.Calendars().ListGrants(ctx, "cal_gb"))
 	add(st.Bookings().GetType(ctx, "usr_b", "bt_b"))
 	add(st.Tasks().Views(ctx, "usr_b"))
 	add(st.TaskGoals().Goals(ctx, "usr_b"))

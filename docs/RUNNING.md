@@ -272,6 +272,7 @@ sealing finishes that step before it stops.
   | Route | Server budget | Upstream timeout |
   |---|---|---|
   | `POST /api/backup/deposit`, `POST /api/backup/drill`, `POST /api/backup/export-capsule` | 16 minutes | 17 minutes |
+  | `GET /api/export` (a member's download of their calendars) | 10 minutes | 11 minutes |
   | `POST /api/calendars/{id}/import` (CSV import) | 5 minutes | 6 minutes |
   | `POST /api/subscriptions`, `PATCH /api/subscriptions/{id}`, `POST /api/calendars/{id}/refresh` (published calendars) | 2 minutes | 3 minutes |
   | `POST /api/backup/pair-remote` | 1 minute | 2 minutes |

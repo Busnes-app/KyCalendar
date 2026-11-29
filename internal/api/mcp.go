@@ -82,13 +82,13 @@ func (s *Server) withMCPAuth(next http.Handler) http.Handler {
 		id, secret, parsed := apppass.Parse(strings.TrimSpace(bearer))
 		parsed = parsed && isBearer
 		// From an office the failure key is per token ID as presented (hashed), so a stale client
-		// locks out only itself; reserved before the lookup, like DAV.
+		// locks out only itself; checked before the lookup, like DAV.
 		tokenName := "-"
 		if parsed {
 			tokenName = id
 		}
-		release, reserved := s.reserveDAVFailure(w, r, "mcp-ip:", tokenName, now)
-		if !reserved {
+		attempt, ok := s.davIPAttempt(w, r, "mcp-ip:", tokenName, now)
+		if !ok {
 			return
 		}
 		var p *store.AppPassword
@@ -97,15 +97,17 @@ func (s *Server) withMCPAuth(next http.Handler) http.Handler {
 		if parsed {
 			var err error
 			if p, user, secretOK, err = s.appPasswordOwner(r.Context(), id, secret); err != nil {
-				release()
+				attempt.pass()
 				davUnavailable(w, err)
 				return
 			}
 		}
 		if user != nil {
 			if limited, err := s.davLimited(w, r, "mcp-user:"+user.ID, davFailsPerUser, now); limited {
-				if secretOK || err != nil { // the right secret is no guess; a wrong one stays counted
-					release()
+				if secretOK || err != nil { // the right secret is no guess; a wrong one counts
+					attempt.pass()
+				} else {
+					attempt.fail()
 				}
 				return
 			}
@@ -119,6 +121,7 @@ func (s *Server) withMCPAuth(next http.Handler) http.Handler {
 			}
 		}
 		if !allowed {
+			attempt.fail()
 			if user != nil && !secretOK {
 				s.davFail(r.Context(), "mcp-user:"+user.ID, davFailsPerUser, now)
 			}
@@ -132,7 +135,7 @@ func (s *Server) withMCPAuth(next http.Handler) http.Handler {
 			mcpChallenge(w, s)
 			return
 		}
-		release()
+		attempt.pass()
 		if !user.OrgActive { // after the right secret, so only the token's holder learns it
 			s.writeAPIError(w, errOrgNotServing)
 			return

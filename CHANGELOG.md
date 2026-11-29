@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- CalDAV: a burst of valid requests from one address (an office behind one NAT) is no longer
+  refused or locked out; only failed sign-ins count toward the per-address limit. Request XML is
+  capped (128 KiB, 32 levels, 4096 elements, 200 resources per multiget), and an answer too large
+  to buffer is refused whole with 507 instead of being cut off.
+- `export-org` refuses a calendar holding encrypted content instead of exporting unreadable
+  skeletons. An export-only sign-in can unlock encrypted calendars for its download, and the
+  download is no longer cut off at the 14-second request deadline.
+- Group-calendar access lists and removals answer only within the caller's own organisation,
+  administrators included.
 - The bundled `postgres` service is now PostgreSQL 18, pinned by digest. An install that ran 17
   moves its data on the next `docker compose up` by dump and restore, keeping the 17 volume for
   rollback; it needs about twice the data's size free ([PostgreSQL 17 to 18](docs/RUNNING.md#postgresql-17-to-18)).

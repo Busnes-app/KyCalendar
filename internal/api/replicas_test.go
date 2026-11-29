@@ -225,7 +225,7 @@ func TestStalledRequestAnswersAtTheDeadline(t *testing.T) {
 func TestLongRoutesAreExactlyTheNamedExemptions(t *testing.T) {
 	want := []string{
 		"POST /api/backup/deposit", "POST /api/backup/drill", "POST /api/backup/export-capsule",
-		"POST /api/backup/pair-remote", "POST /api/calendars/{id}/import",
+		"POST /api/backup/pair-remote", "POST /api/calendars/{id}/import", "GET /api/export",
 		"POST /api/subscriptions", "PATCH /api/subscriptions/{id}", "POST /api/calendars/{id}/refresh",
 		"/api/sso/kysignon/callback", "PUT /api/admin/signin", "POST /api/admin/signin/test",
 		"POST /api/book/{slug}/hold", "POST /api/presence", "GET /api/presence/me", "PUT /api/presence/me",
