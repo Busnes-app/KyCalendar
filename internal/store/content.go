@@ -1317,14 +1317,21 @@ func (c contentStore) RotateDue(ctx context.Context, now time.Time, transition [
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	// One account that keeps failing must not hold every account behind it in its window (H11):
+	// each failure is reported, and the batch goes on; the next run retries it.
 	n := 0
+	var errs []error
 	for _, id := range due {
+		if ctx.Err() != nil {
+			break
+		}
 		if err := c.EndTransition(ctx, id, transition); err != nil {
-			return n, fmt.Errorf("rotate %s: %w", id, err)
+			errs = append(errs, fmt.Errorf("rotate %s: %w", id, err))
+			continue
 		}
 		n++
 	}
-	return n, nil
+	return n, errors.Join(append(errs, ctx.Err())...)
 }
 
 // PruneSlots drops slots whose credential is gone: an expired or signed-out session's, a
@@ -1351,13 +1358,29 @@ func (c contentStore) EndTransition(ctx context.Context, userID string, transiti
 	} else if err != nil {
 		return err
 	}
-	// The account lock first, then the calendars it holds, read under it: a calendar keyed while
-	// this waited is in the list, and keyCalendarTx takes the same locks in the same order.
-	tx, err := s.lockedTx(ctx, "content:"+userID)
+	// Writers lock their calendar's org, then its row (bump), then read the key version they seal
+	// under, all in one transaction; the sweep locks the row too. So the rotation takes the same
+	// org locks and rows first, in the same order, and no write that read the old version can
+	// commit after the new one (H11). Then the account lock, and the calendars it holds, read
+	// under it: a calendar keyed while this waited is in the list, and keyCalendarTx takes the
+	// same locks in the same order.
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	const held = `SELECT calendar_id FROM calendar_key_holders WHERE user_id = ? AND NOT former`
+	if _, err := s.lockOrgsOf(ctx, tx, false, `SELECT org_id FROM users WHERE id = ? UNION SELECT org_id FROM calendars WHERE id IN (`+held+`)`, userID, userID); err != nil {
+		return err
+	}
+	if s.driver == "postgres" {
+		if _, err := tx.ExecContext(ctx, s.rebind(`SELECT id FROM calendars WHERE id IN (`+held+`) ORDER BY id FOR UPDATE`), userID); err != nil {
+			return err
+		}
+	}
+	if err := s.lockKey(ctx, tx, "content:"+userID); err != nil {
+		return err
+	}
 	calendars, err := s.heldCalendars(ctx, tx, userID)
 	if err != nil {
 		return err

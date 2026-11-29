@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Content encryption: the end of an account's transition window now waits for saves in flight
+  in its organisation, so nothing saved after the rotation is sealed under the retired key, and
+  one account whose rotation fails no longer holds back every account due after it.
 - PostgreSQL: event writes in one organisation no longer wait on writes in another. Each
   organisation has its own write lock; a single-tenant install keeps its one lock, as before.
   Migration 46 turns `calendar_usage` into a view summing the organisations' usage, so

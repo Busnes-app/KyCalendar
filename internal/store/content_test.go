@@ -780,3 +780,71 @@ func TestOpenAcrossARotationBetweenReads(t *testing.T) {
 		t.Fatalf("read with a rotation between the reads: %v locked=%v rotated=%v", err, o != nil && o.Locked, once)
 	}
 }
+
+// A rotation waits for a write in progress in the account's org: writers read the key version
+// under their org's write lock, so none that read the old version commits after the new one
+// (H11). PostgreSQL only: SQLite has one writer.
+func TestRotationWaitsForAWriterInTheOrg(t *testing.T) {
+	onPostgres(t)
+	st := newTestStore(t)
+	f := newContentFixture(t, st, "usr_rw", true)
+	if _, err := f.put(t, f.unlocked(), "ev1.ics", sealedEvent); err != nil {
+		t.Fatal(err)
+	}
+	finish, err := store.HoldLockForTest(st, "calendar-total") // the default org's write lock
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- st.Content().EndTransition(context.Background(), f.user, transitionKey) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		waiting, err := store.WaitingOnLockForTest(st, "calendar-total")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			_ = finish("SELECT 1")
+			t.Fatalf("the rotation finished while a writer held the org lock: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the rotation never waited on the org lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := finish("SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One account whose rotation fails does not hold back the accounts behind it (H11): the
+// batch goes on, rotates the rest, and reports the failure.
+func TestRotateDueGoesOnPastAFailingAccount(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	bad := newContentFixture(t, st, "usr_bad", true)
+	good := newContentFixture(t, st, "usr_good", true)
+	db, q := store.DBForTest(st)
+	if _, err := db.Exec(q(`UPDATE key_slots SET wrapped = ? WHERE user_id = ? AND kind = 'transition'`), []byte("not a wrap"), bad.user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(q(`UPDATE account_keys SET transition_until = ?`), time.Now().Add(-time.Hour).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	n, err := st.Content().RotateDue(ctx, time.Now(), transitionKey)
+	if n != 1 || err == nil || !strings.Contains(err.Error(), bad.user) {
+		t.Fatalf("rotated %d, err %v", n, err)
+	}
+	var left int
+	if err := db.QueryRow(q(`SELECT COUNT(*) FROM key_slots WHERE user_id = ? AND kind = 'transition'`), good.user).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the good account still has %d transition slots: %v", left, err)
+	}
+}
