@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Content encryption: the end of an account's transition window now waits for saves in flight
+  in its organisation, so nothing saved after the rotation is sealed under the retired key, and
+  one account whose rotation fails no longer holds back every account due after it.
 - CalDAV: a burst of valid requests from one address (an office behind one NAT) is no longer
   refused or locked out: a request that finds the limit full of requests still in flight waits briefly
   for them, and a refused attempt no longer leaves a count behind. Request XML is
