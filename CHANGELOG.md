@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Content encryption: the end of an account's transition window now waits for saves in flight
+  in its organisation, so nothing saved after the rotation is sealed under the retired key, and
+  one account whose rotation fails no longer holds back every account due after it.
 - The web app shows as **Zentri Calendar** (ky-ui 0.13.0 brand config, branding spec batch 1):
   the page title, install name, sidebar, sign-in, About and the web copy use the Zentri names
   (Zentri Calendar, Mail, Drive, Chat, Account). The display name no longer follows
