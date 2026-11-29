@@ -182,11 +182,18 @@ func (s *SQLStore) rebind(query string) string {
 // lock sees writes committed before it; a server default of REPEATABLE READ would freeze the
 // snapshot first. SQLite takes the default.
 func (s *SQLStore) beginTx(ctx context.Context) (*sql.Tx, error) {
-	var opts *sql.TxOptions
-	if s.driver == "postgres" {
-		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	if s.driver != "postgres" {
+		return s.db.BeginTx(ctx, nil)
 	}
-	return s.db.BeginTx(ctx, opts)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil || len(s.cells) == 0 {
+		return tx, err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '10s', true)`); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("set hosted transaction timeouts: %w", err)
+	}
+	return tx, nil
 }
 
 // lockKey holds a Postgres advisory lock on key until tx ends. SQLite needs nothing: its single

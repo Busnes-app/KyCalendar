@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // orgWorld is a PostgreSQL store with orgs org-0 … org-(n-1), each with owners users, every
@@ -93,6 +95,76 @@ func TestOrgWritesDoNotWaitOnOtherOrgs(t *testing.T) {
 	defer cancel3()
 	if _, err := s.Calendars().PutObject(capped, object("cal_1_1", "capped", 200), "", false, OwnerLimits{MaxTotalBytes: 1 << 20}); err == nil {
 		t.Fatal("a write under the install-wide cap did not wait for its lock")
+	}
+}
+
+func TestHostedObjectWriteTimesOutWaitingForOrg(t *testing.T) {
+	s := orgWorld(t, 2, 1, `{}`)
+	if err := s.ServeCells([]string{"us-east-2"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	tx, err := s.lockedTx(ctx, orgLockKey("org-0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	var pgErr *pgconn.PgError
+	if err := putN(ctx, s, "cal_0_0", "blocked", 200); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("blocked write: %v, want PostgreSQL lock timeout (55P03)", err)
+	}
+	if err := putN(ctx, s, "cal_1_0", "other-org", 200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Calendars().GetObject(ctx, "cal_0_0", "blocked"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("timed-out write left an object: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := putN(ctx, s, "cal_0_0", "blocked", 200); err != nil {
+		t.Fatalf("retry after releasing lock: %v", err)
+	}
+}
+
+func TestHostedTransactionTimeoutsAreLocal(t *testing.T) {
+	s := orgWorld(t, 0, 0, `{}`)
+	s.db.SetMaxOpenConns(1)
+	ctx := context.Background()
+	const query = `SELECT current_setting('lock_timeout'), current_setting('statement_timeout')`
+	var lock, statement, defaultLock, defaultStatement string
+	if err := s.db.QueryRowContext(ctx, query).Scan(&defaultLock, &defaultStatement); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantLock, wantStatement string) {
+		t.Helper()
+		tx, err := s.beginTx(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := tx.QueryRowContext(ctx, query).Scan(&lock, &statement); err != nil {
+			t.Fatal(err)
+		}
+		if lock != wantLock || statement != wantStatement {
+			t.Fatalf("transaction timeouts = %s, %s; want %s, %s", lock, statement, wantLock, wantStatement)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(defaultLock, defaultStatement)
+	if err := s.ServeCells([]string{"us-east-2"}); err != nil {
+		t.Fatal(err)
+	}
+	check("2s", "10s")
+	if err := s.db.QueryRowContext(ctx, query).Scan(&lock, &statement); err != nil {
+		t.Fatal(err)
+	}
+	if lock != defaultLock || statement != defaultStatement {
+		t.Fatalf("timeouts leaked onto the pooled connection: %s, %s", lock, statement)
 	}
 }
 
