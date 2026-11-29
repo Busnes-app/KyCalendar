@@ -45,7 +45,7 @@ func newFakeS3(t *testing.T) (*fakeS3, config.ObjectStorageConfig) {
 	srv := httptest.NewTLSServer(f)
 	t.Cleanup(srv.Close)
 	t.Cleanup(backup.SetObjectHTTPForTest(srv.Client()))
-	return f, config.ObjectStorageConfig{Endpoint: srv.URL, Bucket: "cal", AccessKey: "ak", SecretKey: "sk"}
+	return f, config.ObjectStorageConfig{Endpoint: srv.URL, Bucket: "cal", AccessKey: "ak", SecretKey: "sk", Prefix: "kycalendar"}
 }
 
 func etag(b []byte) string { return fmt.Sprintf("%q", fmt.Sprintf("%x", sha256.Sum256(b))) }
@@ -193,10 +193,13 @@ func TestMultiTenantRunCopiesToObjectStorage(t *testing.T) {
 	cfg, st, rc := multiInstance(t, objects)
 	ctx := context.Background()
 	// An operator's own object beside the copies is never pruned.
-	f.versions[backup.ObjectPrefix(testCell)+"README"] = []fakeVersion{{id: "op", data: []byte("hands off")}}
+	f.versions[backup.ObjectPrefix("kycalendar", testCell)+"README"] = []fakeVersion{{id: "op", data: []byte("hands off")}}
 	// Nor is another cell's copy in the same bucket, however old (tenancy spec, Cells).
-	other := backup.ObjectPrefix("us-east-1") + "00000000000000000001-kycalendar.cap-kycalendar-1.kycap"
+	other := backup.ObjectPrefix("kycalendar", "us-east-1") + "00000000000000000001-kycalendar.cap-kycalendar-1.kycap"
 	f.versions[other] = []fakeVersion{{id: "cell", data: []byte("other cell")}}
+	// Nor another app's object under its own prefix in a shared bucket (KYCALENDAR_S3_PREFIX).
+	otherApp := "kynotes/cells/" + testCell + "/platform/backups/00000000000000000001-kycalendar.cap-kycalendar-1.kycap"
+	f.versions[otherApp] = []fakeVersion{{id: "app", data: []byte("other app")}}
 	before := tree(t, cfg.Database.DataDir)
 	var last recoveryclient.Result
 	for range 4 {
@@ -204,7 +207,7 @@ func TestMultiTenantRunCopiesToObjectStorage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(res.LocalPath, backup.ObjectPrefix(testCell)) || res.LocalError != "" {
+		if !strings.HasPrefix(res.LocalPath, "kycalendar/cells/"+testCell+"/platform/backups/") || res.LocalError != "" {
 			t.Fatalf("result names %q (error %q), not an object key", res.LocalPath, res.LocalError)
 		}
 		last = res
@@ -212,12 +215,12 @@ func TestMultiTenantRunCopiesToObjectStorage(t *testing.T) {
 	if after := tree(t, cfg.Database.DataDir); !slices.Equal(before, after) {
 		t.Fatalf("KY_DATA_DIR changed across the runs:\nbefore %v\nafter  %v", before, after)
 	}
-	got, versions := f.copies(backup.ObjectPrefix(testCell))
-	if len(got) != 3 || versions != 3 || got[backup.ObjectPrefix(testCell)+"README"] == nil {
+	got, versions := f.copies(backup.ObjectPrefix("kycalendar", testCell))
+	if len(got) != 3 || versions != 3 || got[backup.ObjectPrefix("kycalendar", testCell)+"README"] == nil {
 		t.Fatalf("bucket holds %d keys in %d versions, want the operator's README and 2 copies, one version each: %v", len(got), versions, slices.Sorted(maps.Keys(got)))
 	}
-	if all, _ := f.copies(""); all[other] == nil {
-		t.Fatal("the run pruned another cell's copy")
+	if all, _ := f.copies(""); all[other] == nil || all[otherApp] == nil {
+		t.Fatal("the run pruned another cell's or another app's copy")
 	}
 	m, err := capsule.ReadUnverifiedManifest(got[last.LocalPath])
 	if err != nil || m.CapsuleID != last.Manifest.CapsuleID {

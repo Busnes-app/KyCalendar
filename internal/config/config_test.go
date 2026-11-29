@@ -526,9 +526,22 @@ func TestMultiTenantStartupRequirements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Calendar.MaxBytesTotal != 0 {
-		t.Fatalf("multi-tenant install-wide cap %d, want none", cfg.Calendar.MaxBytesTotal)
+	// The org's storage pool bounds a hosted org, not an install default (fenmoss 10492).
+	if cfg.Calendar.MaxBytesTotal != 0 || cfg.Calendar.MaxBytesPerUser != 0 {
+		t.Fatalf("multi-tenant install-wide cap %d, per owner %d, want none", cfg.Calendar.MaxBytesTotal, cfg.Calendar.MaxBytesPerUser)
 	}
+	if cfg.ObjectStorage.Prefix != config.DefaultObjectPrefix {
+		t.Fatalf("object prefix %q", cfg.ObjectStorage.Prefix)
+	}
+	t.Setenv("KY_CALENDAR_MAX_BYTES_PER_USER", "1048576")
+	if cfg, err, _ := load(t, multiEnv(t)); err != nil || cfg.Calendar.MaxBytesPerUser != 1<<20 {
+		t.Fatalf("an explicit per-owner cap in multi mode: %v", err)
+	}
+	t.Setenv("KY_CALENDAR_MAX_BYTES_PER_USER", "-1")
+	if _, err, _ := load(t, multiEnv(t)); err == nil {
+		t.Fatal("a negative per-owner cap loaded")
+	}
+	os.Unsetenv("KY_CALENDAR_MAX_BYTES_PER_USER")
 	if !cfg.Tenancy.Multi || cfg.Tenancy.StaffOrg != "org-staff" || fmt.Sprint(cfg.Tenancy.Cells) != "[us-east-2 us-east-3]" || len(files) != 0 {
 		t.Fatalf("tenancy %+v, %d files in KY_DATA_DIR", cfg.Tenancy, len(files))
 	}
@@ -654,11 +667,23 @@ func TestObjectStorageConfig(t *testing.T) {
 		"http":           {with("ENDPOINT", "http://s3.example"), false},
 		"a path":         {with("ENDPOINT", "https://s3.example/x?y"), false},
 		"bucket slash":   {with("BUCKET", "a/b"), false},
+		// KYCALENDAR_S3_PREFIX: one key segment, default "kycalendar"; set means validated.
+		"prefix":            {with("PREFIX", "cal-2.x_y"), true},
+		"empty prefix":      {with("PREFIX", ""), false},
+		"prefix slash":      {with("PREFIX", "a/b"), false},
+		"prefix dotdot":     {with("PREFIX", "a..b"), false},
+		"prefix upper":      {with("PREFIX", "Cal"), false},
+		"prefix leading .":  {with("PREFIX", ".cal"), false},
+		"prefix without s3": {map[string]string{"PREFIX": "cal"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("KY_DATA_DIR", t.TempDir())
-			for _, k := range []string{"ENDPOINT", "BUCKET", "REGION", "ACCESS_KEY", "SECRET_KEY_FILE"} {
-				t.Setenv("KYCALENDAR_S3_"+k, c.env[k])
+			for _, k := range []string{"ENDPOINT", "BUCKET", "REGION", "ACCESS_KEY", "SECRET_KEY_FILE", "PREFIX"} {
+				v, set := c.env[k]
+				t.Setenv("KYCALENDAR_S3_"+k, v)
+				if !set && k == "PREFIX" {
+					os.Unsetenv("KYCALENDAR_S3_PREFIX")
+				}
 			}
 			cfg, err := config.LoadFromEnv()
 			if (err == nil) != c.ok {
@@ -669,6 +694,14 @@ func TestObjectStorageConfig(t *testing.T) {
 			}
 			if c.ok && len(c.env) > 0 && (cfg.ObjectStorage.SecretKey != "s3-secret" || !cfg.ObjectStorage.Configured()) {
 				t.Fatalf("object storage %+v", cfg.ObjectStorage.Configured())
+			}
+			if want, set := c.env["PREFIX"], true; c.ok && len(c.env) > 0 {
+				if _, set = c.env["PREFIX"]; !set {
+					want = config.DefaultObjectPrefix
+				}
+				if cfg.ObjectStorage.Prefix != want {
+					t.Fatalf("prefix %q, want %q", cfg.ObjectStorage.Prefix, want)
+				}
 			}
 		})
 	}
