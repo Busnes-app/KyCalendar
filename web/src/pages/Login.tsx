@@ -12,6 +12,7 @@ interface LoginProps {
   operated?: boolean;
   /** The configured provider's button label; no button without one. */
   signinName?: string;
+  emailFirst?: boolean;
   /** The SSO link asks the provider to check the credentials again (after signing out). */
   stepUp?: boolean;
   /** A message from the previous screen, such as a completed password change. */
@@ -55,8 +56,8 @@ export function WebSSO({ hosted, stepUp }: { hosted: boolean; stepUp: boolean })
 
 type Step = { kind: 'email' } | { kind: 'password' } | { kind: 'sso'; hint: string };
 
-export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = false, signinName, stepUp = false, notice }) => {
-  const [step, setStep] = useState<Step>(signinName ? { kind: 'email' } : { kind: 'password' });
+export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = false, signinName, emailFirst = true, stepUp = false, notice }) => {
+  const [step, setStep] = useState<Step>(signinName && emailFirst ? { kind: 'email' } : { kind: 'password' });
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/fips140"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -140,5 +141,28 @@ func TestEmailFirstSignInRoutesByDomain(t *testing.T) {
 	}
 	if w := post("alice@suite.example"); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("sign-in-route rate limit: %d", w.Code)
+	}
+}
+
+func TestLegacyHTTPProviderKeepsManualSSO(t *testing.T) {
+	s, _ := davInternalServer(t)
+	idp := signingIdPFixture(t, false)
+	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kc", "fixture-secret", nil))
+	settings := httptest.NewRecorder()
+	s.ServeHTTP(settings, httptest.NewRequest("GET", "/api/settings", nil))
+	if !strings.Contains(settings.Body.String(), `"signin_name":"KyIdentity"`) || !strings.Contains(settings.Body.String(), `"signin_email_first":false`) {
+		t.Fatalf("settings should leave legacy manual SSO available: %s", settings.Body.String())
+	}
+	route := httptest.NewRecorder()
+	s.ServeHTTP(route, httptest.NewRequest("POST", "/api/auth/signin-route", strings.NewReader(`{"email":"alice@suite.example"}`)))
+	if route.Code != http.StatusNotFound {
+		t.Fatalf("legacy HTTP provider must not fetch domains: %d %s", route.Code, route.Body.String())
+	}
+	if !fips140.Enabled() {
+		login := httptest.NewRecorder()
+		s.ServeHTTP(login, httptest.NewRequest("GET", "/api/sso/kysignon/login?return_to=/", nil))
+		if login.Code != http.StatusFound || !strings.HasPrefix(login.Header().Get("Location"), idp.URL+"/authorize?") {
+			t.Fatalf("manual HTTP SSO: %d %s", login.Code, login.Header().Get("Location"))
+		}
 	}
 }

@@ -11,15 +11,32 @@ import (
 	"time"
 )
 
+func emailDomainsIssuer(raw string) (*url.URL, error) {
+	issuer, err := url.Parse(raw)
+	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" {
+		return nil, errors.New("invalid suite directory issuer")
+	}
+	return issuer, nil
+}
+
+// SupportsEmailRouting leaves legacy plaintext KyIdentity installs on manual sign-in.
+func (p *Provider) SupportsEmailRouting() bool {
+	if p.Kind != KindKyIdentity {
+		return true
+	}
+	_, err := emailDomainsIssuer(p.flow.issuer)
+	return err == nil
+}
+
 // EmailDomains reads the install's routing domains; no address is sent to KyIdentity.
 func (p *Provider) EmailDomains(ctx context.Context) ([]string, error) {
 	dir, err := p.SuiteDirectory()
 	if err != nil {
 		return nil, err
 	}
-	issuer, err := url.Parse(dir.Issuer)
-	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" {
-		return nil, errors.New("invalid suite directory issuer")
+	issuer, err := emailDomainsIssuer(dir.Issuer)
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

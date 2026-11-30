@@ -18,7 +18,7 @@ import (
 func (s *Server) handleSignInRoute(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p := s.signin.Load()
-	if p == nil {
+	if p == nil || !p.SupportsEmailRouting() {
 		http.NotFound(w, r)
 		return
 	}
