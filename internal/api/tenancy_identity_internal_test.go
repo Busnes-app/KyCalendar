@@ -214,8 +214,8 @@ func TestLogoutTokenIsAppliedOnce(t *testing.T) {
 	}
 }
 
-// D8: a password admits only a staff administrator in multi-tenant mode.
-func TestMultiTenantPasswordOnlyForStaffAdmins(t *testing.T) {
+// Hosted web sign-in is SSO-only, even for a former staff break-glass account.
+func TestMultiTenantPasswordRoutesAreOff(t *testing.T) {
 	s, _ := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
 	s.config.Captcha.Provider = "" // the proof-of-work puzzle is not what this test is about
 	ctx := context.Background()
@@ -233,9 +233,16 @@ func TestMultiTenantPasswordOnlyForStaffAdmins(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for name, want := range map[string]int{"breakglass": http.StatusOK, "custadmin": http.StatusUnauthorized, "member": http.StatusUnauthorized} {
-		if got := passwordLogin(t, s, name, "correct horse battery staple"); got != want {
-			t.Errorf("%s: %d, want %d", name, got, want)
+	for _, name := range []string{"breakglass", "custadmin", "member"} {
+		if got := passwordLogin(t, s, name, "correct horse battery staple"); got != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", name, got)
+		}
+	}
+	for _, path := range []string{"/api/auth/signin-route", "/api/auth/change-password"} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", path, w.Code)
 		}
 	}
 }

@@ -15,6 +15,11 @@ type ThemeUpdateRequest struct {
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	ten, err := s.store.Tenancy(r.Context())
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
 	theme, _ := s.store.Settings().GetSetting(r.Context(), "site_theme")
 	if theme == "" {
 		theme = "patina"
@@ -31,9 +36,16 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		// The sign-in brand line names busnes.app LLC only where it runs the install.
 		"operated_by_busnes": s.config.Server.OperatedByBusnes,
 	}
-	// The login button shows only for a live provider with SSO enabled.
+	if ten.Multi {
+		w.Header().Set("Cache-Control", "no-store")
+		out["sso_required"] = true
+	}
+	// The login screen shows SSO only for a live provider with SSO enabled.
 	if p := s.signin.Load(); p != nil && s.config.SSO.Enabled {
 		out["signin_name"] = p.DisplayName
+		if !p.SupportsEmailRouting() {
+			out["signin_email_first"] = false
+		}
 	}
 
 	user, _, err := s.sessions.AuthenticateRequest(r)

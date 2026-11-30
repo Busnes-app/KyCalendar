@@ -4,7 +4,7 @@ import { LicenseFooter } from './components/LicenseFooter';
 import { AppRail, loadSuiteApps, type SuiteApp } from './components/AppRail';
 import { driveOrigin } from './drivePicker';
 import { Dashboard } from './pages/Dashboard';
-import { Login } from './pages/Login';
+import { Login, WebSSO } from './pages/Login';
 import { ChangePassword } from './pages/ChangePassword';
 import { Backup } from './pages/Backup';
 import { SCIMAdmin } from './pages/SCIMAdmin';
@@ -91,6 +91,9 @@ export const App: React.FC = () => {
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
       if (a.authenticated) {
         setUser(a.user);
+      } else if (!setResp?.ok) {
+        // Without install settings we don't know whether this browser may show a password form.
+        down = true;
       }
     } catch (err) {
       console.error('Initialization error:', err);
@@ -175,11 +178,15 @@ export const App: React.FC = () => {
   }
 
   if (!user) {
+    const hosted = settings?.sso_required === true;
+    const failedSSO = location.pathname === '/login' && new URLSearchParams(location.search).get('sso_error') === '1';
+    if (hosted || failedSSO) return <WebSSO hosted={hosted} stepUp={signedOut} />;
     return (
       <Login
         appName={names.calendar}
         operated={settings?.operated_by_busnes === true}
-        signinName={settings?.signin_name}
+        signinName={typeof settings?.signin_name === 'string' ? settings.signin_name : undefined}
+        emailFirst={settings?.signin_email_first !== false}
         stepUp={signedOut}
         notice={notice}
         onSuccess={(u) => {

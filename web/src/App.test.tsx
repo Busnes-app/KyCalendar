@@ -188,6 +188,18 @@ describe('App when the server cannot answer', () => {
     expect(screen.queryByText(/temporarily unavailable/)).toBeNull();
   });
 
+  it('keeps manual SSO when install settings disable email-first routing', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) === '/api/auth/me') return Response.json({ authenticated: false });
+      if (String(input) === '/api/settings') return Response.json({ signin_name: 'Acme', signin_email_first: false });
+      return Response.json({});
+    });
+    render(<App />);
+    expect(await screen.findByLabelText('Password')).toBeTruthy();
+    expect(screen.queryByLabelText('Email')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Continue with Acme' }).getAttribute('href')).toMatch(/^\/api\/sso\/kysignon\/login\?/);
+  });
+
   it('still shows sign-in for a real signed-out answer', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const path = String(input).split('?')[0];

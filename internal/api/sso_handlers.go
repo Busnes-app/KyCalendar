@@ -203,22 +203,50 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 }
 
 func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	web := q.Has("return_to")
+	returnTo := signInReturnPath(q.Get("return_to"))
+	stepUp := q.Get("step_up") == "1"
+	if web {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		now := time.Now()
+		if q.Get("retry") != "1" && recentWebSSO(r, now) {
+			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
+		s.setWebSSO(w, now)
+	}
 	p := s.signin.Load()
 	if p == nil {
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
 		s.writeError(w, http.StatusNotFound, "Single sign-on is not configured")
 		return
 	}
+	var loginHint string
+	if hint := q.Get("login_hint"); web && emailDomain(hint) != "" {
+		loginHint = hint
+	}
 	state := crypto.RandomHex(16)
+	if web {
+		state = "web-" + state
+	}
 	nonce := crypto.RandomHex(16)
 	verifier := oauth2.GenerateVerifier()
 
 	redirectURI := fmt.Sprintf("%s/api/sso/kysignon/callback", s.config.Server.AppURL)
 	// A step-up (?step_up=1, the sign-in after signing out) asks the provider to check the
 	// credentials again; the callback then needs an auth_time from after this request.
-	stepUp := r.URL.Query().Get("step_up") == "1"
-	authURL, err := p.AuthURL(r.Context(), redirectURI, state, verifier, nonce, stepUp)
+	authURL, err := p.AuthURL(r.Context(), redirectURI, state, verifier, nonce, stepUp, loginHint)
 	if err != nil {
 		log.Printf("sso: %s authorization URL failed: %v", p.Kind, err)
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
@@ -240,6 +268,9 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	if stepUp {
 		value += "." + strconv.FormatInt(time.Now().Unix(), 10)
 	}
+	if web {
+		value += "~" + base64.RawURLEncoding.EncodeToString([]byte(returnTo))
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "ky_nonce_" + state,
 		Value:    value + "." + s.nonceCookieMAC(state, value),
@@ -254,18 +285,27 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) {
-	code := r.URL.Query().Get("code")
-	state := r.URL.Query().Get("state")
-
+	q := r.URL.Query()
+	code, state := q.Get("code"), q.Get("state")
+	_, markerErr := r.Cookie(webSSOCookie)
+	web := strings.HasPrefix(state, "web-") || markerErr == nil
+	returnTo, stepUp := "/", false
+	fail := func(status int, msg string) {
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
+		s.writeError(w, status, msg)
+	}
 	cookie, err := r.Cookie("ky_pkce_" + state)
 	if err != nil || cookie.Value == "" {
-		s.writeError(w, http.StatusBadRequest, "Invalid or expired SSO state")
+		fail(http.StatusBadRequest, "Invalid or expired SSO state")
 		return
 	}
 	verifier := cookie.Value
 	nonceCookie, err := r.Cookie("ky_nonce_" + state)
 	if err != nil || nonceCookie.Value == "" {
-		s.writeError(w, http.StatusBadRequest, "Invalid or expired SSO nonce")
+		fail(http.StatusBadRequest, "Invalid or expired SSO nonce")
 		return
 	}
 
@@ -274,14 +314,27 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		value, mac = value[:i], value[i+1:]
 	}
 	if !crypto.VerifyHMACSHA256([]byte(state+"|"+value), s.nonceCookieKey(), mac) {
-		s.writeError(w, http.StatusBadRequest, "Invalid or expired SSO nonce")
+		fail(http.StatusBadRequest, "Invalid or expired SSO nonce")
 		return
 	}
 	p := s.signin.Load()
+	value, encodedReturn, web := strings.Cut(value, "~")
+	if web {
+		decoded, err := base64.RawURLEncoding.DecodeString(encodedReturn)
+		if err == nil {
+			returnTo = signInReturnPath(string(decoded))
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
 	providerTag, rest, _ := strings.Cut(value, ".")
 	nonce, started, stepUp := strings.Cut(rest, ".")
+	if web && (code == "" || q.Has("error")) {
+		fail(http.StatusUnauthorized, "Sign-in failed")
+		return
+	}
 	if p == nil || p.Fingerprint == "" || providerTag != p.Fingerprint || nonce == "" {
-		s.writeError(w, http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
+		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
 	}
 	redirectURI := fmt.Sprintf("%s/api/sso/kysignon/callback", s.config.Server.AppURL)
@@ -289,7 +342,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		// The error can carry the token endpoint's response or a refused address: logged only.
 		log.Printf("sso: %s code exchange failed: %v", p.Kind, err)
-		s.writeError(w, http.StatusUnauthorized, "Sign-in failed")
+		fail(http.StatusUnauthorized, "Sign-in failed")
 		return
 	}
 
@@ -298,23 +351,27 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	s.signinMu.RLock()
 	defer s.signinMu.RUnlock()
 	if s.signin.Load() != p {
-		s.writeError(w, http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
+		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
 	}
 	// Another replica may have saved new settings: never write an account under a binding the
 	// database no longer holds.
 	if current, err := s.signinCurrent(r.Context(), p); err != nil {
-		s.writeUnavailable(w, err)
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+		} else {
+			s.writeUnavailable(w, err)
+		}
 		return
 	} else if !current {
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
-		s.writeError(w, http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
+		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
 	}
 	upsert := s.upsertSSOUser
 	if claims.ExportOnly {
 		if stepUp {
-			s.writeError(w, http.StatusForbidden, "This sign-in can only download your calendars")
+			fail(http.StatusForbidden, "This sign-in can only download your calendars")
 			return
 		}
 		upsert = s.exportOnlyUser
@@ -323,34 +380,38 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case errors.Is(err, store.ErrBindingChanged):
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
-		s.writeError(w, http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
+		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
 	case errors.Is(err, errNotProvisioned):
-		s.writeError(w, http.StatusForbidden, "User account not provisioned")
+		fail(http.StatusForbidden, "User account not provisioned")
 		return
 	case errors.Is(err, errAccountInactive):
-		s.writeError(w, http.StatusForbidden, "Account is not active")
+		fail(http.StatusForbidden, "Account is not active")
 		return
 	case errors.Is(err, errOtherIssuer):
 		log.Printf("sso: sign-in for subject %s refused: the account belongs to another sign-in provider", claims.Subject)
-		s.writeError(w, http.StatusForbidden, "This account belongs to a previous sign-in provider")
+		fail(http.StatusForbidden, "This account belongs to a previous sign-in provider")
 		return
 	case errors.Is(err, errNoOrg):
-		s.writeError(w, http.StatusForbidden, "Your sign-in did not name your organisation; ask your administrator")
+		fail(http.StatusForbidden, "Your sign-in did not name your organisation; ask your administrator")
 		return
 	case errors.Is(err, errOrgMismatch):
-		s.writeError(w, http.StatusForbidden, "This account belongs to another organisation; ask your administrator")
+		fail(http.StatusForbidden, "This account belongs to another organisation; ask your administrator")
 		return
 	case errors.Is(err, errOrgNotActive):
-		s.writeAPIError(w, errOrgNotServing)
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+		} else {
+			s.writeAPIError(w, errOrgNotServing)
+		}
 		return
 	case errors.Is(err, errUsernameTaken):
 		log.Printf("sso: sign-in for subject %s refused: username %q belongs to another account", claims.Subject, claims.PreferredUsername)
-		s.writeError(w, http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it on the People screen")
+		fail(http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it on the People screen")
 		return
 	case err != nil:
 		log.Printf("sso: provisioning subject %s failed: %v", claims.Subject, err)
-		s.writeError(w, http.StatusInternalServerError, "Failed to provision SSO user")
+		fail(http.StatusInternalServerError, "Failed to provision SSO user")
 		return
 	}
 
@@ -369,7 +430,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		// signed cookie kept back, is refused here too.
 		if err != nil || time.Since(time.Unix(start, 0)) > 5*time.Minute || claims.AuthTime.IsZero() || claims.AuthTime.Before(time.Unix(start, 0).Add(-time.Minute)) {
 			log.Printf("sso: step-up for subject %s refused: the provider did not report a fresh sign-in (auth_time %v)", claims.Subject, claims.AuthTime)
-			s.writeError(w, http.StatusUnauthorized, "Your sign-in provider did not ask for your password again, so this sign-in cannot confirm it is you")
+			fail(http.StatusUnauthorized, "Your sign-in provider did not ask for your password again, so this sign-in cannot confirm it is you")
 			return
 		}
 	}
@@ -380,20 +441,25 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	_, _, err = s.sessions.IssueSSOSession(r.Context(), w, r, user, binding, ssoSID(p, claims.SessionID), verified, claims.AuthTime.IsZero(), claims.ExportOnly)
 	if errors.Is(err, store.ErrBindingChanged) {
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
-		s.writeError(w, http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
+		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
 	}
 	if errors.Is(err, store.ErrSSOSessionEnded) {
-		s.writeError(w, http.StatusUnauthorized, "This sign-in was ended at the provider; start again")
+		fail(http.StatusUnauthorized, "This sign-in was ended at the provider; start again")
 		return
 	}
 	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "Session creation failed")
+		fail(http.StatusInternalServerError, "Session creation failed")
 		return
 	}
 
 	if claims.ExportOnly {
 		http.Redirect(w, r, "/api/export", http.StatusFound) // the download is all this sign-in may do
+		return
+	}
+	if web {
+		w.Header().Set("Location", returnTo)
+		w.WriteHeader(http.StatusFound)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusFound)

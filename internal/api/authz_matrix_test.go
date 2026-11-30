@@ -228,6 +228,7 @@ func apiRows(w *world) map[string]apiRow {
 		"POST /api/installer/directory":             {want: public},
 		"/api/auth/pow-challenge":                   {want: public},
 		"/api/auth/login":                           {want: public},
+		"POST /api/auth/signin-route":               {want: public},
 		"/api/auth/logout":                          {want: public},
 		"/api/auth/me":                              {want: public},
 		"/api/sso/kysignon/login":                   {want: public},
