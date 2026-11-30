@@ -22,6 +22,7 @@ type Provider struct {
 	Fingerprint    string
 	Binding        string // Settings.Identity: what the accounts it signs in are stamped with
 	flow           *oauthFlow
+	emailDomains   emailDomainCache
 }
 
 // NewProvider builds a provider; a nil client uses the default transport.
