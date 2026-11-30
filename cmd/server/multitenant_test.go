@@ -29,9 +29,9 @@ func multiConfig(t *testing.T, db config.DatabaseConfig) *config.Config {
 
 // A fresh multi-tenant install (tenancy spec step 6): the first start records the mode, the
 // staff org and the storage cell, writes the staff org active and enabled, and makes the
-// bootstrap administrator in it from KY_ADMIN_PASSWORD; that administrator signs in with a
-// password, and nothing is left in KY_DATA_DIR.
-func TestFreshMultiTenantInstallSignsTheBootstrapAdminIn(t *testing.T) {
+// bootstrap record in it from KY_ADMIN_PASSWORD. That record cannot sign in by password,
+// and nothing is left in KY_DATA_DIR.
+func TestFreshMultiTenantInstallRefusesBootstrapPasswordSignIn(t *testing.T) {
 	requirePostgres(t)
 	t.Setenv("KY_ADMIN_PASSWORD", adminPassword)
 	cfg := multiConfig(t, testdb.Config(t))
@@ -70,8 +70,8 @@ func TestFreshMultiTenantInstallSignsTheBootstrapAdminIn(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	r.RemoteAddr = "198.51.100.7:4000"
 	srv.ServeHTTP(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"authenticated":true`) {
-		t.Fatalf("bootstrap admin sign-in: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("bootstrap password sign-in: %d %s", w.Code, w.Body.String())
 	}
 	// A later start with the same settings passes, the cells reordered included (adding one
 	// changes the shared replica settings: accept-replica-config).

@@ -149,7 +149,7 @@ func (p *orgProbes) refused(t *testing.T, w *bookingWorld, when string) {
 	if got := p.session(); got != http.StatusUnauthorized {
 		t.Errorf("%s: session %d", when, got)
 	}
-	if got := p.login(); got != http.StatusNotFound {
+	if got := p.login(); got != http.StatusUnauthorized {
 		t.Errorf("%s: password sign-in %d", when, got)
 	}
 	if got := p.dav(p.davToken); got != "403" {

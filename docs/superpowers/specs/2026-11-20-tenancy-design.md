@@ -1020,12 +1020,13 @@ refused at startup until PR 6. Until then multi-tenant code runs only in tests.
    `KYCALENDAR_S3_*` bucket, pruned to `KYCALENDAR_BACKUP_KEEP` with every old version erased. A test starts multi-tenant mode without `KY_ENCRYPTION_KEY`, without
    `KY_ADMIN_PASSWORD` on an empty database, and without object storage, and each refuses to start. A backup run writes its local copy to object storage and
    nothing under `KY_DATA_DIR` survives it. `ensureOrgs` must insert the staff org `active` and `enabled` (Org
-   model, step 1): since PR 4b every staff credential, the break-glass password included, reads
-   that row, and no poll ever writes it. A test starts a fresh multi-tenant install and signs the
-   bootstrap administrator in. Startup in multi-tenant mode applies the replica configuration
-   (D2). A two-replica test runs two servers on one PostgreSQL database behind no shared memory:
-   a sign-in on one is a session on the other, a suspension polled by the elected worker refuses
-   both at their next request, and the sign-in, DAV-failure and invite limits admit their value
+   model, step 1): since PR 4b every accepted staff credential reads
+   that row, and no poll ever writes it. A test starts a fresh multi-tenant install, checks the
+   bootstrap record and verifies that password sign-in is refused (30 November update). Startup
+   in multi-tenant mode applies the replica configuration (D2). A two-replica test runs two
+   servers on one PostgreSQL database behind no shared memory: an OIDC sign-in on one is a session
+   on the other, a suspension polled by the elected worker refuses both at their next request,
+   and neither replica admits a staff password. The shared rate limits admit their value
    once across both, not twice. An end-to-end run with KyIdentity in multi-tenant mode, KyPost and
    KyMessages: two orgs, an invitation within one delivered directly and one across them by mail, and
    suspension and deletion of one.

@@ -68,7 +68,7 @@ func init() {
 			"GET /api/tasks/views", "POST /api/tasks/views", "GET /api/booking-types", "POST /api/booking-types",
 			"POST /api/subscriptions", "GET /api/presence/me", "PUT /api/presence/me", "GET /api/suite/apps",
 			"GET /api/encryption", "POST /api/encryption/recovery-code", "POST /api/encryption/setup", "POST /api/encryption/unlock", "POST /api/encryption/end-transition",
-			"/api/auth/change-password", "/api/auth/logout", "/api/auth/me", "/api/settings", "/api/settings/theme", "/mcp"},
+			"/api/auth/logout", "/api/auth/me", "/api/settings", "/api/settings/theme", "/mcp"},
 		// Addresses, not IDs: D5 counts an address as internal only inside the caller's org (TestMultiTenant*).
 		"address": {"GET /api/freebusy"},
 		// Resolved by KyIdentity as the caller, which answers only from the caller's org (T D5).
@@ -80,7 +80,7 @@ func init() {
 		"public": {"GET /api/book/{slug}", "POST /api/book/{slug}/hold", "POST /api/book/confirm/view", "POST /api/book/confirm",
 			"POST /api/book/manage", "POST /api/book/manage/cancel", "POST /api/book/manage/reschedule"},
 		// Before a principal exists, or carries no org data.
-		"pre-auth": {"/", "GET /healthz", "GET /livez", "GET /readyz", "/api/auth/login", "/api/auth/pow-challenge",
+		"pre-auth": {"/", "GET /healthz", "GET /livez", "GET /readyz", "/api/auth/pow-challenge",
 			"/api/sso/kysignon/callback", "/api/sso/kysignon/login", "/saml/metadata", "/.well-known/caldav",
 			"GET /agent/skills/kycalendar/SKILL.md", "GET /api/installer/network"},
 		// A CalDAV home other than the caller's is 403 before any lookup (dav.go).
@@ -98,8 +98,9 @@ func init() {
 		"admin": {"GET /api/admin/users", "POST /api/admin/users", "POST /api/admin/users/{id}/reset-password",
 			"PATCH /api/admin/users/{id}", "POST /api/admin/users/{id}/role", "POST /api/admin/users/{id}/disable",
 			"POST /api/admin/users/{id}/enable", "GET /api/admin/audit", "GET /api/admin/groups", "GET /api/admin/calendars"},
-		// Business features, off (404) in multi-tenant mode (D9).
-		"off": {"POST /api/admin/users/{id}/reattach", "POST /api/admin/groups", "PATCH /api/admin/groups/{id}", "DELETE /api/admin/groups/{id}",
+		// Routes off (404) in multi-tenant mode.
+		"off": {"/api/auth/login", "/api/auth/change-password", "POST /api/auth/signin-route",
+			"POST /api/admin/users/{id}/reattach", "POST /api/admin/groups", "PATCH /api/admin/groups/{id}", "DELETE /api/admin/groups/{id}",
 			"DELETE /api/admin/groups/{id}/members/{userId}", "POST /api/admin/calendars", "DELETE /api/admin/calendars/{id}",
 			"GET /api/admin/scim", "/scim/v2", "/scim/v2/", "GET /api/admin/resources", "POST /api/admin/resources",
 			"PUT /api/admin/resources/{id}", "GET /api/resources", "GET /api/resources/{id}/busy", "GET /api/resources/requests",
