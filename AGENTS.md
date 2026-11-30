@@ -223,6 +223,10 @@ and retain their own identity, sealer label and collection adapters.
 
 When the user requests a durable behavior change, record it here or in the relevant child AGENTS.md
 
+## CI merge gate
+
+- Merge gate `Go build, vet & tests (SQLite)` requires every application CI job in `.github/workflows/ci.yml` to succeed on pull requests and merge-queue candidates.
+
 ## Child DOX Index
 
 - `docs/AGENTS.md` — mdBook manual, chapter ownership and documentation checks.
