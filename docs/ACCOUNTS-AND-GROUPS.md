@@ -89,13 +89,14 @@ A member's phone shows every group calendar they can read under the same app pas
 ## Sign-in
 
 On a self-hosted install without single sign-on, sign in with your local username and password.
-If single sign-on is configured, start with your email. If its domain is on KyIdentity's Suite
-settings → Email domains list, choose **Continue with** the provider to send it the email as a
-sign-in hint. Choose **Use a password instead** for a local account, including a break-glass
-administrator. Other domains go to the local username and password form. A generic OIDC
-provider has no KyIdentity domain list, so use its **Continue with** link on that form. A legacy
-KyIdentity issuer configured over HTTP keeps the original password form and manual **Continue
-with** link; email-first routing requires HTTPS.
+If your KyIdentity provider has a readable, non-empty **Suite settings → Email domains** list,
+start with your email. A matching domain offers **Continue with** the provider, which sends it
+the email as a sign-in hint. Choose **Use a password instead** for a local account, including a
+break-glass administrator. Other domains go to the username and password form.
+
+No new Calendar setting is needed on upgrade. If the list is empty or unavailable, the initial
+screen shows both the username and password form and the manual **Continue with** link. Generic
+OIDC and legacy HTTP KyIdentity installs also use this screen.
 
 On hosted Zentri Calendar, sign-in goes straight to Zentri Account. If sign-in doesn't finish,
 choose **Try again**. Hosted staff sign in through Zentri Account too; there is no hosted

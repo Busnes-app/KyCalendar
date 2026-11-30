@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Self-hosted sign-in uses KyIdentity's suite email domains. With no readable domain list, the
+  password form and manual single sign-on are both available without new configuration. Hosted
+  sign-in still goes straight to Zentri Account and uses the suite's shared redirect safeguards.
 - Content encryption: the end of an account's transition window now waits for saves in flight
   in its organisation, so nothing saved after the rotation is sealed under the retired key, and
   one account whose rotation fails no longer holds back every account due after it.

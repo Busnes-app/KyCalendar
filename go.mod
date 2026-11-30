@@ -3,7 +3,7 @@ module github.com/Busnes-app/kycalendar
 go 1.27.4
 
 require (
-	github.com/Busnes-app/ky-primitives v0.12.0
+	github.com/Busnes-app/ky-primitives v0.13.1
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/elimity-com/scim v0.0.0-20261113092633-5fffe914c211
 	github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723
@@ -35,6 +35,7 @@ require (
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	// Keep libc paired with the version required by modernc.org/sqlite.

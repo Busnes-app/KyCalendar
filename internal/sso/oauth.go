@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/ssoroute"
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -167,10 +168,13 @@ func (f *oauthFlow) authCodeURL(ctx context.Context, redirectURI, state, verifie
 	if fresh {
 		opts = append(opts, oauth2.SetAuthURLParam("max_age", "0"), oauth2.SetAuthURLParam("prompt", "login"))
 	}
+	authorize := config.AuthCodeURL(state, opts...)
 	if loginHint != "" {
-		opts = append(opts, oauth2.SetAuthURLParam("login_hint", loginHint))
+		if hinted, err := ssoroute.WithLoginHint(authorize, loginHint); err == nil {
+			return hinted, nil
+		}
 	}
-	return config.AuthCodeURL(state, opts...), nil
+	return authorize, nil
 }
 
 func (f *oauthFlow) exchange(ctx context.Context, code, verifier, redirectURI, expectedNonce string) (*IdentityClaims, error) {

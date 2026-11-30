@@ -8,8 +8,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
+
+type emailDomainCache struct {
+	mu      sync.Mutex
+	until   time.Time
+	domains []string
+}
 
 func emailDomainsIssuer(raw string) (*url.URL, error) {
 	issuer, err := url.Parse(raw)
@@ -28,8 +35,23 @@ func (p *Provider) SupportsEmailRouting() bool {
 	return err == nil
 }
 
-// EmailDomains reads the install's routing domains; no address is sent to KyIdentity.
-func (p *Provider) EmailDomains(ctx context.Context) ([]string, error) {
+// EmailDomains returns the live provider's read-only domain list, or nil on failure.
+func (p *Provider) EmailDomains(ctx context.Context) []string {
+	if p.Kind != KindKyIdentity {
+		return nil
+	}
+	cache := &p.emailDomains
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if time.Now().After(cache.until) {
+		// A browser closing its tab must not decide the routing policy for other callers.
+		cache.domains, _ = p.fetchEmailDomains(context.WithoutCancel(ctx))
+		cache.until = time.Now().Add(time.Minute)
+	}
+	return cache.domains
+}
+
+func (p *Provider) fetchEmailDomains(ctx context.Context) ([]string, error) {
 	dir, err := p.SuiteDirectory()
 	if err != nil {
 		return nil, err

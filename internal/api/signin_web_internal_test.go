@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"crypto/fips140"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/sso"
@@ -27,6 +30,11 @@ func TestWebSSOReturn(t *testing.T) {
 		{"off site", "https://outside.example/tasks", "/"},
 		{"network path", "//outside.example/tasks", "/"},
 		{"not an app page", "/api/sso/kysignon/login", "/"},
+		{"normalized API path", "/calendar/../api/settings", "/"},
+		{"sign-in page", "/login", "/"},
+		{"too large for nonce cookie", "/" + strings.Repeat("a", 1024), "/"},
+		{"encoded query and fragment", "/calendar?q=next%20week#tasks", "/calendar?q=next%20week#tasks"},
+		{"encoded path separator", "/calendar%2Fday", "/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := "/api/sso/kysignon/login?" + url.Values{"return_to": {tc.target}}.Encode()
@@ -77,6 +85,16 @@ func TestWebSSOStopsAndRetries(t *testing.T) {
 	}
 	cookies := first.Result().Cookies()
 	assertError(get(start, cookies...), "/#/tasks")
+	var marker *http.Cookie
+	for _, c := range cookies {
+		if c.Name == webSSOCookie {
+			marker = c
+		}
+	}
+	if marker == nil || !strings.HasPrefix(marker.Name, "__Host-") || !marker.Secure || !marker.HttpOnly || marker.Path != "/" || marker.SameSite != http.SameSiteLaxMode || marker.MaxAge != 60 {
+		t.Errorf("unexpected loop marker: %v", marker)
+	}
+	assertError(get(start, &http.Cookie{Name: webSSOCookie, Value: "invalid"}), "/#/tasks")
 	assertError(get("/api/sso/kysignon/callback?error=access_denied&state="+u.Query().Get("state"), cookies...), "/#/tasks")
 	assertError(get("/api/sso/kysignon/callback?error=access_denied", cookies...), "/")
 	assertError(get("/api/sso/kysignon/callback?error=access_denied&state="+u.Query().Get("state")), "/")
@@ -92,17 +110,24 @@ func (noSignInRouteUsers) Users() store.UserStore { panic("sign-in routing must 
 func TestEmailFirstSignInRoutesByDomain(t *testing.T) {
 	s, _ := davInternalServer(t)
 	idp := newSigningIdP(t)
+	var lookups atomic.Int32
 	idp.suite = func(w http.ResponseWriter, r *http.Request) {
+		lookups.Add(1)
 		id, secret, ok := r.BasicAuth()
 		if !ok || id != "kc" || secret != "directory-key" || r.URL.RawQuery != "" || r.Method != "GET" {
 			t.Error("directory call did not use only the configured client credentials")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		fmt.Fprint(w, `{"domains":["suite.example"]}`)
+		fmt.Fprint(w, `{"domains":["suite.example","xn--bcher-kva.example"]}`)
 	}
 	p := sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kc", "directory-key", idp.Client())
 	s.signin.Store(p)
+	settings := httptest.NewRecorder()
+	s.ServeHTTP(settings, httptest.NewRequest("GET", "/api/settings", nil))
+	if settings.Code != http.StatusOK || strings.Contains(settings.Body.String(), `"signin_email_first":false`) {
+		t.Fatalf("directory domains should enable email-first: %d %s", settings.Code, settings.Body.String())
+	}
 
 	createUsers(t, s, &store.User{ID: "usr_alice", Username: "alice", Email: "alice@suite.example", Role: "user", Status: "active", SSOProvider: "local"})
 	s.store = noSignInRouteUsers{s.store}
@@ -123,24 +148,91 @@ func TestEmailFirstSignInRoutesByDomain(t *testing.T) {
 	if first.Code != http.StatusOK || first.Body.String() != "{\"method\":\"sso\"}\n" || unknown.Code != first.Code || unknown.Body.String() != first.Body.String() {
 		t.Fatalf("same-domain routing: %d %s vs %d %s", first.Code, first.Body.String(), unknown.Code, unknown.Body.String())
 	}
-	if w := post("alice@other.example"); w.Code != http.StatusOK || w.Body.String() != "{\"method\":\"password\"}\n" {
+	if w := post("alice@sub.suite.example"); w.Code != http.StatusOK || w.Body.String() != "{\"method\":\"password\"}\n" {
 		t.Fatalf("non-SSO domain: %d %s", w.Code, w.Body.String())
 	}
-	login := httptest.NewRecorder()
-	q := url.Values{"return_to": {"/"}, "login_hint": {"alice+work@suite.example"}}
-	s.ServeHTTP(login, httptest.NewRequest("GET", "/api/sso/kysignon/login?"+q.Encode(), nil))
-	u, err := url.Parse(login.Header().Get("Location"))
-	if err != nil || login.Code != http.StatusFound || u.Query().Get("login_hint") != q.Get("login_hint") {
-		t.Fatalf("missing OAuth login_hint: %d %v (%v)", login.Code, u, err)
+	if w := post("alice@BÜCHER.example."); w.Code != http.StatusOK || w.Body.String() != first.Body.String() {
+		t.Errorf("normalized directory domain: %d %s", w.Code, w.Body.String())
+	}
+	for _, tc := range []struct{ hint, want string }{
+		{"alice+work@suite.example", "alice+work@suite.example"},
+		{"alice@BÜCHER.example.", "alice@BÜCHER.example."},
+		{strings.Repeat("a", 255), ""},
+	} {
+		login := httptest.NewRecorder()
+		q := url.Values{"return_to": {"/"}, "login_hint": {tc.hint}}
+		s.ServeHTTP(login, httptest.NewRequest("GET", "/api/sso/kysignon/login?"+q.Encode(), nil))
+		u, err := url.Parse(login.Header().Get("Location"))
+		if err != nil || login.Code != http.StatusFound || u.Path != "/authorize" || u.Query().Get("login_hint") != tc.want {
+			t.Errorf("unexpected OAuth login_hint: %d %v (%v)", login.Code, u, err)
+		}
 	}
 
-	for range 17 {
+	for range 16 {
 		if w := post("alice@suite.example"); w.Code != http.StatusOK {
 			t.Fatalf("within sign-in-route rate budget: %d %s", w.Code, w.Body.String())
 		}
 	}
 	if w := post("alice@suite.example"); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("sign-in-route rate limit: %d", w.Code)
+	}
+	if n := lookups.Load(); n != 1 {
+		t.Errorf("settings and routing should share one directory read, got %d", n)
+	}
+}
+
+func TestSelfHostedUpgradeKeepsManualSSO(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"older directory", "", http.StatusNotFound},
+		{"no suite domains", `{"domains":[]}`, http.StatusOK},
+		{"directory unavailable", "", http.StatusServiceUnavailable},
+		{"malformed policy", `{"domains":null}`, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := davInternalServer(t)
+			idp := newSigningIdP(t)
+			idp.suite = func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}
+			if _, _, err := s.bindAccounts(context.Background(), kyidentityAt(idp.URL)); err != nil {
+				t.Fatal(err)
+			}
+			s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kc", "fixture-secret", idp.Client()))
+			settings := httptest.NewRecorder()
+			s.ServeHTTP(settings, httptest.NewRequest("GET", "/api/settings", nil))
+			var mode struct {
+				Name       string `json:"signin_name"`
+				EmailFirst *bool  `json:"signin_email_first"`
+			}
+			if err := json.Unmarshal(settings.Body.Bytes(), &mode); err != nil || settings.Code != http.StatusOK || mode.Name != "KyIdentity" || mode.EmailFirst == nil || *mode.EmailFirst {
+				t.Errorf("expected password prompt and manual SSO: %d %s", settings.Code, settings.Body.String())
+			}
+			route := httptest.NewRecorder()
+			s.ServeHTTP(route, httptest.NewRequest("POST", "/api/auth/signin-route", strings.NewReader(`{"email":"alice@suite.example"}`)))
+			if route.Code != http.StatusOK || route.Body.String() != "{\"method\":\"password\"}\n" {
+				t.Errorf("an open email-first screen must also fall back: %d %s", route.Code, route.Body.String())
+			}
+			login := httptest.NewRecorder()
+			s.ServeHTTP(login, httptest.NewRequest("GET", "/api/sso/kysignon/login?return_to=%2F", nil))
+			u, err := url.Parse(login.Header().Get("Location"))
+			if err != nil || login.Code != http.StatusFound || u.Path != "/authorize" {
+				t.Fatalf("manual SSO did not start: %d %s (%v)", login.Code, login.Body.String(), err)
+			}
+			idp.nonce, idp.sub = u.Query().Get("nonce"), "alice"
+			cb := httptest.NewRequest("GET", "/api/sso/kysignon/callback?code=c&state="+u.Query().Get("state"), nil)
+			for _, c := range login.Result().Cookies() {
+				cb.AddCookie(c)
+			}
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, cb)
+			if w.Code != http.StatusFound || w.Header().Get("Location") != "/" || ssoSession(w) == nil {
+				t.Fatalf("manual SSO did not issue a session: %d %q %s", w.Code, w.Header().Get("Location"), w.Body.String())
+			}
+		})
 	}
 }
 

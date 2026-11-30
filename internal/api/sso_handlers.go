@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/ssoroute"
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
@@ -205,17 +206,25 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	web := q.Has("return_to")
-	returnTo := signInReturnPath(q.Get("return_to"))
+	returnTo := webSSOLanding(q.Get("return_to"))
 	stepUp := q.Get("step_up") == "1"
 	if web {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		now := time.Now()
-		if q.Get("retry") != "1" && recentWebSSO(r, now) {
+		key, now := s.webSSOLoopKey(), time.Now()
+		var marker string
+		if c, err := r.Cookie(webSSOCookie); err == nil {
+			marker = c.Value
+			if marker == "" {
+				marker = "invalid"
+			}
+		}
+		if q.Get("retry") != "1" && !ssoroute.ShouldAutoRedirect(key, marker, now, false) {
 			webSSOError(w, r, returnTo, stepUp)
 			return
 		}
-		s.setWebSSO(w, now)
+		marker, _ = ssoroute.NewLoopMarker(key, now)
+		writeWebSSOLoopCookie(w, marker, int(ssoroute.LoopWindow/time.Second))
 	}
 	p := s.signin.Load()
 	if p == nil {
@@ -227,8 +236,8 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var loginHint string
-	if hint := q.Get("login_hint"); web && emailDomain(hint) != "" {
-		loginHint = hint
+	if web {
+		loginHint = q.Get("login_hint")
 	}
 	state := crypto.RandomHex(16)
 	if web {
@@ -322,7 +331,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	if web {
 		decoded, err := base64.RawURLEncoding.DecodeString(encodedReturn)
 		if err == nil {
-			returnTo = signInReturnPath(string(decoded))
+			returnTo = webSSOLanding(string(decoded))
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -453,6 +462,9 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if web {
+		writeWebSSOLoopCookie(w, "", -1)
+	}
 	if claims.ExportOnly {
 		http.Redirect(w, r, "/api/export", http.StatusFound) // the download is all this sign-in may do
 		return

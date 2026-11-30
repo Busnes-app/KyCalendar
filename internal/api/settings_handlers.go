@@ -40,15 +40,17 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		out["sso_required"] = true
 	}
+	user, _, err := s.sessions.AuthenticateRequest(r)
 	// The login screen shows SSO only for a live provider with SSO enabled.
 	if p := s.signin.Load(); p != nil && s.config.SSO.Enabled {
 		out["signin_name"] = p.DisplayName
-		if !p.SupportsEmailRouting() {
-			out["signin_email_first"] = false
+		if !ten.Multi && err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			if len(p.EmailDomains(r.Context())) == 0 {
+				out["signin_email_first"] = false
+			}
 		}
 	}
-
-	user, _, err := s.sessions.AuthenticateRequest(r)
 	if err != nil {
 		s.writeJSON(w, http.StatusOK, out)
 		return
