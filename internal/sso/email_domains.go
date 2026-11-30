@@ -1,0 +1,54 @@
+package sso
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// EmailDomains reads the install's routing domains; no address is sent to KyIdentity.
+func (p *Provider) EmailDomains(ctx context.Context) ([]string, error) {
+	dir, err := p.SuiteDirectory()
+	if err != nil {
+		return nil, err
+	}
+	issuer, err := url.Parse(dir.Issuer)
+	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" {
+		return nil, errors.New("invalid suite directory issuer")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer.JoinPath("api", "suite", "email-domains").String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(dir.ClientID, dir.ClientSecret)
+	req.Header.Set("Accept", "application/json")
+	client := http.Client{}
+	if dir.HTTP != nil {
+		client = *dir.HTTP
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("suite email domains: HTTP %d", resp.StatusCode)
+	}
+	const maxBody = 16 << 10 // 50 DNS names, each at most 253 bytes.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	var result struct {
+		Domains []string `json:"domains"`
+	}
+	if err != nil || len(body) > maxBody || json.Unmarshal(body, &result) != nil || result.Domains == nil || len(result.Domains) > 50 {
+		return nil, errors.New("invalid suite email domains response")
+	}
+	return result.Domains, nil
+}

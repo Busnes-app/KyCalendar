@@ -8,13 +8,43 @@ import { Login } from './Login';
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.cookie = 'ky_csrf=; Max-Age=0'; });
 
 describe('Login', () => {
-  it('offers single sign-on only when a provider is configured', () => {
-    const { rerender } = render(<Login appName="Cal" onSuccess={() => {}} />);
+  it('keeps the original password form when no provider is configured', () => {
+    render(<Login appName="Cal" onSuccess={() => {}} />);
+    expect(screen.getByLabelText('Username')).toBeTruthy();
+    expect(screen.getByLabelText('Password')).toBeTruthy();
+    expect(screen.queryByLabelText('Email')).toBeNull();
     expect(screen.queryByRole('link', { name: /Continue with/ })).toBeNull();
-    rerender(<Login appName="Cal" onSuccess={() => {}} signinName="Acme" />);
-    expect(screen.getByRole('link', { name: 'Continue with Acme' }).getAttribute('href')).toBe('/api/sso/kysignon/login');
-    rerender(<Login appName="Cal" onSuccess={() => {}} signinName="Acme" stepUp />);
-    expect(screen.getByRole('link', { name: 'Continue with Acme' }).getAttribute('href')).toBe('/api/sso/kysignon/login?step_up=1');
+  });
+
+  it('routes a suite email to the existing SSO start, then lets a local user choose a password', async () => {
+    document.cookie = 'ky_csrf=pre-session-token';
+    const calls: { url: string; body: unknown; csrf: string | null }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), body: init?.body, csrf: new Headers(init?.headers).get('X-CSRF-Token') });
+      return Response.json({ method: 'sso' });
+    }));
+    render(<Login appName="Cal" onSuccess={() => {}} signinName="<b>Acme</b>" stepUp />);
+    expect(screen.queryByLabelText('Password')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'a+test@suite.example' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    const link = await screen.findByRole('link', { name: 'Continue with <b>Acme</b>' });
+    const url = new URL(link.getAttribute('href') ?? '', location.href);
+    expect(url.pathname).toBe('/api/sso/kysignon/login');
+    expect(url.searchParams.get('login_hint')).toBe('a+test@suite.example');
+    expect(url.searchParams.get('step_up')).toBe('1');
+    expect(calls).toEqual([{ url: '/api/auth/signin-route', body: '{"email":"a+test@suite.example"}', csrf: 'pre-session-token' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Use a password instead' }));
+    expect(screen.getByLabelText('Username')).toBeTruthy();
+    expect(screen.getByLabelText('Password')).toBeTruthy();
+  });
+
+  it('shows the password prompt directly for a non-SSO domain', async () => {
+    document.cookie = 'ky_csrf=pre-session-token';
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ method: 'password' })));
+    render(<Login appName="Cal" onSuccess={() => {}} signinName="Acme" />);
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'a@other.example' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByLabelText('Password')).toBeTruthy();
   });
 
   it('ends with the brand line, naming busnes.app LLC only where it operates the install', () => {
@@ -24,11 +54,6 @@ describe('Login', () => {
     expect(legal()?.textContent).toBe('Built on Ky Technologies.');
     rerender(<Login appName="Zentri Calendar" operated onSuccess={() => {}} />);
     expect(legal()?.textContent).toBe('Operated by busnes.app LLC and built on Ky Technologies.');
-  });
-
-  it('renders the provider name as text, not markup', () => {
-    render(<Login appName="Cal" onSuccess={() => {}} signinName="<b>x</b>" />);
-    expect(screen.getByRole('link', { name: 'Continue with <b>x</b>' })).toBeTruthy();
   });
 
   it('names its fields and carries KyCalendar copy, not the template', () => {

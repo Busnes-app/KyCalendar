@@ -314,10 +314,11 @@ func (s *Server) routes() {
 	s.handle("POST /api/installer/directory", http.HandlerFunc(s.handleInstallerDirectory))
 	// Auth
 	s.handle("/api/auth/pow-challenge", http.HandlerFunc(s.handlePoWChallenge))
-	s.handle("/api/auth/login", http.HandlerFunc(s.handleLogin))
+	s.handle("/api/auth/login", s.singleTenantOnly(s.handleLogin))
+	s.handle("POST /api/auth/signin-route", s.singleTenantOnly(s.requireSSO(s.handleSignInRoute)))
 	s.handle("/api/auth/logout", http.HandlerFunc(s.handleLogout))
 	s.handle("/api/auth/me", http.HandlerFunc(s.handleMe))
-	s.handle("/api/auth/change-password", http.HandlerFunc(s.handleChangePassword))
+	s.handle("/api/auth/change-password", s.singleTenantOnly(s.handleChangePassword))
 
 	// SSO
 	s.handle("/api/sso/kysignon/login", s.requireSSO(s.handleKySignOnLogin))
@@ -683,7 +684,7 @@ func publicBookingRoute(path string) bool {
 
 // credentialRoute is the pre-session sign-in step.
 func credentialRoute(path string) bool {
-	return path == "/api/auth/login"
+	return path == "/api/auth/login" || path == "/api/auth/signin-route"
 }
 
 // browserRequest reports a request a browser sent: browsers attach Origin to every POST and

@@ -38,12 +38,12 @@ func NewProvider(kind, displayName, issuer, clientID, secret string, client *htt
 
 // AuthURL is the authorization request with PKCE S256 and the nonce. fresh asks the provider to
 // check the user's credentials again (max_age=0, prompt=login), for a step-up.
-func (p *Provider) AuthURL(ctx context.Context, redirectURI, state, verifier, nonce string, fresh bool) (string, error) {
+func (p *Provider) AuthURL(ctx context.Context, redirectURI, state, verifier, nonce string, fresh bool, loginHint string) (string, error) {
 	flow, err := p.currentFlow()
 	if err != nil {
 		return "", err
 	}
-	return flow.authCodeURL(ctx, redirectURI, state, verifier, nonce, fresh)
+	return flow.authCodeURL(ctx, redirectURI, state, verifier, nonce, fresh, loginHint)
 }
 
 // Exchange redeems the code and returns the verified claims, labelled with the account provider.

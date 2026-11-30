@@ -33,7 +33,7 @@ func TestOAuthAuthorizationURLUsesDiscoveryAndPKCE(t *testing.T) {
 	issuer = idp.URL
 
 	p := sso.NewProvider(sso.KindKyIdentity, "KyIdentity", issuer, "client", "", idp.Client())
-	authURL, err := p.AuthURL(context.Background(), "https://app.example/callback", "state", "verifier", "nonce", false)
+	authURL, err := p.AuthURL(context.Background(), "https://app.example/callback", "state", "verifier", "nonce", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestOAuthAuthorizationURLUsesDiscoveryAndPKCE(t *testing.T) {
 		t.Fatalf("a plain sign-in asks for fresh credentials: %s", authURL)
 	}
 	// A step-up asks the provider to check the credentials again (Q6).
-	fresh, err := p.AuthURL(context.Background(), "https://app.example/callback", "state", "verifier", "nonce", true)
+	fresh, err := p.AuthURL(context.Background(), "https://app.example/callback", "state", "verifier", "nonce", true, "")
 	if err != nil {
 		t.Fatal(err)
 	}

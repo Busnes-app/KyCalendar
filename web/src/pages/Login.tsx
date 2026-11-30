@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Key, AlertCircle, LogIn } from 'lucide-react';
 import { CaptchaWidget } from '../components/CaptchaWidget';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
@@ -18,7 +18,46 @@ interface LoginProps {
   notice?: string;
 }
 
+const returnPath = () => location.pathname === '/login'
+  ? new URLSearchParams(location.search).get('return_to') ?? '/'
+  : location.pathname + location.search + location.hash;
+
+function ssoStart(stepUp: boolean, explicit: boolean, loginHint?: string): string {
+  const query = new URLSearchParams({ return_to: returnPath() });
+  if (stepUp) query.set('step_up', '1');
+  if (explicit) query.set('retry', '1');
+  if (loginHint) query.set('login_hint', loginHint);
+  return `/api/sso/kysignon/login?${query}`;
+}
+
+export function WebSSO({ hosted, stepUp }: { hosted: boolean; stepUp: boolean }) {
+  const query = new URLSearchParams(location.search);
+  const failed = location.pathname === '/login' && query.get('sso_error') === '1';
+  const fresh = stepUp || (failed && query.get('step_up') === '1');
+  const start = ssoStart(fresh, stepUp);
+  useEffect(() => {
+    if (!failed && hosted) location.replace(start);
+  }, [failed, hosted, start]);
+  if (!failed) return null;
+  return (
+    <main className="ky-auth">
+      <div className="ky-auth-body">
+        <div className="ky-auth-card">
+          <h1>Couldn't sign in</h1>
+          <p>Single sign-on didn’t finish. Try again to continue.</p>
+          <button type="button" className="ky-auth-submit" onClick={() => location.replace(ssoStart(fresh, true))}>Try again</button>
+          {!hosted && <a className="ky-auth-link" href="/">Back to sign-in</a>}
+        </div>
+      </div>
+    </main>
+  );
+}
+
+type Step = { kind: 'email' } | { kind: 'password' } | { kind: 'sso'; hint: string };
+
 export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = false, signinName, stepUp = false, notice }) => {
+  const [step, setStep] = useState<Step>(signinName ? { kind: 'email' } : { kind: 'password' });
+  const [email, setEmail] = useState('');
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [captchaToken, setCaptchaToken] = useState<string>('');
@@ -26,6 +65,43 @@ export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = fal
   const [captchaKey, setCaptchaKey] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+
+  const usePassword = () => {
+    setError('');
+    setStep({ kind: 'password' });
+  };
+
+  const chooseRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loading) return;
+    const hint = email.trim();
+    setError('');
+    setLoading(true);
+    try {
+      await ensureCSRF();
+      const response = await secureFetch('/api/auth/signin-route', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: hint }),
+      });
+      const answer: unknown = await response.json();
+      if (response.ok && answer && typeof answer === 'object' && 'method' in answer) {
+        if (answer.method === 'sso') {
+          setStep({ kind: 'sso', hint });
+          return;
+        }
+        if (answer.method === 'password') {
+          usePassword();
+          return;
+        }
+      }
+      setError(response.status === 429 ? 'Too many sign-in attempts. Try again in a minute.' : 'Couldn’t check the sign-in method. Try again or use a password instead.');
+    } catch {
+      setError('Couldn’t check the sign-in method. Try again or use a password instead.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,51 +159,76 @@ export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = fal
             </div>
           )}
 
-          <form onSubmit={handleLogin}>
-            <div className="ky-auth-field">
-              <label htmlFor="login-username">Username</label>
-              <input
-                id="login-username"
-                type="text"
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                autoFocus
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                required
-              />
-            </div>
+          {step.kind === 'email' && (
+            <form onSubmit={chooseRoute}>
+              <div className="ky-auth-field">
+                <label htmlFor="login-email">Email</label>
+                <input id="login-email" type="email" autoComplete="email" autoCapitalize="none"
+                  spellCheck={false} autoFocus required maxLength={255} readOnly={loading}
+                  value={email} onChange={(event) => setEmail(event.target.value)} />
+              </div>
+              <button type="submit" className="ky-auth-submit" aria-disabled={loading}>
+                {loading ? 'Checking…' : 'Continue'}
+              </button>
+              <button type="button" className="ky-auth-link" onClick={usePassword} disabled={loading}>Use a password instead</button>
+            </form>
+          )}
+          {step.kind === 'sso' && (
+            <>
+              <a href={ssoStart(stepUp, true, step.hint)} className="ky-auth-sso" ref={(link) => { link?.focus(); }}>
+                <Key aria-hidden="true" />
+                Continue with {signinName}
+              </a>
+              <button type="button" className="ky-auth-link" onClick={usePassword}>Use a password instead</button>
+            </>
+          )}
+          {step.kind === 'password' && (
+            <form onSubmit={handleLogin}>
+              <div className="ky-auth-field">
+                <label htmlFor="login-username">Username</label>
+                <input
+                  id="login-username"
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoFocus
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  required
+                />
+              </div>
 
-            <div className="ky-auth-field">
-              <label htmlFor="login-password">Password</label>
-              <input
-                id="login-password"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </div>
+              <div className="ky-auth-field">
+                <label htmlFor="login-password">Password</label>
+                <input
+                  id="login-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+              </div>
 
-            <CaptchaWidget key={captchaKey} onToken={setCaptchaToken} />
+              <CaptchaWidget key={captchaKey} onToken={setCaptchaToken} />
 
-            <button type="submit" className="ky-auth-submit" disabled={loading}>
-              <LogIn aria-hidden="true" />
-              {loading ? 'Signing in…' : 'Sign in'}
-            </button>
+              <button type="submit" className="ky-auth-submit" disabled={loading}>
+                <LogIn aria-hidden="true" />
+                {loading ? 'Signing in…' : 'Sign in'}
+              </button>
 
-            {signinName && (
-              <>
-                <hr className="ky-auth-divider" />
-                <a href={stepUp ? '/api/sso/kysignon/login?step_up=1' : '/api/sso/kysignon/login'} className="ky-auth-sso">
-                  <Key aria-hidden="true" />
-                  Continue with {signinName}
-                </a>
-              </>
-            )}
-          </form>
+              {signinName && (
+                <>
+                  <hr className="ky-auth-divider" />
+                  <a href={ssoStart(stepUp, true)} className="ky-auth-sso">
+                    <Key aria-hidden="true" />
+                    Continue with {signinName}
+                  </a>
+                </>
+              )}
+            </form>
+          )}
         </div>
         <p className="ky-auth-legal">{brandLine(operated)}</p>
       </div>

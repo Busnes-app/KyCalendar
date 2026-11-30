@@ -158,7 +158,7 @@ func (f *oauthFlow) config(ctx context.Context, redirectURI string) (*oauth2.Con
 	return &oauth2.Config{ClientID: f.clientID, ClientSecret: f.clientSecret, Endpoint: provider.Endpoint(), RedirectURL: redirectURI, Scopes: []string{oidc.ScopeOpenID, "profile", "email"}}, provider, nil
 }
 
-func (f *oauthFlow) authCodeURL(ctx context.Context, redirectURI, state, verifier, nonce string, fresh bool) (string, error) {
+func (f *oauthFlow) authCodeURL(ctx context.Context, redirectURI, state, verifier, nonce string, fresh bool, loginHint string) (string, error) {
 	config, _, err := f.config(ctx, redirectURI)
 	if err != nil {
 		return "", err
@@ -166,6 +166,9 @@ func (f *oauthFlow) authCodeURL(ctx context.Context, redirectURI, state, verifie
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("nonce", nonce)}
 	if fresh {
 		opts = append(opts, oauth2.SetAuthURLParam("max_age", "0"), oauth2.SetAuthURLParam("prompt", "login"))
+	}
+	if loginHint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", loginHint))
 	}
 	return config.AuthCodeURL(state, opts...), nil
 }
