@@ -186,6 +186,7 @@ export const App: React.FC = () => {
         appName={names.calendar}
         operated={settings?.operated_by_busnes === true}
         signinName={typeof settings?.signin_name === 'string' ? settings.signin_name : undefined}
+        emailFirst={settings?.signin_email_first !== false}
         stepUp={signedOut}
         notice={notice}
         onSuccess={(u) => {

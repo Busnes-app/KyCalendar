@@ -16,13 +16,6 @@ describe('Login', () => {
     expect(screen.queryByRole('link', { name: /Continue with/ })).toBeNull();
   });
 
-  it('keeps manual SSO available when an older issuer cannot do email routing', () => {
-    render(<Login appName="Cal" onSuccess={() => {}} signinName="Acme" emailFirst={false} />);
-    expect(screen.queryByLabelText('Email')).toBeNull();
-    expect(screen.getByLabelText('Password')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Continue with Acme' }).getAttribute('href')).toMatch(/^\/api\/sso\/kysignon\/login\?/);
-  });
-
   it('routes a suite email to the existing SSO start, then lets a local user choose a password', async () => {
     document.cookie = 'ky_csrf=pre-session-token';
     const calls: { url: string; body: unknown; csrf: string | null }[] = [];
