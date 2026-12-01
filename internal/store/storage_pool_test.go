@@ -30,6 +30,16 @@ func poolGrant(t *testing.T, s *SQLStore, ceiling int64) StorageReport {
 	}
 	return r
 }
+
+// smallFlight makes the flight reservation smaller than the test grants, so tests can tell
+// the reported figure from the old ceiling.
+func smallFlight(t *testing.T) {
+	t.Helper()
+	old := storageFlightBytes
+	storageFlightBytes = 300
+	t.Cleanup(func() { storageFlightBytes = old })
+}
+
 func poolSQL(t *testing.T, s *SQLStore, q string, args ...any) {
 	t.Helper()
 	if _, err := s.db.ExecContext(context.Background(), s.rebind(q), args...); err != nil {
@@ -90,6 +100,7 @@ func TestStorageReportSnapshotIsFrozen(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := poolWorld(t, s)
+		smallFlight(t)
 		poolGrant(t, s, 1000)
 		if err := w.put(s, "alice", "one", 100); err != nil {
 			t.Fatal(err)
@@ -98,11 +109,14 @@ func TestStorageReportSnapshotIsFrozen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.Seq != 2 || r.UsedBytes != 100 {
+		if r.Seq != 2 || r.UsedBytes != 100+300 {
 			t.Fatalf("report: %+v", r)
 		}
-		// The old grant cannot fund unreported growth after its snapshot was sent.
-		if err := w.put(s, "bob", "two", 100); !errors.Is(err, ErrQuotaExceeded) {
+		// Growth fits the reported figure (usage plus flight); the old grant cannot fund more.
+		if err := w.put(s, "bob", "two", 300); err != nil {
+			t.Fatalf("growth within the report while pending: %v", err)
+		}
+		if err := w.put(s, "bob", "three", 100); !errors.Is(err, ErrQuotaExceeded) {
 			t.Fatalf("spent old reservation while report pending: %v", err)
 		}
 		retry, err := s.BeginStorageReport(ctx, "org-a", 9999)
@@ -118,11 +132,11 @@ func TestStorageReportSnapshotIsFrozen(t *testing.T) {
 		if err := s.ApplyStorageGrant(ctx, "org-a", r.Seq, 2100, 900); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.put(s, "bob", "two", 100); !errors.Is(err, ErrQuotaExceeded) {
+		if err := w.put(s, "bob", "late", 100); !errors.Is(err, ErrQuotaExceeded) {
 			t.Fatalf("late response extended TTL: %v", err)
 		}
-		next := poolGrant(t, s, 500)
-		if next.Seq != 3 || next.UsedBytes != 50 {
+		next := poolGrant(t, s, 500) // the expired grant reserves no flight
+		if next.Seq != 3 || next.UsedBytes != 50+300 {
 			t.Fatalf("next: %+v", next)
 		}
 		if err := w.put(s, "bob", "two", 500); err != nil {
@@ -351,6 +365,7 @@ func TestStorageRefreshKeepsChangesDuringReport(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := poolWorld(t, s)
+		smallFlight(t)
 		poolGrant(t, s, 1000)
 		if err := w.put(s, "alice", "one", 400); err != nil {
 			t.Fatal(err)
@@ -375,7 +390,7 @@ func TestStorageRefreshKeepsChangesDuringReport(t *testing.T) {
 			t.Fatalf("response lost a concurrent shrink: %+v %v", due, err)
 		}
 		next, err := s.BeginStorageReport(ctx, "org-a", 1000)
-		if err != nil || next.UsedBytes != 300 {
+		if err != nil || next.UsedBytes != 300+storageFlightBytes {
 			t.Fatalf("next report missed committed usage: %+v %v", next, err)
 		}
 	})
@@ -385,6 +400,7 @@ func TestStorageErasureRequestsEarlyRefresh(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := poolWorld(t, s)
+		smallFlight(t)
 		poolGrant(t, s, 1000)
 		if err := w.put(s, "alice", "one", 400); err != nil {
 			t.Fatal(err)
@@ -396,7 +412,7 @@ func TestStorageErasureRequestsEarlyRefresh(t *testing.T) {
 			t.Fatalf("erasure not signalled: %+v %v", due, err)
 		}
 		r, err := s.BeginStorageReport(ctx, "org-a", 1000)
-		if err != nil || r.UsedBytes != 0 {
+		if err != nil || r.UsedBytes != storageFlightBytes {
 			t.Fatalf("report retained erased bytes: %+v %v", r, err)
 		}
 	})
@@ -406,6 +422,7 @@ func TestStorageGrantRefreshingError(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := poolWorld(t, s)
+		smallFlight(t)
 
 		// First report (no grant ceiling yet): must fail immediately as plain ErrQuotaExceeded, not refreshing.
 		r1, err := s.BeginStorageReport(ctx, "org-a", 1000)
@@ -427,14 +444,18 @@ func TestStorageGrantRefreshingError(t *testing.T) {
 			t.Fatalf("over ceiling when not inflight: want plain ErrQuotaExceeded, got %v", err)
 		}
 
-		// Start renewal report: pool_inflight=TRUE with unexpired ceiling 1000 and used 100.
+		// Start renewal report: pool_inflight=TRUE with unexpired ceiling 1000, used 100, reported 400.
 		r2, err := s.BeginStorageReport(ctx, "org-a", 2000)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		// Write fits under unexpired ceiling (100+100 <= 1000) and static quotas: ErrStorageGrantRefreshing (which wraps ErrQuotaExceeded).
-		err = w.put(s, "bob", "fits", 100)
+		// Write fits the reported figure (100+100 <= 400): admitted while the grant renews.
+		if err := w.put(s, "bob", "fits", 100); err != nil {
+			t.Fatalf("inflight write within the report: %v", err)
+		}
+		// Past the report but under the unexpired ceiling (200+300 <= 1000): ErrStorageGrantRefreshing (which wraps ErrQuotaExceeded).
+		err = w.put(s, "bob", "past-report", 300)
 		if !errors.Is(err, ErrStorageGrantRefreshing) || !errors.Is(err, ErrQuotaExceeded) {
 			t.Fatalf("inflight write under ceiling: want ErrStorageGrantRefreshing wrapping ErrQuotaExceeded, got %v", err)
 		}
@@ -548,6 +569,61 @@ func TestHostedOrgSavesUpToItsPool(t *testing.T) {
 		}
 		if err := put("bob", "over"); !errors.Is(err, ErrQuotaExceeded) {
 			t.Fatalf("past the pool: %v", err)
+		}
+	})
+}
+
+// A write that lands while the grant renews passes when it fits the old grant, and stays within
+// what the report told KyIdentity: even an answer granting no new headroom leaves the org within
+// its ceiling. A lost answer keeps that cap until the old grant expires, then growth is refused.
+func TestStorageRenewalAdmitsGrowthWithinReport(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		w := poolWorld(t, s)
+		poolGrant(t, s, 1000)
+		if err := w.put(s, "alice", "one", 100); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.BeginStorageReport(ctx, "org-a", 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.put(s, "bob", "in-flight", 900); err != nil {
+			t.Fatalf("a write within the old grant was refused while it renewed: %v", err)
+		}
+		if r.UsedBytes != 1000 { // usage plus the old grant's remaining 900, under the flight cap
+			t.Fatalf("report: %+v", r)
+		}
+		if err := w.put(s, "bob", "past", 100); !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatalf("growth past the reported figure: %v", err)
+		}
+		// The answer is lost: the cap holds until the old grant's expiry, then refuses growth.
+		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`-1 WHERE id='org-a'`)
+		if err := w.put(s, "bob", "in-flight", 800); err != nil {
+			t.Fatalf("shrink after expiry: %v", err)
+		}
+		if err := w.put(s, "bob", "after-expiry", 100); !errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrStorageGrantRefreshing) {
+			t.Fatalf("an expired grant whose renewal failed admitted growth: %v", err)
+		}
+		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`+900 WHERE id='org-a'`)
+		if err := w.put(s, "bob", "in-flight", 900); err != nil {
+			t.Fatal(err)
+		}
+		// KyIdentity grants nothing new: ceiling = used_bytes.
+		if err := s.ApplyStorageGrant(ctx, "org-a", r.Seq, r.UsedBytes, StorageGrantTTL); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		used, err := s.calendars.orgUsed(ctx, tx, "org-a")
+		_ = tx.Rollback()
+		if err != nil || used > r.UsedBytes {
+			t.Fatalf("after a zero-headroom answer used=%d ceiling=%d: %v", used, r.UsedBytes, err)
+		}
+		if err := w.put(s, "bob", "more", 100); !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatalf("growth past a zero-headroom grant: %v", err)
 		}
 	})
 }
