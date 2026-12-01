@@ -224,7 +224,7 @@ describe('App brand', () => {
     render(<App />);
     await screen.findByRole('navigation', { name: 'Primary' });
     expect(screen.queryByText('KyCalendar')).toBeNull();
-    expect(screen.getAllByText('Zentri Calendar').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Zentri.me Calendar').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Operated by busnes.app LLC and built on Ky Technologies.').length).toBeGreaterThan(0);
   });
 });

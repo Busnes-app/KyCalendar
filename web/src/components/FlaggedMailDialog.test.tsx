@@ -18,7 +18,7 @@ describe('FlaggedMailDialog', () => {
   it('shows only the note while KyPost is not linked', async () => {
     serve({ kypost_flags: true, kypost_linked: false });
     render(<FlaggedMailDialog onClose={vi.fn()} />);
-    expect(await screen.findByRole('note')).toHaveProperty('textContent', expect.stringMatching(/^When Zentri Mail is connected/));
+    expect(await screen.findByRole('note')).toHaveProperty('textContent', expect.stringMatching(/^When Zentri.me Mail is connected/));
     expect(screen.queryByRole('switch')).toBeNull();
   });
 

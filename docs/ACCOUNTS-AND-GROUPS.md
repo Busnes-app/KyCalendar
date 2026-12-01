@@ -98,8 +98,8 @@ No new Calendar setting is needed on upgrade. If the list is empty or unavailabl
 screen shows both the username and password form and the manual **Continue with** link. Generic
 OIDC and legacy HTTP KyIdentity installs also use this screen.
 
-On hosted Zentri Calendar, sign-in goes straight to Zentri Account. If sign-in doesn't finish,
-choose **Try again**. Hosted staff sign in through Zentri Account too; there is no hosted
+On hosted Zentri.me Calendar, sign-in goes straight to Zentri.me Account. If sign-in doesn't finish,
+choose **Try again**. Hosted staff sign in through Zentri.me Account too; there is no hosted
 password route.
 
 In a self-hosted install, **Sign-in** connects one provider:

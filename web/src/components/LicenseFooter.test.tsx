@@ -20,7 +20,7 @@ describe('LicenseFooter', () => {
 
   it('shows the brand line, naming busnes.app LLC only where it operates the install', () => {
     const { rerender } = render(<LicenseFooter />);
-    expect(screen.getByRole('dialog', { hidden: true }).getAttribute('aria-label')).toBe('About Zentri Calendar');
+    expect(screen.getByRole('dialog', { hidden: true }).getAttribute('aria-label')).toBe('About Zentri.me Calendar');
     expect(screen.getByText('Built on Ky Technologies.')).toBeTruthy();
     expect(screen.queryByText(/busnes\.app LLC/)).toBeNull();
     rerender(<LicenseFooter operated />);

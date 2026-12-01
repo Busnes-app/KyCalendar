@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+- The brand is now **Zentri.me** (ky-ui 0.14.0). The web app shows as **Zentri.me Calendar**,
+  and its copy names Zentri.me Mail, Drive, Chat and Account. The page title and the install
+  manifest's `name` and `short_name` are now set at build time from ky-ui's generated
+  `brand-build.json`, so a white-label brand config rebrands them too. The phone icon label
+  stays "Calendar". Server-sent text, env vars, iCalendar PRODIDs and the image stay Ky.
 - Self-hosted sign-in uses KyIdentity's suite email domains. With no readable domain list, the
   password form and manual single sign-on are both available without new configuration. Hosted
-  sign-in still goes straight to Zentri Account and uses the suite's shared redirect safeguards.
+  sign-in still goes straight to Zentri.me Account and uses the suite's shared redirect safeguards.
 - Content encryption: the end of an account's transition window now waits for saves in flight
   in its organisation, so nothing saved after the rotation is sealed under the retired key, and
   one account whose rotation fails no longer holds back every account due after it.

@@ -193,7 +193,7 @@ describe("KyPost status", () => {
   it("shows how KyPost is connected and whether scheduling is on", async () => {
     mockFetch({ "GET /api/admin/signin": () => saved, "GET /api/admin/kypost": () => kypost });
     render(<SignIn />);
-    expect(await screen.findByText("Connected through Zentri Account")).toBeTruthy();
+    expect(await screen.findByText("Connected through Zentri.me Account")).toBeTruthy();
     expect(screen.getByText("Connected")).toBeTruthy();
     expect(screen.getByText("https://mail.example")).toBeTruthy();
     expect(screen.getByText("On (automatic, decided at startup)")).toBeTruthy();
@@ -205,7 +205,7 @@ describe("KyPost status", () => {
       "GET /api/admin/kypost": () => ({ connected: false, reason: "no_peer", scheduling: false, scheduling_mode: "auto" }),
     });
     render(<SignIn />);
-    expect(await screen.findByText("Not connected: Zentri Account has no Zentri Mail paired with Zentri Calendar.")).toBeTruthy();
+    expect(await screen.findByText("Not connected: Zentri.me Account has no Zentri.me Mail paired with Zentri.me Calendar.")).toBeTruthy();
     expect(screen.getByText("Off (automatic, decided at startup)")).toBeTruthy();
     expect(screen.queryByRole("note")).toBeNull();
   });
@@ -213,7 +213,7 @@ describe("KyPost status", () => {
   it("asks for a restart when a link appeared after startup", async () => {
     mockFetch({ "GET /api/admin/signin": () => saved, "GET /api/admin/kypost": () => ({ ...kypost, scheduling: false }) });
     render(<SignIn />);
-    expect((await screen.findByRole("note")).textContent).toBe("Restart Zentri Calendar to turn scheduling on.");
+    expect((await screen.findByRole("note")).textContent).toBe("Restart Zentri.me Calendar to turn scheduling on.");
   });
 
   it("shows an environment link and a failed load", async () => {
@@ -224,6 +224,6 @@ describe("KyPost status", () => {
     cleanup();
     mockFetch({ "GET /api/admin/signin": () => saved, "GET /api/admin/kypost": () => new Response("{}", { status: 500 }) });
     render(<SignIn />);
-    expect((await screen.findByRole("alert")).textContent).toMatch(/Could not load the Zentri Mail status/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Could not load the Zentri.me Mail status/);
   });
 });

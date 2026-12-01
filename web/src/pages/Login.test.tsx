@@ -48,11 +48,11 @@ describe('Login', () => {
   });
 
   it('ends with the brand line, naming busnes.app LLC only where it operates the install', () => {
-    const { container, rerender } = render(<Login appName="Zentri Calendar" onSuccess={() => {}} />);
+    const { container, rerender } = render(<Login appName="Zentri.me Calendar" onSuccess={() => {}} />);
     const legal = () => container.querySelector('.ky-auth-body > :last-child');
     expect(legal()?.className).toBe('ky-auth-legal');
     expect(legal()?.textContent).toBe('Built on Ky Technologies.');
-    rerender(<Login appName="Zentri Calendar" operated onSuccess={() => {}} />);
+    rerender(<Login appName="Zentri.me Calendar" operated onSuccess={() => {}} />);
     expect(legal()?.textContent).toBe('Operated by busnes.app LLC and built on Ky Technologies.');
   });
 
