@@ -34,7 +34,7 @@ func TestComposeAndImageAreHardenedByDefault(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^USER 10001:10001\s*$`).Match(image) {
 		t.Error("Dockerfile does not drop to UID 10001")
 	}
-	if regexp.MustCompile(`(?m)^FROM [^@\s]+(\s|$)`).Match(image) {
+	if regexp.MustCompile(`(?m)^FROM (--platform=\S+ )?[^-@\s][^@\s]*(\s|$)`).Match(image) {
 		t.Error("Dockerfile has a base image not pinned by digest")
 	}
 }
@@ -70,14 +70,14 @@ func TestComposeForwardsOperatorSettings(t *testing.T) {
 	}
 }
 
-// Compose marks the container unhealthy when /healthz answers 503. busybox wget is in the
-// alpine runtime image; the CI docker job runs this exact command in the built image.
+// Compose marks the container unhealthy when /healthz answers 503. The distroless runtime image
+// has no wget, so the binary probes itself; the CI docker job runs this exact command in the built image.
 func TestComposeHealthcheckProbesHealthz(t *testing.T) {
 	compose, err := os.ReadFile(filepath.Join("..", "..", "docker-compose.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]`
+	want := `test: ["CMD", "/app/kycalendar", "healthcheck"]`
 	if !regexp.MustCompile(`(?m)^\s*healthcheck:\s*\n\s*` + regexp.QuoteMeta(want) + `\s*$`).Match(compose) {
 		t.Errorf("docker-compose.yml lacks the healthcheck %s", want)
 	}
@@ -85,7 +85,7 @@ func TestComposeHealthcheckProbesHealthz(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`docker exec ky_ci wget -q -O /dev/null http://127\.0\.0\.1:8080/healthz`).Match(ci) {
+	if !regexp.MustCompile(`docker exec ky_ci /app/kycalendar healthcheck`).Match(ci) {
 		t.Error("ci.yml does not run the healthcheck command in the built image")
 	}
 }

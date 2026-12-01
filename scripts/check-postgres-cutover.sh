@@ -93,8 +93,11 @@ ready() {
   done
   return 1
 }
-# Runs the image on the data volume with no network, for reading the SQLite file.
-inspect() { dc run --rm --no-deps -T --entrypoint sh app -c "$1" 2>/dev/null; }
+# Reads the data volume with no network. The app image has no shell: the shipped PostgreSQL
+# 18 image (Alpine, digest-pinned in docker-compose.yml) does.
+pg_image=$(sed -n 's/^ *image: \(postgres:18[^ ]*\)$/\1/p' "$repo/docker-compose.yml")
+[ -n "$pg_image" ] || fail "no postgres:18 image in docker-compose.yml"
+inspect() { docker run --rm --network none -v "${name}_data:/app/data" "$pg_image" sh -c "$1" 2>/dev/null; }
 
 echo "1. SQLite install with the bootstrap admin, a person, a calendar and an event"
 dc up -d app >/dev/null 2>&1 || fail "docker compose up failed"

@@ -46,9 +46,11 @@ services:
     # Covers cmd/server's shutdownTimeout (5s HTTP drain) plus backupWaitTimeout (10s for an
     # interrupted backup to record its outcome). Docker's default is 10s.
     stop_grace_period: 30s
-    # A 503 from /healthz marks the container unhealthy; busybox wget is in the image.
+    # A 503 from /healthz marks the container unhealthy. The image has no shell or wget: the
+    # binary asks its own /healthz. Change this only together with the image (an older binary
+    # does not know the subcommand).
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "/app/kycalendar", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
