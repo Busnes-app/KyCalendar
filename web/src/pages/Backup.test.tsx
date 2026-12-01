@@ -215,7 +215,7 @@ describe('Backup', () => {
     fireEvent.click(button);
     const alert = (await screen.findByText('The pairing code has expired')).closest('.dr-alert') as HTMLElement;
     expect(alert.closest('.panel')?.contains(button)).toBe(true);
-    expect(document.activeElement).toBe(alert);
+    await vi.waitFor(() => expect(document.activeElement).toBe(alert));
   });
 
   it('keeps all 7 actions focusable while busy and ignores a second press', async () => {
