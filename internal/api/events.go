@@ -221,6 +221,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 type apiError struct {
 	status    int
 	msg, code string
+	quota     *store.QuotaError
 }
 
 func (e *apiError) Error() string { return e.msg }
@@ -230,7 +231,13 @@ func (s *Server) writeAPIError(w http.ResponseWriter, e *apiError) {
 		s.writeError(w, e.status, e.msg)
 		return
 	}
-	s.writeJSON(w, e.status, map[string]string{"error": e.msg, "code": e.code})
+	body := map[string]string{"error": e.msg, "code": e.code}
+	if e.quota != nil {
+		s.recordQuota(e.quota)
+		body["reason"] = e.quota.Reason
+		body["error"] = e.quota.Message()
+	}
+	s.writeJSON(w, e.status, body)
 }
 
 // listedInstance is one expanded instance with the keys it is ordered by.
@@ -581,7 +588,7 @@ func (s *Server) saveEventMeeting(ctx context.Context, writer *store.User, c *st
 	case errors.Is(err, store.ErrUIDConflict):
 		return nil, &apiError{status: http.StatusConflict, msg: "An event with this UID already exists"}
 	case errors.Is(err, store.ErrQuotaExceeded):
-		return nil, &apiError{status: http.StatusInsufficientStorage, msg: "Calendar storage is full", code: "quota"}
+		return nil, quotaAPIError(err)
 	case errors.As(err, new(davbackend.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
 		return nil, &apiError{status: http.StatusTooManyRequests, msg: err.Error(), code: "invite_limit"}
 	case errors.Is(err, calendar.ErrUnsupportedComponent):
@@ -803,7 +810,7 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrReadOnly):
 			s.writeAPIError(w, errReadOnlyCalendar)
 		case errors.Is(err, store.ErrQuotaExceeded): // the cancellations it would queue do not fit
-			s.writeAPIError(w, &apiError{status: http.StatusInsufficientStorage, msg: "Calendar storage is full", code: "quota"})
+			s.writeAPIError(w, quotaAPIError(err))
 		case err != nil:
 			s.writeError(w, http.StatusInternalServerError, "Failed to delete the event")
 		default:

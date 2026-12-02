@@ -129,7 +129,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	}); err != nil {
 		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
 		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Calendar storage is full", "code": "quota"})
+			s.writeAPIError(w, quotaAPIError(err))
 			return
 		}
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
@@ -170,7 +170,7 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return s.store.Calendars().ReplaceSubscriptionObjects(ctx, c.ID, objs, s.objectLimits(), feed.ChangeKey(s.config.Security.EncryptionKey))
 	}); err != nil {
 		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Calendar storage is full", "code": "quota"})
+			s.writeAPIError(w, quotaAPIError(err))
 			return
 		}
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")

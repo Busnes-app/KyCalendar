@@ -54,7 +54,13 @@ func validName(name string) bool {
 	return true
 }
 
-var errQuota = webdav.NewHTTPError(http.StatusInsufficientStorage, errors.New("calendar quota reached"))
+func (b *Backend) quotaError(err error) error {
+	q := store.QuotaDetails(err)
+	if b.OnQuotaRefusal != nil {
+		b.OnQuotaRefusal(q)
+	}
+	return webdav.NewHTTPError(http.StatusInsufficientStorage, errors.New(q.Message()))
+}
 
 // errLocked is a credential that cannot unlock an encrypted calendar (content encryption E10):
 // refused, never served a skeleton a client could write back over the content.
@@ -83,6 +89,7 @@ type Backend struct {
 	MaxBytesPerUser     int64
 	MaxBytesTotal       int64
 	Sched               *Scheduler // nil: scheduling off
+	OnQuotaRefusal      func(*store.QuotaError)
 }
 
 type ifMatchKey struct{}
@@ -270,7 +277,7 @@ func (b *Backend) CreateCalendar(ctx context.Context, cal *caldav.Calendar) erro
 	case errors.Is(err, store.ErrAlreadyExists):
 		return webdav.NewHTTPError(http.StatusMethodNotAllowed, err)
 	case errors.Is(err, store.ErrQuotaExceeded):
-		return errQuota
+		return b.quotaError(err)
 	}
 	return err
 }
@@ -446,7 +453,7 @@ func (b *Backend) PutCalendarObject(ctx context.Context, p string, cal *ical.Cal
 	case errors.Is(err, calendar.ErrInvalidData):
 		return nil, caldav.NewPreconditionError(caldav.PreconditionValidCalendarData)
 	case errors.Is(err, store.ErrQuotaExceeded):
-		return nil, errQuota
+		return nil, b.quotaError(err)
 	case errors.As(err, new(InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
 		return nil, webdav.NewHTTPError(http.StatusTooManyRequests, err)
 	case errors.Is(err, store.ErrReadOnly):
@@ -498,7 +505,7 @@ func (b *Backend) DeleteCalendarObject(ctx context.Context, p string) error {
 	case errors.Is(err, store.ErrPreconditionFailed):
 		return webdav.NewHTTPError(http.StatusPreconditionFailed, err)
 	case errors.Is(err, store.ErrQuotaExceeded): // the cancellations it would queue do not fit
-		return errQuota
+		return b.quotaError(err)
 	}
 	return err
 }

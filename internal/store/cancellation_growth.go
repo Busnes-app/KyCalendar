@@ -152,7 +152,7 @@ func (c *calendarStore) cancellationGrowthOf(ctx context.Context, tx *sql.Tx, or
 			return nil, err
 		}
 		if int64(len(o.data))+liability > calendar.MaxObjectSize {
-			return nil, ErrQuotaExceeded
+			return nil, byteQuota(QuotaCancellationReservation, calendar.MaxObjectSize, int64(len(o.data)), liability)
 		}
 		growth[o.sender] += liability
 	}
@@ -248,7 +248,7 @@ func cancellationCopyGrowth(raw []byte, notices ...*ical.Calendar) (int64, error
 	}
 	growth := (max(0, int64(canonical.Len()-len(raw)))+touchBytes)*noticeCount + exdateBytes*occurrences
 	if int64(len(raw))+growth > calendar.MaxObjectSize {
-		return 0, ErrQuotaExceeded
+		return 0, byteQuota(QuotaCancellationReservation, calendar.MaxObjectSize, int64(len(raw)), growth)
 	}
 	return growth, nil
 }
@@ -301,7 +301,14 @@ func (c *calendarStore) checkCancellationGrowth(ctx context.Context, tx *sql.Tx,
 				return err
 			}
 			if used+next[sender]-current[sender]+adding[sender] > maxBytes {
-				return ErrQuotaExceeded
+				reason := QuotaCancellationReservation
+				if used+adding[sender] > maxBytes {
+					reason = QuotaSchedulingReservation
+					if used > maxBytes {
+						reason = QuotaUserCap
+					}
+				}
+				return byteQuota(reason, maxBytes, used, next[sender]-current[sender]+adding[sender])
 			}
 		}
 	}
@@ -311,7 +318,7 @@ func (c *calendarStore) checkCancellationGrowth(ctx context.Context, tx *sql.Tx,
 			return err
 		}
 		if used+sumGrowth(next)+totalAdding > lim.MaxTotalBytes {
-			return ErrQuotaExceeded
+			return byteQuota(QuotaCancellationReservation, lim.MaxTotalBytes, used+sumGrowth(current), sumGrowth(next)-sumGrowth(current)+totalAdding)
 		}
 	}
 	return nil

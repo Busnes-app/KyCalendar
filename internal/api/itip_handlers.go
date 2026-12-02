@@ -268,7 +268,7 @@ func (s *Server) handleITIPRespond(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrPreconditionFailed):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "The event changed; try again", "code": "conflict"})
 	case errors.Is(err, store.ErrQuotaExceeded):
-		s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Calendar storage is full", "code": "quota"})
+		s.writeAPIError(w, quotaAPIError(err))
 	default:
 		s.retryKyPost(r)
 		s.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The answer could not be recorded", "code": "error"})

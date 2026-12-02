@@ -110,7 +110,7 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 			return err
 		}
 		if used+adding > lim.MaxTotalBytes {
-			return ErrQuotaExceeded
+			return byteQuota(QuotaSchedulingReservation, lim.MaxTotalBytes, used, adding)
 		}
 	}
 

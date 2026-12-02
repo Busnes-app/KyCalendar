@@ -795,7 +795,7 @@ func (s *Server) bookingWriteFailed(w http.ResponseWriter, err error, id string)
 	case errors.Is(err, errSlotTaken):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "That time is no longer free; choose another", "code": "slot_unavailable"})
 	case errors.Is(err, store.ErrQuotaExceeded):
-		s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "This calendar is full and cannot take the booking", "code": "quota"})
+		s.writeAPIError(w, quotaAPIError(err))
 	case errors.Is(err, store.ErrPreconditionFailed), errors.Is(err, store.ErrBookingState):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "The booking changed; reload the page", "code": "conflict"})
 	case errors.As(err, new(davbackend.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):

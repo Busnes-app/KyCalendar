@@ -202,3 +202,24 @@ func TestSingleTenantAdminSurfaceUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaMetricsHostedStaffOnly(t *testing.T) {
+	s, _ := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
+	for _, tc := range []struct {
+		org  store.OrgID
+		want int
+	}{
+		{"org-a", http.StatusForbidden},
+		{"org-staff", http.StatusOK},
+	} {
+		name := string(tc.org)
+		u := &store.User{ID: "usr_" + name, Username: name, OrgID: tc.org, Role: "admin", Status: "active", SSOProvider: "local"}
+		if err := s.store.Users().CreateUser(context.Background(), u); err != nil {
+			t.Fatal(err)
+		}
+		sessionFor(t, s, u.ID, name)
+		if w := staffCall(t, s, name, "GET", "/metrics", ""); w.Code != tc.want {
+			t.Errorf("%s /metrics: %d, want %d", name, w.Code, tc.want)
+		}
+	}
+}

@@ -303,7 +303,7 @@ func (s *Server) deleteMeetings(ctx context.Context, c *store.Calendar, as *stor
 		switch {
 		case err == nil, errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrPreconditionFailed):
 		case errors.Is(err, store.ErrQuotaExceeded):
-			return &apiError{status: http.StatusInsufficientStorage, msg: "Too many cancellations are waiting to be sent; try again later", code: "quota"}
+			return quotaAPIError(err)
 		default:
 			return &apiError{status: http.StatusInternalServerError, msg: "Failed to cancel the calendar's meetings"}
 		}

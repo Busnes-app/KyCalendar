@@ -180,8 +180,11 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 		if err != nil {
 			return err
 		}
-		if (lim.MaxObjects > 0 && n+len(objs) > lim.MaxObjects) || (lim.MaxBytes > 0 && used+newBytes > lim.MaxBytes) {
-			return ErrQuotaExceeded
+		if lim.MaxObjects > 0 && n+len(objs) > lim.MaxObjects {
+			return countQuota(QuotaUserCap, "objects", lim.MaxObjects, n, len(objs))
+		}
+		if lim.MaxBytes > 0 && used+newBytes > lim.MaxBytes {
+			return byteQuota(QuotaUserCap, lim.MaxBytes, used, newBytes)
 		}
 	}
 	if lim.MaxTotalBytes > 0 {
@@ -196,7 +199,11 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 			return err
 		}
 		if used+newBytes+sumGrowth(growth) > lim.MaxTotalBytes {
-			return ErrQuotaExceeded
+			reason := QuotaInstanceCap
+			if used+newBytes <= lim.MaxTotalBytes {
+				reason = QuotaCancellationReservation
+			}
+			return byteQuota(reason, lim.MaxTotalBytes, used+sumGrowth(growth), newBytes)
 		}
 	}
 

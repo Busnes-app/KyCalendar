@@ -133,13 +133,14 @@ func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) erro
 	}
 	if after > g.before {
 		if g.max > 0 && after > g.max {
-			return ErrQuotaExceeded
+			return byteQuota(QuotaOrgPool, g.max, g.before, after-g.before)
 		}
 		if g.pool != nil && after > *g.pool {
+			err := byteQuota(QuotaOrgPool, *g.pool, g.before, after-g.before)
 			if g.refreshing && after <= g.ceiling {
-				return ErrStorageGrantRefreshing
+				err.cause = ErrStorageGrantRefreshing
 			}
-			return ErrQuotaExceeded
+			return err
 		}
 	}
 	// Signal after half the granted headroom is consumed, and promptly release shrunk
