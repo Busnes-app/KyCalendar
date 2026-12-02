@@ -44,7 +44,7 @@ Owns `Backend` (the `caldav.Backend` implementation), DAV path parsing and objec
     - `If-Schedule-Tag-Match` is 412 when the stored tag differs or the object is missing. Otherwise the stored ETag becomes the write's If-Match, so check and write are one condition.
   - `handleDAV` guards POST bodies like PUT bodies.
 - Bytes from PUT are stored as received; GET, calendar-data and sync serve `Raw` and never decode. Only objects that go through `caldav.Match` are decoded.
-- Per-user caps answer 507 (`store.ErrQuotaExceeded`): objects on create, calendars on MKCALENDAR and default creation, stored bytes on every PUT (total minus the replaced object plus the new body). The store enforces them atomically; the backend only passes the limits.
+- Quota refusals on PUT, DELETE and MKCALENDAR retain 507 (`store.ErrQuotaExceeded`). CalDAV supplies plain wording and the API mount puts the fixed reason in `X-Ky-Quota-Reason`. The store enforces limits atomically.
 - Calendar properties are bounded at this boundary (`calendar.CheckProps`): `calendar-color` empty or `#RRGGBB`/`#RRGGBBAA`, `displayname` at most 255 bytes, `calendar-description` at most 4096 bytes. MKCALENDAR over a bound is 400; PROPPATCH is 403 for the whole request, nothing is stored.
 - Calendars cannot be deleted over CalDAV (403).
 - `supported-calendar-component-set` is the calendar's stored set. MKCALENDAR stores the requested set through `calendar.Components` (none is VEVENT; another name refuses with 403 and creates nothing). A PUT of a type outside the set is 409 `supported-calendar-component`.

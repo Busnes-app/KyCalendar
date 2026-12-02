@@ -223,6 +223,7 @@ func apiRows(w *world) map[string]apiRow {
 	return map[string]apiRow{
 		"GET /healthz":                              {want: public},
 		"GET /livez":                                {want: public},
+		"GET /metrics":                              {method: "GET", path: "/metrics", want: adminOnly},
 		"GET /readyz":                               {want: public},
 		"GET /api/installer/network":                {want: public},
 		"POST /api/installer/directory":             {want: public},

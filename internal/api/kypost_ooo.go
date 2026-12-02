@@ -98,7 +98,7 @@ func (s *Server) handleKyPostOutOfOffice(w http.ResponseWriter, r *http.Request)
 		s.writeJSON(w, http.StatusOK, map[string]string{"outcome": "applied"})
 	case errors.Is(err, store.ErrQuotaExceeded):
 		s.auditOOO(r, u, "quota")
-		s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Calendar storage is full", "code": "quota"})
+		s.writeAPIError(w, quotaAPIError(err))
 	default:
 		s.retryKyPost(r)
 		s.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The event could not be written", "code": "error"})

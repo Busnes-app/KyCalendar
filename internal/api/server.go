@@ -114,7 +114,8 @@ type Server struct {
 	stopping     context.Context
 	stopDetached context.CancelFunc
 	// imports admits one CSV import per user and a few server-wide (imports.go).
-	imports importGate
+	imports       importGate
+	quotaRefusals quotaMetrics
 	// draining makes /readyz 503 and refuses new backup work (lifecycle.go); ready caches the
 	// readiness ping; handler is the mux behind the request deadline.
 	draining atomic.Bool
@@ -310,6 +311,7 @@ func (s *Server) routes() {
 	s.handle("GET /healthz", s.healthHandler())
 	s.handle("GET /livez", http.HandlerFunc(s.handleLivez))
 	s.handle("GET /readyz", http.HandlerFunc(s.handleReadyz))
+	s.handle("GET /metrics", s.requireAdmin(s.handleMetrics))
 	s.handle("GET /api/installer/network", http.HandlerFunc(s.handleInstallerNetwork))
 	s.handle("POST /api/installer/directory", http.HandlerFunc(s.handleInstallerDirectory))
 	// Auth

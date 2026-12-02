@@ -355,8 +355,8 @@ func TestWritesWaitForInflightStoragePoolRefresh(t *testing.T) {
 		s.ServeHTTP(w, req)
 		elapsed := time.Since(start)
 
-		if w.Code != http.StatusInsufficientStorage {
-			t.Fatalf("over-ceiling POST: want 507, got %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusInsufficientStorage || !strings.Contains(w.Body.String(), `"reason":"org_pool"`) {
+			t.Fatalf("over-ceiling POST: want 507 org_pool, got %d: %s", w.Code, w.Body.String())
 		}
 		if elapsed > 200*time.Millisecond {
 			t.Fatalf("genuine quota exhaustion waited %v instead of failing immediately", elapsed)

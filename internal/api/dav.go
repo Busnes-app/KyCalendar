@@ -11,6 +11,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 func isDAVPath(p string) bool {
@@ -50,6 +51,10 @@ func (s *Server) handleDAV(w http.ResponseWriter, r *http.Request) {
 		Store: s.store, User: user, Grants: grants,
 		MaxObjectsPerUser: limits.MaxObjectsPerUser, MaxCalendarsPerUser: limits.MaxCalendarsPerUser, MaxBytesPerUser: limits.MaxBytesPerUser,
 		MaxBytesTotal: limits.MaxBytesTotal, Sched: s.sched,
+		OnQuotaRefusal: func(q *store.QuotaError) {
+			w.Header().Set("X-Ky-Quota-Reason", q.Reason)
+			s.recordQuota(q)
+		},
 	}
 	if r.Method == http.MethodPut || r.Method == http.MethodPost {
 		if !guardICalendarBody(w, r) {

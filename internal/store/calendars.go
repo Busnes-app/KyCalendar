@@ -63,7 +63,7 @@ func (c *calendarStore) CreateCalendar(ctx context.Context, cal *Calendar, maxPe
 			return err
 		}
 		if n >= maxPerOwner {
-			return ErrQuotaExceeded
+			return countQuota(QuotaCalendarCap, "calendars", maxPerOwner, n, 1)
 		}
 	}
 	if len(cal.Components) == 0 {
@@ -457,16 +457,16 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 				return false, err
 			}
 			if used+reserved > maxBytes {
-				return false, ErrQuotaExceeded
+				return false, byteQuota(QuotaCancellationReservation, maxBytes, used, reserved)
 			}
 		}
 	}
 
 	// A worker's content patch the quota refuses is dropped, and its readable change stays (E4):
 	// the checks that count the object run again without it.
-	refuse := func() (bool, error) {
+	refuse := func(err *QuotaError) (bool, error) {
 		if stored.fallback == nil {
-			return false, ErrQuotaExceeded
+			return false, err
 		}
 		stored = *stored.fallback
 		return true, nil
@@ -481,8 +481,18 @@ quota:
 		if err != nil {
 			return false, err
 		}
-		if (lim.MaxObjects > 0 && n+1 > lim.MaxObjects) || (ownerMaxBytes > 0 && used+stored.counted()+ownerReserve > ownerMaxBytes) {
-			if again, err := refuse(); !again {
+		var refused *QuotaError
+		if lim.MaxObjects > 0 && n+1 > lim.MaxObjects {
+			refused = countQuota(QuotaUserCap, "objects", lim.MaxObjects, n, 1)
+		} else if ownerMaxBytes > 0 && used+stored.counted()+ownerReserve > ownerMaxBytes {
+			reason := QuotaUserCap
+			if used+stored.counted() <= ownerMaxBytes {
+				reason = QuotaCancellationReservation
+			}
+			refused = byteQuota(reason, ownerMaxBytes, used, stored.counted()+ownerReserve)
+		}
+		if refused != nil {
+			if again, err := refuse(refused); !again {
 				return false, err
 			}
 			goto quota
@@ -507,8 +517,13 @@ quota:
 		if err != nil {
 			return false, err
 		}
-		if used+stored.counted()+othersReserved+reserved+sumGrowth(growth) > lim.MaxTotalBytes {
-			if again, err := refuse(); !again {
+		usedWithReservations := used + othersReserved + sumGrowth(growth)
+		if usedWithReservations+stored.counted()+reserved > lim.MaxTotalBytes {
+			reason := QuotaInstanceCap
+			if used+stored.counted() <= lim.MaxTotalBytes {
+				reason = QuotaCancellationReservation
+			}
+			if again, err := refuse(byteQuota(reason, lim.MaxTotalBytes, usedWithReservations, stored.counted()+reserved)); !again {
 				return false, err
 			}
 			goto quota

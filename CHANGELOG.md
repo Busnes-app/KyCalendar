@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Calendar quota refusals still return HTTP 507. CalDAV adds `X-Ky-Quota-Reason` and the JSON API
+  adds `reason` alongside `code: "quota"`. The server logs the limit, usage and added capacity
+  without content or identities. The administrator-only (staff-only in hosted mode) `/metrics` endpoint exposes
+  `kycalendar_quota_refusals_total` by reason. Quotas and retry behavior are unchanged.
+
 - The brand is now **Krotri** (ky-ui 0.15.0). The web app shows as **Krotri Calendar**,
   and its copy names Krotri Mail, Drive, Chat and Account. The page title and the install
   manifest's `name` and `short_name` are now set at build time from ky-ui's generated
