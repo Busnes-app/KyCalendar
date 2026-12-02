@@ -65,7 +65,7 @@ recorded their build path (`/app`) and do not compare.
 ```bash
 v=<release version>
 git clone --branch v$v https://github.com/Busnes-app/KyCalendar.git kycalendar-v$v && cd kycalendar-v$v
-go_version=$(sed -n 's/^FROM golang:\([0-9.]*\)-alpine@.*/\1/p' Dockerfile)
+go_version=$(sed -n 's/^FROM .*golang:\([0-9.]*\)-alpine@.*/\1/p' Dockerfile)
 GOTOOLCHAIN=go$go_version CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath \
   -ldflags="-s -w -X github.com/Busnes-app/kycalendar/internal/appversion.release=$v" \
   -o kycalendar-from-source ./cmd/server
@@ -75,7 +75,7 @@ sha256sum kycalendar-from-source kycalendar-from-image
 ```
 
 The two hashes must match. This works because the binary embeds the committed `web/dist`, and CI
-fails any commit whose `web/dist` differs from a fresh `npm run build`. The Alpine layers around
+fails any commit whose `web/dist` differs from a fresh `npm run build`. The distroless layers around
 the binary are not rebuilt bit for bit; the binary is what you are checking.
 
 `-buildvcs=false` is needed only because a clone has a `.git` directory; the image build context

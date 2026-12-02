@@ -8,8 +8,8 @@ Commands and unlinked file paths below are relative to the repository root.
 
 On an empty database the server creates the local administrator `admin`. Its password is
 `KY_ADMIN_PASSWORD` when set; otherwise a generated one is written to
-`<data dir>/initial-admin-password` (mode 0600; `docker compose exec app cat
-/app/data/initial-admin-password`) and the log names only the file. Delete the file once you
+`<data dir>/initial-admin-password` (mode 0600; with Compose, `sudo cat data/initial-admin-password`: the image has no shell or
+`cat`) and the log names only the file. Delete the file once you
 have changed the password. A database that cannot be read stops startup rather than
 bootstrapping a second administrator.
 
@@ -98,8 +98,8 @@ No new Calendar setting is needed on upgrade. If the list is empty or unavailabl
 screen shows both the username and password form and the manual **Continue with** link. Generic
 OIDC and legacy HTTP KyIdentity installs also use this screen.
 
-On hosted Zentri.me Calendar, sign-in goes straight to Zentri.me Account. If sign-in doesn't finish,
-choose **Try again**. Hosted staff sign in through Zentri.me Account too; there is no hosted
+On hosted Krotri Calendar, sign-in goes straight to Krotri Account. If sign-in doesn't finish,
+choose **Try again**. Hosted staff sign in through Krotri Account too; there is no hosted
 password route.
 
 In a self-hosted install, **Sign-in** connects one provider:

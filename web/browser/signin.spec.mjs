@@ -8,7 +8,7 @@ async function signInSettings(page, fields) {
 }
 
 test('hosted deep links start SSO without a form and wait for an explicit retry on failure', async ({ page }) => {
-  await signInSettings(page, { sso_required: true, signin_name: 'Zentri.me Account' });
+  await signInSettings(page, { sso_required: true, signin_name: 'Krotri Account' });
   await page.addInitScript(() => {
     const observer = new MutationObserver(() => {
       if (document.querySelector('#login-email, #login-username, #login-password')) {
@@ -40,7 +40,7 @@ test('hosted deep links start SSO without a form and wait for an explicit retry 
 });
 
 test('self-hosted suite email offers a hinted redirect and a working password fallback', async ({ page }) => {
-  await signInSettings(page, { signin_name: 'Zentri.me Account' });
+  await signInSettings(page, { signin_name: 'Krotri Account' });
   await page.route('**/api/auth/signin-route', async (route) => {
     const { email } = route.request().postDataJSON();
     expect(email).toBe('walter@suite.example');
@@ -52,7 +52,7 @@ test('self-hosted suite email offers a hinted redirect and a working password fa
   await expect(page.getByLabel('Password', { exact: true })).toHaveCount(0);
   await page.getByLabel('Email', { exact: true }).fill('walter@suite.example');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  const link = page.getByRole('link', { name: 'Continue with Zentri.me Account' });
+  const link = page.getByRole('link', { name: 'Continue with Krotri Account' });
   await expect(link).toBeFocused();
   const start = new URL(await link.getAttribute('href'), page.url());
   expect(start.pathname).toBe('/api/sso/kysignon/login');

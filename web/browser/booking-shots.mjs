@@ -102,7 +102,7 @@ try {
         await w.getByRole('button', { name: 'Edit' }).click();
         await w.getByRole('dialog').waitFor();
         if (room) {
-          await w.getByLabel('Add a Zentri.me Chat meeting room').scrollIntoViewIfNeeded();
+          await w.getByLabel('Add a Krotri Chat meeting room').scrollIntoViewIfNeeded();
           await shoot(w, 'member-editor-room', width, colorScheme);
           await ctx.close();
           continue;

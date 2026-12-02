@@ -2,16 +2,26 @@
 
 ## Unreleased
 
-- The brand is now **Zentri.me** (ky-ui 0.14.0). The web app shows as **Zentri.me Calendar**,
-  and its copy names Zentri.me Mail, Drive, Chat and Account. The page title and the install
+- The brand is now **Krotri** (ky-ui 0.15.0). The web app shows as **Krotri Calendar**,
+  and its copy names Krotri Mail, Drive, Chat and Account. The page title and the install
   manifest's `name` and `short_name` are now set at build time from ky-ui's generated
   `brand-build.json`, so a white-label brand config rebrands them too. The phone icon label
   stays "Calendar". Server-sent text, env vars, iCalendar PRODIDs and the image stay Ky.
+
+- **The image is distroless** (`gcr.io/distroless/static-debian12`, 43 MB, from 53 MB). It has no
+  shell, `apk`, `cat` or `wget`. `/app/kycalendar healthcheck` checks `/healthz` on loopback and
+  is the image's `HEALTHCHECK`. **Upgrade:** a Compose file with the old `wget` health check
+  marks the new container unhealthy: change it to `["CMD", "/app/kycalendar", "healthcheck"]`
+  as in `docker-compose.yml`, together with the image and never before it (an older image does
+  not know the subcommand). `docker exec … sh` and `docker compose exec app cat …` no longer
+  work; read the bootstrap password with `sudo cat data/initial-admin-password`. The uid and gid
+  (10001), paths, volumes, ports and environment are unchanged, and existing data opens as before.
+
 - Multi-tenant mode: calendar writes no longer wait or fail with "quota exceeded" while an
   organisation's storage grant renews. Self-hosted installs are unaffected.
 - Self-hosted sign-in uses KyIdentity's suite email domains. With no readable domain list, the
   password form and manual single sign-on are both available without new configuration. Hosted
-  sign-in still goes straight to Zentri.me Account and uses the suite's shared redirect safeguards.
+  sign-in still goes straight to Krotri Account and uses the suite's shared redirect safeguards.
 - Content encryption: the end of an account's transition window now waits for saves in flight
   in its organisation, so nothing saved after the rotation is sealed under the retired key, and
   one account whose rotation fails no longer holds back every account due after it.

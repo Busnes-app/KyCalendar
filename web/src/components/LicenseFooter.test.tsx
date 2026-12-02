@@ -20,11 +20,11 @@ describe('LicenseFooter', () => {
 
   it('shows the brand line, naming busnes.app LLC only where it operates the install', () => {
     const { rerender } = render(<LicenseFooter />);
-    expect(screen.getByRole('dialog', { hidden: true }).getAttribute('aria-label')).toBe('About Zentri.me Calendar');
+    expect(screen.getByRole('dialog', { hidden: true }).getAttribute('aria-label')).toBe('About Krotri Calendar');
     expect(screen.getByText('Built on Ky Technologies.')).toBeTruthy();
     expect(screen.queryByText(/busnes\.app LLC/)).toBeNull();
     rerender(<LicenseFooter operated />);
-    expect(screen.getByText('Operated by busnes.app LLC and built on Ky Technologies.')).toBeTruthy();
+    expect(screen.getByText('Krotri is operated by busnes.app LLC. Built on Ky Technologies.')).toBeTruthy();
   });
 
   it('shows no version badge without a version', () => {

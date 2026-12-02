@@ -117,6 +117,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "healthcheck":
+			if err := healthcheck(); err != nil {
+				fmt.Fprintln(os.Stderr, "healthcheck:", err)
+				os.Exit(1)
+			}
+			return
 		case "version":
 			fmt.Printf("kycalendar %s (Busnes.app calendar)\n", appversion.String())
 			return
