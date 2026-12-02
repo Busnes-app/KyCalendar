@@ -8,8 +8,8 @@ Commands and unlinked file paths below are relative to the repository root.
 
 On an empty database the server creates the local administrator `admin`. Its password is
 `KY_ADMIN_PASSWORD` when set; otherwise a generated one is written to
-`<data dir>/initial-admin-password` (mode 0600; `docker compose exec app cat
-/app/data/initial-admin-password`) and the log names only the file. Delete the file once you
+`<data dir>/initial-admin-password` (mode 0600; with Compose, `sudo cat data/initial-admin-password`: the image has no shell or
+`cat`) and the log names only the file. Delete the file once you
 have changed the password. A database that cannot be read stops startup rather than
 bootstrapping a second administrator.
 

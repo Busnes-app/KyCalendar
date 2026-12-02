@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The image is distroless** (`gcr.io/distroless/static-debian12`, 43 MB, from 53 MB). It has no
+  shell, `apk`, `cat` or `wget`. `/app/kycalendar healthcheck` checks `/healthz` on loopback and
+  is the image's `HEALTHCHECK`. **Upgrade:** a Compose file with the old `wget` health check
+  marks the new container unhealthy: change it to `["CMD", "/app/kycalendar", "healthcheck"]`
+  as in `docker-compose.yml`, together with the image and never before it (an older image does
+  not know the subcommand). `docker exec … sh` and `docker compose exec app cat …` no longer
+  work; read the bootstrap password with `sudo cat data/initial-admin-password`. The uid and gid
+  (10001), paths, volumes, ports and environment are unchanged, and existing data opens as before.
+
 - Multi-tenant mode: calendar writes no longer wait or fail with "quota exceeded" while an
   organisation's storage grant renews. Self-hosted installs are unaffected.
 - Self-hosted sign-in uses KyIdentity's suite email domains. With no readable domain list, the

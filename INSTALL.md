@@ -42,7 +42,7 @@ sudo chown 10001:10001 data backups
 docker compose config --quiet
 docker compose pull
 docker compose up -d
-docker compose exec app cat /app/data/initial-admin-password
+sudo cat data/initial-admin-password
 ```
 
 For a same-host trial open `http://localhost:8080`, sign in as `admin` and replace the password. The bootstrap file contains a secret; remove it after password
