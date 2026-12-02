@@ -71,6 +71,7 @@ func init() {
 			"/api/auth/logout", "/api/auth/me", "/api/settings", "/api/settings/theme", "/mcp"},
 		// Addresses, not IDs: D5 counts an address as internal only inside the caller's org (TestMultiTenant*).
 		"address": {"GET /api/freebusy"},
+		"staff-only process counters, no org input (TestQuotaMetricsHostedStaffOnly)": {"GET /metrics"},
 		// Resolved by KyIdentity as the caller, which answers only from the caller's org (T D5).
 		"kyidentity": {"POST /api/presence", "GET /api/suite/people", "POST /api/suite/chat"},
 		// Signed by a suite peer; the body's org_id is checked in tenancy PR 3 (D10).

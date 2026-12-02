@@ -235,6 +235,7 @@ func (s *Server) writeAPIError(w http.ResponseWriter, e *apiError) {
 	if e.quota != nil {
 		s.recordQuota(e.quota)
 		body["reason"] = e.quota.Reason
+		body["error"] = e.quota.Message()
 	}
 	s.writeJSON(w, e.status, body)
 }

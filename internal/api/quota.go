@@ -29,7 +29,7 @@ func (s *Server) recordQuota(q *store.QuotaError) {
 
 func quotaAPIError(err error) *apiError {
 	q := store.QuotaDetails(err)
-	return &apiError{status: http.StatusInsufficientStorage, msg: q.Message(), code: "quota", quota: q}
+	return &apiError{status: http.StatusInsufficientStorage, msg: "Calendar storage is full", code: "quota", quota: q}
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
