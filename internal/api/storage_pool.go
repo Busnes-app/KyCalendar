@@ -40,20 +40,12 @@ func (s *Server) reportStoragePool(ctx context.Context, early bool) error {
 	if err != nil {
 		return err
 	}
-	var orgs []store.MirroredOrgView
-	if early {
-		v, readErr := s.store.Settings().GetSettings(ctx, store.ErasedPendingSetting)
-		if readErr != nil {
-			return readErr
-		}
-		if v[store.ErasedPendingSetting] != "" {
-			return nil
-		}
-		orgs, err = s.store.StorageRefreshOrgs(ctx)
-	} else {
-		orgs, err = s.store.ListMirroredOrgs(ctx)
+	v, err := s.store.Settings().GetSettings(ctx, store.ErasedPendingSetting)
+	if err != nil || v[store.ErasedPendingSetting] != "" {
+		return err
 	}
-	if err != nil {
+	orgs, err := s.store.StorageReportOrgs(ctx, early)
+	if err != nil || len(orgs) == 0 {
 		return err
 	}
 	batch := make([]suitedir.StorageReport, 0, 200)
@@ -90,24 +82,18 @@ func (s *Server) reportStoragePool(ctx context.Context, early bool) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if o.ID == store.DefaultOrg || o.ID == ten.Staff || o.Status == "deleted" {
+		r, err := s.store.BeginStorageReport(ctx, o.Org, o.WantBytes)
+		if errors.Is(err, store.ErrStorageSequence) {
+			log.Printf("suite: storage: org %s needs operator sequence recovery", o.Org)
 			continue
 		}
-		// The base demand is bounded by KyIdentity; the store increases it for recent growth.
-		// First-write/fan-out latency and reservation fairness remain acceptance gates.
-		want := int64(64 << 20)
-		if o.Status != "active" || !o.Enabled {
-			want = 0
-		}
-		r, err := s.store.BeginStorageReport(ctx, o.ID, want)
-		if errors.Is(err, store.ErrStorageSequence) {
-			log.Printf("suite: storage: org %s needs operator sequence recovery", o.ID)
+		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		pending[o.ID] = r
+		pending[o.Org] = r
 		batch = append(batch, suitedir.StorageReport{OrgID: string(r.Org), Seq: r.Seq, UsedBytes: r.UsedBytes, WantBytes: r.WantBytes})
 		if len(batch) == 200 {
 			if err := send(); err != nil {

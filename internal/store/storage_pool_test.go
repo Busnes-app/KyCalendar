@@ -303,6 +303,96 @@ func TestStoragePoolTwoReplicasShareLastBytes(t *testing.T) {
 	}
 }
 
+func TestStorageReportEligibility(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := t.Context()
+		poolWorld(t, s)
+		if err := s.ServeCells([]string{"us-test-1"}); err != nil {
+			t.Fatal(err)
+		}
+		now := s.dbNow()
+		type timing int
+		const (
+			idle timing = iota
+			regular
+			early
+		)
+		for _, tc := range []struct {
+			name, set string
+			due       timing
+		}{
+			{"healthy", "", idle},
+			{"just sent", "pool_sent_at=" + now, idle},
+			{"initial or revoked", "pool_ceiling=NULL", regular},
+			{"approaching expiry", "pool_expires_at=" + now + "+90", regular},
+			{"expired", "pool_expires_at=" + now + "-1", regular},
+			{"reconciliation", "pool_sent_at=" + now + "-240", regular},
+			{"clock moved back", "pool_sent_at=" + now + "+60", regular},
+			{"partial grant", "pool_ceiling=pool_ceiling-1", regular},
+			{"adaptive demand", "pool_report_want=pool_report_want+1,pool_ceiling=pool_ceiling+1", regular},
+			{"suspended", "status='suspended'", regular},
+			{"disabled", "enabled=FALSE", regular},
+			{"changed", "pool_refresh=TRUE", early},
+			{"ambiguous", "pool_inflight=TRUE", early},
+			{"fenced", "pool_inflight=TRUE,pool_stale_seq=8", idle},
+			{"deleted", "status='deleted',pool_refresh=TRUE", idle},
+			{"foreign cell", "home_region='us-test-2',pool_refresh=TRUE", idle},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				poolSQL(t, s, `UPDATE orgs SET status='active',enabled=TRUE,home_region='us-test-1',pool_seq=1,
+ pool_report_used=500,pool_report_want=?,pool_ceiling=?,pool_sent_at=`+now+`-30,pool_expires_at=`+now+`+870,
+ pool_refresh=FALSE,pool_inflight=FALSE,pool_stale_seq=0 WHERE id='org-a'`, baseStorageDemand, baseStorageDemand+500)
+				if tc.set != "" {
+					poolSQL(t, s, "UPDATE orgs SET "+tc.set+" WHERE id='org-a'")
+				}
+				for _, fast := range []bool{false, true} {
+					got, err := s.StorageReportOrgs(ctx, fast)
+					wantDue := tc.due == early || (tc.due == regular && !fast)
+					if err != nil || (len(got) == 1) != wantDue || len(got) > 1 {
+						t.Fatalf("early=%t: due=%+v err=%v, want report=%t", fast, got, err, wantDue)
+					}
+					if wantDue {
+						want := baseStorageDemand
+						if tc.name == "suspended" || tc.name == "disabled" {
+							want = 0
+						}
+						if got[0] != (StorageDemand{Org: "org-a", WantBytes: want}) {
+							t.Fatalf("wrong report demand: %+v, want %d", got, want)
+						}
+					}
+				}
+				if tc.name == "foreign cell" || tc.name == "deleted" {
+					if _, err := s.BeginStorageReport(ctx, "org-a", baseStorageDemand); !errors.Is(err, ErrNotFound) {
+						t.Fatalf("began report for excluded org: %v", err)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestStorageReportAfterMirrorRevision(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := t.Context()
+		poolWorld(t, s)
+		o := MirroredOrg{ID: "org-a", Revision: 1, Status: "active", Enabled: true, Quotas: `{}`}
+		if err := s.ApplyOrgs(ctx, "org-staff", []MirroredOrg{o}, 1); err != nil {
+			t.Fatal(err)
+		}
+		poolGrant(t, s, baseStorageDemand)
+		for _, rev := range []int64{1, 2} {
+			o.Revision = rev
+			if err := s.ApplyOrgs(ctx, "org-staff", []MirroredOrg{o}, rev); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.StorageReportOrgs(ctx, true)
+			if err != nil || (rev == 1 && len(got) != 0) || (rev == 2 && !reflect.DeepEqual(got, []StorageDemand{{"org-a", baseStorageDemand}})) {
+				t.Fatalf("revision %d: due=%+v err=%v", rev, got, err)
+			}
+		}
+	})
+}
+
 func TestStorageHalfGrantAndShrinkRequestEarlyRefresh(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
@@ -311,15 +401,15 @@ func TestStorageHalfGrantAndShrinkRequestEarlyRefresh(t *testing.T) {
 		if err := w.put(s, "alice", "one", 400); err != nil {
 			t.Fatal(err)
 		}
-		due, err := s.StorageRefreshOrgs(ctx)
+		due, err := s.StorageReportOrgs(ctx, true)
 		if err != nil || len(due) != 0 {
 			t.Fatalf("early below half: %+v %v", due, err)
 		}
 		if err := w.put(s, "alice", "one", 500); err != nil {
 			t.Fatal(err)
 		}
-		due, err = s.StorageRefreshOrgs(ctx)
-		if err != nil || len(due) != 1 || due[0].ID != "org-a" {
+		due, err = s.StorageReportOrgs(ctx, true)
+		if err != nil || len(due) != 1 || due[0].Org != "org-a" {
 			t.Fatalf("half grant not signalled: %+v %v", due, err)
 		}
 		r, err := s.BeginStorageReport(ctx, "org-a", 100)
@@ -333,14 +423,14 @@ func TestStorageHalfGrantAndShrinkRequestEarlyRefresh(t *testing.T) {
 		if err := s.ApplyStorageGrant(ctx, "org-a", r.Seq, r.UsedBytes+1000, 900); err != nil {
 			t.Fatal(err)
 		}
-		due, err = s.StorageRefreshOrgs(ctx)
+		due, err = s.StorageReportOrgs(ctx, true)
 		if err != nil || len(due) != 0 {
 			t.Fatalf("applied request still due: %+v %v", due, err)
 		}
 		if err := w.put(s, "alice", "one", 300); err != nil {
 			t.Fatal(err)
 		}
-		due, err = s.StorageRefreshOrgs(ctx)
+		due, err = s.StorageReportOrgs(ctx, true)
 		if err != nil || len(due) != 1 {
 			t.Fatalf("shrunk usage not due: %+v %v", due, err)
 		}
@@ -373,7 +463,7 @@ func TestStorageRefreshKeepsChangesDuringReport(t *testing.T) {
 		if err := w.put(s, "alice", "one", 1100); !errors.Is(err, ErrQuotaExceeded) {
 			t.Fatalf("over-grant write: %v", err)
 		}
-		if due, err := s.StorageRefreshOrgs(ctx); err != nil || len(due) != 0 {
+		if due, err := s.StorageReportOrgs(ctx, true); err != nil || len(due) != 0 {
 			t.Fatalf("refused growth committed a signal: %+v %v", due, err)
 		}
 		r, err := s.BeginStorageReport(ctx, "org-a", 1000)
@@ -386,7 +476,7 @@ func TestStorageRefreshKeepsChangesDuringReport(t *testing.T) {
 		if err := s.ApplyStorageGrant(ctx, "org-a", r.Seq, r.UsedBytes+1000, 900); err != nil {
 			t.Fatal(err)
 		}
-		if due, err := s.StorageRefreshOrgs(ctx); err != nil || len(due) != 1 {
+		if due, err := s.StorageReportOrgs(ctx, true); err != nil || len(due) != 1 {
 			t.Fatalf("response lost a concurrent shrink: %+v %v", due, err)
 		}
 		next, err := s.BeginStorageReport(ctx, "org-a", 1000)
@@ -408,7 +498,7 @@ func TestStorageErasureRequestsEarlyRefresh(t *testing.T) {
 		if err := s.Users().DeleteUser(ctx, "usr_alice"); err != nil {
 			t.Fatal(err)
 		}
-		if due, err := s.StorageRefreshOrgs(ctx); err != nil || len(due) != 1 || due[0].ID != "org-a" {
+		if due, err := s.StorageReportOrgs(ctx, true); err != nil || len(due) != 1 || due[0].Org != "org-a" {
 			t.Fatalf("erasure not signalled: %+v %v", due, err)
 		}
 		r, err := s.BeginStorageReport(ctx, "org-a", 1000)

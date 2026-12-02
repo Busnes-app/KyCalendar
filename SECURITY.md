@@ -16,6 +16,10 @@ and disclosure.
 - Access control is per-identity and per-group. A CalDAV client is scoped to what its authenticated identity may see; sharing never widens that silently.
 - KyIdentity owns people and groups; KyCalendar must not grant access to an identity KyIdentity has deactivated.
 
+- Hosted storage reporting may reconcile unmarked usage changes within five minutes rather
+  than one under healthy operation. That delay does not renew a lease: writes still use the
+  current grant's ceiling and expiry, and only KyIdentity can issue a new grant.
+
 ## Deployment requirements
 
 - Follow [Key strength and TLS](docs/STRONG-CRYPTO.md) for imported signing
