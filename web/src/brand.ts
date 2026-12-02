@@ -1,4 +1,4 @@
-// Zentri display names and the brand line, from ky-ui's brand.json. No runtime name override:
+// Krotri display names and the brand line, from ky-ui's brand.json. No runtime name override:
 // the app_name setting (KY_APP_NAME) is not the display name.
 import brand from './ky-ui/brand.json';
 

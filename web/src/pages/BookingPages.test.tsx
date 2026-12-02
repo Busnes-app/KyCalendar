@@ -57,7 +57,7 @@ describe('BookingPages', () => {
         String(input) === '/api/calendars' ? json([cal]) : json({ available: true, reason: '', reason_text: '', meetings, types: [type] }));
       render(<BookingPages />);
       fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
-      expect(!!screen.queryByLabelText('Add a Zentri Chat meeting room')).toBe(meetings);
+      expect(!!screen.queryByLabelText('Add a Krotri Chat meeting room')).toBe(meetings);
       cleanup();
       vi.restoreAllMocks();
     }
