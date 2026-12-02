@@ -831,9 +831,11 @@ startup mode is added. `storage_pool.go` owns local types; transport types are n
 snapshot. Every replica retries an ambiguous report with identical bytes, sequence and send time.
 While it is outstanding, the local usable ceiling is narrowed to at most the reported usage:
 a write cannot spend the old reservation after the report might have released it remotely.
-Shrinking stays available, and no SQL lock is held during network I/O. This conservative first
-implementation can refuse a growing write during renewal or an ambiguous request; latency and
-retry behavior need qualification before hosted acceptance.
+The reported usage is `orgUsed` plus a flight reservation inside the unexpired old grant (at
+most 16 MiB), so growth during the round trip fits both the old ceiling and any new one, which
+KyIdentity sets at or above `used_bytes`; renewal no longer refuses ordinary writes (KyNotes saw
+about 0.6% of saves refused this way in Run 6a). An expired grant or a stale fence still refuses
+growth. Shrinking stays available, and no SQL lock is held during network I/O.
 
 Only the outstanding sequence can apply a grant; duplicate/old replies cannot renew it. A slow
 reply can already be expired when it arrives. Stale answers retain the greatest observed remote
@@ -857,8 +859,7 @@ reports every five seconds, using the same validated batches and frozen retries.
 reporting while restore erasures are still pending. Requests grow to at least twice the positive
 usage change since the preceding snapshot, bounded by the published report limit. Stale and
 unknown-org outcomes stop early retry; operator sequence recovery marks a fresh report due.
-This phase preserves the existing first-report grace rule and conservative in-flight admission
-limit. Extending grace through an attempted/failed first report is not selected here.
+This phase preserves the existing first-report grace rule and the in-flight admission limit. Extending grace through an attempted/failed first report is not selected here.
 
 **Still unbuilt/unchecked:** failed-write demand signalling beyond the base requested headroom,
 reservation fairness, renewal refusal latency, backlog/batch scale and real suite recovery.

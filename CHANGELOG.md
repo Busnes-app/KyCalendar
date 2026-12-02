@@ -7,6 +7,8 @@
   manifest's `name` and `short_name` are now set at build time from ky-ui's generated
   `brand-build.json`, so a white-label brand config rebrands them too. The phone icon label
   stays "Calendar". Server-sent text, env vars, iCalendar PRODIDs and the image stay Ky.
+- Multi-tenant mode: calendar writes no longer wait or fail with "quota exceeded" while an
+  organisation's storage grant renews. Self-hosted installs are unaffected.
 - Self-hosted sign-in uses KyIdentity's suite email domains. With no readable domain list, the
   password form and manual single sign-on are both available without new configuration. Hosted
   sign-in still goes straight to Zentri.me Account and uses the suite's shared redirect safeguards.

@@ -324,9 +324,16 @@ func TestWritesWaitForInflightStoragePoolRefresh(t *testing.T) {
 	})
 
 	t.Run("genuine quota exhaustion fails immediately with 507", func(t *testing.T) {
-		// Shrink ceiling to current usage + 10 bytes (smaller than any event).
+		// Shrink ceiling to current usage + 10 bytes (smaller than any event). Drop the grant
+		// first (unknown_org), so the report carries no flight reservation: UsedBytes is usage.
 		r, err := s.store.BeginStorageReport(ctx, org, 10)
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.ForgetStorageGrant(ctx, org, r.Seq); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = s.store.BeginStorageReport(ctx, org, 10); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.store.ApplyStorageGrant(ctx, org, r.Seq, r.UsedBytes+10, store.StorageGrantTTL); err != nil {
