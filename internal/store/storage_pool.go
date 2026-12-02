@@ -15,6 +15,9 @@ import (
 const StorageGrantTTL int64 = 900
 const maxStorageReportBytes int64 = 1 << 53
 
+// storageFlightBytes bounds the growth a report reserves for its own round trip (a var for tests).
+var storageFlightBytes int64 = 16 << 20
+
 var ErrStorageSequence = errors.New("storage report sequence requires operator recovery")
 var ErrStorageGrant = errors.New("invalid storage grant")
 
@@ -69,8 +72,11 @@ AND id <> COALESCE((SELECT value FROM server_settings WHERE key = 'tenancy_staff
 AND COALESCE((SELECT value FROM server_settings WHERE key = 'tenancy_mode'), '') <> 'single'`
 
 // BeginStorageReport snapshots orgUsed and allocates a sequence under the org's write lock.
-// While the request is ambiguous, writes may not exceed its snapshot: otherwise the
-// report could release an old reservation while unreported writes still spent it.
+// KyIdentity replaces the old reservation on receipt with used_bytes plus new headroom, which
+// may be none. Invariant: orgUsed never passes what KyIdentity holds. While the request is
+// ambiguous, writes may not exceed its used_bytes, so the report reserves a flight allowance
+// inside the unexpired old grant (orgUsed + flight): growth during the round trip fits both the
+// old and any new ceiling, instead of being refused while the grant renews.
 // No SQL lock is held across a network request. Retries return the exact frozen report.
 func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64) (StorageReport, error) {
 	if want < 0 || want > maxStorageReportBytes {
@@ -83,8 +89,9 @@ func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64
 	defer tx.Rollback()
 	r := StorageReport{Org: org}
 	var inflight bool
-	var stale int64
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq FROM orgs WHERE `+storageCustomer), org).Scan(&r.Seq, &r.UsedBytes, &r.WantBytes, &r.SentAt, &inflight, &stale)
+	var stale, expires int64
+	var ceiling sql.NullInt64
+	err = tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq,pool_ceiling,pool_expires_at FROM orgs WHERE `+storageCustomer), org).Scan(&r.Seq, &r.UsedBytes, &r.WantBytes, &r.SentAt, &inflight, &stale, &ceiling, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -116,6 +123,9 @@ func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64
 	err = tx.QueryRowContext(ctx, `SELECT `+s.dbNow()).Scan(&r.SentAt)
 	if err != nil {
 		return r, err
+	}
+	if want > 0 && ceiling.Valid && expires > r.SentAt && ceiling.Int64 > r.UsedBytes {
+		r.UsedBytes += min(ceiling.Int64-r.UsedBytes, storageFlightBytes)
 	}
 	_, err = tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_seq=?,pool_report_used=?,pool_report_want=?,pool_sent_at=?,pool_inflight=TRUE,pool_refresh=FALSE WHERE id=?`), r.Seq, r.UsedBytes, r.WantBytes, r.SentAt, org)
 	if err != nil {

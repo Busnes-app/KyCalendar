@@ -86,8 +86,11 @@ FROM calendars c JOIN orgs o ON o.id = c.org_id WHERE c.id = ?`), calendarID).
 		if ceiling.Valid && expires > now {
 			budget = ceiling.Int64
 			if inflight {
-				budget = min(budget, used)
+				budget = min(budget, used) // used includes the report's flight reservation
 				refreshing = stale == 0
+				if stale > 0 { // KyIdentity holds a newer grant this store never saw: no growth
+					budget = 0
+				}
 			}
 			pool = &budget
 		} else if seq != 0 || since <= now-StorageGrantTTL || since > now {

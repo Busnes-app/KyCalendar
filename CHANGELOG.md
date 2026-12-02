@@ -11,6 +11,8 @@
   work; read the bootstrap password with `sudo cat data/initial-admin-password`. The uid and gid
   (10001), paths, volumes, ports and environment are unchanged, and existing data opens as before.
 
+- Multi-tenant mode: calendar writes no longer wait or fail with "quota exceeded" while an
+  organisation's storage grant renews. Self-hosted installs are unaffected.
 - Self-hosted sign-in uses KyIdentity's suite email domains. With no readable domain list, the
   password form and manual single sign-on are both available without new configuration. Hosted
   sign-in still goes straight to Zentri Account and uses the suite's shared redirect safeguards.
