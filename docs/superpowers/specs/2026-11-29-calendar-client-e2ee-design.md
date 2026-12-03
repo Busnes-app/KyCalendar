@@ -738,7 +738,9 @@ records the revert run).
        is named once per head; an empty list is `bind("0")`; a self-signed `remove-admin`
        verifies, and the removed admin's next record is refused; **two device `revoke`s on one
        head that revoke each other are a fork, not cutoffs of each other, and in another chain
-       named `yes`, the ended signer's record on an ancestor of the named head is refused**
+       named `yes`, the ended signer's record whose parent is an ancestor of the named head
+       (a sibling branch, not itself at or before that head) is refused, while its records at
+       or before the head still verify**
        (round 6 Opus M1, Gemini M2);
      - **the Chain core** (council round 3):
        - a calendar's key chain and grant chain have different chain IDs, and a cutoff naming
