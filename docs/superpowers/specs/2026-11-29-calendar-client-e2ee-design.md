@@ -286,9 +286,14 @@ section covers single-tenant installs that turned on the at-rest mode and later 
    CAS on each object, and resumes where it stopped.
 4. **The server then deletes** the account's app-password, MCP, session, server-side passphrase,
    password and transition slots, and the wraps of the versions that a server-opened slot could
-   reach.
+   reach, **except the account's wraps of shared calendars that step 5 skips**. The old account
+   key stays as a signed `account_previous_keys` row sealed to the new version (EE4(2)), so the
+   migrated holder's client opens those wraps itself.
 5. **A shared calendar is skipped until every holder has enrolled E2EE.** No holder's migration
    converts it before then; it stays in at-rest mode for everyone, and the admin page shows it.
+   The migrated holder's client reads and writes it in the v1 format, with the calendar key it
+   opens through the old account key, while the holders who haven't migrated keep using it
+   through the server as before.
    When the last holder enrolls, that holder's client converts it, with a `create` record whose
    holder set is the signed grants' (EE17, EE21).
 
@@ -297,6 +302,8 @@ section covers single-tenant installs that turned on the at-rest mode and later 
   after the migration, not ones made before it.
 - Backups taken before the migration still open with the old keys and the deployment key. Expire
   them (the suite's backup decision already expires transition-window backups).
+- A shared calendar skipped at step 5 stays readable by the server until its last holder
+  migrates.
 - Native apps on that account move to the bridge at step 4, because their app passwords stop
   working.
 
@@ -609,9 +616,10 @@ records the revert run).
      sealed archives; the published metadata contract and claims register entries, with the
      launch trust claims and owner-accepted limits; and updates to `docs/ASSURANCE-CASE.md`,
      `docs/STRONG-CRYPTO.md`, `docs/CLIENTS.md` and `AGENTS.md`.
-   - Tests: a migrated account has no server-opened slot left, and every object opens only under
-     the new versions. An interrupted migration resumes. **A shared calendar is not converted
-     while any holder hasn't enrolled.** An `export-org` archive opens on a client with the
+   - Tests: a migrated account has no server-opened slot left, and every object of a converted calendar
+     opens only under the new versions. An interrupted migration resumes. **A shared calendar is not converted
+     while any holder hasn't enrolled, and a holder who migrated first still reads and writes it
+     until it converts.** An `export-org` archive opens on a client with the
      recovery code.
 
 ## Council round 1 findings and where they are fixed
@@ -751,6 +759,7 @@ After council round 1 the owner decided, in writing:
   admin needs a signed record, and the server alone can't move an org out of `admin-signed`
   (EE22); KyPost sending keys are signed by an offline release key and expire (EE10); and a
   batch admin approval authorises without verifying (EE7). The advisory review's merge
-  contradiction is fixed in EE4(6).
+  contradiction is fixed in EE4(6), and its migration-ordering finding in Migration steps 4 and
+  5.
 - **Council round 2** reviews this revision before any build PR. Every Critical and High finding
   of that round needs a fix in the spec, or the owner's written acceptance.
