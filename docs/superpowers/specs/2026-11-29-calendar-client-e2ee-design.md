@@ -317,8 +317,11 @@ section covers single-tenant installs that turned on the at-rest mode and later 
    opens through the old account key, while the holders who haven't migrated keep using it
    through the server as before.
    Once every holder has enrolled and the calendar's first grant records (and its groups'
-   roster records) are signed under the org's policy (EE21; under `confirm`, the converting
-   manager signs them), the calendar's owner or a `manager` holder converts it, never a reader.
+   roster records) are signed under the org's policy (EE21; under `confirm`, a converting
+   manager signs them, and a suite group's first grant is signed by the first covered member,
+   as EE21 says), the calendar's owner or a `manager` or `editor` holder converts it, never a
+   reader. A suite group's calendar, whose members only ever hold `editor`, is converted by one
+   of them.
    Its client writes the `create` record whose holder set those records cover (EE17), re-seals
    every object as step 3 does, and deletes the v1 wraps step 4 spared.
 
@@ -769,8 +772,9 @@ records the revert run).
    - Tests: a migrated account has no server-opened slot left, and every object of a converted calendar
      opens only under the new versions. An interrupted migration resumes. **A shared calendar is not converted
      while any holder hasn't enrolled, and a holder who migrated first still reads and writes it
-     until it converts; it is converted by its owner or a manager, never a reader, only after
-     its first grant records are signed, and the v1 wraps are gone afterwards.** The claims
+     until it converts; it is converted by its owner, a manager or an editor (a suite group's
+     calendar by one of its `editor` members), never a reader, only after its first grant
+     records are signed, and the v1 wraps are gone afterwards.** The claims
      register lists the whole readable set (EE3). An `export-org` archive opens on a client with the
      recovery code.
 
@@ -998,6 +1002,7 @@ After council round 1 the owner decided, in writing:
   can't seal to is now listed as pending, with no wrap, and gets the version by a later `share`
   (EE9(2), Signed records `chain`, Residual risks; P2 and P4 tests). The advisory review found
   that suite groups hold only `editor`, so a deleted suite group's calendar had no signer for
-  its next grant; a former `editor` now qualifies too (EE6, EE21; P4 test).
+  its next grant; a former `editor` now qualifies too (EE6, EE21; P4 test). For the same reason
+  migration step 5 now lets an `editor` convert a shared calendar (P8 test).
 - **Council round 3** reviews this revision before any build PR. Every Critical and High finding
   of that round needs a fix in the spec, or the owner's written acceptance.
