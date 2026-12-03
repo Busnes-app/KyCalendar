@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let AES-GCM grow the sealed content buffer instead of calculating its capacity from plaintext length. The content v1 format and existing keys remain unchanged.
+
 - Calendar quota refusals still return HTTP 507. CalDAV adds `X-Ky-Quota-Reason` and the JSON API
   adds `reason` alongside `code: "quota"`. The server logs the limit, usage and added capacity
   without content or identities. The administrator-only (staff-only in hosted mode) `/metrics` endpoint exposes
