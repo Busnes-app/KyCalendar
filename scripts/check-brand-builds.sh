@@ -11,6 +11,7 @@ trap 'rm -rf "$krotri"' EXIT
 check() { # profile dist title manifest-name foreign-name
   KY_BRAND=$1 node web/src/ky-ui/check-brand.mjs --built "$2/index.html" "$2/manifest.json"
   grep -q "<title>$3</title>" "$2/index.html" || { echo "::error::$2/index.html: title is not $3" >&2; exit 1; }
+  # shellcheck disable=SC2016 # the single quotes keep the JavaScript from the shell
   node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (m.name !== process.argv[2]) throw new Error(`${process.argv[1]}: name ${m.name}`)' "$2/manifest.json" "$4"
   if grep -l "$5" "$2"/assets/*.js; then echo "::error::the $1 bundle names $5" >&2; exit 1; fi
   grep -q "$3" "$2"/assets/*.js || { echo "::error::the $1 bundle never names $3" >&2; exit 1; }
