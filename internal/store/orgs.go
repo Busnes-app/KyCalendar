@@ -195,18 +195,8 @@ type MirroredOrgView struct {
 }
 
 func (s *SQLStore) ListMirroredOrgs(ctx context.Context) ([]MirroredOrgView, error) {
-	return s.listMirroredOrgs(ctx, "")
-}
-
-// StorageRefreshOrgs lists changed or ambiguous reports for early renewal,
-// excluding fenced/deleted orgs. The regular mirror pass still reports every customer.
-func (s *SQLStore) StorageRefreshOrgs(ctx context.Context) ([]MirroredOrgView, error) {
-	return s.listMirroredOrgs(ctx, "WHERE (o.pool_refresh OR o.pool_inflight) AND o.pool_stale_seq=0 AND o.status<>'deleted'")
-}
-
-func (s *SQLStore) listMirroredOrgs(ctx context.Context, where string) ([]MirroredOrgView, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT o.id, o.status, o.revision, o.enabled, o.quotas_json, o.seen_at, COALESCE(u.bytes, 0)
-FROM orgs o LEFT JOIN org_usage u ON u.org_id = o.id `+where+` ORDER BY o.id`)
+FROM orgs o LEFT JOIN org_usage u ON u.org_id = o.id ORDER BY o.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +254,8 @@ func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOr
 		}
 		// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, ?, `+s.dbNow()+`, ?)
-ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region
+ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region,
+ pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
 WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, now.Unix(), o.HomeRegion); err != nil {
 			return err
 		}

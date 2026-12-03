@@ -626,7 +626,11 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// KyCalendar C1: the install total is the sum of the orgs' totals, so no write in one org
 	// waits on a row every org's writes lock until commit.
 	{Version: 46, Name: "calendar_usage_view", SQLite: calendarUsageView(false), Postgres: calendarUsageView(true)},
+	{Version: 47, Name: "sponsored_copy_usage", SQLite: sponsoredCopyUsage, Postgres: sponsoredCopyUsage},
 }
+
+const sponsoredCopyUsage = `CREATE INDEX idx_calendar_objects_sponsored_copy ON calendar_objects(invitation_sender)
+WHERE invitation_sender<>'' AND invitation_recipient<>'';`
 
 // calendarUsageView replaces migration 12's one-row table with a view summing org_usage, which
 // the same triggers keep with the same bytes per object (migrations 37 and 43). Readers keep
