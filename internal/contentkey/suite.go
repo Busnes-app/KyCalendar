@@ -54,7 +54,7 @@ func sealAES(key [SeedBytes]byte, aad, plaintext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	nonce := make([]byte, nonceSize, nonceSize+len(plaintext)+g.Overhead())
+	nonce := make([]byte, nonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
