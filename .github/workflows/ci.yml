@@ -271,6 +271,9 @@ jobs:
       - name: Committed web/dist matches source
         run: git diff --exit-code -- web/dist
 
+      - name: Ky and Krotri builds name their own brand (ky-ui check-brand --built)
+        run: scripts/check-brand-builds.sh
+
       - name: npm audit
         run: npm audit --audit-level=high
         working-directory: web

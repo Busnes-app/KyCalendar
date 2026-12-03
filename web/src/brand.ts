@@ -1,6 +1,10 @@
-// Krotri display names and the brand line, from ky-ui's brand.json. No runtime name override:
+// Display names and the brand line, from ky-ui's brand.json (brand-krotri.json when
+// vite.config.ts selects Krotri). No runtime name override:
 // the app_name setting (KY_APP_NAME) is not the display name.
 import brand from './ky-ui/brand.json';
+
+/** The build's profile: 'krotri' only when vite.config.ts selected it from KY_BRAND. */
+export const profile = __KY_BRAND__;
 
 const p = brand.products;
 export const names = {
