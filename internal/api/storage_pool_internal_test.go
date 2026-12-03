@@ -62,12 +62,11 @@ func TestStorageReporterMirrorsAndRenews(t *testing.T) {
 	if err := s.syncStoragePool(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range got {
-		if r.Seq != 2 {
-			t.Fatalf("renewal reused sequence: %+v", r)
-		}
+	if len(got) != 1 || got[0].OrgID != poolOrgTest || got[0].Seq != 2 {
+		t.Fatalf("only the partially granted org should renew immediately: %+v", got)
 	}
 }
+
 func TestStorageReporterRetriesFrozenRequest(t *testing.T) {
 	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{poolOrgTest: "active"})
 	calls := 0
@@ -149,6 +148,9 @@ func TestStorageEarlyRefreshOnlyMarkedOrPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SyncStorageRefresh(context.Background())
+	if err := s.syncStoragePool(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if len(requests) != 1 {
 		t.Fatal("reported before restored erasures were reconciled")
 	}

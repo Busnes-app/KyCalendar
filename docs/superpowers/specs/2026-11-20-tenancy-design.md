@@ -861,6 +861,16 @@ usage change since the preceding snapshot, bounded by the published report limit
 unknown-org outcomes stop early retry; operator sequence recovery marks a fresh report due.
 This phase preserves the existing first-report grace rule and the in-flight admission limit. Extending grace through an attempted/failed first report is not selected here.
 
+**Due reports (4h.4):** the minute mirror pass still reports customer orgs with missing,
+expiring (within two minutes), or partial grants and changed demand, but skips recently
+reconciled orgs whose demand was met. A newer org revision marks a refresh. The five-second
+path for marked and ambiguous reports is unchanged. A stable, unmarked org is reconciled at
+four minutes of snapshot age, so changes not marked on the write path (such as releasing a
+completed scheduling message's bytes) reach the next snapshot within five minutes under normal
+operation. This may delay releasing unneeded storage to other apps; it does not extend a grant,
+change charge calculation, or relax admission. The reporter selects only customers in the
+configured cells and defers reports while restore erasures are pending.
+
 **Still unbuilt/unchecked:** failed-write demand signalling beyond the base requested headroom,
 reservation fairness, renewal refusal latency, backlog/batch scale and real suite recovery.
 These remain explicit startup/acceptance prerequisites; neither scheduled reporting nor early

@@ -13,7 +13,14 @@ import (
 // StorageGrantTTL is KyIdentity's maximum grant lifetime, in seconds. Database time is
 // used both when snapshotting the report and checking writes; receipt never extends it.
 const StorageGrantTTL int64 = 900
-const maxStorageReportBytes int64 = 1 << 53
+const (
+	maxStorageReportBytes int64 = 1 << 53
+	baseStorageDemand     int64 = 64 << 20
+	// Seconds. With the one-minute mirror poll, a healthy worker reconciles even an
+	// unmarked usage change within five minutes and starts renewals before expiry.
+	storageReconcileAge = 4 * 60
+	storageRenewalLead  = 2 * 60
+)
 
 // storageFlightBytes bounds the growth a report reserves for its own round trip (a var for tests).
 var storageFlightBytes int64 = 16 << 20
@@ -67,9 +74,44 @@ type StorageReport struct {
 	Seq, UsedBytes, WantBytes, SentAt int64
 }
 
-const storageCustomer = `id = ? AND id <> '` + string(DefaultOrg) + `'
-AND id <> COALESCE((SELECT value FROM server_settings WHERE key = 'tenancy_staff_org'), '')
+const storageCustomers = `orgs.id <> '` + string(DefaultOrg) + `'
+AND orgs.id <> COALESCE((SELECT value FROM server_settings WHERE key = 'tenancy_staff_org'), '')
 AND COALESCE((SELECT value FROM server_settings WHERE key = 'tenancy_mode'), '') <> 'single'`
+const storageCustomer = `orgs.id = ? AND ` + storageCustomers
+
+// StorageDemand is a customer due for a report and its baseline demand before recent growth.
+type StorageDemand struct {
+	Org       OrgID
+	WantBytes int64
+}
+
+// StorageReportOrgs lists only customers that need an accounting snapshot. The early pass
+// handles durable changes and retries; the mirror pass also checks the lease and demand.
+func (s *SQLStore) StorageReportOrgs(ctx context.Context, early bool) ([]StorageDemand, error) {
+	want := `CASE WHEN status='active' AND enabled THEN ` + strconv.FormatInt(baseStorageDemand, 10) + ` ELSE 0 END`
+	now := s.dbNow()
+	due := `pool_refresh OR pool_inflight`
+	if !early {
+		due += ` OR pool_ceiling IS NULL OR pool_expires_at <= ` + now + ` + ` + strconv.Itoa(storageRenewalLead) + `
+ OR pool_sent_at <= ` + now + ` - ` + strconv.Itoa(storageReconcileAge) + ` OR pool_sent_at > ` + now + `
+ OR pool_report_want <> (` + want + `) OR pool_ceiling - pool_report_used < pool_report_want`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, `+want+` FROM orgs WHERE `+storageCustomers+s.inCell()+`
+ AND status <> 'deleted' AND pool_stale_seq=0 AND (`+due+`) ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StorageDemand
+	for rows.Next() {
+		var d StorageDemand
+		if err := rows.Scan(&d.Org, &d.WantBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
 
 // BeginStorageReport snapshots orgUsed and allocates a sequence under the org's write lock.
 // KyIdentity replaces the old reservation on receipt with used_bytes plus new headroom, which
@@ -89,9 +131,11 @@ func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64
 	defer tx.Rollback()
 	r := StorageReport{Org: org}
 	var inflight bool
-	var stale, expires int64
+	var stale, expires, revision int64
+	var active bool
 	var ceiling sql.NullInt64
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq,pool_ceiling,pool_expires_at FROM orgs WHERE `+storageCustomer), org).Scan(&r.Seq, &r.UsedBytes, &r.WantBytes, &r.SentAt, &inflight, &stale, &ceiling, &expires)
+	err = tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq,pool_ceiling,pool_expires_at,revision,status='active' AND enabled
+FROM orgs WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted'`), org).Scan(&r.Seq, &r.UsedBytes, &r.WantBytes, &r.SentAt, &inflight, &stale, &ceiling, &expires, &revision, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -116,7 +160,9 @@ func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64
 		return r, ErrStorageGrant
 	}
 	r.Seq++
-	if want > 0 {
+	if !active {
+		want = 0
+	} else if want > 0 {
 		want = min(max(want, 2*max(r.UsedBytes-previousUsed, 0)), maxStorageReportBytes)
 	}
 	r.WantBytes = want
@@ -127,7 +173,11 @@ func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64
 	if want > 0 && ceiling.Valid && expires > r.SentAt && ceiling.Int64 > r.UsedBytes {
 		r.UsedBytes += min(ceiling.Int64-r.UsedBytes, storageFlightBytes)
 	}
-	_, err = tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_seq=?,pool_report_used=?,pool_report_want=?,pool_sent_at=?,pool_inflight=TRUE,pool_refresh=FALSE WHERE id=?`), r.Seq, r.UsedBytes, r.WantBytes, r.SentAt, org)
+	err = tx.QueryRowContext(ctx, s.rebind(`UPDATE orgs SET pool_seq=?,pool_report_used=?,pool_report_want=?,pool_sent_at=?,pool_inflight=TRUE,pool_refresh=(revision<>?)
+WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted' RETURNING pool_seq`), r.Seq, r.UsedBytes, r.WantBytes, r.SentAt, revision, org).Scan(&r.Seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
 	if err != nil {
 		return r, err
 	}
