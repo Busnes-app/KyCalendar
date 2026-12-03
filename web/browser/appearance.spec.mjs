@@ -32,7 +32,8 @@ test('Appearance: pair cards, fixed halves, OS-following pairs and the return to
   const tabs = page.getByRole('navigation', { name: 'Settings sections' });
   await expect(tabs.getByRole('link', { name: 'Appearance', exact: true })).toHaveAttribute('aria-current', 'page');
   const choice = (pair, mode) => page.getByRole('group', { name: pair, exact: true }).getByRole('radio', { name: new RegExp(`^${mode}`) });
-  for (const pair of ['Busnes', 'Matter', 'Ocean', 'Forest', 'Ky', 'Nord']) await expect(page.getByRole('group', { name: pair, exact: true }).getByRole('radio')).toHaveCount(3);
+  for (const pair of ['Busnes', 'Matter', 'Keystone', 'Forest', 'Damson', 'Nord']) await expect(page.getByRole('group', { name: pair, exact: true }).getByRole('radio')).toHaveCount(3);
+  await expect(page.getByRole('group', { name: 'Heather', exact: true })).toHaveCount(0);
   const system = choice('Busnes', 'Match system');
   await expect(system).toBeChecked();
 
@@ -63,12 +64,12 @@ test('Appearance: pair cards, fixed halves, OS-following pairs and the return to
   await expect(choice('Forest', 'Light')).toBeChecked();
 
   // A pair following the OS re-resolves when the scheme changes, without a reload.
-  await choice('Ocean', 'Match system').check();
+  await choice('Keystone', 'Match system').check();
   await page.emulateMedia({ colorScheme: 'light' });
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(247, 249, 251)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(244, 244, 249)');
   await page.emulateMedia({ colorScheme: 'dark' });
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(15, 27, 36)');
-  expect(await page.evaluate(() => localStorage.getItem('ky_theme'))).toBe('ocean-pair');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(19, 20, 31)');
+  expect(await page.evaluate(() => localStorage.getItem('ky_theme'))).toBe('keystone-pair');
 
   // Back to Busnes Dark: the inline palette and colour scheme give way to the shared tokens.
   await choice('Busnes', 'Dark').check();
