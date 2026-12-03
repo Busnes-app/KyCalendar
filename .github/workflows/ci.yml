@@ -279,7 +279,10 @@ jobs:
     name: Browser regressions (production server)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+      options: --user 1001
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -298,10 +301,9 @@ jobs:
       - run: npm run build
         working-directory: web
       - run: go build -o .browser/server ./cmd/server
-      - run: npx playwright install --with-deps chromium
-        working-directory: web
       - run: npm run test:browser
         working-directory: web
+        timeout-minutes: 15
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
