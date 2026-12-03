@@ -149,10 +149,11 @@ Launch has no key-transparency log (owner, 3 Dec). This section is what replaces
   inside the SAS exchange (EE18), from a device whose copy is current, so it doesn't trust on
   first use again. **A recovery with no verified device left has no trusted checkpoint:** the
   server could serve an older, authentic copy. The client restores those pins for display and
-  for the key-change block, but until the user confirms a safety number it blocks sharing, roster
-  signing and inbox sealing to any contact that isn't in the restored copy (members that an
-  admin-signed roster entry names excepted, EE7). A contact the server drops from the copy is
-  therefore never silently trusted on first sight again. The same recovery makes a new inbox key
+  for the key-change block, but **blocks sharing, roster signing and inbox sealing to every
+  contact until the user confirms that contact's current safety number**, whether or not the
+  restored copy holds it. A restored pin may name a key the contact has since replaced, and a
+  contact the server drops from the copy would otherwise be trusted on first sight again.
+  Display and incoming content keep working meanwhile. The same recovery makes a new inbox key
   version, so an older scheduling ledger the server serves can't revive a cancelled event (EE8). A recovery while a verified device
   survives takes the pin store from that device instead.
 - **The key-change block.** The pinned key is the identity key. A bundle signed by the pinned
@@ -443,6 +444,8 @@ section covers single-tenant installs that turned on the at-rest mode and later 
   recovery code or a device link from a verified device (Enrollment).
 - **Losing every verified device is a key change for contacts** (EE2): the recovery code keeps
   the content, but the identity key is new, and contacts confirm it (or an admin re-approves).
+  The recovering user also confirms each contact's safety number again before sharing with or
+  inviting them (Launch trust).
 - **Unverified web sessions sign nothing** (EE18). An account whose only client is an unverified
   web session (an iPhone user before the iOS app, without Krotri Verify) reads and writes its
   calendars, but can't create or share a calendar, approve a member, rotate a calendar or sign
@@ -598,7 +601,9 @@ records the revert run).
        a contact key the server swapped after the first pin, without a new first use; **after a
        recovery with no local state and no surviving device, from an authentic pin store older
        than a contact's verification, a substituted key for that contact stays blocked** for
-       sharing and sealing until the user confirms a safety number;
+       sharing and sealing until the user confirms a safety number; **from a snapshot that
+       predates a contact's confirmed key replacement, sealing to that contact's retired key
+       stays blocked until the user confirms its current safety number**;
      - **checks in normal traffic** (replaces "alerts on every device"): a bundle or device entry
        that no device of the account made raises an alert on a device that syncs it, and a wrap
        or envelope naming a bundle or inbox key that isn't the recipient's own raises an alert;
@@ -983,6 +988,9 @@ After council round 1 the owner decided, in writing:
   checks didn't cover an attendee address the server adds to a skeleton, which a later edit
   would send content to. The address set now comes from the sealed base, and an unexplained
   address gets nothing without the user's approval (EE4(6), EE8, Threat model; P1 and P5
-  tests).
+  tests). It then found that a pin snapshot restored after a recovery with no device left could
+  restore trust in a contact's retired key. Such a recovery now blocks sharing, roster signing
+  and inbox sealing to every contact until its current safety number is confirmed (Launch
+  trust, What this costs; P2 test).
 - **Council round 3** reviews this revision before any build PR. Every Critical and High finding
   of that round needs a fix in the spec, or the owner's written acceptance.
