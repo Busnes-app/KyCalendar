@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/check-brand-builds.sh (from the repo root, after `npm run build` in web/)
 # The public build (committed web/dist, embedded by every untagged binary) is Ky. The hosted build
-# (committed web/dist-krotri, `KY_BRAND=krotri`, embedded only by the private hosted binary) is Krotri
+# (committed web/hosted/dist, `KY_BRAND=krotri`, embedded only by the private hosted binary) is Krotri
 # (ky-ui README "Brand"). Each build's title and install manifest pass ky-ui `check-brand --built` and
 # name its own product; its bundle names no other brand. The bundles skip `--built` because ky-ui
 # itself ships the lowercase `krotri` catalog tag and CSS selector, which that check counts as copy.
@@ -15,5 +15,5 @@ check() { # profile dist title manifest-name foreign-name
   grep -q "$3" "$2"/assets/*.js || { echo "::error::the $1 bundle never names $3" >&2; exit 1; }
 }
 check ky web/dist KyCalendar KyCalendar 'Krotri'
-check krotri web/dist-krotri 'Krotri Calendar' 'Krotri Calendar' 'name:.KyCalendar.'
+check krotri web/hosted/dist 'Krotri Calendar' 'Krotri Calendar' 'name:.KyCalendar.'
 echo "check-brand-builds: Ky and Krotri builds clean"

@@ -4,9 +4,9 @@ package web
 
 import "embed"
 
-// The private hosted build embeds the Krotri web app (`KY_BRAND=krotri`, web/dist-krotri).
+// The private hosted build embeds the Krotri web app (`KY_BRAND=krotri`, web/hosted/dist).
 //
-//go:embed dist-krotri/*
+//go:embed hosted/dist/*
 var distFS embed.FS
 
-const distDir = "dist-krotri"
+const distDir = "hosted/dist"

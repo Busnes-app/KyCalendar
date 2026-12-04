@@ -35,7 +35,7 @@ export default defineConfig({
   },
   // The Krotri build is the hosted binary's web app (embed_hosted.go); `npm run build` makes both.
   build: {
-    outDir: profile === 'krotri' ? 'dist-krotri' : 'dist',
+    outDir: suffix ? 'hosted/dist' : 'dist',
     emptyOutDir: true,
   },
   test: {

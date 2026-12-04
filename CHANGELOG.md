@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The private hosted build (`-tags kyhosted`) now serves **Krotri Calendar**. `npm run build`
-  also writes the `KY_BRAND=krotri` build to the committed `web/dist-krotri`, and only a
+  also writes the `KY_BRAND=krotri` build to the committed `web/hosted/dist`, and only a
   `kyhosted` binary embeds it. Public and self-hosted images still embed the Ky `web/dist`.
 
 - Let AES-GCM grow the sealed content buffer instead of calculating its capacity from plaintext length. The content v1 format and existing keys remain unchanged.
