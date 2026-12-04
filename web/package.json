@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build && KY_BRAND=krotri vite build",
+    "build": "tsc -b && KY_BRAND=ky vite build && KY_BRAND=krotri vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:browser": "playwright test",
