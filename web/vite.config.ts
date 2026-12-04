@@ -33,8 +33,9 @@ export default defineConfig({
       '/saml': 'http://localhost:8080',
     },
   },
+  // The Krotri build is the hosted binary's web app (embed_hosted.go); `npm run build` makes both.
   build: {
-    outDir: 'dist',
+    outDir: profile === 'krotri' ? 'dist-krotri' : 'dist',
     emptyOutDir: true,
   },
   test: {

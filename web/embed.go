@@ -1,18 +1,14 @@
 package web
 
 import (
-	"embed"
 	"io/fs"
 	"net/http"
 	"strings"
 )
 
-//go:embed dist/*
-var distFS embed.FS
-
 // Handler returns an http.Handler that serves the embedded React PWA frontend with SPA fallback.
 func Handler() http.Handler {
-	sub, err := fs.Sub(distFS, "dist")
+	sub, err := fs.Sub(distFS, distDir)
 	if err != nil {
 		panic(err)
 	}

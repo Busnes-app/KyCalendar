@@ -267,11 +267,12 @@ jobs:
         run: npm run build
         working-directory: web
 
-      # web/dist is embedded into the Go binary, so a stale commit ships a stale UI.
-      - name: Committed web/dist matches source
-        run: git diff --exit-code -- web/dist
+      # web/dist (public) and web/dist-krotri (private hosted) are embedded into the Go binary, so a
+      # stale commit ships a stale UI.
+      - name: Committed web/dist and web/dist-krotri match source
+        run: git diff --exit-code -- web/dist web/dist-krotri
 
-      - name: Ky and Krotri builds name their own brand (ky-ui check-brand --built)
+      - name: Public (Ky) and hosted (Krotri) builds name their own brand
         run: scripts/check-brand-builds.sh
 
       - name: npm audit
