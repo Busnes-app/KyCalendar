@@ -11,7 +11,7 @@ import (
 
 // hostedIssuerHosts are the only issuers a hosted build serves (ky-kubernetes
 // docs/HOSTED-BUILD.md): production and the qualification cell. Exact hosts, no suffixes.
-var hostedIssuerHosts = []string{"id.zentri.me", "id.staging.zentri.me"}
+var hostedIssuerHosts = []string{"id.krotri.app", "id.staging.krotri.app"}
 
 // hostedCommands are what a hosted build runs besides the server: the multi-tenant maintenance
 // commands. The others act on a single-tenant install or its local accounts.

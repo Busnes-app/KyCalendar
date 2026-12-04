@@ -17,30 +17,30 @@ func hostedEnv(t *testing.T) {
 	for k, v := range multiEnv(t) {
 		t.Setenv(k, v)
 	}
-	t.Setenv("KY_KYSIGNON_ISSUER", "https://id.zentri.me")
+	t.Setenv("KY_KYSIGNON_ISSUER", "https://id.krotri.app")
 }
 
 // The hosted build serves exactly the compiled-in issuer hosts, nothing near them. Like kye2e
 // it opens the last gate (multiTenantStartup; ky-kubernetes docs/HOSTED-BUILD.md, point 4).
 func TestHostedBuildIssuer(t *testing.T) {
 	for issuer, ok := range map[string]bool{
-		"https://id.zentri.me":             true,
-		"https://id.zentri.me/":            true,
-		"https://ID.Zentri.ME":             true,
-		"https://id.staging.zentri.me":     true,
-		"https://id.e2e.test":              false,
-		"https://zentri.me":                false,
-		"https://evil.id.zentri.me":        false,
-		"https://id.zentri.me.example.com": false,
-		"https://id.zentri.me:8443":        false,
-		"https://id.zentri.me:443":         false,
-		"https://id.zentri.me:":            false,
-		"http://id.zentri.me":              false,
-		"https://user@id.zentri.me":        false,
-		"https://id.zentri.me/realm":       false,
-		"https://id.zentri.me?x=1":         false,
-		"https://id.zentri.me#x":           false,
-		"://bad":                           false,
+		"https://id.krotri.app":             true,
+		"https://id.krotri.app/":            true,
+		"https://ID.Krotri.APP":             true,
+		"https://id.staging.krotri.app":     true,
+		"https://id.e2e.test":               false,
+		"https://krotri.app":                false,
+		"https://evil.id.krotri.app":        false,
+		"https://id.krotri.app.example.com": false,
+		"https://id.krotri.app:8443":        false,
+		"https://id.krotri.app:443":         false,
+		"https://id.krotri.app:":            false,
+		"http://id.krotri.app":              false,
+		"https://user@id.krotri.app":        false,
+		"https://id.krotri.app/realm":       false,
+		"https://id.krotri.app?x=1":         false,
+		"https://id.krotri.app#x":           false,
+		"://bad":                            false,
 	} {
 		t.Run(issuer, func(t *testing.T) {
 			hostedEnv(t)
@@ -49,7 +49,20 @@ func TestHostedBuildIssuer(t *testing.T) {
 			if ok && (err != nil || !cfg.Tenancy.Multi) {
 				t.Errorf("got %v, want a multi-tenant configuration", err)
 			}
-			if !ok && (err == nil || !strings.Contains(err.Error(), "this is a hosted build: the issuer must be https://id.zentri.me or https://id.staging.zentri.me")) {
+			if !ok && (err == nil || !strings.Contains(err.Error(), "this is a hosted build: the issuer must be https://id.krotri.app or https://id.staging.krotri.app")) {
+				t.Errorf("got %v, want the hosted issuer refusal", err)
+			}
+		})
+	}
+}
+
+// The suite moved from Zentri to Krotri (2 Dec 2026): the old issuer hosts are refused.
+func TestHostedBuildRefusesZentri(t *testing.T) {
+	for _, issuer := range []string{"https://id.zentri.me", "https://id.zentri.me/", "https://id.staging.zentri.me"} {
+		t.Run(issuer, func(t *testing.T) {
+			hostedEnv(t)
+			t.Setenv("KY_KYSIGNON_ISSUER", issuer)
+			if _, err := config.LoadFromEnv(); err == nil || !strings.Contains(err.Error(), "this is a hosted build: the issuer must be") {
 				t.Errorf("got %v, want the hosted issuer refusal", err)
 			}
 		})

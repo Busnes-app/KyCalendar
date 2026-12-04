@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The private hosted build (`-tags kyhosted`) now accepts only the Krotri identity provider,
+  `https://id.krotri.app` and the qualification cell `https://id.staging.krotri.app`, matching
+  KyIdentity. The old Zentri issuers are refused. Public and end-to-end test builds are unchanged.
 - The private hosted build (`-tags kyhosted`) now serves **Krotri Calendar**. `npm run build`
   also writes the `KY_BRAND=krotri` build to the committed `web/hosted/dist`, and only a
   `kyhosted` binary embeds it. Public and self-hosted images still embed the Ky `web/dist`.
