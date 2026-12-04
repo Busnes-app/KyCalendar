@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- ky-ui 0.18.0: every page ends with the selected build's legal footer. Hosted Krotri
+  shows EULA and Privacy Policy links above its operator line; public/self-hosted Ky
+  keeps its operator-only text with no Krotri links. The footer shrinks to fit and
+  wraps without clipping when text is enlarged, keeping the legal names together.
+  No sign-in, payment, calendar data or stable identifier changes.
+
 - The private hosted build (`-tags kyhosted`) now serves **Krotri Calendar**. `npm run build`
   also writes the `KY_BRAND=krotri` build to the committed `web/hosted/dist`, and only a
   `kyhosted` binary embeds it. Public and self-hosted images still embed the Ky `web/dist`.

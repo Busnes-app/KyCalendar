@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { AppHeader } from './components/AppHeader';
 import { LicenseFooter } from './components/LicenseFooter';
+import { LegalFooter } from './components/LegalFooter';
 import { AppRail, loadSuiteApps, type SuiteApp } from './components/AppRail';
 import { driveOrigin } from './drivePicker';
 import { Dashboard } from './pages/Dashboard';
@@ -160,7 +161,7 @@ export const App: React.FC = () => {
 
   if (unavailable) {
     return (
-      <main className="ky-auth">
+      <main className="ky-auth auth-page">
         <div className="ky-auth-body">
           <div className="ky-auth-brand">
             <img className="brand-mark" src="/app-icon.png" width={56} height={56} alt="" />
@@ -173,6 +174,7 @@ export const App: React.FC = () => {
             </button>
           </div>
         </div>
+        <LegalFooter />
       </main>
     );
   }
@@ -184,7 +186,6 @@ export const App: React.FC = () => {
     return (
       <Login
         appName={names.calendar}
-        operated={settings?.operated_by_busnes === true}
         signinName={typeof settings?.signin_name === 'string' ? settings.signin_name : undefined}
         emailFirst={settings?.signin_email_first !== false}
         stepUp={signedOut}
@@ -214,6 +215,7 @@ export const App: React.FC = () => {
   const go = (tab: string) => { location.hash = `/${tab}`; };
 
   return (
+    <div className="ky-legal-page">
     <div className="ky-app">
       <AppHeader
         appName={names.calendar}
@@ -250,6 +252,8 @@ export const App: React.FC = () => {
           <AppRail apps={apps} />
         </LicenseFooter>
       </main>
+    </div>
+    <LegalFooter />
     </div>
   );
 };
