@@ -4,20 +4,73 @@ package config_test
 
 import (
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/config"
 )
 
-// hostedEnv sets a complete multi-tenant environment under the production issuer.
-func hostedEnv(t *testing.T) {
+// hostedVars sets a complete multi-tenant environment under the production issuer.
+func hostedVars(t *testing.T) {
 	t.Helper()
 	t.Setenv("KY_DATA_DIR", t.TempDir())
 	for k, v := range multiEnv(t) {
 		t.Setenv(k, v)
 	}
 	t.Setenv("KY_KYSIGNON_ISSUER", "https://id.krotri.app")
+}
+
+// hostedEnv is hostedVars with the E2EE gate open, as P8 will open it, so the tests below see
+// what the hosted build checks after it.
+func hostedEnv(t *testing.T) {
+	t.Helper()
+	hostedVars(t)
+	t.Cleanup(config.OpenHostedE2EEGateForTest())
+}
+
+// Until P8 builds client-side E2EE the hosted build refuses to start (owner decision D2): the
+// server and every command, whatever else is set. Every KY* name the code reads, and a few a
+// bypass might guess, are set to true and 1; none opens it.
+func TestHostedBuildRefusesWithoutE2EE(t *testing.T) {
+	const want = "this is a hosted build: hosted KyCalendar requires client-side E2EE, which is not built yet"
+	names := map[string]bool{"KYCALENDAR_E2EE": true, "KYCALENDAR_SEALED": true, "KY_E2EE": true, "KY_SEALED_MODE": true,
+		"KYCALENDAR_ALLOW_UNSEALED": true, "KY_ALLOW_UNSEALED": true}
+	ident := regexp.MustCompile(`"(KY[A-Z0-9_]*)"`)
+	for _, glob := range []string{"*.go", "../../cmd/server/*.go", "../*/*.go"} {
+		files, _ := filepath.Glob(glob)
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range ident.FindAllSubmatch(b, -1) {
+				names[string(m[1])] = true
+			}
+		}
+	}
+	if !names["KY_DB_DSN"] || !names["KYCALENDAR_STAFF_ORG_ID"] {
+		t.Fatalf("found only %d names; the source scan is broken", len(names))
+	}
+	for _, v := range []string{"true", "1"} {
+		t.Run(v, func(t *testing.T) {
+			hostedVars(t)
+			for k := range names {
+				if k != "KYCALENDAR_TENANCY" {
+					t.Setenv(k, v)
+				}
+			}
+			if _, err := config.LoadFromEnv(); err == nil || err.Error() != want {
+				t.Errorf("LoadFromEnv: got %v, want %q", err, want)
+			}
+			for _, args := range [][]string{nil, {"version"}, {"purge-org"}, {"export-org"}, {"advance-storage-sequence"}, {"accept-replica-config"}} {
+				if err := config.HostedCommand(args); err == nil || err.Error() != want {
+					t.Errorf("%v: got %v, want %q", args, err, want)
+				}
+			}
+		})
+	}
 }
 
 // The hosted build serves exactly the compiled-in issuer hosts, nothing near them. Like kye2e
