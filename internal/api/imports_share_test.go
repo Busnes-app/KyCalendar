@@ -79,3 +79,45 @@ func TestImportCSVRateLimit(t *testing.T) {
 		t.Fatalf("another user's import: %d", code)
 	}
 }
+
+// Only an import that takes a slot spends the budget: retrying one the gate refuses (here the
+// caller's own running import) must not lock the caller out for the hour.
+func TestImportCSVRefusalsCostNoBudget(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	cookie := loginAs(t, srv, st, "ivy", "user")
+	call(t, srv, "GET", "/api/calendars", "", cookie)
+	cal := personalCalendar(t, st, "usr_ivy").ID
+	p := pauseWrites(t, srv, st)
+	first := startImport(srv, cookie, cal)
+	waitEntered(t, p)
+	for range api.ImportAttemptsForTest + 1 {
+		if w := refused(t, p, startImport(srv, cookie, cal)); w.Code != http.StatusConflict {
+			t.Fatalf("retry while running: %d %s", w.Code, w.Body.String())
+		}
+	}
+	p.unpause()
+	if w := <-first; w.Code != http.StatusOK {
+		t.Fatalf("first import %d %s", w.Code, w.Body.String())
+	}
+	if code, _ := importInto(t, srv, cookie, cal, "?tz=UTC", importCSV); code != http.StatusOK {
+		t.Fatalf("import after refused retries: %d, want 200", code)
+	}
+}
+
+// A spent budget is a per-account window, which unauthenticated traffic filling the per-IP
+// limiter cannot evict.
+func TestImportBudgetSurvivesPruning(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	cookie := loginAs(t, srv, st, "ivy", "user")
+	call(t, srv, "GET", "/api/calendars", "", cookie)
+	cal := personalCalendar(t, st, "usr_ivy").ID
+	for range api.ImportAttemptsForTest {
+		importInto(t, srv, cookie, cal, "?tz=UTC", importCSV)
+	}
+	if !api.FloodAttemptsForTest(srv, 6*api.AttemptsCapForTest) {
+		t.Skip("windows live in the database, which evicts nothing")
+	}
+	if w := call(t, srv, "POST", "/api/calendars/"+cal+"/import?tz=UTC", importCSV, cookie); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("import after the limiter was flooded: %d, want 429", w.Code)
+	}
+}

@@ -150,12 +150,15 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := sessionUser(r.Context())
-	if !s.allowAttempt(r.Context(), "import:"+user.ID, importAttempts, importAttemptWindow) {
+	// A per-account window: never dropped while live. Only an import that takes a slot counts.
+	refund, ok := s.takeAccountAttempt(r.Context(), "import:"+user.ID, importAttempts, importAttemptWindow)
+	if !ok {
 		w.Header().Set("Retry-After", "3600")
 		s.writeAPIError(w, errImportsTooMany)
 		return
 	}
 	if apiErr := s.imports.acquire(user.ID, user.OrgID); apiErr != nil {
+		refund()
 		s.writeAPIError(w, apiErr)
 		return
 	}
