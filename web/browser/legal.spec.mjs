@@ -3,6 +3,10 @@ import { readFile } from 'node:fs/promises';
 
 const krotri = process.env.KY_BROWSER_BRAND === 'krotri';
 const brand = JSON.parse(await readFile(new URL(`../src/ky-ui/brand-build${krotri ? '-krotri' : ''}.json`, import.meta.url)));
+// ky-launch#11, written out so a drift in the vendored profile fails here too.
+const want = krotri
+  ? { title: 'Krotri Calendar', line: 'Krotri is operated by busnes.app LLC. Built on Ky Technologies.', theme: 'heather' }
+  : { title: 'KyCalendar', line: 'Built on Ky Technologies.', theme: 'busnes' };
 
 async function checkFooter(page, auth) {
   const footer = page.locator('.ky-legal-footer');
@@ -53,6 +57,10 @@ test('selected build footer on real sign-in and calendar pages', async ({ page }
   const response = await page.goto('/');
   expect(response.headers()['content-security-policy']).toContain("script-src 'self'");
   await expect(page).toHaveTitle(brand.products.kycalendar.title);
+  await expect(page).toHaveTitle(want.title);
+  expect((await page.locator('.ky-legal-line').textContent()).replace(/\u00a0/g, ' ')).toBe(want.line);
+  // The profile's default theme, following the OS, until the user chooses.
+  await expect(page.locator('html')).toHaveAttribute('data-theme', `${want.theme}-${testInfo.project.use.colorScheme}`);
   await checkFooter(page, true);
   await page.screenshot({ path: testInfo.outputPath('legal-signin.png'), fullPage: true });
   await page.getByLabel('Username', { exact: true }).fill('walter');

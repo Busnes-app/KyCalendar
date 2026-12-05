@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ky-ui 0.19.0: the brand profiles' slug is now `ky` / `krotri` (was `zentri`); no visible change. The browser legal check now also pins each build's name, brand line and default theme (Busnes for Ky, Heather for Krotri) to ky-launch#11.
 - ky-ui 0.18.0: every page ends with the selected build's legal footer. Hosted Krotri
   shows EULA and Privacy Policy links above its operator line; public/self-hosted Ky
   keeps its operator-only text with no Krotri links. The footer shrinks to fit and
