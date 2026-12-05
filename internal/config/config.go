@@ -342,9 +342,12 @@ func postgresGuards(postgres bool) error {
 
 // LoadFromEnv initializes a Config struct populated from environment variables with sensible defaults.
 func LoadFromEnv() (*Config, error) {
-	// A hosted build serves multi-tenant only (ky-kubernetes docs/HOSTED-BUILD.md), unset included.
-	if hostedBuild && os.Getenv("KYCALENDAR_TENANCY") != "multi" {
-		return nil, errHostedMode
+	// A hosted build serves multi-tenant only (ky-kubernetes docs/HOSTED-BUILD.md), unset included,
+	// and only once client-side E2EE is built.
+	if hostedBuild {
+		if err := hostedStart(); err != nil {
+			return nil, err
+		}
 	}
 	// The backup variables carry the product prefix (root AGENTS.md); a retired name left in
 	// .env would otherwise switch backups off without a word.

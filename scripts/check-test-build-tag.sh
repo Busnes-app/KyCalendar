@@ -50,6 +50,20 @@ if out=$(go build -tags "$tag",kyhosted ./internal/config/ 2>&1); then
   echo "::error::kye2e and kyhosted together compiled; they must not" >&2; exit 1
 fi
 grep -q 'undefined: multiTenantBuild' <<<"$out" || { echo "::error::kye2e,kyhosted failed for another reason:" >&2; echo "$out" >&2; exit 1; }
+# Until P8 builds client-side E2EE (owner decision D2) the hosted binary refuses to start, and
+# -ldflags -X cannot open it (the linker refuses -X on the bool var outright); the kye2e binary
+# still starts. P8 flips the const and this check.
+grep -qx 'const sealedModeComplete = false' internal/config/hosted.go ||
+  { echo "::error::internal/config/hosted.go: sealedModeComplete must be the const false until P8" >&2; exit 1; }
+bin=$(mktemp -d)
+trap 'rm -rf "$bin"' EXIT
+pkg=github.com/Busnes-app/kycalendar/internal/config
+go build -tags kyhosted -ldflags "-X $pkg.sealedModeComplete=true" -o "$bin/hosted" ./cmd/server
+if out=$(KYCALENDAR_TENANCY=multi "$bin/hosted" version 2>&1) || ! grep -q 'requires client-side E2EE' <<<"$out"; then
+  echo "::error::the hosted binary started without client-side E2EE: $out" >&2; exit 1
+fi
+go build -tags "$tag" -o "$bin/kye2e" ./cmd/server
+KYCALENDAR_TENANCY=multi "$bin/kye2e" version
 # Default CodeQL discovery needs an untagged package. The tagged harness must compile too.
 go -C e2e/suite list .
 go -C e2e/suite vet -tags "$tag" ./...
