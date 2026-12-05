@@ -54,7 +54,7 @@ describe('Login', () => {
     const { container } = render(<Login appName="Krotri Calendar" onSuccess={() => {}} />);
     const footer = container.querySelector('.ky-auth > :last-child');
     expect(footer?.className).toBe('ky-legal-footer');
-    expect(footer?.querySelector('.ky-legal-line')?.textContent).toBe('Krotri is operated by busnes.app LLC. Built on Ky Technologies.');
+    expect(footer?.querySelector('.ky-legal-line')?.textContent).toBe('Krotri, built on Ky Technologies.');
     expect(screen.getByRole('link', { name: 'EULA' }).getAttribute('href')).toBe('https://krotri.com/eula.html');
     expect(screen.getByRole('link', { name: 'Privacy Policy' }).getAttribute('href')).toBe('https://krotri.com/privacy.html');
   });

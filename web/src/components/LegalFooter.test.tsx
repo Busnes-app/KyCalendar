@@ -14,7 +14,7 @@ it.each(['ky', 'krotri'])('renders only the %s build footer, with safe external 
     expect(line?.textContent).toBe('Built on Ky Technologies.');
     expect(links).toHaveLength(0);
   } else {
-    expect(line?.textContent).toBe('Krotri is operated by busnes.app LLC. Built on Ky Technologies.');
+    expect(line?.textContent).toBe('Krotri, built on Ky Technologies.');
     expect(links.map(link => [link.textContent, link.getAttribute('href')])).toEqual([
       ['EULA', 'https://krotri.com/eula.html'], ['Privacy Policy', 'https://krotri.com/privacy.html'],
     ]);
