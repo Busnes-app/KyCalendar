@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ky-ui 0.19.1: the Krotri operator line now reads "Krotri, built on Ky Technologies." (Krotri is a registered D/B/A), replacing "Krotri is operated by busnes.app LLC. Built on Ky Technologies." The Ky line, the `operator` field and the legal pages are unchanged.
 - ky-ui 0.19.0: the brand profiles' slug is now `ky` / `krotri` (was `zentri`); no visible change. The browser legal check now also pins each build's name, brand line and default theme (Busnes for Ky, Heather for Krotri) to ky-launch#11.
 - ky-ui 0.18.0: every page ends with the selected build's legal footer. Hosted Krotri
   shows EULA and Privacy Policy links above its operator line; public/self-hosted Ky

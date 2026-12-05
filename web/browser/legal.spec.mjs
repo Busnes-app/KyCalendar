@@ -5,7 +5,7 @@ const krotri = process.env.KY_BROWSER_BRAND === 'krotri';
 const brand = JSON.parse(await readFile(new URL(`../src/ky-ui/brand-build${krotri ? '-krotri' : ''}.json`, import.meta.url)));
 // ky-launch#11, written out so a drift in the vendored profile fails here too.
 const want = krotri
-  ? { title: 'Krotri Calendar', line: 'Krotri is operated by busnes.app LLC. Built on Ky Technologies.', theme: 'heather' }
+  ? { title: 'Krotri Calendar', line: 'Krotri, built on Ky Technologies.', theme: 'heather' }
   : { title: 'KyCalendar', line: 'Built on Ky Technologies.', theme: 'busnes' };
 
 async function checkFooter(page, auth) {
@@ -78,7 +78,7 @@ test('320px and 200% text keeps legal names together without clipping', async ({
   await expect(page.locator('.ky-legal-line')).toBeVisible();
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   const metrics = await page.locator('.ky-legal-line').evaluate(el => {
-    const rects = ['busnes.app LLC', 'Ky Technologies'].map(name => {
+    const rects = ['Ky Technologies'].map(name => {
       const start = el.textContent.indexOf(name);
       const range = document.createRange();
       range.setStart(el.firstChild, start);

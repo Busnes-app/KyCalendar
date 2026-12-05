@@ -15,5 +15,5 @@ export const names = {
   account: p.kyidentity.name,
 };
 
-/** The sign-in and About line; only an install busnes.app LLC operates names the operator. */
+/** The sign-in and About line; only an install busnes.app LLC operates shows the operator line. */
 export const brandLine = (operated: boolean) => operated ? brand.strings.operatorLine : brand.strings.technologyLine;

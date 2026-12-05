@@ -20,13 +20,13 @@ describe('LicenseFooter', () => {
     expect(dialog.hasAttribute('open')).toBe(false);
   });
 
-  it('shows the brand line, naming busnes.app LLC only where it operates the install', () => {
+  it('shows the operator line only where busnes.app LLC operates the install', () => {
     const { rerender } = render(<LicenseFooter />);
     expect(screen.getByRole('dialog', { hidden: true }).getAttribute('aria-label')).toBe('About Krotri Calendar');
     expect(screen.getByText('Built on Ky Technologies.')).toBeTruthy();
     expect(screen.queryByText(/busnes\.app LLC/)).toBeNull();
     rerender(<LicenseFooter operated />);
-    expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('Krotri is operated by busnes.app LLC. Built on Ky Technologies.');
+    expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('Krotri, built on Ky Technologies.');
   });
 
   it('shows no version badge without a version', () => {
