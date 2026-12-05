@@ -3,6 +3,7 @@ import { AlertCircle, CalendarCheck } from 'lucide-react';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { JSON_HEADERS, failure, send } from '../admin';
 import { ensureCSRF } from '../api';
+import { LegalFooter } from '../components/LegalFooter';
 
 export interface Slot {
   start: string;
@@ -54,11 +55,12 @@ export function byDay(slots: Slot[]): [string, Slot[]][] {
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <main className="ky-auth book-public">
+    <main className="ky-auth auth-page book-public">
       <div className="ky-auth-theme">
         <ThemeSwitcher />
       </div>
       <div className="ky-auth-body">{children}</div>
+      <LegalFooter />
     </main>
   );
 }

@@ -26,7 +26,7 @@ describe('LicenseFooter', () => {
     expect(screen.getByText('Built on Ky Technologies.')).toBeTruthy();
     expect(screen.queryByText(/busnes\.app LLC/)).toBeNull();
     rerender(<LicenseFooter operated />);
-    expect(screen.getByText('Krotri is operated by busnes.app LLC. Built on Ky Technologies.')).toBeTruthy();
+    expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('Krotri is operated by busnes.app LLC. Built on Ky Technologies.');
   });
 
   it('shows no version badge without a version', () => {

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { secureFetch } from '../api';
+import { LegalFooter } from '../components/LegalFooter';
 
 interface ChangePasswordProps {
   onComplete: () => void;
@@ -68,7 +69,7 @@ export function PasswordForm({ onComplete, inSettings = false, children }: { onC
 
 export function ChangePassword({ onComplete, onLogout }: ChangePasswordProps) {
   return (
-    <main className="ky-auth">
+    <main className="ky-auth auth-page">
       <div />
       <div className="ky-auth-body">
         <div className="ky-auth-brand">
@@ -80,6 +81,7 @@ export function ChangePassword({ onComplete, onLogout }: ChangePasswordProps) {
           <button type="button" className="ky-auth-link" onClick={onLogout}>Sign out</button>
         </PasswordForm>
       </div>
+      <LegalFooter />
     </main>
   );
 }

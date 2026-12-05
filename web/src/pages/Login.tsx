@@ -3,13 +3,11 @@ import { Key, AlertCircle, LogIn } from 'lucide-react';
 import { CaptchaWidget } from '../components/CaptchaWidget';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { ensureCSRF, secureFetch } from '../api';
-import { brandLine } from '../brand';
+import { LegalFooter } from '../components/LegalFooter';
 
 interface LoginProps {
   onSuccess: (user: any) => void;
   appName: string;
-  /** The install is operated by busnes.app LLC (KY_OPERATED_BY_BUSNES). */
-  operated?: boolean;
   /** The configured provider's button label; no button without one. */
   signinName?: string;
   emailFirst?: boolean;
@@ -41,7 +39,7 @@ export function WebSSO({ hosted, stepUp }: { hosted: boolean; stepUp: boolean })
   }, [failed, hosted, start]);
   if (!failed) return null;
   return (
-    <main className="ky-auth">
+    <main className="ky-auth auth-page">
       <div className="ky-auth-body">
         <div className="ky-auth-card">
           <h1>Couldn't sign in</h1>
@@ -50,13 +48,14 @@ export function WebSSO({ hosted, stepUp }: { hosted: boolean; stepUp: boolean })
           {!hosted && <a className="ky-auth-link" href="/">Back to sign-in</a>}
         </div>
       </div>
+      <LegalFooter />
     </main>
   );
 }
 
 type Step = { kind: 'email' } | { kind: 'password' } | { kind: 'sso'; hint: string };
 
-export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = false, signinName, emailFirst = true, stepUp = false, notice }) => {
+export const Login: React.FC<LoginProps> = ({ onSuccess, appName, signinName, emailFirst = true, stepUp = false, notice }) => {
   const [step, setStep] = useState<Step>(signinName && emailFirst ? { kind: 'email' } : { kind: 'password' });
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState<string>('');
@@ -139,7 +138,7 @@ export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = fal
   };
 
   return (
-    <main className="ky-auth">
+    <main className="ky-auth auth-page">
       <div className="ky-auth-theme">
         <ThemeSwitcher />
       </div>
@@ -231,8 +230,8 @@ export const Login: React.FC<LoginProps> = ({ onSuccess, appName, operated = fal
             </form>
           )}
         </div>
-        <p className="ky-auth-legal">{brandLine(operated)}</p>
       </div>
+      <LegalFooter />
     </main>
   );
 };

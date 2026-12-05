@@ -14,7 +14,7 @@ export default defineConfig({
     use: { browserName: 'chromium', colorScheme, viewport: { width, height: 900 } },
   }))),
   webServer: {
-    command: 'node browser/server.mjs',
+    command: process.env.KY_BROWSER_BRAND === 'krotri' ? 'node browser/hosted-server.mjs' : 'node browser/server.mjs',
     url: 'http://127.0.0.1:5391',
     reuseExistingServer: false,
     gracefulShutdown: { signal: 'SIGTERM', timeout: 10000 },

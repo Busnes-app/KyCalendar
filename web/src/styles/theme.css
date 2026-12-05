@@ -1,3 +1,7 @@
+/* Enlarged form content and the theme select must fit the page's footer column. */
+.auth-page { grid-template-columns: minmax(0, 1fr); }
+.auth-page > * { min-width: 0; max-width: 100%; }
+
 /* ---------- Fonts ---------- */
 @font-face {
   font-family: "Space Grotesk";

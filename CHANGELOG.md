@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- ky-ui 0.18.0: every page ends with the selected build's legal footer. Hosted Krotri
+  shows EULA and Privacy Policy links above its operator line; public/self-hosted Ky
+  keeps its operator-only text with no Krotri links. The footer shrinks to fit and
+  wraps without clipping when text is enlarged, keeping the legal names together.
+  No sign-in, payment, calendar data or stable identifier changes.
+
 - The private hosted build (`-tags kyhosted`) now accepts only the Krotri identity provider,
   `https://id.krotri.app` and the qualification cell `https://id.staging.krotri.app`, matching
   KyIdentity. The old Zentri issuers are refused. Public and end-to-end test builds are unchanged.
