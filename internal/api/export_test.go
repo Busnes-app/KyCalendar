@@ -195,3 +195,6 @@ func SetRequestDeadlineForTest(d time.Duration) func() {
 
 // LongRoutesForTest is the deadline's exemption list.
 func LongRoutesForTest() map[string]string { return maps.Clone(longRoutes) }
+
+// ImportAttemptsForTest is one user's import budget per window.
+const ImportAttemptsForTest = importAttempts
