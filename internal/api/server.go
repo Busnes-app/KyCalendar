@@ -484,6 +484,11 @@ func (s *Server) routes() {
 	s.handle("/dav/", dav)
 	s.handle("/.well-known/caldav", dav)
 
+	// An unknown API path is a JSON 404, never the web app's HTML with 200.
+	s.handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		s.writeError(w, http.StatusNotFound, "not found")
+	}))
+
 	// Embedded React PWA Frontend
 	s.handle("/", web.Handler())
 }

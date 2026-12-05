@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Modal } from './ui';
 import { createCalendar, listCalendars, type CalendarInfo } from '../calendarApi';
-import { MAX_IMAGE_BYTES, createTask, inbox } from '../tasksApi';
+import { MAX_IMAGE_BYTES, createTask, imageType, inbox } from '../tasksApi';
 import { parseQuick } from '../taskParse';
 
 export const TASKS_CHANGED = 'kycalendar:tasks-changed';
@@ -52,15 +52,20 @@ export function CaptureBox({ onClose }: { onClose: () => void }) {
     if (!file || mode === 'list') return;
     e.preventDefault();
     if (file.size > MAX_IMAGE_BYTES) { setError('Images can be up to 512 KiB.'); return; }
-    const now = new Date();
-    const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setImage({ name: `Screenshot ${stamp}.${file.type.split('/')[1].replace('jpeg', 'jpg')}`, url: String(reader.result) });
-      if (!text.trim()) setText(`Screenshot ${stamp}`);
-      setError('');
-    };
-    reader.readAsDataURL(file);
+    // The label is the clipboard's word; the bytes decide, as on the server.
+    void file.slice(0, 12).arrayBuffer().then((head) => {
+      const type = imageType(new Uint8Array(head));
+      if (!type) { setError('That paste is not a PNG, JPEG or WebP image.'); return; }
+      const now = new Date();
+      const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const reader = new FileReader();
+      reader.onload = () => {
+        setImage({ name: `Screenshot ${stamp}.${type.split('/')[1].replace('jpeg', 'jpg')}`, url: String(reader.result) });
+        if (!text.trim()) setText(`Screenshot ${stamp}`);
+        setError('');
+      };
+      reader.readAsDataURL(file);
+    }, () => setError('The pasted image could not be read.'));
   }
 
   return (

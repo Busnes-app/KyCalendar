@@ -73,6 +73,16 @@ export const zoneName = zone;
 export const imageURL = (t: Pick<Task, 'calendar_id' | 'uid'>, n: number) => `${taskPath(t)}/images/${n}`;
 export const MAX_IMAGE_BYTES = 512 << 10;
 
+// imageType is the type an image's first 12 bytes name, as the server checks them
+// (internal/tasks/image.go), or '' for anything but PNG, JPEG or WebP.
+export function imageType(b: Uint8Array): string {
+  const at = (o: number, s: string) => [...s].every((c, i) => b[o + i] === c.charCodeAt(0));
+  if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (at(0, '\xff\xd8\xff')) return 'image/jpeg';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+  return '';
+}
+
 export interface TaskStats { done_today: number; done_this_week: number; streak: number }
 export const taskStats = () => send(`/api/tasks/stats?tz=${encodeURIComponent(zone())}`).then((r) => parse<TaskStats>(r));
 

@@ -81,7 +81,7 @@ func init() {
 		"public": {"GET /api/book/{slug}", "POST /api/book/{slug}/hold", "POST /api/book/confirm/view", "POST /api/book/confirm",
 			"POST /api/book/manage", "POST /api/book/manage/cancel", "POST /api/book/manage/reschedule"},
 		// Before a principal exists, or carries no org data.
-		"pre-auth": {"/", "GET /healthz", "GET /livez", "GET /readyz", "/api/auth/pow-challenge",
+		"pre-auth": {"/", "/api/", "GET /healthz", "GET /livez", "GET /readyz", "/api/auth/pow-challenge",
 			"/api/sso/kysignon/callback", "/api/sso/kysignon/login", "/saml/metadata", "/.well-known/caldav",
 			"GET /agent/skills/kycalendar/SKILL.md", "GET /api/installer/network"},
 		// A CalDAV home other than the caller's is 403 before any lookup (dav.go).

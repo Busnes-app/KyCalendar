@@ -239,6 +239,7 @@ func apiRows(w *world) map[string]apiRow {
 		"/saml/metadata":                            {want: public},
 		"/api/settings":                             {want: public},
 		"/":                                         {want: public},
+		"/api/":                                     {want: public},
 		"/api/auth/change-password":                 {method: "POST", path: "/api/auth/change-password", body: "{}", want: anySession},
 		"POST /api/backup/drill":                    {method: "POST", path: "/api/backup/drill", want: adminOnly},
 		"POST /api/backup/export-capsule":           {method: "POST", path: "/api/backup/export-capsule", want: adminOnly},
