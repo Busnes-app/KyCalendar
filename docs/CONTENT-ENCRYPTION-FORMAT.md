@@ -444,6 +444,39 @@ RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphe
   record for the cell, signed by one of the build's pinned release-signing keys, with
   `not-before ≤ now < not-after`. Two records for one key version are both dropped.
 
+**The pin store** (E2EE P2, `v2pins.go`, spec "Launch trust", Signed records "Sealed state",
+Chain core item 3):
+- Each `pins` record names the SHA-256 of a payload sealed to the account key with info
+  `kycalendar/e2ee/v2/pins` and AAD `bind(org_id, account ID, account key version, pin
+  sequence)`. The plaintext is `bind("delta", changes, evidence table)` or `bind("checkpoint",
+  covered heads, authority heads, state entries, evidence table, state root)`; a change is
+  `bind(entry key, set|clear, value, evidence references)`, a state entry `bind(entry key, value,
+  evidence references)`, and an evidence item `bind(SHA-256(bind(kind, bytes)), kind, bytes)`
+  with kind `head` or `choice`. Decoding refuses an unknown namespace, kind or operation, wrong
+  arity, a repeated key, an unsorted list, a missing or unreferenced evidence item, a block whose
+  key doesn't name its own candidate-set root, more than 1024 changes or 1 MiB in a delta, more
+  than 65536 entries or 64 MiB in a checkpoint, and an evidence item over 1 MiB.
+- A reader folds each record's own changes onto the join of its parents' computed states. The
+  join is a union (contact heads, choice tags added and removed, blocks, marks, high-water heads,
+  org-root candidates), the stricter share policy, and for the default and event calendars the
+  value every parent holds, else unset. A head is dropped only when the reader's own chain store
+  proves it an ancestor of another kept head.
+- A `set` counts only with its proof: a contact's bundle heads and a high-water head (with its own
+  sequence) must be records the reader has verified, a share policy a verified org-root record
+  naming it, an org-root pin a verified record #1, a verification mark this exact key's identity
+  safety number, and a choice exactly one `choice` item for its key whose observed root is the
+  parent state's root (covered heads = the record's parents, no authority heads). A clear of a
+  choice names tags its parent holds. A writer that only narrows (an ended authority) adds only
+  blocks, verified high-water heads, a candidate beside an existing pin and `admin-signed`.
+- A checkpoint is accepted only from a full-standing writer, covering exactly its record's
+  parents, with the reader's computed state and root; `state root` is
+  `SHA-256(bind("kycalendar/e2ee/v2/state", chain ID, covered heads, authority heads, state
+  entries, evidence table))`.
+- Toward a contact, two or more candidates without exactly one live choice over the current
+  candidate-set root, or a stored block over that root, leave no sealing key; so does an active
+  candidate holding two or more bundle heads. A recovery with no surviving device writes a block
+  over every contact, clears every live choice and clears the default and event calendars.
+
 The vectors in `internal/contentkey/testdata/v2-records.json` hold one signed record of every
 type; any implementation must decode, verify and hash them (`TestV2VectorsStillVerify`;
 regenerate only with `-update-v2` for a new format), and those in `v2-parts.json` must open
@@ -453,4 +486,6 @@ hash (`TestV2ActionVectorsStillVerify`). `internal/skeleton/testdata/v2-split.js
 v2 splits: an object, its skeleton and base container, and their merge, which any
 implementation must reproduce byte for byte (`TestV2SplitVectors`). `v2-trust.json` holds the
 safety-number, SAS (with one substituted vector per transcript field) and KyPost key vectors
-(`TestV2TrustVectors`).
+(`TestV2TrustVectors`). `v2-pins.json` holds a positive and a rejected delta for every pin
+namespace, a checkpoint with its state root, a candidate-set root and a pins AAD
+(`TestV2PinVectors`).
