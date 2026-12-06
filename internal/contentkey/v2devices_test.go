@@ -420,10 +420,15 @@ func TestV2DeviceReanchorDiscardsBranchAdditions(t *testing.T) {
 	re := makeDevice(t, devSpec{seq: 5, parents: p(r4, r3b), action: "re-anchor", cutoffs: []Cutoff{named}})
 	dc := VerifyDeviceChain(tOrg, tAccount, ids, []Record{r1, r2, r3, r4, r3b, re})
 	accepted(t, dc.Refused, re)
-	if cs, ended := dc.Endings["d3"]; !ended || len(cs) != 0 {
+	if cs, ended := dc.Endings["d3"]; !ended || len(cs) == 0 || len(cs[0]) != 0 {
 		t.Fatalf("branch-added d3: %v", cs)
 	}
-	if !slices.ContainsFunc(dc.Endings["d1"], func(c Cutoff) bool { return c.Head == named.Head }) {
+	if !slices.ContainsFunc(slices.Concat(dc.Endings["d1"]...), func(c Cutoff) bool { return c.Head == named.Head }) {
 		t.Fatal("d1, held at the dominator, lacks the re-anchor's cutoff")
+	}
+	// d2, revoked on a branch and dropped by the re-anchor, keeps both endings apart: the
+	// narrowest decides (no later ending widens an earlier one).
+	if n := len(dc.Endings["d2"]); n != 2 {
+		t.Fatalf("d2 has %d endings", n)
 	}
 }

@@ -45,7 +45,7 @@ func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, 
 		}
 		st := full
 		if cs, ended := rc.Endings[route]; ended {
-			st = g.standingAt(cs, chainID, n, ps, true)
+			st = g.standingUnder(cs, chainID, n, ps, true)
 		}
 		if found == "" || st < best {
 			best, found = st, route

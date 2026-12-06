@@ -306,10 +306,10 @@ type DeviceChain struct {
 	// revoked, so a record a device signed before its revocation still verifies (EE9(1)).
 	Known   map[string]Device
 	Revoked map[string]bool
-	// Endings holds, per ended device, the cutoffs of every accepted record that ended it (its
-	// revoke, or a re-anchor that dropped it): its kept part in every other chain (Chain core
-	// item 4).
-	Endings map[string][]Cutoff
+	// Endings holds, per ended device, the cutoff list of each accepted record that ended it
+	// (its revoke, or a re-anchor that dropped it), kept apart: its kept part in every other
+	// chain is what the narrowest list leaves (Chain core item 4).
+	Endings Endings
 }
 
 type devState map[string]Device
@@ -368,7 +368,7 @@ func VerifyDeviceChain(org, account string, ids []IdentityEpoch, recs []Record) 
 		}
 	}
 	dc := &DeviceChain{Account: account, Accepted: map[[32]byte]Record{}, Refused: refused, Known: map[string]Device{},
-		Revoked: map[string]bool{}, Endings: map[string][]Cutoff{}}
+		Revoked: map[string]bool{}, Endings: Endings{}}
 	for _, n := range g.order {
 		if !acc[n.h] {
 			continue
@@ -382,7 +382,7 @@ func VerifyDeviceChain(org, account string, ids []IdentityEpoch, recs []Record) 
 		case "revoke":
 			id := string(n.r.Field("device ID"))
 			dc.Revoked[id] = true
-			dc.Endings[id] = append(dc.Endings[id], cs...)
+			dc.Endings.add(id, cs)
 		case "re-anchor":
 			// A dropped device held at the dominator ends at the re-anchor's cutoffs; one only a
 			// fork branch added has no kept part anywhere (Chain core item 3).
@@ -396,9 +396,9 @@ func VerifyDeviceChain(org, account string, ids []IdentityEpoch, recs []Record) 
 						continue
 					}
 					if _, held := atD[id]; held {
-						dc.Endings[id] = append(dc.Endings[id], cs...)
-					} else if dc.Endings[id] == nil {
-						dc.Endings[id] = []Cutoff{}
+						dc.Endings.add(id, cs)
+					} else {
+						dc.Endings.add(id, nil)
 					}
 				}
 			}

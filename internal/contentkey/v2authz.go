@@ -37,16 +37,30 @@ func (d Directory) hasBundle(account string, h []byte) bool {
 	return ok
 }
 
-// Endings maps an authority route to the cutoffs of every effective record that ended it. Its
-// kept part in a chain is what lies at or before every head those cutoffs name there; a chain
-// none names keeps nothing (Chain core item 4).
-type Endings map[string][]Cutoff
+// Endings maps an authority route to the cutoff list of each effective record that ended it,
+// kept apart. Under one list the kept part in a chain is what lies at or before every head the
+// list names there, nothing when it names none; under several, a record stands only as far as
+// the narrowest list leaves it, so a later ending never widens an earlier one (Chain core
+// item 4).
+type Endings map[string][][]Cutoff
 
 func (e Endings) add(route string, cs []Cutoff) {
-	e[route] = append(e[route], cs...)
-	if e[route] == nil {
-		e[route] = []Cutoff{} // ended with no cutoff: keeps nothing anywhere
+	if cs == nil {
+		cs = []Cutoff{} // ended with no cutoff: keeps nothing anywhere
 	}
+	e[route] = append(e[route], cs)
+}
+
+// standingUnder judges n against every ending of a route: the worst standing any one leaves.
+func (g *graph) standingUnder(ends [][]Cutoff, chainID []byte, n *cnode, ps [][32]byte, authChain bool) standing {
+	st := full
+	if len(ends) == 0 {
+		st = narrow
+	}
+	for _, cs := range ends {
+		st = max(st, g.standingAt(cs, chainID, n, ps, authChain))
+	}
+	return st
 }
 
 // standing is how far a signing route still reaches at a record's position.
@@ -110,7 +124,7 @@ func (g *graph) deviceSigner(dir Directory, n *cnode, chainID []byte, ps [][32]b
 	}
 	st := full
 	if _, live := a.Devices.Devices[ref.Version]; !live {
-		st = g.standingAt(a.Devices.Endings[ref.Version], chainID, n, ps, authChain)
+		st = g.standingUnder(a.Devices.Endings[ref.Version], chainID, n, ps, authChain)
 	}
 	return ref.ID, st, nil
 }
@@ -726,7 +740,7 @@ func (o *OrgRoot) adminSigner(g *graph, dir Directory, n *cnode, chainID []byte,
 		}
 		st := full
 		if cs, ended := o.Endings[route]; ended {
-			st = g.standingAt(cs, chainID, n, ps, true)
+			st = g.standingUnder(cs, chainID, n, ps, true)
 		}
 		if found == "" || st < best {
 			best, found = st, route

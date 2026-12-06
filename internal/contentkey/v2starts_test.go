@@ -169,3 +169,31 @@ func TestV2AcceptedAncestorsIsLinear(t *testing.T) {
 		t.Fatalf("accepted ancestors %d", len(got))
 	}
 }
+
+// PR security review on #284, round 4 (P2): each ending keeps its own cutoffs, and a record
+// stands only as far as the narrowest leaves it. Bob's removal names no grant-chain head, so
+// he keeps nothing there; a later re-anchor that ends him again naming a grant head past his
+// post-removal grant must not widen that.
+func TestV2LaterEndingNeverWidens(t *testing.T) {
+	alice, bob, carol, dan, x := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1"), newPerson(t, "carol", "c1"),
+		newPerson(t, "dan", "d1"), newPerson(t, "x", "x1")
+	dir := directory(alice, bob, carol, dan, x)
+	r1 := makeRoster(t, x, "x1", rosterSpec{seq: 1, action: "add", member: alice})
+	r2 := makeRoster(t, alice, "a1", rosterSpec{seq: 2, parents: p(r1), action: "add", member: bob})
+	gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", group: "G", role: "manager", rh: r2.Hash()})
+	byBob := makeGrant(t, bob, "b1", grantSpec{seq: 2, parents: p(gr1), action: "grant", account: carol, role: "reader"})
+	rm := makeRoster(t, alice, "a1", rosterSpec{seq: 3, parents: p(r2), action: "remove", member: bob, cutoffs: []Cutoff{cutAt("group", "G", hashOf("g"))}})
+	side := makeRoster(t, alice, "a1", rosterSpec{seq: 3, parents: p(r2), action: "add", member: dan})
+	re := makeRoster(t, alice, "a1", rosterSpec{seq: 4, parents: p(rm, side), action: "re-anchor", state: []*person{alice},
+		cutoffs: []Cutoff{cutAt("grant", "C", byBob.Hash())}})
+	rc := VerifyRoster(tOrg, "G", dir, nil, []Record{r1, r2, rm, side, re})
+	accepted(t, rc.Refused, rm, side, re)
+	if n := len(rc.Endings[memberRoute("G", "bob", memberVal(bob.bh(), "no"))]); n != 2 {
+		t.Fatalf("bob's tuple has %d endings, want the removal's and the re-anchor's", n)
+	}
+	c := grants(Grants{Calendar: "C", Owner: "alice", Dir: dir, Rosters: map[string]*AuthChain{"G": rc}}, gr1, byBob)
+	accepted(t, c.Refused, byBob)
+	if st, _ := c.State(); !c.Narrowed[byBob.Hash()] || st[grantKey("account", "carol")] != "" {
+		t.Fatalf("bob's post-removal grant: narrowed %v, grants %v", c.Narrowed[byBob.Hash()], st)
+	}
+}

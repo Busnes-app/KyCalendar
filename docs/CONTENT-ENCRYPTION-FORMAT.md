@@ -295,7 +295,7 @@ live record by a revoked device first received after the revocation.
 (`VerifyGrants`) share one engine. Each authority a record relies on is a route (an admin, a
 member entry, a grant tuple, a personal owner); a record that ends one (a removal, revoke,
 replacement or lowering) carries cutoffs, and the route keeps only the part of every chain at or
-before each head those cutoffs name for it, nothing when none is named. A record signed through
+before each head those cutoffs name for it, nothing when none is named. A route ended more than once keeps each ending's cutoffs apart and stands only as far as the narrowest leaves it: a later ending never widens an earlier one. A record signed through
 an ended route outside its kept part is refused when one of its parents lies strictly before a
 named head, otherwise narrowed: on a roster or grant chain only its removals count (its additions
 are void and listed in `Void`), and on the org root it is refused. A device's revocation ends its

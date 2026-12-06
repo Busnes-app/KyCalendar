@@ -259,7 +259,7 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, cha
 	auth, _ := in.Authority.StateAt(st.named)
 	routeStanding := func(c *AuthChain, route string) standing {
 		if cs, ended := c.Endings[route]; ended {
-			return g.standingAt(cs, chainID, n, ps, false)
+			return g.standingUnder(cs, chainID, n, ps, false)
 		}
 		return full
 	}
