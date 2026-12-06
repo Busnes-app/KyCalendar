@@ -26,6 +26,7 @@ var savedKy = map[string]string{
 }
 
 func TestResolveEnvironmentWinsAndLocks(t *testing.T) {
+	t.Parallel()
 	st := sso.Resolve(config.SSOConfig{KySignOnIssuer: "https://id.example/", KySignOnSecret: "env-secret"}, savedKy)
 	want := sso.Settings{
 		Provider:    sso.Field{Value: sso.KindKyIdentity, Source: sso.SourceEnvironment},
@@ -41,6 +42,7 @@ func TestResolveEnvironmentWinsAndLocks(t *testing.T) {
 
 // P27: an environment that fixes kyidentity drops a saved row of another kind entirely.
 func TestResolveEnvironmentKyIdentityDropsForeignSavedRow(t *testing.T) {
+	t.Parallel()
 	st := sso.Resolve(config.SSOConfig{KySignOnIssuer: "https://id.example/", KySignOnSecret: "env-secret"}, savedOIDC)
 	want := sso.Settings{
 		Provider:    sso.Field{Value: sso.KindKyIdentity, Source: sso.SourceEnvironment},
@@ -60,6 +62,7 @@ func TestResolveEnvironmentKyIdentityDropsForeignSavedRow(t *testing.T) {
 // P42: without the environment issuer, the environment's client ID and secret are ignored: they
 // neither fix the provider nor reach an issuer an admin typed in.
 func TestResolveEnvClientCredentialsNeedTheEnvIssuer(t *testing.T) {
+	t.Parallel()
 	for _, env := range []config.SSOConfig{
 		{KySignOnClientID: "env-client", KySignOnSecret: "env-secret"},
 		{KySignOnClientID: "env-client"},
@@ -83,6 +86,7 @@ func TestResolveEnvClientCredentialsNeedTheEnvIssuer(t *testing.T) {
 }
 
 func TestIgnoredEnvNamesOnly(t *testing.T) {
+	t.Parallel()
 	got := sso.IgnoredEnv(config.SSOConfig{KySignOnClientID: "c", KySignOnSecret: "plain-env-secret"})
 	if strings.Join(got, ",") != "KY_KYSIGNON_CLIENT_ID,KY_KYSIGNON_SECRET" {
 		t.Fatalf("ignored %v", got)
@@ -94,6 +98,7 @@ func TestIgnoredEnvNamesOnly(t *testing.T) {
 
 // Env issuer must not receive the generic IdP's client credentials.
 func TestResolveEnvIssuerWithSavedOIDCCredentialsIsNotLive(t *testing.T) {
+	t.Parallel()
 	st := sso.Resolve(config.SSOConfig{KySignOnIssuer: "https://id.example"}, savedOIDC)
 	if st.ClientID != (sso.Field{Source: sso.SourceUnset}) || st.Secret != (sso.SecretField{Source: sso.SourceUnset}) || st.Live() {
 		t.Fatalf("kyidentity carries the generic credentials: %+v", st)
@@ -101,6 +106,7 @@ func TestResolveEnvIssuerWithSavedOIDCCredentialsIsNotLive(t *testing.T) {
 }
 
 func TestSecretNeverPrintedOrMarshalled(t *testing.T) {
+	t.Parallel()
 	st := sso.Resolve(config.SSOConfig{KySignOnIssuer: "https://id.example", KySignOnClientID: "c", KySignOnSecret: "plain-env-secret"}, nil)
 	if st.Secret.Value != "plain-env-secret" {
 		t.Fatalf("secret %q", st.Secret.Value)
@@ -123,6 +129,7 @@ func TestSecretNeverPrintedOrMarshalled(t *testing.T) {
 }
 
 func TestResolveEachEnvironmentFieldLocksOnlyItself(t *testing.T) {
+	t.Parallel()
 	envKy := sso.Field{Value: sso.KindKyIdentity, Source: sso.SourceEnvironment}
 	const issuer = "https://env.example"
 	cases := []struct {
@@ -161,6 +168,7 @@ func TestResolveEachEnvironmentFieldLocksOnlyItself(t *testing.T) {
 // P14: the webhook secret only authenticates the directory webhook. It must not turn a saved
 // generic provider into kyidentity, whose roles claim grants administrator.
 func TestResolveWebhookSecretAloneLeavesProvider(t *testing.T) {
+	t.Parallel()
 	st := sso.Resolve(config.SSOConfig{KySignOnHMACSecret: "h"}, savedOIDC)
 	if st.Provider != (sso.Field{Value: sso.KindOIDC, Source: sso.SourceSaved}) {
 		t.Fatalf("HMAC secret only: provider %+v, want saved oidc", st.Provider)
@@ -174,6 +182,7 @@ func TestResolveWebhookSecretAloneLeavesProvider(t *testing.T) {
 }
 
 func TestResolveSavedAndUnset(t *testing.T) {
+	t.Parallel()
 	st := sso.Resolve(config.SSOConfig{}, map[string]string{
 		sso.KeyProvider: sso.KindOIDC, sso.KeyIssuer: "https://saved.example", sso.KeyClientID: "c", sso.KeySecretSealed: "sealed-blob",
 		sso.KeySecretRegistration: sso.SecretRegistration(sso.KindOIDC, "https://saved.example", "c"),
@@ -197,6 +206,7 @@ func TestResolveSavedAndUnset(t *testing.T) {
 }
 
 func TestSealedSecretRoundTripAndLabel(t *testing.T) {
+	t.Parallel()
 	master := bytes.Repeat([]byte{7}, 32)
 	sealed, err := sso.SealSecret(master, "s3cret-value")
 	if err != nil {
@@ -223,6 +233,7 @@ func TestSealedSecretRoundTripAndLabel(t *testing.T) {
 }
 
 func TestSealedSecretTamperFails(t *testing.T) {
+	t.Parallel()
 	master := bytes.Repeat([]byte{7}, 32)
 	sealed, err := sso.SealSecret(master, "s3cret-value")
 	if err != nil {
@@ -245,6 +256,7 @@ func TestSealedSecretTamperFails(t *testing.T) {
 }
 
 func TestAccountProviders(t *testing.T) {
+	t.Parallel()
 	if got := sso.AccountProviders(sso.KindKyIdentity); strings.Join(got, ",") != "kysignon,scim" {
 		t.Errorf("kyidentity: %v", got)
 	}
@@ -260,6 +272,7 @@ func TestAccountProviders(t *testing.T) {
 // and client ID must equal its record, or it is unset and sign-in is not live. No record is a
 // mismatch. An environment secret is unaffected.
 func TestResolveSavedSecretNeedsItsRegistration(t *testing.T) {
+	t.Parallel()
 	with := func(m map[string]string, k, v string) map[string]string {
 		out := map[string]string{}
 		for key, val := range m {

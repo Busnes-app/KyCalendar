@@ -42,6 +42,7 @@ func davDo(srv *api.Server, method, path, user, pass string) *httptest.ResponseR
 }
 
 func TestDAVAuthChallenge(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := setupTestServer(t)
 	w := davDo(srv, "PROPFIND", "/dav/", "", "")
 	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
@@ -50,6 +51,7 @@ func TestDAVAuthChallenge(t *testing.T) {
 }
 
 func TestDAVAuthWrongPassword(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	if w := davDo(srv, "PROPFIND", "/dav/", "alice", token+"x"); w.Code != http.StatusUnauthorized {
@@ -62,6 +64,7 @@ func TestDAVAuthWrongPassword(t *testing.T) {
 }
 
 func TestDAVAuthInactiveUser(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	u, _ := st.Users().GetUserByUsername(context.Background(), "alice")
@@ -75,6 +78,7 @@ func TestDAVAuthInactiveUser(t *testing.T) {
 }
 
 func TestDAVAuthAdminRefused(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "root", "admin")
 	if w := davDo(srv, "PROPFIND", "/dav/", "root", token); w.Code != http.StatusForbidden {
@@ -83,6 +87,7 @@ func TestDAVAuthAdminRefused(t *testing.T) {
 }
 
 func TestDAVAuthLockout(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	for i := 0; i < 10; i++ {
@@ -131,6 +136,7 @@ func TestDAVAuthConcurrentValidRequestsAreNotLockedOut(t *testing.T) {
 // A key full of confirmed failures can never free up, so it is refused at once, with no wait
 // and no polling of the shared store (H7 review).
 func TestDAVAuthFullOfFailuresAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	for range 10 {
@@ -156,6 +162,7 @@ func davFrom(srv *api.Server, ip, user, pass string) int {
 
 // A stranger without any of alice's token IDs cannot lock her out (R28).
 func TestDAVAuthStrangerCannotLockOutUser(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	for i := 0; i < 100; i++ {
@@ -170,6 +177,7 @@ func TestDAVAuthStrangerCannotLockOutUser(t *testing.T) {
 
 // Wrong secrets for alice's real token ID count against alice from any IP.
 func TestDAVAuthWrongSecretCountsPerUser(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	for i := 0; i < 50; i++ {
@@ -183,6 +191,7 @@ func TestDAVAuthWrongSecretCountsPerUser(t *testing.T) {
 // Legacy usernames differing only in case resolve through the token's owner, not a LOWER()
 // lookup. CreateUser now refuses a case twin, so the twin is made through UpdateUser.
 func TestDAVAuthCaseVariantUsernames(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	upper := davUser(t, st, "Alice", "user")

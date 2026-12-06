@@ -14,6 +14,7 @@ import (
 // issuer's, disabled by an earlier change, so they stay unstamped (refused at login), as do other
 // kinds, local rows and every row of an instance with no binding (the first binding stamps those).
 func TestMigration11StampsTheBoundKind(t *testing.T) {
+	t.Parallel()
 	for bound, want := range map[string]map[string]string{
 		"kyidentity https://a.example": {"usr_k": "kyidentity https://a.example", "usr_s": "kyidentity https://a.example", "usr_x": "", "usr_o": "", "usr_l": ""},
 		"oidc https://a.example":       {"usr_k": "", "usr_s": "", "usr_x": "", "usr_o": "oidc https://a.example", "usr_l": ""},
@@ -72,6 +73,7 @@ func TestMigration11StampsTheBoundKind(t *testing.T) {
 
 // UpdateUser (SCIM replace and patch) never writes sso_issuer.
 func TestUpdateUserKeepsTheIssuer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, testdb.Config(t))
 	if err != nil {

@@ -46,6 +46,7 @@ func importInto(t *testing.T, srv *api.Server, cookie *http.Cookie, calID, query
 }
 
 func TestImportCSV(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie) // creates the default calendar
@@ -95,6 +96,7 @@ func TestImportCSV(t *testing.T) {
 // TestImportCSVZoneAndDateOrder reads the same wall time in two zones and an ambiguous date in
 // both orders: the zone moves the instant, date_order only decides what the file does not.
 func TestImportCSVZoneAndDateOrder(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -118,6 +120,7 @@ func TestImportCSVZoneAndDateOrder(t *testing.T) {
 // TestImportCSVHostileRows: control characters and out-of-range years skip their row; markup is
 // stored as the text it is, never interpreted.
 func TestImportCSVHostileRows(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -144,6 +147,7 @@ func TestImportCSVHostileRows(t *testing.T) {
 }
 
 func TestImportCSVRefusals(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -206,6 +210,7 @@ func TestImportCSVRefusals(t *testing.T) {
 }
 
 func TestImportCSVStopsAtTheQuota(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServer(t)
 	cfg.Calendar.MaxObjectsPerUser = 1
 	cookie := loginAs(t, srv, st, "ivy", "user")
@@ -221,6 +226,7 @@ func TestImportCSVStopsAtTheQuota(t *testing.T) {
 // TestImportCSVOutlastsTheWriteTimeout: a large import takes longer than the listener's
 // WriteTimeout, which is sized for JSON replies; the handler extends its own deadline.
 func TestImportCSVOutlastsTheWriteTimeout(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -256,6 +262,7 @@ func TestImportCSVOutlastsTheWriteTimeout(t *testing.T) {
 
 // TestImportCSVReportsTheFirstSkips: the response lists 100 skipped rows and counts them all.
 func TestImportCSVReportsTheFirstSkips(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -341,6 +348,7 @@ func waitEntered(t *testing.T, p pausedWrites) {
 // shutdown must wait for it before the store closes, or the rest of the rows and the audit row
 // are lost.
 func TestImportCSVIsTrackedForShutdown(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -375,6 +383,7 @@ func TestImportCSVIsTrackedForShutdown(t *testing.T) {
 // import in flight stops between rows, keeps what it wrote, says so and is audited. Importing
 // the file again finishes it without duplicates.
 func TestImportCSVStopsAtShutdown(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -409,6 +418,7 @@ func TestImportCSVStopsAtShutdown(t *testing.T) {
 // TestImportCSVOnePerUser: a second import from the same person while one is writing is refused
 // with a message the web app shows; other people still import, up to the server-wide cap.
 func TestImportCSVOnePerUser(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)

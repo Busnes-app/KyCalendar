@@ -35,6 +35,7 @@ func usage(t *testing.T, db *sql.DB) (counter, actual int64) {
 
 // The instance byte counter follows inserts, replacements (upserts), deletes and cascades.
 func TestCalendarUsageTracksEveryWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)
@@ -83,6 +84,7 @@ func TestCalendarUsageTracksEveryWrite(t *testing.T) {
 // into a view of org_usage with the same total and no per-row trigger (C1: no row every org's
 // writes lock).
 func TestMigration12BackfillsUsage(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)
@@ -113,7 +115,10 @@ func TestMigration12BackfillsUsage(t *testing.T) {
 	}
 	triggers := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'calendar_usage%'`
 	if cfg.Driver == "postgres" {
-		triggers = `SELECT COUNT(*) FROM pg_trigger WHERE tgname LIKE 'calendar_usage%'`
+		triggers = `SELECT COUNT(*) FROM pg_trigger t
+			JOIN pg_class c ON c.oid = t.tgrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema() AND t.tgname LIKE 'calendar_usage%'`
 	}
 	var n int
 	if err := db.QueryRowContext(ctx, triggers).Scan(&n); err != nil || n != 0 {

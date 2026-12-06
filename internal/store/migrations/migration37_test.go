@@ -40,6 +40,7 @@ func bind(driver, q string) string {
 // An install at version 36 upgrades with every row in the default org, its object bytes in
 // org_usage, and the mode recorded as single: single-tenant behaviour is unchanged.
 func TestMigration37MovesAnExistingInstallIntoTheDefaultOrg(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	db := rawOpen(t, cfg.Driver, cfg.DSN)
@@ -109,6 +110,7 @@ func TestMigration37MovesAnExistingInstallIntoTheDefaultOrg(t *testing.T) {
 // An install with org-owned rows but no users (a start that died before its first admin) still
 // upgrades: the default org exists for PostgreSQL's foreign key to find.
 func TestMigration37WithRowsButNoUsers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	db := rawOpen(t, cfg.Driver, cfg.DSN)
@@ -133,6 +135,7 @@ func TestMigration37WithRowsButNoUsers(t *testing.T) {
 // A fresh database gets the default org, its usage row and the mode from the store, not the
 // migration.
 func TestFreshDatabaseGetsTheDefaultOrg(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	db := rawOpen(t, cfg.Driver, cfg.DSN)

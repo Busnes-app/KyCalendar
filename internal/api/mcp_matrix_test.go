@@ -17,6 +17,7 @@ import (
 // administrator, a browser Origin, a deactivated owner) are TestMCPAuthentication and
 // TestMCPDeactivatedUserIsRefused. "" is success; anything else is the tool error expected.
 func TestMCPAuthorizationMatrix(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	ctx := context.Background()
 

@@ -31,8 +31,10 @@ Run the checks that apply to the files you changed, and the repository's
 full required checks before hand-off. Record the exact commands and their
 results in the pull request.
 
-Run the complete race suites with `GODEBUG=fips140=on` as well as ordinary mode,
-against SQLite and PostgreSQL. CI runs both within the existing Go jobs.
+Run the default race suites and full `GODEBUG=fips140=on` suites against SQLite
+and PostgreSQL. CI runs both within the existing Go jobs (default with `-race`,
+`GODEBUG=fips140=on` without duplicating `-race`, and PostgreSQL dynamically
+scoped to DB/S3-using packages).
 `python3 docs/check-strong-crypto-compose.py` checks the optional overlay with
 synthetic inputs; `docs/STRONG-CRYPTO.md` owns key/profile migration and limits.
 

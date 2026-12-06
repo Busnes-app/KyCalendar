@@ -12,6 +12,7 @@ import (
 // Reattach stamps an SSO account with the current binding and activates it, revoking every grant
 // so the person signs in fresh; role is untouched. Local accounts and revoked actors are refused.
 func TestReattachSSOUser(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	root := &store.User{ID: "usr_root", Username: "root", Role: "admin", Status: "active", SSOProvider: "local"}
@@ -75,6 +76,7 @@ func TestReattachSSOUser(t *testing.T) {
 // A row already bound to the target, as after a concurrent reattach the IdP then disabled, is
 // not this write's: nothing is activated, revoked or returned as changed.
 func TestReattachSkipsARowAlreadyBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	root := &store.User{ID: "usr_root", Username: "root", Role: "admin", Status: "active", SSOProvider: "local"}
@@ -99,6 +101,7 @@ func TestReattachSkipsARowAlreadyBound(t *testing.T) {
 }
 
 func TestEnableKyIdentityChecksActorBindingAndProvider(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	root := &store.User{ID: "usr_root", Username: "root", Role: "admin", Status: "active", SSOProvider: "local"}

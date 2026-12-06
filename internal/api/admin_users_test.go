@@ -9,6 +9,7 @@ import (
 )
 
 func TestAdminListUsersSearchesAndHidesSecrets(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	_ = loginAs(t, srv, st, "alice", "user")

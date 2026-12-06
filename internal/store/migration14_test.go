@@ -12,6 +12,7 @@ import (
 
 // Migration 14 gives app passwords a scope. Every existing one is a CalDAV device's.
 func TestMigration14ExistingAppPasswordsAreDAV(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)
@@ -49,6 +50,7 @@ func TestMigration14ExistingAppPasswordsAreDAV(t *testing.T) {
 }
 
 func TestAppPasswordScopesAndMCPEvents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, testdb.Config(t))
 	if err != nil {
@@ -107,6 +109,7 @@ func TestAppPasswordScopesAndMCPEvents(t *testing.T) {
 // Revoking a user's grants (role, status, password and sign-in changes all share it) takes
 // their agent tokens with them.
 func TestRevocationTakesAgentTokens(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, testdb.Config(t))
 	if err != nil {

@@ -31,6 +31,7 @@ func (s pausingStore) AppPasswords() store.AppPasswordStore { return s.ap }
 // A request authenticated under the previous provider must not mint a CalDAV credential after a
 // provider switch and reattach purged the account's grants: the person signs in fresh first.
 func TestAppPasswordCreatedAcrossAReattachIsRefused(t *testing.T) {
+	t.Parallel()
 	_, st, cfg := setupTestServer(t)
 	ctx := context.Background()
 	carol := &store.User{ID: "usr_carol", Username: "carol", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "s1", SSOIssuer: bindingA}
@@ -62,6 +63,7 @@ func TestAppPasswordCreatedAcrossAReattachIsRefused(t *testing.T) {
 // The cap is counted inside the insert's transaction: a password created while the request was
 // in flight counts.
 func TestAppPasswordCapCountsWritesInFlight(t *testing.T) {
+	t.Parallel()
 	_, st, cfg := setupTestServer(t)
 	ctx := context.Background()
 	ann := &store.User{ID: "usr_ann", Username: "ann", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "a1"}

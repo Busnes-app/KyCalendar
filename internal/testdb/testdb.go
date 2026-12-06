@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -45,6 +46,8 @@ func postgresConfig(t *testing.T, dsn string) config.DatabaseConfig {
 	if err != nil {
 		t.Fatalf("testdb: open postgres: %v", err)
 	}
+	admin.SetMaxOpenConns(1)
+	admin.SetMaxIdleConns(0)
 
 	schema := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := admin.ExecContext(context.Background(), "CREATE SCHEMA "+schema); err != nil {
@@ -63,9 +66,29 @@ func postgresConfig(t *testing.T, dsn string) config.DatabaseConfig {
 	}
 
 	return config.DatabaseConfig{
-		Driver: "postgres",
-		DSN:    dsn + sep + "search_path=" + schema,
+		Driver:       "postgres",
+		DSN:          dsn + sep + "search_path=" + schema,
+		MaxIdleConns: 1,
 	}
+}
+
+// pgCloneMu serializes CREATE DATABASE ... TEMPLATE calls against pgTemplate: PostgreSQL
+// refuses concurrent clones of the same template database with SQLSTATE 55006.
+var pgCloneMu sync.Mutex
+
+// pgTemplateCreated tracks whether pgTemplate was invoked in this test binary so DropTemplate
+// does not create a template database only to immediately drop it.
+var pgTemplateCreated atomic.Bool
+
+// Seeded returns Migrated(t) with SQLite already seeded at its path, ready for store.Open
+// without re-running migrations on either backend.
+func Seeded(t *testing.T) config.DatabaseConfig {
+	t.Helper()
+	cfg := Migrated(t)
+	if cfg.Driver == "sqlite" {
+		SeedSQLite(t, cfg.DSN)
+	}
+	return cfg
 }
 
 // Migrated is Config for a store opened at once. On PostgreSQL it is a database of its own,
@@ -87,10 +110,15 @@ func Migrated(t *testing.T) config.DatabaseConfig {
 	if err != nil {
 		t.Fatalf("testdb: open postgres: %v", err)
 	}
+	admin.SetMaxOpenConns(1)
+	admin.SetMaxIdleConns(0)
 	name := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	ctx := context.Background()
 	// WAL_LOG (the default since 15) copies block by block; FILE_COPY would checkpoint per test.
-	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name+" TEMPLATE "+tmpl+" STRATEGY WAL_LOG"); err != nil {
+	pgCloneMu.Lock()
+	_, err = admin.ExecContext(ctx, "CREATE DATABASE "+name+" TEMPLATE "+tmpl+" STRATEGY WAL_LOG")
+	pgCloneMu.Unlock()
+	if err != nil {
 		_ = admin.Close()
 		t.Fatalf("testdb: clone %s: %v", tmpl, err)
 	}
@@ -111,11 +139,12 @@ func Migrated(t *testing.T) config.DatabaseConfig {
 	if _, err := db.ExecContext(ctx, `UPDATE calendar_meta SET value = substr(md5(random()::text), 1, 16) WHERE key = 'sync_epoch'`); err != nil {
 		t.Fatalf("testdb: clone %s: %v", name, err)
 	}
-	return config.DatabaseConfig{Driver: "postgres", DSN: clone}
+	return config.DatabaseConfig{Driver: "postgres", DSN: clone, MaxIdleConns: 1}
 }
 
 // pgTemplate is the name of a database every migration ran on, made once per test process.
 var pgTemplate = sync.OnceValues(func() (string, error) {
+	pgTemplateCreated.Store(true)
 	dsn := os.Getenv("KY_TEST_POSTGRES_DSN")
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -150,6 +179,9 @@ var pgTemplate = sync.OnceValues(func() (string, error) {
 // DropTemplate drops Migrated's template, if this process made one. Call it from TestMain after
 // m.Run; a run killed before then leaves a kycal_tmpl_* database behind.
 func DropTemplate() {
+	if !pgTemplateCreated.Load() {
+		return
+	}
 	dsn := os.Getenv("KY_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		return
@@ -232,7 +264,7 @@ func SeedSQLite(t testing.TB, dsn string) {
 	if err != nil {
 		t.Fatalf("testdb: seed %s: %v", path, err)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}

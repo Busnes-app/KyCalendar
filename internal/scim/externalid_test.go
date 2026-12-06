@@ -36,6 +36,7 @@ func listIDs(t *testing.T, h http.Handler, token, path, filter string) (int, []s
 // KyIdentity finds the account it provisions by `externalId eq` (its user ID, the KySignOn sub):
 // exact and case-sensitive, never a local row, never a row of another sign-in binding.
 func TestSCIMUsersFilterByExternalID(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	const bound = "kyidentity https://id.example"
@@ -72,6 +73,7 @@ func TestSCIMUsersFilterByExternalID(t *testing.T) {
 
 // KyIdentity finds a group the same way; only SCIM groups are visible.
 func TestSCIMGroupsFilterByExternalID(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	w := scimDo(t, h, token, "POST", "/scim/v2/Groups", map[string]any{"schemas": []string{schema.GroupSchema}, "displayName": "Crew", "externalId": "kgrp-1"})

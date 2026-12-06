@@ -12,6 +12,7 @@ import (
 // Migration 10 gives groups an owner. Before it SCIM was the only group writer, so every
 // existing row becomes SCIM's; rows written afterwards default to local.
 func TestMigration10BackfillsGroupSource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

@@ -134,6 +134,7 @@ func addAlarm(cal *ical.Calendar) {
 // locations and links, the owner's own saves, and the folds unlocked reads make) never leave
 // stored sizes that differ from a recomputation, or a plain_size below the merged object.
 func TestStoredSizesAlwaysDerive(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	for seed := range uint64(4) {
 		r := rand.New(rand.NewPCG(seed, 2026))
@@ -229,6 +230,7 @@ func sizesOf(t *testing.T, f contentFixture, name string) sizesRow {
 // changes are counted conservatively, never below the merged object; and the next unlocked read,
 // though the row has one base and nothing to fold, records its sizes (E4).
 func TestUpgradedSealedRowBoundsKeptContent(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_up", true)
 	note := strings.Repeat("a", 600<<10)
@@ -274,6 +276,7 @@ func TestUpgradedSealedRowBoundsKeptContent(t *testing.T) {
 // alarm_bytes, though the sealed base still holds it, so a later update that keeps the copy's
 // (now no) alarms is not refused for them (E4).
 func TestCancelledCopyDropsItsAlarmsFromTheSize(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_cx", true)
 	note := strings.Repeat("a", 600<<10)
@@ -300,6 +303,7 @@ func TestCancelledCopyDropsItsAlarmsFromTheSize(t *testing.T) {
 // length but not beside the re-folded alarm is refused, before and after the read that records
 // the row's sizes, and the bound never counts less than the merged object.
 func TestUnrecordedBoundCoversRefolding(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_rf", true)
 	note := strings.Repeat("a", 700<<10)

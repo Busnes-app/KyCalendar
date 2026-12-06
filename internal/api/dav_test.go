@@ -50,6 +50,7 @@ func readAll(r *http.Response) string {
 }
 
 func TestCalDAVRoundTrip(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -96,6 +97,7 @@ func TestCalDAVRoundTrip(t *testing.T) {
 }
 
 func TestCalDAVSyncCollection(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -137,6 +139,7 @@ func between(s, a, b string) string {
 }
 
 func TestCalDAVSyncBadToken(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -153,6 +156,7 @@ func TestCalDAVSyncBadToken(t *testing.T) {
 // A token issued after the backup must not be believed once writes on the restored data push
 // seq past it: the new epoch is what refuses it.
 func TestCalDAVTokenFromBeforeRestoreRefused(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	old := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -211,6 +215,7 @@ func TestCalDAVTokenFromBeforeRestoreRefused(t *testing.T) {
 }
 
 func TestCalDAVStaleETag(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -229,6 +234,7 @@ func TestCalDAVStaleETag(t *testing.T) {
 }
 
 func TestCalDAVOtherUsersPathForbidden(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := davUser(t, st, "alice", "user")
 	davUser(t, st, "bob", "user")
@@ -243,6 +249,7 @@ func TestCalDAVOtherUsersPathForbidden(t *testing.T) {
 }
 
 func TestCalDAVRejectsBadData(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -266,6 +273,7 @@ func TestCalDAVRejectsBadData(t *testing.T) {
 }
 
 func TestCalDAVUnknownTZIDQueryable(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -287,6 +295,7 @@ func TestCalDAVUnknownTZIDQueryable(t *testing.T) {
 }
 
 func TestCalDAVMkcalendarAndProppatch(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -306,6 +315,7 @@ func TestCalDAVMkcalendarAndProppatch(t *testing.T) {
 }
 
 func TestDAVWellKnownAndOptions(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -330,6 +340,7 @@ func TestDAVWellKnownAndOptions(t *testing.T) {
 
 // Unbounded recurrences skip caldav.Match: its expander can disagree with the indexer and drop them.
 func TestCalDAVUnboundedRecurrenceQueryable(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -357,6 +368,7 @@ func TestCalDAVUnboundedRecurrenceQueryable(t *testing.T) {
 // Bounded recurring objects skip caldav.Match in ranged queries too (R29): expanding a large
 // series costs CPU on every query. The range sits between occurrences, so only the no-Match path returns it.
 func TestCalDAVBoundedRecurrenceSkipsMatch(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -383,6 +395,7 @@ func TestCalDAVBoundedRecurrenceSkipsMatch(t *testing.T) {
 }
 
 func TestCalDAVIfMatch(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -454,6 +467,7 @@ func TestCalDAVByteQuota(t *testing.T) {
 }
 
 func TestCalDAVTextMatchFiltersUnbounded(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -476,6 +490,7 @@ func TestCalDAVTextMatchFiltersUnbounded(t *testing.T) {
 }
 
 func TestCalDAVObjectNames(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -502,6 +517,7 @@ func TestCalDAVObjectNames(t *testing.T) {
 
 // Bare-host discovery: DAV methods on / redirect to the well-known URL instead of serving the SPA.
 func TestCalDAVBareHostDiscovery(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	for _, m := range []string{"PROPFIND", "REPORT", "OPTIONS"} {
@@ -525,6 +541,7 @@ func TestCalDAVBareHostDiscovery(t *testing.T) {
 
 // Encoded slashes and dot segments never carry alice's request into bob's home.
 func TestCalDAVEncodedTraversal(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := davUser(t, st, "alice", "user")
 	bob := davUser(t, st, "bob", "user")
@@ -569,6 +586,7 @@ func TestCalDAVEncodedTraversal(t *testing.T) {
 
 // Calendar colour, name and description are bounded at the DAV boundary.
 func TestCalDAVCalendarPropsValidated(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)

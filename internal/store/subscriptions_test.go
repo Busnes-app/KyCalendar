@@ -33,6 +33,7 @@ func names(t *testing.T, cs store.CalendarStore, calID string) map[string]string
 }
 
 func TestReplaceSubscriptionObjectsDiff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, _ := calStore(t)
 	c := subscribed(t, cs, "cal_sub")
@@ -85,6 +86,7 @@ func TestReplaceSubscriptionObjectsDiff(t *testing.T) {
 }
 
 func TestSubscribedCalendarRefusesEventWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, plain := calStore(t)
 	c := subscribed(t, cs, "cal_sub")
@@ -118,6 +120,7 @@ func TestSubscribedCalendarRefusesEventWrites(t *testing.T) {
 }
 
 func TestSubscriptionLimitsAndQuota(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, _ := calStore(t) // usr_a already owns one calendar
 	sub := func(id string, maxCals, maxSubs int) error {
@@ -159,6 +162,7 @@ func TestSubscriptionLimitsAndQuota(t *testing.T) {
 }
 
 func TestSubscriptionCheckAndCascade(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, _ := calStore(t)
 	c := subscribed(t, cs, "cal_sub")

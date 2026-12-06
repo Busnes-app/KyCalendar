@@ -58,6 +58,7 @@ func storedMembers(t *testing.T, st store.Store, id string) []string {
 // RFC 7644 3.5.2: add appends to a multi-valued attribute, remove with a value filter removes
 // that value, remove without one empties it, replace replaces it.
 func TestSCIMGroupPatchMemberOperations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		start []string
@@ -99,6 +100,7 @@ func TestSCIMGroupPatchMemberOperations(t *testing.T) {
 }
 
 func TestSCIMGroupPatchNameAndExternalID(t *testing.T) {
+	t.Parallel()
 	h, st, token, id := groupWith(t, "usr_a")
 	w := scimDo(t, h, token, "PATCH", "/scim/v2/Groups/"+id, patchOps(
 		map[string]any{"op": "replace", "path": "displayName", "value": "Renamed"},
@@ -116,6 +118,7 @@ func TestSCIMGroupPatchNameAndExternalID(t *testing.T) {
 // A local or unknown member anywhere in the PATCH refuses the whole request before any write,
 // and a local membership the group already holds survives every member operation.
 func TestSCIMGroupPatchRefusesLocalMembersAndKeepsThem(t *testing.T) {
+	t.Parallel()
 	h, st, token, id := groupWith(t, "usr_a")
 	if err := st.Org(store.DefaultOrg).AddGroupMember(context.Background(), id, "usr_local"); err != nil {
 		t.Fatal(err)
@@ -153,6 +156,7 @@ func TestSCIMGroupPatchRefusesLocalMembersAndKeepsThem(t *testing.T) {
 
 // A member filter other than `value eq "<id>"` is refused rather than silently ignored.
 func TestSCIMGroupPatchRefusesOtherMemberFilters(t *testing.T) {
+	t.Parallel()
 	h, st, token, id := groupWith(t, "usr_a", "usr_b")
 	for _, path := range []string{`members[value ne "usr_a"]`, `members[display eq "x"]`, `members[value eq "usr_a" or value eq "usr_b"]`} {
 		if w := scimDo(t, h, token, "PATCH", "/scim/v2/Groups/"+id, patchOps(map[string]any{"op": "remove", "path": path})); w.Code != http.StatusBadRequest {

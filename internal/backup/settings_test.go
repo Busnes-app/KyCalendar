@@ -14,6 +14,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/backup"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 // sqliteInstance is a fresh SQLite store in a temp data dir, the way every backup adapter
@@ -27,6 +28,7 @@ func sqliteInstance(t *testing.T) (*config.Config, store.Store) {
 	cfg.Database.Driver = "sqlite"
 	cfg.Database.DataDir = dir
 	cfg.Database.DSN = filepath.Join(dir, "kycalendar.db") + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"
+	testdb.SeedSQLite(t, cfg.Database.DSN)
 	cfg.Security.EncryptionKey = bytes.Repeat([]byte{1}, 32)
 	st, err := store.Open(context.Background(), cfg.Database)
 	if err != nil {
@@ -37,6 +39,7 @@ func sqliteInstance(t *testing.T) (*config.Config, store.Store) {
 }
 
 func TestSettingsAdapterMapsNotFound(t *testing.T) {
+	t.Parallel()
 	_, st := sqliteInstance(t)
 	s := backup.Settings(context.Background(), st.Settings())
 	if _, err := s.Get("nope"); !errors.Is(err, recoveryclient.ErrNotFound) {
@@ -55,6 +58,7 @@ func TestSettingsAdapterMapsNotFound(t *testing.T) {
 }
 
 func TestSealerRoundTripUnderDeploymentKey(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{}
 	cfg.Security.EncryptionKey = bytes.Repeat([]byte{1}, 32)
 	s, err := backup.NewSealer(cfg)
@@ -71,6 +75,7 @@ func TestSealerRoundTripUnderDeploymentKey(t *testing.T) {
 // Fixture generated with v0.5.0 StoreRecoveryKey/StorePairing, a synthetic token,
 // and a deployment key of 32 bytes of 0x01. No recovery private key is retained.
 func TestV050PairingLoadsUnchanged(t *testing.T) {
+	t.Parallel()
 	cfg, st := sqliteInstance(t)
 	raw, err := os.ReadFile("testdata/pairing-v050.json")
 	if err != nil {

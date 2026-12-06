@@ -11,6 +11,7 @@ import (
 // Names are unique ignoring case across both owners: SCIM cannot create "team" beside a local
 // "Team", and a rename cannot produce a case twin either.
 func TestGroupNamesAreUniqueIgnoringCase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	if err := st.Groups().CreateGroup(ctx, &store.Group{ID: "grp_a", DisplayName: "Team"}); err != nil {

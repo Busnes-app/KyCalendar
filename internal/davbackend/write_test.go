@@ -28,8 +28,9 @@ func decode(t *testing.T, s string) *ical.Calendar {
 }
 
 func TestWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +71,9 @@ func TestWrite(t *testing.T) {
 }
 
 func TestWriteRefusesAnOverlargeObject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,8 +88,9 @@ func TestWriteRefusesAnOverlargeObject(t *testing.T) {
 // A calendar takes only the components in its set: a task list refuses events and an events
 // calendar refuses tasks; a calendar holding both takes either.
 func TestWriteEnforcesComponentSet(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}

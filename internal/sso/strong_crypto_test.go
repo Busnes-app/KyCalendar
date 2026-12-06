@@ -26,6 +26,7 @@ import (
 )
 
 func TestDirectoryWebhookKeyFloorBeforeMutation(t *testing.T) {
+	t.Parallel()
 	st, err := boundStore(t)
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +47,7 @@ func TestDirectoryWebhookKeyFloorBeforeMutation(t *testing.T) {
 }
 
 func TestOIDCStrongModeRequiresDirectHTTPS(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"issuer", "authorization_endpoint", "token_endpoint", "jwks_uri", "redirect"} {
 		t.Run(field, func(t *testing.T) {
 			var issuer string
@@ -86,6 +88,7 @@ func TestOIDCStrongModeRequiresDirectHTTPS(t *testing.T) {
 // The product client instead trusts its CA: failure therefore proves client
 // enforcement of the entire verified chain, including an explicit trust anchor.
 func TestGuardedTLSChecksTrustedRootKeyFloor(t *testing.T) {
+	t.Parallel()
 	for _, bits := range []int{1024, 2047, 2048} {
 		t.Run(fmt.Sprint(bits), func(t *testing.T) {
 			rootKey, err := rsa.GenerateKey(rand.Reader, bits)

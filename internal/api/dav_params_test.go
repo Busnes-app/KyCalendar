@@ -10,6 +10,7 @@ import (
 // go-ical decodes a parameter value a byte at a time: one 256 KiB value costs seconds of CPU.
 // A PUT carrying one is refused before decoding, with the fork's own valid-calendar-data answer.
 func TestCalDAVPutRefusesLongParameterQuickly(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)

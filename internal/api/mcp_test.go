@@ -187,6 +187,7 @@ func createArgs(cal, title string) map[string]any {
 }
 
 func TestMCPAuthentication(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, read := seedToken(t, w.st, "usr_alice", store.ScopeMCPRead)
 	_, dav := seedToken(t, w.st, "usr_alice", store.ScopeDAV)
@@ -235,6 +236,7 @@ func TestMCPAuthentication(t *testing.T) {
 }
 
 func TestMCPDeactivatedUserIsRefused(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)
 	u, err := w.st.Users().GetUserByID(context.Background(), "usr_alice")
@@ -251,6 +253,7 @@ func TestMCPDeactivatedUserIsRefused(t *testing.T) {
 }
 
 func TestMCPEndToEnd(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteOwn)
 	cs := agent(t, w.srv, tok)
@@ -323,6 +326,7 @@ func TestMCPEndToEnd(t *testing.T) {
 // with other events, all-day events first on their day and equal starts by UID; the web list
 // keeps the same order.
 func TestEventsListInChronologicalOrder(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)
 	cs := agent(t, w.srv, tok)
@@ -394,6 +398,7 @@ func TestEventsListInChronologicalOrder(t *testing.T) {
 }
 
 func TestMCPReadOnlyToken(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPRead)
 	cs := agent(t, w.srv, tok)
@@ -425,6 +430,7 @@ func webEvent(t *testing.T, w *mcpWorld, title string) string {
 }
 
 func TestMCPWriteOwnOnlyChangesItsOwnEvents(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	id, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteOwn)
 	_, other := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)
@@ -492,6 +498,7 @@ func addSession(req *http.Request, cookie *http.Cookie) {
 }
 
 func TestMCPNeverReachesGroupCalendars(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)
 	cs := agent(t, w.srv, tok)
@@ -518,6 +525,7 @@ func TestMCPNeverReachesGroupCalendars(t *testing.T) {
 
 // A title-only change keeps the rule and every one-off change of a series.
 func TestMCPTextEditKeepsTheSeries(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteOwn)
 	cs := agent(t, w.srv, tok)
@@ -576,6 +584,7 @@ func TestMCPTextEditKeepsTheSeries(t *testing.T) {
 }
 
 func TestMCPTruncatesLongDescriptions(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteOwn)
 	cs := agent(t, w.srv, tok)
@@ -592,6 +601,7 @@ func TestMCPTruncatesLongDescriptions(t *testing.T) {
 }
 
 func TestMCPIdleTokensAreRevoked(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	ctx := context.Background()
 	apps := w.st.AppPasswords()
@@ -655,6 +665,7 @@ func TestMCPIdleTokensAreRevoked(t *testing.T) {
 }
 
 func TestAppPasswordScopes(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	for name, body := range map[string]map[string]string{
 		"no scope":      {"label": "x"},
@@ -715,6 +726,7 @@ func TestAppPasswordScopes(t *testing.T) {
 }
 
 func TestAgentSkill(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	rec := httptest.NewRecorder()
 	w.srv.ServeHTTP(rec, httptest.NewRequest("GET", "/agent/skills/kycalendar/SKILL.md", nil))

@@ -128,7 +128,7 @@ func TestUpdateProfileIsLocalOnly(t *testing.T) {
 // A session issued while a role change runs must not survive it. The raw transaction holds the
 // user row the way withPassword does, so SetRole is caught mid-flight on Postgres.
 func TestRoleChangeRevokesASessionIssuedDuringIt(t *testing.T) {
-	cfg := testdb.Config(t)
+	cfg := testdb.Seeded(t)
 	if cfg.Driver != "postgres" {
 		t.Skip("postgres only: SQLite's single connection serialises the two")
 	}

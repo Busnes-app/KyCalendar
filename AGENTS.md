@@ -279,7 +279,7 @@ Inherited from the scaffold; these rules apply to the server code.
 CI (`.github/workflows/ci.yml`) runs on every push and every non-draft pull request (drafts skip until marked ready):
 - `make lint` equivalent: gofmt, `go vet`, `go mod tidy`/`verify`
 - The release binary is repeatable: two `git archive` builds with the Dockerfile's flags (`-trimpath`) in different directories must be byte-identical
-- `go test -race -timeout 20m` with coverage on SQLite, the vendored `third_party/go-webdav` tests, and the same suite against PostgreSQL 18 (`internal/api` alone runs close to Go's default 10 minutes under race and FIPS on CI runners)
+- `go test -race -timeout 20m` with coverage on SQLite, the vendored `third_party/go-webdav` tests, and PostgreSQL 18 + disposable versioned S3 (`postgres` job, dynamically scoped to packages whose tests depend on `internal/testdb` or `KY_TEST_POSTGRES_DSN`/`KY_TEST_S3_*`). Both backends also run full `GODEBUG=fips140=on` suites without duplicating `-race` (`sqlite-fips` in parallel for SQLite; a second step in `postgres` for PostgreSQL).
 - Frontend vitest suite, then typecheck/build plus a check that committed `web/dist` and `web/hosted/dist` match source (embedded in the public and `kyhosted` binary)
 - `govulncheck` (pinned version in `ci.yml`, bumped by hand) and `npm audit --audit-level=high`
 - The authorization matrix (`internal/api/authz_matrix_test.go`) runs inside `go test` and fails when a registered route has no row.
@@ -296,8 +296,8 @@ coordination and copy tests in `internal/store`, and `cmd/server`'s real-binary 
 (`TestReplicaProcessesSurviveFreezeAndStop`, `TestConcurrentFirstStart`) through an in-test
 freezable relay (`internal/testdb.Relay`). Every throwaway process sets `PUSH_RELAY_URL=` and
 `APNS_RELAY_URL=` to empty strings.
-Repeat the full race suite with `GODEBUG=fips140=on` against both backends.
-CI runs them as parallel legs (`sqlite-fips`, `postgres-tests` fips) gated by the required Go checks. The synthetic checker
+Repeat the full suite with `GODEBUG=fips140=on` (without `-race`, since default legs already run `-race`) against both backends.
+CI runs them as `sqlite-fips` and the strong-key step in `postgres`, gated by the required Go checks. The synthetic checker
 `python3 docs/check-strong-crypto-compose.py` proves the optional overlay changes
 only the process setting across base/build/LAN-DNS/static-IP combinations.
 

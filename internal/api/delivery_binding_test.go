@@ -9,6 +9,7 @@ import (
 )
 
 func TestDeliveryBindingReorderAndOrdinarySequence(t *testing.T) {
+	t.Parallel()
 	w, _ := cancellationWorld(t, 12000, 50000)
 	master := meeting("binding-series", "alice", "SEQUENCE:0", "RRULE:FREQ=DAILY;COUNT=3", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com")
 	var overrides strings.Builder
@@ -79,6 +80,7 @@ func TestDeliveryBindingReorderAndOrdinarySequence(t *testing.T) {
 }
 
 func TestDeliveryBindingDuplicateIdentityReorderPaysWriter(t *testing.T) {
+	t.Parallel()
 	for _, full := range []bool{true, false} {
 		name := "writer_with_room"
 		if full {

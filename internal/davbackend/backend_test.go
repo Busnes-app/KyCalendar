@@ -15,8 +15,9 @@ import (
 // A calendar recreated at the same path restarts its sequence; the old token must not read as a
 // valid point in the new one, or the client gets a partial delta and never sees the rest.
 func TestSyncTokenOfARecreatedCalendarIsInvalid(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,8 +57,9 @@ func TestSyncTokenOfARecreatedCalendarIsInvalid(t *testing.T) {
 // A recurring object is returned on index overlap alone, never expanded by caldav.Match, however
 // its RRULE is spelled. The range falls between two weekly occurrences, so Match would drop it.
 func TestRangedQuerySkipsMatchForAnyRuleSpelling(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 // A fenced sid's session is refused and leaves no row; EndSSOSession ends only its own sid, and
 // EndSSOSubject only its subject's sessions verified before its cutoff, which it then fences.
 func TestSSOSessionFence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	u := &store.User{ID: "usr_f", Username: "f", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "f", SSOIssuer: "idp"}
@@ -78,8 +79,9 @@ func TestSSOSessionFence(t *testing.T) {
 
 // Migration 19 adds the subject fence to a database already at 18.
 func TestMigration19AddsTheSubjectFence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	cfg := testdb.Config(t)
+	cfg := testdb.Seeded(t)
 	st, err := store.Open(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -111,8 +113,9 @@ func TestMigration19AddsTheSubjectFence(t *testing.T) {
 // migration 20 drops those SSO sessions and SSO accounts' MFA challenges, keeps local ones and
 // SSO sessions issued with a sid, and runs once only.
 func TestMigration20DropsUnreachableSSOSessions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	cfg := testdb.Config(t)
+	cfg := testdb.Seeded(t)
 	local := &store.User{ID: "usr_local", Username: "local", Role: "user", Status: "active", SSOProvider: "local"}
 	sso := &store.User{ID: "usr_sso", Username: "sso", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "s", SSOIssuer: "idp"}
 	st, err := store.Open(ctx, cfg)

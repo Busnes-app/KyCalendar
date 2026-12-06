@@ -12,6 +12,7 @@ import (
 
 // Migration 16 adds component sets. Every existing calendar and object is VEVENT.
 func TestMigration16ExistingCalendarsHoldEvents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

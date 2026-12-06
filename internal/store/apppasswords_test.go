@@ -13,7 +13,7 @@ import (
 
 func TestAppPasswords(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestAppPasswordIssuanceRechecksTheSession(t *testing.T) {
 // On Postgres, issuance waits for a purge holding the user row (row first, as ReattachSSOUser
 // does), then sees the session gone and stores nothing.
 func TestAppPasswordIssuanceWaitsForThePurge(t *testing.T) {
-	cfg := testdb.Config(t)
+	cfg := testdb.Seeded(t)
 	if cfg.Driver != "postgres" {
 		t.Skip("postgres only: SQLite's single connection serialises the two")
 	}

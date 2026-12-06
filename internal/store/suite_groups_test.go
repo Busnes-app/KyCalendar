@@ -19,7 +19,7 @@ var suiteScope = store.SCIMScope{Issuer: suiteBinding, Providers: []string{"kysi
 func suiteWorld(t *testing.T) store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +96,7 @@ func groupCalendarCount(t *testing.T, st store.Store) int {
 }
 
 func TestSuiteGroupLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := suiteWorld(t)
 	// Create: admin, disabled, other-issuer, local and unknown subjects are never members.
@@ -175,6 +176,7 @@ func TestSuiteGroupLifecycle(t *testing.T) {
 }
 
 func TestSuiteGroupArchivedWithoutCalendarDoesNothing(t *testing.T) {
+	t.Parallel()
 	st := suiteWorld(t)
 	if ch := reconcile(t, st, store.SuiteGroup{ID: "kg9", Name: "Never on"}); ch.Changed() {
 		t.Fatalf("wrote %+v", ch)
@@ -187,6 +189,7 @@ func TestSuiteGroupArchivedWithoutCalendarDoesNothing(t *testing.T) {
 // A state no single reconcile leaves (each runs in one transaction), such as members written
 // beside the reconcile or an administrator's edits, heals without duplicates.
 func TestSuiteGroupHealsDrift(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := suiteWorld(t)
 	want := store.SuiteGroup{ID: "kg1", Name: "Ops", Active: true, Subjects: []string{"sub-ann"}}
@@ -244,6 +247,7 @@ func TestSuiteGroupHealsDrift(t *testing.T) {
 
 // The suite group's local group is not an administrator's to edit, and SCIM never sees it.
 func TestSuiteGroupIsNotLocal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := suiteWorld(t)
 	reconcile(t, st, store.SuiteGroup{ID: "kg1", Name: "Ops", Active: true})
@@ -260,6 +264,7 @@ func TestSuiteGroupIsNotLocal(t *testing.T) {
 // An administrator deletes the calendar, then KyIdentity archives the group: the local group,
 // which may hold grants on other calendars, still loses every member.
 func TestSuiteGroupArchivedAfterCalendarDeletedEmptiesMembers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := suiteWorld(t)
 	reconcile(t, st, store.SuiteGroup{ID: "kg5", Name: "Ops", Active: true, Subjects: []string{"sub-ann", "sub-bob"}})

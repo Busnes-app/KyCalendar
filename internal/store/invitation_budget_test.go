@@ -13,8 +13,9 @@ import (
 )
 
 func TestFailedSaveDoesNotSpendInvitationByteBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	cfg := testdb.Config(t)
+	cfg := testdb.Seeded(t)
 	st, err := store.Open(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +72,11 @@ func TestFailedSaveDoesNotSpendInvitationByteBudget(t *testing.T) {
 
 // A rejection must happen before copying a potentially enormous recipient batch into SQL/WAL.
 func TestOutboxChecksQuotaBeforeWritingBodies(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"owner", "instance", "hourly"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
-			cfg := testdb.Config(t)
+			cfg := testdb.Seeded(t)
 			st, err := store.Open(ctx, cfg)
 			if err != nil {
 				t.Fatal(err)

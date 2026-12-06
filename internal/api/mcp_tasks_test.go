@@ -21,6 +21,7 @@ type mcpTask struct {
 }
 
 func TestMCPTaskTools(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	ctx := context.Background()
 	list := &store.Calendar{ID: "cal_alice_tasks", OwnerKind: "user", OwnerID: "usr_alice", Slug: "tasks", Name: "Tasks", Components: []string{"VTODO"}}

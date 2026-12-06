@@ -52,6 +52,7 @@ func seedCustomerMembers(t *testing.T, st store.Store, issuer string) (*http.Coo
 }
 
 func TestCustomerTaskSearchAcrossOrgs(t *testing.T) {
+	t.Parallel()
 	srv, _, alice, bob := customerMembers(t)
 	aliceList, bobList := taskList(t, srv, alice), taskList(t, srv, bob)
 	a := createTask(t, srv, alice, aliceList, map[string]any{"title": "quarterly inventory"})
@@ -73,6 +74,7 @@ func TestCustomerTaskSearchAcrossOrgs(t *testing.T) {
 }
 
 func TestCustomerDAVAcrossOrgs(t *testing.T) {
+	t.Parallel()
 	srv, st, _, _ := customerMembers(t)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
@@ -126,6 +128,7 @@ func TestCustomerDAVAcrossOrgs(t *testing.T) {
 }
 
 func TestCustomerSuiteGroupCalendarAcrossOrgs(t *testing.T) {
+	t.Parallel()
 	srv, st, alice, bob := customerMembers(t)
 	scope := store.SCIMScope{Issuer: customerIssuer, Providers: []string{"kysignon"}}
 	ch, err := st.Org("org-b").ReconcileSuiteGroup(t.Context(), scope, store.SuiteGroup{
@@ -160,6 +163,7 @@ func TestCustomerSuiteGroupCalendarAcrossOrgs(t *testing.T) {
 }
 
 func TestCustomerMemberCannotAdministerAnotherOrg(t *testing.T) {
+	t.Parallel()
 	srv, st, alice, _ := customerMembers(t)
 	bob := func() *store.User {
 		t.Helper()
@@ -195,6 +199,7 @@ func TestCustomerMemberCannotAdministerAnotherOrg(t *testing.T) {
 // Sharing is by group grant. Start with a real grant so both changing its role
 // and removing it would be visible to the calendar's owner.
 func TestCustomerSharingAcrossOrgs(t *testing.T) {
+	t.Parallel()
 	srv, st, alice, _ := customerMembers(t)
 	ctx := t.Context()
 	scope := store.SCIMScope{Issuer: customerIssuer, Providers: []string{"kysignon"}}
@@ -244,6 +249,7 @@ func TestCustomerSharingAcrossOrgs(t *testing.T) {
 }
 
 func TestCustomerSchedulingAcrossOrgs(t *testing.T) {
+	t.Parallel()
 	srv, ts, st, mail := kypostCardWorld(t)
 	alice, bob := seedCustomerMembers(t, st, customerIssuer)
 	ctx := t.Context()
@@ -293,6 +299,7 @@ func TestCustomerSchedulingAcrossOrgs(t *testing.T) {
 }
 
 func TestCustomerKyPostWrongOrg(t *testing.T) {
+	t.Parallel()
 	srv, _, st, mail := kypostCardWorld(t)
 	_, bob := seedCustomerMembers(t, st, customerIssuer)
 	ctx := t.Context()
@@ -358,6 +365,7 @@ func TestCustomerKyPostWrongOrg(t *testing.T) {
 // KyIdentity filters the directory as the signed-in subject. Prime the search
 // cache as Bob before asking for precisely the same name as Alice.
 func TestCustomerAttendeeSearchAcrossOrgs(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	directory := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

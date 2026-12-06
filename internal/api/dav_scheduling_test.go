@@ -9,6 +9,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/apppass"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -46,10 +47,11 @@ type schedWorld struct {
 }
 
 func newSchedWorld(t *testing.T, on bool) *schedWorld {
-	if on {
-		t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	}
-	srv, st, _ := setupTestServer(t)
+	srv, st, _ := setupTestServerWith(t, func(c *config.Config) {
+		if on {
+			c.Calendar.Scheduling = config.SchedulingOn
+		}
+	})
 	w := &schedWorld{t: t, srv: srv, st: st, ts: httptest.NewServer(srv), tokens: map[string]string{}}
 	t.Cleanup(w.ts.Close)
 	for _, n := range []string{"alice", "bob", "mallory"} {
@@ -97,6 +99,7 @@ func (w *schedWorld) deliver() {
 }
 
 func TestSchedulingOffChangesNothing(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, false)
 	body := meeting("m-off", "alice", "ATTENDEE:mailto:bob@example.com")
 	if code, etag := w.put("alice", "m-off.ics", body, ""); code != 201 || etag == "" {
@@ -115,6 +118,7 @@ func TestSchedulingOffChangesNothing(t *testing.T) {
 }
 
 func TestSchedulingInternalRoundTrip(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 
 	// Invite: alice's object is stored as sent; bob gets a copy awaiting his answer.
@@ -174,6 +178,7 @@ func TestSchedulingInternalRoundTrip(t *testing.T) {
 }
 
 func TestSchedulingExternalWaitsForTransport(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	if code, _ := w.put("alice", "m2.ics", meeting("m2", "alice", "ATTENDEE:mailto:carol@example.net"), ""); code != 201 {
 		t.Fatalf("PUT %d", code)
@@ -182,6 +187,7 @@ func TestSchedulingExternalWaitsForTransport(t *testing.T) {
 }
 
 func TestSchedulingRefusesImpostors(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	// Mallory writes a meeting naming alice as organizer: mallory is neither, nothing is sent.
 	if code, _ := w.put("mallory", "fake.ics", meeting("fake", "alice", "ATTENDEE:mailto:bob@example.com"), ""); code != 201 {
@@ -248,6 +254,7 @@ func TestSchedulingAgentCannotChangeMeetings(t *testing.T) {
 // An object go-ical decodes but will not re-encode (here a VEVENT without DTSTAMP) is stored as
 // sent and schedules nothing; it never takes the server down.
 func TestSchedulingUnencodableObject(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	body := strings.Replace(meeting("odd", "alice", "ATTENDEE:mailto:bob@example.com"), "DTSTAMP:20261001T000000Z\r\n", "", 1)
 	code, _ := w.put("alice", "odd.ics", body, "")
@@ -337,6 +344,7 @@ func TestSchedulingOutboxCountsAgainstQuota(t *testing.T) {
 
 // An answered copy is kept, cancelled, and its reminders go: nothing reminds of a called-off meeting.
 func TestSchedulingCancelDropsAlarms(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	if code, _ := w.put("alice", "m-alarm.ics", meeting("m-alarm", "alice", "ATTENDEE:mailto:bob@example.com"), ""); code != 201 {
 		t.Fatalf("invite PUT %d", code)
@@ -363,6 +371,7 @@ func TestSchedulingCancelDropsAlarms(t *testing.T) {
 
 // Bob deleted his "default" calendar and kept another: invitations land in that one.
 func TestSchedulingInviteWithoutADefaultCalendar(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	ctx := context.Background()
 	def, err := w.st.Calendars().GetCalendarBySlug(ctx, "user", "usr_bob", "default")
@@ -393,6 +402,7 @@ func TestSchedulingInviteWithoutADefaultCalendar(t *testing.T) {
 // Bob deleted his default calendar and kept only a task list: the invitation still reaches him,
 // in a default calendar made again, instead of failing for good.
 func TestSchedulingInviteWithOnlyATaskList(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	ctx := context.Background()
 	if code, _ := w.put("bob", "seed.ics", meeting("seed", "bob"), ""); code != 201 {
@@ -420,6 +430,7 @@ func TestSchedulingInviteWithOnlyATaskList(t *testing.T) {
 
 // Bob's "default" is a task list and he has no event calendar: the invitation lands in a new one.
 func TestSchedulingInviteWhenDefaultHoldsTasks(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	ctx := context.Background()
 	if code, _ := w.put("bob", "seed.ics", meeting("seed", "bob"), ""); code != 201 {
@@ -454,6 +465,7 @@ func TestSchedulingInviteWhenDefaultHoldsTasks(t *testing.T) {
 // Alice's meeting lives in a group calendar bob can also edit. Bob's copy is his own: delivering to
 // him never rewrites or cancels alice's object in the shared calendar.
 func TestSchedulingLeavesAGroupCalendarMeetingAlone(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	team := groupCalendar(t, w.st, "Team")
 	grantRole(t, w.st, team, "manager", "usr_alice")
@@ -490,6 +502,7 @@ func TestSchedulingLeavesAGroupCalendarMeetingAlone(t *testing.T) {
 // Bob answers one occurrence of a weekly meeting alice stores as a master alone: alice's copy
 // gains that occurrence's override with his answer, and the series keeps its own.
 func TestSchedulingReplyToOneOccurrenceOfAPlainSeries(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	invite := meeting("m-occ", "alice", "SEQUENCE:0", "RRULE:FREQ=WEEKLY;COUNT=4",
 		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:alice@example.com", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com")

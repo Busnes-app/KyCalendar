@@ -108,6 +108,7 @@ func roomStatus(t *testing.T, srv *api.Server, cookie *http.Cookie, uid string) 
 }
 
 func TestRoomBookingAcceptsDeclinesAndReleases(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
@@ -213,6 +214,7 @@ func finderFree(t *testing.T, srv *api.Server, cookie *http.Cookie, start, end, 
 }
 
 func TestRoomDoubleBookingRace(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	room := makeResource(t, st, resource.Resource{Name: "Fjord"})
 	s, e := slot(5, 14)
@@ -258,6 +260,7 @@ func TestRoomDoubleBookingRace(t *testing.T) {
 }
 
 func TestRoomOnlyForAllowedGroups(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	alice, aliceCal := webUser(t, srv, st, "alice")
@@ -299,6 +302,7 @@ func TestRoomOnlyForAllowedGroups(t *testing.T) {
 }
 
 func TestRoomApproval(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
@@ -370,6 +374,7 @@ func TestRoomApproval(t *testing.T) {
 }
 
 func TestRoomRecurringConflictDeclinesTheSeries(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
@@ -418,6 +423,7 @@ func TestRoomRecurringConflictDeclinesTheSeries(t *testing.T) {
 }
 
 func TestRoomMoveIntoBusySlot(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
@@ -444,6 +450,7 @@ func TestRoomMoveIntoBusySlot(t *testing.T) {
 }
 
 func TestRoomHorizonLengthAndDisabled(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	room := makeResource(t, st, resource.Resource{Name: "Fjord", HorizonDays: 10, MaxMinutes: 90})
@@ -489,6 +496,7 @@ func TestRoomHorizonLengthAndDisabled(t *testing.T) {
 }
 
 func TestRoomBusyNeverShowsTitles(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
@@ -590,6 +598,7 @@ func roomICS(uid, room string, comps ...string) string {
 }
 
 func TestRoomKeptWhenAnAttendeeAnswersOneOccurrence(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
@@ -636,6 +645,7 @@ func TestRoomKeptWhenAnAttendeeAnswersOneOccurrence(t *testing.T) {
 }
 
 func TestRoomConflictReachesTheLongestOccurrence(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
@@ -655,6 +665,7 @@ func TestRoomConflictReachesTheLongestOccurrence(t *testing.T) {
 }
 
 func TestRoomOversizedFutureOverrideIsTooLong(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	room := makeResource(t, st, resource.Resource{Name: "Fjord", MaxMinutes: 120, HorizonDays: 30})
@@ -678,6 +689,7 @@ func TestRoomOversizedFutureOverrideIsTooLong(t *testing.T) {
 }
 
 func TestRoomChangedLaterOverrideNeedsApprovalAgain(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	carol, _ := webUser(t, srv, st, "carol")
@@ -708,6 +720,7 @@ func TestRoomChangedLaterOverrideNeedsApprovalAgain(t *testing.T) {
 }
 
 func TestRoomAmbiguousObjectIsDeclined(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	room := makeResource(t, st, resource.Resource{Name: "Hall", MaxMinutes: 120, HorizonDays: 30, Approval: resource.Approvers, Approvers: []string{"usr_alice"}})
@@ -735,6 +748,7 @@ func mustZone(t *testing.T, name string) *time.Location {
 }
 
 func TestRoomFiniteSeriesGoingPastTheHorizonNeedsApprovalAgain(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	carol, _ := webUser(t, srv, st, "carol")
@@ -761,6 +775,7 @@ func TestRoomFiniteSeriesGoingPastTheHorizonNeedsApprovalAgain(t *testing.T) {
 }
 
 func TestRoomImplicitAllDayOverrideIsMeasured(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	room := makeResource(t, st, resource.Resource{Name: "Fjord", MaxMinutes: 120, HorizonDays: 30})
@@ -776,6 +791,7 @@ func TestRoomImplicitAllDayOverrideIsMeasured(t *testing.T) {
 }
 
 func TestRoomOverlongMasterOutsideHorizonIsDeclined(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
@@ -800,6 +816,7 @@ func TestRoomOverlongMasterOutsideHorizonIsDeclined(t *testing.T) {
 }
 
 func TestRoomDetachedOccurrenceNeedsApprovalAgain(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	carol, _ := webUser(t, srv, st, "carol")
@@ -825,6 +842,7 @@ func TestRoomDetachedOccurrenceNeedsApprovalAgain(t *testing.T) {
 }
 
 func TestRoomCalDAVTimingParameterCollisionNeedsNewDecision(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"approval", "conflict"} {
 		t.Run(mode, func(t *testing.T) {
 			srv, st, _ := setupTestServer(t)
@@ -897,6 +915,7 @@ func TestRoomCalDAVTimingParameterCollisionNeedsNewDecision(t *testing.T) {
 }
 
 func TestRoomFutureExplicitOccurrencesMustBeFree(t *testing.T) {
+	t.Parallel()
 	for _, approval := range []string{resource.Auto, resource.Approvers} {
 		for _, reverse := range []bool{false, true} {
 			for _, form := range []string{"override", "rdate", "period", "untyped period"} {
@@ -948,6 +967,7 @@ func TestRoomFutureExplicitOccurrencesMustBeFree(t *testing.T) {
 }
 
 func TestRoomRuleIntersectionBeyondHorizonIsDeclined(t *testing.T) {
+	t.Parallel()
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reverse=%t", reverse), func(t *testing.T) {
 			srv, st, _ := setupTestServer(t)
@@ -977,6 +997,7 @@ func TestRoomRuleIntersectionBeyondHorizonIsDeclined(t *testing.T) {
 }
 
 func TestRoomNewRuleChecksStoredFutureBookingAfterHorizonShortens(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                 string
 		crossing, heldSeries bool
@@ -1027,6 +1048,7 @@ func TestRoomNewRuleChecksStoredFutureBookingAfterHorizonShortens(t *testing.T) 
 }
 
 func TestRoomRejectsIncompleteMasterHiddenByOverride(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, cal := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")

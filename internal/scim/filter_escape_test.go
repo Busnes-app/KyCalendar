@@ -20,6 +20,7 @@ func quoteSCIM(v string) string {
 
 // KyIdentity escapes `\` and `"` inside the quoted filter value; the lookup must unescape them.
 func TestSCIMFilterValueEscapes(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	const bound = "kyidentity https://id.example"

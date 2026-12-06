@@ -52,6 +52,7 @@ func wantCheck(t *testing.T, body healthBody, name, status, reason string) {
 }
 
 func TestHealthOKAndAnonymous(t *testing.T) {
+	t.Parallel()
 	srv, _, cfg := setupTestServer(t)
 	code, body, raw := getHealth(t, srv, http.MethodGet)
 	if code != http.StatusOK || body.Schema != "ky.health/1" || body.Service != "kycalendar" || body.Status != "ok" || len(body.Checks) != 2 {
@@ -68,6 +69,7 @@ func TestHealthOKAndAnonymous(t *testing.T) {
 }
 
 func TestHealthBackupFailureIsDegradedWithoutDetail(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	if err := recoveryclient.SetInterval(backup.Settings(ctx, st.Settings()), 3600); err != nil {
@@ -85,6 +87,7 @@ func TestHealthBackupFailureIsDegradedWithoutDetail(t *testing.T) {
 }
 
 func TestHealthBackupFailureIgnoredWhenScheduleOff(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	if err := recoveryclient.SetInterval(backup.Settings(ctx, st.Settings()), 0); err != nil {
@@ -97,6 +100,7 @@ func TestHealthBackupFailureIgnoredWhenScheduleOff(t *testing.T) {
 }
 
 func TestHealthDatabaseDown(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)

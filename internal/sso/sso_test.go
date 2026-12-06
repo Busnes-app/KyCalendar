@@ -18,6 +18,7 @@ import (
 )
 
 func TestOAuthAuthorizationURLUsesDiscoveryAndPKCE(t *testing.T) {
+	t.Parallel()
 	var issuer string
 	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
@@ -59,6 +60,7 @@ func TestOAuthAuthorizationURLUsesDiscoveryAndPKCE(t *testing.T) {
 }
 
 func TestKySignOnWebhookSync(t *testing.T) {
+	t.Parallel()
 	st, err := boundStore(t)
 	if err != nil {
 		t.Fatalf("failed to open store: %v", err)
@@ -114,6 +116,7 @@ func TestKySignOnWebhookSync(t *testing.T) {
 }
 
 func TestSAMLServiceProvider(t *testing.T) {
+	t.Parallel()
 	sp := sso.NewSAMLServiceProvider("https://app.busnes.app/saml/metadata", "https://app.busnes.app/saml/acs")
 
 	metadata := sp.GenerateMetadata()
@@ -127,6 +130,7 @@ func TestSAMLServiceProvider(t *testing.T) {
 
 // The webhook's legacy role is the global KyIdentity role: it never grants admin.
 func TestKySignOnWebhookIgnoresGlobalRole(t *testing.T) {
+	t.Parallel()
 	st, err := boundStore(t)
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +154,7 @@ func TestKySignOnWebhookIgnoresGlobalRole(t *testing.T) {
 // The webhook cannot see app roles: an update for a stored admin ends their sessions so the
 // role is re-proved at the next sign-in; an everyday user's session survives.
 func TestKySignOnWebhookUpdateRevokesAdminSessionsOnly(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := boundStore(t)
 	if err != nil {
@@ -211,6 +216,7 @@ func webhook(t *testing.T, client *sso.KySignOnClient, secret string, fields map
 // KyIdentity's SCIM externalId is its user ID, the webhook's id: a SCIM-provisioned user is
 // the same user, so the webhook reaches it (deactivating it) instead of colliding or ignoring it.
 func TestKySignOnWebhookReachesSCIMUsers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := boundStore(t)
 	if err != nil {
@@ -241,6 +247,7 @@ func TestKySignOnWebhookReachesSCIMUsers(t *testing.T) {
 
 // Revocation comes before the profile write: a failed write still signs a stored admin out.
 func TestKySignOnWebhookRevokesBeforeStoring(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	real, err := boundStore(t)
 	if err != nil {
@@ -275,8 +282,9 @@ func TestKySignOnWebhookRevokesBeforeStoring(t *testing.T) {
 // A's row is not the bound directory's: the webhook neither re-activates nor rewrites it, so a
 // B login with a colliding subject stays refused.
 func TestKySignOnWebhookNeverReactivatesAfterIssuerMove(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,6 +328,7 @@ func (d disableAfterReadUsers) GetUserBySSO(ctx context.Context, provider, subje
 }
 
 func TestKySignOnWebhookCannotUndoAConcurrentDisable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := boundStore(t)
 	if err != nil {
@@ -342,6 +351,7 @@ func TestKySignOnWebhookCannotUndoAConcurrentDisable(t *testing.T) {
 // SCIM users created without an externalId have an empty subject; an empty webhook id must
 // never resolve to one of them.
 func TestKySignOnWebhookRefusesEmptyID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := boundStore(t)
 	if err != nil {
@@ -363,6 +373,7 @@ func TestKySignOnWebhookRefusesEmptyID(t *testing.T) {
 
 // SCIM owns a SCIM-provisioned user: the webhook may take access away, never give it back.
 func TestKySignOnWebhookCannotRestoreSCIMUsers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := boundStore(t)
 	if err != nil {
@@ -386,6 +397,7 @@ func TestKySignOnWebhookCannotRestoreSCIMUsers(t *testing.T) {
 // Deleting a user deletes their personal calendars; for a SCIM-owned user that is SCIM's call.
 // The webhook's delete only deactivates them.
 func TestKySignOnWebhookDeleteOnlyDeactivatesSCIMUsers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := boundStore(t)
 	if err != nil {
@@ -413,7 +425,7 @@ const idpBinding = sso.KindKyIdentity + " https://idp.example"
 // binding the directory webhook writes under.
 func boundStore(t *testing.T) (store.Store, error) {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	st, err := store.Open(context.Background(), testdb.Seeded(t))
 	if err != nil {
 		return nil, err
 	}
@@ -423,10 +435,11 @@ func boundStore(t *testing.T) (store.Store, error) {
 // A webhook secret left over from KyIdentity must not create or re-activate rows once sign-in
 // is bound elsewhere (or nowhere): another provider's login could adopt them.
 func TestKySignOnWebhookIgnoredUnlessBoundToKyIdentity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	secret := "webhook-secret-999"
 	for _, bound := range []string{"", sso.KindOIDC + " https://other.example"} {
-		st, err := store.Open(ctx, testdb.Config(t))
+		st, err := store.Open(ctx, testdb.Seeded(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -460,6 +473,7 @@ func TestKySignOnWebhookIgnoredUnlessBoundToKyIdentity(t *testing.T) {
 // A row stamped with another issuer, or unstamped, is not the bound directory's: every event for
 // its sub is ignored, so the row and its calendar stay as they are and no second row appears.
 func TestKySignOnWebhookIgnoresAnotherIssuersRow(t *testing.T) {
+	t.Parallel()
 	for _, issuer := range []string{sso.KindKyIdentity + " https://other.example", ""} {
 		st, err := boundStore(t)
 		if err != nil {

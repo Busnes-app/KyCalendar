@@ -15,7 +15,7 @@ import (
 func taskStore(t *testing.T) (store.Store, *store.Calendar) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +33,7 @@ func taskStore(t *testing.T) (store.Store, *store.Calendar) {
 }
 
 func TestTaskViewsAreOwnedAndCapped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, _ := taskStore(t)
 	ts := st.Tasks()
@@ -60,6 +61,7 @@ func TestTaskViewsAreOwnedAndCapped(t *testing.T) {
 }
 
 func TestTaskCompletionsLogAndUndo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, c := taskStore(t)
 	ts := st.Tasks()
@@ -86,6 +88,7 @@ func TestTaskCompletionsLogAndUndo(t *testing.T) {
 }
 
 func TestTaskSearchIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, c := taskStore(t)
 	ts := st.Tasks()
@@ -128,6 +131,7 @@ func splitWords(s string) []string { return strings.Fields(s) }
 // MatchTask, which searches encrypted lists, finds exactly what the index finds for the same
 // tasks: word prefixes on SQLite ("hero" is not in "superhero"), substrings on PostgreSQL.
 func TestMatchTaskAgreesWithTheIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, c := taskStore(t)
 	ts := st.Tasks()
