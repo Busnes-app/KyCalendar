@@ -766,17 +766,30 @@ func (o *OrgRoot) adminSigner(g *graph, dir Directory, n *cnode, chainID []byte,
 	if o == nil {
 		return "", void, false
 	}
-	best, found := void, ""
+	var cands []string
 	for route := range o.Admins {
-		if f := fields(route, 3); f[0] != "admin" || f[1] != acct {
-			continue
+		if f := fields(route, 3); f[0] == "admin" && f[1] == acct {
+			cands = append(cands, route)
 		}
-		st := full
+	}
+	return bestRoute(cands, func(route string) (standing, bool) {
 		if cs, ended := o.Endings[route]; ended {
-			st = g.standingUnder(cs, chainID, n, ps, true)
+			return g.standingUnder(cs, chainID, n, ps, true), true
 		}
-		if found == "" || st < best {
-			best, found = st, route
+		return full, false
+	})
+}
+
+// bestRoute is the route a signer relies on among its candidate routes: the best standing; among
+// equals one no ending names (a current tuple); then the least route. Every client picks the same
+// one, whatever order a map gives the candidates.
+func bestRoute(cands []string, standingOf func(route string) (standing, bool)) (string, standing, bool) {
+	slices.Sort(cands)
+	best, found, foundEnded := void, "", false
+	for _, r := range cands {
+		st, ended := standingOf(r)
+		if found == "" || st < best || (st == best && foundEnded && !ended) {
+			best, found, foundEnded = st, r, ended
 		}
 	}
 	return found, best, found != ""

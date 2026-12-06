@@ -304,3 +304,32 @@ func TestV2EndedGroupMemberKeyRecordIsRule2(t *testing.T) {
 		t.Fatalf("untrusted %v: bob's version must be untrusted, alice's not", kc.Untrusted)
 	}
 }
+
+// Guide on #284, round 13: a signer with several routes relies on the same one in every client,
+// whatever order a map gives them: the best standing, then one no ending names, then the least.
+func TestV2BestRouteIsDeterministic(t *testing.T) {
+	ho, hn, hx := hashOf("a"), hashOf("n"), hashOf("x") // the ended old tuple sorts first
+	old, cur, other := adminRoute("a2", ho[:]), adminRoute("a2", hn[:]), adminRoute("a2", hx[:])
+	st := map[string]standing{old: full, cur: full, other: narrow}
+	ended := map[string]bool{old: true, other: true}
+	of := func(r string) (standing, bool) { return st[r], ended[r] }
+	for i, cands := range [][]string{{old, cur, other}, {cur, other, old}, {other, old, cur}} {
+		r, s, ok := bestRoute(cands, of)
+		if !ok || r != cur || s != full {
+			t.Fatalf("order %d: chose %x standing %v", i, r, s)
+		}
+	}
+	// Two ended routes at the same standing: the least, in any order.
+	ended[cur] = true
+	least := min(old, cur)
+	for i, cands := range [][]string{{old, cur}, {cur, old}} {
+		if r, _, _ := bestRoute(cands, of); r != least {
+			t.Fatalf("order %d: chose %x, want the least", i, r)
+		}
+	}
+	// A better standing wins over a current tuple, even sorting after it.
+	st[old], ended[old], st[cur], ended[cur] = narrow, false, full, true
+	if r, _, _ := bestRoute([]string{cur, old}, of); r != cur {
+		t.Fatal("a current tuple beat a better standing")
+	}
+}
