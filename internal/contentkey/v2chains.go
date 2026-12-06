@@ -306,6 +306,10 @@ type DeviceChain struct {
 	// revoked, so a record a device signed before its revocation still verifies (EE9(1)).
 	Known   map[string]Device
 	Revoked map[string]bool
+	// Endings holds, per ended device, the cutoff list of each accepted record that ended it
+	// (its revoke, or a re-anchor that dropped it), kept apart: its kept part in every other
+	// chain is what the narrowest list leaves (Chain core item 4).
+	Endings Endings
 }
 
 type devState map[string]Device
@@ -363,18 +367,41 @@ func VerifyDeviceChain(org, account string, ids []IdentityEpoch, recs []Record) 
 			break
 		}
 	}
-	dc := &DeviceChain{Account: account, Accepted: map[[32]byte]Record{}, Refused: refused, Known: map[string]Device{}, Revoked: map[string]bool{}}
+	dc := &DeviceChain{Account: account, Accepted: map[[32]byte]Record{}, Refused: refused, Known: map[string]Device{},
+		Revoked: map[string]bool{}, Endings: Endings{}}
 	for _, n := range g.order {
 		if !acc[n.h] {
 			continue
 		}
 		dc.Accepted[n.h] = n.r
+		cs, _ := DecodeCutoffs(n.r.Field("cutoffs"))
 		switch string(n.r.Field("action")) {
 		case "add":
 			d := deviceOf(n.r)
 			dc.Known[d.ID] = d
 		case "revoke":
-			dc.Revoked[string(n.r.Field("device ID"))] = true
+			id := string(n.r.Field("device ID"))
+			dc.Revoked[id] = true
+			dc.Endings.add(id, cs)
+		case "re-anchor":
+			// A dropped device held at the dominator ends at the re-anchor's cutoffs; one only a
+			// fork branch added has no kept part anywhere (Chain core item 3).
+			var atD devState
+			if d, ok := g.dominator(eff[n.h]); ok {
+				atD = states[d]
+			}
+			for _, p := range eff[n.h] {
+				for id := range states[p] {
+					if _, kept := states[n.h][id]; kept {
+						continue
+					}
+					if _, held := atD[id]; held {
+						dc.Endings.add(id, cs)
+					} else {
+						dc.Endings.add(id, nil)
+					}
+				}
+			}
 		}
 	}
 	dc.Heads = heads(g.order, acc, eff)
@@ -460,6 +487,24 @@ func checkDevice(n *cnode, g *graph, ids []IdentityEpoch, acc map[[32]byte]bool,
 		return nil, err
 	}
 	return next, nil
+}
+
+// identityKeyOffChain is identity version v's key for a record with no place on the device chain
+// (a key chain's record #1 or a self-wrap at a web enrollment), and whether an accepted identity
+// change ended v. A version two bundles name with different keys signs nothing, as on the device
+// chain: which key it means is the server's choice. An ended version has no kept part to place
+// such a record in, so its signature counts only under Rule 2.
+func identityKeyOffChain(ids []IdentityEpoch, v string) (key *hybridsig.PublicKey, ended bool) {
+	for _, e := range ids {
+		if e.Version != v {
+			continue
+		}
+		if e.Conflict {
+			return nil, false
+		}
+		key, ended = e.Key, e.Ended
+	}
+	return key, ended
 }
 
 // identityKeyFor returns the identity key that may sign n, or nil. The identity key signs
