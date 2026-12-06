@@ -228,6 +228,32 @@ func TestV2ReRootEndsBranchAdmins(t *testing.T) {
 	accepted(t, VerifyRoster(tOrg, "G", dir, o, []Record{byNew}).Refused, byNew)
 }
 
+// Guide on #284, round 11: an existing admin's re-root ends the other admins but not its own
+// unchanged tuple, so the re-rooter goes on signing the org root and other chains in full.
+func TestV2ExistingAdminReRoots(t *testing.T) {
+	a1, a2, bob := newPerson(t, "a1", "x1"), newPerson(t, "a2", "y1"), newPerson(t, "bob", "b1")
+	dir := directory(a1, a2, bob)
+	g := makeRoot(t, a1, "x1", rootSpec{seq: 1, action: "genesis", admin: a1, policy: "admin-signed"})
+	add := makeRoot(t, a1, "x1", rootSpec{seq: 2, parents: p(g), action: "add-admin", admin: a2})
+	rr := makeRoot(t, a1, "x1", rootSpec{seq: 3, parents: p(add), action: "re-root", admin: a1, policy: "admin-signed",
+		cutoffs: []Cutoff{cutAt("roster", "G", hashOf("r"))}})
+	dom := makeRoot(t, a1, "x1", rootSpec{seq: 4, parents: p(rr), action: "domains", domains: []string{"acme.com"}})
+	o := VerifyOrgRoot(tOrg, dir, map[[32]byte]bool{rr.Hash(): true}, []Record{g, add, rr, dom})
+	accepted(t, o.Refused, g, add, rr, dom)
+	if _, ended := o.Endings[adminRoute("a1", a1.bh())]; ended {
+		t.Fatal("the re-root ended its own admin")
+	}
+	if _, ended := o.Endings[adminRoute("a2", a2.bh())]; !ended {
+		t.Fatal("the re-root didn't end the other admin")
+	}
+	ros := makeRoster(t, a1, "x1", rosterSpec{seq: 1, action: "add", member: bob})
+	c := VerifyRoster(tOrg, "G", dir, o, []Record{ros})
+	accepted(t, c.Refused, ros)
+	if c.Narrowed[ros.Hash()] {
+		t.Fatal("the re-rooter's roster record was narrowed")
+	}
+}
+
 // PR security review on #284, round 5 (P2): a policy change a merge dropped decides nothing.
 // A1 loosens to confirm on one branch; the re-anchor keeps admin-signed, the stricter, so a
 // member-signed roster record past the dropped change's cutoff is still admin-signed's to judge.

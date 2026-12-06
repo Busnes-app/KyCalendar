@@ -637,6 +637,9 @@ func VerifyOrgRoot(org string, dir Directory, approved map[[32]byte]bool, recs [
 				return judgement{}, ErrSigner
 			}
 			for a, b := range st.m {
+				if a == admin && b == string(bh) {
+					continue // the re-rooter keeps its own unchanged tuple, as a merge does
+				}
 				j.ends = append(j.ends, adminRoute(a, []byte(b)))
 				j.removed = append(j.removed, a)
 			}
