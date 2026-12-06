@@ -428,4 +428,8 @@ RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphe
 The vectors in `internal/contentkey/testdata/v2-records.json` hold one signed record of every
 type; any implementation must decode, verify and hash them (`TestV2VectorsStillVerify`;
 regenerate only with `-update-v2` for a new format), and those in `v2-parts.json` must open
-(`TestV2PartVectorsStillOpen`).
+(`TestV2PartVectorsStillOpen`). `v2-actions.json` holds the canonical record of every row of the
+action-field table and of every `chain` reason, which must decode to the same body, verify and
+hash (`TestV2ActionVectorsStillVerify`). `internal/skeleton/testdata/v2-split.json` holds whole
+v2 splits: an object, its skeleton and base container, and their merge, which any
+implementation must reproduce byte for byte (`TestV2SplitVectors`).

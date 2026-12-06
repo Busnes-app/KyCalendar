@@ -14,8 +14,9 @@ It does no cryptography: `internal/contentkey` seals and opens the plaintexts.
 - **Format v2 (`v2*.go`, E2EE spec EE3, EE4(5), (6), EE8) lives beside v1 and never changes it.**
   - `readableV2` is EE3's readable set. Any change updates the spec and the format document in
     the same commit, and `ValidateV2` refuses everything else.
-  - The base container's bytes are pinned by vectors in `v2_test.go`. A change to them is a new
-    format.
+  - The base container's bytes are pinned by vectors in `v2_test.go`, and whole splits (object,
+    skeleton, base container, merge) by `testdata/v2-split.json` (`TestV2SplitVectors`;
+    regenerate only with `-update-v2` for a new format). A change to them is a new format.
   - A merge never takes an address, a parameter or an alarm from where EE4(6) and EE3 say it
     doesn't come from. It flags rather than merges silently.
   - Trust entries move only by copying them from the part an item came from, or through a

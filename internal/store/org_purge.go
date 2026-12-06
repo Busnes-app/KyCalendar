@@ -17,9 +17,11 @@ var purgeBatchRows, purgeBatchBytes = 500, int64(4 << 20)
 // ErrNotPurgeable refuses a purge of an org that is not deleted, or of the staff or default org.
 var ErrNotPurgeable = errors.New("org is not deleted, or is the staff or default org")
 
-// purgeTables are the org-owned tables the final purge transaction empties; every other row of
-// the org cascades from them or from its calendars, deleted before (TestPurgeLeavesNothingOfTheOrg).
-var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records"}
+// purgeTables are the tables keyed by org_id that the final purge transaction empties (the
+// org-owned ones, and org_root_records, whose parent is the org row the purge keeps); every
+// other row of the org cascades from them or from its calendars, deleted before
+// (TestPurgeLeavesNothingOfTheOrg).
+var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records", "org_root_records"}
 
 // OrgsToPurge lists the deleted orgs whose data is not purged yet.
 func (s *SQLStore) OrgsToPurge(ctx context.Context) ([]OrgID, error) {
