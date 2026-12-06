@@ -70,10 +70,14 @@ func VerifyBundles(org, account string, recs []Record) *BundleChain {
 	var eff map[[32]byte][][32]byte
 	for range len(g.order) + 1 {
 		acc, eff = map[[32]byte]bool{}, map[[32]byte][][32]byte{}
+		gap := map[[32]byte]bool{}
 		for _, n := range g.order {
 			delete(refused, n.h)
-			ps, ok := g.effParents(n, acc)
+			ps, ok := g.effParents(n, acc, eff, gap)
 			eff[n.h] = ps
+			if !ok {
+				gap[n.h] = true
+			}
 			switch {
 			case forced[n.h]:
 				refused[n.h] = ErrEnded
@@ -302,10 +306,14 @@ func VerifyDeviceChain(org, account string, ids []IdentityEpoch, recs []Record) 
 	var states map[[32]byte]devState
 	for range len(g.order) + 1 {
 		acc, eff, states = map[[32]byte]bool{}, map[[32]byte][][32]byte{}, map[[32]byte]devState{}
+		gap := map[[32]byte]bool{}
 		for _, n := range g.order {
 			delete(refused, n.h)
-			ps, ok := g.effParents(n, acc)
+			ps, ok := g.effParents(n, acc, eff, gap)
 			eff[n.h] = ps
+			if !ok {
+				gap[n.h] = true
+			}
 			switch {
 			case forced[n.h]:
 				refused[n.h] = ErrEnded
@@ -541,15 +549,16 @@ func (dc *DeviceChain) DeviceKey(id string) (*hybridsig.PublicKey, bool) {
 }
 
 // VerifyLive checks a live record (an envelope, reply or wrap) signed by one of the account's
-// devices: the signer must be in the chain, and a revoked device's record is refused once the
-// client learned of the revocation before receiving it (EE9(1)).
-func (dc *DeviceChain) VerifyLive(r Record, receivedAfterRevocation bool) error {
-	if len(r.Sigs) != 1 || r.Sigs[0].Signer.Kind != SignerDevice || r.Sigs[0].Signer.ID != dc.Account {
+// devices. Nothing relies on a forked chain. The signer must be listed at the head, or be a
+// device the chain once listed and then ended (revoked, or dropped by a re-anchor) whose record
+// the client received before it learned of that ending (EE9(1)).
+func (dc *DeviceChain) VerifyLive(r Record, receivedAfterEnding bool) error {
+	if len(dc.Heads) != 1 || len(r.Sigs) != 1 || r.Sigs[0].Signer.Kind != SignerDevice || r.Sigs[0].Signer.ID != dc.Account {
 		return ErrSigner
 	}
 	id := r.Sigs[0].Signer.Version
 	key, ok := dc.DeviceKey(id)
-	if !ok || (dc.Revoked[id] && receivedAfterRevocation) {
+	if _, live := dc.Devices[id]; !ok || (!live && receivedAfterEnding) {
 		return ErrSigner
 	}
 	return r.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil })

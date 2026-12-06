@@ -3,6 +3,7 @@ package contentkey
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func accepted(t *testing.T, refused map[[32]byte]error, rs ...Record) {
@@ -143,4 +144,37 @@ func TestV2BundleChain(t *testing.T) {
 		bc = VerifyBundles(tOrg, "usr_bob", []Record{b1})
 		refusedWith(t, bc.Refused, b1)
 	})
+}
+
+// Served merge-shaped refused records can't make verification exponential, and a chain over
+// the record cap is refused whole (PR security review P2).
+func TestV2BundleMergeFanout(t *testing.T) {
+	b1 := makeBundle(t, bundleSpec{version: 1})
+	recs := []Record{b1}
+	hs := [][32]byte{b1.Hash()}
+	for k := uint64(2); k <= 60; k++ {
+		ps := hs[len(hs)-1:]
+		if len(hs) > 1 {
+			ps = hs[len(hs)-2:]
+		}
+		r := makeBundle(t, bundleSpec{version: k, parents: ps})
+		r.Sigs[0].Sig = b1.Sigs[0].Sig // refused, but it decodes
+		recs = append(recs, r)
+		hs = append(hs, r.Hash())
+	}
+	start := time.Now()
+	bc := VerifyBundles(tOrg, tAccount, recs)
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("60 merge records took %v", time.Since(start))
+	}
+	if len(bc.Accepted) != 1 || len(bc.Refused) != 59 {
+		t.Fatalf("accepted %d, refused %d", len(bc.Accepted), len(bc.Refused))
+	}
+	many := make([]Record, maxChainRecords+1)
+	for i := range many {
+		many[i] = b1
+	}
+	if bc := VerifyBundles(tOrg, tAccount, many); !errors.Is(bc.Refused[b1.Hash()], ErrTooLong) || len(bc.Accepted) != 0 {
+		t.Fatal("a chain over the record cap is verified")
+	}
 }

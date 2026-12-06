@@ -18,7 +18,13 @@ var (
 	ErrEnded    = errors.New("contentkey: chain record signed by an ended authority")
 	ErrReanchor = errors.New("contentkey: re-anchor does not state its fork's result")
 	ErrChain    = errors.New("contentkey: chain record breaks its chain's rules")
+	ErrTooLong  = errors.New("contentkey: chain has more records than a client verifies")
 )
+
+// maxChainRecords caps the records one bundle or device chain check takes, which bounds the
+// ending graph's and dominator's polynomial work. An account's bundles and devices stay far
+// below it.
+const maxChainRecords = 1024
 
 type cnode struct {
 	h       [32]byte
@@ -38,6 +44,13 @@ type graph struct {
 func newGraph(recs []Record, typ string, inChain func(Record) bool) (*graph, map[[32]byte]error) {
 	g := &graph{nodes: map[[32]byte]*cnode{}, anc: map[[32]byte]map[[32]byte]bool{}}
 	refused := map[[32]byte]error{}
+	if len(recs) > maxChainRecords {
+		// Bound every later step (ending graph, dominator) before any work: refuse the chain.
+		for _, r := range recs {
+			refused[r.Hash()] = ErrTooLong
+		}
+		return g, refused
+	}
 	for _, r := range recs {
 		h := r.Hash()
 		if _, dup := g.nodes[h]; dup {
@@ -80,23 +93,21 @@ func (g *graph) isAnc(a, b [32]byte) bool { return g.anc[b][a] }
 
 // effParents are n's nearest accepted ancestors on every parent path: a successor that skips
 // only refused records is, for this client, the valid branch (item 2). ok is false on a gap
-// (a parent never served) or a parent that doesn't precede n.
-func (g *graph) effParents(n *cnode, accepted map[[32]byte]bool) ([][32]byte, bool) {
+// (a parent never served) or a parent that doesn't precede n. Callers visit records in
+// g.order and store each result in eff (gap marks !ok), so a refused parent's own effective
+// parents are reused, never recomputed: served merge records can't make the walk exponential.
+func (g *graph) effParents(n *cnode, accepted map[[32]byte]bool, eff map[[32]byte][][32]byte, gap map[[32]byte]bool) ([][32]byte, bool) {
 	var out [][32]byte
 	for _, p := range n.parents {
 		pn, served := g.nodes[p]
-		if !served || pn.seq >= n.seq {
+		if !served || pn.seq >= n.seq || gap[p] {
 			return nil, false
 		}
 		if accepted[p] {
 			out = append(out, p)
 			continue
 		}
-		sub, ok := g.effParents(pn, accepted)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, sub...)
+		out = append(out, eff[p]...)
 	}
 	slices.SortFunc(out, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
 	return slices.Compact(out), true

@@ -59,6 +59,11 @@ func TestV2DeviceChain(t *testing.T) {
 		if dc := VerifyDeviceChain(tOrg, tAccount, ids, []Record{r1, r2, gap}); !errors.Is(dc.Refused[gap.Hash()], ErrGap) {
 			t.Errorf("a record whose parent was never served: %v", dc.Refused[gap.Hash()])
 		}
+		// A record past a gap is behind the gap too, not a fresh start at the empty state.
+		pastGap := makeDevice(t, devSpec{seq: 4, parents: p(gap), action: "add", device: "d4"})
+		if dc := VerifyDeviceChain(tOrg, tAccount, ids, []Record{r1, r2, gap, pastGap}); !errors.Is(dc.Refused[pastGap.Hash()], ErrGap) {
+			t.Errorf("a record past a gap: %v", dc.Refused[pastGap.Hash()])
+		}
 		for name, r := range cases {
 			dc := VerifyDeviceChain(tOrg, tAccount, ids, []Record{r1, r2, r})
 			if dc.Refused[r.Hash()] == nil {
@@ -262,4 +267,30 @@ func TestV2DeviceIdentityReset(t *testing.T) {
 		accepted(t, dc.Refused, first)
 		refusedWith(t, dc.Refused, old)
 	})
+}
+
+// A device a re-anchor dropped is ended like a revoked one, and nothing relies on a forked
+// chain (PR security review P1).
+func TestV2DroppedAndForkedDevicesAreNotLive(t *testing.T) {
+	ids := identity1(t)
+	r1 := makeDevice(t, devSpec{seq: 1, action: "add", device: "d1"})
+	r2 := makeDevice(t, devSpec{seq: 2, parents: p(r1), action: "add", device: "d2", signer: "d1"})
+	r3 := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "add", device: "d3", signer: "d2"})
+	r4 := makeDevice(t, devSpec{seq: 4, parents: p(r3), action: "revoke", device: "d1", signer: "d2"})
+	r3b := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "revoke", device: "d2", signer: "d1"})
+	forked := VerifyDeviceChain(tOrg, tAccount, ids, []Record{r1, r2, r3, r4, r3b})
+	for _, dev := range []string{"d1", "d2", "d3"} {
+		if forked.VerifyLive(sampleEnvelope(t, dev), false) == nil {
+			t.Fatalf("a live record by %s verifies on a forked chain", dev)
+		}
+	}
+	drop := []Cutoff{{ChainID("bundle", tAccount), hashOf("b"), true}}
+	re := makeDevice(t, devSpec{seq: 5, parents: p(r4, r3b), action: "re-anchor", cutoffs: drop})
+	dc := VerifyDeviceChain(tOrg, tAccount, ids, []Record{r1, r2, r3, r4, r3b, re})
+	if dc.VerifyLive(sampleEnvelope(t, "d3"), true) == nil {
+		t.Fatal("a device the re-anchor dropped still speaks for the account")
+	}
+	if dc.VerifyLive(sampleEnvelope(t, "d3"), false) != nil {
+		t.Fatal("a record d3 signed before its ending was learned is refused")
+	}
 }
