@@ -190,6 +190,20 @@ func TestV2ExtraAttendeeFlagged(t *testing.T) {
 	if !bytes.Contains(ok.ICal, []byte("mallory")) || len(ok.Flags) != 0 {
 		t.Fatalf("an explained attendee: flags %v", ok.Flags)
 	}
+	// Security round 14 (#285): a skeleton component the base lacks gets the same check, and
+	// a fold never seals its unexplained address into the base.
+	todo := bytes.Replace(sk, []byte("END:VCALENDAR"), []byte("BEGIN:VTODO\r\nUID:t1\r\nDTSTAMP:20261201T090000Z\r\n"+
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:mallory@example.com\r\nEND:VTODO\r\nEND:VCALENDAR"), 1)
+	m = merged(t, todo, nil, base(1, b))
+	if bytes.Contains(m.ICal, []byte("mallory")) || !bytes.Contains(m.ICal, []byte("UID:t1")) {
+		t.Fatalf("a skeleton-only component's unexplained attendee:\n%s", m.ICal)
+	}
+	if len(m.Flags) != 1 || m.Flags[0].Kind != "unexplained-address" || m.Flags[0].UID != "t1" {
+		t.Fatalf("a skeleton-only component: flags %v", m.Flags)
+	}
+	if _, folded, _, err := FoldV2(todo, []LayerV2{base(1, b)}, nil, 0); err != nil || bytes.Contains(folded, []byte("mallory")) {
+		t.Fatalf("a fold sealed a skeleton-only component's unexplained attendee: %v", err)
+	}
 	// The skeleton drops Carol: her sidecar has no skeleton property, so it is flagged.
 	var keep []string
 	for _, l := range strings.Split(string(sk), "\r\n") {
@@ -613,8 +627,10 @@ func TestV2ZonesAndContentComponents(t *testing.T) {
 		"BEGIN:STANDARD", "DTSTART:19400101T000000", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0100", "TZNAME:PMT", "END:STANDARD",
 		"BEGIN:DAYLIGHT", "DTSTART:19700329T020000", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "TZNAME:CEST", "END:DAYLIGHT",
 		"END:VTIMEZONE",
-		"BEGIN:VEVENT", "UID:z1", "DTSTAMP:20261201T090000Z", "DTSTART;TZID=Europe/Paris:20261210T100000", "END:VEVENT",
-		"BEGIN:VJOURNAL", "UID:j1", "SUMMARY:private note", "END:VJOURNAL")
+		"BEGIN:VEVENT", "UID:z1", "DTSTAMP:20261201T090000Z", "DTSTART;TZID=Europe/Paris:20261210T100000",
+		"BEGIN:VALARM", "ACTION:EMAIL", "TRIGGER:-PT15M", "SUMMARY:Soon", "DESCRIPTION:Soon",
+		"ATTENDEE;CN=Alarm Inbox:mailto:alarms@example.com", "END:VALARM", "END:VEVENT",
+		"BEGIN:VJOURNAL", "UID:j1", "SUMMARY:private note", "ORGANIZER;CN=Journal Owner:mailto:owner@example.com", "END:VJOURNAL")
 	sk, b := split(t, raw, Holder)
 	if bytes.Contains(sk, []byte("TZNAME")) || bytes.Contains(sk, []byte("VJOURNAL")) || !bytes.Contains(sk, []byte("TZID=Europe/Paris")) {
 		t.Fatalf("skeleton:\n%s", sk)
@@ -623,7 +639,13 @@ func TestV2ZonesAndContentComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := merged(t, sk, nil, base(1, b))
-	for _, want := range []string{"TZNAME:CET", "TZNAME:CEST", "private note", "TZID=Europe/Paris:20261210T100000"} {
+	if bytes.Contains(sk, []byte("example.com")) {
+		t.Fatalf("a content component's address reached the skeleton:\n%s", sk)
+	}
+	// The Guide, round 14 (#285): only a VEVENT's or VTODO's addresses move to sidecars; an
+	// EMAIL alarm's or a VJOURNAL's stay whole in the base.
+	for _, want := range []string{"TZNAME:CET", "TZNAME:CEST", "private note", "TZID=Europe/Paris:20261210T100000",
+		"ATTENDEE;CN=Alarm Inbox:mailto:alarms@example.com", "ORGANIZER;CN=Journal Owner:mailto:owner@example.com"} {
 		if !bytes.Contains(m.ICal, []byte(want)) {
 			t.Errorf("merged lacks %s:\n%s", want, m.ICal)
 		}

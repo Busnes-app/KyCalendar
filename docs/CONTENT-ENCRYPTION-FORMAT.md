@@ -364,7 +364,8 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
 - A **sidecar** is `bind(key, sorted list of bind(parameter name, bind(values…)))`, where the key
   is `bind(UID, RECURRENCE-ID, property name, address normalized as for account lookup,
   duplicate index among equal addresses in document order)`. It never holds a scheduling
-  parameter.
+  parameter. Only a `VEVENT`'s or `VTODO`'s addresses have sidecars; any other component (an
+  `EMAIL` alarm, a `VJOURNAL`) is content whole and keeps its addresses' parameters in the base.
 - The **scheduling state** is EE8's sorted list of `bind(RECURRENCE-ID, signed, unsigned, sent,
   replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`).
 
@@ -373,7 +374,7 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   `ORGANIZER` and `ATTENDEE` addresses, and their sealed parameters come from the newest base,
   matched by address and duplicate index, never by position.
 - A skeleton address the base lacks, which no signed envelope or own write explains, is
-  flagged and left out. A base address the skeleton dropped is kept bare and flagged, and its
+  flagged and left out, including on a skeleton component the base has no match for. A base address the skeleton dropped is kept bare and flagged, and its
   sidecar is flagged as unmatched.
 - Each component's alarms are taken whole from the alarm source. Patches after the newest base
   apply, and whatever a patch changes takes the patch's source.

@@ -154,7 +154,7 @@ func (s Sidecar) Key() string {
 type TrustMap map[Item]Source
 
 // Base is a v2 base's plaintext: the header (trust map, sidecars, scheduling state) and the
-// iCalendar with no sealed parameter left on an ATTENDEE or ORGANIZER.
+// iCalendar with no sealed parameter left on a VEVENT's or VTODO's ATTENDEE or ORGANIZER.
 type Base struct {
 	Trust    TrustMap
 	Sidecars []Sidecar

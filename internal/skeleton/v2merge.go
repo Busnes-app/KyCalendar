@@ -99,12 +99,15 @@ func addresses(c *ical.Component) ([]addrKey, []ical.Prop) {
 // recorded as b's sidecars (EE4(6)): the base keeps no copy of scheduling parameters.
 func sealParams(c *ical.Component, b *Base) *ical.Component {
 	out := &ical.Component{Name: c.Name, Props: ical.Props{}}
+	// Only a VEVENT's or VTODO's addresses are in the skeleton, so only theirs move to sidecars.
+	// Any other component (an EMAIL alarm, a VJOURNAL) is content whole and keeps its own.
+	sched := c.Name == ical.CompEvent || c.Name == ical.CompToDo
 	for name, ps := range c.Props {
-		if !addressProp(name) {
+		if !sched || !addressProp(name) {
 			out.Props[name] = ps
 		}
 	}
-	if c.Name == ical.CompEvent || c.Name == ical.CompToDo {
+	if sched {
 		uid, _ := c.Props.Text(ical.PropUID)
 		keys, props := addresses(c)
 		for i, p := range props {
@@ -244,8 +247,9 @@ func MergeV2(skeleton []byte, layers []LayerV2, explains Explains) (Merged, erro
 	for _, c := range skel.Children {
 		src := find(content.Component, c)
 		if src == nil {
-			top.Children = append(top.Children, c)
-			continue
+			// A component the base lacks still has its addresses checked: one nothing explains
+			// is flagged and left out, never merged (EE4(6)).
+			src = &ical.Component{Name: c.Name, Props: ical.Props{}}
 		}
 		out := mergeV2(c, src, find(alarmContent.Component, c), cars, used, explains, &m.Flags)
 		k := CompKey(out)
