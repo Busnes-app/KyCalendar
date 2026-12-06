@@ -234,8 +234,8 @@ Whatever it writes must read back with go-ical.
 Format version 2 is the client-side E2EE format of
 [the E2EE spec](superpowers/specs/2026-11-29-calendar-client-e2ee-design.md) (EE19, EE20,
 "Chain core", "Signed records"). Version 1 above is unchanged and its vectors still open. This
-section covers what P1 has built so far: the encoding, every signed record type, bundle chains
-and device chains. Nothing in the server reads version 2 yet, and hosted startup stays refused.
+section covers what P1 has built so far: the encoding, every signed record type, bundle chains,
+device chains, org-bound parts and envelopes. Nothing in the server reads version 2 yet, and hosted startup stays refused.
 
 **Encoding.** Version 1's `bind`, plus: integers are decimal ASCII with no sign or leading
 zeros; a flag is ASCII `yes` or `no`; hashes are 32 raw bytes; an absent single value is zero
@@ -287,6 +287,28 @@ mutual endings stay a fork until a re-anchor whose state is the nearest common d
 every branch revoke, with cutoffs when it drops a device a branch added. `VerifyLive` refuses a
 live record by a revoked device first received after the revocation.
 
+**Parts** (EE4(1), (3), (4)): a v2 part is v1's part plus a key reference (`calendar`, `worker`
+or `inbox`, with the calendar or inbox key version) and a provenance label (`client`, `mail`,
+`booking`, `feed`, `room`, `meeting`). Its AES-GCM AAD is `bind("kycalendar/e2ee/v2/part",
+org_id, calendar ID, UID, kind, keep-alarms, sequence, key reference, key version, worker key ID,
+provenance, label)`. A v2 worker key is wrapped with HPKE info `kycalendar/e2ee/v2/worker-key`
+and AAD `bind(org_id, calendar ID, calendar key version, worker key ID)`. v2 HPKE output is
+ky-primitives xwing's own envelope, version byte included. A part under a worker or inbox key is
+untrusted whatever its label (`Untrusted`).
+
+**Envelopes and replies** (EE8): the envelope's content is sealed to the recipient's inbox key
+with HPKE info `kycalendar/e2ee/v2/envelope` and AAD `bind(org_id, sender account, sender
+bundle hash, recipient account, recipient inbox key version, recipient inbox key fingerprint,
+method, UID, RECURRENCE-ID, SEQUENCE, DTSTAMP, provenance, skeleton hash, message ID,
+completes)`. The fingerprint is the SHA-256 of the inbox public key's encoding, and the
+skeleton hash the SHA-256 of the readable skeleton bytes as sent. The `envelope` record is those
+fields and then the ciphertext's SHA-256, which is signed but not in the AAD. A skeleton-only
+envelope has an empty inbox key version, fingerprint and ciphertext hash; delivery stores the
+content as an `inbox` part. A reply's `COMMENT` is sealed to the organizer's inbox key with info
+`kycalendar/e2ee/v2/comment` and AAD `bind(org_id, attendee account, organizer account, UID,
+RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphertext's SHA-256.
+
 The vectors in `internal/contentkey/testdata/v2-records.json` hold one signed record of every
 type; any implementation must decode, verify and hash them (`TestV2VectorsStillVerify`;
-regenerate only with `-update-v2` for a new format).
+regenerate only with `-update-v2` for a new format), and those in `v2-parts.json` must open
+(`TestV2PartVectorsStillOpen`).
