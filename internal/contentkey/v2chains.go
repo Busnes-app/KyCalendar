@@ -68,7 +68,10 @@ func VerifyBundles(org, account string, recs []Record) *BundleChain {
 	forced := map[[32]byte]bool{}
 	var acc map[[32]byte]bool
 	var eff map[[32]byte][][32]byte
-	for range len(g.order) + 1 {
+	for round := 0; ; round++ {
+		if round == maxChainRounds {
+			return &BundleChain{Accepted: map[[32]byte]Record{}, Refused: tooLong(g, refused)}
+		}
 		acc, eff = map[[32]byte]bool{}, map[[32]byte][][32]byte{}
 		gap := map[[32]byte]bool{}
 		for _, n := range g.order {
@@ -117,6 +120,14 @@ func VerifyBundles(org, account string, recs []Record) *BundleChain {
 		}
 	}
 	return bc
+}
+
+// tooLong refuses every record of a chain whose rounds don't settle within maxChainRounds.
+func tooLong(g *graph, refused map[[32]byte]error) map[[32]byte]error {
+	for _, n := range g.order {
+		refused[n.h] = ErrTooLong
+	}
+	return refused
 }
 
 func bundleSigners(n *cnode) []string {
@@ -175,7 +186,7 @@ func checkBundle(r Record, g *graph, ps [][32]byte) error {
 		}
 		return nil, ErrSigner
 	}
-	return r.Verify(keys)
+	return g.verify(r, keys)
 }
 
 func identityEpochs(g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte, account string) ([]IdentityEpoch, bool) {
@@ -304,8 +315,13 @@ func VerifyDeviceChain(org, account string, ids []IdentityEpoch, recs []Record) 
 	var acc map[[32]byte]bool
 	var eff map[[32]byte][][32]byte
 	var states map[[32]byte]devState
-	for range len(g.order) + 1 {
+	for round := 0; ; round++ {
+		if round == maxChainRounds {
+			return &DeviceChain{Account: account, Accepted: map[[32]byte]Record{}, Refused: tooLong(g, refused),
+				Known: map[string]Device{}, Revoked: map[string]bool{}}
+		}
 		acc, eff, states = map[[32]byte]bool{}, map[[32]byte][][32]byte{}, map[[32]byte]devState{}
+		g.dom = newDoms(g, acc, eff)
 		gap := map[[32]byte]bool{}
 		for _, n := range g.order {
 			delete(refused, n.h)
@@ -405,8 +421,8 @@ func checkDevice(n *cnode, g *graph, ids []IdentityEpoch, acc map[[32]byte]bool,
 	switch action {
 	case "add":
 		d := deviceOf(n.r)
-		for x := range g.anc[n.h] {
-			if x != n.h && acc[x] && string(g.nodes[x].r.Field("action")) == "add" && string(g.nodes[x].r.Field("device ID")) == d.ID {
+		for _, x := range g.order[:n.i] {
+			if g.anc[n.i].has(x.i) && acc[x.h] && string(x.r.Field("action")) == "add" && string(x.r.Field("device ID")) == d.ID {
 				return nil, fmt.Errorf("%w: device ID already in the chain", ErrChain)
 			}
 		}
@@ -432,7 +448,7 @@ func checkDevice(n *cnode, g *graph, ids []IdentityEpoch, acc map[[32]byte]bool,
 	if key == nil {
 		return nil, ErrSigner
 	}
-	if err := n.r.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {
+	if err := g.verify(n.r, func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {
 		return nil, err
 	}
 	return next, nil
@@ -485,7 +501,7 @@ func identityKeyFor(n *cnode, g *graph, ids []IdentityEpoch, ps [][32]byte, pare
 // drops a device a branch added rather than revoked.
 func deviceReanchorState(n *cnode, g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte, states map[[32]byte]devState) (devState, error) {
 	ps := eff[n.h]
-	d, ok := dominator(g.order, acc, eff, ps)
+	d, ok := g.dominator(ps)
 	base := devState{}
 	if ok {
 		base = states[d]

@@ -2,8 +2,10 @@ package contentkey
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 )
 
 func p(rs ...Record) [][32]byte {
@@ -184,6 +186,38 @@ func TestV2DeviceEndingsOrderFree(t *testing.T) {
 		}
 	})
 
+	t.Run("re-anchor states the dominator's state, whichever parent sorts first", func(t *testing.T) {
+		// Both branches add a device, so the state at either parent keeps one the re-anchor drops.
+		a := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "add", device: "d3", signer: "d1"})
+		b := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "add", device: "d4", signer: "d2"})
+		drop := []Cutoff{{ChainID("bundle", tAccount), hashOf("b"), true}}
+		re := makeDevice(t, devSpec{seq: 4, parents: p(a, b), action: "re-anchor", cutoffs: drop, state: []string{"d1", "d2"}})
+		dc := VerifyDeviceChain(tOrg, tAccount, ids, []Record{r1, r2, a, b, re})
+		accepted(t, dc.Refused, re)
+		if !sameHeads(dc.Heads, re) || len(dc.Devices) != 2 {
+			t.Fatalf("the re-anchor didn't settle at r2's state: %v", dc.Devices)
+		}
+	})
+
+	t.Run("an ending an earlier ending leaves dead refuses nothing", func(t *testing.T) {
+		// e revokes d2, so a (by d2, beside e) is refused. f revokes d3 below a re-anchor that
+		// merges e's and a's branches: f depends on a, so it must not refuse c (by d3) first.
+		r3 := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "add", device: "d3", signer: "d1"})
+		e := makeDevice(t, devSpec{seq: 4, parents: p(r3), action: "revoke", device: "d2", signer: "d1"})
+		a := makeDevice(t, devSpec{seq: 4, parents: p(r3), action: "add", device: "d4", signer: "d2"})
+		c := makeDevice(t, devSpec{seq: 4, parents: p(r3), action: "add", device: "d5", signer: "d3"})
+		drop := []Cutoff{{ChainID("bundle", tAccount), hashOf("b"), true}}
+		m := makeDevice(t, devSpec{seq: 5, parents: p(e, a), action: "re-anchor", cutoffs: drop, state: []string{"d1", "d3"}})
+		f := makeDevice(t, devSpec{seq: 6, parents: p(m), action: "revoke", device: "d3", signer: "d1"})
+		for _, perm := range permutations([]Record{e, a, c, m, f}) {
+			dc := VerifyDeviceChain(tOrg, tAccount, ids, append([]Record{r1, r2, r3}, perm...))
+			accepted(t, dc.Refused, e, c)
+			if !errors.Is(dc.Refused[a.Hash()], ErrEnded) || dc.Refused[f.Hash()] == nil || !sameHeads(dc.Heads, e, c) {
+				t.Fatalf("a %v, f %v, heads %d", dc.Refused[a.Hash()], dc.Refused[f.Hash()], len(dc.Heads))
+			}
+		}
+	})
+
 	t.Run("three-way cycle forms one fork in all six orders", func(t *testing.T) {
 		a3 := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "add", device: "d3", signer: "d2"})
 		x1 := makeDevice(t, devSpec{seq: 4, parents: p(a3), action: "revoke", device: "d2", signer: "d1"})
@@ -292,5 +326,83 @@ func TestV2DroppedAndForkedDevicesAreNotLive(t *testing.T) {
 	}
 	if dc.VerifyLive(sampleEnvelope(t, "d3"), false) != nil {
 		t.Fatal("a record d3 signed before its ending was learned is refused")
+	}
+}
+
+func devName(i int) string { return fmt.Sprintf("d%d", i) }
+
+// addLine is a device chain of k+1 adds in a line, d0 by the identity key and the rest by d0.
+func addLine(t testing.TB, k int) []Record {
+	t.Helper()
+	recs := []Record{makeDevice(t, devSpec{seq: 1, action: "add", device: devName(0)})}
+	for i := 1; i <= k; i++ {
+		recs = append(recs, makeDevice(t, devSpec{seq: uint64(i + 1), parents: p(recs[i-1]), action: "add", device: devName(i), signer: devName(0)}))
+	}
+	return recs
+}
+
+// concurrentRevokes is a near-cap device chain an account holder can sign alone: k devices
+// added in a line, then k+1 sibling revokes, each by one device of the next, so every revoke
+// is a competing ending with an edge to its neighbour.
+func concurrentRevokes(t testing.TB, k int) []Record {
+	t.Helper()
+	recs := addLine(t, k)
+	head := recs[k]
+	for i := 0; i <= k; i++ {
+		recs = append(recs, makeDevice(t, devSpec{seq: uint64(k + 2), parents: p(head), action: "revoke", device: devName((i + 1) % (k + 1)), signer: devName(i)}))
+	}
+	return recs
+}
+
+func TestV2EndingGraphIsBounded(t *testing.T) {
+	ids := identity1(t)
+	recs := concurrentRevokes(t, 400)
+	line := addLine(t, len(recs)-1) // as many records and signatures, no ending at all
+	timed := func(rs []Record) (*DeviceChain, time.Duration) {
+		start := time.Now()
+		dc := VerifyDeviceChain(tOrg, tAccount, ids, rs)
+		return dc, time.Since(start)
+	}
+	_, base := timed(line)
+	dc, d := timed(recs)
+	t.Logf("competing revokes %v, line %v", d, base)
+	// Signature checks dominate both; the ending graph may add little on top (it was ~40x).
+	if d > 4*base+250*time.Millisecond {
+		t.Fatalf("%d records with 401 competing revokes took %v; the same count in a line took %v", len(recs), d, base)
+	}
+	if len(dc.Heads) != 401 || len(dc.Refused) != 0 {
+		t.Fatalf("heads %d, refused %d: a revoke cycle stays a fork", len(dc.Heads), len(dc.Refused))
+	}
+}
+
+func BenchmarkV2EndingGraph(b *testing.B) {
+	recs := concurrentRevokes(b, 400)
+	ids := identity1(b)
+	for b.Loop() {
+		VerifyDeviceChain(tOrg, tAccount, ids, recs)
+	}
+}
+
+func TestV2RoundsAreCapped(t *testing.T) {
+	ids := identity1(t)
+	r1 := makeDevice(t, devSpec{seq: 1, action: "add", device: "d1"})
+	r2 := makeDevice(t, devSpec{seq: 2, parents: p(r1), action: "add", device: "d2", signer: "d1"})
+	revoke := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "revoke", device: "d2", signer: "d1"})
+	sibling := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "add", device: "d3", signer: "d2"})
+	recs := []Record{r1, r2, revoke, sibling}
+	// The revoke refuses its sibling in a second round; with one round allowed, nothing settles.
+	if dc := VerifyDeviceChain(tOrg, tAccount, ids, recs); dc.Refused[sibling.Hash()] == nil || !sameHeads(dc.Heads, revoke) {
+		t.Fatalf("two rounds: heads %d, sibling %v", len(dc.Heads), dc.Refused[sibling.Hash()])
+	}
+	defer func(n int) { maxChainRounds = n }(maxChainRounds)
+	maxChainRounds = 1
+	dc := VerifyDeviceChain(tOrg, tAccount, ids, recs)
+	for _, r := range recs {
+		if !errors.Is(dc.Refused[r.Hash()], ErrTooLong) {
+			t.Fatalf("a chain past the round cap kept a record: %v", dc.Refused[r.Hash()])
+		}
+	}
+	if len(dc.Accepted) != 0 || len(dc.Heads) != 0 {
+		t.Fatal("a chain past the round cap has a state")
 	}
 }

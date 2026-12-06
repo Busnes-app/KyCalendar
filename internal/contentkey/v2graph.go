@@ -2,8 +2,11 @@ package contentkey
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"slices"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 )
 
 // The Chain core's graph rules shared by every chain type (E2EE spec, "Chain core"): parents
@@ -21,28 +24,56 @@ var (
 	ErrTooLong  = errors.New("contentkey: chain has more records than a client verifies")
 )
 
-// maxChainRecords caps the records one bundle or device chain check takes, which bounds the
-// ending graph's and dominator's polynomial work. An account's bundles and devices stay far
-// below it.
+// maxChainRecords caps the records one bundle or device chain check takes, and maxChainRounds
+// the fixpoint rounds (each round can only refuse more records, and a real chain settles in two
+// or three). With n records, a round costs O(n²/64) bitset words for the ending graph's edges
+// plus O(n·p) per ending, re-anchor and dominator query; each signature is checked once per
+// chain check, not once per round. An account's bundles and devices stay far below both caps.
 const maxChainRecords = 1024
+
+var maxChainRounds = 16 // a variable only so a test can lower it
+
+// bits is a set of record positions in graph.order.
+type bits []uint64
+
+func newBits(n int) bits      { return make(bits, (n+63)/64) }
+func (b bits) set(i int)      { b[i/64] |= 1 << (i % 64) }
+func (b bits) has(i int) bool { return b[i/64]&(1<<(i%64)) != 0 }
+func (b bits) or(c bits) {
+	for i := range b {
+		b[i] |= c[i]
+	}
+}
+func (b bits) meets(c bits) bool {
+	for i := range b {
+		if b[i]&c[i] != 0 {
+			return true
+		}
+	}
+	return false
+}
 
 type cnode struct {
 	h       [32]byte
 	r       Record
 	seq     uint64
 	parents [][32]byte
+	i       int   // position in graph.order
+	up      []int // positions of the served parents that precede it
 }
 
 type graph struct {
-	nodes map[[32]byte]*cnode
-	order []*cnode                       // by sequence, then hash: parents before children
-	anc   map[[32]byte]map[[32]byte]bool // ancestors-or-self over every served parent
+	nodes    map[[32]byte]*cnode
+	order    []*cnode         // by sequence, then hash: parents before children
+	anc      []bits           // anc[i]: ancestors-or-self of order[i] over every served parent
+	verified map[string]error // signature results by record hash and signer keys
+	dom      *doms            // the current round's dominator tree (device chains)
 }
 
 // newGraph indexes the served records of one chain. A record of another type or chain, or
 // whose parents don't precede it, is refused before any rule runs.
 func newGraph(recs []Record, typ string, inChain func(Record) bool) (*graph, map[[32]byte]error) {
-	g := &graph{nodes: map[[32]byte]*cnode{}, anc: map[[32]byte]map[[32]byte]bool{}}
+	g := &graph{nodes: map[[32]byte]*cnode{}, verified: map[string]error{}}
 	refused := map[[32]byte]error{}
 	if len(recs) > maxChainRecords {
 		// Bound every later step (ending graph, dominator) before any work: refuse the chain.
@@ -74,22 +105,52 @@ func newGraph(recs []Record, typ string, inChain func(Record) bool) (*graph, map
 		}
 		return bytes.Compare(a.h[:], b.h[:])
 	})
+	for i, n := range g.order {
+		n.i = i
+	}
+	g.anc = make([]bits, len(g.order))
 	for _, n := range g.order {
-		a := map[[32]byte]bool{n.h: true}
+		a := newBits(len(g.order))
+		a.set(n.i)
 		for _, p := range n.parents {
 			if pn, ok := g.nodes[p]; ok && pn.seq < n.seq {
-				for x := range g.anc[p] {
-					a[x] = true
-				}
+				n.up = append(n.up, pn.i)
+				a.or(g.anc[pn.i])
 			}
 		}
-		g.anc[n.h] = a
+		g.anc[n.i] = a
 	}
 	return g, refused
 }
 
 // isAnc reports whether a is b or one of b's ancestors.
-func (g *graph) isAnc(a, b [32]byte) bool { return g.anc[b][a] }
+func (g *graph) isAnc(a, b [32]byte) bool {
+	na, okA := g.nodes[a]
+	nb, okB := g.nodes[b]
+	return okA && okB && g.anc[nb.i].has(na.i)
+}
+
+// verify is Record.Verify with each record and signer-key set checked once per chain check:
+// the fixpoint rounds judge a record again but never re-run its signatures.
+func (g *graph) verify(r Record, key func(SignerRef) (*hybridsig.PublicKey, error)) error {
+	h := r.Hash()
+	m := sha256.New()
+	m.Write(h[:])
+	for _, s := range r.Sigs {
+		pk, err := key(s.Signer)
+		if err != nil || pk == nil {
+			return ErrSignature
+		}
+		m.Write(bindB(pk.Bytes()))
+	}
+	k := string(m.Sum(nil))
+	if err, ok := g.verified[k]; ok {
+		return err
+	}
+	err := r.Verify(key)
+	g.verified[k] = err
+	return err
+}
 
 // effParents are n's nearest accepted ancestors on every parent path: a successor that skips
 // only refused records is, for this client, the valid branch (item 2). ok is false on a gap
@@ -133,42 +194,72 @@ func heads(order []*cnode, accepted map[[32]byte]bool, eff map[[32]byte][][32]by
 	return hs
 }
 
+// doms is one round's dominator tree over the accepted records' effective parents, built as
+// records are accepted in g.order: a record's immediate dominator is the nearest common
+// dominator of its effective parents, and a record with none hangs off the empty state (-1).
+type doms struct {
+	acc   map[[32]byte]bool
+	eff   map[[32]byte][][32]byte
+	g     *graph
+	idom  []int
+	depth []int // 0 for the empty state; 0 here also means not yet computed
+}
+
+func newDoms(g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte) *doms {
+	return &doms{acc: acc, eff: eff, g: g, idom: make([]int, len(g.order)), depth: make([]int, len(g.order))}
+}
+
+func (d *doms) dep(i int) int {
+	if i < 0 {
+		return 0
+	}
+	if d.depth[i] == 0 {
+		ps := d.eff[d.g.order[i].h]
+		up := -1
+		for k, p := range ps {
+			if k == 0 {
+				up = d.g.nodes[p].i
+			} else {
+				up = d.meet(up, d.g.nodes[p].i)
+			}
+		}
+		d.idom[i], d.depth[i] = up, d.dep(up)+1
+	}
+	return d.depth[i]
+}
+
+// meet is the deepest record dominating both a and b (each dominates itself), or -1.
+func (d *doms) meet(a, b int) int {
+	for a != b {
+		if d.dep(a) < d.dep(b) {
+			a, b = b, a
+		}
+		a = d.idom[a]
+	}
+	return a
+}
+
 // dominator is the nearest common dominator of hs over the accepted records' effective
 // parents: the deepest record on every path from record #1 to every head. ok is false when
 // none is (the empty state before record #1).
-func dominator(order []*cnode, accepted map[[32]byte]bool, eff map[[32]byte][][32]byte, hs [][32]byte) ([32]byte, bool) {
-	// Walk candidates deepest first; c dominates h if h is unreachable from the roots with c cut.
-	for i := len(order) - 1; i >= 0; i-- {
-		c := order[i].h
-		if !accepted[c] {
-			continue
+func (g *graph) dominator(hs [][32]byte) ([32]byte, bool) {
+	d := g.dom
+	at := -2
+	for _, h := range hs {
+		n, served := g.nodes[h]
+		if !served || !d.acc[h] {
+			return [32]byte{}, false
 		}
-		reach := map[[32]byte]bool{}
-		for _, n := range order {
-			if !accepted[n.h] || n.h == c {
-				continue
-			}
-			ps := eff[n.h]
-			if len(ps) == 0 {
-				reach[n.h] = true
-			}
-			for _, p := range ps {
-				if reach[p] {
-					reach[n.h] = true
-				}
-			}
-		}
-		all := true
-		for _, h := range hs {
-			if reach[h] || !accepted[h] {
-				all = false
-			}
-		}
-		if all {
-			return c, true
+		if at == -2 {
+			at = n.i
+		} else {
+			at = d.meet(at, n.i)
 		}
 	}
-	return [32]byte{}, false
+	if at < 0 {
+		return [32]byte{}, false
+	}
+	return g.order[at].h, true
 }
 
 // endingRefusals runs item 3's ending graph over one round's accepted records and returns the
@@ -177,35 +268,50 @@ func dominator(order []*cnode, accepted map[[32]byte]bool, eff map[[32]byte][][3
 // depends on along its branch; components of that graph are processed in topological order,
 // a singleton applying its ending first, a cycle staying a fork whose removals apply together.
 func (g *graph) endingRefusals(accepted map[[32]byte]bool, signers, ends func(*cnode) []string) map[[32]byte]bool {
+	n := len(g.order)
+	sig, end := make([][]string, n), make([][]string, n)
 	var endings []*cnode
-	for _, n := range g.order {
-		if accepted[n.h] && len(ends(n)) > 0 {
-			endings = append(endings, n)
+	for _, r := range g.order {
+		if !accepted[r.h] {
+			continue
+		}
+		sig[r.i] = signers(r)
+		if e := ends(r); len(e) > 0 {
+			end[r.i] = e
+			endings = append(endings, r)
 		}
 	}
-	edge := func(e, f *cnode) bool {
-		if e == f || g.isAnc(e.h, f.h) || g.isAnc(f.h, e.h) {
-			return false
-		}
+	// out[E] holds every F with E → F, built once: one pass marks the records at or below an
+	// accepted record that E's ending ends and that isn't E's ancestor.
+	out := make([]bits, n)
+	for _, e := range endings {
+		hit := newBits(n)
 		for _, a := range g.order {
-			if accepted[a.h] && g.isAnc(a.h, f.h) && !g.isAnc(a.h, e.h) && overlaps(signers(a), ends(e)) {
-				return true
+			if accepted[a.h] && !g.anc[e.i].has(a.i) && overlaps(sig[a.i], end[e.i]) {
+				hit.set(a.i)
+				continue
+			}
+			for _, p := range a.up {
+				if hit.has(p) {
+					hit.set(a.i)
+					break
+				}
 			}
 		}
-		return false
+		out[e.i] = newBits(n)
+		for _, f := range endings {
+			if f != e && hit.has(f.i) && !g.anc[f.i].has(e.i) && !g.anc[e.i].has(f.i) {
+				out[e.i].set(f.i)
+			}
+		}
 	}
+	edge := func(e, f *cnode) bool { return out[e.i].has(f.i) }
 	refused := map[[32]byte]bool{}
-	dead := func(n *cnode) bool {
-		for x := range g.anc[n.h] {
-			if refused[x] {
-				return true
-			}
-		}
-		return false
-	}
-	apply := func(e *cnode, protect map[[32]byte]bool) {
+	gone := newBits(n)
+	dead := func(r *cnode) bool { return gone.meets(g.anc[r.i]) }
+	apply := func(e *cnode, protect bits) {
 		for _, r := range g.order {
-			if !accepted[r.h] || r == e || protect[r.h] || refused[r.h] || !overlaps(signers(r), ends(e)) {
+			if !accepted[r.h] || r == e || (protect != nil && protect.has(r.i)) || gone.has(r.i) || !overlaps(sig[r.i], end[e.i]) {
 				continue
 			}
 			kept := len(e.parents) > 0
@@ -214,6 +320,7 @@ func (g *graph) endingRefusals(accepted map[[32]byte]bool, signers, ends func(*c
 			}
 			if !kept {
 				refused[r.h] = true
+				gone.set(r.i)
 			}
 		}
 	}
@@ -221,9 +328,9 @@ func (g *graph) endingRefusals(accepted map[[32]byte]bool, signers, ends func(*c
 	run = func(nodes []*cnode) {
 		for _, comp := range sccTopo(nodes, edge) {
 			var live []*cnode
-			for _, n := range comp {
-				if !dead(n) {
-					live = append(live, n)
+			for _, r := range comp {
+				if !dead(r) {
+					live = append(live, r)
 				}
 			}
 			if len(live) == 0 {
@@ -237,14 +344,12 @@ func (g *graph) endingRefusals(accepted map[[32]byte]bool, signers, ends func(*c
 				apply(live[0], nil)
 				continue
 			}
-			protect := map[[32]byte]bool{}
-			for _, n := range live {
-				for x := range g.anc[n.h] {
-					protect[x] = true
-				}
+			protect := newBits(n)
+			for _, r := range live {
+				protect.or(g.anc[r.i])
 			}
-			for _, n := range live {
-				apply(n, protect)
+			for _, r := range live {
+				apply(r, protect)
 			}
 		}
 	}
@@ -261,7 +366,8 @@ func overlaps(a, b []string) bool {
 	return false
 }
 
-// sccTopo returns the strongly connected components of nodes under edge, sources first.
+// sccTopo returns the strongly connected components of nodes under edge in topological order,
+// sources first, ties broken by the earliest record (ancestors first).
 func sccTopo(nodes []*cnode, edge func(a, b *cnode) bool) [][]*cnode {
 	idx, low, on := map[*cnode]int{}, map[*cnode]int{}, map[*cnode]bool{}
 	var stack []*cnode
@@ -303,6 +409,44 @@ func sccTopo(nodes []*cnode, edge func(a, b *cnode) bool) [][]*cnode {
 			visit(v)
 		}
 	}
-	slices.Reverse(comps) // Tarjan emits sinks first
-	return comps
+	// Order the components sources first, and among the ready ones take the one holding the
+	// earliest record in g.order: an ancestor's ending can remove what a descendant ending
+	// depends on, but a descendant's ending never reaches an ancestor's (its kept part holds
+	// them), so ancestor first is the one order-free choice. Tarjan's own output order would
+	// apply a later ending before the earlier one that leaves it dead.
+	comp := map[*cnode]int{}
+	first := make([]int, len(comps))
+	for c, members := range comps {
+		first[c] = members[0].i
+		for _, v := range members {
+			comp[v] = c
+			first[c] = min(first[c], v.i)
+		}
+	}
+	in := make([]int, len(comps))
+	succ := make([][]int, len(comps))
+	for _, v := range nodes {
+		for _, w := range nodes {
+			if cv, cw := comp[v], comp[w]; cv != cw && edge(v, w) {
+				succ[cv] = append(succ[cv], cw)
+				in[cw]++
+			}
+		}
+	}
+	out := make([][]*cnode, 0, len(comps))
+	done := make([]bool, len(comps))
+	for range comps {
+		pick := -1
+		for c := range comps {
+			if !done[c] && in[c] == 0 && (pick < 0 || first[c] < first[pick]) {
+				pick = c
+			}
+		}
+		done[pick] = true
+		out = append(out, comps[pick])
+		for _, w := range succ[pick] {
+			in[w]--
+		}
+	}
+	return out
 }
