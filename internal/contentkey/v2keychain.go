@@ -324,8 +324,9 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, cha
 	if found {
 		return best, nil
 	}
-	if reason == "handover" && len(auth) == 0 {
-		// EE6: with no holder left, a manager or editor member of the last revoked group.
+	if reason == "handover" && in.Owner == "" && len(auth) == 0 {
+		// EE6: with no holder left, a manager or editor member of the last revoked group. A
+		// personal owner is always a current holder, so its calendar never hands over.
 		last := fields(in.Authority.states[st.named].last, 3)
 		if roleRank[last[1]] >= roleRank["editor"] {
 			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, last[0], last[2], acct, false); ok && s != void {

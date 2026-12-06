@@ -240,6 +240,18 @@ func TestV2KeyChainHandover(t *testing.T) {
 	}
 	byCarol := makeChain(t, carol, "c1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "handover", holders: []*person{carol}, head: hp(gr2)})
 	refusedWith(t, calChain(in, c1, byCarol).Refused, byCarol)
+	// Security on #284, round 12: on a personal calendar the owner is still a holder, so a
+	// member of the group it revoked signs no handover.
+	alice := newPerson(t, "alice", "l1")
+	dir = directory(alice, bob, carol, adm, x)
+	gin.Dir, gin.Owner = dir, "alice"
+	in = KeyChainIn{Owner: "alice", Dir: dir, Authority: grants(gin, gr1, gr2), Rosters: rosters}
+	accepted(t, in.Authority.Refused, gr1, gr2)
+	c1o := makeChain(t, alice, "l1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
+	hoO := makeChain(t, bob, "b1", chainSpec{seq: 2, version: 1, parents: p(c1o), reason: "handover", holders: []*person{alice}, head: hp(gr2)})
+	kc = calChain(in, c1o, hoO)
+	accepted(t, kc.Refused, c1o)
+	refusedWith(t, kc.Refused, hoO)
 }
 
 // PR review on #284, round 8 (Guide): a device's standing comes from its own endings. A fork in

@@ -161,8 +161,9 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 			routes, rst = []string{route}, s
 		default:
 			hr, hs, hok := in.holderSigner(g, n, chainID, ps, st, acct)
-			if !hok && len(st.m) == 0 && st.last != "" {
+			if !hok && in.Owner == "" && len(st.m) == 0 && st.last != "" {
 				// EE6 handover: a member of the last revoked group, while no holder is current.
+				// A personal owner is always a current holder, so its calendar never hands over.
 				parts := fields(st.last, 3)
 				if roleRank[parts[1]] >= roleRank["editor"] {
 					if m, s, ok := in.groupSigner(g, n, chainID, ps, parts[0], parts[2], acct, true); ok && s != void {

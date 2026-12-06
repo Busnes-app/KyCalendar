@@ -317,7 +317,8 @@ authority heads only move forward and must be served; a share keeps the newest v
 other record adds one above the highest; a rotate, reset or resolve lists exactly the holders its
 head covers; only a resolve merges. On a calendar a manager or editor shares and rotates, and with
 no holder left after the last group's revoke, a manager or editor member of that group signs the
-handover (EE6); on a group any member at the named roster head. A record an ended or void-added authority made is
+handover and the next grant (EE6). A personal calendar never hands over: its owner is always a
+holder; on a group any member at the named roster head. A record an ended or void-added authority made is
 kept readable under Rule 2: its version is `Untrusted`, and the chain is `Due` while its head's
 version is untrusted or its holders no longer match the authority's head.
 

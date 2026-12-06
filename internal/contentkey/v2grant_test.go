@@ -159,4 +159,12 @@ func TestV2GrantHandover(t *testing.T) {
 		t.Fatal("the handover grant was narrowed")
 	}
 	refusedWith(t, grants(in, gr1, gr2, byOther).Refused, byOther)
+	// Security on #284, round 12: a personal owner is always a current holder, so a member of
+	// the group its owner revoked can't take the calendar back through a handover.
+	in.Owner = "alice"
+	byOwner := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(gr1), action: "revoke", group: "G", cutoffs: keyCut})
+	after := makeGrant(t, bob, "b1", grantSpec{seq: 3, parents: p(byOwner), action: "grant", account: bob, role: "manager"})
+	c = grants(in, gr1, byOwner, after)
+	accepted(t, c.Refused, gr1, byOwner)
+	refusedWith(t, c.Refused, after)
 }
