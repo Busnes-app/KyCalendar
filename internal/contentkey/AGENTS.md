@@ -18,7 +18,8 @@ calls either until build step CE2.
   action-field table, signatures), `v2graph.go` (Chain core parents, forks, dominator, ending
   graph), `v2chains.go` (bundle and device chains), `v2authz.go` (authorization engine, org
   root), `v2roster.go`, `v2grant.go`, `v2keychain.go` (key-version chains), `v2wraps.go` (signed
-  wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, envelopes, comments).
+  wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, envelopes, comments),
+  `v2trust.go` (P2 launch trust: safety numbers, the device-link SAS, build-pinned KyPost keys).
   - Every route that can end is written by its `route` function and nowhere else: an ending
     keyed on a hand-built string silently never matches. Routes and composite keys are
     `rtuple` encodings read back with `fields`; never join with a separator or match by prefix.
@@ -26,11 +27,12 @@ calls either until build step CE2.
   - Field lists, labels (`kycalendar/e2ee/v2/<type>`) and the hash prefix follow the E2EE spec's
     "Signed records" exactly; a change is a spec change first.
   - `testdata/v2-records.json` and `testdata/v2-actions.json` (the canonical record of every
-    action-table row and chain reason) must keep decoding and verifying, and
-    `testdata/v2-parts.json` opening; regenerate them only with
-    `go test ./internal/contentkey -run 'TestV2Vectors|TestV2PartVectors|TestV2ActionVectors' -update-v2`
+    action-table row and chain reason) must keep decoding and verifying,
+    `testdata/v2-parts.json` opening and `testdata/v2-trust.json` deriving; regenerate them only with
+    `go test ./internal/contentkey -run 'TestV2Vectors|TestV2PartVectors|TestV2ActionVectors|TestV2TrustVectors' -update-v2`
     for a new format.
   - Every v2 AAD binds `org_id`; a part's trust comes from its key reference, never its label.
+  - `kypostPins` is filled only by a release; no server response may reach it (EE10).
   - Every safety rule has a test that fails with the rule reverted (the PR records the run).
   - Chain checks take served, attacker-chosen records, so their work stays polynomial and
     capped: at most `maxChainRecords` records and `maxChainRounds` fixpoint rounds (else every
@@ -73,6 +75,6 @@ calls either until build step CE2.
 
 ## Verification
 `go test ./internal/contentkey` (stored v1 and v2 vectors, shared-helper framing, same-key
-cross-ID binding tests, and the v2 record, bundle, device, org-root, roster, grant, key-chain
-and wrap tests), and the repository's
+cross-ID binding tests, and the v2 record, bundle, device, org-root, roster, grant, key-chain,
+wrap and launch-trust tests), and the repository's
 `make ci`.
