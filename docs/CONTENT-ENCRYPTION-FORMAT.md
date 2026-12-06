@@ -375,12 +375,15 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   `ORGANIZER` and `ATTENDEE` addresses, and their sealed parameters come from the newest base,
   matched by address and duplicate index, never by position.
 - A skeleton address the base lacks, which no signed envelope or own write explains, is
-  flagged and left out, including on a skeleton component the base has no match for. A base address the skeleton dropped is kept bare and flagged, and its
-  sidecar is flagged as unmatched.
+  flagged and left out, including on a skeleton component the base has no match for. A base address the skeleton dropped is kept with its
+  sealed parameters and flagged, so a fold never erases them. A sidecar no base address names is
+  flagged as unmatched and attaches to nobody.
 - Each component's alarms are taken whole from the alarm source. Patches after the newest base
   apply, and whatever a patch changes takes the patch's source.
 - A fold copies every trust entry from the part it took the item from, and keeps the newest
-  base's scheduling state. A base under a worker or inbox key, a Rule 2 version or a superseded
+  trusted base's scheduling state. The scheduling state comes only from the newest base with no
+  caller-given source: a newer base under a worker or inbox key, a Rule 2 version or a superseded
+  one sets nothing, and a state it carries is flagged (`untrusted-state`). A base under a worker or inbox key, a Rule 2 version or a superseded
   one takes the source its caller gives, whatever its own map claims.
 
 **Scheduling on a copy** (EE8, `v2sched.go`, `v2auth.go`):

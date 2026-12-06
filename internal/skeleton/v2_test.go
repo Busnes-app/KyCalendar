@@ -204,23 +204,40 @@ func TestV2ExtraAttendeeFlagged(t *testing.T) {
 	if _, folded, _, err := FoldV2(todo, []LayerV2{base(1, b)}, nil, 0); err != nil || bytes.Contains(folded, []byte("mallory")) {
 		t.Fatalf("a fold sealed a skeleton-only component's unexplained attendee: %v", err)
 	}
-	// The skeleton drops Carol: her sidecar has no skeleton property, so it is flagged.
+	// The skeleton drops Carol: the base gives the address set, so she is kept with her sealed
+	// parameters and flagged, and a fold never erases them (the Guide, round 17, #285).
 	var keep []string
 	for _, l := range strings.Split(string(sk), "\r\n") {
 		if !strings.Contains(l, "carol@") {
 			keep = append(keep, l)
 		}
 	}
-	m = merged(t, []byte(strings.Join(keep, "\r\n")), nil, base(1, b))
-	kinds := map[string]bool{}
-	for _, f := range m.Flags {
-		kinds[f.Kind] = true
-		if f.Address != "mailto:carol@example.com" {
-			t.Fatalf("flag %v", f)
-		}
-	}
-	if !kinds["unmatched-sidecar"] || !kinds["missing-address"] || bytes.Contains(m.ICal, []byte("CN=Carol")) {
+	dropped := []byte(strings.Join(keep, "\r\n"))
+	m = merged(t, dropped, nil, base(1, b))
+	if len(m.Flags) != 1 || m.Flags[0].Kind != "missing-address" || m.Flags[0].Address != "mailto:carol@example.com" ||
+		!bytes.Contains(m.ICal, []byte("CN=Carol")) {
 		t.Fatalf("flags %v\n%s", m.Flags, m.ICal)
+	}
+	sk2, folded, _, err := FoldV2(dropped, []LayerV2{base(1, b)}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := merged(t, sk2, nil, base(2, folded)); !bytes.Contains(again.ICal, []byte("CN=Carol")) || len(again.Flags) != 0 {
+		t.Fatalf("a fold erased a dropped attendee's parameters: flags %v\n%s", again.Flags, again.ICal)
+	}
+	// A sidecar no base address names is flagged and attaches to nobody.
+	gb, err := DecodeBase(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb.Sidecars = append(gb.Sidecars, Sidecar{UID: "m1", Property: "ATTENDEE", Address: "mailto:ghost@example.com", Params: map[string][]string{"CN": {"Ghost"}}})
+	ghost, err := EncodeBase(gb, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = merged(t, sk, nil, base(1, ghost))
+	if len(m.Flags) != 1 || m.Flags[0].Kind != "unmatched-sidecar" || bytes.Contains(m.ICal, []byte("Ghost")) {
+		t.Fatalf("an unmatched sidecar: flags %v", m.Flags)
 	}
 }
 
@@ -743,5 +760,54 @@ func TestV2Patches(t *testing.T) {
 	}
 	if _, err := MergeV2(sk, []LayerV2{base(1, b), {Layer: Layer{Seq: 2, Plaintext: p}}}, nil); err == nil {
 		t.Fatal("a patch with no trust source merged")
+	}
+}
+
+// Security round 17 (#285): the scheduling state decides which organizer messages apply, so it
+// comes only from the newest base a holder wrote. A newer base under a worker or inbox key (a
+// Source given) sets nothing, and its state is flagged; a fold keeps the trusted state.
+func TestV2StateOnlyFromTrustedBase(t *testing.T) {
+	sk, b := split(t, v2Meeting, Holder)
+	withState := func(enc []byte, s State) []byte {
+		t.Helper()
+		d, err := DecodeBase(enc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.State, err = EncodeState(s); err != nil {
+			t.Fatal(err)
+		}
+		out, err := EncodeBase(d, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	trusted, _ := EncodeState(State{{Signed: &Message{Pair{2, at("20261201T090000Z")}, "m-1", "REQUEST", hash("s")}}})
+	a := withState(b, State{{Signed: &Message{Pair{2, at("20261201T090000Z")}, "m-1", "REQUEST", hash("s")}}})
+	high := withState(b, State{{Signed: &Message{Pair{99, at("20271201T090000Z")}, "m-x", "REQUEST", hash("x")}}})
+	worker := base(2, high)
+	worker.Source = "room"
+	m := merged(t, sk, nil, base(1, a), worker)
+	if !bytes.Equal(m.State, trusted) {
+		t.Fatal("a worker-key base set the scheduling state")
+	}
+	if len(m.Flags) != 1 || m.Flags[0].Kind != "untrusted-state" {
+		t.Fatalf("flags %v", m.Flags)
+	}
+	_, folded, _, err := FoldV2(sk, []LayerV2{base(1, a), worker}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fb, err := DecodeBase(folded); err != nil || !bytes.Equal(fb.State, trusted) {
+		t.Fatalf("the fold sealed another state: %v", err)
+	}
+	// With no trusted base at all, the state is empty, never the untrusted one.
+	if m := merged(t, sk, nil, worker); m.State != nil {
+		t.Fatal("an untrusted base's state was kept with no trusted base")
+	}
+	// A holder's own newer base sets it, unflagged.
+	if m := merged(t, sk, nil, base(1, a), base(2, high)); bytes.Equal(m.State, trusted) || len(m.Flags) != 0 {
+		t.Fatalf("a holder's newer base: flags %v", m.Flags)
 	}
 }

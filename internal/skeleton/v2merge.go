@@ -184,7 +184,7 @@ type LayerV2 struct {
 
 // Flag is something a v2 merge refused to merge silently (EE4(6)).
 type Flag struct {
-	Kind                            string // "unexplained-address", "unmatched-sidecar", "missing-address"
+	Kind                            string // "unexplained-address", "unmatched-sidecar", "missing-address", "untrusted-state"
 	UID                             string
 	RecurrenceID, Property, Address string
 }
@@ -198,7 +198,7 @@ type Merged struct {
 	ICal  []byte
 	Trust TrustMap
 	Flags []Flag
-	State []byte // the newest base's scheduling state: it survives every fold (EE8)
+	State []byte // the newest trusted base's scheduling state: it survives every fold (EE8)
 }
 
 // MergeV2 is the object a v2 reader is shown (EE3, EE4(5), (6)): readable properties and the
@@ -209,12 +209,15 @@ type Merged struct {
 func MergeV2(skeleton []byte, layers []LayerV2, explains Explains) (Merged, error) {
 	layers = slices.Clone(layers)
 	slices.SortFunc(layers, func(a, b LayerV2) int { return cmpSeq(a.Seq, b.Seq) })
-	newest, alarms := -1, -1
+	newest, alarms, stateFrom := -1, -1, -1
 	for i, l := range layers {
 		if l.Base {
 			newest = i
 			if !l.KeepAlarms {
 				alarms = i
+			}
+			if l.Source == "" || l.Source == Holder {
+				stateFrom = i
 			}
 		}
 	}
@@ -245,7 +248,23 @@ func MergeV2(skeleton []byte, layers []LayerV2, explains Explains) (Merged, erro
 	for _, s := range base.Sidecars {
 		cars[s.Key()] = s
 	}
-	m := Merged{Trust: TrustMap{}, State: base.State}
+	m := Merged{Trust: TrustMap{}}
+	// The scheduling state decides which organizer messages apply, so it comes only from the
+	// newest base a holder wrote: one under a worker or inbox key, a Rule 2 version or a
+	// superseded one (a Source given) sets nothing, and a state it carries is flagged.
+	switch {
+	case stateFrom == newest:
+		m.State = base.State
+	case stateFrom >= 0:
+		tb, err := DecodeBase(layers[stateFrom].Plaintext)
+		if err != nil {
+			return Merged{}, err
+		}
+		m.State = tb.State
+	}
+	if stateFrom != newest && len(base.State) > 0 && !bytes.Equal(base.State, emptyList) && !bytes.Equal(base.State, m.State) {
+		m.Flags = append(m.Flags, Flag{Kind: "untrusted-state"})
+	}
 	top := &ical.Component{Name: skel.Name, Props: ical.Props{}}
 	for name, ps := range skel.Props {
 		top.Props[name] = ps
@@ -477,9 +496,18 @@ func mergeV2(c, src, alarmsFrom *ical.Component, cars map[string]Sidecar, used m
 	}
 	for i, k := range bkeys {
 		if !inSkel[k] {
-			// The base names an address the skeleton dropped: kept bare, and flagged.
+			// The base names an address the skeleton dropped: the base gives the address set, so
+			// it is kept with its sealed parameters (a fold never erases them), and flagged.
 			*flags = append(*flags, Flag{"missing-address", uid, rid, k.prop, k.addr})
-			out.Props[k.prop] = append(out.Props[k.prop], ical.Prop{Name: k.prop, Value: bprops[i].Value, Params: ical.Params{}})
+			q := ical.Prop{Name: k.prop, Value: bprops[i].Value, Params: ical.Params{}}
+			sk := sidecarKey(uid, rid, k.prop, k.addr, k.index)
+			if s, ok := cars[sk]; ok {
+				for pk, vs := range s.Params {
+					q.Params[pk] = vs
+				}
+				used[sk] = true
+			}
+			out.Props[k.prop] = append(out.Props[k.prop], q)
 		}
 	}
 	for _, ch := range src.Children {
@@ -531,8 +559,8 @@ func mergeRule(ch, src *ical.Component) *ical.Component {
 }
 
 // FoldV2 merges skeleton and layers into one new base under the calendar key, with the trust map
-// copied item by item from the parts it took each item from and the newest base's scheduling
-// state (EE4(5), EE8). It refuses a base over limit (ErrTooLarge): nothing is dropped to fit.
+// copied item by item from the parts it took each item from and the newest trusted base's
+// scheduling state (EE4(5), EE8). It refuses a base over limit (ErrTooLarge): nothing is dropped to fit.
 func FoldV2(skeleton []byte, layers []LayerV2, explains Explains, limit int) ([]byte, []byte, Merged, error) {
 	m, err := MergeV2(skeleton, layers, explains)
 	if err != nil {
