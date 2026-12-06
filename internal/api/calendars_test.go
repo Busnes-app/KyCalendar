@@ -11,6 +11,7 @@ import (
 )
 
 func TestPersonalCalendarLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "pia", "user")
 	w := call(t, srv, "POST", "/api/calendars", `{"name":"Work","color":"#00aa11"}`, cookie)
@@ -43,6 +44,7 @@ func TestPersonalCalendarLifecycle(t *testing.T) {
 }
 
 func TestGroupCalendarPatchAndDeleteRules(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	group := groupCalendar(t, st, "Team")
 	mgr := loginAs(t, srv, st, "mia", "user")

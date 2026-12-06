@@ -16,6 +16,7 @@ import (
 // sweep are through: the file, its WAL and a VACUUM INTO snapshot. Another account's index
 // keeps working. Search text is indexed folded, so the bytes are compared lowercased.
 func TestEncryptedAccountsTaskTermsLeaveTheSQLiteFiles(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "kycalendar.db")
 	open := func() store.Store {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestGuardedClientNegotiatesHybridPQTLS(t *testing.T) {
+	t.Parallel()
 	var serverState atomic.Pointer[tls.ConnectionState]
 	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS != nil {

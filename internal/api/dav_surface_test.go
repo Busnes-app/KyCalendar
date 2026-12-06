@@ -34,6 +34,7 @@ var surfaceVolatile = regexp.MustCompile(`(<(?:sync-token|getctag|getetag)[^>]*>
 // With content encryption on and the account set up, the surface is the same: only the stored
 // representation differs.
 func TestCalDAVWireSurface(t *testing.T) {
+	t.Parallel()
 	for _, encrypted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("encrypted=%v", encrypted), func(t *testing.T) { calDAVWireSurface(t, encrypted) })
 	}

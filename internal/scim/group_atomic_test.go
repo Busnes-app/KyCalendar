@@ -13,6 +13,7 @@ import (
 // Concurrent PATCHes of one group never lose each other's writes: each applies to the group as
 // the previous one left it, so a rename and an externalId change made together both land.
 func TestSCIMConcurrentGroupPatchesKeepEveryWrite(t *testing.T) {
+	t.Parallel()
 	h, st, token, id := groupWith(t, "usr_a")
 	for i := range 40 {
 		name, ext := fmt.Sprintf("Crew %d", i), fmt.Sprintf("ext-%d", i)

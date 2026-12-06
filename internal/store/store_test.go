@@ -14,7 +14,7 @@ import (
 
 func newTestStore(t *testing.T) store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	st, err := store.Open(context.Background(), testdb.Seeded(t))
 	if err != nil {
 		t.Fatalf("failed to open test store: %v", err)
 	}
@@ -27,6 +27,7 @@ func newTestStore(t *testing.T) store.Store {
 }
 
 func TestUserStoreLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 
@@ -109,6 +110,7 @@ func TestUserStoreLifecycle(t *testing.T) {
 }
 
 func TestSessionStoreLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 
@@ -152,6 +154,7 @@ func TestSessionStoreLifecycle(t *testing.T) {
 }
 
 func TestDevicePairingLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 
@@ -187,6 +190,7 @@ func TestDevicePairingLifecycle(t *testing.T) {
 }
 
 func TestGroupStoreAndMembers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 
@@ -226,6 +230,7 @@ func TestGroupStoreAndMembers(t *testing.T) {
 }
 
 func TestAuditAndSettings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 
@@ -257,6 +262,7 @@ func TestAuditAndSettings(t *testing.T) {
 }
 
 func TestDeleteSettingIsIdempotent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 
@@ -274,8 +280,9 @@ func TestDeleteSettingIsIdempotent(t *testing.T) {
 // case twins) can exist beside local "admin"; the case-insensitive lookup behind password login
 // and init-admin must pick the local account.
 func TestGetUserByUsernamePrefersLocalAccount(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,8 +308,9 @@ func TestGetUserByUsernamePrefersLocalAccount(t *testing.T) {
 
 // A deleted user's calendars must go with them, or their bytes count against the instance cap forever.
 func TestDeleteUserRemovesTheirCalendars(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +343,7 @@ func TestDeleteUserRemovesTheirCalendars(t *testing.T) {
 }
 
 func TestResetAfterRestore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	u := &store.User{ID: "restored", Username: "restored", PasswordHash: "h", Role: "user", Status: "active", SSOProvider: "local"}

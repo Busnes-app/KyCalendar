@@ -24,6 +24,7 @@ import (
 )
 
 func TestInstallerLiveActivationRolesAndSignedRevocation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, st, cfg := setupSQLiteServer(t) // installer-managed deployments are single-server SQLite
 	cfg.Server.AppURL = "https://message.example.test"
@@ -113,6 +114,7 @@ func TestInstallerLiveActivationRolesAndSignedRevocation(t *testing.T) {
 }
 
 func TestInstallerNetworkRejectsUntrustedForwardedHeaders(t *testing.T) {
+	t.Parallel()
 	_, st, cfg := setupTestServer(t)
 	for _, trusted := range []bool{false, true} {
 		cfg.Security.TrustedProxies = nil
@@ -145,6 +147,7 @@ func TestInstallerNetworkRejectsUntrustedForwardedHeaders(t *testing.T) {
 }
 
 func TestInstallerOffboardingRevokesDAVAndPreservesCalendars(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, st, cfg := setupTestServer(t)
 	cfg.Server.AppURL = "https://calendar.example.test"
@@ -212,6 +215,7 @@ func (postgresDriver) Driver() string { return "postgres" }
 // On PostgreSQL apply-setup activation is refused before anything is written; --check still
 // inspects.
 func TestInstallerRefusedOnPostgres(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, st, cfg := setupSQLiteServer(t)
 	srv := api.NewServer(cfg, postgresDriver{st})

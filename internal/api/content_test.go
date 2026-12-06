@@ -63,6 +63,7 @@ func storedData(t *testing.T, st store.Store, cal, name string) (data, sealed []
 }
 
 func TestEncryptedAccountOverCalDAVAndWeb(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServerWith(t, func(c *config.Config) { c.Calendar.ContentEncryption = true })
 	alice := loginAs(t, srv, st, "alice", "user")
 	phone := seedAppPassword(t, st, "usr_alice")
@@ -166,6 +167,7 @@ func TestEncryptedAccountOverCalDAVAndWeb(t *testing.T) {
 }
 
 func TestContentEncryptionOffChangesNothing(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	if w := do(t, srv, "GET", "/api/encryption", alice); !strings.Contains(w.Body.String(), `"enabled":false`) {
@@ -179,6 +181,7 @@ func TestContentEncryptionOffChangesNothing(t *testing.T) {
 // Wrong unlock secrets are counted before they are checked: after the per-user limit even the
 // right passphrase waits.
 func TestContentUnlockIsRateLimited(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServerWith(t, func(c *config.Config) { c.Calendar.ContentEncryption = true })
 	alice := loginAs(t, srv, st, "alice", "user")
 	w := do(t, srv, "POST", "/api/encryption/recovery-code", alice)
@@ -240,6 +243,7 @@ func (c slotContent) AddSlot(ctx context.Context, account *contentkey.KeyPair, c
 // opening the account and adding the slot is retried with the new key, and a slot that cannot
 // be written revokes the credential and fails the request.
 func TestNewAppPasswordAlwaysUnlocks(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServerWith(t, func(c *config.Config) { c.Calendar.ContentEncryption = true })
 	alice := loginAs(t, srv, st, "alice", "user")
 	phone := seedAppPassword(t, st, "usr_alice")

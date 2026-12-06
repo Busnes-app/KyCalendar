@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +14,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -53,14 +52,11 @@ func (f *fakeKyPostTasks) take() []kypost.TaskStateRequest {
 // user with a session.
 func flagWorld(t *testing.T) (*api.Server, store.Store, *fakeKyPostTasks, string, *http.Cookie) {
 	t.Helper()
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	t.Setenv("KYCALENDAR_KYPOST_URL", "https://kypost.example")
-	secretFile := filepath.Join(t.TempDir(), "kypost.secret")
-	if err := os.WriteFile(secretFile, append(kypostSecret, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KYCALENDAR_KYPOST_SECRET_FILE", secretFile)
-	srv, st, _ := setupTestServer(t)
+	srv, st, _ := setupTestServerWith(t, func(c *config.Config) {
+		c.Calendar.Scheduling = config.SchedulingOn
+		c.Calendar.KyPostURL = "https://kypost.example"
+		c.Calendar.KyPostSecret = kypostSecret
+	})
 	fake := &fakeKyPostTasks{}
 	kp := httptest.NewTLSServer(fake)
 	t.Cleanup(kp.Close)
@@ -81,6 +77,7 @@ func flag(ref, base string, flagged bool, due string) kypost.TaskFlagRequest {
 }
 
 func TestKyPostFlagMakesATask(t *testing.T) {
+	t.Parallel()
 	srv, st, fake, base, alice := flagWorld(t)
 	post := func(id string, v any) *httptest.ResponseRecorder {
 		return signedPost(t, srv, "/api/tasks/flag", kypost.EventTaskFlag, id, v)
@@ -142,6 +139,7 @@ func TestKyPostFlagMakesATask(t *testing.T) {
 }
 
 func TestKyPostFlagRefusals(t *testing.T) {
+	t.Parallel()
 	srv, st, _, base, alice := flagWorld(t)
 	post := func(id string, v any) *httptest.ResponseRecorder {
 		return signedPost(t, srv, "/api/tasks/flag", kypost.EventTaskFlag, id, v)
@@ -231,8 +229,10 @@ type taskStateTransport func(*http.Request) (*http.Response, error)
 func (f taskStateTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestKyPostTaskStateDetachedAndAudited(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"complete", "reopen", "delete", "timeout", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			srv, st, _, base, alice := flagWorld(t)
 			in := flag("m1", base, true, "")
 			in.Subject = "Flagged task"

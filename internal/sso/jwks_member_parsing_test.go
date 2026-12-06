@@ -24,6 +24,7 @@ import (
 // Check the key used by the real signature verifier, including JWK member
 // casing and order. Transport rejection alone cannot prove that alignment.
 func TestOIDCJWKMemberParsingMatchesVerifier(t *testing.T) {
+	t.Parallel()
 	for _, bits := range []int{1024, 2047, 2048} {
 		key, err := rsa.GenerateKey(rand.Reader, bits)
 		if err != nil {

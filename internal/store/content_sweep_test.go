@@ -258,6 +258,7 @@ func TestSweepSkipsARowChangedUnderIt(t *testing.T) {
 // An unlocked rewrite of one swept object drops only that object's worker key: the objects
 // swept beside it still open byte for byte, and no worker key is left without an object.
 func TestSweptNeighboursSurviveARewrite(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	a := newContentFixture(t, st, "usr_sn", false)
 	want := legacyCorpus(t, a, 2)
@@ -284,6 +285,7 @@ func TestSweptNeighboursSurviveARewrite(t *testing.T) {
 // row stored in the wrong format is written again, and an unchanged feed rewrites nothing.
 // The ETag is an HMAC under the feed key, never the plaintext's digest.
 func TestSubscribedCalendarsAreSealed(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	f := newContentFixture(t, st, "usr_sf", false)
@@ -393,6 +395,7 @@ func TestSubscribedCalendarsAreSealed(t *testing.T) {
 // A read that loaded a swept object just before a write replaced its base (and dropped the
 // worker key the old base named) reads the object again instead of reporting it locked.
 func TestReadAcrossAReplacedBase(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_rb", false)
 	legacyCorpus(t, f, 2)
@@ -419,6 +422,7 @@ func TestReadAcrossAReplacedBase(t *testing.T) {
 // A feed subscribed after setup is keyed by its first refresh: the first import and every
 // refresh after it are sealed, never stored in plaintext beside an account key.
 func TestFeedSubscribedAfterSetupIsSealed(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	f := newContentFixture(t, st, "usr_sf2", true)

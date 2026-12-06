@@ -17,7 +17,7 @@ import (
 
 func scimWithStore(t *testing.T) (http.Handler, store.Store, string) {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	st, err := store.Open(context.Background(), testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +32,7 @@ func scimWithStore(t *testing.T) (http.Handler, store.Store, string) {
 // A reconciling IdP lists every group it can see and deletes what it does not know. Local
 // groups must be invisible to it, or one sync would delete them and their calendar access.
 func TestSCIMGroupsNeverTouchLocalGroups(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	if err := st.Groups().CreateGroup(ctx, &store.Group{ID: "grp_local", DisplayName: "Local crew"}); err != nil {
@@ -74,6 +75,7 @@ func TestSCIMGroupsNeverTouchLocalGroups(t *testing.T) {
 // A SCIM create whose name a local group holds (in any case) fails with a conflict and leaves a
 // flag the Groups screen shows; the local group is untouched.
 func TestSCIMGroupNameClashFlagsTheLocalGroup(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	if err := st.Groups().CreateGroup(ctx, &store.Group{ID: "grp_local", DisplayName: "Crew"}); err != nil {

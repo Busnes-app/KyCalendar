@@ -46,6 +46,7 @@ type revokingStore struct {
 func (s revokingStore) Users() store.UserStore { return s.users }
 
 func TestAccessWriteFailsWhenTheActorIsRevokedMidRequest(t *testing.T) {
+	t.Parallel()
 	_, st, cfg := setupTestServer(t)
 	ctx := context.Background()
 	bob := &store.User{ID: "usr_bob", Username: "bob", Role: "admin", Status: "active", SSOProvider: "local"}
@@ -109,6 +110,7 @@ func TestAccessWriteFailsWhenTheActorIsRevokedMidRequest(t *testing.T) {
 // Nobody changes their own role or status, promotion and no-ops included: a demoted admin's
 // in-flight request must not be able to restore them.
 func TestAdminCannotChangeTheirOwnAccess(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	for _, tc := range []struct{ path, body string }{

@@ -18,6 +18,7 @@ const offD9 = "404 page not found\n"
 
 // D9 keeps all room and equipment routes off on a multi-tenant install.
 func TestMultiTenantResourceRoutesAnswerAsMissing(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServer(t)
 	ctx := context.Background()
 	alice, _ := webUser(t, srv, st, "alice")
@@ -104,6 +105,7 @@ func TestMultiTenantResourceRoutesAnswerAsMissing(t *testing.T) {
 
 // A missing mode is not permission to serve the single-tenant feature.
 func TestResourceRoutesRequireRecordedSingleTenantMode(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServer(t)
 	ctx := context.Background()
 	if err := st.Settings().DeleteSetting(ctx, store.TenancySetting); err != nil {

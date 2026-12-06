@@ -26,10 +26,11 @@ func cancellationWorld(t *testing.T, cap, total int64) (*schedWorld, *sql.DB) {
 
 func cancellationWorldCfg(t *testing.T, cap, total int64) (*schedWorld, *sql.DB, *config.Config) {
 	t.Helper()
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	t.Setenv("KY_CALENDAR_MAX_BYTES_PER_USER", fmt.Sprint(cap))
-	t.Setenv("KY_CALENDAR_MAX_BYTES_TOTAL", fmt.Sprint(total))
-	srv, st, cfg := setupTestServer(t)
+	srv, st, cfg := setupTestServerWith(t, func(c *config.Config) {
+		c.Calendar.Scheduling = config.SchedulingOn
+		c.Calendar.MaxBytesPerUser = cap
+		c.Calendar.MaxBytesTotal = total
+	})
 	w := &schedWorld{t: t, srv: srv, st: st, ts: httptest.NewServer(srv), tokens: map[string]string{}}
 	t.Cleanup(w.ts.Close)
 	for _, name := range []string{"alice", "bob", "carol", "dan"} {
@@ -63,6 +64,7 @@ func cancellationMeeting(uid string) string {
 }
 
 func TestCancellationReservationRejectsInsufficientAdmission(t *testing.T) {
+	t.Parallel()
 	w, db := cancellationWorld(t, 4004, 4004)
 	if code, _ := w.put("alice", "reserve.ics", cancellationMeeting("reserve"), ""); code != http.StatusInsufficientStorage {
 		t.Fatalf("admission without cancellation capacity: %d", code)
@@ -74,6 +76,7 @@ func TestCancellationReservationRejectsInsufficientAdmission(t *testing.T) {
 }
 
 func TestAdmittedMeetingCancelsWithOrdinaryQuotaFull(t *testing.T) {
+	t.Parallel()
 	admittedMeetingCancels(t, nil)
 }
 

@@ -20,7 +20,7 @@ import (
 
 func setupSCIMServer(t *testing.T) (*scim.Server, *http.ServeMux, string) {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	st, err := store.Open(context.Background(), testdb.Seeded(t))
 	if err != nil {
 		t.Fatalf("failed to open test store: %v", err)
 	}
@@ -38,6 +38,7 @@ func setupSCIMServer(t *testing.T) (*scim.Server, *http.ServeMux, string) {
 }
 
 func TestSCIMUserLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, mux, token := setupSCIMServer(t)
 	handler := srv.AuthMiddleware(mux)
 
@@ -128,6 +129,7 @@ func TestSCIMUserLifecycle(t *testing.T) {
 }
 
 func TestSCIMAuthEnforcement(t *testing.T) {
+	t.Parallel()
 	srv, mux, _ := setupSCIMServer(t)
 	handler := srv.AuthMiddleware(mux)
 
@@ -142,8 +144,9 @@ func TestSCIMAuthEnforcement(t *testing.T) {
 }
 
 func TestSCIMDeactivationRevokesAppPasswords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,8 +199,9 @@ func scimDo(t *testing.T, h http.Handler, token, method, path string, body any) 
 // An IdP removes the admin role by sending no roles; the user must drop to everyday and lose
 // every grant, or a deprovisioned administrator keeps the backup routes.
 func TestSCIMRemovingRolesDemotesAdmin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,8 +259,9 @@ func TestSCIMRemovingRolesDemotesAdmin(t *testing.T) {
 // eq is an exact, case-insensitive match on the named attribute; a substring hit would let an
 // IdP update the wrong account.
 func TestSCIMEqFilterIsExact(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,8 +313,9 @@ func TestSCIMEqFilterIsExact(t *testing.T) {
 }
 
 func TestSCIMAdminNeedsTheAppRole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,8 +342,9 @@ func TestSCIMAdminNeedsTheAppRole(t *testing.T) {
 
 // Deactivation revokes app passwords and keeps the personal calendar; reactivation finds it.
 func TestSCIMDeactivationKeepsCalendars(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,8 +387,9 @@ func TestSCIMDeactivationKeepsCalendars(t *testing.T) {
 // A user who signed in through KySignOn first is the same person SCIM provisions later:
 // KyIdentity's externalId is the ID token's sub. Create adopts the row instead of failing.
 func TestSCIMCreateAdoptsKySignOnUser(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,6 +472,7 @@ func TestSCIMCreateAdoptsKySignOnUser(t *testing.T) {
 // userName another row holds) still lands with every grant revoked, and SCIM gets the error.
 // A change that grants access is all or nothing: it fails with the profile and changes nothing.
 func TestSCIMAccessChangeWithAFailingProfileWrite(t *testing.T) {
+	t.Parallel()
 	user := func(active bool, roles ...string) map[string]any {
 		body := map[string]any{"schemas": []string{scim.SchemaUser}, "userName": "taken", "active": active}
 		if len(roles) > 0 {

@@ -49,6 +49,7 @@ func erasureShare(t *testing.T, s *SQLStore, cal, member, role string) {
 }
 
 func TestErasureTransfersSharedCalendars(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, olderRole, newerRole, want string }{
 		{"manager before editor", "editor", "manager", "newer"},
 		{"oldest manager", "manager", "manager", "older"},
@@ -136,6 +137,7 @@ func TestErasureTransfersSharedCalendars(t *testing.T) {
 }
 
 func TestErasureKeepsOtherMembersContent(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := erasureWorld(t, s)
@@ -178,6 +180,7 @@ func TestErasureKeepsOtherMembersContent(t *testing.T) {
 }
 
 func TestErasureResolvesSlugCollision(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := erasureWorld(t, s)
@@ -268,6 +271,7 @@ func TestErasureResolvesSlugCollision(t *testing.T) {
 }
 
 func TestSingleTenantErasureStillDeletesPersonalCalendars(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := erasureWorld(t, s)
@@ -285,6 +289,7 @@ func TestSingleTenantErasureStillDeletesPersonalCalendars(t *testing.T) {
 }
 
 func TestErasureTransferTiesUseID(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := erasureWorld(t, s)
@@ -308,6 +313,7 @@ func TestErasureTransferTiesUseID(t *testing.T) {
 }
 
 func TestErasureAuditFailureRollsBack(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := erasureWorld(t, s)
@@ -336,6 +342,7 @@ func TestErasureAuditFailureRollsBack(t *testing.T) {
 }
 
 func TestConcurrentErasuresKeepSharedCalendars(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := erasureWorld(t, s)

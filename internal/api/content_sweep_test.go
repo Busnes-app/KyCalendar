@@ -22,6 +22,7 @@ import (
 // sweep replaces them and logs a change, and an incremental sync reports every swept object
 // once with its new ETag. The sweep then truncates SQLite's WAL.
 func TestSweepKeepsCalDAVBodiesAndReportsNewETags(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServerWith(t, func(c *config.Config) { c.Calendar.ContentEncryption = true })
 	alice := loginAs(t, srv, st, "alice", "user")
 	phone := seedAppPassword(t, st, "usr_alice")
@@ -120,6 +121,7 @@ func TestSweepKeepsCalDAVBodiesAndReportsNewETags(t *testing.T) {
 // TestTaskSearchIsTheSameAfterEncryption: a list's search answers the same queries with the
 // same tasks before setup (the index) and after (decrypted tasks matched per request).
 func TestTaskSearchIsTheSameAfterEncryption(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServerWith(t, func(c *config.Config) { c.Calendar.ContentEncryption = true })
 	alice := loginAs(t, srv, st, "alice", "user")
 	list := taskList(t, srv, alice)
@@ -166,6 +168,7 @@ func TestTaskSearchIsTheSameAfterEncryption(t *testing.T) {
 // sweep runs, so the sweep seals nothing, and it still truncates the WAL that holds the old
 // plaintext.
 func TestEmptySweepStillPurgesTheWAL(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServerWith(t, func(c *config.Config) { c.Calendar.ContentEncryption = true })
 	if cfg.Database.Driver != "sqlite" {
 		t.Skip("SQLite's WAL")

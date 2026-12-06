@@ -12,6 +12,7 @@ import (
 // Migration 21 clears generic OIDC emails, stored before email_verified was checked; local and
 // KyIdentity emails stay.
 func TestMigration21ClearsOIDCEmails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

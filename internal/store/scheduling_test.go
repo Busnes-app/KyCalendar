@@ -35,6 +35,7 @@ func row(id, sender string, size int) *store.OutboxMessage {
 // Pending bodies count against the sender's bytes and the instance total; over either, the
 // write and its messages are refused together.
 func TestOutboxQuotaRefusesTheWholeWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	o := outboxObject(t, st, "alice")
@@ -64,6 +65,7 @@ func TestOutboxQuotaRefusesTheWholeWrite(t *testing.T) {
 }
 
 func TestOutboxFinishClearsBodyAndPrunes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	o := outboxObject(t, st, "alice")
@@ -96,6 +98,7 @@ func TestOutboxFinishClearsBodyAndPrunes(t *testing.T) {
 // Pending bodies count on every write, not only writes that queue: an ordinary PutObject past
 // the instance cap because of them is refused, and the object is unchanged.
 func TestPendingOutboxCountsOnEveryWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	o := outboxObject(t, st, "alice")
@@ -130,7 +133,8 @@ func TestPendingOutboxCountsOnEveryWrite(t *testing.T) {
 // replicas together admit InviteLimit, a refused or failed write spends nothing, and a
 // recipient named twice counts once.
 func TestInviteLimitIsOneWindowAcrossReplicas(t *testing.T) {
-	cfg := testdb.Config(t)
+	t.Parallel()
+	cfg := testdb.Seeded(t)
 	var replicas [2]store.Store
 	for i := range replicas {
 		st, err := store.Open(context.Background(), cfg)

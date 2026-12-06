@@ -11,6 +11,7 @@ func freeBusyQuery(start, end string) string {
 }
 
 func TestCalDAVFreeBusyQuery(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -57,6 +58,7 @@ func TestCalDAVFreeBusyQuery(t *testing.T) {
 
 // A task list has no events, so nothing is busy, and the query still answers.
 func TestCalDAVFreeBusyQueryTaskList(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)

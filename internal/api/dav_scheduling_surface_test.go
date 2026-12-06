@@ -24,6 +24,7 @@ func (w *schedWorld) outbox(user, body string) (int, string) {
 }
 
 func TestSchedulingSurfaceAdvertised(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	if dav := rawDAV(t, w.ts, "OPTIONS", "/dav/usr_alice/calendars/default/", "alice", w.tokens["alice"], "", nil).Header.Get("DAV"); !strings.Contains(dav, "calendar-auto-schedule") {
 		t.Errorf("DAV %q", dav)
@@ -50,6 +51,7 @@ func TestSchedulingSurfaceAdvertised(t *testing.T) {
 }
 
 func TestSchedulingSurfaceNeedsAnAddress(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	tok := davUser(t, w.st, "noemail", "user") // no email: no calendar user address
 	if dav := rawDAV(t, w.ts, "OPTIONS", "/dav/usr_noemail/calendars/default/", "noemail", tok, "", nil).Header.Get("DAV"); strings.Contains(dav, "auto-schedule") {
@@ -58,6 +60,7 @@ func TestSchedulingSurfaceNeedsAnAddress(t *testing.T) {
 }
 
 func TestSchedulingOutboxFreeBusy(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	busy := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:bob-secret\r\nDTSTAMP:20261001T000000Z\r\n" +
 		"DTSTART:20261110T130000Z\r\nDTEND:20261110T140000Z\r\nSUMMARY:Secret interview\r\nLOCATION:Room 9\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -91,6 +94,7 @@ func TestSchedulingOutboxFreeBusy(t *testing.T) {
 }
 
 func TestSchedulingScheduleTag(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, true)
 	invite := meeting("st1", "alice", "ATTENDEE:mailto:bob@example.com")
 	if code, _ := w.put("alice", "st1.ics", invite, ""); code != 201 {
@@ -127,6 +131,7 @@ func TestSchedulingScheduleTag(t *testing.T) {
 }
 
 func TestSchedulingOffKeepsSurface(t *testing.T) {
+	t.Parallel()
 	w := newSchedWorld(t, false)
 	if dav := rawDAV(t, w.ts, "OPTIONS", "/dav/usr_alice/calendars/default/", "alice", w.tokens["alice"], "", nil).Header.Get("DAV"); strings.Contains(dav, "auto-schedule") {
 		t.Errorf("DAV %q with scheduling off", dav)

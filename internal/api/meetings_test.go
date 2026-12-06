@@ -70,8 +70,8 @@ func meetingsOf(t *testing.T, srv *api.Server, cookie *http.Cookie) map[string]m
 const meetingBody = `{"title":"Planning","start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC","attendees":["bob@example.com"]}`
 
 func TestWebInviteAndAnswer(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
 
@@ -129,6 +129,7 @@ func TestWebInviteAndAnswer(t *testing.T) {
 }
 
 func TestWebAttendeesNeedScheduling(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	if r := call(t, srv, "POST", "/api/calendars/"+aliceCal+"/events", meetingBody, alice); r.Code != http.StatusUnprocessableEntity {
@@ -146,8 +147,8 @@ func TestWebAttendeesNeedScheduling(t *testing.T) {
 }
 
 func TestWebFreeBusyPicker(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, _ := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
 	secret := `{"title":"Secret interview","location":"Room 9","start":"2026-11-10T13:00:00Z","end":"2026-11-10T14:00:00Z","zone":"UTC"}`
@@ -176,8 +177,8 @@ func TestWebFreeBusyPicker(t *testing.T) {
 
 // Busy times list by start, a series' occurrences interleaved with other events.
 func TestWebFreeBusyIsInOrder(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, _ := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
 	for _, ev := range []string{
@@ -196,6 +197,7 @@ func TestWebFreeBusyIsInOrder(t *testing.T) {
 }
 
 func TestWebFreeBusyNeedsScheduling(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice, _ := webUser(t, srv, st, "alice")
 	if r := call(t, srv, "GET", "/api/freebusy?users=bob@example.com&start=2026-11-10T00:00:00Z&end=2026-11-11T00:00:00Z", "", alice); r.Code != http.StatusUnprocessableEntity {
@@ -207,8 +209,8 @@ func TestWebFreeBusyNeedsScheduling(t *testing.T) {
 // recorded on that occurrence in his calendar and in alice's, and every other occurrence keeps
 // the series' answer.
 func TestWebAnswerOneOccurrenceOfAZonedSeries(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
 	body := `{"title":"Weekly","start":"2026-11-10T09:00:00+01:00","end":"2026-11-10T10:00:00+01:00","zone":"Europe/Berlin","repeat":{"freq":"weekly"},"attendees":["bob@example.com"]}`
@@ -254,8 +256,8 @@ func TestWebAnswerOneOccurrenceOfAZonedSeries(t *testing.T) {
 // Guests are one list for the series (Q1): a "this event" edit that names attendees is refused
 // and changes nothing, so nobody is invited to, or cancelled from, the whole series by surprise.
 func TestOccurrenceEditCannotChangeGuests(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	body := `{"title":"Weekly","start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC","repeat":{"freq":"weekly"},"attendees":["bob@example.com"]}`
 	w := call(t, srv, "POST", "/api/calendars/"+aliceCal+"/events", body, alice)
@@ -278,8 +280,8 @@ func TestOccurrenceEditCannotChangeGuests(t *testing.T) {
 // A meeting called off stays in an attendee's calendar only when they had answered it, and their
 // event view says it is cancelled (Q2, Q7); an unanswered copy is removed.
 func TestCancelledMeetingIsMarkedOrRemoved(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
 	carol, _ := webUser(t, srv, st, "carol")
@@ -313,10 +315,12 @@ func TestCancelledMeetingIsMarkedOrRemoved(t *testing.T) {
 // One sender may newly invite at most davbackend.InviteLimit people an hour; the refusal says
 // when they can send again, and sending a meeting again to its own guests is not counted.
 func TestInviteLimitPerHour(t *testing.T) {
+	t.Parallel()
 	// Isolate the invite-count gate from reserved full-CANCEL capacity for these large meetings.
-	t.Setenv("KY_CALENDAR_MAX_BYTES_PER_USER", "16777216")
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) {
+		cfg.Calendar.Scheduling = config.SchedulingOn
+		cfg.Calendar.MaxBytesPerUser = 16777216
+	})
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	meeting := func(from int) string {
 		var to []string
@@ -352,8 +356,8 @@ func TestInviteLimitPerHour(t *testing.T) {
 // connection: with a pool of two, concurrent meeting writes all finish, though while one holds
 // calendar-total the other connection is a write waiting on it (SQLite has one connection).
 func TestConcurrentMeetingWritesNeedNoSecondConnection(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Database.MaxOpenConns = 2 })
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn; cfg.Database.MaxOpenConns = 2 })
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	codes := make([]int, 8)
 	var wg sync.WaitGroup
@@ -376,8 +380,8 @@ func TestConcurrentMeetingWritesNeedNoSecondConnection(t *testing.T) {
 // An email two active accounts share is neither's scheduling address (Q3): the account that
 // copied a colleague's email cannot invite as them.
 func TestSharedEmailHasNoSchedulingAddress(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	bob, bobCal := webUser(t, srv, st, "bob")
 	if w := call(t, srv, "POST", "/api/calendars/"+bobCal+"/events", strings.Replace(meetingBody, "bob@", "carol@", 1), bob); w.Code != http.StatusCreated {
 		t.Fatalf("bob alone: %d %s", w.Code, w.Body.String())
@@ -402,8 +406,8 @@ func TestSharedEmailHasNoSchedulingAddress(t *testing.T) {
 // Deleting a calendar cancels the meetings in it, as deleting each would: the guests do not keep
 // a live meeting nobody can cancel any more.
 func TestDeletingACalendarCancelsItsMeetings(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
 	w := call(t, srv, "POST", "/api/calendars/"+aliceCal+"/events", meetingBody, alice)
@@ -432,8 +436,8 @@ func TestDeletingACalendarCancelsItsMeetings(t *testing.T) {
 // editor who copies alice's private meeting into the group calendar cannot have it cancelled as
 // alice when an administrator deletes the calendar. Alice's own group meeting still is.
 func TestDeletingAGroupCalendarCancelsOnlyItsOrganizersMeetings(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
 	alice, aliceCal := webUser(t, srv, st, "alice")
@@ -507,8 +511,8 @@ func TestDeletingAGroupCalendarCancelsOnlyItsOrganizersMeetings(t *testing.T) {
 // Alice's own group meeting is still cancelled when she has left the group before an
 // administrator deletes the calendar.
 func TestDeletingAGroupCalendarCancelsAFormerMembersMeeting(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
 	alice, _ := webUser(t, srv, st, "alice")
@@ -535,8 +539,8 @@ func TestDeletingAGroupCalendarCancelsAFormerMembersMeeting(t *testing.T) {
 // A copy of alice's group meeting in a calendar she only reads is no sign the meeting is hers
 // elsewhere: deleting the group calendar still cancels it.
 func TestDeletingAGroupCalendarIgnoresAReadOnlyCopy(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
 	alice, _ := webUser(t, srv, st, "alice")
@@ -573,8 +577,8 @@ func TestDeletingAGroupCalendarIgnoresAReadOnlyCopy(t *testing.T) {
 // The same forgery of a meeting alice organizes from another group calendar: deleting the
 // calendar mallory wrote it into still cancels nothing of alice's.
 func TestDeletingAGroupCalendarSparesAMeetingOfAnotherGroupCalendar(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
 	alice, _ := webUser(t, srv, st, "alice")
@@ -621,8 +625,8 @@ func TestDeletingAGroupCalendarSparesAMeetingOfAnotherGroupCalendar(t *testing.T
 // A subscription's mirrored meetings are someone else's: deleting the subscription sends nothing
 // and still works with scheduling on.
 func TestDeletingASubscriptionWithMeetings(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, _ := webUser(t, srv, st, "alice")
 	ctx := context.Background()
 	sub := &store.Calendar{ID: "cal_sub_alice", OwnerKind: "user", OwnerID: "usr_alice", Slug: "sub", Name: "Work"}
@@ -653,8 +657,8 @@ func TestDeletingASubscriptionWithMeetings(t *testing.T) {
 // Alice deletes one occurrence of a weekly meeting bob never answered: that occurrence leaves
 // bob's calendar instead of staying as a cancelled copy (Q7); the others stay.
 func TestCancelledOccurrenceBobNeverAnsweredGoes(t *testing.T) {
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupTestServerWith(t, func(cfg *config.Config) { cfg.Calendar.Scheduling = config.SchedulingOn })
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	bob, _ := webUser(t, srv, st, "bob")
 	body := `{"title":"Weekly","start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC","repeat":{"freq":"weekly"},"attendees":["bob@example.com"]}`

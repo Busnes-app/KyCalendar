@@ -11,6 +11,7 @@ import (
 )
 
 func TestParseOrgQuotas(t *testing.T) {
+	t.Parallel()
 	show := func(q OrgQuotas) string {
 		s := ""
 		for _, p := range []*int64{q.MaxBytes, q.MaxBytesPerUser} {
@@ -90,6 +91,7 @@ func (w *quotaWorld) put(st Store, owner, name string, n int) error {
 // replaces the install's per-owner cap, a lower quota refuses growth but never shrinking, and
 // another org is not bounded by it.
 func TestOrgQuotasBoundTheOrg(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := newQuotaWorld(t, s, `{"max_bytes":3000,"max_bytes_per_user":2500}`, "alice", "bob", "default-carol")
@@ -157,6 +159,7 @@ func TestOrgQuotasBoundTheOrg(t *testing.T) {
 // A delete whose queued messages outweigh the object it removes grows the org, and is refused
 // at max_bytes like any other growth; a delete that shrinks the org passes.
 func TestADeleteThatGrowsTheOrgIsRefused(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := newQuotaWorld(t, s, `{"max_bytes":3000}`, "alice")
@@ -181,6 +184,7 @@ func TestADeleteThatGrowsTheOrgIsRefused(t *testing.T) {
 
 // A missing org_usage row refuses the write: an org is never unmetered.
 func TestOrgWithoutUsageRowRefusesWrites(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		w := newQuotaWorld(t, s, `{"max_bytes":3000}`, "alice")
 		if _, err := s.db.ExecContext(context.Background(), s.rebind(`DELETE FROM org_usage WHERE org_id = ?`), "org-a"); err != nil {
@@ -195,6 +199,7 @@ func TestOrgWithoutUsageRowRefusesWrites(t *testing.T) {
 // Two replicas writing at once with room for one: exactly one succeeds (calendar-total holds
 // both, so the second sees the first's bytes).
 func TestOrgQuotaAdmitsOneOfTwoParallelWriters(t *testing.T) {
+	t.Parallel()
 	target := pgTarget(t)
 	ctx := context.Background()
 	var replicas [2]*SQLStore
@@ -242,6 +247,7 @@ func TestOrgQuotaAdmitsOneOfTwoParallelWriters(t *testing.T) {
 // orgUsed adds the org's pending bodies, reservations and its senders' cancellation growth to
 // org_usage, and nothing of another org's.
 func TestOrgUsedCountsReservationsAndGrowth(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		w := newQuotaWorld(t, s, `{"max_bytes_per_user":20000}`, "alice", "bob", "default-carol")

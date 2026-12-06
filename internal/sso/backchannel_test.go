@@ -21,6 +21,7 @@ const logoutEvent = "http://schemas.openid.net/event/backchannel-logout"
 
 // One rejection case per logout-token rule (OpenID Connect Back-Channel Logout 1.0 §2.6).
 func TestVerifyLogoutToken(t *testing.T) {
+	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)

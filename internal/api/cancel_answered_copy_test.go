@@ -3,12 +3,11 @@ package api_test
 import (
 	"context"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -17,6 +16,7 @@ import (
 // moves the meeting (which asks them again, resetting PARTSTAT) and is kept cancelled by the
 // CANCEL, with no alarm: the wave 1 end-to-end case (erin), on both delivery paths.
 func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
+	t.Parallel()
 	alarm := "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT"
 	// addAlarm is bob's own reminder, put on his copy over CalDAV.
 	addAlarm := func(t *testing.T, ts *httptest.Server, token string, st store.Store, uid string) {
@@ -143,14 +143,11 @@ func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 // kypostCardWorld is a server linked to a fake KyPost with scheduling on, and that fake.
 func kypostCardWorld(t *testing.T) (*api.Server, *httptest.Server, store.Store, *fakeKyPost) {
 	t.Helper()
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	t.Setenv("KYCALENDAR_KYPOST_URL", "https://kypost.example")
-	secretFile := filepath.Join(t.TempDir(), "kypost.secret")
-	if err := os.WriteFile(secretFile, append(kypostSecret, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KYCALENDAR_KYPOST_SECRET_FILE", secretFile)
-	srv, st, _ := setupTestServer(t)
+	srv, st, _ := setupTestServerWith(t, func(c *config.Config) {
+		c.Calendar.Scheduling = config.SchedulingOn
+		c.Calendar.KyPostURL = "https://kypost.example"
+		c.Calendar.KyPostSecret = kypostSecret
+	})
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	fake := &fakeKyPost{}

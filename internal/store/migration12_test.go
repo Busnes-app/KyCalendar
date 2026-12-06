@@ -35,6 +35,7 @@ func usage(t *testing.T, db *sql.DB) (counter, actual int64) {
 
 // The instance byte counter follows inserts, replacements (upserts), deletes and cascades.
 func TestCalendarUsageTracksEveryWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)
@@ -83,6 +84,7 @@ func TestCalendarUsageTracksEveryWrite(t *testing.T) {
 // into a view of org_usage with the same total and no per-row trigger (C1: no row every org's
 // writes lock).
 func TestMigration12BackfillsUsage(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

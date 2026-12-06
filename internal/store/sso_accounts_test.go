@@ -10,6 +10,7 @@ import (
 )
 
 func TestBindSignInDisablesSSOAccounts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	ky := &store.User{ID: "usr_ky", Username: "ky", Role: "admin", Status: "active", SSOProvider: "kysignon", SSOSubject: "s1"}
@@ -57,6 +58,7 @@ func TestBindSignInDisablesSSOAccounts(t *testing.T) {
 
 // Local accounts are never SSO accounts, whatever list the caller passes.
 func TestBindSignInNeverTouchesLocal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	lo := &store.User{ID: "usr_lo", Username: "lo", Role: "admin", Status: "active", SSOProvider: "local"}
@@ -78,6 +80,7 @@ func TestBindSignInNeverTouchesLocal(t *testing.T) {
 // The binding and the settings are one write: settings land with it, and on Postgres an invalid
 // value rolls back the disable too.
 func TestBindSignInIsOneWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	ky := &store.User{ID: "usr_ky", Username: "ky", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "s1"}
@@ -109,6 +112,7 @@ func TestBindSignInIsOneWrite(t *testing.T) {
 
 // SetSSORole writes only the role, and only on an active SSO account.
 func TestSetSSORoleTouchesOnlyActiveSSORoles(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	ky := &store.User{ID: "usr_ky", Username: "ky", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "s1"}
@@ -133,6 +137,7 @@ func TestSetSSORoleTouchesOnlyActiveSSORoles(t *testing.T) {
 // The directory webhook's writes only take access away: neither sets a row active, and neither
 // reaches a local account; the profile write reaches only kysignon rows.
 func TestWebhookWritesNeverActivate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	off := &store.User{ID: "usr_off", Username: "off", Role: "user", Status: "inactive", SSOProvider: "kysignon", SSOSubject: "s1"}
@@ -187,6 +192,7 @@ func TestWebhookWritesNeverActivate(t *testing.T) {
 // or status changed. A removal of access lands even if the profile write fails; a grant of
 // access with a failing profile write changes nothing.
 func TestSSOAccessWritesRevokeInTheSameTransaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	eve := &store.User{ID: "usr_eve", Username: "eve", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "e1"}

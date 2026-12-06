@@ -125,6 +125,7 @@ func noPlaintext(t *testing.T, data []byte) {
 }
 
 func TestUnlockedWriteSealsAndReadReturnsTheBytesSent(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ana", true)
 	ctx := f.unlocked()
@@ -185,6 +186,7 @@ func TestUnlockedWriteSealsAndReadReturnsTheBytesSent(t *testing.T) {
 }
 
 func TestLegacyAccountsAreUnchanged(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_bo", false)
 	ctx := f.st.Content().WithUnlock(context.Background(), f.session)
@@ -203,6 +205,7 @@ func TestLegacyAccountsAreUnchanged(t *testing.T) {
 }
 
 func TestWorkersNeverStorePlaintextInAKeyedCalendar(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_cy", true)
 	worker := context.Background()
@@ -250,6 +253,7 @@ func TestWorkersNeverStorePlaintextInAKeyedCalendar(t *testing.T) {
 }
 
 func TestUsageCountsPlaintextSize(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_di", true)
 	if _, err := f.put(t, f.unlocked(), "ev1.ics", sealedEvent); err != nil {
@@ -288,6 +292,7 @@ func TestUsageCountsPlaintextSize(t *testing.T) {
 }
 
 func TestAppPasswordsMoveOverDuringTheTransitionAndRotationEndsIt(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ed", true)
 	if _, err := f.put(t, f.unlocked(), "ev1.ics", sealedEvent); err != nil {
@@ -395,6 +400,7 @@ func TestAppPasswordsMoveOverDuringTheTransitionAndRotationEndsIt(t *testing.T) 
 
 // The window closes at transition_until even when the rotation has not run yet.
 func TestTransitionWindowClosesOnTime(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ew", true)
 	if _, err := f.put(t, f.unlocked(), "ev1.ics", sealedEvent); err != nil {
@@ -413,6 +419,7 @@ func TestTransitionWindowClosesOnTime(t *testing.T) {
 // A swapped calendar_keys.public_key is refused for sealing (E13 check 2), so nothing is sealed
 // to a key the operator chose.
 func TestSwappedCalendarKeyIsRefused(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_sw", true)
 	other, err := contentkey.NewCalendarKey(f.cal.ID, 1)
@@ -440,6 +447,7 @@ func countRows(t *testing.T, st store.Store, query string) int {
 }
 
 func TestWebUnlockGivesTheSessionASlot(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_fa", true)
 	if _, err := f.put(t, f.unlocked(), "ev1.ics", sealedEvent); err != nil {
@@ -464,6 +472,7 @@ func TestWebUnlockGivesTheSessionASlot(t *testing.T) {
 }
 
 func TestGroupCalendarWaitsForEveryMember(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	a := newContentFixture(t, st, "usr_ga", false)
@@ -523,6 +532,7 @@ func TestGroupCalendarWaitsForEveryMember(t *testing.T) {
 // TestRealClientObjectsRoundTrip: objects from real clients (Apple, Thunderbird, Tasks.org and
 // the recurrence corpus) come back byte for byte from an encrypted account.
 func TestRealClientObjectsRoundTrip(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ha", true)
 	ctx := f.unlocked()
@@ -564,6 +574,7 @@ func TestRealClientObjectsRoundTrip(t *testing.T) {
 // A calendar made after setup is keyed at its first write, whoever writes: a locked session is
 // refused and a worker seals, so nothing reaches it in plaintext.
 func TestNewCalendarAfterSetupNeverTakesPlaintext(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_nc", true)
 	ctx := context.Background()
@@ -594,6 +605,7 @@ func TestNewCalendarAfterSetupNeverTakesPlaintext(t *testing.T) {
 
 // Keying a calendar drops its plaintext task search rows at once (shared lists included).
 func TestKeyingPurgesTaskSearchRows(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ts", false)
 	ctx := context.Background()
@@ -682,6 +694,7 @@ func TestTaskIndexingCannotFollowKeying(t *testing.T) {
 
 // A setup that fails while keying calendars leaves nothing behind, and the retry completes it.
 func TestSetupFailingWhileKeyingRollsBack(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_sf", false)
 	ctx := context.Background()
@@ -721,6 +734,7 @@ CREATE TRIGGER fail_keying BEFORE INSERT ON calendar_keys FOR EACH ROW EXECUTE F
 
 // A worker putting a different object under an existing sealed name seals it afresh.
 func TestWorkerReplacingASealedNameWithANewUID(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ru", true)
 	if _, err := f.put(t, f.unlocked(), "x.ics", sealedEvent); err != nil {
@@ -739,6 +753,7 @@ func TestWorkerReplacingASealedNameWithANewUID(t *testing.T) {
 // A read that opened the account key before the transition's rotation committed still reads:
 // the holder wraps now open with the new key, so it opens the account again once (E11).
 func TestReadAcrossARotation(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	f := newContentFixture(t, st, "usr_rr", true)
@@ -828,6 +843,7 @@ func TestRotationWaitsForAWriterInTheOrg(t *testing.T) {
 // One account whose rotation fails does not hold back the accounts behind it (H11): the
 // batch goes on, rotates the rest, and reports the failure.
 func TestRotateDueGoesOnPastAFailingAccount(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	bad := newContentFixture(t, st, "usr_bad", true)

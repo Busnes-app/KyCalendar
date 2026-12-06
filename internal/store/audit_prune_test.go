@@ -9,6 +9,7 @@ import (
 )
 
 func TestPruneAuditDeletesOnlyOlderRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	now := time.Now().UTC()

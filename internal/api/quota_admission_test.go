@@ -11,6 +11,7 @@ import (
 )
 
 func TestQuotaAdmissionUsesEachSendersOrg(t *testing.T) {
+	t.Parallel()
 	w, db, cfg := cancellationWorldCfg(t, 100000, 1000000)
 	ctx := context.Background()
 	multiTenant(t, w.st)

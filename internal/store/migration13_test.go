@@ -12,6 +12,7 @@ import (
 // Login lookups (LOWER(...) = LOWER(?)), UserGrants (group_members by user) and per-user
 // revocation (mfa_challenges, device_pairings by user) each have an index to use.
 func TestMigration13LookupsUseIndexes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

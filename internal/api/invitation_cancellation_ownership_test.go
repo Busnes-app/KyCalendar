@@ -6,6 +6,7 @@ import (
 )
 
 func TestCalDAVCancellationUsesTrustedCopyOwnership(t *testing.T) {
+	t.Parallel()
 	for _, occurrenceOnly := range []bool{false, true} {
 		for _, tc := range []struct {
 			name, status             string

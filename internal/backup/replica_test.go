@@ -24,7 +24,7 @@ import (
 // driver), each with its own data directory, as replicas have.
 func replicas(t *testing.T, n int) ([]*config.Config, []store.Store) {
 	t.Helper()
-	db := testdb.Config(t)
+	db := testdb.Seeded(t)
 	var cfgs []*config.Config
 	var sts []store.Store
 	for range n {
@@ -66,6 +66,7 @@ func onPostgres(t *testing.T) {
 // A key pinned on A reaches B: B writes its own recovery.pub from the sealed record and seals
 // to the same key. A tampered or substituted record, or a stale recovery.pub on B, refuses.
 func TestPinnedKeyReachesEveryReplica(t *testing.T) {
+	t.Parallel()
 	onPostgres(t)
 	cfgs, sts := replicas(t, 2)
 	ctx := context.Background()
@@ -152,6 +153,7 @@ func replicasWithKey(t *testing.T, cfg *config.Config) (*config.Config, store.St
 // The pinned key with another split is refused, on pin and on pairing, and leaves the split;
 // the same key and split again succeeds.
 func TestPinnedTopologyIsWriteOnce(t *testing.T) {
+	t.Parallel()
 	cfgs, sts := replicas(t, 1)
 	ctx := context.Background()
 	k := newKey(t, 2, 3)
@@ -179,6 +181,7 @@ func TestPinnedTopologyIsWriteOnce(t *testing.T) {
 // Two servers pin different keys at once: one wins, the other is refused, both read the
 // winner, and no server holds a recovery.pub for the loser.
 func TestConcurrentPinsOfDifferentKeys(t *testing.T) {
+	t.Parallel()
 	cfgs, sts := replicas(t, 2)
 	ctx := context.Background()
 	keys := []recoveryclient.RecoveryKey{newKey(t, 2, 3), newKey(t, 2, 3)}
@@ -218,6 +221,7 @@ func TestConcurrentPinsOfDifferentKeys(t *testing.T) {
 // other pairing's token (spec AC19's 200 iterations). A race rarely lands between two reads;
 // TestOneOperationNeverMixesTwoPairings is the deterministic, sensitive check.
 func TestPairingReadsAreCoherent(t *testing.T) {
+	t.Parallel()
 	cfgs, sts := replicas(t, 2)
 	ctx := context.Background()
 	sealer, err := backup.NewSealer(cfgs[0])
@@ -273,6 +277,7 @@ func TestPairingReadsAreCoherent(t *testing.T) {
 
 // A read failure is an error, never "unpaired".
 func TestPairedReportsAReadFailure(t *testing.T) {
+	t.Parallel()
 	_, sts := replicas(t, 1)
 	sts[0].Close()
 	if paired, err := backup.Paired(backup.Settings(context.Background(), sts[0].Settings())); err == nil || paired {
@@ -283,6 +288,7 @@ func TestPairedReportsAReadFailure(t *testing.T) {
 // Snapshot scratch is 0700 and locked while in use; a crash leftover is removed at start,
 // while a directory another process holds, a symlink and an unrelated directory stay.
 func TestScratchIsPrivateLockedAndSwept(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	held, release, err := backup.NewScratch(dir)
 	if err != nil {
@@ -324,8 +330,7 @@ func TestScratchIsPrivateLockedAndSwept(t *testing.T) {
 // Collect leaves no scratch behind, on either driver; on PostgreSQL the database member is the
 // verified SQLite snapshot and its drill passes.
 func TestCollectSnapshotsEitherDriver(t *testing.T) {
-	t.Setenv("KY_PORT", "8080")
-	t.Setenv("KY_DB_DRIVER", "sqlite")
+	t.Parallel()
 	cfg, st := anyDriver(t)
 	sts := []store.Store{st}
 	c := &store.Calendar{ID: "cal_1", OwnerKind: "user", OwnerID: "usr_a", Slug: "default", Name: "Cal"}
@@ -371,18 +376,11 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, val)
 // require.
 func anyDriver(t *testing.T) (*config.Config, store.Store) {
 	t.Helper()
+	if os.Getenv("KY_TEST_POSTGRES_DSN") == "" {
+		return sqliteInstance(t)
+	}
 	cfgs, sts := replicas(t, 1)
-	cfg := cfgs[0]
-	if cfg.Database.Driver != "sqlite" {
-		return cfg, sts[0]
-	}
-	cfg.Database.DSN = config.SQLiteDSN(filepath.Join(cfg.Database.DataDir, "kycalendar.db"))
-	st, err := store.Open(context.Background(), cfg.Database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return cfg, st
+	return cfgs[0], sts[0]
 }
 
 // repairing re-pairs (URL_A, token_A) to (URL_B, token_B) right after the first read of the
@@ -437,8 +435,7 @@ func (p *pairs) Deposit(_ context.Context, url, token string, raw []byte) (recov
 // URL_A with token_B: deterministic, for LoadPairing and for a whole run (spec AC19; status is
 // TestStatusReadsThePairingOnce in internal/api).
 func TestOneOperationNeverMixesTwoPairings(t *testing.T) {
-	t.Setenv("KY_PORT", "8080")
-	t.Setenv("KY_DB_DRIVER", "sqlite")
+	t.Parallel()
 	cfg, st := anyDriver(t)
 	ctx := context.Background()
 	sealer, err := backup.NewSealer(cfg)
@@ -500,6 +497,7 @@ func (f failRecordSettings) SetSetting(ctx context.Context, key, val string) err
 // A record write that fails after the pin landed still reports the pin, so the pairing
 // handler records "key pinned" rather than "key not pinned" for a key it cannot replace.
 func TestPinLockedReportsAPinWhoseRecordFailed(t *testing.T) {
+	t.Parallel()
 	onPostgres(t)
 	cfgs, sts := replicas(t, 1)
 	ctx := context.Background()

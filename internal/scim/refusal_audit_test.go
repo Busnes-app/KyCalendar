@@ -40,6 +40,7 @@ func hasRefusal(rows []*store.AuditRecord, resource, reason string) bool {
 
 // A refused SCIM write leaves an audit row with IDs and a reason code, never the payload.
 func TestSCIMRefusalsAreAudited(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	if err := st.Settings().SetSetting(ctx, "signin_bound", "kyidentity https://b.example"); err != nil {
@@ -90,6 +91,7 @@ func TestSCIMRefusalsAreAudited(t *testing.T) {
 
 // A 412 (the account changed since SCIM read it) is audited too.
 func TestSCIMAccessChangedRefusalIsAudited(t *testing.T) {
+	t.Parallel()
 	h, st, token := racingSCIM(t, func(st store.Store) {
 		_ = st.Users().UpdateSCIMUser(context.Background(), unbound, &store.User{ID: "usr_bo", Username: "bo", Role: "user", Status: "active"}, "user", "inactive")
 	})

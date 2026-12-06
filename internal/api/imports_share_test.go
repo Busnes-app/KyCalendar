@@ -15,6 +15,7 @@ import (
 // held every server slot, and every other org's import got 503. Now an org holds one slot: its
 // second account is told to wait for its own org, and another org still imports.
 func TestImportCSVOrgShare(t *testing.T) {
+	t.Parallel()
 	srv, st, alice, bob := customerMembers(t)
 	ctx := t.Context()
 	var orgA []*http.Cookie
@@ -60,6 +61,7 @@ func TestImportCSVOrgShare(t *testing.T) {
 
 // One user's imports are budgeted per hour, so re-importing without pause cannot hold a slot.
 func TestImportCSVRateLimit(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -83,6 +85,7 @@ func TestImportCSVRateLimit(t *testing.T) {
 // Only an import that takes a slot spends the budget: retrying one the gate refuses (here the
 // caller's own running import) must not lock the caller out for the hour.
 func TestImportCSVRefusalsCostNoBudget(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)
@@ -107,6 +110,7 @@ func TestImportCSVRefusalsCostNoBudget(t *testing.T) {
 // A spent budget is a per-account window, which unauthenticated traffic filling the per-IP
 // limiter cannot evict.
 func TestImportBudgetSurvivesPruning(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ivy", "user")
 	call(t, srv, "GET", "/api/calendars", "", cookie)

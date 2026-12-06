@@ -87,6 +87,7 @@ func createTask(t *testing.T, srv *api.Server, cookie *http.Cookie, list string,
 }
 
 func TestTaskLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	list := taskList(t, srv, alice)
@@ -144,6 +145,7 @@ func TestTaskLifecycle(t *testing.T) {
 }
 
 func TestTaskBoundaries(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	list := taskList(t, srv, alice)
@@ -200,6 +202,7 @@ func TestTaskBoundaries(t *testing.T) {
 }
 
 func TestTaskAccess(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	alice := loginAs(t, srv, st, "alice", "user")
@@ -251,6 +254,7 @@ func TestTaskAccess(t *testing.T) {
 }
 
 func TestTaskSearchIsRateLimited(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	taskList(t, srv, alice)
@@ -266,6 +270,7 @@ func TestTaskSearchIsRateLimited(t *testing.T) {
 }
 
 func TestTaskWebEditKeepsClientProperties(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	list := taskList(t, srv, alice)
@@ -288,6 +293,7 @@ func TestTaskWebEditKeepsClientProperties(t *testing.T) {
 }
 
 func TestTaskAreasAndViews(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	bob := loginAs(t, srv, st, "bob", "user")
@@ -328,6 +334,7 @@ func TestTaskAreasAndViews(t *testing.T) {
 
 // Every rule the web form builds is accepted, with each way it can end.
 func TestTaskAcceptsEveryWebRepeat(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	list := taskList(t, srv, alice)
@@ -341,6 +348,7 @@ func TestTaskAcceptsEveryWebRepeat(t *testing.T) {
 }
 
 func TestTaskPastedImage(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	bob := loginAs(t, srv, st, "bob", "user")
@@ -384,6 +392,7 @@ func TestTaskPastedImage(t *testing.T) {
 // A CalDAV client stores a rule that never matches; completing it on the web is refused at once
 // and the stored task is untouched (security review, PR 158).
 func TestTaskCompleteUnreachableRule(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	list := taskList(t, srv, alice)
@@ -407,6 +416,7 @@ func TestTaskCompleteUnreachableRule(t *testing.T) {
 // over CalDAV counts, the web's completion synced back from the phone does not count again, and
 // un-completing on the phone removes it.
 func TestTaskCompletionsFromEveryClient(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
@@ -463,6 +473,7 @@ func TestTaskCompletionsFromEveryClient(t *testing.T) {
 }
 
 func TestGoalsHabitsInsights(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	bob := loginAs(t, srv, st, "bob", "user")

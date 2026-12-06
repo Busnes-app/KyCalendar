@@ -12,6 +12,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/capsule"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,7 +21,6 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/keyfile"
-	"github.com/Busnes-app/ky-primitives/password"
 	"github.com/Busnes-app/ky-primitives/recoveryclient"
 	"github.com/Busnes-app/ky-primitives/recoverykey"
 	"github.com/Busnes-app/kycalendar/internal/api"
@@ -50,11 +50,28 @@ func setupTestServer(t *testing.T) (*api.Server, store.Store, *config.Config) {
 // setupTestServerWith is setupTestServer with edit applied to the configuration first.
 func setupTestServerWith(t *testing.T, edit func(*config.Config)) (*api.Server, store.Store, *config.Config) {
 	t.Helper()
-	t.Setenv("KY_DATA_DIR", t.TempDir())
-	t.Setenv("KY_SESSION_SECRET", testSessionSecret)
+	return setupTestServerOpts(t, false, edit)
+}
+
+func setupTestServerOpts(t *testing.T, forceSQLite bool, edit func(*config.Config)) (*api.Server, store.Store, *config.Config) {
+	t.Helper()
 	cfg, _ := config.LoadFromEnv()
+	dir := t.TempDir()
+	cfg.Database.DataDir = dir
+	if os.Getenv("KY_ENCRYPTION_KEY") == "" {
+		encKey, err := keyfile.LoadOrCreate(filepath.Join(dir, "encryption.key"), 32)
+		if err != nil {
+			t.Fatalf("create test encryption key: %v", err)
+		}
+		cfg.Security.EncryptionKey = encKey
+	}
 	cfg.SCIM = config.SCIMConfig{Enabled: true, BearerToken: "test-scim-bearer-token-of-32-chars"}
-	db := testdb.Migrated(t)
+	var db config.DatabaseConfig
+	if forceSQLite {
+		db = config.DatabaseConfig{Driver: "sqlite"}
+	} else {
+		db = testdb.Migrated(t)
+	}
 	db.DataDir = cfg.Database.DataDir // testdb only picks the backend; keep the temp data dir
 	if db.Driver == "sqlite" {
 		// Backups refuse a database outside <DataDir>/kycalendar.db.
@@ -80,10 +97,11 @@ func setupTestServerWith(t *testing.T, edit func(*config.Config)) (*api.Server, 
 }
 
 func TestAuthAndSessionEndpoints(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 
 	// Create test user
-	passHash, _ := password.Hash("SuperSecretPass123!")
+	passHash, _ := testPasswordHash()
 	user := &store.User{
 		ID:           "usr_alice",
 		Username:     "alice",
@@ -180,9 +198,10 @@ func TestAuthAndSessionEndpoints(t *testing.T) {
 // Local MFA is gone: an account that had enrolled signs in with its password alone, the old
 // MFA routes are not served, and neither sign-in nor an operator reset touches the stored data.
 func TestEnrolledTOTPAccountSignsInWithItsPassword(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
-	hash, _ := password.Hash("SuperSecretPass123!")
+	hash, _ := testPasswordHash()
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_t", Username: "tess", PasswordHash: hash, Role: "user", Status: "active", SSOProvider: "local",
 		TOTPEnabled: true, TOTPSecretEnc: "sealed", RecoveryCodesHash: `["c"]`}); err != nil {
 		t.Fatal(err)
@@ -231,7 +250,7 @@ func TestLoginRejectsUnparseableStoredHash(t *testing.T) {
 
 func TestInactiveAccountInvalidatesSession(t *testing.T) {
 	srv, st, _ := setupTestServer(t)
-	hash, _ := password.Hash("SuperSecretPass123!")
+	hash, _ := testPasswordHash()
 	user := &store.User{ID: "usr_inactive", Username: "inactive", PasswordHash: hash, Role: "admin", Status: "active", SSOProvider: "local"}
 	if err := st.Users().CreateUser(context.Background(), user); err != nil {
 		t.Fatal(err)
@@ -479,6 +498,7 @@ func TestFullLimiterAdmitsANewClient(t *testing.T) {
 }
 
 func TestFullLimiterStillThrottlesLogin(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := setupSQLiteServer(t) // the cap bounds process memory; PostgreSQL keeps rows
 
 	// Fill the map with longer windows than login's. Login's window is a minute, so "evict the
@@ -533,6 +553,7 @@ func limitStatus(t *testing.T, srv *api.Server, peer, xff string) int {
 // With no trusted proxy configured, X-Forwarded-For is caller-supplied and must not open a
 // fresh limiter bucket: one peer gets one window however many clients it claims to be.
 func TestLimiterIgnoresForgedForwardedFor(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := setupTestServer(t)
 
 	for i := 1; i <= 20; i++ {
@@ -552,8 +573,10 @@ func TestLimiterIgnoresForgedForwardedFor(t *testing.T) {
 // Behind a configured trusted proxy the peer is the proxy for every request. Without the
 // forwarded client in the key, one bucket would cover the whole instance.
 func TestLimiterSplitsPerForwardedClientBehindTrustedProxy(t *testing.T) {
-	t.Setenv("KY_TRUSTED_PROXIES", "192.0.2.0/24")
-	srv, _, _ := setupTestServer(t)
+	t.Parallel()
+	srv, _, _ := setupTestServerWith(t, func(cfg *config.Config) {
+		cfg.Security.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	})
 
 	for i := 1; i <= 20; i++ {
 		for _, client := range []string{"198.51.100.1", "198.51.100.2"} {
@@ -570,8 +593,10 @@ func TestLimiterSplitsPerForwardedClientBehindTrustedProxy(t *testing.T) {
 // A chain that ends in another trusted proxy names no client we can attribute to, so the
 // requests fall back to the peer and share the proxy's own window.
 func TestLimiterFallsBackWhenTheChainIsAllTrusted(t *testing.T) {
-	t.Setenv("KY_TRUSTED_PROXIES", "192.0.2.0/24")
-	srv, _, _ := setupTestServer(t)
+	t.Parallel()
+	srv, _, _ := setupTestServerWith(t, func(cfg *config.Config) {
+		cfg.Security.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	})
 
 	for i := 1; i <= 20; i++ {
 		if code := limitStatus(t, srv, "192.0.2.7:41000", "192.0.2.8, 192.0.2.9"); code == http.StatusTooManyRequests {
@@ -593,9 +618,10 @@ func TestLimiterFallsBackWhenTheChainIsAllTrusted(t *testing.T) {
 // caller write whatever origin they liked into the audit trail, and made the limiter's key and
 // the session's IP disagree about who the caller was.
 func TestSessionIPIgnoresForgedForwardedFor(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 
-	hash, _ := password.Hash("SuperSecretPass123!")
+	hash, _ := testPasswordHash()
 	if err := st.Users().CreateUser(context.Background(), &store.User{
 		ID: "usr_dave", Username: "dave", PasswordHash: hash,
 		Role: "user", Status: "active", SSOProvider: "local",
@@ -682,8 +708,7 @@ func storePairing(t *testing.T, cfg *config.Config, st store.Store, url, token s
 // limiters, installer-managed setup, and fixtures that write the SQLite file itself.
 func setupSQLiteServer(t *testing.T) (*api.Server, store.Store, *config.Config) {
 	t.Helper()
-	t.Setenv("KY_TEST_POSTGRES_DSN", "")
-	return setupTestServer(t)
+	return setupTestServerOpts(t, true, nil)
 }
 
 func TestDepositRequiresAPairing(t *testing.T) {
@@ -873,7 +898,7 @@ func TestDepositOutlivesTheRequest(t *testing.T) {
 // still needs the token of its pre-session cookie.
 func TestPreSessionRoutesRefuseCrossSiteRequests(t *testing.T) {
 	srv, st, _ := setupTestServer(t)
-	hash, _ := password.Hash("SuperSecretPass123!")
+	hash, _ := testPasswordHash()
 	if err := st.Users().CreateUser(context.Background(), &store.User{ID: "usr_m", Username: "mallory", PasswordHash: hash, Role: "user", Status: "active", SSOProvider: "local"}); err != nil {
 		t.Fatal(err)
 	}
@@ -915,6 +940,7 @@ func TestPreSessionRoutesRefuseCrossSiteRequests(t *testing.T) {
 
 // One host routinely holds a whole IPv6 /64; per-address keys would give it endless windows.
 func TestLoginLimiterKeysIPv6ByPrefix(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := setupTestServer(t)
 	body, _ := json.Marshal(map[string]string{"username": "nobody", "password": "WrongPass123!"})
 	for i := 1; i <= 21; i++ {
@@ -959,8 +985,9 @@ func TestSSODisabledRefusesKySignOnRoutes(t *testing.T) {
 // (Q5): it does not reveal that a local account exists, and a stranger who exhausts it cannot
 // lock the real user out from another address.
 func TestLoginAccountWindowIsPerClientAndSilent(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
-	hash, _ := password.Hash("SuperSecretPass123!")
+	hash, _ := testPasswordHash()
 	if err := st.Users().CreateUser(context.Background(), &store.User{
 		ID: "usr_dana", Username: "dana", Email: "dana@busnes.app",
 		PasswordHash: hash, Role: "user", Status: "active", SSOProvider: "local",
