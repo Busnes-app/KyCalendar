@@ -489,6 +489,24 @@ func checkDevice(n *cnode, g *graph, ids []IdentityEpoch, acc map[[32]byte]bool,
 	return next, nil
 }
 
+// identityKeyOffChain is identity version v's key for a record with no place on the device chain
+// (a key chain's record #1 or a self-wrap at a web enrollment), and whether an accepted identity
+// change ended v. A version two bundles name with different keys signs nothing, as on the device
+// chain: which key it means is the server's choice. An ended version has no kept part to place
+// such a record in, so its signature counts only under Rule 2.
+func identityKeyOffChain(ids []IdentityEpoch, v string) (key *hybridsig.PublicKey, ended bool) {
+	for _, e := range ids {
+		if e.Version != v {
+			continue
+		}
+		if e.Conflict {
+			return nil, false
+		}
+		key, ended = e.Key, e.Ended
+	}
+	return key, ended
+}
+
 // identityKeyFor returns the identity key that may sign n, or nil. The identity key signs
 // record #1 (or the first record on an empty state), the records of a reset that follow the
 // head its introducing bundle names, and a re-anchor; an ended version signs only in its kept

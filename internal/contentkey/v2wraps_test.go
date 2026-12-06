@@ -103,6 +103,15 @@ func TestV2SignedWraps(t *testing.T) {
 	if err := verifyWrap(makeWrap(t, alice, "", alice, 1, idw), idw, VerifyKeyChain(tOrg, in, []Record{c1id}), dir); err != nil {
 		t.Fatalf("enrollment self-wrap: %v", err)
 	}
+	// Security round 14: under a replaced identity key the self-wrap is reported untrusted, even
+	// against a chain judged before the change; under a conflicting version it is refused.
+	kcID := VerifyKeyChain(tOrg, in, []Record{c1id})
+	if untrusted, err := VerifyWrap(makeWrap(t, alice, "", alice, 1, idw), idw, kcID, identitiesEdited(dir, "alice", endedIdentity(t))); err != nil || !untrusted {
+		t.Errorf("a self-wrap by a replaced identity key: untrusted %v, %v", untrusted, err)
+	}
+	if err := verifyWrap(makeWrap(t, alice, "", alice, 1, idw), idw, kcID, identitiesEdited(dir, "alice", conflictingIdentity(t))); err == nil {
+		t.Error("a self-wrap by a conflicting identity version verified")
+	}
 }
 
 func makeAccountWrap(t testing.TB, p *person, dev string, version uint64, wrap []byte) Record {

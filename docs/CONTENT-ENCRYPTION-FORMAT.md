@@ -312,7 +312,10 @@ never back to confirm. A group grant vouches only for the roster line its named 
 member a competing branch added gets nothing through it. Routes and composite state keys are length-prefixed tuples (`bind`), matched field by field, so no account ID or hash byte makes one authority read as another. A signer holding several routes (an admin's old and replaced tuples) relies on the one with the best standing, then one no ending names, then the least, so every client judges a record the same way.
 
 **Key-version chains** (`VerifyKeyChain`, EE17): record #1 is version 1, by the personal owner
-(by its identity key only at a web enrollment) or a holder the named grant covers. Named
+(by its identity key only at a web enrollment) or a holder the named grant covers. An identity
+key signs record #1 only under a version no two accepted bundles name with different keys; a
+version an accepted identity change ended keeps its record #1 only under Rule 2, because such a
+record has no place on the device chain to fall inside the ended version's kept part. Named
 authority heads only move forward and must be served; a share keeps the newest version, every
 other record adds one above the highest; a rotate, reset or resolve lists exactly the holders its
 head covers; only a resolve merges. On a calendar a manager or editor shares and rotates, and with
@@ -325,7 +328,8 @@ version is untrusted or its holders no longer match the authority's head.
 **Wraps** (EE4(2), EE9(1)): a calendar or group key wrap (`VerifyWrap`) is valid while an
 accepted key-chain record binds its ciphertext hash to the wrap's own version and target, and is
 signed by the account that signed that record, with a device key or, for a web enrollment's
-self-wrap, its identity key; it stays valid after that device's revocation. A record's wrap-list
+self-wrap, its identity key (refused under a conflicting identity version, and reported
+untrusted under an ended one); it stays valid after that device's revocation. A record's wrap-list
 entry binds only a wrap of the record's own version, so a Rule 2 record vouches for no wrap of a
 clean version; `VerifyWrap` reports a wrap whose version is `Untrusted`. An account wrap (`VerifyAccountWrap`) on a device slot or
 a signed slot must be signed by a device key the account's chain added; only a passkey or
