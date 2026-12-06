@@ -2,6 +2,8 @@ package contentkey
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 )
 
@@ -46,6 +48,19 @@ func TestV2CalendarKeyChain(t *testing.T) {
 		accepted(t, calChain(in, c1id).Refused, c1id)
 		byBob := makeChain(t, bob, "", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{bob}})
 		refusedWith(t, calChain(in, byBob).Refused, byBob)
+		// Security round 14: a replaced identity key's record #1 stays readable only under Rule 2,
+		// so no client writes under its key; a version two bundles name with different keys signs
+		// nothing, whichever entry holds the real key.
+		ended := in
+		ended.Dir = identitiesEdited(dir, "alice", endedIdentity(t))
+		kc := calChain(ended, c1id)
+		accepted(t, kc.Refused, c1id)
+		if !kc.Untrusted[1] || !kc.Due {
+			t.Errorf("a replaced identity key's record #1: untrusted %v due %v", kc.Untrusted[1], kc.Due)
+		}
+		conflict := in
+		conflict.Dir = identitiesEdited(dir, "alice", conflictingIdentity(t))
+		refusedWith(t, calChain(conflict, c1id).Refused, c1id)
 	})
 	t.Run("a fork halts writes until a resolve naming every head", func(t *testing.T) {
 		x := makeChain(t, alice, "a1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 3, holders: []*person{alice, bob, carol}, head: hp(gr2)})
@@ -144,5 +159,41 @@ func TestV2GroupKeyChainRule2(t *testing.T) {
 	}
 	if err := VerifyKeyChain(tOrg, in, []Record{g1, never}).Refused[never.Hash()]; !errors.Is(err, ErrGap) {
 		t.Fatalf("unserved head: %v", err)
+	}
+}
+
+// identitiesEdited is dir with acct's identity epochs passed through edit, the rest shared.
+func identitiesEdited(dir Directory, acct string, edit func([]IdentityEpoch) []IdentityEpoch) Directory {
+	out := maps.Clone(dir)
+	a := *dir[acct]
+	bc := *a.Bundles
+	bc.Identities = edit(slices.Clone(bc.Identities))
+	a.Bundles = &bc
+	out[acct] = &a
+	return out
+}
+
+// endedIdentity ends version "1" with an accepted identity change to version "2".
+func endedIdentity(t testing.TB) func([]IdentityEpoch) []IdentityEpoch {
+	return func(ids []IdentityEpoch) []IdentityEpoch {
+		for i := range ids {
+			ids[i].Ended = ids[i].Version == "1"
+		}
+		return append(ids, IdentityEpoch{Version: "2", Key: sigKey(t, 0x77).Public()})
+	}
+}
+
+// conflictingIdentity has two bundles name version "1" with different keys, the real key last.
+func conflictingIdentity(t testing.TB) func([]IdentityEpoch) []IdentityEpoch {
+	return func(ids []IdentityEpoch) []IdentityEpoch {
+		var out []IdentityEpoch
+		for _, e := range ids {
+			if e.Version == "1" {
+				e.Conflict = true
+				out = append(out, IdentityEpoch{Version: "1", Key: sigKey(t, 0x78).Public(), Conflict: true})
+			}
+			out = append(out, e)
+		}
+		return out
 	}
 }

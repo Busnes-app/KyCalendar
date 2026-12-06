@@ -44,17 +44,14 @@ func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) (untru
 		return false, ErrSigner
 	}
 	var key *hybridsig.PublicKey
+	ended := false
 	switch ref.Kind {
 	case SignerIdentity:
 		// Only a self-wrap at a web enrollment.
 		if want.TargetKind != "account" || want.TargetID != ref.ID || a.Bundles == nil {
 			return false, ErrSigner
 		}
-		for _, e := range a.Bundles.Identities {
-			if e.Version == ref.Version {
-				key = e.Key
-			}
-		}
+		key, ended = identityKeyOffChain(a.Bundles.Identities, ref.Version)
 	case SignerDevice:
 		if a.Devices != nil {
 			key, _ = a.Devices.DeviceKey(ref.Version)
@@ -66,7 +63,7 @@ func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) (untru
 	if err := w.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {
 		return false, err
 	}
-	return kc.Untrusted[version], nil
+	return kc.Untrusted[version] || ended, nil
 }
 
 // bundleAccountKey is the account public key the account's verified bundle chain names for

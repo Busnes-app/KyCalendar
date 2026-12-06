@@ -247,16 +247,17 @@ func (in KeyChainIn) signer(g *graph, n *cnode, ps [][32]byte, st kState, chainI
 		if reason != "create" || in.Scope != "calendar" || ref.ID != in.Owner || a == nil || a.Bundles == nil {
 			return void, ErrSigner
 		}
-		for _, e := range a.Bundles.Identities {
-			if e.Version == ref.Version && e.Key != nil {
-				k := e.Key
-				if err := g.verify(n.r, func(SignerRef) (*hybridsig.PublicKey, error) { return k, nil }); err != nil {
-					return void, err
-				}
-				return full, nil
-			}
+		k, ended := identityKeyOffChain(a.Bundles.Identities, ref.Version)
+		if k == nil {
+			return void, ErrSigner
 		}
-		return void, ErrSigner
+		if err := g.verify(n.r, func(SignerRef) (*hybridsig.PublicKey, error) { return k, nil }); err != nil {
+			return void, err
+		}
+		if ended {
+			return narrow, nil // a replaced identity key: Rule 2, so no client writes under it
+		}
+		return full, nil
 	}
 	acct, dst, err := g.deviceSigner(in.Dir, n, chainID, ps, false)
 	if err != nil {
