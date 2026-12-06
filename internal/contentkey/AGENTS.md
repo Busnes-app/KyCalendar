@@ -2,7 +2,9 @@
 
 ## Purpose
 Content encryption at rest's keys and sealed byte formats, version 1
-(`docs/CONTENT-ENCRYPTION-FORMAT.md`; design `docs/superpowers/specs/2026-11-22-content-encryption-design.md`).
+(`docs/CONTENT-ENCRYPTION-FORMAT.md`; design `docs/superpowers/specs/2026-11-22-content-encryption-design.md`),
+and client-side E2EE's format version 2 as its P1 lands (design
+`docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md`).
 
 ## Ownership
 Owns account and calendar keys, holder seed wraps, unlock slots and their KEKs, recovery codes,
@@ -11,6 +13,16 @@ the skeleton split and merge are `internal/skeleton`, the tables are migration 3
 calls either until build step CE2.
 
 ## Local Contracts
+- **Version 2 (`v2*.go`)** is signed records and chain checks, pure functions over served
+  records with no store or network: `v2bind.go` (encoding), `v2records.go` (EE20 record types,
+  action-field table, signatures), `v2graph.go` (Chain core parents, forks, dominator, ending
+  graph), `v2chains.go` (bundle and device chains).
+  - Sign and verify only through `ky-primitives/hybridsig`; never add a single-algorithm path.
+  - Field lists, labels (`kycalendar/e2ee/v2/<type>`) and the hash prefix follow the E2EE spec's
+    "Signed records" exactly; a change is a spec change first.
+  - `testdata/v2-records.json` must keep decoding and verifying; regenerate it only with
+    `go test ./internal/contentkey -run TestV2VectorsStillVerify -update-v2` for a new format.
+  - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 - Use `ky-primitives/xwing` for X-Wing keys and HPKE. `suite.go` only adapts its leading
   version byte to the fixed content v1 framing; keep all KEM and HPKE operations in the library.
 - **Format version 1 is fixed.** The suite is X-Wing (`MLKEM768X25519`), HKDF-SHA256 and
@@ -46,6 +58,6 @@ calls either until build step CE2.
 - **Failures:** every open failure is `ErrOpen`, with nothing about which binding failed.
 
 ## Verification
-`go test ./internal/contentkey` (stored vectors, shared-helper framing and same-key cross-ID
-binding tests), and the repository's
+`go test ./internal/contentkey` (stored v1 and v2 vectors, shared-helper framing, same-key
+cross-ID binding tests, and the v2 record, bundle and device chain tests), and the repository's
 `make ci`.
