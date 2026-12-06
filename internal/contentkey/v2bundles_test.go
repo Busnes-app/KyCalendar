@@ -178,3 +178,39 @@ func TestV2BundleMergeFanout(t *testing.T) {
 		t.Fatal("a chain over the record cap is verified")
 	}
 }
+
+// Two accepted sibling resets that give one identity version different keys leave that version
+// with no signing authority in the device chain, whichever sorts first (PR security review).
+func TestV2ConflictingIdentityVersion(t *testing.T) {
+	r1 := makeDevice(t, devSpec{seq: 1, action: "add", device: "d1"})
+	r2 := makeDevice(t, devSpec{seq: 2, parents: p(r1), action: "add", device: "d2", signer: "d1"})
+	rot := []Cutoff{{ChainID("device", tAccount), r2.Hash(), true}}
+	b1 := makeBundle(t, bundleSpec{version: 1})
+	b2 := makeBundle(t, bundleSpec{version: 2, parents: p(b1), inVer: 2, inKey: 0x52})
+	x := makeBundle(t, bundleSpec{version: 3, parents: p(b2), idVer: 2, idKey: 2, inVer: 2, inKey: 0x52, cutoffs: rot})
+	y := makeBundle(t, bundleSpec{version: 3, parents: p(b2), idVer: 2, idKey: 3, inVer: 2, inKey: 0x52, cutoffs: rot})
+	bc := VerifyBundles(tOrg, tAccount, []Record{b1, b2, x, y})
+	accepted(t, bc.Refused, x, y)
+	if !bc.KeyChange {
+		t.Fatal("sibling resets with different keys aren't a key change")
+	}
+	var v2 *IdentityEpoch
+	for i := range bc.Identities {
+		if bc.Identities[i].Version == "2" {
+			v2 = &bc.Identities[i]
+		}
+	}
+	if v2 == nil || !v2.Conflict {
+		t.Fatal("identity version 2 isn't marked conflicting")
+	}
+	for _, key := range []byte{2, 3} {
+		reset := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "revoke", device: "d1", idVer: 2, idKey: key})
+		dc := VerifyDeviceChain(tOrg, tAccount, bc.Identities, []Record{r1, r2, reset})
+		accepted(t, dc.Refused, r1, r2)
+		refusedWith(t, dc.Refused, reset)
+	}
+	// One reset alone keeps its authority.
+	bc = VerifyBundles(tOrg, tAccount, []Record{b1, b2, x})
+	reset := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "revoke", device: "d1", idVer: 2, idKey: 2})
+	accepted(t, VerifyDeviceChain(tOrg, tAccount, bc.Identities, []Record{r1, r2, reset}).Refused, reset)
+}

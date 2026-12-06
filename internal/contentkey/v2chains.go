@@ -28,6 +28,10 @@ type IdentityEpoch struct {
 	// with no such head it keeps nothing (Chain core item 4).
 	Ended    bool
 	EndHeads [][32]byte
+	// Conflict is true when two accepted bundles name this version with different keys (a
+	// server can serve sibling resets). Such a version signs nothing in the device chain, and
+	// the bundle chain reports a key change.
+	Conflict bool
 }
 
 // BundleChain is a verified bundle chain.
@@ -191,6 +195,7 @@ func checkBundle(r Record, g *graph, ps [][32]byte) error {
 
 func identityEpochs(g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte, account string) ([]IdentityEpoch, bool) {
 	byVer := map[uint64]*IdentityEpoch{}
+	rawKey := map[uint64][]byte{}
 	keyChange := false
 	devChain := ChainID("device", account)
 	deviceHeads := func(r Record) [][32]byte {
@@ -209,10 +214,13 @@ func identityEpochs(g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte
 		}
 		s := stateOf(n.r)
 		e, ok := byVer[s.idVer]
+		if ok && !bytes.Equal(rawKey[s.idVer], s.idKey) {
+			e.Conflict, keyChange = true, true
+		}
 		if !ok {
 			k, _ := hybridsig.ParsePublicKey(s.idKey)
 			e = &IdentityEpoch{Version: fmt.Sprint(s.idVer), Key: k}
-			byVer[s.idVer] = e
+			byVer[s.idVer], rawKey[s.idVer] = e, s.idKey
 			if dh := deviceHeads(n.r); len(dh) > 0 {
 				e.Start = &dh[0]
 			}
@@ -463,6 +471,9 @@ func identityKeyFor(n *cnode, g *graph, ids []IdentityEpoch, ps [][32]byte, pare
 	for _, e := range ids {
 		if e.Version != ref.Version {
 			continue
+		}
+		if e.Conflict {
+			return nil // which key the version means is the server's choice: neither signs
 		}
 		if e.Ended {
 			if len(e.EndHeads) == 0 {
