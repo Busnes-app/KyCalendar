@@ -435,6 +435,25 @@ content as an `inbox` part. A reply's `COMMENT` is sealed to the organizer's inb
 `kycalendar/e2ee/v2/comment` and AAD `bind(org_id, attendee account, organizer account, UID,
 RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphertext's SHA-256.
 
+**Launch trust** (E2EE P2, `v2trust.go`, spec "Launch trust" and EE18):
+- An **identity safety number** is `SHA-256(bind("kycalendar/e2ee/v2/safety/identity", org_id,
+  account ID, identity key version, identity public key))`; a **chain-head safety number** is
+  `SHA-256(bind("kycalendar/e2ee/v2/safety/chain", chain ID, list of head hashes))`, one head or
+  every fork head, refusing an empty or repeated head. Both are shown as the digest's first 30
+  bytes read as six 5-byte big-endian integers, each mod 100000 in five digits; the QR payload is
+  `0x01` then the whole digest.
+- A **device link** has each device send `SHA-256(bind("kycalendar/e2ee/v2/link-commit", role,
+  device ID, X-Wing public key, signing public key, client kind, nonce))` (role `existing` or
+  `new`, a fresh 32-byte nonce) and reveal its fields only after holding the other's commitment.
+  The SAS is `SHA-256(bind("kycalendar/e2ee/v2/link-sas", org_id, account ID, the existing
+  device's six fields, then the new device's six fields))`, shown as its first 4 bytes big-endian
+  mod 1000000 in six digits; its QR payload is `0x01` then the digest. A reveal that doesn't
+  match its commitment, a second commitment, two parties with one role, and two parties sharing
+  a device ID, a key or a nonce are refused.
+- A client takes **KyPost sending keys** only from its build (`KyPostSendingKeys`): a `kypost-key`
+  record for the cell, signed by one of the build's pinned release-signing keys, with
+  `not-before ≤ now < not-after`. Two records for one key version are both dropped.
+
 The vectors in `internal/contentkey/testdata/v2-records.json` hold one signed record of every
 type; any implementation must decode, verify and hash them (`TestV2VectorsStillVerify`;
 regenerate only with `-update-v2` for a new format), and those in `v2-parts.json` must open
@@ -442,4 +461,6 @@ regenerate only with `-update-v2` for a new format), and those in `v2-parts.json
 action-field table and of every `chain` reason, which must decode to the same body, verify and
 hash (`TestV2ActionVectorsStillVerify`). `internal/skeleton/testdata/v2-split.json` holds whole
 v2 splits: an object, its skeleton and base container, and their merge, which any
-implementation must reproduce byte for byte (`TestV2SplitVectors`).
+implementation must reproduce byte for byte (`TestV2SplitVectors`). `v2-trust.json` holds the
+safety-number, SAS (with one substituted vector per transcript field) and KyPost key vectors
+(`TestV2TrustVectors`).
