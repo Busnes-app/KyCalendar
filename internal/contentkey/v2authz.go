@@ -513,16 +513,22 @@ type OrgRoot struct {
 	// Admins holds every admin tuple ("account|bundle hash") a full record ever added.
 	Admins map[string]bool
 	// Transitions are the policy changes in chain order, each ending the previous policy where
-	// its cutoffs don't keep a record.
+	// its cutoffs don't keep a record. Only those on a current head's line count.
 	Transitions []PolicyTransition
 }
 
-// PolicyTransition is a genesis, policy, re-root or last-admin removal: from its cutoffs on,
-// a chain it names runs under Policy.
+// PolicyTransition is a genesis, policy, re-root, last-admin removal, or a merge whose policy
+// differs from a parent's: from its cutoffs on, a chain it names runs under Policy. At is the
+// org-root record that made it.
 type PolicyTransition struct {
 	Policy  string
 	Cutoffs []Cutoff
+	At      [32]byte
 }
+
+// onLine reports whether t's record is (or precedes) head h: a transition a branch the root
+// has since dropped (a merge kept another policy) decides nothing.
+func (o *OrgRoot) onLine(t PolicyTransition, h [32]byte) bool { return o.g.isAnc(t.At, h) }
 
 func adminRoute(acct string, bh []byte) string { return rtuple("admin", acct, string(bh)) }
 
@@ -666,10 +672,19 @@ func VerifyOrgRoot(org string, dir Directory, approved map[[32]byte]bool, recs [
 		cs, _ := DecodeCutoffs(n.r.Field("cutoffs"))
 		switch string(n.r.Field("action")) {
 		case "genesis", "policy", "re-root":
-			o.Transitions = append(o.Transitions, PolicyTransition{Policy: st.policy, Cutoffs: cs})
+			o.Transitions = append(o.Transitions, PolicyTransition{Policy: st.policy, Cutoffs: cs, At: n.h})
 		case "remove-admin":
 			if len(st.m) == 0 {
-				o.Transitions = append(o.Transitions, PolicyTransition{Policy: "confirm", Cutoffs: cs})
+				o.Transitions = append(o.Transitions, PolicyTransition{Policy: "confirm", Cutoffs: cs, At: n.h})
+			}
+		case "re-anchor":
+			// A merge keeps the stricter policy: where a parent's differed, the merge is a
+			// transition back to it.
+			for _, p := range n.parents {
+				if ps, ok := c.states[p]; ok && ps.policy != st.policy {
+					o.Transitions = append(o.Transitions, PolicyTransition{Policy: st.policy, Cutoffs: cs, At: n.h})
+					break
+				}
 			}
 		}
 	}
@@ -719,10 +734,19 @@ func (o *OrgRoot) policyAt(g *graph, chainID []byte, n *cnode) string {
 	if o.unstarted() {
 		return "admin-signed"
 	}
-	for _, t := range o.Transitions {
-		if g.standingAt(t.Cutoffs, chainID, n, nil, false) != full {
-			p = t.Policy
+	// Along each head's line, the latest transition whose cutoffs don't keep n; while the root
+	// is forked, the stricter of the heads' answers (as Policy does).
+	for _, h := range o.Heads {
+		hp := "confirm"
+		for _, t := range o.Transitions {
+			if o.onLine(t, h) && g.standingAt(t.Cutoffs, chainID, n, nil, false) != full {
+				hp = t.Policy
+			}
 		}
+		if hp == "admin-signed" {
+			return hp
+		}
+		p = hp
 	}
 	return p
 }

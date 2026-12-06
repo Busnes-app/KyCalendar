@@ -44,7 +44,11 @@ func (o *OrgRoot) endedAt(g *graph, chainID []byte, n *cnode, ps [][32]byte, now
 		return st
 	}
 	for _, t := range o.Transitions {
-		if t.Policy == now {
+		live := false
+		for _, h := range o.Heads {
+			live = live || o.onLine(t, h)
+		}
+		if t.Policy == now && live {
 			if s := g.standingAt(t.Cutoffs, chainID, n, ps, true); s != full {
 				st = s
 			}

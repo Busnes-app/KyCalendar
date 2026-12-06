@@ -300,7 +300,8 @@ an ended route outside its kept part is refused when one of its parents lies str
 named head, otherwise narrowed: on a roster or grant chain only its removals count (its additions
 are void and listed in `Void`), and on the org root it is refused. A device's revocation ends its
 records the same way, and the share policy at a position comes from the org root's transitions
-through their cutoffs. A re-anchor's state is its dominator's minus every branch removal, a kept
+through their cutoffs: only those on a current head's line (a merge that keeps the stricter policy is
+itself a transition back to it), and the stricter of the heads' answers while the root is forked. A re-anchor's state is its dominator's minus every branch removal, a kept
 grant folded to its least role. A re-root naming every fork head ends every admin a parent held: one the dominator held at its cutoffs, one only a branch added with no kept part. An ending never refuses its own ancestry, for a merge every parent's line. Record #1 of a roster is never signed by the member it adds, an
 emptied roster reopens only by an admin, and a re-root needs an out-of-band approval.
 

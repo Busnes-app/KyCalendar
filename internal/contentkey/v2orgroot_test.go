@@ -1,7 +1,9 @@
 package contentkey
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -224,4 +226,51 @@ func TestV2ReRootEndsBranchAdmins(t *testing.T) {
 	}
 	byNew := makeRoster(t, m, "m1", rosterSpec{seq: 1, action: "add", member: bob})
 	accepted(t, VerifyRoster(tOrg, "G", dir, o, []Record{byNew}).Refused, byNew)
+}
+
+// PR security review on #284, round 5 (P2): a policy change a merge dropped decides nothing.
+// A1 loosens to confirm on one branch; the re-anchor keeps admin-signed, the stricter, so a
+// member-signed roster record past the dropped change's cutoff is still admin-signed's to judge.
+func TestV2DroppedPolicyChangeDecidesNothing(t *testing.T) {
+	a1, a2, alice, bob, x := newPerson(t, "a1", "x1"), newPerson(t, "a2", "y1"), newPerson(t, "alice", "l1"), newPerson(t, "bob", "b1"), newPerson(t, "x", "k1")
+	dir := directory(a1, a2, alice, bob, x)
+	g := makeRoot(t, a1, "x1", rootSpec{seq: 1, action: "genesis", admin: a1, policy: "admin-signed"})
+	add := makeRoot(t, a1, "x1", rootSpec{seq: 2, parents: p(g), action: "add-admin", admin: a2})
+	r1 := makeRoster(t, a1, "x1", rosterSpec{seq: 1, action: "add", member: alice})
+	loosen := makeRoot(t, a1, "x1", rootSpec{seq: 3, parents: p(add), action: "policy", policy: "confirm", cutoffs: []Cutoff{cutAt("roster", "G", r1.Hash())}})
+	dom := makeRoot(t, a2, "y1", rootSpec{seq: 3, parents: p(add), action: "domains", domains: []string{"acme.com"}})
+	re := makeRoot(t, a2, "y1", rootSpec{seq: 4, parents: p(loosen, dom), action: "re-anchor", policy: "admin-signed",
+		domains: []string{"acme.com"}, state: []*person{a1, a2}, cutoffs: []Cutoff{cutAt("roster", "G", r1.Hash())}})
+	root := VerifyOrgRoot(tOrg, dir, nil, []Record{g, add, loosen, dom, re})
+	accepted(t, root.Refused, g, add, loosen, dom, re)
+	if root.Policy() != "admin-signed" {
+		t.Fatalf("policy %s", root.Policy())
+	}
+	byMember := makeRoster(t, alice, "l1", rosterSpec{seq: 2, parents: p(r1), action: "add", member: bob})
+	c := VerifyRoster(tOrg, "G", dir, root, []Record{r1, byMember})
+	accepted(t, c.Refused, r1)
+	if c.Refused[byMember.Hash()] == nil && (!c.Narrowed[byMember.Hash()] || len(c.states[byMember.Hash()].m) != 1) {
+		t.Fatal("a member's add counted under the policy change the merge dropped")
+	}
+	// While still forked, the stricter policy decides too, whichever head's hash sorts first:
+	// try siblings until both orders are seen.
+	lh := loosen.Hash()
+	seen := map[bool]bool{}
+	for i := 0; i < 64 && len(seen) < 2; i++ {
+		sib := makeRoot(t, a2, "y1", rootSpec{seq: 3, parents: p(add), action: "domains", domains: []string{fmt.Sprintf("d%d.com", i)}})
+		sh := sib.Hash()
+		before := bytes.Compare(sh[:], lh[:]) < 0
+		if seen[before] {
+			continue
+		}
+		seen[before] = true
+		forked := VerifyOrgRoot(tOrg, dir, nil, []Record{g, add, loosen, sib})
+		c = VerifyRoster(tOrg, "G", dir, forked, []Record{r1, byMember})
+		if c.Refused[byMember.Hash()] == nil && (!c.Narrowed[byMember.Hash()] || len(c.states[byMember.Hash()].m) != 1) {
+			t.Fatalf("a member's add counted while the root is forked (sibling sorts first: %v)", before)
+		}
+	}
+	if len(seen) < 2 {
+		t.Fatal("never saw both head orders")
+	}
 }
