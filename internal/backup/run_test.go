@@ -2,6 +2,7 @@ package backup_test
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -188,10 +189,30 @@ func TestInterruptedSnapshotLeavesNothingBehind(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE ballast (b BLOB)`); err != nil {
 		t.Fatal(err)
 	}
+	// Generate the 1 MiB ballast in Go and insert in one transaction: modernc.org/sqlite's
+	// randomblob() under -race spends ~47s generating 48 MiB byte-by-byte before VACUUM INTO runs.
+	chunk := make([]byte, 1<<20)
+	if _, err := rand.Read(chunk); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.Prepare(`INSERT INTO ballast VALUES (?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 48 { // 48 MiB: under the capsule member cap, large enough to interrupt mid-copy
-		if _, err := db.Exec(`INSERT INTO ballast VALUES (randomblob(1048576))`); err != nil {
+		if _, err := stmt.Exec(chunk); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := stmt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	db.Close()
 

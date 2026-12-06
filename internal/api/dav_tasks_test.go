@@ -69,6 +69,7 @@ func hrefs(body string, names ...string) map[string]bool {
 // A client creates a task list with MKCALENDAR, then writes, reads, queries, completes and
 // deletes a task; a second client follows every change through sync-collection.
 func TestCalDAVTaskList(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)
@@ -175,6 +176,7 @@ func TestCalDAVTaskList(t *testing.T) {
 // MKCALENDAR keeps the requested set: tasks, events or both. A component KyCalendar cannot hold
 // refuses the whole request; no set is an events calendar, as before tasks.
 func TestCalDAVMkcalendarComponentSets(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	ts := httptest.NewServer(srv)

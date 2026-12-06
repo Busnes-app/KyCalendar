@@ -72,6 +72,7 @@ func createAppPassword(srv *api.Server, session *http.Cookie, csrfCookie, header
 // The token is an HMAC of the session under the server secret: one session's token never
 // authorizes another session, and a cookie/header pair an attacker made up or planted fails.
 func TestCSRFTokenIsBoundToTheSession(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	bob := loginAs(t, srv, st, "bob", "user")
@@ -121,6 +122,7 @@ func flip(s string) string {
 // A browser's sign-in needs the token of its own pre-session cookie; a native client or script
 // (no Origin, no Sec-Fetch-Site) cannot be made to forge one and signs in without.
 func TestPreSessionCSRFProtectsSignIn(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	loginAs(t, srv, st, "carol", "user") // creates carol; this login is a script's, with no token
 	body := `{"username":"carol","password":"SuperSecretPass123!"}`
@@ -193,6 +195,7 @@ func TestPreSessionCSRFProtectsSignIn(t *testing.T) {
 // Signing out needs the session's token, and hands the browser a fresh pre-session so the
 // sign-in form after it works.
 func TestLogoutHandsOutAPreSession(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	session := loginAs(t, srv, st, "dave", "user")
 	logout := func(csrf bool) *httptest.ResponseRecorder {

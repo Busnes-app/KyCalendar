@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,8 +15,19 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/apppass"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
+
+func setupExemptServer(t *testing.T, networks string, proxies ...string) (*api.Server, store.Store, *config.Config) {
+	t.Helper()
+	return setupTestServerWith(t, func(cfg *config.Config) {
+		cfg.Security.RateLimitExemptNetworks = networks
+		for _, p := range proxies {
+			cfg.Security.TrustedProxies = append(cfg.Security.TrustedProxies, netip.MustParsePrefix(p))
+		}
+	})
+}
 
 const (
 	officeRange = "203.0.113.0/24"
@@ -65,8 +77,8 @@ func throttled(t *testing.T, srv *api.Server, peer string) bool {
 
 // An allowlisted office goes past the per-IP sign-in window; everyone else keeps it.
 func TestExemptNetworkSkipsThePerIPLoginLimit(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, _, _ := setupTestServer(t)
+	t.Parallel()
+	srv, _, _ := setupExemptServer(t, officeRange)
 	for i := 1; i <= 60; i++ {
 		if code := limitStatus(t, srv, officePeer, ""); code != http.StatusUnauthorized {
 			t.Fatalf("office attempt %d answered %d, want the wrong-password 401", i, code)
@@ -84,8 +96,8 @@ func TestExemptNetworkSkipsThePerIPLoginLimit(t *testing.T) {
 
 // The per-account-and-address failure window still closes for an office client.
 func TestExemptNetworkKeepsThePerAccountLoginWindow(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupExemptServer(t, officeRange)
 	loginAs(t, srv, st, "carol", "user")
 	for i := 1; i <= 10; i++ {
 		if code := loginFrom(t, srv, officePeer, "carol", "WrongPass123!"); code != http.StatusUnauthorized {
@@ -99,8 +111,8 @@ func TestExemptNetworkKeepsThePerAccountLoginWindow(t *testing.T) {
 
 // With no trusted proxy, X-Forwarded-For is the caller's own claim and buys no exemption.
 func TestForgedForwardedForCannotClaimAnExemptNetwork(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupExemptServer(t, officeRange)
 	for range 20 {
 		limitStatus(t, srv, outsidePeer, "203.0.113.5")
 	}
@@ -120,9 +132,8 @@ func TestForgedForwardedForCannotClaimAnExemptNetwork(t *testing.T) {
 // Behind a trusted proxy the forwarded client is matched, and a client that prepends an
 // office address is matched on the entry the proxy appended.
 func TestExemptNetworkMatchesTheClientATrustedProxyReports(t *testing.T) {
-	t.Setenv("KY_TRUSTED_PROXIES", "192.0.2.0/24")
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, _, _ := setupTestServer(t)
+	t.Parallel()
+	srv, _, _ := setupExemptServer(t, officeRange, "192.0.2.0/24")
 	for i := 1; i <= 30; i++ {
 		if code := limitStatus(t, srv, "192.0.2.7:41000", "203.0.113.5"); code == http.StatusTooManyRequests {
 			t.Fatalf("office client behind the proxy throttled at attempt %d", i)
@@ -138,8 +149,8 @@ func TestExemptNetworkMatchesTheClientATrustedProxyReports(t *testing.T) {
 
 // Password change: the office skips the per-IP window; the per-account one still applies.
 func TestExemptNetworkPasswordChange(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupExemptServer(t, officeRange)
 	sessions := []*http.Cookie{loginAs(t, srv, st, "dave", "user"), loginAs(t, srv, st, "erin", "user"), loginAs(t, srv, st, "fred", "user")}
 	change := func(session *http.Cookie, peer string) int {
 		req := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"current_password":"nope","new_password":"AnotherPass456!"}`))
@@ -176,8 +187,8 @@ func davForwarded(srv *api.Server, peer, xff, user, pass string) int {
 // CalDAV from the office: one misconfigured device locks out only its own account there, the
 // account's failures from the office stay bounded, and the per-user limit still applies.
 func TestExemptNetworkDAVFailuresAreCountedPerAccount(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupExemptServer(t, officeRange)
 	alice := davUser(t, st, "alice", "user")
 	bob := davUser(t, st, "bob", "user")
 
@@ -264,8 +275,8 @@ func TestExemptNetworkMCPFailuresAreCountedPerToken(t *testing.T) {
 // An admin's list takes effect at once, is stored canonically, audited, counted, and still
 // there after a restart; the environment's list stays alongside it.
 func TestAdminSetsExemptNetworks(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", "198.18.7.0/24")
-	srv, st, cfg := setupTestServer(t)
+	t.Parallel()
+	srv, st, cfg := setupExemptServer(t, "198.18.7.0/24")
 	admin := loginAs(t, srv, st, "alice", "admin")
 
 	networks, environment, exempted := networksStatus(t, do(t, srv, "GET", networksURL, admin))
@@ -305,6 +316,7 @@ func TestAdminSetsExemptNetworks(t *testing.T) {
 
 // A list that would switch the limit off widely is refused and nothing changes.
 func TestExemptNetworksRefuseBroadOrInvalidRanges(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "alice", "admin")
 	if w := putNetworks(t, srv, admin, officeRange); w.Code != http.StatusOK {
@@ -329,8 +341,8 @@ func TestExemptNetworksRefuseBroadOrInvalidRanges(t *testing.T) {
 
 // A stored list that no longer parses is dropped at startup, never widened.
 func TestUnreadableStoredExemptNetworksAreDropped(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", "198.18.7.0/24")
-	_, st, cfg := setupTestServer(t)
+	t.Parallel()
+	_, st, cfg := setupExemptServer(t, "198.18.7.0/24")
 	if err := st.Settings().SetSetting(context.Background(), "rate_limit_exempt_networks", "10.0.0.0/8"); err != nil {
 		t.Fatal(err)
 	}
@@ -362,8 +374,8 @@ func TestExemptNetworksSaveNeedsStepUp(t *testing.T) {
 // window again, so one host inside an office cannot make unbounded attempts; another office
 // address keeps its own window.
 func TestOfficeBudgetFallsBackToThePerIPLoginLimit(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, _, _ := setupTestServer(t)
+	t.Parallel()
+	srv, _, _ := setupExemptServer(t, officeRange)
 	// Each failed sign-in pays a password derivation; 320 of them can outlast the budget's
 	// minute on a slow runner. Spend all but the last five directly.
 	api.SpendOfficeBudgetForTest(srv, "login", api.OfficeBudgetForTest-5)
@@ -384,8 +396,8 @@ func TestOfficeBudgetFallsBackToThePerIPLoginLimit(t *testing.T) {
 // budget is what bounds them. Past it the office meets its address's shared ten again, the
 // limiter holds no more than budget-many office keys, and no key carries the caller's name.
 func TestOfficeBudgetBoundsDAVFailureKeys(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	srv, st, _ := setupTestServer(t)
+	t.Parallel()
+	srv, st, _ := setupExemptServer(t, officeRange)
 	bob := davUser(t, st, "bob", "user")
 	for i := 1; i <= api.OfficeBudgetForTest+10; i++ {
 		if code := davForwarded(srv, officePeer, "", fmt.Sprintf("junk%d", i), "kc_bad_bad"); code != http.StatusUnauthorized {

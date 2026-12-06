@@ -23,6 +23,7 @@ func doJSON(t *testing.T, srv *api.Server, method, path string, cookie *http.Coo
 }
 
 func TestAppPasswordLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	alice := loginAs(t, srv, st, "alice", "user")
 	w := doJSON(t, srv, "POST", "/api/app-passwords", alice, map[string]string{"label": "iPhone", "scope": "dav"})
@@ -46,6 +47,7 @@ func TestAppPasswordLifecycle(t *testing.T) {
 }
 
 func TestAppPasswordRules(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	if w := doJSON(t, srv, "POST", "/api/app-passwords", admin, map[string]string{"label": "x", "scope": "dav"}); w.Code != http.StatusForbidden {

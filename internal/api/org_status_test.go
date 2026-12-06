@@ -54,6 +54,7 @@ func setOrgQuotas(t *testing.T, cfg *config.Config, id store.OrgID, quotas strin
 // not turn a type on, and its public pages answer as for nobody. The types are kept, so turning
 // the quota back on brings the same page back.
 func TestAnOrgWithoutBookingPagesHasNone(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	page := func() int { return call(t, w.srv, "GET", "/api/book/"+w.slug, "", nil).Code }
 	if page() != 200 {
@@ -174,6 +175,7 @@ func (p *orgProbes) refused(t *testing.T, w *bookingWorld, when string) {
 // and its KyPost messages answer as for nobody. A resume brings DAV and MCP back with the same
 // app passwords; the session stays gone.
 func TestASuspendedOrgIsRefusedEverywhere(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	p := newOrgProbes(t, w)
 	if p.session() != 200 {
@@ -216,6 +218,7 @@ func setOrgRegion(t *testing.T, cfg *config.Config, id store.OrgID, region strin
 // serves; a move to another cell refuses it again. The org here is the fixtures' default org,
 // which in a deployment with cells is checked like any customer org.
 func TestAnOrgOfAnotherCellIsRefusedEverywhere(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	p := newOrgProbes(t, w)
 	if p.session() != 200 {

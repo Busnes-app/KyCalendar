@@ -13,6 +13,7 @@ import (
 // A wrong secret is audited with the real token ID and never the secret, and the tenth failure
 // from one address shuts the next request out with 429, even one bearing a valid token.
 func TestMCPFailuresAreAuditedAndLimited(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	id, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPRead)
 	wrong := tok[:len(tok)-4] + "zzzz"
@@ -50,6 +51,7 @@ func TestMCPFailuresAreAuditedAndLimited(t *testing.T) {
 // update_event has no way to cancel or hide an event: no status, no exception dates, no blank
 // title. Unknown fields are refused or ignored, and the event stays as it was.
 func TestMCPUpdateCannotCancel(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)
 	cs := agent(t, w.srv, tok)

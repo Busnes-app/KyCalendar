@@ -43,6 +43,7 @@ func audited(t *testing.T, st store.Store, action string) bool {
 }
 
 func TestAdminCreatesGroupCalendarAndGrants(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
@@ -81,6 +82,7 @@ func TestAdminCreatesGroupCalendarAndGrants(t *testing.T) {
 }
 
 func TestCreateGroupCalendarValidates(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	for _, body := range []string{`{"name":"  "}`, `{"name":"x","color":"red"}`, `not json`} {
@@ -91,6 +93,7 @@ func TestCreateGroupCalendarValidates(t *testing.T) {
 }
 
 func TestManagerChangesGrantsOthersCannot(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	cal := groupCalendar(t, st, "Team")
@@ -145,6 +148,7 @@ func TestDeleteGroupCalendarNeedsRecentSignIn(t *testing.T) {
 }
 
 func TestGroupDeletionLeavesCalendarUnassigned(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	cal := groupCalendar(t, st, "Team")
@@ -175,6 +179,7 @@ func personalCalendar(t *testing.T, st store.Store, userID string) *store.Calend
 }
 
 func TestPersonalCalendarsAreNotGroupRoutes(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	davUser(t, st, "bob", "user")
@@ -194,6 +199,7 @@ func TestPersonalCalendarsAreNotGroupRoutes(t *testing.T) {
 }
 
 func TestReaderCannotGrantManagerCanListAndRemove(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cal := groupCalendar(t, st, "Team")
 	rita := loginAs(t, srv, st, "rita", "user")
@@ -221,6 +227,7 @@ func TestReaderCannotGrantManagerCanListAndRemove(t *testing.T) {
 // A group ID longer than any stored one is refused at the boundary, before the store or the
 // audit log sees it.
 func TestGrantRoutesRejectOversizedGroup(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	cal := groupCalendar(t, st, "Team")

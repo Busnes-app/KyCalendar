@@ -47,6 +47,7 @@ func assertLocalUntouched(t *testing.T, st store.Store, what string) {
 // SCIM provisions the IdP's people; a reconciling IdP that could see local accounts would
 // demote, disable or delete the way back in when the IdP is gone.
 func TestSCIMNeverSeesLocalUsers(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	localRow(t, st)
 	if err := st.Users().CreateUser(context.Background(), &store.User{ID: "usr_synced", Username: "synced", Role: "user", Status: "active", SSOProvider: "scim"}); err != nil {
@@ -88,6 +89,7 @@ func TestSCIMNeverSeesLocalUsers(t *testing.T) {
 
 // A SCIM create never takes a local account's name, in any case.
 func TestSCIMCreateCollidingWithALocalNameIsAConflict(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	localRow(t, st)
 	w := scimDo(t, h, token, "POST", "/scim/v2/Users", map[string]any{"schemas": []string{scim.SchemaUser}, "userName": "rOOT", "active": true})
@@ -100,6 +102,7 @@ func TestSCIMCreateCollidingWithALocalNameIsAConflict(t *testing.T) {
 // A SCIM group can never gain a local member, and SCIM neither reports nor removes a local
 // membership a SCIM group already holds.
 func TestSCIMGroupMembersNeverIncludeLocalUsers(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	localRow(t, st)

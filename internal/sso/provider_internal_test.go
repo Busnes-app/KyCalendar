@@ -14,6 +14,7 @@ import (
 
 // Only KyIdentity's roles can make an administrator: an oidc provider's roles claim is dropped.
 func TestStampKeepsRolesForKyIdentityOnly(t *testing.T) {
+	t.Parallel()
 	ky := (&Provider{Kind: KindKyIdentity}).stamp(&IdentityClaims{Subject: "s", Roles: []string{access.AdminAppRole}})
 	if ky.Provider != "kysignon" || !access.IsAdmin(ky.Roles) {
 		t.Fatalf("kyidentity: %+v", ky)
@@ -40,6 +41,7 @@ func (rt *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error)
 // A provider built with a client sends discovery and the token exchange through it, never
 // through http.DefaultClient.
 func TestProviderClientCarriesDiscoveryAndExchange(t *testing.T) {
+	t.Parallel()
 	var idp *httptest.Server
 	idp = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
@@ -66,6 +68,7 @@ func TestProviderClientCarriesDiscoveryAndExchange(t *testing.T) {
 // A generic OIDC provider's email is kept only when the token says it is verified (Q3);
 // KyIdentity's is always its own.
 func TestStampKeepsOnlyVerifiedOIDCEmail(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind     string
 		verified bool

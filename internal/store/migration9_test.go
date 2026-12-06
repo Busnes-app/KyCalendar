@@ -14,6 +14,7 @@ import (
 // Migration 9 ends the sessions of SSO admins made by the retired global-role webhook; they
 // sign in again and the roles claim decides. Local admins and everyday users keep theirs.
 func TestMigration9RevokesSSOAdminSessions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

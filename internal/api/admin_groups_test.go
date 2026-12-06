@@ -61,6 +61,7 @@ func codeOf(t *testing.T, body []byte) string {
 }
 
 func TestAdminGroupsCreateListRename(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
@@ -132,6 +133,7 @@ func TestAdminGroupsCreateListRename(t *testing.T) {
 // A SCIM clash flag clears when the local group takes a different name, not on a case-only
 // rename, which still clashes.
 func TestAdminGroupsRenameClearsSCIMConflict(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")

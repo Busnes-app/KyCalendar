@@ -50,6 +50,7 @@ var writePriv = regexp.MustCompile(`<(\w+:)?write[\s/>]`)
 const privBody = `<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>`
 
 func TestGroupCalendarInEveryMembersHome(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -86,6 +87,7 @@ func TestGroupCalendarInEveryMembersHome(t *testing.T) {
 }
 
 func TestGroupCalendarRoles(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -132,6 +134,7 @@ func TestGroupCalendarRoles(t *testing.T) {
 
 // Grants are loaded per request: leaving the group cuts a syncing phone off at once.
 func TestMembershipRemovalTakesEffectNextRequest(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -152,6 +155,7 @@ func TestMembershipRemovalTakesEffectNextRequest(t *testing.T) {
 
 // A group segment never reaches a personal calendar, even with the right ID.
 func TestGroupSegmentNeverReachesPersonalCalendar(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -174,6 +178,7 @@ func TestGroupSegmentNeverReachesPersonalCalendar(t *testing.T) {
 
 // A multiget on one's own calendar must not fetch an href inside a group calendar one cannot read.
 func TestGroupCalendarMultigetFromPersonalCalendar(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv)
 	defer ts.Close()

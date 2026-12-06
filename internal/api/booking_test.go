@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,14 +40,11 @@ type bookingWorld struct {
 
 func newBookingWorld(t *testing.T) *bookingWorld {
 	t.Helper()
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	t.Setenv("KYCALENDAR_KYPOST_URL", "https://kypost.example")
-	secretFile := filepath.Join(t.TempDir(), "kypost.secret")
-	if err := os.WriteFile(secretFile, append(kypostSecret, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KYCALENDAR_KYPOST_SECRET_FILE", secretFile)
-	srv, st, cfg := setupTestServer(t)
+	srv, st, cfg := setupTestServerWith(t, func(c *config.Config) {
+		c.Calendar.Scheduling = config.SchedulingOn
+		c.Calendar.KyPostURL = "https://kypost.example"
+		c.Calendar.KyPostSecret = kypostSecret
+	})
 	fake := &fakeKyPost{}
 	kp := httptest.NewTLSServer(fake)
 	t.Cleanup(kp.Close)
@@ -95,11 +91,11 @@ type visitor struct {
 	csrf    string
 }
 
-var nextIP = 10
+var nextIP atomic.Int64
 
 func newVisitor() *visitor {
-	nextIP++
-	return &visitor{ip: fmt.Sprintf("198.51.100.%d:4000", nextIP)}
+	n := nextIP.Add(1)
+	return &visitor{ip: fmt.Sprintf("198.51.100.%d:4000", 10+(n%240))}
 }
 
 func (v *visitor) do(t *testing.T, srv http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -177,6 +173,7 @@ func (w *bookingWorld) hold(t *testing.T, v *visitor, start string) (string, str
 }
 
 func TestBookingFlowHoldConfirmInviteCancel(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	p := v.page(t, w, w.slug)
@@ -276,6 +273,7 @@ func TestBookingFlowHoldConfirmInviteCancel(t *testing.T) {
 }
 
 func TestBookingMemberCancelShowsCancelled(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	id, token := w.hold(t, v, v.page(t, w, w.slug).Slots[0].Start)
@@ -302,6 +300,7 @@ func TestBookingMemberCancelShowsCancelled(t *testing.T) {
 
 // Two visitors confirming at once, and two holding the same slot at once: exactly one wins.
 func TestBookingRaces(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	slots := v.page(t, w, w.slug).Slots
@@ -364,6 +363,7 @@ func newVisitorAt(ip string) *visitor { return &visitor{ip: ip} }
 
 // A confirmation re-checks free/busy: an event bob added after the hold takes the slot.
 func TestBookingConfirmRechecksFreeBusy(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	slot := v.page(t, w, w.slug).Slots[0]
@@ -379,6 +379,7 @@ func TestBookingConfirmRechecksFreeBusy(t *testing.T) {
 }
 
 func TestBookingHoldExpires(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	slot := v.page(t, w, w.slug).Slots[0]
@@ -407,6 +408,7 @@ func TestBookingHoldExpires(t *testing.T) {
 }
 
 func TestBookingSlugRotation(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	r := call(t, w.srv, "POST", "/api/booking-types/"+w.typ+"/rotate", "", w.bob)
 	var v struct{ Slug string }
@@ -429,6 +431,7 @@ func TestBookingSlugRotation(t *testing.T) {
 }
 
 func TestBookingSwitchOffHidesEverything(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	id, token := w.hold(t, v, v.page(t, w, w.slug).Slots[0].Start)
@@ -478,6 +481,7 @@ func TestBookingNeedsKyPost(t *testing.T) {
 }
 
 func TestBookingPublicFormsRefuseForgedAndBadInput(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	slots := v.page(t, w, w.slug).Slots
@@ -550,6 +554,7 @@ func newVisitorWith(v *visitor) *visitor {
 }
 
 func TestBookingLimits(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	slots := v.page(t, w, w.slug).Slots
@@ -583,6 +588,7 @@ func TestBookingLimits(t *testing.T) {
 
 // KyPost refusing the hold mail (the member turned sending off) drops the hold and says so.
 func TestBookingHoldDroppedWhenMailIsRefused(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	refusing := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		rw.WriteHeader(http.StatusConflict)
@@ -601,6 +607,7 @@ func TestBookingHoldDroppedWhenMailIsRefused(t *testing.T) {
 }
 
 func TestBookingTypeValidationAndOwnership(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	base := map[string]any{}
 	_ = json.Unmarshal([]byte(w.typeBody(false)), &base)
@@ -647,6 +654,7 @@ func TestBookingTypeValidationAndOwnership(t *testing.T) {
 }
 
 func TestBookingRowForgetsTheVisitorOnceConfirmed(t *testing.T) {
+	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
 	id, token := w.hold(t, v, v.page(t, w, w.slug).Slots[0].Start)

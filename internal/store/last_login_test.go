@@ -9,6 +9,7 @@ import (
 )
 
 func TestCreateSessionRecordsLastLogin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	u := &store.User{ID: "usr_l", Username: "l", Role: "user", Status: "active", SSOProvider: "local"}

@@ -13,6 +13,7 @@ import (
 const unansweredCopy = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:invite\r\nDTSTAMP:20261101T000000Z\r\nDTSTART:20261110T090000Z\r\nDTEND:20261110T100000Z\r\nORGANIZER:mailto:alice@example.com\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 
 func TestInvitationChargeTransferIsAtomic(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	source := outboxObject(t, st, "alice")
@@ -85,6 +86,7 @@ func TestInvitationChargeTransferIsAtomic(t *testing.T) {
 }
 
 func TestConcurrentInvitationDeliveriesRespectSenderObjectQuota(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	source := outboxObject(t, st, "alice")
@@ -133,6 +135,7 @@ func TestConcurrentInvitationDeliveriesRespectSenderObjectQuota(t *testing.T) {
 }
 
 func TestAnsweredGroupCalendarInvitationIsChargedToAttendee(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	source := outboxObject(t, st, "alice")

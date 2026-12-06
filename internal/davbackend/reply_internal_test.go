@@ -32,6 +32,7 @@ func overrideCount(cal *ical.Calendar) int {
 // A reply adds overrides only for an attendee of the series answering an occurrence differently,
 // as of the series' SEQUENCE; one needing more than maxNewOverrides adds none and is refused.
 func TestAddOverridesIsBounded(t *testing.T) {
+	t.Parallel()
 	series := "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nBEGIN:VEVENT\nUID:m\nDTSTAMP:20261001T000000Z\nSEQUENCE:2\n" +
 		"DTSTART;TZID=Europe/Berlin:20261102T090000\nDTEND;TZID=Europe/Berlin:20261102T100000\nRRULE:FREQ=DAILY;COUNT=60\n" +
 		"ORGANIZER:mailto:alice@example.com\nATTENDEE:mailto:bob@example.com\nEND:VEVENT\nEND:VCALENDAR\n"
@@ -71,6 +72,7 @@ func TestAddOverridesIsBounded(t *testing.T) {
 // not know) leaves no override for it, even when another occurrence's answer is recorded; and a
 // reply recording nothing changes nothing.
 func TestApplyReplyLeavesNoUnansweredOverride(t *testing.T) {
+	t.Parallel()
 	series := "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nBEGIN:VEVENT\nUID:m\nDTSTAMP:20261001T000000Z\nSEQUENCE:0\n" +
 		"DTSTART:20261102T090000Z\nDTEND:20261102T100000Z\nRRULE:FREQ=DAILY;COUNT=10\n" +
 		"ORGANIZER:mailto:alice@example.com\nATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com\nEND:VEVENT\nEND:VCALENDAR\n"
@@ -103,6 +105,7 @@ func TestApplyReplyLeavesNoUnansweredOverride(t *testing.T) {
 // A CANCEL naming more occurrences than maxNewOverrides is refused whole, before any copy of the
 // master is made.
 func TestDeliverOccurrencesIsBounded(t *testing.T) {
+	t.Parallel()
 	copyICS := "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nBEGIN:VEVENT\nUID:m\nDTSTAMP:20261001T000000Z\n" +
 		"DTSTART:20261102T090000Z\nDTEND:20261102T100000Z\nRRULE:FREQ=DAILY;COUNT=60\n" +
 		"ORGANIZER:mailto:dave@example.org\nATTENDEE:mailto:bob@example.com\nEND:VEVENT\nEND:VCALENDAR\n"

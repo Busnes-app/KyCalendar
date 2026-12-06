@@ -32,7 +32,7 @@ func (s racingStore) Users() store.UserStore { return s.users }
 
 func racingSCIM(t *testing.T, race func(st store.Store)) (http.Handler, store.Store, string) {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	st, err := store.Open(context.Background(), testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +47,7 @@ func racingSCIM(t *testing.T, race func(st store.Store)) (http.Handler, store.St
 // A profile-only PATCH writes no access: a deactivation or demotion that landed after SCIM read
 // the account stays, and the profile is written.
 func TestSCIMProfilePatchNeverRestoresAccess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name             string
 		race             func(st store.Store)
@@ -86,6 +87,7 @@ func TestSCIMProfilePatchNeverRestoresAccess(t *testing.T) {
 // A grant whose account changed after SCIM read it is refused with a retryable 412 and writes
 // nothing: here another request activated the person between this PUT's read and its write.
 func TestSCIMGrantOnAChangedAccountAsksForARetry(t *testing.T) {
+	t.Parallel()
 	h, st, token := racingSCIM(t, func(st store.Store) {
 		_ = st.Users().UpdateSCIMUser(context.Background(), unbound, &store.User{ID: "usr_bo", Username: "bo", Role: "user", Status: "active"}, "user", "inactive")
 	})
@@ -107,6 +109,7 @@ func TestSCIMGrantOnAChangedAccountAsksForARetry(t *testing.T) {
 // A grant needs the whole access SCIM read to be unchanged: a promotion raced by a deactivation,
 // or an activation raced by a role change, is a 412 and grants nothing.
 func TestSCIMGrantNeedsRoleAndStatusUnchanged(t *testing.T) {
+	t.Parallel()
 	setRole := func(role string) func(st store.Store) {
 		return func(st store.Store) {
 			u, _ := st.Users().GetUserByID(context.Background(), "usr_cy")

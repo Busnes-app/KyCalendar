@@ -13,6 +13,7 @@ import (
 // Migration 22 cannot tell whether an SSO session from before it had an auth_time, so every SSO
 // session becomes unproven (no step-up); local password sessions stay as they were.
 func TestMigration22MarksSSOSessionsUnproven(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

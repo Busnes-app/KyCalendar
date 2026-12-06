@@ -15,6 +15,7 @@ import (
 
 // A calendar's component set is chosen at creation, shown in every view and never patched.
 func TestCalendarComponentsAPI(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "pia", "user")
 	admin := loginAs(t, srv, st, "root", "admin")
@@ -50,6 +51,7 @@ func TestCalendarComponentsAPI(t *testing.T) {
 // The event views and the event API ignore tasks: a task list with an undated task shows no
 // events, takes no events, and its tasks cannot be edited or deleted as events.
 func TestEventAPIIgnoresTasks(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "pia", "user")
 	ctx := context.Background()
@@ -84,6 +86,7 @@ func TestEventAPIIgnoresTasks(t *testing.T) {
 
 // An agent sees which calendars hold events, and its event tools cannot reach a task.
 func TestMCPIgnoresTasks(t *testing.T) {
+	t.Parallel()
 	w := newMCPWorld(t)
 	ctx := context.Background()
 	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)

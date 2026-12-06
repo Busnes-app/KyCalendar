@@ -15,6 +15,7 @@ import (
 // An operator DSN carrying any _pragma keeps foreign keys on (every ON DELETE CASCADE depends on
 // them) and keeps each default pragma it does not name itself.
 func TestSQLiteDSNPragmasKeepForeignKeysOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, query := range []string{"?_pragma=busy_timeout(1000)", "?_pragma=foreign_keys(OFF)", "?cache=shared&_pragma=synchronous(FULL)"} {
 		t.Run(query, func(t *testing.T) {
@@ -46,6 +47,7 @@ func TestSQLiteDSNPragmasKeepForeignKeysOn(t *testing.T) {
 // A transient failure reading members is an error, never an empty group: a reconciling IdP
 // would otherwise re-add every member.
 func TestListGroupsReportsAMemberReadFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

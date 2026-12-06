@@ -10,6 +10,7 @@ import (
 // Cancelling one answered occurrence marks only its override: STATUS, the CANCEL's SEQUENCE and
 // DTSTAMP, and no alarm. The series keeps its own reminder.
 func TestCancelledOccurrenceTakesTheMessageAndDropsAlarms(t *testing.T) {
+	t.Parallel()
 	copy := decodeICS(t, "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nBEGIN:VEVENT\nUID:m\nDTSTAMP:20261001T000000Z\nSEQUENCE:1\n"+
 		"DTSTART:20261102T090000Z\nDTEND:20261102T100000Z\nRRULE:FREQ=DAILY;COUNT=5\nORGANIZER:mailto:alice@example.com\n"+
 		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com\nX-KYCALENDAR-ORGANIZER-SEQUENCE:1\n"+

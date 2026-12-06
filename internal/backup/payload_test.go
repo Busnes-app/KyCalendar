@@ -28,6 +28,7 @@ func payloadConfig(t *testing.T) (*config.Config, []byte) {
 // The encryption key must ride in the capsule: the sealed secrets (sign-in client secret,
 // KyRecovery token) are AES-GCM under it, so a restore without it loses them for good.
 func TestCollectCarriesTheEncryptionKey(t *testing.T) {
+	t.Parallel()
 	cfg, key := payloadConfig(t)
 	payload, err := backup.Collect(context.Background(), cfg, nil, "1.0.0")
 	if err != nil {
@@ -58,6 +59,7 @@ func TestCollectCarriesTheEncryptionKey(t *testing.T) {
 // A restore must come back paired, not half-paired: recovery.pub is public and the capsule is
 // sealed to that very key, so it rides along whenever the instance has one.
 func TestCollectCarriesTheRecoveryPublicKeyWhenPaired(t *testing.T) {
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	ctx := context.Background()
 
@@ -109,6 +111,7 @@ func findFile(files []recoveryclient.File, path string) *recoveryclient.File {
 }
 
 func TestCollectRefusesAShortKey(t *testing.T) {
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	cfg.Security.EncryptionKey = cfg.Security.EncryptionKey[:16]
 	if _, err := backup.Collect(context.Background(), cfg, nil, "1.0.0"); err == nil {
@@ -119,6 +122,7 @@ func TestCollectRefusesAShortKey(t *testing.T) {
 // The store runs in WAL mode, so a plain read of the main file misses every commit still in
 // the -wal. The snapshot must carry a row committed moments ago and never checkpointed.
 func TestSnapshotSeesUncheckpointedCommit(t *testing.T) {
+	t.Parallel()
 	cfg, st := sqliteInstance(t)
 	ctx := context.Background()
 	if err := st.Settings().SetSetting(ctx, "canary", "still-in-the-wal"); err != nil {
@@ -152,6 +156,7 @@ func TestSnapshotSeesUncheckpointedCommit(t *testing.T) {
 // A driver the collectors cannot snapshot must refuse, not seal a keys-and-config capsule
 // that a receipt would then call a backup. SQLite and PostgreSQL both snapshot.
 func TestCollectRefusesAnUnknownDriver(t *testing.T) {
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	cfg.Database.Driver = "mysql"
 	if _, err := backup.Collect(context.Background(), cfg, nil, "1.0.0"); !errors.Is(err, backup.ErrNoDatabaseSnapshot) {
@@ -161,6 +166,7 @@ func TestCollectRefusesAnUnknownDriver(t *testing.T) {
 
 // A KY_DB_DSN elsewhere would seal a file the restored server never opens: it would start empty.
 func TestCollectRefusesADatabaseOutsideTheDefaultPath(t *testing.T) {
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	cfg.Database.DSN = config.SQLiteDSN(filepath.Join(t.TempDir(), "kycalendar.db"))
 	_, err := backup.Collect(context.Background(), cfg, nil, "1.0.0")
@@ -200,6 +206,7 @@ func TestCapsuleCarriesTheDatabaseTheServerOpens(t *testing.T) {
 }
 
 func TestCollectRecordsCalendarCounts(t *testing.T) {
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	seedCalendars(t, cfg.Database.DSN, map[string]map[string]string{
 		"cal-a": {"a1.ics": fmt.Sprintf(validEvent, "a1"), "a2.ics": fmt.Sprintf(validEvent, "a2")},

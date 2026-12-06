@@ -17,6 +17,7 @@ import (
 )
 
 func TestCalDAVRevokedGroupGrantCancellation(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"sender_funded", "recipient_funded", "legacy"} {
 		paid, legacy := name == "recipient_funded", name == "legacy"
 		t.Run(name, func(t *testing.T) {
@@ -111,6 +112,7 @@ func seedSponsoredGroup(t *testing.T, w *schedWorld, body string) *store.Calenda
 }
 
 func TestRevokedSponsoredCancellationIdentityScopes(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"organizer", "recipient", "uid"} {
 		t.Run(kind, func(t *testing.T) {
 			w, _ := cancellationWorld(t, 12000, 50000)
@@ -161,6 +163,7 @@ func TestRevokedSponsoredCancellationIdentityScopes(t *testing.T) {
 }
 
 func TestSponsoredCancellationRechecksPaidSameETag(t *testing.T) {
+	t.Parallel()
 	w, _ := cancellationWorld(t, 12000, 50000)
 	ctx := context.Background()
 	body := meeting("paid-race", "alice", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com")
@@ -212,6 +215,7 @@ func TestSponsoredCancellationRechecksPaidSameETag(t *testing.T) {
 }
 
 func TestRevokedSponsoredPartialCancellationBudgetAndRollback(t *testing.T) {
+	t.Parallel()
 	const cap int64 = 12000
 	w, db := cancellationWorld(t, cap, 50000)
 	ctx := context.Background()
@@ -319,6 +323,7 @@ func TestRevokedSponsoredPartialCancellationBudgetAndRollback(t *testing.T) {
 }
 
 func TestSponsoredCancellationIgnoresNonapplicablePaidFallback(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"stale", "no_occurrence"} {
 		t.Run(kind, func(t *testing.T) {
 			w, db := cancellationWorld(t, 12000, 50000)
@@ -392,6 +397,7 @@ func TestSponsoredCancellationIgnoresNonapplicablePaidFallback(t *testing.T) {
 }
 
 func TestRevokedSponsoredAggregatePartialCancellationCapacity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		cap    int64
@@ -520,6 +526,7 @@ func fillCancellationUsableQuota(t *testing.T, w *schedWorld, cap int64) {
 }
 
 func TestSponsoredCopyAdmissionReservesPendingCancellationGrowth(t *testing.T) {
+	t.Parallel()
 	const cap int64 = 12000
 	w, db := cancellationWorld(t, cap, cap)
 	ctx := context.Background()
@@ -631,8 +638,10 @@ func TestSponsoredCopyAdmissionReservesPendingCancellationGrowth(t *testing.T) {
 }
 
 func TestSponsoredOverlappingCancellationGrowth(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"forward", "reverse"} {
 		t.Run(order, func(t *testing.T) {
+			t.Parallel()
 			const cap int64 = 200000
 			const count = 24
 			w, db := cancellationWorld(t, cap, cap)
@@ -750,6 +759,7 @@ func TestSponsoredOverlappingCancellationGrowth(t *testing.T) {
 }
 
 func TestSponsoredDenseCancellationGrowth(t *testing.T) {
+	t.Parallel()
 	for _, pendingB := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pending_B_%v", pendingB), func(t *testing.T) {
 			const cap int64 = 200000

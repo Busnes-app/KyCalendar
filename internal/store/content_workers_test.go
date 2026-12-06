@@ -119,6 +119,7 @@ const skeletonAlarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:V
 // content, no location and the attendee's own alarm intact; fifty of them to a copy nobody opens
 // leave two bases, and the next unlocked read folds them to one with the same ETag (E4).
 func TestOrganizerUpdateReachesASealedCopy(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ou", true)
 	if _, err := f.put(t, f.unlocked(), "mtg.ics", attendeeCopy); err != nil {
@@ -165,6 +166,7 @@ func TestOrganizerUpdateReachesASealedCopy(t *testing.T) {
 // An update plus the copy's own alarms over MaxObjectSize is refused, as the plaintext copy
 // would be; one byte under is accepted and counted with the kept alarms (E4).
 func TestKeptAlarmsCountTowardsTheLimit(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_ka", true)
 	note := strings.Repeat("a", 600<<10)
@@ -243,6 +245,7 @@ func setLocation(rid, value string) *store.WorkerContent {
 // A worker override shows the master's content; a room's later set LOCATION on it keeps the
 // master's title and description, before and after a fold, and plain_size follows (E2, E4).
 func TestWorkerOverrideAndRoomLocation(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_wo", true)
 	long := strings.Repeat("x", 40<<10)
@@ -284,6 +287,7 @@ func TestWorkerOverrideAndRoomLocation(t *testing.T) {
 // audit content_part_dropped for the rest and keep every readable change; the next unlocked
 // read folds them to one base with the same ETag.
 func TestWorkerPatchesStopAtTheCap(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_cap", true)
 	if _, err := f.put(t, f.unlocked(), "ser.ics", series); err != nil {
@@ -324,6 +328,7 @@ func TestWorkerPatchesStopAtTheCap(t *testing.T) {
 // Twenty room links to an unopened meeting leave one conference patch with the latest link, and
 // the description stays the user's (E5).
 func TestRoomLinksReplaceEachOther(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_rl", true)
 	if _, err := f.put(t, f.unlocked(), "mtg.ics", sealedEvent); err != nil {
@@ -370,6 +375,7 @@ func TestRoomLinksReplaceEachOther(t *testing.T) {
 // fold after them stays under the limit and the user's next save succeeds. A worker set of any
 // property but LOCATION is refused before anything is sealed.
 func TestWorkerPatchesKeepUnderTheLimit(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_lim", true)
 	body, target := sealedEvent, calendar.MaxObjectSize-2048
@@ -467,6 +473,7 @@ func fold(line string) string {
 // A patch dropped at the cap or by a quota is not sent to attendees either: the messages a skeleton-planned
 // write queues carry only the patch the organizer's event stored.
 func TestADroppedPatchIsNotQueued(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_dq", true)
 	if _, err := f.put(t, f.unlocked(), "ser.ics", series); err != nil {
@@ -561,6 +568,7 @@ func dropOverride(rid string) func(*ical.Calendar) {
 // with a room's location on it, takes that content out of plain_size before any unlocked read
 // folds the object (E4).
 func TestDroppedOverrideLeavesPlainSize(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	f := newContentFixture(t, st, "usr_do", true)
 	rid := "20261202T090000Z"

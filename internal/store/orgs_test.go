@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 // tableClass is each table's class in the tenancy spec's Inventory
@@ -40,6 +41,7 @@ var tableClass = map[string]string{
 // TestEveryTableIsClassified fails when a table has no tenancy class, when the org-owned
 // tables and migration 37 disagree, or when an org-owned table would be copied before orgs.
 func TestEveryTableIsClassified(t *testing.T) {
+	t.Parallel()
 	for _, table := range migrationTables {
 		if _, ok := tableClass[table]; !ok {
 			t.Errorf("%s has no tenancy class", table)
@@ -70,7 +72,9 @@ func TestEveryTableIsClassified(t *testing.T) {
 // eachDialect runs fn on a migrated SQLite store and, with KY_TEST_POSTGRES_DSN, a PostgreSQL one.
 func eachDialect(t *testing.T, fn func(t *testing.T, s *SQLStore)) {
 	t.Run("sqlite", func(t *testing.T) {
-		st, err := openSQLite(context.Background(), filepath.Join(t.TempDir(), "x.db"))
+		path := filepath.Join(t.TempDir(), "x.db")
+		testdb.SeedSQLite(t, path)
+		st, err := openSQLite(context.Background(), path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +82,9 @@ func eachDialect(t *testing.T, fn func(t *testing.T, s *SQLStore)) {
 		fn(t, st.(*SQLStore))
 	})
 	t.Run("postgres", func(t *testing.T) {
-		st, err := openPostgres(context.Background(), pgTarget(t), 4, 4, time.Minute)
+		onPostgres(t)
+		cfg := testdb.Migrated(t)
+		st, err := openPostgres(context.Background(), cfg.DSN, 4, 1, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,6 +97,7 @@ func eachDialect(t *testing.T, fn func(t *testing.T, s *SQLStore)) {
 // apart from audit_records, the immutability trigger, and the existence check (a SQLite trigger,
 // a PostgreSQL foreign key).
 func TestOrgOwnedTablesHaveOrgID(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		pg := s.driver == "postgres"
@@ -145,6 +152,7 @@ func TestOrgOwnedTablesHaveOrgID(t *testing.T) {
 // calendar in another org than its owner, a membership, grant or object joining two orgs. It
 // also proves org_usage follows writes and a cascaded calendar delete per org.
 func TestOrgGuardsRefuseCrossOrgRows(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		now := time.Now().UTC()
@@ -211,6 +219,7 @@ func TestOrgGuardsRefuseCrossOrgRows(t *testing.T) {
 // or calendar is ErrNotFound, the same answer as an ID that exists nowhere, and nothing is
 // written. Suite-group members come only from the handle's org.
 func TestOrgStoreAnswersOtherOrgsLikeMissing(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const b OrgID = "org-b"
@@ -292,6 +301,7 @@ func second[T any](_ T, err error) error { return err }
 // TestNewRowsJoinTheirParentsOrg: a calendar, its objects, a feed's mirror, a queued message and
 // the invite budget of another org's user carry that org, not the default.
 func TestNewRowsJoinTheirParentsOrg(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const b = "org-b"
@@ -341,6 +351,7 @@ func TestNewRowsJoinTheirParentsOrg(t *testing.T) {
 // an account in the org asked for, never one in another org. Without a tenancy_mode row the org
 // still decides, so a lost row can never leak across orgs; single-tenant mode is unchanged.
 func TestCalendarUserIsScopedToTheOrg(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const b OrgID = "org-b"
@@ -394,6 +405,7 @@ func TestCalendarUserIsScopedToTheOrg(t *testing.T) {
 // TestAuditRowsJoinTheirUsersOrg: an audit row joins the org of the user it names; one naming
 // no user ("system", the installer) is a platform row, org_id NULL. A pairing takes its user's org.
 func TestAuditRowsJoinTheirUsersOrg(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const b = "org-b"
@@ -435,6 +447,7 @@ func TestAuditRowsJoinTheirUsersOrg(t *testing.T) {
 // PeerOrg names the account's org only in multi-tenant mode, and a lost mode row reads as
 // multi-tenant (D10, fail closed).
 func TestPeerOrgOnlyInMultiTenantMode(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		u := &User{OrgID: "org-a"}
@@ -458,6 +471,7 @@ func TestPeerOrgOnlyInMultiTenantMode(t *testing.T) {
 // never moves back in revision, a tombstone never serves again, the staff and default orgs are
 // never touched, and an object written into a polled org grows its usage.
 func TestApplyOrgsMirrorsThePoll(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const staff OrgID = "org-staff"
@@ -547,6 +561,7 @@ func TestApplyOrgsMirrorsThePoll(t *testing.T) {
 // platform audit row and its app passwords stay; no worker picks its due outbox, feed, meeting
 // or presence rows, and a resume picks them up again.
 func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const b OrgID = "org-b"
@@ -647,6 +662,7 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 // listing that reached its end vouches for every org; the default and staff orgs never age; and
 // an org already stale that turns suspended still loses its sessions.
 func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const staff OrgID = "org-staff"
@@ -743,6 +759,7 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 // stops it with its sessions, as a suspension does; export_only follows the same rule; nil
 // cells (single-tenant) check none.
 func TestCellsDecideWhichOrgsServe(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		const staff OrgID = "org-staff"
@@ -823,6 +840,7 @@ func TestCellsDecideWhichOrgsServe(t *testing.T) {
 // the storage cell, or single-tenant mode is refused; a single-tenant database with accounts
 // never turns multi-tenant.
 func TestRecordTenancy(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		cells := []string{"us-east-2", "us-east-3"}

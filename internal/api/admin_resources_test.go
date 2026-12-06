@@ -24,6 +24,7 @@ const roomBody = `{"kind":"room","name":"Fjord","location":"Floor 2","capacity":
 "audience":"everyone","approval":"auto","max_minutes":120,"horizon_days":60,"enabled":true}`
 
 func TestAdminResources(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "boss", "admin")
 	user := loginAs(t, srv, st, "carol", "user")
