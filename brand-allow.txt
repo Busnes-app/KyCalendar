@@ -1,3 +1,6 @@
 # Old product names that stay, each with its reason (ky-ui check-brand.mjs).
 web/src/calendarApi\.ts:^\s+(files|resources)\?: .*; // .*\b(KyDrive|KyCalendar)\b  # code comment after a type field, not copy
 web/src/components/EventDialog\.tsx:^\s+(meetings|status|drive)\?: (boolean|string); // .*\b(KyMessages|KyDrive)\b  # code comment after a prop type, not copy
+web/vite\.config\.ts:^const (profile|suffix) = .*'krotri'  # the build profile ID that KY_BRAND selects (ky-ui README "Brand"), not copy
+web/src/vite-env\.d\.ts:^declare const __KY_BRAND__: 'ky' \| 'krotri';$  # the build profile ID type, not copy
+web/playwright\.config\.mjs:^\s+command: process\.env\.KY_BROWSER_BRAND === 'krotri' \? 'node browser/hosted-server\.mjs' : 'node browser/server\.mjs',$  # the exact test-only build profile selector, not display copy

@@ -1,5 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// These assertions name the hosted (Krotri) products; brand.test.ts covers the public Ky profile.
+vi.mock('./ky-ui/brand.json', async () => ({ default: (await import('./ky-ui/brand-krotri.json')).default }));
+vi.mock('./ky-ui/brand-build.json', async () => ({ default: (await import('./ky-ui/brand-build-krotri.json')).default }));
 
 vi.mock('@fullcalendar/react', () => ({ default: () => <div data-testid="fullcalendar" /> }));
 const dashboard = vi.hoisted(() => ({ renders: 0 }));
@@ -225,6 +228,6 @@ describe('App brand', () => {
     await screen.findByRole('navigation', { name: 'Primary' });
     expect(screen.queryByText('KyCalendar')).toBeNull();
     expect(screen.getAllByText('Krotri Calendar').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Krotri is operated by busnes.app LLC. Built on Ky Technologies.').length).toBeGreaterThan(0);
+    expect(document.querySelector('.ky-legal-page > .ky-legal-footer .ky-legal-line')?.textContent).toBe('Krotri, built on Ky Technologies.');
   });
 });

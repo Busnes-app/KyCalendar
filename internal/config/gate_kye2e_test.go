@@ -21,6 +21,12 @@ func TestE2EBuildOpensMultiUnderATestIssuerOnly(t *testing.T) {
 	if cfg, err := config.LoadFromEnv(); err != nil || !cfg.Tenancy.Multi {
 		t.Fatalf("test build refused a complete multi-tenant configuration: %v", err)
 	}
+	// The hosted E2EE gate (D2) is not this build's: the server and commands start.
+	for _, args := range [][]string{nil, {"version"}, {"purge-org"}} {
+		if err := config.HostedCommand(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
 	t.Setenv("KY_KYSIGNON_ISSUER", "https://id.example")
 	if _, err := config.LoadFromEnv(); err == nil || !strings.Contains(err.Error(), "KY_KYSIGNON_ISSUER") {
 		t.Fatalf("test build took a real issuer: %v", err)

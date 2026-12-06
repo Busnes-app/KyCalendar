@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// These assertions name the hosted (Krotri) products; brand.test.ts covers the public Ky profile.
+vi.mock('../ky-ui/brand.json', async () => ({ default: (await import('../ky-ui/brand-krotri.json')).default }));
 import { EventDialog } from './EventDialog';
 import { emptyForm, formFromEvent } from '../eventForm';
 import type { CalendarInfo, EventInfo } from '../calendarApi';
