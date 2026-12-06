@@ -267,9 +267,13 @@ jobs:
         run: npm run build
         working-directory: web
 
-      # web/dist is embedded into the Go binary, so a stale commit ships a stale UI.
-      - name: Committed web/dist matches source
-        run: git diff --exit-code -- web/dist
+      # web/dist (public) and web/hosted/dist (private hosted) are embedded into the Go binary, so a
+      # stale commit ships a stale UI.
+      - name: Committed web/dist and web/hosted/dist match source
+        run: git diff --exit-code -- web/dist web/hosted/dist
+
+      - name: Public (Ky) and hosted (Krotri) builds name their own brand
+        run: scripts/check-brand-builds.sh
 
       - name: npm audit
         run: npm audit --audit-level=high
@@ -304,6 +308,9 @@ jobs:
       - run: npm run test:browser
         working-directory: web
         timeout-minutes: 15
+      - name: Krotri legal footer against real local API state
+        run: KY_BROWSER_BRAND=krotri npm run test:browser -- browser/legal.spec.mjs --output=test-results/krotri-legal
+        working-directory: web
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

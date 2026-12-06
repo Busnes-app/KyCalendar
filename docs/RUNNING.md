@@ -73,7 +73,7 @@ run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds
   `KY_ALLOW_INSECURE_HTTP=true` accepts plain HTTP anyway; sessions and app passwords then
   cross the network in the clear.
 - `KY_OPERATED_BY_BUSNES=true` is for installs busnes.app LLC runs: sign-in and About then say
-  "Krotri is operated by busnes.app LLC. Built on Ky Technologies." Unset (the default), they say
+  "Krotri, built on Ky Technologies." Unset (the default), they say
   "Built on Ky Technologies."
 - The container runs as UID/GID 10001 on a read-only root filesystem with no capabilities;
   only `/app/data`, `/app/backups` and a `/tmp` tmpfs are writable. An install from before

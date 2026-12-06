@@ -160,7 +160,7 @@ func TestAuthAndSessionEndpoints(t *testing.T) {
 		pairReq.Header.Set(auth.HeaderCSRF, csrfCookie.Value)
 		w = httptest.NewRecorder()
 		srv.ServeHTTP(w, pairReq)
-		if strings.Contains(w.Header().Get("Content-Type"), "json") || strings.Contains(w.Body.String(), "secret") || len(w.Result().Cookies()) > 0 {
+		if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "secret") || len(w.Result().Cookies()) > 0 {
 			t.Fatalf("%s %s still answers: %d %s", route.method, route.path, w.Code, w.Body.String())
 		}
 	}
@@ -200,8 +200,8 @@ func TestEnrolledTOTPAccountSignsInWithItsPassword(t *testing.T) {
 		r.Header.Set("Content-Type", "application/json")
 		rw := httptest.NewRecorder()
 		srv.ServeHTTP(rw, r)
-		// Only the SPA catch-all (which answers any method with the page) may answer.
-		if strings.Contains(rw.Header().Get("Content-Type"), "json") || strings.Contains(rw.Body.String(), "authenticated") {
+		// Only the unknown-API catch-all may answer.
+		if rw.Code != http.StatusNotFound || strings.Contains(rw.Body.String(), "authenticated") {
 			t.Errorf("%s still answers: %d %s", path, rw.Code, rw.Body.String())
 		}
 	}
@@ -987,5 +987,31 @@ func TestLoginAccountWindowIsPerClientAndSilent(t *testing.T) {
 	}
 	if w := login("dana", "SuperSecretPass123!", "198.51.100.20:4000"); w.Code != http.StatusOK {
 		t.Fatalf("dana from her own address answered %d %s: the stranger locked her out", w.Code, w.Body)
+	}
+}
+
+// An unknown API path is a JSON 404, for any method and signed in or not, never the web app's
+// page with 200; known API routes and the web app are untouched.
+func TestUnknownAPIPathIsJSON404(t *testing.T) {
+	srv, _, _ := setupTestServer(t)
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/no-such-route"}, {"POST", "/api/no-such-route"}, {"GET", "/api/"},
+		{"GET", "/api/auth/nope"}, {"DELETE", "/api/calendars/x/y/z/w"},
+	} {
+		r := httptest.NewRequest(c.method, c.path, nil)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		var body map[string]string
+		if w.Code != http.StatusNotFound || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") ||
+			json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != "not found" {
+			t.Errorf("%s %s: %d %q %s", c.method, c.path, w.Code, w.Header().Get("Content-Type"), w.Body)
+		}
+	}
+	for path, ct := range map[string]string{"/api/settings": "application/json", "/": "text/html", "/calendar": "text/html"} {
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), ct) {
+			t.Errorf("GET %s: %d %q", path, w.Code, w.Header().Get("Content-Type"))
+		}
 	}
 }

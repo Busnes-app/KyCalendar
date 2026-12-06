@@ -15,6 +15,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/csvimport"
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 // maxReportedSkips bounds the skipped rows a response lists; skipped_count has them all.
@@ -28,33 +29,58 @@ const importWriteBudget = 5 * time.Minute
 // database writer for up to csvimport.MaxRows writes; one per user is enforced on top.
 const maxConcurrentImports = 4
 
-// importGate admits one import per user and maxConcurrentImports in total. The zero value is
-// ready to use.
+// maxImportsPerOrg is a customer org's share of those slots (F-2-02): the accounts of one org
+// cannot fill them all and hold every other org's imports at 503. The default org, every
+// account of a single-tenant install, keeps the whole server.
+const maxImportsPerOrg = 1
+
+// importAttempts per importAttemptWindow is one user's import budget, so a few accounts cannot
+// hold the slots by re-importing a file without pause.
+const (
+	importAttempts      = 20
+	importAttemptWindow = time.Hour
+)
+
+// importGate admits one import per user, maxImportsPerOrg per customer org and
+// maxConcurrentImports in total. The zero value is ready to use.
 type importGate struct {
 	mu      sync.Mutex
-	running map[string]bool // user ID -> an import of theirs is writing
+	running map[string]store.OrgID // user ID -> their org, while an import of theirs is writing
 }
 
 var (
-	errImportRunning = &apiError{status: http.StatusConflict, msg: "Another import of yours is still running; wait for it to finish, then try again", code: "import_running"}
-	errImportsBusy   = &apiError{status: http.StatusServiceUnavailable, msg: "The server is busy with other imports; try again in a minute", code: "imports_busy"}
+	errImportRunning    = &apiError{status: http.StatusConflict, msg: "Another import of yours is still running; wait for it to finish, then try again", code: "import_running"}
+	errOrgImportRunning = &apiError{status: http.StatusConflict, msg: "Someone in your organization is importing a file; try again in a minute", code: "org_import_running"}
+	errImportsBusy      = &apiError{status: http.StatusServiceUnavailable, msg: "The server is busy with other imports; try again in a minute", code: "imports_busy"}
+	errImportsTooMany   = &apiError{status: http.StatusTooManyRequests, msg: "Too many imports this hour; try again later", code: "import_rate_limited"}
 )
 
 // acquire reserves userID's import slot, or returns why it cannot. A nil result must be paired
 // with release.
-func (g *importGate) acquire(userID string) *apiError {
+func (g *importGate) acquire(userID string, org store.OrgID) *apiError {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	switch {
-	case g.running[userID]:
+	if _, ok := g.running[userID]; ok {
 		return errImportRunning
-	case len(g.running) >= maxConcurrentImports:
+	}
+	if org != "" && org != store.DefaultOrg {
+		n := 0
+		for _, o := range g.running {
+			if o == org {
+				n++
+			}
+		}
+		if n >= maxImportsPerOrg {
+			return errOrgImportRunning
+		}
+	}
+	if len(g.running) >= maxConcurrentImports {
 		return errImportsBusy
 	}
 	if g.running == nil {
-		g.running = map[string]bool{}
+		g.running = map[string]store.OrgID{}
 	}
-	g.running[userID] = true
+	g.running[userID] = org
 	return nil
 }
 
@@ -124,7 +150,15 @@ func (s *Server) handleImportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := sessionUser(r.Context())
-	if apiErr := s.imports.acquire(user.ID); apiErr != nil {
+	// A per-account window: never dropped while live. Only an import that takes a slot counts.
+	refund, ok := s.takeAccountAttempt(r.Context(), "import:"+user.ID, importAttempts, importAttemptWindow)
+	if !ok {
+		w.Header().Set("Retry-After", "3600")
+		s.writeAPIError(w, errImportsTooMany)
+		return
+	}
+	if apiErr := s.imports.acquire(user.ID, user.OrgID); apiErr != nil {
+		refund()
 		s.writeAPIError(w, apiErr)
 		return
 	}

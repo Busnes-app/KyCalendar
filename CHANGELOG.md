@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- ky-ui 0.19.1: the Krotri operator line now reads "Krotri, built on Ky Technologies." (Krotri is a registered D/B/A), replacing "Krotri is operated by busnes.app LLC. Built on Ky Technologies." The Ky line, the `operator` field and the legal pages are unchanged.
+- ky-ui 0.19.0: the brand profiles' slug is now `ky` / `krotri` (was `zentri`); no visible change. The browser legal check now also pins each build's name, brand line and default theme (Busnes for Ky, Heather for Krotri) to ky-launch#11.
+- ky-ui 0.18.0: every page ends with the selected build's legal footer. Hosted Krotri
+  shows EULA and Privacy Policy links above its operator line; public/self-hosted Ky
+  keeps its operator-only text with no Krotri links. The footer shrinks to fit and
+  wraps without clipping when text is enlarged, keeping the legal names together.
+  No sign-in, payment, calendar data or stable identifier changes.
+
+- The private hosted build (`-tags kyhosted`) now accepts only the Krotri identity provider,
+  `https://id.krotri.app` and the qualification cell `https://id.staging.krotri.app`, matching
+  KyIdentity. The old Zentri issuers are refused. Public and end-to-end test builds are unchanged.
+- The private hosted build (`-tags kyhosted`) now serves **Krotri Calendar**. `npm run build`
+  also writes the `KY_BRAND=krotri` build to the committed `web/hosted/dist`, and only a
+  `kyhosted` binary embeds it. Public and self-hosted images still embed the Ky `web/dist`.
+
 - Let AES-GCM grow the sealed content buffer instead of calculating its capacity from plaintext length. The content v1 format and existing keys remain unchanged.
 
 - Calendar quota refusals still return HTTP 507. CalDAV adds `X-Ky-Quota-Reason` and the JSON API

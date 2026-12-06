@@ -1,5 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// These assertions name the hosted (Krotri) products; brand.test.ts covers the public Ky profile.
+vi.mock('../ky-ui/brand.json', async () => ({ default: (await import('../ky-ui/brand-krotri.json')).default }));
+vi.mock('../ky-ui/brand-build.json', async () => ({ default: (await import('../ky-ui/brand-build-krotri.json')).default }));
 
 vi.mock('../components/CaptchaWidget', () => ({ CaptchaWidget: () => null }));
 
@@ -47,13 +50,13 @@ describe('Login', () => {
     expect(await screen.findByLabelText('Password')).toBeTruthy();
   });
 
-  it('ends with the brand line, naming busnes.app LLC only where it operates the install', () => {
-    const { container, rerender } = render(<Login appName="Krotri Calendar" onSuccess={() => {}} />);
-    const legal = () => container.querySelector('.ky-auth-body > :last-child');
-    expect(legal()?.className).toBe('ky-auth-legal');
-    expect(legal()?.textContent).toBe('Built on Ky Technologies.');
-    rerender(<Login appName="Krotri Calendar" operated onSuccess={() => {}} />);
-    expect(legal()?.textContent).toBe('Krotri is operated by busnes.app LLC. Built on Ky Technologies.');
+  it('ends with the selected build legal footer outside the sign-in body', () => {
+    const { container } = render(<Login appName="Krotri Calendar" onSuccess={() => {}} />);
+    const footer = container.querySelector('.ky-auth > :last-child');
+    expect(footer?.className).toBe('ky-legal-footer');
+    expect(footer?.querySelector('.ky-legal-line')?.textContent).toBe('Krotri, built on Ky Technologies.');
+    expect(screen.getByRole('link', { name: 'EULA' }).getAttribute('href')).toBe('https://krotri.com/eula.html');
+    expect(screen.getByRole('link', { name: 'Privacy Policy' }).getAttribute('href')).toBe('https://krotri.com/privacy.html');
   });
 
   it('names its fields and carries KyCalendar copy, not the template', () => {

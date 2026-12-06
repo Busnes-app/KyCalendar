@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -195,3 +196,18 @@ func SetRequestDeadlineForTest(d time.Duration) func() {
 
 // LongRoutesForTest is the deadline's exemption list.
 func LongRoutesForTest() map[string]string { return maps.Clone(longRoutes) }
+
+// ImportAttemptsForTest is one user's import budget per window.
+const ImportAttemptsForTest = importAttempts
+
+// FloodAttemptsForTest takes n fresh per-IP windows, as unauthenticated traffic would; false
+// when the windows live in the database (nothing there is evicted).
+func FloodAttemptsForTest(s *Server, n int) bool {
+	if s.shared != nil {
+		return false
+	}
+	for i := range n {
+		s.allowAttempt(context.Background(), fmt.Sprintf("flood:%d", i), 1, time.Hour)
+	}
+	return true
+}

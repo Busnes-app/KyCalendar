@@ -9,9 +9,11 @@ import (
 	"testing"
 )
 
-// main refuses, before any command runs, what config.HostedCommand refuses.
+// main refuses, before any command runs, what config.HostedCommand refuses: until P8 builds
+// client-side E2EE, that is everything, the server included, whatever the flags.
 func TestHostedBuildMain(t *testing.T) {
-	if args := os.Getenv("KYCALENDAR_HOSTED_MAIN"); args != "" {
+	const noE2EE = "hosted KyCalendar requires client-side E2EE, which is not built yet"
+	if args, ok := os.LookupEnv("KYCALENDAR_HOSTED_MAIN"); ok {
 		os.Args = append([]string{"kycalendar"}, strings.Fields(args)...)
 		main()
 		return
@@ -20,12 +22,16 @@ func TestHostedBuildMain(t *testing.T) {
 		{"apply-setup", "multi", "apply-setup: not available in this hosted build"},
 		{"init-admin", "multi", "init-admin: not available in this hosted build"},
 		{"version", "", "this is a hosted build: KYCALENDAR_TENANCY=multi is required"},
-		{"version", "multi", "kycalendar "},
+		{"", "multi", noE2EE},
+		{"version", "multi", noE2EE},
+		{"purge-org -h", "multi", noE2EE},
+		{"export-org --e2ee=true", "multi", noE2EE},
+		{"-e2ee", "multi", "-e2ee: not available in this hosted build"},
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHostedBuildMain$")
 		cmd.Env = append(os.Environ(), "KYCALENDAR_HOSTED_MAIN="+c.args, "KYCALENDAR_TENANCY="+c.tenancy)
 		out, err := cmd.CombinedOutput()
-		if refused := c.tenancy == "" || c.args != "version"; refused != (err != nil) || !strings.Contains(string(out), c.want) {
+		if err == nil || !strings.Contains(string(out), c.want) {
 			t.Errorf("%s (tenancy %q): err %v, output %q, want %q", c.args, c.tenancy, err, out, c.want)
 		}
 	}
