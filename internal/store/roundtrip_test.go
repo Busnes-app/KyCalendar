@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -75,14 +76,26 @@ var fixture = []struct {
 	{`INSERT INTO spent_challenges (salt, expires_at) VALUES ('salt', 9999999999999)`, nil},
 	{`INSERT INTO kypost_replay (event_id, expires_at) VALUES ('evt', 9999999999999)`, nil},
 	{`INSERT INTO account_keys (user_id, public_key, created_at, transition_until, key_version) VALUES ('u1', ?, ?, ?, 2)`, []any{[]byte{0, 1, 0xfe}, fixtureTime, fixtureTime}},
-	{`INSERT INTO account_previous_keys (user_id, key_version, sealed_seed) VALUES ('u1', 1, ?)`, []any{[]byte{8, 1}}},
-	{`INSERT INTO key_slots (user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version) VALUES ('u1', 'ks1', 'passphrase', ?, '{"time":3}', ?, ?, ?, ?, 2)`, []any{[]byte{9, 0}, fixtureTime, fixtureTime, []byte{4, 4}, []byte{6, 0, 6}}},
+	{`INSERT INTO account_previous_keys (user_id, key_version, sealed_seed, record) VALUES ('u1', 1, ?, ?)`, []any{[]byte{8, 1}, []byte{8, 2}}},
+	{`INSERT INTO key_slots (user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record) VALUES ('u1', 'ks1', 'passphrase', ?, '{"time":3}', ?, ?, ?, ?, 2, ?)`, []any{[]byte{9, 0}, fixtureTime, fixtureTime, []byte{4, 4}, []byte{6, 0, 6}, []byte{6, 1}}},
 	{`INSERT INTO calendar_keys (calendar_id, version, public_key, exposed) VALUES ('c1', 1, ?, TRUE)`, []any{[]byte{7, 7}}},
 	{`INSERT INTO calendar_keys (calendar_id, version, public_key) VALUES ('c2', 3, ?)`, []any{[]byte{7, 8}}},
-	{`INSERT INTO calendar_key_holders (calendar_id, version, user_id, wrapped_seed, former) VALUES ('c2', 3, 'u2', ?, TRUE)`, []any{[]byte{5}}},
+	{`INSERT INTO calendar_key_holders (calendar_id, version, user_id, wrapped_seed, former, wrapper_id, wrapper_device, wrap_record) VALUES ('c2', 3, 'u2', ?, TRUE, 'u1', 'dev1', ?)`, []any{[]byte{5}, []byte{5, 1}}},
 	{`INSERT INTO pending_key_shares (calendar_id, user_id, queued_at) VALUES ('c2', 'u1', ?)`, []any{fixtureTime}},
 	{`INSERT INTO worker_keys (id, calendar_id, wrapped, created_at, ended_at, key_version) VALUES ('wk1', 'c1', ?, ?, ?, 1)`, []any{[]byte{3, 0, 3}, fixtureTime, fixtureTime}},
+	{`INSERT INTO group_keys (group_id, version, public_key) VALUES ('g1', 1, ?)`, []any{[]byte{7, 9}}},
+	{`INSERT INTO group_key_holders (group_id, version, user_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record) VALUES ('g1', 1, 'u2', ?, 'u1', 'dev1', ?)`, []any{[]byte{5, 2}, []byte{5, 3}}},
+	{`INSERT INTO calendar_group_key_holders (calendar_id, version, group_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, former) VALUES ('c2', 3, 'g1', ?, 'u1', 'dev1', ?, TRUE)`, []any{[]byte{5, 4}, []byte{5, 5}}},
+	{`INSERT INTO pending_group_member_shares (group_id, user_id, version, queued_at) VALUES ('g1', 'u1', 2, ?)`, []any{fixtureTime}},
+	{`INSERT INTO pending_calendar_group_shares (calendar_id, group_id, version, queued_at) VALUES ('c2', 'g1', 4, ?)`, []any{fixtureTime}},
+	{`INSERT INTO org_root_records (org_id, chain, seq, hash, record, created_at) VALUES ('` + string(DefaultOrg) + `', 'org-root', 1, ?, ?, ?)`, []any{fixtureHash('o'), []byte{0xe1}, fixtureTime}},
+	{`INSERT INTO calendar_chain_records (calendar_id, chain, seq, hash, record, created_at) VALUES ('c2', 'grant', 2, ?, ?, ?)`, []any{fixtureHash('c'), []byte{0xe2}, fixtureTime}},
+	{`INSERT INTO group_chain_records (group_id, chain, seq, hash, record, created_at) VALUES ('g1', 'roster', 1, ?, ?, ?)`, []any{fixtureHash('g'), []byte{0xe3}, fixtureTime}},
+	{`INSERT INTO account_chain_records (user_id, chain, seq, hash, record, sealed, account_key_version, created_at) VALUES ('u1', 'pins', 1, ?, ?, ?, 2, ?)`, []any{fixtureHash('a'), []byte{0xe4}, []byte{0xe5, 0}, fixtureTime}},
 }
+
+// fixtureHash is a 32-byte record hash.
+func fixtureHash(c byte) []byte { return bytes.Repeat([]byte{c}, 32) }
 
 // fixtureSource writes the fixture into a new SQLite database and returns its path.
 func fixtureSource(t *testing.T) string {

@@ -25,8 +25,10 @@ calls either until build step CE2.
   - Sign and verify only through `ky-primitives/hybridsig`; never add a single-algorithm path.
   - Field lists, labels (`kycalendar/e2ee/v2/<type>`) and the hash prefix follow the E2EE spec's
     "Signed records" exactly; a change is a spec change first.
-  - `testdata/v2-records.json` must keep decoding and verifying, and `testdata/v2-parts.json`
-    opening; regenerate them only with `go test ./internal/contentkey -run 'TestV2Vectors|TestV2PartVectors' -update-v2`
+  - `testdata/v2-records.json` and `testdata/v2-actions.json` (the canonical record of every
+    action-table row and chain reason) must keep decoding and verifying, and
+    `testdata/v2-parts.json` opening; regenerate them only with
+    `go test ./internal/contentkey -run 'TestV2Vectors|TestV2PartVectors|TestV2ActionVectors' -update-v2`
     for a new format.
   - Every v2 AAD binds `org_id`; a part's trust comes from its key reference, never its label.
   - Every safety rule has a test that fails with the rule reverted (the PR records the run).

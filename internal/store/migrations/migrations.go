@@ -627,6 +627,8 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// waits on a row every org's writes lock until commit.
 	{Version: 46, Name: "calendar_usage_view", SQLite: calendarUsageView(false), Postgres: calendarUsageView(true)},
 	{Version: 47, Name: "sponsored_copy_usage", SQLite: sponsoredCopyUsage, Postgres: sponsoredCopyUsage},
+	// Client-side E2EE format v2 (docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md, EE4).
+	{Version: 48, Name: "e2ee_v2", SQLite: e2eeV2("BLOB", "DATETIME"), Postgres: e2eeV2("BYTEA", "TIMESTAMPTZ")},
 }
 
 const sponsoredCopyUsage = `CREATE INDEX idx_calendar_objects_sponsored_copy ON calendar_objects(invitation_sender)
@@ -737,6 +739,87 @@ ALTER TABLE bookings ADD COLUMN sealed_copy ` + blob + `;`
 // it is sealed, else the bytes of data. r is the row's name or alias (NEW, OLD, o).
 func ObjectBytes(r string) string {
 	return "(CASE WHEN " + r + ".sealed IS NULL THEN LENGTH(" + r + ".data) ELSE " + r + ".plain_size END)"
+}
+
+// e2eeV2 is format v2's migration (E2EE spec EE4, P1), additive only: nothing reads or writes it
+// until a later phase, and v1's rows and columns are unchanged. Wraps keep their signed record
+// beside the ciphertext, with its wrapper and device for lookups. Group holders and the new
+// pending shares get their own tables, so v1's keys and queries stay as they are. Each chain
+// record's primary key ends in its sequence, so of two appends with one sequence only one
+// commits (Chain core item 2). Every table is class d: it cascades from users, groups or
+// calendars, and org_root_records is emptied by the org purge.
+func e2eeV2(blob, ts string) string {
+	chain := func(table, parent, ref, chains, cols, check string) string {
+		return `CREATE TABLE ` + table + ` (
+ ` + parent + ` TEXT NOT NULL REFERENCES ` + ref + `(id) ON DELETE CASCADE,
+ chain TEXT NOT NULL CHECK (chain IN (` + chains + `)),
+ seq BIGINT NOT NULL CHECK (seq >= 1),
+ hash ` + blob + ` NOT NULL CHECK (LENGTH(hash) = 32),
+ record ` + blob + ` NOT NULL,` + cols + `
+ created_at ` + ts + ` NOT NULL,
+ PRIMARY KEY (` + parent + `, chain, seq),
+ UNIQUE (` + parent + `, chain, hash)` + check + `
+);
+`
+	}
+	return `ALTER TABLE calendar_key_holders ADD COLUMN wrapper_id TEXT;
+ALTER TABLE calendar_key_holders ADD COLUMN wrapper_device TEXT;
+ALTER TABLE calendar_key_holders ADD COLUMN wrap_record ` + blob + `;
+ALTER TABLE key_slots ADD COLUMN account_wrap_record ` + blob + `;
+ALTER TABLE account_previous_keys ADD COLUMN record ` + blob + `;
+CREATE TABLE calendar_group_key_holders (
+ calendar_id TEXT NOT NULL,
+ version BIGINT NOT NULL,
+ group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+ wrapped_seed ` + blob + ` NOT NULL,
+ wrapper_id TEXT NOT NULL,
+ wrapper_device TEXT NOT NULL,
+ wrap_record ` + blob + ` NOT NULL,
+ former BOOLEAN NOT NULL DEFAULT FALSE,
+ PRIMARY KEY (calendar_id, version, group_id),
+ FOREIGN KEY (calendar_id, version) REFERENCES calendar_keys(calendar_id, version) ON DELETE CASCADE
+);
+CREATE INDEX calendar_group_key_holders_group ON calendar_group_key_holders(group_id);
+CREATE TABLE group_keys (
+ group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL,
+ public_key ` + blob + ` NOT NULL,
+ PRIMARY KEY (group_id, version)
+);
+CREATE TABLE group_key_holders (
+ group_id TEXT NOT NULL,
+ version BIGINT NOT NULL,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ wrapped_seed ` + blob + ` NOT NULL,
+ wrapper_id TEXT NOT NULL,
+ wrapper_device TEXT NOT NULL,
+ wrap_record ` + blob + ` NOT NULL,
+ former BOOLEAN NOT NULL DEFAULT FALSE,
+ PRIMARY KEY (group_id, version, user_id),
+ FOREIGN KEY (group_id, version) REFERENCES group_keys(group_id, version) ON DELETE CASCADE
+);
+CREATE INDEX group_key_holders_user ON group_key_holders(user_id);
+CREATE TABLE pending_group_member_shares (
+ group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL,
+ queued_at ` + ts + ` NOT NULL,
+ PRIMARY KEY (group_id, user_id, version)
+);
+CREATE TABLE pending_calendar_group_shares (
+ calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+ group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL,
+ queued_at ` + ts + ` NOT NULL,
+ PRIMARY KEY (calendar_id, group_id, version)
+);
+` + chain("org_root_records", "org_id", "orgs", `'org-root'`, "", "") +
+		chain("calendar_chain_records", "calendar_id", "calendars", `'calendar', 'grant'`, "", "") +
+		chain("group_chain_records", "group_id", "groups", `'group', 'roster'`, "", "") +
+		chain("account_chain_records", "user_id", "users", `'bundle', 'device', 'slot', 'pins'`, `
+ sealed `+blob+`,
+ account_key_version BIGINT,`, `,
+ CHECK ((chain = 'pins') = (sealed IS NOT NULL AND account_key_version IS NOT NULL))`)
 }
 
 // contentEncryptionCE2 is CE2's migration: key versions (E3, E11), slot public keys and account

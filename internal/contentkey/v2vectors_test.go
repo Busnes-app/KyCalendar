@@ -5,8 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"flag"
+	"maps"
 	"os"
+	"slices"
 	"testing"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 )
 
 var updateV2 = flag.Bool("update-v2", false, "rewrite testdata/v2-records.json")
@@ -140,5 +144,105 @@ func TestV2PartVectorsStillOpen(t *testing.T) {
 	}
 	if got, err := openWithInfo(inbox, infoV2Comment, commentAAD, dh(v.Comment)); err != nil || string(got) != "comment" {
 		t.Fatalf("comment: %v", err)
+	}
+}
+
+const v2ActionVectorsPath = "testdata/v2-actions.json"
+
+// v2ActionVector is the canonical record of one row of Signed records' action-field table; a
+// chain record's row is its reason.
+type v2ActionVector struct {
+	Type    string `json:"type"`
+	Action  string `json:"action"`
+	Encoded string `json:"encoded"`
+	Hash    string `json:"hash"`
+}
+
+// canonicalRow is canonical(typ, action) as a record signed by device d1 of the record's
+// account (tAccount where the type names none). A group grant also names its roster head, which
+// its type rule requires.
+func canonicalRow(t *testing.T, typ, action string) Record {
+	t.Helper()
+	rule := recordRules[typ]
+	var base [][]byte
+	if typ != TypeChain {
+		base = canonical(t, typ, action)
+	}
+	if typ == TypeGrant && action == "grant" {
+		base[slices.IndexFunc(rule.fields, func(fd field) bool { return fd.name == "target kind" })] = s("group")
+		base[slices.IndexFunc(rule.fields, func(fd field) bool { return fd.name == "group roster head hash" })] = hb(hashOf("r"))
+	}
+	if typ == TypeChain {
+		// A chain record's row is its reason; only a resolve has several parents.
+		parents, seq := emptyList, u(1)
+		if action == "resolve" {
+			parents, seq = prev(hashOf("p"), hashOf("q")), u(3)
+		}
+		base = [][]byte{s("group"), s("grp_1"), seq, u(1), parents, s(action), kemPub(t, 2),
+			mustList(tuple(s("account"), s(tAccount), hb(hashOf("B")), s("no"))), emptyList, nil, hb(hashOf("r"))}
+	}
+	r := mustRecord(t, typ, tOrg, base...)
+	acct := tAccount
+	if rule.account != "" {
+		acct = string(r.Field(rule.account))
+	}
+	return signed(t, r, devRef(acct, "d1"), devKey(t, "d1"))
+}
+
+// The stored canonical record of every action row, and of every chain reason (resolve
+// included), still decodes to the same body, verifies
+// and keeps its hash, so the action-field table can't drift for clients outside the server.
+func TestV2ActionVectorsStillVerify(t *testing.T) {
+	var rows [][2]string
+	for _, typ := range slices.Sorted(maps.Keys(recordRules)) {
+		for _, action := range slices.Sorted(maps.Keys(recordRules[typ].actions)) {
+			rows = append(rows, [2]string{typ, action})
+		}
+	}
+	for _, reason := range enumReason {
+		rows = append(rows, [2]string{TypeChain, reason})
+	}
+	if *updateV2 {
+		var vs []v2ActionVector
+		for _, row := range rows {
+			r := canonicalRow(t, row[0], row[1])
+			h := r.Hash()
+			vs = append(vs, v2ActionVector{row[0], row[1], hex.EncodeToString(r.Encode()), hex.EncodeToString(h[:])})
+		}
+		b, _ := json.MarshalIndent(vs, "", " ")
+		if err := os.WriteFile(v2ActionVectorsPath, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(v2ActionVectorsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vs []v2ActionVector
+	if err := json.Unmarshal(b, &vs); err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != len(rows) {
+		t.Fatalf("%d stored action vectors for %d rows", len(vs), len(rows))
+	}
+	d1 := devKey(t, "d1").Public()
+	for i, v := range vs {
+		if v.Type != rows[i][0] || v.Action != rows[i][1] {
+			t.Fatalf("vector %d is %s %s, want %v", i, v.Type, v.Action, rows[i])
+		}
+		enc, _ := hex.DecodeString(v.Encoded)
+		r, err := DecodeRecord(enc)
+		if err != nil || r.Type != v.Type {
+			t.Fatalf("%s %s: stored record doesn't decode: %v", v.Type, v.Action, err)
+		}
+		if err := r.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return d1, nil }); err != nil {
+			t.Fatalf("%s %s: stored record doesn't verify: %v", v.Type, v.Action, err)
+		}
+		if !bytes.Equal(r.Body(), canonicalRow(t, v.Type, v.Action).Body()) {
+			t.Errorf("%s %s: the canonical body changed", v.Type, v.Action)
+		}
+		if h := r.Hash(); hex.EncodeToString(h[:]) != v.Hash {
+			t.Errorf("%s %s: stored hash changed", v.Type, v.Action)
+		}
 	}
 }
