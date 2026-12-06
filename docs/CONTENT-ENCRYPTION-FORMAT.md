@@ -333,8 +333,64 @@ recovery slot an unverified web session wrote may be unsigned. Whatever its sign
 opened account key must be the signed bundle's. A previous-key row (`VerifyPreviousKey`) is
 always device-signed.
 
-Not yet built: pins, checkpoints and namespace chains, slot chains, and a part under a
-superseded version (P1c, P1d).
+Not yet built: pins, checkpoints and namespace chains, and slot chains.
+
+**Part trust** (EE4(4), M2): `KeyChain.PartUntrusted` reports a part no holder vouches for,
+whatever its label or trust map says: one under a worker or inbox key, one under a version the
+chain doesn't reach or Rule 2 keeps, and one under a superseded version that arrived (by the
+change feed's sequence) after the client saw the rotate.
+
+**v2 skeleton** (EE3, `internal/skeleton` `SplitV2`, `ValidateV2`): v1's allowlist with four
+changes. `ATTENDEE` and `ORGANIZER` keep their address and only `PARTSTAT`, `ROLE`, `RSVP`,
+`CUTYPE`, `SCHEDULE-AGENT` and `SCHEDULE-STATUS`. `VALARM` and every component other than
+`VEVENT`, `VTODO` and `VTIMEZONE` with its rules are content. `X-KY-REPEAT-FROM`, `X-KY-HABIT`
+and `X-KY-REF` are content; `X-KY-ROOM` is readable. Other readable properties keep their
+parameters, as in v1. The server refuses a skeleton with anything else. v2 patches
+(`EncodePatchV2`) follow the same set.
+
+**v2 base container** (EE4(5)): `"KYB2" ‖ header_len (u32, big-endian) ‖ header ‖ iCalendar`.
+The header is `bind(trust map, sidecars, scheduling state)`, each a sorted list (EE20), and the
+base is capped only by the object's size limit: a fold or edit over it is refused
+(`ErrTooLarge`). The iCalendar keeps no parameter on `ATTENDEE` or `ORGANIZER`.
+- A **trust-map entry** is `bind(component key, kind, name, source)`. The component key is
+  `bind(component name, UID or TZID, RECURRENCE-ID)`. The kind is `component`, `property`
+  (named by property name), `alarm` (named by its index among the component's `VALARM`
+  children) or `params` (component key empty, named by the sidecar key). The source is
+  `holder`, a provenance (`mail`, `booking`, `feed`, `room`, `meeting`) or `signed:<account>`.
+- A **sidecar** is `bind(key, sorted list of bind(parameter name, bind(values…)))`, where the key
+  is `bind(UID, RECURRENCE-ID, property name, address normalized as for account lookup,
+  duplicate index among equal addresses in document order)`. It never holds a scheduling
+  parameter.
+- The **scheduling state** is EE8's sorted list of `bind(RECURRENCE-ID, signed, unsigned, sent,
+  replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`).
+
+**v2 merge** (EE4(6), `MergeV2`, `FoldV2`):
+- Readable properties and scheduling parameters come from the skeleton. Content, the set of
+  `ORGANIZER` and `ATTENDEE` addresses, and their sealed parameters come from the newest base,
+  matched by address and duplicate index, never by position.
+- A skeleton address the base lacks, which no signed envelope or own write explains, is
+  flagged and left out. A base address the skeleton dropped is kept bare and flagged, and its
+  sidecar is flagged as unmatched.
+- Each component's alarms are taken whole from the alarm source. Patches after the newest base
+  apply, and whatever a patch changes takes the patch's source.
+- A fold copies every trust entry from the part it took the item from, and keeps the newest
+  base's scheduling state. A base under a worker or inbox key, a Rule 2 version or a superseded
+  one takes the source its caller gives, whatever its own map claims.
+
+**Scheduling on a copy** (EE8, `v2sched.go`, `v2auth.go`):
+- `Authorize` refuses:
+  - a signed organizer message from anyone but the `ORGANIZER`'s account;
+  - a `REPLY` from anyone but the attendee it answers for, or for an attendee the copy's base
+    lacks there (or in the master, for an instance with no override);
+  - a message whose `ORGANIZER` isn't the copy's (`uid_taken`);
+  - one naming two `ORGANIZER`s.
+- `ApplyMessage` and `ApplyReply` keep RFC 5546's order:
+  - a signed message applies only above the signed pair;
+  - replies are ordered per attendee;
+  - an unsigned message is only shown beside a signed state, and applies against the unsigned
+    pair where there is none.
+- `Completes` matches only the signed message the copy holds.
+- `NextDTStamp` keeps a slow clock's messages moving.
 
 **Parts** (EE4(1), (3), (4)): a v2 part is v1's part plus a key reference (`calendar`, `worker`
 or `inbox`, with the calendar or inbox key version) and a provenance label (`client`, `mail`,

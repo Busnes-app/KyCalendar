@@ -11,6 +11,15 @@ Owns the readable allowlist, the skeleton split, the merge, and the patch operat
 It does no cryptography: `internal/contentkey` seals and opens the plaintexts.
 
 ## Local Contracts
+- **Format v2 (`v2*.go`, E2EE spec EE3, EE4(5), (6), EE8) lives beside v1 and never changes it.**
+  - `readableV2` is EE3's readable set. Any change updates the spec and the format document in
+    the same commit, and `ValidateV2` refuses everything else.
+  - The base container's bytes are pinned by vectors in `v2_test.go`. A change to them is a new
+    format.
+  - A merge never takes an address, a parameter or an alarm from where EE4(6) and EE3 say it
+    doesn't come from. It flags rather than merges silently.
+  - Trust entries move only by copying them from the part an item came from, or through a
+    holder's edit or `Accept`.
 - **The allowlist is what the operator can read.**
   - Adding a property makes it readable on every install.
   - Removing one breaks any worker that reads it. KyCalendar's own `X-KY-*` and
