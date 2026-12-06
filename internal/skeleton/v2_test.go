@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emersion/go-ical"
 )
 
 func ics(lines ...string) []byte {
@@ -401,6 +403,31 @@ func TestV2BaseContainer(t *testing.T) {
 		if _, err := DecodeBase(bad); !errors.Is(err, ErrContainer) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Security round 18 (#285): the header is binary, so a sidecar parameter that would break a
+	// content line (a line break in its name or value, a quote in its value) is refused when
+	// decoded and when encoded, and the writer refuses one whatever path it came by.
+	for name, bad := range map[string][]byte{
+		"a line break in a name":  mkBase(nil, [][]byte{car(bindB([]byte("CN\r\nBEGIN:VALARM"), bindB([]byte("A"))))}),
+		"a line break in a value": mkBase(nil, [][]byte{car(param("A\r\nATTENDEE:mailto:evil@x"))}),
+		"a quote in a value":      mkBase(nil, [][]byte{car(param(`A":evil`))}),
+		"an empty name":           mkBase(nil, [][]byte{car(bindB(nil, bindB([]byte("A"))))}),
+	} {
+		if _, err := DecodeBase(bad); !errors.Is(err, ErrContainer) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	evil := []Sidecar{{UID: "u", Property: "ATTENDEE", Address: "mailto:b@x", Params: map[string][]string{"CN": {"A\nX-EVIL:1"}}}}
+	if _, err := EncodeBase(Base{Sidecars: evil}, 0); err == nil {
+		t.Error("a sidecar value with a line break encoded")
+	}
+	// A value that writes as two lines that both parse: an injected X-EVIL and another address.
+	att := ical.Prop{Name: "ATTENDEE", Value: "mailto:b@x", Params: ical.Params{"CN": {"A\":mailto:a@x\r\nX-EVIL:\""}}}
+	ev := &ical.Component{Name: "VEVENT", Props: ical.Props{"UID": {{Name: "UID", Value: "u"}}, "ATTENDEE": {att}}}
+	cal := &ical.Component{Name: "VCALENDAR", Props: ical.Props{"VERSION": {{Name: "VERSION", Value: "2.0"}},
+		"PRODID": {{Name: "PRODID", Value: "-//test//EN"}}}, Children: []*ical.Component{ev}}
+	if _, err := encode(cal); err == nil {
+		t.Error("the writer wrote a parameter with a line break")
 	}
 	two := []Sidecar{{UID: "u", Property: "ATTENDEE", Address: "mailto:b@x", Params: map[string][]string{"CN": {"A"}}},
 		{UID: "u", Property: "ATTENDEE", Address: "mailto:b@x", Params: map[string][]string{"CN": {"B"}}}}

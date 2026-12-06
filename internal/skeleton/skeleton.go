@@ -87,6 +87,9 @@ func decode(raw []byte) (*ical.Calendar, error) {
 }
 
 func encode(c *ical.Component) ([]byte, error) {
+	if err := paramsLineSafe(c); err != nil {
+		return nil, err
+	}
 	var b bytes.Buffer
 	write(&b, c)
 	// Whatever is written must read back, as every skeleton reader uses go-ical's decoder.
@@ -94,6 +97,26 @@ func encode(c *ical.Component) ([]byte, error) {
 		return nil, err
 	}
 	return b.Bytes(), nil
+}
+
+// paramsLineSafe refuses a parameter name or value in c that write can't put on one content line
+// (a line break, a quote), whatever path it came by: write quotes, never escapes.
+func paramsLineSafe(c *ical.Component) error {
+	for _, ps := range c.Props {
+		for _, p := range ps {
+			for k, vs := range p.Params {
+				if !paramLineSafe(k, toBytes(vs)) {
+					return fmt.Errorf("skeleton: parameter %q of %s holds a character a content line cannot", k, p.Name)
+				}
+			}
+		}
+	}
+	for _, ch := range c.Children {
+		if err := paramsLineSafe(ch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // write is c as iCalendar text. go-ical's encoder allows only VALARM inside an event, but

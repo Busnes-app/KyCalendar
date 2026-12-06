@@ -37,6 +37,28 @@ var eventPropsV2 = set("UID", "DTSTART", "DTEND", "DUE", "DURATION", "RRULE", "R
 // other parameter on those properties is sealed in a sidecar (EE4(6)).
 var schedulingParams = set("PARTSTAT", "ROLE", "RSVP", "CUTYPE", "SCHEDULE-AGENT", "SCHEDULE-STATUS")
 
+// paramLineSafe reports whether a parameter name and its values can be written as one content
+// line: the rule v1 patches follow (checkWith), so a base's binary header can't inject lines.
+func paramLineSafe(name string, vs [][]byte) bool {
+	if name == "" || !lineSafe(name, `"=;:,`) {
+		return false
+	}
+	for _, v := range vs {
+		if !lineSafe(string(v), `"`) {
+			return false
+		}
+	}
+	return true
+}
+
+func toBytes(vs []string) [][]byte {
+	out := make([][]byte, len(vs))
+	for i, v := range vs {
+		out[i] = []byte(v)
+	}
+	return out
+}
+
 func addressProp(name string) bool { return name == ical.PropAttendee || name == ical.PropOrganizer }
 
 // skeletonComp reports whether a component named name, under a parent named parent, belongs in a
@@ -197,6 +219,9 @@ func EncodeBase(b Base, limit int) ([]byte, error) {
 			if schedulingParams[k] {
 				return nil, fmt.Errorf("skeleton: scheduling parameter %s in a sidecar", k)
 			}
+			if !paramLineSafe(k, toBytes(vs)) {
+				return nil, fmt.Errorf("skeleton: sidecar parameter %q holds a character a content line cannot", k)
+			}
 			var vb [][]byte
 			for _, v := range vs {
 				vb = append(vb, []byte(v))
@@ -296,8 +321,8 @@ func DecodeBase(p []byte) (Base, error) {
 				return Base{}, ErrContainer
 			}
 			vs, err := unbindN(pv[1], -1)
-			if err != nil {
-				return Base{}, ErrContainer
+			if err != nil || !paramLineSafe(string(pv[0]), vs) {
+				return Base{}, ErrContainer // the header is binary: nothing in it may break a content line
 			}
 			for _, v := range vs {
 				s.Params[string(pv[0])] = append(s.Params[string(pv[0])], string(v))

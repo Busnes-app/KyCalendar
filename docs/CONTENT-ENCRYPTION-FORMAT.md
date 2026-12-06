@@ -365,7 +365,10 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   is `bind(UID, RECURRENCE-ID, property name, address normalized as for account lookup,
   duplicate index among equal addresses in document order)`. It never holds a scheduling
   parameter. A base has one encoding: a decoder refuses two trust entries for one item, two
-  sidecars for one key, or one parameter twice in a sidecar. Only a `VEVENT`'s or `VTODO`'s addresses have sidecars; any other component (an
+  sidecars for one key, or one parameter twice in a sidecar. Because the header is binary, a
+  sidecar parameter must also fit one content line: a name with a control character or any of
+  `"=;:,`, an empty name, or a value with a control character or `"` is refused on decode and on
+  encode, and the iCalendar writer refuses such a parameter whatever path it came by. Only a `VEVENT`'s or `VTODO`'s addresses have sidecars; any other component (an
   `EMAIL` alarm, a `VJOURNAL`) is content whole and keeps its addresses' parameters in the base.
 - The **scheduling state** is EE8's sorted list of `bind(RECURRENCE-ID, signed, unsigned, sent,
   replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`).
