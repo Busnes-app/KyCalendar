@@ -115,7 +115,10 @@ func TestMigration12BackfillsUsage(t *testing.T) {
 	}
 	triggers := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'calendar_usage%'`
 	if cfg.Driver == "postgres" {
-		triggers = `SELECT COUNT(*) FROM pg_trigger WHERE tgname LIKE 'calendar_usage%'`
+		triggers = `SELECT COUNT(*) FROM pg_trigger t
+			JOIN pg_class c ON c.oid = t.tgrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema() AND t.tgname LIKE 'calendar_usage%'`
 	}
 	var n int
 	if err := db.QueryRowContext(ctx, triggers).Scan(&n); err != nil || n != 0 {
