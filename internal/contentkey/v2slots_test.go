@@ -219,6 +219,21 @@ func TestV2SlotChainFork(t *testing.T) {
 	if len(sc.Heads) != 1 || len(sc.Slots) != 1 {
 		t.Errorf("after the re-anchor: heads %d, slots %v", len(sc.Heads), sc.Slots)
 	}
+	// A re-anchor keeping several slots states them as one sorted list, whatever order a
+	// state map yields them in.
+	c1 := makeSlot(t, slotSpec{seq: 1, action: "add", id: "s1"})
+	c2 := makeSlot(t, slotSpec{seq: 2, parents: hs(c1), action: "add", id: "s2"})
+	bx := makeSlot(t, slotSpec{seq: 3, parents: hs(c2), action: "add", id: "s3", signer: "d1"})
+	by := makeSlot(t, slotSpec{seq: 3, parents: hs(c2), action: "add", id: "s4", signer: "d1"})
+	both := makeSlot(t, slotSpec{seq: 4, parents: hs(bx, by), action: "re-anchor", signer: "d1",
+		state: []Slot{slotOf(t, "s2", "", 0), slotOf(t, "s1", "", 0)}})
+	for range 20 {
+		sc := VerifySlotChain(tOrg, tAccount, identity1(t), devs, []Record{c1, c2, bx, by, both})
+		wantAccepted(t, sc, "a re-anchor keeping two slots", both)
+		if len(sc.Slots) != 2 {
+			t.Fatalf("after a two-slot re-anchor: %v", sc.Slots)
+		}
+	}
 	// The identity key re-anchors too; a non-merge with two parents is refused.
 	reID := makeSlot(t, slotSpec{seq: 6, parents: hs(a, b2), action: "re-anchor", state: right})
 	wantAccepted(t, VerifySlotChain(tOrg, tAccount, identity1(t), devs, append(recs, reID)), "an identity re-anchor", reID)
