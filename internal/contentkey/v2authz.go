@@ -122,9 +122,12 @@ func (g *graph) deviceSigner(dir Directory, n *cnode, chainID []byte, ps [][32]b
 	if err := g.verify(n.r, func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {
 		return "", void, err
 	}
+	// A device stands where its own endings (its revoke, or a re-anchor that dropped it) leave
+	// it; one never ended stands in full, also while its account's device chain is forked: a
+	// fork alone ends nobody, and must not rewrite what the device signed before it.
 	st := full
-	if _, live := a.Devices.Devices[ref.Version]; !live {
-		st = g.standingUnder(a.Devices.Endings[ref.Version], chainID, n, ps, authChain)
+	if ends, ended := a.Devices.Endings[ref.Version]; ended {
+		st = g.standingUnder(ends, chainID, n, ps, authChain)
 	}
 	return ref.ID, st, nil
 }

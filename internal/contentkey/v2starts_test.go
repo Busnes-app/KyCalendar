@@ -241,3 +241,29 @@ func TestV2KeyChainHandover(t *testing.T) {
 	byCarol := makeChain(t, carol, "c1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "handover", holders: []*person{carol}, head: hp(gr2)})
 	refusedWith(t, calChain(in, c1, byCarol).Refused, byCarol)
 }
+
+// PR review on #284, round 8 (Guide): a device's standing comes from its own endings. A fork in
+// its account's device chain (two concurrent adds) ends nobody, so the admin's genesis, signed
+// by a device never ended, still stands.
+func TestV2ForkedDeviceChainEndsNobody(t *testing.T) {
+	a1, bob := newPerson(t, "a1", "x1", "x2"), newPerson(t, "bob", "b1")
+	for _, d := range []string{"x3", "x4"} {
+		r := mustRecord(t, TypeDevice, tOrg, s("a1"), u(3), prev(a1.devRecs[1].Hash()), s("add"), s(d), kemPub(t, 0x60),
+			nameKey(t, "a1/"+d).Public().Bytes(), s("android"), cutoffs(), mustList())
+		a1.devRecs = append(a1.devRecs, a1.sign(t, r, "x1"))
+	}
+	a1.reverify(t)
+	if len(a1.heads()) != 2 {
+		t.Fatalf("a1's device chain has %d heads, want a fork", len(a1.heads()))
+	}
+	dir := directory(a1, bob)
+	g := makeRoot(t, a1, "x1", rootSpec{seq: 1, action: "genesis", admin: a1, policy: "admin-signed"})
+	root := VerifyOrgRoot(tOrg, dir, nil, []Record{g})
+	accepted(t, root.Refused, g)
+	ros := makeRoster(t, a1, "x2", rosterSpec{seq: 1, action: "add", member: bob})
+	c := VerifyRoster(tOrg, "G", dir, root, []Record{ros})
+	accepted(t, c.Refused, ros)
+	if c.Narrowed[ros.Hash()] {
+		t.Fatal("a record by a device never ended was narrowed because the device chain forked")
+	}
+}
