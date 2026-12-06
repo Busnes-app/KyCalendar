@@ -117,7 +117,9 @@ var (
 // per object it bounds how far plain_size can drift before a fold (content encryption spec E4, E5).
 const MaxPatchValue = 2048
 
-func (o Op) check() error {
+func (o Op) check() error { return o.checkWith(isReadable) }
+
+func (o Op) checkWith(isReadable func(comp, name string) bool) error {
 	switch o.Op {
 	case "conference":
 		if len(o.URL) > MaxPatchValue || !lineSafe(o.URL, "") {

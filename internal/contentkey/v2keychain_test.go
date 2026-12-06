@@ -104,6 +104,36 @@ func TestV2KeyChainRule2(t *testing.T) {
 	if kc.Untrusted[3] || kc.Due || !kc.Untrusted[2] {
 		t.Fatalf("after a clean rotation: untrusted %v due %v", kc.Untrusted, kc.Due)
 	}
+	// EE4(4), M2: a part under a Rule 2 version, a version the chain doesn't reach, or a worker
+	// or inbox key is untrusted; one under a superseded version is untrusted only if it arrived
+	// after the client saw the rotate.
+	part := func(ref string, v uint64) PartV2 {
+		p := PartV2{Ref: ref, KeyVersion: v}
+		if ref == RefWorker {
+			p.WorkerKey = "00"
+		}
+		return p
+	}
+	for name, untrusted := range map[string]bool{
+		"under the clean version":              kc.PartUntrusted(part(RefCalendar, 3), 9, 0),
+		"under v1, before the rotate was seen": kc.PartUntrusted(part(RefCalendar, 1), 4, 5),
+		"under v1, the rotate not yet seen":    kc.PartUntrusted(part(RefCalendar, 1), 9, 0),
+	} {
+		if untrusted {
+			t.Errorf("a part %s is untrusted", name)
+		}
+	}
+	for name, untrusted := range map[string]bool{
+		"under the Rule 2 version":            kc.PartUntrusted(part(RefCalendar, 2), 1, 0),
+		"under v1, after the rotate was seen": kc.PartUntrusted(part(RefCalendar, 1), 6, 5),
+		"under a version the chain lacks":     kc.PartUntrusted(part(RefCalendar, 9), 1, 0),
+		"under a worker key":                  kc.PartUntrusted(part(RefWorker, 3), 1, 0),
+		"under an inbox key":                  kc.PartUntrusted(part(RefInbox, 3), 1, 0),
+	} {
+		if !untrusted {
+			t.Errorf("a part %s is trusted", name)
+		}
+	}
 	// A version made while the holder still held the grant (in the kept part) keeps its trust.
 	c3ok := makeChain(t, bob, "b1", chainSpec{seq: 2, version: 2, parents: p(c1), reason: "rotate", key: 6, holders: []*person{alice, bob}, head: hp(gr1)})
 	gr2b := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(gr1), action: "revoke", account: bob, cutoffs: []Cutoff{cutAt("calendar", "C", c3ok.Hash())}})

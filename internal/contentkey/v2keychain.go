@@ -375,3 +375,19 @@ func (in KeyChainIn) coversAtHead(st kState) bool {
 	st.named, st.hasHead = h, true
 	return in.covers(st)
 }
+
+// PartUntrusted reports a v2 part no holder vouches for, whatever its provenance label or its
+// base's trust map says (EE4(4)): one under a worker or inbox key; one under a calendar key
+// version the chain doesn't reach or Rule 2 keeps (Untrusted); and one under a version a rotate
+// superseded that arrived after the client saw that rotate, by the change feed's sequence.
+// arrived is the part's feed sequence; rotateSeen is the feed sequence at which the client first
+// saw a record rotating past p's version, 0 if it hasn't.
+func (kc *KeyChain) PartUntrusted(p PartV2, arrived, rotateSeen uint64) bool {
+	if kc == nil || p.Untrusted() || kc.Untrusted[p.KeyVersion] {
+		return true
+	}
+	if _, ok := kc.Versions[p.KeyVersion]; !ok {
+		return true
+	}
+	return rotateSeen != 0 && arrived > rotateSeen
+}
