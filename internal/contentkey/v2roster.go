@@ -6,9 +6,9 @@ import (
 
 // ---- group rosters (EE21) ----
 
-func memberRoute(group, acct, val string) string { return "member:" + group + "|" + acct + "|" + val }
+func memberRoute(group, acct, val string) string { return rtuple("member", group, acct, val) }
 
-func memberVal(bh []byte, compared string) string { return string(bh) + "|" + compared }
+func memberVal(bh []byte, compared string) string { return rtuple(string(bh), compared) }
 
 // policySigner judges n's signer under the share policy at its position in chainID: under
 // admin-signed an admin of the org root; under confirm whoever byConfirm accepts. A signer the
@@ -91,7 +91,7 @@ func VerifyRoster(org, group string, dir Directory, root *OrgRoot, recs []Record
 		case len(ps) == 0:
 			// Record #1: an admin, or under confirm any account but the one it adds (EE21).
 			route, rst, err = policySigner(g, dir, root, n, chainID, ps, acct, func() (string, bool) {
-				return "bootstrap:" + acct, acct != member
+				return rtuple("bootstrap", acct), acct != member
 			})
 		case action == "add" && st.had && len(st.m) == 0:
 			// An emptied roster is closed: only an admin under the pinned org root reopens it.

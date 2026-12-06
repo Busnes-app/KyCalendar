@@ -308,7 +308,7 @@ Every chain has one start: when more than one record #1 would be accepted, all o
 refused (`ErrRoots`), and a record whose parents are all refused is a gap, never a new start.
 An org root whose served records are all refused holds the org to admin-signed with no admin,
 never back to confirm. A group grant vouches only for the roster line its named head is on: a
-member a competing branch added gets nothing through it.
+member a competing branch added gets nothing through it. Routes and composite state keys are length-prefixed tuples (`bind`), matched field by field, so no account ID or hash byte makes one authority read as another.
 
 **Key-version chains** (`VerifyKeyChain`, EE17): record #1 is version 1, by the personal owner
 (by its identity key only at a web enrollment) or a holder the named grant covers. Named

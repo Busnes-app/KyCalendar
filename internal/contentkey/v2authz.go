@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 )
@@ -377,16 +376,32 @@ func (c *AuthChain) acceptedAncestors(h [32]byte) [][32]byte {
 	if _, ok := c.Accepted[h]; ok {
 		return [][32]byte{h}
 	}
-	n, ok := c.g.nodes[h]
-	if !ok {
-		return nil
-	}
+	// One walk with a visited set: served refused records can form diamonds, and a walk per
+	// path would be exponential in their depth.
 	var out [][32]byte
-	for _, p := range n.parents {
-		out = append(out, c.acceptedAncestors(p)...)
+	seen := map[[32]byte]bool{h: true}
+	stack := [][32]byte{h}
+	for len(stack) > 0 {
+		x := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		n, ok := c.g.nodes[x]
+		if !ok {
+			continue
+		}
+		for _, p := range n.parents {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			if _, ok := c.Accepted[p]; ok {
+				out = append(out, p)
+			} else {
+				stack = append(stack, p)
+			}
+		}
 	}
 	slices.SortFunc(out, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
-	return slices.Compact(out)
+	return out
 }
 
 // served reports whether h is a record of this chain (accepted or refused).
@@ -495,7 +510,23 @@ type PolicyTransition struct {
 	Cutoffs []Cutoff
 }
 
-func adminRoute(acct string, bh []byte) string { return "admin:" + acct + "|" + string(bh) }
+func adminRoute(acct string, bh []byte) string { return rtuple("admin", acct, string(bh)) }
+
+// rtuple encodes a route, a state key or a state value: each field length-prefixed (bind), so
+// no two field lists share a string whatever bytes an account ID or hash holds. Every route and
+// composite key is built here and read back with fields, never by separator or prefix.
+func rtuple(f ...string) string { return string(bind(f...)) }
+
+// fields decodes a tuple of n fields, or n empty fields when it isn't one.
+func fields(t string, n int) []string {
+	out := make([]string, n)
+	if el, err := unbind([]byte(t), n); err == nil {
+		for i, e := range el {
+			out[i] = string(e)
+		}
+	}
+	return out
+}
 
 // VerifyOrgRoot checks an org's root chain. approved holds the re-root records this client's
 // member approved (EE22): an unapproved re-root is refused and forks nothing.
@@ -690,7 +721,7 @@ func (o *OrgRoot) adminSigner(g *graph, dir Directory, n *cnode, chainID []byte,
 	}
 	best, found := void, ""
 	for route := range o.Admins {
-		if !strings.HasPrefix(route, "admin:"+acct+"|") {
+		if f := fields(route, 3); f[0] != "admin" || f[1] != acct {
 			continue
 		}
 		st := full

@@ -3,18 +3,17 @@ package contentkey
 import (
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // ---- calendar grants (EE21) ----
 
 var roleRank = map[string]int{"reader": 1, "editor": 2, "manager": 3}
 
-func grantKey(kind, id string) string         { return kind + "|" + id }
-func grantVal(role string, rh []byte) string  { return role + "|" + string(rh) }
-func grantRoute(cal, key, val string) string  { return "grant:" + cal + "|" + key + "|" + val }
-func splitGrantVal(v string) (string, string) { role, rh, _ := strings.Cut(v, "|"); return role, rh }
-func splitGrantKey(k string) (string, string) { kind, id, _ := strings.Cut(k, "|"); return kind, id }
+func grantKey(kind, id string) string         { return rtuple(kind, id) }
+func grantVal(role string, rh []byte) string  { return rtuple(role, string(rh)) }
+func grantRoute(cal, key, val string) string  { return rtuple("grant", cal, key, val) }
+func splitGrantVal(v string) (string, string) { f := fields(v, 2); return f[0], f[1] }
+func splitGrantKey(k string) (string, string) { f := fields(k, 2); return f[0], f[1] }
 
 // Grants is what a calendar's grant chain check needs besides its records.
 type Grants struct {
@@ -40,9 +39,8 @@ func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, 
 		return "", void, false
 	}
 	best, found := void, ""
-	prefix := "member:" + group + "|" + acct + "|"
 	for route := range rc.Ever {
-		if !strings.HasPrefix(route, prefix) || !rc.heldOnBranch([32]byte([]byte(rh)), route) {
+		if f := fields(route, 4); f[0] != "member" || f[1] != group || f[2] != acct || !rc.heldOnBranch([32]byte([]byte(rh)), route) {
 			continue
 		}
 		st := full
@@ -146,7 +144,7 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 			if action == "grant" && kind == "group" && in.Root.policyAt(g, chainID, n) == "admin-signed" {
 				return judgement{}, fmt.Errorf("%w: under admin-signed an owner grants only to accounts", ErrChain)
 			}
-			routes, rst = []string{"owner:" + acct}, full
+			routes, rst = []string{rtuple("owner", acct)}, full
 		case !st.had:
 			// No candidate authorises itself: the first grant is the owner's or an admin's.
 			route, s, ok := in.Root.adminSigner(g, in.Dir, n, chainID, ps, acct)
@@ -158,8 +156,8 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 			hr, hs, hok := in.holderSigner(g, n, chainID, ps, st, acct)
 			if !hok && len(st.m) == 0 && st.last != "" {
 				// EE6 handover: a member of the last revoked group, while no holder is current.
-				parts := strings.SplitN(st.last, "|", 3)
-				if len(parts) == 3 && roleRank[parts[1]] >= roleRank["editor"] {
+				parts := fields(st.last, 3)
+				if roleRank[parts[1]] >= roleRank["editor"] {
 					if m, s, ok := in.groupSigner(g, n, chainID, ps, parts[0], parts[2], acct); ok && s != void {
 						hr, hs, hok = []string{m}, s, true
 					}
@@ -218,7 +216,7 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 			delete(j.next.m, key)
 			if kind == "group" && len(j.next.m) == 0 {
 				role, rh := splitGrantVal(old)
-				j.next.last = id + "|" + role + "|" + rh
+				j.next.last = rtuple(id, role, rh)
 			}
 		}
 		if len(j.next.m) > 0 {

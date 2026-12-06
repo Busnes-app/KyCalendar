@@ -1,7 +1,9 @@
 package contentkey
 
 import (
+	"bytes"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -100,5 +102,70 @@ func TestV2AuthChainRoundCap(t *testing.T) {
 	root := VerifyOrgRoot(tOrg, directory(adm), nil, []Record{g})
 	if !errors.Is(root.Refused[g.Hash()], ErrTooLong) || len(root.Admins) != 0 || root.Policy() != "admin-signed" {
 		t.Fatalf("refused %v admins %v policy %s", root.Refused[g.Hash()], root.Admins, root.Policy())
+	}
+}
+
+// PR security review on #284, round 3 (P1): routes are length-prefixed tuples matched field by
+// field. Under "|"-joined routes and a prefix match, account "x" took the authority of a real
+// admin or member "x|y".
+func TestV2RoutesMatchExactAccounts(t *testing.T) {
+	real, atk, bob, alice := newPerson(t, "x|y", "r1"), newPerson(t, "x", "k1"), newPerson(t, "bob", "b1"), newPerson(t, "alice", "a1")
+	dir := directory(real, atk, bob, alice)
+	t.Run("admin", func(t *testing.T) {
+		g := makeRoot(t, real, "r1", rootSpec{seq: 1, action: "genesis", admin: real, policy: "admin-signed"})
+		root := VerifyOrgRoot(tOrg, dir, nil, []Record{g})
+		accepted(t, root.Refused, g)
+		byReal := makeRoster(t, real, "r1", rosterSpec{seq: 1, action: "add", member: bob})
+		accepted(t, VerifyRoster(tOrg, "G", dir, root, []Record{byReal}).Refused, byReal)
+		byAtk := makeRoster(t, atk, "k1", rosterSpec{seq: 1, action: "add", member: bob})
+		// Not an admin under admin-signed: refused, or narrowed so its addition is void.
+		if c := VerifyRoster(tOrg, "G", dir, root, []Record{byAtk}); c.Refused[byAtk.Hash()] == nil && (!c.Narrowed[byAtk.Hash()] || len(c.states[byAtk.Hash()].m) != 0) {
+			t.Fatal("account x acted as admin x|y")
+		}
+	})
+	t.Run("member", func(t *testing.T) {
+		r1 := makeRoster(t, bob, "b1", rosterSpec{seq: 1, action: "add", member: real})
+		gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", group: "G", role: "manager", rh: r1.Hash()})
+		in := Grants{Calendar: "C", Owner: "alice", Dir: dir, Rosters: map[string]*AuthChain{"G": VerifyRoster(tOrg, "G", dir, nil, []Record{r1})}}
+		byReal := makeGrant(t, real, "r1", grantSpec{seq: 2, parents: p(gr1), action: "grant", account: bob, role: "reader"})
+		byAtk := makeGrant(t, atk, "k1", grantSpec{seq: 2, parents: p(gr1), action: "grant", account: bob, role: "reader"})
+		accepted(t, grants(in, gr1, byReal).Refused, byReal)
+		refusedWith(t, grants(in, gr1, byAtk).Refused, byAtk)
+		kin := KeyChainIn{Owner: "alice", Dir: dir, Authority: grants(in, gr1), Rosters: in.Rosters}
+		c1 := makeChain(t, alice, "a1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
+		rot := makeChain(t, atk, "k1", chainSpec{seq: 2, version: 2, parents: p(c1), reason: "rotate", key: 2, holders: []*person{alice}, head: hp(gr1)})
+		refusedWith(t, calChain(kin, c1, rot).Refused, rot)
+	})
+}
+
+// PR review on #284, round 3 (Guide): walking back from a refused named head to its accepted
+// ancestors visits each served record once, however many paths diamonds of refused records give.
+func TestV2AcceptedAncestorsIsLinear(t *testing.T) {
+	alice, bob, mal := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1"), newPerson(t, "mallory", "m1")
+	dir := directory(alice, bob, mal)
+	gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", account: bob, role: "editor"})
+	recs := []Record{gr1}
+	var level [][32]byte
+	for _, role := range []string{"reader", "editor"} { // refused: mallory holds nothing
+		r := makeGrant(t, mal, "m1", grantSpec{seq: 2, parents: p(gr1), action: "grant", account: mal, role: role})
+		recs, level = append(recs, r), append(level, r.Hash())
+	}
+	for i := 0; i < 40; i++ { // each level's two re-anchors name both of the level below
+		slices.SortFunc(level, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+		var next [][32]byte
+		for _, role := range []string{"reader", "editor"} {
+			bad := [][]byte{bindB(s("account"), s("nobody"), s(role), nil)} // a state no fork gives
+			r := makeGrant(t, alice, "a1", grantSpec{seq: uint64(i + 3), parents: level, action: "re-anchor", state: bad})
+			recs, next = append(recs, r), append(next, r.Hash())
+		}
+		level = next
+	}
+	auth := grants(Grants{Calendar: "C", Owner: "alice", Dir: dir}, recs...)
+	top := level[0]
+	if auth.Refused[top] == nil {
+		t.Fatal("the top re-anchor was accepted")
+	}
+	if got := auth.acceptedAncestors(top); len(got) != 1 || got[0] != gr1.Hash() {
+		t.Fatalf("accepted ancestors %d", len(got))
 	}
 }

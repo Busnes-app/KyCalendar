@@ -27,7 +27,7 @@ func TestV2GrantsPersonalCalendar(t *testing.T) {
 		c := grants(in, toBob, byBob)
 		accepted(t, c.Refused, byBob)
 		st, _ := c.State()
-		if added := st["account|admin"] != ""; added != (policy == "confirm") || c.Narrowed[byBob.Hash()] != (policy == "admin-signed") {
+		if added := st[grantKey("account", "admin")] != ""; added != (policy == "confirm") || c.Narrowed[byBob.Hash()] != (policy == "admin-signed") {
 			t.Fatalf("%s: editor's grant added=%v narrowed=%v", policy, added, c.Narrowed[byBob.Hash()])
 		}
 	}
@@ -100,7 +100,7 @@ func TestV2GroupDerivedGrantCutoffs(t *testing.T) {
 	if c.Narrowed[gr2.Hash()] || !c.Narrowed[gr3.Hash()] {
 		t.Fatal("the kept grant was narrowed, or the post-cutoff one wasn't")
 	}
-	if st, _ := c.State(); st["account|puppet"] != "" || st["account|carol"] == "" {
+	if st, _ := c.State(); st[grantKey("account", "puppet")] != "" || st[grantKey("account", "carol")] == "" {
 		t.Fatalf("grants %v", st)
 	}
 	// A grant chain no cutoff names keeps nothing through Bob's ended G authority.
@@ -130,7 +130,7 @@ func TestV2GrantRolesFold(t *testing.T) {
 		state: [][]byte{grantTuple("group", "G", "manager", hb(r1.Hash()))}})
 	c := grants(in, gr1, lowA, other, re)
 	accepted(t, c.Refused, re)
-	if st, _ := c.State(); len(st) != 1 || st["group|G"] != grantVal("reader", hb(r1.Hash())) {
+	if st, _ := c.State(); len(st) != 1 || st[grantKey("group", "G")] != grantVal("reader", hb(r1.Hash())) {
 		t.Fatalf("re-anchor state %v", st)
 	}
 	refusedWith(t, grants(in, gr1, lowA, other, asManager).Refused, asManager)
