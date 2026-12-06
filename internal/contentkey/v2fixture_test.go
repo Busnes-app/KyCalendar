@@ -84,6 +84,7 @@ type bundleSpec struct {
 	acctVer, inVer uint64
 	acctKey, inKey byte // kemPub seeds
 	deviceHead     []byte
+	slotHead       []byte
 	cutoffs        []Cutoff
 	prevIDVer      uint64 // second signer, for an identity rotation
 	prevIDKey      byte
@@ -107,7 +108,7 @@ func makeBundle(t testing.TB, b bundleSpec) Record {
 	}
 	r := mustRecord(t, TypeBundle, tOrg, s(tAccount), s("alice@example.com"), u(b.version), prev(b.parents...),
 		u(b.idVer), sigKey(t, b.idKey).Public().Bytes(), u(b.acctVer), kemPub(t, b.acctKey), u(b.inVer), kemPub(t, b.inKey),
-		b.deviceHead, nil, cutoffs(b.cutoffs...))
+		b.deviceHead, b.slotHead, cutoffs(b.cutoffs...))
 	r = signed(t, r, idRef(tAccount, b.idVer), sigKey(t, b.idKey))
 	if b.prevIDVer != 0 {
 		r = signed(t, r, idRef(tAccount, b.prevIDVer), sigKey(t, b.prevIDKey))
