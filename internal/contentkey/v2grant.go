@@ -28,7 +28,8 @@ type Grants struct {
 
 // groupSigner judges acct acting through group G's grant on the calendar: G counts only if
 // the roster head the grant names lies in G's verified roster chain (EE21), and acct is a
-// member by a tuple a roster state held, standing where that tuple's endings leave it in this
+// member by a tuple a roster state held on that head's line (the head, its ancestors or its
+// descendants, never a competing branch), standing where that tuple's endings leave it in this
 // chain (a removed member keeps only what the removal's cutoffs keep).
 func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, group, rh, acct string) (string, standing, bool) {
 	rc := in.Rosters[group]
@@ -41,7 +42,7 @@ func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, 
 	best, found := void, ""
 	prefix := "member:" + group + "|" + acct + "|"
 	for route := range rc.Ever {
-		if !strings.HasPrefix(route, prefix) {
+		if !strings.HasPrefix(route, prefix) || !rc.heldOnBranch([32]byte([]byte(rh)), route) {
 			continue
 		}
 		st := full

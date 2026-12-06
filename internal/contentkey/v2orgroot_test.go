@@ -30,7 +30,11 @@ func TestV2OrgRootAdmins(t *testing.T) {
 			"signed by a device a1 never added": makeRoot(t, a1, "x9", rootSpec{seq: 3, parents: p(add2), action: "domains", domains: []string{"acme.com"}}),
 			"unapproved re-root":                makeRoot(t, a3, "z1", rootSpec{seq: 3, parents: p(add2), action: "re-root", admin: a3, policy: "admin-signed", cutoffs: []Cutoff{cutAt("roster", "G", hashOf("r"))}}),
 		} {
-			o := VerifyOrgRoot(tOrg, dir, nil, []Record{g, add2, r})
+			recs := []Record{g, add2, r}
+			if name == "genesis naming another admin" {
+				recs = []Record{r} // alone, so its own rule refuses it, not the second-start rule
+			}
+			o := VerifyOrgRoot(tOrg, dir, nil, recs)
 			if o.Refused[r.Hash()] == nil {
 				t.Errorf("%s: accepted", name)
 			}

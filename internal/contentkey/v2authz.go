@@ -158,6 +158,48 @@ type AuthChain struct {
 	Void   map[string]bool
 	g      *graph
 	states map[[32]byte]aState
+	route  func(k, v string) string
+	branch map[[32]byte]map[string]bool // heldOnBranch's cache
+}
+
+// ErrRoots refuses every record #1 of a chain served more than one: a second start would
+// otherwise give whoever signed it authority beside the real chain, and no order of the two is
+// safe to prefer, so the chain has no start until the extra one is withdrawn.
+var ErrRoots = fmt.Errorf("%w: the chain has more than one record #1", ErrChain)
+
+// acceptedRoots lists the accepted records with no effective parent: a chain's starts.
+func acceptedRoots(g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte) [][32]byte {
+	var rs [][32]byte
+	for _, n := range g.order {
+		if acc[n.h] && len(eff[n.h]) == 0 {
+			rs = append(rs, n.h)
+		}
+	}
+	return rs
+}
+
+// heldOnBranch reports whether route is a tuple a state held at h, an ancestor of h or a
+// descendant of h: the line of the chain a reference to h vouches for, and no competing branch.
+func (c *AuthChain) heldOnBranch(h [32]byte, route string) bool {
+	if c == nil || c.g == nil {
+		return false
+	}
+	if c.branch == nil {
+		c.branch = map[[32]byte]map[string]bool{}
+	}
+	set, ok := c.branch[h]
+	if !ok {
+		set = map[string]bool{}
+		for x := range c.Accepted {
+			if c.g.isAnc(x, h) || c.g.isAnc(h, x) {
+				for k, v := range c.states[x].m {
+					set[c.route(k, v)] = true
+				}
+			}
+		}
+		c.branch[h] = set
+	}
+	return set[route]
 }
 
 // StateAt returns the tuples at an accepted record (members, grants or admins), or false.
@@ -223,14 +265,16 @@ var ErrPolicy = fmt.Errorf("%w: signer not authorised under the share policy", E
 
 func (rules authRules) verify(id string, recs []Record, inChain func(Record) bool) *AuthChain {
 	g, refused := newGraph(recs, rules.typ, inChain)
-	forced := map[[32]byte]bool{}
+	forced, roots := map[[32]byte]bool{}, map[[32]byte]bool{}
 	var acc map[[32]byte]bool
 	var eff map[[32]byte][][32]byte
 	var states map[[32]byte]aState
 	var js map[[32]byte]judgement
 	for round := 0; ; round++ {
 		if round == maxChainRounds {
-			return &AuthChain{Type: rules.typ, ID: id, Accepted: map[[32]byte]Record{}, Refused: tooLong(g, refused)}
+			return &AuthChain{Type: rules.typ, ID: id, Accepted: map[[32]byte]Record{}, Refused: tooLong(g, refused),
+				Narrowed: map[[32]byte]bool{}, Endings: Endings{}, Ever: map[string]bool{}, Void: map[string]bool{}, g: g,
+				states: map[[32]byte]aState{}}
 		}
 		acc, eff, states, js = map[[32]byte]bool{}, map[[32]byte][][32]byte{}, map[[32]byte]aState{}, map[[32]byte]judgement{}
 		g.dom = newDoms(g, acc, eff)
@@ -239,10 +283,15 @@ func (rules authRules) verify(id string, recs []Record, inChain func(Record) boo
 			delete(refused, n.h)
 			ps, ok := g.effParents(n, acc, eff, gap)
 			eff[n.h] = ps
-			if !ok {
+			if ok && len(ps) == 0 && len(n.parents) > 0 {
+				ok = false // every parent refused, back to the start: never a second record #1
+			}
+			if !ok || roots[n.h] {
 				gap[n.h] = true
 			}
 			switch {
+			case roots[n.h]:
+				refused[n.h] = ErrRoots
 			case forced[n.h]:
 				refused[n.h] = ErrEnded
 			case !ok:
@@ -276,12 +325,17 @@ func (rules authRules) verify(id string, recs []Record, inChain func(Record) boo
 				forced[h], grew = true, true
 			}
 		}
+		if rs := acceptedRoots(g, acc, eff); len(rs) > 1 {
+			for _, h := range rs {
+				roots[h], grew = true, true
+			}
+		}
 		if !grew {
 			break
 		}
 	}
 	c := &AuthChain{Type: rules.typ, ID: id, Accepted: map[[32]byte]Record{}, Refused: refused, Narrowed: map[[32]byte]bool{},
-		Endings: Endings{}, Ever: map[string]bool{}, Void: map[string]bool{}, g: g, states: states}
+		Endings: Endings{}, Ever: map[string]bool{}, Void: map[string]bool{}, g: g, states: states, route: rules.route}
 	for _, n := range g.order {
 		if !acc[n.h] {
 			continue
@@ -577,10 +631,10 @@ func VerifyOrgRoot(org string, dir Directory, approved map[[32]byte]bool, recs [
 // Policy is the share policy at the single head (confirm with no root); admin-signed, the
 // stricter, while the root is forked.
 func (o *OrgRoot) Policy() string {
-	if o == nil || len(o.Heads) == 0 {
+	if o == nil || len(o.Heads) == 0 && !o.unstarted() {
 		return "confirm"
 	}
-	if len(o.Heads) > 1 {
+	if len(o.Heads) != 1 {
 		return "admin-signed"
 	}
 	return o.states[o.Heads[0]].policy
@@ -599,12 +653,23 @@ func (o *OrgRoot) Domains() []string {
 	return out
 }
 
+// unstarted reports an org root whose served records were all refused (two geneses, say):
+// the org has a root but no start, so it is held to admin-signed with no admin, and nothing
+// that needs either proceeds. Falling back to confirm would let anyone who serves a second
+// genesis loosen the policy.
+func (o *OrgRoot) unstarted() bool {
+	return o != nil && o.AuthChain != nil && len(o.Accepted) == 0 && len(o.Refused) > 0
+}
+
 // policyAt is the share policy for record n of chain chainID in g: the latest transition whose
 // cutoffs don't keep n there, or confirm before any.
 func (o *OrgRoot) policyAt(g *graph, chainID []byte, n *cnode) string {
 	p := "confirm"
 	if o == nil {
 		return p
+	}
+	if o.unstarted() {
+		return "admin-signed"
 	}
 	for _, t := range o.Transitions {
 		if g.standingAt(t.Cutoffs, chainID, n, nil, false) != full {

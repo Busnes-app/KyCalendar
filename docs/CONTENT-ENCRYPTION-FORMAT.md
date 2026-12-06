@@ -304,6 +304,12 @@ through their cutoffs. A re-anchor's state is its dominator's minus every branch
 grant folded to its least role. Record #1 of a roster is never signed by the member it adds, an
 emptied roster reopens only by an admin, and a re-root needs an out-of-band approval.
 
+Every chain has one start: when more than one record #1 would be accepted, all of them are
+refused (`ErrRoots`), and a record whose parents are all refused is a gap, never a new start.
+An org root whose served records are all refused holds the org to admin-signed with no admin,
+never back to confirm. A group grant vouches only for the roster line its named head is on: a
+member a competing branch added gets nothing through it.
+
 **Key-version chains** (`VerifyKeyChain`, EE17): record #1 is version 1, by the personal owner
 (by its identity key only at a web enrollment) or a holder the named grant covers. Named
 authority heads only move forward and must be served; a share keeps the newest version, every

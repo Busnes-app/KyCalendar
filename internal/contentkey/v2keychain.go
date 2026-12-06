@@ -72,16 +72,37 @@ func VerifyKeyChain(org string, in KeyChainIn, recs []Record) *KeyChain {
 	g, refused := newGraph(recs, TypeChain, func(r Record) bool {
 		return r.Scope == org && string(r.Field("scope")) == in.Scope && string(r.Field("scope ID")) == in.ID
 	})
+	roots := map[[32]byte]bool{}
+	for {
+		kc, more := in.pass(g, refused, roots, chainID, headField)
+		if !more {
+			return kc
+		}
+	}
+}
+
+// pass judges every record once, refusing those in roots. It reports true, with roots grown,
+// when it accepted more than one record #1: then every start is refused and the pass reruns.
+func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]byte]bool, chainID []byte, headField string) (*KeyChain, bool) {
 	kc := &KeyChain{Scope: in.Scope, ID: in.ID, Accepted: map[[32]byte]Record{}, Refused: refused,
 		Versions: map[uint64][]byte{}, Untrusted: map[uint64]bool{}, Wraps: map[[32]byte]string{}}
 	acc, eff, gap := map[[32]byte]bool{}, map[[32]byte][][32]byte{}, map[[32]byte]bool{}
 	states := map[[32]byte]kState{}
 	for _, n := range g.order {
+		delete(refused, n.h)
 		ps, ok := g.effParents(n, acc, eff, gap)
 		eff[n.h] = ps
+		if ok && len(ps) == 0 && len(n.parents) > 0 {
+			ok = false // every parent refused, back to the start: never a second record #1
+		}
 		if !ok {
 			gap[n.h] = true
 			refused[n.h] = ErrGap
+			continue
+		}
+		if roots[n.h] {
+			gap[n.h] = true
+			refused[n.h] = ErrRoots
 			continue
 		}
 		st, rule2, err := in.judge(g, n, ps, states, chainID, headField)
@@ -103,12 +124,18 @@ func VerifyKeyChain(org string, in KeyChainIn, recs []Record) *KeyChain {
 			kc.Wraps[[32]byte(t[3])] = n.r.Sigs[0].Signer.ID
 		}
 	}
+	if rs := acceptedRoots(g, acc, eff); len(rs) > 1 {
+		for _, h := range rs {
+			roots[h] = true
+		}
+		return nil, true
+	}
 	kc.Heads = heads(g.order, acc, eff)
 	if len(kc.Heads) == 1 {
 		st := states[kc.Heads[0]]
 		kc.Due = kc.Untrusted[st.version] || !in.coversAtHead(st)
 	}
-	return kc
+	return kc, false
 }
 
 // judge checks one record and returns its state and whether Rule 2 keeps it.
