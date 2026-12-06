@@ -194,3 +194,34 @@ func TestV2OrgRootDeviceCutoff(t *testing.T) {
 		t.Fatal("an ended device's removal changed the policy")
 	}
 }
+
+// PR security review on #284, round 2 (P1): an approved re-root naming every fork head ends
+// every earlier admin, including one only a branch added: that admin keeps no authority on
+// other chains.
+func TestV2ReRootEndsBranchAdmins(t *testing.T) {
+	a1, a3, m, bob := newPerson(t, "a1", "x1"), newPerson(t, "a3", "w1"), newPerson(t, "mallory", "m1"), newPerson(t, "bob", "b1")
+	dir := directory(a1, a3, m, bob)
+	g := makeRoot(t, a1, "x1", rootSpec{seq: 1, action: "genesis", admin: a1, policy: "admin-signed"})
+	add := makeRoot(t, a1, "x1", rootSpec{seq: 2, parents: p(g), action: "add-admin", admin: a3})
+	dom := makeRoot(t, a1, "x1", rootSpec{seq: 2, parents: p(g), action: "domains", domains: []string{"acme.com"}})
+	rr := makeRoot(t, m, "m1", rootSpec{seq: 3, parents: p(add, dom), action: "re-root", admin: m, policy: "admin-signed",
+		domains: []string{"acme.com"}, cutoffs: []Cutoff{cutAt("roster", "G", hashOf("r"))}})
+	o := VerifyOrgRoot(tOrg, dir, map[[32]byte]bool{rr.Hash(): true}, []Record{g, add, dom, rr})
+	accepted(t, o.Refused, g, add, dom, rr)
+	if !sameHeads(o.Heads, rr) {
+		t.Fatal("the re-root didn't end the fork")
+	}
+	if _, ended := o.Endings[adminRoute("a3", a3.bh())]; !ended {
+		t.Fatal("the branch-added admin isn't ended")
+	}
+	for _, who := range []*person{a3, a1} {
+		ros := makeRoster(t, who, map[*person]string{a3: "w1", a1: "x1"}[who], rosterSpec{seq: 1, action: "add", member: bob})
+		// An ended admin's record is refused, or narrowed so its addition is void.
+		c := VerifyRoster(tOrg, "G", dir, o, []Record{ros})
+		if c.Refused[ros.Hash()] == nil && (!c.Narrowed[ros.Hash()] || len(c.states[ros.Hash()].m) != 0) {
+			t.Fatalf("%s still acts as an admin after the re-root", who.acct)
+		}
+	}
+	byNew := makeRoster(t, m, "m1", rosterSpec{seq: 1, action: "add", member: bob})
+	accepted(t, VerifyRoster(tOrg, "G", dir, o, []Record{byNew}).Refused, byNew)
+}

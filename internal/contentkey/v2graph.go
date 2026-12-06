@@ -314,11 +314,8 @@ func (g *graph) endingRefusals(accepted map[[32]byte]bool, signers, ends func(*c
 			if !accepted[r.h] || r == e || (protect != nil && protect.has(r.i)) || gone.has(r.i) || !overlaps(sig[r.i], end[e.i]) {
 				continue
 			}
-			kept := len(e.parents) > 0
-			for _, p := range e.parents {
-				kept = kept && g.isAnc(r.h, p)
-			}
-			if !kept {
+			// An ending never refuses its own ancestry: for a merge, every parent's line.
+			if !g.anc[e.i].has(r.i) {
 				refused[r.h] = true
 				gone.set(r.i)
 			}

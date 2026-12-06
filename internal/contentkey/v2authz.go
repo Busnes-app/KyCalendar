@@ -437,12 +437,13 @@ func (rules authRules) judgeAt(g *graph, n *cnode, ps [][32]byte, acc map[[32]by
 		}
 	}
 	j, err := rules.judge(g, n, st, ps)
-	if err == nil && merge && action == "re-anchor" {
-		// A re-anchor ends every tuple a parent held that its state drops (Chain core item 3):
-		// one held at D under its cutoffs, one only a branch added with no kept part at all.
+	if err == nil && merge {
+		// A merge (a re-anchor, or a re-root naming every fork head) ends every tuple a parent
+		// held that its resulting state drops (Chain core item 3): one held at D under its
+		// cutoffs, one only a branch added with no kept part at all.
 		for _, p := range ps {
 			for k, v := range states[p].m {
-				if st.m[k] == v {
+				if j.next.m[k] == v {
 					continue
 				}
 				if base.m[k] == v {
@@ -454,6 +455,8 @@ func (rules authRules) judgeAt(g *graph, n *cnode, ps [][32]byte, acc map[[32]by
 		}
 		slices.Sort(j.ends)
 		j.ends = slices.Compact(j.ends)
+		slices.Sort(j.discarded)
+		j.discarded = slices.Compact(j.discarded)
 	}
 	return j, err
 }
