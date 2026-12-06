@@ -819,7 +819,8 @@ CREATE TABLE pending_calendar_group_shares (
 		chain("account_chain_records", "user_id", "users", `'bundle', 'device', 'slot', 'pins'`, `
  sealed `+blob+`,
  account_key_version BIGINT,`, `,
- CHECK ((chain = 'pins') = (sealed IS NOT NULL AND account_key_version IS NOT NULL))`)
+ CHECK ((chain = 'pins') = (sealed IS NOT NULL)),
+ CHECK ((chain = 'pins') = (account_key_version IS NOT NULL))`)
 }
 
 // contentEncryptionCE2 is CE2's migration: key versions (E3, E11), slot public keys and account

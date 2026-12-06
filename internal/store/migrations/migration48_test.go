@@ -136,6 +136,8 @@ WHERE h.wrapper_id IS NULL AND h.wrapper_device IS NULL AND h.wrap_record IS NUL
 		// Launch trust: a pins delta keeps its sealed payload and the account key version that opens it.
 		{"pins without its payload", `INSERT INTO account_chain_records (user_id, chain, seq, hash, record, account_key_version, created_at) VALUES ('u1', 'pins', 2, ?, ?, 2, ?)`, []any{h32(18), []byte{1}, now}},
 		{"pins without its key version", `INSERT INTO account_chain_records (user_id, chain, seq, hash, record, sealed, created_at) VALUES ('u1', 'pins', 2, ?, ?, ?, ?)`, []any{h32(19), []byte{1}, []byte{9}, now}},
+		{"only a payload on a bundle", `INSERT INTO account_chain_records (user_id, chain, seq, hash, record, sealed, created_at) VALUES ('u1', 'bundle', 1, ?, ?, ?, ?)`, []any{h32(21), []byte{1}, []byte{9}, now}},
+		{"only a key version on a device record", `INSERT INTO account_chain_records (user_id, chain, seq, hash, record, account_key_version, created_at) VALUES ('u1', 'device', 2, ?, ?, 1, ?)`, []any{h32(22), []byte{1}, now}},
 		{"a payload on a bundle", `INSERT INTO account_chain_records (user_id, chain, seq, hash, record, sealed, account_key_version, created_at) VALUES ('u1', 'bundle', 1, ?, ?, ?, 1, ?)`, []any{h32(20), []byte{1}, []byte{9}, now}},
 		// EE4(2): a v2 wrap keeps its signed record.
 		{"a group holder without its record", `INSERT INTO group_key_holders (group_id, version, user_id, wrapped_seed, wrapper_id, wrapper_device) VALUES ('g1', 1, 'u1', ?, 'u1', 'd1')`, []any{[]byte{1}}},
