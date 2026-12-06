@@ -235,7 +235,8 @@ Format version 2 is the client-side E2EE format of
 [the E2EE spec](superpowers/specs/2026-11-29-calendar-client-e2ee-design.md) (EE19, EE20,
 "Chain core", "Signed records"). Version 1 above is unchanged and its vectors still open. This
 section covers what P1 has built so far: the encoding, every signed record type, bundle chains,
-device chains, org-bound parts and envelopes. Nothing in the server reads version 2 yet, and hosted startup stays refused.
+device chains, the org root, rosters, grants, key-version chains, signed wraps, org-bound parts
+and envelopes. Nothing in the server reads version 2 yet, and hosted startup stays refused.
 
 **Encoding.** Version 1's `bind`, plus: integers are decimal ASCII with no sign or leading
 zeros; a flag is ASCII `yes` or `no`; hashes are 32 raw bytes; an absent single value is zero
@@ -284,8 +285,45 @@ at or before the device heads its ending names. An `add` names a device ID new t
 accepted records on one effective parent are a fork. Competing revokes run through the Chain
 core's ending graph: a one-way ending refuses the ended device's records off its ancestry;
 mutual endings stay a fork until a re-anchor whose state is the nearest common dominator's minus
-every branch revoke, with cutoffs when it drops a device a branch added. `VerifyLive` refuses a
+every branch revoke, with cutoffs when it drops a device a branch added. A device the
+re-anchor drops that the dominator held ends at the re-anchor's cutoffs; one only a branch added
+has no kept part. `VerifyLive` refuses a
 live record by a revoked device first received after the revocation.
+
+**Authorization chains** (Chain core items 3 and 4, EE17, EE21, EE22): the org root
+(`VerifyOrgRoot`), each group's roster (`VerifyRoster`) and each calendar's grants
+(`VerifyGrants`) share one engine. Each authority a record relies on is a route (an admin, a
+member entry, a grant tuple, a personal owner); a record that ends one (a removal, revoke,
+replacement or lowering) carries cutoffs, and the route keeps only the part of every chain at or
+before each head those cutoffs name for it, nothing when none is named. A record signed through
+an ended route outside its kept part is refused when one of its parents lies strictly before a
+named head, otherwise narrowed: on a roster or grant chain only its removals count (its additions
+are void and listed in `Void`), and on the org root it is refused. A device's revocation ends its
+records the same way, and the share policy at a position comes from the org root's transitions
+through their cutoffs. A re-anchor's state is its dominator's minus every branch removal, a kept
+grant folded to its least role. Record #1 of a roster is never signed by the member it adds, an
+emptied roster reopens only by an admin, and a re-root needs an out-of-band approval.
+
+**Key-version chains** (`VerifyKeyChain`, EE17): record #1 is version 1, by the personal owner
+(by its identity key only at a web enrollment) or a holder the named grant covers. Named
+authority heads only move forward and must be served; a share keeps the newest version, every
+other record adds one above the highest; a rotate, reset or resolve lists exactly the holders its
+head covers; only a resolve merges. On a calendar a manager or editor shares and rotates; on a
+group any member at the named roster head. A record an ended or void-added authority made is
+kept readable under Rule 2: its version is `Untrusted`, and the chain is `Due` while its head's
+version is untrusted or its holders no longer match the authority's head.
+
+**Wraps** (EE4(2), EE9(1)): a calendar or group key wrap (`VerifyWrap`) is valid while an
+accepted key-chain record binds its ciphertext hash, and is signed by the account that signed
+that record, with a device key or, for a web enrollment's self-wrap, its identity key; it stays
+valid after that device's revocation. An account wrap (`VerifyAccountWrap`) on a device slot or
+a signed slot must be signed by a device key the account's chain added; only a passkey or
+recovery slot an unverified web session wrote may be unsigned. Whatever its signature, the
+opened account key must be the signed bundle's. A previous-key row (`VerifyPreviousKey`) is
+always device-signed.
+
+Not yet built: pins, checkpoints and namespace chains, slot chains, and a part under a
+superseded version (P1c, P1d).
 
 **Parts** (EE4(1), (3), (4)): a v2 part is v1's part plus a key reference (`calendar`, `worker`
 or `inbox`, with the calendar or inbox key version) and a provenance label (`client`, `mail`,

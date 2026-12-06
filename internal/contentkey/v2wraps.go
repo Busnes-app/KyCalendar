@@ -1,0 +1,139 @@
+package contentkey
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+)
+
+// Signed wraps, account wraps and previous keys (EE4(2), EE9(1), Signed records).
+
+// ErrWrap is a wrap, account wrap or previous-key row its signed record doesn't vouch for.
+var ErrWrap = errors.New("contentkey: wrap isn't vouched for by its signed record")
+
+// VerifyWrap checks a calendar or group key wrap against its signed wrap record. The record
+// names the wrap's ciphertext hash, the version and the key chain, and an accepted chain record
+// of that chain binds the hash: a wrap is valid only while such a record is. Its signer is the
+// account that signed the binding record (the wrapper), with a device key that account's chain
+// added, or for a web enrollment's self-wrap its identity key; it stays valid after the
+// wrapper's revocation, so a new device that first receives it then still opens it (EE9(1)).
+func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) error {
+	if w.Type != TypeWrap || kc == nil || !bytes.Equal(w.Field("wrap hash"), sum(ciphertext)) ||
+		string(w.Field("scope")) != kc.Scope || string(w.Field("scope ID")) != kc.ID {
+		return ErrWrap
+	}
+	if _, ok := kc.Versions[w.FieldInt("version")]; !ok {
+		return fmt.Errorf("%w: a version the chain doesn't reach", ErrWrap)
+	}
+	wrapper, bound := kc.Wraps[[32]byte(w.Field("wrap hash"))]
+	if !bound {
+		return fmt.Errorf("%w: no accepted chain record binds it", ErrWrap)
+	}
+	if len(w.Sigs) != 1 {
+		return ErrSignature
+	}
+	ref := w.Sigs[0].Signer
+	a := dir[ref.ID]
+	if ref.ID != wrapper || a == nil {
+		return ErrSigner
+	}
+	var key *hybridsig.PublicKey
+	switch ref.Kind {
+	case SignerIdentity:
+		// Only a self-wrap at a web enrollment.
+		if string(w.Field("target kind")) != "account" || string(w.Field("target ID")) != ref.ID || a.Bundles == nil {
+			return ErrSigner
+		}
+		for _, e := range a.Bundles.Identities {
+			if e.Version == ref.Version {
+				key = e.Key
+			}
+		}
+	case SignerDevice:
+		if a.Devices != nil {
+			key, _ = a.Devices.DeviceKey(ref.Version)
+		}
+	}
+	if key == nil {
+		return ErrSigner
+	}
+	return w.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil })
+}
+
+// bundleAccountKey is the account public key the account's verified bundle chain names for
+// version v, or nil when no accepted bundle names it.
+func bundleAccountKey(bc *BundleChain, v uint64) []byte {
+	if bc == nil {
+		return nil
+	}
+	for _, b := range bc.Accepted {
+		if b.FieldInt("account key version") == v {
+			return b.Field("account public key")
+		}
+	}
+	return nil
+}
+
+// VerifyAccountWrap checks a key_slots.account_wrap against its account-wrap record. A device
+// slot's wrap, and any wrap on a slot whose descriptor is signed, must be signed by a device
+// key the account's chain added; a signed one stays valid after its signer's later revocation.
+// Only a passkey or recovery slot an unverified web session wrote may be unsigned. Whatever its
+// signature, the account key it opens must be the one the account's verified bundle chain names
+// for that version: pass it as opened once the wrap is opened (nil to check the record alone).
+func VerifyAccountWrap(aw Record, wrap []byte, slotKind string, descriptorSigned bool, acct *Account, opened *KeyPair) error {
+	if aw.Type != TypeAccountWrap || acct == nil || !bytes.Equal(aw.Field("wrap hash"), sum(wrap)) {
+		return ErrWrap
+	}
+	switch {
+	case len(aw.Sigs) == 0:
+		if slotKind == "device" || descriptorSigned {
+			return fmt.Errorf("%w: an unsigned account wrap on a device or signed slot", ErrSignature)
+		}
+	default:
+		ref := aw.Sigs[0].Signer
+		if acct.Devices == nil || ref.Kind != SignerDevice {
+			return ErrSigner
+		}
+		key, ok := acct.Devices.DeviceKey(ref.Version)
+		if !ok {
+			return ErrSigner
+		}
+		if err := aw.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {
+			return err
+		}
+	}
+	if opened != nil {
+		want := bundleAccountKey(acct.Bundles, aw.FieldInt("account key version"))
+		if want == nil || !bytes.Equal(opened.PublicKey(), want) {
+			return fmt.Errorf("%w: the opened account key isn't the signed bundle's", ErrWrap)
+		}
+	}
+	return nil
+}
+
+// VerifyPreviousKey checks an account_previous_keys row against its previous-key record: it
+// is always signed, by a device key the account's chain added (only verified clients make
+// account key versions, EE18), and it stays valid after that device's later revocation. Once
+// the row is opened, pass the older key as opened: it must be the record's older public key
+// and, where the account's bundle chain names that version, that bundle's key.
+func VerifyPreviousKey(pk Record, ciphertext []byte, acct *Account, opened *KeyPair) error {
+	if pk.Type != TypePreviousKey || acct == nil || acct.Devices == nil || !bytes.Equal(pk.Field("ciphertext hash"), sum(ciphertext)) {
+		return ErrWrap
+	}
+	if len(pk.Sigs) != 1 {
+		return ErrSignature
+	}
+	key, ok := acct.Devices.DeviceKey(pk.Sigs[0].Signer.Version)
+	if !ok {
+		return ErrSigner
+	}
+	if err := pk.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {
+		return err
+	}
+	if opened != nil {
+		return pk.CheckPreviousKey(opened, bundleAccountKey(acct.Bundles, pk.FieldInt("older version")))
+	}
+	return nil
+}

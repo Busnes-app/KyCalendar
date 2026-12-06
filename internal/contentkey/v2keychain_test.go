@@ -1,0 +1,148 @@
+package contentkey
+
+import (
+	"errors"
+	"testing"
+)
+
+func calChain(in KeyChainIn, recs ...Record) *KeyChain {
+	in.Scope, in.ID = "calendar", "C"
+	return VerifyKeyChain(tOrg, in, recs)
+}
+
+func TestV2CalendarKeyChain(t *testing.T) {
+	alice, bob, carol := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1"), newPerson(t, "carol", "c1")
+	dir := directory(alice, bob, carol)
+	gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", account: bob, role: "editor"})
+	gr2 := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(gr1), action: "grant", account: carol, role: "reader"})
+	in := KeyChainIn{Owner: "alice", Dir: dir, Authority: grants(Grants{Calendar: "C", Owner: "alice", Dir: dir}, gr1, gr2)}
+	c1 := makeChain(t, alice, "a1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}, wraps: [][32]byte{hashOf("w")}})
+	c2 := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "share", holders: []*person{alice, bob}, head: hp(gr1)})
+	c3 := makeChain(t, bob, "b1", chainSpec{seq: 3, version: 2, parents: p(c2), reason: "rotate", key: 2, holders: []*person{alice, bob, carol}, head: hp(gr2)})
+	kc := calChain(in, c1, c2, c3)
+	accepted(t, kc.Refused, c1, c2, c3)
+	if kc.Due || len(kc.Versions) != 2 || kc.Wraps[hashOf("w")] != "alice" {
+		t.Fatalf("due %v versions %d", kc.Due, len(kc.Versions))
+	}
+	for name, r := range map[string]Record{
+		"a reader's rotate":                makeChain(t, carol, "c1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 3, holders: []*person{alice, bob, carol}, head: hp(gr2)}),
+		"a rotate whose holders differ":    makeChain(t, bob, "b1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 3, holders: []*person{alice, bob}, head: hp(gr2)}),
+		"a head older than its parent's":   makeChain(t, bob, "b1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 3, holders: []*person{alice, bob}, head: hp(gr1)}),
+		"a version that skips":             makeChain(t, bob, "b1", chainSpec{seq: 4, version: 5, parents: p(c3), reason: "rotate", key: 3, holders: []*person{alice, bob, carol}, head: hp(gr2)}),
+		"a share under a new key":          makeChain(t, bob, "b1", chainSpec{seq: 4, version: 2, parents: p(c3), reason: "share", key: 9, holders: []*person{alice, bob, carol}, head: hp(gr2)}),
+		"a head never served":              makeChain(t, bob, "b1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 3, holders: []*person{alice, bob, carol}, head: &[32]byte{9}}),
+		"a share that names no grant head": makeChain(t, alice, "a1", chainSpec{seq: 4, version: 2, parents: p(c3), reason: "share", key: 2, holders: []*person{alice, bob, carol}}),
+	} {
+		if calChain(in, c1, c2, c3, r).Refused[r.Hash()] == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Once the calendar has grants, every record but record #1 names a grant head, even when
+	// its parent names none.
+	noHead := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "share", holders: []*person{alice, bob}})
+	refusedWith(t, calChain(in, c1, noHead).Refused, noHead)
+	t.Run("web enrollment: record #1 by the owner's identity key", func(t *testing.T) {
+		c1id := makeChain(t, alice, "", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
+		accepted(t, calChain(in, c1id).Refused, c1id)
+		byBob := makeChain(t, bob, "", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{bob}})
+		refusedWith(t, calChain(in, byBob).Refused, byBob)
+	})
+	t.Run("a fork halts writes until a resolve naming every head", func(t *testing.T) {
+		x := makeChain(t, alice, "a1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 3, holders: []*person{alice, bob, carol}, head: hp(gr2)})
+		y := makeChain(t, bob, "b1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 4, holders: []*person{alice, bob, carol}, head: hp(gr2)})
+		if kc := calChain(in, c1, c2, c3, x, y); len(kc.Heads) != 2 {
+			t.Fatalf("heads %d", len(kc.Heads))
+		}
+		res := makeChain(t, alice, "a1", chainSpec{seq: 5, version: 4, parents: p(x, y), reason: "resolve", key: 5, holders: []*person{alice, bob, carol}, head: hp(gr2)})
+		kc := calChain(in, c1, c2, c3, x, y, res)
+		accepted(t, kc.Refused, res)
+		if len(kc.Heads) != 1 {
+			t.Fatal("the resolve didn't end the fork")
+		}
+		oneHead := makeChain(t, alice, "a1", chainSpec{seq: 5, version: 4, parents: p(x), reason: "rotate", key: 5, holders: []*person{alice, bob, carol}, head: hp(gr2)})
+		if kc := calChain(in, c1, c2, c3, x, y, oneHead); len(kc.Heads) != 2 {
+			t.Fatal("a record naming one head ended the fork")
+		}
+	})
+}
+
+// Round 12 Gemini H1 (removed pending signer) and Rule 2: after a grant ending names c2, the
+// ended holder's rotation stays readable, untrusted, and makes the chain due; a clean rotation
+// by a current holder clears it.
+func TestV2KeyChainRule2(t *testing.T) {
+	alice, bob := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1")
+	dir := directory(alice, bob)
+	gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", account: bob, role: "editor"})
+	c1 := makeChain(t, alice, "a1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
+	c2 := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "share", holders: []*person{alice}, pending: []*person{bob}, head: hp(gr1)})
+	gr2 := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(gr1), action: "revoke", account: bob, cutoffs: []Cutoff{cutAt("calendar", "C", c2.Hash())}})
+	in := KeyChainIn{Owner: "alice", Dir: dir, Authority: grants(Grants{Calendar: "C", Owner: "alice", Dir: dir}, gr1, gr2)}
+	c3 := makeChain(t, bob, "b1", chainSpec{seq: 3, version: 2, parents: p(c2), reason: "rotate", key: 6, holders: []*person{alice, bob}, head: hp(gr1)})
+	kc := calChain(in, c1, c2, c3)
+	accepted(t, kc.Refused, c3)
+	if !kc.Untrusted[2] || !kc.Due {
+		t.Fatalf("untrusted %v due %v", kc.Untrusted, kc.Due)
+	}
+	c4 := makeChain(t, alice, "a1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 7, holders: []*person{alice}, head: hp(gr2)})
+	kc = calChain(in, c1, c2, c3, c4)
+	accepted(t, kc.Refused, c4)
+	if kc.Untrusted[3] || kc.Due || !kc.Untrusted[2] {
+		t.Fatalf("after a clean rotation: untrusted %v due %v", kc.Untrusted, kc.Due)
+	}
+	// A version made while the holder still held the grant (in the kept part) keeps its trust.
+	c3ok := makeChain(t, bob, "b1", chainSpec{seq: 2, version: 2, parents: p(c1), reason: "rotate", key: 6, holders: []*person{alice, bob}, head: hp(gr1)})
+	gr2b := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(gr1), action: "revoke", account: bob, cutoffs: []Cutoff{cutAt("calendar", "C", c3ok.Hash())}})
+	in.Authority = grants(Grants{Calendar: "C", Owner: "alice", Dir: dir}, gr1, gr2b)
+	kc = calChain(in, c1, c3ok)
+	if kc.Untrusted[2] {
+		t.Fatal("a version in the kept part lost its trust")
+	}
+	if !kc.Due {
+		t.Fatal("holders the grants no longer cover didn't make the chain due")
+	}
+}
+
+// Round 9 Gemini H3: Rule 2 against the forward rule on a group chain. D1's cutoff names r3;
+// Bob's r4; D1's r5 = add(Puppet), an accepted link whose addition is void; Puppet's rotate g5
+// stays readable and makes the group due; Bob's g6 on g5 verifies and rotates. A g5 with a bad
+// signature, a wrap its record doesn't bind, or a roster head never served is refused.
+func TestV2GroupKeyChainRule2(t *testing.T) {
+	alice, bob, puppet, x := newPerson(t, "alice", "a1", "d1"), newPerson(t, "bob", "b1"), newPerson(t, "puppet", "p1"), newPerson(t, "x", "x1")
+	r1 := makeRoster(t, x, "x1", rosterSpec{seq: 1, action: "add", member: alice})
+	r2 := makeRoster(t, alice, "a1", rosterSpec{seq: 2, parents: p(r1), action: "add", member: bob})
+	r3 := makeRoster(t, bob, "b1", rosterSpec{seq: 3, parents: p(r2), action: "add", member: x})
+	alice.revoke(t, "d1", cutAt("roster", "G", r3.Hash()))
+	dir := directory(alice, bob, puppet, x)
+	r4 := makeRoster(t, bob, "b1", rosterSpec{seq: 4, parents: p(r3), action: "remove", member: x, cutoffs: []Cutoff{cutAt("group", "G", hashOf("g"))}})
+	r5 := makeRoster(t, alice, "d1", rosterSpec{seq: 5, parents: p(r4), action: "add", member: puppet})
+	roster := VerifyRoster(tOrg, "G", dir, nil, []Record{r1, r2, r3, r4, r5})
+	if !roster.Void["puppet"] {
+		t.Fatal("puppet's addition isn't void")
+	}
+	in := KeyChainIn{Scope: "group", ID: "G", Dir: dir, Authority: roster}
+	g1 := makeChain(t, alice, "a1", chainSpec{scope: "group", seq: 1, version: 1, reason: "create", holders: []*person{alice, bob}, head: hp(r2)})
+	g5 := makeChain(t, puppet, "p1", chainSpec{scope: "group", seq: 2, version: 2, parents: p(g1), reason: "rotate", key: 5, holders: []*person{alice, bob, puppet}, head: hp(r5)})
+	g6 := makeChain(t, bob, "b1", chainSpec{scope: "group", seq: 3, version: 3, parents: p(g5), reason: "rotate", key: 6, holders: []*person{alice, bob}, head: hp(r5)})
+	kc := VerifyKeyChain(tOrg, in, []Record{g1, g5})
+	accepted(t, kc.Refused, g1, g5)
+	if !kc.Untrusted[2] || !kc.Due {
+		t.Fatalf("puppet's version: untrusted %v due %v", kc.Untrusted, kc.Due)
+	}
+	kc = VerifyKeyChain(tOrg, in, []Record{g1, g5, g6})
+	accepted(t, kc.Refused, g6)
+	if kc.Due {
+		t.Fatal("bob's clean rotation left the group due")
+	}
+	bad := g5
+	bad.Sigs = []Signature{{Signer: g5.Sigs[0].Signer, Sig: g6.Sigs[0].Sig}}
+	never := makeChain(t, puppet, "p1", chainSpec{scope: "group", seq: 2, version: 2, parents: p(g1), reason: "rotate", key: 5, holders: []*person{alice, bob}, head: &[32]byte{7}})
+	nonMember := makeChain(t, x, "x1", chainSpec{scope: "group", seq: 2, version: 2, parents: p(g1), reason: "rotate", key: 5, holders: []*person{alice, bob}, head: hp(r2)})
+	for name, r := range map[string]Record{"bad signature": bad, "roster head never served": never, "a non-member's rotate": nonMember} {
+		if VerifyKeyChain(tOrg, in, []Record{g1, r}).Refused[r.Hash()] == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := VerifyKeyChain(tOrg, in, []Record{g1, never}).Refused[never.Hash()]; !errors.Is(err, ErrGap) {
+		t.Fatalf("unserved head: %v", err)
+	}
+}
