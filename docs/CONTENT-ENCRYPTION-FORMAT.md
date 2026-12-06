@@ -1,4 +1,4 @@
-# Content encryption formats, version 1
+# Content encryption formats, versions 1 and 2
 
 These are the byte formats of KyCalendar's content encryption at rest. The design and its reasons
 are in [the design spec](superpowers/specs/2026-11-22-content-encryption-design.md); the code is
@@ -228,3 +228,87 @@ a client sends:
   (invalid UTF-8), by byte.
 
 Whatever it writes must read back with go-ical.
+
+## Version 2: signed records (E2EE P1)
+
+Format version 2 is the client-side E2EE format of
+[the E2EE spec](superpowers/specs/2026-11-29-calendar-client-e2ee-design.md) (EE19, EE20,
+"Chain core", "Signed records"). Version 1 above is unchanged and its vectors still open. This
+section covers what P1 has built so far: the encoding, every signed record type, bundle chains,
+device chains, org-bound parts and envelopes. Nothing in the server reads version 2 yet, and hosted startup stays refused.
+
+**Encoding.** Version 1's `bind`, plus: integers are decimal ASCII with no sign or leading
+zeros; a flag is ASCII `yes` or `no`; hashes are 32 raw bytes; an absent single value is zero
+bytes; a list is `bind(count, element…)` with elements strictly increasing bytewise (no
+duplicates), a tuple element being `bind(…)` of its fields, and an empty list is `bind("0")`. A
+chain ID is `bind(kind, scope ID)`. A cutoff is `bind(chain ID, head hash, current)`. Decoders
+refuse any other encoding, trailing bytes, and a record over 1 MiB before verifying anything.
+
+**Records.** A record is `bind(type, body, signature list)`: `body` is `bind(org_id, fields…)`
+(`bind(cell, …)` for `kypost-key`) with the type's fields in the spec's order, and the signature
+list is `bind(count, bind(signer reference, signature)…)` in signing order. A signer reference
+is `bind(kind, ID, version)`: (`identity`, account ID, identity key version), (`device`, account
+ID, device ID) or (`kypost-release`, release key ID, empty). Each signature is a
+ky-primitives `hybridsig` signature (ML-DSA-65 and Ed25519; both halves must verify) over
+`bind(signer reference, body)` with label `kycalendar/e2ee/v2/<type>`. A record's hash is
+`SHA-256(bind("kycalendar/e2ee/v2/hash", type, body, signature list))`. ML-DSA is hedged, so a
+retry resends the stored bytes; a re-signed record is a different record.
+
+Per type the code checks the field count and kinds, the action-field table (a field the action
+leaves empty must be empty, one it fills must be filled), and these rules: record #1, and only
+it, has sequence 1 and no parent; only a merge (`re-anchor`, `resolve`, `re-root`,
+`bundle`, `pins`) has several parents; a group grant names a roster head and an
+account grant none; a chain record names only its own scope's authority head and a pending
+holder has an empty head hash; a skeleton-only envelope has neither inbox key nor ciphertext
+hash. Signer kinds and counts are per type, and the signer's account must be the record's own
+for account records, the sender for an envelope and the attendee for a reply. Only
+`account-wrap`, `envelope` and `reply` may have an empty signature list. A `kypost-key`'s
+`not-before` and `not-after` are Unix seconds. A `previous-key` record names the older key's public key, and
+`CheckPreviousKey` refuses an opened key that differs from it or from the bundle chain's key
+for that version.
+
+**Bundle chains** (`VerifyBundles`): each bundle is signed first by the identity key it names; a
+successor keeps the identity, or changes it to a higher version with cutoffs, signed second by
+the previous identity key (a rotation) or not (a reset, reported as a key change). Key versions
+never go back and a version keeps its key. Once an identity change is accepted, a bundle signed
+by the old identity key off that change's ancestry is refused. A fork under one identity is
+resolved silently by the next bundle naming every head; a fork across identities is a key
+change. Wraps and seals go only to the single current head under the pinned identity
+(`SealTarget`, `CheckWrapTarget`).
+
+**Device chains** (`VerifyDeviceChain`): a record is signed by a device its parent's state lists,
+or by an identity key for record #1 (or an empty state), for the records of a reset following
+the device head its bundle's cutoffs name, and for a re-anchor; an ended identity key signs only
+at or before the device heads its ending names. An `add` names a device ID new to the chain, a
+`revoke` one still listed. A successor that skips only refused records is the branch; two
+accepted records on one effective parent are a fork. Competing revokes run through the Chain
+core's ending graph: a one-way ending refuses the ended device's records off its ancestry;
+mutual endings stay a fork until a re-anchor whose state is the nearest common dominator's minus
+every branch revoke, with cutoffs when it drops a device a branch added. `VerifyLive` refuses a
+live record by a revoked device first received after the revocation.
+
+**Parts** (EE4(1), (3), (4)): a v2 part is v1's part plus a key reference (`calendar`, `worker`
+or `inbox`, with the calendar or inbox key version) and a provenance label (`client`, `mail`,
+`booking`, `feed`, `room`, `meeting`). Its AES-GCM AAD is `bind("kycalendar/e2ee/v2/part",
+org_id, calendar ID, UID, kind, keep-alarms, sequence, key reference, key version, worker key ID,
+provenance, label)`. A v2 worker key is wrapped with HPKE info `kycalendar/e2ee/v2/worker-key`
+and AAD `bind(org_id, calendar ID, calendar key version, worker key ID)`. v2 HPKE output is
+ky-primitives xwing's own envelope, version byte included. A part under a worker or inbox key is
+untrusted whatever its label (`Untrusted`).
+
+**Envelopes and replies** (EE8): the envelope's content is sealed to the recipient's inbox key
+with HPKE info `kycalendar/e2ee/v2/envelope` and AAD `bind(org_id, sender account, sender
+bundle hash, recipient account, recipient inbox key version, recipient inbox key fingerprint,
+method, UID, RECURRENCE-ID, SEQUENCE, DTSTAMP, provenance, skeleton hash, message ID,
+completes)`. The fingerprint is the SHA-256 of the inbox public key's encoding, and the
+skeleton hash the SHA-256 of the readable skeleton bytes as sent. The `envelope` record is those
+fields and then the ciphertext's SHA-256, which is signed but not in the AAD. A skeleton-only
+envelope has an empty inbox key version, fingerprint and ciphertext hash; delivery stores the
+content as an `inbox` part. A reply's `COMMENT` is sealed to the organizer's inbox key with info
+`kycalendar/e2ee/v2/comment` and AAD `bind(org_id, attendee account, organizer account, UID,
+RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphertext's SHA-256.
+
+The vectors in `internal/contentkey/testdata/v2-records.json` hold one signed record of every
+type; any implementation must decode, verify and hash them (`TestV2VectorsStillVerify`;
+regenerate only with `-update-v2` for a new format), and those in `v2-parts.json` must open
+(`TestV2PartVectorsStillOpen`).
