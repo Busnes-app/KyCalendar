@@ -120,8 +120,13 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 		}
 		wraps, _ := decList(n.r.Field("wrap list"))
 		for _, w := range wraps {
-			t, _ := unbind(w, 4)
-			kc.Wraps[[32]byte(t[3])] = n.r.Sigs[0].Signer.ID
+			t, err := unbind(w, 4)
+			if err != nil {
+				continue // DecodeRecord already refuses a malformed tuple; never index one
+			}
+			if len(t[3]) == 32 {
+				kc.Wraps[[32]byte(t[3])] = n.r.Sigs[0].Signer.ID
+			}
 		}
 	}
 	if rs := acceptedRoots(g, acc, eff); len(rs) > 1 {
@@ -210,7 +215,10 @@ func holdersOf(r Record) map[holder]bool {
 	out := map[holder]bool{}
 	el, _ := decList(r.Field("holder list"))
 	for _, e := range el {
-		t, _ := unbind(e, 4)
+		t, err := unbind(e, 4)
+		if err != nil {
+			continue // DecodeRecord already refuses a malformed tuple; never index one
+		}
 		out[holder{string(t[0]), string(t[1])}] = true
 	}
 	return out

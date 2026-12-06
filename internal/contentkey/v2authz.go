@@ -558,7 +558,10 @@ func VerifyOrgRoot(org string, dir Directory, approved map[[32]byte]bool, recs [
 		s := aState{m: map[string]string{}, policy: string(r.Field("share policy"))}
 		el, _ := decList(r.Field("state"))
 		for _, e := range el {
-			t, _ := unbind(e, 2)
+			t, err := unbind(e, 2)
+			if err != nil {
+				continue // DecodeRecord already refuses a malformed tuple; never index one
+			}
 			s.m[string(t[0])] = string(t[1])
 		}
 		s.domains = stringsOf(r.Field("domain list"))

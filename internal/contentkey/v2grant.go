@@ -112,7 +112,10 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 		s := aState{m: map[string]string{}}
 		el, _ := decList(r.Field("state"))
 		for _, e := range el {
-			t, _ := unbind(e, 4)
+			t, err := unbind(e, 4)
+			if err != nil {
+				continue // DecodeRecord already refuses a malformed tuple; never index one
+			}
 			s.m[grantKey(string(t[0]), string(t[1]))] = grantVal(string(t[2]), t[3])
 		}
 		return s

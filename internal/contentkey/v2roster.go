@@ -75,7 +75,10 @@ func VerifyRoster(org, group string, dir Directory, root *OrgRoot, recs []Record
 		s := aState{m: map[string]string{}}
 		el, _ := decList(r.Field("state"))
 		for _, e := range el {
-			t, _ := unbind(e, 3)
+			t, err := unbind(e, 3)
+			if err != nil {
+				continue // DecodeRecord already refuses a malformed tuple; never index one
+			}
 			s.m[string(t[0])] = memberVal(t[1], string(t[2]))
 		}
 		return s

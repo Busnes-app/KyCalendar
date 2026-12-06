@@ -254,17 +254,18 @@ func TestV2DroppedPolicyChangeDecidesNothing(t *testing.T) {
 	}
 	// While still forked, the stricter policy decides too, whichever head's hash sorts first:
 	// try siblings until both orders are seen.
-	lh := loosen.Hash()
+	// Signing is hedged, so each re-signed pair is a fresh coin toss for which sorts first.
 	seen := map[bool]bool{}
 	for i := 0; i < 64 && len(seen) < 2; i++ {
+		lo := makeRoot(t, a1, "x1", rootSpec{seq: 3, parents: p(add), action: "policy", policy: "confirm", cutoffs: []Cutoff{cutAt("roster", "G", r1.Hash())}})
 		sib := makeRoot(t, a2, "y1", rootSpec{seq: 3, parents: p(add), action: "domains", domains: []string{fmt.Sprintf("d%d.com", i)}})
-		sh := sib.Hash()
+		lh, sh := lo.Hash(), sib.Hash()
 		before := bytes.Compare(sh[:], lh[:]) < 0
 		if seen[before] {
 			continue
 		}
 		seen[before] = true
-		forked := VerifyOrgRoot(tOrg, dir, nil, []Record{g, add, loosen, sib})
+		forked := VerifyOrgRoot(tOrg, dir, nil, []Record{g, add, lo, sib})
 		c = VerifyRoster(tOrg, "G", dir, forked, []Record{r1, byMember})
 		if c.Refused[byMember.Hash()] == nil && (!c.Narrowed[byMember.Hash()] || len(c.states[byMember.Hash()].m) != 1) {
 			t.Fatalf("a member's add counted while the root is forked (sibling sorts first: %v)", before)
