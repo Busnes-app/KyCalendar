@@ -183,10 +183,15 @@ func EncodeBase(b Base, limit int) ([]byte, error) {
 		}
 		trust = append(trust, bindB([]byte(it.Comp), []byte(it.Kind), []byte(it.Name), []byte(src)))
 	}
+	keys := map[string]bool{}
 	for _, s := range b.Sidecars {
 		if s.Index < 0 {
 			return nil, errors.New("skeleton: negative sidecar index")
 		}
+		if keys[s.Key()] {
+			return nil, errors.New("skeleton: two sidecars for one attendee")
+		}
+		keys[s.Key()] = true
 		var ps [][]byte
 		for k, vs := range s.Params {
 			if schedulingParams[k] {
@@ -253,12 +258,17 @@ func DecodeBase(p []byte) (Base, error) {
 		if err != nil || !Source(t[3]).valid() {
 			return Base{}, ErrContainer
 		}
-		b.Trust[Item{string(t[0]), string(t[1]), string(t[2])}] = Source(t[3])
+		it := Item{string(t[0]), string(t[1]), string(t[2])}
+		if _, dup := b.Trust[it]; dup {
+			return Base{}, ErrContainer // one item, two sources: which one applies would be ambiguous
+		}
+		b.Trust[it] = Source(t[3])
 	}
 	cl, err := decSorted(f[1])
 	if err != nil {
 		return Base{}, ErrContainer
 	}
+	keys := map[string]bool{}
 	for _, e := range cl {
 		t, err := unbindN(e, 2)
 		if err != nil {
@@ -282,6 +292,9 @@ func DecodeBase(p []byte) (Base, error) {
 			if err != nil || schedulingParams[string(pv[0])] {
 				return Base{}, ErrContainer
 			}
+			if _, dup := s.Params[string(pv[0])]; dup {
+				return Base{}, ErrContainer
+			}
 			vs, err := unbindN(pv[1], -1)
 			if err != nil {
 				return Base{}, ErrContainer
@@ -290,6 +303,10 @@ func DecodeBase(p []byte) (Base, error) {
 				s.Params[string(pv[0])] = append(s.Params[string(pv[0])], string(v))
 			}
 		}
+		if keys[s.Key()] {
+			return Base{}, ErrContainer // one attendee, two parameter sets
+		}
+		keys[s.Key()] = true
 		b.Sidecars = append(b.Sidecars, s)
 	}
 	if _, err := decSorted(f[2]); err != nil {

@@ -364,7 +364,8 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
 - A **sidecar** is `bind(key, sorted list of bind(parameter name, bind(values…)))`, where the key
   is `bind(UID, RECURRENCE-ID, property name, address normalized as for account lookup,
   duplicate index among equal addresses in document order)`. It never holds a scheduling
-  parameter. Only a `VEVENT`'s or `VTODO`'s addresses have sidecars; any other component (an
+  parameter. A base has one encoding: a decoder refuses two trust entries for one item, two
+  sidecars for one key, or one parameter twice in a sidecar. Only a `VEVENT`'s or `VTODO`'s addresses have sidecars; any other component (an
   `EMAIL` alarm, a `VJOURNAL`) is content whole and keeps its addresses' parameters in the base.
 - The **scheduling state** is EE8's sorted list of `bind(RECURRENCE-ID, signed, unsigned, sent,
   replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`).

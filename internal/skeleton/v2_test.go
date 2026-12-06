@@ -347,6 +347,49 @@ func TestV2BaseContainer(t *testing.T) {
 			t.Errorf("%s: decoded", name)
 		}
 	}
+	// The Guide, round 14 (#285): one encoding per base. An item with two sources, two parameter
+	// sets for one attendee, or one parameter twice is refused, never resolved by byte order.
+	mkBase := func(trust, cars [][]byte) []byte {
+		tl, err := sortedList(trust)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl, err := sortedList(cars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := bindB(tl, cl, emptyList)
+		return append(binary.BigEndian.AppendUint32([]byte(container), uint32(len(h))), h...)
+	}
+	item := func(src string) []byte {
+		return bindB([]byte(evKey("u", "")), []byte("property"), []byte("SUMMARY"), []byte(src))
+	}
+	key := []byte(sidecarKey("u", "", "ATTENDEE", "mailto:b@x", 0))
+	param := func(v string) []byte { return bindB([]byte("CN"), bindB([]byte(v))) }
+	car := func(ps ...[]byte) []byte {
+		pl, err := sortedList(ps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bindB(key, pl)
+	}
+	if _, err := DecodeBase(mkBase([][]byte{item("holder")}, [][]byte{car(param("A"))})); err != nil {
+		t.Fatalf("a well-formed container: %v", err)
+	}
+	for name, bad := range map[string][]byte{
+		"one item, two sources":      mkBase([][]byte{item("holder"), item("mail")}, nil),
+		"one attendee, two sidecars": mkBase(nil, [][]byte{car(param("A")), car(param("B"))}),
+		"one parameter twice":        mkBase(nil, [][]byte{car(param("A"), param("B"))}),
+	} {
+		if _, err := DecodeBase(bad); !errors.Is(err, ErrContainer) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	two := []Sidecar{{UID: "u", Property: "ATTENDEE", Address: "mailto:b@x", Params: map[string][]string{"CN": {"A"}}},
+		{UID: "u", Property: "ATTENDEE", Address: "mailto:b@x", Params: map[string][]string{"CN": {"B"}}}}
+	if _, err := EncodeBase(Base{Sidecars: two}, 0); err == nil {
+		t.Error("two sidecars for one attendee encoded")
+	}
 	if _, err := EncodeBase(Base{Sidecars: []Sidecar{{UID: "u", Params: map[string][]string{"PARTSTAT": {"ACCEPTED"}}}}}, 0); err == nil {
 		t.Fatal("a scheduling parameter in a sidecar encoded")
 	}
