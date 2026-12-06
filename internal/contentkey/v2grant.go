@@ -30,7 +30,7 @@ type Grants struct {
 // member by a tuple a roster state held on that head's line (the head, its ancestors or its
 // descendants, never a competing branch), standing where that tuple's endings leave it in this
 // chain (a removed member keeps only what the removal's cutoffs keep).
-func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, group, rh, acct string) (string, standing, bool) {
+func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, group, rh, acct string, authChain bool) (string, standing, bool) {
 	rc := in.Rosters[group]
 	if rc == nil || len(rh) != 32 {
 		return "", void, false
@@ -45,7 +45,7 @@ func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, 
 		}
 		st := full
 		if cs, ended := rc.Endings[route]; ended {
-			st = g.standingUnder(cs, chainID, n, ps, true)
+			st = g.standingUnder(cs, chainID, n, ps, authChain)
 		}
 		if found == "" || st < best {
 			best, found = st, route
@@ -84,7 +84,7 @@ func (in Grants) holderSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte,
 		case kind == "account" && id == acct:
 			return []string{route}, full, true
 		case kind == "group":
-			if m, s, ok := in.groupSigner(g, n, chainID, ps, id, rh, acct); ok && s != void && (best == nil || s < bestSt) {
+			if m, s, ok := in.groupSigner(g, n, chainID, ps, id, rh, acct, true); ok && s != void && (best == nil || s < bestSt) {
 				best, bestSt = []string{route, m}, s
 			}
 		}
@@ -165,7 +165,7 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 				// EE6 handover: a member of the last revoked group, while no holder is current.
 				parts := fields(st.last, 3)
 				if roleRank[parts[1]] >= roleRank["editor"] {
-					if m, s, ok := in.groupSigner(g, n, chainID, ps, parts[0], parts[2], acct); ok && s != void {
+					if m, s, ok := in.groupSigner(g, n, chainID, ps, parts[0], parts[2], acct, true); ok && s != void {
 						hr, hs, hok = []string{m}, s, true
 					}
 				}

@@ -267,3 +267,28 @@ func TestV2ForkedDeviceChainEndsNobody(t *testing.T) {
 		t.Fatal("a record by a device never ended was narrowed because the device chain forked")
 	}
 }
+
+// PR review on #284, round 9 (Guide): on a key-version chain an ended group member's record
+// follows Rule 2 (kept readable, its version untrusted), judged by key-chain rules: never the
+// authorization chains' "old parent" refusal, and never accepted from a void standing.
+func TestV2EndedGroupMemberKeyRecordIsRule2(t *testing.T) {
+	alice, bob, x := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1"), newPerson(t, "x", "x1")
+	dir := directory(alice, bob, x)
+	r1 := makeRoster(t, x, "x1", rosterSpec{seq: 1, action: "add", member: alice})
+	r2 := makeRoster(t, alice, "a1", rosterSpec{seq: 2, parents: p(r1), action: "add", member: bob})
+	gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", group: "G", role: "editor", rh: r2.Hash()})
+	c1 := makeChain(t, alice, "a1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}, head: hp(gr1)})
+	c2 := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "share", holders: []*person{alice}, head: hp(gr1)})
+	// Bob is removed; the removal keeps his key-chain records at or before c2.
+	rm := makeRoster(t, alice, "a1", rosterSpec{seq: 3, parents: p(r2), action: "remove", member: bob,
+		cutoffs: []Cutoff{cutAt("calendar", "C", c2.Hash()), cutAt("group", "G", hashOf("g"))}})
+	rosters := map[string]*AuthChain{"G": VerifyRoster(tOrg, "G", dir, nil, []Record{r1, r2, rm})}
+	in := KeyChainIn{Owner: "alice", Dir: dir, Authority: grants(Grants{Calendar: "C", Owner: "alice", Dir: dir, Rosters: rosters}, gr1), Rosters: rosters}
+	// Bob rotates from c1, a parent strictly before the named head c2.
+	rot := makeChain(t, bob, "b1", chainSpec{seq: 2, version: 2, parents: p(c1), reason: "rotate", key: 2, holders: []*person{alice}, head: hp(gr1)})
+	kc := calChain(in, c1, c2, rot)
+	accepted(t, kc.Refused, c1, c2, rot)
+	if !kc.Untrusted[2] || kc.Untrusted[1] {
+		t.Fatalf("untrusted %v: bob's version must be untrusted, alice's not", kc.Untrusted)
+	}
+}

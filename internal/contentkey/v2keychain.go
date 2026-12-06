@@ -253,7 +253,12 @@ func (in KeyChainIn) signer(g *graph, n *cnode, ps [][32]byte, st kState, chainI
 	if err != nil {
 		return void, err
 	}
-	return max(dst, rst), nil
+	// Key-chain standings come from key-chain rules (an ended authority's record is kept under
+	// Rule 2, never refused for an old parent), so void can't reach here; never accept one.
+	if s := max(dst, rst); s != void {
+		return s, nil
+	}
+	return void, ErrEnded
 }
 
 // authority judges acct's role at the named head.
@@ -298,7 +303,7 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, cha
 		case kind == "account" && id == acct:
 			best, found = min(best, gst), true
 		case kind == "group":
-			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, id, rh, acct); ok {
+			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, id, rh, acct, false); ok {
 				best, found = min(best, max(gst, s)), true
 			}
 		}
@@ -310,7 +315,7 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, cha
 		// EE6: with no holder left, a manager or editor member of the last revoked group.
 		last := fields(in.Authority.states[st.named].last, 3)
 		if roleRank[last[1]] >= roleRank["editor"] {
-			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, last[0], last[2], acct); ok && s != void {
+			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, last[0], last[2], acct, false); ok && s != void {
 				return s, nil
 			}
 		}
