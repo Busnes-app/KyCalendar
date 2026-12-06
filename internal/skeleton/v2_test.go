@@ -693,6 +693,22 @@ func TestV2ZonesAndContentComponents(t *testing.T) {
 			t.Errorf("merged lacks %s:\n%s", want, m.ICal)
 		}
 	}
+	// The Guide, round 16 (#285): a content-only component keeps each trust entry through a
+	// merge and a fold, not only its component entry.
+	_, folded, _, err := FoldV2(sk, []LayerV2{base(1, b)}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := DecodeBase(folded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jk := string(bindB([]byte("VJOURNAL"), []byte("j1"), nil))
+	for _, it := range []Item{{jk, "component", ""}, {jk, "property", "SUMMARY"}, {jk, "property", "ORGANIZER"}} {
+		if m.Trust[it] != Holder || fb.Trust[it] != Holder {
+			t.Errorf("%v: merged trust %q, folded trust %q", it, m.Trust[it], fb.Trust[it])
+		}
+	}
 	if bytes.Count(m.ICal, []byte("TZNAME:CET\r")) != 1 || bytes.Count(m.ICal, []byte("TZNAME:PMT\r")) != 1 {
 		t.Fatalf("a zone rule took another rule's content:\n%s", m.ICal)
 	}

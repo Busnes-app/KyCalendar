@@ -143,6 +143,21 @@ func markAll(c *ical.Component, src Source, t TrustMap) {
 	}
 }
 
+// copyAllTrust copies every trust entry markAll would make for the top-level component c, from
+// src to dst: a component the merge takes whole keeps each of its entries.
+func copyAllTrust(dst, src TrustMap, c *ical.Component) {
+	k := CompKey(c)
+	copyTrust(dst, src, Item{k, "component", ""})
+	for name := range c.Props {
+		if !isReadableV2(c.Name, name) {
+			copyTrust(dst, src, Item{k, "property", name})
+		}
+	}
+	for i := range alarmsOf(c) {
+		copyTrust(dst, src, Item{k, "alarm", strconv.Itoa(i)})
+	}
+}
+
 func isReadableV2(comp, name string) bool { return readableV2[comp][name] }
 
 func alarmsOf(c *ical.Component) []*ical.Component {
@@ -271,7 +286,7 @@ func MergeV2(skeleton []byte, layers []LayerV2, explains Explains) (Merged, erro
 	for _, c := range content.Children {
 		if !skeletonComp(ical.CompCalendar, c.Name) {
 			top.Children = append(top.Children, c) // content entirely: a VJOURNAL and the like
-			copyTrust(m.Trust, trust, Item{CompKey(c), "component", ""})
+			copyAllTrust(m.Trust, trust, c)
 		}
 	}
 	for k, s := range cars {
