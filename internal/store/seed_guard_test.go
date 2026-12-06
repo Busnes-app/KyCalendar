@@ -16,6 +16,7 @@ const storeImport = "github.com/Busnes-app/kycalendar/internal/store"
 // store.Seed issues app passwords with no session check. It is for fixtures only: production
 // code must never reach it, or the issuance serialization means nothing.
 func TestSeedGrantorIsTestOnly(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

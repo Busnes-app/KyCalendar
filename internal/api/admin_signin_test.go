@@ -77,6 +77,7 @@ func setting(t *testing.T, st store.Store, key string) string {
 }
 
 func TestSignInSaveSealsTheSecretAndSwapsLive(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	a, b := tlsIdP(t), tlsIdP(t)
@@ -186,6 +187,7 @@ func TestSignInSaveSealsTheSecretAndSwapsLive(t *testing.T) {
 }
 
 func TestSignInProviderChangeNeedsConfirmationAndDisables(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
@@ -256,6 +258,7 @@ func (failBind) BindSignIn(context.Context, store.Actor, store.SignInBinding, ma
 // A save whose transaction fails changes nothing and leaves sign-in closed, never the old
 // provider live; a retry finishes it.
 func TestSignInFailedSaveClosesSignIn(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
@@ -308,6 +311,7 @@ func (u revokeOnBind) BindSignIn(ctx context.Context, a store.Actor, b store.Sig
 }
 
 func TestSignInSaveRechecksTheActor(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
@@ -330,6 +334,7 @@ func TestSignInSaveRechecksTheActor(t *testing.T) {
 }
 
 func TestSignInRejectsInvalidValues(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	a := tlsIdP(t)
@@ -363,6 +368,7 @@ func TestSignInRejectsInvalidValues(t *testing.T) {
 }
 
 func TestSignInEnvironmentLocksFields(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	a := tlsIdP(t)
@@ -421,6 +427,7 @@ func TestSignInSaveNeedsStepUp(t *testing.T) {
 
 // The test route uses the production policy here: httptest listens on loopback, so it is refused.
 func TestSignInTestRouteRefusesAndSavesNothing(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	a := tlsIdP(t)
@@ -454,6 +461,7 @@ func TestSignInTestRouteRefusesAndSavesNothing(t *testing.T) {
 // P42: an environment secret without the environment issuer is ignored, so it can never reach
 // an issuer an admin typed in: the save needs its own secret and the token request carries it.
 func TestSignInEnvSecretNeverReachesAnAdminIssuer(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"oidc", "kyidentity"} {
 		t.Run(kind, func(t *testing.T) {
 			srv, st, cfg := setupTestServer(t)
@@ -524,6 +532,7 @@ func TestSignInEnvSecretNeverReachesAnAdminIssuer(t *testing.T) {
 // Issuers compare exactly: an IdP that moves its issuer to a trailing-slash form is another
 // registration (a new secret) and a provider change (its accounts are disabled).
 func TestSignInTrailingSlashIsAnotherIssuer(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
@@ -564,6 +573,7 @@ func TestSignInTrailingSlashIsAnotherIssuer(t *testing.T) {
 
 // The public settings carry the brand-line switch before sign-in, off unless configured.
 func TestPublicSettingsReportOperatedByBusnes(t *testing.T) {
+	t.Parallel()
 	srv, _, cfg := setupTestServer(t)
 	if w := call(t, srv, "GET", "/api/settings", "", nil); !bytes.Contains(w.Body.Bytes(), []byte(`"operated_by_busnes":false`)) {
 		t.Fatalf("default: %s", w.Body.String())

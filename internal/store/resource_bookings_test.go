@@ -15,7 +15,7 @@ import (
 
 func TestRoomNeutralReplyBetweenYearlyWindows(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(ctx, testdb.Config(t))
+	st, err := Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,6 +49,7 @@ func trusting(ts *httptest.Server, policy sso.AddrPolicy) *http.Client {
 func allowAll(netip.Addr) error { return nil }
 
 func TestDiscoverAcceptsAnExactHTTPSIssuer(t *testing.T) {
+	t.Parallel()
 	ts := tlsIssuer(t, goodDoc)
 	p, err := sso.Discover(context.Background(), trusting(ts, allowAll), ts.URL)
 	if err != nil {
@@ -60,6 +61,7 @@ func TestDiscoverAcceptsAnExactHTTPSIssuer(t *testing.T) {
 }
 
 func TestDiscoverRefusals(t *testing.T) {
+	t.Parallel()
 	good := tlsIssuer(t, goodDoc)
 	wrongIssuer := tlsIssuer(t, func(string) map[string]any { return goodDoc("https://other.example") })
 	noS256 := tlsIssuer(t, func(issuer string) map[string]any {
@@ -109,6 +111,7 @@ func TestDiscoverRefusals(t *testing.T) {
 // A name and a mapped address that reach loopback are refused at the dial, after DNS: the
 // server never sees a request.
 func TestDiscoverRefusesLoopbackAfterResolution(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
 	t.Cleanup(ts.Close)
@@ -127,6 +130,7 @@ func TestDiscoverRefusesLoopbackAfterResolution(t *testing.T) {
 
 // A discovery document may name endpoints elsewhere; the client refuses any that is not https.
 func TestGuardedClientRefusesPlainHTTP(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(plain.Close)
 	if _, err := sso.NewGuardedClient(allowAll, nil).Get(plain.URL); err == nil {
@@ -135,6 +139,7 @@ func TestGuardedClientRefusesPlainHTTP(t *testing.T) {
 }
 
 func TestRefuseLocal(t *testing.T) {
+	t.Parallel()
 	for addr, refused := range map[string]bool{
 		"127.0.0.1": true, "::1": true, "169.254.169.254": true, "fe80::1": true, "::ffff:127.0.0.1": true, "::ffff:169.254.169.254": true,
 		"0.0.0.0": true, "224.0.0.1": true, "fd00:ec2::254": true, "100.100.100.200": true,

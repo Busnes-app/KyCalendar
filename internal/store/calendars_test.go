@@ -15,7 +15,7 @@ import (
 
 func calStore(t *testing.T) (store.CalendarStore, *store.Calendar) {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	st, err := store.Open(context.Background(), testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +34,7 @@ func obj(cal, name, uid, data string, first int64, last *int64) *store.CalendarO
 func i64(v int64) *int64 { return &v }
 
 func TestCreateCalendarSlugUnique(t *testing.T) {
+	t.Parallel()
 	cs, _ := calStore(t)
 	dup := &store.Calendar{ID: "cal_2", OwnerKind: "user", OwnerID: "usr_a", Slug: "default", Name: "x"}
 	if err := cs.CreateCalendar(context.Background(), dup, 0); !errors.Is(err, store.ErrAlreadyExists) {
@@ -42,6 +43,7 @@ func TestCreateCalendarSlugUnique(t *testing.T) {
 }
 
 func TestPutObjectSeqAndChanges(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	o := obj(c.ID, "a.ics", "u1", "v1", 100, i64(200))
@@ -71,6 +73,7 @@ func TestPutObjectSeqAndChanges(t *testing.T) {
 }
 
 func TestPutObjectPreconditions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	o := obj(c.ID, "a.ics", "u1", "v1", 100, i64(200))
@@ -100,6 +103,7 @@ func TestPutObjectPreconditions(t *testing.T) {
 }
 
 func TestListObjectsInRange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	cs.PutObject(ctx, obj(c.ID, "past.ics", "p", "x", 10, i64(20)), "", false, store.OwnerLimits{})
@@ -121,6 +125,7 @@ func TestListObjectsInRange(t *testing.T) {
 
 // A range query reads one component type: a task never answers an event query, nor the reverse.
 func TestListObjectsInRangeByComponent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	task := obj(c.ID, "task.ics", "t", "x", 100, nil)
@@ -144,6 +149,7 @@ func TestListObjectsInRangeByComponent(t *testing.T) {
 }
 
 func TestCalendarComponents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	if got, _ := cs.GetCalendarByID(ctx, c.ID); strings.Join(got.Components, ",") != "VEVENT" || !got.Holds("VEVENT") || got.Holds("VTODO") {
@@ -160,6 +166,7 @@ func TestCalendarComponents(t *testing.T) {
 
 // RFC 4791 §9.9: a zero-length event matches when DTSTART equals the range start.
 func TestListObjectsInRangeKeepsZeroLengthAtStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	cs.PutObject(ctx, obj(c.ID, "point.ics", "p", "x", 150, i64(150)), "", false, store.OwnerLimits{})
@@ -170,6 +177,7 @@ func TestListObjectsInRangeKeepsZeroLengthAtStart(t *testing.T) {
 }
 
 func TestChangesSinceExpired(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	cs.PutObject(ctx, obj(c.ID, "a.ics", "u1", "v1", 1, i64(2)), "", false, store.OwnerLimits{})
@@ -186,8 +194,9 @@ func TestChangesSinceExpired(t *testing.T) {
 }
 
 func TestSyncEpochStable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,8 +230,9 @@ func TestChangesSincePartialPrune(t *testing.T) {
 }
 
 func TestConcurrentPuts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,6 +301,7 @@ func TestConcurrentPuts(t *testing.T) {
 
 // The byte quota counts bytes, not characters, on both backends.
 func TestPutObjectByteQuotaCountsBytes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	lim := store.OwnerLimits{MaxBytes: 9}
@@ -306,6 +317,7 @@ func TestPutObjectByteQuotaCountsBytes(t *testing.T) {
 }
 
 func TestPutObjectOwnerLimits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	lim := store.OwnerLimits{MaxObjects: 2, MaxBytes: 10}
@@ -373,8 +385,9 @@ func tally(t *testing.T, errs []error) (ok, quota int) {
 
 // Quotas span calendars, so a per-calendar row lock alone would let concurrent writers overshoot.
 func TestConcurrentQuota(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +398,8 @@ func TestConcurrentQuota(t *testing.T) {
 // A Postgres default of REPEATABLE READ would freeze the snapshot before the owner lock;
 // quota transactions pin READ COMMITTED so the counts after the lock stay current.
 func TestConcurrentQuotaRepeatableReadDefault(t *testing.T) {
-	cfg := testdb.Config(t)
+	t.Parallel()
+	cfg := testdb.Seeded(t)
 	if cfg.Driver != "postgres" {
 		t.Skip("postgres only")
 	}
@@ -441,6 +455,7 @@ func concurrentQuota(t *testing.T, st store.Store) {
 }
 
 func TestIfMatchWildcard(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	if _, err := cs.PutObject(ctx, obj(c.ID, "a.ics", "u1", "v1", 1, i64(2)), "*", false, store.OwnerLimits{}); !errors.Is(err, store.ErrPreconditionFailed) {
@@ -457,6 +472,7 @@ func TestIfMatchWildcard(t *testing.T) {
 
 // The instance cap spans owners: it keeps the SQLite snapshot under the backup capsule's file cap.
 func TestPutObjectInstanceByteCap(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	other := &store.Calendar{ID: "cal_b", OwnerKind: "user", OwnerID: "usr_b", Slug: "default", Name: "B"}
@@ -479,6 +495,7 @@ func TestPutObjectInstanceByteCap(t *testing.T) {
 }
 
 func TestGetObjectByUID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cs, c := calStore(t)
 	if _, err := cs.PutObject(ctx, obj(c.ID, "file-name.ics", "the-uid", "x", 0, nil), "", false, store.OwnerLimits{}); err != nil {

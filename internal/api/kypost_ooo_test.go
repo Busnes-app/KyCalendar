@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -32,14 +31,11 @@ type oooWorld struct {
 
 func newOOOWorld(t *testing.T) *oooWorld {
 	t.Helper()
-	t.Setenv("KYCALENDAR_SCHEDULING", "true")
-	t.Setenv("KYCALENDAR_KYPOST_URL", "https://kypost.example")
-	secretFile := filepath.Join(t.TempDir(), "kypost.secret")
-	if err := os.WriteFile(secretFile, append(kypostSecret, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KYCALENDAR_KYPOST_SECRET_FILE", secretFile)
-	srv, st, _ := setupTestServer(t)
+	srv, st, _ := setupTestServerWith(t, func(c *config.Config) {
+		c.Calendar.Scheduling = config.SchedulingOn
+		c.Calendar.KyPostURL = "https://kypost.example"
+		c.Calendar.KyPostSecret = kypostSecret
+	})
 	fake := &fakeKyPost{}
 	kp := httptest.NewTLSServer(fake)
 	t.Cleanup(kp.Close)
@@ -79,6 +75,7 @@ func (w *oooWorld) event(t *testing.T) *ical.Calendar {
 // KyPost's period becomes one busy, out-of-office event; new dates move it, an older revision
 // is ignored, and turning it off removes it.
 func TestKyPostOutOfOfficeEvent(t *testing.T) {
+	t.Parallel()
 	w := newOOOWorld(t)
 	period := kypost.OutOfOfficeRequest{Revision: 1, Away: true, Start: "2026-12-01T05:00:00Z", End: "2026-12-05T05:00:00Z", AllDay: true, TimeZone: "America/New_York"}
 	if r := w.set(t, period); r.Code != 200 || !strings.Contains(r.Body.String(), "applied") {
@@ -120,6 +117,7 @@ func TestKyPostOutOfOfficeEvent(t *testing.T) {
 // While the period runs, a new invitation from outside is answered TENTATIVE with the remote
 // text, and one from a KyCalendar user with the local text. Nothing is ever declined.
 func TestKyPostOutOfOfficeAnswersTentative(t *testing.T) {
+	t.Parallel()
 	w := newOOOWorld(t)
 	now := time.Now().UTC()
 	on := kypost.OutOfOfficeRequest{Revision: 1, Away: true, Start: now.Add(-time.Hour).Format(time.RFC3339), End: now.Add(48 * time.Hour).Format(time.RFC3339),
@@ -173,6 +171,7 @@ func TestKyPostOutOfOfficeAnswersTentative(t *testing.T) {
 }
 
 func TestKyPostOutOfOfficeRefusals(t *testing.T) {
+	t.Parallel()
 	w := newOOOWorld(t)
 	ok := kypost.OutOfOfficeRequest{User: kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}, Revision: 1, Away: true, Start: "2026-12-01T00:00:00Z", End: "2026-12-02T00:00:00Z"}
 	// Wrong event type, a bad signature, a replay.
@@ -239,6 +238,7 @@ func TestKyPostOutOfOfficeRefusals(t *testing.T) {
 
 // Without a linked KyPost the route does not exist.
 func TestKyPostOutOfOfficeUnpaired(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := setupTestServer(t)
 	in := kypost.OutOfOfficeRequest{User: kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}, Revision: 1}
 	if r := signedPost(t, srv, oooPath, kypost.EventOOO, "unpaired-1", in); r.Code != 404 {
@@ -249,6 +249,7 @@ func TestKyPostOutOfOfficeUnpaired(t *testing.T) {
 // An object carrying the out-of-office UID in a calendar shared to bob is never adopted: the
 // period goes to bob's own calendar and the shared object stays as it was.
 func TestKyPostOutOfOfficeIgnoresSharedCalendars(t *testing.T) {
+	t.Parallel()
 	w := newOOOWorld(t)
 	ctx := context.Background()
 	team := groupCalendar(t, w.st, "Team")

@@ -15,6 +15,7 @@ import (
 // space, bidi overrides) and line or paragraph separators render as nothing or reorder text,
 // so two names that look identical could differ. The limit is 255 bytes and the message says so.
 func TestAdminNamesRefuseInvisibleCharacters(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
 	_ = loginAs(t, srv, st, "alice", "user")
@@ -57,6 +58,7 @@ func TestAdminNamesRefuseInvisibleCharacters(t *testing.T) {
 // A name stored before the invisible-character rule never blocks an unrelated edit: an unchanged
 // name is not revalidated, while a new one still is.
 func TestStoredInvisibleNamesDoNotBlockOtherEdits(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")

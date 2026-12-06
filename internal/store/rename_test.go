@@ -79,7 +79,7 @@ func TestConcurrentCaseTwinCreatesKeepOne(t *testing.T) {
 // A create waits on "user-names" while another create holds it, then sees that create's row:
 // the raw transaction stands in for a CreateUser("ann") caught between its check and commit.
 func TestCaseTwinCreateWaitsForTheNameLock(t *testing.T) {
-	cfg := testdb.Config(t)
+	cfg := testdb.Seeded(t)
 	if cfg.Driver != "postgres" {
 		t.Skip("postgres only: SQLite's single connection serialises the two")
 	}

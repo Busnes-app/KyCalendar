@@ -14,6 +14,7 @@ import (
 )
 
 func TestCancellationGrowthBoundsDateFormsAndOverlaps(t *testing.T) {
+	t.Parallel()
 	for _, form := range []struct{ name, params, suffix string }{
 		{"UTC", "", "T090000Z"},
 		{"floating", "", "T090000"},
@@ -113,6 +114,7 @@ func TestCancellationGrowthBoundsDateFormsAndOverlaps(t *testing.T) {
 }
 
 func TestCancellationGrowthBoundsConvertedYearAndRepeatedIdentities(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, zone, start, key, generated string }{
 		{"year_10000", "Etc/GMT-14", "99991231T000000", "99991231T120000Z", "100000101T020000"},
 		{"year_minus_one", "Etc/GMT+12", "00000101T000000", "00000101T000000Z", "-00011231T120000"},

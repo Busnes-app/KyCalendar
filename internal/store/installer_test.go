@@ -11,6 +11,7 @@ func calendarBundle() applysetup.Common {
 	return applysetup.Common{Schema: applysetup.Schema, Service: "kycalendar", SetupID: "12345678-1234-1234-1234-123456789abc", SSO: &applysetup.SSO{IssuerURL: "https://identity.example", ClientID: "message", ClientSecretFile: "/data/installer/client.secret", DirectorySecretFile: "/data/installer/directory.secret", RedirectURI: "https://message.example/api/sso/kysignon/callback"}, Admins: []applysetup.Identity{{Issuer: "https://identity.example", Subject: "owner", Username: "owner-admin"}}, Everyday: []applysetup.Identity{{Issuer: "https://identity.example", Subject: "daily", Username: "everyday"}}}
 }
 func TestInstallerAtomicOwnershipAndDirectoryFence(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	b := calendarBundle()
@@ -66,6 +67,7 @@ func TestInstallerAtomicOwnershipAndDirectoryFence(t *testing.T) {
 	}
 }
 func TestInstallerForeignCollisionRollsBack(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	b := calendarBundle()
@@ -88,6 +90,7 @@ func TestInstallerForeignCollisionRollsBack(t *testing.T) {
 }
 
 func TestInstallerNativeSettingsAndBindingStayOwned(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	ctx := context.Background()
 	b := calendarBundle()

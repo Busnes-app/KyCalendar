@@ -11,6 +11,7 @@ import (
 // CalDAV request XML is bounded before the fork decodes it: size, nesting, element count and
 // the distinct resources one multiget names (H8).
 func TestCalDAVRequestXMLLimits(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	token := davUser(t, st, "alice", "user")
 	send := func(method, path, body string) int {

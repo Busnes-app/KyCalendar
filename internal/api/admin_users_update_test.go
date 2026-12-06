@@ -10,6 +10,7 @@ import (
 )
 
 func TestAdminUpdateUser(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")

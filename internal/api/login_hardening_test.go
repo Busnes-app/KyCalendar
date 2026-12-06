@@ -52,6 +52,7 @@ func solvePoW(t *testing.T, srv *api.Server) string {
 }
 
 func TestPoWSolutionIsSingleUse(t *testing.T) {
+	t.Parallel()
 	srv, _, cfg := setupTestServer(t)
 	cfg.Captcha.Provider = "pow"
 	token := solvePoW(t, srv)
@@ -65,6 +66,7 @@ func TestPoWSolutionIsSingleUse(t *testing.T) {
 
 // A challenge signed with the bare session secret must not verify: PoW signs under its own key.
 func TestPoWRefusesTheSessionSecretAsKey(t *testing.T) {
+	t.Parallel()
 	srv, _, cfg := setupTestServer(t)
 	cfg.Captcha.Provider = "pow"
 	salt, n, maxN := "00112233445566778899aabbccddeeff", 1, 1
@@ -80,6 +82,7 @@ func TestPoWRefusesTheSessionSecretAsKey(t *testing.T) {
 
 // Unknown, wrong password, disabled and password-less accounts all answer the same 401.
 func TestLoginFailuresLookAlike(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	const pass = "SuperSecretPass123!"

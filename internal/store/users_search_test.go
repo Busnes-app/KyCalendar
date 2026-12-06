@@ -10,6 +10,7 @@ import (
 )
 
 func TestListUsersSearchMatchesSubstringsLiterally(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	for _, u := range []*store.User{
@@ -61,6 +62,7 @@ var unbound = store.SCIMScope{Providers: []string{"kysignon", "scim"}}
 // combined with any filter, in SCIMUserIDs and in the scoped writes: never a local account, an
 // OIDC login or another binding's row. A scope with no provider reaches nothing.
 func TestSCIMScopeListsIDsAndWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	bound := "kyidentity https://a.example"
@@ -122,6 +124,7 @@ func TestSCIMScopeListsIDsAndWrites(t *testing.T) {
 
 // A SCIM group write is all or nothing and keeps memberships outside the scope.
 func TestSCIMGroupWritesAreOneTransaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	for _, u := range []*store.User{

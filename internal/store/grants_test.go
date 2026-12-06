@@ -14,7 +14,7 @@ import (
 func grantWorld(t *testing.T) store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Config(t))
+	st, err := store.Open(ctx, testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +46,7 @@ func grantWorld(t *testing.T) store.Store {
 }
 
 func TestSetGrantUpsertsAndLists(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := grantWorld(t)
 	cs := st.Calendars()
@@ -61,6 +62,7 @@ func TestSetGrantUpsertsAndLists(t *testing.T) {
 }
 
 func TestSetGrantRefusesPersonalOrMissing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := grantWorld(t)
 	for name, g := range map[string]store.CalendarGrant{
@@ -75,6 +77,7 @@ func TestSetGrantRefusesPersonalOrMissing(t *testing.T) {
 }
 
 func TestUserGrantsFollowMembership(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := grantWorld(t)
 	cs := st.Calendars()
@@ -92,6 +95,7 @@ func TestUserGrantsFollowMembership(t *testing.T) {
 }
 
 func TestDeleteGroupRemovesGrantsKeepsCalendar(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := grantWorld(t)
 	cs := st.Calendars()
@@ -108,6 +112,7 @@ func TestDeleteGroupRemovesGrantsKeepsCalendar(t *testing.T) {
 }
 
 func TestDeleteCalendarCascades(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := grantWorld(t)
 	cs := st.Calendars()
@@ -130,6 +135,7 @@ func TestDeleteCalendarCascades(t *testing.T) {
 }
 
 func TestDeleteGrantIsIdempotent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := grantWorld(t)
 	cs := st.Calendars()
@@ -141,6 +147,7 @@ func TestDeleteGrantIsIdempotent(t *testing.T) {
 }
 
 func TestListCalendarsByKind(t *testing.T) {
+	t.Parallel()
 	st := grantWorld(t)
 	cs := st.Calendars()
 	got, err := cs.ListCalendarsByKind(context.Background(), "group")

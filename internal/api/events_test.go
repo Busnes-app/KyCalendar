@@ -42,6 +42,7 @@ type eventJSON struct {
 }
 
 func TestCalendarsAndEventsForAReader(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "rita", "user")
 	group := groupCalendar(t, st, "Team")
@@ -72,6 +73,7 @@ func TestCalendarsAndEventsForAReader(t *testing.T) {
 }
 
 func TestEventsValidation(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "vic", "user")
 	for _, q := range []string{
@@ -93,6 +95,7 @@ func TestEventsValidation(t *testing.T) {
 }
 
 func TestEventsInstanceCap(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "hal", "user")
 	group := groupCalendar(t, st, "Busy")
@@ -126,6 +129,7 @@ func TestEventsTimeBudget(t *testing.T) {
 }
 
 func TestEventsDuplicateCalendarIDs(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "dee", "user")
 	group := groupCalendar(t, st, "Dup")
@@ -148,6 +152,7 @@ func TestEventsTimeBudgetCoversEmptyCalendars(t *testing.T) {
 }
 
 func TestEventsHideUnreadableCalendars(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	owner := loginAs(t, srv, st, "olga", "user")
 	group := groupCalendar(t, st, "Private")
@@ -198,6 +203,7 @@ func eventsIn(t *testing.T, srv *api.Server, cookie *http.Cookie, calID string) 
 }
 
 func TestEventLifecycleOnAGroupCalendar(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "eda", "user")
 	group := groupCalendar(t, st, "Team")
@@ -247,6 +253,7 @@ func TestEventLifecycleOnAGroupCalendar(t *testing.T) {
 }
 
 func TestEventPutStaleETagIs412(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "sam", "user")
 	group := groupCalendar(t, st, "Team")
@@ -270,6 +277,7 @@ func TestEventPutStaleETagIs412(t *testing.T) {
 }
 
 func TestEventWriteRolesAndValidation(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	group := groupCalendar(t, st, "Team")
 	reader := loginAs(t, srv, st, "ray", "user")
@@ -300,6 +308,7 @@ func TestEventWriteRolesAndValidation(t *testing.T) {
 }
 
 func TestEventIfMatchMustBeOneStrongETag(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "ifm", "user")
 	group := groupCalendar(t, st, "Team")
@@ -330,6 +339,7 @@ func TestEventIfMatchMustBeOneStrongETag(t *testing.T) {
 }
 
 func TestEventWriteRefusesAnOverlargeObject(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "big", "user")
 	group := groupCalendar(t, st, "Team")
@@ -350,6 +360,7 @@ func TestEventWriteRefusesAnOverlargeObject(t *testing.T) {
 }
 
 func TestEventTextAndDateLimits(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "lim", "user")
 	group := groupCalendar(t, st, "Team")
@@ -373,6 +384,7 @@ func TestEventTextAndDateLimits(t *testing.T) {
 }
 
 func TestEventEditErrorsAndOwnerFlow(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "own", "user")
 	mine := personalCalendar(t, st, "usr_own")
@@ -426,6 +438,7 @@ func TestEventEditErrorsAndOwnerFlow(t *testing.T) {
 
 // Authorization comes before body parsing: a non-member learns nothing from a malformed body.
 func TestEventPutAuthorizesBeforeDecoding(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	group := groupCalendar(t, st, "Team")
 	putObject(t, st, group, "weekly.ics", "weekly", recurringICS, 1791183600)
@@ -436,6 +449,7 @@ func TestEventPutAuthorizesBeforeDecoding(t *testing.T) {
 }
 
 func TestEventsCarrySeriesTimes(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	cookie := loginAs(t, srv, st, "sia", "user")
 	group := groupCalendar(t, st, "Team")

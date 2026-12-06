@@ -22,6 +22,7 @@ var unbound = store.SCIMScope{Providers: sso.AccountProviders(sso.KindKyIdentity
 // binding. An OIDC account and one of an earlier binding are another directory's: invisible and
 // untouchable by every verb, and never a SCIM group member.
 func TestSCIMNeverReachesAnotherBinding(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	bound := "kyidentity https://a.example"
@@ -102,6 +103,7 @@ func TestSCIMNeverReachesAnotherBinding(t *testing.T) {
 // it as invalidValue on every write and the account keeps its status, so a failed deprovisioning
 // is an error the IdP sees, never a silent no-op.
 func TestSCIMActiveMustBeABoolean(t *testing.T) {
+	t.Parallel()
 	h, st, token := scimWithStore(t)
 	ctx := context.Background()
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_e", Username: "e", Role: "user", Status: "active", SSOProvider: "scim"}); err != nil {

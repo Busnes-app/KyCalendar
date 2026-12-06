@@ -17,6 +17,7 @@ import (
 )
 
 func TestChecksFailsOnAScratchDirMissingTheDatabase(t *testing.T) {
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	payload, err := backup.Collect(context.Background(), cfg, nil, "1.0.0")
 	if err != nil {
@@ -102,6 +103,7 @@ func TestChecksPassesOnACompleteScratchDir(t *testing.T) {
 }
 
 func TestDrillRootIsUnderTheDataDir(t *testing.T) {
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	root := backup.DrillRoot(cfg)
 	rel, err := filepath.Rel(cfg.Database.DataDir, root)
@@ -119,8 +121,7 @@ func manifestFor(payload recoveryclient.Payload) capsule.Manifest {
 }
 
 func TestDrillChecksDecodedManifest(t *testing.T) {
-	t.Setenv("KY_PORT", "8080")
-	t.Setenv("KY_DB_DRIVER", "sqlite")
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	payload, err := backup.Collect(context.Background(), cfg, nil, "1.0.0")
 	if err != nil {
@@ -174,8 +175,7 @@ func TestDrillChecksDecodedManifest(t *testing.T) {
 }
 
 func TestDrillRejectsMalformedRecipes(t *testing.T) {
-	t.Setenv("KY_PORT", "8080")
-	t.Setenv("KY_DB_DRIVER", "sqlite")
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	original, err := backup.Collect(context.Background(), cfg, nil, "test")
 	if err != nil {
@@ -288,8 +288,7 @@ func TestDrillRejectsDamagedPayload(t *testing.T) {
 }
 
 func TestChecksSQLiteFilenameIsNotADSN(t *testing.T) {
-	t.Setenv("KY_PORT", "8080")
-	t.Setenv("KY_DB_DRIVER", "sqlite")
+	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	payload, err := backup.Collect(context.Background(), cfg, nil, "test")
 	if err != nil {
@@ -332,8 +331,6 @@ func seedCalendars(t *testing.T, dsn string, objects map[string]map[string]strin
 
 func calendarCheckResults(t *testing.T, objects map[string]map[string]string, mutate func(map[string]any)) map[string]recoveryclient.Check {
 	t.Helper()
-	t.Setenv("KY_PORT", "8080")
-	t.Setenv("KY_DB_DRIVER", "sqlite")
 	cfg, _ := payloadConfig(t)
 	seedCalendars(t, cfg.Database.DSN, objects)
 	payload, err := backup.Collect(context.Background(), cfg, nil, "test")
@@ -369,6 +366,7 @@ func twoCalendars() map[string]map[string]string {
 }
 
 func TestDrillCalendarCountsAndObjectsPass(t *testing.T) {
+	t.Parallel()
 	got := calendarCheckResults(t, twoCalendars(), nil)
 	for _, name := range []string{"Calendar Counts", "Calendar Objects"} {
 		if !got[name].Passed {
@@ -381,6 +379,7 @@ func TestDrillCalendarCountsAndObjectsPass(t *testing.T) {
 }
 
 func TestDrillCalendarCountMismatchNamesBothNumbers(t *testing.T) {
+	t.Parallel()
 	got := calendarCheckResults(t, twoCalendars(), func(r map[string]any) { r["object_count"] = int64(4) })
 	c := got["Calendar Counts"]
 	if c.Passed || !strings.Contains(c.Message, "3") || !strings.Contains(c.Message, "4") {
@@ -389,6 +388,7 @@ func TestDrillCalendarCountMismatchNamesBothNumbers(t *testing.T) {
 }
 
 func TestDrillCalendarRecipeCountsAreStrict(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"calendar_count", "object_count"} {
 		for name, v := range map[string]any{"missing": nil, "negative": int64(-1), "fractional": 1.5, "string": "2"} {
 			t.Run(key+" "+name, func(t *testing.T) {
@@ -409,6 +409,7 @@ func TestDrillCalendarRecipeCountsAreStrict(t *testing.T) {
 }
 
 func TestDrillCalendarAcceptsJSONNumbers(t *testing.T) {
+	t.Parallel()
 	got := calendarCheckResults(t, twoCalendars(), func(r map[string]any) {
 		r["calendar_count"] = float64(2)
 		r["object_count"] = float64(3)
@@ -419,6 +420,7 @@ func TestDrillCalendarAcceptsJSONNumbers(t *testing.T) {
 }
 
 func TestDrillBrokenObjectNamesIDsNotData(t *testing.T) {
+	t.Parallel()
 	objs := twoCalendars()
 	objs["cal-b"]["b1.ics"] = "BEGIN:VCALENDAR\r\nBROKEN secret-body"
 	c := calendarCheckResults(t, objs, nil)["Calendar Objects"]
@@ -431,6 +433,7 @@ func TestDrillBrokenObjectNamesIDsNotData(t *testing.T) {
 }
 
 func TestDrillEmptyCalendarDatabasePasses(t *testing.T) {
+	t.Parallel()
 	got := calendarCheckResults(t, nil, nil)
 	if !got["Calendar Counts"].Passed || !got["Calendar Objects"].Passed || got["Calendar Objects"].Message != "No objects to parse" {
 		t.Fatalf("%+v", got)

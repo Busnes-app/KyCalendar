@@ -14,6 +14,7 @@ import (
 // before it may share user, task and second (a repeating task completed twice in a second);
 // the upgrade keeps both instead of failing (security review, PR 163).
 func TestMigration33KeepsSameSecondCompletions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	st, err := store.Open(ctx, cfg)

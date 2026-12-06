@@ -14,6 +14,7 @@ import (
 // The SCIM screen learns whether SCIM is on, where the IdP connects and which accounts SCIM
 // manages; never the bearer token.
 func TestAdminSCIMStatusNeverShowsTheToken(t *testing.T) {
+	t.Parallel()
 	srv, st, cfg := setupTestServer(t)
 	ctx := context.Background()
 	bound := "kyidentity https://a.example"

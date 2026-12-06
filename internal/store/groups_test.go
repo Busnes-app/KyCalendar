@@ -8,6 +8,7 @@ import (
 )
 
 func TestGroupSourceIsStoredAndFiltered(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newTestStore(t)
 	for _, g := range []*store.Group{

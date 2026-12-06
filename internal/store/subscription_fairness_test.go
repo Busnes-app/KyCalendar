@@ -9,6 +9,7 @@ import (
 )
 
 func TestHostedDueSubscriptionsRotateThroughOrgs(t *testing.T) {
+	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		now := time.Now().UTC().Truncate(time.Second)

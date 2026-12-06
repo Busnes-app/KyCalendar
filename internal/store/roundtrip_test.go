@@ -119,6 +119,8 @@ func pgTarget(t testing.TB) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	admin.SetMaxOpenConns(1)
+	admin.SetMaxIdleConns(0)
 	schema := "rt_" + strings.ReplaceAll(time.Now().Format("150405.000000000"), ".", "")
 	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
 		t.Fatal(err)

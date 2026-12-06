@@ -14,6 +14,7 @@ import (
 )
 
 func TestCalDAVAnsweredGroupRewritePaysSecondWriter(t *testing.T) {
+	t.Parallel()
 	const cap = 12000
 	w, db := cancellationWorld(t, cap, 50000)
 	ctx := context.Background()
