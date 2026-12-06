@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 )
@@ -14,37 +15,40 @@ import (
 var ErrWrap = errors.New("contentkey: wrap isn't vouched for by its signed record")
 
 // VerifyWrap checks a calendar or group key wrap against its signed wrap record. The record
-// names the wrap's ciphertext hash, the version and the key chain, and an accepted chain record
-// of that chain binds the hash: a wrap is valid only while such a record is. Its signer is the
-// account that signed the binding record (the wrapper), with a device key that account's chain
-// added, or for a web enrollment's self-wrap its identity key; it stays valid after the
-// wrapper's revocation, so a new device that first receives it then still opens it (EE9(1)).
-func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) error {
+// names the wrap's ciphertext hash, the version, the target and the key chain, and an entry of an
+// accepted chain record of that chain binds the hash to that same version and target: a wrap is
+// valid only while such a record is, and an entry binds only a wrap of its own record's version.
+// Its signer is the account that signed the binding record (the wrapper), with a device key that
+// account's chain added, or for a web enrollment's self-wrap its identity key; it stays valid
+// after the wrapper's revocation, so a new device that first receives it then still opens it
+// (EE9(1)). It reports whether the wrap's version is Untrusted: a Rule 2 record binds only wraps
+// of its own version, which is then untrusted, so the key such a wrap opens stays readable and is
+// never one to write under.
+func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) (untrusted bool, err error) {
 	if w.Type != TypeWrap || kc == nil || !bytes.Equal(w.Field("wrap hash"), sum(ciphertext)) ||
 		string(w.Field("scope")) != kc.Scope || string(w.Field("scope ID")) != kc.ID {
-		return ErrWrap
+		return false, ErrWrap
 	}
-	if _, ok := kc.Versions[w.FieldInt("version")]; !ok {
-		return fmt.Errorf("%w: a version the chain doesn't reach", ErrWrap)
-	}
-	wrapper, bound := kc.Wraps[[32]byte(w.Field("wrap hash"))]
-	if !bound {
-		return fmt.Errorf("%w: no accepted chain record binds it", ErrWrap)
-	}
+	version := w.FieldInt("version")
 	if len(w.Sigs) != 1 {
-		return ErrSignature
+		return false, ErrSignature
 	}
 	ref := w.Sigs[0].Signer
+	want := WrapBinding{Wrapper: ref.ID, Version: version,
+		TargetKind: string(w.Field("target kind")), TargetID: string(w.Field("target ID"))}
+	if !slices.Contains(kc.Wraps[[32]byte(w.Field("wrap hash"))], want) {
+		return false, fmt.Errorf("%w: no accepted chain record binds it to this version, target and wrapper", ErrWrap)
+	}
 	a := dir[ref.ID]
-	if ref.ID != wrapper || a == nil {
-		return ErrSigner
+	if a == nil {
+		return false, ErrSigner
 	}
 	var key *hybridsig.PublicKey
 	switch ref.Kind {
 	case SignerIdentity:
 		// Only a self-wrap at a web enrollment.
-		if string(w.Field("target kind")) != "account" || string(w.Field("target ID")) != ref.ID || a.Bundles == nil {
-			return ErrSigner
+		if want.TargetKind != "account" || want.TargetID != ref.ID || a.Bundles == nil {
+			return false, ErrSigner
 		}
 		for _, e := range a.Bundles.Identities {
 			if e.Version == ref.Version {
@@ -57,9 +61,12 @@ func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) error 
 		}
 	}
 	if key == nil {
-		return ErrSigner
+		return false, ErrSigner
 	}
-	return w.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil })
+	if err := w.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {
+		return false, err
+	}
+	return kc.Untrusted[version], nil
 }
 
 // bundleAccountKey is the account public key the account's verified bundle chain names for

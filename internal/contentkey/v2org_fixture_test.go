@@ -230,6 +230,7 @@ type chainSpec struct {
 	holders []*person
 	pending []*person
 	wraps   [][32]byte
+	wrapAt  uint64    // the version the wrap entries name, when not the record's own
 	head    *[32]byte // the grant or roster head named
 }
 
@@ -246,8 +247,12 @@ func makeChain(t testing.TB, signer *person, dev string, c chainSpec) Record {
 	for _, h := range c.pending {
 		hs = append(hs, bindB(s("account"), s(h.acct), nil, s("yes")))
 	}
+	wv := c.version
+	if c.wrapAt != 0 {
+		wv = c.wrapAt
+	}
 	for i, w := range c.wraps {
-		ws = append(ws, bindB(u(c.version), s("account"), s(c.holders[i%len(c.holders)].acct), w[:]))
+		ws = append(ws, bindB(u(wv), s("account"), s(c.holders[i%len(c.holders)].acct), w[:]))
 	}
 	var gh, rh []byte
 	if c.head != nil {

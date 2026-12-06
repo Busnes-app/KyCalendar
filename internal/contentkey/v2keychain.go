@@ -35,13 +35,22 @@ type KeyChain struct {
 	// its kept part, or relying on a void addition (Chain core item 4). Every part under one is
 	// untrusted, and the chain is due while its head's version is one.
 	Untrusted map[uint64]bool
-	// Wraps holds the wrap ciphertext hashes accepted records bind, with the account that
-	// signed the binding record (the wrapper): a wrap stays valid while that record does, after
-	// its wrapper's revocation (EE9(1)).
-	Wraps map[[32]byte]string
+	// Wraps holds the wrap ciphertext hashes accepted records bind, each with the entries that
+	// bind it: a wrap stays valid while such a record does, after its wrapper's revocation
+	// (EE9(1)).
+	Wraps map[[32]byte][]WrapBinding
 	// Due is true when no client may write under the head's version: it is untrusted, or the
 	// grants or roster at the authority's head no longer cover the head's holders (EE9(2)).
 	Due bool
+}
+
+// WrapBinding is one wrap-list entry of an accepted key-chain record: the account that signed
+// the record (the wrapper), and the version and target the entry names. The version is always
+// the record's own.
+type WrapBinding struct {
+	Wrapper              string
+	Version              uint64
+	TargetKind, TargetID string
 }
 
 type holder struct{ kind, id string }
@@ -85,7 +94,7 @@ func VerifyKeyChain(org string, in KeyChainIn, recs []Record) *KeyChain {
 // when it accepted more than one record #1: then every start is refused and the pass reruns.
 func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]byte]bool, chainID []byte, headField string) (*KeyChain, bool) {
 	kc := &KeyChain{Scope: in.Scope, ID: in.ID, Accepted: map[[32]byte]Record{}, Refused: refused,
-		Versions: map[uint64][]byte{}, Untrusted: map[uint64]bool{}, Wraps: map[[32]byte]string{}}
+		Versions: map[uint64][]byte{}, Untrusted: map[uint64]bool{}, Wraps: map[[32]byte][]WrapBinding{}}
 	acc, eff, gap := map[[32]byte]bool{}, map[[32]byte][][32]byte{}, map[[32]byte]bool{}
 	states := map[[32]byte]kState{}
 	for _, n := range g.order {
@@ -124,9 +133,13 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 			if err != nil {
 				continue // DecodeRecord already refuses a malformed tuple; never index one
 			}
-			if len(t[3]) == 32 {
-				kc.Wraps[[32]byte(t[3])] = n.r.Sigs[0].Signer.ID
+			v, err := decInt(t[0])
+			if err != nil || v != st.version || len(t[3]) != 32 {
+				continue // an entry binds only a wrap of its own record's version
 			}
+			h := [32]byte(t[3])
+			kc.Wraps[h] = append(kc.Wraps[h], WrapBinding{Wrapper: n.r.Sigs[0].Signer.ID,
+				Version: v, TargetKind: string(t[1]), TargetID: string(t[2])})
 		}
 	}
 	if rs := acceptedRoots(g, acc, eff); len(rs) > 1 {

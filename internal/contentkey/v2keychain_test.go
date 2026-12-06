@@ -21,7 +21,7 @@ func TestV2CalendarKeyChain(t *testing.T) {
 	c3 := makeChain(t, bob, "b1", chainSpec{seq: 3, version: 2, parents: p(c2), reason: "rotate", key: 2, holders: []*person{alice, bob, carol}, head: hp(gr2)})
 	kc := calChain(in, c1, c2, c3)
 	accepted(t, kc.Refused, c1, c2, c3)
-	if kc.Due || len(kc.Versions) != 2 || kc.Wraps[hashOf("w")] != "alice" {
+	if kc.Due || len(kc.Versions) != 2 || len(kc.Wraps[hashOf("w")]) != 1 || kc.Wraps[hashOf("w")][0] != (WrapBinding{Wrapper: "alice", Version: 1, TargetKind: "account", TargetID: "alice"}) {
 		t.Fatalf("due %v versions %d", kc.Due, len(kc.Versions))
 	}
 	for name, r := range map[string]Record{

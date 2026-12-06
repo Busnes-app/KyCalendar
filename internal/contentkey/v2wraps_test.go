@@ -14,6 +14,56 @@ func makeWrap(t testing.TB, signer *person, dev string, target *person, version 
 	return signer.sign(t, r, dev)
 }
 
+func verifyWrap(w Record, ct []byte, kc *KeyChain, dir Directory) error {
+	_, err := VerifyWrap(w, ct, kc, dir)
+	return err
+}
+
+// Security round 10: a wrap holds only to the version and target its binding entry names, and an
+// entry binds only a wrap of its own record's version. An ended holder's Rule 2 rotate can't
+// vouch for a wrap of the clean rotation that follows it.
+func TestV2WrapFollowsItsBindingEntry(t *testing.T) {
+	alice, bob := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1")
+	dir := directory(alice, bob)
+	gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", account: bob, role: "editor"})
+	c1 := makeChain(t, alice, "a1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
+	c2 := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "share", holders: []*person{alice}, pending: []*person{bob}, head: hp(gr1)})
+	gr2 := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(gr1), action: "revoke", account: bob, cutoffs: []Cutoff{cutAt("calendar", "C", c2.Hash())}})
+	in := KeyChainIn{Owner: "alice", Dir: dir, Authority: grants(Grants{Calendar: "C", Owner: "alice", Dir: dir}, gr1, gr2)}
+	stale, forged := []byte("bob's wrap of v2"), []byte("bob's wrap claiming v3")
+	c3 := makeChain(t, bob, "b1", chainSpec{seq: 3, version: 2, parents: p(c2), reason: "rotate", key: 6, holders: []*person{alice, bob}, head: hp(gr1),
+		wraps: [][32]byte{[32]byte(sum(stale))}})
+	c3x := makeChain(t, bob, "b1", chainSpec{seq: 3, version: 2, parents: p(c2), reason: "rotate", key: 6, holders: []*person{alice, bob}, head: hp(gr1),
+		wraps: [][32]byte{[32]byte(sum(forged))}, wrapAt: 3})
+	c4 := makeChain(t, alice, "a1", chainSpec{seq: 4, version: 3, parents: p(c3), reason: "rotate", key: 7, holders: []*person{alice}, head: hp(gr2)})
+	c4x := makeChain(t, alice, "a1", chainSpec{seq: 4, version: 3, parents: p(c3x), reason: "rotate", key: 7, holders: []*person{alice}, head: hp(gr2)})
+	kc := calChain(in, c1, c2, c3, c4)
+	accepted(t, kc.Refused, c3, c4)
+	untrusted, err := VerifyWrap(makeWrap(t, bob, "b1", alice, 2, stale), stale, kc, dir)
+	if err != nil || !untrusted {
+		t.Fatalf("a Rule 2 record's wrap of its own version: untrusted %v, %v", untrusted, err)
+	}
+	groupKind := bob.sign(t, mustRecord(t, TypeWrap, tOrg, s("calendar"), s("C"), u(2), s("group"), s("alice"), u(1), alice.bh(), sum(stale)), "b1")
+	for name, err := range map[string]error{
+		"a wrap claiming a version its entry doesn't name": verifyWrap(makeWrap(t, bob, "b1", alice, 3, stale), stale, kc, dir),
+		"a wrap to a target its entry doesn't name":        verifyWrap(makeWrap(t, bob, "b1", bob, 2, stale), stale, kc, dir),
+		"a wrap to a target kind its entry doesn't name":   verifyWrap(groupKind, stale, kc, dir),
+	} {
+		if err == nil {
+			t.Errorf("%s: verified", name)
+		}
+	}
+	// The entry names the clean version 3; its record is version 2, so it binds nothing.
+	kc = calChain(in, c1, c2, c3x, c4x)
+	accepted(t, kc.Refused, c3x, c4x)
+	if !kc.Untrusted[2] || kc.Untrusted[3] {
+		t.Fatalf("untrusted %v", kc.Untrusted)
+	}
+	if len(kc.Wraps) != 0 || verifyWrap(makeWrap(t, bob, "b1", alice, 3, forged), forged, kc, dir) == nil {
+		t.Fatal("an ended holder's Rule 2 record vouched for a wrap of the clean version")
+	}
+}
+
 func TestV2SignedWraps(t *testing.T) {
 	alice, bob := newPerson(t, "alice", "a1", "a2"), newPerson(t, "bob", "b1")
 	dir := directory(alice, bob)
@@ -23,34 +73,34 @@ func TestV2SignedWraps(t *testing.T) {
 	kc := VerifyKeyChain(tOrg, in, []Record{c1})
 	w := makeWrap(t, alice, "a2", alice, 1, bound)
 	lw := makeWrap(t, alice, "a2", bob, 1, loose)
-	if err := VerifyWrap(w, bound, kc, dir); err != nil {
+	if err := verifyWrap(w, bound, kc, dir); err != nil {
 		t.Fatal(err)
 	}
 	for name, err := range map[string]error{
-		"a wrap whose bytes differ":               VerifyWrap(w, loose, kc, dir),
-		"a wrap by a device alice never added":    VerifyWrap(makeWrap(t, alice, "a9", alice, 1, bound), bound, kc, dir),
-		"a wrap signed by another account":        VerifyWrap(makeWrap(t, bob, "b1", alice, 1, bound), bound, kc, directory(bob)),
-		"a wrap to a version the chain lacks":     VerifyWrap(makeWrap(t, alice, "a2", alice, 7, bound), bound, kc, dir),
-		"an identity-signed wrap the chain lacks": VerifyWrap(makeWrap(t, alice, "", alice, 1, loose), loose, kc, dir),
+		"a wrap whose bytes differ":               verifyWrap(w, loose, kc, dir),
+		"a wrap by a device alice never added":    verifyWrap(makeWrap(t, alice, "a9", alice, 1, bound), bound, kc, dir),
+		"a wrap signed by another account":        verifyWrap(makeWrap(t, bob, "b1", alice, 1, bound), bound, kc, directory(bob)),
+		"a wrap to a version the chain lacks":     verifyWrap(makeWrap(t, alice, "a2", alice, 7, bound), bound, kc, dir),
+		"an identity-signed wrap the chain lacks": verifyWrap(makeWrap(t, alice, "", alice, 1, loose), loose, kc, dir),
 	} {
 		if err == nil {
 			t.Errorf("%s: verified", name)
 		}
 	}
-	if VerifyWrap(lw, loose, kc, dir) == nil {
+	if verifyWrap(lw, loose, kc, dir) == nil {
 		t.Fatal("a wrap no chain record binds verified")
 	}
 	// After the wrapper's revocation, a bound wrap still opens on a device that first receives
 	// it then.
 	alice.revoke(t, "a2", cutAt("calendar", "C", c1.Hash()))
 	dir = directory(alice, bob)
-	if err := VerifyWrap(w, bound, kc, dir); err != nil {
+	if err := verifyWrap(w, bound, kc, dir); err != nil {
 		t.Fatalf("a bound wrap after its wrapper's revocation: %v", err)
 	}
 	// A web enrollment's self-wrap by the identity key, bound by its record #1.
 	idw := []byte("enrollment self-wrap")
 	c1id := makeChain(t, alice, "", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}, wraps: [][32]byte{[32]byte(sum(idw))}})
-	if err := VerifyWrap(makeWrap(t, alice, "", alice, 1, idw), idw, VerifyKeyChain(tOrg, in, []Record{c1id}), dir); err != nil {
+	if err := verifyWrap(makeWrap(t, alice, "", alice, 1, idw), idw, VerifyKeyChain(tOrg, in, []Record{c1id}), dir); err != nil {
 		t.Fatalf("enrollment self-wrap: %v", err)
 	}
 }
