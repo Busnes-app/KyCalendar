@@ -38,20 +38,18 @@ func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, 
 	if _, ok := rc.Accepted[[32]byte([]byte(rh))]; !ok {
 		return "", void, false
 	}
-	best, found := void, ""
+	var cands []string
 	for route := range rc.Ever {
-		if f := fields(route, 4); f[0] != "member" || f[1] != group || f[2] != acct || !rc.heldOnBranch([32]byte([]byte(rh)), route) {
-			continue
-		}
-		st := full
-		if cs, ended := rc.Endings[route]; ended {
-			st = g.standingUnder(cs, chainID, n, ps, authChain)
-		}
-		if found == "" || st < best {
-			best, found = st, route
+		if f := fields(route, 4); f[0] == "member" && f[1] == group && f[2] == acct && rc.heldOnBranch([32]byte([]byte(rh)), route) {
+			cands = append(cands, route)
 		}
 	}
-	return found, best, found != ""
+	return bestRoute(cands, func(route string) (standing, bool) {
+		if cs, ended := rc.Endings[route]; ended {
+			return g.standingUnder(cs, chainID, n, ps, authChain), true
+		}
+		return full, false
+	})
 }
 
 // holderSigner judges acct as a holder of the calendar under confirm: a manager grant, or an
