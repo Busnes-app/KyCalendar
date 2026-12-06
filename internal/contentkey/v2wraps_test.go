@@ -65,7 +65,7 @@ func makeAccountWrap(t testing.TB, p *person, dev string, version uint64, wrap [
 }
 
 func TestV2AccountWraps(t *testing.T) {
-	alice, bob := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1")
+	alice, bob := newPerson(t, "alice", "a1", "a2"), newPerson(t, "bob", "b1")
 	right, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x41}, 32)) // the account key alice's bundle names
 	wrong, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x42}, 32))
 	wrap := []byte("account wrap")
@@ -84,6 +84,7 @@ func TestV2AccountWraps(t *testing.T) {
 		"a signed wrap opening another key":         VerifyAccountWrap(signedW, wrap, "device", true, alice.acc, wrong),
 		"a wrap for a version no bundle names":      VerifyAccountWrap(makeAccountWrap(t, alice, "a1", 2, wrap), wrap, "device", true, alice.acc, right),
 		"a wrap whose bytes differ":                 VerifyAccountWrap(signedW, []byte("other"), "device", true, alice.acc, nil),
+		"a wrap a2 claims but a1 signed":            VerifyAccountWrap(signed(t, makeAccountWrap(t, alice, "", 1, wrap), devRef("alice", "a2"), nameKey(t, "alice/a1")), wrap, "device", true, alice.acc, nil),
 	} {
 		if err == nil {
 			t.Errorf("%s: verified", name)

@@ -197,3 +197,47 @@ func TestV2LaterEndingNeverWidens(t *testing.T) {
 		t.Fatalf("bob's post-removal grant: narrowed %v, grants %v", c.Narrowed[byBob.Hash()], st)
 	}
 }
+
+// PR review on #284, round 6 (Guide): a holder signs with the best standing any of its grants
+// gives. Group tuples sort before account ones, so a narrowed group route used to hide bob's
+// direct manager grant.
+func TestV2HolderTakesItsBestGrant(t *testing.T) {
+	alice, bob, carol, x := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1"), newPerson(t, "carol", "c1"), newPerson(t, "x", "x1")
+	dir := directory(alice, bob, carol, x)
+	r1 := makeRoster(t, x, "x1", rosterSpec{seq: 1, action: "add", member: alice})
+	r2 := makeRoster(t, alice, "a1", rosterSpec{seq: 2, parents: p(r1), action: "add", member: bob})
+	rm := makeRoster(t, alice, "a1", rosterSpec{seq: 3, parents: p(r2), action: "remove", member: bob, cutoffs: []Cutoff{cutAt("group", "G", hashOf("g"))}})
+	in := Grants{Calendar: "C", Owner: "alice", Dir: dir, Rosters: map[string]*AuthChain{"G": VerifyRoster(tOrg, "G", dir, nil, []Record{r1, r2, rm})}}
+	gr1 := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", group: "G", role: "manager", rh: r2.Hash()})
+	gr2 := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(gr1), action: "grant", account: bob, role: "manager"})
+	byBob := makeGrant(t, bob, "b1", grantSpec{seq: 3, parents: p(gr2), action: "grant", account: carol, role: "reader"})
+	c := grants(in, gr1, gr2, byBob)
+	accepted(t, c.Refused, byBob)
+	if st, _ := c.State(); c.Narrowed[byBob.Hash()] || st[grantKey("account", "carol")] == "" {
+		t.Fatalf("bob's direct manager grant didn't stand: narrowed %v", c.Narrowed[byBob.Hash()])
+	}
+}
+
+// PR review on #284, round 6 (Guide): EE6 handover on the key chain. With no holder left after
+// the last group's revoke, an editor member of that group signs the handover; nobody else does.
+func TestV2KeyChainHandover(t *testing.T) {
+	bob, carol, adm, x := newPerson(t, "bob", "b1"), newPerson(t, "carol", "c1"), newPerson(t, "admin", "z1"), newPerson(t, "x", "x1")
+	dir := directory(bob, carol, adm, x)
+	root := VerifyOrgRoot(tOrg, dir, nil, []Record{makeRoot(t, adm, "z1", rootSpec{seq: 1, action: "genesis", admin: adm, policy: "confirm"})})
+	r1 := makeRoster(t, x, "x1", rosterSpec{seq: 1, action: "add", member: bob})
+	rosters := map[string]*AuthChain{"G": VerifyRoster(tOrg, "G", dir, root, []Record{r1})}
+	gin := Grants{Calendar: "C", Dir: dir, Root: root, Rosters: rosters}
+	gr1 := makeGrant(t, adm, "z1", grantSpec{seq: 1, action: "grant", group: "G", role: "editor", rh: r1.Hash()})
+	c1 := makeChain(t, bob, "b1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{bob}, head: hp(gr1)})
+	gr2 := makeGrant(t, bob, "b1", grantSpec{seq: 2, parents: p(gr1), action: "revoke", group: "G", cutoffs: []Cutoff{cutAt("calendar", "C", c1.Hash())}})
+	in := KeyChainIn{Dir: dir, Authority: grants(gin, gr1, gr2), Rosters: rosters}
+	accepted(t, in.Authority.Refused, gr1, gr2)
+	ho := makeChain(t, bob, "b1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "handover", holders: []*person{bob}, head: hp(gr2)})
+	kc := calChain(in, c1, ho)
+	accepted(t, kc.Refused, c1, ho)
+	if kc.Untrusted[1] {
+		t.Fatal("the handover's version is untrusted")
+	}
+	byCarol := makeChain(t, carol, "c1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "handover", holders: []*person{carol}, head: hp(gr2)})
+	refusedWith(t, calChain(in, c1, byCarol).Refused, byCarol)
+}

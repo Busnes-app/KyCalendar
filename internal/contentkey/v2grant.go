@@ -68,6 +68,10 @@ func (in Grants) holderSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte,
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	// A direct grant stands in full; otherwise the best standing any group grant gives, so a
+	// narrowed group route never hides a better one.
+	var best []string
+	bestSt := void
 	for _, k := range keys {
 		v := st.m[k]
 		role, rh := splitGrantVal(v)
@@ -80,12 +84,12 @@ func (in Grants) holderSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte,
 		case kind == "account" && id == acct:
 			return []string{route}, full, true
 		case kind == "group":
-			if m, s, ok := in.groupSigner(g, n, chainID, ps, id, rh, acct); ok && s != void {
-				return []string{route, m}, s, true
+			if m, s, ok := in.groupSigner(g, n, chainID, ps, id, rh, acct); ok && s != void && (best == nil || s < bestSt) {
+				best, bestSt = []string{route, m}, s
 			}
 		}
 	}
-	return nil, void, false
+	return best, bestSt, best != nil
 }
 
 // VerifyGrants checks a calendar's grant chain. Its personal owner signs under every policy
