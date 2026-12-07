@@ -474,8 +474,11 @@ Chain core item 3):
   entries, evidence table))`.
 - Toward a contact, two or more candidates without exactly one live choice over the current
   candidate-set root, or a stored block over that root, leave no sealing key; so does an active
-  candidate holding two or more bundle heads. A recovery with no surviving device writes a block
-  over every contact, clears every live choice and clears the default and event calendars.
+  candidate holding two or more bundle heads. A recovery with no surviving device writes deltas
+  that block every contact, clear every live choice and clear the default and event calendars;
+  each fits the delta caps, and a contact's block shares a delta with the clears of its choices.
+- Decoding checks a list's count against its cap before splitting any element, and splits the
+  payload into exactly its 3 or 6 fields.
 
 The vectors in `internal/contentkey/testdata/v2-records.json` hold one signed record of every
 type; any implementation must decode, verify and hash them (`TestV2VectorsStillVerify`;

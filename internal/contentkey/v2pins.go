@@ -3,6 +3,7 @@ package contentkey
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"maps"
 	"slices"
@@ -103,13 +104,14 @@ func IdentityTuple(version uint64, key []byte) []byte { return bindB(encInt(vers
 // --- encoding ---
 
 func parsePinKey(b []byte) (string, [][]byte, error) {
-	f, err := unbind(b, -1)
-	if err != nil || len(f) == 0 {
+	first, ok := firstField(b)
+	ns := string(first)
+	n, known := pinArity[ns]
+	if !ok || !known {
 		return "", nil, ErrPins
 	}
-	ns := string(f[0])
-	n, ok := pinArity[ns]
-	if !ok || len(f) != n+1 {
+	f, err := unbind(b, n+1)
+	if err != nil {
 		return "", nil, ErrPins
 	}
 	f = f[1:]
@@ -152,12 +154,64 @@ func parsePinKey(b []byte) (string, [][]byte, error) {
 	return ns, f, nil
 }
 
+// firstField is b's first bound field, read without splitting the rest.
+func firstField(b []byte) ([]byte, bool) {
+	if len(b) < 4 {
+		return nil, false
+	}
+	l := binary.BigEndian.Uint32(b)
+	if uint64(l) > uint64(len(b)-4) {
+		return nil, false
+	}
+	return b[4 : 4+l], true
+}
+
+// pinList is decList with its count checked against max before any element is split, so a
+// served payload's work is bounded by its caps, not its size.
+func pinList(b []byte, max int) ([][]byte, error) {
+	c, ok := firstField(b)
+	if !ok {
+		return nil, ErrPins
+	}
+	n, err := decInt(c)
+	if err != nil || n > uint64(max) {
+		return nil, ErrPins
+	}
+	f, err := unbind(b, int(n)+1)
+	if err != nil {
+		return nil, ErrPins
+	}
+	el := f[1:]
+	for i := 1; i < len(el); i++ {
+		if bytes.Compare(el[i-1], el[i]) >= 0 {
+			return nil, ErrPins
+		}
+	}
+	return el, nil
+}
+
+// pinHashes is DecodeHashes through pinList.
+func pinHashes(b []byte) ([][32]byte, error) {
+	el, err := pinList(b, maxPinStateEntries)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][32]byte, len(el))
+	for i, e := range el {
+		if len(e) != 32 {
+			return nil, ErrPins
+		}
+		out[i] = [32]byte(e)
+	}
+	return out, nil
+}
+
 // checkPinValue checks a change's value (state is a checkpoint entry's value) for ns.
 func checkPinValue(ns string, f [][]byte, op string, v []byte, state bool) error {
 	bad := ErrPins
 	if op == "clear" {
 		if ns == PinContactChoice || ns == PinOrgRootChoice {
-			if l, err := DecodeHashes(v); err != nil || len(l) == 0 {
+			if l, err := pinHashes(v); err != nil || len(l) == 0 {
 				return bad
 			}
 			return nil
@@ -173,7 +227,7 @@ func checkPinValue(ns string, f [][]byte, op string, v []byte, state bool) error
 			return bad
 		}
 	case PinContact:
-		if l, err := DecodeHashes(v); err != nil || len(l) == 0 {
+		if l, err := pinHashes(v); err != nil || len(l) == 0 {
 			return bad
 		}
 	case PinContactChoice, PinOrgRootChoice:
@@ -200,7 +254,7 @@ func checkPinValue(ns string, f [][]byte, op string, v []byte, state bool) error
 			return bad
 		}
 	case PinBlock:
-		el, err := decList(v)
+		el, err := pinList(v, maxPinStateEntries)
 		if err != nil || len(el) == 0 {
 			return bad
 		}
@@ -237,10 +291,10 @@ func decodeTags(v []byte) (added, removed [][32]byte, err error) {
 	if err != nil {
 		return nil, nil, ErrPins
 	}
-	if added, err = DecodeHashes(x[0]); err != nil {
+	if added, err = pinHashes(x[0]); err != nil {
 		return nil, nil, ErrPins
 	}
-	if removed, err = DecodeHashes(x[1]); err != nil {
+	if removed, err = pinHashes(x[1]); err != nil {
 		return nil, nil, ErrPins
 	}
 	return added, removed, nil
@@ -307,24 +361,29 @@ func DecodePins(b []byte) (*PinPayload, error) {
 	if len(b) > maxPinCheckpoint {
 		return nil, ErrPins
 	}
-	top, err := unbind(b, -1)
-	if err != nil || len(top) == 0 {
-		return nil, ErrPins
-	}
+	kind, _ := firstField(b)
 	p := &PinPayload{}
 	var changes, evidence []byte
-	switch {
-	case string(top[0]) == "delta" && len(top) == 3:
+	switch string(kind) {
+	case "delta":
 		if len(b) > maxPinDelta {
 			return nil, ErrPins
 		}
-		changes, evidence = top[1], top[2]
-	case string(top[0]) == "checkpoint" && len(top) == 6:
-		p.Checkpoint = true
-		if p.Covered, err = DecodeHashes(top[1]); err != nil {
+		top, err := unbind(b, 3)
+		if err != nil {
 			return nil, ErrPins
 		}
-		if p.Authority, err = decList(top[2]); err != nil {
+		changes, evidence = top[1], top[2]
+	case "checkpoint":
+		top, err := unbind(b, 6)
+		if err != nil {
+			return nil, ErrPins
+		}
+		p.Checkpoint = true
+		if p.Covered, err = pinHashes(top[1]); err != nil {
+			return nil, ErrPins
+		}
+		if p.Authority, err = pinList(top[2], maxPinStateEntries); err != nil {
 			return nil, ErrPins
 		}
 		for _, a := range p.Authority {
@@ -345,11 +404,11 @@ func DecodePins(b []byte) (*PinPayload, error) {
 	if p.Checkpoint {
 		limit = maxPinStateEntries
 	}
-	cs, err := decList(changes)
-	if err != nil || len(cs) > limit {
+	cs, err := pinList(changes, limit)
+	if err != nil {
 		return nil, ErrPins
 	}
-	evs, err := decList(evidence)
+	evs, err := pinList(evidence, maxPinStateEntries)
 	if err != nil {
 		return nil, ErrPins
 	}
@@ -399,7 +458,7 @@ func DecodePins(b []byte) (*PinPayload, error) {
 		if err := checkPinValue(ns, f, op, ch.Value, p.Checkpoint); err != nil {
 			return nil, err
 		}
-		if ch.Evidence, err = DecodeHashes(x[n-1]); err != nil {
+		if ch.Evidence, err = pinHashes(x[n-1]); err != nil {
 			return nil, ErrPins
 		}
 		for _, h := range ch.Evidence {
@@ -1161,12 +1220,15 @@ func (s *PinState) EventCalendar(organizer, uid string) (string, bool) {
 	return string(e.value), ok
 }
 
-// RecoveryDelta is the delta a recovery with no surviving verified device writes over its
-// restored pin store (Launch trust): a block over every contact's current candidates, a clear
-// of every live choice so only a choice made after recovery resolves one, and a clear of the
-// default and event calendars. A contact first used afterwards must be pinned with a block too.
-func (s *PinState) RecoveryDelta() PinPayload {
-	var p PinPayload
+// RecoveryDeltas are the deltas a recovery with no surviving verified device writes over its
+// restored pin store (Launch trust), in order: a block over every contact's current candidates, a
+// clear of every live choice so only a choice made after recovery resolves one, and a clear of
+// the default and event calendars. Each fits the delta caps, and a contact's block shares a delta
+// with the clears of its choices, so no prefix of them leaves a block a restored choice resolves.
+// A group too big for one delta is ErrPins: pause pin writes rather than drop a block. A contact
+// first used afterwards must be pinned with a block too.
+func (s *PinState) RecoveryDeltas() ([]PinPayload, error) {
+	groups := map[string][]PinChange{}
 	contacts := map[string]bool{}
 	for k, e := range s.entries {
 		ns, f, _ := parsePinKey([]byte(k))
@@ -1183,10 +1245,11 @@ func (s *PinState) RecoveryDelta() PinPayload {
 			}
 			if len(live) > 0 {
 				v, _ := EncodeHashes(live...)
-				p.Changes = append(p.Changes, PinChange{Key: []byte(k), Op: "clear", Value: v})
+				g := string(bindB([]byte(ns), f[0]))
+				groups[g] = append(groups[g], PinChange{Key: []byte(k), Op: "clear", Value: v})
 			}
 		case PinDefaultCalendar, PinEventCalendar:
-			p.Changes = append(p.Changes, PinChange{Key: []byte(k), Op: "clear"})
+			groups[k] = append(groups[k], PinChange{Key: []byte(k), Op: "clear"})
 		}
 	}
 	for a := range contacts {
@@ -1195,7 +1258,25 @@ func (s *PinState) RecoveryDelta() PinPayload {
 		for _, c := range t.Candidates {
 			tuples = append(tuples, IdentityTuple(c.Version, c.Key))
 		}
-		p.Changes = append(p.Changes, PinChange{Key: PinKey(PinBlock, []byte(a), t.Root[:]), Op: "set", Value: mustList(tuples...)})
+		g := string(bindB([]byte(PinContactChoice), []byte(a)))
+		groups[g] = append(groups[g], PinChange{Key: PinKey(PinBlock, []byte(a), t.Root[:]), Op: "set", Value: mustList(tuples...)})
 	}
-	return p
+	const overhead = 64 // the delta's own framing, count and empty evidence table
+	var out []PinPayload
+	cur, size := PinPayload{}, overhead
+	for _, g := range slices.Sorted(maps.Keys(groups)) {
+		cs, n := groups[g], 0
+		for _, c := range cs {
+			n += 4 + len(c.encode(false))
+		}
+		if len(cs) > maxPinChanges || overhead+n > maxPinDelta {
+			return nil, ErrPins
+		}
+		if len(cur.Changes)+len(cs) > maxPinChanges || size+n > maxPinDelta {
+			out = append(out, cur)
+			cur, size = PinPayload{}, overhead
+		}
+		cur.Changes, size = append(cur.Changes, cs...), size+n
+	}
+	return append(out, cur), nil
 }

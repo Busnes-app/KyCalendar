@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -642,9 +644,12 @@ func TestV2PinsRecovery(t *testing.T) {
 	}
 	for _, from := range []string{"old", "confirmed"} { // a served prefix, and the whole store
 		restored := c.at(from)
-		rd := restored.RecoveryDelta()
+		rds, err := restored.RecoveryDeltas()
+		if err != nil || len(rds) != 1 {
+			t.Fatalf("recovery deltas: %d, %v", len(rds), err)
+		}
 		name := "recovered-" + from
-		c.mustAdd(name, []string{from}, PinFull, rd)
+		c.mustAdd(name, []string{from}, PinFull, rds[0])
 		after := c.at(name)
 		if _, ok := after.Contact(tAccount).SealTo(); ok {
 			t.Errorf("%s: a contact seals after recovery without a new confirmation", from)
@@ -836,5 +841,83 @@ func writePinVectors(t *testing.T) {
 	b, _ := json.MarshalIndent(v, "", " ")
 	if err := os.WriteFile(v2PinVectorsPath, append(b, '\n'), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A recovery over a large store splits into deltas that each fit the caps, and folding all of
+// them blocks every contact and unsets every calendar.
+func TestV2PinsRecoveryChunks(t *testing.T) {
+	st := NewPinState()
+	ev := map[[32]byte]bool{}
+	for i := range 1500 {
+		st.entries[string(PinKey(PinEventCalendar, s(tAccount), s(fmt.Sprint("uid", i))))] = pinEntry{s("cal_1"), ev}
+	}
+	key := identityKey(t, 1)
+	const contacts = 300
+	for i := range contacts {
+		acct := fmt.Sprint("usr_", i)
+		h := hashOf(string(rune('a' + i%26)))
+		heads, _ := EncodeHashes(h)
+		st.entries[string(PinKey(PinContact, s(acct), u(1), key))] = pinEntry{heads, map[[32]byte]bool{}}
+		root := CandidateRoot(acct, [][]byte{IdentityTuple(1, key)})
+		tag := sha256.Sum256(s(acct))
+		st.entries[string(PinKey(PinContactChoice, s(acct), hb(root), u(1), key))] = pinEntry{encodeTags(setOf([][32]byte{tag}), nil), map[[32]byte]bool{}}
+	}
+	if _, ok := st.Contact("usr_7").SealTo(); !ok {
+		t.Fatal("setup: a confirmed contact doesn't seal")
+	}
+	rds, err := st.RecoveryDeltas()
+	if err != nil || len(rds) < 2 {
+		t.Fatalf("recovery deltas: %d, %v", len(rds), err)
+	}
+	cur := st
+	for i, rd := range rds {
+		pt, err := rd.Encode()
+		if err != nil {
+			t.Fatalf("recovery delta %d doesn't encode: %v", i, err)
+		}
+		p, _ := DecodePins(pt)
+		if cur, err = applyDelta(tOrg, pinOwner, cur, nil, p, PinFull, nil); err != nil {
+			t.Fatal(err)
+		}
+		// Every prefix: a contact whose block is written has no live restored choice left.
+		for j := range contacts {
+			acct := fmt.Sprint("usr_", j)
+			if _, ok := cur.Contact(acct).SealTo(); ok && cur.hasPrefix(PinBlock, s(acct)) {
+				t.Fatalf("after delta %d, %s is blocked yet a restored choice resolves it", i, acct)
+			}
+		}
+	}
+	for i := range contacts {
+		if _, ok := cur.Contact(fmt.Sprint("usr_", i)).SealTo(); ok {
+			t.Fatalf("usr_%d seals after recovery", i)
+		}
+	}
+	if _, ok := cur.EventCalendar(tAccount, "uid1499"); ok {
+		t.Fatal("an event calendar survived recovery")
+	}
+}
+
+// A served payload's decoding work is bounded by the caps, not by its size.
+func TestV2PinsDecodeIsBounded(t *testing.T) {
+	empty := func(n int) []byte { return make([]byte, 4*n) } // n empty bound fields
+	for name, b := range map[string][]byte{
+		"extra top fields":  bindB(append([][]byte{s("delta")}, make([][]byte, 200000)...)...),
+		"count lies":        bindB(s("delta"), append(bindB(u(1)), empty(200000)...), emptyList),
+		"huge change count": bindB(s("delta"), append(bindB(u(200000)), empty(200000)...), emptyList),
+		"huge covered list": bindB(s("checkpoint"), append(bindB(u(2000000)), empty(2000000)...), emptyList, emptyList, emptyList, make([]byte, 32)),
+		"huge evidence":     bindB(s("checkpoint"), emptyList, emptyList, emptyList, append(bindB(u(2000000)), empty(2000000)...), make([]byte, 32)),
+	} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, err := DecodePins(b)
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, ErrPins) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+			t.Errorf("%s: refusing it allocated %d bytes", name, n)
+		}
 	}
 }
