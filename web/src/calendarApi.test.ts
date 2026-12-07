@@ -3,7 +3,7 @@ import { ApiError, canAddEvents, holdsOf, rsvp, type CalendarInfo } from './cale
 
 afterEach(() => vi.restoreAllMocks());
 
-const cal: CalendarInfo = { id: 'c', name: 'C', color: '', description: '', kind: 'personal', role: 'owner', dav_path: '', components: ['VEVENT'] };
+const cal: CalendarInfo = { id: 'c', name: 'C', color: '', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'] };
 
 describe('canAddEvents', () => {
   it('takes events only where the calendar holds them and the user may write', () => {

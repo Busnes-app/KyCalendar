@@ -22,10 +22,6 @@ func TestBindSignInDisablesSSOAccounts(t *testing.T) {
 	for _, u := range []*store.User{ky, sc, oi, lo} {
 		seedSession(t, st, u)
 	}
-	// An inactive account cannot get a session, but a leftover app password must still go.
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "ap_" + off.ID, UserID: off.ID, Label: "phone", Hash: "h"}, 0); err != nil {
-		t.Fatal(err)
-	}
 	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_ky", OwnerKind: "user", OwnerID: ky.ID, Slug: "default", Name: "Calendar"}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -39,10 +35,9 @@ func TestBindSignInDisablesSSOAccounts(t *testing.T) {
 	for _, u := range []*store.User{ky, sc, oi, lo, off} {
 		got, _ := st.Users().GetUserByID(ctx, u.ID)
 		_, sessErr := st.Sessions().GetSession(ctx, "tok_"+u.ID)
-		aps, _ := st.AppPasswords().ListByUser(ctx, u.ID)
 		hit := u == ky || u == sc || u == off
-		if (got.Status == "inactive") != hit || (u != off && errors.Is(sessErr, store.ErrNotFound) != hit) || (len(aps) == 0) != hit {
-			t.Errorf("%s: status %s, session %v, %d app passwords; disabled want %v", u.ID, got.Status, sessErr, len(aps), hit)
+		if (got.Status == "inactive") != hit || (u != off && errors.Is(sessErr, store.ErrNotFound) != hit) {
+			t.Errorf("%s: status %s, session %v; disabled want %v", u.ID, got.Status, sessErr, hit)
 		}
 	}
 	if _, err := st.Calendars().GetCalendarByID(ctx, "cal_ky"); err != nil {
@@ -203,25 +198,23 @@ func TestSSOAccessWritesRevokeInTheSameTransaction(t *testing.T) {
 		seedSession(t, st, u)
 	}
 	grants := func(id string) int {
-		list, _ := st.AppPasswords().ListByUser(ctx, id)
-		_, err := st.Sessions().GetSession(ctx, "tok_"+id)
-		if err == nil {
-			return len(list) + 1
+		if _, err := st.Sessions().GetSession(ctx, "tok_"+id); err == nil {
+			return 1
 		}
-		return len(list)
+		return 0
 	}
 
 	if err := st.Users().SetSSORole(ctx, eve.ID, "admin", ""); err != nil || grants(eve.ID) != 0 {
 		t.Fatalf("SetSSORole: %v, %d grants left", err, grants(eve.ID))
 	}
-	if err := st.Users().SetSSORole(ctx, loc.ID, "admin", ""); !errors.Is(err, store.ErrNotFound) || grants(loc.ID) != 2 {
+	if err := st.Users().SetSSORole(ctx, loc.ID, "admin", ""); !errors.Is(err, store.ErrNotFound) || grants(loc.ID) != 1 {
 		t.Fatalf("SetSSORole on a local account: %v, %d grants", err, grants(loc.ID))
 	}
 
 	// A profile-only change keeps the grants.
 	edited := *dan
 	edited.DisplayName = "Dan D"
-	if err := st.Users().UpdateSCIMUser(ctx, unbound, &edited, "user", "active"); err != nil || grants(dan.ID) != 2 {
+	if err := st.Users().UpdateSCIMUser(ctx, unbound, &edited, "user", "active"); err != nil || grants(dan.ID) != 1 {
 		t.Fatalf("profile change: %v, %d grants", err, grants(dan.ID))
 	}
 	// A refused write (an exact duplicate username) changes nothing, the access change included.
@@ -230,7 +223,7 @@ func TestSSOAccessWritesRevokeInTheSameTransaction(t *testing.T) {
 	if err := st.Users().UpdateSCIMUser(ctx, unbound, &clash, "user", "active"); !errors.Is(err, store.ErrAlreadyExists) {
 		t.Fatalf("duplicate username: %v", err)
 	}
-	if u, _ := st.Users().GetUserByID(ctx, dan.ID); u.Role != "user" || u.Username != "dan" || grants(dan.ID) != 2 {
+	if u, _ := st.Users().GetUserByID(ctx, dan.ID); u.Role != "user" || u.Username != "dan" || grants(dan.ID) != 1 {
 		t.Fatalf("a refused write changed %+v, %d grants", u, grants(dan.ID))
 	}
 	// A deactivation fails closed: it lands with its revocation even when the profile write fails.

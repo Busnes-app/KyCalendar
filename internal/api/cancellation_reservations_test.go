@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -31,10 +30,9 @@ func cancellationWorldCfg(t *testing.T, cap, total int64) (*schedWorld, *sql.DB,
 		c.Calendar.MaxBytesPerUser = cap
 		c.Calendar.MaxBytesTotal = total
 	})
-	w := &schedWorld{t: t, srv: srv, st: st, ts: httptest.NewServer(srv), tokens: map[string]string{}}
-	t.Cleanup(w.ts.Close)
+	w := &schedWorld{t: t, srv: srv, st: st, users: map[string]*store.User{}}
 	for _, name := range []string{"alice", "bob", "carol", "dan"} {
-		w.tokens[name] = schedUser(t, st, name)
+		w.users[name] = schedUser(t, st, name)
 	}
 	driver := "sqlite"
 	if cfg.Database.Driver == "postgres" {
@@ -104,8 +102,7 @@ func TestAdmittedMeetingCancelsAfterMigration(t *testing.T) {
 		}
 		t.Cleanup(func() { st.Close() })
 		srv := api.NewServer(&pgCfg, st)
-		moved := &schedWorld{t: t, srv: srv, st: st, ts: httptest.NewServer(srv), tokens: w.tokens}
-		t.Cleanup(moved.ts.Close)
+		moved := &schedWorld{t: t, srv: srv, st: st, users: w.users}
 		db, err := sql.Open("pgx", target.DSN)
 		if err != nil {
 			t.Fatal(err)
@@ -178,9 +175,8 @@ func admittedMeetingCancels(t *testing.T, migrate func(*schedWorld, *config.Conf
 		t.Fatal("refused update changed capacity")
 	}
 	// Deleting converts reserved bytes to the unchanged asynchronous CANCEL work.
-	res := rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/reserve.ics", "alice", w.tokens["alice"], "", map[string]string{"If-Match": etag})
-	if res.StatusCode != 204 {
-		t.Fatalf("admitted meeting could not cancel with ordinary budget full: %d %s", res.StatusCode, readAll(res))
+	if code := w.del("alice", "reserve.ics", etag); code != 204 {
+		t.Fatalf("admitted meeting could not cancel with ordinary budget full: %d", code)
 	}
 	used, reserved, n = reservationUsage(t, db)
 	if used > cap || reserved != 0 || n != 0 {
@@ -240,9 +236,8 @@ func TestCancellationReservationConcurrentAdmissionAndReclamation(t *testing.T) 
 	}
 	name := fmt.Sprintf("concurrent-%d", winner)
 	_, _, etag := w.get("alice", name+".ics")
-	res := rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/"+name+".ics", "alice", w.tokens["alice"], "", map[string]string{"If-Match": etag})
-	if res.StatusCode != 204 {
-		t.Fatalf("cancel with REQUESTs still queued: %d %s", res.StatusCode, readAll(res))
+	if code := w.del("alice", name+".ics", etag); code != 204 {
+		t.Fatalf("cancel with REQUESTs still queued: %d", code)
 	}
 	w.deliver()
 	if used, _, n := reservationUsage(t, db); used != 0 || n != 0 {
@@ -295,11 +290,9 @@ func TestGroupSourceRetainsSenderCancellationCapacity(t *testing.T) {
 	ctx := context.Background()
 	team := groupCalendar(t, w.st, "Source")
 	grantRole(t, w.st, team, "manager", "usr_alice")
-	path := "/dav/usr_alice/calendars/_" + team.ID + "/source.ics"
 	body := cancellationMeeting("group-source")
-	res := rawDAV(t, w.ts, "PUT", path, "alice", w.tokens["alice"], body, map[string]string{"Content-Type": "text/calendar"})
-	if res.StatusCode != 201 {
-		t.Fatalf("group admit: %d %s", res.StatusCode, readAll(res))
+	if code, _ := putICS(t, w.srv, w.st, w.user("alice"), team, "source.ics", body, ""); code != 201 {
+		t.Fatalf("group admit: %d", code)
 	}
 	w.deliver()
 	source, err := w.st.Calendars().GetObject(ctx, team.ID, "source.ics")
@@ -320,17 +313,15 @@ func TestGroupSourceRetainsSenderCancellationCapacity(t *testing.T) {
 	}
 	// X-properties do not queue a REQUEST, but do enlarge the existing full-CANCEL liability.
 	grown := strings.Replace(body, "END:VEVENT", "X-EXTRA:"+strings.Repeat("x", 1000)+"\r\nEND:VEVENT", 1)
-	res = rawDAV(t, w.ts, "PUT", path, "alice", w.tokens["alice"], grown, map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + source.ETag + `"`})
-	if res.StatusCode != 507 {
-		t.Fatalf("group write bypassed full sender reservation budget: %d %s", res.StatusCode, readAll(res))
+	if code, _ := putICS(t, w.srv, w.st, w.user("alice"), team, "source.ics", grown, source.ETag); code != 507 {
+		t.Fatalf("group write bypassed full sender reservation budget: %d", code)
 	}
 	_, after, _ := reservationUsage(t, db)
 	if after != reserved {
 		t.Fatal("refused group write changed capacity")
 	}
-	res = rawDAV(t, w.ts, "DELETE", path, "alice", w.tokens["alice"], "", map[string]string{"If-Match": `"` + source.ETag + `"`})
-	if res.StatusCode != 204 {
-		t.Fatalf("group source cannot cancel at exact sender bound: %d %s", res.StatusCode, readAll(res))
+	if code := delICS(t, w.srv, w.user("alice"), team, "source.ics", source.ETag); code != 204 {
+		t.Fatalf("group source cannot cancel at exact sender bound: %d", code)
 	}
 	used, reserved, n := reservationUsage(t, db)
 	if used != cap || reserved != 0 || n != 0 {

@@ -418,26 +418,19 @@ func TestTaskCompleteUnreachableRule(t *testing.T) {
 func TestTaskCompletionsFromEveryClient(t *testing.T) {
 	t.Parallel()
 	srv, st, _ := setupTestServer(t)
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	token := ssoUser(t, st, "dana")
-	dana, _ := st.Users().GetUserByID(context.Background(), "usr_dana")
+	dana := ssoUser(t, st, "dana")
 	cookie := sessionFor(t, st, dana)
 	list := taskList(t, srv, cookie)
-	cals, _ := st.Calendars().ListCalendarsByOwner(context.Background(), "user", "usr_dana")
-	var slug string
-	for _, c := range cals {
-		if c.ID == list {
-			slug = c.Slug
-		}
+	cal, err := st.Calendars().GetCalendarByID(context.Background(), list)
+	if err != nil {
+		t.Fatal(err)
 	}
-	path := "/dav/usr_dana/calendars/" + slug + "/phone.ics"
 	open := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VTODO\r\nUID:phone\r\nDTSTAMP:20261101T000000Z\r\nCREATED:20261101T000000Z\r\nSUMMARY:Run\r\nDUE;VALUE=DATE:20261110\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
 	done := strings.Replace(open, "STATUS:NEEDS-ACTION", "STATUS:COMPLETED\r\nCOMPLETED:20261112T080000Z", 1)
 	put := func(body string) {
 		t.Helper()
-		if r := rawDAV(t, ts, "PUT", path, "dana", token, body, map[string]string{"Content-Type": "text/calendar"}); r.StatusCode >= 300 {
-			t.Fatalf("PUT %d", r.StatusCode)
+		if code, _ := putICS(t, srv, st, dana, cal, "phone.ics", body, ""); code >= 300 {
+			t.Fatalf("PUT %d", code)
 		}
 	}
 	count := func() int {

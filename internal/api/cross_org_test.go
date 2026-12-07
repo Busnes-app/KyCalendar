@@ -62,7 +62,7 @@ var crossOrgExempt = map[string]string{}
 func init() {
 	for reason, routes := range map[string][]string{
 		// No object ID from the request: the route reads or writes only the caller's own rows.
-		"own": {"GET /api/app-passwords", "POST /api/app-passwords", "GET /api/calendars", "POST /api/calendars", "GET /api/export",
+		"own": {"GET /api/calendars", "POST /api/calendars", "GET /api/export",
 			"GET /api/tasks", "POST /api/tasks/inbox", "GET /api/tasks/areas", "PUT /api/tasks/areas", "GET /api/tasks/stats",
 			"GET /api/tasks/insights", "GET /api/tasks/goals", "POST /api/tasks/goals", "GET /api/tasks/prefs", "PUT /api/tasks/prefs",
 			"GET /api/tasks/views", "POST /api/tasks/views", "GET /api/booking-types", "POST /api/booking-types",
@@ -72,7 +72,7 @@ func init() {
 			"PUT /api/e2ee/v1/accounts/me/slots/{slotId}", "GET /api/e2ee/v1/accounts/me/previous-keys", "PUT /api/e2ee/v1/accounts/me/previous-keys/{version}",
 			"GET /api/e2ee/v1/accounts/me/wraps", "GET /api/e2ee/v1/accounts/me/pending-shares",
 			"GET /api/e2ee/v1/org/root", "POST /api/e2ee/v1/org/root", "GET /api/e2ee/v1/org/admin-chains",
-			"/api/auth/logout", "/api/auth/me", "/api/settings", "/api/settings/theme", "/mcp"},
+			"/api/auth/logout", "/api/auth/me", "/api/settings", "/api/settings/theme"},
 		// Addresses, not IDs: D5 counts an address as internal only inside the caller's org (TestMultiTenant*).
 		"address": {"GET /api/freebusy"},
 		"staff-only process counters, no org input (TestQuotaMetricsHostedStaffOnly)": {"GET /metrics"},
@@ -86,10 +86,7 @@ func init() {
 			"POST /api/book/manage", "POST /api/book/manage/cancel", "POST /api/book/manage/reschedule"},
 		// Before a principal exists, or carries no org data.
 		"pre-auth": {"/", "/api/", "GET /healthz", "GET /livez", "GET /readyz", "/api/auth/pow-challenge",
-			"/api/sso/kysignon/callback", "/api/sso/kysignon/login", "/saml/metadata", "/.well-known/caldav",
-			"GET /agent/skills/kycalendar/SKILL.md", "GET /api/installer/network"},
-		// A CalDAV home other than the caller's is 403 before any lookup (dav.go).
-		"dav": {"/dav/"},
+			"/api/sso/kysignon/callback", "/api/sso/kysignon/login", "/saml/metadata", "GET /api/installer/network"},
 		// Install-wide settings, staff only in multi-tenant mode (Admin surface, tenancy PR 5).
 		"platform": {"POST /api/backup/drill", "POST /api/backup/export-capsule", "POST /api/backup/pair-remote", "POST /api/backup/deposit",
 			"DELETE /api/backup/pairing", "POST /api/backup/pin-key", "PUT /api/backup/schedule", "GET /api/backup/status",
@@ -165,7 +162,6 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 	// the store makes them only in the default org.
 	execSQL(t, cfg, `INSERT INTO calendars (id, owner_kind, owner_id, slug, name, created_at, org_id) VALUES ('cal_gb', 'group', 'cal_gb', 'gb', 'GB', CURRENT_TIMESTAMP, 'org-b')`)
 	execSQL(t, cfg, `INSERT INTO calendar_grants (calendar_id, group_id, role, org_id) VALUES ('cal_gb', 'grp_b', 'manager', 'org-b')`)
-	passB, _ := seedToken(t, st, "usr_b", store.ScopeMCPRead)
 	a := st.Org(store.DefaultOrg)
 	must(a.AddGroupMember(ctx, "grp_a", "usr_manager"))
 	must(a.SetGrant(ctx, store.CalendarGrant{CalendarID: "cal_g", GroupID: "grp_a", Role: "manager"}))
@@ -194,8 +190,6 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 		{route: "POST /api/calendars/{id}/import", other: "/api/calendars/cal_b/import?tz=UTC", missing: "/api/calendars/cal_none/import?tz=UTC", body: "Subject,Start Date\nX,10/07/2026\n", as: manager},
 		{route: "PATCH /api/subscriptions/{id}", other: "/api/subscriptions/sub_b", missing: "/api/subscriptions/sub_none", body: `{"url":"http://b.invalid/x.ics"}`, as: manager},
 		{route: "POST /api/calendars/{id}/refresh", other: "/api/calendars/sub_b/refresh", missing: "/api/calendars/sub_none/refresh", as: manager},
-		{route: "PATCH /api/app-passwords/{id}", other: "/api/app-passwords/" + passB, missing: "/api/app-passwords/none", body: `{"scope":"mcp:write-own"}`, as: manager},
-		{route: "DELETE /api/app-passwords/{id}", other: "/api/app-passwords/" + passB, missing: "/api/app-passwords/none", as: manager},
 		{route: "GET /api/admin/groups/{id}", other: "/api/admin/groups/grp_b", missing: "/api/admin/groups/grp_none", as: admin},
 		{route: "PUT /api/admin/groups/{id}/members/{userId}", other: "/api/admin/groups/grp_a/members/usr_b", missing: "/api/admin/groups/grp_a/members/usr_none", as: admin},
 		{route: "PUT /api/booking-types/{id}", other: "/api/booking-types/bt_b", missing: "/api/booking-types/bt_none", body: `{"title":"X","zone":"UTC","duration_min":30,"windows":[],"calendar_id":"cal_b"}`, as: manager},
@@ -271,7 +265,6 @@ func orgBSnapshot(t *testing.T, st store.Store) string {
 	add(st.Bookings().GetType(ctx, "usr_b", "bt_b"))
 	add(st.Tasks().Views(ctx, "usr_b"))
 	add(st.TaskGoals().Goals(ctx, "usr_b"))
-	add(st.AppPasswords().ListByUser(ctx, "usr_b"))
 	return out.String()
 }
 
@@ -327,7 +320,7 @@ func otherOrgUser(t *testing.T, st store.Store, name string) {
 // colleague's free/busy shows and an invitation is written into their calendar, while an account
 // in another org answers as a stranger and its invitation goes to KyPost.
 func TestMultiTenantSchedulesWithinTheOrg(t *testing.T) {
-	srv, ts, st, kp := kypostCardWorld(t)
+	srv, st, kp := kypostCardWorld(t)
 	alice, _ := webUser(t, srv, st, "alice")
 	bob, bobCal := webUser(t, srv, st, "bob")
 	otherOrgUser(t, st, "dave")
@@ -349,10 +342,9 @@ func TestMultiTenantSchedulesWithinTheOrg(t *testing.T) {
 	}
 
 	carol := ssoUser(t, st, "carol") // KyPost mails only for a KyIdentity account
-	if r := rawDAV(t, ts, "PUT", "/dav/usr_carol/calendars/default/plan.ics", "carol", carol,
-		meeting("plan", "carol", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com", "ATTENDEE;RSVP=TRUE:mailto:dave@example.com"),
-		map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("carol's PUT %d", r.StatusCode)
+	if code, _ := putICS(t, srv, st, carol, defaultCal(t, st, carol.ID), "plan.ics",
+		meeting("plan", "carol", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com", "ATTENDEE;RSVP=TRUE:mailto:dave@example.com"), ""); code != 201 {
+		t.Fatalf("carol's PUT %d", code)
 	}
 	srv.DeliverScheduled(context.Background())
 	if bobCopy(t, st, "plan") == nil {
@@ -364,30 +356,6 @@ func TestMultiTenantSchedulesWithinTheOrg(t *testing.T) {
 	}
 	if cals, err := st.Calendars().ListCalendarsByOwner(context.Background(), "user", "usr_dave"); err != nil || len(cals) != 0 {
 		t.Errorf("dave's calendars %v %v: nothing may be written for another org", cals, err)
-	}
-}
-
-// The CalDAV outbox answers a colleague's free/busy, in multi-tenant mode, and another org's
-// member's as for a stranger.
-func TestMultiTenantOutboxFreeBusy(t *testing.T) {
-	w := newSchedWorld(t, true)
-	busy := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:bob-busy\r\nDTSTAMP:20261001T000000Z\r\n" +
-		"DTSTART:20261110T130000Z\r\nDTEND:20261110T140000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	if code, _ := w.put("bob", "busy.ics", busy, ""); code != 201 {
-		t.Fatal("bob's event")
-	}
-	otherOrgUser(t, w.st, "dave")
-	multiTenant(t, w.st)
-	ask := func(who string) string {
-		code, body := w.outbox("alice", fbRequest("alice@example.com", who))
-		return fmt.Sprint(code, " ", strings.ReplaceAll(body, who, "X"))
-	}
-	stranger := ask("nobody@example.com")
-	if got := ask("bob@example.com"); got == stranger || !strings.Contains(got, "2.0;") {
-		t.Errorf("outbox for colleague bob:\n%s", got)
-	}
-	if got := ask("dave@example.com"); got != stranger || !strings.Contains(got, "3.7;") {
-		t.Errorf("outbox for dave in another org:\n%s\nfor a stranger:\n%s", got, stranger)
 	}
 }
 
@@ -418,15 +386,17 @@ func TestMultiTenantOutOfOfficeByOrg(t *testing.T) {
 	}
 
 	// alice, a colleague, invites bob: his answer reaches her event internally, never by mail.
-	ts := httptest.NewServer(w.srv)
-	defer ts.Close()
-	if r := rawDAV(t, ts, "PUT", "/dav/usr_alice/calendars/default/plan.ics", "alice", w.tokens["alice"], meeting("plan", "alice", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com"),
-		map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("alice's PUT %d", r.StatusCode)
+	aliceCal := defaultCal(t, w.st, "usr_alice")
+	if code, _ := putICS(t, w.srv, w.st, w.users["alice"], aliceCal, "plan.ics", meeting("plan", "alice", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com"), ""); code != 201 {
+		t.Fatalf("alice's PUT %d", code)
 	}
 	w.srv.DeliverScheduled(context.Background())
 	w.srv.DeliverScheduled(context.Background())
-	got := readAll(rawDAV(t, ts, "GET", "/dav/usr_alice/calendars/default/plan.ics", "alice", w.tokens["alice"], "", nil))
+	obj, err := w.st.Calendars().GetObject(context.Background(), aliceCal.ID, "plan.ics")
+	if err != nil {
+		t.Fatalf("alice's event: %v", err)
+	}
+	got := string(obj.Data)
 	if !strings.Contains(got, "ATTENDEE;PARTSTAT=TENTATIVE;RSVP=TRUE:mailto:bob@example.com") {
 		t.Fatalf("alice's event after bob's automatic answer:\n%s", got)
 	}

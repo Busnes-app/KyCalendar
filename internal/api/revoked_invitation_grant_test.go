@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/emersion/go-ical"
 )
@@ -25,11 +26,9 @@ func TestCalDAVRevokedGroupGrantCancellation(t *testing.T) {
 			ctx := context.Background()
 			team := groupCalendar(t, w.st, "Delivered group copy")
 			grantRole(t, w.st, team, "editor", "usr_bob")
-			path := "/dav/usr_bob/calendars/_" + team.ID + "/group.ics"
 			body := meeting("revoked-copy", "alice", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com")
-			res := rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], body, map[string]string{"Content-Type": "text/calendar"})
-			if res.StatusCode != 201 {
-				t.Fatalf("initial group copy: %d %s", res.StatusCode, readAll(res))
+			if code, _ := putICS(t, w.srv, w.st, w.user("bob"), team, "group.ics", body, ""); code != 201 {
+				t.Fatalf("initial group copy: %d", code)
 			}
 			if code, _ := w.put("alice", "source.ics", body, ""); code != 201 {
 				t.Fatalf("source admission: %d", code)
@@ -44,9 +43,8 @@ func TestCalDAVRevokedGroupGrantCancellation(t *testing.T) {
 			}
 			if paid {
 				answer := strings.ReplaceAll(string(copy.Data), "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
-				res = rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], answer, map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + copy.ETag + `"`})
-				if res.StatusCode != 201 && res.StatusCode != 204 {
-					t.Fatalf("billable answer: %d %s", res.StatusCode, readAll(res))
+				if code, _ := putICS(t, w.srv, w.st, w.user("bob"), team, "group.ics", answer, copy.ETag); code != 201 && code != 204 {
+					t.Fatalf("billable answer: %d", code)
 				}
 				w.deliver()
 				copy, err = w.st.Calendars().GetObject(ctx, team.ID, "group.ics")
@@ -63,19 +61,38 @@ func TestCalDAVRevokedGroupGrantCancellation(t *testing.T) {
 				}
 				copy.InvitationSender, copy.InvitationAttendee, copy.InvitationRecipient = "", "", ""
 			}
+			bobCookie := sessionFor(t, w.st, w.user("bob"))
+			listPath := "/api/events?calendar=" + team.ID + "&start=2026-11-01T00:00:00Z&end=2026-11-30T00:00:00Z"
+			if r := call(t, w.srv, "GET", listPath, "", bobCookie); r.Code != 200 {
+				t.Fatalf("granted recipient GET access before revoke: %d %s", r.Code, r.Body.String())
+			}
 			if err := w.st.Calendars().DeleteGrant(ctx, team.ID, "grp_editor_"+team.ID); err != nil {
 				t.Fatal(err)
 			}
-			for _, method := range []string{"GET", "PUT", "DELETE"} {
-				res = rawDAV(t, w.ts, method, path, "bob", w.tokens["bob"], string(copy.Data), map[string]string{"Content-Type": "text/calendar"})
-				if res.StatusCode != 404 {
-					t.Fatalf("revoked recipient %s access: %d %s", method, res.StatusCode, readAll(res))
+			if r := call(t, w.srv, "GET", listPath, "", bobCookie); r.Code != 404 {
+				t.Fatalf("revoked recipient GET access: %d %s", r.Code, r.Body.String())
+			}
+			evPath := "/api/events/" + team.ID + "/revoked-copy"
+			for _, tc := range []struct{ method, path, body string }{
+				{"PUT", evPath, `{"title":"x","start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC","scope":"all"}`},
+				{"DELETE", evPath + "?scope=all", ""},
+			} {
+				req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+				if tc.body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				req.Header.Set("If-Match", `"`+copy.ETag+`"`)
+				req.AddCookie(bobCookie)
+				addCSRF(req, bobCookie)
+				rec := httptest.NewRecorder()
+				w.srv.ServeHTTP(rec, req)
+				if rec.Code != 404 {
+					t.Fatalf("revoked recipient %s access: %d %s", tc.method, rec.Code, rec.Body.String())
 				}
 			}
 			_, _, etag := w.get("alice", "source.ics")
-			res = rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/source.ics", "alice", w.tokens["alice"], "", map[string]string{"If-Match": etag})
-			if res.StatusCode != 204 {
-				t.Fatalf("source cancellation: %d %s", res.StatusCode, readAll(res))
+			if code := w.del("alice", "source.ics", etag); code != 204 {
+				t.Fatalf("source cancellation: %d", code)
 			}
 			w.deliver()
 			var objects int
@@ -104,9 +121,8 @@ func seedSponsoredGroup(t *testing.T, w *schedWorld, body string) *store.Calenda
 	t.Helper()
 	team := groupCalendar(t, w.st, "Sponsored copy")
 	grantRole(t, w.st, team, "editor", "usr_bob")
-	res := rawDAV(t, w.ts, "PUT", "/dav/usr_bob/calendars/_"+team.ID+"/group.ics", "bob", w.tokens["bob"], body, map[string]string{"Content-Type": "text/calendar"})
-	if res.StatusCode != 201 {
-		t.Fatalf("seed CalDAV group copy: %d %s", res.StatusCode, readAll(res))
+	if code, _ := putICS(t, w.srv, w.st, w.user("bob"), team, "group.ics", body, ""); code != 201 {
+		t.Fatalf("seed group copy: %d", code)
 	}
 	return team
 }
@@ -130,28 +146,30 @@ func TestRevokedSponsoredCancellationIdentityScopes(t *testing.T) {
 			if err := w.st.Calendars().DeleteGrant(ctx, team.ID, "grp_editor_"+team.ID); err != nil {
 				t.Fatal(err)
 			}
-			writer, uid, guest, slug := "alice", "scoped-copy", "bob", "default"
+			writer, uid, guest := "alice", "scoped-copy", "bob"
+			var targetCal *store.Calendar
 			switch kind {
 			case "organizer":
 				writer = "carol"
 			case "recipient":
-				guest, slug = "carol", "other"
-				if err := w.st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_other", OwnerKind: "user", OwnerID: "usr_alice", Slug: slug, Name: "Other"}, 0); err != nil {
+				guest = "carol"
+				targetCal = &store.Calendar{ID: "cal_other", OwnerKind: "user", OwnerID: "usr_alice", Slug: "other", Name: "Other"}
+				if err := w.st.Calendars().CreateCalendar(ctx, targetCal, 0); err != nil {
 					t.Fatal(err)
 				}
 			case "uid":
 				uid = "other-copy"
 			}
+			if targetCal == nil {
+				targetCal = defaultCal(t, w.st, "usr_"+writer)
+			}
 			other := meeting(uid, writer, "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:"+guest+"@example.com")
-			path := "/dav/usr_" + writer + "/calendars/" + slug + "/other.ics"
-			res := rawDAV(t, w.ts, "PUT", path, writer, w.tokens[writer], other, map[string]string{"Content-Type": "text/calendar"})
-			if res.StatusCode != 201 {
-				t.Fatalf("other admission: %d %s", res.StatusCode, readAll(res))
+			if code, _ := putICS(t, w.srv, w.st, w.user(writer), targetCal, "other.ics", other, ""); code != 201 {
+				t.Fatalf("other admission: %d", code)
 			}
 			w.deliver()
-			res = rawDAV(t, w.ts, "DELETE", path, writer, w.tokens[writer], "", nil)
-			if res.StatusCode != 204 {
-				t.Fatalf("other cancellation: %d %s", res.StatusCode, readAll(res))
+			if code := delICS(t, w.srv, w.user(writer), targetCal, "other.ics", ""); code != 204 {
+				t.Fatalf("other cancellation: %d", code)
 			}
 			w.deliver()
 			got, err := w.st.Calendars().GetObject(ctx, team.ID, "group.ics")
@@ -172,9 +190,8 @@ func TestSponsoredCancellationRechecksPaidSameETag(t *testing.T) {
 		t.Fatalf("source: %d", code)
 	}
 	w.deliver()
-	res := rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/source.ics", "alice", w.tokens["alice"], "", nil)
-	if res.StatusCode != 204 {
-		t.Fatalf("cancel: %d", res.StatusCode)
+	if code := w.del("alice", "source.ics", ""); code != 204 {
+		t.Fatalf("cancel: %d", code)
 	}
 	due, err := w.st.Calendars().DueOutbox(ctx, time.Now().Add(time.Minute), 100)
 	if err != nil || len(due) != 1 {
@@ -188,12 +205,10 @@ func TestSponsoredCancellationRechecksPaidSameETag(t *testing.T) {
 		t.Fatalf("trusted cancellation lookup: %v %d", err, len(copies))
 	}
 	old := copies[0]
-	path := "/dav/usr_bob/calendars/_" + team.ID + "/group.ics"
 	answer := strings.ReplaceAll(string(old.Data), "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
 	for _, data := range []string{answer, string(old.Data)} {
-		res = rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], data, map[string]string{"Content-Type": "text/calendar"})
-		if res.StatusCode != 201 && res.StatusCode != 204 {
-			t.Fatalf("answer/restore: %d %s", res.StatusCode, readAll(res))
+		if code, _ := putICS(t, w.srv, w.st, w.user("bob"), team, "group.ics", data, ""); code != 201 && code != 204 {
+			t.Fatalf("answer/restore: %d", code)
 		}
 	}
 	paid, err := w.st.Calendars().GetObject(ctx, team.ID, "group.ics")
@@ -247,9 +262,8 @@ func TestRevokedSponsoredPartialCancellationBudgetAndRollback(t *testing.T) {
 		t.Fatalf("occurrence-only source: %d", code)
 	}
 	w.deliver()
-	cancel := rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/source.ics", "alice", w.tokens["alice"], "", nil)
-	if cancel.StatusCode != 204 {
-		t.Fatalf("queue occurrence-only CANCEL: %d %s", cancel.StatusCode, readAll(cancel))
+	if code := w.del("alice", "source.ics", ""); code != 204 {
+		t.Fatalf("queue occurrence-only CANCEL: %d", code)
 	}
 	fillCancellationUsableQuota(t, w, cap)
 	before, reserved, count := reservationUsage(t, db)
@@ -284,7 +298,7 @@ func TestRevokedSponsoredPartialCancellationBudgetAndRollback(t *testing.T) {
 		if masters == 2 {
 			data = []byte(strings.Replace(raw.String(), "END:VEVENT", "DESCRIPTION:"+strings.Repeat("x", 12000)+"\r\nEND:VEVENT", 1))
 		}
-		next, err := davbackend.Prepare(old.CalendarID, old.Name, decode(t, string(data)), data)
+		next, err := scheduling.Prepare(old.CalendarID, old.Name, decode(t, string(data)), data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,9 +379,8 @@ func TestSponsoredCancellationIgnoresNonapplicablePaidFallback(t *testing.T) {
 			if paid.InvitationSender != "" || paid.InvitationRecipient != "usr_bob" {
 				t.Fatal("replacement not charged to writer")
 			}
-			res := rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/source.ics", "alice", w.tokens["alice"], "", nil)
-			if res.StatusCode != 204 {
-				t.Fatalf("cancel source: %d", res.StatusCode)
+			if code := w.del("alice", "source.ics", ""); code != 204 {
+				t.Fatalf("cancel source: %d", code)
 			}
 			w.deliver()
 			if _, err := w.st.Calendars().GetObject(ctx, team.ID, "group.ics"); !errors.Is(err, store.ErrNotFound) {
@@ -455,9 +468,8 @@ func TestRevokedSponsoredAggregatePartialCancellationCapacity(t *testing.T) {
 			if _, r, n := reservationUsage(t, db); r != oldReserved || n != oldCount {
 				t.Fatal("refused growth update changed source reservation")
 			}
-			res := rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/fill.ics", "alice", w.tokens["alice"], "", nil)
-			if res.StatusCode != 204 {
-				t.Fatalf("free ordinary data: %d", res.StatusCode)
+			if code := w.del("alice", "fill.ics", ""); code != 204 {
+				t.Fatalf("free ordinary data: %d", code)
 			}
 			if code, _ := w.put("alice", "source.ics", single, etag); code != 201 && code != 204 {
 				t.Fatalf("occurrence source: %d", code)
@@ -469,9 +481,8 @@ func TestRevokedSponsoredAggregatePartialCancellationCapacity(t *testing.T) {
 				t.Fatalf("copy growth capacity missing: %d", used)
 			}
 			t.Logf("admitted %d trusted inaccessible series; ordinary quota full before source deletion; reserved=%d", len(teams), reserved)
-			res = rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/source.ics", "alice", w.tokens["alice"], "", nil)
-			if res.StatusCode != 204 {
-				t.Fatalf("admitted source cannot cancel: %d %s", res.StatusCode, readAll(res))
+			if code := w.del("alice", "source.ics", ""); code != 204 {
+				t.Fatalf("admitted source cannot cancel: %d", code)
 			}
 			// Source removal must keep each pending copy's growth protected from ordinary writes.
 			fillCancellationUsableQuota(t, w, cap)
@@ -546,9 +557,8 @@ func TestSponsoredCopyAdmissionReservesPendingCancellationGrowth(t *testing.T) {
 		t.Fatalf("partial source: %d", code)
 	}
 	w.deliver()
-	res := rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/source.ics", "alice", w.tokens["alice"], "", nil)
-	if res.StatusCode != 204 {
-		t.Fatalf("pending partial cancel: %d", res.StatusCode)
+	if code := w.del("alice", "source.ics", ""); code != 204 {
+		t.Fatalf("pending partial cancel: %d", code)
 	}
 	if code, _ := w.put("alice", "next.ics", strings.Replace(series, "SUMMARY:Planning", "SUMMARY:New planning", 1), ""); code != 201 {
 		t.Fatalf("next source: %d", code)
@@ -584,7 +594,7 @@ func TestSponsoredCopyAdmissionReservesPendingCancellationGrowth(t *testing.T) {
 	if err := ical.NewEncoder(&encoded).Encode(cal); err != nil {
 		t.Fatal(err)
 	}
-	incoming, err := davbackend.Prepare(team.ID, "incoming.ics", cal, encoded.Bytes())
+	incoming, err := scheduling.Prepare(team.ID, "incoming.ics", cal, encoded.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,9 +611,8 @@ func TestSponsoredCopyAdmissionReservesPendingCancellationGrowth(t *testing.T) {
 	if after, r, n := reservationUsage(t, db); after != before || r != reserved || n != count {
 		t.Fatal("refused copy consumed pending body or source reservation")
 	}
-	res = rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/fill.ics", "alice", w.tokens["alice"], "", nil)
-	if res.StatusCode != 204 {
-		t.Fatalf("free ordinary capacity: %d", res.StatusCode)
+	if code := w.del("alice", "fill.ics", ""); code != 204 {
+		t.Fatalf("free ordinary capacity: %d", code)
 	}
 	if _, err := w.st.Calendars().PutObject(ctx, incoming, "", true, store.OwnerLimits{MaxBytes: cap, MaxTotalBytes: cap}); err != nil {
 		t.Fatalf("copy with its liability: %v", err)
@@ -674,7 +683,7 @@ func TestSponsoredOverlappingCancellationGrowth(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var paths []string
+			var cals []*store.Calendar
 			for i := 0; i < count; i++ {
 				pair := ical.NewCalendar()
 				pair.Props.SetText(ical.PropVersion, "2.0")
@@ -693,24 +702,21 @@ func TestSponsoredOverlappingCancellationGrowth(t *testing.T) {
 				if err := w.st.Calendars().CreateCalendar(ctx, cal, 50); err != nil {
 					t.Fatal(err)
 				}
-				path := "/dav/usr_alice/calendars/" + slug + "/notice.ics"
-				paths = append(paths, path)
-				res := rawDAV(t, w.ts, "PUT", path, "alice", w.tokens["alice"], encoded.String(), map[string]string{"Content-Type": "text/calendar"})
-				if res.StatusCode != 201 {
-					t.Fatalf("overlap source %d: %d %s", i, res.StatusCode, readAll(res))
+				cals = append(cals, cal)
+				if code, _ := putICS(t, w.srv, w.st, w.user("alice"), cal, "notice.ics", encoded.String(), ""); code != 201 {
+					t.Fatalf("overlap source %d: %d", i, code)
 				}
 				w.deliver()
 			}
 			// All future liabilities must already fit before deletion, with ordinary space full.
 			fillCancellationUsableQuota(t, w, cap)
-			for n := range paths {
+			for n := range cals {
 				i := n
 				if order == "reverse" {
-					i = len(paths) - 1 - n
+					i = len(cals) - 1 - n
 				}
-				res := rawDAV(t, w.ts, "DELETE", paths[i], "alice", w.tokens["alice"], "", nil)
-				if res.StatusCode != 204 {
-					t.Fatalf("admitted cancellation %d: %d %s", i, res.StatusCode, readAll(res))
+				if code := delICS(t, w.srv, w.user("alice"), cals[i], "notice.ics", ""); code != 204 {
+					t.Fatalf("admitted cancellation %d: %d", i, code)
 				}
 			}
 			fillCancellationUsableQuota(t, w, cap)
@@ -803,33 +809,30 @@ func TestSponsoredDenseCancellationGrowth(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var paths []string
+			var cals []*store.Calendar
 			for i := 0; i <= count; i++ {
 				slug := fmt.Sprintf("dense-%02d", i)
 				cal := &store.Calendar{ID: slug, OwnerKind: "user", OwnerID: "usr_alice", Slug: slug, Name: slug}
 				if err := w.st.Calendars().CreateCalendar(ctx, cal, 50); err != nil {
 					t.Fatal(err)
 				}
-				path := "/dav/usr_alice/calendars/" + slug + "/notice.ics"
-				paths = append(paths, path)
-				res := rawDAV(t, w.ts, "PUT", path, "alice", w.tokens["alice"], single(start.Add(time.Duration(i)*time.Second)), map[string]string{"Content-Type": "text/calendar"})
-				if res.StatusCode != 201 {
-					t.Fatalf("dense occurrence %d: %d %s", i, res.StatusCode, readAll(res))
+				cals = append(cals, cal)
+				if code, _ := putICS(t, w.srv, w.st, w.user("alice"), cal, "notice.ics", single(start.Add(time.Duration(i)*time.Second)), ""); code != 201 {
+					t.Fatalf("dense occurrence %d: %d", i, code)
 				}
 				w.deliver()
 			}
 			fillCancellationUsableQuota(t, w, cap)
-			cancel := func(path string) {
+			cancel := func(cal *store.Calendar) {
 				t.Helper()
-				res := rawDAV(t, w.ts, "DELETE", path, "alice", w.tokens["alice"], "", nil)
-				if res.StatusCode != 204 {
-					t.Fatalf("dense cancellation: %d %s", res.StatusCode, readAll(res))
+				if code := delICS(t, w.srv, w.user("alice"), cal, "notice.ics", ""); code != 204 {
+					t.Fatalf("dense cancellation: %d", code)
 				}
 			}
-			cancel(paths[0])
+			cancel(cals[0])
 			if pendingB {
-				for _, path := range paths[1:] {
-					cancel(path)
+				for _, cal := range cals[1:] {
+					cancel(cal)
 				}
 			}
 			fillCancellationUsableQuota(t, w, cap)
@@ -868,8 +871,8 @@ func TestSponsoredDenseCancellationGrowth(t *testing.T) {
 				}
 			}
 			if !pendingB {
-				for _, path := range paths[1:] {
-					cancel(path)
+				for _, cal := range cals[1:] {
+					cancel(cal)
 				}
 				fillCancellationUsableQuota(t, w, cap)
 				w.deliver()

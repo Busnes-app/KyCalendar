@@ -9,8 +9,8 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -35,7 +35,7 @@ func TestMultiTenantMeetingMembersAndGroupOrganizersAreInTheOrg(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := davbackend.EnsureDefault(ctx, st, "usr_ann", 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, st, "usr_ann", 0); err != nil {
 		t.Fatal(err)
 	}
 	cal, err := st.Calendars().GetCalendarBySlug(ctx, "user", "usr_ann", "default")
@@ -58,7 +58,7 @@ func TestMultiTenantMeetingMembersAndGroupOrganizersAreInTheOrg(t *testing.T) {
 		if err := ical.NewEncoder(&b).Encode(parsed); err != nil {
 			t.Fatal(err)
 		}
-		o, err := davbackend.Prepare(c.ID, uid+".ics", parsed, []byte(b.String()))
+		o, err := scheduling.Prepare(c.ID, uid+".ics", parsed, []byte(b.String()))
 		if err != nil {
 			t.Fatal(err)
 		}

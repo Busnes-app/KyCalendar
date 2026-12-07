@@ -357,7 +357,6 @@ func TestResetAfterRestore(t *testing.T) {
 	if err := st.Devices().CreatePairing(ctx, &store.DevicePairing{Secret: "pair", UserID: u.ID, Status: "pending", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	addAppPassword(t, st, u.ID)
 	if err := st.Settings().SetSetting(ctx, "backup_interval_sec", "86400"); err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +381,6 @@ func TestResetAfterRestore(t *testing.T) {
 	if _, err := st.Devices().GetPairingBySecret(ctx, "pair"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("device pairing survived", err)
 	}
-	checkAppPasswordsRevoked(t, st, u.ID)
 	// A restored server does not deposit on its own, whatever the backup's schedule was.
 	if v, err := st.Settings().GetSetting(ctx, "backup_interval_sec"); err != nil || v != "0" {
 		t.Fatalf("backup schedule after reset: %q %v, want off", v, err)

@@ -14,11 +14,13 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/google/uuid"
 )
+
+var errNoCalendar = &apiError{status: http.StatusNotFound, msg: "No such calendar"}
 
 type calendarView struct {
 	ID          string `json:"id"`
@@ -27,7 +29,6 @@ type calendarView struct {
 	Description string `json:"description"`
 	Kind        string `json:"kind"`
 	Role        string `json:"role"`
-	DAVPath     string `json:"dav_path"`
 	// Components is what the calendar holds: VEVENT, VTODO or both.
 	Components []string `json:"components"`
 	// Subscription is set on a calendar that mirrors an ICS link. The link itself is never sent.
@@ -53,19 +54,18 @@ func (s *Server) objectLimits() store.OwnerLimits {
 	return store.OwnerLimits{MaxObjects: l.MaxObjectsPerUser, MaxBytes: l.MaxBytesPerUser, MaxTotalBytes: l.MaxBytesTotal}
 }
 
-func (s *Server) viewOf(user *store.User, c *store.Calendar, role access.Role) calendarView {
-	kind, seg := "personal", c.Slug
+func (s *Server) viewOf(_ *store.User, c *store.Calendar, role access.Role) calendarView {
+	kind := "personal"
 	if c.OwnerKind == "group" {
-		kind, seg = "group", "_"+c.ID
+		kind = "group"
 	}
-	return calendarView{ID: c.ID, Name: c.Name, Color: c.Color, Description: c.Description, Kind: kind, Role: roleName(role),
-		DAVPath: davbackend.Prefix + "/" + user.ID + "/calendars/" + seg + "/", Components: c.Components}
+	return calendarView{ID: c.ID, Name: c.Name, Color: c.Color, Description: c.Description, Kind: kind, Role: roleName(role), Components: c.Components}
 }
 
 // visibleCalendars lists the user's personal calendars (creating the default) and every group
 // calendar a grant lets them read, with the user's grants for resolving roles.
 func (s *Server) visibleCalendars(ctx context.Context, user *store.User) ([]*store.Calendar, []store.CalendarGrant, error) {
-	if err := davbackend.EnsureDefault(ctx, s.store, user.ID, s.config.Calendar.MaxCalendarsPerUser); err != nil {
+	if err := scheduling.EnsureDefault(ctx, s.store, user.ID, s.config.Calendar.MaxCalendarsPerUser); err != nil {
 		return nil, nil, err
 	}
 	cals, err := s.store.Calendars().ListCalendarsByOwner(ctx, "user", user.ID)
@@ -205,7 +205,7 @@ func (s *Server) handleCreateCalendar(w http.ResponseWriter, r *http.Request) {
 	err = s.store.Calendars().CreateCalendar(r.Context(), c, s.config.Calendar.MaxCalendarsPerUser)
 	switch {
 	case errors.Is(err, store.ErrQuotaExceeded):
-		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "You have reached the calendar limit", "code": "quota"})
+		s.writeAPIError(w, &apiError{status: http.StatusConflict, msg: "You have reached the calendar limit", code: "quota", quota: store.QuotaDetails(err)})
 		return
 	case err != nil:
 		s.writeError(w, http.StatusInternalServerError, "Failed to create the calendar")
@@ -299,7 +299,7 @@ func (s *Server) deleteMeetings(ctx context.Context, c *store.Calendar, as *stor
 				continue
 			}
 		}
-		err = davbackend.Delete(ctx, s.store, c, o.Name, o.ETag, s.objectLimits(), s.sched.Plan(ctx, writer, nil))
+		err = scheduling.Delete(ctx, s.store, c, o.Name, o.ETag, s.objectLimits(), s.sched.Plan(ctx, writer, nil))
 		switch {
 		case err == nil, errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrPreconditionFailed):
 		case errors.Is(err, store.ErrQuotaExceeded):

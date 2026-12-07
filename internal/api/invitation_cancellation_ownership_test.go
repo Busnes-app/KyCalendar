@@ -61,9 +61,8 @@ func TestCalDAVCancellationUsesTrustedCopyOwnership(t *testing.T) {
 				if tc.writerPaid {
 					rewrite = strings.Replace(rewrite, "END:VEVENT", "DESCRIPTION:Writer-owned content\r\nEND:VEVENT", 1)
 				}
-				res := rawDAV(t, w.ts, "PUT", "/dav/usr_bob/calendars/default/"+copy.Name, "bob", w.tokens["bob"], rewrite, map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + copy.ETag + `"`})
-				if res.StatusCode != 201 && res.StatusCode != 204 {
-					t.Fatalf("client status/content edit: %d %s", res.StatusCode, readAll(res))
+				if code, _ := w.put("bob", copy.Name, rewrite, `"`+copy.ETag+`"`); code != 201 && code != 204 {
+					t.Fatalf("client status/content edit: %d", code)
 				}
 				w.deliver()
 				_, edited := w.copyOf("bob", "trusted-cancel")
@@ -77,9 +76,8 @@ func TestCalDAVCancellationUsesTrustedCopyOwnership(t *testing.T) {
 					t.Fatal("authenticated response/rewrite did not charge Bob")
 				}
 				_, _, etag := w.get("alice", "source.ics")
-				res = rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/source.ics", "alice", w.tokens["alice"], "", map[string]string{"If-Match": etag})
-				if res.StatusCode != 204 {
-					t.Fatalf("cancel source: %d %s", res.StatusCode, readAll(res))
+				if code := w.del("alice", "source.ics", etag); code != 204 {
+					t.Fatalf("cancel source: %d", code)
 				}
 				w.deliver()
 				if _, reserved, n := reservationUsage(t, db); reserved != 0 || n != 0 {

@@ -6,10 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emersion/go-webdav/caldav"
-
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -40,7 +38,7 @@ func (s *Server) handleFreeBusy(w http.ResponseWriter, r *http.Request) {
 	start, err1 := time.Parse(time.RFC3339, q.Get("start"))
 	end, err2 := time.Parse(time.RFC3339, q.Get("end"))
 	emails := strings.Split(q.Get("users"), ",")
-	if err1 != nil || err2 != nil || !end.After(start) || end.Sub(start) > davbackend.MaxFreeBusyRange || q.Get("users") == "" || len(emails) > davbackend.MaxFreeBusyPeople {
+	if err1 != nil || err2 != nil || !end.After(start) || end.Sub(start) > scheduling.MaxFreeBusyRange || q.Get("users") == "" || len(emails) > scheduling.MaxFreeBusyPeople {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Give users (at most 50 emails) and a start before end, at most 62 days apart", "code": "bad_range"})
 		return
 	}
@@ -61,8 +59,8 @@ func (s *Server) handleFreeBusy(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusInternalServerError, "Failed to read free/busy")
 			return
 		default:
-			periods, err := davbackend.PersonalBusy(r.Context(), s.store, u, start, end, begun)
-			if errors.Is(err, davbackend.ErrFreeBusyTooBig) {
+			periods, err := scheduling.PersonalBusy(r.Context(), s.store, u, start, end, begun)
+			if errors.Is(err, scheduling.ErrFreeBusyTooBig) {
 				s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Too much to show; choose fewer people or a shorter range", "code": "too_many_instances"})
 				return
 			}
@@ -71,7 +69,7 @@ func (s *Server) handleFreeBusy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, b := range periods {
-				p.Busy = append(p.Busy, busyView{Start: b.Start.UTC().Format(time.RFC3339), End: b.End.UTC().Format(time.RFC3339), Tentative: b.Type == caldav.FreeBusyTentative})
+				p.Busy = append(p.Busy, busyView{Start: b.Start.UTC().Format(time.RFC3339), End: b.End.UTC().Format(time.RFC3339), Tentative: b.Type == scheduling.FreeBusyTentative})
 			}
 		}
 		out = append(out, p)

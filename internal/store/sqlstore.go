@@ -33,7 +33,6 @@ type SQLStore struct {
 	calendars     *calendarStore
 	bookings      *bookingStore
 	resources     *resourceStore
-	appPasswords  *appPasswordStore
 	audit         *auditStore
 	settings      *settingsStore
 }
@@ -65,25 +64,23 @@ func newSQLStore(ctx context.Context, db *sql.DB, driver, lockPath string) (*SQL
 	s.calendars = &calendarStore{store: s}
 	s.bookings = &bookingStore{c: s.calendars}
 	s.resources = &resourceStore{store: s}
-	s.appPasswords = &appPasswordStore{store: s}
 	s.audit = &auditStore{store: s}
 	s.settings = &settingsStore{store: s}
 
 	return s, nil
 }
 
-func (s *SQLStore) Users() UserStore               { return s.users }
-func (s *SQLStore) Sessions() SessionStore         { return s.sessions }
-func (s *SQLStore) Devices() DeviceStore           { return s.devices }
-func (s *SQLStore) Groups() GroupStore             { return s.groups }
-func (s *SQLStore) Calendars() CalendarStore       { return s.calendars }
-func (s *SQLStore) Bookings() BookingStore         { return s.bookings }
-func (s *SQLStore) Resources() ResourceStore       { return s.resources }
-func (s *SQLStore) AppPasswords() AppPasswordStore { return s.appPasswords }
-func (s *SQLStore) Audit() AuditStore              { return s.audit }
-func (s *SQLStore) Settings() SettingsStore        { return s.settings }
-func (s *SQLStore) E2EE() E2EEStore                { return &e2eeStore{store: s} }
-func (s *SQLStore) RequireSealed(on bool)          { s.requireSealed.Store(on) }
+func (s *SQLStore) Users() UserStore         { return s.users }
+func (s *SQLStore) Sessions() SessionStore   { return s.sessions }
+func (s *SQLStore) Devices() DeviceStore     { return s.devices }
+func (s *SQLStore) Groups() GroupStore       { return s.groups }
+func (s *SQLStore) Calendars() CalendarStore { return s.calendars }
+func (s *SQLStore) Bookings() BookingStore   { return s.bookings }
+func (s *SQLStore) Resources() ResourceStore { return s.resources }
+func (s *SQLStore) Audit() AuditStore        { return s.audit }
+func (s *SQLStore) Settings() SettingsStore  { return s.settings }
+func (s *SQLStore) E2EE() E2EEStore          { return &e2eeStore{store: s} }
+func (s *SQLStore) RequireSealed(on bool)    { s.requireSealed.Store(on) }
 
 func (s *SQLStore) Driver() string                 { return s.driver }
 func (s *SQLStore) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }

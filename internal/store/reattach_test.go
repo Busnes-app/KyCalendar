@@ -67,7 +67,6 @@ func TestReattachSSOUser(t *testing.T) {
 	if _, err := st.Devices().GetPairingBySecret(ctx, "pair_carol"); !errors.Is(err, store.ErrNotFound) {
 		t.Error("device pairing survived", err)
 	}
-	checkAppPasswordsRevoked(t, st, carol.ID)
 	if _, err := st.Sessions().GetSession(ctx, "tok_"+root.ID); err != nil {
 		t.Errorf("the actor's own session was revoked: %v", err)
 	}
@@ -95,7 +94,7 @@ func TestReattachSkipsARowAlreadyBound(t *testing.T) {
 	if u, _ := st.Users().GetUserByID(ctx, dan.ID); u.Status != "inactive" || u.SSOIssuer != b {
 		t.Fatalf("the IdP's deactivation was undone: %+v", u)
 	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, dan.ID); len(list) != 1 {
+	if _, err := st.Sessions().GetSession(ctx, "tok_"+dan.ID); err != nil {
 		t.Error("a skipped reattach revoked grants")
 	}
 }

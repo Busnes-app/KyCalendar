@@ -30,7 +30,8 @@ func TestUpsertSSOUserFollowsRolesClaim(t *testing.T) {
 	if err := s.store.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.store.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "pw_carol", UserID: u.ID, Label: "phone", Hash: "h"}, 0); err != nil {
+	now := time.Now().UTC()
+	if err := s.store.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_carol", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -38,8 +39,8 @@ func TestUpsertSSOUserFollowsRolesClaim(t *testing.T) {
 	if u, err = s.upsertSSOUser(ctx, claims, kyBinding); err != nil || u.Role != "admin" {
 		t.Fatalf("promotion: %+v %v", u, err)
 	}
-	if list, _ := s.store.AppPasswords().ListByUser(ctx, u.ID); len(list) != 0 {
-		t.Fatal("promotion kept the app passwords")
+	if _, err := s.store.Sessions().GetSession(ctx, "tok_carol"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("promotion kept the session: %v", err)
 	}
 	if _, err := s.store.Calendars().GetCalendarBySlug(ctx, "user", u.ID, "default"); err != nil {
 		t.Fatalf("promotion removed the personal calendar: %v", err)
@@ -129,9 +130,6 @@ func TestUpsertSSOUserFailedRoleWriteChangesNothing(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	if err := s.store.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_eve", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{PasswordHash: ""}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "pw_eve", UserID: u.ID, Label: "phone", Hash: "h"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	real := s.store

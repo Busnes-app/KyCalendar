@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/Busnes-app/ky-primitives/recoveryclient"
 	"github.com/Busnes-app/ky-primitives/recoverykey"
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/apppass"
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/backup"
 	"github.com/Busnes-app/kycalendar/internal/config"
@@ -31,9 +29,9 @@ var errInjected = errors.New("injected store failure")
 // flaky is a store whose parts fail or stall on demand.
 type flaky struct {
 	store.Store
-	failSessions, failApps, failSettings, failWindows, stall atomic.Bool
-	pings                                                    atomic.Int32
-	driver                                                   string
+	failSessions, failSettings, failWindows, stall atomic.Bool
+	pings                                          atomic.Int32
+	driver                                         string
 }
 
 func (f *flaky) Driver() string {
@@ -52,10 +50,7 @@ func (f *flaky) Ping(ctx context.Context) error {
 	return f.Store.Ping(ctx)
 }
 
-func (f *flaky) Sessions() store.SessionStore { return flakySessions{f.Store.Sessions(), f} }
-func (f *flaky) AppPasswords() store.AppPasswordStore {
-	return flakyApps{f.Store.AppPasswords(), f}
-}
+func (f *flaky) Sessions() store.SessionStore  { return flakySessions{f.Store.Sessions(), f} }
 func (f *flaky) Settings() store.SettingsStore { return flakySettings{f.Store.Settings(), f} }
 func (f *flaky) Coordination() store.CoordinationStore {
 	return flakyWindows{f.Store.Coordination(), f}
@@ -75,18 +70,6 @@ func (s flakySessions) GetSession(ctx context.Context, hash string) (*store.Sess
 		return nil, errInjected
 	}
 	return s.SessionStore.GetSession(ctx, hash)
-}
-
-type flakyApps struct {
-	store.AppPasswordStore
-	f *flaky
-}
-
-func (a flakyApps) Get(ctx context.Context, id string) (*store.AppPassword, error) {
-	if a.f.failApps.Load() {
-		return nil, errInjected
-	}
-	return a.AppPasswordStore.Get(ctx, id)
 }
 
 type flakySettings struct {
@@ -251,14 +234,11 @@ func TestLongRoutesAreExactlyTheNamedExemptions(t *testing.T) {
 	}
 }
 
-// A database error is never a sign-out: session routes and /api/auth/me answer 503, DAV and
-// MCP answer 503 with Retry-After, and no failure is counted or audited; a missing credential
-// still gets 401 (spec AC4).
+// A database error is never a sign-out: session routes and /api/auth/me answer 503, and a
+// missing credential still gets 401 (spec AC4).
 func TestStoreFailureIsUnavailableNotSignedOut(t *testing.T) {
 	srv, f, st, _ := flakyServer(t)
 	cookie := loginAs(t, srv, st, "alice", "user")
-	token := davUser(t, st, "bob", "user")
-	mcpToken := mcpTokenFor(t, st, "carol")
 
 	f.failSessions.Store(true)
 	for _, path := range []string{"/api/calendars", "/api/suite/apps"} {
@@ -272,46 +252,12 @@ func TestStoreFailureIsUnavailableNotSignedOut(t *testing.T) {
 	}
 	f.failSessions.Store(false)
 
-	auditsBefore := countAudit(t, st, "dav.auth_failed") + countAudit(t, st, "mcp.auth_failed")
-	keysBefore := len(api.DAVFailKeysForTest(srv))
-	f.failApps.Store(true)
-	for range 12 { // more than the per-IP ten
-		if code := davForwarded(srv, "192.0.2.50:4000", "", "bob", token); code != http.StatusServiceUnavailable {
-			t.Fatalf("DAV with the app-password store failing: %d", code)
-		}
-		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{}`))
-		req.RemoteAddr = "192.0.2.50:4000"
-		req.Header.Set("Authorization", "Bearer "+mcpToken)
-		w := httptest.NewRecorder()
-		srv.ServeHTTP(w, req)
-		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
-			t.Fatalf("MCP with the app-password store failing: %d %q", w.Code, w.Header().Get("Retry-After"))
-		}
-	}
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest("PROPFIND", "/dav/", nil)
-	req.SetBasicAuth("bob", token)
-	srv.ServeHTTP(w, req)
-	if w.Header().Get("Retry-After") == "" {
-		t.Fatal("DAV 503 without Retry-After")
-	}
-	f.failApps.Store(false)
-	if n := len(api.DAVFailKeysForTest(srv)); n != keysBefore {
-		t.Fatalf("an unavailable store counted failures: %d keys, was %d", n, keysBefore)
-	}
-	if n := countAudit(t, st, "dav.auth_failed") + countAudit(t, st, "mcp.auth_failed"); n != auditsBefore {
-		t.Fatalf("an unavailable store audited %d failed sign-ins", n-auditsBefore)
-	}
-	if code := davForwarded(srv, "192.0.2.50:4000", "", "bob", token); code == http.StatusServiceUnavailable || code == http.StatusUnauthorized || code == http.StatusTooManyRequests {
-		t.Fatalf("DAV once the store answers again: %d", code)
-	}
-
 	// Real sign-outs stay 401.
 	if w := do(t, srv, "GET", "/api/calendars", &http.Cookie{Name: auth.SessionCookieName, Value: "bogus"}); w.Code != http.StatusUnauthorized {
 		t.Fatalf("a bad cookie: %d", w.Code)
 	}
-	req = httptest.NewRequest("GET", "/api/auth/me", nil)
-	w = httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/auth/me", nil)
+	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"authenticated":false`) {
 		t.Fatalf("/api/auth/me signed out: %d %s", w.Code, w.Body.String())
@@ -372,9 +318,8 @@ func loginWith(srv *api.Server, peer, user, pass string) int {
 	return w.Code
 }
 
-// Two servers on one PostgreSQL database spend one budget: the per-account login window, the
-// DAV per-IP and per-user failure windows and the office budget each admit exactly the limit
-// in total, under concurrency (spec AC6).
+// Two servers on one PostgreSQL database spend one budget: the per-account login window and
+// the office budget each admit exactly the limit in total, under concurrency (spec AC6).
 func TestLimitsAreSharedAcrossReplicas(t *testing.T) {
 	requirePostgres(t)
 	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
@@ -393,40 +338,6 @@ func TestLimitsAreSharedAcrossReplicas(t *testing.T) {
 		for _, srv := range servers {
 			if code := loginWith(srv, "198.51.100.20:4000", "erin", "SuperSecretPass123!"); code != http.StatusUnauthorized {
 				t.Fatalf("the right password after 10 failures across two servers: %d, want 401", code)
-			}
-		}
-	})
-
-	t.Run("DAV per IP", func(t *testing.T) {
-		var wg sync.WaitGroup
-		var refused atomic.Int32
-		for i := range 20 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if davForwarded(servers[i%2], "198.51.100.30:4000", "", "nobody", "kc_bad_bad") == http.StatusTooManyRequests {
-					refused.Add(1)
-				}
-			}()
-		}
-		wg.Wait()
-		if n := refused.Load(); n != 10 {
-			t.Fatalf("%d of 20 refused across two servers, want 10 past the shared ten", n)
-		}
-	})
-
-	t.Run("DAV per user", func(t *testing.T) {
-		token := davUser(t, st, "frank", "user")
-		id, _, _ := strings.Cut(strings.TrimPrefix(token, "kc_"), "_")
-		wrong := "kc_" + id + "_" + strings.Repeat("a", 52)
-		for i := range 50 { // fifty addresses, so only the per-user window counts
-			if code := davForwarded(servers[i%2], fmt.Sprintf("198.51.101.%d:4000", i+1), "", "frank", wrong); code != http.StatusUnauthorized {
-				t.Fatalf("failure %d: %d", i, code)
-			}
-		}
-		for _, srv := range servers {
-			if code := davForwarded(srv, "198.51.102.1:4000", "", "frank", wrong); code != http.StatusTooManyRequests {
-				t.Fatalf("the 51st failure for one user: %d, want 429", code)
 			}
 		}
 	})
@@ -663,23 +574,6 @@ func TestReplicaRecordIsNotInSettings(t *testing.T) {
 	if w := do(t, srv, "GET", "/api/settings", admin); w.Code != 200 || strings.Contains(w.Body.String(), "secret-ish") {
 		t.Fatalf("settings carried a hidden row: %d %s", w.Code, w.Body.String())
 	}
-}
-
-// mcpTokenFor makes an everyday user with an MCP token.
-func mcpTokenFor(t *testing.T, st store.Store, username string) string {
-	t.Helper()
-	ctx := context.Background()
-	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_" + username, Username: username, Role: "user", Status: "active", SSOProvider: "local"}); err != nil {
-		t.Fatal(err)
-	}
-	id, token, hash, err := apppass.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeMCPRead, ID: id, UserID: "usr_" + username, Label: "agent", Hash: hash}, 0); err != nil {
-		t.Fatal(err)
-	}
-	return token
 }
 
 // repairAfterURL re-pairs once, right after the first read of the pairing URL.

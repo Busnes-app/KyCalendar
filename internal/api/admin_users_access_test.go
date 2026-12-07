@@ -54,9 +54,6 @@ func TestAdminRoleAndStatusRules(t *testing.T) {
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
 	bob := loginAs(t, srv, st, "bob", "user")
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "ap_bob", UserID: "usr_bob", Label: "phone", Hash: "h"}, 0); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, path := range []string{"/api/admin/users/usr_root/disable"} {
 		if w := call(t, srv, "POST", path, "", admin); w.Code != http.StatusConflict || codeOf(t, w.Body.Bytes()) != "self" {
@@ -72,9 +69,6 @@ func TestAdminRoleAndStatusRules(t *testing.T) {
 	}
 	if w := call(t, srv, "GET", "/api/auth/me", "", bob); bytes.Contains(w.Body.Bytes(), []byte(`"authenticated":true`)) {
 		t.Error("bob's session survived the role change")
-	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, "usr_bob"); len(list) != 0 {
-		t.Error("bob's app passwords survived the role change")
 	}
 	if d := auditDetails(t, st, "admin.user_role"); len(d) != 1 || d[0] != "from=user to=admin" {
 		t.Errorf("role audit: %v", d)

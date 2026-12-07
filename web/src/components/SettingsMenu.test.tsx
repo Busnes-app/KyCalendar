@@ -9,13 +9,13 @@ const menu = () => document.getElementById('m') as HTMLElement;
 const labels = () => [...menu().querySelectorAll('[role="menuitem"]')].map((a) => a.textContent);
 
 describe('SettingsMenu', () => {
-  it('lists Account, Phones & apps, Booking pages, Status and Appearance for everyday users', () => {
+  it('lists Account, Booking pages, Status and Appearance for everyday users', () => {
     render(<SettingsMenu id="m" user={{ role: 'user' }} />);
-    expect(labels()).toEqual(['Account', 'Phones & apps', 'Booking pages', 'Status', 'Appearance']);
-    expect([...menu().querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['#/settings/account', '#/settings/devices', '#/settings/booking', '#/settings/status', '#/settings/appearance']);
+    expect(labels()).toEqual(['Account', 'Booking pages', 'Status', 'Appearance']);
+    expect([...menu().querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['#/settings/account', '#/settings/booking', '#/settings/status', '#/settings/appearance']);
   });
 
-  it('leaves Phones & apps and Booking pages out for administrators', () => {
+  it('leaves Booking pages and Status out for administrators', () => {
     render(<SettingsMenu id="m" user={{ role: 'admin' }} />);
     expect(labels()).toEqual(['Account', 'Appearance']);
   });
@@ -24,9 +24,9 @@ describe('SettingsMenu', () => {
     const { rerender } = render(<SettingsMenu id="m" user={{ role: 'user' }} />);
     expect(gear().getAttribute('aria-current')).toBeNull();
     expect(menu().querySelector('[aria-current]')).toBeNull();
-    rerender(<SettingsMenu id="m" user={{ role: 'user' }} section="devices" />);
+    rerender(<SettingsMenu id="m" user={{ role: 'user' }} section="booking" />);
     expect(gear().getAttribute('aria-current')).toBe('page');
-    expect([...menu().querySelectorAll('[aria-current="page"]')].map((a) => a.textContent)).toEqual(['Phones & apps']);
+    expect([...menu().querySelectorAll('[aria-current="page"]')].map((a) => a.textContent)).toEqual(['Booking pages']);
   });
 
   it('opens on a click with focus on the first item, and Escape returns focus to the gear', () => {

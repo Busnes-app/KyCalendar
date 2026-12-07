@@ -161,25 +161,22 @@ func TestScenarios(t *testing.T) {
 
 	t.Run("S3 invitation within one org, delivered directly", func(t *testing.T) {
 		a1b, a2b := people["a1"].signedIn(t, calX), people["a2"].signedIn(t, calX)
-		a1, a2 := a1b.me(calX), a2b.me(calX)
-		var pw struct {
-			Password string `json:"password"`
+		_, a2 := a1b.me(calX), a2b.me(calX)
+		var cals []struct {
+			ID string `json:"id"`
 		}
-		json.Unmarshal(a1b.must(201, "POST", calX+"/api/app-passwords", map[string]string{"label": "e2e", "scope": "dav"}, nil), &pw)
+		json.Unmarshal(a1b.must(200, "GET", calX+"/api/calendars", nil, nil), &cals)
+		if len(cals) == 0 {
+			t.Fatal("a1 has no calendars")
+		}
 		start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Hour)
-		ics := strings.Join([]string{"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//kye2e//EN", "BEGIN:VEVENT",
-			"UID:s3-" + random(8) + "@e2e.test", "DTSTAMP:" + time.Now().UTC().Format("20060102T150405Z"),
-			"DTSTART:" + start.Format("20060102T150405Z"), "DTEND:" + start.Add(time.Hour).Format("20060102T150405Z"),
-			"SUMMARY:S3", "ORGANIZER:mailto:" + a1.Email, "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:" + a2.Email,
-			"END:VEVENT", "END:VCALENDAR", ""}, "\r\n")
-		req, _ := http.NewRequest("PUT", calX+"/dav/"+a1.ID+"/calendars/default/s3.ics", strings.NewReader(ics))
-		req.SetBasicAuth(a1.Username, pw.Password)
-		req.Header.Set("Content-Type", "text/calendar; charset=utf-8")
-		res, err := (&http.Client{Transport: s.web}).Do(req)
-		if err != nil || res.StatusCode != http.StatusCreated {
-			t.Fatalf("CalDAV PUT: %v %v", err, res)
-		}
-		res.Body.Close()
+		a1b.must(201, "POST", calX+"/api/calendars/"+cals[0].ID+"/events", map[string]any{
+			"title":     "S3",
+			"start":     start.Format(time.RFC3339),
+			"end":       start.Add(time.Hour).Format(time.RFC3339),
+			"zone":      "UTC",
+			"attendees": []string{a2.Email},
+		}, nil)
 		// a2's calendar holds it without mail: a1's free/busy lookup of a2 shows the hour busy.
 		q := url.Values{"users": {a2.Email}, "start": {start.Format(time.RFC3339)}, "end": {start.Add(time.Hour).Format(time.RFC3339)}}
 		busy := false
@@ -258,7 +255,6 @@ func TestScenarios(t *testing.T) {
 		a1Cal, a1Msg, a1Post := people["a1"].signedIn(t, calX), people["a1"].signedIn(t, messages), people["a1"].signedIn(t, post)
 		b1Old := people["b1"].browser
 		b1Cal, b1Msg, b1Post := people["b1"].signedIn(t, calX), people["b1"].signedIn(t, messages), people["b1"].signedIn(t, post)
-		b1Me := b1Cal.me(calX)
 		b1Notes := people["b1"].signedIn(t, notes)
 		a1Notes := people["a1"].signedIn(t, notes)
 		var state string // the last state a wait saw, for a timeout
@@ -267,13 +263,7 @@ func TestScenarios(t *testing.T) {
 				t.Logf("last state: %s", state)
 			}
 		}()
-		var b1DAV struct {
-			Password string `json:"password"`
-		}
-		json.Unmarshal(b1Cal.must(201, "POST", calX+"/api/app-passwords", map[string]string{"label": "s6-dav", "scope": "dav"}, nil), &b1DAV)
-		if code := davPropfind(s.web, calX+"/dav/"+b1Me.ID+"/", b1Me.Username, b1DAV.Password); code != http.StatusMultiStatus {
-			t.Fatalf("b1 DAV before suspend: want 207, got %d", code)
-		}
+		b1Cal.must(200, "GET", calX+"/api/calendars", nil, nil)
 
 		// Suspend org B through the platform API.
 		orgs["B"].revision++
@@ -282,11 +272,12 @@ func TestScenarios(t *testing.T) {
 		// KyCalendar and KyPost pick up the suspension on their live 1-minute pollers.
 		s.restartServices("kymessages")
 		waitUntil(t, 90*time.Second, "KyCalendar X and KyPost observe org B suspended", func() bool {
-			calDown := davPropfind(s.web, calX+"/dav/"+b1Me.ID+"/", b1Me.Username, b1DAV.Password) == http.StatusForbidden
+			calCode, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil)
+			calDown := calCode == http.StatusUnauthorized || calCode == http.StatusForbidden
 			code, body := b1Post.do("GET", post+"/api/auth/me", nil, nil)
 			postDown := code != http.StatusOK || strings.Contains(string(body), `"authenticated":false`)
 			got := s.notesAnswers(b1Notes, bNotes)
-			state = fmt.Sprintf("kycal_x down %t, kypost down %t, kynotes %v", calDown, postDown, got)
+			state = fmt.Sprintf("kycal_x down %t (%d), kypost down %t, kynotes %v", calDown, calCode, postDown, got)
 			return calDown && postDown && got == [4]int{401, 401, 404, 404}
 		})
 
@@ -325,7 +316,7 @@ func TestScenarios(t *testing.T) {
 		billing.must(200, "POST", "/orgs/"+orgs["B"].id+"/resume", map[string]any{"revision": orgs["B"].revision})
 		s.restartServices("kymessages")
 		waitUntil(t, 90*time.Second, "KyCalendar X and KyPost observe org B resumed", func() bool {
-			calUp := davPropfind(s.web, calX+"/dav/"+b1Me.ID+"/", b1Me.Username, b1DAV.Password) == http.StatusMultiStatus
+			calUp := s.sql("kycal_x", fmt.Sprintf("SELECT status FROM orgs WHERE id = '%s'", orgs["B"].id)) == "active"
 			postUp := s.sql("kypost", fmt.Sprintf("SELECT status FROM kypost_tenancy.orgs WHERE id = '%s'", orgs["B"].id)) == "active"
 			notesStatus := s.sql("kynotes", fmt.Sprintf("SELECT status FROM orgs WHERE id = '%s'", orgs["B"].id))
 			state = fmt.Sprintf("kycal_x up %t, kypost up %t, kynotes %s", calUp, postUp, notesStatus)
@@ -337,7 +328,7 @@ func TestScenarios(t *testing.T) {
 			t.Errorf("b1's KyNotes credentials after resume (session, device, sealed link, page link): %v, want [401 401 200 200]", got)
 		}
 
-		// Old revoked browser sessions stay dead after resume; DAV app passwords work again.
+		// Old revoked browser sessions stay dead after resume.
 		if code, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil); code != http.StatusUnauthorized {
 			t.Errorf("b1 old KyCalendar session came back after resume: %d", code)
 		}
@@ -568,20 +559,6 @@ func waitUntil(t *testing.T, timeout time.Duration, desc string, fn func() bool)
 	if !fn() {
 		t.Fatalf("timed out after %s waiting for: %s", timeout, desc)
 	}
-}
-
-// davPropfind issues a Depth:0 CalDAV PROPFIND with HTTP Basic auth and returns its status code.
-func davPropfind(tr http.RoundTripper, target, user, pass string) int {
-	req, _ := http.NewRequest("PROPFIND", target, strings.NewReader(`<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`))
-	req.SetBasicAuth(user, pass)
-	req.Header.Set("Depth", "0")
-	req.Header.Set("Content-Type", "application/xml; charset=utf-8")
-	res, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		return 0
-	}
-	res.Body.Close()
-	return res.StatusCode
 }
 
 // notRun records a check this run cannot make, so a reader sees it was not proven.

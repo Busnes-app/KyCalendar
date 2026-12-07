@@ -14,8 +14,8 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/resource"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -522,32 +522,29 @@ func TestRoomBusyNeverShowsTitles(t *testing.T) {
 	}
 }
 
-func TestRoomCalDAVClientGetsTheAnswer(t *testing.T) {
+func TestRoomDirectWriteGetsTheAnswer(t *testing.T) {
 	t.Setenv("KYCALENDAR_SCHEDULING", "true")
 	srv, st, _ := setupTestServer(t)
-	token := davUser(t, st, "dave", "user")
-	u, _ := st.Users().GetUserByID(context.Background(), "usr_dave")
-	u.Email = "dave@example.com"
-	if err := st.Users().UpdateUser(context.Background(), u); err != nil {
-		t.Fatal(err)
-	}
+	u := schedUser(t, st, "dave")
 	alice, aliceCal := webUser(t, srv, st, "alice")
 	room := makeResource(t, st, resource.Resource{Name: "Fjord"})
 	s, e := slot(3, 9)
 	createEvent(t, srv, alice, aliceCal, bookBody("Alice", s, e, "", room))
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
 
 	at := func(v string) string { tt, _ := time.Parse(time.RFC3339, v); return tt.Format("20060102T150405Z") }
 	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:dav-room\r\nDTSTAMP:20261101T000000Z\r\n" +
 		"DTSTART:" + at(s) + "\r\nDTEND:" + at(e) + "\r\nSUMMARY:Dave\r\nORGANIZER:mailto:dave@example.com\r\n" +
 		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:dave@example.com\r\n" +
 		"ATTENDEE;PARTSTAT=ACCEPTED:" + string(resource.Address(room)) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	resp := rawDAV(t, ts, "PUT", "/dav/usr_dave/calendars/default/dav-room.ics", "dave", token, ics, map[string]string{"Content-Type": "text/calendar"})
-	if resp.StatusCode != http.StatusCreated || resp.Header.Get("ETag") != "" {
-		t.Fatalf("PUT %d etag %q", resp.StatusCode, resp.Header.Get("ETag"))
+	daveCal := defaultCal(t, st, u.ID)
+	if code, _ := putICS(t, srv, st, u, daveCal, "dav-room.ics", ics, ""); code != http.StatusCreated {
+		t.Fatalf("PUT %d", code)
 	}
-	got := unfoldICS(readAll(rawDAV(t, ts, "GET", "/dav/usr_dave/calendars/default/dav-room.ics", "dave", token, "", nil)))
+	o, err := st.Calendars().GetObject(context.Background(), daveCal.ID, "dav-room.ics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := unfoldICS(string(o.Data))
 	if !strings.Contains(got, "PARTSTAT=DECLINED") || strings.Count(got, "PARTSTAT=ACCEPTED") != 1 || !strings.Contains(got, "CUTYPE=ROOM") {
 		t.Fatalf("the client's own ACCEPTED was kept on a busy room:\n%s", got)
 	}
@@ -572,7 +569,7 @@ func putRaw(t *testing.T, st store.Store, cal, name, ics, writer string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := davbackend.Prepare(cal, name, parsed, []byte(ics))
+	o, err := scheduling.Prepare(cal, name, parsed, []byte(ics))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -846,13 +843,8 @@ func TestRoomCalDAVTimingParameterCollisionNeedsNewDecision(t *testing.T) {
 	for _, mode := range []string{"approval", "conflict"} {
 		t.Run(mode, func(t *testing.T) {
 			srv, st, _ := setupTestServer(t)
-			token := davUser(t, st, "dave", "user")
 			ctx := context.Background()
-			u, _ := st.Users().GetUserByID(ctx, "usr_dave")
-			u.Email = "dave@example.com"
-			if err := st.Users().UpdateUser(ctx, u); err != nil {
-				t.Fatal(err)
-			}
+			u := schedUser(t, st, "dave")
 			bob, bobCal := webUser(t, srv, st, "bob")
 			_, _ = webUser(t, srv, st, "carol")
 			r := resource.Resource{Name: "Hall", HorizonDays: 30}
@@ -866,14 +858,11 @@ func TestRoomCalDAVTimingParameterCollisionNeedsNewDecision(t *testing.T) {
 				fields := strings.ReplaceAll(strings.ReplaceAll(text, "DTSTART:", "DTSTART"+params+":"), "DTEND:", "DTEND"+params+":")
 				return strings.ReplaceAll(roomICS("collision", room, fields), "alice@example.com", "dave@example.com")
 			}
-			ts := httptest.NewServer(srv)
-			defer ts.Close()
-			path := "/dav/usr_dave/calendars/default/collision.ics"
+			daveCal := defaultCal(t, st, u.ID)
 			put := func(data string) {
 				t.Helper()
-				resp := rawDAV(t, ts, "PUT", path, "dave", token, data, map[string]string{"Content-Type": "text/calendar"})
-				if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
-					t.Fatalf("PUT %d: %s", resp.StatusCode, readAll(resp))
+				if code, _ := putICS(t, srv, st, u, daveCal, "collision.ics", data, ""); code != http.StatusCreated && code != http.StatusNoContent {
+					t.Fatalf("PUT %d", code)
 				}
 			}
 			put(body(`;TZID="America/New_York;X";VALUE=DATE-TIME`))

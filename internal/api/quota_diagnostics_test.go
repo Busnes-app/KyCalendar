@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -50,9 +51,8 @@ func assertQuotaTelemetry(t *testing.T, srv *api.Server, admin *http.Cookie, log
 	}
 }
 
-func TestQuotaDiagnosticsCalDAV(t *testing.T) {
-	body := strings.Replace(meeting("private-uid", "alice", "DESCRIPTION:private notes "+strings.Repeat("x", 1000),
-		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com"), "SUMMARY:Planning", "SUMMARY:private title", 1)
+func TestQuotaDiagnosticsAllReasons(t *testing.T) {
+	evPayload := `{"title":"private title","description":"private notes ` + strings.Repeat("x", 1000) + `","start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC","attendees":["bob@example.com"]}`
 	for _, tc := range []struct {
 		reason, unit, wording string
 		cap, total, org       int64
@@ -61,8 +61,8 @@ func TestQuotaDiagnosticsCalDAV(t *testing.T) {
 		{reason: "user_cap", unit: "bytes", wording: "owner", cap: int64(len(evA)), limit: int64(len(evA)), used: int64(len(evA))},
 		{reason: "instance_cap", unit: "bytes", wording: "service", total: 100, limit: 100},
 		{reason: "org_pool", unit: "bytes", wording: "organization", org: 100, limit: 100},
-		{reason: "scheduling_reservation", unit: "bytes", wording: "queue the scheduling messages", total: int64(2*len(body) + 100), limit: int64(2*len(body) + 100), used: -1},
-		{reason: "cancellation_reservation", unit: "bytes", wording: "meeting cancellations", cap: int64(len(body) + 10), limit: int64(len(body) + 10)},
+		{reason: "scheduling_reservation", unit: "bytes", wording: "queue the scheduling messages", total: 3500, limit: 3500, used: -1},
+		{reason: "cancellation_reservation", unit: "bytes", wording: "meeting cancellations", cap: 1600, limit: 1600},
 		{reason: "calendar_cap", unit: "calendars", wording: "number of calendars", limit: 1, used: 1},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
@@ -75,6 +75,8 @@ func TestQuotaDiagnosticsCalDAV(t *testing.T) {
 			}
 			w, db, cfg := cancellationWorldCfg(t, cap, tc.total)
 			admin := loginAs(t, w.srv, w.st, "ops", "admin")
+			aliceCookie := sessionFor(t, w.st, w.user("alice"))
+			aliceCal := defaultCal(t, w.st, "usr_alice")
 			if tc.org > 0 {
 				setOrgQuotas(t, cfg, store.DefaultOrg, fmt.Sprintf(`{"max_bytes":%d}`, tc.org))
 			}
@@ -85,16 +87,17 @@ func TestQuotaDiagnosticsCalDAV(t *testing.T) {
 			}
 			before, reserves, reserveRows := reservationUsage(t, db)
 			logText := captureQuotaLog(t, func() {
-				const home = "/dav/usr_alice/calendars/"
-				var response *http.Response
+				wantCode := http.StatusInsufficientStorage
+				var rec *httptest.ResponseRecorder
 				if tc.reason == "calendar_cap" {
-					response = rawDAV(t, w.ts, "MKCALENDAR", home+"overflow/", "alice", w.tokens["alice"], `<c:mkcalendar xmlns:c="urn:ietf:params:xml:ns:caldav"/>`, map[string]string{"Content-Type": "application/xml"})
+					wantCode = http.StatusConflict
+					rec = call(t, w.srv, "POST", "/api/calendars", `{"name":"Overflow"}`, aliceCookie)
 				} else {
-					response = rawDAV(t, w.ts, "PUT", home+"default/private-uid.ics", "alice", w.tokens["alice"], body, map[string]string{"Content-Type": "text/calendar"})
+					rec = call(t, w.srv, "POST", "/api/calendars/"+aliceCal.ID+"/events", evPayload, aliceCookie)
 				}
-				text := readAll(response)
-				if response.StatusCode != http.StatusInsufficientStorage || response.Header.Get("X-Ky-Quota-Reason") != tc.reason || !strings.Contains(text, tc.wording) {
-					t.Errorf("CalDAV refusal: %d, reason %q, body %q", response.StatusCode, response.Header.Get("X-Ky-Quota-Reason"), text)
+				var errBody map[string]string
+				if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || rec.Code != wantCode || errBody["code"] != "quota" || errBody["reason"] != tc.reason || !strings.Contains(errBody["error"], tc.wording) {
+					t.Errorf("JSON quota refusal: %d, body %q", rec.Code, rec.Body.String())
 				}
 			})
 			assertQuotaTelemetry(t, w.srv, admin, logText, tc.reason, tc.unit, tc.limit, tc.used)

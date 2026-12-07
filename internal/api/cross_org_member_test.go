@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -43,7 +43,7 @@ func seedCustomerMembers(t *testing.T, st store.Store, issuer string) (*http.Coo
 		if err := st.Users().CreateUser(ctx, u); err != nil {
 			t.Fatal(err)
 		}
-		if err := davbackend.EnsureDefault(ctx, st, u.ID, 0); err != nil {
+		if err := scheduling.EnsureDefault(ctx, st, u.ID, 0); err != nil {
 			t.Fatal(err)
 		}
 		return sessionFor(t, st, u)
@@ -70,60 +70,6 @@ func TestCustomerTaskSearchAcrossOrgs(t *testing.T) {
 	missing := call(t, srv, "GET", query+"cal_absent", "", alice)
 	if foreign.Code != http.StatusNotFound || missing.Code != foreign.Code || foreign.Body.String() != missing.Body.String() {
 		t.Fatalf("task list search: foreign %d %q, missing %d %q", foreign.Code, foreign.Body, missing.Code, missing.Body)
-	}
-}
-
-func TestCustomerDAVAcrossOrgs(t *testing.T) {
-	t.Parallel()
-	srv, st, _, _ := customerMembers(t)
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	_, alice := seedToken(t, st, "usr_alice", store.ScopeDAV)
-	_, bob := seedToken(t, st, "usr_bob", store.ScopeDAV)
-	const object = "calendars/default/owner.ics"
-	at := func(id, suffix string) string { return "/dav/" + id + "/" + suffix }
-	ownerPath := at("usr_bob", object)
-	r := rawDAV(t, ts, "PUT", ownerPath, "bob", bob, eventICS("owner-only"), map[string]string{"Content-Type": "text/calendar"})
-	readAll(r)
-	if r.StatusCode != http.StatusCreated {
-		t.Fatalf("owner PUT: %d", r.StatusCode)
-	}
-	get := func() string {
-		t.Helper()
-		r := rawDAV(t, ts, "GET", ownerPath, "bob", bob, "", nil)
-		body := readAll(r)
-		if r.StatusCode != http.StatusOK || !strings.Contains(body, "UID:owner-only") {
-			t.Fatalf("owner GET: %d", r.StatusCode)
-		}
-		return body
-	}
-	before := get()
-	for _, c := range []struct{ method, suffix, body string }{
-		{"PROPFIND", "", schedPrincipalProps},
-		{"PROPFIND", "calendar-proxy-read/", privBody},
-		{"PROPFIND", "calendar-proxy-write/", privBody},
-		{"PROPFIND", "calendars/", privBody},
-		{"PROPFIND", "calendars/default/", privBody},
-		{"PROPFIND", "calendars/_inbox/", privBody},
-		{"PROPFIND", "calendars/_outbox/", privBody},
-		{"REPORT", "calendars/default/", `<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"/></c:filter></c:calendar-query>`},
-		{"GET", object, ""},
-		{"DELETE", object, ""},
-	} {
-		t.Run(c.method+"/"+c.suffix, func(t *testing.T) {
-			request := func(owner string) (int, string) {
-				r := rawDAV(t, ts, c.method, at(owner, c.suffix), "alice", alice, c.body, map[string]string{"Content-Type": "application/xml", "Depth": "1"})
-				return r.StatusCode, readAll(r)
-			}
-			code, body := request("usr_bob")
-			missingCode, missingBody := request("usr_missing")
-			if code != http.StatusForbidden || missingCode != code || missingBody != body {
-				t.Fatalf("foreign %d %q, missing %d %q", code, body, missingCode, missingBody)
-			}
-		})
-	}
-	if get() != before {
-		t.Error("owner's calendar object changed")
 	}
 }
 
@@ -250,7 +196,7 @@ func TestCustomerSharingAcrossOrgs(t *testing.T) {
 
 func TestCustomerSchedulingAcrossOrgs(t *testing.T) {
 	t.Parallel()
-	srv, ts, st, mail := kypostCardWorld(t)
+	srv, st, mail := kypostCardWorld(t)
 	alice, bob := seedCustomerMembers(t, st, customerIssuer)
 	ctx := t.Context()
 	cal, err := st.Calendars().GetCalendarBySlug(ctx, "user", "usr_bob", "default")
@@ -277,15 +223,17 @@ func TestCustomerSchedulingAcrossOrgs(t *testing.T) {
 		t.Fatalf("foreign busy %s, missing %s", b, missing)
 	}
 
-	_, token := seedToken(t, st, "usr_alice", store.ScopeDAV)
+	aliceUser, err := st.Users().GetUserByID(ctx, "usr_alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceCal := defaultCal(t, st, aliceUser.ID)
 	for _, recipient := range []string{"bob", "missing"} {
 		uid := "invite-" + recipient
 		addr := recipient + "@example.com"
-		r := rawDAV(t, ts, "PUT", "/dav/usr_alice/calendars/default/"+uid+".ics", "alice", token,
-			meeting(uid, "alice", "ATTENDEE;RSVP=TRUE:mailto:"+addr), map[string]string{"Content-Type": "text/calendar"})
-		body := readAll(r)
-		if r.StatusCode != http.StatusCreated || body != "" {
-			t.Fatalf("invite %s: %d %s", recipient, r.StatusCode, body)
+		if code, _ := putICS(t, srv, st, aliceUser, aliceCal, uid+".ics",
+			meeting(uid, "alice", "ATTENDEE;RSVP=TRUE:mailto:"+addr), ""); code != http.StatusCreated {
+			t.Fatalf("invite %s: %d", recipient, code)
 		}
 		srv.DeliverScheduled(ctx)
 		sent := mail.take()
@@ -300,7 +248,7 @@ func TestCustomerSchedulingAcrossOrgs(t *testing.T) {
 
 func TestCustomerKyPostWrongOrg(t *testing.T) {
 	t.Parallel()
-	srv, _, st, mail := kypostCardWorld(t)
+	srv, st, mail := kypostCardWorld(t)
 	_, bob := seedCustomerMembers(t, st, customerIssuer)
 	ctx := t.Context()
 	ics := strings.Replace(meeting("invitation", "sender", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com"), "BEGIN:VEVENT", "METHOD:REQUEST\r\nBEGIN:VEVENT", 1)

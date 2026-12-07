@@ -42,3 +42,9 @@ func TestHostedBuildMain(t *testing.T) {
 func TestHostedBuildOpensNoSlot(t *testing.T) {
 	checkBinaryOpensNoSlot(t, "-tags", "kyhosted")
 }
+
+// TestHostedBuildForbiddenImports proves that the hosted server binary imports no removed
+// CalDAV, go-webdav, app-password, or server-side MCP packages (Option 2 Cleanup-2a).
+func TestHostedBuildForbiddenImports(t *testing.T) {
+	checkServerForbiddenImports(t, "-tags", "kyhosted")
+}

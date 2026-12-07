@@ -48,7 +48,7 @@ func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
 		if tc.want != 302 {
 			continue
 		}
-		for _, path := range []string{"/api/backup/status", "/api/calendars", "/api/app-passwords"} {
+		for _, path := range []string{"/api/backup/status", "/api/calendars"} {
 			req := httptest.NewRequest("GET", path, nil)
 			for _, c := range w.Result().Cookies() {
 				req.AddCookie(c)

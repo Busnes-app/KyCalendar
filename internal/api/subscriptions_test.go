@@ -16,7 +16,6 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/feed"
-	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 // secret stands for the private part of a published link; it must never leave the server.
@@ -25,7 +24,6 @@ const secret = "Zx9secretPublishToken"
 type subCalendar struct {
 	ID           string `json:"id"`
 	Role         string `json:"role"`
-	DAVPath      string `json:"dav_path"`
 	Subscription *struct {
 		Host        string  `json:"host"`
 		RefreshedAt *string `json:"refreshed_at"`
@@ -111,57 +109,6 @@ func TestSubscriptionLifecycle(t *testing.T) {
 	}
 	if r := withIfMatch(t, w.srv, "DELETE", path, "", standup.ETag, w.alice); r.Code != http.StatusForbidden {
 		t.Errorf("web delete: %d", r.Code)
-	}
-
-	dav := httptest.NewServer(w.srv)
-	defer dav.Close()
-	_, davTok := seedToken(t, w.st, "usr_alice", store.ScopeDAV)
-	objs, err := w.st.Calendars().ListObjects(context.Background(), cal.ID)
-	if err != nil || len(objs) == 0 {
-		t.Fatal(err)
-	}
-	if r := rawDAV(t, dav, "PUT", cal.DAVPath+"new.ics", "alice", davTok, evA, map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != http.StatusForbidden {
-		t.Errorf("CalDAV PUT: %d %s", r.StatusCode, readAll(r))
-	}
-	if r := rawDAV(t, dav, "DELETE", cal.DAVPath+objs[0].Name, "alice", davTok, "", nil); r.StatusCode != http.StatusForbidden {
-		t.Errorf("CalDAV DELETE: %d", r.StatusCode)
-	}
-	privs := `<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:current-user-privilege-set/></d:prop></d:propfind>`
-	r := rawDAV(t, dav, "PROPFIND", cal.DAVPath, "alice", davTok, privs, map[string]string{"Depth": "0", "Content-Type": "application/xml"})
-	if body := readAll(r); r.StatusCode != http.StatusMultiStatus || !strings.Contains(body, "read") || strings.Contains(body, "write") {
-		t.Errorf("CalDAV privileges: %d %s", r.StatusCode, body)
-	}
-
-	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)
-	cs := agent(t, w.srv, tok)
-	var cals struct {
-		Calendars []struct {
-			ID       string `json:"id"`
-			ReadOnly bool   `json:"read_only"`
-		} `json:"calendars"`
-	}
-	callTool(t, cs, "list_calendars", map[string]any{}, &cals)
-	readOnly := map[string]bool{}
-	for _, c := range cals.Calendars {
-		readOnly[c.ID] = c.ReadOnly
-	}
-	if !readOnly[cal.ID] || readOnly[w.personal] {
-		t.Errorf("read_only %v: want only %s", readOnly, cal.ID)
-	}
-	var listed struct {
-		Events []eventJSON `json:"events"`
-	}
-	callTool(t, cs, "list_events", map[string]any{"start": "2026-10-01T00:00:00Z", "end": "2026-11-01T00:00:00Z", "calendar_ids": []string{cal.ID}}, &listed)
-	for _, e := range listed.Events {
-		if e.Editable {
-			t.Errorf("agent sees %s as editable", e.Title)
-		}
-	}
-	if msg := callTool(t, cs, "create_event", map[string]any{"calendar_id": cal.ID, "title": "x", "start": "2026-10-20T10:00:00Z", "end": "2026-10-20T11:00:00Z"}, nil); msg != api.MCPSubscribedForTest {
-		t.Errorf("agent create: %q", msg)
-	}
-	if msg := callTool(t, cs, "update_event", map[string]any{"calendar_id": cal.ID, "uid": standup.UID, "etag": standup.ETag, "title": "x"}, nil); msg != api.MCPSubscribedForTest {
-		t.Errorf("agent update: %q", msg)
 	}
 
 	// Refresh now is spaced a minute apart; it was just fetched.

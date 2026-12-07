@@ -16,7 +16,7 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/calexport"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
@@ -37,7 +37,7 @@ func exportFixtureZone(t *testing.T, st store.Store, calID, name, summary, tzid,
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := davbackend.Prepare(calID, name+".ics", cal, []byte(ics))
+	o, err := scheduling.Prepare(calID, name+".ics", cal, []byte(ics))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 		if err := st.Users().CreateUser(ctx, u); err != nil {
 			t.Fatal(err)
 		}
-		if err := davbackend.EnsureDefault(ctx, st, u.ID, 0); err != nil {
+		if err := scheduling.EnsureDefault(ctx, st, u.ID, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -285,7 +285,7 @@ func TestExportOrgRefusesSealedContent(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_alice", Username: "alice", Role: "user", Status: "active", SSOProvider: "local"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := davbackend.EnsureDefault(ctx, st, "usr_alice", 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, st, "usr_alice", 0); err != nil {
 		t.Fatal(err)
 	}
 	c, err := st.Calendars().GetCalendarBySlug(ctx, "user", "usr_alice", "default")

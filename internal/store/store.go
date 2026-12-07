@@ -38,8 +38,6 @@ var (
 	// ErrBindingChanged: the stored sign-in binding is no longer the one a sign-in started under
 	// (a save on another server); nothing was written.
 	ErrBindingChanged = errors.New("sign-in binding changed")
-	// ErrInvalidScope: an app password scope outside the known set.
-	ErrInvalidScope = errors.New("invalid app password scope")
 	// ErrPlaintextRefused: plaintext write refused (hosted mode, or overwriting an existing sealed object).
 	ErrPlaintextRefused = errors.New("store: plaintext write refused")
 	// ErrInvalidSkeleton: a v2 skeleton carried a property, parameter or component outside EE3's allowlist.
@@ -102,7 +100,6 @@ type Store interface {
 	Resources() ResourceStore
 	Tasks() TaskStore
 	TaskGoals() TaskGoalStore
-	AppPasswords() AppPasswordStore
 	// E2EE is client-side E2EE format v2's org-scoped sync, chains, wraps and inbox store (e2ee.go).
 	E2EE() E2EEStore
 	// RequireSealed turns on hosted E2EE-only write enforcement (EE1): non-sealed objects, v1 KCP1
@@ -349,48 +346,6 @@ type SettingsStore interface {
 	SetSettingIfAbsent(ctx context.Context, key, val string) (string, error)
 	// SetSettingAudited writes key and the audit record in one transaction.
 	SetSettingAudited(ctx context.Context, key, val string, rec *AuditRecord) error
-}
-
-// Grantor is who issues an app password: a signed-in session, rechecked inside the insert's
-// transaction, or Seed (fixtures), which is not. The zero Grantor is refused.
-type Grantor struct {
-	sessionHash, passwordHash string
-	seed                      bool
-}
-
-// Seed issues without a session: test and fixture data only.
-var Seed = Grantor{seed: true}
-
-// SessionGrantor is the session with token hash sessionHash, of a user whose password hash was
-// passwordHash when the request was authenticated.
-func SessionGrantor(sessionHash, passwordHash string) Grantor {
-	return Grantor{sessionHash: sessionHash, passwordHash: passwordHash}
-}
-
-// AppPasswordStore persists per-user app passwords for native CalDAV clients.
-type AppPasswordStore interface {
-	// Create stores p in one transaction. A session grantor first locks the user row as session
-	// issuance does (active, password unchanged) and rechecks that its session is live and the
-	// user's, so a credential is never minted after a purge (role, status, reattach, password
-	// change) committed: ErrSessionExpired. Then the user's count is checked against max (0 = no
-	// limit; ErrQuotaExceeded) and p inserted.
-	Create(ctx context.Context, by Grantor, p *AppPassword, max int) error
-	Get(ctx context.Context, id string) (*AppPassword, error)
-	ListByUser(ctx context.Context, userID string) ([]*AppPassword, error)
-	Delete(ctx context.Context, userID, id string) error // ErrNotFound if not the user's
-	DeleteByUser(ctx context.Context, userID string) error
-	TouchLastUsed(ctx context.Context, id string, at time.Time) error
-	// SetScope moves the user's token id between MCP scopes. A missing token, another user's,
-	// or a dav token is ErrNotFound; a scope that is not an MCP scope is ErrInvalidScope.
-	SetScope(ctx context.Context, userID, id, scope string) error
-	// ExpireIdle deletes MCP tokens last used (or, never used, created) before before and
-	// returns them. A non-empty id limits it to that token. dav tokens are never expired.
-	ExpireIdle(ctx context.Context, before time.Time, id string) ([]*AppPassword, error)
-	// RecordMCPEvent marks the event as created by token tokenID; ForgetMCPEvent undoes it.
-	RecordMCPEvent(ctx context.Context, tokenID, calendarID, uid string) error
-	ForgetMCPEvent(ctx context.Context, tokenID, calendarID, uid string) error
-	// MCPEvents is every event token tokenID created, keyed calendarID + "/" + uid.
-	MCPEvents(ctx context.Context, tokenID string) (map[string]bool, error)
 }
 
 // CalendarStore persists calendars, their objects and the per-calendar change log.

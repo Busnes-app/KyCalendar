@@ -52,10 +52,10 @@ func sessionToken(t *testing.T, srv *api.Server, session *http.Cookie) string {
 	return ""
 }
 
-// createAppPassword is a state-changing session route; csrfCookie and header are what the
+// createCalendar is a state-changing session route; csrfCookie and header are what the
 // browser sends alongside the session cookie.
-func createAppPassword(srv *api.Server, session *http.Cookie, csrfCookie, header string) int {
-	req := httptest.NewRequest(http.MethodPost, "/api/app-passwords", strings.NewReader(`{"label":"phone","scope":"dav"}`))
+func createCalendar(srv *api.Server, session *http.Cookie, csrfCookie, header string) int {
+	req := httptest.NewRequest(http.MethodPost, "/api/calendars", strings.NewReader(`{"name":"Work"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(session)
 	if csrfCookie != "" {
@@ -91,15 +91,15 @@ func TestCSRFTokenIsBoundToTheSession(t *testing.T) {
 		"pre-session token on a session route":     {"", preSessionToken(t, srv)},
 		"session token computed under another key": {"", auth.SessionCSRFToken("some-other-secret-of-32-characters", bob.Value)},
 	} {
-		if got := createAppPassword(srv, bob, c.cookie, c.header); got != http.StatusForbidden {
+		if got := createCalendar(srv, bob, c.cookie, c.header); got != http.StatusForbidden {
 			t.Errorf("%s: got %d, want 403", name, got)
 		}
 	}
 	// Only the header is checked: the session's own token works whatever ky_csrf holds.
-	if got := createAppPassword(srv, bob, "stale", bobToken); got != http.StatusCreated && got != http.StatusOK {
+	if got := createCalendar(srv, bob, "stale", bobToken); got != http.StatusCreated && got != http.StatusOK {
 		t.Fatalf("session B's own token: got %d", got)
 	}
-	if got := createAppPassword(srv, alice, "", aliceToken); got != http.StatusCreated && got != http.StatusOK {
+	if got := createCalendar(srv, alice, "", aliceToken); got != http.StatusCreated && got != http.StatusOK {
 		t.Fatalf("session A's own token: got %d", got)
 	}
 }
@@ -187,7 +187,7 @@ func TestPreSessionCSRFProtectsSignIn(t *testing.T) {
 	if session == nil || csrf != auth.SessionCSRFToken(testSessionSecret, session.Value) {
 		t.Fatal("sign-in did not hand out the session-bound CSRF token")
 	}
-	if got := createAppPassword(srv, session, csrf, myToken); got != http.StatusForbidden {
+	if got := createCalendar(srv, session, csrf, myToken); got != http.StatusForbidden {
 		t.Errorf("pre-session token after sign-in: got %d, want 403", got)
 	}
 }

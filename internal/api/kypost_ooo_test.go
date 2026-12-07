@@ -14,19 +14,19 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/config"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 const oooPath = "/api/kypost/out-of-office"
 
 type oooWorld struct {
-	srv    *api.Server
-	st     store.Store
-	fake   *fakeKyPost
-	tokens map[string]string
-	n      int
+	srv   *api.Server
+	st    store.Store
+	fake  *fakeKyPost
+	users map[string]*store.User
+	n     int
 }
 
 func newOOOWorld(t *testing.T) *oooWorld {
@@ -40,7 +40,7 @@ func newOOOWorld(t *testing.T) *oooWorld {
 	kp := httptest.NewTLSServer(fake)
 	t.Cleanup(kp.Close)
 	api.SetKyPostClientForTest(srv, &kypost.Client{BaseURL: kp.URL, Secret: kypostSecret, HTTP: kp.Client()})
-	return &oooWorld{srv: srv, st: st, fake: fake, tokens: map[string]string{"alice": ssoUser(t, st, "alice"), "bob": ssoUser(t, st, "bob")}}
+	return &oooWorld{srv: srv, st: st, fake: fake, users: map[string]*store.User{"alice": ssoUser(t, st, "alice"), "bob": ssoUser(t, st, "bob")}}
 }
 
 func (w *oooWorld) set(t *testing.T, in kypost.OutOfOfficeRequest) *httptest.ResponseRecorder {
@@ -61,7 +61,7 @@ func (w *oooWorld) event(t *testing.T) *ical.Calendar {
 		t.Fatal(err)
 	}
 	for _, c := range cals {
-		if o, err := w.st.Calendars().GetObjectByUID(ctx, c.ID, davbackend.OutOfOfficeUID("usr_bob")); err == nil {
+		if o, err := w.st.Calendars().GetObjectByUID(ctx, c.ID, scheduling.OutOfOfficeUID("usr_bob")); err == nil {
 			cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 			if err != nil {
 				t.Fatal(err)
@@ -147,15 +147,17 @@ func TestKyPostOutOfOfficeAnswersTentative(t *testing.T) {
 	}
 
 	// alice (a KyCalendar user) invites bob: his copy is TENTATIVE with the local text.
-	ts := httptest.NewServer(w.srv)
-	defer ts.Close()
-	if r := rawDAV(t, ts, "PUT", "/dav/usr_alice/calendars/default/plan.ics", "alice", w.tokens["alice"], meeting("plan", "alice", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com"),
-		map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("alice's PUT %d", r.StatusCode)
+	aliceCal := defaultCal(t, w.st, "usr_alice")
+	if code, _ := putICS(t, w.srv, w.st, w.users["alice"], aliceCal, "plan.ics", meeting("plan", "alice", "ATTENDEE;RSVP=TRUE:mailto:bob@example.com"), ""); code != 201 {
+		t.Fatalf("alice's PUT %d", code)
 	}
 	w.srv.DeliverScheduled(context.Background())
 	w.srv.DeliverScheduled(context.Background())
-	got := readAll(rawDAV(t, ts, "GET", "/dav/usr_alice/calendars/default/plan.ics", "alice", w.tokens["alice"], "", nil))
+	obj, err := w.st.Calendars().GetObject(context.Background(), aliceCal.ID, "plan.ics")
+	if err != nil {
+		t.Fatalf("alice's event: %v", err)
+	}
+	got := string(obj.Data)
 	if !strings.Contains(got, "ATTENDEE;PARTSTAT=TENTATIVE;RSVP=TRUE:mailto:bob@example.com") {
 		t.Fatalf("alice's event after bob's automatic answer:\n%s", got)
 	}
@@ -254,7 +256,7 @@ func TestKyPostOutOfOfficeIgnoresSharedCalendars(t *testing.T) {
 	ctx := context.Background()
 	team := groupCalendar(t, w.st, "Team")
 	grantRole(t, w.st, team, "editor", "usr_bob")
-	uid := davbackend.OutOfOfficeUID("usr_bob")
+	uid := scheduling.OutOfOfficeUID("usr_bob")
 	planted := []byte(eventICS(uid))
 	o := &store.CalendarObject{CalendarID: team.ID, Name: "planted.ics", Component: "VEVENT", UID: uid, Data: planted}
 	if _, err := w.st.Calendars().PutObject(ctx, o, "", false, store.OwnerLimits{}); err != nil {

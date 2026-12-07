@@ -58,15 +58,13 @@ func TestRacingDeliveriesAreIdempotent(t *testing.T) {
 	for _, srv := range []*api.Server{a, b} {
 		api.SetKyPostClientForTest(srv, &kypost.Client{BaseURL: kp.URL, Secret: kypostSecret, HTTP: kp.Client()})
 	}
-	ts := httptest.NewServer(a)
-	defer ts.Close()
-	aliceTok := ssoUser(t, st, "alice")
+	alice := ssoUser(t, st, "alice")
 	ssoUser(t, st, "bob")
 
 	db := rawDB(t, cfg.Database.Driver, cfg.Database.DSN)
 	body := meeting("race", "alice", "ATTENDEE:mailto:bob@example.com", "ATTENDEE:mailto:carol@example.net")
-	if r := rawDAV(t, ts, "PUT", "/dav/usr_alice/calendars/default/race.ics", "alice", aliceTok, body, map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("PUT %d", r.StatusCode)
+	if code, _ := putICS(t, a, st, alice, defaultCal(t, st, alice.ID), "race.ics", body, ""); code != 201 {
+		t.Fatalf("PUT %d", code)
 	}
 	keys := map[string]bool{}
 	rows, err := db.Query(`SELECT dedupe_key FROM scheduling_outbox WHERE recipient LIKE '%carol@example.net%'`)

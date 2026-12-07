@@ -19,9 +19,9 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -341,7 +341,7 @@ func (s *Server) drivesMeeting(ctx context.Context, owner *store.User, cal *ical
 	if !ok {
 		return true
 	}
-	self, ok, err := davbackend.Address(ctx, s.store, owner)
+	self, ok, err := scheduling.Address(ctx, s.store, owner)
 	return err == nil && ok && org == self
 }
 
@@ -470,7 +470,7 @@ func (s *Server) meetingSwitch(ctx context.Context, c *store.Calendar, o *store.
 	}
 	u := sessionUser(ctx)
 	if org, ok := itip.Organizer(cal); ok {
-		self, ok, err := davbackend.Address(ctx, s.store, u)
+		self, ok, err := scheduling.Address(ctx, s.store, u)
 		if err != nil {
 			return nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to look up your address"}
 		}

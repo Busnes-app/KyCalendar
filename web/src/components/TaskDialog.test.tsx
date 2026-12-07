@@ -7,8 +7,8 @@ import type { Task } from '../tasksApi';
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const lists: CalendarInfo[] = [
-  { id: 'cal_t', name: 'Errands', color: '', description: '', kind: 'personal', role: 'owner', dav_path: '', components: ['VTODO'] },
-  { id: 'cal_r', name: 'Team', color: '', description: '', kind: 'group', role: 'reader', dav_path: '', components: ['VTODO'] },
+  { id: 'cal_t', name: 'Errands', color: '', description: '', kind: 'personal', role: 'owner', components: ['VTODO'] },
+  { id: 'cal_r', name: 'Team', color: '', description: '', kind: 'group', role: 'reader', components: ['VTODO'] },
 ];
 const task: Task = {
   calendar_id: 'cal_t', uid: 'u1', etag: 'e1', title: 'Pack', status: 'NEEDS-ACTION', priority: 5,

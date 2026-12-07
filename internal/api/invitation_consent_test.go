@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/emersion/go-ical"
 )
@@ -28,7 +28,7 @@ func TestSharedInvitationRequiresItsRespondingAttendee(t *testing.T) {
 					t.Fatal(err)
 				}
 				body := meeting("shared-invite", "alice", "RRULE:FREQ=DAILY;COUNT=3", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:mallory@example.com")
-				if _, err := davbackend.Write(ctx, w.st, team, "shared.ics", decode(t, body), []byte(body), "", true, store.OwnerLimits{}, nil, ""); err != nil {
+				if _, err := scheduling.Write(ctx, w.st, team, "shared.ics", decode(t, body), []byte(body), "", true, store.OwnerLimits{}, nil, ""); err != nil {
 					t.Fatal(err)
 				}
 				deliverInOrder := func() {
@@ -99,9 +99,9 @@ func TestSharedInvitationRequiresItsRespondingAttendee(t *testing.T) {
 				if err := ical.NewEncoder(&raw).Encode(cal); err != nil {
 					t.Fatal(err)
 				}
-				res := rawDAV(t, w.ts, "PUT", "/dav/usr_mallory/calendars/_"+team.ID+"/shared.ics", "mallory", w.tokens["mallory"], raw.String(), map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + stored.ETag + `"`})
-				if res.StatusCode != 201 && res.StatusCode != 204 {
-					t.Fatalf("genuine response: %d %s", res.StatusCode, readAll(res))
+				code, _ := putICS(t, w.srv, w.st, w.user("mallory"), team, "shared.ics", raw.String(), stored.ETag)
+				if code != 201 && code != 204 {
+					t.Fatalf("genuine response: %d", code)
 				}
 				stored, _ = w.st.Calendars().GetObject(ctx, team.ID, "shared.ics")
 				if stored.InvitationSender != "" || stored.InvitationRecipient != "usr_mallory" {

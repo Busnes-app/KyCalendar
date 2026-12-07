@@ -1,27 +1,22 @@
 package api_test
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/apppass"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/resource"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// The authorization matrix: every registered route and every CalDAV operation against every
-// kind of caller. TestEveryRouteIsInTheMatrix fails when a route has no row.
+// The authorization matrix: every registered route against every kind of caller.
+// TestEveryRouteIsInTheMatrix fails when a route has no row.
 
 type actor string
 
@@ -64,8 +59,6 @@ var (
 	kypostOnly = expect{anon: 404, deactivated: 404, admin: 404, owner: 404, reader: 404, editor: 404, manager: 404, nonmember: 404}
 	// multiOnly is a multi-tenant-only route: absent (404) in this single-tenant world.
 	multiOnly = kypostOnly
-	// MCP takes only a bearer MCP token, likewise.
-	mcpOnly = scimOnly
 )
 
 // public routes authenticate (or not) by design; they have no authorization to test here.
@@ -73,21 +66,15 @@ var (
 // Session-tiered public routes (/api/auth/me, /api/settings) are pinned by TestSessionTieredPublicRoutes.
 var public = expect(nil)
 
-// davPatterns are covered by davRows, operation by operation.
-var davPatterns = map[string]bool{"/dav/": true, "/.well-known/caldav": true}
-
 type world struct {
 	srv     *api.Server
 	st      store.Store
 	cookies map[actor]*http.Cookie
-	tokens  map[actor]string
-	passIDs map[actor]string
-	mcpIDs  map[actor]string // an MCP token each, for the scope row (the delete row revokes passIDs)
-	group   *store.Calendar  // reader, editor and manager each hold their role on it
-	tasks   *store.Calendar  // a group task list; reader, editor and manager hold their role on it
-	doomed  *store.Calendar  // the group calendar the admin row deletes
-	spare   *store.Calendar  // a personal calendar of the owner, deleted by the owner row
-	sub     *store.Calendar  // a subscribed calendar of the owner; its link never opens, so no row fetches
+	group   *store.Calendar // reader, editor and manager each hold their role on it
+	tasks   *store.Calendar // a group task list; reader, editor and manager hold their role on it
+	doomed  *store.Calendar // the group calendar the admin row deletes
+	spare   *store.Calendar // a personal calendar of the owner, deleted by the owner row
+	sub     *store.Calendar // a subscribed calendar of the owner; its link never opens, so no row fetches
 	// bookingType is the owner's booking type the edit rows change; doomedType the one deleted.
 	bookingType, doomedType string
 }
@@ -96,22 +83,13 @@ func newWorld(t *testing.T) *world {
 	t.Helper()
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
-	w := &world{srv: srv, st: st, cookies: map[actor]*http.Cookie{}, tokens: map[actor]string{}, passIDs: map[actor]string{}, mcpIDs: map[actor]string{}}
+	w := &world{srv: srv, st: st, cookies: map[actor]*http.Cookie{}}
 	for _, a := range actors[1:] {
 		role := "user"
 		if a == admin {
 			role = "admin"
 		}
 		w.cookies[a] = loginAs(t, srv, st, string(a), role)
-		id, token, hash, err := apppass.Generate()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: id, UserID: "usr_" + string(a), Label: "matrix", Hash: hash}, 0); err != nil {
-			t.Fatal(err)
-		}
-		w.tokens[a], w.passIDs[a] = token, id
-		w.mcpIDs[a], _ = seedToken(t, st, "usr_"+string(a), store.ScopeMCPRead)
 	}
 	w.group = groupCalendar(t, st, "Team")
 	w.doomed = groupCalendar(t, st, "Doomed")
@@ -186,7 +164,7 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	// The spare would otherwise count as the owner's only calendar and suppress the lazily created default.
-	if err := davbackend.EnsureDefault(ctx, st, "usr_owner", 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, st, "usr_owner", 0); err != nil {
 		t.Fatal(err)
 	}
 	w.spare = &store.Calendar{ID: "cal_spare_owner", OwnerKind: "user", OwnerID: "usr_owner", Slug: "spare", Name: "Spare"}
@@ -224,48 +202,39 @@ type apiRow struct {
 func apiRows(w *world) map[string]apiRow {
 	g := "/api/calendars/" + w.group.ID + "/grants"
 	return map[string]apiRow{
-		"GET /healthz":                              {want: public},
-		"GET /livez":                                {want: public},
-		"GET /metrics":                              {method: "GET", path: "/metrics", want: adminOnly},
-		"GET /readyz":                               {want: public},
-		"GET /api/installer/network":                {want: public},
-		"POST /api/installer/directory":             {want: public},
-		"/api/auth/pow-challenge":                   {want: public},
-		"/api/auth/login":                           {want: public},
-		"POST /api/auth/signin-route":               {want: public},
-		"/api/auth/logout":                          {want: public},
-		"/api/auth/me":                              {want: public},
-		"/api/sso/kysignon/login":                   {want: public},
-		"/api/sso/kysignon/callback":                {want: public},
-		"/api/sso/kysignon/sync":                    {want: public},
-		"POST /api/sso/kysignon/backchannel-logout": {want: public},
-		"/saml/metadata":                            {want: public},
-		"/api/settings":                             {want: public},
-		"/":                                         {want: public},
-		"/api/":                                     {want: public},
-		"/api/auth/change-password":                 {method: "POST", path: "/api/auth/change-password", body: "{}", want: anySession},
-		"POST /api/backup/drill":                    {method: "POST", path: "/api/backup/drill", want: adminOnly},
-		"POST /api/backup/export-capsule":           {method: "POST", path: "/api/backup/export-capsule", want: adminOnly},
-		"POST /api/backup/pair-remote":              {method: "POST", path: "/api/backup/pair-remote", body: "{}", want: adminOnly},
-		"POST /api/backup/deposit":                  {method: "POST", path: "/api/backup/deposit", want: adminOnly},
-		"DELETE /api/backup/pairing":                {method: "DELETE", path: "/api/backup/pairing", want: adminOnly},
-		"POST /api/backup/pin-key":                  {method: "POST", path: "/api/backup/pin-key", body: "{}", want: adminOnly},
-		"PUT /api/backup/schedule":                  {method: "PUT", path: "/api/backup/schedule", body: "{}", want: adminOnly},
-		"GET /api/backup/status":                    {method: "GET", path: "/api/backup/status", want: adminOnly},
-		"/api/settings/theme":                       {method: "POST", path: "/api/settings/theme", body: "{}", want: adminOnly},
-		"GET /api/settings/rate-limit-networks":     {method: "GET", path: "/api/settings/rate-limit-networks", want: adminOnly},
-		"PUT /api/settings/rate-limit-networks":     {method: "PUT", path: "/api/settings/rate-limit-networks", body: `{"networks":""}`, want: adminOnly},
-		"/scim/v2":                                  {method: "GET", path: "/scim/v2", want: scimOnly},
-		"/scim/v2/":                                 {method: "GET", path: "/scim/v2/Users", want: scimOnly},
-		"GET /api/app-passwords":                    {method: "GET", path: "/api/app-passwords", want: everyday},
-		"POST /api/app-passwords":                   {method: "POST", path: "/api/app-passwords", body: `{"label":"matrix-new","scope":"dav"}`, want: everyday},
-		// Each caller deletes its own app password; the anonymous caller names a placeholder so
-		// the path still matches the pattern instead of falling through to the SPA.
-		"DELETE /api/app-passwords/{id}": {method: "DELETE", pathFor: func(a actor) string { return "/api/app-passwords/" + cmp.Or(w.passIDs[a], "none") }, want: everyday},
-		"PATCH /api/app-passwords/{id}":  {method: "PATCH", pathFor: func(a actor) string { return "/api/app-passwords/" + cmp.Or(w.mcpIDs[a], "none") }, body: `{"scope":"mcp:write-own"}`, want: everyday},
-		// A session cookie never authenticates /mcp; bearer callers are TestMCPAuthorizationMatrix.
-		"/mcp":                                           {method: "POST", path: "/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, want: mcpOnly},
-		"GET /agent/skills/kycalendar/SKILL.md":          {want: public},
+		"GET /healthz":                                   {want: public},
+		"GET /livez":                                     {want: public},
+		"GET /metrics":                                   {method: "GET", path: "/metrics", want: adminOnly},
+		"GET /readyz":                                    {want: public},
+		"GET /api/installer/network":                     {want: public},
+		"POST /api/installer/directory":                  {want: public},
+		"/api/auth/pow-challenge":                        {want: public},
+		"/api/auth/login":                                {want: public},
+		"POST /api/auth/signin-route":                    {want: public},
+		"/api/auth/logout":                               {want: public},
+		"/api/auth/me":                                   {want: public},
+		"/api/sso/kysignon/login":                        {want: public},
+		"/api/sso/kysignon/callback":                     {want: public},
+		"/api/sso/kysignon/sync":                         {want: public},
+		"POST /api/sso/kysignon/backchannel-logout":      {want: public},
+		"/saml/metadata":                                 {want: public},
+		"/api/settings":                                  {want: public},
+		"/":                                              {want: public},
+		"/api/":                                          {want: public},
+		"/api/auth/change-password":                      {method: "POST", path: "/api/auth/change-password", body: "{}", want: anySession},
+		"POST /api/backup/drill":                         {method: "POST", path: "/api/backup/drill", want: adminOnly},
+		"POST /api/backup/export-capsule":                {method: "POST", path: "/api/backup/export-capsule", want: adminOnly},
+		"POST /api/backup/pair-remote":                   {method: "POST", path: "/api/backup/pair-remote", body: "{}", want: adminOnly},
+		"POST /api/backup/deposit":                       {method: "POST", path: "/api/backup/deposit", want: adminOnly},
+		"DELETE /api/backup/pairing":                     {method: "DELETE", path: "/api/backup/pairing", want: adminOnly},
+		"POST /api/backup/pin-key":                       {method: "POST", path: "/api/backup/pin-key", body: "{}", want: adminOnly},
+		"PUT /api/backup/schedule":                       {method: "PUT", path: "/api/backup/schedule", body: "{}", want: adminOnly},
+		"GET /api/backup/status":                         {method: "GET", path: "/api/backup/status", want: adminOnly},
+		"/api/settings/theme":                            {method: "POST", path: "/api/settings/theme", body: "{}", want: adminOnly},
+		"GET /api/settings/rate-limit-networks":          {method: "GET", path: "/api/settings/rate-limit-networks", want: adminOnly},
+		"PUT /api/settings/rate-limit-networks":          {method: "PUT", path: "/api/settings/rate-limit-networks", body: `{"networks":""}`, want: adminOnly},
+		"/scim/v2":                                       {method: "GET", path: "/scim/v2", want: scimOnly},
+		"/scim/v2/":                                      {method: "GET", path: "/scim/v2/Users", want: scimOnly},
 		"GET /api/admin/calendars":                       {method: "GET", path: "/api/admin/calendars", want: adminOnly},
 		"POST /api/admin/calendars":                      {method: "POST", path: "/api/admin/calendars", body: `{"name":"Matrix"}`, want: adminOnly},
 		"DELETE /api/admin/calendars/{id}":               {method: "DELETE", path: "/api/admin/calendars/" + w.doomed.ID, want: adminOnly},
@@ -422,18 +391,13 @@ func TestEveryRouteIsInTheMatrix(t *testing.T) {
 	rows := apiRows(w)
 	routes := api.RoutesForTest(w.srv)
 	for _, p := range routes {
-		if _, ok := rows[p]; !ok && !davPatterns[p] {
+		if _, ok := rows[p]; !ok {
 			t.Errorf("route %q has no authorization matrix row", p)
 		}
 	}
 	for p := range rows {
 		if !slices.Contains(routes, p) {
 			t.Errorf("matrix row %q matches no registered route", p)
-		}
-	}
-	for p := range davPatterns {
-		if !slices.Contains(routes, p) {
-			t.Errorf("CalDAV pattern %q is not registered", p)
 		}
 	}
 	for p, row := range rows {
@@ -458,90 +422,6 @@ func TestAPIAuthorizationMatrix(t *testing.T) {
 					path = row.pathFor(a)
 				}
 				check(t, call(t, w.srv, row.method, path, row.body, w.cookies[a]).Code, row.want[a])
-			})
-		}
-	}
-}
-
-type davRow struct {
-	name, method string
-	path         func(me string) string // me is the caller's user ID
-	body         string
-	header       map[string]string
-	want         expect
-}
-
-// davExpect fills in the callers every CalDAV row treats alike: no credentials 401, a
-// deactivated user 401, an administrator 403.
-func davExpect(e expect) expect {
-	e[anon], e[deactivated], e[admin] = 401, 401, 403
-	return e
-}
-
-func TestCalDAVAuthorizationMatrix(t *testing.T) {
-	// Each row gets its own world: DAV counts failed logins per IP (10 per 15 minutes), and the
-	// anonymous and deactivated callers fail on every row, so a shared server would answer 429.
-	// It also keeps one row's writes from leaking into the next.
-	var w *world // the current row's world; path funcs read it when called
-	name := func(me string) string { return strings.TrimPrefix(me, "usr_") }
-	xmlCT := map[string]string{"Content-Type": "application/xml"}
-	depth0 := map[string]string{"Content-Type": "application/xml", "Depth": "0"}
-	depth1 := map[string]string{"Content-Type": "application/xml", "Depth": "1"}
-	newICS := map[string]string{"Content-Type": "text/calendar", "If-None-Match": "*"}
-	propfind := `<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>`
-	patch := `<d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>Renamed</d:displayname></d:prop></d:set></d:propertyupdate>`
-	sync := `<d:sync-collection xmlns:d="DAV:"><d:sync-token></d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`
-	freeBusy := `<c:free-busy-query xmlns:c="urn:ietf:params:xml:ns:caldav"><c:time-range start="20261001T000000Z" end="20261101T000000Z"/></c:free-busy-query>`
-	mk := `<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>x</d:displayname></d:prop></d:set></c:mkcalendar>`
-	group := func(me string) string { return "/dav/" + me + "/calendars/_" + w.group.ID + "/" }
-
-	rows := []davRow{
-		{"discover", "PROPFIND", func(string) string { return "/.well-known/caldav" }, propfind, depth0,
-			davExpect(expect{owner: allow, reader: allow, editor: allow, manager: allow, nonmember: allow})},
-		{"home", "PROPFIND", func(me string) string { return "/dav/" + me + "/calendars/" }, propfind, depth1,
-			davExpect(expect{owner: 207, reader: 207, editor: 207, manager: 207, nonmember: 207})},
-		{"group calendar", "PROPFIND", group, propfind, depth0,
-			davExpect(expect{reader: 207, editor: 207, manager: 207, owner: 404, nonmember: 404})},
-		{"group sync", "REPORT", group, sync, depth1,
-			davExpect(expect{reader: 207, editor: 207, manager: 207, owner: 404, nonmember: 404})},
-		{"group free-busy", "REPORT", group, freeBusy, depth1,
-			davExpect(expect{reader: 200, editor: 200, manager: 200, owner: 404, nonmember: 404})},
-		{"group get", "GET", func(me string) string { return group(me) + "seed.ics" }, "", nil,
-			davExpect(expect{reader: 200, editor: 200, manager: 200, owner: 404, nonmember: 404})},
-		{"group put", "PUT", func(me string) string { return group(me) + name(me) + "-new.ics" }, "", newICS,
-			davExpect(expect{editor: 201, manager: 201, reader: 403, owner: 404, nonmember: 404})},
-		{"group delete", "DELETE", func(me string) string { return group(me) + name(me) + "-del.ics" }, "", nil,
-			davExpect(expect{editor: 204, manager: 204, reader: 403, owner: 404, nonmember: 404})},
-		{"group proppatch", "PROPPATCH", group, patch, xmlCT,
-			davExpect(expect{manager: 207, reader: 403, editor: 403, owner: 404, nonmember: 404})},
-		{"group collection delete", "DELETE", group, "", nil,
-			davExpect(expect{reader: 403, editor: 403, manager: 403, owner: 404, nonmember: 404})},
-		{"mkcalendar at a group segment", "MKCALENDAR", func(me string) string { return "/dav/" + me + "/calendars/_cal_" + uuid.NewString() + "/" }, mk, xmlCT,
-			davExpect(expect{owner: 403, reader: 403, editor: 403, manager: 403, nonmember: 403})},
-		{"owner's calendar", "PROPFIND", func(string) string { return "/dav/usr_owner/calendars/default/" }, propfind, depth0,
-			davExpect(expect{owner: 207, reader: 403, editor: 403, manager: 403, nonmember: 403})},
-		{"owner's calendar free-busy", "REPORT", func(string) string { return "/dav/usr_owner/calendars/default/" }, freeBusy, depth1,
-			davExpect(expect{owner: 200, reader: 403, editor: 403, manager: 403, nonmember: 403})},
-		{"owner's calendar put", "PUT", func(me string) string { return "/dav/usr_owner/calendars/default/" + name(me) + "-p.ics" }, "", newICS,
-			davExpect(expect{owner: 201, reader: 403, editor: 403, manager: 403, nonmember: 403})},
-	}
-	for _, row := range rows {
-		w = newWorld(t)
-		ts := httptest.NewServer(w.srv)
-		t.Cleanup(ts.Close)
-		for _, a := range actors {
-			t.Run(row.name+"/"+string(a), func(t *testing.T) {
-				me := "usr_" + string(a)
-				body := row.body
-				if row.method == "PUT" {
-					body = eventICS(row.name + "-" + string(a))
-				}
-				user, pass := "", ""
-				if a != anon {
-					user, pass = string(a), w.tokens[a]
-				}
-				r := rawDAV(t, ts, row.method, row.path(me), user, pass, body, row.header)
-				check(t, r.StatusCode, row.want[a])
 			})
 		}
 	}

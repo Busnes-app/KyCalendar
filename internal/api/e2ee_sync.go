@@ -15,7 +15,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -468,9 +468,9 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Invalid iCalendar skeleton", "code": "invalid_skeleton"})
 		return
 	}
-	obj, err := davbackend.Prepare(cal.ID, name, parsed, skelBytes)
+	obj, err := scheduling.Prepare(cal.ID, name, parsed, skelBytes)
 	if err != nil {
-		if errors.Is(err, davbackend.ErrTooLarge) {
+		if errors.Is(err, scheduling.ErrTooLarge) {
 			s.writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Object exceeds maximum size", "code": "too_large"})
 			return
 		}

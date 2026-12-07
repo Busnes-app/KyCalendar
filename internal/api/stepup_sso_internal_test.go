@@ -47,7 +47,7 @@ func TestSSOStepUpNeedsAFreshAuthTime(t *testing.T) {
 		if c == nil {
 			t.Fatalf("no session: %d %s", w.Code, w.Body.String())
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/app-passwords", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/calendars", nil)
 		req.AddCookie(c)
 		return s.requireStepUp(httptest.NewRecorder(), req, "test")
 	}

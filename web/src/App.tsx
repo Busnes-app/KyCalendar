@@ -38,11 +38,10 @@ const ADMIN_TABS = ['dashboard', 'people', 'groups', 'group-calendars', 'resourc
 const MOVED: Record<string, string> = {
   settings: 'settings/account',
   security: 'settings/account',
-  devices: 'settings/devices',
   appearance: 'settings/appearance',
 };
 
-// Each page is a hash URL (#/calendar, #/settings/devices), so links and Back work.
+// Each page is a hash URL (#/calendar, #/settings/booking), so links and Back work.
 function hashTab(): string | null {
   const id = location.hash.replace(/^#\/?/, '');
   if (MOVED[id]) history.replaceState(null, '', `#/${MOVED[id]}`);

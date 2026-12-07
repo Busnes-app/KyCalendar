@@ -200,9 +200,6 @@ func TestSignInProviderChangeNeedsConfirmationAndDisables(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, carol); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "ap_carol", UserID: carol.ID, Label: "phone", Hash: "h"}, 0); err != nil {
-		t.Fatal(err)
-	}
 	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_carol", OwnerKind: "user", OwnerID: carol.ID, Slug: "home", Name: "Home"}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -233,9 +230,6 @@ func TestSignInProviderChangeNeedsConfirmationAndDisables(t *testing.T) {
 	}
 	if u, _ := st.Users().GetUserByID(ctx, carol.ID); u.Status != "inactive" {
 		t.Fatalf("previous provider's account still %s", u.Status)
-	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, carol.ID); len(list) != 0 {
-		t.Fatal("the disabled account kept its app passwords")
 	}
 	if cals, err := st.Calendars().ListCalendarsByOwner(ctx, "user", carol.ID); err != nil || len(cals) != 1 || cals[0].ID != "cal_carol" {
 		t.Fatalf("calendars must stay: %v %v", cals, err)

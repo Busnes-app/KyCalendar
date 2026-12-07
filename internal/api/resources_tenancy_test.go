@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/resource"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -27,7 +27,7 @@ func TestMultiTenantResourceRoutesAnswerAsMissing(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_bob", Username: "bob", Email: "bob@example.com", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-b"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := davbackend.EnsureDefault(ctx, st, "usr_bob", 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, st, "usr_bob", 0); err != nil {
 		t.Fatal(err)
 	}
 	cal, err := st.Calendars().GetCalendarBySlug(ctx, "user", "usr_bob", "default")

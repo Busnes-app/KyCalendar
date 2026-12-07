@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/suitedir"
-	"github.com/Busnes-app/kycalendar/internal/apppass"
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -196,17 +195,6 @@ func TestWritesWaitForInflightStoragePoolRefresh(t *testing.T) {
 	}
 	calID := cals[0].ID
 
-	// Provision a CalDAV app password for the same user.
-	apID, apToken, apHash, err := apppass.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{
-		Scope: store.ScopeDAV, ID: apID, UserID: u.ID, Label: "dav", Hash: apHash,
-	}, 0); err != nil {
-		t.Fatal(err)
-	}
-
 	// Establish an initial active 1 MiB storage-pool grant.
 	r0, err := s.store.BeginStorageReport(ctx, org, 1<<20)
 	if err != nil {
@@ -296,32 +284,6 @@ func TestWritesWaitForInflightStoragePoolRefresh(t *testing.T) {
 		}
 		if w.Code != http.StatusCreated {
 			t.Fatalf("POST event during syncStoragePool: want 201, got %d: %s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("caldav put waits for inflight refresh", func(t *testing.T) {
-		r, err := s.store.BeginStorageReport(ctx, org, 1<<20)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() {
-			time.Sleep(60 * time.Millisecond)
-			done <- s.store.ApplyStorageGrant(ctx, org, r.Seq, r.UsedBytes+(1<<20), store.StorageGrantTTL)
-		}()
-
-		ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//Test//EN\r\nBEGIN:VEVENT\r\nUID:dav-inflight-1@example.test\r\nDTSTAMP:20260601T000000Z\r\nDTSTART:20260602T100000Z\r\nDTEND:20260602T110000Z\r\nSUMMARY:DAV Refresh Test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-		req := httptest.NewRequest(http.MethodPut, "/dav/"+u.ID+"/calendars/default/dav-inflight-1.ics", strings.NewReader(ics))
-		req.Header.Set("Content-Type", "text/calendar; charset=utf-8")
-		req.SetBasicAuth(u.Username, apToken)
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, req)
-
-		if gerr := <-done; gerr != nil {
-			t.Fatalf("ApplyStorageGrant: %v", gerr)
-		}
-		if w.Code != http.StatusCreated {
-			t.Fatalf("CalDAV PUT during inflight refresh: want 201, got %d: %s", w.Code, w.Body.String())
 		}
 	})
 

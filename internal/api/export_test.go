@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -10,7 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersion/go-ical"
+
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -85,14 +89,21 @@ func SetFeedClientForTest(s *Server, c *http.Client) { s.feed.Client = c }
 // SetSignInForTest makes p the live sign-in provider (nil closes sign-in). Test-only.
 func SetSignInForTest(s *Server, p *sso.Provider) { s.signin.Store(p) }
 
-// MCP tool errors the skill must name.
-const (
-	MCPReadOnlyForTest   = msgReadOnly
-	MCPNotOwnForTest     = msgNotOwn
-	MCPNotOwnTaskForTest = msgNotOwnTask
-	MCPMeetingForTest    = msgMeeting
-	MCPSubscribedForTest = msgSubscribed
-)
+// WriteObjectForTest writes raw iCalendar bytes through scheduling.Write with the server's
+// configured limits and scheduler. Test-only.
+func WriteObjectForTest(ctx context.Context, s *Server, u *store.User, c *store.Calendar, name string, raw []byte, ifMatch string, ifNoneMatch bool) (*store.CalendarObject, error) {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil, err
+	}
+	return scheduling.Write(ctx, s.store, c, name, cal, raw, ifMatch, ifNoneMatch, s.objectLimits(), s.sched.Plan(ctx, u, cal), u.ID)
+}
+
+// DeleteObjectForTest deletes name through scheduling.Delete with the server's configured
+// limits and scheduler. Test-only.
+func DeleteObjectForTest(ctx context.Context, s *Server, u *store.User, c *store.Calendar, name, ifMatch string) error {
+	return scheduling.Delete(ctx, s.store, c, name, ifMatch, s.objectLimits(), s.sched.Plan(ctx, u, nil))
+}
 
 // SetKyPostClientForTest points the scheduler's KyPost client at c (an httptest server's client:
 // the real guarded client refuses loopback). Scheduling and KyPost must be configured.
@@ -119,28 +130,6 @@ func SetPasswordVerifyForTest(f func(pass, hash string) (bool, error)) func() {
 	old := passwordVerify
 	passwordVerify = f
 	return func() { passwordVerify = old }
-}
-
-// DAVFailKeysForTest returns the DAV and /mcp failure limiter's keys. Test-only.
-func DAVFailKeysForTest(s *Server) []string {
-	if s.shared != nil {
-		return sharedKeysForTest(s, "dav:")
-	}
-	s.davFails.mu.Lock()
-	defer s.davFails.mu.Unlock()
-	keys := make([]string, 0, len(s.davFails.seen))
-	for k := range s.davFails.seen {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-// DAVConfirmKeysForTest lists the PostgreSQL companion windows of confirmed DAV failures.
-func DAVConfirmKeysForTest(s *Server) []string {
-	if s.shared == nil {
-		return nil
-	}
-	return sharedKeysForTest(s, davConfirmPrefix)
 }
 
 // OfficeBudgetForTest is what allowlisted networks share per per-IP limit each minute.

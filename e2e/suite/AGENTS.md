@@ -66,7 +66,7 @@ repository as a copy.
   resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
   exercises:
   - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost; S3's
-    direct same-org CalDAV invitation and meeting link (contract B, KyMessages #58) under
+    direct same-org invitation and meeting link (contract B, KyMessages #58) under
     `meeting_pair`.
   - **KyNotes** (S1, S2, isolation, S6, S7): a1, a2 and b1 sign in at KyNotes and c1 (cell `e2e-2`)
     is refused `org_not_active`; KyNotes' storage reports for A and B reach KyIdentity's
@@ -80,9 +80,9 @@ repository as a copy.
     b1's account is gone, B's credentials are refused, and A's notebook and objects are intact.
   - **S6 (org suspension & resume)**: suspends org B via the platform API (`PATCH /v1/orgs/{id}`
     `{"status":"suspended"}`), verifies KyIdentity refuses b1 (`org_suspended`), KyCalendar X
-    revokes b1's session and refuses b1's CalDAV app password, KyMessages revokes b1's session,
-    and KyPost revokes b1's session, while org A stays active; resumes org B and verifies b1's
-    CalDAV app password works again while revoked sessions require fresh sign-in across all apps.
+    revokes b1's session, KyMessages revokes b1's session,
+    and KyPost revokes b1's session, while org A stays active; resumes org B and verifies
+    revoked sessions require fresh sign-in across all apps.
   - **S7 (org deletion & purge)**: b1 starts account-holder deletion via `POST /api/user/erase`
     (`deletion_scheduled`), checks `export_only` sign-in on KyCalendar X and KyPost (export
     routes allowed, normal mutations refused), advances `orgs.delete_after` in KyIdentity's DB

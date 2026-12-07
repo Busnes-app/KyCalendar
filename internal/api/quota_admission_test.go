@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Busnes-app/kycalendar/internal/apppass"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -18,14 +17,7 @@ func TestQuotaAdmissionUsesEachSendersOrg(t *testing.T) {
 	setOrgQuotas(t, cfg, store.DefaultOrg, `{"max_bytes_per_user":20000}`)
 	otherOrgUser(t, w.st, "erin")
 	setOrgQuotas(t, cfg, "org-other", `{"max_bytes_per_user":2000}`)
-	id, token, hash, err := apppass.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := w.st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: id, UserID: "usr_erin", Label: "t", Hash: hash}, 0); err != nil {
-		t.Fatal(err)
-	}
-	w.tokens["erin"] = token
+	erin := w.user("erin")
 	series := meeting("quota-series", "alice", "RRULE:FREQ=DAILY;COUNT=3", "DESCRIPTION:"+strings.Repeat("x", 3000), "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com")
 	if code, _ := w.put("alice", "source.ics", series, ""); code != 201 {
 		t.Fatalf("series: %d", code)
@@ -63,17 +55,15 @@ func TestQuotaAdmissionUsesEachSendersOrg(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			path := "/dav/usr_erin/calendars/tasks/task.ics"
 			task := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VTODO\r\nUID:small-task\r\nDTSTAMP:20261001T000000Z\r\nSUMMARY:Small task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
-			r := rawDAV(t, w.ts, "PUT", path, "erin", token, task, map[string]string{"Content-Type": "text/calendar"})
-			if r.StatusCode != http.StatusCreated {
-				t.Fatalf("task PUT: %d", r.StatusCode)
+			if code, _ := putICS(t, w.srv, w.st, erin, list, "task.ics", task, ""); code != http.StatusCreated {
+				t.Fatalf("task PUT: %d", code)
 			}
-			for _, p := range []string{"/dav/usr_erin/calendars/default/small.ics", path} {
-				r := rawDAV(t, w.ts, "DELETE", p, "erin", token, "", nil)
-				if r.StatusCode != http.StatusNoContent {
-					t.Fatalf("DELETE: %d", r.StatusCode)
-				}
+			if code := w.del("erin", "small.ics", ""); code != http.StatusNoContent {
+				t.Fatalf("DELETE small.ics: %d", code)
+			}
+			if code := delICS(t, w.srv, erin, list, "task.ics", ""); code != http.StatusNoContent {
+				t.Fatalf("DELETE task.ics: %d", code)
 			}
 		})
 	}

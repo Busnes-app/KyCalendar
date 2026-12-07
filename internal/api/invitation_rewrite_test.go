@@ -4,18 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 func TestCalDAVSponsoredRewritePaysWriterQuota(t *testing.T) {
 	t.Setenv("KYCALENDAR_SCHEDULING", "true")
 	srv, st, cfg := setupTestServer(t)
-	w := &schedWorld{t: t, srv: srv, st: st, ts: httptest.NewServer(srv), tokens: map[string]string{}}
-	t.Cleanup(w.ts.Close)
+	w := &schedWorld{t: t, srv: srv, st: st, users: map[string]*store.User{}}
 	for _, name := range []string{"alice", "bob"} {
-		w.tokens[name] = schedUser(t, st, name)
+		w.users[name] = schedUser(t, st, name)
 	}
 	body := meeting("sponsored", "alice", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com")
 	if code, _ := w.put("alice", "sponsored.ics", body, ""); code != http.StatusCreated {
@@ -54,13 +54,11 @@ func TestCalDAVSponsoredRewritePaysWriterQuota(t *testing.T) {
 		t.Fatal("missing original delivery binding")
 	}
 	beforeUsage := senderUsage()
-	path := "/dav/usr_bob/calendars/default/" + copy.Name
 	grown := strings.Replace(original, "END:VEVENT", "DESCRIPTION:"+strings.Repeat("g", 1000)+"\r\nEND:VEVENT", 1)
 	for _, rewrite := range []struct{ name, body string }{{"growth", grown}, {"uid", strings.ReplaceAll(original, "UID:sponsored", "UID:different")}, {"organizer", strings.ReplaceAll(original, "mailto:alice@example.com", "mailto:carol@example.com")}, {"delivery_binding", strings.Replace(original, "X-KYCALENDAR-ORGANIZER-SEQUENCE:0", "X-KYCALENDAR-ORGANIZER-SEQUENCE:9", 1)}, {"removed_binding", strings.Replace(original, "X-KYCALENDAR-ORGANIZER-SEQUENCE:0\r\n", "", 1)}} {
 		t.Run(rewrite.name, func(t *testing.T) {
-			res := rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], rewrite.body, map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + copy.ETag + `"`})
-			if res.StatusCode != http.StatusInsufficientStorage {
-				t.Fatalf("writer at quota changed a sponsored copy: %d %s", res.StatusCode, readAll(res))
+			if code, _ := w.put("bob", copy.Name, rewrite.body, `"`+copy.ETag+`"`); code != http.StatusInsufficientStorage {
+				t.Fatalf("writer at quota changed a sponsored copy: %d", code)
 			}
 			got, err := st.Calendars().GetObject(context.Background(), copy.CalendarID, copy.Name)
 			if err != nil {
@@ -76,9 +74,8 @@ func TestCalDAVSponsoredRewritePaysWriterQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownedMarker := strings.Replace(original, "X-KYCALENDAR-ORGANIZER-SEQUENCE:0", "X-KYCALENDAR-ORGANIZER-SEQUENCE:9", 1)
-	markerResult := rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], ownedMarker, map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + copy.ETag + `"`})
-	if markerResult.StatusCode != 201 && markerResult.StatusCode != 204 {
-		t.Fatalf("writer-paid marker edit: %d %s", markerResult.StatusCode, readAll(markerResult))
+	if code, _ := w.put("bob", copy.Name, ownedMarker, `"`+copy.ETag+`"`); code != 201 && code != 204 {
+		t.Fatalf("writer-paid marker edit: %d", code)
 	}
 	markerCopy, err := st.Calendars().GetObject(context.Background(), copy.CalendarID, copy.Name)
 	if err != nil {
@@ -87,9 +84,8 @@ func TestCalDAVSponsoredRewritePaysWriterQuota(t *testing.T) {
 	if markerCopy.InvitationSender != "" || markerCopy.InvitationRecipient != "usr_bob" {
 		t.Fatal("marker rewrite not charged to its writer")
 	}
-	res := rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], grown, map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + markerCopy.ETag + `"`})
-	if res.StatusCode != 201 && res.StatusCode != 204 {
-		t.Fatalf("writer with room: %d %s", res.StatusCode, readAll(res))
+	if code, _ := w.put("bob", copy.Name, grown, `"`+markerCopy.ETag+`"`); code != 201 && code != 204 {
+		t.Fatalf("writer with room: %d", code)
 	}
 	got, err := st.Calendars().GetObject(context.Background(), copy.CalendarID, copy.Name)
 	if err != nil {

@@ -160,24 +160,11 @@ func send(t *testing.T, c *http.Client, base, method, path string, body any) *ht
 	return res
 }
 
-func davStatus(base, user, token string, timeout time.Duration) int {
-	req, _ := http.NewRequest("PROPFIND", base+"/dav/", strings.NewReader(`<?xml version="1.0"?><propfind xmlns="DAV:"><prop><current-user-principal/></prop></propfind>`))
-	req.Header.Set("Depth", "0")
-	req.Header.Set("Content-Type", "application/xml")
-	req.SetBasicAuth(user, token)
-	res, err := (&http.Client{Timeout: timeout}).Do(req)
-	if err != nil {
-		return -1
-	}
-	res.Body.Close()
-	return res.StatusCode
-}
-
 // Two replicas of the real binary on PostgreSQL through a freezable relay (spec AC31). A
 // frozen database: /readyz 503 within 4 s, /livez 200, an authenticated GET 503 within 16 s,
-// DAV 503 and not 401, no exit; thawed: ready within 15 s, the cookie still works and a backup
-// runs. SIGTERM to one: its /readyz is 503 before its listener closes, it exits 0 within 25 s,
-// and the other keeps authorizing the same cookie and app password.
+// no exit; thawed: ready within 15 s, the cookie still works and a backup runs. SIGTERM to
+// one: its /readyz is 503 before its listener closes, it exits 0 within 25 s, and the other
+// keeps authorizing the same cookie.
 func TestReplicaProcessesSurviveFreezeAndStop(t *testing.T) {
 	dsn := requirePostgres(t)
 	bin := buildServer(t)
@@ -194,7 +181,7 @@ func TestReplicaProcessesSurviveFreezeAndStop(t *testing.T) {
 	}
 	a, b := procs[0], procs[1]
 
-	// An everyday user from the CLI, signed in on A, with a DAV app password.
+	// An everyday user from the CLI, signed in on A.
 	create := exec.Command(bin, "create-user", "-username", "ann")
 	create.Env = replicaEnv(via, freePort(t), t.TempDir())
 	create.Stdin = strings.NewReader("TemporaryPass-123!\n")
@@ -202,17 +189,9 @@ func TestReplicaProcessesSurviveFreezeAndStop(t *testing.T) {
 		t.Fatalf("create-user: %v\n%s", err, out)
 	}
 	ann := session(t, a.base, "ann", "TemporaryPass-123!")
-	res := send(t, ann, a.base, "POST", "/api/app-passwords", map[string]string{"label": "phone", "scope": "dav"})
-	var created struct{ Password string }
-	if err := json.NewDecoder(res.Body).Decode(&created); err != nil || created.Password == "" {
-		t.Fatalf("app password: %d %v", res.StatusCode, err)
-	}
 	moveCookies(ann, a.base, b.base)
 	if c := get(ann, b.base+"/api/calendars"); c != 200 {
 		t.Fatalf("the cookie on B: %d", c)
-	}
-	if c := davStatus(b.base, "ann", created.Password, 10*time.Second); c != 207 {
-		t.Fatalf("the app password on B: %d", c)
 	}
 
 	// Freeze the database.
@@ -228,9 +207,6 @@ func TestReplicaProcessesSurviveFreezeAndStop(t *testing.T) {
 	start := time.Now()
 	if c := get(ann, b.base+"/api/calendars"); c != 503 || time.Since(start) > 16*time.Second {
 		t.Fatalf("an authenticated GET on a frozen database: %d after %v", c, time.Since(start))
-	}
-	if c := davStatus(b.base, "ann", created.Password, 20*time.Second); c != 503 {
-		t.Fatalf("DAV on a frozen database: %d, want 503 (never 401)", c)
 	}
 	for _, p := range procs {
 		select {
@@ -265,9 +241,6 @@ func TestReplicaProcessesSurviveFreezeAndStop(t *testing.T) {
 	for {
 		if c := get(ann, b.base+"/api/calendars"); c != 200 {
 			t.Fatalf("B stopped authorizing the cookie during A's stop: %d", c)
-		}
-		if c := davStatus(b.base, "ann", created.Password, 10*time.Second); c != 207 {
-			t.Fatalf("B stopped authorizing the app password during A's stop: %d", c)
 		}
 		select {
 		case err := <-a.done:

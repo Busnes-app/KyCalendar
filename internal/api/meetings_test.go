@@ -14,7 +14,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -43,7 +43,7 @@ func webUser(t *testing.T, srv *api.Server, st store.Store, name string) (*http.
 	if err := st.Users().UpdateUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
-	if err := davbackend.EnsureDefault(ctx, st, u.ID, 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, st, u.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	cals, err := st.Calendars().ListCalendarsByOwner(ctx, "user", u.ID)
@@ -312,7 +312,7 @@ func TestCancelledMeetingIsMarkedOrRemoved(t *testing.T) {
 	}
 }
 
-// One sender may newly invite at most davbackend.InviteLimit people an hour; the refusal says
+// One sender may newly invite at most scheduling.InviteLimit people an hour; the refusal says
 // when they can send again, and sending a meeting again to its own guests is not counted.
 func TestInviteLimitPerHour(t *testing.T) {
 	t.Parallel()
@@ -330,7 +330,7 @@ func TestInviteLimitPerHour(t *testing.T) {
 		return `{"title":"Big","start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC","attendees":[` + strings.Join(to, ",") + `]}`
 	}
 	var last struct{ UID, ETag string }
-	for i := 0; i < davbackend.InviteLimit/100; i++ {
+	for i := 0; i < scheduling.InviteLimit/100; i++ {
 		w := call(t, srv, "POST", "/api/calendars/"+aliceCal+"/events", meeting(i*100), alice)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("meeting %d: %d %s", i, w.Code, w.Body.String())
@@ -339,7 +339,7 @@ func TestInviteLimitPerHour(t *testing.T) {
 		srv.DeliverScheduled(context.Background()) // no KyPost: they fail at once, freeing the outbox
 	}
 	// Renaming the last meeting re-sends it to its 100 guests: not new invitations.
-	renamed := strings.Replace(meeting(davbackend.InviteLimit-100), `"Big"`, `"Bigger"`, 1)
+	renamed := strings.Replace(meeting(scheduling.InviteLimit-100), `"Big"`, `"Bigger"`, 1)
 	if r := withIfMatch(t, srv, "PUT", "/api/events/"+aliceCal+"/"+last.UID, renamed, last.ETag, alice); r.Code != http.StatusOK {
 		t.Fatalf("re-sending to the same guests: %d %s", r.Code, r.Body.String())
 	}
@@ -473,7 +473,7 @@ func TestDeletingAGroupCalendarCancelsOnlyItsOrganizersMeetings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := davbackend.Prepare(group.ID, "forged.ics", cal, []byte(ics))
+	o, err := scheduling.Prepare(group.ID, "forged.ics", cal, []byte(ics))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +605,7 @@ func TestDeletingAGroupCalendarSparesAMeetingOfAnotherGroupCalendar(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := davbackend.Prepare(doomed.ID, "forged.ics", cal, []byte(ics))
+	o, err := scheduling.Prepare(doomed.ID, "forged.ics", cal, []byte(ics))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -639,7 +639,7 @@ func TestDeletingASubscriptionWithMeetings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := davbackend.Prepare(sub.ID, "feed-m.ics", cal, []byte(ics))
+	o, err := scheduling.Prepare(sub.ID, "feed-m.ics", cal, []byte(ics))
 	if err != nil {
 		t.Fatal(err)
 	}

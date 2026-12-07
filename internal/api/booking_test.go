@@ -18,8 +18,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -56,7 +56,7 @@ func newBookingWorld(t *testing.T) *bookingWorld {
 		t.Fatal(err)
 	}
 	w := &bookingWorld{srv: srv, st: st, fake: fake, bob: sessionFor(t, st, bob), admin: loginAs(t, srv, st, "root", "admin"), cfg: cfg}
-	if err := davbackend.EnsureDefault(ctx, st, "usr_bob", 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, st, "usr_bob", 0); err != nil {
 		t.Fatal(err)
 	}
 	cals, _ := st.Calendars().ListCalendarsByOwner(ctx, "user", "usr_bob")

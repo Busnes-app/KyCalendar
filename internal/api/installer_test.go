@@ -16,7 +16,6 @@ import (
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/apppass"
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -146,7 +145,7 @@ func TestInstallerNetworkRejectsUntrustedForwardedHeaders(t *testing.T) {
 	}
 }
 
-func TestInstallerOffboardingRevokesDAVAndPreservesCalendars(t *testing.T) {
+func TestInstallerOffboardingRevokesSessionsAndPreservesCalendars(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, st, cfg := setupTestServer(t)
@@ -171,15 +170,9 @@ func TestInstallerOffboardingRevokesDAVAndPreservesCalendars(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, token, hash, err := apppass.Generate()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: id, UserID: user.ID, Label: "fixture", Hash: hash}, 0); err != nil {
-			t.Fatal(err)
-		}
-		if got := davDo(srv, "OPTIONS", "/dav/", user.Username, token); sub == "owner" && got.Code != 403 || sub == "daily" && got.Code != 204 {
-			t.Fatal(sub, got.Code, got.Body)
+		cookie := sessionFor(t, st, user)
+		if got := call(t, srv, "GET", "/api/calendars", "", cookie); sub == "owner" && got.Code != 403 || sub == "daily" && got.Code != 200 {
+			t.Fatal(sub, got.Code, got.Body.String())
 		}
 		if sub == "owner" {
 			continue
@@ -191,11 +184,8 @@ func TestInstallerOffboardingRevokesDAVAndPreservesCalendars(t *testing.T) {
 		if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, sub, "user.deleted", "5", "delete", false, false); err != nil {
 			t.Fatal(err)
 		}
-		if got := davDo(srv, "OPTIONS", "/dav/", user.Username, token); got.Code != 401 {
-			t.Fatal("DAV survived offboarding", got.Code)
-		}
-		if passwords, err := st.AppPasswords().ListByUser(ctx, user.ID); err != nil || len(passwords) != 0 {
-			t.Fatal(passwords, err)
+		if got := call(t, srv, "GET", "/api/calendars", "", cookie); got.Code != 401 {
+			t.Fatal("session survived offboarding", got.Code)
 		}
 		if _, err = st.Calendars().GetCalendarByID(ctx, cal.ID); err != nil {
 			t.Fatal("offboarding erased calendar", err)

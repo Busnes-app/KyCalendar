@@ -10,7 +10,6 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/emersion/go-ical"
-	"github.com/emersion/go-webdav/caldav"
 )
 
 func TestCancellationGrowthBoundsDateFormsAndOverlaps(t *testing.T) {
@@ -143,14 +142,14 @@ func TestCancellationGrowthBoundsConvertedYearAndRepeatedIdentities(t *testing.T
 			}
 			source := decode(wrap("BEGIN:VEVENT\r\n" + common + "DTSTART;TZID=" + tc.zone + ":" + tc.start + "\r\nDURATION:PT1S\r\nRDATE:" + tc.key + "\r\nEND:VEVENT\r\n" + occurrence))
 			raw := encode(source)
-			if _, _, err := caldav.ValidateCalendarObject(source); err != nil {
+			if _, _, err := calendar.ValidateObject(source); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := calendar.Inspect(source); err != nil {
 				t.Fatal(err)
 			}
 			notice := decode(wrap(strings.Repeat(occurrence, 1000)))
-			if _, _, err := caldav.ValidateCalendarObject(notice); err != nil {
+			if _, _, err := calendar.ValidateObject(notice); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := calendar.Inspect(notice); err != nil {

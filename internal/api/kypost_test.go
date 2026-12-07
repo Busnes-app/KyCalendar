@@ -18,8 +18,8 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/apppass"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -54,23 +54,19 @@ func (f *fakeKyPost) take() []kypost.SendRequest {
 	return out
 }
 
-// ssoUser is an everyday user bound to KyIdentity (as KyPost knows them), with an email and a
-// dav token.
-func ssoUser(t *testing.T, st store.Store, name string) string {
+// ssoUser is an everyday user bound to KyIdentity (as KyPost knows them), with an email.
+func ssoUser(t *testing.T, st store.Store, name string) *store.User {
 	t.Helper()
 	ctx := context.Background()
-	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_" + name, Username: name, Email: name + "@example.com", Role: "user", Status: "active",
-		SSOProvider: "kysignon", SSOSubject: "sub-" + name, SSOIssuer: "kyidentity https://id.example"}); err != nil {
+	u := &store.User{ID: "usr_" + name, Username: name, Email: name + "@example.com", Role: "user", Status: "active",
+		SSOProvider: "kysignon", SSOSubject: "sub-" + name, SSOIssuer: "kyidentity https://id.example"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
-	id, token, hash, err := apppass.Generate()
-	if err != nil {
+	if err := scheduling.EnsureDefault(ctx, st, u.ID, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: id, UserID: "usr_" + name, Label: "t", Hash: hash}, 0); err != nil {
-		t.Fatal(err)
-	}
-	return token
+	return u
 }
 
 func signedPost(t *testing.T, srv http.Handler, path, event, id string, v any) *httptest.ResponseRecorder {
@@ -101,18 +97,17 @@ func TestKyPostRoutes(t *testing.T) {
 	kp := httptest.NewTLSServer(fake)
 	defer kp.Close()
 	api.SetKyPostClientForTest(srv, &kypost.Client{BaseURL: kp.URL, Secret: kypostSecret, HTTP: kp.Client()})
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-	tokens := map[string]string{"alice": ssoUser(t, st, "alice"), "bob": ssoUser(t, st, "bob")}
+	users := map[string]*store.User{"alice": ssoUser(t, st, "alice"), "bob": ssoUser(t, st, "bob")}
+	aliceCal := defaultCal(t, st, "usr_alice")
+	bobCal := defaultCal(t, st, "usr_bob")
 	deliver := func() { srv.DeliverScheduled(context.Background()) }
 	alice := kypost.User{Sub: "sub-alice", Issuer: "https://id.example"}
 	bob := kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}
 
 	// Outbound: an invitation to someone outside goes to KyPost, signed, as alice.
-	cal := "/dav/usr_alice/calendars/default/"
 	body := meeting("ext1", "alice", "ATTENDEE:mailto:carol@example.net")
-	if r := rawDAV(t, ts, "PUT", cal+"ext1.ics", "alice", tokens["alice"], body, map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("PUT %d", r.StatusCode)
+	if code, _ := putICS(t, srv, st, users["alice"], aliceCal, "ext1.ics", body, ""); code != 201 {
+		t.Fatalf("PUT %d", code)
 	}
 	deliver()
 	sent := fake.take()
@@ -128,8 +123,8 @@ func TestKyPostRoutes(t *testing.T) {
 	if w := signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "in-1", in); w.Code != 200 || !strings.Contains(w.Body.String(), "applied") {
 		t.Fatalf("inbound reply %d %s", w.Code, w.Body.String())
 	}
-	if got := readAll(rawDAV(t, ts, "GET", cal+"ext1.ics", "alice", tokens["alice"], "", nil)); !strings.Contains(got, "PARTSTAT=ACCEPTED:mailto:carol@example.net") {
-		t.Fatalf("alice's event after carol's reply:\n%s", got)
+	if o, err := st.Calendars().GetObject(context.Background(), aliceCal.ID, "ext1.ics"); err != nil || !strings.Contains(string(o.Data), "PARTSTAT=ACCEPTED:mailto:carol@example.net") {
+		t.Fatalf("alice's event after carol's reply (%v):\n%v", err, o)
 	}
 	if w := signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "in-1", in); w.Code != 200 || !strings.Contains(w.Body.String(), "duplicate") {
 		t.Errorf("replay %d %s", w.Code, w.Body.String())
@@ -157,7 +152,7 @@ func TestKyPostRoutes(t *testing.T) {
 	if w := signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "in-4", req); !strings.Contains(w.Body.String(), "pending") {
 		t.Fatalf("new external invitation: %d %s", w.Code, w.Body.String())
 	}
-	if r := rawDAV(t, ts, "GET", "/dav/usr_bob/calendars/default/", "bob", tokens["bob"], "", nil); strings.Contains(readAll(r), "dave-1") {
+	if _, err := st.Calendars().GetObjectByUID(context.Background(), bobCal.ID, "dave-1"); err == nil {
 		t.Fatal("an unanswered external invitation was written")
 	}
 	resp := kypost.RespondRequest{User: bob, UID: "dave-1", Partstat: "ACCEPTED", ICS: invite}
@@ -180,17 +175,13 @@ func TestKyPostRoutes(t *testing.T) {
 	if w := signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "in-6", kypost.InboundRequest{User: bob, From: "dave@example.org", DKIMAligned: true, ICS: cancel}); !strings.Contains(w.Body.String(), "applied") {
 		t.Fatalf("dave's cancel: %s", w.Body.String())
 	}
-	r := rawDAV(t, ts, "REPORT", "/dav/usr_bob/calendars/default/", "bob", tokens["bob"],
-		`<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"/></c:filter></c:calendar-query>`,
-		map[string]string{"Content-Type": "application/xml", "Depth": "1"})
-	if got := readAll(r); !strings.Contains(got, "dave-1") || !strings.Contains(got, "STATUS:CANCELLED") {
-		t.Fatalf("bob's copy after dave cancelled:\n%s", got)
+	if o, err := st.Calendars().GetObjectByUID(context.Background(), bobCal.ID, "dave-1"); err != nil || !strings.Contains(string(o.Data), "STATUS:CANCELLED") {
+		t.Fatalf("bob's copy after dave cancelled (%v): %v", err, o)
 	}
 
 	// An outsider's invitation reusing the UID of alice's meeting cannot answer for that meeting.
-	if r := rawDAV(t, ts, "PUT", cal+"shared.ics", "alice", tokens["alice"], meeting("shared", "alice", "ATTENDEE:mailto:bob@example.com"),
-		map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("alice's meeting %d", r.StatusCode)
+	if code, _ := putICS(t, srv, st, users["alice"], aliceCal, "shared.ics", meeting("shared", "alice", "ATTENDEE:mailto:bob@example.com"), ""); code != 201 {
+		t.Fatalf("alice's meeting %d", code)
 	}
 	deliver()
 	fake.take()
@@ -206,19 +197,19 @@ func TestKyPostRoutes(t *testing.T) {
 	if sent := fake.take(); len(sent) != 0 {
 		t.Fatalf("a refused answer sent %+v", sent)
 	}
-	if got := readAll(rawDAV(t, ts, "GET", cal+"shared.ics", "alice", tokens["alice"], "", nil)); strings.Contains(got, "DECLINED") {
-		t.Fatalf("alice's meeting took bob's answer to another organizer's invitation:\n%s", got)
+	if o, err := st.Calendars().GetObject(context.Background(), aliceCal.ID, "shared.ics"); err != nil || strings.Contains(string(o.Data), "DECLINED") {
+		t.Fatalf("alice's meeting took bob's answer to another organizer's invitation (%v):\n%v", err, o)
 	}
 }
 
-// kypostBob is a server linked to KyPost with scheduling on and bob, an SSO user, and his dav token.
-func kypostBob(t *testing.T) (*api.Server, *httptest.Server, string) {
-	srv, ts, _, token := kypostWorld(t)
-	return srv, ts, token
+// kypostBob is a server linked to KyPost with scheduling on and bob, an SSO user.
+func kypostBob(t *testing.T) (*api.Server, store.Store, *store.User) {
+	srv, _, st, bob := kypostWorld(t)
+	return srv, st, bob
 }
 
 // kypostWorld is kypostBob with the store.
-func kypostWorld(t *testing.T) (*api.Server, *httptest.Server, store.Store, string) {
+func kypostWorld(t *testing.T) (*api.Server, *httptest.Server, store.Store, *store.User) {
 	t.Helper()
 	t.Setenv("KYCALENDAR_SCHEDULING", "true")
 	t.Setenv("KYCALENDAR_KYPOST_URL", "https://kypost.example")
@@ -261,7 +252,7 @@ func TestKyPostRetryAfterRefusalIsNotADuplicate(t *testing.T) {
 // An outside organizer moving or cancelling one occurrence sends only that occurrence: bob's copy
 // keeps the series and every other occurrence.
 func TestKyPostInboundOneOccurrence(t *testing.T) {
-	srv, ts, token := kypostBob(t)
+	srv, st, _ := kypostBob(t)
 	bob := kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}
 	vevent := func(extra string) string {
 		return "BEGIN:VEVENT\r\nUID:dave-w\r\nDTSTAMP:20261101T000000Z\r\n" + extra + "SUMMARY:Supplier call\r\n" +
@@ -276,10 +267,11 @@ func TestKyPostInboundOneOccurrence(t *testing.T) {
 	}
 	copyOf := func() string {
 		t.Helper()
-		r := rawDAV(t, ts, "REPORT", "/dav/usr_bob/calendars/default/", "bob", token,
-			`<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"/></c:filter></c:calendar-query>`,
-			map[string]string{"Content-Type": "application/xml", "Depth": "1"})
-		return readAll(r)
+		o := bobCopy(t, st, "dave-w")
+		if o == nil {
+			t.Fatal("bob's copy missing")
+		}
+		return string(o.Data)
 	}
 	moved := msg("REQUEST", vevent("RECURRENCE-ID:20261119T090000Z\r\nDTSTART:20261119T140000Z\r\nDTEND:20261119T150000Z\r\nSEQUENCE:1\r\n"))
 	in := kypost.InboundRequest{User: bob, From: "dave@example.org", DKIMAligned: true, ICS: moved}
@@ -310,7 +302,7 @@ func TestKyPostInboundOneOccurrence(t *testing.T) {
 // and cancelling one that way reaches the right occurrence, and its answer is kept for a change
 // that is not significant.
 func TestKyPostInboundOneOccurrenceOfAZonedSeries(t *testing.T) {
-	srv, ts, token := kypostBob(t)
+	srv, st, _ := kypostBob(t)
 	bob := kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}
 	vevent := func(extra string) string {
 		return "BEGIN:VEVENT\r\nUID:dave-z\r\nDTSTAMP:20261101T000000Z\r\n" + extra + "SUMMARY:Supplier call\r\n" +
@@ -325,10 +317,11 @@ func TestKyPostInboundOneOccurrenceOfAZonedSeries(t *testing.T) {
 	}
 	copyOf := func() string {
 		t.Helper()
-		r := rawDAV(t, ts, "REPORT", "/dav/usr_bob/calendars/default/", "bob", token,
-			`<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"/></c:filter></c:calendar-query>`,
-			map[string]string{"Content-Type": "application/xml", "Depth": "1"})
-		return strings.ReplaceAll(readAll(r), "\r\n ", "")
+		o := bobCopy(t, st, "dave-z")
+		if o == nil {
+			t.Fatal("bob's copy missing")
+		}
+		return strings.ReplaceAll(string(o.Data), "\r\n ", "")
 	}
 	in := kypost.InboundRequest{User: bob, From: "dave@example.org", DKIMAligned: true}
 	in.ICS = msg("REQUEST", vevent("RECURRENCE-ID;TZID=Europe/Berlin:20261119T090000\r\nDTSTART;TZID=Europe/Berlin:20261119T090000\r\nDTEND;TZID=Europe/Berlin:20261119T100000\r\nDESCRIPTION:Agenda attached\r\n"))
@@ -369,14 +362,14 @@ func TestKyPostInboundOneOccurrenceOfAZonedSeries(t *testing.T) {
 // Bob keeps his copy of an outside organizer's meeting in a group calendar he can edit: the
 // organizer's cancel still reaches it there.
 func TestKyPostInboundReachesACopyInAGroupCalendar(t *testing.T) {
-	srv, ts, st, token := kypostWorld(t)
+	srv, _, st, bobUser := kypostWorld(t)
 	team := groupCalendar(t, st, "Team")
 	grantRole(t, st, team, "editor", "usr_bob")
 	invite := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:dave-g\r\nDTSTAMP:20261101T000000Z\r\n" +
 		"DTSTART:20261112T090000Z\r\nDTEND:20261112T100000Z\r\nSUMMARY:Supplier call\r\nORGANIZER:mailto:dave@example.org\r\n" +
 		"ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	if r := rawDAV(t, ts, "PUT", "/dav/usr_bob/calendars/_"+team.ID+"/dave-g.ics", "bob", token, invite, map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("PUT %d", r.StatusCode)
+	if code, _ := putICS(t, srv, st, bobUser, team, "dave-g.ics", invite, ""); code != 201 {
+		t.Fatalf("PUT %d", code)
 	}
 	cancel := strings.Replace(strings.Replace(invite, "PRODID:x\r\n", "PRODID:x\r\nMETHOD:CANCEL\r\n", 1), "SUMMARY", "STATUS:CANCELLED\r\nSUMMARY", 1)
 	in := kypost.InboundRequest{User: kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}, From: "dave@example.org", DKIMAligned: true, ICS: cancel}
@@ -392,7 +385,7 @@ func TestKyPostInboundReachesACopyInAGroupCalendar(t *testing.T) {
 // occurrence: his answer to one is recorded, a second occurrence is added beside the first, and a
 // CANCEL of one leaves the other.
 func TestKyPostInvitationToSingleOccurrences(t *testing.T) {
-	srv, ts, token := kypostBob(t)
+	srv, st, _ := kypostBob(t)
 	bob := kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}
 	occurrence := func(rid, extra string) string {
 		return "BEGIN:VEVENT\r\nUID:dave-o\r\nDTSTAMP:20261101T000000Z\r\nRECURRENCE-ID;TZID=Europe/Berlin:" + rid + "\r\nDTSTART;TZID=Europe/Berlin:" + rid +
@@ -404,10 +397,11 @@ func TestKyPostInvitationToSingleOccurrences(t *testing.T) {
 	}
 	copyOf := func() string {
 		t.Helper()
-		r := rawDAV(t, ts, "REPORT", "/dav/usr_bob/calendars/default/", "bob", token,
-			`<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"/></c:filter></c:calendar-query>`,
-			map[string]string{"Content-Type": "application/xml", "Depth": "1"})
-		return readAll(r)
+		o := bobCopy(t, st, "dave-o")
+		if o == nil {
+			t.Fatal("bob's copy missing")
+		}
+		return string(o.Data)
 	}
 	invite := msg("REQUEST", occurrence("20261119T090000", ""))
 	// KyPost names the occurrence as the mail writes it: wall time in Berlin.

@@ -21,7 +21,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -311,6 +311,6 @@ func object(calendarID, uid string, events []*ical.Component, zones map[string]*
 		return nil, buf.tried, err
 	}
 	sum := sha256.Sum256([]byte(uid))
-	o, err := davbackend.Prepare(calendarID, hex.EncodeToString(sum[:16])+".ics", cal, buf.Bytes())
+	o, err := scheduling.Prepare(calendarID, hex.EncodeToString(sum[:16])+".ics", cal, buf.Bytes())
 	return o, buf.tried, err
 }

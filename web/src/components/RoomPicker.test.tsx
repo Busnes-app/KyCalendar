@@ -10,7 +10,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const cals: CalendarInfo[] = [{ id: 'cal_p', name: 'Mine', color: '', description: '', kind: 'personal', role: 'owner', dav_path: '', components: ['VEVENT'] }];
+const cals: CalendarInfo[] = [{ id: 'cal_p', name: 'Mine', color: '', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'] }];
 const rooms = [
   { id: 'r1', kind: 'room', name: 'Fjord', location: 'Floor 2', capacity: 8, tags: ['screen'], approval: 'auto', address: 'a', free: true },
   { id: 'r2', kind: 'room', name: 'Harbour', location: 'Floor 4', capacity: 20, tags: ['screen', 'video'], approval: 'approvers', address: 'b', free: true },
