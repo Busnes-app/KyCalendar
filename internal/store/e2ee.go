@@ -275,7 +275,26 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 		}
 		if len(prevSealed) > 0 {
 			// Preserve existing KCP2 sealed parts and EE16 override baseline on a
-			// skeleton-only update (e.g., server-side PARTSTAT answer, EE8).
+			// skeleton-only update (e.g., server-side PARTSTAT answer, EE8), and
+			// re-check the EE16 merged-size bound in case the skeleton added overrides.
+			parts, perr := contentkey.DecodePartsV2(prevSealed)
+			if perr != nil || len(parts) == 0 {
+				return sealedWrite{}, ErrInvalidParts
+			}
+			var baseOverrides []string
+			if prev, ok := parseV2SizeState(prevSizes); ok {
+				baseOverrides = prev.BaseOverrides
+			} else {
+				var oerr error
+				baseOverrides, oerr = skeleton.OverridesV2(o.Data)
+				if oerr != nil {
+					return sealedWrite{}, ErrInvalidSkeleton
+				}
+			}
+			bound, berr := skeleton.BoundV2(o.Data, baseOverrides, partBoundsV2(parts))
+			if berr != nil || bound > calendar.MaxObjectSize {
+				return sealedWrite{}, ErrObjectTooLarge
+			}
 			return sealedWrite{
 				data:      o.Data,
 				sealed:    prevSealed,
@@ -1528,9 +1547,9 @@ func (e *e2eeStore) SubmitSealedOutbox(ctx context.Context, org OrgID, msg *Outb
 		}
 	}
 	now := time.Now().UTC()
-	if msg.ExpiresAt == nil {
-		exp := now.Add(E2EEOutboxTTL)
-		msg.ExpiresAt = &exp
+	maxExp := now.Add(E2EEOutboxTTL)
+	if msg.ExpiresAt == nil || msg.ExpiresAt.After(maxExp) {
+		msg.ExpiresAt = &maxExp
 	}
 	tx, err := e.store.beginTx(ctx)
 	if err != nil {
@@ -1550,8 +1569,8 @@ func (e *e2eeStore) SubmitSealedOutbox(ctx context.Context, org OrgID, msg *Outb
 	if err != nil {
 		return err
 	}
-	// Check sender and org byte limits against pending outbox + stored bytes.
-	sz := int64(len(msg.Body) + len(msg.Sealed))
+	// Check sender and org byte limits against pending outbox (including sealed + envelope_record) + stored bytes.
+	sz := int64(len(msg.Body) + len(msg.Sealed) + len(msg.EnvelopeRecord))
 	senderMax, err := e.store.calendars.senderByteLimit(ctx, tx, msg.SenderID, lim.MaxBytes)
 	if err != nil {
 		return err

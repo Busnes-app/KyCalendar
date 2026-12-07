@@ -41,7 +41,7 @@ type OutboxMessage struct {
 
 // pendingOutboxBytes is a scalar subquery: the bytes of every pending message. Every instance-cap
 // check adds it, so queued bodies and stored objects share MaxTotalBytes.
-const pendingOutboxBytes = `(SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0)), 0) FROM scheduling_outbox WHERE status = 'pending')`
+const pendingOutboxBytes = `(SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0) + COALESCE(LENGTH(envelope_record), 0)), 0) FROM scheduling_outbox WHERE status = 'pending')`
 
 // Planner runs inside an object write's transaction with the object's previous bytes (nil when
 // it is new). Returned data, when non-nil, replaces what is stored (on a delete it is ignored);
@@ -101,7 +101,7 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 			continue
 		}
 		fresh = append(fresh, m)
-		sz := int64(len(m.Body) + len(m.Sealed))
+		sz := int64(len(m.Body) + len(m.Sealed) + len(m.EnvelopeRecord))
 		adding += sz
 		if m.CountInviteBytes {
 			inviteBytes += sz

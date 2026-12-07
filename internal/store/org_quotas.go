@@ -169,7 +169,7 @@ func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) erro
 func (c *calendarStore) orgUsed(ctx context.Context, tx *sql.Tx, org OrgID) (int64, error) {
 	var used int64
 	err := tx.QueryRowContext(ctx, c.q(`SELECT u.bytes
- + (SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0)), 0) FROM scheduling_outbox WHERE status = 'pending' AND org_id = u.org_id)
+ + (SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0) + COALESCE(LENGTH(envelope_record), 0)), 0) FROM scheduling_outbox WHERE status = 'pending' AND org_id = u.org_id)
  + (SELECT COALESCE(SUM(r.bytes), 0) FROM cancellation_reservations r JOIN calendars c ON c.id = r.calendar_id WHERE c.org_id = u.org_id)
  FROM org_usage u WHERE u.org_id = ?`), org).Scan(&used)
 	if errors.Is(err, sql.ErrNoRows) {
