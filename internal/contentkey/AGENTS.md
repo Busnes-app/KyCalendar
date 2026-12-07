@@ -21,7 +21,10 @@ calls either until build step CE2.
   wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, envelopes, comments),
   `v2trust.go` (P2 launch trust: safety numbers, the device-link SAS, build-pinned KyPost keys),
   `v2slots.go` (P2 slot descriptor chains and the slots a new account key version may reach),
-  `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the join, trust decisions).
+  `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the join, trust decisions),
+  `v2lifecycle.go` (P2 device lifecycle planners: verified/web enrollment, SAS-gated device add,
+  device revocation, compromise recovery and pending state, atomic identity reset / device-less
+  recovery, pin-chain standing, EE9(2) due-ness, and traffic alerts).
   - Every route that can end is written by its `route` function and nowhere else: an ending
     keyed on a hand-built string silently never matches. Routes and composite keys are
     `rtuple` encodings read back with `fields`; never join with a separator or match by prefix.
@@ -84,5 +87,5 @@ calls either until build step CE2.
 ## Verification
 `go test ./internal/contentkey` (stored v1 and v2 vectors, shared-helper framing, same-key
 cross-ID binding tests, and the v2 record, bundle, device, org-root, roster, grant, key-chain,
-wrap, launch-trust, slot-chain and pin-store tests), and the repository's
+wrap, launch-trust, slot-chain, pin-store and device-lifecycle tests), and the repository's
 `make ci`.

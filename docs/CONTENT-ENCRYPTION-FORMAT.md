@@ -491,6 +491,32 @@ Chain core item 3):
 - Decoding checks a list's count against its cap before splitting any element, and splits the
   payload into exactly its 3 or 6 fields.
 
+**Device lifecycle sealing** (E2EE P2, `v2lifecycle.go`, spec EE2, EE4(1), EE8, EE9(1)(2),
+EE11, EE18, EE19):
+- Hosted slots accept only `device`, `passkey` and `recovery` (never `passphrase` or server-opened
+  kinds). A `passkey` or `recovery` slot's private seed is AES-256-GCM sealed under its
+  `SecretKEK` with AAD `bind("kycalendar/e2ee/v2/slot", org_id, kind, account ID, slot ID)`.
+- Org-bound HPKE wraps use ky-primitives xwing's own envelope:
+  - account key to hosted slot: info `kycalendar/e2ee/v2/account-wrap`, AAD `bind(org_id, kind,
+    account ID, slot ID, account key version)`; opening checks `VerifyAccountWrap` against the
+    account's verified bundle chain before and after decryption;
+  - older account key to newer account key: info `kycalendar/e2ee/v2/previous-key`, AAD
+    `bind(org_id, account ID, older version, newer version)`; opening checks `VerifyPreviousKey`
+    and stays valid after its signer's revocation;
+  - inbox private key to account key: info `kycalendar/e2ee/v2/inbox-key`, AAD `bind(org_id,
+    account ID, inbox key version, account key version)`;
+  - identity private key (`bind(mldsaSeed, edSeed)`) to a verified device's X-Wing key only
+    (never to a passkey or recovery slot): info `kycalendar/e2ee/v2/identity-key`, AAD
+    `bind(org_id, account ID, identity key version, device ID, client kind)`;
+  - calendar or group seed wrap: info `kycalendar/e2ee/v2/seed-wrap`, AAD `bind(org_id, scope,
+    scope ID, version, target kind, target ID, target key version)`;
+  - SAS-gated device-add transfer (`bind(acctVer, acctSeed, idVer, mldsaSeed, edSeed, inboxVer,
+    inboxSeed, optional checkpoint)`): info `kycalendar/e2ee/v2/link-transfer`, AAD `bind(org_id,
+    account ID, SAS digest, existing device ID, new device ID)`.
+- `VerifyPinChain` computes each `pins` record's `PinMode` from the account's verified device
+  and bundle chains (`IdentityEpoch.PinsEndHeads`) before folding with `FoldPins`: post-cutoff
+  deltas narrow only, and post-cutoff checkpoints are refused.
+
 The vectors in `internal/contentkey/testdata/v2-records.json` hold one signed record of every
 type; any implementation must decode, verify and hash them (`TestV2VectorsStillVerify`;
 regenerate only with `-update-v2` for a new format), and those in `v2-parts.json` must open

@@ -66,6 +66,34 @@ func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) (untru
 	return kc.Untrusted[version] || ended, nil
 }
 
+// bundleBelongsTo reports whether bc holds at least one accepted bundle and all belong to account.
+func bundleBelongsTo(bc *BundleChain, account string) bool {
+	if bc == nil || account == "" || len(bc.Accepted) == 0 {
+		return false
+	}
+	for _, b := range bc.Accepted {
+		if string(b.Field("account ID")) != account {
+			return false
+		}
+	}
+	return true
+}
+
+// bundleHasEnrollmentIdentity reports whether bc holds an accepted bundle for account whose
+// version-1 account key was signed by identity version idVer.
+func bundleHasEnrollmentIdentity(bc *BundleChain, account, idVer string) bool {
+	if bc == nil || account == "" || idVer == "" {
+		return false
+	}
+	for _, b := range bc.Accepted {
+		if string(b.Field("account ID")) == account && b.FieldInt("account key version") == 1 &&
+			fmt.Sprint(b.FieldInt("identity key version")) == idVer {
+			return true
+		}
+	}
+	return false
+}
+
 // bundleAccountKey is the account public key the account's verified bundle chain names for
 // version v, or nil when no accepted bundle names it.
 func bundleAccountKey(bc *BundleChain, v uint64) []byte {
@@ -97,11 +125,28 @@ func VerifyAccountWrap(aw Record, wrap []byte, slotKind string, descriptorSigned
 		}
 	default:
 		ref := aw.Sigs[0].Signer
-		if acct.Devices == nil || ref.Kind != SignerDevice {
-			return ErrSigner
-		}
-		key, ok := acct.Devices.DeviceKey(ref.Version)
-		if !ok {
+		var key *hybridsig.PublicKey
+		switch ref.Kind {
+		case SignerDevice:
+			if acct.Devices == nil || ref.ID != acct.Devices.Account {
+				return ErrSigner
+			}
+			k, ok := acct.Devices.DeviceKey(ref.Version)
+			if !ok {
+				return ErrSigner
+			}
+			key = k
+		case SignerIdentity:
+			// Only the enrollment identity key on account key version 1 (Signed records `account-wrap`).
+			if aw.FieldInt("account key version") != 1 || ref.ID != string(aw.Field("account ID")) || !bundleHasEnrollmentIdentity(acct.Bundles, ref.ID, ref.Version) {
+				return ErrSigner
+			}
+			k, _ := identityKeyOffChain(acct.Bundles.Identities, ref.Version)
+			if k == nil {
+				return ErrSigner
+			}
+			key = k
+		default:
 			return ErrSigner
 		}
 		if err := aw.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil }); err != nil {

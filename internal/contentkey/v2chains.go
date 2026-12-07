@@ -28,9 +28,11 @@ type IdentityEpoch struct {
 	// with no such head it keeps nothing (Chain core item 4).
 	Ended    bool
 	EndHeads [][32]byte
-	// SlotStart and SlotEndHeads are Start and EndHeads on the account's slot chain.
+	// SlotStart and SlotEndHeads are Start and EndHeads on the account's slot chain;
+	// PinsEndHeads are EndHeads on the account's pins chain.
 	SlotStart    *[32]byte
 	SlotEndHeads [][32]byte
+	PinsEndHeads [][32]byte
 	// Conflict is true when two accepted bundles name this version with different keys (a
 	// server can serve sibling resets). Such a version signs nothing in the device chain, and
 	// the bundle chain reports a key change.
@@ -200,7 +202,7 @@ func identityEpochs(g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte
 	byVer := map[uint64]*IdentityEpoch{}
 	rawKey := map[uint64][]byte{}
 	keyChange := false
-	devChain, slotChain := ChainID("device", account), ChainID("slot", account)
+	devChain, slotChain, pinsChain := ChainID("device", account), ChainID("slot", account), ChainID("pins", account)
 	namedHeads := func(r Record, chain []byte) [][32]byte {
 		cs, _ := DecodeCutoffs(r.Field("cutoffs"))
 		var hs [][32]byte
@@ -241,6 +243,7 @@ func identityEpochs(g *graph, acc map[[32]byte]bool, eff map[[32]byte][][32]byte
 			old.Ended = true
 			old.EndHeads = append(old.EndHeads, deviceHeads(n.r)...)
 			old.SlotEndHeads = append(old.SlotEndHeads, namedHeads(n.r, slotChain)...)
+			old.PinsEndHeads = append(old.PinsEndHeads, namedHeads(n.r, pinsChain)...)
 			if len(n.r.Sigs) < 2 {
 				keyChange = true // a reset: contacts confirm it (EE18)
 			}
