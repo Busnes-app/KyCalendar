@@ -901,4 +901,73 @@ func TestE2EESkeletonOnlyPreservesSealedPartsAndBaseline(t *testing.T) {
 	if !bytes.Contains(got.Data, []byte("PARTSTAT=ACCEPTED")) {
 		t.Fatalf("updated skeleton not stored")
 	}
+
+	// EE16: a SkeletonOnly update that adds overrides over an existing object with a large later
+	// patch must still enforce BoundV2 and refuse with ErrObjectTooLarge when it exceeds MaxObjectSize.
+	withPatch := mustKCP2(t,
+		contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: bytes.Repeat([]byte("A"), 20000)},
+		contentkey.PartV2{Kind: contentkey.PartPatch, Seq: 2, Label: "edit", Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: bytes.Repeat([]byte("P"), 80000)},
+	)
+	objP := &store.CalendarObject{CalendarID: cal.ID, Name: "ps-bound.ics", Component: "VEVENT", UID: "ps-bound-1", Data: skelWithOv, Sealed: withPatch}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, objP, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("put sealed with patch: %v", err)
+	}
+	var manyOv bytes.Buffer
+	manyOv.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" +
+		"BEGIN:VEVENT\r\nUID:ps-bound-1\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nRRULE:FREQ=DAILY;COUNT=25\r\nEND:VEVENT\r\n")
+	for i := 1; i <= 20; i++ {
+		day := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC).AddDate(0, 0, i)
+		stamp := day.Format("20060102T150405Z")
+		manyOv.WriteString("BEGIN:VEVENT\r\nUID:ps-bound-1\r\nRECURRENCE-ID:" + stamp + "\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:" + stamp + "\r\nDTEND:" + day.Add(time.Hour).Format("20060102T150405Z") + "\r\nEND:VEVENT\r\n")
+	}
+	manyOv.WriteString("END:VCALENDAR\r\n")
+	updBig := &store.CalendarObject{CalendarID: cal.ID, Name: "ps-bound.ics", Component: "VEVENT", UID: "ps-bound-1", Data: manyOv.Bytes(), SkeletonOnly: true}
+	if _, err := st.Calendars().PutObjectPlanned(ctx, updBig, objP.ETag, false, store.OwnerLimits{}, nil); !errors.Is(err, store.ErrObjectTooLarge) {
+		t.Fatalf("skeleton-only update exceeding EE16 bound: got %v, want ErrObjectTooLarge", err)
+	}
+}
+
+func TestE2EEOutboxEnvelopeRecordCountsAgainstQuotasAndCapsTTL(t *testing.T) {
+	t.Parallel()
+	st, u, _ := setupE2EEStore(t)
+	ctx := context.Background()
+	ik := mustHybridKey(t)
+
+	body := v2Skel("out-quota-1")
+	env := contentkey.Envelope{
+		Org: string(store.DefaultOrg), SenderAccount: u.ID, SenderBundleHash: sum32([]byte("b")),
+		RecipientAccount: u.ID, Method: "REQUEST", UID: "out-quota-1", Sequence: 1, DTStamp: "20261206T100000Z",
+		Provenance: "client", SkeletonHash: contentkey.SkeletonHash(body), MessageID: "msg-quota-1",
+	}
+	envRec, err := env.Record(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = envRec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "d1"}, ik)
+	envBytes := envRec.Encode()
+	sealed := []byte("sealed-body")
+
+	// Set MaxTotalBytes just above len(body)+len(sealed), below len(body)+len(sealed)+len(envBytes).
+	tightCap := int64(len(body) + len(sealed) + 10)
+	farFuture := time.Now().UTC().Add(365 * 24 * time.Hour)
+	msg := &store.OutboxMessage{
+		ID: "out-q1", DedupeKey: "dk-q1", SenderID: u.ID, Recipient: "mailto:bob@example.com",
+		Method: "REQUEST", Body: body, Sealed: sealed, EnvelopeRecord: envBytes,
+		ExpiresAt: &farFuture, NextAttempt: time.Now().UTC(),
+	}
+	if err := st.E2EE().SubmitSealedOutbox(ctx, store.DefaultOrg, msg, store.OwnerLimits{MaxTotalBytes: tightCap}); !errors.Is(err, store.ErrQuotaExceeded) {
+		t.Fatalf("outbox with envelope_record over MaxTotalBytes: got %v, want ErrQuotaExceeded", err)
+	}
+	if err := st.E2EE().SubmitSealedOutbox(ctx, store.DefaultOrg, msg, store.OwnerLimits{MaxBytes: tightCap}); !errors.Is(err, store.ErrQuotaExceeded) {
+		t.Fatalf("outbox with envelope_record over MaxBytes: got %v, want ErrQuotaExceeded", err)
+	}
+
+	// With enough quota, submission succeeds and ExpiresAt is capped to <= now + E2EEOutboxTTL.
+	before := time.Now().UTC()
+	if err := st.E2EE().SubmitSealedOutbox(ctx, store.DefaultOrg, msg, store.OwnerLimits{}); err != nil {
+		t.Fatalf("SubmitSealedOutbox with sufficient quota: %v", err)
+	}
+	if msg.ExpiresAt == nil || msg.ExpiresAt.After(before.Add(store.E2EEOutboxTTL+time.Minute)) {
+		t.Fatalf("ExpiresAt was not capped to 24h TTL: %v", msg.ExpiresAt)
+	}
 }
