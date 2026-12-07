@@ -114,6 +114,17 @@ jobs:
           cmp "$RUNNER_TEMP/a/kycalendar" "$RUNNER_TEMP/elsewhere/b/kycalendar"
       - run: go build ./...
 
+      # EE5: browsers run internal/contentkey and internal/skeleton as WebAssembly, so both must
+      # build for js/wasm and pass their own tests there, every stored vector included.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Client crypto as WebAssembly
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/
+
       - name: Tests with race detector and coverage
         run: go test -race -timeout 20m -covermode=atomic -coverprofile=coverage.out ./...
 

@@ -47,6 +47,9 @@ calls either until build step CE2.
     record is `ErrTooLong`), each signature checked once per check (`graph.verify`), and no
     per-pair rescans in the ending graph or dominator. `TestV2EndingGraphIsBounded` and
     `TestV2BundleMergeFanout` guard this; keep new graph steps index-based.
+- **Browsers run this package and `internal/skeleton` as WebAssembly (EE5).** Both must build for
+  `GOOS=js GOARCH=wasm` and pass their tests there (CI's "Client crypto as WebAssembly" step);
+  keep OS-specific, cgo and server-only imports out.
 - Use `ky-primitives/xwing` for X-Wing keys and HPKE. `suite.go` only adapts its leading
   version byte to the fixed content v1 framing; keep all KEM and HPKE operations in the library.
 - **Format version 1 is fixed.** The suite is X-Wing (`MLKEM768X25519`), HKDF-SHA256 and
