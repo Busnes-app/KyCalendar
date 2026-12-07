@@ -16,9 +16,9 @@ afterEach(() => {
 });
 
 const cals: CalendarInfo[] = [
-  { id: 'cal_p', name: 'Mine', color: '#00aa11', description: '', kind: 'personal', role: 'owner', dav_path: '', components: ['VEVENT'] },
-  { id: 'cal_m', name: 'Team', color: '', description: '', kind: 'group', role: 'manager', dav_path: '', components: ['VEVENT'] },
-  { id: 'cal_r', name: 'News', color: '', description: '', kind: 'group', role: 'reader', dav_path: '', components: ['VEVENT'] },
+  { id: 'cal_p', name: 'Mine', color: '#00aa11', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'] },
+  { id: 'cal_m', name: 'Team', color: '', description: '', kind: 'group', role: 'manager', components: ['VEVENT'] },
+  { id: 'cal_r', name: 'News', color: '', description: '', kind: 'group', role: 'reader', components: ['VEVENT'] },
 ];
 
 describe('CalendarSidebar', () => {
@@ -112,7 +112,7 @@ describe('CalendarSidebar', () => {
   });
 
   const sub: CalendarInfo = {
-    id: 'cal_s', name: 'Work', color: '', description: '', kind: 'personal', role: 'owner', dav_path: '', components: ['VEVENT'],
+    id: 'cal_s', name: 'Work', color: '', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'],
     subscription: { host: 'outlook.office365.com', refreshed_at: new Date(Date.now() - 2 * 3_600_000).toISOString(), checked_at: null, error: 'The link returned 404' },
   };
 

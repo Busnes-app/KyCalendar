@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -77,36 +76,20 @@ func TestAnOrgWithoutBookingPagesHasNone(t *testing.T) {
 	}
 }
 
-// orgProbes reaches w as each credential type does (session, password sign-in, DAV with the
-// right and a wrong token, MCP, booking page, KyPost inbound) and records what each answers
-// when the org serves, for refused to compare against what nobody gets.
+// orgProbes reaches w as each credential type does (session, password sign-in, booking page,
+// KyPost inbound) and records what each answers when the org serves, for refused to compare
+// against what nobody gets.
 type orgProbes struct {
 	session, login func() int
-	dav            func(pass string) string
-	mcp            func() string
 	page           func(slug string) string
 	kyPost         func(sub string) string
-	davToken       string
 	noPage, nobody string
 }
 
 func newOrgProbes(t *testing.T, w *bookingWorld) *orgProbes {
 	t.Helper()
-	ts := httptest.NewServer(w.srv)
-	t.Cleanup(ts.Close)
-	_, davToken := seedToken(t, w.st, "usr_bob", store.ScopeDAV)
-	_, mcpToken := seedToken(t, w.st, "usr_bob", store.ScopeMCPRead)
-	p := &orgProbes{davToken: davToken}
+	p := &orgProbes{}
 	p.session = func() int { return call(t, w.srv, "GET", "/api/calendars", "", w.bob).Code }
-	p.dav = func(pass string) string {
-		r := rawDAV(t, ts, "PROPFIND", "/dav/usr_bob/", "bob", pass, `<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`,
-			map[string]string{"Depth": "0", "Content-Type": "application/xml"})
-		return fmt.Sprint(r.StatusCode)
-	}
-	p.mcp = func() string {
-		r := rawMCP(t, w.srv, map[string]string{"Authorization": "Bearer " + mcpToken})
-		return fmt.Sprint(r.Code, " ", strings.Contains(r.Body.String(), "org_not_active"))
-	}
 	p.page = func(slug string) string {
 		r := call(t, w.srv, "GET", "/api/book/"+slug, "", nil)
 		return fmt.Sprint(r.Code, " ", r.Body.String())
@@ -130,12 +113,6 @@ func newOrgProbes(t *testing.T, w *bookingWorld) *orgProbes {
 // served fails t unless every credential type reaches w.
 func (p *orgProbes) served(t *testing.T, w *bookingWorld, when string) {
 	t.Helper()
-	if got := p.dav(p.davToken); got != "207" {
-		t.Errorf("%s: DAV %s", when, got)
-	}
-	if got := p.mcp(); got != "200 false" {
-		t.Errorf("%s: MCP %s", when, got)
-	}
 	if got := p.page(w.slug); got == p.noPage {
 		t.Errorf("%s: the booking page answers as for nobody", when)
 	}
@@ -153,15 +130,6 @@ func (p *orgProbes) refused(t *testing.T, w *bookingWorld, when string) {
 	if got := p.login(); got != http.StatusUnauthorized {
 		t.Errorf("%s: password sign-in %d", when, got)
 	}
-	if got := p.dav(p.davToken); got != "403" {
-		t.Errorf("%s: DAV with the right token %s", when, got)
-	}
-	if got := p.dav("kc_wrong_secret"); got != "401" {
-		t.Errorf("%s: DAV with a wrong token %s, want the usual challenge", when, got)
-	}
-	if got := p.mcp(); got != "403 true" {
-		t.Errorf("%s: MCP %s", when, got)
-	}
 	if got := p.page(w.slug); got != p.noPage {
 		t.Errorf("%s: booking page %.40q, want %q", when, got, p.noPage)
 	}
@@ -171,9 +139,8 @@ func (p *orgProbes) refused(t *testing.T, w *bookingWorld, when string) {
 }
 
 // An org that is not active is refused on every credential type (tenancy spec D6, Lifecycle):
-// its session ends, DAV and MCP answer org_not_active to the right token only, its booking pages
-// and its KyPost messages answer as for nobody. A resume brings DAV and MCP back with the same
-// app passwords; the session stays gone.
+// its session ends, its booking pages and its KyPost messages answer as for nobody. A resume
+// brings public and peer routes back; the revoked session stays gone.
 func TestASuspendedOrgIsRefusedEverywhere(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
@@ -185,12 +152,7 @@ func TestASuspendedOrgIsRefusedEverywhere(t *testing.T) {
 	setOrgStatus(t, w.cfg, store.DefaultOrg, "suspended")
 	p.refused(t, w, "suspended")
 	setOrgStatus(t, w.cfg, store.DefaultOrg, "active")
-	if got := p.dav(p.davToken); got != "207" {
-		t.Errorf("DAV after the resume: %s", got)
-	}
-	if got := p.mcp(); got != "200 false" {
-		t.Errorf("MCP after the resume: %s", got)
-	}
+	p.served(t, w, "resumed")
 	if got := p.session(); got != http.StatusUnauthorized {
 		t.Errorf("the session came back with the resume: %d", got)
 	}

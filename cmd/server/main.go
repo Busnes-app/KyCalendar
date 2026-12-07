@@ -421,9 +421,6 @@ func prune(ctx context.Context, st store.Store) {
 	if err := st.Tasks().PruneTasks(ctx, time.Now().Add(-400*24*time.Hour)); err != nil {
 		log.Printf("task log prune failed: %v", err)
 	}
-	if err := api.ExpireIdleMCPTokens(ctx, st, time.Now()); err != nil {
-		log.Printf("idle agent token sweep failed: %v", err)
-	}
 }
 
 // backupJob is the scheduled backup: each tick it takes the backup-run lock, then reads

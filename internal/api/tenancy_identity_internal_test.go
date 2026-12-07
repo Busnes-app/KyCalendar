@@ -324,7 +324,7 @@ func TestExportOnlySignInReachesOnlyTheExport(t *testing.T) {
 	if me := get(c, "/api/auth/me"); !strings.Contains(me.Body.String(), `"exportOnly":true`) {
 		t.Fatalf("/api/auth/me: %s", me.Body.String())
 	}
-	for _, path := range []string{"/api/calendars", "/api/app-passwords"} {
+	for _, path := range []string{"/api/calendars"} {
 		if w := get(c, path); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "export_only") {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}

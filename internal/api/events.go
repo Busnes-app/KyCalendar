@@ -20,10 +20,10 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/resource"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -569,7 +569,7 @@ func (s *Server) saveEventMeeting(ctx context.Context, writer *store.User, c *st
 	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
 		return nil, &apiError{status: http.StatusInternalServerError, msg: "The event cannot be encoded"}
 	}
-	o, err := davbackend.WriteMeeting(ctx, s.store, c, name, cal, buf.Bytes(), etag, create, s.objectLimits(), s.sched.Plan(ctx, writer, cal), writer.ID, sw)
+	o, err := scheduling.WriteMeeting(ctx, s.store, c, name, cal, buf.Bytes(), etag, create, s.objectLimits(), s.sched.Plan(ctx, writer, cal), writer.ID, sw)
 	switch {
 	case err == nil:
 		return o, nil
@@ -579,7 +579,7 @@ func (s *Server) saveEventMeeting(ctx context.Context, writer *store.User, c *st
 		return nil, errReadOnlyCalendar
 	case errors.Is(err, store.ErrPlaintextRefused):
 		return nil, errSealedContent
-	case errors.Is(err, davbackend.ErrTooLarge), errors.Is(err, store.ErrObjectTooLarge):
+	case errors.Is(err, scheduling.ErrTooLarge), errors.Is(err, store.ErrObjectTooLarge):
 		return nil, &apiError{status: http.StatusRequestEntityTooLarge, msg: "The event is too large", code: "too_large"}
 	case errors.Is(err, store.ErrNotFound):
 		return nil, &apiError{status: http.StatusNotFound, msg: "No such calendar"}
@@ -587,11 +587,11 @@ func (s *Server) saveEventMeeting(ctx context.Context, writer *store.User, c *st
 		return nil, &apiError{status: http.StatusConflict, msg: "An event with this UID already exists"}
 	case errors.Is(err, store.ErrQuotaExceeded):
 		return nil, quotaAPIError(err)
-	case errors.As(err, new(davbackend.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
+	case errors.As(err, new(scheduling.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
 		return nil, &apiError{status: http.StatusTooManyRequests, msg: err.Error(), code: "invite_limit"}
 	case errors.Is(err, calendar.ErrUnsupportedComponent):
 		return nil, &apiError{status: http.StatusUnprocessableEntity, msg: "This calendar holds tasks, not events", code: "tasks_only"}
-	case errors.Is(err, davbackend.ErrInvalidResource), errors.Is(err, calendar.ErrInvalidData):
+	case errors.Is(err, scheduling.ErrInvalidResource), errors.Is(err, calendar.ErrInvalidData):
 		return nil, &apiError{status: http.StatusUnprocessableEntity, msg: "The event is not valid"}
 	default:
 		return nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to save the event"}
@@ -797,7 +797,7 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	switch scope {
 	case "", "all":
-		err := davbackend.Delete(r.Context(), s.store, c, o.Name, etag, s.objectLimits(), s.sched.Plan(r.Context(), sessionUser(r.Context()), nil))
+		err := scheduling.Delete(r.Context(), s.store, c, o.Name, etag, s.objectLimits(), s.sched.Plan(r.Context(), sessionUser(r.Context()), nil))
 		switch {
 		case errors.Is(err, store.ErrPreconditionFailed):
 			s.writeAPIError(w, errEventChanged)

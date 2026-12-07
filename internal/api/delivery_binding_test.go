@@ -33,14 +33,12 @@ func TestDeliveryBindingReorderAndOrdinarySequence(t *testing.T) {
 	if code, _ := w.put("bob", "full.ics", filler, ""); code != 201 {
 		t.Fatalf("fill Bob: %d", code)
 	}
-	path := "/dav/usr_bob/calendars/default/" + copy.Name
 	poisoned := strings.Replace(original, "X-KYCALENDAR-ORGANIZER-SEQUENCE:0", "X-KYCALENDAR-ORGANIZER-SEQUENCE:9", 1)
 	if poisoned == original || len(poisoned) != len(original) {
 		t.Fatal("not an equal-size binding change")
 	}
-	res := rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], poisoned, map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + copy.ETag + `"`})
-	if res.StatusCode != 507 {
-		t.Fatalf("full recipient replaced cancellation binding: %d %s", res.StatusCode, readAll(res))
+	if code, _ := w.put("bob", copy.Name, poisoned, `"`+copy.ETag+`"`); code != 507 {
+		t.Fatalf("full recipient replaced cancellation binding: %d", code)
 	}
 	// A component permutation with a same-size ordinary SEQUENCE edit preserves every delivery binding.
 	cal := decode(t, original)
@@ -60,18 +58,16 @@ func TestDeliveryBindingReorderAndOrdinarySequence(t *testing.T) {
 	if raw.Len() != len(original) {
 		t.Fatalf("reorder/ordinary sequence unexpectedly grew payload: %d -> %d", len(original), raw.Len())
 	}
-	res = rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], raw.String(), map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + copy.ETag + `"`})
-	if res.StatusCode != 201 && res.StatusCode != 204 {
-		t.Fatalf("harmless component reordering/ordinary sequence caused reassignment: %d %s", res.StatusCode, readAll(res))
+	if code, _ := w.put("bob", copy.Name, raw.String(), `"`+copy.ETag+`"`); code != 201 && code != 204 {
+		t.Fatalf("harmless component reordering/ordinary sequence caused reassignment: %d", code)
 	}
 	_, stored := w.copyOf("bob", "binding-series")
 	if stored == nil || stored.InvitationSender != "usr_alice" {
 		t.Fatal("unchanged binding reassigned charge")
 	}
 	_, _, etag := w.get("alice", "binding.ics")
-	res = rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/binding.ics", "alice", w.tokens["alice"], "", map[string]string{"If-Match": etag})
-	if res.StatusCode != 204 {
-		t.Fatalf("cancel after refused binding rewrite: %d %s", res.StatusCode, readAll(res))
+	if code := w.del("alice", "binding.ics", etag); code != 204 {
+		t.Fatalf("cancel after refused binding rewrite: %d", code)
 	}
 	w.deliver()
 	if _, remaining := w.copyOf("bob", "binding-series"); remaining != nil {
@@ -125,29 +121,27 @@ func TestDeliveryBindingDuplicateIdentityReorderPaysWriter(t *testing.T) {
 			if raw.Len() != len(original) || raw.String() == original {
 				t.Fatal("expected equal-size component permutation")
 			}
-			path := "/dav/usr_bob/calendars/default/" + copy.Name
-			res := rawDAV(t, w.ts, "PUT", path, "bob", w.tokens["bob"], raw.String(), map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + copy.ETag + `"`})
+			code, _ := w.put("bob", copy.Name, raw.String(), `"`+copy.ETag+`"`)
 			storedRaw, stored := w.copyOf("bob", "duplicate-binding")
 			if !full {
-				if res.StatusCode != 201 && res.StatusCode != 204 {
-					t.Fatalf("writer-paid binding permutation: %d %s", res.StatusCode, readAll(res))
+				if code != 201 && code != 204 {
+					t.Fatalf("writer-paid binding permutation: %d", code)
 				}
 				if stored == nil || stored.InvitationSender != "" || stored.InvitationRecipient != "usr_bob" {
 					t.Fatal("binding permutation was not charged to writer")
 				}
 				return
 			}
-			if res.StatusCode != 507 {
-				t.Fatalf("full writer changed effective duplicate-identity binding: %d %s", res.StatusCode, readAll(res))
+			if code != 507 {
+				t.Fatalf("full writer changed effective duplicate-identity binding: %d", code)
 			}
 			afterUsage, afterReserved, afterN := reservationUsage(t, db)
 			if stored == nil || storedRaw != original || stored.ETag != copy.ETag || stored.InvitationSender != "usr_alice" || afterUsage != beforeUsage || afterReserved != beforeReserved || afterN != beforeN {
 				t.Fatal("refused permutation changed original data or charges")
 			}
 			_, _, etag := w.get("alice", "duplicate.ics")
-			res = rawDAV(t, w.ts, "DELETE", "/dav/usr_alice/calendars/default/duplicate.ics", "alice", w.tokens["alice"], "", map[string]string{"If-Match": etag})
-			if res.StatusCode != 204 {
-				t.Fatalf("cancel original duplicate-identity source: %d %s", res.StatusCode, readAll(res))
+			if code := w.del("alice", "duplicate.ics", etag); code != 204 {
+				t.Fatalf("cancel original duplicate-identity source: %d", code)
 			}
 			w.deliver()
 			if _, remaining := w.copyOf("bob", "duplicate-binding"); remaining != nil {

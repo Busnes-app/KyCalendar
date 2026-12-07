@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -14,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/apppass"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -112,20 +110,12 @@ func TestExemptNetworkKeepsThePerAccountLoginWindow(t *testing.T) {
 // With no trusted proxy, X-Forwarded-For is the caller's own claim and buys no exemption.
 func TestForgedForwardedForCannotClaimAnExemptNetwork(t *testing.T) {
 	t.Parallel()
-	srv, st, _ := setupExemptServer(t, officeRange)
+	srv, _, _ := setupExemptServer(t, officeRange)
 	for range 20 {
 		limitStatus(t, srv, outsidePeer, "203.0.113.5")
 	}
 	if code := limitStatus(t, srv, outsidePeer, "203.0.113.5"); code != http.StatusTooManyRequests {
 		t.Fatalf("attempt 21 answered %d, want 429: a forged header claimed the office", code)
-	}
-
-	token := davUser(t, st, "alice", "user")
-	for range 10 {
-		davForwarded(srv, outsidePeer, "203.0.113.5", "alice", "kc_bad_bad")
-	}
-	if code := davForwarded(srv, outsidePeer, "203.0.113.5", "bob", token); code != http.StatusTooManyRequests {
-		t.Fatalf("DAV after 10 failures with a forged office header answered %d, want 429", code)
 	}
 }
 
@@ -169,106 +159,6 @@ func TestExemptNetworkPasswordChange(t *testing.T) {
 	}
 	if code := change(sessions[0], "203.0.113.6:41000"); code != http.StatusTooManyRequests {
 		t.Fatalf("sixth attempt for one account answered %d, want 429 from the per-account limit", code)
-	}
-}
-
-func davForwarded(srv *api.Server, peer, xff, user, pass string) int {
-	req := httptest.NewRequest("PROPFIND", "/dav/", nil)
-	req.RemoteAddr = peer
-	if xff != "" {
-		req.Header.Set("X-Forwarded-For", xff)
-	}
-	req.SetBasicAuth(user, pass)
-	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, req)
-	return w.Code
-}
-
-// CalDAV from the office: one misconfigured device locks out only its own account there, the
-// account's failures from the office stay bounded, and the per-user limit still applies.
-func TestExemptNetworkDAVFailuresAreCountedPerAccount(t *testing.T) {
-	t.Parallel()
-	srv, st, _ := setupExemptServer(t, officeRange)
-	alice := davUser(t, st, "alice", "user")
-	bob := davUser(t, st, "bob", "user")
-
-	for i := 1; i <= 15; i++ {
-		code := davForwarded(srv, officePeer, "", "alice", "kc_bad_bad")
-		if want := map[bool]int{true: http.StatusUnauthorized, false: http.StatusTooManyRequests}[i <= 10]; code != want {
-			t.Fatalf("office failure %d for alice: %d, want %d", i, code, want)
-		}
-	}
-	if code := davForwarded(srv, officePeer, "", "ALICE", alice); code != http.StatusTooManyRequests {
-		t.Fatalf("alice from the office after 10 failures: %d, want 429", code)
-	}
-	if code := davForwarded(srv, officePeer, "", "bob", bob); code == http.StatusTooManyRequests || code == http.StatusUnauthorized {
-		t.Fatalf("bob locked out by alice's device: %d", code)
-	}
-
-	// Outside the office every account still shares the address's ten failures.
-	for range 10 {
-		davForwarded(srv, outsidePeer, "", "nobody", "kc_bad_bad")
-	}
-	if code := davForwarded(srv, outsidePeer, "", "bob", bob); code != http.StatusTooManyRequests {
-		t.Fatalf("outside after 10 failures: %d, want 429", code)
-	}
-
-	// Wrong secrets for bob's real token still count against bob, office or not.
-	for i := range 50 {
-		davForwarded(srv, fmt.Sprintf("203.0.113.%d:1", 100+i/5), "", "bob", bob+"x")
-	}
-	if code := davForwarded(srv, "203.0.113.200:1", "", "bob", bob); code != http.StatusTooManyRequests {
-		t.Fatalf("bob after 50 wrong secrets from the office: %d, want 429", code)
-	}
-}
-
-func mcpFrom(srv *api.Server, peer, token string) int {
-	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.RemoteAddr = peer
-	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, req)
-	return w.Code
-}
-
-// MCP from the office: failures count per token, so a stale client locks out only itself.
-func TestExemptNetworkMCPFailuresAreCountedPerToken(t *testing.T) {
-	t.Setenv("KY_RATE_LIMIT_EXEMPT_NETWORKS", officeRange)
-	w := newMCPWorld(t)
-	_, one := seedToken(t, w.st, "usr_alice", store.ScopeMCPRead)
-	_, two := seedToken(t, w.st, "usr_alice", store.ScopeMCPRead)
-
-	// One unknown token ID gets ten failures; distinct ones are bounded by the office budget
-	// (TestOfficeBudgetBoundsDAVFailureKeys).
-	_, garbage, _, _ := apppass.Generate()
-	for i := 1; i <= 10; i++ {
-		if code := mcpFrom(w.srv, officePeer, garbage); code != http.StatusUnauthorized {
-			t.Fatalf("unknown token failure %d: %d, want 401", i, code)
-		}
-	}
-	if code := mcpFrom(w.srv, officePeer, garbage); code != http.StatusTooManyRequests {
-		t.Fatalf("one unknown token from the office after 10 failures: %d, want 429", code)
-	}
-	if code := mcpFrom(w.srv, officePeer, one); code != http.StatusOK {
-		t.Fatalf("a valid token after unknown-token failures from the office: %d, want 200", code)
-	}
-	for range 10 {
-		mcpFrom(w.srv, officePeer, one[:len(one)-4]+"zzzz")
-	}
-	if code := mcpFrom(w.srv, officePeer, one); code != http.StatusTooManyRequests {
-		t.Fatalf("token one after 10 wrong secrets: %d, want 429", code)
-	}
-	if code := mcpFrom(w.srv, officePeer, two); code != http.StatusOK {
-		t.Fatalf("token two locked out by token one: %d, want 200", code)
-	}
-
-	for range 10 {
-		mcpFrom(w.srv, outsidePeer, garbage)
-	}
-	if code := mcpFrom(w.srv, outsidePeer, two); code != http.StatusTooManyRequests {
-		t.Fatalf("outside after 10 failures: %d, want 429", code)
 	}
 }
 
@@ -392,62 +282,6 @@ func TestOfficeBudgetFallsBackToThePerIPLoginLimit(t *testing.T) {
 	}
 }
 
-// DAV failures from an office under junk account names: each name is a new key, so the office
-// budget is what bounds them. Past it the office meets its address's shared ten again, the
-// limiter holds no more than budget-many office keys, and no key carries the caller's name.
-func TestOfficeBudgetBoundsDAVFailureKeys(t *testing.T) {
-	t.Parallel()
-	srv, st, _ := setupExemptServer(t, officeRange)
-	bob := davUser(t, st, "bob", "user")
-	for i := 1; i <= api.OfficeBudgetForTest+10; i++ {
-		if code := davForwarded(srv, officePeer, "", fmt.Sprintf("junk%d", i), "kc_bad_bad"); code != http.StatusUnauthorized {
-			t.Fatalf("office failure %d: %d, want 401 within the budget and then the per-IP ten", i, code)
-		}
-	}
-	if code := davForwarded(srv, officePeer, "", "junk-next", "kc_bad_bad"); code != http.StatusTooManyRequests {
-		t.Fatalf("office failure past budget and per-IP ten: %d, want 429", code)
-	}
-	keys := api.DAVFailKeysForTest(srv)
-	if len(keys) > api.OfficeBudgetForTest+1 {
-		t.Fatalf("%d failure keys, want at most the budget plus the shared per-IP key", len(keys))
-	}
-	if confirmed := api.DAVConfirmKeysForTest(srv); len(confirmed) > len(keys) {
-		t.Fatalf("%d confirmation windows for %d failure keys", len(confirmed), len(keys))
-	}
-	for _, k := range keys {
-		if strings.Contains(k, "junk") {
-			t.Fatalf("key %q carries the caller's name", k)
-		}
-	}
-	// A successful sign-in leaves no key behind and is not throttled.
-	if code := davForwarded(srv, "203.0.113.77:41000", "", "bob", bob); code == http.StatusTooManyRequests || code == http.StatusUnauthorized {
-		t.Fatalf("a second office address was throttled by the first one's window: %d", code)
-	}
-	if got := len(api.DAVFailKeysForTest(srv)); got != len(keys) {
-		t.Fatalf("a success changed the failure keys from %d to %d", len(keys), got)
-	}
-}
-
-// countingStore counts the lookups that precede every credential check.
-type countingStore struct {
-	store.Store
-	tokens *atomic.Int64
-}
-
-type countingAppPasswords struct {
-	store.AppPasswordStore
-	n *atomic.Int64
-}
-
-func (c countingAppPasswords) Get(ctx context.Context, id string) (*store.AppPassword, error) {
-	c.n.Add(1)
-	return c.AppPasswordStore.Get(ctx, id)
-}
-
-func (c countingStore) AppPasswords() store.AppPasswordStore {
-	return countingAppPasswords{c.Store.AppPasswords(), c.tokens}
-}
-
 func concurrently(n int, f func()) {
 	var wg sync.WaitGroup
 	for range n {
@@ -474,28 +308,6 @@ func TestConcurrentOfficeGuessesCannotOutrunTheFailureLimits(t *testing.T) {
 		concurrently(40, func() { loginFrom(t, srv, officePeer, "carol", "WrongPass123!") })
 		if got := verified.Load(); got != 10 {
 			t.Fatalf("%d guesses reached password verification, want exactly 10", got)
-		}
-	})
-
-	t.Run("dav", func(t *testing.T) {
-		srv, st, _ := setupTestServer(t)
-		alice := davUser(t, st, "alice", "user")
-		var tokens atomic.Int64
-		api.SetStoreForTest(srv, countingStore{Store: st, tokens: &tokens})
-		concurrently(40, func() { davForwarded(srv, officePeer, "", "alice", alice[:len(alice)-4]+"zzzz") })
-		if got := tokens.Load(); got != 10 {
-			t.Fatalf("%d DAV guesses reached the token check, want exactly 10", got)
-		}
-	})
-
-	t.Run("mcp", func(t *testing.T) {
-		w := newMCPWorld(t)
-		_, one := seedToken(t, w.st, "usr_alice", store.ScopeMCPRead)
-		var tokens atomic.Int64
-		api.SetStoreForTest(w.srv, countingStore{Store: w.st, tokens: &tokens})
-		concurrently(40, func() { mcpFrom(w.srv, officePeer, one[:len(one)-4]+"zzzz") })
-		if got := tokens.Load(); got != 10 {
-			t.Fatalf("%d MCP guesses reached the token check, want exactly 10", got)
 		}
 	})
 }

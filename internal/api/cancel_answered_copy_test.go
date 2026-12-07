@@ -5,10 +5,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -18,14 +20,13 @@ import (
 func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 	t.Parallel()
 	alarm := "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT"
-	// addAlarm is bob's own reminder, put on his copy over CalDAV.
-	addAlarm := func(t *testing.T, ts *httptest.Server, token string, st store.Store, uid string) {
+	// addAlarm is bob's own reminder, put on his copy.
+	addAlarm := func(t *testing.T, srv *api.Server, bob *store.User, st store.Store, uid string) {
 		t.Helper()
 		o := bobCopy(t, st, uid)
-		r := rawDAV(t, ts, "PUT", "/dav/usr_bob/calendars/default/"+o.Name, "bob", token, strings.Replace(string(o.Data), "END:VEVENT", alarm, 1),
-			map[string]string{"Content-Type": "text/calendar", "If-Match": `"` + o.ETag + `"`})
-		if r.StatusCode != 204 && r.StatusCode != 201 {
-			t.Fatalf("bob's alarm: %d %s", r.StatusCode, readAll(r))
+		code, _ := putICS(t, srv, st, bob, defaultCal(t, st, bob.ID), o.Name, strings.Replace(string(o.Data), "END:VEVENT", alarm, 1), o.ETag)
+		if code != 204 && code != 201 {
+			t.Fatalf("bob's alarm: %d", code)
 		}
 	}
 	cancelled := func(t *testing.T, st store.Store, uid string) {
@@ -41,20 +42,20 @@ func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 	}
 
 	t.Run("internal organizer", func(t *testing.T) {
-		srv, ts, st, kp := kypostCardWorld(t)
-		aliceToken := ssoUser(t, st, "alice")
+		srv, st, kp := kypostCardWorld(t)
+		alice := ssoUser(t, st, "alice")
+		aliceCal := defaultCal(t, st, alice.ID)
 		deliver := func() { srv.DeliverScheduled(context.Background()) }
-		cal := "/dav/usr_alice/calendars/default/m.ics"
 		body := meeting("m-card", "alice", "ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com")
-		if r := rawDAV(t, ts, "PUT", cal, "alice", aliceToken, body, map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-			t.Fatalf("invite %d", r.StatusCode)
+		if code, _ := putICS(t, srv, st, alice, aliceCal, "m.ics", body, ""); code != 201 {
+			t.Fatalf("invite %d", code)
 		}
 		deliver() // bob has no account yet: the invitation is mailed
 		sent := kp.take()
 		if len(sent) != 1 || sent[0].Method != "REQUEST" {
 			t.Fatalf("mailed %+v", sent)
 		}
-		bobToken := ssoUser(t, st, "bob") // bob joins KyCalendar, then answers on the card
+		bob := ssoUser(t, st, "bob") // bob joins KyCalendar, then answers on the card
 		resp := kypost.RespondRequest{User: kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}, UID: "m-card", Partstat: "ACCEPTED", ICS: sent[0].ICS}
 		if w := signedPost(t, srv, "/api/itip/respond", kypost.EventRespond, "rsp-card", resp); w.Code != 200 {
 			t.Fatalf("respond %d %s", w.Code, w.Body.String())
@@ -63,38 +64,43 @@ func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 		if o := bobCopy(t, st, "m-card"); o == nil || o.InvitationSender != "" || o.InvitationRecipient != "usr_bob" {
 			t.Fatalf("the copy bob's answer made is not his: %+v", o)
 		}
-		addAlarm(t, ts, bobToken, st, "m-card")
+		addAlarm(t, srv, bob, st, "m-card")
 		// alice moves the meeting: bob is asked again (NEEDS-ACTION), then she deletes it.
-		got := readAll(rawDAV(t, ts, "GET", cal, "alice", aliceToken, "", nil))
-		moved := strings.ReplaceAll(got, "T090000Z", "T110000Z")
+		aliceObj, err := st.Calendars().GetObject(context.Background(), aliceCal.ID, "m.ics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := strings.ReplaceAll(string(aliceObj.Data), "T090000Z", "T110000Z")
 		moved = strings.ReplaceAll(moved, "DTEND:20261110T100000Z", "DTEND:20261110T120000Z")
-		if r := rawDAV(t, ts, "PUT", cal, "alice", aliceToken, moved, map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 204 && r.StatusCode != 201 {
-			t.Fatalf("move %d %s", r.StatusCode, readAll(r))
+		if code, _ := putICS(t, srv, st, alice, aliceCal, "m.ics", moved, ""); code != 204 && code != 201 {
+			t.Fatalf("move %d", code)
 		}
 		deliver()
 		if o := bobCopy(t, st, "m-card"); o == nil || !strings.Contains(string(o.Data), "DTSTART:20261110T110000Z") || !strings.Contains(string(o.Data), "PARTSTAT=NEEDS-ACTION") {
 			t.Fatalf("bob's copy after the move: %+v", o)
 		}
-		if r := rawDAV(t, ts, "DELETE", cal, "alice", aliceToken, "", nil); r.StatusCode != 204 {
-			t.Fatalf("delete %d", r.StatusCode)
+		if code := delICS(t, srv, alice, aliceCal, "m.ics", ""); code != 204 {
+			t.Fatalf("delete %d", code)
 		}
 		deliver()
 		cancelled(t, st, "m-card")
 		// The cancelled copy is free time and still bob's to delete.
-		fb := readAll(rawDAV(t, ts, "REPORT", "/dav/usr_bob/calendars/default/", "bob", bobToken, freeBusyQuery("20261110T000000Z", "20261111T000000Z"),
-			map[string]string{"Content-Type": "application/xml", "Depth": "1"}))
-		if !strings.Contains(fb, "BEGIN:VFREEBUSY") || strings.Contains(fb, "FREEBUSY:") || strings.Contains(fb, "FREEBUSY;") {
-			t.Fatalf("bob's cancelled copy reads busy:\n%s", fb)
+		fb, err := scheduling.PersonalBusy(context.Background(), st, bob,
+			time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
+			time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC),
+			time.Now())
+		if err != nil || len(fb) != 0 {
+			t.Fatalf("bob's cancelled copy reads busy: %v %+v", err, fb)
 		}
 		o := bobCopy(t, st, "m-card")
-		if r := rawDAV(t, ts, "DELETE", "/dav/usr_bob/calendars/default/"+o.Name, "bob", bobToken, "", nil); r.StatusCode != 204 {
-			t.Fatalf("bob deletes his cancelled copy: %d", r.StatusCode)
+		if code := delICS(t, srv, bob, defaultCal(t, st, bob.ID), o.Name, ""); code != 204 {
+			t.Fatalf("bob deletes his cancelled copy: %d", code)
 		}
 	})
 
 	t.Run("kypost forwarded", func(t *testing.T) {
-		srv, ts, st, _ := kypostCardWorld(t)
-		bobToken := ssoUser(t, st, "bob")
+		srv, st, _ := kypostCardWorld(t)
+		bobUser := ssoUser(t, st, "bob")
 		bob := kypost.User{Sub: "sub-bob", Issuer: "https://id.example"}
 		msg := func(method, seq, start, extra string) string {
 			return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:" + method + "\r\nBEGIN:VEVENT\r\nUID:dave-card\r\nDTSTAMP:20261101T000000Z\r\nSEQUENCE:" + seq + "\r\n" +
@@ -118,7 +124,7 @@ func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 		if w := signedPost(t, srv, "/api/itip/respond", kypost.EventRespond, "rsp-d", kypost.RespondRequest{User: bob, UID: "dave-card", Partstat: "ACCEPTED", ICS: invite}); w.Code != 200 {
 			t.Fatalf("respond %d %s", w.Code, w.Body.String())
 		}
-		addAlarm(t, ts, bobToken, st, "dave-card")
+		addAlarm(t, srv, bobUser, st, "dave-card")
 		inbound("r-1", msg("REQUEST", "1", "20261112T110000Z", "")) // dave moves it: bob is asked again
 		if o := bobCopy(t, st, "dave-card"); o == nil || !strings.Contains(string(o.Data), "PARTSTAT=NEEDS-ACTION") {
 			t.Fatalf("bob's copy after the move: %+v", o)
@@ -141,20 +147,18 @@ func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 }
 
 // kypostCardWorld is a server linked to a fake KyPost with scheduling on, and that fake.
-func kypostCardWorld(t *testing.T) (*api.Server, *httptest.Server, store.Store, *fakeKyPost) {
+func kypostCardWorld(t *testing.T) (*api.Server, store.Store, *fakeKyPost) {
 	t.Helper()
 	srv, st, _ := setupTestServerWith(t, func(c *config.Config) {
 		c.Calendar.Scheduling = config.SchedulingOn
 		c.Calendar.KyPostURL = "https://kypost.example"
 		c.Calendar.KyPostSecret = kypostSecret
 	})
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
 	fake := &fakeKyPost{}
 	kp := httptest.NewTLSServer(fake)
 	t.Cleanup(kp.Close)
 	api.SetKyPostClientForTest(srv, &kypost.Client{BaseURL: kp.URL, Secret: kypostSecret, HTTP: kp.Client()})
-	return srv, ts, st, fake
+	return srv, st, fake
 }
 
 // bobCopy is bob's object with uid in his default calendar, or nil.

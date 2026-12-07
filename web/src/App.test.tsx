@@ -15,7 +15,6 @@ function signedInAs(role: string, extra = {}) {
     const path = String(input).split('?')[0];
     if (path === '/api/auth/me') return new Response(JSON.stringify({ authenticated: true, user: { id: 'u1', username: 'u', role, ...extra } }), { status: 200 });
     if (path === '/api/calendars') return new Response('[]', { status: 200 });
-    if (path === '/api/app-passwords') return new Response('[]', { status: 200 });
     if (path === '/api/admin/groups') return new Response('{"groups":[],"total":0}', { status: 200 });
     return new Response('{}', { status: 200 });
   });
@@ -90,7 +89,7 @@ describe('Settings', () => {
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy();
     const tabs = screen.getByRole('navigation', { name: 'Settings sections' });
-    expect(within(tabs).getAllByRole('link').map((a) => a.textContent)).toEqual(['Account', 'Phones & apps', 'Booking pages', 'Status', 'Appearance']);
+    expect(within(tabs).getAllByRole('link').map((a) => a.textContent)).toEqual(['Account', 'Booking pages', 'Status', 'Appearance']);
     expect(within(tabs).getByRole('link', { name: 'Account' }).getAttribute('aria-current')).toBe('page');
     expect(gear.getAttribute('aria-current')).toBe('page');
     expect(within(nav).getByRole('button', { name: 'Calendar' }).getAttribute('aria-current')).toBeNull();
@@ -98,7 +97,7 @@ describe('Settings', () => {
   });
 
   it('sends the old page addresses to their Settings section', async () => {
-    for (const [old, section] of [['devices', 'Phones & apps'], ['appearance', 'Appearance'], ['security', 'Account']]) {
+    for (const [old, section] of [['appearance', 'Appearance'], ['security', 'Account']]) {
       history.replaceState(null, '', `/#/${old}`);
       signedInAs('user');
       render(<App />);
@@ -111,7 +110,7 @@ describe('Settings', () => {
   });
 
   it('gives administrators Account and Appearance, and Server settings in the navigation', async () => {
-    history.replaceState(null, '', '/#/settings/devices');
+    history.replaceState(null, '', '/#/settings/booking');
     signedInAs('admin');
     render(<App />);
     const tabs = await screen.findByRole('navigation', { name: 'Settings sections' });

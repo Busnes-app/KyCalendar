@@ -47,7 +47,7 @@ func TestAdminCreatesGroupCalendarAndGrants(t *testing.T) {
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	admin := loginAs(t, srv, st, "root", "admin")
-	bobTok := davUser(t, st, "bob", "user")
+	bob := loginAs(t, srv, st, "bob", "user")
 	if err := st.Groups().CreateGroup(ctx, &store.Group{ID: "grp_team", DisplayName: "Team"}); err != nil {
 		t.Fatal(err)
 	}
@@ -69,10 +69,8 @@ func TestAdminCreatesGroupCalendarAndGrants(t *testing.T) {
 	if w := call(t, srv, "GET", "/api/admin/calendars", "", admin); !bytes.Contains(w.Body.Bytes(), []byte(`"role":"reader"`)) {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-	if r := rawDAV(t, ts, "PROPFIND", "/dav/usr_bob/calendars/_"+created.ID+"/", "bob", bobTok, privBody, map[string]string{"Depth": "0", "Content-Type": "application/xml"}); r.StatusCode != http.StatusMultiStatus {
-		t.Fatalf("the granted member cannot reach the calendar: %d", r.StatusCode)
+	if w := call(t, srv, "GET", "/api/calendars", "", bob); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(created.ID)) {
+		t.Fatalf("the granted member cannot reach the calendar: %d %s", w.Code, w.Body.String())
 	}
 	for _, action := range []string{"admin.calendar_create", "calendar.grant_set"} {
 		if !audited(t, st, action) {
@@ -152,7 +150,7 @@ func TestGroupDeletionLeavesCalendarUnassigned(t *testing.T) {
 	srv, st, _ := setupTestServer(t)
 	ctx := context.Background()
 	cal := groupCalendar(t, st, "Team")
-	tok := davUser(t, st, "bob", "user")
+	bob := loginAs(t, srv, st, "bob", "user")
 	grantRole(t, st, cal, "reader", "usr_bob")
 	admin := loginAs(t, srv, st, "root", "admin")
 	if err := st.Groups().DeleteGroup(ctx, "grp_reader_"+cal.ID); err != nil {
@@ -162,10 +160,8 @@ func TestGroupDeletionLeavesCalendarUnassigned(t *testing.T) {
 	if !bytes.Contains(w.Body.Bytes(), []byte(cal.ID)) || !bytes.Contains(w.Body.Bytes(), []byte(`"grants":[]`)) {
 		t.Fatalf("calendar should be listed with no grants: %s", w.Body.String())
 	}
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-	if r := rawDAV(t, ts, "PROPFIND", "/dav/usr_bob/calendars/_"+cal.ID+"/", "bob", tok, privBody, map[string]string{"Depth": "0", "Content-Type": "application/xml"}); r.StatusCode != http.StatusNotFound {
-		t.Fatalf("former member: %d, want 404", r.StatusCode)
+	if w := call(t, srv, "GET", "/api/calendars", "", bob); w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(cal.ID)) {
+		t.Fatalf("former member still sees calendar: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -182,7 +178,7 @@ func TestPersonalCalendarsAreNotGroupRoutes(t *testing.T) {
 	t.Parallel()
 	srv, st, _ := setupTestServer(t)
 	admin := loginAs(t, srv, st, "root", "admin")
-	davUser(t, st, "bob", "user")
+	loginAs(t, srv, st, "bob", "user")
 	p := personalCalendar(t, st, "usr_bob")
 	if err := st.Groups().CreateGroup(context.Background(), &store.Group{ID: "grp_x", DisplayName: "X"}); err != nil {
 		t.Fatal(err)

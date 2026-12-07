@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -25,7 +25,7 @@ func TestImportCSVOrgShare(t *testing.T) {
 		if err := st.Users().CreateUser(ctx, u); err != nil {
 			t.Fatal(err)
 		}
-		if err := davbackend.EnsureDefault(ctx, st, u.ID, 0); err != nil {
+		if err := scheduling.EnsureDefault(ctx, st, u.ID, 0); err != nil {
 			t.Fatal(err)
 		}
 		orgA = append(orgA, sessionFor(t, st, u))

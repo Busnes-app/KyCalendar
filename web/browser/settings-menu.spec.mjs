@@ -36,7 +36,7 @@ test('settings menu: keyboard, current section and closing', async ({ browser },
   await gear.focus();
   await page.keyboard.press('Enter');
   await expect(menu).toBeVisible();
-  await expect(items).toHaveText(['Account', 'Phones & apps', 'Booking pages', 'Status', 'Appearance']);
+  await expect(items).toHaveText(['Account', 'Booking pages', 'Status', 'Appearance']);
   await expect(items.first()).toBeFocused();
   // The panel stays inside the window.
   const box = await menu.boundingBox();
@@ -60,14 +60,14 @@ test('settings menu: keyboard, current section and closing', async ({ browser },
   await expect(items.first()).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/#\/settings\/devices$/);
+  await expect(page).toHaveURL(/#\/settings\/booking$/);
   await expect(menu).toBeHidden();
   await expect(gear).toBeFocused();
   await expect(gear).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Phones & apps' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Booking pages' })).toHaveAttribute('aria-current', 'page');
 
   await page.keyboard.press('ArrowDown');
-  await expect(menu.getByRole('menuitem', { name: 'Phones & apps' })).toHaveAttribute('aria-current', 'page');
+  await expect(menu.getByRole('menuitem', { name: 'Booking pages' })).toHaveAttribute('aria-current', 'page');
   await expect(menu.locator('[aria-current]')).toHaveCount(1);
   await page.keyboard.press('Tab');
   await expect(menu).toBeHidden();
@@ -79,7 +79,7 @@ test('settings menu: keyboard, current section and closing', async ({ browser },
   await context.close();
 });
 
-test('settings menu: administrators get no Phones & apps', async ({ browser }, testInfo) => {
+test('settings menu: administrators get no Booking pages or Status', async ({ browser }, testInfo) => {
   const { context, page } = await signIn(browser, testInfo, 'admin', 'BrowserUpdated456!');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('menu', { name: 'Settings' }).getByRole('menuitem')).toHaveText(['Account', 'Appearance']);

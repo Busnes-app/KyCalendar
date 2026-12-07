@@ -114,7 +114,7 @@ func TestServerPackagesCallNoSlotOpener(t *testing.T) {
 		"internal/api",
 		"internal/store",
 		"internal/worker",
-		"internal/davbackend",
+		"internal/scheduling",
 	}
 	fset := token.NewFileSet()
 	for _, rel := range serverDirs {
@@ -151,6 +151,90 @@ func TestServerPackagesCallNoSlotOpener(t *testing.T) {
 				}
 				return true
 			})
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", rel, err)
+		}
+	}
+}
+
+var forbiddenImportPrefixes = []string{
+	"github.com/emersion/go-webdav",
+	"github.com/modelcontextprotocol/go-sdk",
+	"github.com/Busnes-app/kycalendar/internal/davbackend",
+	"github.com/Busnes-app/kycalendar/internal/apppass",
+	"github.com/Busnes-app/kycalendar/internal/agentskill",
+}
+
+func isForbiddenImport(pkg string) bool {
+	for _, p := range forbiddenImportPrefixes {
+		if pkg == p || strings.HasPrefix(pkg, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func checkServerForbiddenImports(t *testing.T, buildArgs ...string) {
+	t.Helper()
+	args := append([]string{"list", "-deps"}, buildArgs...)
+	args = append(args, ".")
+	out, err := exec.Command("go", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("go %v: %v\n%s", args, err, out)
+	}
+	for _, dep := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		dep = strings.TrimSpace(dep)
+		if isForbiddenImport(dep) {
+			t.Errorf("server build (%v) imports forbidden package %s", buildArgs, dep)
+		}
+	}
+}
+
+// TestServerForbiddenImports proves at compile/dependency-graph level that the server binary
+// and server packages do not import removed CalDAV, go-webdav, app-password, or server-side MCP
+// packages (Option 2 Cleanup-2a).
+func TestServerForbiddenImports(t *testing.T) {
+	checkServerForbiddenImports(t)
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, rel := range []string{
+		"cmd/server",
+		"internal/api",
+		"internal/store",
+		"internal/worker",
+		"internal/scheduling",
+		"internal/tasks",
+		"internal/calendar",
+		"internal/feed",
+	} {
+		dir := filepath.Join(repoRoot, rel)
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			file, err := parser.ParseFile(fset, path, src, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			for _, imp := range file.Imports {
+				p := strings.Trim(imp.Path.Value, `"`)
+				if isForbiddenImport(p) {
+					t.Errorf("%s: server package must not import %s", path, p)
+				}
+			}
 			return nil
 		})
 		if err != nil {

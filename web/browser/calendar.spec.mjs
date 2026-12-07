@@ -105,24 +105,5 @@ test('calendar: CSP, create by form, list view by keyboard, escape, delete', asy
   await expect(page.getByRole('region', { name: 'Week calendar' })).toHaveAttribute('tabindex', '0');
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-
-  // AI agent setup: its long commands scroll inside their own blocks, never the page.
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('menu', { name: 'Settings' }).getByRole('menuitem', { name: 'Phones & apps' }).click();
-  await page.getByLabel(/AI agent/).check();
-  // Three access levels, narrowest first and chosen by default.
-  const access = page.getByRole('group', { name: 'Agent access' }).getByRole('radio');
-  await expect(access).toHaveCount(3);
-  for (const [i, name] of ['Read only', 'Edit its own events', 'Edit any event'].entries()) {
-    await expect(access.nth(i)).toBeVisible();
-    await expect(page.getByLabel(name)).toBeVisible();
-  }
-  await expect(access.first()).toBeChecked();
-  await page.getByLabel('Agent name').fill(`Agent ${testInfo.project.name} ${Date.now()}`);
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
-  const install = page.getByLabel('Hermes Agent skill install command', { exact: true });
-  await expect(install).toBeVisible();
-  expect(await install.evaluate((el) => getComputedStyle(el).overflowX)).toBe('auto');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(violations).toEqual([]);
 });

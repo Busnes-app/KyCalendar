@@ -1,10 +1,10 @@
 # Tasks
 
 ## Purpose
-Reads a VTODO's master component into a `Task` and edits it in place (`Patch`, `Apply`, `New`) for the web Tasks API and the MCP task tools. `Gaps` splits a day into busy blocks and free gaps.
+Reads a VTODO's master component into a `Task` and edits it in place (`Patch`, `Apply`, `New`) for the web Tasks API. `Gaps` splits a day into busy blocks (`[]Span`) and free gaps.
 
 ## Ownership
-Owns the VTODO property mapping and the repeating-completion maths. Validation of request bounds, authorization and storage are `internal/api`'s; the write path is `davbackend`'s.
+Owns the VTODO property mapping and the repeating-completion maths. Validation of request bounds, authorization and storage are `internal/api`'s; the write path is `internal/scheduling`'s.
 
 ## Local Contracts
 - An edit changes only the properties its `Patch` names; every other property, parameter, VALARM and VTIMEZONE stays. Parameter order is the encoder's.

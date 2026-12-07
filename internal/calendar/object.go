@@ -20,6 +20,36 @@ var (
 	ErrUnsupportedComponent = errors.New("calendar: only VEVENT and VTODO are supported")
 )
 
+// ValidateObject checks RFC 4791 §4.1 object-resource invariants on a decoded VCALENDAR:
+// no METHOD property, at most one non-VTIMEZONE component type, and a single consistent UID
+// across all components.
+func ValidateObject(cal *ical.Calendar) (component, uid string, err error) {
+	if cal.Props.Get(ical.PropMethod) != nil {
+		return "", "", fmt.Errorf("calendar resource must not specify METHOD property")
+	}
+	for _, comp := range cal.Children {
+		if comp.Name != ical.CompTimezone {
+			if component == "" {
+				component = comp.Name
+			}
+			if component != comp.Name {
+				return "", "", fmt.Errorf("conflicting component types in calendar: %s, %s", component, comp.Name)
+			}
+		}
+		compUID, err := comp.Props.Text(ical.PropUID)
+		if err != nil {
+			return "", "", fmt.Errorf("error checking component UID: %v", err)
+		}
+		if uid == "" {
+			uid = compUID
+		}
+		if compUID != "" && uid != compUID {
+			return "", "", fmt.Errorf("conflicting UID values in calendar: %s, %s", uid, compUID)
+		}
+	}
+	return component, uid, nil
+}
+
 // Object is what the store indexes for one calendar resource.
 type Object struct {
 	Component  string // VEVENT or VTODO

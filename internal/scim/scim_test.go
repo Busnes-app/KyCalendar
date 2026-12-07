@@ -143,7 +143,7 @@ func TestSCIMAuthEnforcement(t *testing.T) {
 	}
 }
 
-func TestSCIMDeactivationRevokesAppPasswords(t *testing.T) {
+func TestSCIMDeactivationRevokesSessions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, testdb.Seeded(t))
@@ -160,7 +160,8 @@ func TestSCIMDeactivationRevokesAppPasswords(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_ap", Username: "ap_user", Role: "user", Status: "active", SSOProvider: "scim"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "pw1", UserID: "usr_ap", Label: "phone", Hash: "h"}, 0); err != nil {
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_ap", UserID: "usr_ap", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -175,8 +176,8 @@ func TestSCIMDeactivationRevokesAppPasswords(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
 	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, "usr_ap"); len(list) != 0 {
-		t.Fatalf("app passwords survived deactivation: %d", len(list))
+	if _, err := st.Sessions().GetSession(ctx, "tok_ap"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("session survived deactivation: %v", err)
 	}
 }
 
@@ -238,7 +239,8 @@ func TestSCIMRemovingRolesDemotesAdmin(t *testing.T) {
 			if err := st.Users().CreateUser(ctx, &store.User{ID: id, Username: id, Role: "admin", Status: "active", SSOProvider: "scim"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "pw_" + id, UserID: id, Label: "x", Hash: "h"}, 0); err != nil {
+			now := time.Now().UTC()
+			if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_" + id, UserID: id, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{}); err != nil {
 				t.Fatal(err)
 			}
 			method, body := req(id)
@@ -249,8 +251,8 @@ func TestSCIMRemovingRolesDemotesAdmin(t *testing.T) {
 			if u.Role != "user" {
 				t.Fatalf("role %q after removing roles", u.Role)
 			}
-			if list, _ := st.AppPasswords().ListByUser(ctx, id); len(list) != 0 {
-				t.Fatal("grants survived the demotion")
+			if _, err := st.Sessions().GetSession(ctx, "tok_"+id); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("grants survived the demotion: %v", err)
 			}
 		})
 	}
@@ -362,7 +364,8 @@ func TestSCIMDeactivationKeepsCalendars(t *testing.T) {
 	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_dana", OwnerKind: "user", OwnerID: id, Slug: "default", Name: "Calendar"}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "pw_dana", UserID: id, Label: "phone", Hash: "h"}, 0); err != nil {
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_dana", UserID: id, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
 	patch := func(active bool) {
@@ -375,8 +378,8 @@ func TestSCIMDeactivationKeepsCalendars(t *testing.T) {
 	if u, _ := st.Users().GetUserByID(ctx, id); u.Status != "inactive" {
 		t.Fatalf("status %q after deactivation", u.Status)
 	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, id); len(list) != 0 {
-		t.Fatal("deactivation kept the app passwords")
+	if _, err := st.Sessions().GetSession(ctx, "tok_dana"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("deactivation kept the session: %v", err)
 	}
 	patch(true)
 	if _, err := st.Calendars().GetCalendarBySlug(ctx, "user", id, "default"); err != nil {
@@ -404,7 +407,8 @@ func TestSCIMCreateAdoptsKySignOnUser(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: id, Username: "yan", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-y", SSOIssuer: "kyidentity https://a.example"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "pw_yan", UserID: id, Label: "phone", Hash: "h"}, 0); err != nil {
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_yan", UserID: id, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
 	body := map[string]any{"schemas": []string{scim.SchemaUser}, "userName": "yan.k", "externalId": "sub-y", "displayName": "Yan K", "active": true,
@@ -463,8 +467,8 @@ func TestSCIMCreateAdoptsKySignOnUser(t *testing.T) {
 	if z, err := st.Users().GetUserBySSO(ctx, "scim", "sub-z"); err != nil || z.SSOIssuer != "kyidentity https://b.example" {
 		t.Fatalf("new SCIM row: %+v %v, want the current binding", z, err)
 	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, id); len(list) != 0 {
-		t.Fatal("the role change kept the app passwords")
+	if _, err := st.Sessions().GetSession(ctx, "tok_yan"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the role change kept the session: %v", err)
 	}
 }
 
@@ -512,9 +516,6 @@ func TestSCIMAccessChangeWithAFailingProfileWrite(t *testing.T) {
 			if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_dan", UserID: "usr_dan", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{PasswordHash: ""}); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "pw_dan", UserID: "usr_dan", Label: "phone", Hash: "h"}, 0); err != nil {
-				t.Fatal(err)
-			}
 			if tc.status != "active" {
 				if err := st.Users().RevokeSSOUser(ctx, "usr_dan", true); err != nil {
 					t.Fatal(err)
@@ -529,12 +530,11 @@ func TestSCIMAccessChangeWithAFailingProfileWrite(t *testing.T) {
 				t.Fatalf("after the failed request: %s/%s %q, want %s/%s \"dan\"", u.Role, u.Status, u.Username, tc.wantRole, tc.wantStat)
 			}
 			_, sessErr := st.Sessions().GetSession(ctx, "tok_dan")
-			list, _ := st.AppPasswords().ListByUser(ctx, "usr_dan")
-			if gone := errors.Is(sessErr, store.ErrNotFound) && len(list) == 0; tc.revoked && !gone {
-				t.Fatalf("access removal left grants: session %v, %d app passwords", sessErr, len(list))
+			if gone := errors.Is(sessErr, store.ErrNotFound); tc.revoked && !gone {
+				t.Fatalf("access removal left grants: session %v", sessErr)
 			}
-			if tc.status == "active" && !tc.revoked && (sessErr != nil || len(list) != 1) {
-				t.Fatalf("a refused grant revoked: session %v, %d app passwords", sessErr, len(list))
+			if tc.status == "active" && !tc.revoked && sessErr != nil {
+				t.Fatalf("a refused grant revoked: session %v", sessErr)
 			}
 		})
 	}

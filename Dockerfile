@@ -10,8 +10,6 @@ WORKDIR /app
 # The volumes' mount points; the runtime image has no shell to make them with.
 RUN mkdir -p /out/data /out/backups && chmod 700 /out/data /out/backups
 COPY go.mod go.sum ./
-# go.mod replaces go-webdav with this vendored fork; it must exist before download.
-COPY third_party/ ./third_party/
 RUN go mod download
 COPY . ./
 # The release without its "v", X.Y.Z or X.Y.Z.N (the release workflow, ci.yml and

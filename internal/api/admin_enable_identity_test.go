@@ -41,9 +41,6 @@ func TestAdminEnableLiveKyIdentityOnly(t *testing.T) {
 	if _, err := st.Sessions().GetSession(ctx, crypto.SHA256Hex([]byte("tok-"+carol.ID))); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("session survived: %v", err)
 	}
-	if passwords, _ := st.AppPasswords().ListByUser(ctx, carol.ID); len(passwords) != 0 {
-		t.Fatal("app password survived enable")
-	}
 	if got := enable(); got != http.StatusOK {
 		t.Fatalf("idempotent enable: %d", got)
 	}

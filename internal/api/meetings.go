@@ -9,8 +9,8 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 )
 
 var (
@@ -25,7 +25,7 @@ func (s *Server) selfAddress(ctx context.Context) (itip.Address, *apiError) {
 	if s.sched == nil {
 		return "", errSchedulingOff
 	}
-	a, ok, err := davbackend.Address(ctx, s.store, sessionUser(ctx))
+	a, ok, err := scheduling.Address(ctx, s.store, sessionUser(ctx))
 	if err != nil {
 		return "", &apiError{status: http.StatusInternalServerError, msg: "Failed to look up your address"}
 	}

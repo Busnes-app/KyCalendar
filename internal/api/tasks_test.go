@@ -9,7 +9,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -60,7 +60,7 @@ func TestEventAPIIgnoresTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, ics := range map[string]string{"task-someday.ics": taskUndated, "task-due.ics": taskDue} {
-		if _, err := davbackend.Write(ctx, st, list, name, decode(t, ics), []byte(ics), "", true, store.OwnerLimits{}, nil, ""); err != nil {
+		if _, err := scheduling.Write(ctx, st, list, name, decode(t, ics), []byte(ics), "", true, store.OwnerLimits{}, nil, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -81,37 +81,6 @@ func TestEventAPIIgnoresTasks(t *testing.T) {
 	}
 	if _, err := st.Calendars().GetObjectByUID(ctx, list.ID, "task-due"); err != nil {
 		t.Fatalf("task after the refused event calls: %v", err)
-	}
-}
-
-// An agent sees which calendars hold events, and its event tools cannot reach a task.
-func TestMCPIgnoresTasks(t *testing.T) {
-	t.Parallel()
-	w := newMCPWorld(t)
-	ctx := context.Background()
-	_, tok := seedToken(t, w.st, "usr_alice", store.ScopeMCPWriteAny)
-	cs := agent(t, w.srv, tok)
-	var cals struct {
-		Calendars []struct {
-			ID         string
-			Components []string
-		} `json:"calendars"`
-	}
-	if msg := callTool(t, cs, "list_calendars", map[string]any{}, &cals); msg != "" || len(cals.Calendars) != 1 || strings.Join(cals.Calendars[0].Components, ",") != "VEVENT" {
-		t.Fatalf("list_calendars: %q %+v", msg, cals)
-	}
-
-	both := &store.Calendar{ID: "cal_both", OwnerKind: "user", OwnerID: "usr_alice", Slug: "both", Name: "Both", Components: []string{"VEVENT", "VTODO"}}
-	if err := w.st.Calendars().CreateCalendar(ctx, both, 0); err != nil {
-		t.Fatal(err)
-	}
-	o, err := davbackend.Write(ctx, w.st, both, "task-due.ics", decode(t, taskDue), []byte(taskDue), "", true, store.OwnerLimits{}, nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	update := map[string]any{"calendar_id": both.ID, "uid": "task-due", "etag": o.ETag, "title": "hijacked"}
-	if msg := callTool(t, cs, "update_event", update, nil); !strings.Contains(msg, "No such event") {
-		t.Fatalf("update_event on a task: %q, want No such event", msg)
 	}
 }
 

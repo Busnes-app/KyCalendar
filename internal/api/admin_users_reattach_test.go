@@ -31,9 +31,6 @@ func carolOf(t *testing.T, st store.Store) *store.User {
 		t.Fatal(err)
 	}
 	sessionFor(t, st, carol)
-	if err := st.AppPasswords().Create(context.Background(), store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "ap_carol", UserID: carol.ID, Label: "phone", Hash: "h"}, 0); err != nil {
-		t.Fatal(err)
-	}
 	carol.Status = "inactive" // whole-row write: the grants stay, so the reattach must revoke them
 	if err := st.Users().UpdateUser(context.Background(), carol); err != nil {
 		t.Fatal(err)
@@ -144,9 +141,6 @@ func TestAdminReattach(t *testing.T) {
 	if _, err := st.Sessions().GetSession(ctx, crypto.SHA256Hex([]byte("tok-"+carol.ID))); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("carol's session survived the reattach: %v", err)
 	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, carol.ID); len(list) != 0 {
-		t.Error("app passwords survived the reattach")
-	}
 	var rows []*store.AuditRecord
 	for _, r := range auditRows(t, st, "admin.user_reattach") {
 		if r.Resource == carol.ID {
@@ -194,9 +188,6 @@ func TestReattachFailsWhenTheActorIsRevokedMidRequest(t *testing.T) {
 	}
 	if u, _ := st.Users().GetUserByID(ctx, carol.ID); u.SSOIssuer != bindingA || u.Status != "inactive" {
 		t.Fatalf("carol changed: %+v", u)
-	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, carol.ID); len(list) != 1 {
-		t.Error("a refused reattach revoked carol's app password")
 	}
 	if _, err := st.Sessions().GetSession(ctx, crypto.SHA256Hex([]byte("tok-"+carol.ID))); err != nil {
 		t.Errorf("a refused reattach revoked carol's session: %v", err)

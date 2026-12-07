@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -59,7 +59,7 @@ func (s *Server) pushPresence(ctx context.Context, p store.PresencePush) error {
 	if u.Status != "active" || !s.meetingsFor(u) {
 		return cals.PushedPresence(ctx, p.UserID, p.Rev, now.Add(store.PresenceRefresh))
 	}
-	busy, err := davbackend.MeetingBlocks(ctx, s.store, u, now, now.Add(kymessages.BusyAhead))
+	busy, err := scheduling.MeetingBlocks(ctx, s.store, u, now, now.Add(kymessages.BusyAhead))
 	if err != nil {
 		log.Printf("[KYMESSAGES] status push for %s: %v", u.ID, err)
 		return cals.RetryPresence(ctx, p.UserID, now.Add(meetingWait(p.Attempts)))

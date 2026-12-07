@@ -10,8 +10,8 @@ import (
 
 	"github.com/emersion/go-ical"
 
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/resource"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -120,7 +120,7 @@ func (s *Server) applyPeople(ctx context.Context, cal *ical.Calendar, b eventBod
 			return &apiError{status: http.StatusBadRequest, msg: "That room or equipment cannot be booked", code: "unknown_resource"}
 		}
 	}
-	self, _, err := davbackend.Address(ctx, s.store, user)
+	self, _, err := scheduling.Address(ctx, s.store, user)
 	if err != nil {
 		return &apiError{status: http.StatusInternalServerError, msg: "Failed to look up your address"}
 	}

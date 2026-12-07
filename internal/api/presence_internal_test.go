@@ -16,8 +16,8 @@ import (
 	"github.com/Busnes-app/ky-primitives/suitedir"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -74,7 +74,7 @@ func newPresenceRig(t *testing.T) *presenceRig {
 	if err := s.store.Users().CreateUser(ctx, r.ann); err != nil {
 		t.Fatal(err)
 	}
-	if err := davbackend.EnsureDefault(ctx, s.store, r.ann.ID, 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, s.store, r.ann.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	cals, _ := s.store.Calendars().ListCalendarsByOwner(ctx, "user", r.ann.ID)

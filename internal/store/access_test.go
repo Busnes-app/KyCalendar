@@ -27,9 +27,6 @@ func seedSession(t *testing.T, st store.Store, u *store.User) {
 	if err := st.Sessions().CreateSession(context.Background(), &store.Session{TokenHash: "tok_" + u.ID, UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{PasswordHash: u.PasswordHash}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppPasswords().Create(context.Background(), store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "ap_" + u.ID, UserID: u.ID, Label: "phone", Hash: "h"}, 0); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestSetRoleAndStatusRevokeAndKeepALocalAdmin(t *testing.T) {
@@ -48,9 +45,6 @@ func TestSetRoleAndStatusRevokeAndKeepALocalAdmin(t *testing.T) {
 	}
 	if _, err := st.Sessions().GetSession(ctx, "tok_"+ann.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("promotion kept the session: %v", err)
-	}
-	if list, _ := st.AppPasswords().ListByUser(ctx, ann.ID); len(list) != 0 {
-		t.Errorf("promotion kept %d app passwords", len(list))
 	}
 	if err := st.Users().SetRole(ctx, store.System, root.ID, "user"); err != nil {
 		t.Fatalf("demote one of two local admins: %v", err)

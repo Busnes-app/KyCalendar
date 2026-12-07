@@ -322,15 +322,13 @@ func TestKyPostLinkFollowsARotatedSecret(t *testing.T) {
 	srv, st, _ := startLinked(t)
 	link := api.KyPostLinkForTest(srv)
 	link.HTTP = kts.Client() // the guarded client refuses httptest's loopback address
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-	token := ssoUser(t, st, "alice")
-	cal := "/dav/usr_alice/calendars/default/"
+	alice := ssoUser(t, st, "alice")
+	aliceCal := defaultCal(t, st, alice.ID)
 
 	// The old secret: KyPost refuses it, KyCalendar asks KyIdentity again and finds the new one.
 	f.set(0, kts.URL, pairSecret('b'))
-	if r := rawDAV(t, ts, "PUT", cal+"r1.ics", "alice", token, meeting("r1", "alice", "ATTENDEE:mailto:carol@example.net"), map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("PUT %d", r.StatusCode)
+	if code, _ := putICS(t, srv, st, alice, aliceCal, "r1.ics", meeting("r1", "alice", "ATTENDEE:mailto:carol@example.net"), ""); code != 201 {
+		t.Fatalf("PUT %d", code)
 	}
 	srv.DeliverScheduled(context.Background())
 	if sent := kp.take(); len(sent) != 0 {
@@ -339,8 +337,8 @@ func TestKyPostLinkFollowsARotatedSecret(t *testing.T) {
 	waitFor(t, "the rotated secret", func() bool { p := link.Peer(); return p != nil && bytes.Equal(p.Secret, pairSecret('b')) })
 
 	// A new message goes out under the new secret, no restart.
-	if r := rawDAV(t, ts, "PUT", cal+"r2.ics", "alice", token, meeting("r2", "alice", "ATTENDEE:mailto:dave@example.net"), map[string]string{"Content-Type": "text/calendar"}); r.StatusCode != 201 {
-		t.Fatalf("PUT %d", r.StatusCode)
+	if code, _ := putICS(t, srv, st, alice, aliceCal, "r2.ics", meeting("r2", "alice", "ATTENDEE:mailto:dave@example.net"), ""); code != 201 {
+		t.Fatalf("PUT %d", code)
 	}
 	srv.DeliverScheduled(context.Background())
 	if sent := kp.take(); len(sent) != 1 || sent[0].Recipients[0] != "dave@example.net" {

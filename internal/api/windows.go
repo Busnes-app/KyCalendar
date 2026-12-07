@@ -143,58 +143,6 @@ func (s *Server) allowPerIP(r *http.Request, bucket string, limit int, window ti
 	return s.allowAttempt(r.Context(), bucket+":"+s.limitIP(r), limit, window)
 }
 
-// davReserve counts one DAV failure on key before the credential is checked, unless key is
-// full, and returns the hand-back and the wait. err is a window the database cannot answer.
-func (s *Server) davReserve(ctx context.Context, key string, limit int, now time.Time) (release func(), ok bool, wait time.Duration, err error) {
-	if s.shared == nil {
-		if ok, wait := s.davFails.reserve(key, limit, now); !ok {
-			return noRefund, false, wait, nil
-		}
-		return func() { s.davFails.release(key) }, true, 0, nil
-	}
-	c, cancel := windowContext(ctx)
-	defer cancel()
-	gen, left, ok, err := s.shared.TakeAttempt(c, "dav:"+key, limit, davFailWindow)
-	if err != nil {
-		return noRefund, false, 0, err
-	}
-	if !ok {
-		return noRefund, false, left, nil
-	}
-	return func() {
-		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowTimeout)
-		defer cancel()
-		if err := s.shared.ReleaseAttempt(c, "dav:"+key, gen); err != nil {
-			log.Printf("[SECURITY] DAV failure hand-back not recorded: %v", err)
-		}
-	}, true, 0, nil
-}
-
-// davBlocked reports whether key already has limit failures in its window.
-func (s *Server) davBlocked(ctx context.Context, key string, limit int, now time.Time) (bool, time.Duration, error) {
-	if s.shared == nil {
-		blocked, wait := s.davFails.blocked(key, limit, now)
-		return blocked, wait, nil
-	}
-	c, cancel := windowContext(ctx)
-	defer cancel()
-	hits, left, err := s.shared.AttemptHits(c, "dav:"+key)
-	return hits >= limit, left, err
-}
-
-// davFail counts one failure on key after the fact.
-func (s *Server) davFail(ctx context.Context, key string, limit int, now time.Time) {
-	if s.shared == nil {
-		s.davFails.fail(key, now)
-		return
-	}
-	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowTimeout)
-	defer cancel()
-	if _, _, _, err := s.shared.TakeAttempt(c, "dav:"+key, limit, davFailWindow); err != nil {
-		log.Printf("[SECURITY] DAV failure not recorded: %v", err)
-	}
-}
-
 // powSpender is where a CAPTCHA solution is spent: this process on SQLite, the database on
 // PostgreSQL, so a solution admits one request across every replica.
 func (s *Server) powSpender(ctx context.Context) auth.Spender {

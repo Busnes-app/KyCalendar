@@ -13,7 +13,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -98,7 +98,7 @@ func TestMultiTenantAdminSurface(t *testing.T) {
 	if w := staffCall(t, s, "tok-staff", "GET", "/api/admin/users?org=bad%20id", ""); w.Code != http.StatusBadRequest {
 		t.Errorf("people with a malformed org: %d", w.Code)
 	}
-	if err := davbackend.EnsureDefault(ctx, s.store, "usr_alice", 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, s.store, "usr_alice", 0); err != nil {
 		t.Fatal(err)
 	}
 	cal, err := s.store.Calendars().GetCalendarBySlug(ctx, "user", "usr_alice", "default")
@@ -107,7 +107,7 @@ func TestMultiTenantAdminSurface(t *testing.T) {
 	}
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:a1\r\nDTSTAMP:20261101T000000Z\r\nDTSTART:20261110T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	parsed, _ := ical.NewDecoder(strings.NewReader(raw)).Decode()
-	obj, err := davbackend.Prepare(cal.ID, "a1.ics", parsed, []byte(raw))
+	obj, err := scheduling.Prepare(cal.ID, "a1.ics", parsed, []byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

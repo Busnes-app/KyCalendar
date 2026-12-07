@@ -5,12 +5,12 @@ import { names } from './brand';
 export interface SubscriptionInfo { host: string; refreshed_at: string | null; checked_at: string | null; error?: string }
 export interface CalendarInfo {
   id: string; name: string; color: string; description: string;
-  kind: 'personal' | 'group'; role: 'owner' | 'manager' | 'editor' | 'reader'; dav_path: string;
+  kind: 'personal' | 'group'; role: 'owner' | 'manager' | 'editor' | 'reader';
   components: Component[]; // fixed at creation
   subscription?: SubscriptionInfo;
 }
 export type Component = 'VEVENT' | 'VTODO';
-// HOLDS are the component sets a calendar can be created with; tasks sync to CalDAV task apps.
+// HOLDS are the component sets a calendar can be created with.
 export const HOLDS = {
   events: { label: 'Events', components: ['VEVENT'] },
   tasks: { label: 'Tasks', components: ['VTODO'] },

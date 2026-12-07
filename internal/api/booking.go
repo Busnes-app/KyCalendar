@@ -16,9 +16,9 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/booking"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -67,13 +67,13 @@ func (s *Server) bookingReason(ctx context.Context, u *store.User) (string, erro
 	} else if q.BookingPages != nil && !*q.BookingPages {
 		return bookingOrgOff, nil
 	}
-	if _, ok, err := davbackend.Address(ctx, s.store, u); err != nil || !ok {
+	if _, ok, err := scheduling.Address(ctx, s.store, u); err != nil || !ok {
 		if err != nil {
 			return "", err
 		}
 		return bookingNoAddress, nil
 	}
-	if _, ok := davbackend.KyPostUser(u); !ok {
+	if _, ok := scheduling.KyPostUser(u); !ok {
 		return bookingNoIdentity, nil
 	}
 	return "", nil
@@ -386,7 +386,7 @@ func (s *Server) hostOf(ctx context.Context, t *store.BookingType) (*bookingHost
 	if reason, err := s.bookingReason(ctx, u); err != nil || reason != "" {
 		return nil, errNoBookingPage
 	}
-	org, _, _ := davbackend.Address(ctx, s.store, u)
+	org, _, _ := scheduling.Address(ctx, s.store, u)
 	rules, err := rulesOf(t)
 	if err != nil {
 		return nil, errNoBookingPage
@@ -624,7 +624,7 @@ func (s *Server) handleBookingHold(w http.ResponseWriter, r *http.Request) {
 // sendHold mails the hold message from the member's mailbox through the scheduler's KyPost
 // sender, the one external invitations use.
 func (s *Server) sendHold(ctx context.Context, h *bookingHost, b *store.Booking, msg *ical.Calendar) error {
-	who, _ := davbackend.KyPostUser(h.owner)
+	who, _ := scheduling.KyPostUser(h.owner)
 	if s.sched.KyPost == nil {
 		return errors.New("kypost unavailable")
 	}
@@ -778,7 +778,7 @@ func (s *Server) bookingObject(ctx context.Context, h *bookingHost, name string,
 	if err := ical.NewEncoder(&raw).Encode(cal); err != nil {
 		return nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to build the booking"}
 	}
-	o, err := davbackend.Prepare(c.ID, name, cal, []byte(raw.String()))
+	o, err := scheduling.Prepare(c.ID, name, cal, []byte(raw.String()))
 	if err != nil {
 		return nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to build the booking"}
 	}
@@ -799,7 +799,7 @@ func (s *Server) bookingWriteFailed(w http.ResponseWriter, err error, id string)
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "The booking changed; reload the page", "code": "conflict"})
 	case errors.Is(err, store.ErrPlaintextRefused):
 		s.writeAPIError(w, errSealedContent)
-	case errors.As(err, new(davbackend.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
+	case errors.As(err, new(scheduling.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "This calendar cannot send invitations right now; try later", "code": "unavailable"})
 	default:
 		log.Printf("booking %s write failed: %v", id, err)

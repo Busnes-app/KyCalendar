@@ -12,7 +12,7 @@ import (
 	"github.com/teambition/rrule-go"
 
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/tasks"
 )
@@ -458,13 +458,17 @@ func (s *Server) handleInsights(w http.ResponseWriter, r *http.Request) {
 		day := monday.AddDate(0, 0, i)
 		from := time.Date(day.Year(), day.Month(), day.Day(), workdayStartH, 0, 0, 0, viewer)
 		to := time.Date(day.Year(), day.Month(), day.Day(), workdayEndH, 0, 0, 0, viewer)
-		busy, err := davbackend.PersonalBusy(ctx, s.store, user, from, to, time.Now())
+		periods, err := scheduling.PersonalBusy(ctx, s.store, user, from, to, time.Now())
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "Failed to read busy times")
 			return
 		}
+		spans := make([]tasks.Span, len(periods))
+		for j, p := range periods {
+			spans[j] = tasks.Span{Start: p.Start, End: p.End}
+		}
 		free := 0
-		for _, g := range tasks.Gaps(from, to, busy).Free {
+		for _, g := range tasks.Gaps(from, to, spans).Free {
 			free += int(g.End.Sub(g.Start) / time.Minute)
 		}
 		key := day.Format(time.DateOnly)

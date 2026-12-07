@@ -1,5 +1,5 @@
 // Calendar colours. A new calendar gets the first palette colour its neighbours don't use. The
-// first calendar stored without one (the default calendar, CalDAV or agent-created) shows the
+// first calendar stored without one (the default calendar) shows the
 // theme accent; any further one shows the next unused palette colour, so no two share a colour by
 // default. Every palette colour holds white text at 4.5:1; the accent carries `--button-text`.
 // The palette leaves out the Busnes accent (#bf3f18), so no list reads as the accent highlight.

@@ -49,7 +49,7 @@ test('Appearance: pair cards, fixed halves, OS-following pairs and the return to
   // A fixed light suite half: idle and hovered navigation rows stay readable.
   await choice('Forest', 'Light').check();
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(243, 246, 239)');
-  for (const [name, row] of [['Calendar', nav.getByRole('button', { name: 'Calendar', exact: true })], ['Phones & apps tab', tabs.getByRole('link', { name: 'Phones & apps', exact: true })]]) {
+  for (const [name, row] of [['Calendar', nav.getByRole('button', { name: 'Calendar', exact: true })], ['Booking pages tab', tabs.getByRole('link', { name: 'Booking pages', exact: true })]]) {
     await page.mouse.move(0, 0);
     const idle = await contrast(row);
     await row.hover();

@@ -157,19 +157,3 @@ func TestLoginLocksAnAccountAfterTenFailures(t *testing.T) {
 		t.Fatalf("after 10 failures from another address: %d, want 200", w.Code)
 	}
 }
-
-// A stolen session must not mint a CalDAV credential that outlives logout without a fresh sign-in.
-func TestCreateAppPasswordRequiresStepUp(t *testing.T) {
-	srv, st, _ := setupTestServer(t)
-	alice := loginAs(t, srv, st, "alice", "user")
-	t.Cleanup(api.SetStepUpWindowForTest(-time.Second))
-	w := doJSON(t, srv, "POST", "/api/app-passwords", alice, map[string]string{"label": "stolen", "scope": "dav"})
-	var body map[string]string
-	_ = json.Unmarshal(w.Body.Bytes(), &body)
-	if w.Code != http.StatusForbidden || body["code"] != "reauth_required" {
-		t.Fatalf("stale session: %d %s", w.Code, w.Body.String())
-	}
-	if list, _ := st.AppPasswords().ListByUser(t.Context(), "usr_alice"); len(list) != 0 {
-		t.Fatalf("created %d app passwords", len(list))
-	}
-}

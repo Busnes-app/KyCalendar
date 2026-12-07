@@ -20,8 +20,8 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -105,7 +105,7 @@ func newMeetRig(t *testing.T) *meetRig {
 	if err := s.store.Users().CreateUser(ctx, org); err != nil {
 		t.Fatal(err)
 	}
-	if err := davbackend.EnsureDefault(ctx, s.store, org.ID, 0); err != nil {
+	if err := scheduling.EnsureDefault(ctx, s.store, org.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	cals, err := s.store.Calendars().ListCalendarsByOwner(ctx, "user", org.ID)
@@ -458,7 +458,7 @@ func TestInviteeCopyCannotDriveTheRoom(t *testing.T) {
 	calendar.SetConference(cal, "https://chat.example/#/room/!theirs:example")
 	var buf bytes.Buffer
 	_ = ical.NewEncoder(&buf).Encode(cal)
-	if _, err := davbackend.Write(context.Background(), r.s.store, r.cal, "invite-1.ics", cal, buf.Bytes(), "", true, store.OwnerLimits{}, nil, r.org.ID); err != nil {
+	if _, err := scheduling.Write(context.Background(), r.s.store, r.cal, "invite-1.ics", cal, buf.Bytes(), "", true, store.OwnerLimits{}, nil, r.org.ID); err != nil {
 		t.Fatal(err)
 	}
 	v := r.view(t, "invite-1")
@@ -480,7 +480,7 @@ func TestInviteeCopyCannotDriveTheRoom(t *testing.T) {
 	o := r.object(t, "invite-1")
 	outside := strings.ReplaceAll(string(o.Data), "boss@example.com", "boss@elsewhere.example")
 	outCal, _ := ical.NewDecoder(strings.NewReader(outside)).Decode()
-	if _, err := davbackend.Write(context.Background(), r.s.store, r.cal, "invite-1.ics", outCal, []byte(outside), o.ETag, false, store.OwnerLimits{}, nil, r.org.ID); err != nil {
+	if _, err := scheduling.Write(context.Background(), r.s.store, r.cal, "invite-1.ics", outCal, []byte(outside), o.ETag, false, store.OwnerLimits{}, nil, r.org.ID); err != nil {
 		t.Fatal(err)
 	}
 	if v := r.view(t, "invite-1"); v.MeetingURL != "" || !strings.Contains(v.Description, "Join: https://chat.example/") {
@@ -501,7 +501,7 @@ func TestMeetingClosedWhenOrganizerChanges(t *testing.T) {
 	master.Props.Set(org)
 	var buf bytes.Buffer
 	_ = ical.NewEncoder(&buf).Encode(cal)
-	if _, err := davbackend.Write(context.Background(), r.s.store, r.cal, o.Name, cal, buf.Bytes(), o.ETag, false, store.OwnerLimits{}, nil, r.org.ID); err != nil {
+	if _, err := scheduling.Write(context.Background(), r.s.store, r.cal, o.Name, cal, buf.Bytes(), o.ETag, false, store.OwnerLimits{}, nil, r.org.ID); err != nil {
 		t.Fatal(err)
 	}
 	r.sync()
@@ -694,7 +694,7 @@ func TestRevokedAccessClosesTheRoom(t *testing.T) {
 	master.Props.SetText(ical.PropSummary, "Secret new title")
 	var buf bytes.Buffer
 	_ = ical.NewEncoder(&buf).Encode(cal)
-	if _, err := davbackend.Write(ctx, st, shared, o.Name, cal, buf.Bytes(), o.ETag, false, store.OwnerLimits{}, nil, "usr_other"); err != nil {
+	if _, err := scheduling.Write(ctx, st, shared, o.Name, cal, buf.Bytes(), o.ETag, false, store.OwnerLimits{}, nil, "usr_other"); err != nil {
 		t.Fatal(err)
 	}
 	r.sync()

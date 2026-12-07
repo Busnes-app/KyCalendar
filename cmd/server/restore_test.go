@@ -18,8 +18,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// restorableDB returns a migrated SQLite database holding a user with a session and an app
-// password, and its sync epoch.
+// restorableDB returns a migrated SQLite database holding a user with a session and its sync
+// epoch.
 func restorableDB(t *testing.T) ([]byte, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -33,9 +33,6 @@ func restorableDB(t *testing.T) ([]byte, string) {
 		t.Fatal(err)
 	}
 	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "s", UserID: u.ID, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}, store.Credentials{PasswordHash: "h"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.AppPasswords().Create(ctx, store.Seed, &store.AppPassword{Scope: store.ScopeDAV, ID: "ap", UserID: u.ID, Label: "phone", Hash: "h"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	epoch, err := st.Calendars().SyncEpoch(ctx)
@@ -106,9 +103,6 @@ func TestRestoreExtractsWithTwoShares(t *testing.T) {
 	}
 	if _, err := st.Sessions().GetSession(ctx, "s"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("session survived the restore", err)
-	}
-	if list, err := st.AppPasswords().ListByUser(ctx, "usr_alice"); err != nil || len(list) != 0 {
-		t.Fatalf("app passwords survived the restore: %d %v", len(list), err)
 	}
 	if got, err := st.Calendars().SyncEpoch(ctx); err != nil || got == epoch {
 		t.Fatalf("epoch %q -> %q %v", epoch, got, err)

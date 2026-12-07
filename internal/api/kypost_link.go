@@ -11,9 +11,9 @@ import (
 	"github.com/Busnes-app/ky-primitives/suitedir"
 
 	"github.com/Busnes-app/kycalendar/internal/config"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/feed"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 )
 
@@ -86,7 +86,7 @@ func (s *Server) newKyPost() {
 }
 
 func (s *Server) startScheduling() {
-	s.sched = &davbackend.Scheduler{Store: s.store, Limits: s.objectLimits(), KyPost: s.kypost, GuestLink: s.guestLink}
+	s.sched = &scheduling.Scheduler{Store: s.store, Limits: s.objectLimits(), KyPost: s.kypost, GuestLink: s.guestLink}
 	s.kypostReplay = &kypostReplay{seen: map[string]time.Time{}}
 	if s.shared != nil {
 		s.kypostReplay = sharedReplay{s.shared}

@@ -61,7 +61,7 @@ test('navigation hover: idle rows stay neutral, the selected row keeps its rail'
   await page.getByRole('menu', { name: 'Settings' }).getByRole('menuitem', { name: 'Account' }).click();
   const tabs = page.getByRole('navigation', { name: 'Settings sections' });
   await expect(calendar).not.toHaveAttribute('aria-current');
-  for (const [name, item] of [['Calendar', calendar], ['Phones & apps tab', tabs.getByRole('link', { name: 'Phones & apps', exact: true })], ['Appearance tab', tabs.getByRole('link', { name: 'Appearance', exact: true })]]) {
+  for (const [name, item] of [['Calendar', calendar], ['Booking pages tab', tabs.getByRole('link', { name: 'Booking pages', exact: true })], ['Appearance tab', tabs.getByRole('link', { name: 'Appearance', exact: true })]]) {
     const s = await hovered(item);
     testInfo.annotations.push({ type: `hover contrast: ${name}`, description: s.contrast.toFixed(2) });
     expect(s.hover).toBe(true);

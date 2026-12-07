@@ -50,7 +50,7 @@ func TestCalendarsAndEventsForAReader(t *testing.T) {
 	putObject(t, st, group, "weekly.ics", "weekly", recurringICS, 1791183600)
 
 	w := call(t, srv, "GET", "/api/calendars", "", cookie)
-	var cals []struct{ ID, Kind, Role, DAVPath string }
+	var cals []struct{ ID, Kind, Role string }
 	if err := json.Unmarshal(w.Body.Bytes(), &cals); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("calendars %d %s", w.Code, w.Body.String())
 	}

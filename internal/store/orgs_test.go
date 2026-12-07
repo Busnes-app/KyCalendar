@@ -607,9 +607,6 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 		if err := s.Sessions().CreateSession(ctx, &Session{TokenHash: "tok_b", UserID: "ub", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, u.Credentials()); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.AppPasswords().Create(ctx, Seed, &AppPassword{ID: "ap_b", UserID: "ub", Label: "t", Hash: "h", Scope: ScopeDAV}, 0); err != nil {
-			t.Fatal(err)
-		}
 		due := func() string {
 			t.Helper()
 			out, err1 := cs.DueOutbox(ctx, now, 10)
@@ -639,9 +636,6 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 		}
 		if _, err := s.Sessions().GetSession(ctx, "tok_b"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("the session outlived the suspension: %v", err)
-		}
-		if _, err := s.AppPasswords().Get(ctx, "ap_b"); err != nil {
-			t.Errorf("the app password was removed: %v", err)
 		}
 		if got := audits(); got != "1 false" {
 			t.Errorf("platform.org_stopped rows (count, has org): %s", got)

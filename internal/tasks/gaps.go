@@ -3,8 +3,6 @@ package tasks
 import (
 	"slices"
 	"time"
-
-	"github.com/emersion/go-webdav/caldav"
 )
 
 // Span is a stretch of time.
@@ -14,7 +12,7 @@ type Span struct{ Start, End time.Time }
 type Day struct{ Busy, Free []Span }
 
 // Gaps merges busy periods clipped to [from, to) and returns them with the gaps between.
-func Gaps(from, to time.Time, busy []caldav.FreeBusyPeriod) Day {
+func Gaps(from, to time.Time, busy []Span) Day {
 	var spans []Span
 	for _, p := range busy {
 		s, e := maxTime(p.Start, from), minTime(p.End, to)

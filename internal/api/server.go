@@ -17,12 +17,11 @@ import (
 	"github.com/Busnes-app/ky-primitives/recoveryclient"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/auth"
-	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/config"
-	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/feed"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/scim"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -68,7 +67,7 @@ type Server struct {
 	suitePeople suitePeopleCache
 	// sched is server-side scheduling; nil while it is off. Decided by NewServer or StartKyPost
 	// before serving, then fixed.
-	sched *davbackend.Scheduler
+	sched *scheduling.Scheduler
 	// kypost is the KyPost link (environment or KyIdentity); kypostState and kypostKick belong
 	// to the KyIdentity lookup (kypost_link.go).
 	kypost      *kypost.Link
@@ -97,12 +96,10 @@ type Server struct {
 	attemptsMu       sync.Mutex
 	attempts         map[string]attemptWindow
 	accounts         map[string]attemptWindow // per-account windows, apart from the evictable per-IP map
-	davFails         davFailures
 	// shared holds the rate windows, CAPTCHA salts and KyPost event IDs on PostgreSQL, so
 	// every replica counts against one limit; nil on SQLite, which keeps them in memory.
-	shared       store.CoordinationStore
-	unknownAudit unknownAuthAudit // dav_auth.go
-	powSpent     auth.PoWSpent
+	shared   store.CoordinationStore
+	powSpent auth.PoWSpent
 	// exempt is the office-network allowlist: environment plus admin setting (exempt_networks.go).
 	exempt atomic.Pointer[netallow.List]
 	// exemptMu guards the reload of exempt: exemptStored is the admin value it was built from,
@@ -364,17 +361,6 @@ func (s *Server) routes() {
 	// SCIM 2.0 routes
 	s.scim.RegisterRoutes(s.handle)
 
-	// App passwords for native CalDAV clients. Everyday users only.
-	s.handle("GET /api/app-passwords", s.requireEveryday(s.handleListAppPasswords))
-	s.handle("POST /api/app-passwords", s.requireEveryday(s.handleCreateAppPassword))
-	s.handle("DELETE /api/app-passwords/{id}", s.requireEveryday(s.handleDeleteAppPassword))
-	s.handle("PATCH /api/app-passwords/{id}", s.requireEveryday(s.handleSetAppPasswordScope))
-
-	// MCP for AI agents: bearer MCP tokens only, personal calendars only, no delete. The skill
-	// that teaches agents the tools is public: it holds no user or instance data.
-	s.handle("/mcp", s.newMCPHandler())
-	s.handle("GET /agent/skills/kycalendar/SKILL.md", http.HandlerFunc(s.handleAgentSkill))
-
 	// Group calendars: administrators create and delete them; administrators and managers
 	// change grants. None of these routes reads or writes events.
 	s.handle("GET /api/admin/calendars", s.singleTenantOnly(s.requireAdmin(s.handleListGroupCalendars)))
@@ -489,11 +475,6 @@ func (s *Server) routes() {
 	// Sealed sync API (EE13): raw skeletons, KCP2 parts, chains, wraps, inbox and outbox.
 	s.registerE2EERoutes(s.handle)
 
-	// CalDAV for native clients; app-password Basic auth, never the session cookie.
-	dav := s.withDAVAuth(http.HandlerFunc(s.handleDAV))
-	s.handle("/dav/", dav)
-	s.handle("/.well-known/caldav", dav)
-
 	// An unknown API path is a JSON 404, never the web app's HTML with 200.
 	s.handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		s.writeError(w, http.StatusNotFound, "not found")
@@ -578,6 +559,20 @@ func (s *Server) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s *Server) requireEveryday(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, sess := s.authenticate(w, r)
+		if user == nil {
+			return
+		}
+		if user.Role == "admin" {
+			s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
+			return
+		}
+		h(w, withSessionUser(r, user, sess))
+	}
+}
+
 // securityHeaders are on every answer, the deadline's 503 included.
 func (s *Server) securityHeaders(h http.Header) {
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -596,9 +591,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.securityHeaders(w.Header())
 
 	origin := r.Header.Get("Origin")
-	// /mcp is for agents, never browsers: no CORS grant, and its preflight reaches withMCPAuth.
-	mcpPath := r.URL.Path == "/mcp"
-	if origin != "" && sameOrigin(origin, s.config.Server.AppURL) && !mcpPath {
+	if origin != "" && sameOrigin(origin, s.config.Server.AppURL) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Vary", "Origin")
@@ -606,14 +599,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token, X-KySignOn-Signature, X-Ky-Device-Proof, If-Match, If-None-Match")
 
-	// Bare-host CalDAV discovery: 308 keeps the method, as the fork's own well-known hop does.
-	// Off in hosted mode, where CalDAV is not mounted (EE1).
-	if !s.hosted() && r.URL.Path == "/" && (r.Method == "PROPFIND" || r.Method == "REPORT" || r.Method == http.MethodOptions) {
-		http.Redirect(w, r, "/.well-known/caldav", http.StatusPermanentRedirect)
-		return
-	}
-
-	if r.Method == http.MethodOptions && !isDAVPath(r.URL.Path) && !mcpPath {
+	if r.Method == http.MethodOptions {
 		if origin != "" && !sameOrigin(origin, s.config.Server.AppURL) {
 			http.Error(w, "Origin not allowed", http.StatusForbidden)
 			return
@@ -635,9 +621,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Body != nil {
 		limit := int64(1 << 20)
-		if isDAVPath(r.URL.Path) {
-			limit = calendar.MaxObjectSize + 1<<16 // the fork answers max-resource-size itself
-		} else if strings.HasPrefix(r.URL.Path, "/api/e2ee/v1/") {
+		if strings.HasPrefix(r.URL.Path, "/api/e2ee/v1/") {
 			limit = e2eeMaxBody
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
