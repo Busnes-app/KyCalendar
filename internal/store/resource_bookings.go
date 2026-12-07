@@ -249,7 +249,7 @@ func (c *calendarStore) settleResources(ctx context.Context, tx *sql.Tx, o *Cale
 			changes = append(changes, change{r, d})
 		}
 	}
-	if resource.SetAnswers(cal, answers, defs) {
+	if len(o.Sealed) == 0 && !o.SkeletonOnly && resource.SetAnswers(cal, answers, defs) {
 		var buf bytes.Buffer
 		if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
 			return nil, calendar.ErrInvalidData
@@ -519,9 +519,14 @@ func (s *resourceStore) Decide(ctx context.Context, id, approverID string, accep
 		return err
 	}
 	c := s.store.calendars
-	var data []byte
-	if err := tx.QueryRowContext(ctx, c.q(`SELECT data FROM calendar_objects WHERE calendar_id = ? AND name = ?`), b.CalendarID, b.ObjectName).Scan(&data); err != nil {
+	var data, sealed []byte
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT data, sealed FROM calendar_objects WHERE calendar_id = ? AND name = ?`), b.CalendarID, b.ObjectName).Scan(&data, &sealed); err != nil {
 		return err
+	}
+	if len(sealed) > 0 {
+		// Sealed events are never rewritten server-side; commit the booking decision without
+		// touching calendar_objects or logging a phantom sync change.
+		return tx.Commit()
 	}
 	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
 	if err != nil {
@@ -551,9 +556,15 @@ func (s *resourceStore) Decide(ctx context.Context, id, approverID string, accep
 		return err
 	}
 	raw := buf.Bytes()
-	if _, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_objects SET data = ?, etag = ?, modified_at = ? WHERE calendar_id = ? AND name = ? AND sealed IS NULL`),
-		raw, objectETag(raw, nil), time.Now().UTC(), b.CalendarID, b.ObjectName); err != nil {
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_objects SET data = ?, etag = ?, modified_at = ? WHERE calendar_id = ? AND name = ? AND sealed IS NULL`),
+		raw, objectETag(raw, nil), time.Now().UTC(), b.CalendarID, b.ObjectName)
+	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrNotFound
 	}
 	return tx.Commit()
 }
