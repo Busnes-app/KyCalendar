@@ -474,15 +474,23 @@ func TestV2LifecycleSASDeviceAdd(t *testing.T) {
 	if _, _, err := AcceptDeviceAdd(tOrg, "alice", "alice@example.com", "a2", "android", d2XWing, d2Sign, l2, rev1, wrongSAS, addRes.TransferSealed, bc2); !errors.Is(err, ErrTrust) {
 		t.Fatalf("AcceptDeviceAdd wrong SAS: got %v, want ErrTrust", err)
 	}
-	otherDev, otherRes, _ := EnrollVerified(VerifiedEnrollIn{
+	_, otherRes, _ := EnrollVerified(VerifiedEnrollIn{
 		Org: tOrg, Account: "other", Email: "other@example.com",
 		DeviceID: "o1", ClientKind: "bridge", DeviceSlotID: "so1", RecoverySlotID: "sorec",
 		PersonalCalendarID: "co1", DefaultTaskListID: "co2",
 	})
-	_ = otherDev
 	otherBC := VerifyBundles(tOrg, "other", []Record{otherRes.Bundle})
-	if _, _, err := AcceptDeviceAdd(tOrg, "alice", "alice@example.com", "a2", "android", d2XWing, d2Sign, l2, rev1, sas2, addRes.TransferSealed, otherBC); !errors.Is(err, ErrWrap) {
-		t.Fatalf("AcceptDeviceAdd mismatched bundle head: got %v, want ErrWrap", err)
+	if _, _, err := AcceptDeviceAdd(tOrg, "alice", "alice@example.com", "a2", "android", d2XWing, d2Sign, l2, rev1, sas2, addRes.TransferSealed, otherBC); !errors.Is(err, ErrLifecycle) {
+		t.Fatalf("AcceptDeviceAdd wrong-account bundle: got %v, want ErrLifecycle", err)
+	}
+	_, altAliceRes, _ := EnrollVerified(VerifiedEnrollIn{
+		Org: tOrg, Account: "alice", Email: "alice@example.com",
+		DeviceID: "a9", ClientKind: "bridge", DeviceSlotID: "sa9", RecoverySlotID: "sarec",
+		PersonalCalendarID: "ca1", DefaultTaskListID: "ca2",
+	})
+	altAliceBC := VerifyBundles(tOrg, "alice", []Record{altAliceRes.Bundle})
+	if _, _, err := AcceptDeviceAdd(tOrg, "alice", "alice@example.com", "a2", "android", d2XWing, d2Sign, l2, rev1, sas2, addRes.TransferSealed, altAliceBC); !errors.Is(err, ErrWrap) {
+		t.Fatalf("AcceptDeviceAdd mismatched bundle keys: got %v, want ErrWrap", err)
 	}
 	dev2, transferredPins, err := AcceptDeviceAdd(tOrg, "alice", "alice@example.com", "a2", "android", d2XWing, d2Sign, l2, rev1, sas2, addRes.TransferSealed, bc2)
 	if err != nil {
@@ -711,6 +719,13 @@ func TestV2LifecycleRevokeDeviceAndPinStanding(t *testing.T) {
 	if idRec2Ref[pin2ByID.Hash()] == nil {
 		t.Fatal("VerifyPinChain accepted identity-signed record #2")
 	}
+	// Wrong-account DeviceChain is refused in VerifyPinChain even if device ID collides.
+	wrongDC := &DeviceChain{Account: "mallory", Known: dc3.Known, Endings: Endings{}}
+	if _, wrongDCRef := VerifyPinChain(tOrg, "alice", &Account{Bundles: bc3, Devices: wrongDC}, []Record{res1.PinsRecord}, func(r Record) (*PinPayload, error) {
+		return OpenPins(r, dev1.AccountKey, 1, sealedMap[r.Hash()])
+	}, newMemPinChains()); wrongDCRef[res1.PinsRecord.Hash()] == nil {
+		t.Fatal("VerifyPinChain accepted wrong-account DeviceChain")
+	}
 
 	// Previous-key row signed by a later-revoked device still opens older version (P2 L1584-1586).
 	pkByA2Bytes, _ := SealPreviousAccountV2(tOrg, "alice", 1, 2, revRes.UpdatedDevice.AccountKey.PublicKey(), dev1.AccountKey)
@@ -927,10 +942,22 @@ func TestV2LifecycleCompromiseRecoveryAndPending(t *testing.T) {
 	if !ChainDueV2(ChainDueIn{Chain: calOnlyG, Dir: dir, GroupChains: map[string]*KeyChain{"g1": gChain1}, SelfAccount: "bob"}) {
 		t.Fatal("group-only calendar not reported due when its granted group g1 is due")
 	}
-	// RecoveryPending reports BOTH g1 and cal-g pending.
-	pg, pc := RecoveryPending("alice", 2, bcA2, map[string]*KeyChain{"g1": gChain1}, map[string]*KeyChain{"cal-g": calChain1})
-	if !slices.Equal(pg, []string{"g1"}) || !slices.Equal(pc, []string{"cal-g"}) {
+	// RecoveryPending reports BOTH g1 and cal-g pending, and also reports a group-only calendar pending.
+	pg, pc := RecoveryPending("alice", 2, bcA2, map[string]*KeyChain{"g1": gChain1}, map[string]*KeyChain{"cal-g": calChain1, "cal-only-g": calOnlyG})
+	if !slices.Equal(pg, []string{"g1"}) || !slices.Equal(pc, []string{"cal-g", "cal-only-g"}) {
 		t.Fatalf("RecoveryPending before rotation: groups=%v cals=%v", pg, pc)
+	}
+	// A share of pre-recovery v1 that merely updates alice's bundle hash to bhA2 NEVER clears RecoveryPending!
+	g1PrevShare, _ := EncodeHashes(g1h)
+	holdersG1Share := mustList(bindB(s2b("account"), s2b("alice"), bhA2[:], s2b("no")), bindB(s2b("account"), s2b("bob"), bhB[:], s2b("no")))
+	gShareV1, _ := NewRecord(TypeChain, tOrg, s2b("group"), s2b("g1"), encInt(2), encInt(1), g1PrevShare, s2b("share"), gk1.PublicKey(), holdersG1Share, emptyList, nil, rHead[:])
+	gShareV1, _ = bobDev.signDevice(gShareV1)
+	gChain1Shared := VerifyKeyChain(tOrg, KeyChainIn{Scope: "group", ID: "g1", Dir: dir, Authority: roster}, []Record{gRec1, gShareV1})
+	if len(gChain1Shared.Refused) != 0 {
+		t.Fatalf("g1 v1 share refused: %v", gChain1Shared.Refused)
+	}
+	if pgS, _ := RecoveryPending("alice", 2, bcA2, map[string]*KeyChain{"g1": gChain1Shared}, nil); !slices.Equal(pgS, []string{"g1"}) {
+		t.Fatalf("share of pre-recovery v1 cleared RecoveryPending: %v", pgS)
 	}
 
 	// Bob pins alice's identity from res1.Bundle (pre-recovery!) and rotates g1 using PlanRotationTargets:

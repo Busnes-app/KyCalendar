@@ -478,7 +478,7 @@ func pinRecordMode(g *graph, n *cnode, ps [][32]byte, chainID []byte, account st
 	}
 	switch ref.Kind {
 	case SignerDevice:
-		if acct.Devices == nil {
+		if acct.Devices == nil || acct.Devices.Account != account {
 			return PinRefused, ErrSigner
 		}
 		key, ok := acct.Devices.DeviceKey(ref.Version)
@@ -501,7 +501,7 @@ func pinRecordMode(g *graph, n *cnode, ps [][32]byte, chainID []byte, account st
 		return PinFull, nil
 	case SignerIdentity:
 		// Only the first pin store record at enrollment (Signed records `pins`).
-		if len(ps) != 0 || acct.Bundles == nil {
+		if len(ps) != 0 || len(n.parents) != 0 || acct.Bundles == nil || !bundleBelongsTo(acct.Bundles, account) {
 			return PinRefused, ErrSigner
 		}
 		for _, e := range acct.Bundles.Identities {
@@ -1030,7 +1030,7 @@ func AcceptDeviceAdd(org, account, email, deviceID, clientKind string, devXWing 
 		return nil, nil, ErrTrust
 	}
 	bHead, ok := bundles.Head()
-	if !ok {
+	if !ok || bHead.Scope != org || string(bHead.Field("account ID")) != account {
 		return nil, nil, ErrLifecycle
 	}
 	plain, err := xwing.Open(devXWing.priv, s2b(infoV2LinkTransfer), linkTransferAAD(org, account, sas, peer.DeviceID, deviceID), transferSealed)
@@ -1306,7 +1306,7 @@ func RevokeDevice(in RevokeDeviceIn) (*RevokeDeviceResult, error) {
 // revoke the server never committed, and raises an alert when any excluded slot is still
 // served.
 func WrapNewAccountKeyToAllowed(org, account string, dev *VerifiedDevice, bundles *BundleChain, slots *SlotChain, stored []Slot, excludeSlots map[string]bool, acctVer uint64, acctKey *KeyPair) (wraps []SlotAccountWrap, alerts []TrafficAlert, err error) {
-	if !dev.valid() || bundles == nil || slots == nil || acctKey == nil || acctVer == 0 {
+	if !dev.valid() || dev.Org != org || dev.Account != account || bundles == nil || slots == nil || acctKey == nil || acctVer == 0 {
 		return nil, nil, ErrLifecycle
 	}
 	allowed, err := slots.WrapSlots(bundles, fmt.Sprint(dev.IdentityVer), dev.IdentitySign.Public().Bytes(), stored)
@@ -1493,16 +1493,41 @@ func CompromiseRecovery(in CompromiseRecoveryIn) (*CompromiseRecoveryResult, err
 // RecoveryPending reports which groups and calendars have not yet rotated to a version that
 // reaches account's replacement account key version targetAcctVer (directly, or through a
 // granted group's new version, EE18). Recovery stays pending while either slice is non-empty.
+// A share of a pre-recovery version (any accepted record of that version naming an account key
+// older than targetAcctVer, or a handover) never clears pending.
 func RecoveryPending(account string, targetAcctVer uint64, bundles *BundleChain, groups map[string]*KeyChain, calendars map[string]*KeyChain) (pendingGroups, pendingCalendars []string) {
+	versionClean := func(kc *KeyChain, ver uint64) bool {
+		if kc.Untrusted[ver] {
+			return false
+		}
+		for _, r := range kc.Accepted {
+			if r.FieldInt("version") != ver {
+				continue
+			}
+			if string(r.Field("reason")) == "handover" {
+				return false
+			}
+			for _, h := range holderEntries(r) {
+				if h.kind == "account" && h.id == account && !h.pending {
+					if len(h.head) != 32 {
+						return false
+					}
+					b, ok := bundles.Accepted[[32]byte(h.head)]
+					if !ok || b.FieldInt("account key version") < targetAcctVer {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
 	groupReached := func(g *KeyChain) bool {
-		if g == nil || len(g.Heads) != 1 || g.Due {
+		if g == nil || len(g.Heads) != 1 || g.Due || bundles == nil {
 			return false
 		}
 		rec := g.Accepted[g.Heads[0]]
-		if g.Untrusted[rec.FieldInt("version")] {
-			return false
-		}
-		return recordReachesAccount(rec, account, targetAcctVer, bundles)
+		ver := rec.FieldInt("version")
+		return versionClean(g, ver) && recordReachesAccount(rec, account, targetAcctVer, bundles)
 	}
 	for id, g := range groups {
 		if !groupReached(g) {
@@ -1510,12 +1535,13 @@ func RecoveryPending(account string, targetAcctVer uint64, bundles *BundleChain,
 		}
 	}
 	for id, cal := range calendars {
-		if cal == nil || len(cal.Heads) != 1 || cal.Due {
+		if cal == nil || len(cal.Heads) != 1 || cal.Due || bundles == nil {
 			pendingCalendars = append(pendingCalendars, id)
 			continue
 		}
 		rec := cal.Accepted[cal.Heads[0]]
-		if cal.Untrusted[rec.FieldInt("version")] {
+		ver := rec.FieldInt("version")
+		if !versionClean(cal, ver) {
 			pendingCalendars = append(pendingCalendars, id)
 			continue
 		}
@@ -1531,7 +1557,7 @@ func RecoveryPending(account string, targetAcctVer uint64, bundles *BundleChain,
 				}
 				gh := [32]byte(h.head)
 				gRec, ok := g.Accepted[gh]
-				if ok && !g.Untrusted[gRec.FieldInt("version")] && recordReachesAccount(gRec, account, targetAcctVer, bundles) {
+				if ok && versionClean(g, gRec.FieldInt("version")) && recordReachesAccount(gRec, account, targetAcctVer, bundles) {
 					reached = true
 					break
 				}
