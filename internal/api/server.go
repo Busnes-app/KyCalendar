@@ -86,15 +86,15 @@ type Server struct {
 	directoryReplay syncauth.Forgetter
 	// e2eeReplay guards X-Ky-Device-Proof nonces inside the DPoP window (EE13).
 	e2eeReplay syncauth.Replay
-	orgs            orgPoll // the single-flight /api/suite/orgs poll (org_mirror.go)
-	scim            *scim.Server
-	recovery        recoveryClient
-	mux             *http.ServeMux
-	patterns        []string // every registered route, for the authorization matrix
-	attemptsMu      sync.Mutex
-	attempts        map[string]attemptWindow
-	accounts        map[string]attemptWindow // per-account windows, apart from the evictable per-IP map
-	davFails        davFailures
+	orgs       orgPoll // the single-flight /api/suite/orgs poll (org_mirror.go)
+	scim       *scim.Server
+	recovery   recoveryClient
+	mux        *http.ServeMux
+	patterns   []string // every registered route, for the authorization matrix
+	attemptsMu sync.Mutex
+	attempts   map[string]attemptWindow
+	accounts   map[string]attemptWindow // per-account windows, apart from the evictable per-IP map
+	davFails   davFailures
 	// shared holds the rate windows, CAPTCHA salts and KyPost event IDs on PostgreSQL, so
 	// every replica counts against one limit; nil on SQLite, which keeps them in memory.
 	shared       store.CoordinationStore
