@@ -19,7 +19,8 @@ calls either until build step CE2.
   graph), `v2chains.go` (bundle and device chains), `v2authz.go` (authorization engine, org
   root), `v2roster.go`, `v2grant.go`, `v2keychain.go` (key-version chains), `v2wraps.go` (signed
   wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, envelopes, comments),
-  `v2trust.go` (P2 launch trust: safety numbers, the device-link SAS, build-pinned KyPost keys).
+  `v2trust.go` (P2 launch trust: safety numbers, the device-link SAS, build-pinned KyPost keys),
+  `v2slots.go` (P2 slot descriptor chains and the slots a new account key version may reach).
   - Every route that can end is written by its `route` function and nowhere else: an ending
     keyed on a hand-built string silently never matches. Routes and composite keys are
     `rtuple` encodings read back with `fields`; never join with a separator or match by prefix.
@@ -76,5 +77,5 @@ calls either until build step CE2.
 ## Verification
 `go test ./internal/contentkey` (stored v1 and v2 vectors, shared-helper framing, same-key
 cross-ID binding tests, and the v2 record, bundle, device, org-root, roster, grant, key-chain,
-wrap and launch-trust tests), and the repository's
+wrap, launch-trust and slot-chain tests), and the repository's
 `make ci`.
