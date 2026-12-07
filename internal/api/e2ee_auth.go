@@ -228,6 +228,44 @@ func (s *Server) activeDeviceKey(ctx context.Context, org store.OrgID, userID, d
 	return pub, err == nil, nil
 }
 
+// activeDevices returns the set of currently active (non-revoked, non-forked) device IDs on
+// userID's verified device chain, excluding any device already recorded in revoked_devices.
+func (s *Server) activeDevices(ctx context.Context, org store.OrgID, userID string) (map[string]bool, error) {
+	bundles, err := s.loadChainRecords(ctx, org, "bundle", userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	devs, err := s.loadChainRecords(ctx, org, "device", userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(bundles) == 0 || len(devs) == 0 {
+		return nil, nil
+	}
+	bc := contentkey.VerifyBundles(string(org), userID, bundles)
+	dc := contentkey.VerifyDeviceChain(string(org), userID, bc.Identities, devs)
+	if dc == nil || len(dc.Heads) != 1 || len(dc.Devices) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]bool, len(dc.Devices))
+	for id := range dc.Devices {
+		rev, err := s.store.E2EE().IsDeviceRevoked(ctx, org, userID, id)
+		if err != nil {
+			return nil, err
+		}
+		if !rev {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
 // isEnrolledAccount reports whether userID already has a bundle or device record in org.
 func (s *Server) isEnrolledAccount(ctx context.Context, org store.OrgID, userID string) (bool, error) {
 	b, err := s.store.E2EE().ListChainRecords(ctx, org, "bundle", userID, 0, 1)

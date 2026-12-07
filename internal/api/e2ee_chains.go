@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -319,6 +320,18 @@ type e2eeIdentityResetRequest struct {
 func (s *Server) handleE2EEIdentityReset(w http.ResponseWriter, r *http.Request) {
 	caller := sessionUser(r.Context())
 	org := store.OrgOf(caller)
+	// P2 L1500-1510 / EE18: while the account still has an active verified device, an identity
+	// reset requires a verified device proof (403 verified_device_required). The proof-less
+	// reset path is only for device-less recovery when no active verified device remains.
+	active, err := s.activeDevices(r.Context(), org, caller.ID)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
+	if len(active) > 0 && e2eeDeviceID(r.Context()) == "" {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required while an active device exists", "code": "verified_device_required"})
+		return
+	}
 	var body e2eeIdentityResetRequest
 	if !decodeE2EEJSON(w, r, &body) {
 		return
@@ -347,6 +360,36 @@ func (s *Server) handleE2EEIdentityReset(w http.ResponseWriter, r *http.Request)
 	}); err != nil {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Reset bundle signature invalid", "code": "bad_signature"})
 		return
+	}
+	// Bind RevokedIDs strictly to device IDs actually revoked by the signed DeviceRecords in this
+	// reset batch so an arbitrary unauthenticated ID list can never mark live devices revoked.
+	revokedByRecords := map[string]bool{}
+	for _, rawDev := range body.DeviceRecords {
+		drec, derr := contentkey.DecodeRecord(rawDev)
+		if derr != nil || drec.Type != contentkey.TypeDevice || drec.Scope != string(org) || string(drec.Field("account ID")) != caller.ID {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid device record in reset", "code": "invalid_parts"})
+			return
+		}
+		if verr := drec.Verify(func(ref contentkey.SignerRef) (*hybridsig.PublicKey, error) {
+			if ref.Kind == contentkey.SignerIdentity && ref.ID == caller.ID && ref.Version == idVer {
+				return newIDPub, nil
+			}
+			return nil, contentkey.ErrSignature
+		}); verr != nil {
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device record signature invalid in reset", "code": "bad_signature"})
+			return
+		}
+		if string(drec.Field("action")) == "revoke" {
+			if did := string(drec.Field("device ID")); did != "" {
+				revokedByRecords[did] = true
+			}
+		}
+	}
+	for _, rid := range body.RevokedIDs {
+		if rid == "" || !revokedByRecords[rid] {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "revoked_ids must match signed revoke records in device_records", "code": "invalid_parts"})
+			return
+		}
 	}
 	req := store.IdentityResetRequest{
 		BundleRecord:  body.BundleRecord,
@@ -437,6 +480,34 @@ func (s *Server) handleE2EEUpsertSlot(w http.ResponseWriter, r *http.Request) {
 		AccountWrap:       body.AccountWrap,
 		AccountKeyVersion: body.AccountKeyVersion,
 		AccountWrapRecord: body.AccountWrapRecord,
+	}
+	devID := e2eeDeviceID(r.Context())
+	if devID == "" {
+		// Once enrolled, an unverified session may ONLY insert a brand-new passkey slot (EE2,
+		// EE18); updating any existing slot or writing recovery/device slots requires a verified
+		// device proof.
+		bundles, berr := s.store.E2EE().ListChainRecords(r.Context(), org, "bundle", caller.ID, 0, 1)
+		if berr != nil {
+			s.writeUnavailable(w, berr)
+			return
+		}
+		if len(bundles) > 0 {
+			if body.Kind != "passkey" {
+				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required for non-passkey slot", "code": "verified_device_required"})
+				return
+			}
+			err := s.store.E2EE().CreateAccountKeySlot(r.Context(), org, slot)
+			if err != nil {
+				if errors.Is(err, store.ErrAlreadyExists) {
+					s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Slot already exists; verified device proof required to update", "code": "slot_exists"})
+					return
+				}
+				s.writeE2EEStoreError(w, err)
+				return
+			}
+			s.writeJSON(w, http.StatusOK, map[string]any{"slot_id": slotID, "kind": body.Kind})
+			return
+		}
 	}
 	if err := s.store.E2EE().UpsertAccountKeySlot(r.Context(), org, slot); err != nil {
 		s.writeE2EEStoreError(w, err)

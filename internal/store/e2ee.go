@@ -202,6 +202,7 @@ type E2EEStore interface {
 	IsDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) (bool, error)
 
 	ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error)
+	CreateAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error
 	UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error
 	ListAccountPreviousKeys(ctx context.Context, org OrgID, userID string) ([]E2EEPreviousKey, error)
 	PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2EEPreviousKey) error
@@ -1310,6 +1311,34 @@ FROM key_slots WHERE user_id = ? ORDER BY created_at, slot_id`), userID)
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func (e *e2eeStore) CreateAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error {
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.checkUserOrg(ctx, tx, org, slot.UserID); err != nil {
+		return err
+	}
+	if slot.Kind == "passphrase" || slot.Kind == "password" || slot.Kind == "apppass" || slot.Kind == "mcp" || slot.Kind == "session" || slot.Kind == "transition" {
+		if e.store.requireSealed.Load() {
+			return ErrPlaintextRefused
+		}
+	}
+	if slot.CreatedAt.IsZero() {
+		slot.CreatedAt = time.Now().UTC()
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO key_slots (user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		slot.UserID, slot.SlotID, slot.Kind, slot.Wrapped, slot.Params, slot.CreatedAt, utcPtr(slot.LastUsedAt), slot.PublicKey, slot.AccountWrap, slot.AccountKeyVersion, slot.AccountWrapRecord); err != nil {
+		if isUniqueViolation(err) {
+			return ErrAlreadyExists
+		}
+		return err
+	}
+	return tx.Commit()
 }
 
 func (e *e2eeStore) UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error {

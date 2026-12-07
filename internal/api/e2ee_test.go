@@ -1004,6 +1004,119 @@ func TestE2EEOrgRootAdminSignedRefusedWhilePersonalGroupGrantExists(t *testing.T
 	}
 }
 
+// TestE2EEIdentityResetRefusedForUnverifiedSessionWhileDeviceActive verifies P2 L1500-1510 / EE18:
+// while the account has an active verified device, an unverified web session cannot commit an
+// identity reset or mark active devices revoked, and any revoked_ids in a reset must match signed
+// revoke records in device_records.
+func TestE2EEIdentityResetRefusedForUnverifiedSessionWhileDeviceActive(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+
+	u := &store.User{ID: "usr_rst", Username: "rstuser", Email: "rst@example.com", Role: "user", Status: "active"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	acct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, u), "dev-rst-1")
+	org := string(acct.sess.org)
+
+	newIK := e2eeHybridKey(t)
+	_, resetBundle := e2eeSignRec(t, contentkey.TypeBundle, org,
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "2"}, newIK,
+		[]byte(u.ID), []byte(u.Email), []byte("2"), e2eeBindList(acct.bndHash),
+		[]byte("2"), newIK.Public().Bytes(),
+		[]byte("2"), e2eeKemPub(t, 50),
+		[]byte("2"), e2eeKemPub(t, 51),
+		nil, nil, e2eeEmptyList(t))
+
+	// Unverified session (no X-Ky-Device-Proof) attempting reset while dev-rst-1 is active -> 403 verified_device_required.
+	w := e2eeReq(t, srv, acct.sess, "POST", "/api/e2ee/v1/accounts/me/reset", map[string]any{
+		"bundle_record": resetBundle,
+		"revoked_ids":   []string{acct.devID},
+	}, nil)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "verified_device_required") {
+		t.Fatalf("unverified reset while active device exists: got %d %s, want 403 verified_device_required", w.Code, w.Body.String())
+	}
+
+	// Enrolled device's next proof-bearing request must still succeed (not revoked!).
+	w = e2eeReq(t, srv, acct.sess, "GET", "/api/e2ee/v1/calendars", nil, acct.proofHeaders(t, "GET", "/api/e2ee/v1/calendars"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("enrolled device after refused reset: got %d %s, want 200", w.Code, w.Body.String())
+	}
+
+	// Even WITH a verified device proof, revoked_ids not backed by a signed revoke record in device_records is refused (400).
+	w = e2eeReq(t, srv, acct.sess, "POST", "/api/e2ee/v1/accounts/me/reset", map[string]any{
+		"bundle_record": resetBundle,
+		"revoked_ids":   []string{"dev-unbacked"},
+	}, acct.proofHeaders(t, "POST", "/api/e2ee/v1/accounts/me/reset"))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_parts") {
+		t.Fatalf("reset with unbacked revoked_ids: got %d %s, want 400 invalid_parts", w.Code, w.Body.String())
+	}
+}
+
+// TestE2EESlotOverwriteRequiresVerifiedDevice verifies EE2/EE18: once enrolled, an unverified
+// session cannot overwrite an existing slot (409) or write recovery/device slots (403), while
+// inserting a brand-new passkey slot still succeeds (200).
+func TestE2EESlotOverwriteRequiresVerifiedDevice(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+
+	u := &store.User{ID: "usr_slotov", Username: "slotov", Email: "slotov@example.com", Role: "user", Status: "active"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	acct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, u), "dev-slot-1")
+	devSlotID := "slot-" + acct.devID
+	origWrap := []byte("original-device-slot-wrap-bytes")
+
+	// Seed the existing device slot using verified device proof.
+	w := e2eeReq(t, srv, acct.sess, "PUT", "/api/e2ee/v1/accounts/me/slots/"+devSlotID, map[string]any{
+		"kind": "device", "wrapped": origWrap, "public_key": e2eeKemPub(t, 52),
+	}, acct.proofHeaders(t, "PUT", "/api/e2ee/v1/accounts/me/slots/"+devSlotID))
+	if w.Code != http.StatusOK {
+		t.Fatalf("seed device slot: got %d %s", w.Code, w.Body.String())
+	}
+
+	// Unverified session trying to overwrite existing device slot with kind="device" -> 403 verified_device_required.
+	w = e2eeReq(t, srv, acct.sess, "PUT", "/api/e2ee/v1/accounts/me/slots/"+devSlotID, map[string]any{
+		"kind": "device", "wrapped": []byte("hijacked"),
+	}, nil)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "verified_device_required") {
+		t.Fatalf("unverified device slot overwrite: got %d %s, want 403 verified_device_required", w.Code, w.Body.String())
+	}
+
+	// Unverified session trying to overwrite existing device slot with kind="passkey" -> 409 slot_exists.
+	w = e2eeReq(t, srv, acct.sess, "PUT", "/api/e2ee/v1/accounts/me/slots/"+devSlotID, map[string]any{
+		"kind": "passkey", "wrapped": []byte("hijacked-pk"),
+	}, nil)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("unverified passkey overwrite of existing slot: got %d %s, want 409", w.Code, w.Body.String())
+	}
+
+	// Original wrapped bytes must be completely intact.
+	w = e2eeReq(t, srv, acct.sess, "GET", "/api/e2ee/v1/accounts/me/slots", nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET slots: got %d %s", w.Code, w.Body.String())
+	}
+	var slotsResp struct {
+		Slots []struct {
+			SlotID  string `json:"slot_id"`
+			Wrapped []byte `json:"wrapped"`
+		} `json:"slots"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &slotsResp)
+	if len(slotsResp.Slots) != 1 || slotsResp.Slots[0].SlotID != devSlotID || !bytes.Equal(slotsResp.Slots[0].Wrapped, origWrap) {
+		t.Fatalf("existing slot altered: %+v", slotsResp.Slots)
+	}
+
+	// Adding a brand-new passkey slot from the same unverified session still succeeds (200).
+	w = e2eeReq(t, srv, acct.sess, "PUT", "/api/e2ee/v1/accounts/me/slots/slot-brand-new-pk", map[string]any{
+		"kind": "passkey", "wrapped": []byte("new-passkey-wrap"), "public_key": e2eeKemPub(t, 53),
+	}, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("unverified insert of brand-new passkey slot: got %d %s, want 200", w.Code, w.Body.String())
+	}
+}
+
 // TestE2EECrossOrgAndCrossCellMatrixWithValidBodies verifies the P3 cross-org and cross-cell
 // matrix with valid bodies and valid device proofs on every /api/e2ee/v1/ route.
 func TestE2EECrossOrgAndCrossCellMatrixWithValidBodies(t *testing.T) {
