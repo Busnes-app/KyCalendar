@@ -1,7 +1,6 @@
 package main
 
 import (
-	"debug/elf"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -62,26 +61,26 @@ func checkBinaryOpensNoSlot(t *testing.T, buildArgs ...string) {
 	if out, err := exec.Command("go", args...).CombinedOutput(); err != nil {
 		t.Fatalf("build server (%v): %v\n%s", buildArgs, err, out)
 	}
-	f, err := elf.Open(bin)
+	out, err := exec.Command("go", "tool", "nm", bin).CombinedOutput()
 	if err != nil {
-		t.Fatalf("read server symbols: %v", err)
-	}
-	defer f.Close()
-	syms, err := f.Symbols()
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read server symbols: %v\n%s", err, out)
 	}
 	const ckPrefix = "github.com/Busnes-app/kycalendar/internal/contentkey."
 	const skPrefix = "github.com/Busnes-app/kycalendar/internal/skeleton."
-	for _, sym := range syms {
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		sym := fields[len(fields)-1]
 		for _, fn := range forbiddenContentKeySymbols {
-			if sym.Name == ckPrefix+fn {
-				t.Errorf("server binary links forbidden contentkey symbol %s", sym.Name)
+			if sym == ckPrefix+fn {
+				t.Errorf("server binary links forbidden contentkey symbol %s", sym)
 			}
 		}
 		for _, fn := range forbiddenSkeletonSymbols {
-			if sym.Name == skPrefix+fn {
-				t.Errorf("server binary links forbidden skeleton symbol %s", sym.Name)
+			if sym == skPrefix+fn {
+				t.Errorf("server binary links forbidden skeleton symbol %s", sym)
 			}
 		}
 	}

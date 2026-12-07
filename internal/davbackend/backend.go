@@ -287,6 +287,10 @@ func (b *Backend) UpdateCalendar(ctx context.Context, p string, u *caldav.Calend
 
 var errSealedContent = webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar object is end-to-end encrypted; use /api/e2ee/v1"))
 
+// refuseSealed intentionally fails the whole CalDAV collection read/sync with 403 when any row
+// holds KCP2 sealed parts (matching the pre-PR refuseLocked behavior and calexport.CalendarICS):
+// silently omitting sealed rows from PROPFIND/REPORT/sync-collection would tell CalDAV clients
+// those events were deleted, while returning their skeletons would serve truncated items.
 func refuseSealed(list []*store.CalendarObject) error {
 	for _, o := range list {
 		if len(o.Sealed) > 0 {
