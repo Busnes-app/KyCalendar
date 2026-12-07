@@ -755,17 +755,15 @@ func TestE2EEOrgAdminCutoffMetadataWithoutContentOrPersonalGraph(t *testing.T) {
 	}, 1); err != nil {
 		t.Fatal(err)
 	}
-	orgAdminUser := &store.User{ID: "usr_org_adm", Username: "orgadm", Email: "orgadm@a.example", Role: "user", Status: "active", OrgID: "org-a"}
+	orgAdminUser := &store.User{ID: "usr_org_adm", Username: "orgadm", Email: "orgadm@a.example", Role: "admin", Status: "active", OrgID: "org-a"}
 	aliceUser := &store.User{ID: "usr_alice", Username: "alice", Email: "alice@a.example", Role: "user", Status: "active", OrgID: "org-a"}
-	platAdmin := &store.User{ID: "usr_plat_adm", Username: "platadm", Email: "platadm@a.example", Role: "admin", Status: "active", OrgID: "org-a"}
-	for _, u := range []*store.User{orgAdminUser, aliceUser, platAdmin} {
+	for _, u := range []*store.User{orgAdminUser, aliceUser} {
 		if err := st.Users().CreateUser(ctx, u); err != nil {
 			t.Fatal(err)
 		}
 	}
 	admAcct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, orgAdminUser), "dev-adm-1")
 	aliceAcct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, aliceUser), "dev-alice-1")
-	platSess := makeE2EESession(t, st, cfg, platAdmin)
 
 	// Commit org-root genesis naming usr_org_adm as org admin.
 	_, rootBytes := e2eeSignRec(t, contentkey.TypeOrgRoot, "org-a",
@@ -853,16 +851,25 @@ func TestE2EEOrgAdminCutoffMetadataWithoutContentOrPersonalGraph(t *testing.T) {
 		}
 	}
 
-	// Personal calendar chains, calendar objects, and calendar changes are REFUSED to org admin!
+	// Personal calendar chains are 404 to org admin; calendar objects, changes, wraps and calendars are 403!
 	for _, p := range []string{
 		"/api/e2ee/v1/calendars/cal_alice_pers/chains/grant",
 		"/api/e2ee/v1/calendars/cal_alice_pers/chains/calendar",
-		"/api/e2ee/v1/calendars/cal_eng_shared/objects/pers.ics",
-		"/api/e2ee/v1/calendars/cal_eng_shared/changes",
 	} {
 		w = e2eeReq(t, srv, admAcct.sess, "GET", p, nil, nil)
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("org admin GET %s: got %d %s, want 404", p, w.Code, w.Body.String())
+		}
+	}
+	for _, p := range []string{
+		"/api/e2ee/v1/calendars/cal_eng_shared/objects/pers.ics",
+		"/api/e2ee/v1/calendars/cal_eng_shared/changes",
+		"/api/e2ee/v1/accounts/me/wraps",
+		"/api/e2ee/v1/calendars",
+	} {
+		w = e2eeReq(t, srv, admAcct.sess, "GET", p, nil, nil)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("org admin GET %s: got %d %s, want 403", p, w.Code, w.Body.String())
 		}
 	}
 	// Org admin cannot sign group key-version chain or calendar key-version chain without membership/grant (EE22).
@@ -876,12 +883,124 @@ func TestE2EEOrgAdminCutoffMetadataWithoutContentOrPersonalGraph(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("org admin POST calendar key chain: got %d %s, want 404", w.Code, w.Body.String())
 	}
-	// Platform role=admin gets 403 on wraps, objects, calendars.
-	for _, p := range []string{"/api/e2ee/v1/accounts/me/wraps", "/api/e2ee/v1/calendars"} {
-		w = e2eeReq(t, srv, platSess, "GET", p, nil, nil)
-		if w.Code != http.StatusForbidden {
-			t.Fatalf("admin role GET %s: got %d %s, want 403", p, w.Code, w.Body.String())
+}
+
+// TestE2EEOrgRootGenesisRequiresAdminInMultiTenant verifies EE22: in multi-tenant mode, a
+// non-admin member with a verified device cannot create org-root genesis naming themselves,
+// and an admin's genesis must name the acting admin.
+func TestE2EEOrgRootGenesisRequiresAdminInMultiTenant(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+	multiTenant(t, st)
+	if err := st.ApplyOrgs(ctx, "org-staff", []store.MirroredOrg{
+		{ID: "org-gen", Status: "active", Revision: 1, Enabled: true, Quotas: "{}"},
+	}, 1); err != nil {
+		t.Fatal(err)
+	}
+	member := &store.User{ID: "usr_gen_mem", Username: "genmem", Email: "mem@gen.example", Role: "user", Status: "active", OrgID: "org-gen"}
+	adminU := &store.User{ID: "usr_gen_adm", Username: "genadm", Email: "adm@gen.example", Role: "admin", Status: "active", OrgID: "org-gen"}
+	for _, u := range []*store.User{member, adminU} {
+		if err := st.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
 		}
+	}
+	memAcct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, member), "dev-gen-mem")
+	admAcct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, adminU), "dev-gen-adm")
+
+	// Non-admin member posts self-signed genesis -> must be 403, and admin-chains remains 403.
+	_, memGenesis := e2eeSignRec(t, contentkey.TypeOrgRoot, "org-gen",
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: member.ID, Version: memAcct.devID}, memAcct.devKey,
+		[]byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(member.ID), memAcct.bndHash,
+		e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
+	w := e2eeReq(t, srv, memAcct.sess, "POST", "/api/e2ee/v1/org/root",
+		map[string]any{"record": memGenesis}, memAcct.proofHeaders(t, "POST", "/api/e2ee/v1/org/root"))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin genesis in multi-tenant: got %d %s, want 403", w.Code, w.Body.String())
+	}
+	w = e2eeReq(t, srv, memAcct.sess, "GET", "/api/e2ee/v1/org/admin-chains", nil, nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin GET /org/admin-chains after rejected genesis: got %d %s, want 403", w.Code, w.Body.String())
+	}
+
+	// Admin posting genesis naming a different account -> 403.
+	_, wrongAdmGenesis := e2eeSignRec(t, contentkey.TypeOrgRoot, "org-gen",
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: adminU.ID, Version: admAcct.devID}, admAcct.devKey,
+		[]byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(member.ID), memAcct.bndHash,
+		e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
+	w = e2eeReq(t, srv, admAcct.sess, "POST", "/api/e2ee/v1/org/root",
+		map[string]any{"record": wrongAdmGenesis}, admAcct.proofHeaders(t, "POST", "/api/e2ee/v1/org/root"))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("admin genesis naming another account: got %d %s, want 403", w.Code, w.Body.String())
+	}
+
+	// Admin posting genesis naming themselves -> 201.
+	_, okGenesis := e2eeSignRec(t, contentkey.TypeOrgRoot, "org-gen",
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: adminU.ID, Version: admAcct.devID}, admAcct.devKey,
+		[]byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(adminU.ID), admAcct.bndHash,
+		e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
+	w = e2eeReq(t, srv, admAcct.sess, "POST", "/api/e2ee/v1/org/root",
+		map[string]any{"record": okGenesis}, admAcct.proofHeaders(t, "POST", "/api/e2ee/v1/org/root"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("admin genesis naming self: got %d %s, want 201", w.Code, w.Body.String())
+	}
+}
+
+// TestE2EEOrgRootAdminSignedRefusedWhilePersonalGroupGrantExists verifies EE22 / round 14 Opus N5:
+// an org-root genesis, policy or re-root switching to admin-signed is refused (409 with count only,
+// never the personal calendar ID) while any personal calendar is granted to a group, and succeeds
+// once the grant is removed.
+func TestE2EEOrgRootAdminSignedRefusedWhilePersonalGroupGrantExists(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+	multiTenant(t, st)
+	if err := st.ApplyOrgs(ctx, "org-staff", []store.MirroredOrg{
+		{ID: "org-pol", Status: "active", Revision: 1, Enabled: true, Quotas: "{}"},
+	}, 1); err != nil {
+		t.Fatal(err)
+	}
+	alice := &store.User{ID: "usr_pol_alice", Username: "polalice", Email: "alice@pol.example", Role: "user", Status: "active", OrgID: "org-pol"}
+	adminU := &store.User{ID: "usr_pol_adm", Username: "poladm", Email: "adm@pol.example", Role: "admin", Status: "active", OrgID: "org-pol"}
+	for _, u := range []*store.User{alice, adminU} {
+		if err := st.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aliceAcct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, alice), "dev-pol-alice")
+	admAcct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, adminU), "dev-pol-adm")
+
+	createSealedCalViaAPI(t, srv, aliceAcct, "cal_pol_pers")
+	if err := st.Groups().CreateGroup(ctx, &store.Group{ID: "grp_pol", DisplayName: "PolGroup", OrgID: "org-pol", Members: []string{alice.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a group grant on Alice's personal calendar directly (simulating a confirm-mode personal->group grant).
+	execSQL(t, cfg, `INSERT INTO calendar_grants (calendar_id, group_id, role, org_id) VALUES ('cal_pol_pers', 'grp_pol', 'reader', 'org-pol')`)
+
+	_, admSignedGenesis := e2eeSignRec(t, contentkey.TypeOrgRoot, "org-pol",
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: adminU.ID, Version: admAcct.devID}, admAcct.devKey,
+		[]byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(adminU.ID), admAcct.bndHash,
+		e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
+	w := e2eeReq(t, srv, admAcct.sess, "POST", "/api/e2ee/v1/org/root",
+		map[string]any{"record": admSignedGenesis}, admAcct.proofHeaders(t, "POST", "/api/e2ee/v1/org/root"))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "personal_group_grants_exist") {
+		t.Fatalf("admin-signed genesis with personal->group grant: got %d %s, want 409 personal_group_grants_exist", w.Code, w.Body.String())
+	}
+	var conflictBody struct {
+		Count int `json:"count"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &conflictBody)
+	if conflictBody.Count != 1 {
+		t.Fatalf("expected count=1, got %+v (%s)", conflictBody, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "cal_pol_pers") {
+		t.Fatalf("conflict response leaked personal calendar ID: %s", w.Body.String())
+	}
+
+	// Remove the personal->group grant; posting the same admin-signed genesis now succeeds (201).
+	execSQL(t, cfg, `DELETE FROM calendar_grants WHERE calendar_id = 'cal_pol_pers' AND group_id = 'grp_pol'`)
+	w = e2eeReq(t, srv, admAcct.sess, "POST", "/api/e2ee/v1/org/root",
+		map[string]any{"record": admSignedGenesis}, admAcct.proofHeaders(t, "POST", "/api/e2ee/v1/org/root"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("admin-signed genesis after removing personal->group grant: got %d %s, want 201", w.Code, w.Body.String())
 	}
 }
 

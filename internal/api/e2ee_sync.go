@@ -81,6 +81,17 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Chain sequence conflict", "code": "chain_conflict"})
 	case errors.Is(err, store.ErrCutoffStale):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Cutoff head is no longer current", "code": "cutoff_stale"})
+	case errors.Is(err, store.ErrPersonalGroupGrantsExist):
+		var pgErr *store.PersonalGroupGrantsError
+		count := 0
+		if errors.As(err, &pgErr) {
+			count = pgErr.Count
+		}
+		s.writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "Cannot switch to admin-signed while personal calendars have group grants",
+			"code":  "personal_group_grants_exist",
+			"count": count,
+		})
 	case errors.Is(err, store.ErrDeviceRevoked):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
 	case errors.Is(err, store.ErrPreconditionFailed), errors.Is(err, store.ErrAlreadyExists):

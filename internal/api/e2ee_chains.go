@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -593,11 +592,15 @@ func (s *Server) handleE2EEAppendOrgRoot(w http.ResponseWriter, r *http.Request)
 		s.writeUnavailable(w, err)
 		return
 	}
-	// If no org-root exists yet, check whether this is genesis (allowed for single-tenant admin
-	// or first org member establishing genesis in multi-tenant orgs, verified by clients via EE22).
+	// Before an org-root exists, only an administrator (Role == "admin") may create genesis
+	// naming themselves (EE22). Once org-root exists, only verified org-root admins may append.
 	existing, err := s.store.E2EE().ListChainRecords(r.Context(), org, "org-root", string(org), 0, 1)
 	if err != nil {
 		s.writeUnavailable(w, err)
+		return
+	}
+	if len(existing) == 0 && caller.Role != "admin" {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Administrator role required for org-root genesis", "code": "forbidden"})
 		return
 	}
 	if len(existing) > 0 && !isAdmin {
@@ -613,18 +616,13 @@ func (s *Server) handleE2EEAppendOrgRoot(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if len(existing) == 0 {
-		ten, terr := s.store.Tenancy(r.Context())
-		if terr != nil {
-			s.writeUnavailable(w, terr)
-			return
-		}
-		if !ten.Multi && !isAdmin {
-			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Administrator role required for org-root genesis", "code": "forbidden"})
-			return
-		}
 		rec, derr := contentkey.DecodeRecord(body.Record)
 		if derr != nil || rec.Type != contentkey.TypeOrgRoot || string(rec.Field("action")) != "genesis" {
 			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "First org-root record must be genesis", "code": "invalid_parts"})
+			return
+		}
+		if string(rec.Field("admin account ID")) != caller.ID {
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Org-root genesis must name the acting administrator", "code": "forbidden"})
 			return
 		}
 	}
@@ -884,11 +882,7 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 		allowed = isAdmin
 	}
 	if !allowed {
-		if errors.Is(err, store.ErrNotFound) {
-			s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
-		} else {
-			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient group authority", "code": "forbidden"})
-		}
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient group authority", "code": "forbidden"})
 		return
 	}
 	var body e2eeAppendChainRequest

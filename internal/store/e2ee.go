@@ -991,6 +991,21 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 	if err := e.checkCutoffsTx(ctx, tx, org, rec); err != nil {
 		return err
 	}
+	// EE22 (round 14 Opus N5, round 15 Neon M2): refuse an org-root genesis, policy or re-root
+	// moving to admin-signed while any personal calendar in the org is granted to a group.
+	// Checked atomically under orgLockKey(org); returns only the count, never the graph.
+	if req.ChainKind == "org-root" && rec.Type == contentkey.TypeOrgRoot {
+		action := string(rec.Field("action"))
+		if (action == "genesis" || action == "policy" || action == "re-root") && string(rec.Field("share policy")) == "admin-signed" {
+			var n int
+			if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(DISTINCT cg.calendar_id) FROM calendar_grants cg JOIN calendars c ON c.id = cg.calendar_id WHERE c.org_id = ? AND c.owner_kind = 'user'`), org).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return &PersonalGroupGrantsError{Count: n}
+			}
+		}
+	}
 	isAccountChain := req.ChainKind == "bundle" || req.ChainKind == "device" || req.ChainKind == "slot" || req.ChainKind == "pins"
 	// Bind every piggybacked key, wrap, slot, previous-key and pins update to req.ChainKind and
 	// req.ScopeID so one chain record can never modify another account's, calendar's or group's

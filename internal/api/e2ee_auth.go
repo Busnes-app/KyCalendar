@@ -271,11 +271,17 @@ func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.
 				seen[acct] = true
 				bRecs, err := s.loadChainRecords(ctx, org, "bundle", acct)
 				if err != nil {
-					continue
+					if errors.Is(err, store.ErrNotFound) {
+						continue
+					}
+					return false, err
 				}
 				dRecs, err := s.loadChainRecords(ctx, org, "device", acct)
 				if err != nil {
-					continue
+					if errors.Is(err, store.ErrNotFound) {
+						continue
+					}
+					return false, err
 				}
 				bc := contentkey.VerifyBundles(string(org), acct, bRecs)
 				dc := contentkey.VerifyDeviceChain(string(org), acct, bc.Identities, dRecs)
@@ -291,12 +297,9 @@ func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.
 		}
 		return false, nil
 	}
-	// Before an org-root exists, only single-tenant administrators hold admin status.
-	ten, err := s.store.Tenancy(ctx)
-	if err != nil {
-		return false, err
-	}
-	return !ten.Multi && caller.Role == "admin", nil
+	// Before an org-root exists, only administrators (Role == "admin") hold admin status in
+	// both single-tenant and multi-tenant modes (EE22).
+	return caller.Role == "admin", nil
 }
 
 // resolveE2EECalendarRole resolves caller's role on calendarID within org, verifying org match.
