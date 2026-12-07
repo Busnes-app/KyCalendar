@@ -1088,6 +1088,52 @@ func TestV2SharingMoveVsHandoverEditorRevokeAndForkResolve(t *testing.T) {
 		t.Fatal("former group G1 opened post-handover rotated v2")
 	}
 
+	// After the honest handover and G2's rotation, move C from G2 to G3 (grant G3, then revoke G2
+	// without emptying the grant set). Long-revoked former group G1 must NOT regain handover authority!
+	gk3, err := PlanGroupCreate(carol.dev, "G3", rosters["G3"], root, dir, pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gChains["G3"] = VerifyKeyChain(tOrg, KeyChainIn{Scope: "group", ID: "G3", Dir: dir, Authority: rosters["G3"]}, []Record{gk3.Record})
+	calChainAfterRot := VerifyKeyChain(tOrg, KeyChainIn{Scope: "calendar", ID: "C", Dir: dir, Authority: gc, Rosters: rosters}, []Record{c1.Record, ho.Record, c2.Record})
+	gr4, gr5, err := PlanMoveCalendarGroup(MoveCalendarGroupIn{
+		Dev: bob.dev, CalendarID: "C", Grants: gc, Root: root, Rosters: rosters, Dir: dir, Pins: pins,
+		OldGroupID: "G2", NewGroupID: "G3", NewRole: "editor", ConfirmedBootstrap: true,
+		RevokeCutoffs: []Cutoff{{ChainID: ChainID("calendar", "C"), Head: c2.Record.Hash(), Current: true}},
+	})
+	if err != nil {
+		t.Fatalf("move G2->G3: %v", err)
+	}
+	gcMoved := VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root, Rosters: rosters}, []Record{gr1, gr2, gr3, gr4, gr5})
+	if _, err := PlanCalendarHandover(CalendarHandoverIn{
+		Dev: alice.dev, CalendarID: "C", Chain: calChainAfterRot, Grants: gcMoved, Rosters: rosters, GroupChains: gChains, Dir: dir, Pins: pins,
+		HeldKeys: map[uint64]*CalendarKey{1: c1.CalendarKey, 2: c2.CalendarKey},
+	}); !errors.Is(err, ErrHandoverNotAllowed) {
+		t.Fatalf("former G1 handover after later G2->G3 move: got %v, want ErrHandoverNotAllowed", err)
+	}
+	// Even a hand-crafted handover record signed by Alice naming gr5 must be refused by VerifyKeyChain!
+	g3Head := gChains["G3"].Heads[0]
+	swG3, err := makeSeedWrap(alice.dev, "calendar", "C", 2, WrapTarget{Kind: "group", ID: "G3", KeyVersion: 1, PublicKey: gk3.GroupKey.PublicKey(), HeadHash: g3Head}, c2.CalendarKey.seed[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph2, _ := EncodeHashes(c2.Record.Hash())
+	hl2, _ := encodeHolderList([]holderEntry{{kind: "group", id: "G3", head: g3Head[:], pending: false}})
+	wl2, _ := encodeWrapList([]SignedWrap{swG3})
+	gr5Hash := gr5.Hash()
+	staleHo, err := NewRecord(TypeChain, tOrg, s2b("calendar"), s2b("C"), encInt(4), encInt(2), ph2,
+		s2b("handover"), c2.CalendarKey.PublicKey(), hl2, wl2, gr5Hash[:], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := staleHo.Sign(alice.dev.devRef(), alice.dev.DeviceSign); err != nil {
+		t.Fatal(err)
+	}
+	kcStaleHo := VerifyKeyChain(tOrg, KeyChainIn{Scope: "calendar", ID: "C", Dir: dir, Authority: gcMoved, Rosters: rosters}, []Record{c1.Record, ho.Record, c2.Record, staleHo})
+	if _, ok := kcStaleHo.Accepted[staleHo.Hash()]; ok {
+		t.Fatal("VerifyKeyChain accepted stale G1 handover after later G2->G3 move")
+	}
+
 	// Fork halt + resolve: server serves two successors of ho (c2 and c2b) -> writes halt until resolve!
 	c2b, err := PlanCalendarRotate(CalendarChainIn{Dev: bob.dev, CalendarID: "C", Chain: calChain, Grants: gc, Rosters: rosters, GroupChains: gChains, Dir: dir, Pins: pins})
 	if err != nil {
@@ -1345,5 +1391,70 @@ func TestV2SharingHandoverCutoffsSharedWithAndTamperedKey(t *testing.T) {
 	tampered.Versions = map[uint64][]byte{1: bytes.Repeat([]byte{0x42}, len(c1.CalendarKey.PublicKey()))}
 	if _, _, err := OpenCalendarKeyViaGroupV2(tOrg, "C", &tampered, map[uint64]*KeyPair{1: gk2.GroupKey}, dir, ho.Wraps[0].Record, ho.Wraps[0].Ciphertext); !errors.Is(err, ErrOpen) {
 		t.Fatalf("tampered public key: got %v, want ErrOpen", err)
+	}
+}
+
+func TestV2SharingForkedAuthorityMarksDue(t *testing.T) {
+	adm := newSharingActor(t, "admin", true)
+	alice := newSharingActor(t, "alice", false)
+	bob := newSharingActor(t, "bob", false)
+	carol := newSharingActor(t, "carol", false)
+	dir := buildDir(t, adm, alice, bob, carol)
+	pins := pinContacts(t, adm, alice, bob, carol)
+
+	gen, _ := PlanOrgRootGenesis(adm.dev, dir["admin"].Bundles, "confirm", 0, nil)
+	root := VerifyOrgRoot(tOrg, dir, nil, []Record{gen})
+
+	// Shared calendar C with Alice (manager) and Bob (manager).
+	gr1, err := PlanGrant(GrantIn{Dev: adm.dev, CalendarID: "C", Root: root, TargetKind: "account", TargetID: "alice", Role: "manager"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc1 := VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root}, []Record{gr1})
+	gr2, err := PlanGrant(GrantIn{Dev: alice.dev, CalendarID: "C", Grants: gc1, Root: root, TargetKind: "account", TargetID: "bob", Role: "manager"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc2 := VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root}, []Record{gr1, gr2})
+	c1, err := PlanCalendarCreate(CalendarChainIn{Dev: alice.dev, CalendarID: "C", Grants: gc2, Dir: dir, Pins: pins})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Fork the grant chain: Alice revokes Bob while Admin concurrently grants Carol off the same parent gr2.
+	grRevBob, err := PlanGrantRevoke(GrantRevokeIn{
+		Dev: alice.dev, CalendarID: "C", Grants: gc2, Root: root,
+		TargetKind: "account", TargetID: "bob",
+		Cutoffs: []Cutoff{{ChainID: ChainID("calendar", "C"), Head: c1.Record.Hash(), Current: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grSibling, err := PlanGrant(GrantIn{
+		Dev: alice.dev, CalendarID: "C", Grants: gc2, Root: root,
+		TargetKind: "account", TargetID: "carol", Role: "reader",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcForked := VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root}, []Record{gr1, gr2, grRevBob, grSibling})
+	if len(gcForked.Heads) != 2 {
+		t.Fatalf("expected 2 grant fork heads, got %d (refused=%v)", len(gcForked.Heads), gcForked.Refused)
+	}
+
+	kc := VerifyKeyChain(tOrg, KeyChainIn{Scope: "calendar", ID: "C", Dir: dir, Authority: gcForked}, []Record{c1.Record})
+	if !kc.Due {
+		t.Fatal("VerifyKeyChain did not mark calendar due when grant authority chain is forked")
+	}
+	if _, err := CanWriteCalendar(ChainDueIn{Chain: kc, Dir: dir, Pins: pins, SelfAccount: "alice", Authority: gcForked}); !errors.Is(err, ErrRotationRequired) {
+		t.Fatalf("CanWriteCalendar with forked grant chain: got %v, want ErrRotationRequired", err)
+	}
+	// Even if a caller passes a non-due KeyChain with a forked Authority, ChainDueV2 must return true.
+	kcClean := VerifyKeyChain(tOrg, KeyChainIn{Scope: "calendar", ID: "C", Dir: dir, Authority: gc2}, []Record{c1.Record})
+	if kcClean.Due {
+		t.Fatal("clean calendar chain unexpectedly marked due before fork")
+	}
+	if !ChainDueV2(ChainDueIn{Chain: kcClean, Dir: dir, Pins: pins, SelfAccount: "alice", Authority: gcForked}) {
+		t.Fatal("ChainDueV2 did not return true when Authority is forked")
 	}
 }

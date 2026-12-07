@@ -2118,6 +2118,14 @@ func ChainDueV2(in ChainDueIn) bool {
 	if in.Chain.Due {
 		return true
 	}
+	if in.Authority != nil {
+		if len(in.Authority.Heads) > 1 {
+			return true
+		}
+		if len(in.Authority.Heads) == 0 && (in.Chain.Scope != "calendar" || in.Owner == "") {
+			return true
+		}
+	}
 	head := in.Chain.Accepted[in.Chain.Heads[0]]
 	headVer := head.FieldInt("version")
 	if in.Chain.Untrusted[headVer] {

@@ -409,24 +409,31 @@ func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]b
 		return true
 	}
 	var auth map[string]string
-	hasAuth := false
-	if in.Authority != nil {
-		if st, ok := in.Authority.State(); ok {
-			auth, hasAuth = st, true
+	unsharedPersonal := in.Scope == "calendar" && in.Owner != ""
+	if in.Authority == nil {
+		if !unsharedPersonal {
+			return true
+		}
+	} else {
+		st, ok := in.Authority.State()
+		if !ok {
+			if !unsharedPersonal || len(in.Authority.Heads) > 1 {
+				return true
+			}
+		} else {
+			auth = st
 		}
 	}
 	want := map[holder]bool{}
-	if hasAuth {
-		for k := range auth {
-			if in.Scope == "group" {
-				want[holder{"account", k}] = true
-			} else {
-				kind, id := splitGrantKey(k)
-				want[holder{kind, id}] = true
-			}
+	for k := range auth {
+		if in.Scope == "group" {
+			want[holder{"account", k}] = true
+		} else {
+			kind, id := splitGrantKey(k)
+			want[holder{kind, id}] = true
 		}
 	}
-	if in.Scope == "calendar" && in.Owner != "" {
+	if unsharedPersonal {
 		want[holder{"account", in.Owner}] = true
 	}
 	for h, r := range kc.Accepted {
@@ -436,28 +443,26 @@ func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]b
 		if rule2Rec[h] || string(r.Field("reason")) == "handover" {
 			return true
 		}
-		if hasAuth {
-			for _, he := range holderEntries(r) {
-				if he.pending {
-					continue
-				}
-				if !want[holder{he.kind, he.id}] {
-					return true
-				}
-				if in.Scope == "calendar" && he.kind == "group" {
-					v, ok := auth[grantKey("group", he.id)]
-					if !ok {
-						return true
-					}
-					_, rh := splitGrantVal(v)
-					if len(rh) != 32 || GroupGrantPendingForCalendar(in.Owner, [32]byte([]byte(rh)), in.Rosters[he.id]) {
-						return true
-					}
-				}
+		for _, he := range holderEntries(r) {
+			if he.pending {
+				continue
 			}
-			if !in.signerAuthorizedAtHead(r, auth) {
+			if !want[holder{he.kind, he.id}] {
 				return true
 			}
+			if in.Scope == "calendar" && he.kind == "group" {
+				v, ok := auth[grantKey("group", he.id)]
+				if !ok {
+					return true
+				}
+				_, rh := splitGrantVal(v)
+				if len(rh) != 32 || GroupGrantPendingForCalendar(in.Owner, [32]byte([]byte(rh)), in.Rosters[he.id]) {
+					return true
+				}
+			}
+		}
+		if !in.signerAuthorizedAtHead(r, auth) {
+			return true
 		}
 	}
 	return false

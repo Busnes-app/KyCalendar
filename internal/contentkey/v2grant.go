@@ -298,6 +298,8 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 		if len(j.next.m) > 0 {
 			if len(st.m) == 0 && st.last != "" {
 				j.next.handover = st.last
+			} else {
+				j.next.handover = ""
 			}
 			j.next.last = ""
 		} else {
