@@ -66,15 +66,17 @@ func VerifyWrap(w Record, ciphertext []byte, kc *KeyChain, dir Directory) (untru
 	return kc.Untrusted[version] || ended, nil
 }
 
-// bundleBelongsTo reports whether bc holds an accepted bundle for account.
+// bundleBelongsTo reports whether bc holds at least one accepted bundle and all belong to account.
 func bundleBelongsTo(bc *BundleChain, account string) bool {
-	if bc == nil || account == "" {
+	if bc == nil || account == "" || len(bc.Accepted) == 0 {
 		return false
 	}
 	for _, b := range bc.Accepted {
-		return string(b.Field("account ID")) == account
+		if string(b.Field("account ID")) != account {
+			return false
+		}
 	}
-	return false
+	return true
 }
 
 // bundleHasEnrollmentIdentity reports whether bc holds an accepted bundle for account whose
@@ -85,7 +87,7 @@ func bundleHasEnrollmentIdentity(bc *BundleChain, account, idVer string) bool {
 	}
 	for _, b := range bc.Accepted {
 		if string(b.Field("account ID")) == account && b.FieldInt("account key version") == 1 &&
-			string(b.Field("identity key version")) == idVer {
+			fmt.Sprint(b.FieldInt("identity key version")) == idVer {
 			return true
 		}
 	}

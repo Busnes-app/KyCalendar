@@ -1140,6 +1140,7 @@ type RevokeDeviceIn struct {
 	Slots           *SlotChain
 	StoredSlots     []Slot          // server's stored slots; filtered via WrapSlots after removal
 	ExcludeSlots    map[string]bool // extra locally revoked/uncommitted slot IDs to never wrap to
+	ExcludeDevices  map[string]bool // extra locally revoked/uncommitted device IDs to never wrap account or identity keys to
 	RotateIdentity  bool            // optional identity rotation when lost device was not wiped (EE9(1))
 	IdentityCutoffs []Cutoff        // additional cutoffs for the replaced identity key
 	Memberships     AccountMemberships
@@ -1224,7 +1225,6 @@ func RevokeDevice(in RevokeDeviceIn) (*RevokeDeviceResult, error) {
 	var bundleCutoffs []Cutoff
 	var prevSignerRef *SignerRef
 	var prevSignerKey *hybridsig.PrivateKey
-	var idWraps map[string][]byte
 	if in.RotateIdentity {
 		newIDVer = in.Revoker.IdentityVer + 1
 		if newIDSign, err = hybridsig.Generate(); err != nil {
@@ -1236,17 +1236,48 @@ func RevokeDevice(in RevokeDeviceIn) (*RevokeDeviceResult, error) {
 		)
 		oldRef := in.Revoker.idRef()
 		prevSignerRef, prevSignerKey = &oldRef, in.Revoker.IdentitySign
-		idWraps = map[string][]byte{}
-		for id, d := range in.Devices.Devices {
-			if id == in.TargetDeviceID {
-				continue
-			}
-			w, err := SealIdentityKeyV2(in.Revoker.Org, in.Revoker.Account, id, d.Kind, d.XWing, newIDVer, newIDSign)
-			if err != nil {
-				return nil, err
-			}
-			idWraps[id] = w
+	}
+
+	// Cross-resolve excluded slots and excluded devices so an uncommitted revocation never
+	// receives either a new account wrap or a rotated identity key.
+	excludedSlots := map[string]bool{in.TargetSlotID: true}
+	for id, excl := range in.ExcludeSlots {
+		if excl {
+			excludedSlots[id] = true
 		}
+	}
+	excludedDevices := map[string]bool{in.TargetDeviceID: true}
+	for id, excl := range in.ExcludeDevices {
+		if excl {
+			excludedDevices[id] = true
+		}
+	}
+	for slotID, excl := range excludedSlots {
+		if !excl {
+			continue
+		}
+		if sl, ok := in.Slots.Slots[slotID]; ok && sl.Kind == string(SlotDevice) {
+			for devID, d := range in.Devices.Devices {
+				if bytes.Equal(d.XWing, sl.PublicKey) {
+					excludedDevices[devID] = true
+				}
+			}
+		}
+	}
+	for devID, excl := range excludedDevices {
+		if !excl {
+			continue
+		}
+		if d, ok := in.Devices.Devices[devID]; ok {
+			for slotID, sl := range in.Slots.Slots {
+				if sl.Kind == string(SlotDevice) && bytes.Equal(sl.PublicKey, d.XWing) {
+					excludedSlots[slotID] = true
+				}
+			}
+		}
+	}
+	if excludedDevices[in.Revoker.DeviceID] {
+		return nil, ErrLifecycle
 	}
 
 	// Build the post-removal bundle and verify surviving slots through WrapSlots.
@@ -1272,11 +1303,12 @@ func RevokeDevice(in RevokeDeviceIn) (*RevokeDeviceResult, error) {
 		return nil, err
 	}
 	var wraps []SlotAccountWrap
+	var wrappedDeviceKeys [][]byte
 	for _, s := range allowed {
-		if s.ID == in.TargetSlotID || in.ExcludeSlots[s.ID] {
+		if excludedSlots[s.ID] {
 			continue
 		}
-		if s.Kind == string(SlotDevice) && bytes.Equal(s.PublicKey, targetDev.XWing) {
+		if s.Kind == string(SlotDevice) && deviceKeyExcluded(s.PublicKey, in.Devices.Devices, excludedDevices) {
 			continue
 		}
 		ct, err := SealAccountToSlotV2(in.Revoker.Org, in.Revoker.Account, s.ID, SlotKind(s.Kind), s.PublicKey, newAcctVer, newAcctKey)
@@ -1288,6 +1320,27 @@ func RevokeDevice(in RevokeDeviceIn) (*RevokeDeviceResult, error) {
 			return nil, err
 		}
 		wraps = append(wraps, SlotAccountWrap{SlotID: s.ID, SlotKind: s.Kind, Record: aw, Ciphertext: ct})
+		if s.Kind == string(SlotDevice) {
+			wrappedDeviceKeys = append(wrappedDeviceKeys, s.PublicKey)
+		}
+	}
+
+	// Seal a rotated identity key only to surviving verified devices that also received a new
+	// account wrap (never to TargetDeviceID, ExcludeDevices, ExcludeSlots, or devices whose
+	// device slot is not in the post-removal allowed set).
+	var idWraps map[string][]byte
+	if in.RotateIdentity {
+		idWraps = map[string][]byte{}
+		for id, d := range in.Devices.Devices {
+			if excludedDevices[id] || !hasPublicKey(wrappedDeviceKeys, d.XWing) {
+				continue
+			}
+			w, err := SealIdentityKeyV2(in.Revoker.Org, in.Revoker.Account, id, d.Kind, d.XWing, newIDVer, newIDSign)
+			if err != nil {
+				return nil, err
+			}
+			idWraps[id] = w
+		}
 	}
 	updated := *in.Revoker
 	updated.IdentityVer, updated.IdentitySign = newIDVer, newIDSign
@@ -1329,6 +1382,27 @@ func WrapNewAccountKeyToAllowed(org, account string, dev *VerifiedDevice, bundle
 		wraps = append(wraps, SlotAccountWrap{SlotID: s.ID, SlotKind: s.Kind, Record: aw, Ciphertext: ct})
 	}
 	return wraps, alerts, nil
+}
+
+func deviceKeyExcluded(pub []byte, devices map[string]Device, excluded map[string]bool) bool {
+	for id, excl := range excluded {
+		if !excl {
+			continue
+		}
+		if d, ok := devices[id]; ok && bytes.Equal(d.XWing, pub) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPublicKey(keys [][]byte, pub []byte) bool {
+	for _, k := range keys {
+		if bytes.Equal(k, pub) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- compromise recovery & pending state (EE18) ----

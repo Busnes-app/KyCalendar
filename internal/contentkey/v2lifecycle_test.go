@@ -792,6 +792,109 @@ func TestV2LifecycleRevokeDeviceAndPinStanding(t *testing.T) {
 	if _, err := OpenIdentityKeyV2(tOrg, "alice", "a1", "bridge", dev1.DeviceXWing, 2, rotIDRes.IdentityWraps["a1"]); err != nil {
 		t.Fatalf("surviving device a1 couldn't open rotated identity key: %v", err)
 	}
+
+	// Enroll a third device a3 via SAS and verify that ExcludeSlots, ExcludeDevices, and
+	// omission from StoredSlots all prevent a3 from receiving a rotated identity key (and
+	// ExcludeDevices also prevents a3 from receiving a new account wrap).
+	d3XWing, _ := NewKeyPair()
+	d3Sign, _ := hybridsig.Generate()
+	p1For3, _ := dev1.LinkParty()
+	p3 := LinkParty{Role: LinkNew, DeviceID: "a3", XWingKey: d3XWing.PublicKey(), SigningKey: d3Sign.Public().Bytes(), ClientKind: "ios"}
+	l1For3, c1For3, _ := NewLink(p1For3)
+	l3, c3, _ := NewLink(p3)
+	rev1For3, _ := l1For3.PeerCommitted(c3)
+	rev3, _ := l3.PeerCommitted(c1For3)
+	sas3, _ := l1For3.PeerRevealed(tOrg, "alice", rev3)
+	_, _ = l3.PeerRevealed(tOrg, "alice", rev1For3)
+	add3Res, err := AddDevice(AddDeviceIn{
+		Existing: dev1, Link: l1For3, Peer: rev3, ConfirmedSAS: sas3,
+		NewSlotID: "slot-a3", Bundles: bc2, Devices: dc2, Slots: sc2,
+	})
+	if err != nil {
+		t.Fatalf("AddDevice(a3): %v", err)
+	}
+	bc3Devs := VerifyBundles(tOrg, "alice", []Record{res1.Bundle, addRes.Bundle, add3Res.Bundle})
+	dc3Devs := VerifyDeviceChain(tOrg, "alice", bc3Devs.Identities, []Record{*res1.DeviceRecord, addRes.DeviceRecord, add3Res.DeviceRecord})
+	sc3Devs := VerifySlotChain(tOrg, "alice", bc3Devs.Identities, dc3Devs, append(slices.Clone(slotRecs2), add3Res.SlotRecord))
+	stored3 := append(slices.Clone(stored), Slot{ID: "slot-a3", Kind: "device", PublicKey: d3XWing.PublicKey()})
+	cutoffs3 := []Cutoff{
+		{ChainID: ChainID("slot", "alice"), Head: sc3Devs.Heads[0], Current: true},
+		{ChainID: ChainID("pins", "alice"), Head: pin2.Hash(), Current: true},
+	}
+
+	// 1. ExcludeSlots: {"slot-a3": true} excludes a3 from BOTH AccountWraps and IdentityWraps.
+	rotExclSlot, err := RevokeDevice(RevokeDeviceIn{
+		Revoker: dev1, TargetDeviceID: "a2", TargetSlotID: "slot-a2", Cutoffs: cutoffs3,
+		Bundles: bc3Devs, Devices: dc3Devs, Slots: sc3Devs, StoredSlots: stored3,
+		ExcludeSlots: map[string]bool{"slot-a3": true}, RotateIdentity: true,
+	})
+	if err != nil {
+		t.Fatalf("RevokeDevice(ExcludeSlots+RotateIdentity): %v", err)
+	}
+	if _, hasA3 := rotExclSlot.IdentityWraps["a3"]; hasA3 {
+		t.Fatal("rotated identity key sealed to device a3 excluded via ExcludeSlots")
+	}
+	for _, w := range rotExclSlot.AccountWraps {
+		if w.SlotID == "slot-a3" {
+			t.Fatal("new account key wrapped to slot-a3 excluded via ExcludeSlots")
+		}
+	}
+	for devID, w := range rotExclSlot.IdentityWraps {
+		if _, err := OpenIdentityKeyV2(tOrg, "alice", "a3", "ios", d3XWing, 2, w); err == nil {
+			t.Fatalf("excluded device a3 opened rotated identity wrap for %s", devID)
+		}
+	}
+
+	// 2. ExcludeDevices: {"a3": true} excludes a3 from BOTH AccountWraps and IdentityWraps.
+	rotExclDev, err := RevokeDevice(RevokeDeviceIn{
+		Revoker: dev1, TargetDeviceID: "a2", TargetSlotID: "slot-a2", Cutoffs: cutoffs3,
+		Bundles: bc3Devs, Devices: dc3Devs, Slots: sc3Devs, StoredSlots: stored3,
+		ExcludeDevices: map[string]bool{"a3": true}, RotateIdentity: true,
+	})
+	if err != nil {
+		t.Fatalf("RevokeDevice(ExcludeDevices+RotateIdentity): %v", err)
+	}
+	if _, hasA3 := rotExclDev.IdentityWraps["a3"]; hasA3 {
+		t.Fatal("rotated identity key sealed to device a3 excluded via ExcludeDevices")
+	}
+	for _, w := range rotExclDev.AccountWraps {
+		if w.SlotID == "slot-a3" {
+			t.Fatal("new account key wrapped to slot-a3 excluded via ExcludeDevices")
+		}
+	}
+
+	// 3. A device whose slot is not in post-removal allowed (omitted from StoredSlots) receives
+	// no rotated identity key either.
+	rotMissingSlot, err := RevokeDevice(RevokeDeviceIn{
+		Revoker: dev1, TargetDeviceID: "a2", TargetSlotID: "slot-a2", Cutoffs: cutoffs3,
+		Bundles: bc3Devs, Devices: dc3Devs, Slots: sc3Devs, StoredSlots: stored, // omits slot-a3
+		RotateIdentity: true,
+	})
+	if err != nil {
+		t.Fatalf("RevokeDevice(missing slot-a3): %v", err)
+	}
+	if _, hasA3 := rotMissingSlot.IdentityWraps["a3"]; hasA3 {
+		t.Fatal("rotated identity key sealed to device a3 not in post-removal allowed slots")
+	}
+	if _, hasA1 := rotMissingSlot.IdentityWraps["a1"]; !hasA1 {
+		t.Fatal("surviving device a1 missing rotated identity wrap")
+	}
+
+	// 4. Revoker cannot exclude itself via ExcludeDevices or ExcludeSlots.
+	if _, err := RevokeDevice(RevokeDeviceIn{
+		Revoker: dev1, TargetDeviceID: "a2", TargetSlotID: "slot-a2", Cutoffs: cutoffs3,
+		Bundles: bc3Devs, Devices: dc3Devs, Slots: sc3Devs, StoredSlots: stored3,
+		ExcludeDevices: map[string]bool{"a1": true}, RotateIdentity: true,
+	}); !errors.Is(err, ErrLifecycle) {
+		t.Fatalf("RevokeDevice(ExcludeDevices revoker): got %v, want ErrLifecycle", err)
+	}
+	if _, err := RevokeDevice(RevokeDeviceIn{
+		Revoker: dev1, TargetDeviceID: "a2", TargetSlotID: "slot-a2", Cutoffs: cutoffs3,
+		Bundles: bc3Devs, Devices: dc3Devs, Slots: sc3Devs, StoredSlots: stored3,
+		ExcludeSlots: map[string]bool{"slot-a1": true}, RotateIdentity: true,
+	}); !errors.Is(err, ErrLifecycle) {
+		t.Fatalf("RevokeDevice(ExcludeSlots revoker): got %v, want ErrLifecycle", err)
+	}
 }
 
 func TestV2LifecycleCompromiseRecoveryAndPending(t *testing.T) {
