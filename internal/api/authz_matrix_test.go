@@ -370,7 +370,7 @@ func apiRows(w *world) map[string]apiRow {
 		"POST /api/e2ee/v1/calendars/{id}/chains/{kind}":         {method: "POST", path: "/api/e2ee/v1/calendars/" + w.group.ID + "/chains/grant", body: `{}`, want: deviceRequired},
 		"POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant": {method: "POST", path: "/api/e2ee/v1/calendars/" + w.group.ID + "/bootstrap-group-grant", body: `{}`, want: deviceRequired},
 		"GET /api/e2ee/v1/calendars/{id}/audit":                  {method: "GET", path: "/api/e2ee/v1/calendars/" + w.group.ID + "/audit", want: expect{anon: 401, deactivated: 401, admin: allow, reader: allow, editor: allow, manager: allow, owner: 404, nonmember: 404}},
-		"GET /api/e2ee/v1/groups/{id}/chains/{kind}":             {method: "GET", path: "/api/e2ee/v1/groups/grp_extra/chains/group", want: expect{anon: 401, deactivated: 401, admin: allow, editor: allow, manager: allow, owner: allow, reader: 404, nonmember: 404}},
+		"GET /api/e2ee/v1/groups/{id}/chains/{kind}":             {method: "GET", path: "/api/e2ee/v1/groups/grp_extra/chains/group", want: expect{anon: 401, deactivated: 401, admin: allow, editor: allow, manager: allow, owner: 404, reader: 404, nonmember: 404}},
 		"POST /api/e2ee/v1/groups/{id}/chains/{kind}":            {method: "POST", path: "/api/e2ee/v1/groups/grp_extra/chains/roster", body: `{}`, want: deviceRequired},
 	}
 }

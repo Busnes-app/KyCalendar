@@ -434,15 +434,13 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	allowed := role.CanWrite()
-	if !allowed {
-		isAdmin, aerr := s.isOrgAdmin(r.Context(), org, caller)
-		if aerr != nil {
-			s.writeUnavailable(w, aerr)
-			return
-		}
-		if isAdmin && cal.OwnerKind != "user" {
-			allowed = true
-		}
+	isAdmin, aerr := s.isOrgAdmin(r.Context(), org, caller)
+	if aerr != nil {
+		s.writeUnavailable(w, aerr)
+		return
+	}
+	if !allowed && isAdmin && cal.OwnerKind != "user" {
+		allowed = true
 	}
 	if !allowed {
 		if role.CanRead() {
@@ -501,6 +499,14 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 		s.writeUnavailable(w, err)
 		return
 	}
+	// Non-admin calendar holders may bootstrap an empty local group ONLY when the org has a
+	// verified org-root under policy confirm; directory/active/granted groups and orgs without
+	// an org-root require an org administrator.
+	if !isAdmin && (root == nil || root.Policy() != "confirm") {
+		s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.grant_refused", cal.ID, "non-admin bootstrap requires confirm org-root")
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Non-admin bootstrap requires confirm policy", "code": "forbidden"})
+		return
+	}
 	ro, err := s.loadVerifiedRoster(r.Context(), org, groupID, root, dir, rRec)
 	if err != nil {
 		s.writeUnavailable(w, err)
@@ -523,7 +529,7 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Bootstrap grant record refused", "code": "grant_refused"})
 		return
 	}
-	if err := s.store.E2EE().BootstrapGroupGrant(r.Context(), org, cal.ID, groupID, body.RosterRecord, body.GrantRecord, caller.ID); err != nil {
+	if err := s.store.E2EE().BootstrapGroupGrant(r.Context(), org, cal.ID, groupID, body.RosterRecord, body.GrantRecord, caller.ID, !isAdmin); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}

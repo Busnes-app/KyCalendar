@@ -363,8 +363,10 @@ func (e *e2eeStore) wrapperHoldsFormerCalendarVersionTx(ctx context.Context, tx 
 	}
 	var former int
 	if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(1) FROM calendar_group_key_holders cg
-JOIN group_key_holders gh ON gh.group_id = cg.group_id AND gh.user_id = ?
-WHERE cg.calendar_id = ? AND cg.version = ? AND cg.former = TRUE`), wrapperID, calID, v).Scan(&former); err != nil {
+JOIN groups g ON g.id = cg.group_id
+JOIN group_key_holders gh ON gh.group_id = cg.group_id AND gh.user_id = ? AND gh.former = FALSE
+WHERE cg.calendar_id = ? AND cg.version = ? AND cg.former = TRUE
+  AND (g.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = g.id AND gm.user_id = ?))`), wrapperID, calID, v, wrapperID).Scan(&former); err != nil {
 		return false, err
 	}
 	return former > 0, nil
@@ -964,7 +966,9 @@ func (e *e2eeStore) applyRosterSideEffectsTx(ctx context.Context, tx *sql.Tx, or
 
 // BootstrapGroupGrant atomically commits groupID's roster record #1 and calendarID's grant
 // record naming that roster record's hash in one transaction (EE21, round 5, round 16 Neon F2).
-func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string) error {
+// When requireEmptyLocal is true (non-admin callers under confirm), groupID must be an active
+// local group with no directory/existing members and no existing calendar grants.
+func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool) error {
 	tx, err := e.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -981,6 +985,22 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 	}
 	if err := e.checkActiveGroupOrg(ctx, tx, org, groupID); err != nil {
 		return err
+	}
+	if requireEmptyLocal {
+		var source string
+		if err := tx.QueryRowContext(ctx, e.q(`SELECT source FROM groups WHERE id = ? AND org_id = ? AND deleted_at IS NULL`), groupID, org).Scan(&source); err != nil {
+			return err
+		}
+		if source != GroupSourceLocal {
+			return ErrShareRefused
+		}
+		var existing int
+		if err := tx.QueryRowContext(ctx, e.q(`SELECT (SELECT COUNT(1) FROM group_members WHERE group_id = ?) + (SELECT COUNT(1) FROM calendar_grants WHERE group_id = ?)`), groupID, groupID).Scan(&existing); err != nil {
+			return err
+		}
+		if existing > 0 {
+			return ErrShareRefused
+		}
 	}
 	rSeq, _, err := e.chainHeadTx(ctx, tx, "roster", groupID)
 	if err != nil {
@@ -1100,6 +1120,19 @@ func (e *e2eeStore) ListCalendarAccountGrants(ctx context.Context, org OrgID, ca
 		out = append(out, g)
 	}
 	return out, rows.Err()
+}
+
+// HasPersonalCalendarGrantForGroup reports whether ownerID owns a personal calendar in org
+// that currently has a calendar_grants row naming groupID.
+func (e *e2eeStore) HasPersonalCalendarGrantForGroup(ctx context.Context, org OrgID, ownerID, groupID string) (bool, error) {
+	if err := e.checkUserOrg(ctx, e.store.db, org, ownerID); err != nil {
+		return false, err
+	}
+	var n int
+	err := e.store.db.QueryRowContext(ctx, e.q(`SELECT COUNT(1)
+FROM calendar_grants cg JOIN calendars c ON c.id = cg.calendar_id
+WHERE c.org_id = ? AND c.owner_kind = 'user' AND c.owner_id = ? AND cg.group_id = ?`), org, ownerID, groupID).Scan(&n)
+	return n > 0, err
 }
 
 // CountPersonalGroupGrants returns the count of personal calendars in org that currently hold at

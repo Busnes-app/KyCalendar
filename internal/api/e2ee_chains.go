@@ -1035,8 +1035,17 @@ func (s *Server) canReadGroupChain(r *http.Request, org store.OrgID, caller *sto
 		if err != nil {
 			return false, err
 		}
-		if len(own) > 0 {
+		if kind == "roster" && len(own) > 0 {
 			return true, nil
+		}
+		if kind == "group" && len(own) > 0 {
+			granted, gerr := s.store.E2EE().HasPersonalCalendarGrantForGroup(r.Context(), org, caller.ID, groupID)
+			if gerr != nil {
+				return false, gerr
+			}
+			if granted {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
@@ -1090,25 +1099,14 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 	allowed := member
 	if !allowed && kind == "roster" {
 		// Org admins may sign roster records (EE21, EE22), never group key-version records.
+		// Non-member everyday users may never initialize standalone rosters (they must use
+		// POST /calendars/{id}/bootstrap-group-grant on an empty local group under confirm).
 		isAdmin, aerr := s.isOrgAdmin(r.Context(), org, caller)
 		if aerr != nil {
 			s.writeUnavailable(w, aerr)
 			return
 		}
-		if isAdmin {
-			allowed = true
-		} else if caller.Role != "admin" {
-			// Under confirm, an everyday user may bootstrap roster record #1 (VerifyRoster
-			// enforces non-self-add and policy rules).
-			rSeq, _, serr := s.store.E2EE().ChainHead(r.Context(), org, "roster", groupID)
-			if serr != nil {
-				s.writeE2EEStoreError(w, serr)
-				return
-			}
-			if rSeq == 0 {
-				allowed = true
-			}
-		}
+		allowed = isAdmin
 	}
 	if !allowed {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient group authority", "code": "forbidden"})

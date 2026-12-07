@@ -226,9 +226,10 @@ type E2EEStore interface {
 	ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error)
 	IsPersonalCalendar(ctx context.Context, org OrgID, calendarID string) (bool, error)
 
-	BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string) error
+	BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool) error
 	UserAccountGrants(ctx context.Context, org OrgID, userID string) ([]CalendarAccountGrant, error)
 	ListCalendarAccountGrants(ctx context.Context, org OrgID, calendarID string) ([]CalendarAccountGrant, error)
+	HasPersonalCalendarGrantForGroup(ctx context.Context, org OrgID, ownerID, groupID string) (bool, error)
 	CountPersonalGroupGrants(ctx context.Context, org OrgID) (int, error)
 	ListCalendarSharingAudit(ctx context.Context, org OrgID, calendarID string, limit int) ([]AuditRecord, error)
 }
@@ -1461,19 +1462,21 @@ ORDER BY h.calendar_id, h.version`), userID, org, userID, userID)
 
 	grows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.group_id, h.version, h.user_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
 FROM group_key_holders h JOIN groups g ON g.id = h.group_id
-WHERE h.user_id = ? AND g.org_id = ?
+WHERE h.user_id = ? AND g.org_id = ? AND h.former = FALSE
   AND (
-    (h.former = FALSE AND g.deleted_at IS NULL AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?))
-    OR (? AND EXISTS (
-      SELECT 1 FROM calendar_group_key_holders cg
-      JOIN calendars c ON c.id = cg.calendar_id
-      WHERE cg.group_id = h.group_id AND cg.former = TRUE
-        AND c.org_id = ? AND c.owner_kind <> 'user'
-        AND NOT EXISTS (SELECT 1 FROM calendar_key_holders ch WHERE ch.calendar_id = c.id AND ch.former = FALSE)
-        AND NOT EXISTS (SELECT 1 FROM calendar_group_key_holders cgh JOIN calendar_grants g2 ON g2.calendar_id = cgh.calendar_id AND g2.group_id = cgh.group_id WHERE cgh.calendar_id = c.id AND cgh.former = FALSE)
-    ))
+    (g.deleted_at IS NULL AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?))
+    OR (?
+      AND (g.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?))
+      AND EXISTS (
+        SELECT 1 FROM calendar_group_key_holders cg
+        JOIN calendars c ON c.id = cg.calendar_id
+        WHERE cg.group_id = h.group_id AND cg.former = TRUE
+          AND c.org_id = ? AND c.owner_kind <> 'user'
+          AND NOT EXISTS (SELECT 1 FROM calendar_key_holders ch WHERE ch.calendar_id = c.id AND ch.former = FALSE)
+          AND NOT EXISTS (SELECT 1 FROM calendar_group_key_holders cgh JOIN calendar_grants g2 ON g2.calendar_id = cgh.calendar_id AND g2.group_id = cgh.group_id WHERE cgh.calendar_id = c.id AND cgh.former = FALSE)
+      ))
   )
-ORDER BY h.group_id, h.version`), userID, org, userID, org, includeFormerHandover, org)
+ORDER BY h.group_id, h.version`), userID, org, userID, org, includeFormerHandover, userID, org, org)
 	if err != nil {
 		return out, err
 	}
@@ -1500,11 +1503,12 @@ WHERE c.org_id = ? AND g.org_id = ?
       AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?)
       AND EXISTS (SELECT 1 FROM calendar_grants cg WHERE cg.calendar_id = h.calendar_id AND cg.group_id = h.group_id))
     OR (? AND h.former = TRUE AND c.owner_kind <> 'user'
-      AND EXISTS (SELECT 1 FROM group_key_holders gh WHERE gh.group_id = h.group_id AND gh.user_id = ?)
+      AND (g.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?))
+      AND EXISTS (SELECT 1 FROM group_key_holders gh WHERE gh.group_id = h.group_id AND gh.user_id = ? AND gh.former = FALSE)
       AND NOT EXISTS (SELECT 1 FROM calendar_key_holders ch WHERE ch.calendar_id = c.id AND ch.former = FALSE)
       AND NOT EXISTS (SELECT 1 FROM calendar_group_key_holders cgh JOIN calendar_grants g2 ON g2.calendar_id = cgh.calendar_id AND g2.group_id = cgh.group_id WHERE cgh.calendar_id = c.id AND cgh.former = FALSE))
   )
-ORDER BY h.calendar_id, h.version, h.group_id`), org, org, userID, org, includeFormerHandover, userID)
+ORDER BY h.calendar_id, h.version, h.group_id`), org, org, userID, org, includeFormerHandover, userID, org, userID)
 	if err != nil {
 		return out, err
 	}
@@ -1543,15 +1547,17 @@ func (e *e2eeStore) ListPendingShares(ctx context.Context, org OrgID, userID str
     AND NOT EXISTS (SELECT 1 FROM calendar_group_key_holders cgh JOIN calendar_grants g2 ON g2.calendar_id = cgh.calendar_id AND g2.group_id = cgh.group_id WHERE cgh.calendar_id = c.id AND cgh.former = FALSE)
     AND EXISTS (
       SELECT 1 FROM calendar_group_key_holders fcg
-      JOIN group_key_holders fgh ON fgh.group_id = fcg.group_id AND fgh.user_id = ?
+      JOIN groups fg ON fg.id = fcg.group_id
+      JOIN group_key_holders fgh ON fgh.group_id = fcg.group_id AND fgh.user_id = ? AND fgh.former = FALSE
       WHERE fcg.calendar_id = c.id AND fcg.former = TRUE
+        AND (fg.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM group_members fgm WHERE fgm.group_id = fg.id AND fgm.user_id = ? AND fgm.org_id = ?))
     )
   )
 )`
 	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.user_id, p.version, p.queued_at
 FROM pending_calendar_account_shares p JOIN calendars c ON c.id = p.calendar_id
 WHERE c.org_id = ? AND `+calShareAuth+`
-ORDER BY p.queued_at, p.calendar_id, p.user_id, p.version`), org, userID, userID, userID, org, userID)
+ORDER BY p.queued_at, p.calendar_id, p.user_id, p.version`), org, userID, userID, userID, org, userID, userID, org)
 	if err != nil {
 		return out, err
 	}
@@ -1571,7 +1577,7 @@ ORDER BY p.queued_at, p.calendar_id, p.user_id, p.version`), org, userID, userID
 	lrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.user_id, p.queued_at
 FROM pending_key_shares p JOIN calendars c ON c.id = p.calendar_id
 WHERE c.org_id = ? AND `+calShareAuth+`
-ORDER BY p.queued_at, p.calendar_id, p.user_id`), org, userID, userID, userID, org, userID)
+ORDER BY p.queued_at, p.calendar_id, p.user_id`), org, userID, userID, userID, org, userID, userID, org)
 	if err != nil {
 		return out, err
 	}
@@ -1613,7 +1619,7 @@ ORDER BY p.queued_at, p.group_id, p.user_id, p.version`), org, userID, org, user
 	cgrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.group_id, p.version, p.queued_at
 FROM pending_calendar_group_shares p JOIN calendars c ON c.id = p.calendar_id
 WHERE c.org_id = ? AND `+calShareAuth+`
-ORDER BY p.queued_at, p.calendar_id, p.group_id, p.version`), org, userID, userID, userID, org, userID)
+ORDER BY p.queued_at, p.calendar_id, p.group_id, p.version`), org, userID, userID, userID, org, userID, userID, org)
 	if err != nil {
 		return out, err
 	}

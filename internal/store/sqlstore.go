@@ -1832,15 +1832,14 @@ func (g *groupStore) DeleteGroup(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	// EE6: mark every calendar granted to this group rotate_required and mark existing wraps
-	// former (never deleting former custody wraps when E2EE key material exists).
+	// EE6: mark every calendar granted to this group rotate_required and mark existing calendar-group
+	// wraps former (never deleting former custody wraps when E2EE key material exists). Keep
+	// group_key_holders.former as-is so active members at deletion time remain distinguishable from
+	// members removed prior to deletion (normal wrap queries already exclude deleted_at IS NOT NULL).
 	if _, err := tx.ExecContext(ctx, g.store.rebind(`UPDATE calendars SET rotate_required = TRUE WHERE id IN (SELECT calendar_id FROM calendar_grants WHERE group_id = ?)`), id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, g.store.rebind(`UPDATE calendar_group_key_holders SET former = TRUE WHERE group_id = ?`), id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, g.store.rebind(`UPDATE group_key_holders SET former = TRUE WHERE group_id = ?`), id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, g.store.rebind(`DELETE FROM pending_group_member_shares WHERE group_id = ?`), id); err != nil {

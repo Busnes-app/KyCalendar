@@ -1846,3 +1846,184 @@ func TestE2EEP4MoveVsDeletedGroupHandoverEditorRevokeAndCASRace(t *testing.T) {
 		t.Fatalf("carol write after reloading winner's v3: v=%d err=%v, want v=3 nil", v, err)
 	}
 }
+
+// 7. Non-member cannot initialize a roster for a directory/SCIM or already-granted group, nor
+// bootstrap a group without a confirm org-root.
+func TestE2EEP4NonMemberCannotBootstrapDirectoryOrGrantedGroup(t *testing.T) {
+	env := newP4Env(t)
+	ctx := context.Background()
+
+	adm := env.enroll("u_nb_adm", "nb-adm@example.com", "admin")
+	alice := env.enroll("u_nb_alice", "nb-alice@example.com", "user")
+	bob := env.enroll("u_nb_bob", "nb-bob@example.com", "user")
+	dir := alice.fetchDir(adm, alice, bob)
+
+	// Directory-managed (SCIM) group with empty roster and a calendar grant, with NO org root yet.
+	dirGrp := "grp_nb_scim"
+	if err := env.st.Groups().CreateGroup(ctx, &store.Group{
+		ID: dirGrp, DisplayName: "SCIM Finance", Source: store.GroupSourceSCIM, OrgID: env.org,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calDir := "cal_nb_dir"
+	if err := env.st.Calendars().CreateCalendar(ctx, &store.Calendar{
+		ID: calDir, OrgID: env.org, OwnerKind: "group", OwnerID: calDir, Slug: calDir, Components: []string{"VEVENT"},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.Org(env.org).SetGrant(ctx, store.CalendarGrant{CalendarID: calDir, GroupID: dirGrp, Role: "manager"}); err != nil {
+		t.Fatal(err)
+	}
+	calPers := "cal_nb_pers"
+	alice.createPersonalCalendar(calPers, dir)
+
+	bBnd, _ := dir[bob.user.ID].Bundles.Head()
+	roRec, grRec, err := contentkey.PlanBootstrapGroupGrant(contentkey.BootstrapGroupGrantIn{
+		Dev: alice.dev, CalendarID: calPers, Owner: alice.user.ID, Dir: dir,
+		GroupID: dirGrp, FirstMember: bob.user.ID, FirstMemberBundle: bBnd, Role: "editor",
+	})
+	if err != nil {
+		t.Fatalf("PlanBootstrapGroupGrant: %v", err)
+	}
+	// Standalone POST /groups/{id}/chains/roster by non-member Alice -> 403!
+	if res := alice.postRoster(dirGrp, roRec); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-member standalone roster #1: got %d, want 403", res.StatusCode)
+	}
+	// POST /calendars/{id}/bootstrap-group-grant with no org-root -> 403!
+	bootPath := "/api/e2ee/v1/calendars/" + calPers + "/bootstrap-group-grant"
+	wBoot := e2eeReq(t, env.srv, alice.sess, "POST", bootPath, map[string]any{
+		"group_id":      dirGrp,
+		"roster_record": roRec.Encode(),
+		"grant_record":  grRec.Encode(),
+	}, alice.proof("POST", bootPath))
+	if wBoot.Code != http.StatusForbidden {
+		t.Fatalf("bootstrap without org-root: got %d %s, want 403", wBoot.Code, wBoot.Body.String())
+	}
+
+	// Even with a confirm org-root, non-member bootstrap against a directory/granted group is refused (403)!
+	gen, _ := contentkey.PlanOrgRootGenesis(adm.dev, dir[adm.user.ID].Bundles, "confirm", 0, nil)
+	if res := adm.postOrgRoot(gen); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	wBoot2 := e2eeReq(t, env.srv, alice.sess, "POST", bootPath, map[string]any{
+		"group_id":      dirGrp,
+		"roster_record": roRec.Encode(),
+		"grant_record":  grRec.Encode(),
+	}, alice.proof("POST", bootPath))
+	if wBoot2.Code != http.StatusForbidden {
+		t.Fatalf("bootstrap against SCIM/granted group under confirm: got %d %s, want 403", wBoot2.Code, wBoot2.Body.String())
+	}
+
+	// group_members is unchanged and Bob gets 404 on BOTH E2EE changes AND legacy events API!
+	grp, err := env.st.Org(env.org).GetGroup(ctx, dirGrp)
+	if err != nil || len(grp.Members) != 0 {
+		t.Fatalf("group_members mutated: %+v err=%v", grp, err)
+	}
+	if w := e2eeReq(t, env.srv, bob.sess, "GET", "/api/e2ee/v1/calendars/"+calDir+"/changes", nil, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("bob E2EE changes on calDir: got %d, want 404", w.Code)
+	}
+	if w := e2eeReq(t, env.srv, bob.sess, "GET", "/api/events?start=2026-12-01T00:00:00Z&end=2026-12-31T00:00:00Z&calendar="+calDir, nil, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("bob legacy events on calDir: got %d, want 404", w.Code)
+	}
+}
+
+// 8. A member removed from a live group is ineligible for former-holder handover standing even if
+// that group's grant is later revoked leaving the calendar holderless (or if the group is later deleted).
+func TestE2EEP4RemovedGroupMemberIneligibleForFormerHandover(t *testing.T) {
+	env := newP4Env(t)
+	ctx := context.Background()
+
+	adm := env.enroll("u_rm_adm", "rm-adm@example.com", "admin")
+	alice := env.enroll("u_rm_alice", "rm-alice@example.com", "user")
+	dave := env.enroll("u_rm_dave", "rm-dave@example.com", "user") // removed member X
+	dir := adm.fetchDir(adm, alice, dave)
+	alice.pinContacts(dir, adm, dave)
+
+	gen, _ := contentkey.PlanOrgRootGenesis(adm.dev, dir[adm.user.ID].Bundles, "confirm", 0, nil)
+	if res := adm.postOrgRoot(gen); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	root := adm.fetchOrgRoot(dir)
+
+	gid, calID := "grp_rm_live", "cal_rm_live"
+	if err := env.st.Groups().CreateGroup(ctx, &store.Group{ID: gid, DisplayName: gid, OrgID: env.org}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.Calendars().CreateCalendar(ctx, &store.Calendar{
+		ID: calID, OrgID: env.org, OwnerKind: "group", OwnerID: calID, Slug: calID, Components: []string{"VEVENT"},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	aBnd, _ := dir[alice.user.ID].Bundles.Head()
+	dBnd, _ := dir[dave.user.ID].Bundles.Head()
+	r1, _ := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: adm.dev, GroupID: gid, Root: root, Dir: dir, MemberAccount: alice.user.ID, MemberBundle: aBnd})
+	if res := adm.postRoster(gid, r1); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	ro := alice.fetchRoster(gid, root, dir)
+	r2, _ := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: alice.dev, GroupID: gid, Roster: ro, Root: root, Dir: dir, MemberAccount: dave.user.ID, MemberBundle: dBnd})
+	if res := alice.postRoster(gid, r2); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	ro = alice.fetchRoster(gid, root, dir)
+	gk1, _ := contentkey.PlanGroupCreate(alice.dev, gid, ro, root, dir, alice.pins)
+	if res := alice.postGroupPlan(gid, gk1); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	rosters := map[string]*contentkey.AuthChain{gid: ro}
+	gChains := map[string]*contentkey.KeyChain{gid: alice.fetchGroupChain(gid, ro, dir)}
+
+	gr1, _ := contentkey.PlanGrant(contentkey.GrantIn{Dev: adm.dev, CalendarID: calID, Root: root, Rosters: rosters, TargetKind: "group", TargetID: gid, Role: "editor", ConfirmedBootstrap: true})
+	if res := adm.postGrant(calID, gr1); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	gc := alice.fetchGrants(calID, "", root, rosters, dir)
+	c1, _ := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: alice.dev, CalendarID: calID, Grants: gc, Rosters: rosters, GroupChains: gChains, Dir: dir, Pins: alice.pins})
+	if res := alice.postCalPlan(calID, c1); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	kc := alice.fetchCalChain(calID, "", gc, rosters, dir)
+
+	// Step 1: Remove Dave from LIVE group G.
+	cutD, _ := contentkey.RequiredRosterRemoveCutoffs(gid, gChains[gid], root.Policy(), map[string]contentkey.CalendarCutoffHeads{
+		calID: {CalendarHead: kc.Heads[0], HasCalHead: true, GrantHead: gc.Heads[0], HasGrantHead: true},
+	})
+	rRemD, _ := contentkey.PlanRosterRemove(contentkey.RosterRemoveIn{Dev: alice.dev, GroupID: gid, Roster: ro, Root: root, MemberAccount: dave.user.ID, Cutoffs: cutD})
+	if res := alice.postRoster(gid, rRemD); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+	// Step 2: Revoke G's grant on C so C has NO active holders left (while G is still live!).
+	grRev, _ := contentkey.PlanGrantRevoke(contentkey.GrantRevokeIn{
+		Dev: alice.dev, CalendarID: calID, Grants: gc, Root: root, Rosters: rosters,
+		TargetKind: "group", TargetID: gid, Cutoffs: []contentkey.Cutoff{{ChainID: contentkey.ChainID("calendar", calID), Head: kc.Heads[0], Current: true}},
+	})
+	if res := alice.postGrant(calID, grRev); res.StatusCode != http.StatusCreated {
+		t.Fatal(res.StatusCode)
+	}
+
+	// Dave (removed earlier from live group G) MUST get ZERO former wraps, ZERO pending shares, and 404 on grant chain!
+	if dw := dave.fetchWraps(true); len(dw.CalendarGroup) != 0 || len(dw.Group) != 0 {
+		t.Fatalf("removed member Dave got former handover wraps: %+v", dw)
+	}
+	if dp := dave.fetchPending(); len(dp.CalendarAccount) != 0 || len(dp.CalendarGroup) != 0 || len(dp.GroupMember) != 0 {
+		t.Fatalf("removed member Dave got pending shares: %+v", dp)
+	}
+	if w := e2eeReq(t, env.srv, dave.sess, "GET", "/api/e2ee/v1/calendars/"+calID+"/chains/grant", nil, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("removed member Dave GET grant chain: got %d, want 404", w.Code)
+	}
+	// Active member Alice STILL gets former wraps for handover on holderless C!
+	if aw := alice.fetchWraps(true); len(aw.CalendarGroup) != 1 || len(aw.Group) != 1 {
+		t.Fatalf("remaining member Alice missing former handover wraps: %+v", aw)
+	}
+
+	// Step 3: Even if G is subsequently deleted (tombstoned), earlier-removed Dave STILL gets ZERO former wraps!
+	if err := env.st.Groups().DeleteGroup(ctx, gid); err != nil {
+		t.Fatal(err)
+	}
+	if dw := dave.fetchWraps(true); len(dw.CalendarGroup) != 0 || len(dw.Group) != 0 {
+		t.Fatalf("earlier-removed Dave got former wraps after later DeleteGroup: %+v", dw)
+	}
+	if aw := alice.fetchWraps(true); len(aw.CalendarGroup) != 1 || len(aw.Group) != 1 {
+		t.Fatalf("member-at-deletion Alice missing former wraps after DeleteGroup: %+v", aw)
+	}
+}
