@@ -2,15 +2,62 @@ package contentkey
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/ky-primitives/xwing"
 )
+
+// SlotKind names what unlocks a v2 slot (EE2). Only client-held kinds are accepted.
+type SlotKind string
+
+const (
+	SlotDevice   SlotKind = "device"
+	SlotPasskey  SlotKind = "passkey" // WebAuthn PRF output
+	SlotRecovery SlotKind = "recovery"
+)
+
+// SecretKEK derives the slot seed wrapping key from a high-entropy secret (a passkey PRF output
+// or a 128-bit recovery code). Only passkey and recovery slots use SecretKEK (EE2).
+func SecretKEK(kind SlotKind, userID, slotID string, secret []byte) ([SeedBytes]byte, error) {
+	if !webUnlockSlotKind(kind) {
+		return [SeedBytes]byte{}, fmt.Errorf("contentkey: unsupported slot kind %q", kind)
+	}
+	if len(secret) < 16 {
+		return [SeedBytes]byte{}, fmt.Errorf("contentkey: a %s secret needs at least 128 bits", kind)
+	}
+	return derive(secret, bind(userID, slotID), "kycalendar content v1 slot "+string(kind))
+}
+
+var codeEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// NewRecoveryCode is a fresh 128-bit recovery code, shown as 26 base32 symbols in groups of
+// four or five, and the 16-byte secret SecretKEK takes.
+func NewRecoveryCode() (shown string, secret []byte, err error) {
+	secret = make([]byte, 16)
+	if _, err := rand.Read(secret); err != nil {
+		return "", nil, err
+	}
+	s := codeEncoding.EncodeToString(secret) // 26 symbols
+	return strings.Join([]string{s[0:4], s[4:8], s[8:12], s[12:16], s[16:21], s[21:26]}, "-"), secret, nil
+}
+
+// ParseRecoveryCode decodes a typed recovery code. Case, spaces and dashes are ignored.
+func ParseRecoveryCode(typed string) ([]byte, error) {
+	s := strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(typed))
+	secret, err := codeEncoding.DecodeString(s)
+	if err != nil || len(secret) != 16 {
+		return nil, fmt.Errorf("contentkey: not a recovery code")
+	}
+	return secret, nil
+}
 
 // Device lifecycle planners and verification helpers (E2EE spec EE2, EE9(1)(2), EE11, EE18,
 // EE19, EE22, Key flows): enrollment (verified and unverified web), SAS-gated device add,

@@ -1,11 +1,19 @@
+// Package skeleton splits a calendar object into its format v2 readable skeleton and
+// sealed base container, validates skeletons against EE3's allowlist, merges skeletons with
+// opened parts, and computes the EE16 server-side size bound (docs/CONTENT-ENCRYPTION-FORMAT.md;
+// design: docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md).
+// It does no cryptography and runs as WebAssembly in browsers (EE5).
 package skeleton
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/emersion/go-ical"
 
@@ -14,15 +22,25 @@ import (
 )
 
 // Format v2's skeleton, base container, parameter sidecars and trust map (E2EE spec EE3, EE4(5),
-// (6), (7)). v1 (Split, Merge) is unchanged beside it.
+// (6), (7)).
+
+func set(names ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+var zoneRule = set("DTSTART", "TZOFFSETFROM", "TZOFFSETTO", "RRULE", "RDATE")
 
 // readableV2 is EE3's readable set. VALARM is content entirely, and so is every component not
 // named here: a skeleton carries VEVENT, VTODO and VTIMEZONE with its rules, nothing else.
 var readableV2 = map[string]map[string]bool{
-	ical.CompCalendar:         readable[ical.CompCalendar],
+	ical.CompCalendar:         set("VERSION", "PRODID", "CALSCALE", "METHOD"),
 	ical.CompEvent:            eventPropsV2,
 	ical.CompToDo:             eventPropsV2,
-	ical.CompTimezone:         readable[ical.CompTimezone],
+	ical.CompTimezone:         set("TZID", "LAST-MODIFIED"),
 	ical.CompTimezoneStandard: zoneRule,
 	ical.CompTimezoneDaylight: zoneRule,
 }
@@ -399,4 +417,106 @@ func stripV2(c *ical.Component, parent string) *ical.Component {
 		}
 	}
 	return out
+}
+
+func decode(raw []byte) (*ical.Calendar, error) {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil, fmt.Errorf("skeleton: %w", err)
+	}
+	return cal, nil
+}
+
+func encode(c *ical.Component) ([]byte, error) {
+	if err := paramsLineSafe(c); err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	write(&b, c)
+	// Whatever is written must read back, as every skeleton reader uses go-ical's decoder.
+	if _, err := decode(b.Bytes()); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// paramsLineSafe refuses a parameter name or value in c that write can't put on one content line
+// (a line break, a quote), whatever path it came by: write quotes, never escapes.
+func paramsLineSafe(c *ical.Component) error {
+	for _, ps := range c.Props {
+		for _, p := range ps {
+			for k, vs := range p.Params {
+				if !paramLineSafe(k, toBytes(vs)) {
+					return fmt.Errorf("skeleton: parameter %q of %s holds a character a content line cannot", k, p.Name)
+				}
+			}
+		}
+	}
+	for _, ch := range c.Children {
+		if err := paramsLineSafe(ch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// write is c as iCalendar text. go-ical's encoder allows only VALARM inside an event, but
+// KyCalendar stores any nesting a client sends (RFC 9073 VLOCATION, PARTICIPANT), so the skeleton
+// and the merged object are written here: properties in name order, parameters in name order and
+// quoted when they hold ':', ';' or ',', lines folded at 75 octets. Values are written as go-ical
+// read them, which is still escaped.
+func write(b *bytes.Buffer, c *ical.Component) {
+	line(b, "BEGIN:"+c.Name)
+	names := make([]string, 0, len(c.Props))
+	for n := range c.Props {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		for _, p := range c.Props[n] {
+			var l strings.Builder
+			l.WriteString(n)
+			keys := make([]string, 0, len(p.Params))
+			for k := range p.Params {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				l.WriteString(";" + k + "=")
+				for i, v := range p.Params[k] {
+					if i > 0 {
+						l.WriteByte(',')
+					}
+					if strings.ContainsAny(v, ":;,") {
+						v = `"` + v + `"`
+					}
+					l.WriteString(v)
+				}
+			}
+			l.WriteString(":" + p.Value)
+			line(b, l.String())
+		}
+	}
+	for _, child := range c.Children {
+		write(b, child)
+	}
+	line(b, "END:"+c.Name)
+}
+
+// line writes s folded at 75 octets (RFC 5545 3.1), never inside a UTF-8 character.
+func line(b *bytes.Buffer, s string) {
+	limit := 75
+	for len(s) > limit {
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		if cut == 0 {
+			cut = limit // no character starts in reach (invalid UTF-8): cut by byte, never loop
+		}
+		b.WriteString(s[:cut] + "\r\n ")
+		s = s[cut:]
+		limit = 74 // the leading space counts
+	}
+	b.WriteString(s + "\r\n")
 }

@@ -67,7 +67,6 @@ func init() {
 			"GET /api/tasks/insights", "GET /api/tasks/goals", "POST /api/tasks/goals", "GET /api/tasks/prefs", "PUT /api/tasks/prefs",
 			"GET /api/tasks/views", "POST /api/tasks/views", "GET /api/booking-types", "POST /api/booking-types",
 			"POST /api/subscriptions", "GET /api/presence/me", "PUT /api/presence/me", "GET /api/suite/apps",
-			"GET /api/encryption", "POST /api/encryption/recovery-code", "POST /api/encryption/setup", "POST /api/encryption/unlock", "POST /api/encryption/end-transition",
 			"GET /api/e2ee/v1/calendars", "POST /api/e2ee/v1/calendars", "GET /api/e2ee/v1/accounts/me/inbox", "POST /api/e2ee/v1/outbox",
 			"POST /api/e2ee/v1/accounts/me/chains/{kind}", "POST /api/e2ee/v1/accounts/me/reset", "GET /api/e2ee/v1/accounts/me/slots",
 			"PUT /api/e2ee/v1/accounts/me/slots/{slotId}", "GET /api/e2ee/v1/accounts/me/previous-keys", "PUT /api/e2ee/v1/accounts/me/previous-keys/{version}",

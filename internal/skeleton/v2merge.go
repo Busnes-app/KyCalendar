@@ -6,11 +6,206 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/emersion/go-ical"
+
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 )
+
+// Layer is one opened part of an object, in the order its Seq gives (EE4).
+type Layer struct {
+	Base       bool   // a whole body; otherwise a patch
+	KeepAlarms bool   // a base whose alarms come from the newest unmarked base before it
+	Seq        uint64 // the part's sequence number
+	Plaintext  []byte // a base's container (EncodeBase), or EncodePatchV2's bytes
+}
+
+// Op is one patch operation: set or remove one content property of one component, or set the
+// KyMessages room link.
+type Op struct {
+	Op           string      `json:"op"` // set, remove or conference
+	Component    string      `json:"component,omitempty"`
+	RecurrenceID string      `json:"recurrence_id,omitempty"` // "" is the master
+	Property     string      `json:"property,omitempty"`
+	Values       []PropValue `json:"values,omitempty"` // set: every instance it leaves
+	URL          string      `json:"url,omitempty"`    // conference: "" removes it
+}
+
+// PropValue is one property instance in a patch, in iCalendar's escaped wire form: Value as
+// go-ical's Prop.Value holds it (a newline is the two characters \n), and parameter values
+// unquoted. checkWith refuses anything that would break a content line.
+type PropValue struct {
+	Params map[string][]string `json:"params,omitempty"`
+	Value  string              `json:"value"`
+}
+
+// Label is the readable label of a patch made of ops: the operations and properties it touches,
+// never a value. Two patches with one label touch the same thing, so the newer replaces the older.
+func Label(ops []Op) string {
+	var b bytes.Buffer
+	for i, o := range ops {
+		o = o.norm()
+		if i > 0 {
+			b.WriteByte(';')
+		}
+		b.WriteString(o.Op)
+		if o.Op != "conference" {
+			fmt.Fprintf(&b, " %s %s %s", o.Property, o.Component, o.RecurrenceID)
+		}
+	}
+	return b.String()
+}
+
+// MaxPatchValue bounds one operation's values (or room link), in bytes.
+const MaxPatchValue = 2048
+
+var (
+	nameToken       = regexp.MustCompile(`^[A-Z0-9-]+$`)
+	recurrenceToken = regexp.MustCompile(`^([0-9]{8}(T[0-9]{6}Z?)?)?$`)
+)
+
+func structural(name string) bool { return name == "BEGIN" || name == "END" }
+
+func lineSafe(s, extra string) bool {
+	for _, r := range s {
+		if (r < 0x20 && r != '\t') || r == 0x7f || strings.ContainsRune(extra, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (o Op) norm() Op {
+	o.Component, o.Property = strings.ToUpper(o.Component), strings.ToUpper(o.Property)
+	return o
+}
+
+func (o Op) checkWith(isReadable func(comp, name string) bool) error {
+	switch o.Op {
+	case "conference":
+		if len(o.URL) > MaxPatchValue || !lineSafe(o.URL, "") {
+			return errors.New("skeleton: a room link over 2 KiB or with a control character")
+		}
+		return nil
+	case "set", "remove":
+		if !nameToken.MatchString(o.Property) || !recurrenceToken.MatchString(o.RecurrenceID) {
+			return errors.New("skeleton: a patch property must be an iCalendar name and its RECURRENCE-ID a date or date-time")
+		}
+		if structural(o.Property) {
+			return errors.New("skeleton: BEGIN and END are component boundaries, never a patch property")
+		}
+		if o.Component != ical.CompEvent && o.Component != ical.CompToDo || o.Property == "" {
+			return errors.New("skeleton: patch op needs a VEVENT or VTODO component and a property")
+		}
+		if isReadable(o.Component, o.Property) {
+			return fmt.Errorf("skeleton: %s is readable; it changes in the skeleton, never in a patch", o.Property)
+		}
+		size := 0
+		for _, v := range o.Values {
+			size += len(v.Value)
+			for k, ps := range v.Params {
+				size += len(k)
+				for _, p := range ps {
+					size += len(p)
+				}
+			}
+		}
+		if size > MaxPatchValue {
+			return fmt.Errorf("skeleton: a patch operation's values exceed %d bytes", MaxPatchValue)
+		}
+		for _, v := range o.Values {
+			if !lineSafe(v.Value, "") {
+				return errors.New("skeleton: a patch value holds a raw control character; use the escaped form")
+			}
+			for k, ps := range v.Params {
+				if !lineSafe(k, `"=;:,`) {
+					return errors.New("skeleton: a patch parameter name holds a character a content line cannot")
+				}
+				for _, p := range ps {
+					if !lineSafe(p, `"`) {
+						return errors.New(`skeleton: a patch parameter value holds '"' or a control character`)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("skeleton: patch op %q", o.Op)
+}
+
+func cmpSeq(a, b uint64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+func find(in *ical.Component, c *ical.Component) *ical.Component {
+	if c.Name == ical.CompTimezone {
+		id, _ := c.Props.Text(ical.PropTimezoneID)
+		for _, x := range in.Children {
+			if tz, _ := x.Props.Text(ical.PropTimezoneID); x.Name == c.Name && tz == id {
+				return x
+			}
+		}
+		return nil
+	}
+	rid := recurrenceID(c)
+	var master *ical.Component
+	for _, x := range in.Children {
+		if x.Name != c.Name {
+			continue
+		}
+		switch recurrenceID(x) {
+		case rid:
+			return x
+		case "":
+			master = x
+		}
+	}
+	return master
+}
+
+func recurrenceID(c *ical.Component) string {
+	if p := c.Props.Get(ical.PropRecurrenceID); p != nil {
+		return p.Value
+	}
+	return ""
+}
+
+func apply(cal *ical.Calendar, o Op) {
+	o = o.norm()
+	if structural(o.Property) {
+		return
+	}
+	if o.Op == "conference" {
+		calendar.SetConference(cal, o.URL)
+		return
+	}
+	for _, c := range cal.Children {
+		if c.Name != o.Component || recurrenceID(c) != o.RecurrenceID {
+			continue
+		}
+		c.Props.Del(o.Property)
+		if o.Op == "set" {
+			for _, v := range o.Values {
+				p := ical.NewProp(o.Property)
+				p.Value = v.Value
+				for k, vs := range v.Params {
+					p.Params[k] = vs
+				}
+				c.Props.Add(p)
+			}
+		}
+	}
+}
 
 // bindB is EE20's bind: each field as a big-endian u32 length and its bytes (as contentkey's).
 func bindB(fields ...[]byte) []byte {

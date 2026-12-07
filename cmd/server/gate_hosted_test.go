@@ -3,10 +3,8 @@
 package main
 
 import (
-	"debug/elf"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -39,39 +37,8 @@ func TestHostedBuildMain(t *testing.T) {
 	}
 }
 
-// slotOpeners are the functions that turn a slot secret into an account key. The hosted build
-// must link none of them: only clients open slots (EE2, EE11).
-var slotOpeners = []string{"OpenSlot", "OpenAccount", "PassphraseKEK", "SecretKEK"}
-
-// The hosted build has no code path that opens a slot (E2EE spec
-// docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md, build plan "P2" tests: "the
-// hosted build has no code path that opens a slot"). It can't pass while the at-rest server's
-// unlock (internal/store/content.go) is linked; P8 removes it ("P8, migration and claims").
-// Hosted startup stays refused until then (TestHostedBuildMain).
+// TestHostedBuildOpensNoSlot proves that the hosted server binary links no slot-opening,
+// wrap-opening, decryption, or legacy KCP1 symbol (E2EE spec P2e, EE2, EE11).
 func TestHostedBuildOpensNoSlot(t *testing.T) {
-	if os.Getenv("KYCALENDAR_CHECK_HOSTED_SLOTS") == "" {
-		t.Skip("until P8 removes server-side slot unlock from the hosted build (E2EE spec, build plan P2 tests and P8); " +
-			"KYCALENDAR_CHECK_HOSTED_SLOTS=1 runs it")
-	}
-	// A test binary is stripped, so build the hosted server itself and read its symbols.
-	bin := filepath.Join(t.TempDir(), "kycalendar")
-	if out, err := exec.Command("go", "build", "-tags", "kyhosted", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build the hosted server: %v\n%s", err, out)
-	}
-	f, err := elf.Open(bin)
-	if err != nil {
-		t.Fatalf("read the hosted server's symbols: %v", err)
-	}
-	defer f.Close()
-	syms, err := f.Symbols()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sym := range syms {
-		for _, fn := range slotOpeners {
-			if sym.Name == "github.com/Busnes-app/kycalendar/internal/contentkey."+fn {
-				t.Errorf("the hosted build links %s", sym.Name)
-			}
-		}
-	}
+	checkBinaryOpensNoSlot(t, "-tags", "kyhosted")
 }

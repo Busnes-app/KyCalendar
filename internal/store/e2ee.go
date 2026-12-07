@@ -364,8 +364,12 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 		version:   prevVersion + 1,
 		plainSize: sql.NullInt64{Int64: storedBytes, Valid: true},
 		rawSizes:  string(stateJSON),
-		alarms:    0, // EE3: alarm_bytes is not derived for v2 rows
 	}, nil
+}
+
+// rowQuerier is the common subset of *sql.DB and *sql.Tx used by E2EE lookup helpers.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // checkOrgActive verifies org is active, enabled and inside this deployment's served KY_CELLS.

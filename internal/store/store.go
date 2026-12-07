@@ -103,8 +103,6 @@ type Store interface {
 	Tasks() TaskStore
 	TaskGoals() TaskGoalStore
 	AppPasswords() AppPasswordStore
-	// Content is content encryption's keys and slots (content.go).
-	Content() ContentStore
 	// E2EE is client-side E2EE format v2's org-scoped sync, chains, wraps and inbox store (e2ee.go).
 	E2EE() E2EEStore
 	// RequireSealed turns on hosted E2EE-only write enforcement (EE1): non-sealed objects, v1 KCP1

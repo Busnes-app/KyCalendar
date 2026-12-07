@@ -2,15 +2,54 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
 
-	"github.com/Busnes-app/kycalendar/internal/contentkey"
-	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/Busnes-app/kycalendar/internal/store/migrations"
 )
+
+var (
+	objBytes = migrations.ObjectBytes("calendar_objects")
+	oBytes   = migrations.ObjectBytes("o")
+)
+
+// objectETag is the SHA-256 of data, then sealed for a sealed row.
+func objectETag(data, sealed []byte) string {
+	h := sha256.New()
+	h.Write(data)
+	if sealed != nil {
+		h.Write([]byte{0})
+		h.Write(sealed)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sealedWrite holds the columns written to calendar_objects for a format v2 or plaintext write.
+type sealedWrite struct {
+	data      []byte
+	sealed    []byte
+	version   int64
+	plainSize sql.NullInt64
+	rawSizes  string
+}
+
+func (w sealedWrite) counted() int64 {
+	if w.plainSize.Valid {
+		return w.plainSize.Int64
+	}
+	return int64(len(w.data))
+}
+
+func (w sealedWrite) sizesJSON() string {
+	if w.rawSizes != "" {
+		return w.rawSizes
+	}
+	return "{}"
+}
 
 type calendarStore struct{ store *SQLStore }
 
@@ -254,16 +293,11 @@ func (c *calendarStore) queryObjects(ctx context.Context, query string, args ...
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close() // SQLite has one connection: free it before openObjects reads keys
-	return out, c.openObjects(ctx, out)
+	return out, nil
 }
 
 func (c *calendarStore) getObject(ctx context.Context, where string, args ...any) (*CalendarObject, error) {
-	o, err := scanObject(c.store.db.QueryRowContext(ctx, c.q(`SELECT `+readCols+` FROM calendar_objects WHERE `+where), args...))
-	if err != nil {
-		return nil, err
-	}
-	return o, c.openObjects(ctx, []*CalendarObject{o})
+	return scanObject(c.store.db.QueryRowContext(ctx, c.q(`SELECT `+readCols+` FROM calendar_objects WHERE `+where), args...))
 }
 
 func (c *calendarStore) GetObject(ctx context.Context, calendarID, name string) (*CalendarObject, error) {
@@ -331,9 +365,6 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	o.ModifiedAt = time.Now().UTC()
 
 	ownTx := tx == nil
-	if u := unlockOf(ctx); u != nil && ownTx {
-		_, _ = u.Account(ctx) // before the transaction: sealForWrite reads the opened key (content.go)
-	}
 	if ownTx {
 		var err error
 		tx, err = c.store.beginTx(ctx)
@@ -391,10 +422,10 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 		return false, err
 	}
 	var stored sealedWrite
-	if forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || contentkey.IsPartsV2(o.Sealed) {
+	if forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0 {
 		stored, err = c.sealV2ForWrite(ctx, tx, o)
 	} else {
-		stored, err = c.sealForWrite(ctx, tx, o)
+		stored = sealedWrite{data: o.Data}
 	}
 	if err != nil {
 		return false, err
@@ -468,16 +499,6 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 		}
 	}
 
-	// A worker's content patch the quota refuses is dropped, and its readable change stays (E4):
-	// the checks that count the object run again without it.
-	refuse := func(err *QuotaError) (bool, error) {
-		if stored.fallback == nil {
-			return false, err
-		}
-		stored = *stored.fallback
-		return true, nil
-	}
-quota:
 	if limited {
 		var ownerReserve int64
 		if reserve != nil && kind == "user" && id == reserve.sender {
@@ -487,21 +508,14 @@ quota:
 		if err != nil {
 			return false, err
 		}
-		var refused *QuotaError
 		if lim.MaxObjects > 0 && n+1 > lim.MaxObjects {
-			refused = countQuota(QuotaUserCap, "objects", lim.MaxObjects, n, 1)
+			return false, countQuota(QuotaUserCap, "objects", lim.MaxObjects, n, 1)
 		} else if ownerMaxBytes > 0 && used+stored.counted()+ownerReserve > ownerMaxBytes {
 			reason := QuotaUserCap
 			if used+stored.counted() <= ownerMaxBytes {
 				reason = QuotaCancellationReservation
 			}
-			refused = byteQuota(reason, ownerMaxBytes, used, stored.counted()+ownerReserve)
-		}
-		if refused != nil {
-			if again, err := refuse(refused); !again {
-				return false, err
-			}
-			goto quota
+			return false, byteQuota(reason, ownerMaxBytes, used, stored.counted()+ownerReserve)
 		}
 	}
 
@@ -529,19 +543,7 @@ quota:
 			if used+stored.counted() <= lim.MaxTotalBytes {
 				reason = QuotaCancellationReservation
 			}
-			if again, err := refuse(byteQuota(reason, lim.MaxTotalBytes, usedWithReservations, stored.counted()+reserved)); !again {
-				return false, err
-			}
-			goto quota
-		}
-	}
-	if stored.skeletonOnly {
-		// Planned from a skeleton: the recipients' copies take only its readable change and
-		// stored patch (set after quota, which may drop it), never its missing content as a new
-		// base (scheduling_outbox.worker_patch).
-		patch, _ := json.Marshal(append([]skeleton.Op{}, stored.patch...))
-		for _, m := range rows {
-			m.WorkerPatch = string(patch)
+			return false, byteQuota(reason, lim.MaxTotalBytes, usedWithReservations, stored.counted()+reserved)
 		}
 	}
 	if beforeObjectWrite != nil {
@@ -555,14 +557,11 @@ ON CONFLICT (calendar_id, name) DO UPDATE SET component = excluded.component, ui
 first_start = excluded.first_start, last_end = excluded.last_end, modified_at = excluded.modified_at, invitation_sender = excluded.invitation_sender, invitation_attendee = excluded.invitation_attendee, invitation_recipient = excluded.invitation_recipient,
 sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = excluded.plain_size, content_sizes = excluded.content_sizes, alarm_bytes = excluded.alarm_bytes`),
 		o.CalendarID, o.Name, o.Component, o.UID, o.ETag, stored.data, o.FirstStart, o.LastEnd, o.ModifiedAt, o.InvitationSender, o.InvitationAttendee, o.InvitationRecipient,
-		stored.sealed, stored.version, stored.plainSize, stored.sizesJSON(), stored.alarms, o.CalendarID)
+		stored.sealed, stored.version, stored.plainSize, stored.sizesJSON(), 0, o.CalendarID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return false, ErrUIDConflict
 		}
-		return false, err
-	}
-	if err := c.stored(ctx, tx, o.CalendarID, o.Name, stored); err != nil {
 		return false, err
 	}
 	if book != nil {

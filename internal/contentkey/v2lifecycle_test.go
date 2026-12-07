@@ -153,8 +153,8 @@ func TestV2LifecycleEnrollVerifiedAndOrgAdmin(t *testing.T) {
 		t.Fatalf("no-root org trust: %+v", ot)
 	}
 
-	// Safety: hosted mode refuses passphrase/password slots everywhere.
-	for _, badKind := range []SlotKind{SlotPassphrase, SlotPassword, SlotAppPassword, SlotSession, SlotTransition} {
+	// Safety: E2EE mode refuses legacy passphrase/password/server-opened slot kinds everywhere.
+	for _, badKind := range []SlotKind{"passphrase", "password", "apppass", "session", "transition"} {
 		if _, _, err := SealSlotV2(tOrg, "alice", "s-bad", badKind, prf); err == nil {
 			t.Errorf("SealSlotV2 accepted non-hosted kind %q", badKind)
 		}

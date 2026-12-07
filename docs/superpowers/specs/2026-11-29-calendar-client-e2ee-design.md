@@ -63,6 +63,14 @@ at `88f23f43` for `hybridsig` (last changed at `ead9d5da`). References added aft
 - **5 Dec 2026, scheduling replay is an accepted risk** (Residual risks): a malicious server may
   replay, roll back, withhold or reorder signed scheduling messages. Clients order them by RFC
   5546's (`SEQUENCE`, `DTSTAMP`) rule on each event copy and sync no scheduling ledger (EE8).
+- **7 Dec 2026, Option 2 — single strictly-E2EE binary everywhere (no `KCP1` at-rest mode, no v1→v2 migration):**
+  the entire `KyCalendar` binary (both hosted and self-hosted) moves to strictly client-side E2EE
+  format v2 (`KCP2`), with `v0.6.x` frozen as the legacy CalDAV line. Unreleased `KCP1`
+  server-side at-rest encryption (`CE1`–`CE3`, whose web UI was never built and which zero installs
+  ever enabled) is deleted completely in Cleanup-1, structurally eliminating all server-side
+  slot-opening and key-unwrapping code paths across every server build (`TestServerBuildOpensNoSlot`,
+  `TestHostedBuildOpensNoSlot`, `TestServerPackagesCallNoSlotOpener`). P8's "Migration from
+  server-sealed data" v1→v2 server-sealed migration is dropped.
 
 ## Summary
 
@@ -751,6 +759,12 @@ Every way an outside calendar reaches Krotri, in one place (owner, 5 Dec).
 - **Two-way sync with a Google or Microsoft account** is **out of scope for launch**.
 
 ## Migration from server-sealed data
+
+> **Superseded by Owner Decision Option 2 (7 Dec 2026):** Unreleased `KCP1` server-side at-rest
+> encryption was never enabled on any install and was deleted completely in Cleanup-1. Both hosted
+> and self-hosted `KyCalendar` move to strictly E2EE format v2 (`KCP2`), with `v0.6.x` frozen as
+> the legacy CalDAV line. This v1→v2 server-sealed migration is **dropped** and will not be built
+> in P8; the historical section below is retained only as a design record.
 
 Hosted needs no migration (EE1): no hosted install has stored data, and hosted starts E2EE. This
 section covers single-tenant installs that turned on the at-rest mode and later choose E2EE.
@@ -1828,15 +1842,21 @@ records the revert run).
        objects and Keystore-wrapped keys;
      - the real-device interop gate (Apple Calendar, Thunderbird, Outlook with a CalDAV plug-in)
        is run by an operator with real devices.
-8. **P8, migration and claims:**
-   - what it builds: single-tenant migration (section above); `export-org` and `open-export` for
-     sealed archives; the published metadata contract and claims register entries, with the
-     launch trust claims and owner-accepted limits; and updates to `docs/ASSURANCE-CASE.md`,
-     `docs/STRONG-CRYPTO.md`, `docs/CLIENTS.md` and `AGENTS.md`. P8 also removes the hosted
-     startup gate: it sets `sealedModeComplete` (added by PR #277) in `internal/config/hosted.go` (and the
-     matching line in `scripts/check-test-build-tag.sh`) to true; until then the `kyhosted`
-     build refuses every start (owner decision D2, KyCalendar PR #277).
-   - Tests: a migrated account has no server-opened slot left, and every object of a converted calendar
+8. **P8, export, claims and gate flip (v1→v2 migration dropped under Option 2, 7 Dec 2026):**
+   - what it builds: `export-org` and `open-export` for sealed archives; the published metadata
+     contract and claims register entries, with the launch trust claims and owner-accepted limits;
+     updates to `docs/ASSURANCE-CASE.md`, `docs/STRONG-CRYPTO.md`, `docs/CLIENTS.md` and
+     `AGENTS.md`; and removing the hosted startup gate by setting `sealedModeComplete` (added by
+     PR #277) in `internal/config/hosted.go` (and the matching line in
+     `scripts/check-test-build-tag.sh`) to `true` (until then the `kyhosted` build refuses every
+     start, owner decision D2, KyCalendar PR #277). Single-tenant v1→v2 server-sealed migration
+     is dropped per Option 2 (7 Dec 2026; `KCP1` removed in Cleanup-1).
+   - Tests (Option 2): the claims register lists the whole readable set (EE3), an `export-org`
+     archive opens on a client with the recovery code, and server builds link zero slot-opening or
+     key-unwrapping helpers (`TestServerBuildOpensNoSlot`, `TestHostedBuildOpensNoSlot`,
+     `TestServerPackagesCallNoSlotOpener` — already enabled in Cleanup-1). The historical v1→v2
+     migration tests below no longer apply.
+   - *(Historical pre-Option-2 migration test list, dropped):* a migrated account has no server-opened slot left, and every object of a converted calendar
      opens only under the new versions. An interrupted migration resumes. **An SQL-inserted
      puppet grant or group member appears in the full initial-state review with safety numbers;
      without explicit owner/converting-holder and required admin approval it gets no signed

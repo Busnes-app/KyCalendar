@@ -177,15 +177,17 @@ func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
 		t.Fatalf("plaintext PutObject: got %v, want ErrPlaintextRefused", err)
 	}
 
-	// 2. Format v1 KCP1 part list refused in hosted mode (EE4).
-	v1Parts, err := contentkey.EncodeParts([]contentkey.Part{{Kind: contentkey.PartBase, Seq: 1, KeyVersion: 1, Sealed: []byte("v1ct")}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 2. Legacy v1 KCP1 part list refused in hosted mode AND single-tenant mode (EE4, Cleanup-1).
+	v1Parts := []byte("KCP1\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x04v1ct")
 	v1Obj := &store.CalendarObject{CalendarID: cal.ID, Name: "v1.ics", Component: "VEVENT", UID: "v1-1", Data: v2Skel("v1-1"), Sealed: v1Parts}
 	if _, err := st.Calendars().PutObject(ctx, v1Obj, "", false, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidParts) {
 		t.Fatalf("KCP1 PutObject in hosted mode: got %v, want ErrInvalidParts", err)
 	}
+	st.RequireSealed(false)
+	if _, err := st.Calendars().PutObject(ctx, v1Obj, "", false, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidParts) {
+		t.Fatalf("KCP1 PutObject in single-tenant mode: got %v, want ErrInvalidParts", err)
+	}
+	st.RequireSealed(true)
 
 	// 3. Bad skeletons carrying SUMMARY, CN, VALARM, or EE3 sealed markers refused (M3).
 	kcp2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ciphertext")})
