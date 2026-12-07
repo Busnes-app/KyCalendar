@@ -1168,9 +1168,18 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 	if err != nil || bundleRec.Type != contentkey.TypeBundle || bundleRec.Scope != string(org) || string(bundleRec.Field("account ID")) != userID {
 		return ErrChainConflict
 	}
-	// Check the bundle's cutoffs against the PRE-RESET heads first (EE18).
+	// Check the bundle's and every device record's cutoffs against the PRE-RESET heads first (EE18).
 	if err := e.checkCutoffsTx(ctx, tx, org, bundleRec); err != nil {
 		return err
+	}
+	for _, raw := range req.DeviceRecords {
+		devRec, err := contentkey.DecodeRecord(raw)
+		if err != nil || devRec.Type != contentkey.TypeDevice || devRec.Scope != string(org) || !recordScopeMatch("device", userID, devRec) {
+			return ErrChainConflict
+		}
+		if err := e.checkCutoffsTx(ctx, tx, org, devRec); err != nil {
+			return err
+		}
 	}
 	now := time.Now().UTC()
 	var lastDevHash, lastSlotHash []byte
