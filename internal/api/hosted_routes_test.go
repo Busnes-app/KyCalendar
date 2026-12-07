@@ -171,11 +171,19 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 		"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Confidential Meeting\r\nORGANIZER:mailto:alice@ext.example\r\n" +
 		"ATTENDEE;CN=\"Bob Secret\";RSVP=TRUE:mailto:bob@a.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 
-	// 1. POST /api/itip/inbound refuses plaintext iCalendar body in hosted mode.
+	// 1. POST /api/itip/inbound refuses plaintext iCalendar body in hosted mode,
+	//    while an EE3-valid skeleton passes the plaintext gate.
 	inReq := kypost.InboundRequest{User: bobUser, From: "alice@ext.example", DKIMAligned: true, ICS: plainInvite}
 	w := signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "hosted-in-1", inReq)
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "plaintext_refused") {
 		t.Fatalf("hosted /api/itip/inbound plaintext: got %d %s, want 422 plaintext_refused", w.Code, w.Body.String())
+	}
+	skelInvite := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:skel-1\r\nDTSTAMP:20261206T090000Z\r\n" +
+		"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nORGANIZER:mailto:alice@ext.example\r\n" +
+		"ATTENDEE;RSVP=TRUE:mailto:bob@a.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	w = signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "hosted-in-2", kypost.InboundRequest{User: bobUser, From: "alice@ext.example", DKIMAligned: true, ICS: skelInvite})
+	if strings.Contains(w.Body.String(), "plaintext_refused") {
+		t.Fatalf("hosted /api/itip/inbound valid EE3 skeleton should pass plaintext gate: got %d %s", w.Code, w.Body.String())
 	}
 
 	// 2. POST /api/itip/respond refuses plaintext iCalendar body carrying SUMMARY/CN in hosted mode.
@@ -185,7 +193,8 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 		t.Fatalf("hosted /api/itip/respond plaintext: got %d %s, want 422 plaintext_refused", w.Code, w.Body.String())
 	}
 
-	// 3. POST /api/subscriptions refuses plaintext name or description in hosted mode (EE1).
+	// 3. POST /api/subscriptions refuses plaintext name or description in hosted mode (EE1),
+	//    and accepts metadata-free bodies past the name check (reaching URL validation).
 	tok := "hosted-sub-tok"
 	now := time.Now().UTC()
 	if err := st.Sessions().CreateSession(ctx, &store.Session{
@@ -193,15 +202,23 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 	}, store.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest("POST", "/api/subscriptions", strings.NewReader(`{"url":"https://feed.example/cal.ics","name":"My Secret Feed","description":"Secret"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
-	csrf := auth.SessionCSRFToken(cfg.Security.SessionSecret, tok)
-	req.AddCookie(&http.Cookie{Name: auth.CSRFCookieName, Value: csrf})
-	req.Header.Set(auth.HeaderCSRF, csrf)
-	w = httptest.NewRecorder()
-	srv.ServeHTTP(w, req)
+	postSub := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/subscriptions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
+		csrf := auth.SessionCSRFToken(cfg.Security.SessionSecret, tok)
+		req.AddCookie(&http.Cookie{Name: auth.CSRFCookieName, Value: csrf})
+		req.Header.Set(auth.HeaderCSRF, csrf)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	w = postSub(`{"url":"https://feed.example/cal.ics","name":"My Secret Feed","description":"Secret"}`)
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "plaintext_refused") {
 		t.Fatalf("hosted /api/subscriptions plaintext name: got %d %s, want 400 plaintext_refused", w.Code, w.Body.String())
+	}
+	w = postSub(`{"url":"not-https"}`)
+	if strings.Contains(w.Body.String(), "Name is required") || strings.Contains(w.Body.String(), "plaintext_refused") {
+		t.Fatalf("hosted /api/subscriptions without name should reach URL check, got %d %s", w.Code, w.Body.String())
 	}
 }

@@ -220,8 +220,9 @@ func (s *Server) handleITIPInbound(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only mail with an aligned DKIM signature is applied", "code": "unverified_sender"})
 		return
 	}
-	if s.hosted() {
-		// EE1, EE23: hosted inbound iTIP takes only a sealed envelope, never plaintext iCalendar.
+	if s.hosted() && skeleton.ValidateV2([]byte(in.ICS)) != nil {
+		// EE1, EE23: hosted inbound iTIP refuses any plaintext iCalendar body outside EE3's
+		// skeleton allowlist (sealed envelope fields arrive in P6).
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Plaintext iCalendar content is refused in hosted mode", "code": "plaintext_refused"})
 		return
 	}
