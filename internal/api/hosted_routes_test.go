@@ -221,4 +221,35 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 	if strings.Contains(w.Body.String(), "Name is required") || strings.Contains(w.Body.String(), "plaintext_refused") {
 		t.Fatalf("hosted /api/subscriptions without name should reach URL check, got %d %s", w.Code, w.Body.String())
 	}
+
+	// 4. PATCH /api/subscriptions/{id} also fails closed on plaintext name or description in hosted mode.
+	subCal := &store.Calendar{ID: "cal_hosted_sub", OwnerKind: "user", OwnerID: u.ID, Slug: "s-hosted", Name: ""}
+	subRow := &store.Subscription{URLSealed: "sealed-url", URLHost: "feed.example", NextCheckAt: now.Add(time.Hour)}
+	if err := st.Calendars().CreateSubscribedCalendar(ctx, subCal, subRow, 50, 10); err != nil {
+		t.Fatal(err)
+	}
+	patchSub := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("PATCH", "/api/subscriptions/"+subCal.ID, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
+		csrf := auth.SessionCSRFToken(cfg.Security.SessionSecret, tok)
+		req.AddCookie(&http.Cookie{Name: auth.CSRFCookieName, Value: csrf})
+		req.Header.Set(auth.HeaderCSRF, csrf)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, body := range []string{
+		`{"url":"https://feed.example/cal.ics","name":"Secret"}`,
+		`{"url":"https://feed.example/cal.ics","description":"Secret"}`,
+	} {
+		w = patchSub(body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "plaintext_refused") {
+			t.Fatalf("hosted PATCH /api/subscriptions %s: got %d %s, want 400 plaintext_refused", body, w.Code, w.Body.String())
+		}
+	}
+	w = patchSub(`{"url":"not-https"}`)
+	if strings.Contains(w.Body.String(), "plaintext_refused") || w.Code == http.StatusNotFound {
+		t.Fatalf("hosted PATCH /api/subscriptions without metadata should reach URL check, got %d %s", w.Code, w.Body.String())
+	}
 }

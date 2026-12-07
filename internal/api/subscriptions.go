@@ -162,10 +162,16 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var b struct {
-		URL string `json:"url"`
+		URL         string  `json:"url"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	if s.hosted() && (b.Name != nil || b.Description != nil) {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Plaintext calendar metadata is refused in hosted mode", "code": "plaintext_refused"})
 		return
 	}
 	link, host, f, objs, ok := s.loadLink(w, r, c.ID, b.URL)

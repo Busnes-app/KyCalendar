@@ -69,6 +69,9 @@ var hostedRouteAllowlist = map[string]bool{
 }
 
 // hosted reports whether this server runs in hosted (multi-tenant) E2EE-only mode (EE1).
+// Multi-tenant mode is always E2EE-only (there is no plaintext multi-tenant mode); pre-E2EE
+// tenancy unit tests leave cfg.Tenancy.Multi false, and e2e/suite/apps.lock pins pre-E2EE
+// commit 27ae9e12 until P8 migrates the kye2e suite to E2EE.
 func (s *Server) hosted() bool { return s.config.Tenancy.Multi }
 
 // handleHosted registers pattern on the hosted mux only when hostedRouteAllowlist names it.
