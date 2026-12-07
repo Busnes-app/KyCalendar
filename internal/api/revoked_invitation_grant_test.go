@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -60,12 +61,34 @@ func TestCalDAVRevokedGroupGrantCancellation(t *testing.T) {
 				}
 				copy.InvitationSender, copy.InvitationAttendee, copy.InvitationRecipient = "", "", ""
 			}
+			bobCookie := sessionFor(t, w.st, w.user("bob"))
+			listPath := "/api/events?calendar=" + team.ID + "&start=2026-11-01T00:00:00Z&end=2026-11-30T00:00:00Z"
+			if r := call(t, w.srv, "GET", listPath, "", bobCookie); r.Code != 200 {
+				t.Fatalf("granted recipient GET access before revoke: %d %s", r.Code, r.Body.String())
+			}
 			if err := w.st.Calendars().DeleteGrant(ctx, team.ID, "grp_editor_"+team.ID); err != nil {
 				t.Fatal(err)
 			}
-			bobCookie := sessionFor(t, w.st, w.user("bob"))
-			if r := call(t, w.srv, "GET", "/api/calendars/"+team.ID+"/events?from=2026-11-01T00:00:00Z&to=2026-11-30T00:00:00Z", "", bobCookie); r.Code != 404 {
+			if r := call(t, w.srv, "GET", listPath, "", bobCookie); r.Code != 404 {
 				t.Fatalf("revoked recipient GET access: %d %s", r.Code, r.Body.String())
+			}
+			evPath := "/api/events/" + team.ID + "/revoked-copy"
+			for _, tc := range []struct{ method, path, body string }{
+				{"PUT", evPath, `{"title":"x","start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","zone":"UTC","scope":"all"}`},
+				{"DELETE", evPath + "?scope=all", ""},
+			} {
+				req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+				if tc.body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				req.Header.Set("If-Match", `"`+copy.ETag+`"`)
+				req.AddCookie(bobCookie)
+				addCSRF(req, bobCookie)
+				rec := httptest.NewRecorder()
+				w.srv.ServeHTTP(rec, req)
+				if rec.Code != 404 {
+					t.Fatalf("revoked recipient %s access: %d %s", tc.method, rec.Code, rec.Body.String())
+				}
 			}
 			_, _, etag := w.get("alice", "source.ics")
 			if code := w.del("alice", "source.ics", etag); code != 204 {

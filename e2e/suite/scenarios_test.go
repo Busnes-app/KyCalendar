@@ -175,7 +175,7 @@ func TestScenarios(t *testing.T) {
 			"start":     start.Format(time.RFC3339),
 			"end":       start.Add(time.Hour).Format(time.RFC3339),
 			"zone":      "UTC",
-			"attendees": []map[string]string{{"email": a2.Email}},
+			"attendees": []string{a2.Email},
 		}, nil)
 		// a2's calendar holds it without mail: a1's free/busy lookup of a2 shows the hour busy.
 		q := url.Values{"users": {a2.Email}, "start": {start.Format(time.RFC3339)}, "end": {start.Add(time.Hour).Format(time.RFC3339)}}
