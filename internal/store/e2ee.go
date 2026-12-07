@@ -1,0 +1,1542 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+)
+
+// E2EEMaxPageSize caps paged sync and chain reads (EE13).
+const E2EEMaxPageSize = 500
+
+// E2EEOutboxTTL is the 24-hour retention cap for pending sealed outbox payloads (EE10).
+const E2EEOutboxTTL = 24 * time.Hour
+
+// ChainRecord is one signed format v2 chain record stored in org_root_records,
+// calendar_chain_records, group_chain_records or account_chain_records.
+type ChainRecord struct {
+	Seq               uint64
+	Hash              []byte
+	Record            []byte
+	Sealed            []byte // pins chain only
+	AccountKeyVersion uint64 // pins chain only
+	CreatedAt         time.Time
+}
+
+// E2EEKeySlot is one stored key_slots row for /api/e2ee/v1/.
+type E2EEKeySlot struct {
+	UserID            string
+	SlotID            string
+	Kind              string
+	Wrapped           []byte
+	Params            string
+	PublicKey         []byte
+	AccountWrap       []byte
+	AccountKeyVersion uint64
+	AccountWrapRecord []byte
+	CreatedAt         time.Time
+	LastUsedAt        *time.Time
+}
+
+// E2EEPreviousKey is one stored account_previous_keys row.
+type E2EEPreviousKey struct {
+	UserID     string
+	KeyVersion uint64
+	SealedSeed []byte
+	Record     []byte
+}
+
+// E2EECalendarWrap is one calendar_key_holders row.
+type E2EECalendarWrap struct {
+	CalendarID    string
+	Version       uint64
+	UserID        string
+	WrappedSeed   []byte
+	WrapperID     string
+	WrapperDevice string
+	WrapRecord    []byte
+	Former        bool
+}
+
+// E2EECalendarGroupWrap is one calendar_group_key_holders row.
+type E2EECalendarGroupWrap struct {
+	CalendarID    string
+	Version       uint64
+	GroupID       string
+	WrappedSeed   []byte
+	WrapperID     string
+	WrapperDevice string
+	WrapRecord    []byte
+	Former        bool
+}
+
+// E2EEGroupWrap is one group_key_holders row.
+type E2EEGroupWrap struct {
+	GroupID       string
+	Version       uint64
+	UserID        string
+	WrappedSeed   []byte
+	WrapperID     string
+	WrapperDevice string
+	WrapRecord    []byte
+	Former        bool
+}
+
+// E2EEWraps bundles the wraps served to an account.
+type E2EEWraps struct {
+	Calendar      []E2EECalendarWrap
+	Group         []E2EEGroupWrap
+	CalendarGroup []E2EECalendarGroupWrap
+}
+
+// E2EEPendingShare is one pending share row.
+type E2EEPendingShare struct {
+	CalendarID string
+	GroupID    string
+	UserID     string
+	Version    uint64
+	QueuedAt   time.Time
+}
+
+// E2EEPendingShares groups the three pending share shapes (EE4, EE21).
+type E2EEPendingShares struct {
+	CalendarAccount []E2EEPendingShare
+	GroupMember     []E2EEPendingShare
+	CalendarGroup   []E2EEPendingShare
+}
+
+// SchedulingInboxItem is one scheduling_inbox row (EE8, EE23).
+type SchedulingInboxItem struct {
+	ID             string
+	UserID         string
+	SenderID       string
+	Method         string
+	UID            string
+	RecurrenceID   string
+	MessageID      string
+	Skeleton       []byte
+	EnvelopeRecord []byte
+	Sealed         []byte // nil for skeleton-only envelopes
+	Provenance     string
+	CreatedAt      time.Time
+}
+
+// E2EEPinsUpdate is an atomic pins-chain append piggybacked on a device chain append (EE13) or
+// identity reset (EE18).
+type E2EEPinsUpdate struct {
+	UserID            string
+	Record            []byte
+	Sealed            []byte
+	AccountKeyVersion uint64
+}
+
+// E2EEKeyVersion is a calendar_keys or group_keys row committed beside a key-version chain record.
+type E2EEKeyVersion struct {
+	ScopeID   string
+	Version   uint64
+	PublicKey []byte
+}
+
+// AppendChainRequest describes one compare-and-set chain record append (Chain core items 2 & 4).
+type AppendChainRequest struct {
+	ChainKind string // org-root, calendar, grant, group, roster, bundle, device, slot, pins
+	ScopeID   string
+	Record    []byte
+	// Pins payload fields (when ChainKind == "pins").
+	Sealed            []byte
+	AccountKeyVersion uint64
+	// Optional atomic pins update committed with a device chain append (EE13).
+	PinsUpdate *E2EEPinsUpdate
+	// Optional key material committed atomically with the chain record.
+	AccountKey         *E2EEKeyVersion // updates account_keys (user_id, key_version, public_key)
+	CalendarKey        *E2EEKeyVersion
+	GroupKey           *E2EEKeyVersion
+	CalendarWraps      []E2EECalendarWrap
+	CalendarGroupWraps []E2EECalendarGroupWrap
+	GroupWraps         []E2EEGroupWrap
+	SlotUpserts        []E2EEKeySlot
+	PreviousKey        *E2EEPreviousKey
+	MarkCalendarRotate bool
+	MarkGroupRotate    bool
+}
+
+// IdentityResetRequest commits an identity-changing bundle with its device and slot records as
+// one compare-and-set (EE18).
+type IdentityResetRequest struct {
+	BundleRecord  []byte
+	DeviceRecords [][]byte
+	SlotRecords   [][]byte
+	RevokedIDs    []string // device IDs to also record in revoked_devices
+	AccountKey    *E2EEKeyVersion
+	SlotUpserts   []E2EEKeySlot
+	PreviousKey   *E2EEPreviousKey
+	PinsUpdate    *E2EEPinsUpdate
+}
+
+// E2EEStore provides org-scoped, cell-checked persistence for format v2 sync, chains and keys.
+type E2EEStore interface {
+	CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error
+	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error
+	SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error
+	SetGroupRotateRequired(ctx context.Context, org OrgID, groupID string, required bool) error
+
+	ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) (changes []CalendarChange, currentSeq int64, hasMore bool, err error)
+	GetSealedObject(ctx context.Context, org OrgID, calendarID, name string) (*CalendarObject, error)
+	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
+	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error
+
+	ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error)
+	AppendChainRecord(ctx context.Context, org OrgID, req AppendChainRequest) error
+	CommitIdentityReset(ctx context.Context, org OrgID, userID string, req IdentityResetRequest) error
+
+	MarkDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) error
+	IsDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) (bool, error)
+
+	ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error)
+	UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error
+	ListAccountPreviousKeys(ctx context.Context, org OrgID, userID string) ([]E2EEPreviousKey, error)
+	PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2EEPreviousKey) error
+	ListAccountWraps(ctx context.Context, org OrgID, userID string, includeFormerHandover bool) (E2EEWraps, error)
+	ListPendingShares(ctx context.Context, org OrgID, userID string) (E2EEPendingShares, error)
+
+	ListSchedulingInbox(ctx context.Context, org OrgID, userID string, limit int) ([]SchedulingInboxItem, error)
+	PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error
+	DeleteSchedulingInbox(ctx context.Context, org OrgID, userID, id string) error
+	SubmitSealedOutbox(ctx context.Context, org OrgID, msg *OutboxMessage, lim OwnerLimits) error
+
+	ListOrgNonPersonalCalendars(ctx context.Context, org OrgID) ([]*Calendar, error)
+	ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error)
+	IsPersonalCalendar(ctx context.Context, org OrgID, calendarID string) (bool, error)
+}
+
+type e2eeStore struct{ store *SQLStore }
+
+func (e *e2eeStore) q(query string) string { return e.store.rebind(query) }
+
+// v2SizeState is the server-managed metadata stored in calendar_objects.content_sizes for v2
+// rows: the newest base's part sequence and the override RECURRENCE-IDs already present when
+// that base was written (EE16, council F11). Never accepted from a client declaration.
+type v2SizeState struct {
+	V2            bool     `json:"v2"`
+	BaseSeq       uint64   `json:"base_seq"`
+	BaseOverrides []string `json:"base_overrides,omitempty"`
+}
+
+func parseV2SizeState(s string) (v2SizeState, bool) {
+	var st v2SizeState
+	if json.Unmarshal([]byte(s), &st) != nil || !st.V2 {
+		return v2SizeState{}, false
+	}
+	return st, true
+}
+
+func partBoundsV2(parts []contentkey.PartV2) []skeleton.PartBoundV2 {
+	out := make([]skeleton.PartBoundV2, len(parts))
+	for i, p := range parts {
+		out[i] = skeleton.PartBoundV2{
+			Base:       p.Kind == contentkey.PartBase,
+			KeepAlarms: p.KeepAlarms,
+			Seq:        p.Seq,
+			SealedLen:  int64(len(p.Sealed)),
+		}
+	}
+	return out
+}
+
+// sealV2ForWrite validates and prepares a format v2 (or hosted skeleton-only) object write inside
+// putObjectPlanned's transaction (EE1, EE3, EE4, EE9(2), EE16).
+func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *CalendarObject) (sealedWrite, error) {
+	var prevVersion int64
+	var prevSizes string
+	err := tx.QueryRowContext(ctx, c.q(`SELECT parts_version, content_sizes FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
+		o.CalendarID, o.Name).Scan(&prevVersion, &prevSizes)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return sealedWrite{}, err
+	}
+	if len(o.Sealed) == 0 {
+		if !o.SkeletonOnly {
+			return sealedWrite{}, ErrPlaintextRefused
+		}
+		if err := skeleton.ValidateV2(o.Data); err != nil {
+			return sealedWrite{}, ErrInvalidSkeleton
+		}
+		if int64(len(o.Data)) > calendar.MaxObjectSize {
+			return sealedWrite{}, ErrObjectTooLarge
+		}
+		return sealedWrite{data: o.Data, version: prevVersion}, nil
+	}
+	if !contentkey.IsPartsV2(o.Sealed) {
+		return sealedWrite{}, ErrInvalidParts
+	}
+	parts, err := contentkey.DecodePartsV2(o.Sealed)
+	if err != nil || len(parts) == 0 {
+		return sealedWrite{}, ErrInvalidParts
+	}
+	curOverrides, err := skeleton.OverridesV2(o.Data)
+	if err != nil {
+		return sealedWrite{}, ErrInvalidSkeleton
+	}
+	var newestBaseSeq uint64
+	var hasBase bool
+	for _, p := range parts {
+		if p.Kind == contentkey.PartBase && (!hasBase || p.Seq > newestBaseSeq) {
+			newestBaseSeq = p.Seq
+			hasBase = true
+		}
+	}
+	if !hasBase {
+		return sealedWrite{}, ErrInvalidParts
+	}
+	// EE9(2): refuse new client writes under a superseded/old calendar key version while
+	// rotate_required is set on the calendar.
+	var rotReq bool
+	var maxKeyVer int64
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT rotate_required, COALESCE((SELECT MAX(version) FROM calendar_keys WHERE calendar_id = ?), 0) FROM calendars WHERE id = ?`),
+		o.CalendarID, o.CalendarID).Scan(&rotReq, &maxKeyVer); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sealedWrite{}, ErrNotFound
+		}
+		return sealedWrite{}, err
+	}
+	if rotReq {
+		for _, p := range parts {
+			if p.Ref == contentkey.RefCalendar && (maxKeyVer == 0 || int64(p.KeyVersion) <= maxKeyVer) {
+				return sealedWrite{}, ErrRotateRequired
+			}
+		}
+	}
+
+	baseOverrides := curOverrides
+	if prev, ok := parseV2SizeState(prevSizes); ok && prev.BaseSeq == newestBaseSeq {
+		baseOverrides = prev.BaseOverrides
+	}
+	bound, err := skeleton.BoundV2(o.Data, baseOverrides, partBoundsV2(parts))
+	if err != nil || bound > calendar.MaxObjectSize {
+		return sealedWrite{}, ErrObjectTooLarge
+	}
+	stateJSON, _ := json.Marshal(v2SizeState{V2: true, BaseSeq: newestBaseSeq, BaseOverrides: baseOverrides})
+	storedBytes := int64(len(o.Data) + len(o.Sealed))
+	return sealedWrite{
+		data:      o.Data,
+		sealed:    o.Sealed,
+		version:   prevVersion + 1,
+		plainSize: sql.NullInt64{Int64: storedBytes, Valid: true},
+		rawSizes:  string(stateJSON),
+		alarms:    0, // EE3: alarm_bytes is not derived for v2 rows
+	}, nil
+}
+
+// checkOrgActive verifies org is active, enabled and inside this deployment's served KY_CELLS.
+func (e *e2eeStore) checkOrgActive(ctx context.Context, q rowQuerier, org OrgID) error {
+	if org == "" {
+		return ErrNotFound
+	}
+	var ok bool
+	if err := q.QueryRowContext(ctx, e.q(`SELECT `+e.store.orgServes("?")), org).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (e *e2eeStore) checkCalendarOrg(ctx context.Context, q rowQuerier, org OrgID, calendarID string) error {
+	if err := e.checkOrgActive(ctx, q, org); err != nil {
+		return err
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM calendars WHERE id = ? AND org_id = ?`), calendarID, org).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (e *e2eeStore) checkGroupOrg(ctx context.Context, q rowQuerier, org OrgID, groupID string) error {
+	if err := e.checkOrgActive(ctx, q, org); err != nil {
+		return err
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM groups WHERE id = ? AND org_id = ?`), groupID, org).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (e *e2eeStore) checkUserOrg(ctx context.Context, q rowQuerier, org OrgID, userID string) error {
+	if err := e.checkOrgActive(ctx, q, org); err != nil {
+		return err
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM users WHERE id = ? AND org_id = ?`), userID, org).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func clampLimit(limit int) int {
+	if limit <= 0 || limit > E2EEMaxPageSize {
+		return E2EEMaxPageSize
+	}
+	return limit
+}
+
+// CreateSealedCalendar atomically creates a calendar with empty plaintext name/description,
+// sealed_metadata (EE3), initial calendar key-version chain record #1, calendar_keys v1 and the
+// owner's wrap (EE1, EE13, EE17).
+func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error {
+	if cal.Name != "" || cal.Description != "" {
+		return ErrPlaintextRefused
+	}
+	if len(sealedMetadata) == 0 || len(chainRec) == 0 || len(wrapRec) == 0 || len(wrappedSeed) == 0 {
+		return ErrInvalidParts
+	}
+	cr, err := contentkey.DecodeRecord(chainRec)
+	if err != nil || cr.Type != contentkey.TypeChain || cr.Scope != string(org) ||
+		string(cr.Field("scope")) != "calendar" || string(cr.Field("scope ID")) != cal.ID ||
+		cr.FieldInt("chain sequence") != 1 || cr.FieldInt("version") != 1 {
+		return ErrChainConflict
+	}
+	wr, err := contentkey.DecodeRecord(wrapRec)
+	if err != nil || wr.Type != contentkey.TypeWrap || wr.Scope != string(org) ||
+		string(wr.Field("scope")) != "calendar" || string(wr.Field("scope ID")) != cal.ID ||
+		wr.FieldInt("version") != 1 {
+		return ErrInvalidParts
+	}
+
+	cal.CreatedAt = time.Now().UTC()
+	if len(cal.Components) == 0 {
+		cal.Components = []string{"VEVENT"}
+	}
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.checkOrgActive(ctx, tx, org); err != nil {
+		return err
+	}
+	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	if cal.OwnerKind == "user" {
+		if err := e.checkUserOrg(ctx, tx, org, cal.OwnerID); err != nil {
+			return err
+		}
+	}
+	if maxPerOwner > 0 {
+		if err := e.store.calendars.lockOwner(ctx, tx, cal.OwnerKind, cal.OwnerID); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM calendars WHERE owner_kind = ? AND owner_id = ?`), cal.OwnerKind, cal.OwnerID).Scan(&n); err != nil {
+			return err
+		}
+		if n >= maxPerOwner {
+			return countQuota(QuotaCalendarCap, "calendars", maxPerOwner, n, 1)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendars (id, owner_kind, owner_id, slug, name, color, description, components, created_at, org_id, sealed_metadata, rotate_required)
+VALUES (?, ?, ?, ?, '', ?, '', ?, ?, ?, ?, FALSE)`),
+		cal.ID, cal.OwnerKind, cal.OwnerID, cal.Slug, cal.Color, strings.Join(cal.Components, ","), cal.CreatedAt, org, sealedMetadata); err != nil {
+		if isUniqueViolation(err) {
+			return ErrAlreadyExists
+		}
+		return err
+	}
+	cal.OrgID = org
+	cal.SealedMetadata = slices.Clone(sealedMetadata)
+	ch := cr.Hash()
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_chain_records (calendar_id, chain, seq, hash, record, created_at) VALUES (?, 'calendar', 1, ?, ?, ?)`),
+		cal.ID, ch[:], chainRec, cal.CreatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_keys (calendar_id, version, public_key, exposed) VALUES (?, 1, ?, FALSE)`),
+		cal.ID, cr.Field("public key")); err != nil {
+		return err
+	}
+	wrapperID, wrapperDevice := "", ""
+	if len(wr.Sigs) > 0 {
+		wrapperID = wr.Sigs[0].Signer.ID
+		wrapperDevice = wr.Sigs[0].Signer.Version
+	}
+	if string(wr.Field("target kind")) == "account" {
+		targetID := string(wr.Field("target ID"))
+		if err := e.checkUserOrg(ctx, tx, org, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_key_holders (calendar_id, version, user_id, wrapped_seed, former, wrapper_id, wrapper_device, wrap_record)
+VALUES (?, 1, ?, ?, FALSE, ?, ?, ?)`), cal.ID, targetID, wrappedSeed, wrapperID, wrapperDevice, wrapRec); err != nil {
+			return err
+		}
+	} else if string(wr.Field("target kind")) == "group" {
+		targetID := string(wr.Field("target ID"))
+		if err := e.checkGroupOrg(ctx, tx, org, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_group_key_holders (calendar_id, version, group_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, former)
+VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID, wrapperDevice, wrapRec); err != nil {
+			return err
+		}
+	} else {
+		return ErrInvalidParts
+	}
+	return tx.Commit()
+}
+
+func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error {
+	if len(sealedMetadata) == 0 {
+		return ErrInvalidParts
+	}
+	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
+		return err
+	}
+	res, err := e.store.db.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?`), sealedMetadata, calendarID, org)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (e *e2eeStore) SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error {
+	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
+		return err
+	}
+	_, err := e.store.db.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = ? WHERE id = ? AND org_id = ?`), required, calendarID, org)
+	return err
+}
+
+func (e *e2eeStore) SetGroupRotateRequired(ctx context.Context, org OrgID, groupID string, required bool) error {
+	if err := e.checkGroupOrg(ctx, e.store.db, org, groupID); err != nil {
+		return err
+	}
+	_, err := e.store.db.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = ? WHERE id = ? AND org_id = ?`), required, groupID, org)
+	return err
+}
+
+func (e *e2eeStore) ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) ([]CalendarChange, int64, bool, error) {
+	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
+		return nil, 0, false, err
+	}
+	limit = clampLimit(limit)
+	var curSeq, minSeq int64
+	if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT seq, min_sync_seq FROM calendars WHERE id = ? AND org_id = ?`), calendarID, org).Scan(&curSeq, &minSeq); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, false, ErrNotFound
+		}
+		return nil, 0, false, err
+	}
+	if sinceSeq > 0 && sinceSeq < minSeq {
+		return nil, 0, false, ErrSyncTokenExpired
+	}
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT seq, name, deleted FROM calendar_changes WHERE calendar_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`),
+		calendarID, sinceSeq, limit+1)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer rows.Close()
+	var out []CalendarChange
+	for rows.Next() {
+		var ch CalendarChange
+		if err := rows.Scan(&ch.Seq, &ch.Name, &ch.Deleted); err != nil {
+			return nil, 0, false, err
+		}
+		out = append(out, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, curSeq, hasMore, nil
+}
+
+// GetSealedObject returns the raw skeleton, raw sealed KCP2 parts, ETag and parts_version without
+// attempting server-side decryption (EE13).
+func (e *e2eeStore) GetSealedObject(ctx context.Context, org OrgID, calendarID, name string) (*CalendarObject, error) {
+	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
+		return nil, err
+	}
+	o, err := scanObject(e.store.db.QueryRowContext(ctx, e.q(`SELECT `+readCols+` FROM calendar_objects WHERE calendar_id = ? AND name = ? AND org_id = ?`),
+		calendarID, name, org))
+	if err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// PutSealedObject performs a conditional sealed object write with both ETag (If-Match /
+// If-None-Match) and optional parts_version CAS (EE13), enforcing EE1, EE3, EE9(2) and EE16.
+func (e *e2eeStore) PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (bool, error) {
+	return retryDeadlock(func() (bool, error) {
+		tx, err := e.store.beginTx(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		if err := e.checkCalendarOrg(ctx, tx, org, o.CalendarID); err != nil {
+			return false, err
+		}
+		if expectPartsVersion != nil {
+			// Lock calendar org & check parts_version inside the same transaction as putObjectPlanned.
+			if err := e.store.lockCalendarOrg(ctx, tx, lim.MaxTotalBytes > 0, o.CalendarID); err != nil {
+				return false, err
+			}
+			var curPV int64
+			err := tx.QueryRowContext(ctx, e.q(`SELECT parts_version FROM calendar_objects WHERE calendar_id = ? AND name = ?`), o.CalendarID, o.Name).Scan(&curPV)
+			if errors.Is(err, sql.ErrNoRows) {
+				if *expectPartsVersion != 0 {
+					return false, ErrPreconditionFailed
+				}
+			} else if err != nil {
+				return false, err
+			} else if curPV != *expectPartsVersion {
+				return false, ErrPreconditionFailed
+			}
+		}
+		// Always validate as v2 sealed even if store.requireSealed is off (single-tenant E2EE callers).
+		if len(o.Sealed) == 0 && !o.SkeletonOnly {
+			return false, ErrPlaintextRefused
+		}
+		if len(o.Sealed) > 0 && !contentkey.IsPartsV2(o.Sealed) {
+			return false, ErrInvalidParts
+		}
+		created, err := e.store.calendars.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, nil, tx)
+		if err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return created, nil
+	})
+}
+
+func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error {
+	_, err := retryDeadlock(func() (struct{}, error) {
+		tx, err := e.store.beginTx(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err := e.checkCalendarOrg(ctx, tx, org, calendarID); err != nil {
+			return struct{}{}, err
+		}
+		if expectPartsVersion != nil {
+			if err := e.store.lockCalendarOrg(ctx, tx, false, calendarID); err != nil {
+				return struct{}{}, err
+			}
+			var curPV int64
+			err := tx.QueryRowContext(ctx, e.q(`SELECT parts_version FROM calendar_objects WHERE calendar_id = ? AND name = ?`), calendarID, name).Scan(&curPV)
+			if errors.Is(err, sql.ErrNoRows) {
+				return struct{}{}, ErrNotFound
+			} else if err != nil {
+				return struct{}{}, err
+			} else if curPV != *expectPartsVersion {
+				return struct{}{}, ErrPreconditionFailed
+			}
+		}
+		if err := e.store.calendars.deleteObjectPlanned(ctx, calendarID, name, ifMatch, OwnerLimits{}, nil, tx); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	return err
+}
+
+// chainTable maps a Chain core kind to its storage table, parent column and record type.
+func chainTable(kind string) (table, parentCol, recType string, ok bool) {
+	switch kind {
+	case "org-root":
+		return "org_root_records", "org_id", contentkey.TypeOrgRoot, true
+	case "calendar":
+		return "calendar_chain_records", "calendar_id", contentkey.TypeChain, true
+	case "grant":
+		return "calendar_chain_records", "calendar_id", contentkey.TypeGrant, true
+	case "group":
+		return "group_chain_records", "group_id", contentkey.TypeChain, true
+	case "roster":
+		return "group_chain_records", "group_id", contentkey.TypeRoster, true
+	case "bundle":
+		return "account_chain_records", "user_id", contentkey.TypeBundle, true
+	case "device":
+		return "account_chain_records", "user_id", contentkey.TypeDevice, true
+	case "slot":
+		return "account_chain_records", "user_id", contentkey.TypeSlot, true
+	case "pins":
+		return "account_chain_records", "user_id", contentkey.TypePins, true
+	default:
+		return "", "", "", false
+	}
+}
+
+func recordSeq(r contentkey.Record) uint64 {
+	switch r.Type {
+	case contentkey.TypeBundle:
+		return r.FieldInt("bundle version")
+	case contentkey.TypeDevice:
+		return r.FieldInt("device sequence")
+	case contentkey.TypeOrgRoot:
+		return r.FieldInt("root sequence")
+	case contentkey.TypeGrant:
+		return r.FieldInt("grant sequence")
+	case contentkey.TypeRoster:
+		return r.FieldInt("roster sequence")
+	case contentkey.TypeChain:
+		return r.FieldInt("chain sequence")
+	case contentkey.TypeSlot:
+		return r.FieldInt("descriptor sequence")
+	case contentkey.TypePins:
+		return r.FieldInt("pin sequence")
+	default:
+		return 0
+	}
+}
+
+func recordCutoffsField(r contentkey.Record) []byte {
+	switch r.Type {
+	case contentkey.TypeBundle, contentkey.TypeDevice, contentkey.TypeOrgRoot, contentkey.TypeGrant, contentkey.TypeRoster:
+		return r.Field("cutoffs")
+	default:
+		return nil
+	}
+}
+
+func recordScopeMatch(kind, scopeID string, r contentkey.Record) bool {
+	switch kind {
+	case "org-root":
+		return r.Scope == scopeID
+	case "calendar":
+		return string(r.Field("scope")) == "calendar" && string(r.Field("scope ID")) == scopeID
+	case "grant":
+		return string(r.Field("calendar ID")) == scopeID
+	case "group":
+		return string(r.Field("scope")) == "group" && string(r.Field("scope ID")) == scopeID
+	case "roster":
+		return string(r.Field("group ID")) == scopeID
+	case "bundle", "device", "slot", "pins":
+		return string(r.Field("account ID")) == scopeID
+	default:
+		return false
+	}
+}
+
+func (e *e2eeStore) checkScopeOrgTx(ctx context.Context, q rowQuerier, org OrgID, kind, scopeID string) error {
+	switch kind {
+	case "org-root":
+		if scopeID != string(org) {
+			return ErrNotFound
+		}
+		return e.checkOrgActive(ctx, q, org)
+	case "calendar", "grant":
+		return e.checkCalendarOrg(ctx, q, org, scopeID)
+	case "group", "roster":
+		return e.checkGroupOrg(ctx, q, org, scopeID)
+	case "bundle", "device", "slot", "pins":
+		return e.checkUserOrg(ctx, q, org, scopeID)
+	default:
+		return ErrNotFound
+	}
+}
+
+func (e *e2eeStore) chainHeadTx(ctx context.Context, q rowQuerier, kind, scopeID string) (uint64, []byte, error) {
+	table, col, _, ok := chainTable(kind)
+	if !ok {
+		return 0, nil, ErrNotFound
+	}
+	var seq uint64
+	var hash []byte
+	err := q.QueryRowContext(ctx, e.q(`SELECT seq, hash FROM `+table+` WHERE `+col+` = ? AND chain = ? ORDER BY seq DESC LIMIT 1`),
+		scopeID, kind).Scan(&seq, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil, nil
+	}
+	return seq, hash, err
+}
+
+// checkCutoffsTx enforces Chain core item 4's server-side compare-and-set: every cutoff with
+// current == yes must name a chain in org whose current head hash equals cutoff.Head.
+func (e *e2eeStore) checkCutoffsTx(ctx context.Context, tx *sql.Tx, org OrgID, r contentkey.Record) error {
+	raw := recordCutoffsField(r)
+	if len(raw) == 0 {
+		return nil
+	}
+	cutoffs, err := contentkey.DecodeCutoffs(raw)
+	if err != nil {
+		return ErrCutoffStale
+	}
+	for _, c := range cutoffs {
+		if !c.Current {
+			continue
+		}
+		kind, scopeID, err := contentkey.DecodeChainID(c.ChainID)
+		if err != nil {
+			return ErrCutoffStale
+		}
+		if err := e.checkScopeOrgTx(ctx, tx, org, kind, scopeID); err != nil {
+			return ErrCutoffStale
+		}
+		seq, head, err := e.chainHeadTx(ctx, tx, kind, scopeID)
+		if err != nil {
+			return err
+		}
+		if seq == 0 || !bytes.Equal(head, c.Head[:]) {
+			return ErrCutoffStale
+		}
+	}
+	return nil
+}
+
+func (e *e2eeStore) ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error) {
+	table, col, _, ok := chainTable(kind)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if err := e.checkScopeOrgTx(ctx, e.store.db, org, kind, scopeID); err != nil {
+		return nil, err
+	}
+	limit = clampLimit(limit)
+	cols := `seq, hash, record, created_at`
+	if kind == "pins" {
+		cols = `seq, hash, record, sealed, account_key_version, created_at`
+	}
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT `+cols+` FROM `+table+` WHERE `+col+` = ? AND chain = ? AND seq > ? ORDER BY seq ASC LIMIT ?`),
+		scopeID, kind, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ChainRecord
+	for rows.Next() {
+		var rec ChainRecord
+		if kind == "pins" {
+			var akv sql.NullInt64
+			if err := rows.Scan(&rec.Seq, &rec.Hash, &rec.Record, &rec.Sealed, &akv, &rec.CreatedAt); err != nil {
+				return nil, err
+			}
+			if akv.Valid && akv.Int64 > 0 {
+				rec.AccountKeyVersion = uint64(akv.Int64)
+			}
+		} else {
+			if err := rows.Scan(&rec.Seq, &rec.Hash, &rec.Record, &rec.CreatedAt); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org OrgID, kind, scopeID string, raw, sealed []byte, akv uint64, now time.Time) (contentkey.Record, error) {
+	table, col, wantType, ok := chainTable(kind)
+	if !ok {
+		return contentkey.Record{}, ErrNotFound
+	}
+	rec, err := contentkey.DecodeRecord(raw)
+	if err != nil || rec.Type != wantType || rec.Scope != string(org) || !recordScopeMatch(kind, scopeID, rec) {
+		return contentkey.Record{}, ErrChainConflict
+	}
+	if err := e.checkScopeOrgTx(ctx, tx, org, kind, scopeID); err != nil {
+		return contentkey.Record{}, err
+	}
+	curSeq, _, err := e.chainHeadTx(ctx, tx, kind, scopeID)
+	if err != nil {
+		return contentkey.Record{}, err
+	}
+	seq := recordSeq(rec)
+	if seq != curSeq+1 {
+		return contentkey.Record{}, ErrChainConflict
+	}
+	h := rec.Hash()
+	if kind == "pins" {
+		if len(sealed) == 0 || akv == 0 {
+			return contentkey.Record{}, ErrInvalidParts
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO account_chain_records (user_id, chain, seq, hash, record, sealed, account_key_version, created_at)
+VALUES (?, 'pins', ?, ?, ?, ?, ?, ?)`), scopeID, seq, h[:], raw, sealed, akv, now); err != nil {
+			if isUniqueViolation(err) {
+				return contentkey.Record{}, ErrChainConflict
+			}
+			return contentkey.Record{}, err
+		}
+		return rec, nil
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO `+table+` (`+col+`, chain, seq, hash, record, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
+		scopeID, kind, seq, h[:], raw, now); err != nil {
+		if isUniqueViolation(err) {
+			return contentkey.Record{}, ErrChainConflict
+		}
+		return contentkey.Record{}, err
+	}
+	return rec, nil
+}
+
+func (e *e2eeStore) upsertSlotTx(ctx context.Context, tx *sql.Tx, org OrgID, s E2EEKeySlot, now time.Time) error {
+	if err := e.checkUserOrg(ctx, tx, org, s.UserID); err != nil {
+		return err
+	}
+	if s.Kind == "passphrase" || s.Kind == "password" || s.Kind == "apppass" || s.Kind == "mcp" || s.Kind == "session" || s.Kind == "transition" {
+		if e.store.requireSealed.Load() {
+			return ErrPlaintextRefused
+		}
+	}
+	if s.CreatedAt.IsZero() {
+		s.CreatedAt = now
+	}
+	_, err := tx.ExecContext(ctx, e.q(`INSERT INTO key_slots (user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (user_id, slot_id) DO UPDATE SET kind = excluded.kind, wrapped = excluded.wrapped, params = excluded.params,
+public_key = excluded.public_key, account_wrap = excluded.account_wrap, account_key_version = excluded.account_key_version,
+account_wrap_record = excluded.account_wrap_record`),
+		s.UserID, s.SlotID, s.Kind, s.Wrapped, s.Params, s.CreatedAt, utcPtr(s.LastUsedAt), s.PublicKey, s.AccountWrap, s.AccountKeyVersion, s.AccountWrapRecord)
+	return err
+}
+
+func (e *e2eeStore) upsertAccountKeyTx(ctx context.Context, tx *sql.Tx, org OrgID, ak *E2EEKeyVersion, now time.Time) error {
+	if ak == nil {
+		return nil
+	}
+	if err := e.checkUserOrg(ctx, tx, org, ak.ScopeID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, e.q(`INSERT INTO account_keys (user_id, public_key, created_at, key_version) VALUES (?, ?, ?, ?)
+ON CONFLICT (user_id) DO UPDATE SET public_key = excluded.public_key, key_version = excluded.key_version`),
+		ak.ScopeID, ak.PublicKey, now, ak.Version)
+	return err
+}
+
+func (e *e2eeStore) putPreviousKeyTx(ctx context.Context, tx *sql.Tx, org OrgID, pk *E2EEPreviousKey) error {
+	if pk == nil {
+		return nil
+	}
+	if err := e.checkUserOrg(ctx, tx, org, pk.UserID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, e.q(`INSERT INTO account_previous_keys (user_id, key_version, sealed_seed, record) VALUES (?, ?, ?, ?)
+ON CONFLICT (user_id, key_version) DO UPDATE SET sealed_seed = excluded.sealed_seed, record = excluded.record`),
+		pk.UserID, pk.KeyVersion, pk.SealedSeed, pk.Record)
+	return err
+}
+
+func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req AppendChainRequest) error {
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.checkOrgActive(ctx, tx, org); err != nil {
+		return err
+	}
+	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	rec, err := contentkey.DecodeRecord(req.Record)
+	if err != nil {
+		return ErrChainConflict
+	}
+	if err := e.checkCutoffsTx(ctx, tx, org, rec); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if _, err := e.insertChainRecordTx(ctx, tx, org, req.ChainKind, req.ScopeID, req.Record, req.Sealed, req.AccountKeyVersion, now); err != nil {
+		return err
+	}
+	if req.PinsUpdate != nil {
+		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", req.PinsUpdate.UserID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, now); err != nil {
+			return err
+		}
+	}
+	if err := e.upsertAccountKeyTx(ctx, tx, org, req.AccountKey, now); err != nil {
+		return err
+	}
+	if req.CalendarKey != nil {
+		if err := e.checkCalendarOrg(ctx, tx, org, req.CalendarKey.ScopeID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_keys (calendar_id, version, public_key, exposed) VALUES (?, ?, ?, FALSE)
+ON CONFLICT (calendar_id, version) DO NOTHING`), req.CalendarKey.ScopeID, req.CalendarKey.Version, req.CalendarKey.PublicKey); err != nil {
+			return err
+		}
+		reason := string(rec.Field("reason"))
+		if req.ChainKind == "calendar" && (reason == "rotate" || reason == "reset" || reason == "resolve") {
+			if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.CalendarKey.ScopeID, org); err != nil {
+				return err
+			}
+		}
+	}
+	if req.GroupKey != nil {
+		if err := e.checkGroupOrg(ctx, tx, org, req.GroupKey.ScopeID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO group_keys (group_id, version, public_key) VALUES (?, ?, ?)
+ON CONFLICT (group_id, version) DO NOTHING`), req.GroupKey.ScopeID, req.GroupKey.Version, req.GroupKey.PublicKey); err != nil {
+			return err
+		}
+		reason := string(rec.Field("reason"))
+		if req.ChainKind == "group" && (reason == "rotate" || reason == "reset" || reason == "resolve") {
+			if _, err := tx.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.GroupKey.ScopeID, org); err != nil {
+				return err
+			}
+		}
+	}
+	for _, w := range req.CalendarWraps {
+		if err := e.checkCalendarOrg(ctx, tx, org, w.CalendarID); err != nil {
+			return err
+		}
+		if err := e.checkUserOrg(ctx, tx, org, w.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_key_holders (calendar_id, version, user_id, wrapped_seed, former, wrapper_id, wrapper_device, wrap_record)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (calendar_id, version, user_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, former = excluded.former, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record`),
+			w.CalendarID, w.Version, w.UserID, w.WrappedSeed, w.Former, w.WrapperID, w.WrapperDevice, w.WrapRecord); err != nil {
+			return err
+		}
+	}
+	for _, w := range req.CalendarGroupWraps {
+		if err := e.checkCalendarOrg(ctx, tx, org, w.CalendarID); err != nil {
+			return err
+		}
+		if err := e.checkGroupOrg(ctx, tx, org, w.GroupID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_group_key_holders (calendar_id, version, group_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, former)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (calendar_id, version, group_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record, former = excluded.former`),
+			w.CalendarID, w.Version, w.GroupID, w.WrappedSeed, w.WrapperID, w.WrapperDevice, w.WrapRecord, w.Former); err != nil {
+			return err
+		}
+	}
+	for _, w := range req.GroupWraps {
+		if err := e.checkGroupOrg(ctx, tx, org, w.GroupID); err != nil {
+			return err
+		}
+		if err := e.checkUserOrg(ctx, tx, org, w.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO group_key_holders (group_id, version, user_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, former)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (group_id, version, user_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record, former = excluded.former`),
+			w.GroupID, w.Version, w.UserID, w.WrappedSeed, w.WrapperID, w.WrapperDevice, w.WrapRecord, w.Former); err != nil {
+			return err
+		}
+	}
+	for _, s := range req.SlotUpserts {
+		if err := e.upsertSlotTx(ctx, tx, org, s, now); err != nil {
+			return err
+		}
+	}
+	if err := e.putPreviousKeyTx(ctx, tx, org, req.PreviousKey); err != nil {
+		return err
+	}
+	if req.MarkCalendarRotate && (req.ChainKind == "grant" || req.ChainKind == "calendar") {
+		if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = TRUE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
+			return err
+		}
+	}
+	if req.MarkGroupRotate && (req.ChainKind == "roster" || req.ChainKind == "group") {
+		if _, err := tx.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = TRUE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// CommitIdentityReset commits an identity-changing bundle together with its device revokes/add
+// and slot removes/adds as one compare-and-set (EE18).
+func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID string, req IdentityResetRequest) error {
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.checkUserOrg(ctx, tx, org, userID); err != nil {
+		return err
+	}
+	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	bundleRec, err := contentkey.DecodeRecord(req.BundleRecord)
+	if err != nil || bundleRec.Type != contentkey.TypeBundle || bundleRec.Scope != string(org) || string(bundleRec.Field("account ID")) != userID {
+		return ErrChainConflict
+	}
+	// Check the bundle's cutoffs against the PRE-RESET heads first (EE18).
+	if err := e.checkCutoffsTx(ctx, tx, org, bundleRec); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	var lastDevHash, lastSlotHash []byte
+	for _, raw := range req.DeviceRecords {
+		r, err := e.insertChainRecordTx(ctx, tx, org, "device", userID, raw, nil, 0, now)
+		if err != nil {
+			return err
+		}
+		h := r.Hash()
+		lastDevHash = h[:]
+	}
+	for _, raw := range req.SlotRecords {
+		r, err := e.insertChainRecordTx(ctx, tx, org, "slot", userID, raw, nil, 0, now)
+		if err != nil {
+			return err
+		}
+		h := r.Hash()
+		lastSlotHash = h[:]
+	}
+	// Verify the bundle's post-reset device/slot head hashes match what was just committed.
+	if dh := bundleRec.Field("device chain head hash"); len(dh) > 0 && len(lastDevHash) > 0 && !bytes.Equal(dh, lastDevHash) {
+		return ErrChainConflict
+	}
+	if sh := bundleRec.Field("slot chain head hash"); len(sh) > 0 && len(lastSlotHash) > 0 && !bytes.Equal(sh, lastSlotHash) {
+		return ErrChainConflict
+	}
+	if _, err := e.insertChainRecordTx(ctx, tx, org, "bundle", userID, req.BundleRecord, nil, 0, now); err != nil {
+		return err
+	}
+	if err := e.upsertAccountKeyTx(ctx, tx, org, req.AccountKey, now); err != nil {
+		return err
+	}
+	for _, s := range req.SlotUpserts {
+		if err := e.upsertSlotTx(ctx, tx, org, s, now); err != nil {
+			return err
+		}
+	}
+	if err := e.putPreviousKeyTx(ctx, tx, org, req.PreviousKey); err != nil {
+		return err
+	}
+	if req.PinsUpdate != nil {
+		if req.PinsUpdate.UserID != userID {
+			return ErrNotFound
+		}
+		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", userID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, now); err != nil {
+			return err
+		}
+	}
+	for _, devID := range req.RevokedIDs {
+		if devID == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES (?, ?, ?) ON CONFLICT (user_id, device_id) DO NOTHING`),
+			userID, devID, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// MarkDeviceRevoked durably records a device as revoked in its own transaction before a revoke
+// record's cutoff CAS runs, so the server stops accepting the revoked device immediately (EE9(1)).
+func (e *e2eeStore) MarkDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) error {
+	if deviceID == "" {
+		return ErrNotFound
+	}
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return err
+	}
+	_, err := e.store.db.ExecContext(ctx, e.q(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES (?, ?, ?) ON CONFLICT (user_id, device_id) DO NOTHING`),
+		userID, deviceID, time.Now().UTC())
+	return err
+}
+
+func (e *e2eeStore) IsDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) (bool, error) {
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return false, err
+	}
+	var n int
+	if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM revoked_devices WHERE user_id = ? AND device_id = ?`), userID, deviceID).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (e *e2eeStore) ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error) {
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return nil, err
+	}
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record
+FROM key_slots WHERE user_id = ? ORDER BY created_at, slot_id`), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []E2EEKeySlot
+	for rows.Next() {
+		var s E2EEKeySlot
+		var last sql.NullTime
+		var akv sql.NullInt64
+		if err := rows.Scan(&s.UserID, &s.SlotID, &s.Kind, &s.Wrapped, &s.Params, &s.CreatedAt, &last, &s.PublicKey, &s.AccountWrap, &akv, &s.AccountWrapRecord); err != nil {
+			return nil, err
+		}
+		if last.Valid {
+			t := last.Time
+			s.LastUsedAt = &t
+		}
+		if akv.Valid && akv.Int64 > 0 {
+			s.AccountKeyVersion = uint64(akv.Int64)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (e *e2eeStore) UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error {
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.upsertSlotTx(ctx, tx, org, slot, time.Now().UTC()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (e *e2eeStore) ListAccountPreviousKeys(ctx context.Context, org OrgID, userID string) ([]E2EEPreviousKey, error) {
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return nil, err
+	}
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT user_id, key_version, sealed_seed, record FROM account_previous_keys WHERE user_id = ? ORDER BY key_version ASC`), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []E2EEPreviousKey
+	for rows.Next() {
+		var pk E2EEPreviousKey
+		if err := rows.Scan(&pk.UserID, &pk.KeyVersion, &pk.SealedSeed, &pk.Record); err != nil {
+			return nil, err
+		}
+		out = append(out, pk)
+	}
+	return out, rows.Err()
+}
+
+func (e *e2eeStore) PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2EEPreviousKey) error {
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.putPreviousKeyTx(ctx, tx, org, &pk); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListAccountWraps returns wraps addressed to userID (and to groups userID currently belongs to),
+// excluding former custody wraps unless includeFormerHandover is set (Chain core item 4, EE6).
+func (e *e2eeStore) ListAccountWraps(ctx context.Context, org OrgID, userID string, includeFormerHandover bool) (E2EEWraps, error) {
+	var out E2EEWraps
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return out, err
+	}
+	formerClause := ` AND h.former = FALSE`
+	if includeFormerHandover {
+		formerClause = ``
+	}
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.user_id, h.wrapped_seed, COALESCE(h.wrapper_id, ''), COALESCE(h.wrapper_device, ''), h.wrap_record, h.former
+FROM calendar_key_holders h JOIN calendars c ON c.id = h.calendar_id
+WHERE h.user_id = ? AND c.org_id = ?`+formerClause+` ORDER BY h.calendar_id, h.version`), userID, org)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var w E2EECalendarWrap
+		if err := rows.Scan(&w.CalendarID, &w.Version, &w.UserID, &w.WrappedSeed, &w.WrapperID, &w.WrapperDevice, &w.WrapRecord, &w.Former); err != nil {
+			rows.Close()
+			return out, err
+		}
+		out.Calendar = append(out.Calendar, w)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+
+	grows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.group_id, h.version, h.user_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
+FROM group_key_holders h JOIN groups g ON g.id = h.group_id
+WHERE h.user_id = ? AND g.org_id = ? AND h.former = FALSE ORDER BY h.group_id, h.version`), userID, org)
+	if err != nil {
+		return out, err
+	}
+	for grows.Next() {
+		var w E2EEGroupWrap
+		if err := grows.Scan(&w.GroupID, &w.Version, &w.UserID, &w.WrappedSeed, &w.WrapperID, &w.WrapperDevice, &w.WrapRecord, &w.Former); err != nil {
+			grows.Close()
+			return out, err
+		}
+		out.Group = append(out.Group, w)
+	}
+	grows.Close()
+	if err := grows.Err(); err != nil {
+		return out, err
+	}
+
+	cgrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.group_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
+FROM calendar_group_key_holders h
+JOIN calendars c ON c.id = h.calendar_id
+JOIN group_members gm ON gm.group_id = h.group_id
+WHERE gm.user_id = ? AND c.org_id = ? AND gm.org_id = ?`+formerClause+` ORDER BY h.calendar_id, h.version, h.group_id`), userID, org, org)
+	if err != nil {
+		return out, err
+	}
+	for cgrows.Next() {
+		var w E2EECalendarGroupWrap
+		if err := cgrows.Scan(&w.CalendarID, &w.Version, &w.GroupID, &w.WrappedSeed, &w.WrapperID, &w.WrapperDevice, &w.WrapRecord, &w.Former); err != nil {
+			cgrows.Close()
+			return out, err
+		}
+		out.CalendarGroup = append(out.CalendarGroup, w)
+	}
+	cgrows.Close()
+	return out, cgrows.Err()
+}
+
+func (e *e2eeStore) ListPendingShares(ctx context.Context, org OrgID, userID string) (E2EEPendingShares, error) {
+	var out E2EEPendingShares
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return out, err
+	}
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.user_id, p.queued_at
+FROM pending_key_shares p JOIN calendars c ON c.id = p.calendar_id
+WHERE c.org_id = ? AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM calendar_key_holders h WHERE h.calendar_id = p.calendar_id AND h.user_id = ? AND h.former = FALSE))
+ORDER BY p.queued_at, p.calendar_id, p.user_id`), org, userID, userID)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var s E2EEPendingShare
+		if err := rows.Scan(&s.CalendarID, &s.UserID, &s.QueuedAt); err != nil {
+			rows.Close()
+			return out, err
+		}
+		out.CalendarAccount = append(out.CalendarAccount, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+
+	grows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.group_id, p.user_id, p.version, p.queued_at
+FROM pending_group_member_shares p JOIN groups g ON g.id = p.group_id
+WHERE g.org_id = ? AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = p.group_id AND gm.user_id = ? AND gm.org_id = ?)
+ORDER BY p.queued_at, p.group_id, p.user_id, p.version`), org, userID, org)
+	if err != nil {
+		return out, err
+	}
+	for grows.Next() {
+		var s E2EEPendingShare
+		if err := grows.Scan(&s.GroupID, &s.UserID, &s.Version, &s.QueuedAt); err != nil {
+			grows.Close()
+			return out, err
+		}
+		out.GroupMember = append(out.GroupMember, s)
+	}
+	grows.Close()
+	if err := grows.Err(); err != nil {
+		return out, err
+	}
+
+	cgrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.group_id, p.version, p.queued_at
+FROM pending_calendar_group_shares p JOIN calendars c ON c.id = p.calendar_id
+WHERE c.org_id = ? AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM calendar_key_holders h WHERE h.calendar_id = p.calendar_id AND h.user_id = ? AND h.former = FALSE))
+ORDER BY p.queued_at, p.calendar_id, p.group_id, p.version`), org, userID, userID)
+	if err != nil {
+		return out, err
+	}
+	for cgrows.Next() {
+		var s E2EEPendingShare
+		if err := cgrows.Scan(&s.CalendarID, &s.GroupID, &s.Version, &s.QueuedAt); err != nil {
+			cgrows.Close()
+			return out, err
+		}
+		out.CalendarGroup = append(out.CalendarGroup, s)
+	}
+	cgrows.Close()
+	return out, cgrows.Err()
+}
+
+func (e *e2eeStore) ListSchedulingInbox(ctx context.Context, org OrgID, userID string, limit int) ([]SchedulingInboxItem, error) {
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return nil, err
+	}
+	limit = clampLimit(limit)
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at
+FROM scheduling_inbox WHERE user_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`), userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SchedulingInboxItem
+	for rows.Next() {
+		var it SchedulingInboxItem
+		if err := rows.Scan(&it.ID, &it.UserID, &it.SenderID, &it.Method, &it.UID, &it.RecurrenceID, &it.MessageID,
+			&it.Skeleton, &it.EnvelopeRecord, &it.Sealed, &it.Provenance, &it.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error {
+	if err := skeleton.ValidateV2(item.Skeleton); err != nil {
+		return ErrInvalidSkeleton
+	}
+	if _, err := contentkey.DecodeRecord(item.EnvelopeRecord); err != nil {
+		return ErrInvalidParts
+	}
+	if err := e.checkUserOrg(ctx, e.store.db, org, item.UserID); err != nil {
+		return err
+	}
+	if item.CreatedAt.IsZero() {
+		item.CreatedAt = time.Now().UTC()
+	}
+	_, err := e.store.db.ExecContext(ctx, e.q(`INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, message_id) DO NOTHING`),
+		item.ID, item.UserID, item.SenderID, item.Method, item.UID, item.RecurrenceID, item.MessageID,
+		item.Skeleton, item.EnvelopeRecord, item.Sealed, item.Provenance, item.CreatedAt)
+	return err
+}
+
+func (e *e2eeStore) DeleteSchedulingInbox(ctx context.Context, org OrgID, userID, id string) error {
+	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+		return err
+	}
+	res, err := e.store.db.ExecContext(ctx, e.q(`DELETE FROM scheduling_inbox WHERE id = ? AND user_id = ?`), id, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SubmitSealedOutbox queues a format v2 sealed outbox message (internal envelope or KyPost
+// external ciphertext, EE8, EE10, EE13), enforcing EE1/EE3 skeleton validation, 24h TTL and
+// sender/org byte quotas.
+func (e *e2eeStore) SubmitSealedOutbox(ctx context.Context, org OrgID, msg *OutboxMessage, lim OwnerLimits) error {
+	if msg.ID == "" || msg.DedupeKey == "" || msg.SenderID == "" || msg.Recipient == "" || msg.Method == "" {
+		return ErrInvalidParts
+	}
+	if err := validateHostedOutbox(msg); err != nil {
+		return err
+	}
+	if len(msg.EnvelopeRecord) > 0 {
+		if _, err := contentkey.DecodeRecord(msg.EnvelopeRecord); err != nil {
+			return ErrInvalidParts
+		}
+	}
+	now := time.Now().UTC()
+	if msg.ExpiresAt == nil {
+		exp := now.Add(E2EEOutboxTTL)
+		msg.ExpiresAt = &exp
+	}
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.checkUserOrg(ctx, tx, org, msg.SenderID); err != nil {
+		return err
+	}
+	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	if err := e.store.calendars.lockOwner(ctx, tx, "user", msg.SenderID); err != nil {
+		return err
+	}
+	lim, guard, err := e.store.calendars.orgLimitsForOrg(ctx, tx, org, lim)
+	if err != nil {
+		return err
+	}
+	// Check sender and org byte limits against pending outbox + stored bytes.
+	sz := int64(len(msg.Body) + len(msg.Sealed))
+	senderMax, err := e.store.calendars.senderByteLimit(ctx, tx, msg.SenderID, lim.MaxBytes)
+	if err != nil {
+		return err
+	}
+	if senderMax > 0 {
+		_, used, err := e.store.calendars.ownerUsage(ctx, tx, "user", msg.SenderID, "", "")
+		if err != nil {
+			return err
+		}
+		if used+sz > senderMax {
+			return byteQuota(QuotaUserCap, senderMax, used, sz)
+		}
+	}
+	if err := e.store.calendars.queue(ctx, tx, []*OutboxMessage{msg}, lim, msg.SenderID); err != nil {
+		return err
+	}
+	if err := guard.check(ctx, e.store.calendars, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListOrgNonPersonalCalendars lists only non-personal (group) calendars in org, for org-admin
+// cutoff reads (EE13, round 11 Gemini L1 narrowed in round 14). Never returns personal calendars.
+func (e *e2eeStore) ListOrgNonPersonalCalendars(ctx context.Context, org OrgID) ([]*Calendar, error) {
+	if err := e.checkOrgActive(ctx, e.store.db, org); err != nil {
+		return nil, err
+	}
+	return e.store.calendars.queryCalendars(ctx, `SELECT `+calendarCols+` FROM calendars WHERE org_id = ? AND owner_kind <> 'user' ORDER BY id`, org)
+}
+
+func (e *e2eeStore) ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error) {
+	if err := e.checkOrgActive(ctx, e.store.db, org); err != nil {
+		return nil, err
+	}
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, display_name, external_id, source, created_at, updated_at, org_id FROM groups WHERE org_id = ? ORDER BY id`), org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Group
+	for rows.Next() {
+		var g Group
+		if err := rows.Scan(&g.ID, &g.DisplayName, &g.ExternalID, &g.Source, &g.CreatedAt, &g.UpdatedAt, &g.OrgID); err != nil {
+			return nil, err
+		}
+		out = append(out, &g)
+	}
+	return out, rows.Err()
+}
+
+func (e *e2eeStore) IsPersonalCalendar(ctx context.Context, org OrgID, calendarID string) (bool, error) {
+	if err := e.checkOrgActive(ctx, e.store.db, org); err != nil {
+		return false, err
+	}
+	var kind string
+	err := e.store.db.QueryRowContext(ctx, e.q(`SELECT owner_kind FROM calendars WHERE id = ? AND org_id = ?`), calendarID, org).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return kind == "user", nil
+}

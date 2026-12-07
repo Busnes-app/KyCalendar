@@ -60,16 +60,26 @@ type orgGuard struct {
 // commit.
 func (c *calendarStore) orgLimits(ctx context.Context, tx *sql.Tx, calendarID string, lim OwnerLimits) (OwnerLimits, *orgGuard, error) {
 	var org OrgID
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT org_id FROM calendars WHERE id = ?`), calendarID).Scan(&org); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return lim, nil, ErrNotFound
+		}
+		return lim, nil, err
+	}
+	return c.orgLimitsForOrg(ctx, tx, org, lim)
+}
+
+func (c *calendarStore) orgLimitsForOrg(ctx context.Context, tx *sql.Tx, org OrgID, lim OwnerLimits) (OwnerLimits, *orgGuard, error) {
 	var raw, mode, staff string
 	var since, seq, expires, used, stale, now int64
 	var ceiling sql.NullInt64
 	var inflight bool
-	err := tx.QueryRowContext(ctx, c.q(`SELECT c.org_id, o.quotas_json,
+	err := tx.QueryRowContext(ctx, c.q(`SELECT o.quotas_json,
 COALESCE((SELECT value FROM server_settings WHERE key='tenancy_mode'), ''),
 COALESCE((SELECT value FROM server_settings WHERE key='tenancy_staff_org'), ''),
 o.pool_since,o.pool_seq,o.pool_ceiling,o.pool_expires_at,o.pool_inflight,o.pool_report_used,o.pool_stale_seq,`+c.store.dbNow()+`
-FROM calendars c JOIN orgs o ON o.id = c.org_id WHERE c.id = ?`), calendarID).
-		Scan(&org, &raw, &mode, &staff, &since, &seq, &ceiling, &expires, &inflight, &used, &stale, &now)
+FROM orgs o WHERE o.id = ?`), org).
+		Scan(&raw, &mode, &staff, &since, &seq, &ceiling, &expires, &inflight, &used, &stale, &now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lim, nil, ErrNotFound
 	} else if err != nil {
@@ -159,7 +169,7 @@ func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) erro
 func (c *calendarStore) orgUsed(ctx context.Context, tx *sql.Tx, org OrgID) (int64, error) {
 	var used int64
 	err := tx.QueryRowContext(ctx, c.q(`SELECT u.bytes
- + (SELECT COALESCE(SUM(LENGTH(body)), 0) FROM scheduling_outbox WHERE status = 'pending' AND org_id = u.org_id)
+ + (SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0)), 0) FROM scheduling_outbox WHERE status = 'pending' AND org_id = u.org_id)
  + (SELECT COALESCE(SUM(r.bytes), 0) FROM cancellation_reservations r JOIN calendars c ON c.id = r.calendar_id WHERE c.org_id = u.org_id)
  FROM org_usage u WHERE u.org_id = ?`), org).Scan(&used)
 	if errors.Is(err, sql.ErrNoRows) {

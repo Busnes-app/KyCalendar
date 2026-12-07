@@ -150,6 +150,10 @@ type Calendar struct {
 	Subscribed                                             bool     // mirrors an ICS link; its events are read-only
 	Archived                                               bool     // an archived suite group's calendar; its events are read-only
 	Components                                             []string // VEVENT, VTODO or both, fixed at creation
+	// SealedMetadata is the sealed calendar-level name/description part in E2EE v2 (EE3).
+	SealedMetadata []byte
+	// RotateRequired marks a calendar whose key must rotate before new content writes (EE9(2)).
+	RotateRequired bool
 }
 
 // Holds reports whether objects of component type comp (VEVENT, VTODO) belong in c.
@@ -178,14 +182,19 @@ type CalendarObject struct {
 	CalendarID, Name, UID, ETag                               string
 	Component                                                 string // VEVENT or VTODO
 	Data                                                      []byte
-	// Sealed is the row's sealed parts (content encryption E4), nil for a legacy row. A read
-	// for a request that can open them serves the merged object in Data; any other reader gets
-	// the skeleton, and a request that cannot open them also gets Locked (E10).
-	Sealed     []byte
-	Locked     bool
-	FirstStart int64
-	LastEnd    *int64
-	ModifiedAt time.Time
+	// Sealed is the row's sealed parts (content encryption E4 / E2EE v2 KCP2), nil for a legacy or
+	// skeleton-only row. A read for a request that can open v1 parts serves the merged object in Data;
+	// any other reader gets the skeleton, and a request that cannot open them also gets Locked (E10).
+	Sealed       []byte
+	PartsVersion int64
+	// SkeletonOnly marks an explicitly allowed no-sealed-part hosted write (EE1, EE8, EE23:
+	// server-side PARTSTAT answer, out-of-office event, or skeleton-only envelope); Data must still
+	// pass skeleton.ValidateV2.
+	SkeletonOnly bool
+	Locked       bool
+	FirstStart   int64
+	LastEnd      *int64
+	ModifiedAt   time.Time
 }
 
 // UserField names a user column a list may filter on.

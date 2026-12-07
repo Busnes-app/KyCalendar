@@ -92,6 +92,8 @@ var fixture = []struct {
 	{`INSERT INTO calendar_chain_records (calendar_id, chain, seq, hash, record, created_at) VALUES ('c2', 'grant', 2, ?, ?, ?)`, []any{fixtureHash('c'), []byte{0xe2}, fixtureTime}},
 	{`INSERT INTO group_chain_records (group_id, chain, seq, hash, record, created_at) VALUES ('g1', 'roster', 1, ?, ?, ?)`, []any{fixtureHash('g'), []byte{0xe3}, fixtureTime}},
 	{`INSERT INTO account_chain_records (user_id, chain, seq, hash, record, sealed, account_key_version, created_at) VALUES ('u1', 'pins', 1, ?, ?, ?, 2, ?)`, []any{fixtureHash('a'), []byte{0xe4}, []byte{0xe5, 0}, fixtureTime}},
+	{`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES ('u1', 'dev-old', ?)`, []any{fixtureTime}},
+	{`INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at) VALUES ('inb1', 'u1', 'u2', 'REQUEST', 'uid-inb', '', 'msg-inb-1', ?, ?, ?, 'client', ?)`, []any{[]byte("skel"), []byte{0xe6}, []byte{0xe7}, fixtureTime}},
 }
 
 // fixtureHash is a 32-byte record hash.

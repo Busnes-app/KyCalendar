@@ -91,6 +91,7 @@ type v2PartVectors struct {
 	Envelope     string `json:"envelope_record"`
 	EnvelopeCT   string `json:"envelope_ciphertext"`
 	Comment      string `json:"comment_ciphertext"`
+	PartListV2   string `json:"part_list_v2"`
 }
 
 const v2PartVectorsPath = "testdata/v2-parts.json"
@@ -114,6 +115,15 @@ func TestV2PartVectorsStillOpen(t *testing.T) {
 		v.Envelope, v.EnvelopeCT = hex.EncodeToString(rec.Encode()), hex.EncodeToString(ct)
 		cct, _, _ := SealComment(inbox.PublicKey(), commentAAD, []byte("comment"))
 		v.Comment = hex.EncodeToString(cct)
+		pl, err := EncodePartsV2([]PartV2{
+			{Kind: PartBase, Seq: 1, Ref: RefCalendar, KeyVersion: 2, Provenance: "client", Sealed: p.Sealed},
+			{Kind: PartPatch, Seq: 2, Ref: RefWorker, KeyVersion: 2, WorkerKey: w.ID, Provenance: "feed", Label: "set SUMMARY", Sealed: wp.Sealed},
+			InboxPart(rec, ct, 3),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.PartListV2 = hex.EncodeToString(pl)
 		b, _ := json.MarshalIndent(v, "", " ")
 		if err := os.WriteFile(v2PartVectorsPath, append(b, '\n'), 0o644); err != nil {
 			t.Fatal(err)
@@ -144,6 +154,31 @@ func TestV2PartVectorsStillOpen(t *testing.T) {
 	}
 	if got, err := openWithInfo(inbox, infoV2Comment, commentAAD, dh(v.Comment)); err != nil || string(got) != "comment" {
 		t.Fatalf("comment: %v", err)
+	}
+	wantList := []PartV2{
+		{Kind: PartBase, Seq: 1, Ref: RefCalendar, KeyVersion: 2, Provenance: "client", Sealed: dh(v.CalendarPart)},
+		wp,
+		InboxPart(rec, dh(v.EnvelopeCT), 3),
+	}
+	encList, err := EncodePartsV2(wantList)
+	if err != nil {
+		t.Fatalf("encode KCP2 vector: %v", err)
+	}
+	if hex.EncodeToString(encList) != v.PartListV2 {
+		t.Fatalf("stored KCP2 part list vector drifted")
+	}
+	decList, err := DecodePartsV2(dh(v.PartListV2))
+	if err != nil || len(decList) != 3 {
+		t.Fatalf("decode KCP2 vector: %v (len %d)", err, len(decList))
+	}
+	if got, err := cal.OpenV2(tOrg, decList[0], "uid-1", nil); err != nil || string(got) != "base" {
+		t.Fatalf("KCP2[0]: %v", err)
+	}
+	if got, err := cal.OpenV2(tOrg, decList[1], "uid-1", func(string) ([]byte, error) { return dh(v.WorkerWrap), nil }); err != nil || string(got) != "patch" {
+		t.Fatalf("KCP2[1]: %v", err)
+	}
+	if got, err := OpenEnvelope(inbox, rec, decList[2].Sealed); err != nil || string(got) != "content" {
+		t.Fatalf("KCP2[2]: %v", err)
 	}
 }
 

@@ -424,6 +424,27 @@ and AAD `bind(org_id, calendar ID, calendar key version, worker key ID)`. v2 HPK
 ky-primitives xwing's own envelope, version byte included. A part under a worker or inbox key is
 untrusted whatever its label (`Untrusted`).
 
+**v2 part list (`KCP2`, E2EE P3):** `calendar_objects.sealed` for a v2 row is:
+
+```
+"KCP2" ‖ count(u16)
+then, per part:
+  kind(u8) ‖ flags(u8) ‖ seq(u64) ‖ ref(u8) ‖ key_version(u64)
+  ‖ provenance_len(u8) ‖ provenance ‖ label_len(u8) ‖ label
+  ‖ worker_key_id_len(u8) ‖ worker_key_id ‖ sealed_len(u32) ‖ sealed
+```
+
+All integers are big-endian. `ref` is `1` (`calendar`), `2` (`worker`) or `3` (`inbox`); `key_version`
+is at least 1; `worker_key_id` is empty unless `ref = 2` (16 raw bytes); `sealed` is 1 byte to 2 MiB;
+at most 64 parts with unique `seq`. Decoders refuse any other magic (including `KCP1` in hosted mode),
+unknown flags/refs/provenances, empty ciphertexts, or trailing bytes.
+
+**Server size bound (`BoundV2`, EE16, council F11):** in hosted mode quotas count stored bytes
+(`len(skeleton) + len(sealed)`), never a client-declared plaintext size, and `alarm_bytes` is 0.
+`BoundV2` bounds the merged object against `MaxObjectSize` as `len(skeleton) + base_sealed +
+alarm_base_sealed + sum(later_parts_sealed) * (1 + overrides_added_since_base)`, recording the
+base's override `RECURRENCE-ID` set server-side so folded overrides count once inside the base.
+
 **Envelopes and replies** (EE8): the envelope's content is sealed to the recipient's inbox key
 with HPKE info `kycalendar/e2ee/v2/envelope` and AAD `bind(org_id, sender account, sender
 bundle hash, recipient account, recipient inbox key version, recipient inbox key fingerprint,

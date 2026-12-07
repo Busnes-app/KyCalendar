@@ -18,7 +18,8 @@ calls either until build step CE2.
   action-field table, signatures), `v2graph.go` (Chain core parents, forks, dominator, ending
   graph), `v2chains.go` (bundle and device chains), `v2authz.go` (authorization engine, org
   root), `v2roster.go`, `v2grant.go`, `v2keychain.go` (key-version chains), `v2wraps.go` (signed
-  wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, envelopes, comments),
+  wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, `KCP2` part list encoding
+  `EncodePartsV2`/`DecodePartsV2`, envelopes, comments; `DecodeChainID` in `v2bind.go`),
   `v2trust.go` (P2 launch trust: safety numbers, the device-link SAS, build-pinned KyPost keys),
   `v2slots.go` (P2 slot descriptor chains and the slots a new account key version may reach),
   `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the join, trust decisions),

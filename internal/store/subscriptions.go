@@ -8,6 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 func (c *calendarStore) CreateSubscribedCalendar(ctx context.Context, cal *Calendar, sub *Subscription, maxCalendars, maxSubscriptions int) error {
@@ -142,10 +146,33 @@ refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHE
 
 func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
 	now := time.Now().UTC()
+	hosted := c.store.requireSealed.Load()
 	var newBytes int64
 	for _, o := range objs {
 		o.CalendarID, o.ModifiedAt = calendarID, now
-		newBytes += int64(len(o.Data))
+		if hosted {
+			if len(o.Sealed) == 0 {
+				return ErrPlaintextRefused
+			}
+			if !contentkey.IsPartsV2(o.Sealed) {
+				return ErrInvalidParts
+			}
+			parts, err := contentkey.DecodePartsV2(o.Sealed)
+			if err != nil || len(parts) == 0 {
+				return ErrInvalidParts
+			}
+			ovs, err := skeleton.OverridesV2(o.Data)
+			if err != nil {
+				return ErrInvalidSkeleton
+			}
+			bound, err := skeleton.BoundV2(o.Data, ovs, partBoundsV2(parts))
+			if err != nil || bound > calendar.MaxObjectSize {
+				return ErrObjectTooLarge
+			}
+			newBytes += int64(len(o.Data) + len(o.Sealed))
+		} else {
+			newBytes += int64(len(o.Data))
+		}
 	}
 
 	tx, err := c.store.beginTx(ctx)
@@ -254,20 +281,29 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 		delete(current, o.Name)
 		// A row is unchanged only in the format the calendar has now: a legacy row in a keyed
 		// calendar, or a sealed one beside a plaintext refresh, is written again.
-		if exists && cur.etag == o.ETag && (cur.sealed != nil) == keyed {
+		if !hosted && exists && cur.etag == o.ETag && (cur.sealed != nil) == keyed {
 			continue
 		}
 		if err := c.bump(ctx, tx, calendarID, o.Name, false); err != nil {
 			return err
 		}
-		w := sealedWrite{data: o.Data, version: cur.version}
-		if keyed {
-			if w, err = c.workerBase(ctx, tx, o, w, version, pub); err != nil {
+		var w sealedWrite
+		if hosted {
+			w, err = c.sealV2ForWrite(ctx, tx, o)
+			if err != nil {
 				return err
 			}
-		}
-		if err := w.derive(); err != nil {
-			return err
+			o.ETag = objectETag(w.data, w.sealed)
+		} else {
+			w = sealedWrite{data: o.Data, version: cur.version}
+			if keyed {
+				if w, err = c.workerBase(ctx, tx, o, w, version, pub); err != nil {
+					return err
+				}
+			}
+			if err := w.derive(); err != nil {
+				return err
+			}
 		}
 		if err := c.dropWorkerKeys(ctx, tx, calendarID, cur.sealed); err != nil {
 			return err

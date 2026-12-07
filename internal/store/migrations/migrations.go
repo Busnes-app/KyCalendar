@@ -629,6 +629,9 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 47, Name: "sponsored_copy_usage", SQLite: sponsoredCopyUsage, Postgres: sponsoredCopyUsage},
 	// Client-side E2EE format v2 (docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md, EE4).
 	{Version: 48, Name: "e2ee_v2", SQLite: e2eeV2("BLOB", "DATETIME"), Postgres: e2eeV2("BYTEA", "TIMESTAMPTZ")},
+	// Client-side E2EE P3 sync state: sealed calendar metadata, rotation flags, pre-commit device
+	// revocations (EE9(1)), scheduling inbox (EE23) and sealed outbox metadata (EE8, EE10).
+	{Version: 49, Name: "e2ee_v2_sync", SQLite: e2eeV2Sync("BLOB", "DATETIME"), Postgres: e2eeV2Sync("BYTEA", "TIMESTAMPTZ")},
 }
 
 const sponsoredCopyUsage = `CREATE INDEX idx_calendar_objects_sponsored_copy ON calendar_objects(invitation_sender)
@@ -821,6 +824,39 @@ CREATE TABLE pending_calendar_group_shares (
  account_key_version BIGINT,`, `,
  CHECK ((chain = 'pins') = (sealed IS NOT NULL)),
  CHECK ((chain = 'pins') = (account_key_version IS NOT NULL))`)
+}
+
+// e2eeV2Sync is E2EE P3's additive migration: sealed calendar metadata (EE3), rotate_required
+// flags (EE6, EE9(2)), pre-commit revoked devices (EE9(1)), scheduling inbox (EE23) and sealed
+// outbox envelope/expiry columns (EE8, EE10). Both new tables cascade from users (class d).
+func e2eeV2Sync(blob, ts string) string {
+	return `ALTER TABLE calendars ADD COLUMN sealed_metadata ` + blob + `;
+ALTER TABLE calendars ADD COLUMN rotate_required BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE groups ADD COLUMN rotate_required BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE scheduling_outbox ADD COLUMN envelope_record ` + blob + `;
+ALTER TABLE scheduling_outbox ADD COLUMN expires_at ` + ts + `;
+CREATE TABLE revoked_devices (
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ device_id TEXT NOT NULL,
+ revoked_at ` + ts + ` NOT NULL,
+ PRIMARY KEY (user_id, device_id)
+);
+CREATE TABLE scheduling_inbox (
+ id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ sender_id TEXT NOT NULL DEFAULT '',
+ method TEXT NOT NULL,
+ uid TEXT NOT NULL,
+ recurrence_id TEXT NOT NULL DEFAULT '',
+ message_id TEXT NOT NULL,
+ skeleton ` + blob + ` NOT NULL,
+ envelope_record ` + blob + ` NOT NULL,
+ sealed ` + blob + `,
+ provenance TEXT NOT NULL,
+ created_at ` + ts + ` NOT NULL,
+ UNIQUE (user_id, message_id)
+);
+CREATE INDEX scheduling_inbox_user ON scheduling_inbox(user_id, created_at);`
 }
 
 // contentEncryptionCE2 is CE2's migration: key versions (E3, E11), slot public keys and account

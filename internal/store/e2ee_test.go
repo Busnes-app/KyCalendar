@@ -1,0 +1,742 @@
+package store_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+func v2Skel(uid string, extra ...string) []byte {
+	var b strings.Builder
+	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\n")
+	b.WriteString("BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:20261206T090000Z\r\nDTEND:20261206T100000Z\r\n")
+	for _, line := range extra {
+		b.WriteString(line + "\r\n")
+	}
+	b.WriteString("END:VEVENT\r\nEND:VCALENDAR\r\n")
+	return []byte(b.String())
+}
+
+func v2RecurringSkel(uid string, overrides int) []byte {
+	var b strings.Builder
+	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\n")
+	b.WriteString("BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:20261206T090000Z\r\nDTEND:20261206T100000Z\r\nRRULE:FREQ=DAILY;COUNT=365\r\nEND:VEVENT\r\n")
+	for i := range overrides {
+		day := 1 + (i % 28)
+		month := 1 + (i / 28)
+		fmt.Fprintf(&b, "BEGIN:VEVENT\r\nUID:%s\r\nRECURRENCE-ID:2027%02d%02dT090000Z\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:2027%02d%02dT110000Z\r\nDTEND:2027%02d%02dT120000Z\r\nEND:VEVENT\r\n",
+			uid, month, day, month, day, month, day)
+	}
+	b.WriteString("END:VCALENDAR\r\n")
+	return []byte(b.String())
+}
+
+func mustKCP2(t *testing.T, parts ...contentkey.PartV2) []byte {
+	t.Helper()
+	b, err := contentkey.EncodePartsV2(parts)
+	if err != nil {
+		t.Fatalf("EncodePartsV2: %v", err)
+	}
+	return b
+}
+
+var keySeq atomic.Uint32
+
+func mustHybridKey(t *testing.T) *hybridsig.PrivateKey {
+	t.Helper()
+	n := byte(keySeq.Add(1))
+	k, err := hybridsig.FromSeeds(bytes.Repeat([]byte{n}, 32), bytes.Repeat([]byte{n ^ 0xff}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func hb(h [32]byte) []byte { return h[:] }
+
+func mustKemPub(t *testing.T, seed byte) []byte {
+	t.Helper()
+	kp, err := contentkey.KeyPairFromSeed(bytes.Repeat([]byte{seed}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kp.PublicKey()
+}
+
+func mustSignRec(t *testing.T, typ, scope string, ref contentkey.SignerRef, key *hybridsig.PrivateKey, fields ...[]byte) (contentkey.Record, []byte) {
+	t.Helper()
+	r, err := contentkey.NewRecord(typ, scope, fields...)
+	if err != nil {
+		t.Fatalf("NewRecord(%s): %v", typ, err)
+	}
+	if err := r.Sign(ref, key); err != nil {
+		t.Fatalf("Sign(%s): %v", typ, err)
+	}
+	return r, r.Encode()
+}
+
+func emptyV2List(t *testing.T) []byte {
+	t.Helper()
+	b, err := contentkey.EncodeHashes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func hashList(t *testing.T, hs ...[32]byte) []byte {
+	t.Helper()
+	b, err := contentkey.EncodeHashes(hs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func cutoffList(t *testing.T, cs ...contentkey.Cutoff) []byte {
+	t.Helper()
+	b, err := contentkey.EncodeCutoffs(cs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func sum32(b []byte) []byte {
+	h := sha256.Sum256(b)
+	return h[:]
+}
+
+func bindFields(fs ...[]byte) []byte {
+	// EE20 tuple encoding (4-byte big-endian length prefix per field).
+	var out []byte
+	for _, f := range fs {
+		n := uint32(len(f))
+		out = append(out, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+		out = append(out, f...)
+	}
+	return out
+}
+
+func bindList(elems ...[]byte) []byte {
+	args := append([][]byte{[]byte(fmt.Sprintf("%d", len(elems)))}, elems...)
+	return bindFields(args...)
+}
+
+func setupE2EEStore(t *testing.T) (store.Store, *store.User, *store.Calendar) {
+	t.Helper()
+	st := newTestStore(t)
+	ctx := context.Background()
+	st.RequireSealed(true)
+	u := &store.User{ID: "u_alice", Username: "alice", Email: "alice@example.com", Role: "user", Status: "active", SSOProvider: "local", OrgID: store.DefaultOrg}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	cal := &store.Calendar{ID: "cal_alice", OwnerKind: "user", OwnerID: u.ID, Slug: "personal", Components: []string{"VEVENT", "VTODO"}}
+	ik := mustHybridKey(t)
+	pub := mustKemPub(t, 1)
+	wrappedSeed := bytes.Repeat([]byte{0x42}, 64)
+	bundleHash := sum32([]byte("bundle-alice"))
+	wrapRec, wrapBytes := mustSignRec(t, contentkey.TypeWrap, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, ik,
+		[]byte("calendar"), []byte(cal.ID), []byte("1"), []byte("account"), []byte(u.ID), []byte("1"), bundleHash, sum32(wrappedSeed))
+	_ = wrapRec
+	holders := bindList(bindFields([]byte("account"), []byte(u.ID), bundleHash, []byte("no")))
+	wraps := bindList(bindFields([]byte("1"), []byte("account"), []byte(u.ID), sum32(wrappedSeed)))
+	_, chainBytes := mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, ik,
+		[]byte("calendar"), []byte(cal.ID), []byte("1"), []byte("1"), emptyV2List(t), []byte("create"), pub, holders, wraps, nil, nil)
+	if err := st.E2EE().CreateSealedCalendar(ctx, store.DefaultOrg, cal, []byte("sealed-cal-meta"), chainBytes, wrapBytes, wrappedSeed, 50); err != nil {
+		t.Fatalf("CreateSealedCalendar: %v", err)
+	}
+	return st, u, cal
+}
+
+// EE1, EE3, EE4, M3: hosted mode refuses plaintext objects, v1 KCP1 payloads, bad skeletons
+// carrying SUMMARY/CN/VALARM/EE3 sealed markers, plaintext outbox rows, and plaintext booking holds.
+func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
+	t.Parallel()
+	st, u, cal := setupE2EEStore(t)
+	ctx := context.Background()
+
+	// 1. Plaintext PutObject refused.
+	plain := &store.CalendarObject{CalendarID: cal.ID, Name: "plain.ics", Component: "VEVENT", UID: "plain-1", Data: v2Skel("plain-1", "SUMMARY:Secret")}
+	if _, err := st.Calendars().PutObject(ctx, plain, "", false, store.OwnerLimits{}); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("plaintext PutObject: got %v, want ErrPlaintextRefused", err)
+	}
+
+	// 2. Format v1 KCP1 part list refused in hosted mode (EE4).
+	v1Parts, err := contentkey.EncodeParts([]contentkey.Part{{Kind: contentkey.PartBase, Seq: 1, KeyVersion: 1, Sealed: []byte("v1ct")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Obj := &store.CalendarObject{CalendarID: cal.ID, Name: "v1.ics", Component: "VEVENT", UID: "v1-1", Data: v2Skel("v1-1"), Sealed: v1Parts}
+	if _, err := st.Calendars().PutObject(ctx, v1Obj, "", false, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidParts) {
+		t.Fatalf("KCP1 PutObject in hosted mode: got %v, want ErrInvalidParts", err)
+	}
+
+	// 3. Bad skeletons carrying SUMMARY, CN, VALARM, or EE3 sealed markers refused (M3).
+	kcp2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ciphertext")})
+	badSkeletons := map[string][]byte{
+		"SUMMARY":          v2Skel("bad-1", "SUMMARY:Confidential"),
+		"CN":               v2Skel("bad-2", `ATTENDEE;CN="Alice Secret";PARTSTAT=ACCEPTED:mailto:alice@example.com`),
+		"VALARM":           v2Skel("bad-3", "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT15M", "END:VALARM"),
+		"X-KY-REPEAT-FROM": v2Skel("bad-4", "X-KY-REPEAT-FROM:20261206"),
+		"X-KY-HABIT":       v2Skel("bad-5", "X-KY-HABIT:daily"),
+		"X-KY-REF":         v2Skel("bad-6", "X-KY-REF:mail-123"),
+	}
+	for name, skel := range badSkeletons {
+		obj := &store.CalendarObject{CalendarID: cal.ID, Name: name + ".ics", Component: "VEVENT", UID: "uid-" + name, Data: skel, Sealed: kcp2}
+		if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, obj, "", false, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidSkeleton) {
+			t.Errorf("bad skeleton %s: got %v, want ErrInvalidSkeleton", name, err)
+		}
+	}
+
+	// 4. Valid KCP2 + EE3 skeleton succeeds and reads back raw without server decryption.
+	good := &store.CalendarObject{CalendarID: cal.ID, Name: "good.ics", Component: "VEVENT", UID: "good-1", Data: v2Skel("good-1", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com"), Sealed: kcp2}
+	created, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, good, "", true, nil, store.OwnerLimits{})
+	if err != nil || !created || good.PartsVersion != 1 {
+		t.Fatalf("good PutSealedObject: created=%v pv=%d err=%v", created, good.PartsVersion, err)
+	}
+	got, err := st.E2EE().GetSealedObject(ctx, store.DefaultOrg, cal.ID, "good.ics")
+	if err != nil || !bytes.Equal(got.Sealed, kcp2) || got.PartsVersion != 1 {
+		t.Fatalf("GetSealedObject: %+v err=%v", got, err)
+	}
+
+	// 5. Explicit SkeletonOnly with valid EE3 skeleton accepted; with SUMMARY refused.
+	skelOnlyGood := &store.CalendarObject{CalendarID: cal.ID, Name: "ooo.ics", Component: "VEVENT", UID: "ooo-1", Data: v2Skel("ooo-1", "X-KYCALENDAR-OUT-OF-OFFICE:1"), SkeletonOnly: true}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, skelOnlyGood, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("SkeletonOnly valid: %v", err)
+	}
+	skelOnlyBad := &store.CalendarObject{CalendarID: cal.ID, Name: "ooo-bad.ics", Component: "VEVENT", UID: "ooo-2", Data: v2Skel("ooo-2", "SUMMARY:On vacation"), SkeletonOnly: true}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, skelOnlyBad, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidSkeleton) {
+		t.Fatalf("SkeletonOnly with SUMMARY: got %v, want ErrInvalidSkeleton", err)
+	}
+
+	// 6. Plaintext booking hold refused; sealed hold with Name/Note refused; clean sealed hold accepted.
+	bt := &store.BookingType{ID: "bt_1", UserID: u.ID, Slug: "meet", Title: "30m", Zone: "UTC", CalendarID: cal.ID, Windows: "[]", Enabled: true, DurationMin: 30}
+	if err := st.Bookings().CreateType(ctx, bt, 10); err != nil {
+		t.Fatal(err)
+	}
+	noopCheck := func([][]byte, []*store.Booking) error { return nil }
+	now := time.Now().Unix()
+	plainHold := &store.Booking{ID: "bh_plain", TypeID: bt.ID, UserID: u.ID, Email: "v@ex.com", EmailHash: "h1", Name: "Visitor", Note: "Secret", ConfirmHash: "c1", ManageHash: "m1", CalendarID: cal.ID, ObjectName: "b1.ics", UID: "b-1", Start: now + 3600, End: now + 5400, ExpiresAt: now + 600}
+	if err := st.Bookings().Hold(ctx, plainHold, now, now, now+7200, 5, noopCheck); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("plaintext Hold: got %v, want ErrPlaintextRefused", err)
+	}
+	mixedHold := *plainHold
+	mixedHold.ID, mixedHold.SealedHold = "bh_mix", []byte("sealed-hold")
+	if err := st.Bookings().Hold(ctx, &mixedHold, now, now, now+7200, 5, noopCheck); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("mixed Hold with plaintext Name/Note: got %v, want ErrPlaintextRefused", err)
+	}
+	sealedHold := *plainHold
+	sealedHold.ID, sealedHold.Name, sealedHold.Note, sealedHold.SealedHold = "bh_ok", "", "", []byte("sealed-hold")
+	if err := st.Bookings().Hold(ctx, &sealedHold, now, now, now+7200, 5, noopCheck); err != nil {
+		t.Fatalf("sealed Hold: %v", err)
+	}
+
+	// 7. Plaintext outbox row refused; sealed outbox accepted, wiped on FinishOutbox & 24h PruneOutbox.
+	plainOutbox := &store.OutboxMessage{ID: "ob_plain", DedupeKey: "dk-plain", SenderID: u.ID, Method: "REQUEST", Recipient: "bob@example.com", Body: v2Skel("m1", "SUMMARY:Leak")}
+	if err := st.E2EE().SubmitSealedOutbox(ctx, store.DefaultOrg, plainOutbox, store.OwnerLimits{}); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("plaintext outbox: got %v, want ErrPlaintextRefused", err)
+	}
+	past := time.Now().UTC().Add(-time.Minute)
+	sealedOutbox := &store.OutboxMessage{ID: "ob_ok", DedupeKey: "dk-ok", SenderID: u.ID, Method: "REQUEST", Recipient: "bob@example.com", Body: v2Skel("m2"), Sealed: []byte("sealed-env"), ExpiresAt: &past}
+	if err := st.E2EE().SubmitSealedOutbox(ctx, store.DefaultOrg, sealedOutbox, store.OwnerLimits{}); err != nil {
+		t.Fatalf("sealed outbox: %v", err)
+	}
+	if err := st.Calendars().PruneOutbox(ctx, time.Now().UTC().Add(-time.Hour)); err != nil {
+		t.Fatalf("PruneOutbox: %v", err)
+	}
+	due, err := st.Calendars().DueOutbox(ctx, time.Now().UTC().Add(time.Hour), 10)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("expired outbox should not be due: len=%d err=%v", len(due), err)
+	}
+
+	// 8. Subscribed calendar refuses plaintext replacement in hosted mode.
+	subCal := &store.Calendar{ID: "cal_sub", OwnerKind: "user", OwnerID: u.ID, Slug: "feed", Name: ""}
+	sub := &store.Subscription{URLSealed: "sealed-url", URLHost: "feed.example", NextCheckAt: time.Now().UTC()}
+	if err := st.Calendars().CreateSubscribedCalendar(ctx, subCal, sub, 50, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, subCal.ID, []*store.CalendarObject{
+		{Name: "f1.ics", Component: "VEVENT", UID: "f-1", Data: v2Skel("f-1", "SUMMARY:Plain")},
+	}, store.OwnerLimits{}, []byte("feed-key")); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("plaintext subscription replace: got %v, want ErrPlaintextRefused", err)
+	}
+	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, subCal.ID, []*store.CalendarObject{
+		{Name: "f1.ics", Component: "VEVENT", UID: "f-1", Data: v2Skel("f-1"), Sealed: kcp2},
+	}, store.OwnerLimits{}, []byte("feed-key")); err != nil {
+		t.Fatalf("sealed subscription replace: %v", err)
+	}
+}
+
+// EE16 & F11: stored-bytes quota counts len(skeleton)+len(sealed), recurring folded overrides stay
+// writable under MaxObjectSize, and un-folded overrides with a big later patch exceed the bound.
+func TestE2EEQuotasAndF11Bound(t *testing.T) {
+	t.Parallel()
+	st, u, cal := setupE2EEStore(t)
+	ctx := context.Background()
+
+	skel80 := v2RecurringSkel("rec-f11", 80)
+	baseCT := bytes.Repeat([]byte{0xab}, 120<<10) // 120 KiB folded base
+	partsBase := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: baseCT})
+	obj := &store.CalendarObject{CalendarID: cal.ID, Name: "rec.ics", Component: "VEVENT", UID: "rec-f11", Data: skel80, Sealed: partsBase}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, obj, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("F11 folded 80-override base refused: %v", err)
+	}
+	// Stored bytes must equal len(skel80) + len(partsBase).
+	usedMap, err := st.Users().StoredBytes(ctx, []string{u.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes := int64(len(skel80) + len(partsBase))
+	if usedMap[u.ID] != wantBytes {
+		t.Fatalf("stored bytes %d, want %d (len(skel)+len(sealed))", usedMap[u.ID], wantBytes)
+	}
+
+	// Quota refuses a write exceeding MaxBytes by stored bytes.
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
+		CalendarID: cal.ID, Name: "over.ics", Component: "VEVENT", UID: "over-1", Data: v2Skel("over-1"), Sealed: partsBase,
+	}, "", true, nil, store.OwnerLimits{MaxBytes: wantBytes + 100}); !errors.Is(err, store.ErrQuotaExceeded) {
+		t.Fatalf("over stored-bytes quota: got %v, want ErrQuotaExceeded", err)
+	}
+
+	// Adding 5 new un-folded overrides with a 200 KiB patch exceeds MaxObjectSize (120K + 200K*6 > 1 MiB).
+	skel85 := v2RecurringSkel("rec-f11", 85)
+	bigPatch := bytes.Repeat([]byte{0xcd}, 200<<10)
+	partsWithPatch := mustKCP2(t,
+		contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: baseCT},
+		contentkey.PartV2{Kind: contentkey.PartPatch, Seq: 2, Ref: contentkey.RefWorker, KeyVersion: 1, WorkerKey: "0123456789abcdef0123456789abcdef", Provenance: "room", Label: "set LOCATION VEVENT", Sealed: bigPatch},
+	)
+	pv1 := obj.PartsVersion
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
+		CalendarID: cal.ID, Name: "rec.ics", Component: "VEVENT", UID: "rec-f11", Data: skel85, Sealed: partsWithPatch,
+	}, obj.ETag, false, &pv1, store.OwnerLimits{}); !errors.Is(err, store.ErrObjectTooLarge) {
+		t.Fatalf("un-folded big patch: got %v, want ErrObjectTooLarge", err)
+	}
+
+	// Folding all 85 overrides into a new base (seq 3) succeeds cleanly under MaxObjectSize (F11).
+	foldedBase := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 3, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: baseCT})
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
+		CalendarID: cal.ID, Name: "rec.ics", Component: "VEVENT", UID: "rec-f11", Data: skel85, Sealed: foldedBase,
+	}, obj.ETag, false, &pv1, store.OwnerLimits{}); err != nil {
+		t.Fatalf("re-folded 85-override base refused: %v", err)
+	}
+	// Stale parts_version CAS is refused even with "*" ETag.
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
+		CalendarID: cal.ID, Name: "rec.ics", Component: "VEVENT", UID: "rec-f11", Data: skel85, Sealed: foldedBase,
+	}, "*", false, &pv1, store.OwnerLimits{}); !errors.Is(err, store.ErrPreconditionFailed) {
+		t.Fatalf("stale parts_version: got %v, want ErrPreconditionFailed", err)
+	}
+	// Direct oversize base > MaxObjectSize is refused.
+	huge := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: bytes.Repeat([]byte{1}, calendar.MaxObjectSize)})
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
+		CalendarID: cal.ID, Name: "huge.ics", Component: "VEVENT", UID: "huge-1", Data: v2Skel("huge-1"), Sealed: huge,
+	}, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrObjectTooLarge) {
+		t.Fatalf("oversize base: got %v, want ErrObjectTooLarge", err)
+	}
+}
+
+// EE9(1), EE9(2), EE13, EE18, Chain core items 2 & 4: sequence CAS, cutoff CAS, atomic
+// device+pins CAS, atomic identity reset CAS, pre-commit device revocation, and rotate_required.
+func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
+	t.Parallel()
+	st, u, cal := setupE2EEStore(t)
+	ctx := context.Background()
+
+	ik1 := mustHybridKey(t)
+	ik2 := mustHybridKey(t)
+	dk1 := mustHybridKey(t)
+	dk2 := mustHybridKey(t)
+
+	// Device #1 add + atomic pins #1 update.
+	dev1Rec, dev1Bytes := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, ik1,
+		[]byte(u.ID), []byte("1"), emptyV2List(t), []byte("add"), []byte("dev1"), mustKemPub(t, 2), dk1.Public().Bytes(), []byte("bridge"), emptyV2List(t), emptyV2List(t))
+	pins1Sealed := []byte("sealed-pins-1")
+	pins1Rec, pins1Bytes := mustSignRec(t, contentkey.TypePins, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev1"}, dk1,
+		[]byte(u.ID), []byte("1"), emptyV2List(t), sum32(pins1Sealed))
+
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "device", ScopeID: u.ID, Record: dev1Bytes,
+		PinsUpdate: &store.E2EEPinsUpdate{UserID: u.ID, Record: pins1Bytes, Sealed: pins1Sealed, AccountKeyVersion: 1},
+	}); err != nil {
+		t.Fatalf("device #1 + pins #1: %v", err)
+	}
+	// Duplicate seq #1 fails with ErrChainConflict.
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "device", ScopeID: u.ID, Record: dev1Bytes,
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("duplicate seq: got %v, want ErrChainConflict", err)
+	}
+
+	// Device #2 add; also test atomic rollback if pins update conflicts.
+	dev2Rec, dev2Bytes := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev1"}, dk1,
+		[]byte(u.ID), []byte("2"), hashList(t, dev1Rec.Hash()), []byte("add"), []byte("dev2"), mustKemPub(t, 3), dk2.Public().Bytes(), []byte("android"), emptyV2List(t), emptyV2List(t))
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes,
+		PinsUpdate: &store.E2EEPinsUpdate{UserID: u.ID, Record: pins1Bytes, Sealed: pins1Sealed, AccountKeyVersion: 1}, // stale seq 1!
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("conflicting atomic pins: got %v, want ErrChainConflict", err)
+	}
+	// Device #2 must NOT have committed when atomic pins failed!
+	devs, err := st.E2EE().ListChainRecords(ctx, store.DefaultOrg, "device", u.ID, 0, 10)
+	if err != nil || len(devs) != 1 {
+		t.Fatalf("device chain after rolled-back pins CAS: len=%d err=%v", len(devs), err)
+	}
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes,
+	}); err != nil {
+		t.Fatalf("device #2: %v", err)
+	}
+
+	// Pre-commit revocation: MarkDeviceRevoked persists even if revoke's cutoff CAS fails!
+	if err := st.E2EE().MarkDeviceRevoked(ctx, store.DefaultOrg, u.ID, "dev1"); err != nil {
+		t.Fatal(err)
+	}
+	staleHash := [32]byte{0x99}
+	staleCutoffs := cutoffList(t, contentkey.Cutoff{ChainID: contentkey.ChainID("calendar", cal.ID), Head: staleHash, Current: true})
+	_, revokeStaleBytes := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev2"}, dk2,
+		[]byte(u.ID), []byte("3"), hashList(t, dev2Rec.Hash()), []byte("revoke"), []byte("dev1"), nil, nil, nil, staleCutoffs, emptyV2List(t))
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "device", ScopeID: u.ID, Record: revokeStaleBytes,
+	}); !errors.Is(err, store.ErrCutoffStale) {
+		t.Fatalf("stale yes cutoff: got %v, want ErrCutoffStale", err)
+	}
+	// dev1 is ALREADY marked revoked even though the revoke CAS failed (EE9(1))!
+	if rev, err := st.E2EE().IsDeviceRevoked(ctx, store.DefaultOrg, u.ID, "dev1"); err != nil || !rev {
+		t.Fatalf("IsDeviceRevoked(dev1): rev=%v err=%v", rev, err)
+	}
+
+	// Re-signed revoke with current calendar head commits cleanly.
+	calRecs, err := st.E2EE().ListChainRecords(ctx, store.DefaultOrg, "calendar", cal.ID, 0, 10)
+	if err != nil || len(calRecs) != 1 {
+		t.Fatalf("calendar chain: len=%d err=%v", len(calRecs), err)
+	}
+	var calHead [32]byte
+	copy(calHead[:], calRecs[0].Hash)
+	goodCutoffs := cutoffList(t, contentkey.Cutoff{ChainID: contentkey.ChainID("calendar", cal.ID), Head: calHead, Current: true})
+	revokeRec, revokeGoodBytes := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev2"}, dk2,
+		[]byte(u.ID), []byte("3"), hashList(t, dev2Rec.Hash()), []byte("revoke"), []byte("dev1"), nil, nil, nil, goodCutoffs, emptyV2List(t))
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "device", ScopeID: u.ID, Record: revokeGoodBytes,
+	}); err != nil {
+		t.Fatalf("current yes cutoff revoke: %v", err)
+	}
+
+	// Atomic identity reset (EE18): bundle #1 + slot #1 + device #4 (revoke dev2) + device #5 (add dev3).
+	// First seed slot #1 and bundle #1 so pre-reset heads exist.
+	slot1Rec, slot1Bytes := mustSignRec(t, contentkey.TypeSlot, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, ik1,
+		[]byte(u.ID), []byte("slot-rec-1"), []byte("recovery"), mustKemPub(t, 4), []byte("1"), emptyV2List(t), []byte("add"), emptyV2List(t))
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "slot", ScopeID: u.ID, Record: slot1Bytes,
+	}); err != nil {
+		t.Fatalf("slot #1: %v", err)
+	}
+	b1Rec, b1Bytes := mustSignRec(t, contentkey.TypeBundle, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, ik1,
+		[]byte(u.ID), []byte("alice@example.com"), []byte("1"), emptyV2List(t),
+		[]byte("1"), ik1.Public().Bytes(), []byte("1"), mustKemPub(t, 5), []byte("1"), mustKemPub(t, 6),
+		hb(revokeRec.Hash()), hb(slot1Rec.Hash()), emptyV2List(t))
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "bundle", ScopeID: u.ID, Record: b1Bytes,
+	}); err != nil {
+		t.Fatalf("bundle #1: %v", err)
+	}
+
+	// Build reset batch: bundle #2 cutoffs name pre-reset device #3 and slot #1.
+	dk3 := mustHybridKey(t)
+	dev4Rec, dev4Bytes := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "2"}, ik2,
+		[]byte(u.ID), []byte("4"), hashList(t, revokeRec.Hash()), []byte("add"), []byte("dev3"), mustKemPub(t, 7), dk3.Public().Bytes(), []byte("bridge"), emptyV2List(t), emptyV2List(t))
+	slot2Rec, slot2Bytes := mustSignRec(t, contentkey.TypeSlot, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "2"}, ik2,
+		[]byte(u.ID), []byte("slot-dev-3"), []byte("device"), mustKemPub(t, 8), []byte("2"), hashList(t, slot1Rec.Hash()), []byte("add"), emptyV2List(t))
+	resetCutoffs := cutoffList(t,
+		contentkey.Cutoff{ChainID: contentkey.ChainID("device", u.ID), Head: revokeRec.Hash(), Current: true},
+		contentkey.Cutoff{ChainID: contentkey.ChainID("slot", u.ID), Head: slot1Rec.Hash(), Current: true},
+	)
+	_, b2Bytes := mustSignRec(t, contentkey.TypeBundle, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "2"}, ik2,
+		[]byte(u.ID), []byte("alice@example.com"), []byte("2"), hashList(t, b1Rec.Hash()),
+		[]byte("2"), ik2.Public().Bytes(), []byte("2"), mustKemPub(t, 9), []byte("2"), mustKemPub(t, 10),
+		hb(dev4Rec.Hash()), hb(slot2Rec.Hash()), resetCutoffs)
+
+	// Stale pre-reset cutoff fails and commits nothing.
+	badResetCutoffs := cutoffList(t, contentkey.Cutoff{ChainID: contentkey.ChainID("device", u.ID), Head: dev1Rec.Hash(), Current: true})
+	_, b2BadBytes := mustSignRec(t, contentkey.TypeBundle, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "2"}, ik2,
+		[]byte(u.ID), []byte("alice@example.com"), []byte("2"), hashList(t, b1Rec.Hash()),
+		[]byte("2"), ik2.Public().Bytes(), []byte("2"), mustKemPub(t, 9), []byte("2"), mustKemPub(t, 10),
+		hb(dev4Rec.Hash()), hb(slot2Rec.Hash()), badResetCutoffs)
+	if err := st.E2EE().CommitIdentityReset(ctx, store.DefaultOrg, u.ID, store.IdentityResetRequest{
+		BundleRecord: b2BadBytes, DeviceRecords: [][]byte{dev4Bytes}, SlotRecords: [][]byte{slot2Bytes},
+	}); !errors.Is(err, store.ErrCutoffStale) {
+		t.Fatalf("stale reset cutoff: got %v, want ErrCutoffStale", err)
+	}
+	// Good reset commits bundle #2, device #4, slot #2 atomically.
+	if err := st.E2EE().CommitIdentityReset(ctx, store.DefaultOrg, u.ID, store.IdentityResetRequest{
+		BundleRecord: b2Bytes, DeviceRecords: [][]byte{dev4Bytes}, SlotRecords: [][]byte{slot2Bytes},
+		RevokedIDs: []string{"dev2"},
+		AccountKey: &store.E2EEKeyVersion{ScopeID: u.ID, Version: 2, PublicKey: mustKemPub(t, 9)},
+		SlotUpserts: []store.E2EEKeySlot{{
+			UserID: u.ID, SlotID: "slot-dev-3", Kind: "device", Wrapped: []byte("w"), PublicKey: mustKemPub(t, 8), AccountWrap: []byte("aw"), AccountKeyVersion: 2,
+		}},
+	}); err != nil {
+		t.Fatalf("CommitIdentityReset: %v", err)
+	}
+	if rev, err := st.E2EE().IsDeviceRevoked(ctx, store.DefaultOrg, u.ID, "dev2"); err != nil || !rev {
+		t.Fatalf("dev2 not marked revoked after reset: %v %v", rev, err)
+	}
+	// Legacy passphrase slot refused in hosted mode (EE2).
+	if err := st.E2EE().UpsertAccountKeySlot(ctx, store.DefaultOrg, store.E2EEKeySlot{
+		UserID: u.ID, SlotID: "legacy-pp", Kind: "passphrase", Wrapped: []byte("w"),
+	}); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("passphrase slot in hosted mode: got %v, want ErrPlaintextRefused", err)
+	}
+
+	// rotate_required blocks writes under key version 1 and clears on calendar rotate to version 2.
+	if err := st.E2EE().SetCalendarRotateRequired(ctx, store.DefaultOrg, cal.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	kcp2v1 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")})
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
+		CalendarID: cal.ID, Name: "blocked.ics", Component: "VEVENT", UID: "blk-1", Data: v2Skel("blk-1"), Sealed: kcp2v1,
+	}, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrRotateRequired) {
+		t.Fatalf("write while rotate_required: got %v, want ErrRotateRequired", err)
+	}
+	// Rotate calendar key to version 2 via AppendChainRecord.
+	b2Hash := sum32(b2Bytes)
+	seed2 := bytes.Repeat([]byte{0x55}, 64)
+	holders2 := bindList(bindFields([]byte("account"), []byte(u.ID), b2Hash, []byte("no")))
+	wraps2 := bindList(bindFields([]byte("2"), []byte("account"), []byte(u.ID), sum32(seed2)))
+	_, rotChainBytes := mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev3"}, dk3,
+		[]byte("calendar"), []byte(cal.ID), []byte("2"), []byte("2"), hashList(t, calHead), []byte("rotate"), mustKemPub(t, 11), holders2, wraps2, nil, nil)
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "calendar", ScopeID: cal.ID, Record: rotChainBytes,
+		CalendarKey: &store.E2EEKeyVersion{ScopeID: cal.ID, Version: 2, PublicKey: mustKemPub(t, 11)},
+	}); err != nil {
+		t.Fatalf("rotate calendar chain: %v", err)
+	}
+	kcp2v2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 2, Provenance: "client", Sealed: []byte("ct2")})
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
+		CalendarID: cal.ID, Name: "after-rot.ics", Component: "VEVENT", UID: "ar-1", Data: v2Skel("ar-1"), Sealed: kcp2v2,
+	}, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("write after rotation: %v", err)
+	}
+	_ = pins1Rec
+}
+
+// Cross-org and cross-cell isolation + org-admin non-personal calendar scoping (EE13, C5).
+func TestE2EECrossOrgCrossCellAndAdminScope(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	ctx := context.Background()
+	st.RequireSealed(true)
+	if err := st.ApplyOrgs(ctx, "org-staff", []store.MirroredOrg{
+		{ID: "org-a", Status: "active", Revision: 1, Enabled: true, HomeRegion: "us-east-1", Quotas: "{}"},
+		{ID: "org-b", Status: "active", Revision: 1, Enabled: true, HomeRegion: "us-east-1", Quotas: "{}"},
+		{ID: "org-offcell", Status: "active", Revision: 1, Enabled: true, HomeRegion: "eu-west-1", Quotas: "{}"},
+	}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ServeCells([]string{"us-east-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []*store.User{
+		{ID: "u_a", Username: "a", Email: "a@a.test", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-a"},
+		{ID: "u_b", Username: "b", Email: "b@b.test", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-b"},
+		{ID: "u_off", Username: "off", Email: "off@off.test", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-offcell"},
+	} {
+		if err := st.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Personal calendar in org-a + group calendar in org-a.
+	pCal := &store.Calendar{ID: "cal_a_pers", OwnerKind: "user", OwnerID: "u_a", Slug: "pers", Components: []string{"VEVENT"}}
+	if err := st.Calendars().CreateCalendar(ctx, pCal, 0); err != nil {
+		t.Fatal(err)
+	}
+	gCal := &store.Calendar{ID: "cal_a_grp", OwnerKind: "group", OwnerID: "cal_a_grp", Slug: "team", Name: "Team", OrgID: "org-a", Components: []string{"VEVENT"}}
+	// Group calendar takes org from CreateSealedCalendar when created in org-a.
+	ik := mustHybridKey(t)
+	g := &store.Group{ID: "grp_a", DisplayName: "Team", OrgID: "org-a"}
+	if err := st.Groups().CreateGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := bytes.Repeat([]byte{0x77}, 64)
+	gh := sum32([]byte("gh"))
+	_, gWrap := mustSignRec(t, contentkey.TypeWrap, "org-a",
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: "u_a", Version: "1"}, ik,
+		[]byte("calendar"), []byte(gCal.ID), []byte("1"), []byte("group"), []byte(g.ID), []byte("1"), gh, sum32(wrapped))
+	holders := bindList(bindFields([]byte("group"), []byte(g.ID), gh, []byte("no")))
+	wraps := bindList(bindFields([]byte("1"), []byte("group"), []byte(g.ID), sum32(wrapped)))
+	_, gChain := mustSignRec(t, contentkey.TypeChain, "org-a",
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: "u_a", Version: "1"}, ik,
+		[]byte("calendar"), []byte(gCal.ID), []byte("1"), []byte("1"), emptyV2List(t), []byte("create"), mustKemPub(t, 21), holders, wraps, nil, nil)
+	gCal.Name = ""
+	if err := st.E2EE().CreateSealedCalendar(ctx, "org-a", gCal, []byte("meta"), gChain, gWrap, wrapped, 0); err != nil {
+		t.Fatalf("CreateSealedCalendar group: %v", err)
+	}
+
+	// Non-personal calendars list for org-a returns ONLY cal_a_grp, NEVER cal_a_pers (EE13).
+	nonPers, err := st.E2EE().ListOrgNonPersonalCalendars(ctx, "org-a")
+	if err != nil || len(nonPers) != 1 || nonPers[0].ID != gCal.ID {
+		t.Fatalf("ListOrgNonPersonalCalendars: %+v err=%v", nonPers, err)
+	}
+	if pers, err := st.E2EE().IsPersonalCalendar(ctx, "org-a", pCal.ID); err != nil || !pers {
+		t.Fatalf("IsPersonalCalendar(pCal): %v %v", pers, err)
+	}
+	if pers, err := st.E2EE().IsPersonalCalendar(ctx, "org-a", gCal.ID); err != nil || pers {
+		t.Fatalf("IsPersonalCalendar(gCal): %v %v", pers, err)
+	}
+
+	// Cross-org access from org-b to org-a's calendar, group and user is ErrNotFound.
+	if _, err := st.E2EE().ListChainRecords(ctx, "org-b", "calendar", gCal.ID, 0, 10); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-org calendar chain: got %v, want ErrNotFound", err)
+	}
+	if _, _, _, err := st.E2EE().ChangesSincePaged(ctx, "org-b", pCal.ID, 0, 10); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-org changes: got %v, want ErrNotFound", err)
+	}
+	if _, err := st.E2EE().ListAccountWraps(ctx, "org-b", "u_a", false); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-org wraps: got %v, want ErrNotFound", err)
+	}
+	if _, err := st.E2EE().IsPersonalCalendar(ctx, "org-b", pCal.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-org IsPersonalCalendar: got %v, want ErrNotFound", err)
+	}
+
+	// Cross-cell org (eu-west-1 when serving us-east-1) is refused on every E2EEStore call.
+	if _, err := st.E2EE().ListOrgGroups(ctx, "org-offcell"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("off-cell ListOrgGroups: got %v, want ErrNotFound", err)
+	}
+	if _, err := st.E2EE().ListAccountKeySlots(ctx, "org-offcell", "u_off"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("off-cell ListAccountKeySlots: got %v, want ErrNotFound", err)
+	}
+	if err := st.E2EE().MarkDeviceRevoked(ctx, "org-offcell", "u_off", "d1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("off-cell MarkDeviceRevoked: got %v, want ErrNotFound", err)
+	}
+}
+
+func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
+	t.Parallel()
+	st, u, cal := setupE2EEStore(t)
+	ctx := context.Background()
+
+	// Update sealed calendar metadata (empty refused).
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, nil); !errors.Is(err, store.ErrInvalidParts) {
+		t.Fatalf("empty sealed metadata: got %v, want ErrInvalidParts", err)
+	}
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, []byte("new-sealed-meta")); err != nil {
+		t.Fatalf("UpdateSealedCalendarMetadata: %v", err)
+	}
+	gotCal, err := st.Calendars().GetCalendarByID(ctx, cal.ID)
+	if err != nil || !bytes.Equal(gotCal.SealedMetadata, []byte("new-sealed-meta")) {
+		t.Fatalf("calendar metadata: %+v err=%v", gotCal, err)
+	}
+
+	// Write 3 sealed objects, page changes with limit=2, then conditional delete with parts_version CAS.
+	kcp2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")})
+	var obj1 *store.CalendarObject
+	for i := 1; i <= 3; i++ {
+		o := &store.CalendarObject{CalendarID: cal.ID, Name: fmt.Sprintf("o%d.ics", i), Component: "VEVENT", UID: fmt.Sprintf("uid-%d", i), Data: v2Skel(fmt.Sprintf("uid-%d", i)), Sealed: kcp2}
+		if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, o, "", true, nil, store.OwnerLimits{}); err != nil {
+			t.Fatalf("put o%d: %v", i, err)
+		}
+		if i == 1 {
+			obj1 = o
+		}
+	}
+	page1, curSeq, hasMore, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, 0, 2)
+	if err != nil || len(page1) != 2 || !hasMore || curSeq < 3 {
+		t.Fatalf("page1: len=%d curSeq=%d hasMore=%v err=%v", len(page1), curSeq, hasMore, err)
+	}
+	page2, _, hasMore2, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, page1[1].Seq, 2)
+	if err != nil || len(page2) != 1 || hasMore2 {
+		t.Fatalf("page2: len=%d hasMore=%v err=%v", len(page2), hasMore2, err)
+	}
+	wrongPV := obj1.PartsVersion + 5
+	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &wrongPV); !errors.Is(err, store.ErrPreconditionFailed) {
+		t.Fatalf("delete wrong pv: got %v, want ErrPreconditionFailed", err)
+	}
+	pv := obj1.PartsVersion
+	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &pv); err != nil {
+		t.Fatalf("DeleteSealedObject: %v", err)
+	}
+
+	// Wraps: active wrap returned; former wrap hidden unless includeFormerHandover=true.
+	wraps, err := st.E2EE().ListAccountWraps(ctx, store.DefaultOrg, u.ID, false)
+	if err != nil || len(wraps.Calendar) != 1 || wraps.Calendar[0].CalendarID != cal.ID {
+		t.Fatalf("ListAccountWraps: %+v err=%v", wraps, err)
+	}
+
+	// Scheduling inbox: bad skeleton refused; valid item stored, listed, deleted.
+	ik := mustHybridKey(t)
+	env := contentkey.Envelope{
+		Org: string(store.DefaultOrg), SenderAccount: u.ID, SenderBundleHash: sum32([]byte("b")),
+		RecipientAccount: u.ID, Method: "REQUEST", UID: "inv-1", Sequence: 1, DTStamp: "20261206T100000Z",
+		Provenance: "client", SkeletonHash: contentkey.SkeletonHash(v2Skel("inv-1")), MessageID: "msg-inv-1",
+	}
+	envRec, err := env.Record(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = envRec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "d1"}, ik)
+	if err := st.E2EE().PutSchedulingInbox(ctx, store.DefaultOrg, &store.SchedulingInboxItem{
+		ID: "inb-bad", UserID: u.ID, Method: "REQUEST", UID: "inv-1", MessageID: "msg-bad",
+		Skeleton: v2Skel("inv-1", "SUMMARY:Leak"), EnvelopeRecord: envRec.Encode(), Provenance: "client",
+	}); !errors.Is(err, store.ErrInvalidSkeleton) {
+		t.Fatalf("bad inbox skeleton: got %v, want ErrInvalidSkeleton", err)
+	}
+	if err := st.E2EE().PutSchedulingInbox(ctx, store.DefaultOrg, &store.SchedulingInboxItem{
+		ID: "inb-1", UserID: u.ID, Method: "REQUEST", UID: "inv-1", MessageID: "msg-inv-1",
+		Skeleton: v2Skel("inv-1"), EnvelopeRecord: envRec.Encode(), Provenance: "client",
+	}); err != nil {
+		t.Fatalf("PutSchedulingInbox: %v", err)
+	}
+	inbox, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10)
+	if err != nil || len(inbox) != 1 || inbox[0].MessageID != "msg-inv-1" {
+		t.Fatalf("ListSchedulingInbox: %+v err=%v", inbox, err)
+	}
+	if err := st.E2EE().DeleteSchedulingInbox(ctx, store.DefaultOrg, u.ID, "inb-1"); err != nil {
+		t.Fatalf("DeleteSchedulingInbox: %v", err)
+	}
+
+	// Previous account key & key slots round-trip.
+	if err := st.E2EE().PutAccountPreviousKey(ctx, store.DefaultOrg, store.E2EEPreviousKey{
+		UserID: u.ID, KeyVersion: 1, SealedSeed: []byte("prev-seed"), Record: []byte("prev-rec"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pks, err := st.E2EE().ListAccountPreviousKeys(ctx, store.DefaultOrg, u.ID)
+	if err != nil || len(pks) != 1 || pks[0].KeyVersion != 1 {
+		t.Fatalf("ListAccountPreviousKeys: %+v err=%v", pks, err)
+	}
+	if err := st.E2EE().UpsertAccountKeySlot(ctx, store.DefaultOrg, store.E2EEKeySlot{
+		UserID: u.ID, SlotID: "s-dev-1", Kind: "device", Wrapped: []byte("w"), PublicKey: mustKemPub(t, 30), AccountWrap: []byte("aw"), AccountKeyVersion: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slots, err := st.E2EE().ListAccountKeySlots(ctx, store.DefaultOrg, u.ID)
+	if err != nil || len(slots) != 1 || slots[0].SlotID != "s-dev-1" {
+		t.Fatalf("ListAccountKeySlots: %+v err=%v", slots, err)
+	}
+}
