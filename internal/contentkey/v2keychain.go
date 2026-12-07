@@ -97,6 +97,7 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 		Versions: map[uint64][]byte{}, Untrusted: map[uint64]bool{}, Wraps: map[[32]byte][]WrapBinding{}}
 	acc, eff, gap := map[[32]byte]bool{}, map[[32]byte][][32]byte{}, map[[32]byte]bool{}
 	states := map[[32]byte]kState{}
+	rule2Rec := map[[32]byte]bool{}
 	for _, n := range g.order {
 		delete(refused, n.h)
 		ps, ok := g.effParents(n, acc, eff, gap)
@@ -121,8 +122,12 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 		}
 		acc[n.h], states[n.h] = true, st
 		kc.Accepted[n.h] = n.r
+		reason := string(n.r.Field("reason"))
 		if rule2 {
-			kc.Untrusted[st.version] = true
+			rule2Rec[n.h] = true
+			if reason != "share" && reason != "handover" {
+				kc.Untrusted[st.version] = true
+			}
 		}
 		if _, seen := kc.Versions[st.version]; !seen {
 			kc.Versions[st.version] = st.key
@@ -134,8 +139,19 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 				continue // DecodeRecord already refuses a malformed tuple; never index one
 			}
 			v, err := decInt(t[0])
-			if err != nil || v != st.version || len(t[3]) != 32 {
-				continue // an entry binds only a wrap of its own record's version
+			if err != nil || len(t[3]) != 32 {
+				continue
+			}
+			// Clean share and handover records may bind wraps of historical versions already in
+			// the chain (Sharing step 3, EE6, round 15 Neon M3 split custody). Version-creating
+			// records and Rule 2 records bind only their own version, and a Rule 2 share or
+			// handover never vouches for a clean version.
+			if !rule2 && (reason == "share" || reason == "handover") {
+				if v > st.version || kc.Versions[v] == nil {
+					continue
+				}
+			} else if v != st.version || (rule2 && !kc.Untrusted[v]) {
+				continue
 			}
 			h := [32]byte(t[3])
 			kc.Wraps[h] = append(kc.Wraps[h], WrapBinding{Wrapper: n.r.Sigs[0].Signer.ID,
@@ -150,8 +166,7 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 	}
 	kc.Heads = heads(g.order, acc, eff)
 	if len(kc.Heads) == 1 {
-		st := states[kc.Heads[0]]
-		kc.Due = kc.Untrusted[st.version] || !in.coversAtHead(st)
+		kc.Due = in.versionDue(kc, states[kc.Heads[0]].version, rule2Rec)
 	}
 	return kc, false
 }
@@ -213,7 +228,7 @@ func (in KeyChainIn) judge(g *graph, n *cnode, ps [][32]byte, states map[[32]byt
 		}
 	}
 	// The signer, at the named head.
-	sst, err := in.signer(g, n, ps, st, chainID, reason)
+	sst, err := in.signer(g, n, ps, st, states, chainID, reason)
 	if err != nil {
 		return kState{}, false, err
 	}
@@ -239,7 +254,7 @@ func holdersOf(r Record) map[holder]bool {
 
 // signer judges n's signer at the head it names. full: authorised; narrow: Rule 2 (an ended
 // route outside its kept part, or one only a void addition gave); an error: never authorised.
-func (in KeyChainIn) signer(g *graph, n *cnode, ps [][32]byte, st kState, chainID []byte, reason string) (standing, error) {
+func (in KeyChainIn) signer(g *graph, n *cnode, ps [][32]byte, st kState, states map[[32]byte]kState, chainID []byte, reason string) (standing, error) {
 	if len(n.r.Sigs) == 1 && n.r.Sigs[0].Signer.Kind == SignerIdentity {
 		// A web enrollment's personal calendar: record #1 by the owner's identity key (EE18).
 		ref := n.r.Sigs[0].Signer
@@ -263,7 +278,7 @@ func (in KeyChainIn) signer(g *graph, n *cnode, ps [][32]byte, st kState, chainI
 	if err != nil {
 		return void, err
 	}
-	rst, err := in.authority(g, n, ps, st, chainID, reason, acct)
+	rst, err := in.authority(g, n, ps, st, states, chainID, reason, acct)
 	if err != nil {
 		return void, err
 	}
@@ -276,7 +291,39 @@ func (in KeyChainIn) signer(g *graph, n *cnode, ps [][32]byte, st kState, chainI
 }
 
 // authority judges acct's role at the named head.
-func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, chainID []byte, reason, acct string) (standing, error) {
+func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, states map[[32]byte]kState, chainID []byte, reason, acct string) (standing, error) {
+	if reason == "handover" {
+		// EE6: handover is allowed ONLY on a non-personal calendar when the parent key-chain
+		// state has no current holder in auth, signed by a manager/editor member of the last
+		// revoked group (within its roster-ending cutoffs).
+		if in.Scope != "calendar" || in.Owner != "" || !st.hasHead || len(ps) != 1 {
+			return void, ErrSigner
+		}
+		auth, _ := in.Authority.StateAt(st.named)
+		parentRec := g.nodes[ps[0]].r
+		for _, he := range holderEntries(parentRec) {
+			if he.pending {
+				continue
+			}
+			if _, ok := auth[grantKey(he.kind, he.id)]; ok {
+				return void, fmt.Errorf("%w: handover refused while chain head has a current holder", ErrSigner)
+			}
+		}
+		former := in.Authority.states[st.named].last
+		if len(auth) > 0 {
+			former = in.Authority.states[st.named].handover
+		}
+		if former == "" {
+			return void, ErrSigner
+		}
+		last := fields(former, 3)
+		if roleRank[last[1]] >= roleRank["editor"] {
+			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, last[0], last[2], acct, false); ok && s != void {
+				return s, nil
+			}
+		}
+		return void, fmt.Errorf("%w: not an authorised former-group manager/editor for handover", ErrSigner)
+	}
 	if in.Scope == "calendar" && in.Owner != "" && acct == in.Owner {
 		return full, nil
 	}
@@ -285,7 +332,7 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, cha
 	}
 	auth, _ := in.Authority.StateAt(st.named)
 	routeStanding := func(c *AuthChain, route string) standing {
-		if cs, ended := c.Endings[route]; ended {
+		if cs, ended := c.endingsFor(route, st.named); ended {
 			return g.standingUnder(cs, chainID, n, ps, false)
 		}
 		return full
@@ -300,7 +347,7 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, cha
 		return void, fmt.Errorf("%w: not a member at the named roster head", ErrSigner)
 	}
 	// A calendar: create by a holder the named grant covers; share and rotate by a manager or
-	// editor; handover by a member of the last revoked group (EE6).
+	// editor.
 	need := 2
 	if reason == "create" {
 		need = 1
@@ -324,16 +371,6 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, cha
 	}
 	if found {
 		return best, nil
-	}
-	if reason == "handover" && in.Owner == "" && len(auth) == 0 {
-		// EE6: with no holder left, a manager or editor member of the last revoked group. A
-		// personal owner is always a current holder, so its calendar never hands over.
-		last := fields(in.Authority.states[st.named].last, 3)
-		if roleRank[last[1]] >= roleRank["editor"] {
-			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, last[0], last[2], acct, false); ok && s != void {
-				return s, nil
-			}
-		}
 	}
 	if in.Authority.Void[grantKey("account", acct)] {
 		return narrow, nil
@@ -362,18 +399,112 @@ func (in KeyChainIn) covers(st kState) bool {
 	return maps.Equal(want, st.holders)
 }
 
-// coversAtHead reports whether the head's holders still match what the authority's current
-// head covers: when they don't, a client rotates on its own (EE21, EE9(2)).
-func (in KeyChainIn) coversAtHead(st kState) bool {
-	if in.Authority == nil {
+// versionDue computes the chain-level EE9(2) rotation due triggers for headVer: untrusted
+// version, Rule 2 record, handover record, any non-pending holder no longer covered by the
+// authority's current head, or any signer of a record carrying headVer no longer authorised
+// at the latest grants and rosters. Adding a new member to the authority does NOT make a clean
+// version due (allowing a share instead of a rotation).
+func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]byte]bool) bool {
+	if kc.Untrusted[headVer] {
 		return true
 	}
-	h, ok := in.Authority.Head()
-	if !ok {
-		return true // nothing proceeds on a forked authority chain until its re-anchor
+	var auth map[string]string
+	hasAuth := false
+	if in.Authority != nil {
+		if st, ok := in.Authority.State(); ok {
+			auth, hasAuth = st, true
+		}
 	}
-	st.named, st.hasHead = h, true
-	return in.covers(st)
+	want := map[holder]bool{}
+	if hasAuth {
+		for k := range auth {
+			if in.Scope == "group" {
+				want[holder{"account", k}] = true
+			} else {
+				kind, id := splitGrantKey(k)
+				want[holder{kind, id}] = true
+			}
+		}
+	}
+	if in.Scope == "calendar" && in.Owner != "" {
+		want[holder{"account", in.Owner}] = true
+	}
+	for h, r := range kc.Accepted {
+		if r.FieldInt("version") != headVer {
+			continue
+		}
+		if rule2Rec[h] || string(r.Field("reason")) == "handover" {
+			return true
+		}
+		if hasAuth {
+			for _, he := range holderEntries(r) {
+				if he.pending {
+					continue
+				}
+				if !want[holder{he.kind, he.id}] {
+					return true
+				}
+				if in.Scope == "calendar" && he.kind == "group" {
+					v, ok := auth[grantKey("group", he.id)]
+					if !ok {
+						return true
+					}
+					_, rh := splitGrantVal(v)
+					if len(rh) != 32 || GroupGrantPendingForCalendar(in.Owner, [32]byte([]byte(rh)), in.Rosters[he.id]) {
+						return true
+					}
+				}
+			}
+			if !in.signerAuthorizedAtHead(r, auth) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// signerAuthorizedAtHead checks whether r's signer is still authorised to make r under the
+// latest verified authority state and latest group rosters (EE9(2)).
+func (in KeyChainIn) signerAuthorizedAtHead(r Record, auth map[string]string) bool {
+	if len(r.Sigs) != 1 {
+		return false
+	}
+	ref := r.Sigs[0].Signer
+	acct := ref.ID
+	if in.Scope == "calendar" && in.Owner != "" && acct == in.Owner {
+		return true
+	}
+	if in.Scope == "group" {
+		_, ok := auth[acct]
+		return ok
+	}
+	reason := string(r.Field("reason"))
+	need := 2
+	if reason == "create" {
+		need = 1
+	}
+	for k, v := range auth {
+		role, rh := splitGrantVal(v)
+		if roleRank[role] < need {
+			continue
+		}
+		kind, id := splitGrantKey(k)
+		if kind == "account" && id == acct {
+			return true
+		}
+		if kind == "group" && len(rh) == 32 {
+			rc := in.Rosters[id]
+			if GroupGrantPendingForCalendar(in.Owner, [32]byte([]byte(rh)), rc) {
+				continue
+			}
+			if rst, ok := rc.State(); ok {
+				if _, isMem := rst[acct]; isMem {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // PartUntrusted reports a v2 part no holder vouches for, whatever its provenance label or its

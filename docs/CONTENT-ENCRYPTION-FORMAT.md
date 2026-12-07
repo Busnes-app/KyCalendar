@@ -156,9 +156,12 @@ version is untrusted or its holders no longer match the authority's head.
 accepted key-chain record binds its ciphertext hash to the wrap's own version and target, and is
 signed by the account that signed that record, with a device key or, for a web enrollment's
 self-wrap, its identity key (refused under a conflicting identity version, and reported
-untrusted under an ended one); it stays valid after that device's revocation. A record's wrap-list
-entry binds only a wrap of the record's own version, so a Rule 2 record vouches for no wrap of a
-clean version; `VerifyWrap` reports a wrap whose version is `Untrusted`. An account wrap (`VerifyAccountWrap`) on a device slot or
+untrusted under an ended one); it stays valid after that device's revocation. Version-creating
+records (`create`, `rotate`, `reset`, `resolve`) and Rule 2 records bind only wraps of their own
+version (a Rule 2 `share`/`handover` never vouches for a clean version); clean `share` and
+`handover` records may also bind wraps of historical versions already present in the chain
+(`v ≤ record.version`) for multi-version sharing, handover and split custody (Sharing step 3,
+round 15 Neon M3). `VerifyWrap` reports a wrap whose version is `Untrusted`. An account wrap (`VerifyAccountWrap`) on a device slot or
 a signed slot must be signed by a device key the account's chain added; only a passkey or
 recovery slot an unverified web session wrote may be unsigned. Whatever its signature, the
 opened account key must be the signed bundle's. A previous-key row (`VerifyPreviousKey`) is

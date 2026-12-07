@@ -141,8 +141,12 @@ type aState struct {
 	policy  string
 	had     bool
 	// last is the group whose revoke left a calendar with no holder, and the role it held:
-	// its members' EE6 handover authority.
+	// its members' EE6 handover authority for the next grant.
 	last string
+	// handover carries that same former group across the subsequent grant(s) so the former
+	// group's members can sign the EE6 key-chain handover naming the new grant head while the
+	// key-chain head still has no current holder.
+	handover string
 }
 
 func (s aState) clone() aState {
@@ -155,6 +159,11 @@ func (s aState) clone() aState {
 	return c
 }
 
+type endingRec struct {
+	at      [32]byte
+	cutoffs []Cutoff
+}
+
 // AuthChain is a verified org-root, roster or grant chain.
 type AuthChain struct {
 	Type, ID string
@@ -165,7 +174,8 @@ type AuthChain struct {
 	Narrowed map[[32]byte]bool
 	Heads    [][32]byte // more than one is a fork: nothing that relies on the chain proceeds
 	// Endings are the effective endings of this chain's tuples, for the chains judged after it.
-	Endings Endings
+	Endings   Endings
+	endingsAt map[string][]endingRec
 	// Ever holds the route of every tuple an accepted record's state held: a void addition
 	// never enters a state, so it never gives authority elsewhere.
 	Ever map[string]bool
@@ -176,6 +186,27 @@ type AuthChain struct {
 	states map[[32]byte]aState
 	route  func(k, v string) string
 	branch map[[32]byte]map[string]bool // heldOnBranch's cache
+}
+
+// endingsFor returns the cutoffs of every ending of route that applies to a tenure live at
+// named. An ending strictly before named (isAnc(e.at, named)) ended a prior tenure that a later
+// full re-addition superseded before named (e.g. a re-added member in split custody).
+func (c *AuthChain) endingsFor(route string, named [32]byte) ([][]Cutoff, bool) {
+	if c == nil {
+		return nil, false
+	}
+	es := c.endingsAt[route]
+	if len(es) == 0 {
+		return nil, false
+	}
+	var out [][]Cutoff
+	for _, e := range es {
+		if c.g != nil && c.g.isAnc(e.at, named) {
+			continue
+		}
+		out = append(out, e.cutoffs)
+	}
+	return out, len(out) > 0
 }
 
 // ErrRoots refuses every record #1 of a chain served more than one: a second start would
@@ -351,7 +382,7 @@ func (rules authRules) verify(id string, recs []Record, inChain func(Record) boo
 		}
 	}
 	c := &AuthChain{Type: rules.typ, ID: id, Accepted: map[[32]byte]Record{}, Refused: refused, Narrowed: map[[32]byte]bool{},
-		Endings: Endings{}, Ever: map[string]bool{}, Void: map[string]bool{}, g: g, states: states, route: rules.route}
+		Endings: Endings{}, endingsAt: map[string][]endingRec{}, Ever: map[string]bool{}, Void: map[string]bool{}, g: g, states: states, route: rules.route}
 	for _, n := range g.order {
 		if !acc[n.h] {
 			continue
@@ -376,9 +407,11 @@ func (rules authRules) verify(id string, recs []Record, inChain func(Record) boo
 			cs, _ := DecodeCutoffs(n.r.Field("cutoffs"))
 			for _, e := range j.ends {
 				c.Endings.add(e, cs)
+				c.endingsAt[e] = append(c.endingsAt[e], endingRec{at: n.h, cutoffs: cs})
 			}
 			for _, e := range j.discarded {
 				c.Endings.add(e, nil)
+				c.endingsAt[e] = append(c.endingsAt[e], endingRec{at: n.h, cutoffs: nil})
 			}
 		}
 	}

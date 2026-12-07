@@ -2100,6 +2100,10 @@ type ChainDueIn struct {
 	Pins        *PinState            // nil when no contact pins apply
 	GroupChains map[string]*KeyChain // for calendar chains granted to groups
 	SelfAccount string               // caller's own account ID (never blocked by Pins.Contact)
+	// Optional calendar authority context for personal-calendar reopened-group checks (round 17 Opus M-3).
+	Owner     string
+	Authority *AuthChain
+	Rosters   map[string]*AuthChain
 }
 
 // ChainDueV2 reports whether a calendar or group key-version chain is due for rotation under
@@ -2155,6 +2159,18 @@ func ChainDueV2(in ChainDueIn) bool {
 					return true
 				}
 			case "group":
+				if in.Authority != nil && in.Rosters != nil {
+					if st, ok := in.Authority.State(); ok {
+						v, ok := st[grantKey("group", h.id)]
+						if !ok {
+							return true
+						}
+						_, rh := splitGrantVal(v)
+						if len(rh) != 32 || GroupGrantPendingForCalendar(in.Owner, [32]byte([]byte(rh)), in.Rosters[h.id]) {
+							return true
+						}
+					}
+				}
 				g := in.GroupChains[h.id]
 				if g == nil || len(g.Heads) != 1 || len(h.head) != 32 {
 					return true

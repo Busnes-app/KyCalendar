@@ -26,6 +26,9 @@ var forbiddenContentKeySymbols = []string{
 	"OpenInboxKeyV2",
 	"OpenIdentityKeyV2",
 	"OpenSeedV2",
+	"OpenGroupKeyV2",
+	"OpenCalendarKeyDirectV2",
+	"OpenCalendarKeyViaGroupV2",
 	"OpenWebSession",
 	"CompleteDeviceAdd",
 	"(*CalendarKey).OpenV2",
@@ -103,6 +106,7 @@ func TestServerPackagesCallNoSlotOpener(t *testing.T) {
 	forbiddenIdents := []string{
 		"SecretKEK", "SealSlotV2", "OpenSlotV2", "OpenAccountFromSlotV2",
 		"OpenPreviousAccountV2", "OpenInboxKeyV2", "OpenIdentityKeyV2", "OpenSeedV2",
+		"OpenGroupKeyV2", "OpenCalendarKeyDirectV2", "OpenCalendarKeyViaGroupV2",
 		"OpenWebSession", "CompleteDeviceAdd", "OpenV2", "OpenWorkerKeyV2",
 		"OpenEnvelope", "OpenComment", "OpenPins",
 		"OpenSlot", "OpenAccount", "PassphraseKEK", "OpenCalendarSeed",
