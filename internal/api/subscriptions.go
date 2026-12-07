@@ -86,6 +86,14 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	if s.hosted() {
+		// EE1, "Outside calendars": hosted subscriptions take only a client-created calendar ID
+		// and URL, never plaintext name or description.
+		if b.Name != nil || b.Description != nil {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Plaintext calendar metadata is refused in hosted mode", "code": "plaintext_refused"})
+			return
+		}
+	}
 	err := b.check()
 	if err == nil && b.Name == nil {
 		err = errors.New("Name is required")

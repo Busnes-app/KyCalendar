@@ -197,6 +197,14 @@ func SetRequestDeadlineForTest(d time.Duration) func() {
 // LongRoutesForTest is the deadline's exemption list.
 func LongRoutesForTest() map[string]string { return maps.Clone(longRoutes) }
 
+// HostedRouteAllowlistForTest returns a copy of the hosted mux allowlist (EE1).
+func HostedRouteAllowlistForTest() map[string]bool { return maps.Clone(hostedRouteAllowlist) }
+
+// RegisterHostedRouteForTest registers pattern via handleHosted, panicking if not allowlisted.
+func RegisterHostedRouteForTest(s *Server, pattern string, h http.Handler) {
+	s.handleHosted(pattern, h)
+}
+
 // ImportAttemptsForTest is one user's import budget per window.
 const ImportAttemptsForTest = importAttempts
 
