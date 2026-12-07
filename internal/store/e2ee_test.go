@@ -740,3 +740,165 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 		t.Fatalf("ListAccountKeySlots: %+v err=%v", slots, err)
 	}
 }
+
+func TestE2EEAppendChainAndResetScopeBinding(t *testing.T) {
+	t.Parallel()
+	st, uA, calA := setupE2EEStore(t)
+	ctx := context.Background()
+	ik := mustHybridKey(t)
+
+	// Create second user B and second calendar B in the same org.
+	uB := &store.User{ID: "usr_bob", Username: "bob", Email: "bob@example.com", Role: "user", Status: "active"}
+	if err := st.Users().CreateUser(ctx, uB); err != nil {
+		t.Fatal(err)
+	}
+	calB := &store.Calendar{ID: "cal_bob_v2", OwnerKind: "user", OwnerID: uB.ID, Slug: "bob", Components: []string{"VEVENT"}}
+	wrappedB := bytes.Repeat([]byte{0x42}, 64)
+	_, wrapRecB := mustSignRec(t, contentkey.TypeWrap, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: uB.ID, Version: "1"}, ik,
+		[]byte("calendar"), []byte(calB.ID), []byte("1"), []byte("account"), []byte(uB.ID), []byte("1"), sum32([]byte("b-bob")), sum32(wrappedB))
+	holdersB := bindList(bindFields([]byte("account"), []byte(uB.ID), sum32([]byte("b-bob")), []byte("no")))
+	wrapsB := bindList(bindFields([]byte("1"), []byte("account"), []byte(uB.ID), sum32(wrappedB)))
+	_, chainRecB := mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: uB.ID, Version: "1"}, ik,
+		[]byte("calendar"), []byte(calB.ID), []byte("1"), []byte("1"), emptyV2List(t), []byte("create"), mustKemPub(t, 40), holdersB, wrapsB, nil, nil)
+	if err := st.E2EE().CreateSealedCalendar(ctx, store.DefaultOrg, calB, []byte("meta-b"), chainRecB, wrapRecB, wrappedB, 0); err != nil {
+		t.Fatalf("CreateSealedCalendar B: %v", err)
+	}
+
+	// Mark BOTH calendars rotate_required = TRUE.
+	if err := st.E2EE().SetCalendarRotateRequired(ctx, store.DefaultOrg, calA.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.E2EE().SetCalendarRotateRequired(ctx, store.DefaultOrg, calB.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	calARecs, err := st.E2EE().ListChainRecords(ctx, store.DefaultOrg, "calendar", calA.ID, 0, 10)
+	if err != nil || len(calARecs) != 1 {
+		t.Fatalf("list calA chain: %d %v", len(calARecs), err)
+	}
+	pubA2 := mustKemPub(t, 41)
+	holdersA := bindList(bindFields([]byte("account"), []byte(uA.ID), sum32([]byte("b-alice")), []byte("no")))
+	wrapsA := bindList(bindFields([]byte("2"), []byte("account"), []byte(uA.ID), sum32([]byte("w2"))))
+	_, rotRecA := mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: uA.ID, Version: "dev-1"}, ik,
+		[]byte("calendar"), []byte(calA.ID), []byte("2"), []byte("2"), bindList(calARecs[0].Hash), []byte("rotate"), pubA2, holdersA, wrapsA, nil, nil)
+
+	// 1. Cross-calendar CalendarKey on calA rotate targeting calB must be refused, and calB's rotate_required stays TRUE.
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind:   "calendar",
+		ScopeID:     calA.ID,
+		Record:      rotRecA,
+		CalendarKey: &store.E2EEKeyVersion{ScopeID: calB.ID, Version: 2, PublicKey: pubA2},
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("cross-calendar CalendarKey: got %v, want ErrChainConflict", err)
+	}
+	gotCalB, err := st.Calendars().GetCalendarByID(ctx, calB.ID)
+	if err != nil || !gotCalB.RotateRequired {
+		t.Fatalf("calB rotate_required should remain TRUE: %+v err=%v", gotCalB, err)
+	}
+	// Mismatched key version or public key on calA itself is also refused.
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind:   "calendar",
+		ScopeID:     calA.ID,
+		Record:      rotRecA,
+		CalendarKey: &store.E2EEKeyVersion{ScopeID: calA.ID, Version: 99, PublicKey: pubA2},
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("mismatched CalendarKey version: got %v, want ErrChainConflict", err)
+	}
+	// Non-account chain trying to upsert another user's slot or account key is refused.
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind: "calendar",
+		ScopeID:   calA.ID,
+		Record:    rotRecA,
+		SlotUpserts: []store.E2EEKeySlot{
+			{UserID: uB.ID, SlotID: "evil-slot", Kind: "device", Wrapped: []byte("evil")},
+		},
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("non-account SlotUpserts: got %v, want ErrChainConflict", err)
+	}
+
+	// 2. Seed Bob's legitimate slot and verify Alice's CommitIdentityReset cannot overwrite Bob's slot or account key.
+	if err := st.E2EE().UpsertAccountKeySlot(ctx, store.DefaultOrg, store.E2EEKeySlot{
+		UserID: uB.ID, SlotID: "bob-slot-1", Kind: "recovery", Wrapped: []byte("bob-orig-wrap"), PublicKey: mustKemPub(t, 42),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, resetBundleA := mustSignRec(t, contentkey.TypeBundle, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: uA.ID, Version: "2"}, ik,
+		[]byte(uA.ID), []byte(uA.Email), []byte("1"), emptyV2List(t), []byte("2"), ik.Public().Bytes(),
+		[]byte("2"), mustKemPub(t, 43), []byte("2"), mustKemPub(t, 44), nil, nil, emptyV2List(t))
+	if err := st.E2EE().CommitIdentityReset(ctx, store.DefaultOrg, uA.ID, store.IdentityResetRequest{
+		BundleRecord: resetBundleA,
+		SlotUpserts: []store.E2EEKeySlot{
+			{UserID: uB.ID, SlotID: "bob-slot-1", Kind: "recovery", Wrapped: []byte("hijacked")},
+		},
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("cross-user CommitIdentityReset SlotUpserts: got %v, want ErrChainConflict", err)
+	}
+	if err := st.E2EE().CommitIdentityReset(ctx, store.DefaultOrg, uA.ID, store.IdentityResetRequest{
+		BundleRecord: resetBundleA,
+		AccountKey:   &store.E2EEKeyVersion{ScopeID: uB.ID, Version: 9, PublicKey: mustKemPub(t, 45)},
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("cross-user CommitIdentityReset AccountKey: got %v, want ErrChainConflict", err)
+	}
+	bobSlots, err := st.E2EE().ListAccountKeySlots(ctx, store.DefaultOrg, uB.ID)
+	if err != nil || len(bobSlots) != 1 || !bytes.Equal(bobSlots[0].Wrapped, []byte("bob-orig-wrap")) {
+		t.Fatalf("Bob's key slot was modified: %+v err=%v", bobSlots, err)
+	}
+
+	// 3. PinsUpdate on device chain targeting another user is refused.
+	_, devRecA := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: uA.ID, Version: "1"}, ik,
+		[]byte(uA.ID), []byte("1"), emptyV2List(t), []byte("add"), []byte("dev-a1"), mustKemPub(t, 46), ik.Public().Bytes(), []byte("bridge"), emptyV2List(t), emptyV2List(t))
+	_, pinRecB := mustSignRec(t, contentkey.TypePins, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: uB.ID, Version: "1"}, ik,
+		[]byte(uB.ID), []byte("1"), emptyV2List(t), sum32([]byte("p")))
+	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
+		ChainKind:  "device",
+		ScopeID:    uA.ID,
+		Record:     devRecA,
+		PinsUpdate: &store.E2EEPinsUpdate{UserID: uB.ID, Record: pinRecB, Sealed: []byte("p"), AccountKeyVersion: 1},
+	}); !errors.Is(err, store.ErrChainConflict) {
+		t.Fatalf("cross-user PinsUpdate: got %v, want ErrChainConflict", err)
+	}
+}
+
+func TestE2EESkeletonOnlyPreservesSealedPartsAndBaseline(t *testing.T) {
+	t.Parallel()
+	st, _, cal := setupE2EEStore(t)
+	ctx := context.Background()
+
+	// Write a sealed v2 recurring object with 1 override.
+	skelWithOv := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" +
+		"BEGIN:VEVENT\r\nUID:partstat-1\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.com\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:partstat-1\r\nRECURRENCE-ID:20261211T090000Z\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:20261211T100000Z\r\nDTEND:20261211T110000Z\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n")
+	origSealed := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("precious-sealed-content")})
+	obj := &store.CalendarObject{CalendarID: cal.ID, Name: "ps.ics", Component: "VEVENT", UID: "partstat-1", Data: skelWithOv, Sealed: origSealed}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, obj, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("initial sealed put: %v", err)
+	}
+	origPV := obj.PartsVersion
+
+	// Now perform a SkeletonOnly update (e.g., server-side PARTSTAT ACCEPTED answer).
+	skelAccepted := bytes.ReplaceAll(skelWithOv, []byte("PARTSTAT=NEEDS-ACTION"), []byte("PARTSTAT=ACCEPTED"))
+	upd := &store.CalendarObject{CalendarID: cal.ID, Name: "ps.ics", Component: "VEVENT", UID: "partstat-1", Data: skelAccepted, SkeletonOnly: true}
+	if _, err := st.Calendars().PutObjectPlanned(ctx, upd, obj.ETag, false, store.OwnerLimits{}, nil); err != nil {
+		t.Fatalf("skeleton-only update over sealed row: %v", err)
+	}
+
+	got, err := st.E2EE().GetSealedObject(ctx, store.DefaultOrg, cal.ID, "ps.ics")
+	if err != nil {
+		t.Fatalf("GetSealedObject after skeleton-only update: %v", err)
+	}
+	if !bytes.Equal(got.Sealed, origSealed) {
+		t.Fatalf("sealed bytes lost/altered after skeleton-only update: got %d bytes, want %d", len(got.Sealed), len(origSealed))
+	}
+	if got.PartsVersion != origPV {
+		t.Fatalf("parts_version changed on skeleton-only update: got %d, want %d", got.PartsVersion, origPV)
+	}
+	if !bytes.Contains(got.Data, []byte("PARTSTAT=ACCEPTED")) {
+		t.Fatalf("updated skeleton not stored")
+	}
+}

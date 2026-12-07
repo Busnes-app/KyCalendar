@@ -257,8 +257,9 @@ func partBoundsV2(parts []contentkey.PartV2) []skeleton.PartBoundV2 {
 func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *CalendarObject) (sealedWrite, error) {
 	var prevVersion int64
 	var prevSizes string
-	err := tx.QueryRowContext(ctx, c.q(`SELECT parts_version, content_sizes FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
-		o.CalendarID, o.Name).Scan(&prevVersion, &prevSizes)
+	var prevSealed []byte
+	err := tx.QueryRowContext(ctx, c.q(`SELECT parts_version, content_sizes, sealed FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
+		o.CalendarID, o.Name).Scan(&prevVersion, &prevSizes, &prevSealed)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return sealedWrite{}, err
 	}
@@ -271,6 +272,17 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 		}
 		if int64(len(o.Data)) > calendar.MaxObjectSize {
 			return sealedWrite{}, ErrObjectTooLarge
+		}
+		if len(prevSealed) > 0 {
+			// Preserve existing KCP2 sealed parts and EE16 override baseline on a
+			// skeleton-only update (e.g., server-side PARTSTAT answer, EE8).
+			return sealedWrite{
+				data:      o.Data,
+				sealed:    prevSealed,
+				version:   prevVersion,
+				plainSize: sql.NullInt64{Int64: int64(len(o.Data) + len(prevSealed)), Valid: true},
+				rawSizes:  prevSizes,
+			}, nil
 		}
 		return sealedWrite{data: o.Data, version: prevVersion}, nil
 	}
@@ -960,12 +972,66 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 	if err := e.checkCutoffsTx(ctx, tx, org, rec); err != nil {
 		return err
 	}
+	isAccountChain := req.ChainKind == "bundle" || req.ChainKind == "device" || req.ChainKind == "slot" || req.ChainKind == "pins"
+	// Bind every piggybacked key, wrap, slot, previous-key and pins update to req.ChainKind and
+	// req.ScopeID so one chain record can never modify another account's, calendar's or group's
+	// key material or clear another scope's rotate_required flag.
+	if req.PinsUpdate != nil {
+		if req.ChainKind != "device" || req.PinsUpdate.UserID != req.ScopeID {
+			return ErrChainConflict
+		}
+	}
+	if req.AccountKey != nil {
+		if !isAccountChain || req.AccountKey.ScopeID != req.ScopeID {
+			return ErrChainConflict
+		}
+	}
+	for _, s := range req.SlotUpserts {
+		if !isAccountChain || s.UserID != req.ScopeID {
+			return ErrChainConflict
+		}
+	}
+	if req.PreviousKey != nil {
+		if !isAccountChain || req.PreviousKey.UserID != req.ScopeID {
+			return ErrChainConflict
+		}
+	}
+	if req.CalendarKey != nil {
+		if req.ChainKind != "calendar" || req.CalendarKey.ScopeID != req.ScopeID ||
+			req.CalendarKey.Version != rec.FieldInt("version") ||
+			!bytes.Equal(req.CalendarKey.PublicKey, rec.Field("public key")) {
+			return ErrChainConflict
+		}
+	}
+	if req.GroupKey != nil {
+		if req.ChainKind != "group" || req.GroupKey.ScopeID != req.ScopeID ||
+			req.GroupKey.Version != rec.FieldInt("version") ||
+			!bytes.Equal(req.GroupKey.PublicKey, rec.Field("public key")) {
+			return ErrChainConflict
+		}
+	}
+	for _, w := range req.CalendarWraps {
+		if req.ChainKind != "calendar" || w.CalendarID != req.ScopeID {
+			return ErrChainConflict
+		}
+	}
+	for _, w := range req.CalendarGroupWraps {
+		if req.ChainKind != "calendar" || w.CalendarID != req.ScopeID {
+			return ErrChainConflict
+		}
+	}
+	for _, w := range req.GroupWraps {
+		if req.ChainKind != "group" || w.GroupID != req.ScopeID {
+			return ErrChainConflict
+		}
+	}
+
 	now := time.Now().UTC()
 	if _, err := e.insertChainRecordTx(ctx, tx, org, req.ChainKind, req.ScopeID, req.Record, req.Sealed, req.AccountKeyVersion, now); err != nil {
 		return err
 	}
 	if req.PinsUpdate != nil {
-		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", req.PinsUpdate.UserID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, now); err != nil {
+		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", req.ScopeID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, now); err != nil {
 			return err
 		}
 	}
@@ -973,31 +1039,31 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 		return err
 	}
 	if req.CalendarKey != nil {
-		if err := e.checkCalendarOrg(ctx, tx, org, req.CalendarKey.ScopeID); err != nil {
+		if err := e.checkCalendarOrg(ctx, tx, org, req.ScopeID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_keys (calendar_id, version, public_key, exposed) VALUES (?, ?, ?, FALSE)
-ON CONFLICT (calendar_id, version) DO NOTHING`), req.CalendarKey.ScopeID, req.CalendarKey.Version, req.CalendarKey.PublicKey); err != nil {
+ON CONFLICT (calendar_id, version) DO NOTHING`), req.ScopeID, req.CalendarKey.Version, req.CalendarKey.PublicKey); err != nil {
 			return err
 		}
 		reason := string(rec.Field("reason"))
-		if req.ChainKind == "calendar" && (reason == "rotate" || reason == "reset" || reason == "resolve") {
-			if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.CalendarKey.ScopeID, org); err != nil {
+		if reason == "rotate" || reason == "reset" || reason == "resolve" {
+			if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
 				return err
 			}
 		}
 	}
 	if req.GroupKey != nil {
-		if err := e.checkGroupOrg(ctx, tx, org, req.GroupKey.ScopeID); err != nil {
+		if err := e.checkGroupOrg(ctx, tx, org, req.ScopeID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO group_keys (group_id, version, public_key) VALUES (?, ?, ?)
-ON CONFLICT (group_id, version) DO NOTHING`), req.GroupKey.ScopeID, req.GroupKey.Version, req.GroupKey.PublicKey); err != nil {
+ON CONFLICT (group_id, version) DO NOTHING`), req.ScopeID, req.GroupKey.Version, req.GroupKey.PublicKey); err != nil {
 			return err
 		}
 		reason := string(rec.Field("reason"))
-		if req.ChainKind == "group" && (reason == "rotate" || reason == "reset" || reason == "resolve") {
-			if _, err := tx.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.GroupKey.ScopeID, org); err != nil {
+		if reason == "rotate" || reason == "reset" || reason == "resolve" {
+			if _, err := tx.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
 				return err
 			}
 		}
@@ -1112,6 +1178,20 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 	if sh := bundleRec.Field("slot chain head hash"); len(sh) > 0 && len(lastSlotHash) > 0 && !bytes.Equal(sh, lastSlotHash) {
 		return ErrChainConflict
 	}
+	if req.AccountKey != nil && req.AccountKey.ScopeID != userID {
+		return ErrChainConflict
+	}
+	for _, s := range req.SlotUpserts {
+		if s.UserID != userID {
+			return ErrChainConflict
+		}
+	}
+	if req.PreviousKey != nil && req.PreviousKey.UserID != userID {
+		return ErrChainConflict
+	}
+	if req.PinsUpdate != nil && req.PinsUpdate.UserID != userID {
+		return ErrChainConflict
+	}
 	if _, err := e.insertChainRecordTx(ctx, tx, org, "bundle", userID, req.BundleRecord, nil, 0, now); err != nil {
 		return err
 	}
@@ -1127,9 +1207,6 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 		return err
 	}
 	if req.PinsUpdate != nil {
-		if req.PinsUpdate.UserID != userID {
-			return ErrNotFound
-		}
 		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", userID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, now); err != nil {
 			return err
 		}
