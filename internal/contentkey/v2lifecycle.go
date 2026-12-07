@@ -1123,10 +1123,10 @@ func planImmediateRotations(m AccountMemberships) RotationPlan {
 
 // SlotAccountWrap is a new account key wrap created for one surviving signed slot.
 type SlotAccountWrap struct {
-	SlotID      string
-	SlotKind    string
-	Record      Record
-	Ciphertext  []byte
+	SlotID     string
+	SlotKind   string
+	Record     Record
+	Ciphertext []byte
 }
 
 // RevokeDeviceIn configures revoking another verified device of the account.
@@ -1950,9 +1950,9 @@ func ResetIdentity(in ResetIdentityIn) (*ResetIdentityResult, error) {
 type ChainDueIn struct {
 	Chain       *KeyChain
 	Dir         Directory
-	Pins        *PinState             // nil when no contact pins apply
-	GroupChains map[string]*KeyChain  // for calendar chains granted to groups
-	SelfAccount string                // caller's own account ID (never blocked by Pins.Contact)
+	Pins        *PinState            // nil when no contact pins apply
+	GroupChains map[string]*KeyChain // for calendar chains granted to groups
+	SelfAccount string               // caller's own account ID (never blocked by Pins.Contact)
 }
 
 // ChainDueV2 reports whether a calendar or group key-version chain is due for rotation under
