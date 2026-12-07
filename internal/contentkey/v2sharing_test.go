@@ -849,6 +849,36 @@ func TestV2SharingBootstrapEmptiedReopenedAndPersonalPending(t *testing.T) {
 	if !calChain.Due {
 		t.Fatal("cal-alice must be due after G emptied and reopened")
 	}
+	// X (added only after G emptied and reopened, before Alice re-grants) must NOT be accepted on
+	// cal-alice's key-version chain naming gr1 (round 17 Opus M-3).
+	xCk2, err := NewCalendarKey("cal-alice", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gHead2 := gChain.Heads[0]
+	xSw, err := makeSeedWrap(x.dev, "calendar", "cal-alice", 2, WrapTarget{Kind: "group", ID: "G", KeyVersion: 2, PublicKey: gk2.GroupKey.PublicKey(), HeadHash: gHead2}, xCk2.seed[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	xPh, _ := EncodeHashes(c1.Record.Hash())
+	xHl, _ := encodeHolderList([]holderEntry{{kind: "group", id: "G", head: gHead2[:], pending: false}})
+	xWl, _ := encodeWrapList([]SignedWrap{xSw})
+	gr1H := gr1.Hash()
+	xCalRot, err := NewRecord(TypeChain, tOrg, s2b("calendar"), s2b("cal-alice"), encInt(2), encInt(2), xPh,
+		s2b("rotate"), xCk2.PublicKey(), xHl, xWl, gr1H[:], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xCalRot.Sign(x.dev.devRef(), x.dev.DeviceSign); err != nil {
+		t.Fatal(err)
+	}
+	kcWithX := VerifyKeyChain(tOrg, KeyChainIn{Scope: "calendar", ID: "cal-alice", Owner: "alice", Dir: dir, Authority: gc, Rosters: rosters}, []Record{c1.Record, xCalRot})
+	if _, ok := kcWithX.Accepted[xCalRot.Hash()]; ok {
+		t.Fatal("post-reopen member X was accepted on personal calendar key chain before owner re-granted")
+	}
+	if len(kcWithX.Wraps[xSw.Record.Hash()]) != 0 {
+		t.Fatal("post-reopen member X bound wraps on personal calendar key chain before owner re-granted")
+	}
 	c2, err := PlanCalendarRotate(CalendarChainIn{Dev: alice.dev, CalendarID: "cal-alice", Owner: "alice", Chain: calChain, Grants: gc, Rosters: rosters, GroupChains: map[string]*KeyChain{"G": gChain}, Dir: dir, Pins: pins})
 	if err != nil {
 		t.Fatal(err)

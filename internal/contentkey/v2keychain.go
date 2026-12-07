@@ -318,7 +318,7 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, sta
 		}
 		last := fields(former, 3)
 		if roleRank[last[1]] >= roleRank["editor"] {
-			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, last[0], last[2], acct, false); ok && s != void {
+			if _, s, ok := (Grants{Calendar: in.ID, Owner: in.Owner, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, last[0], last[2], acct, false); ok && s != void {
 				return s, nil
 			}
 		}
@@ -364,7 +364,7 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, sta
 		case kind == "account" && id == acct:
 			best, found = min(best, gst), true
 		case kind == "group":
-			if _, s, ok := (Grants{Calendar: in.ID, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, id, rh, acct, false); ok {
+			if _, s, ok := (Grants{Calendar: in.ID, Owner: in.Owner, Rosters: in.Rosters}).groupSigner(g, n, chainID, ps, id, rh, acct, false); ok {
 				best, found = min(best, max(gst, s)), true
 			}
 		}
