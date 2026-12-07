@@ -337,7 +337,18 @@ recovery slot an unverified web session wrote may be unsigned. Whatever its sign
 opened account key must be the signed bundle's. A previous-key row (`VerifyPreviousKey`) is
 always device-signed.
 
-Not yet built: pins, checkpoints and namespace chains, and slot chains.
+**Slot chains** (`VerifySlotChain`, E2EE P2, EE2, EE19): a slot record is signed by a device
+the account's device chain added, refused outside the kept part its endings leave on the slot
+chain, or by the identity key: record #1 and the run after it, the run after the slot head a
+reset's bundle names, and a re-anchor by an identity version no change ended. A record whose
+every parent is refused is a gap, and two record #1s leave the chain with no start. A re-anchor
+states the dominator's slots minus every slot a fork branch removed or replaced, with no branch
+addition. `WrapSlots` gives the stored slots a new account key version is wrapped to: those whose
+ID, kind and public key equal a descriptor at the slot chain's single head, which must be the
+slot head named by the account's single bundle head under the identity the client pinned
+(`SealTarget`). A head under an unconfirmed identity, or a forked or truncated chain, gets none.
+
+Not yet built: pins, checkpoints and namespace chains.
 
 **Part trust** (EE4(4), M2): `KeyChain.PartUntrusted` reports a part no holder vouches for,
 whatever its label or trust map says: one under a worker or inbox key, one under a version the
