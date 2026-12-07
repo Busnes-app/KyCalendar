@@ -264,40 +264,61 @@ func TestV2WrapSlots(t *testing.T) {
 	stored := []Slot{slotOf(t, "s1", "", 0), slotOf(t, "s2", "recovery", 0), slotOf(t, "s3", "device", 0),
 		slotOf(t, "s8", "passkey", 0), // a passkey a web session added: no descriptor
 	}
+	id1 := sigKey(t, 1).Public().Bytes()
 	sc := VerifySlotChain(tOrg, tAccount, identity1(t), devs, []Record{s1, s2, s3})
-	got, err := sc.WrapSlots(bundleAt(s3), stored)
+	got, err := sc.WrapSlots(bundleAt(s3), "1", id1, stored)
 	if err != nil || len(got) != 3 {
 		t.Fatalf("wrap slots %v, %v", got, err)
 	}
 	// A stored key that differs from its descriptor gets no wrap, whatever its account-wrap says.
 	swapped := []Slot{slotOf(t, "s1", "", 0x55), slotOf(t, "s2", "passkey", 0)}
-	if got, _ := sc.WrapSlots(bundleAt(s3), swapped); len(got) != 0 {
+	if got, _ := sc.WrapSlots(bundleAt(s3), "1", id1, swapped); len(got) != 0 {
 		t.Errorf("wrapped to a slot unlike its descriptor: %v", got)
 	}
 	// Compromise recovery retires the passkey and recovery slots: nothing new reaches them.
 	r1 := makeSlot(t, slotSpec{seq: 4, parents: hs(s3), action: "remove", id: "s1", signer: "d1"})
 	r2 := makeSlot(t, slotSpec{seq: 5, parents: hs(r1), action: "remove", id: "s2", signer: "d1"})
 	after := VerifySlotChain(tOrg, tAccount, identity1(t), devs, []Record{s1, s2, s3, r1, r2})
-	if got, err := after.WrapSlots(bundleAt(r2), stored); err != nil || len(got) != 1 || got[0].ID != "s3" {
+	if got, err := after.WrapSlots(bundleAt(r2), "1", id1, stored); err != nil || len(got) != 1 || got[0].ID != "s3" {
 		t.Errorf("after the recovery's removes: %v, %v", got, err)
 	}
 	// A server that serves the post-recovery bundle with the slot chain cut before the removes
 	// gets no wrap at all.
-	if _, err := sc.WrapSlots(bundleAt(r2), stored); !errors.Is(err, ErrSlot) {
+	if _, err := sc.WrapSlots(bundleAt(r2), "1", id1, stored); !errors.Is(err, ErrSlot) {
 		t.Errorf("truncated slot chain: %v", err)
 	}
 	// Nor does a forked slot chain, or a bundle chain without one head.
 	fork := makeSlot(t, slotSpec{seq: 4, parents: hs(s3), action: "add", id: "s9", signer: "d1"})
 	forked := VerifySlotChain(tOrg, tAccount, identity1(t), devs, []Record{s1, s2, s3, r1, fork})
 	for _, head := range []Record{r1, fork} {
-		if _, err := forked.WrapSlots(bundleAt(head), stored); !errors.Is(err, ErrSlot) {
+		if _, err := forked.WrapSlots(bundleAt(head), "1", id1, stored); !errors.Is(err, ErrSlot) {
 			t.Errorf("forked slot chain, bundle at one head: %v", err)
 		}
 	}
 	b1 := makeBundle(t, bundleSpec{version: 1, slotHead: hb(s3.Hash())})
 	b2a := makeBundle(t, bundleSpec{version: 2, parents: hs(b1), slotHead: hb(s3.Hash()), inVer: 2, inKey: 0x52})
 	b2b := makeBundle(t, bundleSpec{version: 2, parents: hs(b1), slotHead: hb(s3.Hash()), inVer: 2, inKey: 0x53})
-	if _, err := sc.WrapSlots(VerifyBundles(tOrg, tAccount, []Record{b1, b2a, b2b}), stored); !errors.Is(err, ErrSlot) {
+	if _, err := sc.WrapSlots(VerifyBundles(tOrg, tAccount, []Record{b1, b2a, b2b}), "1", id1, stored); !errors.Is(err, ErrSlot) {
 		t.Errorf("forked bundle chain: %v", err)
+	}
+	// A reset the user hasn't confirmed: the server's new identity key signs a slot after s3 and
+	// its bundle names it. Under the pinned identity nothing is wrapped until the user confirms.
+	h3 := s3.Hash()
+	evil := makeSlot(t, slotSpec{seq: 4, parents: hs(s3), action: "add", id: "s7", idVer: 2, idKey: 2})
+	reset := makeBundle(t, bundleSpec{version: 2, parents: hs(b1), idVer: 2, idKey: 2, slotHead: hb(evil.Hash()),
+		cutoffs: []Cutoff{{ChainID("slot", tAccount), h3, true}}})
+	ids := []IdentityEpoch{
+		{Version: "1", Key: sigKey(t, 1).Public(), Ended: true, SlotEndHeads: [][32]byte{h3}},
+		{Version: "2", Key: sigKey(t, 2).Public(), SlotStart: &h3},
+	}
+	rsc := VerifySlotChain(tOrg, tAccount, ids, devs, []Record{s1, s2, s3, evil})
+	wantAccepted(t, rsc, "the reset identity's slot", evil)
+	bc := VerifyBundles(tOrg, tAccount, []Record{b1, reset})
+	withEvil := append(stored, slotOf(t, "s7", "", 0))
+	if got, err := rsc.WrapSlots(bc, "1", id1, withEvil); !errors.Is(err, ErrSlot) {
+		t.Errorf("an unconfirmed reset's slot was wrapped to: %v, %v", got, err)
+	}
+	if got, err := rsc.WrapSlots(bc, "2", sigKey(t, 2).Public().Bytes(), withEvil); err != nil || len(got) != 4 {
+		t.Errorf("after confirming the new identity: %v, %v", got, err)
 	}
 }

@@ -345,7 +345,8 @@ every parent is refused is a gap, and two record #1s leave the chain with no sta
 states the dominator's slots minus every slot a fork branch removed or replaced, with no branch
 addition. `WrapSlots` gives the stored slots a new account key version is wrapped to: those whose
 ID, kind and public key equal a descriptor at the slot chain's single head, which must be the
-slot head the account's single bundle head names. A forked or truncated chain gets none.
+slot head named by the account's single bundle head under the identity the client pinned
+(`SealTarget`). A head under an unconfirmed identity, or a forked or truncated chain, gets none.
 
 Not yet built: pins, checkpoints and namespace chains.
 

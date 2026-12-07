@@ -220,18 +220,20 @@ func slotReanchorState(n *cnode, g *graph, acc map[[32]byte]bool, eff map[[32]by
 	return want
 }
 
-// ErrSlot refuses a wrap of a new account key version: the slot chain is forked, isn't at the
-// head the account's bundle names, or the slot has no matching signed descriptor.
+// ErrSlot refuses a wrap of a new account key version: the bundle head isn't under the pinned
+// identity, the slot chain is forked or isn't at the head that bundle names, or the slot has no
+// matching signed descriptor.
 var ErrSlot = errors.New("contentkey: slot has no current signed descriptor")
 
 // WrapSlots returns the stored slots a new account key version may be wrapped to (EE2, EE9(1),
-// EE18): those whose ID, kind and public key equal a descriptor at the slot chain's single head,
-// which must be the head the account's single current bundle names. A truncated or forked chain
-// wraps to no slot; a slot an unverified web session added, or one whose key differs from its
-// descriptor, is left out even when its account-wrap signature is valid.
-func (sc *SlotChain) WrapSlots(bundles *BundleChain, stored []Slot) ([]Slot, error) {
-	b, ok := bundles.Head()
-	if !ok || len(sc.Heads) != 1 || !bytes.Equal(b.Field("slot chain head hash"), sc.Heads[0][:]) {
+// EE18, EE19): those whose ID, kind and public key equal a descriptor at the slot chain's single
+// head, which must be the head named by the account's single current bundle under the identity
+// the client pinned (SealTarget). A head under an unconfirmed identity, or a truncated or forked
+// chain, wraps to no slot; a slot an unverified web session added, or one whose key differs from
+// its descriptor, is left out even when its account-wrap signature is valid.
+func (sc *SlotChain) WrapSlots(bundles *BundleChain, pinnedVersion string, pinnedKey []byte, stored []Slot) ([]Slot, error) {
+	b, err := bundles.SealTarget(pinnedVersion, pinnedKey)
+	if err != nil || len(sc.Heads) != 1 || !bytes.Equal(b.Field("slot chain head hash"), sc.Heads[0][:]) {
 		return nil, ErrSlot
 	}
 	var out []Slot
