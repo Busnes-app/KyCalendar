@@ -655,7 +655,7 @@ func (e *e2eeStore) PutSealedObject(ctx context.Context, org OrgID, o *CalendarO
 		if len(o.Sealed) > 0 && !contentkey.IsPartsV2(o.Sealed) {
 			return false, ErrInvalidParts
 		}
-		created, err := e.store.calendars.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, nil, tx)
+		created, err := e.store.calendars.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, nil, tx, true)
 		if err != nil {
 			return false, err
 		}

@@ -1016,3 +1016,53 @@ func TestE2EEOutboxEnvelopeRecordCountsAgainstQuotasAndCapsTTL(t *testing.T) {
 		t.Fatalf("DueOutbox after FinishOutbox: len=%d err=%v, want 0", len(afterFinish), err)
 	}
 }
+
+// TestE2EEPutSealedObjectSingleTenantEnforcesV2OnSkeletonOnly verifies that PutSealedObject always
+// routes through sealV2ForWrite (ValidateV2, BoundV2, and existing KCP2 part preservation) even
+// when store.RequireSealed is off (single-tenant E2EE callers).
+func TestE2EEPutSealedObjectSingleTenantEnforcesV2OnSkeletonOnly(t *testing.T) {
+	t.Parallel()
+	st, _, cal := setupE2EEStore(t)
+	st.RequireSealed(false) // single-tenant mode: RequireSealed OFF
+	ctx := context.Background()
+
+	// 1. SkeletonOnly with forbidden SUMMARY/CN/VALARM is refused with ErrInvalidSkeleton.
+	bad := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "bad.ics", Component: "VEVENT", UID: "st-bad-1",
+		Data: v2Skel("st-bad-1", "SUMMARY:Plaintext Leak"), SkeletonOnly: true,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, bad, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidSkeleton) {
+		t.Fatalf("single-tenant SkeletonOnly with SUMMARY: got %v, want ErrInvalidSkeleton", err)
+	}
+
+	// 2. Existing KCP2 sealed row updated with SkeletonOnly preserves KCP2 bytes and enforces EE3.
+	kcp2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("sealed-v2-payload")})
+	orig := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "ev.ics", Component: "VEVENT", UID: "st-ev-1",
+		Data: v2Skel("st-ev-1"), Sealed: kcp2,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, orig, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("seed sealed object: %v", err)
+	}
+	badUpd := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "ev.ics", Component: "VEVENT", UID: "st-ev-1",
+		Data: v2Skel("st-ev-1", "SUMMARY:Should Fail"), SkeletonOnly: true,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, badUpd, orig.ETag, false, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidSkeleton) {
+		t.Fatalf("single-tenant SkeletonOnly update with SUMMARY: got %v, want ErrInvalidSkeleton", err)
+	}
+	okUpd := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "ev.ics", Component: "VEVENT", UID: "st-ev-1",
+		Data: v2Skel("st-ev-1", "STATUS:CONFIRMED"), SkeletonOnly: true,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, okUpd, orig.ETag, false, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("single-tenant valid SkeletonOnly update: %v", err)
+	}
+	got, err := st.E2EE().GetSealedObject(ctx, store.DefaultOrg, cal.ID, "ev.ics")
+	if err != nil {
+		t.Fatalf("GetSealedObject: %v", err)
+	}
+	if !bytes.Equal(got.Sealed, kcp2) {
+		t.Fatalf("single-tenant SkeletonOnly update dropped/altered KCP2 Sealed: got %d bytes, want %d", len(got.Sealed), len(kcp2))
+	}
+}

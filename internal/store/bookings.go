@@ -341,7 +341,7 @@ func (s *bookingStore) Confirm(ctx context.Context, id string, now, from, to int
 	if err := s.run(ctx, tx, b.UserID, id, now, from, to, "", "", check); err != nil {
 		return err
 	}
-	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx); err != nil {
+	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx, false); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.q(`UPDATE bookings SET status = 'confirmed', expires_at = 0, email = '', name = '', note = '', manage_hash = ?,
@@ -364,7 +364,7 @@ func (s *bookingStore) Reschedule(ctx context.Context, id string, start, end, no
 	if err := s.run(ctx, tx, b.UserID, id, now, from, to, b.CalendarID, b.ObjectName, check); err != nil {
 		return err
 	}
-	if _, err := s.c.putObjectPlanned(ctx, o, ifMatch, false, lim, plan, tx); err != nil {
+	if _, err := s.c.putObjectPlanned(ctx, o, ifMatch, false, lim, plan, tx, false); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.q(`UPDATE bookings SET start_at = ?, end_at = ? WHERE id = ?`), start, end, id); err != nil {
