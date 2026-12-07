@@ -41,6 +41,12 @@ Owns HTTP routing, request parsing, session cookie validation, CORS headers, and
 - **New `GET /api/admin/orgs`** (multi-tenant only; 404 in single-tenant): the org mirror (`ListMirroredOrgs`: status, revision, enabled, quotas, `seen_at`, stored bytes).
 - **Tests:** `TestMultiTenantAdminSurface` and `TestSingleTenantAdminSurfaceUnchanged`.
 
+**Hosted E2EE route allowlist** (`hosted_routes.go`, E2EE spec EE1, council F12, round 2 M7/N11, P3). Single-tenant installs keep every route unchanged.
+- When `cfg.Tenancy.Multi` is true (`s.hosted()`), `Server.routes()` runs `s.hostedRoutes()`, which registers routes exclusively through `s.handleHosted` against `hostedRouteAllowlist` (panicking fail-closed on any unallowlisted pattern).
+- CalDAV (`/dav/`, `/.well-known/caldav`, and the bare `/` CalDAV discovery redirect), `GET /api/export`, `/api/events*`, `/api/tasks*`, `/api/calendars/{id}/import`, `POST /api/calendars`, `PATCH/DELETE /api/calendars/{id}`, `/api/app-passwords`, `/api/encryption/*`, `/mcp`, `/scim/v2` and all single-tenant-only routes are never registered on the hosted mux.
+- `POST /api/itip/inbound` and `POST /api/itip/respond` refuse plaintext iCalendar bodies (`422 plaintext_refused`), and `POST /api/subscriptions` refuses plaintext `name`/`description` (`400 plaintext_refused`) in hosted mode.
+- **Tests:** `TestHostedMuxAllowlist` and `TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata` (`hosted_routes_test.go`).
+
 | Method | Path | Guard | Response |
 |---|---|---|---|
 | GET | `/api/admin/calendars` | admin | `[{id,name,color,description,created_at,grants:[{group_id,group_name,role}]}]` |
