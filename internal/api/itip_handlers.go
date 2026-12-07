@@ -18,6 +18,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -219,6 +220,12 @@ func (s *Server) handleITIPInbound(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only mail with an aligned DKIM signature is applied", "code": "unverified_sender"})
 		return
 	}
+	if s.hosted() && skeleton.ValidateV2([]byte(in.ICS)) != nil {
+		// EE1, EE23: hosted inbound iTIP refuses any plaintext iCalendar body outside EE3's
+		// skeleton allowlist (sealed envelope fields arrive in P6).
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Plaintext iCalendar content is refused in hosted mode", "code": "plaintext_refused"})
+		return
+	}
 	msg, err := itip.Decode([]byte(in.ICS))
 	if err != nil {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Not a valid scheduling message", "code": "bad_itip"})
@@ -246,6 +253,11 @@ func (s *Server) handleITIPRespond(w http.ResponseWriter, r *http.Request) {
 	}
 	var invite *ical.Calendar
 	if in.ICS != "" {
+		if s.hosted() && skeleton.ValidateV2([]byte(in.ICS)) != nil {
+			// EE1, EE8: hosted respond takes a skeleton-only answer and refuses plaintext content.
+			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Plaintext iCalendar content is refused in hosted mode", "code": "plaintext_refused"})
+			return
+		}
 		cal, err := itip.Decode([]byte(in.ICS))
 		if err != nil {
 			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Not a valid invitation", "code": "bad_itip"})
