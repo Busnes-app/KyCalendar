@@ -68,6 +68,11 @@ func init() {
 			"GET /api/tasks/views", "POST /api/tasks/views", "GET /api/booking-types", "POST /api/booking-types",
 			"POST /api/subscriptions", "GET /api/presence/me", "PUT /api/presence/me", "GET /api/suite/apps",
 			"GET /api/encryption", "POST /api/encryption/recovery-code", "POST /api/encryption/setup", "POST /api/encryption/unlock", "POST /api/encryption/end-transition",
+			"GET /api/e2ee/v1/calendars", "POST /api/e2ee/v1/calendars", "GET /api/e2ee/v1/accounts/me/inbox", "POST /api/e2ee/v1/outbox",
+			"POST /api/e2ee/v1/accounts/me/chains/{kind}", "POST /api/e2ee/v1/accounts/me/reset", "GET /api/e2ee/v1/accounts/me/slots",
+			"PUT /api/e2ee/v1/accounts/me/slots/{slotId}", "GET /api/e2ee/v1/accounts/me/previous-keys", "PUT /api/e2ee/v1/accounts/me/previous-keys/{version}",
+			"GET /api/e2ee/v1/accounts/me/wraps", "GET /api/e2ee/v1/accounts/me/pending-shares",
+			"GET /api/e2ee/v1/org/root", "POST /api/e2ee/v1/org/root", "GET /api/e2ee/v1/org/admin-chains",
 			"/api/auth/logout", "/api/auth/me", "/api/settings", "/api/settings/theme", "/mcp"},
 		// Addresses, not IDs: D5 counts an address as internal only inside the caller's org (TestMultiTenant*).
 		"address": {"GET /api/freebusy"},
@@ -202,6 +207,18 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 		{route: "PUT /api/tasks/goals/{id}", other: "/api/tasks/goals/goal_b", missing: "/api/tasks/goals/goal_none", body: `{"title":"X","period":"quarter","starts":"2026-10-01","ends":"2026-12-31"}`, as: manager},
 		{route: "GET /api/tasks/goals/{id}/progress", other: "/api/tasks/goals/goal_b/progress", missing: "/api/tasks/goals/goal_none/progress", as: manager},
 		{route: "DELETE /api/tasks/goals/{id}", other: "/api/tasks/goals/goal_b", missing: "/api/tasks/goals/goal_none", as: manager},
+		// Sealed E2EE v2 routes taking an ID from another org (EE13).
+		{route: "PUT /api/e2ee/v1/calendars/{id}/metadata", other: "/api/e2ee/v1/calendars/cal_b/metadata", missing: "/api/e2ee/v1/calendars/cal_none/metadata", body: `{"sealed_metadata":"eA=="}`, as: manager},
+		{route: "GET /api/e2ee/v1/calendars/{id}/changes", other: "/api/e2ee/v1/calendars/cal_b/changes", missing: "/api/e2ee/v1/calendars/cal_none/changes", as: manager},
+		{route: "GET /api/e2ee/v1/calendars/{id}/objects/{name}", other: "/api/e2ee/v1/calendars/cal_b/objects/ev.ics", missing: "/api/e2ee/v1/calendars/cal_none/objects/ev.ics", as: manager},
+		{route: "PUT /api/e2ee/v1/calendars/{id}/objects/{name}", other: "/api/e2ee/v1/calendars/cal_b/objects/ev.ics", missing: "/api/e2ee/v1/calendars/cal_none/objects/ev.ics", body: `{}`, as: manager},
+		{route: "DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", other: "/api/e2ee/v1/calendars/cal_b/objects/ev.ics", missing: "/api/e2ee/v1/calendars/cal_none/objects/ev.ics", as: manager},
+		{route: "DELETE /api/e2ee/v1/accounts/me/inbox/{id}", other: "/api/e2ee/v1/accounts/me/inbox/inb_b", missing: "/api/e2ee/v1/accounts/me/inbox/inb_none", as: manager},
+		{route: "GET /api/e2ee/v1/accounts/{userId}/chains/{kind}", other: "/api/e2ee/v1/accounts/usr_b/chains/bundle", missing: "/api/e2ee/v1/accounts/usr_none/chains/bundle", as: manager},
+		{route: "GET /api/e2ee/v1/calendars/{id}/chains/{kind}", other: "/api/e2ee/v1/calendars/cal_b/chains/grant", missing: "/api/e2ee/v1/calendars/cal_none/chains/grant", as: manager},
+		{route: "POST /api/e2ee/v1/calendars/{id}/chains/{kind}", other: "/api/e2ee/v1/calendars/cal_b/chains/grant", missing: "/api/e2ee/v1/calendars/cal_none/chains/grant", body: `{}`, as: manager, want: http.StatusForbidden},
+		{route: "GET /api/e2ee/v1/groups/{id}/chains/{kind}", other: "/api/e2ee/v1/groups/grp_b/chains/roster", missing: "/api/e2ee/v1/groups/grp_none/chains/roster", as: manager},
+		{route: "POST /api/e2ee/v1/groups/{id}/chains/{kind}", other: "/api/e2ee/v1/groups/grp_b/chains/roster", missing: "/api/e2ee/v1/groups/grp_none/chains/roster", body: `{}`, as: manager, want: http.StatusForbidden},
 	}
 }
 

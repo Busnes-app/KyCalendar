@@ -56,7 +56,19 @@ var (
 	ErrCutoffStale = errors.New("store: cutoff head is no longer current")
 	// ErrDeviceRevoked: a device has been revoked (EE9(1)).
 	ErrDeviceRevoked = errors.New("store: device revoked")
+	// ErrPersonalGroupGrantsExist: an org-root record moving to admin-signed is refused while
+	// any personal calendar in the org is granted to a group (EE22, round 14 Opus N5).
+	ErrPersonalGroupGrantsExist = errors.New("store: personal calendars have active group grants")
 )
+
+// PersonalGroupGrantsError carries the count of personal calendars in an org that currently hold
+// group grants (never the calendar IDs or sharing graph, EE13/EE22).
+type PersonalGroupGrantsError struct {
+	Count int
+}
+
+func (e *PersonalGroupGrantsError) Error() string { return ErrPersonalGroupGrantsExist.Error() }
+func (e *PersonalGroupGrantsError) Unwrap() error { return ErrPersonalGroupGrantsExist }
 
 // Actor is who makes an access write. An administrator is rechecked inside the write's
 // transaction; System (the CLI) is not. The zero Actor is refused.

@@ -194,6 +194,7 @@ type E2EEStore interface {
 	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
 	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error
 
+	ChainHead(ctx context.Context, org OrgID, kind, scopeID string) (uint64, []byte, error)
 	ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error)
 	AppendChainRecord(ctx context.Context, org OrgID, req AppendChainRequest) error
 	CommitIdentityReset(ctx context.Context, org OrgID, userID string, req IdentityResetRequest) error
@@ -202,6 +203,7 @@ type E2EEStore interface {
 	IsDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) (bool, error)
 
 	ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error)
+	CreateAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error
 	UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error
 	ListAccountPreviousKeys(ctx context.Context, org OrgID, userID string) ([]E2EEPreviousKey, error)
 	PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2EEPreviousKey) error
@@ -841,6 +843,13 @@ func (e *e2eeStore) checkCutoffsTx(ctx context.Context, tx *sql.Tx, org OrgID, r
 	return nil
 }
 
+func (e *e2eeStore) ChainHead(ctx context.Context, org OrgID, kind, scopeID string) (uint64, []byte, error) {
+	if err := e.checkScopeOrgTx(ctx, e.store.db, org, kind, scopeID); err != nil {
+		return 0, nil, err
+	}
+	return e.chainHeadTx(ctx, e.store.db, kind, scopeID)
+}
+
 func (e *e2eeStore) ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error) {
 	table, col, _, ok := chainTable(kind)
 	if !ok {
@@ -990,6 +999,21 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 	}
 	if err := e.checkCutoffsTx(ctx, tx, org, rec); err != nil {
 		return err
+	}
+	// EE22 (round 14 Opus N5, round 15 Neon M2): refuse an org-root genesis, policy or re-root
+	// moving to admin-signed while any personal calendar in the org is granted to a group.
+	// Checked atomically under orgLockKey(org); returns only the count, never the graph.
+	if req.ChainKind == "org-root" && rec.Type == contentkey.TypeOrgRoot {
+		action := string(rec.Field("action"))
+		if (action == "genesis" || action == "policy" || action == "re-root") && string(rec.Field("share policy")) == "admin-signed" {
+			var n int
+			if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(DISTINCT cg.calendar_id) FROM calendar_grants cg JOIN calendars c ON c.id = cg.calendar_id WHERE c.org_id = ? AND c.owner_kind = 'user'`), org).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return &PersonalGroupGrantsError{Count: n}
+			}
+		}
 	}
 	isAccountChain := req.ChainKind == "bundle" || req.ChainKind == "device" || req.ChainKind == "slot" || req.ChainKind == "pins"
 	// Bind every piggybacked key, wrap, slot, previous-key and pins update to req.ChainKind and
@@ -1304,6 +1328,34 @@ FROM key_slots WHERE user_id = ? ORDER BY created_at, slot_id`), userID)
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func (e *e2eeStore) CreateAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error {
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.checkUserOrg(ctx, tx, org, slot.UserID); err != nil {
+		return err
+	}
+	if slot.Kind == "passphrase" || slot.Kind == "password" || slot.Kind == "apppass" || slot.Kind == "mcp" || slot.Kind == "session" || slot.Kind == "transition" {
+		if e.store.requireSealed.Load() {
+			return ErrPlaintextRefused
+		}
+	}
+	if slot.CreatedAt.IsZero() {
+		slot.CreatedAt = time.Now().UTC()
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO key_slots (user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		slot.UserID, slot.SlotID, slot.Kind, slot.Wrapped, slot.Params, slot.CreatedAt, utcPtr(slot.LastUsedAt), slot.PublicKey, slot.AccountWrap, slot.AccountKeyVersion, slot.AccountWrapRecord); err != nil {
+		if isUniqueViolation(err) {
+			return ErrAlreadyExists
+		}
+		return err
+	}
+	return tx.Commit()
 }
 
 func (e *e2eeStore) UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2EEKeySlot) error {
