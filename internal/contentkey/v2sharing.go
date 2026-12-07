@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -1753,6 +1754,9 @@ func planCalendarNewVersion(in CalendarChainIn, reason string) (*ChainPlan, erro
 	for _, h := range in.Chain.Heads {
 		maxVer = max(maxVer, in.Chain.Accepted[h].FieldInt("version"))
 	}
+	if maxVer >= math.MaxUint32 {
+		return nil, ErrChain
+	}
 	ck, err := NewCalendarKey(in.CalendarID, uint32(maxVer+1))
 	if err != nil {
 		return nil, err
@@ -1974,6 +1978,9 @@ func OpenCalendarKeyDirectV2(org, calID string, kc *KeyChain, dir Directory, acc
 		return nil, false, ErrWrap
 	}
 	ver := w.FieldInt("version")
+	if ver == 0 || ver > math.MaxUint32 {
+		return nil, false, ErrOpen
+	}
 	tkv := w.FieldInt("target key version")
 	ak := acctKeys[tkv]
 	if ak == nil {
@@ -2005,6 +2012,9 @@ func OpenCalendarKeyViaGroupV2(org, calID string, kc *KeyChain, groupKeys map[ui
 		return nil, false, ErrWrap
 	}
 	ver := w.FieldInt("version")
+	if ver == 0 || ver > math.MaxUint32 {
+		return nil, false, ErrOpen
+	}
 	tkv := w.FieldInt("target key version")
 	gk := groupKeys[tkv]
 	if gk == nil {
