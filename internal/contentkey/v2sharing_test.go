@@ -1458,3 +1458,43 @@ func TestV2SharingForkedAuthorityMarksDue(t *testing.T) {
 		t.Fatal("ChainDueV2 did not return true when Authority is forked")
 	}
 }
+
+func TestV2SharingReAddedGroupMemberFullStandingOnPostReAddGrant(t *testing.T) {
+	adm := newSharingActor(t, "admin", true)
+	alice := newSharingActor(t, "alice", false)
+	bob := newSharingActor(t, "bob", false)
+	dir := buildDir(t, adm, alice, bob)
+	pins := pinContacts(t, adm, alice, bob)
+
+	gen, _ := PlanOrgRootGenesis(adm.dev, dir["admin"].Bundles, "admin-signed", 0, nil)
+	root := VerifyOrgRoot(tOrg, dir, nil, []Record{gen})
+
+	// Alice and Bob in G; Alice removed, then re-added with the same bundle (identical memberRoute).
+	r1, _ := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G", Root: root, Dir: dir, MemberAccount: "alice", MemberBundle: alice.latestBundle(t)})
+	ro := VerifyRoster(tOrg, "G", dir, root, []Record{r1})
+	r2, _ := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G", Roster: ro, Root: root, Dir: dir, MemberAccount: "bob", MemberBundle: bob.latestBundle(t)})
+	ro = VerifyRoster(tOrg, "G", dir, root, []Record{r1, r2})
+	gk1, _ := PlanGroupCreate(alice.dev, "G", ro, root, dir, pins)
+
+	r3, _ := PlanRosterRemove(RosterRemoveIn{Dev: adm.dev, GroupID: "G", Roster: ro, Root: root, MemberAccount: "alice", Cutoffs: []Cutoff{{ChainID: ChainID("group", "G"), Head: gk1.Record.Hash(), Current: true}}})
+	ro = VerifyRoster(tOrg, "G", dir, root, []Record{r1, r2, r3})
+	r4, _ := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G", Roster: ro, Root: root, Dir: dir, MemberAccount: "alice", MemberBundle: alice.latestBundle(t)})
+	ro = VerifyRoster(tOrg, "G", dir, root, []Record{r1, r2, r3, r4})
+	rosters := map[string]*AuthChain{"G": ro}
+	gChains := map[string]*KeyChain{"G": VerifyKeyChain(tOrg, KeyChainIn{Scope: "group", ID: "G", Dir: dir, Authority: ro}, []Record{gk1.Record})}
+
+	// Calendar C granted to G naming post-re-add roster head r4: Alice signs C create with FULL standing (not narrowed/untrusted)!
+	gr1, err := PlanGrant(GrantIn{Dev: adm.dev, CalendarID: "C", Root: root, Rosters: rosters, TargetKind: "group", TargetID: "G", Role: "manager", ConfirmedBootstrap: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc := VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root, Rosters: rosters}, []Record{gr1})
+	c1, err := PlanCalendarCreate(CalendarChainIn{Dev: alice.dev, CalendarID: "C", Grants: gc, Rosters: rosters, GroupChains: gChains, Dir: dir, Pins: pins})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc := VerifyKeyChain(tOrg, KeyChainIn{Scope: "calendar", ID: "C", Dir: dir, Authority: gc, Rosters: rosters}, []Record{c1.Record})
+	if len(kc.Refused) != 0 || kc.Untrusted[1] || kc.Due {
+		t.Fatalf("re-added group member calendar create on post-re-add grant: refused=%v untrusted=%v due=%v", kc.Refused, kc.Untrusted[1], kc.Due)
+	}
+}

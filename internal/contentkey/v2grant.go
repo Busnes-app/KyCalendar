@@ -85,7 +85,7 @@ func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, 
 		}
 	}
 	return bestRoute(cands, func(route string) (standing, bool) {
-		if cs, ended := rc.Endings[route]; ended {
+		if cs, ended := rc.endingsFor(route, rh32); ended {
 			return g.standingUnder(cs, chainID, n, ps, authChain), true
 		}
 		return full, false
