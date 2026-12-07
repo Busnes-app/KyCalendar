@@ -194,6 +194,7 @@ type E2EEStore interface {
 	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
 	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error
 
+	ChainHead(ctx context.Context, org OrgID, kind, scopeID string) (uint64, []byte, error)
 	ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error)
 	AppendChainRecord(ctx context.Context, org OrgID, req AppendChainRequest) error
 	CommitIdentityReset(ctx context.Context, org OrgID, userID string, req IdentityResetRequest) error
@@ -840,6 +841,13 @@ func (e *e2eeStore) checkCutoffsTx(ctx context.Context, tx *sql.Tx, org OrgID, r
 		}
 	}
 	return nil
+}
+
+func (e *e2eeStore) ChainHead(ctx context.Context, org OrgID, kind, scopeID string) (uint64, []byte, error) {
+	if err := e.checkScopeOrgTx(ctx, e.store.db, org, kind, scopeID); err != nil {
+		return 0, nil, err
+	}
+	return e.chainHeadTx(ctx, e.store.db, kind, scopeID)
 }
 
 func (e *e2eeStore) ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error) {

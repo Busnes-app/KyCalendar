@@ -211,3 +211,14 @@ func FloodAttemptsForTest(s *Server, n int) bool {
 	}
 	return true
 }
+
+// SetE2EEMaxChainLoadForTest sets the per-server E2EE chain load cap and clears the chain cache.
+func SetE2EEMaxChainLoadForTest(s *Server, n int) {
+	s.e2eeMaxChainLoad = n
+	s.e2eeChains.reset()
+}
+
+// E2EEChainVerificationsForTest returns (account, org-root) full chain verification counts.
+func E2EEChainVerificationsForTest(s *Server) (acct, orgRoot int64) {
+	return s.e2eeChains.acctVerifications.Load(), s.e2eeChains.orgRootVerifications.Load()
+}

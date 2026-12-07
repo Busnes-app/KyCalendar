@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
@@ -166,95 +168,241 @@ func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID,
 	return proof.DeviceID, 0, "", ""
 }
 
-// loadChainRecords decodes all stored records of a chain in org (bounded by maxChainLoad).
-const maxChainLoad = 4096
+// loadChainRecords decodes all stored records of a chain in org, failing closed with
+// errChainTooLong rather than returning a truncated prefix if the chain exceeds maxChainLoad.
+const (
+	maxChainLoad      = 4096
+	e2eeChainCacheMax = 1024
+)
 
-func (s *Server) loadChainRecords(ctx context.Context, org store.OrgID, kind, scopeID string) ([]contentkey.Record, error) {
+var errChainTooLong = errors.New("api: e2ee chain exceeds maxChainLoad")
+
+type e2eeChainHead struct {
+	seq  uint64
+	hash [32]byte
+}
+
+func makeChainHead(seq uint64, hash []byte) (e2eeChainHead, bool) {
+	if seq == 0 {
+		return e2eeChainHead{}, true
+	}
+	if len(hash) != 32 {
+		return e2eeChainHead{}, false
+	}
+	var h [32]byte
+	copy(h[:], hash)
+	return e2eeChainHead{seq: seq, hash: h}, true
+}
+
+type acctChainKey struct {
+	org    store.OrgID
+	userID string
+}
+
+type cachedAcctChains struct {
+	bundle  e2eeChainHead
+	device  e2eeChainHead
+	bundles *contentkey.BundleChain
+	devices *contentkey.DeviceChain
+	pubKeys map[string]*hybridsig.PublicKey
+}
+
+type cachedOrgRoot struct {
+	root    e2eeChainHead
+	signers map[string][2]e2eeChainHead
+	admins  map[string]bool
+}
+
+type e2eeChainCache struct {
+	mu                   sync.RWMutex
+	accounts             map[acctChainKey]*cachedAcctChains
+	orgRoots             map[store.OrgID]*cachedOrgRoot
+	acctVerifications    atomic.Int64
+	orgRootVerifications atomic.Int64
+}
+
+func (c *e2eeChainCache) getAccount(k acctChainKey, bHead, dHead e2eeChainHead) *cachedAcctChains {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.accounts[k]
+	if e != nil && e.bundle == bHead && e.device == dHead {
+		return e
+	}
+	return nil
+}
+
+func (c *e2eeChainCache) putAccount(k acctChainKey, e *cachedAcctChains) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accounts == nil || (len(c.accounts) >= e2eeChainCacheMax && c.accounts[k] == nil) {
+		c.accounts = make(map[acctChainKey]*cachedAcctChains)
+	}
+	c.accounts[k] = e
+}
+
+func (c *e2eeChainCache) getOrgRoot(org store.OrgID, rHead e2eeChainHead) *cachedOrgRoot {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.orgRoots[org]
+	if e != nil && e.root == rHead {
+		return e
+	}
+	return nil
+}
+
+func (c *e2eeChainCache) putOrgRoot(org store.OrgID, e *cachedOrgRoot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.orgRoots == nil || (len(c.orgRoots) >= e2eeChainCacheMax && c.orgRoots[org] == nil) {
+		c.orgRoots = make(map[store.OrgID]*cachedOrgRoot)
+	}
+	c.orgRoots[org] = e
+}
+
+func (c *e2eeChainCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.accounts = nil
+	c.orgRoots = nil
+}
+
+func (s *Server) chainLoadCap() int {
+	if s.e2eeMaxChainLoad > 0 {
+		return s.e2eeMaxChainLoad
+	}
+	return maxChainLoad
+}
+
+func (s *Server) loadChainRecords(ctx context.Context, org store.OrgID, kind, scopeID string) ([]contentkey.Record, e2eeChainHead, error) {
+	capN := s.chainLoadCap()
 	var out []contentkey.Record
+	var head e2eeChainHead
 	var after uint64
-	for len(out) < maxChainLoad {
-		batch, err := s.store.E2EE().ListChainRecords(ctx, org, kind, scopeID, after, store.E2EEMaxPageSize)
+	for {
+		// Fetch remaining budget + 1 (capped at E2EEMaxPageSize) to detect overflow without
+		// overshooting or silently returning a stale prefix.
+		rem := capN - len(out) + 1
+		if rem > store.E2EEMaxPageSize {
+			rem = store.E2EEMaxPageSize
+		}
+		batch, err := s.store.E2EE().ListChainRecords(ctx, org, kind, scopeID, after, rem)
 		if err != nil {
-			return nil, err
+			return nil, e2eeChainHead{}, err
 		}
 		if len(batch) == 0 {
-			break
+			return out, head, nil
 		}
 		for _, r := range batch {
+			if len(out) >= capN {
+				return nil, e2eeChainHead{}, errChainTooLong
+			}
 			rec, err := contentkey.DecodeRecord(r.Record)
 			if err != nil {
-				return nil, err
+				return nil, e2eeChainHead{}, err
 			}
 			out = append(out, rec)
 			after = r.Seq
+			head.seq = r.Seq
+			if len(r.Hash) == 32 {
+				copy(head.hash[:], r.Hash)
+			} else {
+				head.hash = rec.Hash()
+			}
 		}
-		if len(batch) < store.E2EEMaxPageSize {
-			break
+		if len(batch) < rem {
+			return out, head, nil
 		}
 	}
-	return out, nil
+}
+
+// verifiedAccountChains returns the verified bundle and device chains for userID in org,
+// serving from s.e2eeChains when both DB chain heads match the cached head hashes.
+func (s *Server) verifiedAccountChains(ctx context.Context, org store.OrgID, userID string) (*cachedAcctChains, error) {
+	bSeq, bHash, err := s.store.E2EE().ChainHead(ctx, org, "bundle", userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	dSeq, dHash, err := s.store.E2EE().ChainHead(ctx, org, "device", userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if bSeq == 0 && dSeq == 0 {
+		return nil, nil
+	}
+	bh, bOK := makeChainHead(bSeq, bHash)
+	dh, dOK := makeChainHead(dSeq, dHash)
+	key := acctChainKey{org: org, userID: userID}
+	if bOK && dOK {
+		if hit := s.e2eeChains.getAccount(key, bh, dh); hit != nil {
+			return hit, nil
+		}
+	}
+	bundles, loadedB, err := s.loadChainRecords(ctx, org, "bundle", userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	devs, loadedD, err := s.loadChainRecords(ctx, org, "device", userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(bundles) == 0 && len(devs) == 0 {
+		return nil, nil
+	}
+	s.e2eeChains.acctVerifications.Add(1)
+	bc := contentkey.VerifyBundles(string(org), userID, bundles)
+	dc := contentkey.VerifyDeviceChain(string(org), userID, bc.Identities, devs)
+	var pubKeys map[string]*hybridsig.PublicKey
+	if dc != nil && len(dc.Heads) == 1 && len(dc.Devices) > 0 {
+		pubKeys = make(map[string]*hybridsig.PublicKey, len(dc.Devices))
+		for id, d := range dc.Devices {
+			if pub, perr := hybridsig.ParsePublicKey(d.Signing); perr == nil {
+				pubKeys[id] = pub
+			}
+		}
+	}
+	entry := &cachedAcctChains{
+		bundle:  loadedB,
+		device:  loadedD,
+		bundles: bc,
+		devices: dc,
+		pubKeys: pubKeys,
+	}
+	s.e2eeChains.putAccount(key, entry)
+	return entry, nil
 }
 
 // activeDeviceKey resolves deviceID's hybridsig public key from the account's verified bundle and
 // device chains, returning ok=false if the device was never added, was revoked, or is in a fork.
 func (s *Server) activeDeviceKey(ctx context.Context, org store.OrgID, userID, deviceID string) (*hybridsig.PublicKey, bool, error) {
-	bundles, err := s.loadChainRecords(ctx, org, "bundle", userID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, false, nil
-		}
+	acct, err := s.verifiedAccountChains(ctx, org, userID)
+	if err != nil || acct == nil || acct.pubKeys == nil {
 		return nil, false, err
 	}
-	devs, err := s.loadChainRecords(ctx, org, "device", userID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	if len(bundles) == 0 || len(devs) == 0 {
-		return nil, false, nil
-	}
-	bc := contentkey.VerifyBundles(string(org), userID, bundles)
-	dc := contentkey.VerifyDeviceChain(string(org), userID, bc.Identities, devs)
-	if dc == nil || len(dc.Heads) != 1 || dc.Devices == nil {
-		return nil, false, nil
-	}
-	d, ok := dc.Devices[deviceID]
-	if !ok {
-		return nil, false, nil
-	}
-	pub, err := hybridsig.ParsePublicKey(d.Signing)
-	return pub, err == nil, nil
+	pub, ok := acct.pubKeys[deviceID]
+	return pub, ok, nil
 }
 
 // activeDevices returns the set of currently active (non-revoked, non-forked) device IDs on
 // userID's verified device chain, excluding any device already recorded in revoked_devices.
 func (s *Server) activeDevices(ctx context.Context, org store.OrgID, userID string) (map[string]bool, error) {
-	bundles, err := s.loadChainRecords(ctx, org, "bundle", userID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil
-		}
+	acct, err := s.verifiedAccountChains(ctx, org, userID)
+	if err != nil || acct == nil || acct.devices == nil || len(acct.devices.Heads) != 1 || len(acct.devices.Devices) == 0 {
 		return nil, err
 	}
-	devs, err := s.loadChainRecords(ctx, org, "device", userID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if len(bundles) == 0 || len(devs) == 0 {
-		return nil, nil
-	}
-	bc := contentkey.VerifyBundles(string(org), userID, bundles)
-	dc := contentkey.VerifyDeviceChain(string(org), userID, bc.Identities, devs)
-	if dc == nil || len(dc.Heads) != 1 || len(dc.Devices) == 0 {
-		return nil, nil
-	}
-	out := make(map[string]bool, len(dc.Devices))
-	for id := range dc.Devices {
+	out := make(map[string]bool, len(acct.devices.Devices))
+	for id := range acct.devices.Devices {
 		rev, err := s.store.E2EE().IsDeviceRevoked(ctx, org, userID, id)
 		if err != nil {
 			return nil, err
@@ -268,76 +416,113 @@ func (s *Server) activeDevices(ctx context.Context, org store.OrgID, userID stri
 
 // isEnrolledAccount reports whether userID already has a bundle or device record in org.
 func (s *Server) isEnrolledAccount(ctx context.Context, org store.OrgID, userID string) (bool, error) {
-	b, err := s.store.E2EE().ListChainRecords(ctx, org, "bundle", userID, 0, 1)
+	bSeq, _, err := s.store.E2EE().ChainHead(ctx, org, "bundle", userID)
 	if err != nil {
 		return false, err
 	}
-	if len(b) > 0 {
+	if bSeq > 0 {
 		return true, nil
 	}
-	d, err := s.store.E2EE().ListChainRecords(ctx, org, "device", userID, 0, 1)
+	dSeq, _, err := s.store.E2EE().ChainHead(ctx, org, "device", userID)
 	if err != nil {
 		return false, err
 	}
-	return len(d) > 0, nil
+	return dSeq > 0, nil
 }
 
 // isOrgAdmin reports whether caller is an admin of org for E2EE cutoff reads (EE13, EE22):
-// either listed as an active admin in org's verified org-root chain, or (in single-tenant mode)
-// holding user.Role == "admin". Never grants access to another org or to personal calendars.
+// either listed as an active admin in org's verified org-root chain, or (when no org-root exists
+// yet) holding user.Role == "admin". Never grants access to another org or to personal calendars.
 func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.User) (bool, error) {
 	if store.OrgOf(caller) != org {
 		return false, nil
 	}
-	recs, err := s.loadChainRecords(ctx, org, "org-root", string(org))
+	rSeq, rHash, err := s.store.E2EE().ChainHead(ctx, org, "org-root", string(org))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return false, nil
 		}
 		return false, err
 	}
-	if len(recs) > 0 {
-		// Build minimal Directory for every signer account referenced in org-root records.
-		dir := contentkey.Directory{}
-		seen := map[string]bool{}
-		for _, r := range recs {
-			for _, sig := range r.Sigs {
-				acct := sig.Signer.ID
-				if acct == "" || seen[acct] {
-					continue
-				}
-				seen[acct] = true
-				bRecs, err := s.loadChainRecords(ctx, org, "bundle", acct)
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						continue
-					}
-					return false, err
-				}
-				dRecs, err := s.loadChainRecords(ctx, org, "device", acct)
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						continue
-					}
-					return false, err
-				}
-				bc := contentkey.VerifyBundles(string(org), acct, bRecs)
-				dc := contentkey.VerifyDeviceChain(string(org), acct, bc.Identities, dRecs)
-				dir[acct] = &contentkey.Account{Bundles: bc, Devices: dc}
-			}
-		}
-		root := contentkey.VerifyOrgRoot(string(org), dir, nil, recs)
-		if root != nil && root.AuthChain != nil {
-			if st, ok := root.State(); ok {
-				_, isAdm := st[caller.ID]
-				return isAdm, nil
-			}
-		}
-		return false, nil
+	if rSeq == 0 {
+		// Before an org-root exists, only administrators (Role == "admin") hold admin status in
+		// both single-tenant and multi-tenant modes (EE22).
+		return caller.Role == "admin", nil
 	}
-	// Before an org-root exists, only administrators (Role == "admin") hold admin status in
-	// both single-tenant and multi-tenant modes (EE22).
-	return caller.Role == "admin", nil
+	if rh, ok := makeChainHead(rSeq, rHash); ok {
+		if hit := s.e2eeChains.getOrgRoot(org, rh); hit != nil {
+			allMatch := true
+			for acct, want := range hit.signers {
+				bSeq, bHash, berr := s.store.E2EE().ChainHead(ctx, org, "bundle", acct)
+				if berr != nil && !errors.Is(berr, store.ErrNotFound) {
+					return false, berr
+				}
+				dSeq, dHash, derr := s.store.E2EE().ChainHead(ctx, org, "device", acct)
+				if derr != nil && !errors.Is(derr, store.ErrNotFound) {
+					return false, derr
+				}
+				bh, bOK := makeChainHead(bSeq, bHash)
+				dh, dOK := makeChainHead(dSeq, dHash)
+				if !bOK || !dOK || bh != want[0] || dh != want[1] {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch {
+				return hit.admins[caller.ID], nil
+			}
+		}
+	}
+	recs, loadedRoot, err := s.loadChainRecords(ctx, org, "org-root", string(org))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if len(recs) == 0 {
+		return caller.Role == "admin", nil
+	}
+	// Build minimal Directory for every signer account referenced in org-root records.
+	dir := contentkey.Directory{}
+	signerHeads := map[string][2]e2eeChainHead{}
+	for _, r := range recs {
+		for _, sig := range r.Sigs {
+			acct := sig.Signer.ID
+			if acct == "" {
+				continue
+			}
+			if _, seen := signerHeads[acct]; seen {
+				continue
+			}
+			ac, err := s.verifiedAccountChains(ctx, org, acct)
+			if err != nil {
+				return false, err
+			}
+			if ac == nil {
+				signerHeads[acct] = [2]e2eeChainHead{}
+				continue
+			}
+			signerHeads[acct] = [2]e2eeChainHead{ac.bundle, ac.device}
+			dir[acct] = &contentkey.Account{Bundles: ac.bundles, Devices: ac.devices}
+		}
+	}
+	s.e2eeChains.orgRootVerifications.Add(1)
+	root := contentkey.VerifyOrgRoot(string(org), dir, nil, recs)
+	admins := map[string]bool{}
+	if root != nil && root.AuthChain != nil {
+		if st, ok := root.State(); ok {
+			for id := range st {
+				admins[id] = true
+			}
+		}
+	}
+	s.e2eeChains.putOrgRoot(org, &cachedOrgRoot{
+		root:    loadedRoot,
+		signers: signerHeads,
+		admins:  admins,
+	})
+	return admins[caller.ID], nil
 }
 
 // resolveE2EECalendarRole resolves caller's role on calendarID within org, verifying org match.

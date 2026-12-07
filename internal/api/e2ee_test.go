@@ -1235,3 +1235,126 @@ func TestE2EECrossOrgAndCrossCellMatrixWithValidBodies(t *testing.T) {
 		}
 	}
 }
+
+// TestE2EEChainVerificationCacheAndTruncationFailClosed verifies that verified account and org-root
+// chains are cached by DB chain head hash (avoiding per-request ML-DSA-65 re-verification while
+// invalidating immediately on any head change) and that exceeding maxChainLoad fails closed rather
+// than silently verifying a stale prefix.
+func TestE2EEChainVerificationCacheAndTruncationFailClosed(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+
+	u := &store.User{ID: "usr_cache", Username: "cacheuser", Email: "cache@example.com", Role: "admin", Status: "active"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	sess := makeE2EESession(t, st, cfg, u)
+	acct := enrollAccount(t, srv, sess, "dev-cache-1")
+	org := string(sess.org)
+
+	// 1. Repeated proof-bearing requests hit the head-keyed cache (only 1 verification after initial miss).
+	for i := range 5 {
+		w := e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/accounts/me/slots", nil, acct.proofHeaders(t, "GET", "/api/e2ee/v1/accounts/me/slots"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d: got %d %s, want 200", i, w.Code, w.Body.String())
+		}
+	}
+	acctAfterHits, _ := api.E2EEChainVerificationsForTest(srv)
+	if acctAfterHits != 1 {
+		t.Fatalf("expected 1 account chain verification across 5 cached requests, got %d", acctAfterHits)
+	}
+
+	// 2. Appending a new device record changes the device chain head hash and immediately invalidates the cache.
+	dev2Key := e2eeHybridKey(t)
+	dev2Rec, dev2Bytes := e2eeSignRec(t, contentkey.TypeDevice, org,
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: acct.devID}, acct.devKey,
+		[]byte(u.ID), []byte("2"), e2eeBindList(acct.devHash), []byte("add"), []byte("dev-cache-2"),
+		e2eeKemPub(t, 71), dev2Key.Public().Bytes(), []byte("bridge"), e2eeEmptyList(t), e2eeEmptyList(t))
+	w := e2eeReq(t, srv, sess, "POST", "/api/e2ee/v1/accounts/me/chains/device",
+		map[string]any{"record": dev2Bytes}, acct.proofHeaders(t, "POST", "/api/e2ee/v1/accounts/me/chains/device"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("add dev-cache-2: got %d %s, want 201", w.Code, w.Body.String())
+	}
+	dev2Hash := dev2Rec.Hash()
+	acct2 := enrolledAccount{sess: sess, idKey: acct.idKey, devID: "dev-cache-2", devKey: dev2Key, bndHash: acct.bndHash, devHash: dev2Hash[:]}
+	for i := range 3 {
+		w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/accounts/me/slots", nil, acct2.proofHeaders(t, "GET", "/api/e2ee/v1/accounts/me/slots"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("dev-cache-2 request %d: got %d %s, want 200", i, w.Code, w.Body.String())
+		}
+	}
+	acctAfterAdd, _ := api.E2EEChainVerificationsForTest(srv)
+	if acctAfterAdd != 2 {
+		t.Fatalf("expected 2 account chain verifications after device head change (re-verified once, then cached), got %d", acctAfterAdd)
+	}
+
+	// 3. Org-root admin standing is cached by org-root + signer head hashes and invalidates on head change.
+	_, genesis := e2eeSignRec(t, contentkey.TypeOrgRoot, org,
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: acct.devID}, acct.devKey,
+		[]byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(u.ID), acct.bndHash,
+		e2eeEmptyList(t), []byte("confirm"), e2eeEmptyList(t), e2eeEmptyList(t))
+	w = e2eeReq(t, srv, sess, "POST", "/api/e2ee/v1/org/root",
+		map[string]any{"record": genesis}, acct.proofHeaders(t, "POST", "/api/e2ee/v1/org/root"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("post org-root genesis: got %d %s, want 201", w.Code, w.Body.String())
+	}
+	for i := range 4 {
+		w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/org/admin-chains", nil, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("org admin-chains %d: got %d %s, want 200", i, w.Code, w.Body.String())
+		}
+	}
+	_, rootAfterHits := api.E2EEChainVerificationsForTest(srv)
+	if rootAfterHits != 1 {
+		t.Fatalf("expected 1 org-root verification across 4 cached admin-chains requests, got %d", rootAfterHits)
+	}
+
+	// 4. Append a 3rd device record (revoking dev-cache-1), which changes both device head and org-root signer head.
+	revCut, err := contentkey.EncodeCutoffs(contentkey.Cutoff{ChainID: contentkey.ChainID("device", u.ID), Head: dev2Hash, Current: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rev1Bytes := e2eeSignRec(t, contentkey.TypeDevice, org,
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: acct2.devID}, acct2.devKey,
+		[]byte(u.ID), []byte("3"), e2eeBindList(dev2Hash[:]), []byte("revoke"), []byte(acct.devID),
+		nil, nil, nil, revCut, e2eeEmptyList(t))
+	w = e2eeReq(t, srv, sess, "POST", "/api/e2ee/v1/accounts/me/chains/device",
+		map[string]any{"record": rev1Bytes}, acct2.proofHeaders(t, "POST", "/api/e2ee/v1/accounts/me/chains/device"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("revoke dev-cache-1: got %d %s, want 201", w.Code, w.Body.String())
+	}
+	// Org-root cache must notice signer's device head changed, re-verify once, and drop admin
+	// standing (403) because dev-cache-1 was revoked without an org-root cutoff (Chain core item 4).
+	w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/org/admin-chains", nil, nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("org admin-chains after revoking genesis signer without org-root cutoff: got %d %s, want 403", w.Code, w.Body.String())
+	}
+	_, rootAfterSignerChange := api.E2EEChainVerificationsForTest(srv)
+	if rootAfterSignerChange != 2 {
+		t.Fatalf("expected org-root re-verification after signer device head change, got %d", rootAfterSignerChange)
+	}
+
+	// 5. Truncation fail-closed: with maxChainLoad=2 and 3 device records (revoke at seq 3),
+	//    even if revoked_devices were empty, loadChainRecords must fail closed (503) instead of
+	//    verifying a stale 2-record prefix that would still treat dev-cache-1 as active.
+	execSQL(t, cfg, `DELETE FROM revoked_devices WHERE user_id = 'usr_cache'`)
+	api.SetE2EEMaxChainLoadForTest(srv, 2)
+	w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/accounts/me/slots", nil, acct.proofHeaders(t, "GET", "/api/e2ee/v1/accounts/me/slots"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("revoked device past maxChainLoad must fail closed (503), got %d %s", w.Code, w.Body.String())
+	}
+	w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/accounts/me/slots", nil, acct2.proofHeaders(t, "GET", "/api/e2ee/v1/accounts/me/slots"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("active device on chain past maxChainLoad must fail closed (503), got %d %s", w.Code, w.Body.String())
+	}
+	// Restoring cap >= 3 verifies the full 3-record chain: dev-cache-1 is revoked (403) and dev-cache-2 is active (200).
+	api.SetE2EEMaxChainLoadForTest(srv, 3)
+	w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/accounts/me/slots", nil, acct.proofHeaders(t, "GET", "/api/e2ee/v1/accounts/me/slots"))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("revoked device with cap=3: got %d %s, want 403", w.Code, w.Body.String())
+	}
+	w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/accounts/me/slots", nil, acct2.proofHeaders(t, "GET", "/api/e2ee/v1/accounts/me/slots"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("active device with cap=3: got %d %s, want 200", w.Code, w.Body.String())
+	}
+}
