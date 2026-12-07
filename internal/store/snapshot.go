@@ -38,6 +38,7 @@ var migrationTables = []string{
 	"account_keys", "account_previous_keys", "key_slots", "calendar_keys", "calendar_key_holders", "pending_key_shares", "worker_keys",
 	"group_keys", "group_key_holders", "calendar_group_key_holders", "pending_group_member_shares", "pending_calendar_group_shares",
 	"org_root_records", "calendar_chain_records", "group_chain_records", "account_chain_records",
+	"revoked_devices", "scheduling_inbox",
 }
 
 // notData are tables that exist but are never copied: the migration record (the target is

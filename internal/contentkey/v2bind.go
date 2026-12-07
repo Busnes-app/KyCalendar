@@ -124,11 +124,20 @@ var emptyList = bindB([]byte("0"))
 // ChainID names a chain: bind(kind, scope ID) (Chain core item 1).
 func ChainID(kind, scopeID string) []byte { return bindB([]byte(kind), []byte(scopeID)) }
 
+// DecodeChainID unpacks a ChainID encoded by ChainID, refusing unknown kinds or empty scopes.
+func DecodeChainID(b []byte) (kind, scopeID string, err error) {
+	f, err := unbind(b, 2)
+	if err != nil || !slices.Contains(chainKinds, string(f[0])) || len(f[1]) == 0 {
+		return "", "", ErrEncoding
+	}
+	return string(f[0]), string(f[1]), nil
+}
+
 var chainKinds = []string{"calendar", "group", "grant", "roster", "org-root", "bundle", "device", "slot", "pins"}
 
 func validChainID(b []byte) bool {
-	f, err := unbind(b, 2)
-	return err == nil && slices.Contains(chainKinds, string(f[0])) && len(f[1]) > 0
+	_, _, err := DecodeChainID(b)
+	return err == nil
 }
 
 // Cutoff is one entry of an authority ending's cutoff list (Chain core item 4).

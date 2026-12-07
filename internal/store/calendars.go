@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
@@ -84,7 +85,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), cal.ID, cal.OwnerKind, cal.OwnerID, cal
 	return tx.Commit()
 }
 
-const calendarCols = `id, owner_kind, owner_id, slug, name, color, description, components, seq, created_at, org_id,
+const calendarCols = `id, owner_kind, owner_id, slug, name, color, description, components, seq, created_at, org_id, sealed_metadata, rotate_required,
 (SELECT COUNT(*) FROM calendar_subscriptions s WHERE s.calendar_id = calendars.id),
 (SELECT COUNT(*) FROM suite_group_calendars a WHERE a.calendar_id = calendars.id AND a.archived)`
 
@@ -92,7 +93,7 @@ func scanCalendar(row interface{ Scan(...any) error }) (*Calendar, error) {
 	var cal Calendar
 	var subscribed, archived int
 	var comps string
-	err := row.Scan(&cal.ID, &cal.OwnerKind, &cal.OwnerID, &cal.Slug, &cal.Name, &cal.Color, &cal.Description, &comps, &cal.Seq, &cal.CreatedAt, &cal.OrgID, &subscribed, &archived)
+	err := row.Scan(&cal.ID, &cal.OwnerKind, &cal.OwnerID, &cal.Slug, &cal.Name, &cal.Color, &cal.Description, &comps, &cal.Seq, &cal.CreatedAt, &cal.OrgID, &cal.SealedMetadata, &cal.RotateRequired, &subscribed, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -221,12 +222,12 @@ name = COALESCE(?, name), description = COALESCE(?, description), color = COALES
 const objectCols = `calendar_id, name, component, uid, etag, data, first_start, last_end, modified_at, invitation_sender, invitation_attendee, invitation_recipient`
 
 // readCols are objectCols and the sealed parts, for reads that merge (content.go).
-const readCols = objectCols + `, sealed`
+const readCols = objectCols + `, sealed, parts_version`
 
 func scanObject(row interface{ Scan(...any) error }) (*CalendarObject, error) {
 	var o CalendarObject
 	var last sql.NullInt64
-	err := row.Scan(&o.CalendarID, &o.Name, &o.Component, &o.UID, &o.ETag, &o.Data, &o.FirstStart, &last, &o.ModifiedAt, &o.InvitationSender, &o.InvitationAttendee, &o.InvitationRecipient, &o.Sealed)
+	err := row.Scan(&o.CalendarID, &o.Name, &o.Component, &o.UID, &o.ETag, &o.Data, &o.FirstStart, &last, &o.ModifiedAt, &o.InvitationSender, &o.InvitationAttendee, &o.InvitationRecipient, &o.Sealed, &o.PartsVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -319,14 +320,14 @@ func (c *calendarStore) PutObjectPlanned(ctx context.Context, o *CalendarObject,
 	uid := o.UID
 	return retryDeadlock(func() (bool, error) {
 		o.UID = uid // an attempt may fill it from the row it read
-		return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil)
+		return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil, false)
 	})
 }
 
 // beforeObjectWrite, when set by a test, runs in an object write between its reads and its write.
 var beforeObjectWrite func()
 
-func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx) (bool, error) {
+func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx, forceV2 bool) (bool, error) {
 	o.ModifiedAt = time.Now().UTC()
 
 	ownTx := tx == nil
@@ -389,7 +390,12 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	if err != nil {
 		return false, err
 	}
-	stored, err := c.sealForWrite(ctx, tx, o)
+	var stored sealedWrite
+	if forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || contentkey.IsPartsV2(o.Sealed) {
+		stored, err = c.sealV2ForWrite(ctx, tx, o)
+	} else {
+		stored, err = c.sealForWrite(ctx, tx, o)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -542,6 +548,7 @@ quota:
 		beforeObjectWrite()
 	}
 	o.ETag = objectETag(stored.data, stored.sealed)
+	o.PartsVersion = stored.version
 
 	_, err = tx.ExecContext(ctx, c.q(`INSERT INTO calendar_objects (`+objectCols+`, sealed, parts_version, plain_size, content_sizes, alarm_bytes, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+calendarOrg+`)
 ON CONFLICT (calendar_id, name) DO UPDATE SET component = excluded.component, uid = excluded.uid, etag = excluded.etag, data = excluded.data,

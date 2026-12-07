@@ -38,6 +38,7 @@ var tableClass = map[string]string{
 	"account_keys": "d", "account_previous_keys": "d", "key_slots": "d", "calendar_keys": "d", "calendar_key_holders": "d", "pending_key_shares": "d", "worker_keys": "d",
 	"group_keys": "d", "group_key_holders": "d", "calendar_group_key_holders": "d", "pending_group_member_shares": "d", "pending_calendar_group_shares": "d",
 	"org_root_records": "d", "calendar_chain_records": "d", "group_chain_records": "d", "account_chain_records": "d",
+	"revoked_devices": "d", "scheduling_inbox": "d",
 }
 
 // TestEveryTableIsClassified fails when a table has no tenancy class, when the org-owned

@@ -207,6 +207,7 @@ type sealedWrite struct {
 	version      int64
 	plainSize    sql.NullInt64
 	records      map[uint64]skeleton.Record // content_sizes: each part's recorded sizes, by Seq (E4)
+	rawSizes     string                     // server-side v2 base-override metadata in content_sizes (EE16)
 	alarms       int64                      // alarm_bytes (E4)
 	// skeletonOnly: a writer without the key over a sealed object, so messages it plans carry
 	// only readable properties and patch (scheduling_outbox.worker_patch).
@@ -226,6 +227,9 @@ func (w sealedWrite) counted() int64 {
 }
 
 func (w sealedWrite) sizesJSON() string {
+	if w.rawSizes != "" {
+		return w.rawSizes
+	}
 	if len(w.records) == 0 {
 		return "{}"
 	}
@@ -629,7 +633,7 @@ func (c *calendarStore) rewriteData(ctx context.Context, tx *sql.Tx, calendarID,
 func (c *calendarStore) openObjects(ctx context.Context, list []*CalendarObject) error {
 	u := unlockOf(ctx)
 	for _, o := range list {
-		if o.Sealed == nil || u == nil {
+		if o.Sealed == nil || u == nil || contentkey.IsPartsV2(o.Sealed) {
 			continue
 		}
 		if _, err := u.Account(ctx); err != nil && !errors.Is(err, ErrLocked) && !errors.Is(err, ErrNoAccountKey) {

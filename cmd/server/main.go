@@ -202,6 +202,8 @@ func prepareStart(ctx context.Context, cfg *config.Config, st store.Store) error
 	if err := st.ServeCells(ten.Cells); err != nil {
 		return err
 	}
+	// EE1: hosted (multi-tenant) mode is E2EE-only from the first write.
+	st.RequireSealed(ten.Multi)
 	// Turning content encryption off would serve skeletons to encrypted accounts (E10).
 	if n, err := st.Content().SetUpAccounts(ctx); err != nil {
 		return err

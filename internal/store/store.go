@@ -40,6 +40,22 @@ var (
 	ErrBindingChanged = errors.New("sign-in binding changed")
 	// ErrInvalidScope: an app password scope outside the known set.
 	ErrInvalidScope = errors.New("invalid app password scope")
+	// ErrPlaintextRefused: hosted mode refuses any non-sealed object, outbox row or booking hold (EE1).
+	ErrPlaintextRefused = errors.New("store: plaintext write refused in hosted mode")
+	// ErrInvalidSkeleton: a v2 skeleton carried a property, parameter or component outside EE3's allowlist.
+	ErrInvalidSkeleton = errors.New("store: v2 skeleton failed EE3 allowlist validation")
+	// ErrInvalidParts: a v2 sealed payload is not a valid KCP2 part list.
+	ErrInvalidParts = errors.New("store: invalid v2 sealed part list")
+	// ErrObjectTooLarge: the EE16 server size bound exceeds calendar.MaxObjectSize.
+	ErrObjectTooLarge = errors.New("store: sealed object exceeds size bound")
+	// ErrRotateRequired: the calendar requires a key rotation before new content writes (EE9(2)).
+	ErrRotateRequired = errors.New("store: calendar key rotation required")
+	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
+	ErrChainConflict = errors.New("store: chain sequence conflict")
+	// ErrCutoffStale: a cutoff entry marked current=yes named a head that is no longer current (Chain core item 4).
+	ErrCutoffStale = errors.New("store: cutoff head is no longer current")
+	// ErrDeviceRevoked: a device has been revoked (EE9(1)).
+	ErrDeviceRevoked = errors.New("store: device revoked")
 )
 
 // Actor is who makes an access write. An administrator is rechecked inside the write's
@@ -77,6 +93,11 @@ type Store interface {
 	AppPasswords() AppPasswordStore
 	// Content is content encryption's keys and slots (content.go).
 	Content() ContentStore
+	// E2EE is client-side E2EE format v2's org-scoped sync, chains, wraps and inbox store (e2ee.go).
+	E2EE() E2EEStore
+	// RequireSealed turns on hosted E2EE-only write enforcement (EE1): non-sealed objects, v1 KCP1
+	// rows, non-sealed outbox rows and non-sealed booking holds are refused.
+	RequireSealed(on bool)
 	Audit() AuditStore
 	Settings() SettingsStore
 	Coordination() CoordinationStore

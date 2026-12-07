@@ -25,6 +25,8 @@ type Booking struct {
 	CalendarID, ObjectName, UID                           string
 	Start, End, ExpiresAt                                 int64
 	CreatedAt                                             time.Time
+	// Format v2 sealed booking fields (EE14): required in hosted mode (EE1).
+	SealedHold, PublicKey, WrappedSeed, SealedCopy []byte
 }
 
 // Booking statuses.
@@ -207,12 +209,13 @@ func (s *bookingStore) OwnerEvents(ctx context.Context, userID string, from, to 
 }
 
 const bookingCols = `id, type_id, user_id, status, email, email_hash, name, note, confirm_hash, manage_hash, calendar_id, object_name, uid,
-start_at, end_at, expires_at, created_at`
+start_at, end_at, expires_at, created_at, sealed_hold, public_key, wrapped_seed, sealed_copy`
 
 func scanBooking(row interface{ Scan(...any) error }) (*Booking, error) {
 	var b Booking
 	err := row.Scan(&b.ID, &b.TypeID, &b.UserID, &b.Status, &b.Email, &b.EmailHash, &b.Name, &b.Note, &b.ConfirmHash, &b.ManageHash,
-		&b.CalendarID, &b.ObjectName, &b.UID, &b.Start, &b.End, &b.ExpiresAt, &b.CreatedAt)
+		&b.CalendarID, &b.ObjectName, &b.UID, &b.Start, &b.End, &b.ExpiresAt, &b.CreatedAt,
+		&b.SealedHold, &b.PublicKey, &b.WrappedSeed, &b.SealedCopy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -270,6 +273,11 @@ func (s *bookingStore) run(ctx context.Context, tx *sql.Tx, userID, selfID strin
 }
 
 func (s *bookingStore) Hold(ctx context.Context, b *Booking, now, from, to int64, maxPerEmail int, check BookingCheck) error {
+	// EE1: hosted mode refuses every booking hold that is not in the sealed format or carries
+	// plaintext visitor name/note.
+	if s.c.store.requireSealed.Load() && (len(b.SealedHold) == 0 || b.Name != "" || b.Note != "") {
+		return ErrPlaintextRefused
+	}
 	tx, err := s.c.store.orgTx(ctx, false, `SELECT org_id FROM users WHERE id = ?`, b.UserID)
 	if err != nil {
 		return err
@@ -290,9 +298,9 @@ func (s *bookingStore) Hold(ctx context.Context, b *Booking, now, from, to int64
 		return ErrTooManyHolds
 	}
 	b.Status, b.CreatedAt = BookingHeld, time.Now().UTC()
-	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO bookings (`+bookingCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO bookings (`+bookingCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		b.ID, b.TypeID, b.UserID, b.Status, b.Email, b.EmailHash, b.Name, b.Note, b.ConfirmHash, b.ManageHash, b.CalendarID, b.ObjectName, b.UID,
-		b.Start, b.End, b.ExpiresAt, b.CreatedAt); err != nil {
+		b.Start, b.End, b.ExpiresAt, b.CreatedAt, b.SealedHold, b.PublicKey, b.WrappedSeed, b.SealedCopy); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -333,7 +341,7 @@ func (s *bookingStore) Confirm(ctx context.Context, id string, now, from, to int
 	if err := s.run(ctx, tx, b.UserID, id, now, from, to, "", "", check); err != nil {
 		return err
 	}
-	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx); err != nil {
+	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx, false); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.q(`UPDATE bookings SET status = 'confirmed', expires_at = 0, email = '', name = '', note = '', manage_hash = ?,
@@ -356,7 +364,7 @@ func (s *bookingStore) Reschedule(ctx context.Context, id string, start, end, no
 	if err := s.run(ctx, tx, b.UserID, id, now, from, to, b.CalendarID, b.ObjectName, check); err != nil {
 		return err
 	}
-	if _, err := s.c.putObjectPlanned(ctx, o, ifMatch, false, lim, plan, tx); err != nil {
+	if _, err := s.c.putObjectPlanned(ctx, o, ifMatch, false, lim, plan, tx, false); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.q(`UPDATE bookings SET start_at = ?, end_at = ? WHERE id = ?`), start, end, id); err != nil {

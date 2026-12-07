@@ -200,3 +200,110 @@ func TestV2ReplyAndComment(t *testing.T) {
 func openWithInfo(k *KeyPair, info string, aad, ct []byte) ([]byte, error) {
 	return xwing.Open(k.priv, []byte(info), aad, ct)
 }
+
+func TestEncodeDecodePartsV2(t *testing.T) {
+	wid := "0123456789abcdef0123456789abcdef"
+	in := []PartV2{
+		{Kind: PartBase, Seq: 1, Ref: RefCalendar, KeyVersion: 2, Provenance: "client", Sealed: []byte("cal-ct")},
+		{Kind: PartBase, KeepAlarms: true, Seq: 2, Ref: RefInbox, KeyVersion: 3, Provenance: "mail", Sealed: []byte("inbox-ct")},
+		{Kind: PartPatch, Seq: 3, Ref: RefWorker, KeyVersion: 2, WorkerKey: wid, Provenance: "room", Label: "set LOCATION VEVENT", Sealed: []byte("worker-ct")},
+	}
+	raw, err := EncodePartsV2(in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !IsPartsV2(raw) {
+		t.Fatal("IsPartsV2 false on KCP2 bytes")
+	}
+	got, err := DecodePartsV2(raw)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got) != len(in) {
+		t.Fatalf("len %d, want %d", len(got), len(in))
+	}
+	for i := range in {
+		if got[i].Kind != in[i].Kind || got[i].KeepAlarms != in[i].KeepAlarms || got[i].Seq != in[i].Seq ||
+			got[i].Ref != in[i].Ref || got[i].KeyVersion != in[i].KeyVersion || got[i].WorkerKey != in[i].WorkerKey ||
+			got[i].Provenance != in[i].Provenance || got[i].Label != in[i].Label || !bytes.Equal(got[i].Sealed, in[i].Sealed) {
+			t.Errorf("part %d mismatch: got %+v want %+v", i, got[i], in[i])
+		}
+	}
+
+	// KCP1 bytes are refused by DecodePartsV2 and IsPartsV2.
+	v1, err := EncodeParts([]Part{{Kind: PartBase, Seq: 1, KeyVersion: 1, Sealed: []byte("x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsPartsV2(v1) {
+		t.Fatal("IsPartsV2 true on KCP1")
+	}
+	if _, err := DecodePartsV2(v1); err == nil {
+		t.Fatal("DecodePartsV2 accepted KCP1")
+	}
+
+	// Flipping only the magic byte of an otherwise-valid KCP2 payload is refused.
+	badMagic := slices.Clone(raw)
+	badMagic[3] = '1'
+	if _, err := DecodePartsV2(badMagic); err == nil {
+		t.Fatal("DecodePartsV2 accepted wrong magic with KCP2 body")
+	}
+	// Trailing bytes, truncation, bad flags, unknown ref, bad magic, duplicate seq, zero key version, empty sealed.
+	if _, err := DecodePartsV2(append(slices.Clone(raw), 0)); err == nil {
+		t.Fatal("trailing byte accepted")
+	}
+	for cut := range len(raw) {
+		if _, err := DecodePartsV2(raw[:cut]); err == nil {
+			t.Fatalf("truncated at %d accepted", cut)
+		}
+	}
+	badFlags := slices.Clone(raw)
+	badFlags[7] = 2 // flags bit 1 set
+	if _, err := DecodePartsV2(badFlags); err == nil {
+		t.Fatal("unknown flags bit accepted")
+	}
+	badRef := slices.Clone(raw)
+	badRef[16] = 9 // unknown ref code
+	if _, err := DecodePartsV2(badRef); err == nil {
+		t.Fatal("unknown ref code accepted")
+	}
+	// Duplicate seq rejected on encode and decode.
+	dup := []PartV2{
+		{Kind: PartBase, Seq: 5, Ref: RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("a")},
+		{Kind: PartBase, Seq: 5, Ref: RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("b")},
+	}
+	if _, err := EncodePartsV2(dup); err == nil {
+		t.Fatal("duplicate seq encoded")
+	}
+	// KeyVersion 0 rejected.
+	if _, err := EncodePartsV2([]PartV2{{Kind: PartBase, Seq: 1, Ref: RefCalendar, KeyVersion: 0, Provenance: "client", Sealed: []byte("a")}}); err == nil {
+		t.Fatal("key_version 0 encoded")
+	}
+	// Empty sealed rejected.
+	if _, err := EncodePartsV2([]PartV2{{Kind: PartBase, Seq: 1, Ref: RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: nil}}); err == nil {
+		t.Fatal("empty sealed encoded")
+	}
+	// Upper-case worker key rejected (non-canonical).
+	if _, err := EncodePartsV2([]PartV2{{Kind: PartBase, Seq: 1, Ref: RefWorker, KeyVersion: 1, WorkerKey: "0123456789ABCDEF0123456789ABCDEF", Provenance: "feed", Sealed: []byte("a")}}); err == nil {
+		t.Fatal("uppercase worker key encoded")
+	}
+	// Over maxParts rejected.
+	tooMany := make([]PartV2, maxParts+1)
+	for i := range tooMany {
+		tooMany[i] = PartV2{Kind: PartBase, Seq: uint64(i + 1), Ref: RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("x")}
+	}
+	if _, err := EncodePartsV2(tooMany); err == nil {
+		t.Fatal("over maxParts encoded")
+	}
+	// DecodeChainID round-trip and rejection.
+	cid := ChainID("calendar", "cal_1")
+	if k, sc, err := DecodeChainID(cid); err != nil || k != "calendar" || sc != "cal_1" {
+		t.Fatalf("DecodeChainID: %q %q %v", k, sc, err)
+	}
+	if _, _, err := DecodeChainID(bindB([]byte("bogus"), []byte("x"))); err == nil {
+		t.Fatal("unknown chain kind decoded")
+	}
+	if _, _, err := DecodeChainID(bindB([]byte("calendar"), nil)); err == nil {
+		t.Fatal("empty chain scope decoded")
+	}
+}

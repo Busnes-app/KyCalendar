@@ -14,6 +14,9 @@ It does no cryptography: `internal/contentkey` seals and opens the plaintexts.
 - **Format v2 (`v2*.go`, E2EE spec EE3, EE4(5), (6), EE8) lives beside v1 and never changes it.**
   - `readableV2` is EE3's readable set. Any change updates the spec and the format document in
     the same commit, and `ValidateV2` refuses everything else.
+  - `v2bound.go` (`BoundV2`, `OverridesV2`, EE16, council F11) computes the server-side merged-size
+    bound over a validated skeleton, server-recorded base override set, and stored part lengths so
+    folded overrides count once inside their base.
   - The base container's bytes are pinned by vectors in `v2_test.go`, and whole splits (object,
     skeleton, base container, merge) by `testdata/v2-split.json` (`TestV2SplitVectors`;
     regenerate only with `-update-v2` for a new format). A change to them is a new format.

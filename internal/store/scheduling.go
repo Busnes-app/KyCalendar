@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"strings"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 // OutboxMessage is one queued iTIP message for one recipient.
@@ -30,11 +32,16 @@ type OutboxMessage struct {
 	// content patch as JSON skeleton.Ops ("[]" for none), and a recipient's existing copy takes
 	// only the readable change and that patch (content encryption E4, E5).
 	WorkerPatch string
+	// Format v2 sealed outbox fields (EE1, EE8, EE10): required in hosted mode unless SkeletonOnly.
+	Sealed         []byte
+	EnvelopeRecord []byte
+	SkeletonOnly   bool
+	ExpiresAt      *time.Time
 }
 
 // pendingOutboxBytes is a scalar subquery: the bytes of every pending message. Every instance-cap
 // check adds it, so queued bodies and stored objects share MaxTotalBytes.
-const pendingOutboxBytes = `(SELECT COALESCE(SUM(LENGTH(body)), 0) FROM scheduling_outbox WHERE status = 'pending')`
+const pendingOutboxBytes = `(SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0) + COALESCE(LENGTH(envelope_record), 0)), 0) FROM scheduling_outbox WHERE status = 'pending')`
 
 // Planner runs inside an object write's transaction with the object's previous bytes (nil when
 // it is new). Returned data, when non-nil, replaces what is stored (on a delete it is ignored);
@@ -77,6 +84,11 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 	// The senders' org write locks serialize their producers. Resolve dedupe and reserve quotas before
 	// inserting bodies: a refused large fan-out must not allocate its bytes in SQL/WAL.
 	for _, m := range rows {
+		if c.store.requireSealed.Load() {
+			if err := validateHostedOutbox(m); err != nil {
+				return err
+			}
+		}
 		if seen[m.DedupeKey] {
 			continue
 		}
@@ -89,9 +101,10 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 			continue
 		}
 		fresh = append(fresh, m)
-		adding += int64(len(m.Body))
+		sz := int64(len(m.Body) + len(m.Sealed) + len(m.EnvelopeRecord))
+		adding += sz
 		if m.CountInviteBytes {
-			inviteBytes += int64(len(m.Body))
+			inviteBytes += sz
 		}
 		if m.NewInvitee {
 			invitees[m.Recipient] = true
@@ -123,8 +136,9 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 
 	for _, m := range fresh {
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO scheduling_outbox
- (id,dedupe_key,sender_id,method,recipient,body,status,attempts,next_attempt_at,last_error,created_at,worker_patch,org_id)
- VALUES (?,?,?,?,?,?,'pending',0,?,'',?,?,`+userOrg+`) ON CONFLICT (dedupe_key) DO NOTHING`), m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, now, now, nullString(m.WorkerPatch), m.SenderID); err != nil {
+ (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,status,attempts,next_attempt_at,last_error,created_at,worker_patch,org_id)
+ VALUES (?,?,?,?,?,?,?,?,?,'pending',0,?,'',?,?,`+userOrg+`) ON CONFLICT (dedupe_key) DO NOTHING`),
+			m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt), now, now, nullString(m.WorkerPatch), m.SenderID); err != nil {
 			return err
 		}
 	}
@@ -132,9 +146,29 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 	return nil
 }
 
+// validateHostedOutbox enforces EE1/EE3/EE8/EE10 on outbox rows in hosted mode: every row must
+// carry sealed ciphertext (with any readable skeleton passing EE3's allowlist) or be an explicit
+// skeleton-only message whose skeleton passes ValidateV2.
+func validateHostedOutbox(m *OutboxMessage) error {
+	if len(m.Sealed) == 0 {
+		if !m.SkeletonOnly {
+			return ErrPlaintextRefused
+		}
+		if len(m.Body) == 0 || skeleton.ValidateV2(m.Body) != nil {
+			return ErrInvalidSkeleton
+		}
+		return nil
+	}
+	if len(m.Body) > 0 && skeleton.ValidateV2(m.Body) != nil {
+		return ErrInvalidSkeleton
+	}
+	return nil
+}
+
 func (c *calendarStore) DueOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, status, attempts, next_attempt_at, last_error, created_at, COALESCE(worker_patch, '')
-FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND `+c.store.orgServes("scheduling_outbox.org_id")+` ORDER BY created_at, id LIMIT ?`), now.UTC(), limit)
+	utcNow := now.UTC()
+	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, status, attempts, next_attempt_at, last_error, created_at, COALESCE(worker_patch, '')
+FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (expires_at IS NULL OR expires_at > ?) AND `+c.store.orgServes("scheduling_outbox.org_id")+` ORDER BY created_at, id LIMIT ?`), utcNow, utcNow, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -142,9 +176,14 @@ FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND `+c
 	var out []*OutboxMessage
 	for rows.Next() {
 		var m OutboxMessage
-		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Status,
+		var exp sql.NullTime
+		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Sealed, &m.EnvelopeRecord, &exp, &m.Status,
 			&m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt, &m.WorkerPatch); err != nil {
 			return nil, err
+		}
+		if exp.Valid {
+			t := exp.Time
+			m.ExpiresAt = &t
 		}
 		out = append(out, &m)
 	}
@@ -152,10 +191,12 @@ FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND `+c
 }
 
 func (c *calendarStore) FinishOutbox(ctx context.Context, id, status string, next time.Time, lastError string) error {
-	// A finished message keeps its dedupe key and outcome, never its body.
+	// A finished message keeps its dedupe key and outcome, never its body or sealed payload (EE10).
 	res, err := c.store.db.ExecContext(ctx, c.q(`UPDATE scheduling_outbox SET status = ?, attempts = attempts + 1, next_attempt_at = ?, last_error = ?,
-body = CASE WHEN ? = 'pending' THEN body ELSE ? END
-WHERE id = ? AND status = 'pending'`), status, next.UTC(), lastError, status, []byte{}, id)
+body = CASE WHEN ? = 'pending' THEN body ELSE ? END,
+sealed = CASE WHEN ? = 'pending' THEN sealed ELSE NULL END,
+envelope_record = CASE WHEN ? = 'pending' THEN envelope_record ELSE NULL END
+WHERE id = ? AND status = 'pending'`), status, next.UTC(), lastError, status, []byte{}, status, status, id)
 	if err != nil {
 		return err
 	}
@@ -166,6 +207,11 @@ WHERE id = ? AND status = 'pending'`), status, next.UTC(), lastError, status, []
 }
 
 func (c *calendarStore) PruneOutbox(ctx context.Context, before time.Time) error {
+	// EE10: a pending payload past its 24-hour expiry is wiped even while delivery is paused.
+	if _, err := c.store.db.ExecContext(ctx, c.q(`UPDATE scheduling_outbox SET status = 'expired', body = ?, sealed = NULL, envelope_record = NULL
+WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`), []byte{}, time.Now().UTC()); err != nil {
+		return err
+	}
 	_, err := c.store.db.ExecContext(ctx, c.q(`DELETE FROM scheduling_outbox WHERE status <> 'pending' AND created_at < ?`), before.UTC())
 	return err
 }

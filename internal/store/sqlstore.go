@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,17 +24,18 @@ type SQLStore struct {
 	// cells are the home regions this deployment serves (ServeCells); nil checks none.
 	cells []string
 	// lockPath is the SQLite database file its flocks sit beside; "" on PostgreSQL.
-	lockPath     string
-	users        *userStore
-	sessions     *sessionStore
-	devices      *deviceStore
-	groups       *groupStore
-	calendars    *calendarStore
-	bookings     *bookingStore
-	resources    *resourceStore
-	appPasswords *appPasswordStore
-	audit        *auditStore
-	settings     *settingsStore
+	lockPath      string
+	requireSealed atomic.Bool
+	users         *userStore
+	sessions      *sessionStore
+	devices       *deviceStore
+	groups        *groupStore
+	calendars     *calendarStore
+	bookings      *bookingStore
+	resources     *resourceStore
+	appPasswords  *appPasswordStore
+	audit         *auditStore
+	settings      *settingsStore
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -80,6 +82,8 @@ func (s *SQLStore) Resources() ResourceStore       { return s.resources }
 func (s *SQLStore) AppPasswords() AppPasswordStore { return s.appPasswords }
 func (s *SQLStore) Audit() AuditStore              { return s.audit }
 func (s *SQLStore) Settings() SettingsStore        { return s.settings }
+func (s *SQLStore) E2EE() E2EEStore                { return &e2eeStore{store: s} }
+func (s *SQLStore) RequireSealed(on bool)          { s.requireSealed.Store(on) }
 
 func (s *SQLStore) Driver() string                 { return s.driver }
 func (s *SQLStore) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }

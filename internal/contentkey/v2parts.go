@@ -3,7 +3,10 @@ package contentkey
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
@@ -286,4 +289,206 @@ func OpenComment(inbox *KeyPair, reply Record, ct []byte) ([]byte, error) {
 // client flags as tampering (EE8).
 func ReplyFlagged(reply Record, skeletonPartstat string) bool {
 	return string(reply.Field("PARTSTAT")) != skeletonPartstat
+}
+
+// ---- v2 part list encoding ("KCP2", EE4) ----
+
+var partsV2Magic = []byte("KCP2")
+
+// maxPartV2SealedBytes bounds one sealed part's ciphertext in a KCP2 list before copying.
+const maxPartV2SealedBytes = 2 << 20
+
+const (
+	refCodeCalendar byte = 1
+	refCodeWorker   byte = 2
+	refCodeInbox    byte = 3
+)
+
+// ErrPartsV2 is a malformed format v2 part list.
+var ErrPartsV2 = errors.New("contentkey: malformed v2 part list")
+
+// IsPartsV2 reports whether b starts with the format v2 part list magic ("KCP2").
+func IsPartsV2(b []byte) bool { return len(b) >= len(partsV2Magic) && bytes.Equal(b[:4], partsV2Magic) }
+
+func encodeRefCode(ref string) (byte, bool) {
+	switch ref {
+	case RefCalendar:
+		return refCodeCalendar, true
+	case RefWorker:
+		return refCodeWorker, true
+	case RefInbox:
+		return refCodeInbox, true
+	}
+	return 0, false
+}
+
+func decodeRefCode(c byte) (string, bool) {
+	switch c {
+	case refCodeCalendar:
+		return RefCalendar, true
+	case refCodeWorker:
+		return RefWorker, true
+	case refCodeInbox:
+		return RefInbox, true
+	}
+	return "", false
+}
+
+func (p PartV2) checkWire() error {
+	if err := p.check("_"); err != nil {
+		return err
+	}
+	if p.KeyVersion == 0 {
+		return errors.New("contentkey: v2 part key version must be at least 1")
+	}
+	if len(p.Sealed) == 0 || len(p.Sealed) > maxPartV2SealedBytes {
+		return errors.New("contentkey: v2 part sealed bytes out of range")
+	}
+	if len(p.Provenance) > 255 || len(p.Label) > 255 {
+		return errors.New("contentkey: v2 part header field too long")
+	}
+	return nil
+}
+
+// EncodePartsV2 encodes a format v2 part list ("KCP2"): magic, u16 count, then per part:
+// kind(u8), flags(u8), seq(u64), ref(u8), key_version(u64), provenance_len(u8)||provenance,
+// label_len(u8)||label, worker_key_id_len(u8)||worker_key_id, sealed_len(u32)||sealed.
+func EncodePartsV2(parts []PartV2) ([]byte, error) {
+	if len(parts) > maxParts {
+		return nil, fmt.Errorf("contentkey: %d v2 parts", len(parts))
+	}
+	b := append([]byte(nil), partsV2Magic...)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(parts)))
+	seen := make(map[uint64]bool, len(parts))
+	for _, p := range parts {
+		if err := p.checkWire(); err != nil {
+			return nil, err
+		}
+		if seen[p.Seq] {
+			return nil, fmt.Errorf("contentkey: sequence number %d used twice", p.Seq)
+		}
+		seen[p.Seq] = true
+		rc, ok := encodeRefCode(p.Ref)
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		var wid []byte
+		if p.WorkerKey != "" {
+			var err error
+			wid, err = hex.DecodeString(p.WorkerKey)
+			if err != nil || len(wid) != 16 || hex.EncodeToString(wid) != p.WorkerKey {
+				return nil, errors.New("contentkey: worker key ID")
+			}
+		}
+		flags := byte(0)
+		if p.KeepAlarms {
+			flags = 1
+		}
+		b = append(b, byte(p.Kind), flags)
+		b = binary.BigEndian.AppendUint64(b, p.Seq)
+		b = append(b, rc)
+		b = binary.BigEndian.AppendUint64(b, p.KeyVersion)
+		b = append(b, byte(len(p.Provenance)))
+		b = append(b, p.Provenance...)
+		b = append(b, byte(len(p.Label)))
+		b = append(b, p.Label...)
+		b = append(b, byte(len(wid)))
+		b = append(b, wid...)
+		b = binary.BigEndian.AppendUint32(b, uint32(len(p.Sealed)))
+		b = append(b, p.Sealed...)
+	}
+	return b, nil
+}
+
+// DecodePartsV2 reads EncodePartsV2's bytes. Any unknown magic, malformed header, duplicate seq,
+// unknown ref/provenance, out-of-range length or trailing bytes is refused.
+func DecodePartsV2(b []byte) ([]PartV2, error) {
+	if !IsPartsV2(b) || len(b) < 6 {
+		return nil, ErrPartsV2
+	}
+	n := int(binary.BigEndian.Uint16(b[4:6]))
+	if n > maxParts {
+		return nil, ErrPartsV2
+	}
+	b = b[6:]
+	take := func(k int) ([]byte, bool) {
+		if k < 0 || len(b) < k {
+			return nil, false
+		}
+		out := b[:k]
+		b = b[k:]
+		return out, true
+	}
+	parts := make([]PartV2, 0, n)
+	seen := make(map[uint64]bool, n)
+	for range n {
+		head, ok := take(20) // kind(1)+flags(1)+seq(8)+ref(1)+key_version(8)+prov_len(1)
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		if head[1] > 1 {
+			return nil, ErrPartsV2
+		}
+		ref, ok := decodeRefCode(head[10])
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		p := PartV2{
+			Kind:       PartKind(head[0]),
+			KeepAlarms: head[1] == 1,
+			Seq:        binary.BigEndian.Uint64(head[2:10]),
+			Ref:        ref,
+			KeyVersion: binary.BigEndian.Uint64(head[11:19]),
+		}
+		if seen[p.Seq] {
+			return nil, ErrPartsV2
+		}
+		seen[p.Seq] = true
+		prov, ok := take(int(head[19]))
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		p.Provenance = string(prov)
+		labelLen, ok := take(1)
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		label, ok := take(int(labelLen[0]))
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		p.Label = string(label)
+		widLen, ok := take(1)
+		if !ok || (widLen[0] != 0 && widLen[0] != 16) {
+			return nil, ErrPartsV2
+		}
+		wid, ok := take(int(widLen[0]))
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		if len(wid) == 16 {
+			p.WorkerKey = hex.EncodeToString(wid)
+		}
+		sizeBytes, ok := take(4)
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		sz := binary.BigEndian.Uint32(sizeBytes)
+		if sz == 0 || sz > maxPartV2SealedBytes {
+			return nil, ErrPartsV2
+		}
+		sealed, ok := take(int(sz))
+		if !ok {
+			return nil, ErrPartsV2
+		}
+		p.Sealed = append([]byte(nil), sealed...)
+		if p.checkWire() != nil {
+			return nil, ErrPartsV2
+		}
+		parts = append(parts, p)
+	}
+	if len(b) != 0 {
+		return nil, ErrPartsV2
+	}
+	return parts, nil
 }
