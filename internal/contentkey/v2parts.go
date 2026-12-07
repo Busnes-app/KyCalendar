@@ -2,6 +2,7 @@ package contentkey
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -11,6 +12,39 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/xwing"
 )
+
+// PartKind is a part's place in a calendar object's sealed column (EE4).
+type PartKind byte
+
+const (
+	PartBase  PartKind = 1 // a whole body container ("KYB2")
+	PartPatch PartKind = 2 // operations on named content properties
+)
+
+// maxParts bounds a decoded part list.
+const maxParts = 64
+
+func canonicalKeyID(id string) bool {
+	b, err := hex.DecodeString(id)
+	return err == nil && len(b) == 16 && hex.EncodeToString(b) == id
+}
+
+// WorkerKey is the fresh AES key one worker run seals its parts under (EE4). It is wrapped once
+// per calendar to that calendar's public key and never stored unwrapped.
+type WorkerKey struct {
+	ID  string // 16 random bytes, hex
+	key [SeedBytes]byte
+}
+
+// NewWorkerKey makes a worker run's key.
+func NewWorkerKey() (*WorkerKey, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return nil, err
+	}
+	key, err := random()
+	return &WorkerKey{ID: hex.EncodeToString(id), key: key}, err
+}
 
 // Format v2's sealed parts and envelopes (E2EE spec EE4(1), (3), (4) and EE8). Every AAD binds
 // org_id beside v1's global IDs; a part names its key reference and provenance, both bound;
@@ -61,12 +95,19 @@ func (p PartV2) aad(org, calendarID, uid string) []byte {
 func s2b(v string) []byte { return []byte(v) }
 
 func (p PartV2) check(org string) error {
-	v1 := Part{Kind: p.Kind, KeepAlarms: p.KeepAlarms, Label: p.Label, WorkerKey: p.WorkerKey}
 	switch {
 	case org == "":
 		return errors.New("contentkey: a v2 part binds its org")
-	case v1.check() != nil:
-		return v1.check()
+	case p.Kind != PartBase && p.Kind != PartPatch:
+		return fmt.Errorf("contentkey: part kind %d", p.Kind)
+	case p.Kind == PartBase && p.Label != "":
+		return errors.New("contentkey: a base has no label")
+	case p.Kind == PartPatch && (p.Label == "" || p.KeepAlarms):
+		return errors.New("contentkey: a patch needs a label and keeps no alarms")
+	case len(p.Label) > 255:
+		return errors.New("contentkey: label too long")
+	case p.WorkerKey != "" && !canonicalKeyID(p.WorkerKey):
+		return errors.New("contentkey: worker key ID must be 32 lowercase hex characters")
 	case !slices.Contains(Provenances, p.Provenance):
 		return errors.New("contentkey: unknown provenance")
 	case (p.Ref == RefWorker) != (p.WorkerKey != ""):

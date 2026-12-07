@@ -1,244 +1,71 @@
-# Content encryption formats, versions 1 and 2
+# Content encryption format (version 2 / KCP2)
 
-These are the byte formats of KyCalendar's content encryption at rest. The design and its reasons
-are in [the design spec](superpowers/specs/2026-11-22-content-encryption-design.md); the code is
-`internal/contentkey`. Anything that reads or writes sealed calendar content without the server,
-such as a device client in a later end-to-end phase, follows this document. The test vectors in
-`internal/contentkey/testdata/vectors.json` must open with any implementation.
+These are the byte formats of KyCalendar's client-side end-to-end encryption (format version 2,
+`KCP2`). The design and its reasons are in
+[the E2EE design spec](superpowers/specs/2026-11-29-calendar-client-e2ee-design.md); the code is
+`internal/contentkey` and `internal/skeleton` (compiled natively and to WebAssembly for browsers,
+EE5).
 
-Nothing in the server uses these formats until build step CE2.
+> **Legacy format v1 (`KCP1`) removed (Owner decision Option 2, 7 Dec 2026):** Unreleased
+> server-side at-rest encryption (`KCP1`, passphrase/session/apppass/transition slots, and v1
+> skeletons) was never enabled on any install and was removed completely. Decoders (`DecodePartsV2`,
+> `IsPartsV2`) and the server store refuse `KCP1` bytes unconditionally, and server builds link no
+> slot-opening or key-unwrapping helpers.
 
-## Suite
+## Suite and primitives
 
-There is one fixed suite, version 1, and no field names it:
+There is one fixed cryptographic suite:
 
-- **KEM:** X-Wing, ML-KEM-768 with X25519 (`MLKEM768X25519`, HPKE KEM ID `0x647a`). It is the
-  same KEM as the suite's capsules and recovery keys.
+- **KEM:** X-Wing, ML-KEM-768 with X25519 (`MLKEM768X25519`, HPKE KEM ID `0x647a`), via
+  `github.com/Busnes-app/ky-primitives/xwing`.
+- **Signatures:** hybrid ML-DSA-65 + Ed25519 via `github.com/Busnes-app/ky-primitives/hybridsig`
+  (both halves must verify).
 - **KDF:** HKDF-SHA256.
-- **AEAD:** AES-256-GCM, 12-byte nonce and 16-byte tag.
+- **AEAD:** AES-256-GCM, 12-byte random nonce and 16-byte tag (`nonce(12) ‖ AES-256-GCM(key, aad, plaintext)`).
 
-Every `info` string below contains `v1`, so a ciphertext moved into another use or version fails
-to open.
-
-**Bindings.** An AAD below written as `bind(a, b, …)` is each field as a 4-byte big-endian
+**Bindings.** An AAD or encoding written as `bind(a, b, …)` is each field as a 4-byte big-endian
 length followed by its bytes, concatenated. No two field lists give the same bytes.
 
-**AES sealing** is `nonce(12) ‖ AES-256-GCM(key, aad, plaintext)` with a random nonce.
+**HPKE sealing.** Format v2 wraps and envelopes use `ky-primitives/xwing`'s own envelope
+(`version(1) ‖ enc(1120) ‖ ciphertext`). Pin-store payloads (`v2pins.go`) omit the leading version
+byte on seal and restore `xwing.Version` on open.
 
-**HPKE sealing** is base mode with one message per context: `enc(1120) ‖ ciphertext`. `enc` is
-the X-Wing encapsulated key (the 1,088-byte ML-KEM-768 ciphertext and a 32-byte X25519 point).
-The implementation uses `github.com/Busnes-app/ky-primitives/xwing` (v0.11.0). Its envelope is
-`version(1) ‖ enc ‖ ciphertext`; the content v1 adapter omits that leading byte on seal and
-restores `xwing.Version` on open. Keys, `info`, AAD and ciphertext are otherwise unchanged.
-The stored content vectors are not regenerated for this adapter.
+**Keys and recovery codes:**
+- **Account, device, inbox and group keys:** random 32-byte X-Wing seeds.
+- **Calendar key:** a random 32-byte seed per version, deriving:
+  - the X-Wing key pair from `HKDF-SHA256(seed, salt = none, info = "kycalendar content v1 calendar kem", 32)`;
+  - the AES-256-GCM key from `HKDF-SHA256(seed, salt = none, info = "kycalendar content v1 calendar aes", 32)`.
+  (The historical HKDF info labels are preserved unchanged by EE2.)
+- **Worker key:** a random 32-byte AES-256-GCM key with a random 16-byte ID (32 lowercase hex chars).
+- **Passkey / recovery slot KEK (`SecretKEK`):** only `passkey` (WebAuthn PRF output) and `recovery`
+  slots use `SecretKEK`, requiring at least 16 bytes of high-entropy secret:
+  `HKDF-SHA256(secret, salt = bind(account ID, slot ID), info = "kycalendar content v1 slot " + kind, 32)`.
+  Passphrase, password, session, app-password, MCP and transition slots do not exist.
+- **Recovery code:** 16 random bytes, shown as 26 RFC 4648 base32 symbols without padding in groups
+  of 4, 4, 4, 4, 5 and 5. Parsing ignores case, spaces and dashes.
 
-### Tenant and organization binding
+**Patch operations and iCalendar writer (`internal/skeleton`):**
+- A patch's plaintext (`EncodePatchV2`/`DecodePatchV2`) is a JSON array of operations (`set`,
+  `remove`, `conference`) targeting `VEVENT` or `VTODO` content properties only (never readable
+  properties in `readableV2`, and never structural `BEGIN`/`END` lines). Component and property
+  names are upper-cased; values are in iCalendar escaped wire form with no raw control characters
+  other than tab; parameter names/values must fit one content line; one operation's values or room
+  link are capped at 2048 bytes. A patch's readable label (`Label`) is
+  `op property component recurrence-id` joined by `;`, or `conference`, never carrying a value.
+- `internal/skeleton`'s own writer emits properties and parameters in sorted name order, quotes
+  parameter values holding `:`, `;` or `,`, folds lines at 75 octets on UTF-8 boundaries, and
+  checks every output decodes back with `go-ical`.
 
-Version 1 binds the database-global calendar and user IDs listed below, not an explicit
-`org_id`. `internal/store` gives users and calendars global primary keys and associates them
-with an org; object UIDs and slot IDs are interpreted under their calendar and user. Before
-calling `contentkey`, CE2's store and request paths must resolve these IDs within the caller's
-authorized org and enforce holder access. This library has no org lookup or authorization.
-
-`TestBindingsRejectOtherOrgIDsWithSameKeys` verifies that replacing those user/calendar IDs
-rejects holder, slot, account, previous-key and worker wraps and both kinds of part, even with
-identical key material. It does not prove store-level tenant isolation: retaining every bound
-ID while changing only a row's org metadata is outside v1's cryptographic binding. Explicit
-org AAD would need a new format version and migration, never changed v1 labels or vectors.
-
-## Keys
-
-- **Account key.** A random 32-byte seed. It is an X-Wing private key as `crypto/hpke`'s
-  `NewPrivateKey` takes it. `account_keys.public_key` is the serialized X-Wing public key.
-- **Versions.** Account and calendar keys each have a version, starting at 1. A rotation (design
-  E11) adds a version and keeps the older ones, so content sealed under them still opens.
-- **Calendar key.** A random 32-byte seed per version, from which two keys are derived:
-  - the X-Wing key pair, from the seed `HKDF-SHA256(seed, salt = none, info = "kycalendar content v1 calendar kem", 32)`;
-  - the AES-256-GCM key, `HKDF-SHA256(seed, salt = none, info = "kycalendar content v1 calendar aes", 32)`.
-
-  `calendar_keys.public_key` is the calendar's X-Wing public key. An unlocked request compares it
-  with the key derived from the seed before sealing to it.
-- **Calendar seed wrap** (`calendar_key_holders.wrapped_seed`): the HPKE seal of the 32-byte
-  calendar seed to the holder's account public key, with info `kycalendar content v1 calendar seed`
-  and AAD `bind(calendar ID, calendar key version, holder user ID)`, the version in decimal.
-- **Worker key.** A random 32-byte AES-256-GCM key with a random 16-byte ID, shown as hex.
-  `worker_keys.wrapped` is the HPKE seal of the key to one calendar key version's public key, with
-  info `kycalendar content v1 worker key` and AAD `bind(calendar ID, calendar key version, worker
-  key ID)`.
-- **Previous account key** (`account_previous_keys`): the HPKE seal of an older account seed to the
-  current account public key, with info `kycalendar content v1 previous account key` and AAD
-  `bind(user ID, older version)`.
-
-## Unlock slots
-
-A slot is its own X-Wing key pair:
-- `key_slots.wrapped` is the AES seal of the slot's 32-byte private seed. Its key is the slot's
-  KEK, and its AAD is `bind("kycalendar content v1 slot", kind, user ID, slot ID)`.
-- `key_slots.account_wrap` is the HPKE seal of the account seed to the slot's public key, with info
-  `kycalendar content v1 account key` and AAD `bind(kind, user ID, slot ID, account key version)`.
-
-So a new account key reaches every slot with no slot's secret, which is what lets a rotation run
-with no user present.
-
-There are two KEK rules:
-
-- **High-entropy secrets:** `apppass`, `mcp`, `session`, `passkey` (the WebAuthn PRF output),
-  `recovery`, `transition` and `device`. The KEK is
-  `HKDF-SHA256(secret, salt = bind(user ID, slot ID), info = "kycalendar content v1 slot " + kind, 32)`.
-  The secret must be at least 16 bytes.
-- **Chosen secrets:** `passphrase` and `password`. The KEK is
-  `Argon2id(passphrase, salt, time, memory, threads, 32)`, version 19. `key_slots.params` holds
-  `{"salt", "time", "memory", "threads"}`, with memory in KiB. The defaults are 3 passes, 64 MiB
-  and 4 lanes, with a random 16-byte salt.
-
-  A reader refuses parameters outside these bounds: salt of at least 16 bytes, 1–10 passes,
-  8–256 MiB and 1–16 lanes.
-
-A **recovery code** is 16 random bytes, shown as 26 RFC 4648 base32 symbols without padding, in
-groups of 4, 4, 4, 4, 5 and 5. When reading one, case, spaces and dashes are ignored.
-
-## Sealed parts
-
-`calendar_objects.sealed` is a part list:
-
-```
-"KCP1" ‖ count(u16)
-then, per part:
-  kind(u8) ‖ flags(u8) ‖ seq(u64) ‖ key_version(u32) ‖ label_len(u8) ‖ label ‖ key_id_len(u8) ‖ key_id ‖ sealed_len(u32) ‖ sealed
-```
-
-All integers are big-endian.
-
-- **`kind`:** 1 is a base (a whole iCalendar body), 2 is a patch (operations on named
-  properties).
-- **`flags`:** bit 0 is `keep-alarms` (a base only). Any other bit set is malformed.
-- **`seq`:** the object's `parts_version` when the part was written. It is unique within the
-  object and orders the parts. A part does not record its position, because removing an earlier
-  part must not change the parts after it.
-- **`key_version`:** the calendar key version the part is sealed under, or that its worker key is
-  wrapped to. A reader opens it with that version only.
-- **`label`:** a patch's readable label, its operation, property and component key, never a value.
-  A base has an empty label and a patch must have one.
-- **`key_id`:** empty for a part sealed under the calendar's AES key, or the worker key's 16-byte
-  ID.
-- **`sealed`:** the AES seal of the part's plaintext, under the calendar's AES key or the worker
-  key. The AAD is
-  `bind("kycalendar content v1 part", calendar ID, object UID, kind, keep, seq, key version, label, key ID)`,
-  where:
-  - `kind` is the decimal kind;
-  - `keep` is `"1"` or `"0"`;
-  - `seq` and `key version` are decimal;
-  - `key ID` is lowercase hex, or empty.
-
-A list holds at most 64 parts. A reader refuses unknown magic, a truncated or trailing list, a
-repeated `seq`, a base with a label and a patch without one.
-
-## Skeleton and content
-
-The code is `internal/skeleton`. An object's **skeleton** (`calendar_objects.data`) is the object
-with only its readable properties. Everything else is content, which lives only in the sealed
-parts.
-
-Readable properties, by component:
-
-- **`VCALENDAR`:** `VERSION`, `PRODID`, `CALSCALE`, `METHOD`.
-- **`VEVENT`, `VTODO`, and any other component KyCalendar does not store:**
-  - `UID`, `DTSTART`, `DTEND`, `DUE`, `DURATION`, `RRULE`, `RDATE`, `EXDATE`, `RECURRENCE-ID`;
-  - `SEQUENCE`, `DTSTAMP`, `CREATED`, `LAST-MODIFIED`;
-  - `STATUS`, `TRANSP`, `CLASS`, `PRIORITY`, `COMPLETED`, `PERCENT-COMPLETE`;
-  - `ORGANIZER`, `ATTENDEE`, with all their parameters;
-  - KyCalendar's own markers: `X-KY-REPEAT-FROM`, `X-KY-HABIT`, `X-KY-ESTIMATE`, `X-KY-SOURCE`,
-    `X-KY-REF`, `X-KYCALENDAR-ORGANIZER-SEQUENCE`, `X-KYCALENDAR-OUT-OF-OFFICE` and
-    `X-KYCALENDAR-BOOKING-TYPE`.
-- **`VALARM`:** `ACTION`, `TRIGGER`, `REPEAT`, `DURATION`, `UID`, `ACKNOWLEDGED`.
-- **`VTIMEZONE`:** `TZID`, `LAST-MODIFIED`; in its `STANDARD` and `DAYLIGHT` components, `DTSTART`,
-  `TZOFFSETFROM`, `TZOFFSETTO`, `RRULE`, `RDATE`. `TZNAME`, `TZURL`, `COMMENT` and vendor
-  properties such as `X-LIC-LOCATION` are content. A time zone's content merges with the one of
-  the same `TZID`.
-
-Every other property, including every other `X-` property, is content.
-
-**A base's plaintext** is a whole iCalendar body. For an unlocked write, it's the body exactly as
-the client sent it.
-
-**A patch's plaintext** is a JSON array of operations:
-
-```json
-[{"op": "set", "component": "VEVENT", "recurrence_id": "", "property": "LOCATION",
-  "values": [{"params": {"ALTREP": ["…"]}, "value": "Room 2"}]},
- {"op": "remove", "component": "VEVENT", "property": "DESCRIPTION"},
- {"op": "conference", "url": "https://…"}]
-```
-
-- **`set`** replaces every instance of the property in the component whose `RECURRENCE-ID`
-  matches. An empty `recurrence_id` means the master.
-- **`remove`** deletes the property.
-- **`conference`** sets the KyMessages room link on every `VEVENT`, as
-  `calendar.SetConference` does: the `CONFERENCE` property and the final `Join:` description
-  line. An empty `url` removes both.
-- A `set` or `remove` names a `VEVENT` or `VTODO` component only. Those are the components KyCalendar
-  stores and patches, so a patch is never stored as if it had been applied.
-- A `set` or `remove` of a readable property is refused, because those change in the skeleton
-  only.
-
-A `value` is in iCalendar's escaped wire form: a newline is the two characters `\n`, as in a
-content line. A value may hold no control character other than tab, and a parameter value may hold
-no control character and no `"`. One operation's values and parameters together, or its room
-link, are at most 2048 bytes. A patch that breaks this is refused, so a sealed patch can
-never corrupt the object it applies to.
-
-A `property` is an iCalendar name token (letters, digits and `-`), and never `BEGIN` or `END`,
-which iCalendar uses for structure, and a `recurrence_id` is empty
-or a plain date or date-time (`YYYYMMDD`, optionally `THHMMSS` and `Z`), as both start content
-lines and labels.
-
-Component and property names in a patch are case-insensitive. They're stored, compared and applied in upper case.
-
-A patch's **label** is `op property component recurrence-id` for each operation, joined by `;`,
-and just `conference` for a conference operation. It never contains a value. A newer patch with
-the same label replaces the older one.
-
-**Merging** (what a reader is served):
-
-1. Parts are taken in `seq` order.
-2. The newest base gives the content. The newest base not marked `keep-alarms` gives the alarms'
-   content; if there is none, the newest base does.
-3. **Fast path:** if the only part is one base and the skeleton equals that base's own skeleton,
-   the base's bytes are served unchanged.
-4. Otherwise every readable property, and the set of components and alarms, comes from the
-   skeleton. Each top-level component is merged once, with the content component of the same name
-   and `RECURRENCE-ID`, never by position.
-   - Each component takes its content properties from the newest base's component with the same
-     name and `RECURRENCE-ID`.
-   - An override the base doesn't carry, which a worker made from the master, takes the master's
-     content. An override the base does carry takes only its own.
-   - Each nested component in the skeleton takes the content of the component with the same name
-     at the same position. For a `VALARM`, that's the alarm source's; for any other, such as an RFC
-     9073 `VLOCATION` or `PARTICIPANT`, it's the newest base's.
-   - Calendar-level content comes from the newest base.
-5. The patches written after the newest base are applied, in `seq` order. A patch older than the
-   newest base no longer applies.
-
-**Writing.** A skeleton and a merged object are written by `internal/skeleton`'s own writer,
-because go-ical's encoder allows only `VALARM` inside an event, while KyCalendar stores any nesting
-a client sends:
-- properties and parameters in name order;
-- a parameter value holding `:`, `;` or `,` in double quotes;
-- lines folded at 75 octets, never inside a UTF-8 character; where none starts within reach
-  (invalid UTF-8), by byte.
-
-Whatever it writes must read back with go-ical.
-
-## Version 2: signed records (E2EE P1)
+## Version 2: signed records, chains, parts and lifecycle
 
 Format version 2 is the client-side E2EE format of
-[the E2EE spec](superpowers/specs/2026-11-29-calendar-client-e2ee-design.md) (EE19, EE20,
-"Chain core", "Signed records"). Version 1 above is unchanged and its vectors still open. This
-section covers what P1 has built so far: the encoding, every signed record type, bundle chains,
-device chains, the org root, rosters, grants, key-version chains, signed wraps, org-bound parts
-and envelopes. Nothing in the server reads version 2 yet, and hosted startup stays refused.
+[the E2EE spec](superpowers/specs/2026-11-29-calendar-client-e2ee-design.md) (EE1–EE23,
+"Chain core", "Signed records"). Every AAD binds `org_id`. This section covers the encoding, every
+signed record type, bundle chains, device chains, the org root, rosters, grants, key-version
+chains, signed wraps, slot chains, pin store, device lifecycle sealing, `KCP2` part lists,
+`BoundV2` size bounds, skeletons, base containers, merges, and scheduling envelopes/replies.
 
-**Encoding.** Version 1's `bind`, plus: integers are decimal ASCII with no sign or leading
+**Encoding.** Length-prefixed `bind`, plus: integers are decimal ASCII with no sign or leading
 zeros; a flag is ASCII `yes` or `no`; hashes are 32 raw bytes; an absent single value is zero
 bytes; a list is `bind(count, element…)` with elements strictly increasing bytewise (no
 duplicates), a tuple element being `bind(…)` of its fields, and an empty list is `bind("0")`. A
@@ -348,20 +175,23 @@ ID, kind and public key equal a descriptor at the slot chain's single head, whic
 slot head named by the account's single bundle head under the identity the client pinned
 (`SealTarget`). A head under an unconfirmed identity, or a forked or truncated chain, gets none.
 
-Not yet built: pins, checkpoints and namespace chains.
-
 **Part trust** (EE4(4), M2): `KeyChain.PartUntrusted` reports a part no holder vouches for,
 whatever its label or trust map says: one under a worker or inbox key, one under a version the
 chain doesn't reach or Rule 2 keeps, and one under a superseded version that arrived (by the
 change feed's sequence) after the client saw the rotate.
 
-**v2 skeleton** (EE3, `internal/skeleton` `SplitV2`, `ValidateV2`): v1's allowlist with four
-changes. `ATTENDEE` and `ORGANIZER` keep their address and only `PARTSTAT`, `ROLE`, `RSVP`,
-`CUTYPE`, `SCHEDULE-AGENT` and `SCHEDULE-STATUS`. `VALARM` and every component other than
-`VEVENT`, `VTODO` and `VTIMEZONE` with its rules are content. `X-KY-REPEAT-FROM`, `X-KY-HABIT`
-and `X-KY-REF` are content; `X-KY-ROOM` is readable. Other readable properties keep their
-parameters, as in v1. The server refuses a skeleton with anything else. v2 patches
-(`EncodePatchV2`) follow the same set.
+**v2 skeleton** (EE3, `internal/skeleton` `SplitV2`, `ValidateV2`): readable components are
+`VCALENDAR` (`VERSION`, `PRODID`, `CALSCALE`, `METHOD`), `VEVENT` and `VTODO` (`UID`, `DTSTART`,
+`DTEND`, `DUE`, `DURATION`, `RRULE`, `RDATE`, `EXDATE`, `RECURRENCE-ID`, `SEQUENCE`, `DTSTAMP`,
+`CREATED`, `LAST-MODIFIED`, `STATUS`, `TRANSP`, `CLASS`, `PRIORITY`, `COMPLETED`,
+`PERCENT-COMPLETE`, `ORGANIZER`, `ATTENDEE`, `X-KY-ESTIMATE`, `X-KY-SOURCE`,
+`X-KYCALENDAR-ORGANIZER-SEQUENCE`, `X-KYCALENDAR-OUT-OF-OFFICE`, `X-KYCALENDAR-BOOKING-TYPE`,
+`X-KY-ROOM`), and `VTIMEZONE` (`TZID`, `LAST-MODIFIED`, plus `STANDARD`/`DAYLIGHT` rules
+`DTSTART`, `TZOFFSETFROM`, `TZOFFSETTO`, `RRULE`, `RDATE`). `ATTENDEE` and `ORGANIZER` keep
+their address and only `PARTSTAT`, `ROLE`, `RSVP`, `CUTYPE`, `SCHEDULE-AGENT` and
+`SCHEDULE-STATUS`. `VALARM` and every other component or property (including `X-KY-REPEAT-FROM`,
+`X-KY-HABIT` and `X-KY-REF`) are content. Other readable properties keep their parameters. The
+server refuses a skeleton with anything else. v2 patches (`EncodePatchV2`) follow the same set.
 
 **v2 base container** (EE4(5)): `"KYB2" ‖ header_len (u32, big-endian) ‖ header ‖ iCalendar`.
 The header is `bind(trust map, sidecars, scheduling state)`, each a sorted list (EE20), and the
@@ -415,14 +245,16 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
 - `Completes` matches only the signed message the copy holds.
 - `NextDTStamp` keeps a slow clock's messages moving.
 
-**Parts** (EE4(1), (3), (4)): a v2 part is v1's part plus a key reference (`calendar`, `worker`
-or `inbox`, with the calendar or inbox key version) and a provenance label (`client`, `mail`,
-`booking`, `feed`, `room`, `meeting`). Its AES-GCM AAD is `bind("kycalendar/e2ee/v2/part",
-org_id, calendar ID, UID, kind, keep-alarms, sequence, key reference, key version, worker key ID,
-provenance, label)`. A v2 worker key is wrapped with HPKE info `kycalendar/e2ee/v2/worker-key`
-and AAD `bind(org_id, calendar ID, calendar key version, worker key ID)`. v2 HPKE output is
-ky-primitives xwing's own envelope, version byte included. A part under a worker or inbox key is
-untrusted whatever its label (`Untrusted`).
+**Parts** (EE4(1), (3), (4)): each v2 part carries a kind (`1` = base `KYB2` container, `2` =
+patch), `keep-alarms` flag (base only), unique `seq`, key reference (`calendar`, `worker` or
+`inbox`, with the calendar or inbox key version), worker key ID (for `worker` parts), provenance
+label (`client`, `mail`, `booking`, `feed`, `room`, `meeting`), and patch label (empty on bases).
+Its AES-GCM AAD is `bind("kycalendar/e2ee/v2/part", org_id, calendar ID, UID, kind, keep-alarms,
+sequence, key reference, key version, worker key ID, provenance, label)`. A v2 worker key is
+wrapped with HPKE info `kycalendar/e2ee/v2/worker-key` and AAD `bind(org_id, calendar ID,
+calendar key version, worker key ID)`. v2 HPKE output is ky-primitives xwing's own envelope,
+version byte included. A part under a worker or inbox key is untrusted whatever its label
+(`Untrusted`).
 
 **v2 part list (`KCP2`, E2EE P3):** `calendar_objects.sealed` for a v2 row is:
 
@@ -436,8 +268,8 @@ then, per part:
 
 All integers are big-endian. `ref` is `1` (`calendar`), `2` (`worker`) or `3` (`inbox`); `key_version`
 is at least 1; `worker_key_id` is empty unless `ref = 2` (16 raw bytes); `sealed` is 1 byte to 2 MiB;
-at most 64 parts with unique `seq`. Decoders refuse any other magic (including `KCP1` in hosted mode),
-unknown flags/refs/provenances, empty ciphertexts, or trailing bytes.
+at most 64 parts with unique `seq`. Decoders refuse any other magic (including legacy `KCP1`
+unconditionally), unknown flags/refs/provenances, empty ciphertexts, or trailing bytes.
 
 **Server size bound (`BoundV2`, EE16, council F11):** in hosted mode quotas count stored bytes
 (`len(skeleton) + len(sealed)`), never a client-declared plaintext size, and `alarm_bytes` is 0.

@@ -48,9 +48,13 @@ func TestV2PartsAreOrgBound(t *testing.T) {
 			t.Errorf("a part with another %s opens", name)
 		}
 	}
-	// A v1 part under the same key and IDs doesn't open as v2, nor the reverse.
-	v1, _ := c.Seal(Part{Kind: PartBase, Seq: 7}, "uid-1", []byte("x"))
-	if _, err := c.OpenV2(tOrg, PartV2{Kind: PartBase, Seq: 7, Ref: RefCalendar, KeyVersion: 2, Provenance: "client", Sealed: v1.Sealed}, "uid-1", nil); err == nil {
+	// A legacy v1-AAD ciphertext under the same key and IDs doesn't open as v2.
+	v1AAD := bind("kycalendar content v1 part", "cal_1", "uid-1", "1", "0", "7", "2", "", "")
+	v1Sealed, err := sealAES(c.aes, v1AAD, []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.OpenV2(tOrg, PartV2{Kind: PartBase, Seq: 7, Ref: RefCalendar, KeyVersion: 2, Provenance: "client", Sealed: v1Sealed}, "uid-1", nil); err == nil {
 		t.Fatal("a v1 part opens as v2")
 	}
 
@@ -230,16 +234,19 @@ func TestEncodeDecodePartsV2(t *testing.T) {
 		}
 	}
 
-	// KCP1 bytes are refused by DecodePartsV2 and IsPartsV2.
-	v1, err := EncodeParts([]Part{{Kind: PartBase, Seq: 1, KeyVersion: 1, Sealed: []byte("x")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if IsPartsV2(v1) {
-		t.Fatal("IsPartsV2 true on KCP1")
-	}
-	if _, err := DecodePartsV2(v1); err == nil {
-		t.Fatal("DecodePartsV2 accepted KCP1")
+	// Raw KCP1 bytes are refused by DecodePartsV2 and IsPartsV2.
+	for _, v1 := range [][]byte{
+		[]byte("KCP1"),
+		[]byte("KCP1\x00\x00"),
+		// Legacy KCP1 wire-shaped single-base part list.
+		[]byte("KCP1\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x01x"),
+	} {
+		if IsPartsV2(v1) {
+			t.Fatalf("IsPartsV2 true on KCP1 %x", v1)
+		}
+		if _, err := DecodePartsV2(v1); err == nil {
+			t.Fatalf("DecodePartsV2 accepted KCP1 %x", v1)
+		}
 	}
 
 	// Flipping only the magic byte of an otherwise-valid KCP2 payload is refused.

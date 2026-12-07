@@ -22,7 +22,6 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
-	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -403,13 +402,15 @@ func (s *Server) resolveAs(ctx context.Context, u *store.User, emails []string) 
 // writeMeetingLink puts url into the organizer's event through the scheduled write path, so
 // invitations sent from now on carry it. A conflicting edit makes the meeting due again anyway.
 func (s *Server) writeMeetingLink(ctx context.Context, owner *store.User, c *store.Calendar, o *store.CalendarObject, cal *ical.Calendar, url string) {
+	if len(o.Sealed) > 0 {
+		// Sealed events never take a server-side rewrite; the E2EE client attaches the link
+		// from the meeting record.
+		return
+	}
 	if master, _ := calendar.Master(cal); master != nil && calendar.Conference(master) == url {
 		return
 	}
 	calendar.SetConference(cal, url)
-	// The sync holds no key: on a sealed event the link is a conference patch, which sets it
-	// without reading the description (content encryption E5).
-	ctx = store.WithWorkerContent(ctx, &store.WorkerContent{Patch: []skeleton.Op{{Op: "conference", URL: url}}})
 	if _, apiErr := s.saveEvent(ctx, owner, c, o.Name, cal, o.ETag, false); apiErr != nil && apiErr != errEventChanged {
 		log.Printf("[KYMESSAGES] meeting %s: writing the link into its event failed: %s", o.Name, apiErr.msg)
 	}

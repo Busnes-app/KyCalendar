@@ -182,16 +182,14 @@ type CalendarObject struct {
 	CalendarID, Name, UID, ETag                               string
 	Component                                                 string // VEVENT or VTODO
 	Data                                                      []byte
-	// Sealed is the row's sealed parts (content encryption E4 / E2EE v2 KCP2), nil for a legacy or
-	// skeleton-only row. A read for a request that can open v1 parts serves the merged object in Data;
-	// any other reader gets the skeleton, and a request that cannot open them also gets Locked (E10).
+	// Sealed is the row's format v2 KCP2 sealed parts (EE4), nil for a plaintext or
+	// skeleton-only row.
 	Sealed       []byte
 	PartsVersion int64
 	// SkeletonOnly marks an explicitly allowed no-sealed-part hosted write (EE1, EE8, EE23:
 	// server-side PARTSTAT answer, out-of-office event, or skeleton-only envelope); Data must still
 	// pass skeleton.ValidateV2.
 	SkeletonOnly bool
-	Locked       bool
 	FirstStart   int64
 	LastEnd      *int64
 	ModifiedAt   time.Time

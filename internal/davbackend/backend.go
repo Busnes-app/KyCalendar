@@ -62,22 +62,6 @@ func (b *Backend) quotaError(err error) error {
 	return webdav.NewHTTPError(http.StatusInsufficientStorage, errors.New(q.Message()))
 }
 
-// errLocked is a credential that cannot unlock an encrypted calendar (content encryption E10):
-// refused, never served a skeleton a client could write back over the content.
-var errLocked = webdav.NewHTTPError(http.StatusForbidden, errors.New("this calendar is encrypted and this app password cannot unlock it: create a new app password in KyCalendar's settings"))
-
-// refuseLocked maps a store read for this request to errLocked when it holds an object the
-// credential could not open.
-func refuseLocked(err error, objs ...*store.CalendarObject) error {
-	if err == nil {
-		err = store.RefuseLocked(objs...)
-	}
-	if errors.Is(err, store.ErrLocked) {
-		return errLocked
-	}
-	return err
-}
-
 // Backend is built per request; User is the authenticated, active, non-admin user and Grants
 // are every grant reaching User through group membership, loaded for this request.
 type Backend struct {
@@ -301,6 +285,21 @@ func (b *Backend) UpdateCalendar(ctx context.Context, p string, u *caldav.Calend
 	return b.Store.Calendars().UpdateCalendar(ctx, c.ID, u.Name, u.Description, u.Color)
 }
 
+var errSealedContent = webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar object is end-to-end encrypted; use /api/e2ee/v1"))
+
+// refuseSealed intentionally fails the whole CalDAV collection read/sync with 403 when any row
+// holds KCP2 sealed parts (matching the pre-PR refuseLocked behavior and calexport.CalendarICS):
+// silently omitting sealed rows from PROPFIND/REPORT/sync-collection would tell CalDAV clients
+// those events were deleted, while returning their skeletons would serve truncated items.
+func refuseSealed(list []*store.CalendarObject) error {
+	for _, o := range list {
+		if len(o.Sealed) > 0 {
+			return errSealedContent
+		}
+	}
+	return nil
+}
+
 // toObject serves the stored bytes; Data stays nil because the fork writes Raw everywhere.
 func (b *Backend) toObject(slug string, o *store.CalendarObject) caldav.CalendarObject {
 	return caldav.CalendarObject{
@@ -327,8 +326,11 @@ func (b *Backend) GetCalendarObject(ctx context.Context, p string, req *caldav.C
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, webdav.NewHTTPError(http.StatusNotFound, err)
 	}
-	if err := refuseLocked(err, o); err != nil {
+	if err != nil {
 		return nil, err
+	}
+	if len(o.Sealed) > 0 {
+		return nil, errSealedContent
 	}
 	co := b.toObject(slug, o)
 	if b.Sched != nil {
@@ -356,7 +358,10 @@ func (b *Backend) ListCalendarObjects(ctx context.Context, p string, req *caldav
 		return nil, err
 	}
 	list, err := b.Store.Calendars().ListObjects(ctx, c.ID)
-	if err := refuseLocked(err, list...); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseSealed(list); err != nil {
 		return nil, err
 	}
 	return b.convert(slug, list), nil
@@ -377,7 +382,10 @@ func (b *Backend) QueryCalendarObjects(ctx context.Context, p string, q *caldav.
 	} else {
 		list, err = b.Store.Calendars().ListObjects(ctx, c.ID)
 	}
-	if err := refuseLocked(err, list...); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseSealed(list); err != nil {
 		return nil, err
 	}
 	out := make([]caldav.CalendarObject, 0, len(list))
@@ -458,10 +466,10 @@ func (b *Backend) PutCalendarObject(ctx context.Context, p string, cal *ical.Cal
 		return nil, webdav.NewHTTPError(http.StatusTooManyRequests, err)
 	case errors.Is(err, store.ErrReadOnly):
 		return nil, errReadOnly
+	case errors.Is(err, store.ErrPlaintextRefused):
+		return nil, errSealedContent
 	case errors.Is(err, store.ErrPreconditionFailed):
 		return nil, webdav.NewHTTPError(http.StatusPreconditionFailed, err)
-	case errors.Is(err, store.ErrLocked):
-		return nil, errLocked
 	case errors.Is(err, store.ErrUIDConflict):
 		return nil, caldav.NewPreconditionError(caldav.PreconditionNoUIDConflict)
 	case err != nil:
@@ -534,7 +542,10 @@ func (b *Backend) SyncCalendar(ctx context.Context, p, token string) (*caldav.Sy
 	res := &caldav.SyncResult{SyncToken: calendar.FormatSyncToken(epoch, c.ID, since)}
 	if token == "" {
 		list, err := b.Store.Calendars().ListObjects(ctx, c.ID)
-		if err := refuseLocked(err, list...); err != nil {
+		if err != nil {
+			return nil, err
+		}
+		if err := refuseSealed(list); err != nil {
 			return nil, err
 		}
 		res.Updated = b.convert(slug, list)
@@ -566,8 +577,11 @@ func (b *Backend) SyncCalendar(ctx context.Context, p, token string) (*caldav.Sy
 			res.Deleted = append(res.Deleted, path)
 			continue
 		}
-		if err := refuseLocked(err, o); err != nil {
+		if err != nil {
 			return nil, err
+		}
+		if len(o.Sealed) > 0 {
+			return nil, errSealedContent
 		}
 		res.Updated = append(res.Updated, b.toObject(slug, o))
 	}

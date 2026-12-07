@@ -27,11 +27,6 @@ type OutboxMessage struct {
 	NextAttempt      time.Time
 	LastError        string
 	CreatedAt        time.Time
-	// WorkerPatch is "" for a message carrying its sender's whole content. A write by someone
-	// without the key over a sealed object plans from its skeleton: then it is that write's
-	// content patch as JSON skeleton.Ops ("[]" for none), and a recipient's existing copy takes
-	// only the readable change and that patch (content encryption E4, E5).
-	WorkerPatch string
 	// Format v2 sealed outbox fields (EE1, EE8, EE10): required in hosted mode unless SkeletonOnly.
 	Sealed         []byte
 	EnvelopeRecord []byte
@@ -136,9 +131,9 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 
 	for _, m := range fresh {
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO scheduling_outbox
- (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,status,attempts,next_attempt_at,last_error,created_at,worker_patch,org_id)
- VALUES (?,?,?,?,?,?,?,?,?,'pending',0,?,'',?,?,`+userOrg+`) ON CONFLICT (dedupe_key) DO NOTHING`),
-			m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt), now, now, nullString(m.WorkerPatch), m.SenderID); err != nil {
+ (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,status,attempts,next_attempt_at,last_error,created_at,org_id)
+ VALUES (?,?,?,?,?,?,?,?,?,'pending',0,?,'',?,`+userOrg+`) ON CONFLICT (dedupe_key) DO NOTHING`),
+			m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt), now, now, m.SenderID); err != nil {
 			return err
 		}
 	}
@@ -167,7 +162,7 @@ func validateHostedOutbox(m *OutboxMessage) error {
 
 func (c *calendarStore) DueOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error) {
 	utcNow := now.UTC()
-	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, status, attempts, next_attempt_at, last_error, created_at, COALESCE(worker_patch, '')
+	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, status, attempts, next_attempt_at, last_error, created_at
 FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (expires_at IS NULL OR expires_at > ?) AND `+c.store.orgServes("scheduling_outbox.org_id")+` ORDER BY created_at, id LIMIT ?`), utcNow, utcNow, limit)
 	if err != nil {
 		return nil, err
@@ -178,7 +173,7 @@ FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (ex
 		var m OutboxMessage
 		var exp sql.NullTime
 		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Sealed, &m.EnvelopeRecord, &exp, &m.Status,
-			&m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt, &m.WorkerPatch); err != nil {
+			&m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		if exp.Valid {

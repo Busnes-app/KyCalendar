@@ -23,18 +23,14 @@ var ErrSealed = errors.New("calexport: the calendar holds sealed content, which 
 // that go-ical cannot write back. A caller hands those over as stored, so an export is never short.
 func CalendarICS(ctx context.Context, st store.Store, calID string) (body []byte, items int, unmerged []*store.CalendarObject, err error) {
 	objs, err := st.Calendars().ListObjects(ctx, calID)
-	if err == nil {
-		err = store.RefuseLocked(objs...)
-	}
-	// With no request credential nothing sealed was opened, and its readable skeleton would pass
-	// for the event (H9): refuse, until the sealed archive exists.
-	for _, o := range objs {
-		if err == nil && o.Sealed != nil && store.UnlockOf(ctx) == nil {
-			err = ErrSealed
-		}
-	}
 	if err != nil {
 		return nil, 0, nil, err
+	}
+	// The server never opens sealed objects; refuse rather than exporting a readable skeleton.
+	for _, o := range objs {
+		if o.Sealed != nil {
+			return nil, 0, nil, ErrSealed
+		}
 	}
 	out := ical.NewCalendar()
 	out.Props.SetText(ical.PropVersion, "2.0")

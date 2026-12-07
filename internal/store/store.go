@@ -40,8 +40,8 @@ var (
 	ErrBindingChanged = errors.New("sign-in binding changed")
 	// ErrInvalidScope: an app password scope outside the known set.
 	ErrInvalidScope = errors.New("invalid app password scope")
-	// ErrPlaintextRefused: hosted mode refuses any non-sealed object, outbox row or booking hold (EE1).
-	ErrPlaintextRefused = errors.New("store: plaintext write refused in hosted mode")
+	// ErrPlaintextRefused: plaintext write refused (hosted mode, or overwriting an existing sealed object).
+	ErrPlaintextRefused = errors.New("store: plaintext write refused")
 	// ErrInvalidSkeleton: a v2 skeleton carried a property, parameter or component outside EE3's allowlist.
 	ErrInvalidSkeleton = errors.New("store: v2 skeleton failed EE3 allowlist validation")
 	// ErrInvalidParts: a v2 sealed payload is not a valid KCP2 part list.
@@ -103,8 +103,6 @@ type Store interface {
 	Tasks() TaskStore
 	TaskGoals() TaskGoalStore
 	AppPasswords() AppPasswordStore
-	// Content is content encryption's keys and slots (content.go).
-	Content() ContentStore
 	// E2EE is client-side E2EE format v2's org-scoped sync, chains, wraps and inbox store (e2ee.go).
 	E2EE() E2EEStore
 	// RequireSealed turns on hosted E2EE-only write enforcement (EE1): non-sealed objects, v1 KCP1

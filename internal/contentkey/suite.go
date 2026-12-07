@@ -1,10 +1,11 @@
-// Package contentkey holds content encryption's keys and sealed formats
-// (docs/CONTENT-ENCRYPTION-FORMAT.md; design: docs/superpowers/specs/2026-11-22-content-encryption-design.md):
-// account and calendar keys, unlock slots, worker keys and the sealed parts of a calendar object.
-// It has no store, HTTP or iCalendar code, and nothing calls it until build step CE2.
+// Package contentkey holds client-side E2EE format v2 keys, signed records, chains,
+// pin store, device lifecycle planners, and KCP2 sealed part formats
+// (docs/CONTENT-ENCRYPTION-FORMAT.md; design: docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md).
+// It has no store, HTTP or iCalendar code and runs as WebAssembly in browsers (EE5).
 package contentkey
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -12,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
 )
@@ -24,6 +26,92 @@ const (
 
 // ErrOpen is every failure to open sealed bytes: a wrong key, a wrong binding or tampering.
 var ErrOpen = errors.New("contentkey: cannot open")
+
+// KeyPair is an X-Wing key pair kept as its 32-byte seed.
+type KeyPair struct {
+	priv xwing.PrivateKey
+}
+
+// NewKeyPair makes a key pair from a fresh random seed.
+func NewKeyPair() (*KeyPair, error) {
+	priv, err := xwing.Generate()
+	if err != nil {
+		return nil, err
+	}
+	return &KeyPair{priv: priv}, nil
+}
+
+// KeyPairFromSeed rebuilds the key pair a seed names.
+func KeyPairFromSeed(seed []byte) (*KeyPair, error) {
+	priv, err := xwing.FromSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	return &KeyPair{priv: priv}, nil
+}
+
+// Seed is the 32 bytes the key pair is rebuilt from.
+func (k *KeyPair) Seed() []byte { return k.priv.Seed() }
+
+// PublicKey is the serialized X-Wing public key.
+func (k *KeyPair) PublicKey() []byte { return k.priv.Public().Bytes() }
+
+func parsePublicKey(b []byte) (xwing.PublicKey, error) {
+	pub, err := xwing.ParsePublicKey(b)
+	if err != nil {
+		return xwing.PublicKey{}, fmt.Errorf("contentkey: not an X-Wing public key: %w", err)
+	}
+	return pub, nil
+}
+
+// CalendarKey is one calendar's key (EE2): a 32-byte seed that gives an X-Wing key pair, to which
+// a worker seals without any secret, and an AES-256-GCM key for holder writes.
+type CalendarKey struct {
+	calendarID string
+	version    uint32 // a rotation adds a version and keeps the old ones (EE9)
+	seed       [SeedBytes]byte
+	aes        [SeedBytes]byte
+	pair       *KeyPair
+}
+
+// NewCalendarKey makes version of calendarID's key from a fresh random seed.
+func NewCalendarKey(calendarID string, version uint32) (*CalendarKey, error) {
+	seed, err := random()
+	if err != nil {
+		return nil, err
+	}
+	return CalendarKeyFromSeed(calendarID, version, seed[:])
+}
+
+// CalendarKeyFromSeed rebuilds version of calendarID's key from its seed.
+func CalendarKeyFromSeed(calendarID string, version uint32, seed []byte) (*CalendarKey, error) {
+	if len(seed) != SeedBytes {
+		return nil, fmt.Errorf("contentkey: seed must be %d bytes", SeedBytes)
+	}
+	kemSeed, err := derive(seed, nil, "kycalendar content v1 calendar kem")
+	if err != nil {
+		return nil, err
+	}
+	pair, err := KeyPairFromSeed(kemSeed[:])
+	if err != nil {
+		return nil, err
+	}
+	c := &CalendarKey{calendarID: calendarID, version: version, pair: pair}
+	copy(c.seed[:], seed)
+	if c.aes, err = derive(seed, nil, "kycalendar content v1 calendar aes"); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Version is which version of the calendar's key this is.
+func (c *CalendarKey) Version() uint32 { return c.version }
+
+// PublicKey is the calendar's X-Wing public key, as calendar_keys stores it.
+func (c *CalendarKey) PublicKey() []byte { return c.pair.PublicKey() }
+
+// Matches reports whether stored is this calendar's own public key.
+func (c *CalendarKey) Matches(stored []byte) bool { return bytes.Equal(c.PublicKey(), stored) }
 
 // bind is the AAD for one use: each field length-prefixed, so no two field lists share bytes.
 func bind(fields ...string) []byte {

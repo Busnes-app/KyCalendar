@@ -762,15 +762,12 @@ func TestV2ZonesAndContentComponents(t *testing.T) {
 }
 
 // EE3: v2 patches follow v2's readable set: X-KY-HABIT is content a patch sets, while X-KY-ROOM
-// and the addresses are readable and change only in the skeleton. v1 is unchanged.
+// and the addresses are readable and change only in the skeleton.
 func TestV2Patches(t *testing.T) {
 	habit := []Op{{Op: "set", Component: "VEVENT", Property: "X-KY-HABIT", Values: []PropValue{{Value: "weekly"}}}}
 	p, err := EncodePatchV2(habit)
 	if err != nil {
 		t.Fatalf("a v2 patch of X-KY-HABIT: %v", err)
-	}
-	if _, err := EncodePatch(habit); err == nil {
-		t.Fatal("v1 now patches X-KY-HABIT")
 	}
 	for _, prop := range []string{"X-KY-ROOM", "ATTENDEE", "ORGANIZER", "DTSTART"} {
 		if _, err := EncodePatchV2([]Op{{Op: "set", Component: "VEVENT", Property: prop}}); err == nil {

@@ -201,6 +201,9 @@ func (b *Backend) matchScheduleTag(ctx context.Context, c *store.Calendar, name,
 	if err != nil {
 		return "", err
 	}
+	if len(o.Sealed) > 0 {
+		return "", errSealedContent
+	}
 	cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 	if err != nil || b.scheduleTag(cal) != want {
 		return "", webdav.NewHTTPError(http.StatusPreconditionFailed, errors.New("the meeting changed: Schedule-Tag does not match"))

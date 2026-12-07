@@ -329,10 +329,6 @@ func TestExportOnlySignInReachesOnlyTheExport(t *testing.T) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
 		}
 	}
-	// Sealed calendars need the account unlocked for the export (H9): the status read is open.
-	if w := get(c, "/api/encryption"); w.Code == http.StatusForbidden {
-		t.Fatalf("/api/encryption under an export-only session: %d %s", w.Code, w.Body.String())
-	}
 	ex := get(c, "/api/export")
 	if ex.Code != http.StatusOK || ex.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("export: %d %q", ex.Code, ex.Header().Get("Content-Type"))

@@ -203,9 +203,11 @@ func (t *taskStore) IndexTasks(ctx context.Context, calendarID string, docs []Ta
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, _, keyed, err := t.store.currentCalendarKey(ctx, tx, calendarID); err != nil {
+	var keyed bool
+	if err := tx.QueryRowContext(ctx, t.q(`SELECT EXISTS(SELECT 1 FROM calendar_keys WHERE calendar_id = ?)`), calendarID).Scan(&keyed); err != nil {
 		return false, err
-	} else if keyed {
+	}
+	if keyed {
 		if _, err := tx.ExecContext(ctx, t.q(`DELETE FROM task_search WHERE calendar_id = ?`), calendarID); err != nil {
 			return false, err
 		}

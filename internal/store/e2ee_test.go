@@ -15,6 +15,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/resource"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -177,15 +178,17 @@ func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
 		t.Fatalf("plaintext PutObject: got %v, want ErrPlaintextRefused", err)
 	}
 
-	// 2. Format v1 KCP1 part list refused in hosted mode (EE4).
-	v1Parts, err := contentkey.EncodeParts([]contentkey.Part{{Kind: contentkey.PartBase, Seq: 1, KeyVersion: 1, Sealed: []byte("v1ct")}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 2. Legacy v1 KCP1 part list refused in hosted mode AND single-tenant mode (EE4, Cleanup-1).
+	v1Parts := []byte("KCP1\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x04v1ct")
 	v1Obj := &store.CalendarObject{CalendarID: cal.ID, Name: "v1.ics", Component: "VEVENT", UID: "v1-1", Data: v2Skel("v1-1"), Sealed: v1Parts}
 	if _, err := st.Calendars().PutObject(ctx, v1Obj, "", false, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidParts) {
 		t.Fatalf("KCP1 PutObject in hosted mode: got %v, want ErrInvalidParts", err)
 	}
+	st.RequireSealed(false)
+	if _, err := st.Calendars().PutObject(ctx, v1Obj, "", false, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidParts) {
+		t.Fatalf("KCP1 PutObject in single-tenant mode: got %v, want ErrInvalidParts", err)
+	}
+	st.RequireSealed(true)
 
 	// 3. Bad skeletons carrying SUMMARY, CN, VALARM, or EE3 sealed markers refused (M3).
 	kcp2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ciphertext")})
@@ -1064,5 +1067,123 @@ func TestE2EEPutSealedObjectSingleTenantEnforcesV2OnSkeletonOnly(t *testing.T) {
 	}
 	if !bytes.Equal(got.Sealed, kcp2) {
 		t.Fatalf("single-tenant SkeletonOnly update dropped/altered KCP2 Sealed: got %d bytes, want %d", len(got.Sealed), len(kcp2))
+	}
+}
+
+// Single-tenant installs allow plaintext writes on ordinary objects, but a keyless plaintext write
+// over an existing KCP2 sealed row must fail closed with ErrPlaintextRefused instead of wiping
+// the encrypted parts.
+func TestPutObjectRefusesPlaintextOverSealed(t *testing.T) {
+	t.Parallel()
+	st, _, cal := setupE2EEStore(t)
+	ctx := context.Background()
+	st.RequireSealed(false)
+
+	kcp2 := mustKCP2(t, contentkey.PartV2{
+		Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("sealed-kcp2-body"),
+	})
+	orig := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "sealed-ev.ics", Component: "VEVENT", UID: "sealed-ev-1",
+		Data: v2Skel("sealed-ev-1"), Sealed: kcp2,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, orig, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("PutSealedObject: %v", err)
+	}
+
+	plain := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "sealed-ev.ics", Component: "VEVENT", UID: "sealed-ev-1",
+		Data: v2Skel("sealed-ev-1", "SUMMARY:Plaintext Clobber"),
+	}
+	if _, err := st.Calendars().PutObject(ctx, plain, orig.ETag, false, store.OwnerLimits{}); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("plaintext PutObject over sealed row: got %v, want ErrPlaintextRefused", err)
+	}
+
+	got, err := st.Calendars().GetObject(ctx, cal.ID, "sealed-ev.ics")
+	if err != nil {
+		t.Fatalf("GetObject after refused plaintext write: %v", err)
+	}
+	if !bytes.Equal(got.Sealed, kcp2) || got.PartsVersion != orig.PartsVersion || got.ETag != orig.ETag {
+		t.Fatalf("sealed row mutated after refused plaintext write: sealed=%q pv=%d etag=%q, want sealed=%q pv=%d etag=%q",
+			got.Sealed, got.PartsVersion, got.ETag, kcp2, orig.PartsVersion, orig.ETag)
+	}
+}
+
+// Deciding a pending resource booking attached to a KCP2 sealed event commits the booking
+// decision without modifying the sealed calendar_objects row or logging a phantom sync change.
+func TestResourceDecideKeepsSealedObjectAndSkipsBump(t *testing.T) {
+	t.Parallel()
+	st, u, cal := setupE2EEStore(t)
+	ctx := context.Background()
+	st.RequireSealed(false)
+
+	approver := &store.User{ID: "u_approver", Username: "approver", Email: "approver@example.com", Role: "user", Status: "active", SSOProvider: "local", OrgID: store.DefaultOrg}
+	if err := st.Users().CreateUser(ctx, approver); err != nil {
+		t.Fatal(err)
+	}
+	res := &resource.Resource{
+		ID:          "0123456789abcdef0123456789abcdef",
+		Kind:        resource.Room,
+		Name:        "Boardroom",
+		Audience:    resource.Everyone,
+		Approval:    resource.Approvers,
+		Approvers:   []string{approver.ID},
+		MaxMinutes:  resource.DefaultMinutes,
+		HorizonDays: resource.DefaultHorizonDays,
+		Enabled:     true,
+	}
+	if err := st.Resources().CreateResource(ctx, res); err != nil {
+		t.Fatalf("CreateResource: %v", err)
+	}
+
+	kcp2 := mustKCP2(t, contentkey.PartV2{
+		Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("sealed-room-event"),
+	})
+	now := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Hour)
+	dtStart := now.Format("20060102T150405Z")
+	dtEnd := now.Add(time.Hour).Format("20060102T150405Z")
+	skel := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:sealed-room-1\r\nDTSTAMP:20261206T090000Z\r\n" +
+		"DTSTART:" + dtStart + "\r\nDTEND:" + dtEnd + "\r\n" +
+		"ORGANIZER:mailto:" + u.Email + "\r\n" +
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:" + string(resource.Address(res.ID)) + "\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n")
+	startUnix, endUnix := now.Unix(), now.Add(time.Hour).Unix()
+	obj := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "sealed-room.ics", Component: "VEVENT", UID: "sealed-room-1",
+		Data: skel, Sealed: kcp2, WriterID: u.ID, FirstStart: startUnix, LastEnd: &endUnix,
+	}
+	if _, err := st.Calendars().PutObject(ctx, obj, "", true, store.OwnerLimits{}); err != nil {
+		t.Fatalf("PutObject sealed room event: %v", err)
+	}
+	calBefore, err := st.Calendars().GetCalendarByID(ctx, cal.ID)
+	if err != nil {
+		t.Fatalf("GetCalendarByID before Decide: %v", err)
+	}
+	reqs, err := st.Resources().Requests(ctx, approver.ID)
+	if err != nil || len(reqs) != 1 {
+		t.Fatalf("pending resource requests: got %d err=%v, want 1", len(reqs), err)
+	}
+
+	if err := st.Resources().Decide(ctx, reqs[0].ID, approver.ID, true); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+
+	bookings, err := st.Resources().BookingsIn(ctx, cal.ID)
+	if err != nil || bookings["sealed-room.ics"][res.ID] == nil || bookings["sealed-room.ics"][res.ID].Status != resource.Accepted {
+		t.Fatalf("booking status after Decide: got %+v err=%v, want accepted", bookings, err)
+	}
+	calAfter, err := st.Calendars().GetCalendarByID(ctx, cal.ID)
+	if err != nil {
+		t.Fatalf("GetCalendarByID after Decide: %v", err)
+	}
+	if calAfter.Seq != calBefore.Seq {
+		t.Fatalf("Decide emitted phantom sync bump on sealed row: seq %d -> %d", calBefore.Seq, calAfter.Seq)
+	}
+	got, err := st.Calendars().GetObject(ctx, cal.ID, "sealed-room.ics")
+	if err != nil {
+		t.Fatalf("GetObject after Decide: %v", err)
+	}
+	if !bytes.Equal(got.Sealed, kcp2) || !bytes.Equal(got.Data, skel) || got.ETag != obj.ETag {
+		t.Fatalf("sealed object mutated by Decide: sealed=%q etag=%q, want sealed=%q etag=%q", got.Sealed, got.ETag, kcp2, obj.ETag)
 	}
 }

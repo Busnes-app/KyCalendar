@@ -332,16 +332,13 @@ func (s *Server) loadTasks(ctx context.Context, c *store.Calendar, viewer *time.
 		return nil, nil
 	}
 	objs, err := s.store.Calendars().ListObjects(ctx, c.ID)
-	if err == nil {
-		err = store.RefuseLocked(objs...)
-	}
 	if err != nil {
 		return nil, err
 	}
 	var out []loadedTask
 	for _, o := range objs {
-		if o.Component != ical.CompToDo {
-			continue
+		if o.Component != ical.CompToDo || len(o.Sealed) > 0 {
+			continue // KCP2 sealed tasks are served via /api/e2ee/v1, never listed from skeletons
 		}
 		cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 		if err != nil {
@@ -499,9 +496,7 @@ func (s *Server) listTasks(ctx context.Context, user *store.User, f taskFilter, 
 	var all []loadedTask
 	for _, c := range lists {
 		ts, err := s.loadTasks(ctx, c, viewer)
-		if errors.Is(err, store.ErrLocked) {
-			return nil, errContentLocked
-		} else if err != nil {
+		if err != nil {
 			return nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to load tasks"}
 		}
 		all = append(all, ts...)
@@ -810,11 +805,11 @@ func (s *Server) loadTaskObject(ctx context.Context, c *store.Calendar, uid stri
 	if errors.Is(err, store.ErrNotFound) || (err == nil && o.Component != ical.CompToDo) {
 		return nil, nil, errNoTask
 	}
-	if err == nil && o.Locked {
-		return nil, nil, errContentLocked
-	}
 	if err != nil {
 		return nil, nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to load the task"}
+	}
+	if len(o.Sealed) > 0 {
+		return nil, nil, errSealedContent
 	}
 	cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 	if err != nil {

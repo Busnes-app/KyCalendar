@@ -19,6 +19,7 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/davbackend"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/sso"
@@ -803,5 +804,59 @@ func TestSkippedMembersStopWhenCancelled(t *testing.T) {
 	r.later()
 	if calls := r.km.seen(); methods(calls) != "PUT DELETE" {
 		t.Fatalf("calls %s", methods(calls))
+	}
+}
+
+// On a single-tenant install, background KyMessages meeting sync must never overwrite a KCP2
+// sealed event with a skeleton-only plaintext body when writing back the room link.
+func TestMeetingSyncKeepsSealedParts(t *testing.T) {
+	r := newMeetRig(t)
+	ctx := context.Background()
+	r.s.store.RequireSealed(false)
+
+	kcp2, err := contentkey.EncodePartsV2([]contentkey.PartV2{{
+		Kind:       contentkey.PartBase,
+		Seq:        1,
+		Ref:        contentkey.RefCalendar,
+		KeyVersion: 1,
+		Provenance: "client",
+		Sealed:     []byte("sealed-meeting-ciphertext"),
+	}})
+	if err != nil {
+		t.Fatalf("EncodePartsV2: %v", err)
+	}
+	skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\nBEGIN:VEVENT\r\n" +
+		"UID:sealed-meet-1\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\n" +
+		"ORGANIZER:mailto:org@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	obj := &store.CalendarObject{
+		CalendarID: r.cal.ID,
+		Name:       "sealed-meet-1.ics",
+		Component:  "VEVENT",
+		UID:        "sealed-meet-1",
+		Data:       []byte(skel),
+		Sealed:     kcp2,
+		WriterID:   r.org.ID,
+		Meeting:    &store.MeetingSwitch{Open: true, NewID: newMeetingID()},
+	}
+	if _, err := r.s.store.Calendars().PutObject(ctx, obj, "", true, store.OwnerLimits{}); err != nil {
+		t.Fatalf("seed sealed event with meeting: %v", err)
+	}
+	before, err := r.s.store.Calendars().GetObject(ctx, r.cal.ID, obj.Name)
+	if err != nil {
+		t.Fatalf("GetObject before sync: %v", err)
+	}
+
+	r.sync()
+
+	if calls := r.km.seen(); methods(calls) != "PUT" {
+		t.Fatalf("expected KyMessages PUT during sync, got %q", methods(calls))
+	}
+	after, err := r.s.store.Calendars().GetObject(ctx, r.cal.ID, obj.Name)
+	if err != nil {
+		t.Fatalf("GetObject after sync: %v", err)
+	}
+	if !bytes.Equal(after.Sealed, kcp2) || after.PartsVersion != before.PartsVersion || !bytes.Equal(after.Data, before.Data) {
+		t.Fatalf("meeting sync mutated sealed event: sealed=%q pv=%d data=%q, want sealed=%q pv=%d data=%q",
+			after.Sealed, after.PartsVersion, after.Data, kcp2, before.PartsVersion, before.Data)
 	}
 }
