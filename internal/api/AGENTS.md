@@ -41,11 +41,12 @@ Owns HTTP routing, request parsing, session cookie validation, CORS headers, and
 - **New `GET /api/admin/orgs`** (multi-tenant only; 404 in single-tenant): the org mirror (`ListMirroredOrgs`: status, revision, enabled, quotas, `seen_at`, stored bytes).
 - **Tests:** `TestMultiTenantAdminSurface` and `TestSingleTenantAdminSurfaceUnchanged`.
 
-**Hosted E2EE route allowlist** (`hosted_routes.go`, E2EE spec EE1, council F12, round 2 M7/N11, P3). Single-tenant installs keep every route unchanged.
+- **Hosted E2EE route allowlist** (`hosted_routes.go`, E2EE spec EE1, council F12, round 2 M7/N11, P3/P4). Single-tenant installs keep every route unchanged.
 - When `cfg.Tenancy.Multi` is true (`s.hosted()`), `Server.routes()` runs `s.hostedRoutes()`, which registers routes exclusively through `s.handleHosted` against `hostedRouteAllowlist` (panicking fail-closed on any unallowlisted pattern).
 - CalDAV (`/dav/`, `/.well-known/caldav`, and the bare `/` CalDAV discovery redirect), `GET /api/export`, `/api/events*`, `/api/tasks*`, `/api/calendars/{id}/import`, `POST /api/calendars`, `PATCH/DELETE /api/calendars/{id}`, `/api/app-passwords`, `/mcp`, `/scim/v2` and all single-tenant-only routes are never registered on the hosted mux (legacy `/api/encryption/*` routes were removed across all modes in Option 2 Cleanup-1).
 - `POST /api/itip/inbound` and `POST /api/itip/respond` refuse plaintext iCalendar bodies (`422 plaintext_refused`), and `POST /api/subscriptions` refuses plaintext `name`/`description` (`400 plaintext_refused`) in hosted mode.
-- **Tests:** `TestHostedMuxAllowlist` and `TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata` (`hosted_routes_test.go`).
+- **E2EE P4 sharing enforcement** (`e2ee_sharing.go`, `e2ee_chains.go`, `e2ee_sync.go`): `POST /api/e2ee/v1/calendars/{id}/chains/{grant|calendar}` and `POST /api/e2ee/v1/groups/{id}/chains/{roster|group}` verify caller device signatures on records and wraps and run `contentkey.VerifyGrants`/`VerifyRoster`/`VerifyKeyChain` before committing (refusing invalid grants/rosters/wraps with `403` and auditing refusals); `POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant` commits roster #1 and grant atomically; `GET /api/e2ee/v1/calendars/{id}/audit` returns sharing/rotation/handover/refusal audit events (holders + org admins on non-personal calendars only); `GET /api/e2ee/v1/org/admin-chains` includes `personal_group_grants_count` (count only, EE22).
+- **Tests:** `TestHostedMuxAllowlist`, `TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata` (`hosted_routes_test.go`), `TestE2EE*` (`e2ee_test.go`), and `TestE2EEP4*` (`e2ee_sharing_test.go`).
 
 | Method | Path | Guard | Response |
 |---|---|---|---|

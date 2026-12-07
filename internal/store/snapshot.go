@@ -25,7 +25,7 @@ var migrationTables = []string{
 	"users", "sessions", "mfa_challenges", "device_pairings",
 	"groups", "group_members", "audit_records", "server_settings",
 	"calendars", "calendar_meta", "calendar_objects", "org_usage", "calendar_changes",
-	"calendar_grants", "calendar_subscriptions",
+	"calendar_grants", "calendar_account_grants", "calendar_subscriptions",
 	"app_passwords", "mcp_events",
 	"scheduling_outbox", "invitation_byte_budget", "cancellation_reservations",
 	"sso_logouts", "sso_subject_logouts",
@@ -36,7 +36,7 @@ var migrationTables = []string{
 	"task_areas", "task_views", "task_search", "task_completions", "task_goals", "task_prefs",
 	"security_windows", "spent_challenges", "kypost_replay",
 	"account_keys", "account_previous_keys", "key_slots", "calendar_keys", "calendar_key_holders", "pending_key_shares", "worker_keys",
-	"group_keys", "group_key_holders", "calendar_group_key_holders", "pending_group_member_shares", "pending_calendar_group_shares",
+	"group_keys", "group_key_holders", "calendar_group_key_holders", "pending_group_member_shares", "pending_calendar_group_shares", "pending_calendar_account_shares",
 	"org_root_records", "calendar_chain_records", "group_chain_records", "account_chain_records",
 	"revoked_devices", "scheduling_inbox",
 }

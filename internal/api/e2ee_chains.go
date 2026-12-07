@@ -109,6 +109,8 @@ func buildAppendRequest(kind, scopeID, userID, deviceID string, b e2eeAppendChai
 		AccountKeyVersion:  b.AccountKeyVersion,
 		MarkCalendarRotate: b.MarkCalendarRotate,
 		MarkGroupRotate:    b.MarkGroupRotate,
+		ActorUserID:        userID,
+		ActorDeviceID:      deviceID,
 	}
 	if b.PinsUpdate != nil {
 		req.PinsUpdate = &store.E2EEPinsUpdate{
@@ -239,14 +241,19 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if devID == "" {
-		// Pre-enrollment (no bundle yet): only initial sequence #1 of each chain may be written
-		// without a verified device proof.
-		existingKind, kerr := s.store.E2EE().ListChainRecords(r.Context(), org, kind, caller.ID, 0, 1)
+		// Pre-enrollment (no bundle yet): allow initial sequence #1 of device/pins/bundle, and
+		// initial enrollment slots (device + recovery + optional passkey, up to 3) before bundle #1
+		// commits and binds the slot head hash (EE18).
+		maxPre := 1
+		if kind == "slot" {
+			maxPre = 3
+		}
+		existingKind, kerr := s.store.E2EE().ListChainRecords(r.Context(), org, kind, caller.ID, 0, maxPre)
 		if kerr != nil {
 			s.writeUnavailable(w, kerr)
 			return
 		}
-		if len(existingKind) > 0 {
+		if len(existingKind) >= maxPre {
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 			return
 		}
@@ -730,6 +737,11 @@ func (s *Server) handleE2EEOrgAdminChains(w http.ResponseWriter, r *http.Request
 		s.writeE2EEStoreError(w, err)
 		return
 	}
+	pgCount, err := s.store.E2EE().CountPersonalGroupGrants(r.Context(), org)
+	if err != nil {
+		s.writeE2EEStoreError(w, err)
+		return
+	}
 	calIDs := make([]string, len(cals))
 	for i, c := range cals {
 		calIDs[i] = c.ID
@@ -739,8 +751,9 @@ func (s *Server) handleE2EEOrgAdminChains(w http.ResponseWriter, r *http.Request
 		grpIDs[i] = g.ID
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{
-		"calendar_ids": calIDs,
-		"group_ids":    grpIDs,
+		"calendar_ids":                calIDs,
+		"group_ids":                   grpIDs,
+		"personal_group_grants_count": pgCount,
 	})
 }
 
@@ -759,6 +772,18 @@ func (s *Server) handleE2EEGetCalendarChain(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	allowed := role.CanRead()
+	if !allowed {
+		// EE6: a former-group holder on a holderless non-personal calendar may read its chains
+		// to verify and execute handover.
+		former, ferr := s.isFormerHandoverHolder(r.Context(), org, cal, caller.ID)
+		if ferr != nil {
+			s.writeUnavailable(w, ferr)
+			return
+		}
+		if former {
+			allowed = true
+		}
+	}
 	if !allowed {
 		// EE13 (round 11 Gemini L1, narrowed round 14): an org admin may fetch the grant chain
 		// and public key-version chain of non-personal calendars in their org, NEVER personal
@@ -809,27 +834,53 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 		return
 	}
 	allowed := false
+	formerOnly := false
 	if kind == "calendar" {
 		// Key-version chain writes require everyday write authority (editor/manager/owner),
-		// never admin without grant (EE22).
-		allowed = role.CanWrite()
+		// or EE6 former-group handover standing on a holderless non-personal calendar (never admin).
+		if role.CanWrite() {
+			allowed = true
+		} else if caller.Role != "admin" {
+			former, ferr := s.isFormerHandoverHolder(r.Context(), org, cal, caller.ID)
+			if ferr != nil {
+				s.writeUnavailable(w, ferr)
+				return
+			}
+			if former {
+				allowed = true
+				formerOnly = true
+			}
+		}
 	} else {
-		// Grant chain writes: calendar owner/manager/editor, or org admin on a non-personal calendar.
+		// Grant chain writes: calendar owner/manager/editor, former-group handover holder on a
+		// holderless non-personal calendar (EE6), or org admin on a non-personal calendar.
 		if role.CanWrite() {
 			allowed = true
 		} else {
-			isAdmin, aerr := s.isOrgAdmin(r.Context(), org, caller)
-			if aerr != nil {
-				s.writeUnavailable(w, aerr)
-				return
-			}
-			if isAdmin {
-				personal, perr := s.store.E2EE().IsPersonalCalendar(r.Context(), org, cal.ID)
-				if perr != nil {
-					s.writeE2EEStoreError(w, perr)
+			if caller.Role != "admin" {
+				former, ferr := s.isFormerHandoverHolder(r.Context(), org, cal, caller.ID)
+				if ferr != nil {
+					s.writeUnavailable(w, ferr)
 					return
 				}
-				allowed = !personal
+				if former {
+					allowed = true
+				}
+			}
+			if !allowed {
+				isAdmin, aerr := s.isOrgAdmin(r.Context(), org, caller)
+				if aerr != nil {
+					s.writeUnavailable(w, aerr)
+					return
+				}
+				if isAdmin {
+					personal, perr := s.store.E2EE().IsPersonalCalendar(r.Context(), org, cal.ID)
+					if perr != nil {
+						s.writeE2EEStoreError(w, perr)
+						return
+					}
+					allowed = !personal
+				}
 			}
 		}
 	}
@@ -849,8 +900,78 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "record is required", "code": "bad_body"})
 		return
 	}
-	req := buildAppendRequest(kind, cal.ID, caller.ID, e2eeDeviceID(r.Context()), body)
+	rec, err := contentkey.DecodeRecord(body.Record)
+	if err != nil || rec.Scope != string(org) {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid chain record", "code": "invalid_parts"})
+		return
+	}
+	devID := e2eeDeviceID(r.Context())
+	sigOK, err := s.verifyRecordSignedByDevice(r.Context(), org, caller.ID, devID, rec)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
+	if !sigOK {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Record signature invalid", "code": "bad_signature"})
+		return
+	}
+	req := buildAppendRequest(kind, cal.ID, caller.ID, devID, body)
+	if kind == "grant" {
+		if rec.Type != contentkey.TypeGrant || string(rec.Field("calendar ID")) != cal.ID {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid grant record", "code": "invalid_parts"})
+			return
+		}
+		accepted, narrowed, verr := s.verifyCandidateGrantAppend(r.Context(), org, cal, rec)
+		if verr != nil {
+			s.writeUnavailable(w, verr)
+			return
+		}
+		if !accepted {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.grant_refused", cal.ID, "grant chain verification refused")
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Grant record refused by chain verification", "code": "grant_refused"})
+			return
+		}
+		req.Narrowed = narrowed
+	} else {
+		if rec.Type != contentkey.TypeChain || string(rec.Field("scope")) != "calendar" || string(rec.Field("scope ID")) != cal.ID {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid calendar key chain record", "code": "invalid_parts"})
+			return
+		}
+		if formerOnly && string(rec.Field("reason")) != "handover" {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "former holder may only submit handover")
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Former holder may only submit handover", "code": "share_refused"})
+			return
+		}
+		w1OK, werr := s.verifyWrapsSignedByDevice(r.Context(), org, caller.ID, devID, body.CalendarWraps)
+		if werr != nil {
+			s.writeUnavailable(w, werr)
+			return
+		}
+		w2OK, werr := s.verifyWrapsSignedByDevice(r.Context(), org, caller.ID, devID, body.CalendarGroupWraps)
+		if werr != nil {
+			s.writeUnavailable(w, werr)
+			return
+		}
+		if !w1OK || !w2OK {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "wrap record signature invalid")
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Wrap record signature invalid", "code": "bad_signature"})
+			return
+		}
+		accepted, verr := s.verifyCandidateCalendarKeyAppend(r.Context(), org, cal, rec)
+		if verr != nil {
+			s.writeUnavailable(w, verr)
+			return
+		}
+		if !accepted {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "calendar key chain verification refused")
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar key record refused by chain verification", "code": "share_refused"})
+			return
+		}
+	}
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
+		if errors.Is(err, store.ErrShareRefused) {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "server wrap acceptance refused")
+		}
 		s.writeE2EEStoreError(w, err)
 		return
 	}
@@ -862,7 +983,15 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 func (s *Server) canReadGroupChain(r *http.Request, org store.OrgID, caller *store.User, groupID, kind string) (bool, error) {
 	member, err := s.isGroupMember(r.Context(), org, groupID, caller.ID)
 	if err != nil {
-		return false, err
+		if !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+		// Group may be tombstoned (deleted_at IS NOT NULL) for EE6 handover history: check
+		// whether the group exists in org at all via ChainHead before checking handover/admin standing.
+		if _, _, herr := s.store.E2EE().ChainHead(r.Context(), org, kind, groupID); herr != nil {
+			return false, herr
+		}
+		member = false
 	}
 	if member {
 		return true, nil
@@ -874,9 +1003,16 @@ func (s *Server) canReadGroupChain(r *http.Request, org store.OrgID, caller *sto
 	if isAdmin {
 		return true, nil
 	}
-	// EE13/EE21: a calendar's manager or editor is served a group's roster chain before granting
-	// to it, and a group's public key-version chain when granting/rotating a shared calendar.
 	if caller.Role != "admin" {
+		former, ferr := s.isFormerHandoverGroupMember(r.Context(), org, groupID, caller.ID)
+		if ferr != nil {
+			return false, ferr
+		}
+		if former {
+			return true, nil
+		}
+		// EE13/EE21: a calendar's manager, editor or personal owner is served a group's roster
+		// and public key-version chains when verifying/granting/rotating a shared calendar.
 		grants, err := s.store.Calendars().UserGrants(r.Context(), caller.ID)
 		if err != nil {
 			return false, err
@@ -886,11 +1022,20 @@ func (s *Server) canReadGroupChain(r *http.Request, org store.OrgID, caller *sto
 				return true, nil
 			}
 		}
+		acctGrants, err := s.store.E2EE().UserAccountGrants(r.Context(), org, caller.ID)
+		if err != nil {
+			return false, err
+		}
+		for _, g := range acctGrants {
+			if role, ok := access.ParseRole(g.Role); ok && role.CanWrite() {
+				return true, nil
+			}
+		}
 		own, err := s.store.Calendars().ListCalendarsByOwner(r.Context(), "user", caller.ID)
 		if err != nil {
 			return false, err
 		}
-		if kind == "roster" && len(own) > 0 {
+		if len(own) > 0 {
 			return true, nil
 		}
 	}
@@ -950,7 +1095,20 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 			s.writeUnavailable(w, aerr)
 			return
 		}
-		allowed = isAdmin
+		if isAdmin {
+			allowed = true
+		} else if caller.Role != "admin" {
+			// Under confirm, an everyday user may bootstrap roster record #1 (VerifyRoster
+			// enforces non-self-add and policy rules).
+			rSeq, _, serr := s.store.E2EE().ChainHead(r.Context(), org, "roster", groupID)
+			if serr != nil {
+				s.writeE2EEStoreError(w, serr)
+				return
+			}
+			if rSeq == 0 {
+				allowed = true
+			}
+		}
 	}
 	if !allowed {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient group authority", "code": "forbidden"})
@@ -964,8 +1122,68 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "record is required", "code": "bad_body"})
 		return
 	}
-	req := buildAppendRequest(kind, groupID, caller.ID, e2eeDeviceID(r.Context()), body)
+	rec, err := contentkey.DecodeRecord(body.Record)
+	if err != nil || rec.Scope != string(org) {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid chain record", "code": "invalid_parts"})
+		return
+	}
+	devID := e2eeDeviceID(r.Context())
+	sigOK, err := s.verifyRecordSignedByDevice(r.Context(), org, caller.ID, devID, rec)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
+	if !sigOK {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Record signature invalid", "code": "bad_signature"})
+		return
+	}
+	req := buildAppendRequest(kind, groupID, caller.ID, devID, body)
+	if kind == "roster" {
+		if rec.Type != contentkey.TypeRoster || string(rec.Field("group ID")) != groupID {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid roster record", "code": "invalid_parts"})
+			return
+		}
+		accepted, narrowed, verr := s.verifyCandidateRosterAppend(r.Context(), org, groupID, rec)
+		if verr != nil {
+			s.writeUnavailable(w, verr)
+			return
+		}
+		if !accepted {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.roster_refused", groupID, "roster chain verification refused")
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Roster record refused by chain verification", "code": "roster_refused"})
+			return
+		}
+		req.Narrowed = narrowed
+	} else {
+		if rec.Type != contentkey.TypeChain || string(rec.Field("scope")) != "group" || string(rec.Field("scope ID")) != groupID {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid group key chain record", "code": "invalid_parts"})
+			return
+		}
+		wOK, werr := s.verifyWrapsSignedByDevice(r.Context(), org, caller.ID, devID, body.GroupWraps)
+		if werr != nil {
+			s.writeUnavailable(w, werr)
+			return
+		}
+		if !wOK {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", groupID, "wrap record signature invalid")
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Wrap record signature invalid", "code": "bad_signature"})
+			return
+		}
+		accepted, verr := s.verifyCandidateGroupKeyAppend(r.Context(), org, groupID, rec)
+		if verr != nil {
+			s.writeUnavailable(w, verr)
+			return
+		}
+		if !accepted {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", groupID, "group key chain verification refused")
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Group key record refused by chain verification", "code": "share_refused"})
+			return
+		}
+	}
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
+		if errors.Is(err, store.ErrShareRefused) {
+			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", groupID, "server wrap acceptance refused")
+		}
 		s.writeE2EEStoreError(w, err)
 		return
 	}

@@ -241,8 +241,21 @@ func (c *calendarStore) UserGrants(ctx context.Context, userID string) ([]Calend
 }
 
 func (c *calendarStore) DeleteGrant(ctx context.Context, calendarID, groupID string) error {
-	_, err := c.store.db.ExecContext(ctx, c.q(`DELETE FROM calendar_grants WHERE calendar_id = ? AND group_id = ?`), calendarID, groupID)
-	return err
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_grants WHERE calendar_id = ? AND group_id = ?`), calendarID, groupID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if err := c.store.e2ee.markCalendarGroupRevokedTx(ctx, tx, calendarID, groupID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (c *calendarStore) UpdateCalendar(ctx context.Context, id string, name, description, color *string) error {

@@ -60,3 +60,31 @@ func Resolve(u *store.User, c *store.Calendar, grants []store.CalendarGrant) Rol
 	}
 	return None
 }
+
+// ResolveE2EE resolves u's role on c for E2EE sharing (CE5 / EE6 / EE21), including direct
+// account grants on personal and group calendars as well as group grants on both group calendars
+// and (under confirm policy) shared personal calendars. Administrators and unknown owner kinds
+// always resolve to None.
+func ResolveE2EE(u *store.User, c *store.Calendar, grants []store.CalendarGrant, accountGrants []store.CalendarAccountGrant) Role {
+	if u.Role == "admin" {
+		return None
+	}
+	if c.OwnerKind != "user" && c.OwnerKind != "group" {
+		return None
+	}
+	if c.OwnerKind == "user" && c.OwnerID == u.ID {
+		return Owner
+	}
+	best := None
+	for _, g := range grants {
+		if r, ok := ParseRole(g.Role); ok && g.CalendarID == c.ID && r > best {
+			best = r
+		}
+	}
+	for _, ag := range accountGrants {
+		if r, ok := ParseRole(ag.Role); ok && ag.CalendarID == c.ID && ag.UserID == u.ID && r > best {
+			best = r
+		}
+	}
+	return best
+}

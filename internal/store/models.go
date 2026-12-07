@@ -136,6 +136,13 @@ type Calendar struct {
 	RotateRequired bool
 }
 
+// CalendarAccountGrant is a direct account grant on a personal or group calendar (EE6, EE21).
+type CalendarAccountGrant struct {
+	CalendarID string
+	UserID     string
+	Role       string
+}
+
 // Holds reports whether objects of component type comp (VEVENT, VTODO) belong in c.
 func (c *Calendar) Holds(comp string) bool { return slices.Contains(c.Components, comp) }
 
