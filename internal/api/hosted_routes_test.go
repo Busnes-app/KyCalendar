@@ -119,6 +119,14 @@ func TestHostedMuxAllowlist(t *testing.T) {
 		}
 	}
 
+	// HTTP probes to mounted /api/e2ee/v1/ routes must reach auth (401), not 404.
+	req := httptest.NewRequest("GET", "/api/e2ee/v1/calendars", nil)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("hosted GET /api/e2ee/v1/calendars unauthenticated: got %d, want 401", w.Code)
+	}
+
 	// Bare "/" PROPFIND/REPORT/OPTIONS must NOT redirect to /.well-known/caldav in hosted mode.
 	for _, m := range []string{"PROPFIND", "REPORT"} {
 		req := httptest.NewRequest(m, "/", nil)
