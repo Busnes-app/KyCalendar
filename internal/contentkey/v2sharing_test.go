@@ -1527,4 +1527,66 @@ func TestV2SharingReAddedGroupMemberFullStandingOnPostReAddGrant(t *testing.T) {
 	if len(kc.Refused) != 0 || kc.Untrusted[1] || kc.Due {
 		t.Fatalf("re-added group member calendar create on post-re-add grant: refused=%v untrusted=%v due=%v", kc.Refused, kc.Untrusted[1], kc.Due)
 	}
+
+	// Negative test: remove Alice from G2 with cutoffs, add Carol (NEVER re-adding Alice), grant C2
+	// to G2 naming both the removal record rRem AND the later roster head rAddC. Alice MUST NOT get
+	// full standing on C2's grant chain or key-version chain!
+	carol := newSharingActor(t, "carol", false)
+	dir = buildDir(t, adm, alice, bob, carol)
+	pins = pinContacts(t, adm, alice, bob, carol)
+	rG2a, _ := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G2", Root: root, Dir: dir, MemberAccount: "alice", MemberBundle: alice.latestBundle(t)})
+	ro2 := VerifyRoster(tOrg, "G2", dir, root, []Record{rG2a})
+	rG2b, _ := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G2", Roster: ro2, Root: root, Dir: dir, MemberAccount: "bob", MemberBundle: bob.latestBundle(t)})
+	ro2 = VerifyRoster(tOrg, "G2", dir, root, []Record{rG2a, rG2b})
+	gk2, _ := PlanGroupCreate(bob.dev, "G2", ro2, root, dir, pins)
+	rG2Rem, _ := PlanRosterRemove(RosterRemoveIn{Dev: adm.dev, GroupID: "G2", Roster: ro2, Root: root, MemberAccount: "alice", Cutoffs: []Cutoff{{ChainID: ChainID("group", "G2"), Head: gk2.Record.Hash(), Current: true}}})
+	ro2AtRem := VerifyRoster(tOrg, "G2", dir, root, []Record{rG2a, rG2b, rG2Rem})
+	rG2c, _ := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G2", Roster: ro2AtRem, Root: root, Dir: dir, MemberAccount: "carol", MemberBundle: carol.latestBundle(t)})
+	ro2After := VerifyRoster(tOrg, "G2", dir, root, []Record{rG2a, rG2b, rG2Rem, rG2c})
+	g2Chain := VerifyKeyChain(tOrg, KeyChainIn{Scope: "group", ID: "G2", Dir: dir, Authority: ro2After}, []Record{gk2.Record})
+
+	for _, tc := range []struct {
+		name string
+		ro   *AuthChain
+	}{
+		{"grant_at_removal_record", ro2AtRem},
+		{"grant_after_removal_no_readd", ro2After},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := map[string]*AuthChain{"G2": tc.ro}
+			gs := map[string]*KeyChain{"G2": g2Chain}
+			grC2, err := PlanGrant(GrantIn{Dev: adm.dev, CalendarID: "C2", Root: root, Rosters: rs, TargetKind: "group", TargetID: "G2", Role: "manager", ConfirmedBootstrap: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gcC2 := VerifyGrants(tOrg, Grants{Calendar: "C2", Dir: dir, Root: root, Rosters: rs}, []Record{grC2})
+			c2Bob, err := PlanCalendarCreate(CalendarChainIn{Dev: bob.dev, CalendarID: "C2", Grants: gcC2, Rosters: rs, GroupChains: gs, Dir: dir, Pins: pins})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Removed Alice attempts to sign a rotate on C2: must NOT be accepted cleanly at full standing!
+			aCk2, _ := NewCalendarKey("C2", 2)
+			g2H := g2Chain.Heads[0]
+			swA, err := makeSeedWrap(alice.dev, "calendar", "C2", 2, WrapTarget{Kind: "group", ID: "G2", KeyVersion: 1, PublicKey: gk2.GroupKey.PublicKey(), HeadHash: g2H}, aCk2.seed[:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			phA, _ := EncodeHashes(c2Bob.Record.Hash())
+			hlA, _ := encodeHolderList([]holderEntry{{kind: "group", id: "G2", head: g2H[:], pending: false}})
+			wlA, _ := encodeWrapList([]SignedWrap{swA})
+			grC2H := grC2.Hash()
+			aRot, err := NewRecord(TypeChain, tOrg, s2b("calendar"), s2b("C2"), encInt(2), encInt(2), phA,
+				s2b("rotate"), aCk2.PublicKey(), hlA, wlA, grC2H[:], nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := aRot.Sign(alice.dev.devRef(), alice.dev.DeviceSign); err != nil {
+				t.Fatal(err)
+			}
+			kcC2 := VerifyKeyChain(tOrg, KeyChainIn{Scope: "calendar", ID: "C2", Dir: dir, Authority: gcC2, Rosters: rs}, []Record{c2Bob.Record, aRot})
+			if _, acc := kcC2.Accepted[aRot.Hash()]; acc && !kcC2.Untrusted[2] {
+				t.Fatalf("removed (non-re-added) member Alice got clean full standing on C2 key chain")
+			}
+		})
+	}
 }

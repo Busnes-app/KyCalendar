@@ -188,9 +188,11 @@ type AuthChain struct {
 	branch map[[32]byte]map[string]bool // heldOnBranch's cache
 }
 
-// endingsFor returns the cutoffs of every ending of route that applies to a tenure live at
-// named. An ending strictly before named (isAnc(e.at, named)) ended a prior tenure that a later
-// full re-addition superseded before named (e.g. a re-added member in split custody).
+// endingsFor returns the cutoffs of every ending of route that applies at named. An ending at
+// e.at is skipped ONLY when e.at is strictly before named (e.at != named && isAnc(e.at, named))
+// AND an accepted state x strictly after e.at and at or before named actually re-added route
+// (e.g. a re-added member in split custody). Without a real re-addition in between, the ending
+// always applies.
 func (c *AuthChain) endingsFor(route string, named [32]byte) ([][]Cutoff, bool) {
 	if c == nil {
 		return nil, false
@@ -199,9 +201,25 @@ func (c *AuthChain) endingsFor(route string, named [32]byte) ([][]Cutoff, bool) 
 	if len(es) == 0 {
 		return nil, false
 	}
+	readdedBetween := func(after, upTo [32]byte) bool {
+		if c.g == nil || after == upTo {
+			return false
+		}
+		for x := range c.Accepted {
+			if x == after || !c.g.isAnc(after, x) || !c.g.isAnc(x, upTo) {
+				continue
+			}
+			for k, v := range c.states[x].m {
+				if c.route(k, v) == route {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	var out [][]Cutoff
 	for _, e := range es {
-		if c.g != nil && c.g.isAnc(e.at, named) {
+		if c.g != nil && e.at != named && c.g.isAnc(e.at, named) && readdedBetween(e.at, named) {
 			continue
 		}
 		out = append(out, e.cutoffs)
