@@ -174,7 +174,7 @@ func pinList(b []byte, max int) ([][]byte, error) {
 		return nil, ErrPins
 	}
 	n, err := decInt(c)
-	if err != nil || n > uint64(max) {
+	if err != nil || max < 0 || n > maxPinStateEntries || n > uint64(max) {
 		return nil, ErrPins
 	}
 	f, err := unbind(b, int(n)+1)
