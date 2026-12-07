@@ -84,6 +84,8 @@ type Server struct {
 	kypostReplay syncauth.Replay
 	// directoryReplay guards KyIdentity's multi-tenant directory events (handleTenantDirectory).
 	directoryReplay syncauth.Forgetter
+	// e2eeReplay guards X-Ky-Device-Proof nonces inside the DPoP window (EE13).
+	e2eeReplay syncauth.Replay
 	orgs            orgPoll // the single-flight /api/suite/orgs poll (org_mirror.go)
 	scim            *scim.Server
 	recovery        recoveryClient
@@ -240,8 +242,13 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 		s.shared = st.Coordination() // before newKyPost: its replay guard is shared on PostgreSQL
 	}
 	s.directoryReplay = &kypostReplay{seen: map[string]time.Time{}}
+	s.e2eeReplay = &kypostReplay{seen: map[string]time.Time{}}
 	if s.shared != nil {
 		s.directoryReplay = sharedReplay{s.shared}
+		s.e2eeReplay = sharedReplay{s.shared}
+	}
+	if cfg.Tenancy.Multi {
+		st.RequireSealed(true)
 	}
 	s.newKyPost()
 	s.newKyMessages()
@@ -479,6 +486,9 @@ func (s *Server) routes() {
 	s.handle("POST /api/calendars/{id}/refresh", s.requireEveryday(s.handleRefreshSubscription))
 	s.handle("POST /api/calendars/{id}/import", s.tracked(s.requireEveryday(s.handleImportCSV)))
 
+	// Sealed sync API (EE13): raw skeletons, KCP2 parts, chains, wraps, inbox and outbox.
+	s.registerE2EERoutes(s.handle)
+
 	// CalDAV for native clients; app-password Basic auth, never the session cookie.
 	dav := s.withDAVAuth(http.HandlerFunc(s.handleDAV))
 	s.handle("/dav/", dav)
@@ -594,7 +604,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Vary", "Origin")
 	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token, X-KySignOn-Signature")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token, X-KySignOn-Signature, X-Ky-Device-Proof, If-Match, If-None-Match")
 
 	// Bare-host CalDAV discovery: 308 keeps the method, as the fork's own well-known hop does.
 	if r.URL.Path == "/" && (r.Method == "PROPFIND" || r.Method == "REPORT" || r.Method == http.MethodOptions) {
@@ -626,6 +636,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		limit := int64(1 << 20)
 		if isDAVPath(r.URL.Path) {
 			limit = calendar.MaxObjectSize + 1<<16 // the fork answers max-resource-size itself
+		} else if strings.HasPrefix(r.URL.Path, "/api/e2ee/v1/") {
+			limit = e2eeMaxBody
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 	}
