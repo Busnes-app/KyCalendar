@@ -509,6 +509,9 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 		}
 	}
 
+	// Owner and total quota errors return directly here (the removed refuse/quota loop was only
+	// the legacy KCP1 worker-patch fallback; multi-tenant storage-pool refresh is handled by
+	// storage_pool.go/org_quotas.go and RetryStorageRefresh).
 	if limited {
 		var ownerReserve int64
 		if reserve != nil && kind == "user" && id == reserve.sender {
