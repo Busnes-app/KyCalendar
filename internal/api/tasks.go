@@ -337,8 +337,8 @@ func (s *Server) loadTasks(ctx context.Context, c *store.Calendar, viewer *time.
 	}
 	var out []loadedTask
 	for _, o := range objs {
-		if o.Component != ical.CompToDo {
-			continue
+		if o.Component != ical.CompToDo || len(o.Sealed) > 0 {
+			continue // KCP2 sealed tasks are served via /api/e2ee/v1, never listed from skeletons
 		}
 		cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 		if err != nil {

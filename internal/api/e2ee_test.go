@@ -1430,6 +1430,16 @@ func TestLegacyEditRefusesSealedObject(t *testing.T) {
 		t.Fatalf("GetObject task: %v", err)
 	}
 
+	// Legacy list endpoints must skip KCP2 sealed rows instead of returning title-less skeletons.
+	w = e2eeReq(t, srv, sess, "GET", "/api/events?start=2026-12-09T00:00:00Z&end=2026-12-11T00:00:00Z", nil, nil)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "ev-sealed-uid") {
+		t.Fatalf("GET /api/events must omit sealed rows: got %d %s", w.Code, w.Body.String())
+	}
+	w = e2eeReq(t, srv, sess, "GET", "/api/tasks", nil, nil)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "task-sealed-uid") {
+		t.Fatalf("GET /api/tasks must omit sealed rows: got %d %s", w.Code, w.Body.String())
+	}
+
 	// Legacy PUT /api/events/{cal}/{uid} must refuse with 403 sealed_content.
 	w = e2eeReq(t, srv, sess, "PUT", "/api/events/"+calID+"/ev-sealed-uid", map[string]any{
 		"title": "Plaintext overwrite",

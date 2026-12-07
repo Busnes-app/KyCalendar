@@ -297,6 +297,9 @@ func (s *Server) expandEvents(ctx context.Context, user *store.User, cals []*sto
 			return nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to load events"}
 		}
 		for _, o := range objs {
+			if len(o.Sealed) > 0 {
+				continue // KCP2 sealed events are served via /api/e2ee/v1, never expanded from skeletons
+			}
 			cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 			if err != nil {
 				return nil, &apiError{status: http.StatusInternalServerError, msg: "A stored event does not parse"}
