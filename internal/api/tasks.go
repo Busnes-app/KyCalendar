@@ -808,6 +808,9 @@ func (s *Server) loadTaskObject(ctx context.Context, c *store.Calendar, uid stri
 	if err != nil {
 		return nil, nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to load the task"}
 	}
+	if len(o.Sealed) > 0 {
+		return nil, nil, errSealedContent
+	}
 	cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 	if err != nil {
 		return nil, nil, &apiError{status: http.StatusUnprocessableEntity, msg: "The stored task does not parse"}

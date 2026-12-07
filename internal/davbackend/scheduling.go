@@ -429,6 +429,9 @@ func (s *Scheduler) putDelivery(ctx context.Context, c *store.Calendar, name str
 	if errors.Is(err, store.ErrObjectTooLarge) {
 		return errPermanent{"too_large"}
 	}
+	if errors.Is(err, store.ErrPlaintextRefused) {
+		return errPermanent{"sealed_content"}
+	}
 	return err
 }
 
@@ -531,7 +534,7 @@ func (s *Scheduler) deliverInternalCancellation(ctx context.Context, u *store.Us
 			}
 		}
 	}
-	return store.RetryStorageRefresh(ctx, func() error {
+	err = store.RetryStorageRefresh(ctx, func() error {
 		attempt := make([]store.CancellationChange, len(changes))
 		for i, ch := range changes {
 			attempt[i] = ch
@@ -542,6 +545,10 @@ func (s *Scheduler) deliverInternalCancellation(ctx context.Context, u *store.Us
 		}
 		return s.Store.Calendars().ApplyInternalCancellation(ctx, deliveryID, u.ID, attempt, s.Limits)
 	})
+	if errors.Is(err, store.ErrPlaintextRefused) {
+		return errPermanent{"sealed_content"}
+	}
+	return err
 }
 
 // inviteCalendar is where a new invitation lands: the user's default calendar, or their first

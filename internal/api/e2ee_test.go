@@ -1358,3 +1358,109 @@ func TestE2EEChainVerificationCacheAndTruncationFailClosed(t *testing.T) {
 		t.Fatalf("active device with cap=3: got %d %s, want 200", w.Code, w.Body.String())
 	}
 }
+
+// Single-tenant installs mount /api/e2ee/v1 alongside legacy /api/events and /api/tasks routes.
+// Storing a KCP2 object through /api/e2ee/v1 and then attempting a legacy event/task edit must
+// return 403 sealed_content and leave the stored KCP2 Sealed bytes untouched.
+func TestLegacyEditRefusesSealedObject(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	st.RequireSealed(false)
+	ctx := context.Background()
+
+	u := &store.User{ID: "usr_seal_guard", Username: "sealguard", Email: "sealguard@example.com", Role: "user", Status: "active"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	sess := makeE2EESession(t, st, cfg, u)
+	acct := enrollAccount(t, srv, sess, "dev-sg1")
+
+	calID := "cal_seal_guard"
+	org := string(acct.sess.org)
+	wrapped := bytes.Repeat([]byte{0x55}, 64)
+	_, wrapRec := e2eeSignRec(t, contentkey.TypeWrap, org,
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: acct.sess.user.ID, Version: acct.devID}, acct.devKey,
+		[]byte("calendar"), []byte(calID), []byte("1"), []byte("account"), []byte(acct.sess.user.ID), []byte("1"), acct.bndHash, e2eeSum32(wrapped))
+	holders := e2eeBindList(e2eeBindFields([]byte("account"), []byte(acct.sess.user.ID), acct.bndHash, []byte("no")))
+	wraps := e2eeBindList(e2eeBindFields([]byte("1"), []byte("account"), []byte(acct.sess.user.ID), e2eeSum32(wrapped)))
+	_, chBytes := e2eeSignRec(t, contentkey.TypeChain, org,
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: acct.sess.user.ID, Version: acct.devID}, acct.devKey,
+		[]byte("calendar"), []byte(calID), []byte("1"), []byte("1"), e2eeEmptyList(t), []byte("create"),
+		e2eeKemPub(t, 10), holders, wraps, nil, nil)
+	if w := e2eeReq(t, srv, acct.sess, "POST", "/api/e2ee/v1/calendars", map[string]any{
+		"id":              calID,
+		"slug":            calID,
+		"components":      []string{"VEVENT", "VTODO"},
+		"sealed_metadata": []byte("sealed-cal-meta-" + calID),
+		"chain_record":    chBytes,
+		"wrap_record":     wrapRec,
+		"wrapped_seed":    wrapped,
+	}, acct.proofHeaders(t, "POST", "/api/e2ee/v1/calendars")); w.Code != http.StatusCreated {
+		t.Fatalf("create sealed calendar: got %d %s", w.Code, w.Body.String())
+	}
+
+	evKCP2 := e2eeMustKCP2(t, contentkey.PartV2{
+		Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("sealed-event-ciphertext"),
+	})
+	w := e2eeReq(t, srv, sess, "PUT", "/api/e2ee/v1/calendars/"+calID+"/objects/ev-sealed.ics", map[string]any{
+		"skeleton": e2eeV2Skel("ev-sealed-uid"),
+		"sealed":   evKCP2,
+	}, nil)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("PUT sealed event: got %d %s", w.Code, w.Body.String())
+	}
+	evBefore, err := st.Calendars().GetObject(ctx, calID, "ev-sealed.ics")
+	if err != nil {
+		t.Fatalf("GetObject event: %v", err)
+	}
+
+	taskSkel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\nBEGIN:VTODO\r\n" +
+		"UID:task-sealed-uid\r\nDTSTAMP:20261206T090000Z\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+	taskKCP2 := e2eeMustKCP2(t, contentkey.PartV2{
+		Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("sealed-task-ciphertext"),
+	})
+	w = e2eeReq(t, srv, sess, "PUT", "/api/e2ee/v1/calendars/"+calID+"/objects/task-sealed.ics", map[string]any{
+		"skeleton": taskSkel,
+		"sealed":   taskKCP2,
+	}, nil)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("PUT sealed task: got %d %s", w.Code, w.Body.String())
+	}
+	taskBefore, err := st.Calendars().GetObject(ctx, calID, "task-sealed.ics")
+	if err != nil {
+		t.Fatalf("GetObject task: %v", err)
+	}
+
+	// Legacy PUT /api/events/{cal}/{uid} must refuse with 403 sealed_content.
+	w = e2eeReq(t, srv, sess, "PUT", "/api/events/"+calID+"/ev-sealed-uid", map[string]any{
+		"title": "Plaintext overwrite",
+		"start": "2026-12-10T09:00:00Z",
+		"end":   "2026-12-10T10:00:00Z",
+	}, map[string]string{"If-Match": `"` + evBefore.ETag + `"`})
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "sealed_content") {
+		t.Fatalf("PUT /api/events on sealed event: got %d %s, want 403 sealed_content", w.Code, w.Body.String())
+	}
+	evAfter, err := st.Calendars().GetObject(ctx, calID, "ev-sealed.ics")
+	if err != nil {
+		t.Fatalf("GetObject event after refused edit: %v", err)
+	}
+	if !bytes.Equal(evAfter.Sealed, evKCP2) || evAfter.PartsVersion != evBefore.PartsVersion {
+		t.Fatalf("sealed event changed: sealed=%q pv=%d, want sealed=%q pv=%d",
+			evAfter.Sealed, evAfter.PartsVersion, evKCP2, evBefore.PartsVersion)
+	}
+
+	// Legacy PATCH /api/tasks/{cal}/{uid} must refuse with 403 sealed_content.
+	w = e2eeReq(t, srv, sess, "PATCH", "/api/tasks/"+calID+"/task-sealed-uid", map[string]any{
+		"title": "Plaintext task overwrite",
+	}, map[string]string{"If-Match": `"` + taskBefore.ETag + `"`})
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "sealed_content") {
+		t.Fatalf("PATCH /api/tasks on sealed task: got %d %s, want 403 sealed_content", w.Code, w.Body.String())
+	}
+	taskAfter, err := st.Calendars().GetObject(ctx, calID, "task-sealed.ics")
+	if err != nil {
+		t.Fatalf("GetObject task after refused edit: %v", err)
+	}
+	if !bytes.Equal(taskAfter.Sealed, taskKCP2) || taskAfter.PartsVersion != taskBefore.PartsVersion {
+		t.Fatalf("sealed task changed: sealed=%q pv=%d, want sealed=%q pv=%d",
+			taskAfter.Sealed, taskAfter.PartsVersion, taskKCP2, taskBefore.PartsVersion)
+	}
+}

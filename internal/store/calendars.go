@@ -421,8 +421,18 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	if err != nil {
 		return false, err
 	}
+	existingSealed := false
+	if exists && !(forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0) {
+		var prevSealed []byte
+		err := tx.QueryRowContext(ctx, c.q(`SELECT sealed FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
+			o.CalendarID, o.Name).Scan(&prevSealed)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		existingSealed = len(prevSealed) > 0
+	}
 	var stored sealedWrite
-	if forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0 {
+	if forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0 || existingSealed {
 		stored, err = c.sealV2ForWrite(ctx, tx, o)
 	} else {
 		stored = sealedWrite{data: o.Data}

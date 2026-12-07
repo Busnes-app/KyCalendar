@@ -574,6 +574,8 @@ func (s *Server) saveEventMeeting(ctx context.Context, writer *store.User, c *st
 		return nil, errEventChanged
 	case errors.Is(err, store.ErrReadOnly):
 		return nil, errReadOnlyCalendar
+	case errors.Is(err, store.ErrPlaintextRefused):
+		return nil, errSealedContent
 	case errors.Is(err, davbackend.ErrTooLarge), errors.Is(err, store.ErrObjectTooLarge):
 		return nil, &apiError{status: http.StatusRequestEntityTooLarge, msg: "The event is too large", code: "too_large"}
 	case errors.Is(err, store.ErrNotFound):
@@ -596,6 +598,8 @@ func (s *Server) saveEventMeeting(ctx context.Context, writer *store.User, c *st
 var errEventChanged = &apiError{status: http.StatusPreconditionFailed, msg: "The event changed elsewhere; reload it", code: "conflict"}
 
 var errReadOnlyCalendar = &apiError{status: http.StatusForbidden, msg: "This calendar is read-only for you"}
+
+var errSealedContent = &apiError{status: http.StatusForbidden, msg: "This item is end-to-end encrypted", code: "sealed_content"}
 
 func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 	c, role := s.calendarFor(w, r, r.PathValue("id"))
@@ -678,6 +682,9 @@ func (s *Server) loadObject(ctx context.Context, c *store.Calendar, uid string) 
 	}
 	if err != nil {
 		return nil, nil, &apiError{status: http.StatusInternalServerError, msg: "Failed to load the event"}
+	}
+	if len(o.Sealed) > 0 {
+		return nil, nil, errSealedContent
 	}
 	cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 	if err != nil {

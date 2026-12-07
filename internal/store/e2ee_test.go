@@ -1068,3 +1068,41 @@ func TestE2EEPutSealedObjectSingleTenantEnforcesV2OnSkeletonOnly(t *testing.T) {
 		t.Fatalf("single-tenant SkeletonOnly update dropped/altered KCP2 Sealed: got %d bytes, want %d", len(got.Sealed), len(kcp2))
 	}
 }
+
+// Single-tenant installs allow plaintext writes on ordinary objects, but a keyless plaintext write
+// over an existing KCP2 sealed row must fail closed with ErrPlaintextRefused instead of wiping
+// the encrypted parts.
+func TestPutObjectRefusesPlaintextOverSealed(t *testing.T) {
+	t.Parallel()
+	st, _, cal := setupE2EEStore(t)
+	ctx := context.Background()
+	st.RequireSealed(false)
+
+	kcp2 := mustKCP2(t, contentkey.PartV2{
+		Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("sealed-kcp2-body"),
+	})
+	orig := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "sealed-ev.ics", Component: "VEVENT", UID: "sealed-ev-1",
+		Data: v2Skel("sealed-ev-1"), Sealed: kcp2,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, orig, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("PutSealedObject: %v", err)
+	}
+
+	plain := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "sealed-ev.ics", Component: "VEVENT", UID: "sealed-ev-1",
+		Data: v2Skel("sealed-ev-1", "SUMMARY:Plaintext Clobber"),
+	}
+	if _, err := st.Calendars().PutObject(ctx, plain, orig.ETag, false, store.OwnerLimits{}); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("plaintext PutObject over sealed row: got %v, want ErrPlaintextRefused", err)
+	}
+
+	got, err := st.Calendars().GetObject(ctx, cal.ID, "sealed-ev.ics")
+	if err != nil {
+		t.Fatalf("GetObject after refused plaintext write: %v", err)
+	}
+	if !bytes.Equal(got.Sealed, kcp2) || got.PartsVersion != orig.PartsVersion || got.ETag != orig.ETag {
+		t.Fatalf("sealed row mutated after refused plaintext write: sealed=%q pv=%d etag=%q, want sealed=%q pv=%d etag=%q",
+			got.Sealed, got.PartsVersion, got.ETag, kcp2, orig.PartsVersion, orig.ETag)
+	}
+}
