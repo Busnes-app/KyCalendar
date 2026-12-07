@@ -320,14 +320,14 @@ func (c *calendarStore) PutObjectPlanned(ctx context.Context, o *CalendarObject,
 	uid := o.UID
 	return retryDeadlock(func() (bool, error) {
 		o.UID = uid // an attempt may fill it from the row it read
-		return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil)
+		return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil, false)
 	})
 }
 
 // beforeObjectWrite, when set by a test, runs in an object write between its reads and its write.
 var beforeObjectWrite func()
 
-func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx) (bool, error) {
+func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx, forceV2 bool) (bool, error) {
 	o.ModifiedAt = time.Now().UTC()
 
 	ownTx := tx == nil
@@ -391,7 +391,7 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 		return false, err
 	}
 	var stored sealedWrite
-	if c.store.requireSealed.Load() || contentkey.IsPartsV2(o.Sealed) {
+	if forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || contentkey.IsPartsV2(o.Sealed) {
 		stored, err = c.sealV2ForWrite(ctx, tx, o)
 	} else {
 		stored, err = c.sealForWrite(ctx, tx, o)

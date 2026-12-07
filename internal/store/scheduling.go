@@ -166,8 +166,9 @@ func validateHostedOutbox(m *OutboxMessage) error {
 }
 
 func (c *calendarStore) DueOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, status, attempts, next_attempt_at, last_error, created_at, COALESCE(worker_patch, '')
-FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND `+c.store.orgServes("scheduling_outbox.org_id")+` ORDER BY created_at, id LIMIT ?`), now.UTC(), limit)
+	utcNow := now.UTC()
+	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, status, attempts, next_attempt_at, last_error, created_at, COALESCE(worker_patch, '')
+FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (expires_at IS NULL OR expires_at > ?) AND `+c.store.orgServes("scheduling_outbox.org_id")+` ORDER BY created_at, id LIMIT ?`), utcNow, utcNow, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -175,9 +176,14 @@ FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND `+c
 	var out []*OutboxMessage
 	for rows.Next() {
 		var m OutboxMessage
-		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Status,
+		var exp sql.NullTime
+		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Sealed, &m.EnvelopeRecord, &exp, &m.Status,
 			&m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt, &m.WorkerPatch); err != nil {
 			return nil, err
+		}
+		if exp.Valid {
+			t := exp.Time
+			m.ExpiresAt = &t
 		}
 		out = append(out, &m)
 	}

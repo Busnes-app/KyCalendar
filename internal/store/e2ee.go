@@ -657,7 +657,7 @@ func (e *e2eeStore) PutSealedObject(ctx context.Context, org OrgID, o *CalendarO
 		if len(o.Sealed) > 0 && !contentkey.IsPartsV2(o.Sealed) {
 			return false, ErrInvalidParts
 		}
-		created, err := e.store.calendars.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, nil, tx)
+		created, err := e.store.calendars.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, nil, tx, true)
 		if err != nil {
 			return false, err
 		}
@@ -1192,9 +1192,18 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 	if err != nil || bundleRec.Type != contentkey.TypeBundle || bundleRec.Scope != string(org) || string(bundleRec.Field("account ID")) != userID {
 		return ErrChainConflict
 	}
-	// Check the bundle's cutoffs against the PRE-RESET heads first (EE18).
+	// Check the bundle's and every device record's cutoffs against the PRE-RESET heads first (EE18).
 	if err := e.checkCutoffsTx(ctx, tx, org, bundleRec); err != nil {
 		return err
+	}
+	for _, raw := range req.DeviceRecords {
+		devRec, err := contentkey.DecodeRecord(raw)
+		if err != nil || devRec.Type != contentkey.TypeDevice || devRec.Scope != string(org) || !recordScopeMatch("device", userID, devRec) {
+			return ErrChainConflict
+		}
+		if err := e.checkCutoffsTx(ctx, tx, org, devRec); err != nil {
+			return err
+		}
 	}
 	now := time.Now().UTC()
 	var lastDevHash, lastSlotHash []byte

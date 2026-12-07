@@ -316,6 +316,10 @@ func (s *Server) handle(pattern string, h http.Handler) {
 }
 
 func (s *Server) routes() {
+	if s.hosted() {
+		s.hostedRoutes()
+		return
+	}
 	// Public ky.health/1 for KyPulse: status and fixed reason codes only. /livez and /readyz
 	// are for proxies and orchestrators (lifecycle.go); GET patterns answer HEAD too.
 	s.handle("GET /healthz", s.healthHandler())
@@ -610,7 +614,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token, X-KySignOn-Signature, X-Ky-Device-Proof, If-Match, If-None-Match")
 
 	// Bare-host CalDAV discovery: 308 keeps the method, as the fork's own well-known hop does.
-	if r.URL.Path == "/" && (r.Method == "PROPFIND" || r.Method == "REPORT" || r.Method == http.MethodOptions) {
+	// Off in hosted mode, where CalDAV is not mounted (EE1).
+	if !s.hosted() && r.URL.Path == "/" && (r.Method == "PROPFIND" || r.Method == "REPORT" || r.Method == http.MethodOptions) {
 		http.Redirect(w, r, "/.well-known/caldav", http.StatusPermanentRedirect)
 		return
 	}

@@ -86,15 +86,27 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	if s.hosted() {
+		// EE1, "Outside calendars": hosted subscriptions never accept plaintext name or
+		// description (sealed calendar metadata lives on the calendar via /api/e2ee/v1/).
+		if b.Name != nil || b.Description != nil {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Plaintext calendar metadata is refused in hosted mode", "code": "plaintext_refused"})
+			return
+		}
+	}
 	err := b.check()
-	if err == nil && b.Name == nil {
+	if err == nil && !s.hosted() && b.Name == nil {
 		err = errors.New("Name is required")
 	}
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	c := &store.Calendar{ID: "cal_" + uuid.NewString(), OwnerKind: "user", OwnerID: user.ID, Slug: "s-" + crypto.RandomHex(4), Name: *b.Name}
+	name := ""
+	if b.Name != nil {
+		name = *b.Name
+	}
+	c := &store.Calendar{ID: "cal_" + uuid.NewString(), OwnerKind: "user", OwnerID: user.ID, Slug: "s-" + crypto.RandomHex(4), Name: name}
 	if b.Color != nil {
 		c.Color = *b.Color
 	}
@@ -150,10 +162,16 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var b struct {
-		URL string `json:"url"`
+		URL         string  `json:"url"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	if s.hosted() && (b.Name != nil || b.Description != nil) {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Plaintext calendar metadata is refused in hosted mode", "code": "plaintext_refused"})
 		return
 	}
 	link, host, f, objs, ok := s.loadLink(w, r, c.ID, b.URL)

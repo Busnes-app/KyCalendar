@@ -89,7 +89,7 @@ WHERE m.id = ? AND m.status = 'pending' AND m.method = 'CANCEL' AND `+cancellati
 	for _, change := range changes {
 		if next := change.Next; next != nil {
 			next.WriterID, next.DeliveryID, next.DeliveryRecipient = "", "", ""
-			if _, err := c.putObjectPlanned(ctx, next, change.Previous.ETag, false, lim, nil, tx); err != nil {
+			if _, err := c.putObjectPlanned(ctx, next, change.Previous.ETag, false, lim, nil, tx, false); err != nil {
 				return err
 			}
 		}

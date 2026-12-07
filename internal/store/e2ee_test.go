@@ -492,6 +492,24 @@ func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
 	}); !errors.Is(err, store.ErrCutoffStale) {
 		t.Fatalf("stale reset cutoff: got %v, want ErrCutoffStale", err)
 	}
+	// Stale cutoff on a device revoke record inside the reset batch is also refused even when the
+	// bundle's own cutoffs are current (EE18).
+	dev4BadRevRec, dev4BadRevBytes := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "2"}, ik2,
+		[]byte(u.ID), []byte("4"), hashList(t, revokeRec.Hash()), []byte("revoke"), []byte("dev2"), nil, nil, nil, badResetCutoffs, emptyV2List(t))
+	_, b2DevBadBytes := mustSignRec(t, contentkey.TypeBundle, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "2"}, ik2,
+		[]byte(u.ID), []byte("alice@example.com"), []byte("2"), hashList(t, b1Rec.Hash()),
+		[]byte("2"), ik2.Public().Bytes(), []byte("2"), mustKemPub(t, 9), []byte("2"), mustKemPub(t, 10),
+		hb(dev4BadRevRec.Hash()), hb(slot2Rec.Hash()), resetCutoffs)
+	if err := st.E2EE().CommitIdentityReset(ctx, store.DefaultOrg, u.ID, store.IdentityResetRequest{
+		BundleRecord: b2DevBadBytes, DeviceRecords: [][]byte{dev4BadRevBytes}, SlotRecords: [][]byte{slot2Bytes},
+	}); !errors.Is(err, store.ErrCutoffStale) {
+		t.Fatalf("stale device revoke cutoff in reset batch: got %v, want ErrCutoffStale", err)
+	}
+	if devsAfterBad, err := st.E2EE().ListChainRecords(ctx, store.DefaultOrg, "device", u.ID, 0, 10); err != nil || len(devsAfterBad) != 3 {
+		t.Fatalf("stale device revoke reset mutated device chain: len=%d err=%v", len(devsAfterBad), err)
+	}
 	// Good reset commits bundle #2, device #4, slot #2 atomically.
 	if err := st.E2EE().CommitIdentityReset(ctx, store.DefaultOrg, u.ID, store.IdentityResetRequest{
 		BundleRecord: b2Bytes, DeviceRecords: [][]byte{dev4Bytes}, SlotRecords: [][]byte{slot2Bytes},
@@ -969,5 +987,82 @@ func TestE2EEOutboxEnvelopeRecordCountsAgainstQuotasAndCapsTTL(t *testing.T) {
 	}
 	if msg.ExpiresAt == nil || msg.ExpiresAt.After(before.Add(store.E2EEOutboxTTL+time.Minute)) {
 		t.Fatalf("ExpiresAt was not capped to 24h TTL: %v", msg.ExpiresAt)
+	}
+	// DueOutbox must return Sealed, EnvelopeRecord and ExpiresAt for pending rows, and omit rows
+	// whose expires_at has passed (EE10).
+	due, err := st.Calendars().DueOutbox(ctx, time.Now().UTC().Add(time.Minute), 10)
+	if err != nil {
+		t.Fatalf("DueOutbox: %v", err)
+	}
+	if len(due) != 1 {
+		t.Fatalf("DueOutbox len = %d, want 1", len(due))
+	}
+	if !bytes.Equal(due[0].Sealed, sealed) {
+		t.Fatalf("DueOutbox Sealed = %q, want %q", due[0].Sealed, sealed)
+	}
+	if !bytes.Equal(due[0].EnvelopeRecord, envBytes) {
+		t.Fatalf("DueOutbox EnvelopeRecord mismatch: got %d bytes, want %d", len(due[0].EnvelopeRecord), len(envBytes))
+	}
+	if due[0].ExpiresAt == nil || due[0].ExpiresAt.After(before.Add(store.E2EEOutboxTTL+time.Minute)) {
+		t.Fatalf("DueOutbox ExpiresAt = %v, want within 24h TTL", due[0].ExpiresAt)
+	}
+	if expiredDue, err := st.Calendars().DueOutbox(ctx, before.Add(store.E2EEOutboxTTL+time.Hour), 10); err != nil || len(expiredDue) != 0 {
+		t.Fatalf("DueOutbox past expires_at: len=%d err=%v, want 0", len(expiredDue), err)
+	}
+	if err := st.Calendars().FinishOutbox(ctx, msg.ID, "delivered", time.Now().UTC(), ""); err != nil {
+		t.Fatalf("FinishOutbox: %v", err)
+	}
+	if afterFinish, err := st.Calendars().DueOutbox(ctx, time.Now().UTC().Add(time.Minute), 10); err != nil || len(afterFinish) != 0 {
+		t.Fatalf("DueOutbox after FinishOutbox: len=%d err=%v, want 0", len(afterFinish), err)
+	}
+}
+
+// TestE2EEPutSealedObjectSingleTenantEnforcesV2OnSkeletonOnly verifies that PutSealedObject always
+// routes through sealV2ForWrite (ValidateV2, BoundV2, and existing KCP2 part preservation) even
+// when store.RequireSealed is off (single-tenant E2EE callers).
+func TestE2EEPutSealedObjectSingleTenantEnforcesV2OnSkeletonOnly(t *testing.T) {
+	t.Parallel()
+	st, _, cal := setupE2EEStore(t)
+	st.RequireSealed(false) // single-tenant mode: RequireSealed OFF
+	ctx := context.Background()
+
+	// 1. SkeletonOnly with forbidden SUMMARY/CN/VALARM is refused with ErrInvalidSkeleton.
+	bad := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "bad.ics", Component: "VEVENT", UID: "st-bad-1",
+		Data: v2Skel("st-bad-1", "SUMMARY:Plaintext Leak"), SkeletonOnly: true,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, bad, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidSkeleton) {
+		t.Fatalf("single-tenant SkeletonOnly with SUMMARY: got %v, want ErrInvalidSkeleton", err)
+	}
+
+	// 2. Existing KCP2 sealed row updated with SkeletonOnly preserves KCP2 bytes and enforces EE3.
+	kcp2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("sealed-v2-payload")})
+	orig := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "ev.ics", Component: "VEVENT", UID: "st-ev-1",
+		Data: v2Skel("st-ev-1"), Sealed: kcp2,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, orig, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("seed sealed object: %v", err)
+	}
+	badUpd := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "ev.ics", Component: "VEVENT", UID: "st-ev-1",
+		Data: v2Skel("st-ev-1", "SUMMARY:Should Fail"), SkeletonOnly: true,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, badUpd, orig.ETag, false, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidSkeleton) {
+		t.Fatalf("single-tenant SkeletonOnly update with SUMMARY: got %v, want ErrInvalidSkeleton", err)
+	}
+	okUpd := &store.CalendarObject{
+		CalendarID: cal.ID, Name: "ev.ics", Component: "VEVENT", UID: "st-ev-1",
+		Data: v2Skel("st-ev-1", "STATUS:CONFIRMED"), SkeletonOnly: true,
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, okUpd, orig.ETag, false, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("single-tenant valid SkeletonOnly update: %v", err)
+	}
+	got, err := st.E2EE().GetSealedObject(ctx, store.DefaultOrg, cal.ID, "ev.ics")
+	if err != nil {
+		t.Fatalf("GetSealedObject: %v", err)
+	}
+	if !bytes.Equal(got.Sealed, kcp2) {
+		t.Fatalf("single-tenant SkeletonOnly update dropped/altered KCP2 Sealed: got %d bytes, want %d", len(got.Sealed), len(kcp2))
 	}
 }
