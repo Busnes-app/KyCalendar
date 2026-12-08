@@ -1699,3 +1699,107 @@ func TestV2SharingHandoverPersistsAcrossMultipleAdditiveGrants(t *testing.T) {
 		t.Fatal("second handover signed by former group while current holders exist must be refused")
 	}
 }
+
+// A Rule 2 share binds no wraps of the clean head version, so its self-declared holders must
+// never block a legitimate EE6 handover (Security P2 on #297).
+func TestV2SharingHandoverIgnoresRule2ShareHolders(t *testing.T) {
+	adm := newSharingActor(t, "admin", true)
+	alice := newSharingActor(t, "alice", false)
+	dave := newSharingActor(t, "dave", false)
+	carol := newSharingActor(t, "carol", false)
+	dir := buildDir(t, adm, alice, dave, carol)
+	pins := pinContacts(t, adm, alice, dave, carol)
+
+	gen, _ := PlanOrgRootGenesis(adm.dev, dir["admin"].Bundles, "admin-signed", 0, nil)
+	root := VerifyOrgRoot(tOrg, dir, nil, []Record{gen})
+
+	// G1 = {alice, dave}.
+	r1a, _ := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G1", Root: root, Dir: dir, MemberAccount: "alice", MemberBundle: alice.latestBundle(t)})
+	ro1 := VerifyRoster(tOrg, "G1", dir, root, []Record{r1a})
+	r1b, err := PlanRosterAdd(RosterAddIn{Dev: adm.dev, GroupID: "G1", Roster: ro1, Root: root, Dir: dir, MemberAccount: "dave", MemberBundle: dave.latestBundle(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro1 = VerifyRoster(tOrg, "G1", dir, root, []Record{r1a, r1b})
+	gk1, err := PlanGroupCreate(alice.dev, "G1", ro1, root, dir, pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rosters := map[string]*AuthChain{"G1": ro1}
+	gChains := map[string]*KeyChain{
+		"G1": VerifyKeyChain(tOrg, KeyChainIn{Scope: "group", ID: "G1", Dir: dir, Authority: ro1}, []Record{gk1.Record}),
+	}
+
+	gr1, _ := PlanGrant(GrantIn{Dev: adm.dev, CalendarID: "C", Root: root, Rosters: rosters, TargetKind: "group", TargetID: "G1", Role: "editor", ConfirmedBootstrap: true})
+	gc := VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root, Rosters: rosters}, []Record{gr1})
+	c1, err := PlanCalendarCreate(CalendarChainIn{Dev: alice.dev, CalendarID: "C", Grants: gc, Rosters: rosters, GroupChains: gChains, Dir: dir, Pins: pins})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoke G1 (holderless), grant carol.
+	gr2, err := PlanGrantRevoke(GrantRevokeIn{
+		Dev: adm.dev, CalendarID: "C", Grants: gc, Root: root, Rosters: rosters,
+		TargetKind: "group", TargetID: "G1",
+		Cutoffs: []Cutoff{{ChainID: ChainID("calendar", "C"), Head: c1.Record.Hash(), Current: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc = VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root, Rosters: rosters}, []Record{gr1, gr2})
+	gr3, err := PlanGrant(GrantIn{Dev: adm.dev, CalendarID: "C", Grants: gc, Root: root, Rosters: rosters, TargetKind: "account", TargetID: "carol", Role: "reader"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc = VerifyGrants(tOrg, Grants{Calendar: "C", Dir: dir, Root: root, Rosters: rosters}, []Record{gr1, gr2, gr3})
+
+	// Dave names the old grant head (G1's route ended past the cutoff: Rule 2) and lists carol
+	// as a non-pending holder without wrapping anything.
+	cb := carol.latestBundle(t).Hash()
+	hl, err := encodeHolderList([]holderEntry{{kind: "account", id: "carol", head: cb[:]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wl, err := encodeWrapList(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph, _ := EncodeHashes(c1.Record.Hash())
+	gr1H := gr1.Hash()
+	share, err := NewRecord(TypeChain, tOrg, s2b("calendar"), s2b("C"), encInt(2), encInt(1), ph,
+		s2b("share"), c1.CalendarKey.PublicKey(), hl, wl, gr1H[:], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := share.Sign(dave.dev.devRef(), dave.dev.DeviceSign); err != nil {
+		t.Fatal(err)
+	}
+	calIn := KeyChainIn{Scope: "calendar", ID: "C", Dir: dir, Authority: gc, Rosters: rosters}
+	calChain := VerifyKeyChain(tOrg, calIn, []Record{c1.Record, share})
+	if _, ok := calChain.Accepted[share.Hash()]; !ok || len(calChain.Heads) != 1 || calChain.Heads[0] != share.Hash() {
+		t.Fatalf("Rule 2 share must be accepted as the head: refused=%v", calChain.Refused)
+	}
+
+	ho, err := PlanCalendarHandover(CalendarHandoverIn{
+		Dev: alice.dev, CalendarID: "C", Chain: calChain, Grants: gc, Rosters: rosters, GroupChains: gChains,
+		Dir: dir, Pins: pins, HeldKeys: map[uint64]*CalendarKey{1: c1.CalendarKey},
+	})
+	if err != nil {
+		t.Fatalf("PlanCalendarHandover over a Rule 2 share: %v", err)
+	}
+	calChain = VerifyKeyChain(tOrg, calIn, []Record{c1.Record, share, ho.Record})
+	if _, ok := calChain.Accepted[ho.Record.Hash()]; !ok {
+		t.Fatalf("VerifyKeyChain handover over a Rule 2 share: refused=%v", calChain.Refused)
+	}
+	bound := 0
+	for _, w := range ho.Wraps {
+		for _, b := range calChain.Wraps[[32]byte(sum(w.Ciphertext))] {
+			if b.Wrapper == "alice" && b.TargetID == "carol" && b.Version == 1 {
+				bound++
+			}
+		}
+	}
+	if bound != 1 {
+		t.Fatalf("handover wrap to carol must bind once, got %d", bound)
+	}
+}

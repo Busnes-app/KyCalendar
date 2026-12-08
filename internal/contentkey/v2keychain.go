@@ -42,6 +42,8 @@ type KeyChain struct {
 	// Due is true when no client may write under the head's version: it is untrusted, or the
 	// grants or roster at the authority's head no longer cover the head's holders (EE9(2)).
 	Due bool
+	// current is the head's non-pending holders as clean records declare them (EE6).
+	current map[holder]bool
 }
 
 // WrapBinding is one wrap-list entry of an accepted key-chain record: the account that signed
@@ -61,6 +63,9 @@ type kState struct {
 	holders map[holder]bool
 	named   [32]byte
 	hasHead bool
+	// current: non-pending holders from the nearest clean records. A Rule 2 record's own
+	// holder list binds no wraps of a clean version, so it never declares a current holder.
+	current map[holder]bool
 }
 
 var ErrForward = fmt.Errorf("%w: a key-version record's authority head moved back", ErrChain)
@@ -120,6 +125,18 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 			refused[n.h] = err
 			continue
 		}
+		st.current = map[holder]bool{}
+		if rule2 {
+			for _, p := range ps {
+				maps.Copy(st.current, states[p].current)
+			}
+		} else {
+			for _, he := range holderEntries(n.r) {
+				if !he.pending {
+					st.current[holder{he.kind, he.id}] = true
+				}
+			}
+		}
 		acc[n.h], states[n.h] = true, st
 		kc.Accepted[n.h] = n.r
 		reason := string(n.r.Field("reason"))
@@ -167,6 +184,7 @@ func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]by
 	kc.Heads = heads(g.order, acc, eff)
 	if len(kc.Heads) == 1 {
 		kc.Due = in.versionDue(kc, states[kc.Heads[0]].version, rule2Rec)
+		kc.current = states[kc.Heads[0]].current
 	}
 	return kc, false
 }
@@ -300,12 +318,8 @@ func (in KeyChainIn) authority(g *graph, n *cnode, ps [][32]byte, st kState, sta
 			return void, ErrSigner
 		}
 		auth, _ := in.Authority.StateAt(st.named)
-		parentRec := g.nodes[ps[0]].r
-		for _, he := range holderEntries(parentRec) {
-			if he.pending {
-				continue
-			}
-			if _, ok := auth[grantKey(he.kind, he.id)]; ok {
+		for h := range states[ps[0]].current {
+			if _, ok := auth[grantKey(h.kind, h.id)]; ok {
 				return void, fmt.Errorf("%w: handover refused while chain head has a current holder", ErrSigner)
 			}
 		}
