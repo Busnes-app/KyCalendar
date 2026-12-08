@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/applysetup"
@@ -52,6 +53,9 @@ func (s *SQLStore) ApplyInstaller(ctx context.Context, b applysetup.Common, chec
 	put := func(key, value string) error {
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO server_settings(key,value,updated_at) VALUES(?,?,?)`), key, value, now); err != nil {
 			return err
+		}
+		if strings.HasPrefix(key, "signin_") {
+			return s.wake(ctx, tx, WakeSignIn)
 		}
 		return nil
 	}

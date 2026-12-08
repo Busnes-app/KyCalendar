@@ -68,6 +68,7 @@ func TestCallbackOnAnotherReplicaAcrossASaveIsRefused(t *testing.T) {
 
 	followCtx, stop := context.WithCancel(ctx)
 	defer stop()
+	go stB.ListenWakes(followCtx)
 	go b.FollowSignIn(followCtx)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -78,6 +79,46 @@ func TestCallbackOnAnotherReplicaAcrossASaveIsRefused(t *testing.T) {
 			t.Fatalf("B still serves %v 10 s after A saved", b.signin.Load())
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// A save on A wakes B's sign-in follow at once, well inside its 10 s safety poll.
+func TestFollowSignInWakes(t *testing.T) {
+	if os.Getenv("KY_TEST_POSTGRES_DSN") == "" {
+		t.Skip("PostgreSQL only: set KY_TEST_POSTGRES_DSN")
+	}
+	a, _ := davInternalServer(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	stB, err := store.Open(ctx, a.config.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stB.Close()
+	b := NewServer(a.config, stB)
+	t.Cleanup(b.StopDetached)
+	go stB.ListenWakes(ctx)
+	go b.FollowSignIn(ctx)
+	time.Sleep(2 * time.Second) // the listener's start-up signal is spent
+	next := "https://next.example"
+	nextSt := kyidentityAt(next)
+	values, err := a.signinValues(nextSt, "sec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.signinMu.Lock()
+	_, _, err = a.commitSignIn(ctx, store.System, nextSt, values)
+	a.signinMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if p := b.signin.Load(); p != nil && p.Binding == "kyidentity "+next {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("B still serves %v 3 s after A saved", b.signin.Load())
+		}
 	}
 }
 

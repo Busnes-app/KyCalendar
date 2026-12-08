@@ -35,6 +35,9 @@ type SQLStore struct {
 	resources     *resourceStore
 	audit         *auditStore
 	settings      *settingsStore
+	wakes         map[string]chan struct{}
+	// dsn is PostgreSQL's, for ListenWakes' connection outside the pool.
+	dsn string
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -52,6 +55,7 @@ func newSQLStore(ctx context.Context, db *sql.DB, driver, lockPath string) (*SQL
 		db:       db,
 		driver:   driver,
 		lockPath: lockPath,
+		wakes:    newWakes(),
 	}
 	if err := s.ensureOrgs(ctx); err != nil {
 		return nil, fmt.Errorf("org setup: %w", err)
@@ -1053,6 +1057,9 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 			return 0, err
 		}
 	}
+	if err := u.store.wake(ctx, tx, WakeSignIn); err != nil {
+		return 0, err
+	}
 	return int(n), tx.Commit()
 }
 
@@ -2036,6 +2043,9 @@ func (s *settingsStore) SetSetting(ctx context.Context, key, val string) error {
 	if _, err = tx.ExecContext(ctx, q, key, val, now); err != nil {
 		return err
 	}
+	if err = s.store.wake(ctx, tx, WakeSignIn); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -2061,6 +2071,9 @@ func (s *settingsStore) DeleteSetting(ctx context.Context, key string) error {
 		return errors.New("installer-owned sign-in setting")
 	}
 	if _, err = tx.ExecContext(ctx, q, key); err != nil {
+		return err
+	}
+	if err = s.store.wake(ctx, tx, WakeSignIn); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -10,11 +10,19 @@ import (
 
 // Job is one periodic task. Every job runs on its own goroutine, so a slow one never
 // delays another; AtStart runs it once as soon as ownership begins.
+//
+// A job with Poll instead of Run reports whether it found work. After a run that found none
+// its wait doubles, from Every up to Idle; a run that found work, or a signal on Wake, brings
+// it back to Every. A wake runs it at once, but never sooner than Every after the last run, so
+// a busy install polls no faster than Every. Idle is the safety poll: a lost wake only delays.
 type Job struct {
 	Name    string
 	Every   time.Duration
+	Idle    time.Duration
+	Wake    <-chan struct{}
 	AtStart bool
 	Run     func(context.Context)
+	Poll    func(context.Context) bool
 }
 
 // Locker elects the owner: store.CoordinationStore's WithLock.
@@ -79,17 +87,44 @@ func Run(ctx context.Context, locks Locker, o Options, jobs []Job) {
 }
 
 func loop(ctx context.Context, j Job) {
-	ticker := time.NewTicker(j.Every)
-	defer ticker.Stop()
-	if j.AtStart {
-		j.Run(ctx)
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+	run := func() bool {
+		if j.Poll != nil {
+			return j.Poll(ctx)
 		}
 		j.Run(ctx)
+		return true
 	}
+	wait, last := j.Every, time.Now()
+	if j.AtStart {
+		wait = next(j, wait, run())
+	}
+	for {
+		timer := time.NewTimer(wait - time.Since(last))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		case <-j.Wake:
+			timer.Stop()
+			wait = j.Every
+			if early := j.Every - time.Since(last); early > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(early):
+				}
+			}
+		}
+		last = time.Now()
+		wait = next(j, wait, run())
+	}
+}
+
+// next is the wait after a run: Every after work, doubling up to Idle after none.
+func next(j Job, wait time.Duration, found bool) time.Duration {
+	if found || j.Idle <= j.Every {
+		return j.Every
+	}
+	return min(2*wait, j.Idle)
 }

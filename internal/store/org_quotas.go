@@ -157,8 +157,10 @@ func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) erro
 	// usage. The flag commits with the successful write, never with a refused one.
 	grant := max(g.ceiling-g.reported, 0)
 	if g.pool != nil && after != g.before && (after < g.before || after-g.reported >= (grant+1)/2) {
-		_, err = tx.ExecContext(ctx, c.q(`UPDATE orgs SET pool_refresh=TRUE WHERE id=?`), g.org)
-		return err
+		if _, err := tx.ExecContext(ctx, c.q(`UPDATE orgs SET pool_refresh=TRUE WHERE id=?`), g.org); err != nil {
+			return err
+		}
+		return c.store.wake(ctx, tx, WakeStorage)
 	}
 	return nil
 }

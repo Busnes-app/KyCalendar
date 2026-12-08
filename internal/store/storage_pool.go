@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -129,12 +131,82 @@ func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64
 		return StorageReport{}, err
 	}
 	defer tx.Rollback()
+	r, err := s.beginStorageReport(ctx, tx, org, want)
+	if err != nil {
+		return r, err
+	}
+	return r, tx.Commit()
+}
+
+// storageChunk bounds how many orgs one batched report transaction locks, so a batch holds no
+// org's write lock for long.
+const storageChunk = 25
+
+// StorageBegun is one org's outcome in BeginStorageReports: a report, or ErrNotFound,
+// ErrStorageSequence or ErrStorageGrant as BeginStorageReport returns them.
+type StorageBegun struct {
+	Report StorageReport
+	Err    error
+}
+
+// BeginStorageReports is BeginStorageReport for each due org, storageChunk orgs to a
+// transaction, each org under its write lock taken in key order (as lockOrgsOf does). Per-org
+// refusals are in the results; any other error rolls back that chunk and ends the call.
+func (s *SQLStore) BeginStorageReports(ctx context.Context, due []StorageDemand) ([]StorageBegun, error) {
+	due = slices.Clone(due)
+	slices.SortFunc(due, func(a, b StorageDemand) int { return strings.Compare(orgLockKey(a.Org), orgLockKey(b.Org)) })
+	out := make([]StorageBegun, len(due))
+	for i, d := range due {
+		out[i].Report.Org = d.Org
+		if d.WantBytes < 0 || d.WantBytes > maxStorageReportBytes {
+			out[i].Err = ErrStorageGrant
+		}
+	}
+	for start := 0; start < len(due); start += storageChunk {
+		err := s.storageChunk(ctx, out[start:min(start+storageChunk, len(due))], func(tx *sql.Tx, i int) error {
+			b := &out[start+i]
+			b.Report, b.Err = s.beginStorageReport(ctx, tx, b.Report.Org, due[start+i].WantBytes)
+			return b.Err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// storageChunk runs step for each org of chunk not already refused, in one transaction, each
+// after taking that org's write lock. step's error ends the chunk unless it is a per-org
+// refusal (ErrNotFound, ErrStorageSequence, ErrStorageGrant), returned before any write.
+func (s *SQLStore) storageChunk(ctx context.Context, chunk []StorageBegun, step func(tx *sql.Tx, i int) error) error {
+	tx, err := s.lockedTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i := range chunk {
+		b := &chunk[i]
+		if b.Err != nil {
+			continue
+		}
+		if err := s.lockKey(ctx, tx, orgLockKey(b.Report.Org)); err != nil {
+			return err
+		}
+		if err := step(tx, i); err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrStorageSequence) && !errors.Is(err, ErrStorageGrant) {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// beginStorageReport is BeginStorageReport's work inside tx, which holds org's write lock.
+func (s *SQLStore) beginStorageReport(ctx context.Context, tx *sql.Tx, org OrgID, want int64) (StorageReport, error) {
 	r := StorageReport{Org: org}
 	var inflight bool
 	var stale, expires, revision int64
 	var active bool
 	var ceiling sql.NullInt64
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq,pool_ceiling,pool_expires_at,revision,status='active' AND enabled
+	err := tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq,pool_ceiling,pool_expires_at,revision,status='active' AND enabled
 FROM orgs WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted'`), org).Scan(&r.Seq, &r.UsedBytes, &r.WantBytes, &r.SentAt, &inflight, &stale, &ceiling, &expires, &revision, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
@@ -146,7 +218,7 @@ FROM orgs WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted'`), org).Sca
 		return r, ErrStorageSequence
 	}
 	if inflight {
-		return r, tx.Commit()
+		return r, nil
 	}
 	if r.Seq == math.MaxInt64 {
 		return r, ErrStorageSequence
@@ -178,10 +250,7 @@ WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted' RETURNING pool_seq`),
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
-	if err != nil {
-		return r, err
-	}
-	return r, tx.Commit()
+	return r, err
 }
 
 // ApplyStorageGrant accepts only the outstanding report's sequence. Replays and old
@@ -195,26 +264,67 @@ func (s *SQLStore) ApplyStorageGrant(ctx context.Context, org OrgID, seq, ceilin
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.applyStorageGrant(ctx, tx, StorageGrant{Org: org, Seq: seq, Ceiling: ceiling, TTL: ttl}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// StorageGrant is one verified "ok" answer for ApplyStorageGrants.
+type StorageGrant struct {
+	Org               OrgID
+	Seq, Ceiling, TTL int64
+}
+
+// ApplyStorageGrants is ApplyStorageGrant for each answer, storageChunk orgs to a transaction,
+// locks in key order. An invalid answer leaves its org's report outstanding and is returned
+// (the first one) after the others are applied; any other error ends the call.
+func (s *SQLStore) ApplyStorageGrants(ctx context.Context, grants []StorageGrant) error {
+	grants = slices.Clone(grants)
+	slices.SortFunc(grants, func(a, b StorageGrant) int { return strings.Compare(orgLockKey(a.Org), orgLockKey(b.Org)) })
+	out := make([]StorageBegun, len(grants))
+	for i, g := range grants {
+		out[i].Report.Org = g.Org
+		if g.Seq <= 0 || g.Ceiling < 0 || g.TTL <= 0 || g.TTL > StorageGrantTTL {
+			out[i].Err = ErrStorageGrant
+		}
+	}
+	for start := 0; start < len(grants); start += storageChunk {
+		err := s.storageChunk(ctx, out[start:min(start+storageChunk, len(grants))], func(tx *sql.Tx, i int) error {
+			out[start+i].Err = s.applyStorageGrant(ctx, tx, grants[start+i])
+			return out[start+i].Err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for _, b := range out {
+		if b.Err != nil && !errors.Is(b.Err, ErrNotFound) {
+			return fmt.Errorf("org %s: %w", b.Report.Org, b.Err)
+		}
+	}
+	return nil
+}
+
+// applyStorageGrant is ApplyStorageGrant's work inside tx, which holds g.Org's write lock.
+func (s *SQLStore) applyStorageGrant(ctx context.Context, tx *sql.Tx, g StorageGrant) error {
 	var current, applied, used, want, sent, stale int64
 	var inflight bool
-	err = tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_applied_seq,pool_report_used,pool_report_want,pool_sent_at,pool_stale_seq,pool_inflight FROM orgs WHERE `+storageCustomer), org).Scan(&current, &applied, &used, &want, &sent, &stale, &inflight)
+	err := tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_applied_seq,pool_report_used,pool_report_want,pool_sent_at,pool_stale_seq,pool_inflight FROM orgs WHERE `+storageCustomer), g.Org).Scan(&current, &applied, &used, &want, &sent, &stale, &inflight)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if seq != current || seq <= applied || stale > 0 || !inflight {
+	if g.Seq != current || g.Seq <= applied || stale > 0 || !inflight {
 		return nil
 	}
-	if ceiling < used || ceiling-used > want {
+	if g.Ceiling < used || g.Ceiling-used > want {
 		return ErrStorageGrant
 	}
-	_, err = tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_applied_seq=?,pool_ceiling=?,pool_expires_at=?,pool_inflight=FALSE WHERE id=?`), seq, ceiling, sent+ttl, org)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_applied_seq=?,pool_ceiling=?,pool_expires_at=?,pool_inflight=FALSE WHERE id=?`), g.Seq, g.Ceiling, sent+g.TTL, g.Org)
+	return err
 }
 
 // StaleStorageReport fences an outstanding stale answer until an operator advances
@@ -259,6 +369,9 @@ WHERE `+storageCustomer+` AND pool_seq<=? AND pool_stale_seq<=?`), past, org, pa
 	if n != 1 {
 		return ErrStorageSequence
 	}
+	if err := s.wake(ctx, tx, WakeStorage); err != nil {
+		return err
+	}
 	if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.storage_sequence_advanced", Resource: "org:" + string(org), Details: "past=" + strconv.FormatInt(past, 10)}); err != nil {
 		return err
 	}
@@ -289,6 +402,9 @@ func (s *SQLStore) MarkStorageRefresh(ctx context.Context, org OrgID) error {
 	return s.markStorageRefresh(ctx, s.db, org)
 }
 func (s *SQLStore) markStorageRefresh(ctx context.Context, db txQuerier, org OrgID) error {
-	_, err := db.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_refresh=TRUE WHERE `+storageCustomer+` AND status<>'deleted'`), org)
-	return err
+	res, err := db.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_refresh=TRUE WHERE `+storageCustomer+` AND status<>'deleted'`), org)
+	if err != nil {
+		return err
+	}
+	return s.wakeIf(ctx, db, res, WakeStorage)
 }
