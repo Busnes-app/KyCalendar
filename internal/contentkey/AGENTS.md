@@ -28,7 +28,12 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
   join, trust decisions), `v2lifecycle.go` (P2 device lifecycle planners: verified/web enrollment,
   SAS-gated device add, device revocation, compromise recovery and pending state, atomic identity
   reset / device-less recovery, pin-chain standing, EE9(2) due-ness, traffic alerts, `SecretKEK`,
-  and recovery code encoding).
+  and recovery code encoding), `v2sharing.go` (P4 sharing & group key planners: org-root policy
+  and `admin-signed` personal-group-grant pause, roster add/remove with safety-number comparison
+  enforcement and EE21 cutoffs, grant/revoke/bootstrap-batch/move-group planners, reachability
+  and lacked-versions for split custody and unreachable former wraps, group and calendar
+  key-version create/share/rotate/handover/resolve planners, client-only wrap unwrappers, and
+  verified `"Shared with"` derivation).
   - Every route that can end is written by its `route` function and nowhere else: an ending
     keyed on a hand-built string silently never matches. Routes and composite keys are
     `rtuple` encodings read back with `fields`; never join with a separator or match by prefix.

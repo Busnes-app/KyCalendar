@@ -25,6 +25,42 @@ type Grants struct {
 	Rosters map[string]*AuthChain // verified roster chains by group ID
 }
 
+// emptiedBetween reports whether any accepted record strictly after from and at or before to
+// had an empty state (EE21, round 17 Opus M-3).
+func (c *AuthChain) emptiedBetween(from, to [32]byte) bool {
+	if c == nil || c.g == nil {
+		return false
+	}
+	for x := range c.Accepted {
+		if x != from && c.g.isAnc(from, x) && c.g.isAnc(x, to) && len(c.states[x].m) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// GroupGrantPendingForCalendar reports whether a group grant naming grantRosterHead must stay
+// pending (no calendar key wrap, no calendar authority) on a calendar owned by owner (empty for
+// a non-personal calendar). A group is pending if its roster chain is missing, forked, does not
+// contain grantRosterHead on its current head's line (EE21, round 16 Neon F2, round 17 Opus L-3),
+// or — for a personal calendar — emptied after grantRosterHead (round 17 Opus M-3).
+func GroupGrantPendingForCalendar(owner string, grantRosterHead [32]byte, roster *AuthChain) bool {
+	if roster == nil || roster.g == nil || len(roster.Heads) != 1 {
+		return true
+	}
+	if _, ok := roster.Accepted[grantRosterHead]; !ok {
+		return true
+	}
+	head := roster.Heads[0]
+	if !roster.g.isAnc(grantRosterHead, head) {
+		return true
+	}
+	if owner != "" && roster.emptiedBetween(grantRosterHead, head) {
+		return true
+	}
+	return false
+}
+
 // groupSigner judges acct acting through group G's grant on the calendar: G counts only if
 // the roster head the grant names lies in G's verified roster chain (EE21), and acct is a
 // member by a tuple a roster state held on that head's line (the head, its ancestors or its
@@ -35,21 +71,55 @@ func (in Grants) groupSigner(g *graph, n *cnode, chainID []byte, ps [][32]byte, 
 	if rc == nil || len(rh) != 32 {
 		return "", void, false
 	}
-	if _, ok := rc.Accepted[[32]byte([]byte(rh))]; !ok {
+	rh32 := [32]byte([]byte(rh))
+	if _, ok := rc.Accepted[rh32]; !ok {
 		return "", void, false
 	}
 	var cands []string
 	for route := range rc.Ever {
-		if f := fields(route, 4); f[0] == "member" && f[1] == group && f[2] == acct && rc.heldOnBranch([32]byte([]byte(rh)), route) {
+		if f := fields(route, 4); f[0] == "member" && f[1] == group && f[2] == acct && rc.heldOnBranch(rh32, route) {
+			if in.Owner != "" && rc.onlyAfterEmpty(rh32, route) {
+				continue // personal C: a member added only after G emptied needs C's owner to re-grant (round 17 Opus M-3)
+			}
 			cands = append(cands, route)
 		}
 	}
 	return bestRoute(cands, func(route string) (standing, bool) {
-		if cs, ended := rc.Endings[route]; ended {
+		if cs, ended := rc.endingsFor(route, rh32); ended {
 			return g.standingUnder(cs, chainID, n, ps, authChain), true
 		}
 		return full, false
 	})
+}
+
+// onlyAfterEmpty reports whether every accepted state on from's line that holds route lies at
+// or after an empty state strictly following from.
+func (c *AuthChain) onlyAfterEmpty(from [32]byte, route string) bool {
+	if c == nil || c.g == nil {
+		return false
+	}
+	foundBefore := false
+	foundAny := false
+	for x := range c.Accepted {
+		if !c.g.isAnc(x, from) && !c.g.isAnc(from, x) {
+			continue
+		}
+		held := false
+		for k, v := range c.states[x].m {
+			if c.route(k, v) == route {
+				held = true
+				break
+			}
+		}
+		if !held {
+			continue
+		}
+		foundAny = true
+		if c.g.isAnc(x, from) || !c.emptiedBetween(from, x) {
+			foundBefore = true
+		}
+	}
+	return foundAny && !foundBefore
 }
 
 // holderSigner judges acct as a holder of the calendar under confirm: a manager grant, or an
@@ -122,6 +192,9 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 		st := reanchorRemovals(base, sub, js)
 		// A kept grant takes the least role it has at D or on any branch, with D's roster head.
 		for _, x := range sub {
+			if len(js[x.h].removed) > 0 {
+				st.handover = ""
+			}
 			for k, role := range js[x.h].folds {
 				if cur, ok := st.m[k]; ok {
 					if r, rh := splitGrantVal(cur); roleRank[role] < roleRank[r] {
@@ -129,6 +202,9 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 					}
 				}
 			}
+		}
+		if len(st.m) == 0 {
+			st.handover = ""
 		}
 		return st
 	}
@@ -226,7 +302,17 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 			}
 		}
 		if len(j.next.m) > 0 {
+			switch {
+			case len(st.m) == 0 && st.last != "":
+				j.next.handover = st.last
+			case action == "grant" && len(j.removed) == 0:
+				j.next.handover = st.handover
+			default:
+				j.next.handover = ""
+			}
 			j.next.last = ""
+		} else {
+			j.next.handover = ""
 		}
 		j.next.had = st.had || len(j.next.m) > 0
 		return j, nil
