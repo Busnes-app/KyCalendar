@@ -192,6 +192,9 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 		st := reanchorRemovals(base, sub, js)
 		// A kept grant takes the least role it has at D or on any branch, with D's roster head.
 		for _, x := range sub {
+			if len(js[x.h].removed) > 0 {
+				st.handover = ""
+			}
 			for k, role := range js[x.h].folds {
 				if cur, ok := st.m[k]; ok {
 					if r, rh := splitGrantVal(cur); roleRank[role] < roleRank[r] {
@@ -199,6 +202,9 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 					}
 				}
 			}
+		}
+		if len(st.m) == 0 {
+			st.handover = ""
 		}
 		return st
 	}
@@ -296,9 +302,12 @@ func VerifyGrants(org string, in Grants, recs []Record) *AuthChain {
 			}
 		}
 		if len(j.next.m) > 0 {
-			if len(st.m) == 0 && st.last != "" {
+			switch {
+			case len(st.m) == 0 && st.last != "":
 				j.next.handover = st.last
-			} else {
+			case action == "grant" && len(j.removed) == 0:
+				j.next.handover = st.handover
+			default:
 				j.next.handover = ""
 			}
 			j.next.last = ""
