@@ -143,9 +143,11 @@ type aState struct {
 	// last is the group whose revoke left a calendar with no holder, and the role it held:
 	// its members' EE6 handover authority for the next grant.
 	last string
-	// handover carries that same former group across the subsequent grant(s) so the former
-	// group's members can sign the EE6 key-chain handover naming the new grant head while the
-	// key-chain head still has no current holder.
+	// handover carries that same former group across subsequent additive grant(s) after a
+	// holderless period so the former group's members can sign the EE6 key-chain handover
+	// naming the new grant head while the key-chain head still has no current holder. It is
+	// cleared on any revoke or grant-tuple removal so a long-revoked former group never regains
+	// handover authority after a later move.
 	handover string
 }
 

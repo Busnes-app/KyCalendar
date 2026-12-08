@@ -1840,8 +1840,8 @@ func PlanCalendarHandover(in CalendarHandoverIn) (*ChainPlan, error) {
 	}
 	headHash := in.Chain.Heads[0]
 	headRec := in.Chain.Accepted[headHash]
-	for _, he := range holderEntries(headRec) {
-		if !he.pending && gst.m[grantKey(he.kind, he.id)] != "" {
+	for h := range in.Chain.current {
+		if gst.m[grantKey(h.kind, h.id)] != "" {
 			return nil, ErrHandoverNotAllowed // chain head already has a current holder
 		}
 	}
