@@ -203,11 +203,13 @@ func (s *SQLStore) storageChunk(ctx context.Context, chunk []StorageBegun, step 
 func (s *SQLStore) beginStorageReport(ctx context.Context, tx *sql.Tx, org OrgID, want int64) (StorageReport, error) {
 	r := StorageReport{Org: org}
 	var inflight bool
-	var stale, expires, revision int64
+	var stale, expires, revision, now int64
 	var active bool
 	var ceiling sql.NullInt64
-	err := tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq,pool_ceiling,pool_expires_at,revision,status='active' AND enabled
-FROM orgs WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted'`), org).Scan(&r.Seq, &r.UsedBytes, &r.WantBytes, &r.SentAt, &inflight, &stale, &ceiling, &expires, &revision, &active)
+	// now is the snapshot's database time, read with the row under the org's lock: never later
+	// than the usage below, so a grant counted from it expires no later than it should.
+	err := tx.QueryRowContext(ctx, s.rebind(`SELECT pool_seq,pool_report_used,pool_report_want,pool_sent_at,pool_inflight,pool_stale_seq,pool_ceiling,pool_expires_at,revision,status='active' AND enabled,`+s.dbNow()+`
+FROM orgs WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted'`), org).Scan(&r.Seq, &r.UsedBytes, &r.WantBytes, &r.SentAt, &inflight, &stale, &ceiling, &expires, &revision, &active, &now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -238,10 +240,7 @@ FROM orgs WHERE `+storageCustomer+s.inCell()+` AND status<>'deleted'`), org).Sca
 		want = min(max(want, 2*max(r.UsedBytes-previousUsed, 0)), maxStorageReportBytes)
 	}
 	r.WantBytes = want
-	err = tx.QueryRowContext(ctx, `SELECT `+s.dbNow()).Scan(&r.SentAt)
-	if err != nil {
-		return r, err
-	}
+	r.SentAt = now
 	if want > 0 && ceiling.Valid && expires > r.SentAt && ceiling.Int64 > r.UsedBytes {
 		r.UsedBytes += min(ceiling.Int64-r.UsedBytes, storageFlightBytes)
 	}
