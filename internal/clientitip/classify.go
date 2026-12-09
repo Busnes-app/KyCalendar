@@ -120,6 +120,25 @@ func (e *Env) orgAccount(id string, dom string, doms []string) bool {
 	return e.inRoster(id) || (ok && b.Scope == e.Org && (e.platform(dom) || len(doms) == 0))
 }
 
+// pinnedOrg lists the contacts whose pinned bundle (the pin store's own evidence, not the
+// served directory) names addr and makes it internal: in a signed roster, or naming this org on
+// a platform domain or before a `domains` record.
+func (e *Env) pinnedOrg(addr, dom string, doms []string) []string {
+	if e.Pins == nil {
+		return nil
+	}
+	var out []string
+	for id, bs := range e.Pins.ContactBundles() {
+		for _, b := range bs {
+			if bundleEmail(b) == addr && (e.inRoster(id) || (b.Scope == e.Org && (e.platform(dom) || len(doms) == 0))) {
+				out = append(out, id)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // inRoster reports whether account is a member of a verified roster.
 func (e *Env) inRoster(account string) bool {
 	for _, r := range e.Rosters {
@@ -181,6 +200,12 @@ func (e *Env) Classify(address string) Recipient {
 	})) {
 		// Several bundles claim an address the org's by any of them: the client can't tell which
 		// is meant, so it sends nothing. A server's extra bundle never turns a colleague external.
+		r.Class = Refused
+		return r
+	}
+	if pinned := e.pinnedOrg(addr, dom, doms); len(pinned) > 0 && (len(ids) != 1 || !slices.Contains(pinned, ids[0]) || !internal) {
+		// A colleague this client pinned stays one: the directory must resolve the address to
+		// that account, still internal. Left out, replaced or contradicted, nothing is sent.
 		r.Class = Refused
 		return r
 	}

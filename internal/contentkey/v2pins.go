@@ -1142,6 +1142,37 @@ func (s *PinState) Contact(account string) ContactTrust {
 
 func mustInt(b []byte) uint64 { n, _ := decInt(b); return n }
 
+// ContactBundles is, per contact account, every bundle record its contact pins were proven with
+// (the "head" evidence each contact entry references): what this client accepted for the
+// account, whatever a directory serves now. A client uses it to recognise a pinned contact's
+// address when the served directory leaves the bundle out or serves another (EE23).
+func (s *PinState) ContactBundles() map[string][]Record {
+	out := map[string][]Record{}
+	for k, e := range s.entries {
+		ns, f, err := parsePinKey([]byte(k))
+		if err != nil || ns != PinContact {
+			continue
+		}
+		bundle := ChainID("bundle", string(f[0]))
+		for h := range e.refs {
+			ev, ok := s.evidence[h]
+			if !ok || ev.Kind != "head" {
+				continue
+			}
+			x, err := unbind(ev.Bytes, 2)
+			if err != nil || !bytes.Equal(x[0], bundle) {
+				continue
+			}
+			r, err := DecodeRecord(x[1])
+			if err != nil || r.Type != TypeBundle || !bytes.Equal(r.Field("account ID"), f[0]) {
+				continue
+			}
+			out[string(f[0])] = append(out[string(f[0])], r)
+		}
+	}
+	return out
+}
+
 // liveChoices returns the distinct candidate tuples of ns choices over root with a live tag.
 // A choice over an older root isn't counted.
 func (s *PinState) liveChoices(ns, id string, root [32]byte, tuple func([][]byte) []byte) [][]byte {

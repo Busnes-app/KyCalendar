@@ -111,6 +111,28 @@ func TestPlatformAndOutsideDomains(t *testing.T) {
 			t.Errorf("before domains, %s: class %d, want %d", addr, got, want)
 		}
 	}
+	// The server leaves a pinned colleague's bundle out, or serves a lone bundle naming another
+	// org for the address: the pin store still knows the address, so it is never mail.
+	for _, p := range []*person{kim, x} {
+		saved := o.dir[p.id]
+		for name, swap := range map[string]func(){
+			"left out":                func() { delete(o.dir, p.id) },
+			"replaced":                func() { delete(o.dir, p.id); o.dir["sub"] = enroll(t, "sub", p.email, "org_evil", false).acct },
+			"an impostor in this org": func() { delete(o.dir, p.id); o.dir["sub"] = enroll(t, "sub", p.email, tOrg, false).acct },
+			"contradicted":            func() { o.dir[p.id] = enroll(t, p.id, p.email, "org_evil", false).acct },
+		} {
+			swap()
+			if c := e.Classify("mailto:" + p.email).Class; c != Refused {
+				t.Errorf("%s, bundle %s: class %d", p.email, name, c)
+			}
+			pl := mustPlan(t, e, Edit{New: event("alice@acme.example", "uid-p", 0, "agenda", p.email)})
+			if len(pl.Messages) != 0 {
+				t.Errorf("%s, bundle %s: %d messages", p.email, name, len(pl.Messages))
+			}
+			delete(o.dir, "sub")
+			o.dir[p.id] = saved
+		}
+	}
 	o.setDomains(t, "acme.example", "acme-labs.example")
 	e.Root = o.root
 	for addr, want := range map[string]Class{
