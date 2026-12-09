@@ -17,6 +17,10 @@ func TestHostedBookingPruneHasSeparateSchedule(t *testing.T) {
 		for _, job := range scheduledJobs(cfg, st, &api.Server{}, nil, time.Minute) {
 			periods[job.Name] = job.Every
 		}
+		// EE10: sealed outbox payloads expire within a minute of their 24 hours, in every mode.
+		if periods["outbox-expiry"] != time.Minute {
+			t.Errorf("multi=%t: outbox-expiry = %v", multi, periods["outbox-expiry"])
+		}
 		booking, separate := periods["booking-prune"]
 		if separate != multi || (separate && booking != time.Minute) || periods["subscriptions"] != time.Minute {
 			t.Errorf("multi=%t: subscriptions = %v, booking-prune = %v (present: %t)", multi, periods["subscriptions"], booking, separate)

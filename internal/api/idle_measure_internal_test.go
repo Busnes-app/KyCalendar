@@ -27,6 +27,7 @@ func idleJobs(s *Server) []worker.Job {
 	st := s.store
 	return []worker.Job{
 		{Name: "subscriptions", Every: time.Minute, Run: s.RefreshDueSubscriptions},
+		{Name: "outbox-expiry", Every: time.Minute, Run: func(ctx context.Context) { _, _ = st.Calendars().ExpireOutbox(ctx, time.Now()) }},
 		{Name: "deliveries", Every: 5 * time.Second, Idle: time.Minute, Wake: st.Wake(store.WakeOutbox), Poll: s.DeliverScheduled},
 		{Name: "meetings", Every: 5 * time.Second, Idle: time.Minute, Wake: st.Wake(store.WakeMeetings), Poll: func(ctx context.Context) bool {
 			m := s.SyncMeetings(ctx)

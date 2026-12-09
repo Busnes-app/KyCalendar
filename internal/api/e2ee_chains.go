@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strconv"
@@ -309,6 +310,11 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
+	}
+	if kind == "bundle" && len(bundles) == 0 {
+		// The account's first inbox key: KyPost may deliver the invitations it held (EE23).
+		h := sha256.Sum256(body.Record)
+		s.notifyEnrolled(caller, h[:])
 	}
 	s.writeJSON(w, http.StatusCreated, map[string]any{"status": "appended"})
 }

@@ -162,6 +162,9 @@ type CalendarObject struct {
 	WriterID string
 	// DeliveryID is an internal pending outbox row consumed atomically with this write.
 	DeliveryID, DeliveryRecipient string
+	// FoldInboxID is the writer's scheduling-inbox item this write files (E2EE P5, EE8): it is
+	// deleted atomically with the write, and a new invitation copy stays the sender's charge.
+	FoldInboxID string
 	// Meeting, when set, turns the object's video meeting on or off in the write's transaction.
 	Meeting *MeetingSwitch
 	// InvitationSender/Attendee are server-owned sponsorship, retained until an answer.

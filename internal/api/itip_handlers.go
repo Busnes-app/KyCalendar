@@ -220,9 +220,13 @@ func (s *Server) handleITIPInbound(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only mail with an aligned DKIM signature is applied", "code": "unverified_sender"})
 		return
 	}
+	if len(in.Sealed) > 0 {
+		s.handleSealedInbound(w, r, u, &in, from)
+		return
+	}
 	if s.hosted() && skeleton.ValidateV2([]byte(in.ICS)) != nil {
 		// EE1, EE23: hosted inbound iTIP refuses any plaintext iCalendar body outside EE3's
-		// skeleton allowlist (sealed envelope fields arrive in P6).
+		// skeleton allowlist; KyPost seals the object at its edge (handleSealedInbound).
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Plaintext iCalendar content is refused in hosted mode", "code": "plaintext_refused"})
 		return
 	}
@@ -265,7 +269,14 @@ func (s *Server) handleITIPRespond(w http.ResponseWriter, r *http.Request) {
 		}
 		invite = cal
 	}
-	err := s.sched.Respond(r.Context(), u, in.UID, in.RecurrenceID, in.Partstat, invite)
+	var err error
+	if s.hosted() {
+		// EE8: a skeleton-only, unsigned PARTSTAT with no comment; the user's sealed copy is
+		// their client's to update.
+		err = s.sched.RespondSkeleton(r.Context(), u, in.UID, in.RecurrenceID, in.Partstat, invite, syncauth.FromRequest(r).EventID)
+	} else {
+		err = s.sched.Respond(r.Context(), u, in.UID, in.RecurrenceID, in.Partstat, invite)
+	}
 	switch {
 	case err == nil:
 		s.writeJSON(w, http.StatusOK, map[string]string{"outcome": "answered"})

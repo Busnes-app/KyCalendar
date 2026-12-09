@@ -118,3 +118,73 @@ func TestUserNamesTheOrgOnlyWhenSet(t *testing.T) {
 		}
 	}
 }
+
+// KyPost's contract, section 3: the sealed payload goes to SealedPath under its message ID's
+// event ID with every bound field as the client set it; 2xx (sent or duplicate) is delivered,
+// 429 and 5xx retry, any other answer is a refusal (the payload is then deleted).
+func TestSendSealedIsSignedAndClassified(t *testing.T) {
+	var got map[string]any
+	status := http.StatusAccepted
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		h := syncauth.FromRequest(r)
+		if _, err := syncauth.Verify(secret, h, body, syncauth.Options{}); err != nil || h.EventType != EventSealed ||
+			h.EventID != "kycal-sealed-q0Zx9Lm2Hc7TbWkP4rVn8A" || r.URL.Path != SealedPath {
+			http.Error(w, "bad", http.StatusUnauthorized)
+			return
+		}
+		got = nil
+		_ = json.Unmarshal(body, &got)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"error":"x","code":"bad_recipient"}`))
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Secret: secret, HTTP: srv.Client()}
+	req := SealedRequest{User: User{Sub: "s", Issuer: "https://id", OrgID: "org-a"}, Cell: "us-east-1", SenderAccount: "usr_a",
+		From: "a@x.example", Recipient: "p@y.example", Method: "REQUEST", MessageID: "q0Zx9Lm2Hc7TbWkP4rVn8A", KeyVersion: 3,
+		Expires: 1797000000, Sealed: []byte{1, 2, 3}}
+	if err := c.SendSealed(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"sub": "s", "issuer": "https://id", "org_id": "org-a", "cell": "us-east-1", "sender_account": "usr_a",
+		"from": "a@x.example", "recipient": "p@y.example", "method": "REQUEST", "message_id": "q0Zx9Lm2Hc7TbWkP4rVn8A",
+		"key_version": float64(3), "expires": float64(1797000000), "sealed": "AQID"}
+	if len(got) != len(want) {
+		t.Fatalf("body %v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+	for st, wantErr := range map[int]func(error) bool{
+		http.StatusOK:                  func(err error) bool { return err == nil },
+		http.StatusTooManyRequests:     func(err error) bool { return errors.Is(err, ErrRetry) },
+		http.StatusServiceUnavailable:  func(err error) bool { return errors.Is(err, ErrRetry) },
+		http.StatusConflict:            func(err error) bool { var r Refused; return errors.As(err, &r) && r.Code == "bad_recipient" },
+		http.StatusGone:                func(err error) bool { var r Refused; return errors.As(err, &r) },
+		http.StatusUnprocessableEntity: func(err error) bool { var r Refused; return errors.As(err, &r) },
+	} {
+		status = st
+		if err := c.SendSealed(context.Background(), req); !wantErr(err) {
+			t.Errorf("status %d: %v", st, err)
+		}
+	}
+}
+
+// KyPost's contract §3: only 410 and refusals about the payload delete it; everything else,
+// including a code on neither list, is retried until its expiry.
+func TestSealedFinal(t *testing.T) {
+	for _, r := range []Refused{{Code: "bad_recipient", Status: 409}, {Code: "duplicate", Status: 409}, {Code: "x", Status: 410},
+		{Code: "external_send_blocked", Status: 403}, {Code: "send_safety", Status: 422}} {
+		if !SealedFinal(r) {
+			t.Errorf("%+v is retried", r)
+		}
+	}
+	for _, r := range []Refused{{Code: "send_paused", Status: 403}, {Code: "bad_signature", Status: 401}, {Code: "no_user", Status: 404},
+		{Code: "kycalendar_off", Status: 404}, {Code: "sealed_off", Status: 404}, {Code: "something_new", Status: 422}} {
+		if SealedFinal(r) {
+			t.Errorf("%+v deletes the payload", r)
+		}
+	}
+}

@@ -109,6 +109,16 @@ func DeleteObjectForTest(ctx context.Context, s *Server, u *store.User, c *store
 // the real guarded client refuses loopback). Scheduling and KyPost must be configured.
 func SetKyPostClientForTest(s *Server, c *kypost.Client) { s.sched.KyPost = c }
 
+// SetKyPostPeerForTest links KyPost at url through c (a test server's client), bypassing the
+// guarded dialer, and returns the restore func for the enrollment hand-off's retry waits.
+func SetKyPostPeerForTest(s *Server, url string, secret []byte, c *http.Client) func() {
+	s.kypost.HTTP = c
+	s.kypost.Set(&kypost.Peer{URL: url, Secret: secret, Source: kypost.SourceEnvironment})
+	old := enrolledRetries
+	enrolledRetries = []time.Duration{0, 10 * time.Millisecond}
+	return func() { enrolledRetries = old }
+}
+
 // SetKyPostTimingForTest shortens the KyIdentity lookup's waits and returns the restore func.
 func SetKyPostTimingForTest(firstWait, refresh, retry, minGap time.Duration) func() {
 	old := []time.Duration{kypostFirstWait, kypostRefresh, kypostRetry, kypostMinGap, kypostStartupWait}

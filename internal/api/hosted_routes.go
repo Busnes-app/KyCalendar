@@ -61,6 +61,7 @@ var hostedRouteAllowlist = map[string]bool{
 	"POST /api/itip/inbound":                                 true,
 	"POST /api/itip/respond":                                 true,
 	"POST /api/kypost/out-of-office":                         true,
+	"POST /api/kypost/inbox-key":                             true,
 	"POST /api/subscriptions":                                true,
 	"PATCH /api/subscriptions/{id}":                          true,
 	"POST /api/calendars/{id}/refresh":                       true,
@@ -169,6 +170,7 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("POST /api/itip/inbound", http.HandlerFunc(s.handleITIPInbound))
 	s.handleHosted("POST /api/itip/respond", http.HandlerFunc(s.handleITIPRespond))
 	s.handleHosted("POST /api/kypost/out-of-office", http.HandlerFunc(s.handleKyPostOutOfOffice))
+	s.handleHosted("POST /api/kypost/inbox-key", http.HandlerFunc(s.handleKyPostInboxKey))
 	s.handleHosted("POST /api/subscriptions", s.requireEveryday(s.handleCreateSubscription))
 	s.handleHosted("PATCH /api/subscriptions/{id}", s.requireEveryday(s.handlePatchSubscription))
 	s.handleHosted("POST /api/calendars/{id}/refresh", s.requireEveryday(s.handleRefreshSubscription))

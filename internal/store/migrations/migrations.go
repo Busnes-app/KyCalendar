@@ -636,7 +636,20 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// calendar-account shares (split custody, round 15 Neon M3), and soft-deleted group tombstones
 	// so former wraps and chains survive group deletion for EE6 handover.
 	{Version: 50, Name: "e2ee_v2_sharing", SQLite: e2eeV2Sharing("DATETIME"), Postgres: e2eeV2Sharing("TIMESTAMPTZ")},
+	// Client-side E2EE P5 scheduling (EE8, EE10, EE23): what a sealed outbox row is (envelope,
+	// reply or KyPost mail), its client message ID and KyPost key version; where a mailed
+	// invitation came from and which inbox key KyPost sealed it to.
+	{Version: 51, Name: "e2ee_v2_scheduling", SQLite: e2eeV2Scheduling, Postgres: e2eeV2Scheduling},
 }
+
+const e2eeV2Scheduling = `ALTER TABLE scheduling_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduling_outbox ADD COLUMN message_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduling_outbox ADD COLUMN cell TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduling_outbox ADD COLUMN key_version BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX scheduling_outbox_expiry ON scheduling_outbox(status, expires_at);
+ALTER TABLE scheduling_inbox ADD COLUMN mail_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduling_inbox ADD COLUMN inbox_key_version BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX scheduling_inbox_sender ON scheduling_inbox(sender_id);`
 
 const sponsoredCopyUsage = `CREATE INDEX idx_calendar_objects_sponsored_copy ON calendar_objects(invitation_sender)
 WHERE invitation_sender<>'' AND invitation_recipient<>'';`

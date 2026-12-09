@@ -321,6 +321,42 @@ func (c *calendarStore) GetObjectByUID(ctx context.Context, calendarID, uid stri
 	return c.getObject(ctx, `calendar_id = ? AND uid = ?`, calendarID, uid)
 }
 
+func (c *calendarStore) HeldSkeletons(ctx context.Context, calendarIDs, uids []string) ([]*CalendarObject, error) {
+	var out []*CalendarObject
+	in := func(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
+	for len(uids) > 0 && len(calendarIDs) > 0 {
+		chunk := uids[:min(len(uids), 500)]
+		uids = uids[len(chunk):]
+		args := make([]any, 0, len(calendarIDs)+len(chunk))
+		for _, id := range calendarIDs {
+			args = append(args, id)
+		}
+		for _, u := range chunk {
+			args = append(args, u)
+		}
+		rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT uid, data FROM calendar_objects WHERE component = 'VEVENT' AND calendar_id IN (`+
+			in(len(calendarIDs))+`) AND uid IN (`+in(len(chunk))+`)`), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var o CalendarObject
+			if err := rows.Scan(&o.UID, &o.Data); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, &o)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (c *calendarStore) ListObjects(ctx context.Context, calendarID string) ([]*CalendarObject, error) {
 	return c.queryObjects(ctx, `SELECT `+readCols+` FROM calendar_objects WHERE calendar_id = ? ORDER BY name`, calendarID)
 }

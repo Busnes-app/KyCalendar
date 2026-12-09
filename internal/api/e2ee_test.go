@@ -483,35 +483,39 @@ func TestE2EESyncLifecyclePlaintextSkeletonXMLAndF11Bound(t *testing.T) {
 
 	// Outbox refuses plaintext skeleton (even with a valid envelope_record) and missing envelope_record,
 	// and accepts valid sealed envelope.
+	const msgID = "bXNnLW91dC0yLXJhbmRvbQ"
+	skel2 := strings.Replace(e2eeV2Skel("out-2", "ORGANIZER:mailto:"+u.Email), "VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:REQUEST\r\n", 1)
+	sealedBody := []byte("sealed-envelope-body")
+	ctHash := sha256.Sum256(sealedBody)
 	env := contentkey.Envelope{
 		Org: string(acct.sess.org), SenderAccount: u.ID, SenderBundleHash: acct.bndHash,
-		RecipientAccount: u.ID, Method: "REQUEST", UID: "out-2", Sequence: 1, DTStamp: "20261206T100000Z",
-		Provenance: "client", SkeletonHash: contentkey.SkeletonHash([]byte(e2eeV2Skel("out-2"))), MessageID: "msg-out-2",
+		RecipientAccount: u.ID, InboxKeyVersion: 1, InboxKeyFingerprint: ctHash[:], Method: "REQUEST", UID: "out-2", Sequence: 1,
+		DTStamp: "20261206T100000Z", Provenance: "client", SkeletonHash: contentkey.SkeletonHash([]byte(skel2)), MessageID: msgID,
 	}
-	envRec, err := env.Record(nil)
+	envRec, err := env.Record(sealedBody)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = envRec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: acct.devID}, acct.devKey)
 	w = e2eeReq(t, srv, acct.sess, "POST", "/api/e2ee/v1/outbox", map[string]any{
-		"recipient": "mailto:bob@example.com", "method": "REQUEST",
+		"recipient": "mailto:e2eea@example.com", "method": "REQUEST", "uid": "out-1", "message_id": msgID,
 		"skeleton":        e2eeV2Skel("out-1", "SUMMARY:Plaintext leak"),
 		"envelope_record": envRec.Encode(),
-		"sealed":          []byte("ct"),
+		"sealed":          sealedBody,
 	}, nil)
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "plaintext_refused") {
 		t.Fatalf("outbox plaintext skeleton: got %d %s, want 422 plaintext_refused", w.Code, w.Body.String())
 	}
 	w = e2eeReq(t, srv, acct.sess, "POST", "/api/e2ee/v1/outbox", map[string]any{
-		"recipient": "mailto:bob@example.com", "method": "REQUEST",
+		"recipient": "mailto:e2eea@example.com", "method": "REQUEST", "uid": "out-noenv", "message_id": msgID,
 		"skeleton": e2eeV2Skel("out-noenv"),
 	}, nil)
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "plaintext_refused") {
 		t.Fatalf("outbox missing envelope_record: got %d %s, want 422 plaintext_refused", w.Code, w.Body.String())
 	}
 	w = e2eeReq(t, srv, acct.sess, "POST", "/api/e2ee/v1/outbox", map[string]any{
-		"recipient": "mailto:bob@example.com", "method": "REQUEST", "uid": "out-2", "message_id": "msg-out-2",
-		"skeleton": e2eeV2Skel("out-2"), "envelope_record": envRec.Encode(), "sealed": []byte("sealed-envelope-body"),
+		"recipient": "mailto:e2eea@example.com", "method": "REQUEST", "uid": "out-2", "message_id": msgID,
+		"skeleton": skel2, "envelope_record": envRec.Encode(), "sealed": sealedBody,
 	}, nil)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("valid sealed outbox: got %d %s, want 202", w.Code, w.Body.String())

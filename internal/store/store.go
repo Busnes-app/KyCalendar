@@ -119,6 +119,8 @@ type Store interface {
 	Org(id OrgID) OrgStore
 	// Tenancy is the install's recorded mode and, in multi-tenant mode, its staff org.
 	Tenancy(ctx context.Context) (Tenancy, error)
+	// OrgCell is org id's home region (its cell) from the mirror, "" when unknown (orgs.go).
+	OrgCell(ctx context.Context, id OrgID) (string, error)
 	// OrgQuotas reads org id's quotas from the mirror (org_quotas.go).
 	OrgQuotas(ctx context.Context, id OrgID) (OrgQuotas, error)
 	// Storage reporting owns its immutable snapshot and monotonic sequence in the shared DB.
@@ -376,6 +378,9 @@ type CalendarStore interface {
 	UpdateCalendar(ctx context.Context, id string, name, description, color *string) error
 	GetObject(ctx context.Context, calendarID, name string) (*CalendarObject, error)
 	GetObjectByUID(ctx context.Context, calendarID, uid string) (*CalendarObject, error)
+	// HeldSkeletons is the UID and data of each VEVENT object in calendarIDs whose UID is one of
+	// uids, whatever its time: free/busy's view of the meetings an account holds.
+	HeldSkeletons(ctx context.Context, calendarIDs, uids []string) ([]*CalendarObject, error)
 	ListObjects(ctx context.Context, calendarID string) ([]*CalendarObject, error)
 	// SponsoredCancellationCopies finds trusted sender-funded copies for an already validated
 	// pending internal CANCEL, independently of current grants.
@@ -398,6 +403,8 @@ type CalendarStore interface {
 	// FinishOutbox records one delivery attempt: status delivered, failed or pending (retry at
 	// next). A finished message's body is cleared.
 	FinishOutbox(ctx context.Context, id, status string, next time.Time, lastError string) error
+	// ExpireOutbox wipes pending payloads whose expiry has passed, whatever their org's state.
+	ExpireOutbox(ctx context.Context, now time.Time) (int64, error)
 	// PruneOutbox deletes finished messages created before before.
 	PruneOutbox(ctx context.Context, before time.Time) error
 	// MeetingGuests lists a meeting's guests by email.

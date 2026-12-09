@@ -487,3 +487,14 @@ func (o orgStore) bothInOrg(ctx context.Context, tx *sql.Tx, ta, a, tb, b string
 func (o orgStore) ReconcileSuiteGroup(ctx context.Context, scope SCIMScope, g SuiteGroup) (SuiteGroupChange, error) {
 	return o.s.groups.reconcileSuiteGroup(ctx, o.id, scope, g)
 }
+
+// OrgCell is org id's home region as KyIdentity last reported it: "" for the default or staff
+// org, or a KyIdentity without cells.
+func (s *SQLStore) OrgCell(ctx context.Context, id OrgID) (string, error) {
+	var cell sql.NullString
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT home_region FROM orgs WHERE id = ?`), id).Scan(&cell)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return cell.String, err
+}
