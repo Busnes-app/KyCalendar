@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"strings"
 
@@ -22,23 +24,25 @@ const roomProp = "X-KY-ROOM"
 // part with provenance meeting under a fresh worker key wrapped to the calendar's newest key
 // version, and the X-KY-ROOM marker on the skeleton. The event's own parts are kept as they are;
 // an older room-link part is replaced. "" removes the room-link part and the marker and adds
-// nothing.
-func (s *Server) writeSealedMeetingLink(ctx context.Context, owner *store.User, c *store.Calendar, o *store.CalendarObject, cal *ical.Calendar, url string) {
-	fail := func(what string, err error) {
+// nothing. A link it could not write is an error, so the sync stays due and tries again.
+func (s *Server) writeSealedMeetingLink(ctx context.Context, owner *store.User, c *store.Calendar, o *store.CalendarObject, cal *ical.Calendar, url string) error {
+	fail := func(what string, err error) error {
 		log.Printf("[KYMESSAGES] meeting %s: writing the link into its sealed event failed: %s: %v", o.Name, what, err)
+		if err == nil {
+			err = errors.New(what)
+		}
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	if master, _ := calendar.Master(cal); master == nil || roomOf(master) == url {
-		return
+		return nil
 	}
 	org, version, pub, err := s.store.Calendars().SubscriptionSealTarget(ctx, c.ID)
 	if err != nil || org != store.OrgOf(owner) || version == 0 || version > 1<<31 {
-		fail("seal target", err)
-		return
+		return fail("seal target", err)
 	}
 	parts, err := contentkey.DecodePartsV2(o.Sealed)
 	if err != nil {
-		fail("parts", err)
-		return
+		return fail("parts", err)
 	}
 	ops := []skeleton.Op{{Op: "conference", URL: url}}
 	label := skeleton.Label(ops)
@@ -55,32 +59,27 @@ func (s *Server) writeSealedMeetingLink(ctx context.Context, owner *store.User, 
 	if url != "" {
 		patch, err := skeleton.EncodePatchV2(ops)
 		if err != nil {
-			fail("patch", err)
-			return
+			return fail("patch", err)
 		}
 		wk, err := contentkey.NewWorkerKey()
 		if err != nil {
-			fail("worker key", err)
-			return
+			return fail("worker key", err)
 		}
 		wrap, err := wk.WrapForV2(string(org), c.ID, uint32(version), pub)
 		if err != nil {
-			fail("wrap", err)
-			return
+			return fail("wrap", err)
 		}
 		part, err := wk.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartPatch, Seq: seq + 1, Provenance: "meeting", Label: label},
 			c.ID, uint32(version), o.UID, patch)
 		if err != nil {
-			fail("seal", err)
-			return
+			return fail("seal", err)
 		}
 		kept = append(kept, part)
 		worker = &store.WorkerWrap{ID: wk.ID, Version: version, Wrapped: wrap}
 	}
 	sealed, err := contentkey.EncodePartsV2(kept)
 	if err != nil {
-		fail("encode", err)
-		return
+		return fail("encode", err)
 	}
 	for _, ev := range cal.Children {
 		if ev.Name == ical.CompEvent {
@@ -94,14 +93,14 @@ func (s *Server) writeSealedMeetingLink(ctx context.Context, owner *store.User, 
 	}
 	var raw bytes.Buffer
 	if err := ical.NewEncoder(&raw).Encode(cal); err != nil {
-		fail("skeleton", err)
-		return
+		return fail("skeleton", err)
 	}
 	no := *o
 	no.Data, no.Sealed, no.WriterID, no.Meeting, no.WorkerKey = raw.Bytes(), sealed, owner.ID, nil, worker
 	if _, err := s.store.E2EE().PutSealedObject(ctx, org, &no, o.ETag, false, nil, s.objectLimits()); err != nil {
-		fail("write", err)
+		return fail("write", err)
 	}
+	return nil
 }
 
 // roomOf is the X-KY-ROOM marker of a sealed event's component.

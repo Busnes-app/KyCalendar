@@ -98,6 +98,26 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 		map[string]string{"If-None-Match": "*"}); rec.Code != http.StatusCreated {
 		t.Fatalf("sealed PUT with a meeting: %d %s", rec.Code, rec.Body.String())
 	}
+	// A calendar awaiting rotation refuses the link's write: the meeting stays due and the next
+	// pass writes the link without asking KyMessages again.
+	exec := func(q string) {
+		t.Helper()
+		if _, err := w.raw().ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE calendars SET rotate_required = TRUE WHERE id = '` + calID + `'`)
+	w.srv.SyncMeetings(ctx)
+	if o := w.objects(calID)["meet-1.ics"]; strings.Contains(string(o.Data), "X-KY-ROOM") {
+		t.Fatal("a link was written into a calendar awaiting rotation")
+	}
+	var lastErr string
+	var due bool
+	if err := w.raw().QueryRowContext(ctx, `SELECT last_error, rev > done_rev FROM video_meetings`).Scan(&lastErr, &due); err != nil || lastErr != "link_unwritten" || !due {
+		t.Fatalf("a link the store refused: last_error %q, due %v, %v", lastErr, due, err)
+	}
+	exec(`UPDATE calendars SET rotate_required = FALSE WHERE id = '` + calID + `'`)
+	exec(`UPDATE video_meetings SET next_attempt_at = created_at`)
 	w.srv.SyncMeetings(ctx)
 
 	km.mu.Lock()
