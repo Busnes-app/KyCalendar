@@ -17,8 +17,8 @@ const (
 	maxStorageReportBytes int64 = 1 << 53
 	baseStorageDemand     int64 = 64 << 20
 	// Seconds. With the one-minute mirror poll, a healthy worker reconciles even an
-	// unmarked usage change within five minutes and starts renewals before expiry.
-	storageReconcileAge = 4 * 60
+	// unmarked usage change within eleven minutes and starts renewals before expiry.
+	storageReconcileAge = 10 * 60
 	storageRenewalLead  = 2 * 60
 )
 
