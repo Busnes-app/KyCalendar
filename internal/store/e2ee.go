@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -1758,6 +1759,9 @@ func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *Sch
 		}
 	} else if _, err := contentkey.DecodeRecord(item.EnvelopeRecord); err != nil {
 		return ErrInvalidParts
+	}
+	if item.InboxKeyVersion > math.MaxInt64 {
+		return ErrInvalidParts // the column is a signed 64-bit integer
 	}
 	if item.MessageID == "" || len(item.Skeleton)+len(item.EnvelopeRecord)+len(item.Sealed) > calendar.MaxObjectSize {
 		return ErrInvalidParts // nothing larger than an object it would be filed as

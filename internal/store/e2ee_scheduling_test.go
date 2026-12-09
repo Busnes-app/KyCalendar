@@ -35,6 +35,7 @@ func TestSchedulingInboxMailShapesAndCap(t *testing.T) {
 		"sealed mail, no sender":  {MessageID: "m3", Method: "REQUEST", Provenance: "mail", InboxKeyVersion: 1, Sealed: []byte("ct")},
 		"sealed mail, no version": {MessageID: "m4", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example", Sealed: []byte("ct")},
 		"REPLY with a sender":     {MessageID: "m5", Method: "REPLY", Provenance: "mail", MailFrom: "pat@x.example"},
+		"version past int64":      {MessageID: "m6", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example", InboxKeyVersion: 1 << 63, Sealed: []byte("ct")},
 		"no message ID":           {Method: "REPLY", Provenance: "mail", ID: "inb-none"},
 	} {
 		if err := put(it); !errors.Is(err, store.ErrInvalidParts) {
