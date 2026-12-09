@@ -1764,6 +1764,7 @@ func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *Sch
 	if keyVersion > math.MaxInt32 {
 		return ErrInvalidParts // a version is a small counter; the column is signed
 	}
+	dbKeyVersion := int64(keyVersion)
 	if item.MessageID == "" || len(item.Skeleton)+len(item.EnvelopeRecord)+len(item.Sealed) > calendar.MaxObjectSize {
 		return ErrInvalidParts // nothing larger than an object it would be filed as
 	}
@@ -1799,7 +1800,7 @@ FROM scheduling_inbox WHERE user_id = ?`), item.UserID).Scan(&n, &mail, &mailByt
 		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, message_id) DO NOTHING`),
 			item.ID, item.UserID, item.SenderID, item.Method, item.UID, item.RecurrenceID, item.MessageID,
-			item.Skeleton, item.EnvelopeRecord, item.Sealed, item.Provenance, item.CreatedAt, item.MailFrom, int64(keyVersion)); err != nil {
+			item.Skeleton, item.EnvelopeRecord, item.Sealed, item.Provenance, item.CreatedAt, item.MailFrom, dbKeyVersion); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
