@@ -166,13 +166,14 @@ func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) erro
 }
 
 // orgUsed counts what max_bytes bounds, as ownerUsage does for one owner: the org's stored
-// objects (org_usage), its pending outbox bodies, the reservations on its calendars and its
+// objects (org_usage), its pending outbox bodies, its senders' unfiled scheduling-inbox messages, the reservations on its calendars and its
 // senders' pending cancellation growth. A missing org_usage row is an error, never zero.
 func (c *calendarStore) orgUsed(ctx context.Context, tx *sql.Tx, org OrgID) (int64, error) {
 	var used int64
 	err := tx.QueryRowContext(ctx, c.q(`SELECT u.bytes
  + (SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0) + COALESCE(LENGTH(envelope_record), 0)), 0) FROM scheduling_outbox WHERE status = 'pending' AND org_id = u.org_id)
  + (SELECT COALESCE(SUM(r.bytes), 0) FROM cancellation_reservations r JOIN calendars c ON c.id = r.calendar_id WHERE c.org_id = u.org_id)
+ + (SELECT COALESCE(SUM(`+inboxBytes+`), 0) FROM scheduling_inbox i JOIN users s ON s.id = i.sender_id WHERE s.org_id = u.org_id)
  FROM org_usage u WHERE u.org_id = ?`), org).Scan(&used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("store: org %s has no usage row", org)

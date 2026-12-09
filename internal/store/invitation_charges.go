@@ -15,6 +15,14 @@ import (
 	"github.com/emersion/go-ical"
 )
 
+// inboxBytes is one scheduling_inbox row's bytes.
+const inboxBytes = `LENGTH(skeleton) + LENGTH(envelope_record) + COALESCE(LENGTH(sealed), 0)`
+
+// FoldResealAllowance is how much larger than the delivered inbox item a filed copy may be and
+// still be charged to its sender: a client re-seals the content under the calendar key and
+// drops METHOD from the skeleton, which changes its size a little, never by more than this.
+const FoldResealAllowance = 4096
+
 // ownerUsage counts objects where they are charged, including pending sender reservations.
 // Exclude one replaced object, or the whole subscription when excludeName is empty.
 func (c *calendarStore) ownerUsage(ctx context.Context, tx *sql.Tx, kind, id, excludeCalendar, excludeName string) (int, int64, error) {
@@ -32,6 +40,13 @@ func (c *calendarStore) ownerUsage(ctx context.Context, tx *sql.Tx, kind, id, ex
 		if err := tx.QueryRowContext(ctx, c.q(`SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0) + COALESCE(LENGTH(envelope_record), 0)), 0) FROM scheduling_outbox WHERE status = 'pending' AND sender_id = ?`), id).Scan(&pending); err != nil {
 			return 0, 0, err
 		}
+		// A delivered message waiting in a recipient's scheduling inbox stays the sender's (EE23):
+		// the recipient pays nothing for what they haven't filed or answered.
+		var inbox int64
+		if err := tx.QueryRowContext(ctx, c.q(`SELECT COALESCE(SUM(`+inboxBytes+`), 0) FROM scheduling_inbox WHERE sender_id = ?`), id).Scan(&inbox); err != nil {
+			return 0, 0, err
+		}
+		pending += inbox
 		reserved, err := c.reservedBytes(ctx, tx, id, excludeCalendar, excludeName)
 		if err != nil {
 			return 0, 0, err
@@ -52,8 +67,9 @@ func (c *calendarStore) invitationCharge(ctx context.Context, tx *sql.Tx, o *Cal
 	o.InvitationSender, o.InvitationAttendee, o.InvitationRecipient = "", "", ""
 	var previous []byte
 	var previousUID string
+	var previousSealed int64
 	if exists {
-		if err := tx.QueryRowContext(ctx, c.q(`SELECT invitation_sender, invitation_attendee, invitation_recipient, data, uid FROM calendar_objects WHERE calendar_id = ? AND name = ?`), o.CalendarID, o.Name).Scan(&o.InvitationSender, &o.InvitationAttendee, &o.InvitationRecipient, &previous, &previousUID); err != nil {
+		if err := tx.QueryRowContext(ctx, c.q(`SELECT invitation_sender, invitation_attendee, invitation_recipient, data, uid, COALESCE(LENGTH(sealed), 0) FROM calendar_objects WHERE calendar_id = ? AND name = ?`), o.CalendarID, o.Name).Scan(&o.InvitationSender, &o.InvitationAttendee, &o.InvitationRecipient, &previous, &previousUID, &previousSealed); err != nil {
 			return err
 		}
 	}
@@ -77,13 +93,19 @@ func (c *calendarStore) invitationCharge(ctx context.Context, tx *sql.Tx, o *Cal
 		if _, err := tx.ExecContext(ctx, c.q(`UPDATE scheduling_outbox SET status = 'delivered', attempts = attempts + 1, body = ?, last_error = '' WHERE id = ?`), []byte{}, o.DeliveryID); err != nil {
 			return err
 		}
+	} else if o.FoldInboxID != "" {
+		if err := c.foldInbox(ctx, tx, o, exists); err != nil {
+			return err
+		}
 	} else if !exists && o.DeliveryRecipient != "" {
 		// No queued delivery: the recipient's own answer (KyPost card) made this copy. It is theirs.
 		o.InvitationRecipient = o.DeliveryRecipient
 	}
 
 	// Delivery can establish sponsorship but can never prove an attendee's response.
-	if o.InvitationRecipient == "" || o.DeliveryID != "" || o.WriterID == "" {
+	// A fold that made a new copy has set its own sponsorship; one into an existing copy is an
+	// edit like any other, held to the same no-enlarging rule.
+	if o.InvitationRecipient == "" || o.DeliveryID != "" || (o.FoldInboxID != "" && !exists) || o.WriterID == "" {
 		return nil
 	}
 	before, err := ical.NewDecoder(bytes.NewReader(previous)).Decode()
@@ -114,7 +136,7 @@ func (c *calendarStore) invitationCharge(ctx context.Context, tx *sql.Tx, o *Cal
 	}
 	// A client may keep the delivered copy at the sender's cost, not enlarge or replace it.
 	// Such content belongs to its authenticated writer and must fit that writer's quota.
-	if len(o.Data) > len(previous) || identityChanged {
+	if int64(len(o.Data)+len(o.Sealed)) > int64(len(previous))+previousSealed || identityChanged {
 		o.InvitationSender = ""
 		o.InvitationRecipient = o.WriterID
 		o.InvitationAttendee = ""
@@ -194,4 +216,40 @@ func deliveryBindings(cal *ical.Calendar) map[deliveryEventID][]string {
 
 func sameDeliveryBindings(before, next *ical.Calendar) bool {
 	return maps.EqualFunc(deliveryBindings(before), deliveryBindings(next), func(a, b []string) bool { return slices.Equal(a, b) })
+}
+
+// foldInbox files the writer's own scheduling-inbox item into the write (E2EE P5). Only the
+// account the item was delivered to files it, only into a calendar it owns, and only into an
+// object with the item's UID. A new copy of a REQUEST stays the sender's charge, as a delivered
+// copy does, until the recipient answers; the item is deleted in the same transaction.
+func (c *calendarStore) foldInbox(ctx context.Context, tx *sql.Tx, o *CalendarObject, exists bool) error {
+	var user, sender, method, uid string
+	var delivered int64
+	err := tx.QueryRowContext(ctx, c.q(`SELECT user_id, sender_id, method, uid, `+inboxBytes+` FROM scheduling_inbox WHERE id = ?`), o.FoldInboxID).Scan(&user, &sender, &method, &uid, &delivered)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPreconditionFailed
+	}
+	if err != nil {
+		return err
+	}
+	var ownerKind, ownerID, email string
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT c.owner_kind, c.owner_id, u.email FROM calendars c JOIN users u ON u.id = ? WHERE c.id = ?`), user, o.CalendarID).Scan(&ownerKind, &ownerID, &email); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPreconditionFailed
+		}
+		return err
+	}
+	if o.WriterID == "" || user != o.WriterID || ownerKind != "user" || ownerID != user || uid != o.UID {
+		return ErrPreconditionFailed
+	}
+	// The sender pays for the copy only up to what they delivered (plus re-sealing overhead):
+	// a recipient can't file a larger object at the sender's cost.
+	if !exists && o.InvitationRecipient == "" && method == itip.MethodRequest && sender != "" && sender != user &&
+		int64(len(o.Data)+len(o.Sealed)) <= delivered+FoldResealAllowance {
+		if a, ok := itip.ParseAddress("mailto:" + email); ok {
+			o.InvitationSender, o.InvitationAttendee, o.InvitationRecipient = sender, string(a), user
+		}
+	}
+	_, err = tx.ExecContext(ctx, c.q(`DELETE FROM scheduling_inbox WHERE id = ?`), o.FoldInboxID)
+	return err
 }

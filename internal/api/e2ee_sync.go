@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -442,6 +444,9 @@ type e2eePutObjectRequest struct {
 	Skeleton           string `json:"skeleton"`
 	Sealed             []byte `json:"sealed"`
 	ExpectPartsVersion *int64 `json:"expect_parts_version,omitempty"`
+	// FoldInboxID files this scheduling-inbox item with the write (E2EE P5): the client folded
+	// it (clientitip.FoldTarget) and re-sealed it under the calendar key.
+	FoldInboxID string `json:"fold_inbox_id,omitempty"`
 }
 
 func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
@@ -502,6 +507,8 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	obj.Sealed = req.Sealed
+	obj.WriterID = user.ID
+	obj.FoldInboxID = strings.TrimSpace(req.FoldInboxID)
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
 	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match")) == "*"
 	created, err := s.store.E2EE().PutSealedObject(r.Context(), org, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())
@@ -629,13 +636,119 @@ type e2eeOutboxRequest struct {
 	Method         string `json:"method"`
 	UID            string `json:"uid"`
 	RecurrenceID   string `json:"recurrence_id,omitempty"`
-	MessageID      string `json:"message_id,omitempty"`
+	MessageID      string `json:"message_id"`
 	DedupeKey      string `json:"dedupe_key,omitempty"`
-	Skeleton       string `json:"skeleton"`
+	Skeleton       string `json:"skeleton,omitempty"`
 	EnvelopeRecord []byte `json:"envelope_record,omitempty"`
 	Sealed         []byte `json:"sealed,omitempty"`
+	// KyPost is set for external mail sealed to KyPost's pinned sending key (EE10): the cell and
+	// key version the client sealed to and the expiry it bound.
+	KyPost *e2eeKyPostFields `json:"kypost,omitempty"`
 }
 
+type e2eeKyPostFields struct {
+	Cell       string `json:"cell"`
+	KeyVersion uint64 `json:"key_version"`
+	Expires    int64  `json:"expires"`
+}
+
+// skeletonUID is the one UID every component of a skeleton carries, or "" for none or several.
+func skeletonUID(cal *ical.Calendar) string {
+	uid := ""
+	for _, c := range cal.Children {
+		if c.Name != ical.CompEvent && c.Name != ical.CompToDo {
+			continue
+		}
+		p := c.Props.Get(ical.PropUID)
+		if p == nil || (uid != "" && p.Value != uid) {
+			return ""
+		}
+		uid = p.Value
+	}
+	return uid
+}
+
+func outboxRefused(code, msg string) error { return &e2eeOutboxError{code: code, msg: msg} }
+
+type e2eeOutboxError struct{ code, msg string }
+
+func (e *e2eeOutboxError) Error() string { return e.msg }
+
+// checkOutboxRecord checks that a client's signed record is the message it says it is (E2EE P5):
+// this org's, from the caller, to the recipient's account (or, skeleton-only, to the address of
+// an account that has no inbox key yet), for the request's method, UID, RECURRENCE-ID and
+// message ID, over this skeleton and this ciphertext. The server checks bindings, not
+// signatures: the recipient's client verifies those.
+func (s *Server) checkOutboxRecord(ctx context.Context, org store.OrgID, caller *store.User, req *e2eeOutboxRequest, skel []byte) (string, *store.User, error) {
+	rec, err := contentkey.DecodeRecord(req.EnvelopeRecord)
+	if err != nil || rec.Scope != string(org) {
+		return "", nil, outboxRefused("bad_record", "The record is not this organization's signed record")
+	}
+	to, ok := itip.ParseAddress(req.Recipient)
+	if !ok {
+		return "", nil, outboxRefused("bad_recipient", "The recipient is not a calendar address")
+	}
+	recipient, err := s.store.Users().CalendarUser(ctx, org, to.Email())
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", nil, err // a failed lookup is retried, never read as "no such account"
+	}
+	if err != nil || recipient.Role == "admin" || store.OrgOf(recipient) != org {
+		return "", nil, outboxRefused("unknown_recipient", "The recipient is not an account in this organization")
+	}
+	cal, err := ical.NewDecoder(bytes.NewReader(skel)).Decode()
+	if err != nil {
+		return "", nil, outboxRefused("invalid_skeleton", "Invalid iCalendar skeleton")
+	}
+	method := ""
+	if p := cal.Props.Get(ical.PropMethod); p != nil {
+		method = strings.ToUpper(p.Value)
+	}
+	if method != req.Method || skeletonUID(cal) != req.UID {
+		return "", nil, outboxRefused("bad_record", "The skeleton is not the message the request names")
+	}
+	sealedHash := []byte(nil)
+	if len(req.Sealed) > 0 {
+		h := sha256.Sum256(req.Sealed)
+		sealedHash = h[:]
+	}
+	field := func(n string) string { return string(rec.Field(n)) }
+	switch rec.Type {
+	case contentkey.TypeEnvelope:
+		if req.Method == itip.MethodReply || field("sender account") != caller.ID || field("method") != req.Method ||
+			field("UID") != req.UID || field("RECURRENCE-ID") != req.RecurrenceID || field("message ID") != req.MessageID ||
+			field("provenance") != "client" || !bytes.Equal(rec.Field("skeleton hash"), contentkey.SkeletonHash(skel)) ||
+			!bytes.Equal(rec.Field("ciphertext hash"), sealedHash) {
+			return "", nil, outboxRefused("bad_record", "The envelope does not bind this message")
+		}
+		// A copy is bound to its organizer (EE8): an organizer's message names the caller.
+		if org, ok := itip.Organizer(cal); !ok || !strings.EqualFold(org.Email(), caller.Email) {
+			return "", nil, outboxRefused("bad_record", "The caller is not the message's ORGANIZER")
+		}
+		switch field("recipient account") {
+		case recipient.ID:
+		case string(to):
+			if len(req.Sealed) != 0 { // only a skeleton-only envelope names an address
+				return "", nil, outboxRefused("bad_record", "The envelope does not bind this recipient")
+			}
+		default:
+			return "", nil, outboxRefused("bad_record", "The envelope does not bind this recipient")
+		}
+		return store.OutboxEnvelope, recipient, nil
+	case contentkey.TypeReply:
+		if req.Method != itip.MethodReply || field("attendee account") != caller.ID || field("organizer account") != recipient.ID ||
+			field("UID") != req.UID || field("RECURRENCE-ID") != req.RecurrenceID || !bytes.Equal(rec.Field("comment hash"), sealedHash) {
+			return "", nil, outboxRefused("bad_record", "The reply does not bind this message")
+		}
+		return store.OutboxReply, recipient, nil
+	}
+	return "", nil, outboxRefused("bad_record", "Only envelopes and replies go through the outbox")
+}
+
+// handleE2EESubmitOutbox queues one client-sealed scheduling message (E2EE P5, EE8, EE10, EE23):
+// an envelope or reply to an account in the org, delivered to its scheduling inbox, or external
+// mail sealed to KyPost's pinned sending key, handed to KyPost. The client's random message ID
+// is the dedupe key; nothing readable beyond the skeleton is stored, and a payload is gone at
+// delivery or at its expiry, at most 24 hours.
 func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
 	if user.Role == "admin" {
@@ -649,41 +762,52 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 	}
 	req.Recipient = strings.TrimSpace(req.Recipient)
 	req.Method = strings.ToUpper(strings.TrimSpace(req.Method))
-	if req.Recipient == "" || req.Method == "" || req.Skeleton == "" {
-		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "recipient, method and skeleton are required", "code": "bad_body"})
+	if req.Recipient == "" || req.Method == "" {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "recipient and method are required", "code": "bad_body"})
 		return
 	}
-	skelBytes := []byte(req.Skeleton)
-	if err := skeleton.ValidateV2(skelBytes); err != nil {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Skeleton failed EE3 allowlist validation", "code": "plaintext_refused"})
+	if !contentkey.ValidKyPostMessageID(req.MessageID) || (req.DedupeKey != "" && req.DedupeKey != req.MessageID) {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message_id must be the client's random ID: 22 to 64 base64url characters, and the dedupe key", "code": "bad_message_id"})
 		return
 	}
-	if len(req.EnvelopeRecord) == 0 {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Signed envelope_record is required", "code": "plaintext_refused"})
-		return
-	}
-	id := "out_" + uuid.NewString()
-	dedupe := strings.TrimSpace(req.DedupeKey)
-	if dedupe == "" {
-		dedupe = id
-	}
-	msgID := strings.TrimSpace(req.MessageID)
-	if msgID == "" {
-		msgID = id
-	}
-	exp := time.Now().UTC().Add(store.E2EEOutboxTTL)
+	now := time.Now().UTC()
+	exp := now.Add(store.E2EEOutboxTTL)
 	msg := &store.OutboxMessage{
-		ID:             id,
-		DedupeKey:      dedupe,
-		SenderID:       user.ID,
-		Recipient:      req.Recipient,
-		Method:         req.Method,
-		Body:           skelBytes,
-		EnvelopeRecord: req.EnvelopeRecord,
-		Sealed:         req.Sealed,
-		SkeletonOnly:   len(req.Sealed) == 0,
-		ExpiresAt:      &exp,
-		NextAttempt:    time.Now().UTC(),
+		ID:          "out_" + uuid.NewString(),
+		DedupeKey:   user.ID + "/" + req.MessageID, // a sender's IDs never collide with another's
+		SenderID:    user.ID,
+		Recipient:   req.Recipient,
+		Method:      req.Method,
+		MessageID:   req.MessageID,
+		Sealed:      req.Sealed,
+		NextAttempt: now,
+		ExpiresAt:   &exp,
+	}
+	if req.KyPost != nil {
+		if !s.checkKyPostSubmit(w, r.Context(), org, &req, msg, now) {
+			return
+		}
+	} else {
+		if req.Skeleton == "" || len(req.EnvelopeRecord) == 0 {
+			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "A skeleton and its signed record are required", "code": "plaintext_refused"})
+			return
+		}
+		skelBytes := []byte(req.Skeleton)
+		if err := skeleton.ValidateV2(skelBytes); err != nil {
+			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Skeleton failed EE3 allowlist validation", "code": "plaintext_refused"})
+			return
+		}
+		kind, _, err := s.checkOutboxRecord(r.Context(), org, user, &req, skelBytes)
+		if err != nil {
+			var oe *e2eeOutboxError
+			if errors.As(err, &oe) {
+				s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": oe.msg, "code": oe.code})
+				return
+			}
+			s.writeE2EEStoreError(w, err)
+			return
+		}
+		msg.Kind, msg.Body, msg.EnvelopeRecord, msg.SkeletonOnly = kind, skelBytes, req.EnvelopeRecord, len(req.Sealed) == 0
 	}
 	if err := s.store.E2EE().SubmitSealedOutbox(r.Context(), org, msg, s.objectLimits()); err != nil {
 		s.writeE2EEStoreError(w, err)
@@ -691,9 +815,51 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 	}
 	s.writeJSON(w, http.StatusAccepted, map[string]any{
 		"id":         msg.ID,
-		"message_id": msgID,
-		"expires_at": exp,
+		"message_id": req.MessageID,
+		"expires_at": *msg.ExpiresAt,
 	})
+}
+
+// checkKyPostSubmit checks external mail sealed to KyPost (EE10): sealed bytes and nothing
+// readable, a pinned key version, an expiry at most 24 hours (and KyPost's 5 minutes) ahead,
+// one of KyPost's methods, and a recipient outside this org. The server never re-seals; KyPost
+// refuses the payload if any field the client bound changes.
+func (s *Server) checkKyPostSubmit(w http.ResponseWriter, ctx context.Context, org store.OrgID, req *e2eeOutboxRequest, msg *store.OutboxMessage, now time.Time) bool {
+	k := req.KyPost
+	bad := func(code, text string) bool {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": text, "code": code})
+		return false
+	}
+	if len(req.Sealed) == 0 || req.Skeleton != "" || len(req.EnvelopeRecord) != 0 {
+		return bad("plaintext_refused", "External mail is sealed to KyPost and carries nothing readable")
+	}
+	if k.Cell == "" || k.KeyVersion == 0 || k.KeyVersion > 1<<53 {
+		return bad("bad_kypost", "A KyPost cell and key version are required")
+	}
+	expires := time.Unix(k.Expires, 0).UTC()
+	if !expires.After(now) || expires.After(now.Add(store.E2EEOutboxTTL+store.KyPostExpirySlack)) {
+		return bad("bad_kypost", "The expiry must be in the next 24 hours")
+	}
+	switch req.Method {
+	case itip.MethodRequest, itip.MethodCancel, itip.MethodReply:
+	default:
+		return bad("bad_kypost", "KyPost sends REQUEST, CANCEL and REPLY")
+	}
+	to, ok := itip.ParseAddress(req.Recipient)
+	if !ok {
+		return bad("bad_recipient", "The recipient is not a calendar address")
+	}
+	// An org address is never external mail, whatever a client says (EE23): only a lookup that
+	// finds no account lets the message out, and a failed one refuses it for a retry.
+	if _, err := s.store.Users().CalendarUser(ctx, org, to.Email()); err == nil {
+		return bad("internal_recipient", "The recipient is in this organization: send an envelope")
+	} else if !errors.Is(err, store.ErrNotFound) {
+		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The recipient could not be checked; try again", "code": "unavailable"})
+		return false
+	}
+	msg.Kind, msg.Recipient, msg.Cell, msg.KeyVersion, msg.ExpiresAt = store.OutboxKyPost, string(to), k.Cell, k.KeyVersion, &expires
+	msg.Body = []byte{} // nothing readable
+	return true
 }
 
 // isGroupMember checks whether userID is currently a member of groupID in org.

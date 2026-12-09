@@ -27,6 +27,9 @@ type Scheduler struct {
 	Limits store.OwnerLimits // applied to deliveries into a recipient's calendar
 	Now    func() time.Time
 	KyPost KyPostSender // nil: nothing reaches people outside the instance (no_transport)
+	// Hosted is multi-tenant E2EE: the server writes skeleton-only objects and answers, never
+	// summaries or comments (EE8).
+	Hosted bool
 	// GuestLink is recipient email's own guest link for sender's meeting uid (suite contract
 	// L), "" when none; wait holds the invitation while KyMessages has not answered yet. nil:
 	// no guest links.
@@ -262,6 +265,9 @@ func (s *Scheduler) deliver(ctx context.Context, m *store.OutboxMessage) error {
 	}
 	if err != nil {
 		return err
+	}
+	if m.Kind != "" {
+		return s.deliverSealed(ctx, m, sender)
 	}
 	from, ok, err := Address(ctx, s.Store, sender)
 	if err != nil {

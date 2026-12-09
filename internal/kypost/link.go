@@ -46,6 +46,16 @@ func (l *Link) Send(ctx context.Context, id string, req SendRequest) error {
 	return l.do(func(c *Client) error { return c.Send(ctx, id, req) })
 }
 
+// SendSealed is Client.SendSealed to the linked KyPost, with Send's rotation handling.
+func (l *Link) SendSealed(ctx context.Context, req SealedRequest) error {
+	return l.do(func(c *Client) error { return c.SendSealed(ctx, req) })
+}
+
+// SendEnrolled is Client.SendEnrolled to the linked KyPost, with Send's rotation handling.
+func (l *Link) SendEnrolled(ctx context.Context, id string, req EnrolledRequest) error {
+	return l.do(func(c *Client) error { return c.SendEnrolled(ctx, id, req) })
+}
+
 // SendTaskState is Client.SendTaskState to the linked KyPost, with Send's rotation handling.
 func (l *Link) SendTaskState(ctx context.Context, id string, req TaskStateRequest) error {
 	return l.do(func(c *Client) error { return c.SendTaskState(ctx, id, req) })

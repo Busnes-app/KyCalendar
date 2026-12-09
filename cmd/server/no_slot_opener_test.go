@@ -36,6 +36,10 @@ var forbiddenContentKeySymbols = []string{
 	"OpenEnvelope",
 	"OpenComment",
 	"OpenPins",
+	// KyPost mail (E2EE P5): only clients seal it, and only clients open a mailed invitation.
+	"SealKyPostMail",
+	"SealKyPostInbound",
+	"OpenKyPostInbound",
 	"openAES",
 	"openWith",
 	// Removed legacy KCP1 openers and part-list codecs (must never return).
@@ -109,6 +113,7 @@ func TestServerPackagesCallNoSlotOpener(t *testing.T) {
 		"OpenGroupKeyV2", "OpenCalendarKeyDirectV2", "OpenCalendarKeyViaGroupV2",
 		"OpenWebSession", "CompleteDeviceAdd", "OpenV2", "OpenWorkerKeyV2",
 		"OpenEnvelope", "OpenComment", "OpenPins",
+		"SealKyPostMail", "SealKyPostInbound", "OpenKyPostInbound",
 		"OpenSlot", "OpenAccount", "PassphraseKEK", "OpenCalendarSeed",
 		"OpenPreviousAccount", "EncodeParts", "DecodeParts",
 		"DecodeBase", "MergeV2", "FoldV2",

@@ -32,7 +32,21 @@ type OutboxMessage struct {
 	EnvelopeRecord []byte
 	SkeletonOnly   bool
 	ExpiresAt      *time.Time
+	// Kind is a client-sealed row's kind (OutboxEnvelope, OutboxReply, OutboxKyPost); "" for a
+	// server-planned plaintext row. MessageID is the client's random message ID (EE8), Cell and
+	// KeyVersion the KyPost sending key a KyPost row is sealed to (EE10).
+	Kind       string
+	MessageID  string
+	Cell       string
+	KeyVersion uint64
 }
+
+// Kinds of client-sealed outbox rows (E2EE P5).
+const (
+	OutboxEnvelope = "envelope" // an envelope (sealed, or skeleton-only) to an internal account
+	OutboxReply    = "reply"    // a signed REPLY to an internal organizer, with its COMMENT sidecar
+	OutboxKyPost   = "kypost"   // iMIP sealed to KyPost's pinned sending key for an outside address
+)
 
 // pendingOutboxBytes is a scalar subquery: the bytes of every pending message. Every instance-cap
 // check adds it, so queued bodies and stored objects share MaxTotalBytes.
@@ -131,9 +145,10 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 
 	for _, m := range fresh {
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO scheduling_outbox
- (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,status,attempts,next_attempt_at,last_error,created_at,org_id)
- VALUES (?,?,?,?,?,?,?,?,?,'pending',0,?,'',?,`+userOrg+`) ON CONFLICT (dedupe_key) DO NOTHING`),
-			m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt), now, now, m.SenderID); err != nil {
+ (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,org_id)
+ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',0,?,'',?,`+userOrg+`) ON CONFLICT (dedupe_key) DO NOTHING`),
+			m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt),
+			m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), now, now, m.SenderID); err != nil {
 			return err
 		}
 	}
@@ -165,7 +180,7 @@ func validateHostedOutbox(m *OutboxMessage) error {
 
 func (c *calendarStore) DueOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error) {
 	utcNow := now.UTC()
-	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, status, attempts, next_attempt_at, last_error, created_at
+	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, kind, message_id, cell, key_version, status, attempts, next_attempt_at, last_error, created_at
 FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (expires_at IS NULL OR expires_at > ?) AND `+c.store.orgServes("scheduling_outbox.org_id")+` ORDER BY created_at, id LIMIT ?`), utcNow, utcNow, limit)
 	if err != nil {
 		return nil, err
@@ -175,10 +190,12 @@ FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (ex
 	for rows.Next() {
 		var m OutboxMessage
 		var exp sql.NullTime
-		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Sealed, &m.EnvelopeRecord, &exp, &m.Status,
-			&m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt); err != nil {
+		var kv int64
+		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Sealed, &m.EnvelopeRecord, &exp,
+			&m.Kind, &m.MessageID, &m.Cell, &kv, &m.Status, &m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt); err != nil {
 			return nil, err
 		}
+		m.KeyVersion = uint64(kv)
 		if exp.Valid {
 			t := exp.Time
 			m.ExpiresAt = &t
@@ -204,10 +221,21 @@ WHERE id = ? AND status = 'pending'`), status, next.UTC(), lastError, status, []
 	return nil
 }
 
+// ExpireOutbox wipes every pending payload whose expiry has passed (EE10: 24 hours at most),
+// whatever its org's state: a suspended org's or a paused delivery's payload goes too. It keeps
+// the row's dedupe key and outcome ("expired") and returns how many it wiped.
+func (c *calendarStore) ExpireOutbox(ctx context.Context, now time.Time) (int64, error) {
+	res, err := c.store.db.ExecContext(ctx, c.q(`UPDATE scheduling_outbox SET status = 'expired', body = ?, sealed = NULL, envelope_record = NULL
+WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`), []byte{}, now.UTC())
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func (c *calendarStore) PruneOutbox(ctx context.Context, before time.Time) error {
-	// EE10: a pending payload past its 24-hour expiry is wiped even while delivery is paused.
-	if _, err := c.store.db.ExecContext(ctx, c.q(`UPDATE scheduling_outbox SET status = 'expired', body = ?, sealed = NULL, envelope_record = NULL
-WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`), []byte{}, time.Now().UTC()); err != nil {
+	if _, err := c.ExpireOutbox(ctx, time.Now()); err != nil {
 		return err
 	}
 	_, err := c.store.db.ExecContext(ctx, c.q(`DELETE FROM scheduling_outbox WHERE status <> 'pending' AND created_at < ?`), before.UTC())

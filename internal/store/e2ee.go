@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -128,7 +129,27 @@ type SchedulingInboxItem struct {
 	Sealed         []byte // nil for skeleton-only envelopes
 	Provenance     string
 	CreatedAt      time.Time
+	// MailFrom and InboxKeyVersion are a mailed invitation's (provenance "mail", no envelope
+	// record): its DKIM-aligned sender and the inbox key version KyPost sealed it to.
+	MailFrom        string
+	InboxKeyVersion uint64
 }
+
+// KyPostExpirySlack is how far past E2EEOutboxTTL a KyPost payload's bound expiry may be: KyPost's
+// contract allows a client clock 5 minutes ahead.
+const KyPostExpirySlack = 5 * time.Minute
+
+// MaxSchedulingInbox bounds one account's scheduling inbox: a full inbox refuses new messages
+// (they fail visibly at the sender) rather than grow without bound.
+const MaxSchedulingInbox = 2000
+
+// MaxInboxMail and MaxInboxMailBytes bound the part of an inbox that mail (rows with no sending
+// account: sealed mail from KyPost, skeleton-only answers) may use, so outside senders can't
+// fill the room colleagues' envelopes need. Mail rows count toward no account's quota.
+const (
+	MaxInboxMail      = 1000
+	MaxInboxMailBytes = 64 << 20
+)
 
 // E2EEPinsUpdate is an atomic pins-chain append piggybacked on a device chain append (EE13) or
 // identity reset (EE18).
@@ -219,6 +240,9 @@ type E2EEStore interface {
 
 	ListSchedulingInbox(ctx context.Context, org OrgID, userID string, limit int) ([]SchedulingInboxItem, error)
 	PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error
+	// InboxUIDs and InboxSkeletons are what free/busy reads of an account's scheduling inbox.
+	InboxUIDs(ctx context.Context, userID string) ([]string, error)
+	InboxSkeletons(ctx context.Context, userID string, mailUIDs []string, maxSkeleton int) ([]SchedulingInboxItem, error)
 	DeleteSchedulingInbox(ctx context.Context, org OrgID, userID, id string) error
 	SubmitSealedOutbox(ctx context.Context, org OrgID, msg *OutboxMessage, lim OwnerLimits) error
 
@@ -1640,7 +1664,11 @@ func (e *e2eeStore) ListSchedulingInbox(ctx context.Context, org OrgID, userID s
 		return nil, err
 	}
 	limit = clampLimit(limit)
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at
+	return e.listInbox(ctx, userID, limit)
+}
+
+func (e *e2eeStore) listInbox(ctx context.Context, userID string, limit int) ([]SchedulingInboxItem, error) {
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version
 FROM scheduling_inbox WHERE user_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`), userID, limit)
 	if err != nil {
 		return nil, err
@@ -1649,8 +1677,63 @@ FROM scheduling_inbox WHERE user_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`
 	var out []SchedulingInboxItem
 	for rows.Next() {
 		var it SchedulingInboxItem
+		var iv int64
 		if err := rows.Scan(&it.ID, &it.UserID, &it.SenderID, &it.Method, &it.UID, &it.RecurrenceID, &it.MessageID,
-			&it.Skeleton, &it.EnvelopeRecord, &it.Sealed, &it.Provenance, &it.CreatedAt); err != nil {
+			&it.Skeleton, &it.EnvelopeRecord, &it.Sealed, &it.Provenance, &it.CreatedAt, &it.MailFrom, &iv); err != nil {
+			return nil, err
+		}
+		it.InboxKeyVersion = uint64(iv)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// InboxUIDs is the UIDs of userID's inbox REQUESTs and CANCELs (at most MaxSchedulingInbox), for
+// free/busy to find which of them the account holds before it reads any skeleton.
+func (e *e2eeStore) InboxUIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT DISTINCT uid FROM scheduling_inbox
+WHERE user_id = ? AND method IN ('REQUEST', 'CANCEL') LIMIT ?`), userID, MaxSchedulingInbox)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
+}
+
+// InboxSkeletons is what free/busy reads of userID's scheduling inbox, oldest first, at most
+// MaxSchedulingInbox: REQUEST and CANCEL items with a skeleton of at most maxSkeleton bytes, and
+// never a record or ciphertext. A colleague's item is read whatever its UID; mail only for one of
+// mailUIDs (meetings the account holds), so an outside sender can't make free/busy read what it sends.
+func (e *e2eeStore) InboxSkeletons(ctx context.Context, userID string, mailUIDs []string, maxSkeleton int) ([]SchedulingInboxItem, error) {
+	mail := "1 = 0"
+	args := []any{userID, maxSkeleton}
+	if len(mailUIDs) > 0 {
+		mail = "uid IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(mailUIDs)), ", ") + ")"
+		for _, u := range mailUIDs {
+			args = append(args, u)
+		}
+	}
+	args = append(args, MaxSchedulingInbox)
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, provenance, created_at, mail_from
+FROM scheduling_inbox WHERE user_id = ? AND method IN ('REQUEST', 'CANCEL') AND LENGTH(skeleton) <= ? AND (sender_id <> '' OR `+mail+`)
+ORDER BY created_at ASC, id ASC LIMIT ?`), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SchedulingInboxItem
+	for rows.Next() {
+		var it SchedulingInboxItem
+		if err := rows.Scan(&it.ID, &it.UserID, &it.SenderID, &it.Method, &it.UID, &it.RecurrenceID, &it.MessageID,
+			&it.Skeleton, &it.Provenance, &it.CreatedAt, &it.MailFrom); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -1658,23 +1741,78 @@ FROM scheduling_inbox WHERE user_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`
 	return out, rows.Err()
 }
 
+// PutSchedulingInbox files one message in an account's scheduling inbox. A client message carries
+// its envelope or reply record; a mailed invitation (provenance "mail") carries none, but names
+// its sender and the inbox key version it is sealed to. A repeated message ID is a no-op; a full
+// inbox is ErrQuotaExceeded.
 func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error {
 	if err := skeleton.ValidateV2(item.Skeleton); err != nil {
 		return ErrInvalidSkeleton
 	}
-	if _, err := contentkey.DecodeRecord(item.EnvelopeRecord); err != nil {
+	if item.Provenance == "mail" && len(item.EnvelopeRecord) == 0 {
+		// Mail carries no record: a mailed invitation KyPost sealed at its edge, or a
+		// skeleton-only answer from mail or out-of-office (a REPLY with nothing sealed).
+		sealedMail := item.MailFrom != "" && item.InboxKeyVersion != 0 && len(item.Sealed) > 0
+		answer := item.Method == "REPLY" && item.MailFrom == "" && item.InboxKeyVersion == 0 && len(item.Sealed) == 0
+		if !sealedMail && !answer {
+			return ErrInvalidParts
+		}
+	} else if _, err := contentkey.DecodeRecord(item.EnvelopeRecord); err != nil {
 		return ErrInvalidParts
 	}
-	if err := e.checkUserOrg(ctx, e.store.db, org, item.UserID); err != nil {
-		return err
+	keyVersion := item.InboxKeyVersion
+	if keyVersion > math.MaxInt32 {
+		return ErrInvalidParts // a version is a small counter; the column is signed
+	}
+	dbKeyVersion := int64(keyVersion)
+	if item.MessageID == "" || len(item.Skeleton)+len(item.EnvelopeRecord)+len(item.Sealed) > calendar.MaxObjectSize {
+		return ErrInvalidParts // nothing larger than an object it would be filed as
+	}
+	if item.EnvelopeRecord == nil {
+		item.EnvelopeRecord = []byte{}
 	}
 	if item.CreatedAt.IsZero() {
 		item.CreatedAt = time.Now().UTC()
 	}
-	_, err := e.store.db.ExecContext(ctx, e.q(`INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, message_id) DO NOTHING`),
-		item.ID, item.UserID, item.SenderID, item.Method, item.UID, item.RecurrenceID, item.MessageID,
-		item.Skeleton, item.EnvelopeRecord, item.Sealed, item.Provenance, item.CreatedAt)
+	_, err := retryDeadlock(func() (struct{}, error) {
+		tx, err := e.store.beginTx(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err := e.checkUserOrg(ctx, tx, org, item.UserID); err != nil {
+			return struct{}{}, err
+		}
+		if err := e.store.calendars.lockOwner(ctx, tx, "user", item.UserID); err != nil {
+			return struct{}{}, err
+		}
+		var dup int
+		switch err := tx.QueryRowContext(ctx, e.q(`SELECT 1 FROM scheduling_inbox WHERE user_id = ? AND message_id = ?`),
+			item.UserID, item.MessageID).Scan(&dup); {
+		case err == nil:
+			return struct{}{}, nil // a redelivery of a filed message is a no-op, even into a full inbox
+		case !errors.Is(err, sql.ErrNoRows):
+			return struct{}{}, err
+		}
+		var n, mail, mailBytes int64
+		if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(*),
+ COALESCE(SUM(CASE WHEN sender_id = '' THEN 1 ELSE 0 END), 0),
+ COALESCE(SUM(CASE WHEN sender_id = '' THEN `+inboxBytes+` ELSE 0 END), 0)
+FROM scheduling_inbox WHERE user_id = ?`), item.UserID).Scan(&n, &mail, &mailBytes); err != nil {
+			return struct{}{}, err
+		}
+		size := int64(len(item.Skeleton) + len(item.EnvelopeRecord) + len(item.Sealed))
+		if n >= MaxSchedulingInbox || (item.SenderID == "" && (mail >= MaxInboxMail || mailBytes+size > MaxInboxMailBytes)) {
+			return struct{}{}, ErrQuotaExceeded
+		}
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, message_id) DO NOTHING`),
+			item.ID, item.UserID, item.SenderID, item.Method, item.UID, item.RecurrenceID, item.MessageID,
+			item.Skeleton, item.EnvelopeRecord, item.Sealed, item.Provenance, item.CreatedAt, item.MailFrom, dbKeyVersion); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
 	return err
 }
 
@@ -1709,7 +1847,13 @@ func (e *e2eeStore) SubmitSealedOutbox(ctx context.Context, org OrgID, msg *Outb
 	}
 	now := time.Now().UTC()
 	maxExp := now.Add(E2EEOutboxTTL)
-	if msg.ExpiresAt == nil || msg.ExpiresAt.After(maxExp) {
+	if msg.Kind == OutboxKyPost {
+		// The client bound this expiry into KyPost's AAD: keep it exactly, or refuse it.
+		if msg.ExpiresAt == nil || !msg.ExpiresAt.After(now) || msg.ExpiresAt.After(maxExp.Add(KyPostExpirySlack)) ||
+			len(msg.Sealed) == 0 || len(msg.Body) != 0 || len(msg.EnvelopeRecord) != 0 || msg.KeyVersion == 0 || msg.Cell == "" {
+			return ErrInvalidParts
+		}
+	} else if msg.ExpiresAt == nil || msg.ExpiresAt.After(maxExp) {
 		msg.ExpiresAt = &maxExp
 	}
 	tx, err := e.store.beginTx(ctx)

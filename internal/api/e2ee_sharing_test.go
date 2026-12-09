@@ -101,6 +101,13 @@ func (e *p4Env) enroll(id, email, role string) *p4Client {
 	if err := e.st.Users().CreateUser(ctx, u); err != nil {
 		e.t.Fatalf("CreateUser(%s): %v", id, err)
 	}
+	return e.enrollUser(u)
+}
+
+// enrollUser enrolls an existing account's first verified device through the API.
+func (e *p4Env) enrollUser(u *store.User) *p4Client {
+	e.t.Helper()
+	id, email, role := u.ID, u.Email, u.Role
 	sess := makeE2EESession(e.t, e.st, e.cfg, u)
 	in := contentkey.VerifiedEnrollIn{
 		Org:            string(e.org),

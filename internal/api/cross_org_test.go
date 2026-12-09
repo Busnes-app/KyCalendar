@@ -79,7 +79,7 @@ func init() {
 		// Resolved by KyIdentity as the caller, which answers only from the caller's org (T D5).
 		"kyidentity": {"POST /api/presence", "GET /api/suite/people", "POST /api/suite/chat"},
 		// Signed by a suite peer; the body's org_id is checked in tenancy PR 3 (D10).
-		"peer": {"POST /api/itip/inbound", "POST /api/itip/respond", "POST /api/kypost/out-of-office", "POST /api/tasks/flag",
+		"peer": {"POST /api/itip/inbound", "POST /api/itip/respond", "POST /api/kypost/out-of-office", "POST /api/kypost/inbox-key", "POST /api/tasks/flag",
 			"POST /api/sso/kysignon/backchannel-logout", "/api/sso/kysignon/sync", "POST /api/installer/directory"},
 		// Public: a 128-bit slug or a confirm token decides the host, never a session (pre-org lookups).
 		"public": {"GET /api/book/{slug}", "POST /api/book/{slug}/hold", "POST /api/book/confirm/view", "POST /api/book/confirm",

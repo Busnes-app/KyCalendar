@@ -1,0 +1,111 @@
+package scheduling
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/kypost"
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+// SealedSender hands KyPost a payload a client sealed to its sending key (EE10): a
+// *kypost.Client or *kypost.Link. A KyPostSender that isn't one can't send sealed mail.
+type SealedSender interface {
+	SendSealed(ctx context.Context, req kypost.SealedRequest) error
+}
+
+// deliverSealed delivers a client-sealed row (E2EE P5). The server reads its skeleton and record
+// fields, never its content:
+//   - an envelope or reply goes to the recipient account's scheduling inbox in the sender's org,
+//     where free/busy reads its skeleton and the account's client files it (EE8, EE23);
+//   - KyPost mail goes to KyPost's sealed route exactly as the client sealed it (EE10).
+//
+// Nothing here falls back to plaintext or to another recipient.
+func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, sender *store.User) error {
+	to, ok := itip.ParseAddress(m.Recipient)
+	if !ok {
+		return errPermanent{"bad_recipient"}
+	}
+	if m.Kind == store.OutboxKyPost {
+		return s.sendSealed(ctx, m, sender, to)
+	}
+	rec, err := contentkey.DecodeRecord(m.EnvelopeRecord)
+	if err != nil {
+		return errPermanent{"bad_record"}
+	}
+	org := store.OrgOf(sender)
+	recipient, err := s.Store.Users().CalendarUser(ctx, org, to.Email())
+	if errors.Is(err, store.ErrNotFound) {
+		return errPermanent{"unknown_recipient"} // an envelope never becomes mail
+	}
+	if err != nil {
+		return err
+	}
+	if store.OrgOf(recipient) != org || recipient.Role == "admin" {
+		return errPermanent{"unknown_recipient"}
+	}
+	item := &store.SchedulingInboxItem{
+		ID: "inb_" + uuid.NewString(), UserID: recipient.ID, SenderID: sender.ID, Method: m.Method,
+		UID: string(rec.Field("UID")), RecurrenceID: string(rec.Field("RECURRENCE-ID")), MessageID: m.MessageID,
+		Skeleton: m.Body, EnvelopeRecord: m.EnvelopeRecord, Sealed: m.Sealed, Provenance: "client",
+	}
+	err = s.Store.E2EE().PutSchedulingInbox(ctx, org, item)
+	if errors.Is(err, store.ErrQuotaExceeded) {
+		return fmt.Errorf("inbox_full: %w", err) // retried until the payload's expiry
+	}
+	if errors.Is(err, store.ErrInvalidSkeleton) || errors.Is(err, store.ErrInvalidParts) {
+		return errPermanent{"bad_record"}
+	}
+	if err == nil && m.Kind == store.OutboxEnvelope && len(rec.Field("completes")) == 0 {
+		s.autoTentativeSealed(ctx, recipient, item)
+	}
+	return err
+}
+
+// sendSealed hands KyPost the sealed payload with the fields the client bound: the sender's own
+// account and address, the row's recipient, method, message ID, key version and expiry. KyPost
+// answers 2xx (sent or duplicate: delivered), a refusal about the payload itself or 410 (the
+// payload is deleted, kypost.SealedFinal), or anything else (retried until the expiry).
+func (s *Scheduler) sendSealed(ctx context.Context, m *store.OutboxMessage, sender *store.User, to itip.Address) error {
+	ks, ok := s.KyPost.(SealedSender)
+	if s.KyPost == nil || !ok {
+		return errNoTransport
+	}
+	if m.ExpiresAt == nil || !s.now().Before(*m.ExpiresAt) {
+		return errPermanent{"expired"}
+	}
+	who, ok := KyPostUser(sender)
+	if !ok {
+		return errPermanent{"no_kypost_account"}
+	}
+	var err error
+	if who.OrgID, err = store.PeerOrg(ctx, s.Store, sender); err != nil {
+		return err
+	}
+	from, ok, err := Address(ctx, s.Store, sender)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errPermanent{"sender_no_address"}
+	}
+	err = ks.SendSealed(ctx, kypost.SealedRequest{User: who, Cell: m.Cell, SenderAccount: sender.ID, From: from.Email(),
+		Recipient: to.Email(), Method: m.Method, MessageID: m.MessageID, KeyVersion: m.KeyVersion, Expires: m.ExpiresAt.Unix(),
+		Sealed: m.Sealed})
+	var refused kypost.Refused
+	if errors.Is(err, kypost.ErrNotConnected) {
+		return errNoTransport
+	}
+	if errors.As(err, &refused) {
+		if !kypost.SealedFinal(refused) {
+			return err // send_paused, a sync lag or an unknown code: retried until the expiry
+		}
+		return errPermanent{"kypost_" + refused.Code}
+	}
+	return err
+}

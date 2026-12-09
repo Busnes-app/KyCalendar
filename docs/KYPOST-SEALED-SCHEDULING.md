@@ -46,10 +46,27 @@ EE10, EE15, EE23). Formats: `docs/CONTENT-ENCRYPTION-FORMAT.md`.
 | Contract part | KyCalendar | Built in |
 |---|---|---|
 | §2 sealed payload: plaintext, `info`, AAD with `expires`, message ID | `contentkey.SealKyPostMail`, `KyPostMail.AAD`, `ValidKyPostMessageID`; `clientitip.PlanEdit` picks the cell's newest valid pinned key, sets `expires` 24 h ahead, and sends nothing when no key is valid | P5a |
-| §3 `POST /api/calendar/itip/sealed`; delete on the listed answers and at `expires`; never re-seal | the scheduling outbox and `internal/kypost` | P5b |
-| §4a `POST /api/kypost/inbox-key` | server route answering from the account's accepted bundle | P5b |
-| §4b sealed inbound to `/api/itip/inbound` | the server stores `skeleton` and `sealed`; the client opens it with `clientitip.OpenMail` / `ReceiveMail` (`contentkey.OpenKyPostInbound`), splits it itself, and shows it as mail | client P5a, server P5b |
-| §4d `POST /api/calendar/enrolled` | sent when an account's first inbox key is accepted | P5b |
+| §3 `POST /api/calendar/itip/sealed`; delete on the listed answers and at `expires`; never re-seal | `POST /api/e2ee/v1/outbox` with `kypost{cell, key_version, expires}` stores the sealed bytes only (`internal_recipient` for an org address, and `503 unavailable` when the recipient lookup fails, so a store error never lets an org address out as mail); `scheduling.deliverSealed` sends them with `kypost.Client.SendSealed` under event ID `kycal-sealed-<message ID>`; 2xx, 410 and the refusals about the payload itself (`duplicate`, `bad_body`, `bad_from`, `sending_off`, `bad_seal`, `bad_ics`, `bad_recipient`, `no_invitation`, `external_send_blocked`, `too_many_recipients`, `suppressed`, `send_safety`: `kypost.SealedFinal`) delete, and everything else retries until `expires` (429, 5xx, network errors, `401 bad_signature`, `404 kycalendar_off`/`sealed_off`/`no_user`, `403 send_paused` and any code on neither list); the `outbox-expiry` job wipes a pending payload at its `expires`, paused org or not | P5b |
+| §4a `POST /api/kypost/inbox-key` | `handleKyPostInboxKey` answers from the account's accepted bundle head; `404 no_user` for an unknown account, and `404 e2ee_off` when hosted E2EE is off, the only answer that lets KyPost forward in plaintext | P5b |
+| §4b sealed inbound to `/api/itip/inbound` | `handleSealedInbound` stores `skeleton` and `sealed` in the account's scheduling inbox (409 `stale_key` for another inbox key version, 409 `inbox_full` when the inbox's mail share is full, 422 `bad_itip` for a REQUEST or CANCEL whose one ORGANIZER isn't `from`, or a REPLY that doesn't answer the account's own meeting: only an organizer speaks for their meeting, as for plaintext mail); the client opens it with `clientitip.OpenMail` / `ReceiveMail` (`contentkey.OpenKyPostInbound`), splits it itself, and shows it as mail | client P5a, server P5b |
+| §4d `POST /api/calendar/enrolled` | `notifyEnrolled` sends it, retrying, when an account's first bundle is accepted | P5b |
+
+**Where delivered messages wait.** Envelopes, replies and sealed mail go to the recipient's
+**scheduling inbox**, not into a calendar: a calendar object has nowhere to keep the envelope's
+signed record, which the recipient's client needs to verify it. Free/busy reads the inbox
+(`scheduling.PersonalBusy`), so times count with no device online. The client files an item by
+writing the object with `fold_inbox_id`; the server checks that the item is the writer's own and
+the calendar is the writer's, keeps the sender charged for a new invitation's copy (only up to
+the bytes the sender delivered, plus `store.FoldResealAllowance`), and deletes the item in the
+same transaction. Free/busy binds a copy to its organizer: an inbox message supersedes a stored
+copy only when its one ORGANIZER is the copy's, and a client envelope must name its sender as
+ORGANIZER. Mailed REQUESTs count only for a meeting the account already holds from that
+organizer: a new mailed invitation adds no busy time until the client files it, as plaintext
+mail stays pending, so an outside sender can't mark anyone busy. Free/busy doesn't even read mail
+for a meeting the account doesn't hold, reads no skeleton over 64 KiB, and decodes the inbox
+inside its 2-second budget. Mail rows (no sending account) may use at most `store.MaxInboxMail` rows and
+`store.MaxInboxMailBytes` of an inbox, no item is larger than an object (1 MiB), and a
+colleague's envelope that meets a full inbox is retried until its expiry, never dropped.
 
 ## 3. The day-one experience (owner, 9 Dec 2026)
 

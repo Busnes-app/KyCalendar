@@ -53,6 +53,16 @@ func (s *Scheduler) ApplyOutOfOffice(ctx context.Context, u *store.User, o *stor
 		return err
 	}
 	cal := outOfOfficeEvent(uid, o, s.now())
+	if s.Hosted {
+		outOfOfficeSkeleton(cal)
+		if obj != nil {
+			return s.writeSkeleton(ctx, c, obj.Name, cal, obj.ETag, false, u.ID)
+		}
+		if c, err = s.inviteCalendar(ctx, u); err != nil {
+			return err
+		}
+		return s.writeSkeleton(ctx, c, uid+".ics", cal, "", true, u.ID)
+	}
 	raw, err := encodeCal(cal)
 	if err != nil {
 		return err

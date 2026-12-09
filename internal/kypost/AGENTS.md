@@ -11,6 +11,11 @@ kypost-server's `docs/` once written.
   secret (`internal/api/kypost_link.go`). The event type names route and direction:
   - `kycalendar.itip.send`: KyCalendar to KyPost, `POST /api/calendar/itip/send`;
   - `kypost.itip.inbound`, `kypost.itip.respond`, `kypost.ooo.set`: KyPost to KyCalendar.
+  - E2EE P5 (KyPost's `docs/calendar-sealed-send.md`): `kycalendar.itip.sealed`
+    (`SendSealed`, `POST /api/calendar/itip/sealed`, event ID `kycal-sealed-<message ID>`),
+    `kycalendar.account.enrolled` (`SendEnrolled`, `POST /api/calendar/enrolled`) and
+    `kypost.calendar.inbox_key` (KyPost to KyCalendar, `POST /api/kypost/inbox-key`). A sealed
+    `InboundRequest` carries `skeleton`, `sealed` and `inbox_key_version`, never `ics`.
 
   A request is never accepted under another type, so one cannot be reflected back at its sender.
 - **The event ID** is stable across retries of one message (the outbox dedupe key). A verified
@@ -46,4 +51,4 @@ kypost-server's `docs/` once written.
     covers From.
 
 ## Verification
-- `go test -race ./internal/kypost/ ./internal/api/ -run 'TestSend|TestVerify|TestLinkSend|TestKyPost|TestSchedulingModes'`
+- `go test -race ./internal/kypost/ ./internal/api/ -run 'TestSend|TestVerify|TestLinkSend|TestKyPost|TestSchedulingModes|TestE2EEKyPost|TestE2EEEnrollment'`

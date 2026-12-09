@@ -388,6 +388,13 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 	jobs := []worker.Job{
 		{Name: "prune", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) { prune(ctx, st) }},
 		{Name: "subscriptions", Every: time.Minute, Run: refreshSubscriptions},
+		// EE10: a sealed outbox payload is gone at its expiry (24 hours at most), even while its
+		// org is suspended or its delivery paused; one UPDATE a minute.
+		{Name: "outbox-expiry", Every: time.Minute, Run: func(ctx context.Context) {
+			if _, err := st.Calendars().ExpireOutbox(ctx, time.Now()); err != nil {
+				log.Printf("expired scheduling outbox payloads not wiped: %v", err)
+			}
+		}},
 		{Name: "deliveries", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeOutbox), Poll: srv.DeliverScheduled},
 		{Name: "meetings", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeMeetings), Poll: func(ctx context.Context) bool {
 			meetings := srv.SyncMeetings(ctx)
