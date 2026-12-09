@@ -190,13 +190,15 @@ func TestAcceptReplicaConfig(t *testing.T) {
 		t.Fatalf("no admin.replica_config_accepted row naming the field: %+v", recs)
 	}
 	// A replica still running (holding the election) refuses the rewrite.
-	held, release := make(chan struct{}), make(chan struct{})
+	held, release, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(stopped)
 		_, _ = st.Coordination().WithLock(ctx, worker.Lock, func(context.Context) error { close(held); <-release; return nil })
 	}()
 	<-held
 	err := acceptReplicaConfig(ctx, b, st, &out)
 	close(release)
+	<-stopped // the replica has stopped: its lock is free once WithLock returns
 	if err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("accept beside a running replica: %v", err)
 	}

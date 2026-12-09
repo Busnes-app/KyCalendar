@@ -196,6 +196,7 @@ func (c *coordinationStore) WithLock(ctx context.Context, name string, work func
 		cancel(nil)
 		<-probeDone
 		if late == nil {
+			unlock(conn)
 			discard(conn)
 			return
 		}
@@ -281,6 +282,15 @@ func probe(owned context.Context, conn *sql.Conn, cancel context.CancelCauseFunc
 		}
 		return late
 	}
+}
+
+// unlock frees conn's session advisory locks on the server before conn closes, so a lock is
+// free when WithLock returns; closing alone frees it only once the backend sees the
+// disconnect. A failed unlock still ends with the session's close.
+func unlock(conn *sql.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), lockProbeTimeout)
+	defer cancel()
+	_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock_all()`)
 }
 
 // discard closes conn's physical connection instead of pooling it: closing the session
