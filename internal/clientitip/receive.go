@@ -311,3 +311,80 @@ func (e *Env) ReceiveReply(in ReplyIn, cp Copy) (*ReplyResult, error) {
 	out.Outcome = out.State.Instance(sf.rid).ApplyReply(addr, skeleton.Pair{Sequence: sf.seq, DTStamp: t}, out.Signer != "")
 	return out, nil
 }
+
+// MailIn is an invitation that came from outside by mail and that KyPost sealed at its edge to
+// this account's inbox key (KyPost's docs/calendar-sealed-send.md, section 4b): the readable
+// skeleton KyPost cut, and the whole object as mailed, sealed.
+type MailIn struct {
+	Fields   contentkey.KyPostInbound
+	Method   string
+	Skeleton []byte // as the server stored it
+	Sealed   []byte
+}
+
+// MailOpened is a mailed invitation as this client read it.
+type MailOpened struct {
+	Skeleton []byte // the client's own split of the opened object
+	Content  []byte // its KYB2 base
+	// ServerDiffers: the stored skeleton isn't the client's split. The client's split is shown;
+	// the stored one is the server's, not the sender's.
+	ServerDiffers bool
+}
+
+// OpenMail opens a sealed mailed invitation with this account's inbox key and splits it itself.
+// Everything in it came from outside: it is untrusted mail whatever it claims (EE8).
+func (e *Env) OpenMail(in MailIn) (*MailOpened, error) {
+	f := in.Fields
+	if f.Account != e.Account || f.Org != e.Org || f.Cell != e.Cell {
+		return nil, ErrNotYours
+	}
+	kp := e.inboxKey(f.InboxKeyVersion)
+	if kp == nil {
+		return nil, ErrNotYours
+	}
+	obj, err := contentkey.OpenKyPostInbound(kp, f, in.Sealed)
+	if err != nil {
+		return nil, ErrEnvelope
+	}
+	sk, base, err := skeleton.SplitV2(obj, "mail")
+	if err != nil {
+		return nil, ErrEnvelope
+	}
+	content, err := skeleton.EncodeBase(base, 0)
+	if err != nil {
+		return nil, ErrEnvelope
+	}
+	return &MailOpened{Skeleton: sk, Content: content, ServerDiffers: !bytes.Equal(sk, in.Skeleton)}, nil
+}
+
+// ReceiveMail orders a mailed REQUEST or CANCEL on the copy. It is never signed: it never
+// changes what a signed message set, and it is shown as mail.
+func (e *Env) ReceiveMail(in MailIn, cp Copy) (*Received, *MailOpened, error) {
+	op, err := e.OpenMail(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	sf, err := readSkeleton(op.Skeleton)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sf.method != in.Method || (sf.method != "REQUEST" && sf.method != "CANCEL") {
+		return nil, nil, ErrEnvelope
+	}
+	t, err := time.Parse(dtstampLayout, sf.stamp)
+	if err != nil {
+		return nil, nil, ErrEnvelope
+	}
+	if err := skeleton.Authorize(cp.Base, skeleton.Incoming{Method: sf.method, Skeleton: op.Skeleton}, e.accountOf); err != nil &&
+		!errors.Is(err, skeleton.ErrNotOrganizer) {
+		return nil, nil, err
+	}
+	out := &Received{Source: "mail", State: slices.Clone(cp.State)}
+	inst := out.State.Instance(sf.rid)
+	out.Outcome = inst.ApplyMessage(skeleton.Message{Pair: skeleton.Pair{Sequence: sf.seq, DTStamp: t},
+		MessageID: in.Fields.EventID, Method: sf.method, SkeletonHash: contentkey.SkeletonHash(op.Skeleton)}, false)
+	if out.Outcome != skeleton.Ignore {
+		out.Content = op.Content
+	}
+	return out, op, nil
+}

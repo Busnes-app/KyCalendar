@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
@@ -94,22 +95,49 @@ const infoV2KyPostMail = "kycalendar/e2ee/v2/kypost-mail"
 // sends it only for this sender, to this recipient, once per message ID.
 type KyPostMail struct {
 	Cell, Org, SenderAccount string
-	Sender, Recipient        string // addr-specs, lower case
+	Sender, Recipient        string // addr-specs, lower case, no mailto:
 	Method, MessageID        string
 	KeyVersion               uint64
+	Expires                  uint64 // Unix seconds, at most KyPostMailTTL after sealing
 }
 
-// AAD is bind(cell, org_id, sender account, sender, recipient, method, message ID, key version).
+// KyPostMailTTL is how long KyCalendar keeps a sealed payload and KyPost accepts it (KyPost's
+// docs/calendar-sealed-send.md, section 3): after Expires both sides delete it.
+const KyPostMailTTL = 24 * time.Hour
+
+// AAD is bind(cell, org_id, sender account, from, recipient, method, message ID, key version,
+// expires), as KyPost's contract fixes it.
 func (m KyPostMail) AAD() []byte {
 	return bindB(s2b(m.Cell), s2b(m.Org), s2b(m.SenderAccount), s2b(m.Sender), s2b(m.Recipient), s2b(m.Method),
-		s2b(m.MessageID), encInt(m.KeyVersion))
+		s2b(m.MessageID), encInt(m.KeyVersion), encInt(m.Expires))
 }
 
-// SealKyPostMail seals an iMIP message to a pinned sending key, setting m's key version. The
-// caller takes key from KyPostPins.SendingKeys, never from a server.
+// ValidKyPostMessageID reports whether id is a contract message ID: 22 to 64 characters of
+// base64url without padding (16 or more random bytes).
+func ValidKyPostMessageID(id string) bool {
+	if len(id) < 22 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func kypostAddr(a string) bool {
+	return a != "" && a == strings.ToLower(a) && !strings.HasPrefix(a, "mailto:") && strings.Count(a, "@") == 1
+}
+
+// SealKyPostMail seals one recipient's iCalendar object to a pinned sending key, setting m's key
+// version. The caller takes key from KyPostPins.SendingKeys, never from a server, and sets
+// Expires no more than KyPostMailTTL ahead.
 func SealKyPostMail(m KyPostMail, key KyPostKey, imip []byte) (KyPostMail, []byte, error) {
-	if m.Cell == "" || m.Org == "" || m.SenderAccount == "" || m.Sender == "" || m.Recipient == "" ||
-		m.Method == "" || m.MessageID == "" || key.Version == 0 {
+	if m.Cell == "" || m.Org == "" || m.SenderAccount == "" || !kypostAddr(m.Sender) || !kypostAddr(m.Recipient) ||
+		(m.Method != "REQUEST" && m.Method != "CANCEL" && m.Method != "REPLY") || !ValidKyPostMessageID(m.MessageID) ||
+		m.Expires == 0 || key.Version == 0 {
 		return m, nil, ErrTrust
 	}
 	pub, err := parsePublicKey(key.PublicKey)
@@ -119,4 +147,38 @@ func SealKyPostMail(m KyPostMail, key KyPostKey, imip []byte) (KyPostMail, []byt
 	m.KeyVersion = key.Version
 	ct, err := xwing.Seal(pub, s2b(infoV2KyPostMail), m.AAD(), imip)
 	return m, ct, err
+}
+
+// infoV2KyPostInbound labels an invitation KyPost received by mail and sealed at its edge to the
+// recipient's calendar inbox key (KyPost's contract, section 4b).
+const infoV2KyPostInbound = "kycalendar/e2ee/v2/kypost-inbound"
+
+// KyPostInbound is the fields KyPost binds to a sealed inbound invitation.
+type KyPostInbound struct {
+	Cell, Org, Account string
+	From, EventID      string
+	InboxKeyVersion    uint64
+}
+
+// AAD is bind(cell, org_id, account, from, event ID, inbox key version).
+func (in KyPostInbound) AAD() []byte {
+	return bindB(s2b(in.Cell), s2b(in.Org), s2b(in.Account), s2b(in.From), s2b(in.EventID), encInt(in.InboxKeyVersion))
+}
+
+// SealKyPostInbound is KyPost's side of section 4b, here for tests and vectors.
+func SealKyPostInbound(inboxPublic []byte, in KyPostInbound, object []byte) ([]byte, error) {
+	pub, err := parsePublicKey(inboxPublic)
+	if err != nil {
+		return nil, err
+	}
+	return xwing.Seal(pub, s2b(infoV2KyPostInbound), in.AAD(), object)
+}
+
+// OpenKyPostInbound opens a sealed inbound invitation with the account's inbox key. The object
+// came from outside by mail: it is untrusted (EE8), whatever it says.
+func OpenKyPostInbound(inbox *KeyPair, in KyPostInbound, sealed []byte) ([]byte, error) {
+	if inbox == nil {
+		return nil, ErrTrust
+	}
+	return xwing.Open(inbox.priv, s2b(infoV2KyPostInbound), in.AAD(), sealed)
 }

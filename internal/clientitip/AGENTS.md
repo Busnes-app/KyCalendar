@@ -5,12 +5,13 @@ The client's half of scheduling under client-side E2EE (E2EE spec EE8, EE10, EE2
 classify recipients, plan and seal the messages an edit produces, complete or re-send
 skeleton-only messages, and check, order and file the envelopes and replies that arrive. Design:
 `docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md`; formats:
-`docs/CONTENT-ENCRYPTION-FORMAT.md`; the KyPost handoff: `docs/KYPOST-SEALED-SCHEDULING.md`.
+`docs/CONTENT-ENCRYPTION-FORMAT.md`; the KyPost contract is KyPost's `docs/calendar-sealed-send.md`,
+KyCalendar's side `docs/KYPOST-SEALED-SCHEDULING.md`.
 
 ## Ownership
 Owns `Env` (what the client verified), `Classify`/`DroppedDomains` (EE23, EE22), `PlanEdit`
-(EE8, EE10), `Complete`/`Resend` (EE8, EE23), `Receive`/`ReceiveReply` (EE8) and `FoldTarget`
-(EE8). Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering state are
+(EE8, EE10), `Complete`/`Resend` (EE8, EE23), `Receive`/`ReceiveReply`/`OpenMail`/`ReceiveMail` (EE8,
+EE23) and `FoldTarget` (EE8). Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering state are
 `internal/skeleton`'s; the pure iTIP rules are `internal/itip.Outgoing`'s. No I/O, no store, no HTTP.
 
 ## Local Contracts
@@ -26,6 +27,10 @@ Owns `Env` (what the client verified), `Classify`/`DroppedDomains` (EE23, EE22),
 - KyPost mail is sealed only to `contentkey.KyPostPins` from the release (`Env.KyPost`, nil for
   `ReleaseKyPostPins()`), never to a key a server returned. No valid pinned key: nothing is sent.
 - Message IDs (also the outbox dedupe keys) are 128 random bits, never derived from content.
+  KyPost mail binds an `expires` at most 24 hours ahead.
+- Mail KyPost sealed at its edge opens only for this account's cell, org, account and inbox key
+  version; the client splits it itself (`ServerDiffers` when the stored skeleton isn't its split)
+  and it is always unsigned mail.
 - Only the sending verified device completes a skeleton-only message, from its own `Pending`
   record, while the copy's merged object and pair are unchanged and the message is still the
   latest awaiting one. Everything else goes through `Resend`, which needs the user's `Approval`

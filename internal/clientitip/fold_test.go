@@ -169,7 +169,8 @@ func TestExternalMailSealedToPinnedKey(t *testing.T) {
 	}
 	noMarker(t, m)
 	want := contentkey.KyPostMail{Cell: tCell, Org: tOrg, SenderAccount: "alice", Sender: "alice@acme.example",
-		Recipient: "pat@partner.example", Method: "REQUEST", MessageID: m.MessageID, KeyVersion: kp.nextV}
+		Recipient: "pat@partner.example", Method: "REQUEST", MessageID: m.MessageID, KeyVersion: kp.nextV,
+		Expires: uint64(tNow.Add(contentkey.KyPostMailTTL).Unix())}
 	if *m.KyPost != want {
 		t.Fatalf("mail AAD fields %+v", *m.KyPost)
 	}

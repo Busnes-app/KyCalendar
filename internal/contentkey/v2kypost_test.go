@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,18 +70,21 @@ func TestV2KyPostPinFile(t *testing.T) {
 	}
 }
 
-// EE10: external mail sealed to KyPost binds the cell, org, sender, recipient, method, message ID
-// and key version; changing any of them fails to open.
+// EE10: external mail sealed to KyPost binds the cell, org, sender, recipient, method, message ID,
+// key version and expiry (KyPost's docs/calendar-sealed-send.md, section 2); changing any of
+// them fails to open, and a payload outside the contract's shape is never sealed.
 func TestV2KyPostMailAAD(t *testing.T) {
 	kp, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x61}, 32))
+	const id = "q0Zx9Lm2Hc7TbWkP4rVn8A"
 	m := KyPostMail{Cell: tCell, Org: tOrg, SenderAccount: "alice", Sender: "alice@acme.example", Recipient: "pat@partner.example",
-		Method: "REQUEST", MessageID: "msg-1"}
+		Method: "REQUEST", MessageID: id, Expires: 1797000000}
 	key := KyPostKey{Version: 7, PublicKey: kp.PublicKey(), NotAfter: 1}
 	got, ct, err := SealKyPostMail(m, key, []byte("BEGIN:VCALENDAR"))
 	if err != nil || got.KeyVersion != 7 {
 		t.Fatalf("seal: %v", err)
 	}
-	if !bytes.Equal(got.AAD(), bindB(s(tCell), s(tOrg), s("alice"), s("alice@acme.example"), s("pat@partner.example"), s("REQUEST"), s("msg-1"), u(7))) {
+	if !bytes.Equal(got.AAD(), bindB(s(tCell), s(tOrg), s("alice"), s("alice@acme.example"), s("pat@partner.example"), s("REQUEST"),
+		s(id), u(7), u(1797000000))) {
 		t.Fatal("AAD layout")
 	}
 	open := func(m KyPostMail) error {
@@ -95,6 +99,7 @@ func TestV2KyPostMailAAD(t *testing.T) {
 		"sender account": func(m *KyPostMail) { m.SenderAccount = "x" }, "sender": func(m *KyPostMail) { m.Sender = "x" },
 		"recipient": func(m *KyPostMail) { m.Recipient = "x" }, "method": func(m *KyPostMail) { m.Method = "CANCEL" },
 		"message ID": func(m *KyPostMail) { m.MessageID = "x" }, "key version": func(m *KyPostMail) { m.KeyVersion = 8 },
+		"expires": func(m *KyPostMail) { m.Expires++ },
 	} {
 		c := got
 		f(&c)
@@ -102,10 +107,52 @@ func TestV2KyPostMailAAD(t *testing.T) {
 			t.Errorf("changing %s still opens", name)
 		}
 	}
-	for name, bad := range map[string]KyPostMail{"no sender": {Cell: tCell, Org: tOrg, Recipient: "p", Method: "REQUEST", MessageID: "m"},
-		"no message ID": {Cell: tCell, Org: tOrg, SenderAccount: "a", Sender: "a", Recipient: "p", Method: "REQUEST"}} {
-		if _, _, err := SealKyPostMail(bad, key, nil); err == nil {
+	for name, f := range map[string]func(*KyPostMail){
+		"no sender account": func(m *KyPostMail) { m.SenderAccount = "" },
+		"mailto sender":     func(m *KyPostMail) { m.Sender = "mailto:alice@acme.example" },
+		"upper recipient":   func(m *KyPostMail) { m.Recipient = "Pat@partner.example" },
+		"no expiry":         func(m *KyPostMail) { m.Expires = 0 },
+		"short message ID":  func(m *KyPostMail) { m.MessageID = "msg-1" },
+		"padded message ID": func(m *KyPostMail) { m.MessageID = id + "==" },
+		"long message ID":   func(m *KyPostMail) { m.MessageID = strings.Repeat("A", 65) },
+		"method":            func(m *KyPostMail) { m.Method = "COUNTER" },
+	} {
+		c := m
+		f(&c)
+		if _, _, err := SealKyPostMail(c, key, nil); err == nil {
 			t.Errorf("%s: sealed", name)
+		}
+	}
+}
+
+// KyPost's contract, section 4b: an inbound invitation KyPost sealed to the inbox key opens only
+// with that key and only under the fields KyPost bound.
+func TestV2KyPostInbound(t *testing.T) {
+	inbox, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x62}, 32))
+	other, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x63}, 32))
+	in := KyPostInbound{Cell: tCell, Org: tOrg, Account: "bob", From: "pat@partner.example", EventID: "kypost-inbound-1", InboxKeyVersion: 4}
+	if !bytes.Equal(in.AAD(), bindB(s(tCell), s(tOrg), s("bob"), s("pat@partner.example"), s("kypost-inbound-1"), u(4))) {
+		t.Fatal("AAD layout")
+	}
+	ct, err := SealKyPostInbound(inbox.PublicKey(), in, []byte("BEGIN:VCALENDAR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pt, err := OpenKyPostInbound(inbox, in, ct); err != nil || string(pt) != "BEGIN:VCALENDAR" {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := OpenKyPostInbound(other, in, ct); err == nil {
+		t.Fatal("opens with another key")
+	}
+	for name, f := range map[string]func(*KyPostInbound){
+		"cell": func(m *KyPostInbound) { m.Cell = "x" }, "org": func(m *KyPostInbound) { m.Org = "x" },
+		"account": func(m *KyPostInbound) { m.Account = "x" }, "from": func(m *KyPostInbound) { m.From = "x" },
+		"event ID": func(m *KyPostInbound) { m.EventID = "x" }, "version": func(m *KyPostInbound) { m.InboxKeyVersion = 5 },
+	} {
+		c := in
+		f(&c)
+		if _, err := OpenKyPostInbound(inbox, c, ct); err == nil {
+			t.Errorf("changing %s still opens", name)
 		}
 	}
 }

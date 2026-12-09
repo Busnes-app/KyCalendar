@@ -364,7 +364,8 @@ func (e *Env) external(r Recipient, method, uid, rid string, pair skeleton.Pair,
 	self, _ := itip.ParseAddress(e.Address)
 	to, _ := itip.ParseAddress(r.Address)
 	mail, ct, err := contentkey.SealKyPostMail(contentkey.KyPostMail{Cell: e.Cell, Org: e.Org, SenderAccount: e.Account,
-		Sender: self.Email(), Recipient: to.Email(), Method: method, MessageID: id}, keys[0], imip)
+		Sender: self.Email(), Recipient: to.Email(), Method: method, MessageID: id,
+		Expires: uint64(e.now().Add(contentkey.KyPostMailTTL).Unix())}, keys[0], imip)
 	if err != nil {
 		return nil, err
 	}

@@ -327,8 +327,13 @@ RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphe
   is only as trustworthy as the server that serves the bundle.
 - **External mail** (EE10, `SealKyPostMail`) is the plain iMIP object sealed to a pinned sending
   key with HPKE info `kycalendar/e2ee/v2/kypost-mail` and AAD `bind(cell, org_id, sender account,
-  sender address, recipient address, method, message ID, key version)`, addresses as lower-case
-  addr-specs. The handoff to KyPost is `docs/KYPOST-SEALED-SCHEDULING.md`.
+  sender address, recipient address, method, message ID, key version, expires)`, addresses as
+  lower-case addr-specs without `mailto:`, the message ID 22 to 64 base64url characters, and
+  `expires` Unix seconds at most 24 hours after sealing.
+- **Inbound mail** (EE23, `OpenKyPostInbound`) is the whole mailed object KyPost sealed at its
+  edge to the recipient's inbox key with info `kycalendar/e2ee/v2/kypost-inbound` and AAD
+  `bind(cell, org_id, account, from, event ID, inbox key version)`. The contract for both is
+  KyPost's `docs/calendar-sealed-send.md`; KyCalendar's side is `docs/KYPOST-SEALED-SCHEDULING.md`.
 
 **The pin store** (E2EE P2, `v2pins.go`, spec "Launch trust", Signed records "Sealed state",
 Chain core item 3):
