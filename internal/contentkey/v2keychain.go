@@ -26,9 +26,11 @@ type KeyChainIn struct {
 // KeyChain is a verified key-version chain.
 type KeyChain struct {
 	Scope, ID string
-	Accepted  map[[32]byte]Record
-	Refused   map[[32]byte]error
-	Heads     [][32]byte // more than one is a fork: writes halt until a resolve
+	// Owner is the personal owner the chain was verified under (KeyChainIn.Owner).
+	Owner    string
+	Accepted map[[32]byte]Record
+	Refused  map[[32]byte]error
+	Heads    [][32]byte // more than one is a fork: writes halt until a resolve
 	// Versions holds every public key the chain reaches, by version.
 	Versions map[uint64][]byte
 	// Untrusted holds the versions Rule 2 keeps readable: made by an ended authority outside
@@ -98,7 +100,7 @@ func VerifyKeyChain(org string, in KeyChainIn, recs []Record) *KeyChain {
 // pass judges every record once, refusing those in roots. It reports true, with roots grown,
 // when it accepted more than one record #1: then every start is refused and the pass reruns.
 func (in KeyChainIn) pass(g *graph, refused map[[32]byte]error, roots map[[32]byte]bool, chainID []byte, headField string) (*KeyChain, bool) {
-	kc := &KeyChain{Scope: in.Scope, ID: in.ID, Accepted: map[[32]byte]Record{}, Refused: refused,
+	kc := &KeyChain{Scope: in.Scope, ID: in.ID, Owner: in.Owner, Accepted: map[[32]byte]Record{}, Refused: refused,
 		Versions: map[uint64][]byte{}, Untrusted: map[uint64]bool{}, Wraps: map[[32]byte][]WrapBinding{}}
 	acc, eff, gap := map[[32]byte]bool{}, map[[32]byte][][32]byte{}, map[[32]byte]bool{}
 	states := map[[32]byte]kState{}
@@ -540,4 +542,24 @@ func (kc *KeyChain) PartUntrusted(p PartV2, arrived, rotateSeen uint64) bool {
 		return true
 	}
 	return rotateSeen != 0 && arrived > rotateSeen
+}
+
+// FoldFacts are what EE8's fold rule reads from a calendar's verified chain: owned when its record
+// #1 is account's own `create`, signed by account as the calendar's personal owner (the chain was
+// verified with account as Owner, so record #1 stood as the owner's, not as a group grant
+// holder's); sole when the single head lists account, and only account, as a holder.
+func (kc *KeyChain) FoldFacts(account string) (owned, sole bool) {
+	if kc == nil || kc.Scope != "calendar" {
+		return false, false
+	}
+	for _, r := range kc.Accepted {
+		if string(r.Field("reason")) == "create" && len(r.PreviousHashes()) == 0 {
+			owned = kc.Owner == account && len(r.Sigs) == 1 && r.Sigs[0].Signer.ID == account
+		}
+	}
+	if len(kc.Heads) == 1 {
+		hs := holdersOf(kc.Accepted[kc.Heads[0]])
+		sole = len(hs) == 1 && hs[holder{"account", account}]
+	}
+	return owned, sole
 }

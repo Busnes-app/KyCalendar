@@ -280,6 +280,14 @@ unconditionally), unknown flags/refs/provenances, empty ciphertexts, or trailing
 alarm_base_sealed + sum(later_parts_sealed) * (1 + overrides_added_since_base)`, recording the
 base's override `RECURRENCE-ID` set server-side so folded overrides count once inside the base.
 
+**The client planner** (P5, `internal/clientitip`, EE8, EE23): an envelope's content is the
+message's v2 base container (`EncodeBase` of `SplitV2(message, signed:<sender>)`), its readable
+skeleton the split's skeleton (the iTIP object with `METHOD`), its message ID 16 random bytes in
+unpadded base64url. A skeleton-only envelope to an address with no account yet names the
+normalized `mailto:` address as its recipient account. A reply record is signed with the
+attendee's device key; its organizer field is the organizer's account, or its address when the
+organizer has no account.
+
 **Envelopes and replies** (EE8): the envelope's content is sealed to the recipient's inbox key
 with HPKE info `kycalendar/e2ee/v2/envelope` and AAD `bind(org_id, sender account, sender
 bundle hash, recipient account, recipient inbox key version, recipient inbox key fingerprint,
@@ -310,6 +318,22 @@ RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphe
 - A client takes **KyPost sending keys** only from its build (`KyPostSendingKeys`): a `kypost-key`
   record for the cell, signed by one of the build's pinned release-signing keys, with
   `not-before ≤ now < not-after`. Two records for one key version are both dropped.
+- **The KyPost pin file** (P5, `internal/contentkey/kypost-pins.json`, embedded at build time) is
+  JSON `{"format": "kycalendar-kypost-pins/1", "cells": {cell: {"release_keys": {release key ID:
+  base64 hybridsig public key}, "sending_keys": [base64 kypost-key record…]}}}`
+  (`ParseKyPostPins`); unknown fields, another format, an empty cell or a release key that doesn't
+  parse refuse the whole file, and a malformed embedded file pins nothing. The repository's file
+  pins no cell; a release replaces it. Until Krotri Verify ships, the web bundle that carries it
+  is only as trustworthy as the server that serves the bundle.
+- **External mail** (EE10, `SealKyPostMail`) is the plain iMIP object sealed to a pinned sending
+  key with HPKE info `kycalendar/e2ee/v2/kypost-mail` and AAD `bind(cell, org_id, sender account,
+  sender address, recipient address, method, message ID, key version, expires)`, addresses as
+  lower-case addr-specs without `mailto:`, the message ID 22 to 64 base64url characters, and
+  `expires` Unix seconds at most 24 hours after sealing.
+- **Inbound mail** (EE23, `OpenKyPostInbound`) is the whole mailed object KyPost sealed at its
+  edge to the recipient's inbox key with info `kycalendar/e2ee/v2/kypost-inbound` and AAD
+  `bind(cell, org_id, account, from, event ID, inbox key version)`. The contract for both is
+  KyPost's `docs/calendar-sealed-send.md`; KyCalendar's side is `docs/KYPOST-SEALED-SCHEDULING.md`.
 
 **The pin store** (E2EE P2, `v2pins.go`, spec "Launch trust", Signed records "Sealed state",
 Chain core item 3):

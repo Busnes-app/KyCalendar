@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 )
@@ -775,7 +776,16 @@ func (o *OrgRoot) Domains() []string {
 	for _, h := range o.Heads {
 		out = union(out, o.states[h].domains)
 	}
-	return out
+	for i, d := range out {
+		out[i] = NormalizeDomain(d) // a list signed before signing normalized still matches
+	}
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
+
+// NormalizeDomain is the one form a domain is signed and compared in: lower case, with no
+// trailing dot. A list signed in mixed case must never stop matching an org address (EE23).
+func NormalizeDomain(d string) string {
+	return strings.TrimSuffix(strings.ToLower(d), ".")
 }
 
 // unstarted reports an org root whose served records were all refused (two geneses, say):

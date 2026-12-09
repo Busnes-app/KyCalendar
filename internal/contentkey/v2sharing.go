@@ -160,6 +160,51 @@ func PlanOrgRootPolicy(dev *VerifiedDevice, root *OrgRoot, policy string, person
 	return dev.signDevice(r)
 }
 
+// PlanOrgRootDomains signs the org's verified email domain list as a `domains` record on a
+// single-headed org root (EE22, EE23). The caller signs only after showing the list to the
+// admin, who confirms it; the list replaces the previous one, and members' clients alert on
+// every domain it drops (EE22).
+func PlanOrgRootDomains(dev *VerifiedDevice, root *OrgRoot, domains []string) (Record, error) {
+	if !dev.valid() || root == nil {
+		return Record{}, ErrLifecycle
+	}
+	if len(root.Heads) > 1 {
+		return Record{}, ErrChainForked
+	}
+	head, ok := root.Head()
+	if !ok {
+		return Record{}, ErrChain
+	}
+	if st, ok := root.State(); !ok || st[dev.Account] == "" {
+		return Record{}, ErrSigner
+	}
+	ph, err := EncodeHashes(head)
+	if err != nil {
+		return Record{}, err
+	}
+	norm := make([]string, len(domains))
+	for i, d := range domains {
+		norm[i] = NormalizeDomain(d)
+	}
+	ds := make([][]byte, 0, len(domains))
+	for _, d := range slices.Sorted(slices.Values(norm)) {
+		if d == "" || (len(ds) > 0 && string(ds[len(ds)-1]) == d) {
+			return Record{}, ErrLifecycle
+		}
+		ds = append(ds, s2b(d))
+	}
+	list, err := encList(ds)
+	if err != nil {
+		return Record{}, err
+	}
+	r, err := NewRecord(TypeOrgRoot, dev.Org, encInt(nextChainSeq(root.Heads, root.Accepted)), ph,
+		s2b("domains"), nil, nil, list, nil, emptyList, emptyList)
+	if err != nil {
+		return Record{}, err
+	}
+	return dev.signDevice(r)
+}
+
 // PlanOrgRootAddAdmin signs an add-admin record on a single-headed org root (EE22).
 func PlanOrgRootAddAdmin(dev *VerifiedDevice, root *OrgRoot, adminAccount string, adminBundleHash [32]byte, cutoffs []Cutoff) (Record, error) {
 	if !dev.valid() || root == nil || adminAccount == "" {

@@ -18,6 +18,7 @@ The links below open repository documents and need network access.
 - [Clients](https://github.com/Busnes-app/KyCalendar/blob/main/docs/CLIENTS.md)
 - [Suite integrations](https://github.com/Busnes-app/KyCalendar/blob/main/docs/SUITE-INTEGRATIONS.md)
 - [Content encryption format](https://github.com/Busnes-app/KyCalendar/blob/main/docs/CONTENT-ENCRYPTION-FORMAT.md)
+- [KyPost sealed scheduling contract](https://github.com/Busnes-app/KyCalendar/blob/main/docs/KYPOST-SEALED-SCHEDULING.md)
 - [Recovery](https://github.com/Busnes-app/KyCalendar/blob/main/docs/RECOVERY.md)
 - [Verifying releases](https://github.com/Busnes-app/KyCalendar/blob/main/docs/VERIFYING-RELEASES.md)
 - [Assurance case](https://github.com/Busnes-app/KyCalendar/blob/main/docs/ASSURANCE-CASE.md)

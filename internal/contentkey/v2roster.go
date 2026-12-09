@@ -10,6 +10,20 @@ func memberRoute(group, acct, val string) string { return rtuple("member", group
 
 func memberVal(bh []byte, compared string) string { return rtuple(string(bh), compared) }
 
+// RosterMemberBundle is the bundle hash a verified roster state pins for account: the one
+// bundle the roster entry admitted, so a later bundle naming another address isn't a member's.
+func RosterMemberBundle(state map[string]string, account string) ([32]byte, bool) {
+	v, ok := state[account]
+	if !ok || v == "" {
+		return [32]byte{}, false
+	}
+	bh := fields(v, 2)[0]
+	if len(bh) != 32 {
+		return [32]byte{}, false
+	}
+	return [32]byte([]byte(bh)), true
+}
+
 // policySigner judges n's signer under the share policy at its position in chainID: under
 // admin-signed an admin of the org root; under confirm whoever byConfirm accepts. A signer the
 // policy at n doesn't allow, but the policy a transition ended does, stands where that
