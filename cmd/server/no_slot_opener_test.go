@@ -169,6 +169,8 @@ var forbiddenImportPrefixes = []string{
 	"github.com/Busnes-app/kycalendar/internal/davbackend",
 	"github.com/Busnes-app/kycalendar/internal/apppass",
 	"github.com/Busnes-app/kycalendar/internal/agentskill",
+	// The client's scheduling planner opens envelopes and comments (E2EE P5): never server-side.
+	"github.com/Busnes-app/kycalendar/internal/clientitip",
 }
 
 func isForbiddenImport(pkg string) bool {

@@ -465,6 +465,7 @@ Spec `docs/superpowers/specs/2026-11-15-tasks-design.md` (mapping table, routes,
 - [internal/kypost/AGENTS.md](internal/kypost/AGENTS.md): The signed KyCalendar and KyPost invitation messages, and KyCalendar's client.
 - [internal/kymessages/AGENTS.md](internal/kymessages/AGENTS.md): The signed video meeting requests to KyMessages, and KyCalendar's client.
 - [internal/feed/AGENTS.md](internal/feed/AGENTS.md): Published ICS links mirrored into read-only subscribed calendars.
+- [internal/clientitip/AGENTS.md](internal/clientitip/AGENTS.md): Client-side E2EE scheduling (P5): recipient classification, the planner, envelopes, completions, replies and fold targets (WASM-clean; never imported by server packages).
 - [internal/contentkey/AGENTS.md](internal/contentkey/AGENTS.md): Client-side E2EE format v2 (`KCP2`) keys, signed records, chains, pin store, device lifecycle planners and part formats (WASM-clean; legacy v1 `KCP1` removed).
 - [internal/skeleton/AGENTS.md](internal/skeleton/AGENTS.md): Client-side E2EE format v2 readable skeleton allowlist (`ValidateV2`), base container, merge, and `BoundV2` size bound (WASM-clean; legacy v1 removed).
 - [internal/csvimport/AGENTS.md](internal/csvimport/AGENTS.md): Outlook and Google Calendar CSV files read into event rows for a one-time import.

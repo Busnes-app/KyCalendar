@@ -206,7 +206,11 @@ Launch has no key-transparency log (owner, 3 Dec). This section is what replaces
 - **The org trust root** is pinned at the first admin's enrollment and shown to members (EE22).
 - **The pinned KyPost sending keys** (EE10) come with the client build and the Krotri
   Verify-pinned web bundle, one per cell, only in releases, each signed by KyPost's offline
-  release-signing key and refused after its `not-after`.
+  release-signing key and refused after its `not-after`. **Until Krotri Verify ships** (owner, 9
+  Dec 2026), the web client carries KyPost's sending-key pin and release-signing public key in
+  the bundle the server serves, so **the web pin is only as trustworthy as the served bundle**;
+  native builds pin in the build. The pin set is one release file (`kypost-pins.json`) that a
+  Verify-pinned bundle later carries unchanged.
 - **The owner's accepted residual risks** (3 Dec, in writing):
   - a server that is malicious at an account's first contact can substitute that account's keys
     until someone compares a safety number (an admin's per-member comparison at approval counts;
@@ -1742,7 +1746,9 @@ records the revert run).
    - what it builds: the client planner on `itip.Outgoing`'s pure rules, envelopes to inbox keys
      (EE8), recipient classification and unenrolled recipients (EE23), reply signatures and the
      per-organizer comment sidecar, skeleton-only server answers, the outbox with no readable
-     content, and KyPost sealed sending with pinned keys (EE10).
+     content, and KyPost sealed sending with pinned keys (EE10). The keys in tests are test
+     keys; the KyPost side of the handoff is the contract `docs/KYPOST-SEALED-SCHEDULING.md`
+     (owner, 9 Dec 2026).
    - Tests:
      - an invitation's free/busy shows on the recipient's side before any recipient device is
        online;

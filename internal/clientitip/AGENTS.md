@@ -1,0 +1,52 @@
+# Client scheduling (clientitip)
+
+## Purpose
+The client's half of scheduling under client-side E2EE (E2EE spec EE8, EE10, EE23; build plan P5):
+classify recipients, plan and seal the messages an edit produces, complete or re-send
+skeleton-only messages, and check, order and file the envelopes and replies that arrive. Design:
+`docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md`; formats:
+`docs/CONTENT-ENCRYPTION-FORMAT.md`; the KyPost handoff: `docs/KYPOST-SEALED-SCHEDULING.md`.
+
+## Ownership
+Owns `Env` (what the client verified), `Classify`/`DroppedDomains` (EE23, EE22), `PlanEdit`
+(EE8, EE10), `Complete`/`Resend` (EE8, EE23), `Receive`/`ReceiveReply` (EE8) and `FoldTarget`
+(EE8). Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering state are
+`internal/skeleton`'s; the pure iTIP rules are `internal/itip.Outgoing`'s. No I/O, no store, no HTTP.
+
+## Local Contracts
+- Runs in browsers as WebAssembly (EE5): it builds and passes its tests for `GOOS=js GOARCH=wasm`
+  (CI's "Client crypto as WebAssembly" step). Keep OS-specific, cgo and server imports out.
+- Server packages never import it (`TestServerForbiddenImports`): it opens envelopes and comments.
+- Recipients come only from the merged object (never an address only the skeleton carries), and
+  a flagged address gets nothing unless the user approved it.
+- Classification never trusts the server: an org-domain address, a signed roster member or a
+  bundle naming this org (platform domain, or no `domains` record yet) is internal and never
+  becomes KyPost mail; an internal recipient with no pinned key is skeleton-only; a key-change
+  block or forked bundle chain gets nothing.
+- KyPost mail is sealed only to `contentkey.KyPostPins` from the release (`Env.KyPost`, nil for
+  `ReleaseKyPostPins()`), never to a key a server returned. No valid pinned key: nothing is sent.
+- Message IDs (also the outbox dedupe keys) are 128 random bits, never derived from content.
+- Only the sending verified device completes a skeleton-only message, from its own `Pending`
+  record, while the copy's merged object and pair are unchanged and the message is still the
+  latest awaiting one. Everything else goes through `Resend`, which needs the user's `Approval`
+  of exactly the current object. An unverified web session (`Env.Device` nil) signs nothing,
+  keeps no `Pending`, and completes or re-sends nothing.
+- `Receive` trusts an envelope only with a valid signature by the ORGANIZER's device; anything
+  else is shown as untrusted (`Source` "mail") and never changes what a signed message set. A
+  completion applies only to the signed skeleton-only message the copy holds at its pair, method
+  and skeleton hash.
+- `FoldTarget` folds only into a calendar whose verified chain's record #1 is this account's own
+  `create` as owner, and that is its pinned default, has it as sole holder, or is the pin store's
+  `event-calendar` for (ORGANIZER, UID). Nothing stored in the calendar (a co-holder's stub)
+  counts.
+- A reply's COMMENT is sealed to the organizer's inbox key; `ReceiveReply` returns it for the
+  organizer's own account-sealed store, never for a calendar part or base.
+- Every safety rule has a test that fails with the rule reverted (the PR records the run).
+
+## Verification
+`go test ./internal/clientitip` and
+`GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/clientitip`,
+plus the repository's `make ci`.
+
+## Child DOX Index
+None.

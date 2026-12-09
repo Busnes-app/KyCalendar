@@ -1,0 +1,218 @@
+// Package clientitip is the client's half of scheduling under client-side E2EE (E2EE spec EE8,
+// EE10, EE23; build plan P5): it classifies recipients, plans and seals the messages an edit
+// produces, and checks, orders and files the envelopes that arrive. It reuses only the pure rules
+// of internal/itip, never the server's delivery code, and does no I/O. Browsers run it as
+// WebAssembly (EE5); server packages never import it.
+package clientitip
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+)
+
+// Env is what the client has verified for itself. Nothing in it is a server's claim: chains are
+// verified, keys pinned, and the KyPost pins come from the release.
+type Env struct {
+	Org, Cell string
+	Account   string // the client's own account
+	Address   string // its calendar user address, normalized (skeleton.NormalizeAddress)
+	// Device signs; nil is an unverified web session, which signs nothing (EE11, EE18).
+	Device  *contentkey.VerifiedDevice
+	Dir     contentkey.Directory             // verified bundle and device chains
+	Pins    *contentkey.PinState             // this account's pin store
+	Root    *contentkey.OrgRoot              // the pinned org root; nil before genesis
+	Rosters map[string]*contentkey.AuthChain // verified group rosters
+	// PlatformDomains are the shared platform domains (krotrimail.com), from the build: never
+	// classified by domain.
+	PlatformDomains []string
+	// InboxKeys holds this account's older inbox key versions (the device's current one is
+	// Device.InboxKey); a web session puts its opened inbox key here.
+	InboxKeys map[uint64]*contentkey.KeyPair
+	// KyPost is the release's pin set; nil means contentkey.ReleaseKyPostPins().
+	KyPost *contentkey.KyPostPins
+	Now    func() time.Time
+}
+
+func (e *Env) now() time.Time {
+	if e.Now == nil {
+		return time.Now()
+	}
+	return e.Now()
+}
+
+func (e *Env) kypost() *contentkey.KyPostPins {
+	if e.KyPost == nil {
+		return contentkey.ReleaseKyPostPins()
+	}
+	return e.KyPost
+}
+
+// Class is how a recipient is reached.
+type Class int
+
+const (
+	// Refused gets nothing: an internal account whose key the client may not seal to (a
+	// key-change block or a forked bundle chain). It never falls back to mail (EE23).
+	Refused Class = iota
+	// Internal gets a signed envelope sealed to its pinned inbox key (EE8).
+	Internal
+	// Unenrolled is internal with no pinned or authenticated inbox key: a skeleton-only
+	// envelope, never external mail (EE23).
+	Unenrolled
+	// External gets plain iMIP through KyPost, sealed to KyPost's pinned sending key (EE10).
+	External
+)
+
+// Recipient is a classified address.
+type Recipient struct {
+	Address string
+	Class   Class
+	Account string // Internal and, where known, Unenrolled and Refused
+	// Internal only: the pinned bundle and the inbox key it names.
+	BundleHash   [32]byte
+	InboxVersion uint64
+	InboxKey     []byte
+}
+
+func domainOf(addr string) string {
+	at := strings.LastIndexByte(addr, '@')
+	if at < 0 {
+		return ""
+	}
+	return strings.ToLower(addr[at+1:])
+}
+
+// bundleEmail is the normalized address a verified bundle names.
+func bundleEmail(b contentkey.Record) string {
+	return skeleton.NormalizeAddress("mailto:" + string(b.Field("email")))
+}
+
+// accountFor finds the account whose verified bundle names addr. Two accounts naming one
+// address resolve to none: the client can't tell which one is meant.
+func (e *Env) accountFor(addr string) (string, *contentkey.Account) {
+	found, n := "", 0
+	for id, a := range e.Dir {
+		if a == nil || a.Bundles == nil {
+			continue
+		}
+		if b, ok := a.Bundles.Head(); ok && bundleEmail(b) == addr {
+			found, n = id, n+1
+		}
+	}
+	if n != 1 {
+		return "", nil
+	}
+	return found, e.Dir[found]
+}
+
+// inRoster reports whether account is a member of a verified roster.
+func (e *Env) inRoster(account string) bool {
+	for _, r := range e.Rosters {
+		if st, ok := r.State(); ok && st[account] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Domains is the org's signed domain list under the pinned root, nil with no root or no
+// `domains` record.
+func (e *Env) Domains() []string {
+	if e.Root == nil {
+		return nil
+	}
+	return e.Root.Domains()
+}
+
+func (e *Env) platform(domain string) bool { return slices.Contains(e.PlatformDomains, domain) }
+
+// Classify resolves one recipient address (EE23). The client never sends an org-domain
+// address as external mail, whatever the server says:
+//   - internal if its domain is in the org's signed domain list, if it belongs to a signed
+//     roster's member, or if the bundle the client pins for it names this org, for a platform
+//     domain or while the org has no `domains` record (a server-made bundle for x@gmail.com
+//     can't pull an invitation away from KyPost once the org lists its domains);
+//   - before any `domains` record, an address on the sender's own non-platform domain is
+//     internal (skeleton-only when it has no key);
+//   - everything else is external.
+//
+// An internal address gets a sealed envelope only to an inbox key in the bundle the pin store
+// lets it seal to; with none pinned or authenticated yet it is Unenrolled, and under a
+// key-change block it is Refused.
+func (e *Env) Classify(address string) Recipient {
+	addr := skeleton.NormalizeAddress(address)
+	r := Recipient{Address: addr}
+	dom := domainOf(addr)
+	doms := e.Domains()
+	acct, a := e.accountFor(addr)
+	var named bool // a verified bundle for addr names this org
+	if a != nil {
+		if b, ok := a.Bundles.Head(); ok && b.Scope == e.Org {
+			named = true
+		}
+	}
+	internal := slices.Contains(doms, dom) ||
+		(a != nil && e.inRoster(acct)) ||
+		(named && (e.platform(dom) || len(doms) == 0)) ||
+		(len(doms) == 0 && dom != "" && !e.platform(dom) && dom == domainOf(e.Address))
+	if !internal {
+		r.Class = External
+		return r
+	}
+	r.Account = acct
+	if a == nil || !named {
+		r.Class = Unenrolled
+		return r
+	}
+	if e.Pins == nil {
+		r.Class = Unenrolled
+		return r
+	}
+	ct := e.Pins.Contact(acct)
+	if len(ct.Candidates) == 0 {
+		// First sight: the client pins the bundle it uses now (Launch trust). The caller writes
+		// the pin; sealing uses exactly this bundle.
+		b, ok := a.Bundles.Head()
+		if !ok || len(a.Bundles.Heads) != 1 || a.Bundles.KeyChange {
+			r.Class = Refused
+			return r
+		}
+		return e.sealTo(r, b)
+	}
+	cand, ok := ct.SealTo()
+	if ct.Blocked || !ok {
+		r.Class = Refused
+		return r
+	}
+	b, err := a.Bundles.SealTarget(strconv.FormatUint(cand.Version, 10), cand.Key)
+	if err != nil {
+		r.Class = Refused
+		return r
+	}
+	return e.sealTo(r, b)
+}
+
+func (e *Env) sealTo(r Recipient, b contentkey.Record) Recipient {
+	r.Class = Internal
+	r.BundleHash = b.Hash()
+	r.InboxVersion = b.FieldInt("inbox key version")
+	r.InboxKey = b.Field("inbox public key")
+	return r
+}
+
+// DroppedDomains is every domain in before's signed list that after's no longer holds: each
+// member's client alerts on it (EE22).
+func DroppedDomains(before, after []string) []string {
+	var out []string
+	for _, d := range before {
+		if !slices.Contains(after, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}

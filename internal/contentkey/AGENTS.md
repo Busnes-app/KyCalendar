@@ -23,7 +23,8 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
   `v2wraps.go` (signed wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, `KCP2`
   part list encoding `EncodePartsV2`/`DecodePartsV2`/`IsPartsV2`, envelopes, comments;
   `DecodeChainID` in `v2bind.go`), `v2trust.go` (P2 launch trust: safety numbers, the device-link
-  SAS, build-pinned KyPost keys), `v2slots.go` (P2 slot descriptor chains and the slots a new
+  SAS, build-pinned KyPost keys), `v2kypost.go` (P5: the release pin file `kypost-pins.json`,
+  `ParseKyPostPins`/`ReleaseKyPostPins`, and `SealKyPostMail` for external iMIP), `v2slots.go` (P2 slot descriptor chains and the slots a new
   account key version may reach), `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the
   join, trust decisions), `v2lifecycle.go` (P2 device lifecycle planners: verified/web enrollment,
   SAS-gated device add, device revocation, compromise recovery and pending state, atomic identity
@@ -54,7 +55,9 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
   - Only `device`, `passkey`, and `recovery` slots exist (`SecretKEK` accepts only `passkey` and
     `recovery` with at least 128 bits of entropy). No passphrase, password, session, app-password,
     MCP or transition slot exists.
-  - `kypostPins` is filled only by a release; no server response may reach it (EE10).
+  - `kypostPins` is filled only from the embedded release file `kypost-pins.json`; no server
+    response may reach it (EE10). The repository's file pins no cell: never commit a production
+    KyPost key; tests use keys they generate.
   - Pins never trust a writer's claimed state: fold a record's own changes onto the reader's
     computed join, and count a `set` only with proof the reader checked itself (`PinChains`).
   - Every open failure is `ErrOpen`, with nothing about which binding failed.

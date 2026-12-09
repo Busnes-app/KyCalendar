@@ -199,14 +199,15 @@ type kypostPin struct {
 	keys    [][]byte
 }
 
-// kypostPins is filled only by releases (EE10, Launch trust). No server response reaches it,
-// so a client never takes a sending key from the KyCalendar server.
-var kypostPins = map[string]kypostPin{}
+// kypostPins is the build's pin file (kypost-pins.json), embedded at build time (EE10, Launch
+// trust). No server response reaches it, so a client never takes a sending key from the
+// KyCalendar server.
+var kypostPins = releaseKyPostPins()
 
-// KyPostSendingKeys returns the cell's pinned sending keys valid at now, newest version first.
+// KyPostSendingKeys returns the build's pinned sending keys for cell valid at now, newest
+// version first.
 func KyPostSendingKeys(cell string, now time.Time) []KyPostKey {
-	p := kypostPins[cell]
-	return verifyKyPostKeys(cell, p.release, p.keys, now)
+	return kypostPins.SendingKeys(cell, now)
 }
 
 // verifyKyPostKeys keeps each record signed by one of the cell's release keys and valid at now
