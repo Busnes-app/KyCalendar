@@ -69,11 +69,10 @@ func (s *Scheduler) skeletonReply(ctx context.Context, u *store.User, uid, recur
 			continue
 		}
 		c := ical.NewComponent(ical.CompEvent)
-		for name, props := range ev.Props {
-			if name == ical.PropAttendee || name == ical.PropDateTimeStamp || name == ical.PropComment {
-				continue
+		for _, name := range replyProps {
+			if props := ev.Props[name]; len(props) > 0 {
+				c.Props[name] = props
 			}
-			c.Props[name] = props
 		}
 		c.Props.SetDateTime(ical.PropDateTimeStamp, now)
 		att := ical.NewProp(ical.PropAttendee)
@@ -91,6 +90,11 @@ func (s *Scheduler) skeletonReply(ctx context.Context, u *store.User, uid, recur
 	}
 	return raw, organizer, nil
 }
+
+// replyProps are the only properties of an invitation a server-written answer repeats; the rest
+// (RRULE lists, X- properties) are the inviter's to size, and the answer is charged to the invitee.
+var replyProps = []string{ical.PropUID, ical.PropRecurrenceID, ical.PropSequence, ical.PropDateTimeStart,
+	ical.PropDateTimeEnd, ical.PropDuration, ical.PropOrganizer}
 
 // fileReply puts u's skeleton-only REPLY in the organizer's scheduling inbox when the organizer
 // is in u's org, or, when external is set, queues it for KyPost to an organizer outside.

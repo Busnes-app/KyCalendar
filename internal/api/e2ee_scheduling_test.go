@@ -150,7 +150,7 @@ func p5Skeleton(method, uid string, seq int, stamp string, attendees ...string) 
 	var b strings.Builder
 	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\nMETHOD:" + method + "\r\nBEGIN:VEVENT\r\n")
 	b.WriteString(fmt.Sprintf("UID:%s\r\nSEQUENCE:%d\r\nDTSTAMP:%s\r\nDTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n", uid, seq, stamp))
-	b.WriteString("ORGANIZER:mailto:alice@example.com\r\n")
+	b.WriteString("ORGANIZER:mailto:alice@example.com\r\nEXDATE:20261221T090000Z\r\nX-KY-ROOM:room-1\r\n")
 	for _, a := range attendees {
 		b.WriteString("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:" + a + "\r\n")
 	}
@@ -759,7 +759,10 @@ func TestE2EEHostedAnswersStoreNoText(t *testing.T) {
 		}
 	}
 	if tentative == nil || tentative.Method != "REPLY" || !strings.Contains(string(tentative.Skeleton), "PARTSTAT=TENTATIVE:mailto:bob@example.com") ||
-		strings.Contains(string(tentative.Skeleton), "COMMENT") {
+		strings.Contains(string(tentative.Skeleton), "COMMENT") ||
+		// the answer is charged to bob, so it repeats nothing the inviter can pad
+		strings.Contains(string(tentative.Skeleton), "EXDATE") || strings.Contains(string(tentative.Skeleton), "X-KY-ROOM") ||
+		!strings.Contains(string(tentative.Skeleton), "DTSTART:20261214T090000Z") {
 		t.Fatalf("auto-tentative: %+v", tentative)
 	}
 	noMarkerIn(t, "the auto-tentative", tentative.Skeleton)
