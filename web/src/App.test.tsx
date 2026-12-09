@@ -227,6 +227,6 @@ describe('App brand', () => {
     await screen.findByRole('navigation', { name: 'Primary' });
     expect(screen.queryByText('KyCalendar')).toBeNull();
     expect(screen.getAllByText('Krotri Calendar').length).toBeGreaterThan(0);
-    expect(document.querySelector('.ky-legal-page > .ky-legal-footer .ky-legal-line')?.textContent).toBe('Krotri, built on Ky Technologies.');
+    expect(document.querySelector('.ky-app > .ky-content > .ky-legal-footer:last-child .ky-legal-line')?.textContent).toBe('Krotri, built on Ky Technologies.');
   });
 });
