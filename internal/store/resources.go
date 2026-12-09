@@ -145,7 +145,7 @@ func (s *resourceStore) write(ctx context.Context, r *resource.Resource, create 
 	}
 	for _, g := range r.Groups {
 		var n int
-		if err := tx.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM groups WHERE id = ?`), g).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM groups WHERE id = ? AND deleted_at IS NULL`), g).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {

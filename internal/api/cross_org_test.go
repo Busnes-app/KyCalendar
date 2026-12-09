@@ -210,6 +210,8 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 		{route: "GET /api/e2ee/v1/accounts/{userId}/chains/{kind}", other: "/api/e2ee/v1/accounts/usr_b/chains/bundle", missing: "/api/e2ee/v1/accounts/usr_none/chains/bundle", as: manager},
 		{route: "GET /api/e2ee/v1/calendars/{id}/chains/{kind}", other: "/api/e2ee/v1/calendars/cal_b/chains/grant", missing: "/api/e2ee/v1/calendars/cal_none/chains/grant", as: manager},
 		{route: "POST /api/e2ee/v1/calendars/{id}/chains/{kind}", other: "/api/e2ee/v1/calendars/cal_b/chains/grant", missing: "/api/e2ee/v1/calendars/cal_none/chains/grant", body: `{}`, as: manager, want: http.StatusForbidden},
+		{route: "POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant", other: "/api/e2ee/v1/calendars/cal_b/bootstrap-group-grant", missing: "/api/e2ee/v1/calendars/cal_none/bootstrap-group-grant", body: `{}`, as: manager, want: http.StatusForbidden},
+		{route: "GET /api/e2ee/v1/calendars/{id}/audit", other: "/api/e2ee/v1/calendars/cal_b/audit", missing: "/api/e2ee/v1/calendars/cal_none/audit", as: manager},
 		{route: "GET /api/e2ee/v1/groups/{id}/chains/{kind}", other: "/api/e2ee/v1/groups/grp_b/chains/roster", missing: "/api/e2ee/v1/groups/grp_none/chains/roster", as: manager},
 		{route: "POST /api/e2ee/v1/groups/{id}/chains/{kind}", other: "/api/e2ee/v1/groups/grp_b/chains/roster", missing: "/api/e2ee/v1/groups/grp_none/chains/roster", body: `{}`, as: manager, want: http.StatusForbidden},
 	}

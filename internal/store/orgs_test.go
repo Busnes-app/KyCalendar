@@ -25,7 +25,7 @@ var tableClass = map[string]string{
 	"users": "o", "sessions": "d", "mfa_challenges": "d", "device_pairings": "o",
 	"groups": "o", "group_members": "o", "audit_records": "o", "server_settings": "p",
 	"calendars": "o", "calendar_meta": "p", "calendar_objects": "o", "calendar_changes": "d",
-	"calendar_grants": "o", "calendar_subscriptions": "d",
+	"calendar_grants": "o", "calendar_account_grants": "d", "calendar_subscriptions": "d",
 	"app_passwords": "d", "mcp_events": "d",
 	"scheduling_outbox": "o", "invitation_byte_budget": "o", "cancellation_reservations": "d",
 	"sso_logouts": "p", "sso_subject_logouts": "p",
@@ -36,7 +36,7 @@ var tableClass = map[string]string{
 	"task_areas": "d", "task_views": "d", "task_search": "d", "task_completions": "d", "task_goals": "d", "task_prefs": "d",
 	"security_windows": "p", "spent_challenges": "p", "kypost_replay": "p",
 	"account_keys": "d", "account_previous_keys": "d", "key_slots": "d", "calendar_keys": "d", "calendar_key_holders": "d", "pending_key_shares": "d", "worker_keys": "d",
-	"group_keys": "d", "group_key_holders": "d", "calendar_group_key_holders": "d", "pending_group_member_shares": "d", "pending_calendar_group_shares": "d",
+	"group_keys": "d", "group_key_holders": "d", "calendar_group_key_holders": "d", "pending_group_member_shares": "d", "pending_calendar_group_shares": "d", "pending_calendar_account_shares": "d",
 	"org_root_records": "d", "calendar_chain_records": "d", "group_chain_records": "d", "account_chain_records": "d",
 	"revoked_devices": "d", "scheduling_inbox": "d",
 }

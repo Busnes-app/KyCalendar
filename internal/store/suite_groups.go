@@ -60,7 +60,7 @@ func (g *groupStore) reconcileSuiteGroup(ctx context.Context, org OrgID, scope S
 		if missing {
 			// The calendar may be gone (an administrator deleted it) while its local group
 			// keeps members and other grants: empty that group anyway.
-			err := tx.QueryRowContext(ctx, q(`SELECT id FROM groups WHERE source = ? AND external_id = ? AND org_id = ?`), GroupSourceSuite, sg.ID, org).Scan(&groupID)
+			err := tx.QueryRowContext(ctx, q(`SELECT id FROM groups WHERE source = ? AND external_id = ? AND org_id = ? AND deleted_at IS NULL`), GroupSourceSuite, sg.ID, org).Scan(&groupID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return ch, nil
 			}
@@ -143,7 +143,7 @@ func commitIf(tx *sql.Tx, ch SuiteGroupChange) error {
 // (since deleted by an administrator) used, or a new one.
 func (g *groupStore) suiteLocalGroup(ctx context.Context, tx *sql.Tx, org OrgID, id string, now time.Time) (string, error) {
 	var groupID string
-	err := tx.QueryRowContext(ctx, g.store.rebind(`SELECT id FROM groups WHERE source = ? AND external_id = ? AND org_id = ?`), GroupSourceSuite, id, org).Scan(&groupID)
+	err := tx.QueryRowContext(ctx, g.store.rebind(`SELECT id FROM groups WHERE source = ? AND external_id = ? AND org_id = ? AND deleted_at IS NULL`), GroupSourceSuite, id, org).Scan(&groupID)
 	if err == nil || !errors.Is(err, sql.ErrNoRows) {
 		return groupID, err
 	}
@@ -194,9 +194,13 @@ func (g *groupStore) diffSuiteMembers(ctx context.Context, tx *sql.Tx, org OrgID
 	if err != nil {
 		return 0, 0, err
 	}
+	now := time.Now().UTC()
 	for _, id := range have {
 		if !slices.Contains(want, id) {
 			if _, err := tx.ExecContext(ctx, g.store.rebind("DELETE FROM group_members WHERE group_id = ? AND user_id = ?"), groupID, id); err != nil {
+				return 0, 0, err
+			}
+			if err := g.store.e2ee.markGroupMemberRemovedTx(ctx, tx, groupID, id); err != nil {
 				return 0, 0, err
 			}
 			removed++
@@ -205,6 +209,9 @@ func (g *groupStore) diffSuiteMembers(ctx context.Context, tx *sql.Tx, org OrgID
 	for _, id := range want {
 		if !slices.Contains(have, id) {
 			if _, err := tx.ExecContext(ctx, g.store.rebind("INSERT INTO group_members (group_id, user_id, org_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING"), groupID, id, org); err != nil {
+				return 0, 0, err
+			}
+			if err := g.store.e2ee.queuePendingGroupMemberTx(ctx, tx, groupID, id, now); err != nil {
 				return 0, 0, err
 			}
 			added++

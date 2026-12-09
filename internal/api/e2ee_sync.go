@@ -54,9 +54,11 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	handle("POST /api/e2ee/v1/org/root", s.requireE2EE(true, s.handleE2EEAppendOrgRoot))
 	handle("GET /api/e2ee/v1/org/admin-chains", s.requireE2EE(false, s.handleE2EEOrgAdminChains))
 
-	// Calendar and group chains (verified device required for writes, P2 L1507-1510).
+	// Calendar and group chains (verified device required for writes, P2 L1507-1510, P4 / CE5).
 	handle("GET /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetCalendarChain))
 	handle("POST /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(true, s.handleE2EEAppendCalendarChain))
+	handle("POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant", s.requireE2EE(true, s.handleE2EEBootstrapGroupGrant))
+	handle("GET /api/e2ee/v1/calendars/{id}/audit", s.requireE2EE(false, s.handleE2EEGetCalendarAudit))
 	handle("GET /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetGroupChain))
 	handle("POST /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(true, s.handleE2EEAppendGroupChain))
 }
@@ -94,6 +96,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		})
 	case errors.Is(err, store.ErrDeviceRevoked):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
+	case errors.Is(err, store.ErrShareRefused):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Key share refused", "code": "share_refused"})
 	case errors.Is(err, store.ErrPreconditionFailed), errors.Is(err, store.ErrAlreadyExists):
 		s.writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "Precondition failed", "code": "conflict"})
 	case errors.Is(err, store.ErrSyncTokenExpired):
@@ -142,8 +146,13 @@ func (s *Server) handleE2EEListCalendars(w http.ResponseWriter, r *http.Request)
 		s.writeUnavailable(w, err)
 		return
 	}
+	acctGrants, err := s.store.E2EE().UserAccountGrants(r.Context(), org, user.ID)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
 	seen := map[string]bool{}
-	views := make([]e2eeCalendarView, 0, len(own)+len(grants))
+	views := make([]e2eeCalendarView, 0, len(own)+len(grants)+len(acctGrants))
 	for _, c := range own {
 		if c.OrgID != org {
 			continue
@@ -162,29 +171,33 @@ func (s *Server) handleE2EEListCalendars(w http.ResponseWriter, r *http.Request)
 			Archived:       c.Archived,
 		})
 	}
-	for _, g := range grants {
-		if seen[g.CalendarID] {
-			continue
+	addShared := func(calID string) bool {
+		if seen[calID] {
+			return true
 		}
-		c, err := s.store.Calendars().GetCalendarByID(r.Context(), g.CalendarID)
+		c, err := s.store.Calendars().GetCalendarByID(r.Context(), calID)
 		if errors.Is(err, store.ErrNotFound) {
-			continue
+			return true
 		}
 		if err != nil {
 			s.writeUnavailable(w, err)
-			return
+			return false
 		}
 		if c.OrgID != org {
-			continue
+			return true
 		}
-		role := access.Resolve(user, c, grants)
+		role := access.ResolveE2EE(user, c, grants, acctGrants)
 		if !role.CanRead() {
-			continue
+			return true
 		}
 		seen[c.ID] = true
+		kind := "group"
+		if c.OwnerKind == "user" {
+			kind = "personal"
+		}
 		views = append(views, e2eeCalendarView{
 			ID:             c.ID,
-			Kind:           "group",
+			Kind:           kind,
 			Role:           roleName(role),
 			Color:          c.Color,
 			Components:     c.Components,
@@ -194,6 +207,17 @@ func (s *Server) handleE2EEListCalendars(w http.ResponseWriter, r *http.Request)
 			Subscribed:     c.Subscribed,
 			Archived:       c.Archived,
 		})
+		return true
+	}
+	for _, g := range grants {
+		if !addShared(g.CalendarID) {
+			return
+		}
+	}
+	for _, g := range acctGrants {
+		if !addShared(g.CalendarID) {
+			return
+		}
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"calendars": views})
 }

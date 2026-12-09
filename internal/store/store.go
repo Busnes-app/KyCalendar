@@ -57,6 +57,10 @@ var (
 	// ErrPersonalGroupGrantsExist: an org-root record moving to admin-signed is refused while
 	// any personal calendar in the org is granted to a group (EE22, round 14 Opus N5).
 	ErrPersonalGroupGrantsExist = errors.New("store: personal calendars have active group grants")
+	// ErrShareRefused: a key share wrap failed Sharing step 4 server acceptance checks (wrapper
+	// does not hold version, target lacks current grant/membership or is unenrolled, or wrap is
+	// unbound/invalid).
+	ErrShareRefused = errors.New("store: key share refused")
 )
 
 // PersonalGroupGrantsError carries the count of personal calendars in an org that currently hold
