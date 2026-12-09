@@ -459,4 +459,20 @@ type CalendarStore interface {
 	// calendar with a key each object is sealed, and its ETag is an HMAC under feedKey
 	// (FeedKey), which such a calendar requires.
 	ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error
+
+	// Hosted subscriptions ("Outside calendars", EE15). AttachSubscription subscribes a calendar
+	// the owner created through the sync API (sealed name, no objects yet): ErrNotFound unless
+	// it is ownerID's personal calendar in org with sealed metadata and no subscription.
+	AttachSubscription(ctx context.Context, org OrgID, ownerID, calendarID string, sub *Subscription, maxSubscriptions int) error
+	// DetachSubscription undoes an attach whose first refresh failed; the calendar stays.
+	DetachSubscription(ctx context.Context, calendarID string) error
+	// SubscriptionSealTarget is the calendar's org and its newest key version with that
+	// version's public key, which a hosted refresh seals to (EE9(5)).
+	SubscriptionSealTarget(ctx context.Context, calendarID string) (org OrgID, version uint64, publicKey []byte, err error)
+	// ReplaceSealedSubscription is ReplaceSubscriptionObjects for a hosted refresh: every part
+	// is under worker, which replaces the calendar's other worker keys in the same transaction.
+	// ErrRotateRequired when worker's version is no longer the calendar's newest.
+	ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap) error
+	// WorkerWraps are calendarID's worker key wraps by ID, for the IDs that exist.
+	WorkerWraps(ctx context.Context, calendarID string, ids []string) (map[string]WorkerWrap, error)
 }

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- End-to-end encryption P6a (hosted mode): a calendar's name and description reach the server
+  only as a sealed calendar-level part, and a slug other than the calendar's ID is refused. A
+  hosted subscription is created by the client (owner-signed, sealed name) and then subscribed
+  with only its ID and link. Every feed refresh is sealed in memory to the calendar's newest key
+  version under a fresh worker key and stored as one write; no feed text reaches the database or
+  the logs. Object reads return the worker key wraps their parts need. Single-tenant
+  subscriptions are unchanged.
+
 - ky-ui 0.19.1: the Krotri operator line now reads "Krotri, built on Ky Technologies." (Krotri is a registered D/B/A), replacing "Krotri is operated by busnes.app LLC. Built on Ky Technologies." The Ky line, the `operator` field and the legal pages are unchanged.
 - ky-ui 0.19.0: the brand profiles' slug is now `ky` / `krotri` (was `zentri`); no visible change. The browser legal check now also pins each build's name, brand line and default theme (Busnes for Ky, Heather for Krotri) to ky-launch#11.
 - ky-ui 0.18.0: every page ends with the selected build's legal footer. Hosted Krotri

@@ -266,10 +266,12 @@ func (s *Server) handleE2EECreateCalendar(w http.ResponseWriter, r *http.Request
 	if id == "" {
 		id = "cal_" + uuid.NewString()
 	}
-	slug := strings.TrimSpace(req.Slug)
-	if slug == "" {
-		slug = id
+	// EE3: only the sealed part names the calendar; a readable slug would be a second name.
+	if slug := strings.TrimSpace(req.Slug); slug != "" && slug != id {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "A calendar's slug is its ID; its name is sealed", "code": "plaintext_refused"})
+		return
 	}
+	slug := id
 	cal := &store.Calendar{
 		ID:         id,
 		OrgID:      org,
@@ -402,6 +404,44 @@ type e2eeObjectView struct {
 	Skeleton     string    `json:"skeleton"`
 	Sealed       []byte    `json:"sealed,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at"`
+	// WorkerKeys are the wraps of the worker keys the parts name (EE4(3)): a feed, room,
+	// meeting or booking part opens only through its worker key, wrapped to a key version.
+	WorkerKeys []e2eeWorkerKeyView `json:"worker_keys,omitempty"`
+}
+
+type e2eeWorkerKeyView struct {
+	ID         string `json:"id"`
+	KeyVersion uint64 `json:"key_version"`
+	Wrapped    []byte `json:"wrapped"`
+}
+
+// workerKeyViews are the wraps of the worker keys sealed's parts name.
+func (s *Server) workerKeyViews(ctx context.Context, calendarID string, sealed []byte) ([]e2eeWorkerKeyView, error) {
+	parts, err := contentkey.DecodePartsV2(sealed)
+	if err != nil {
+		return nil, nil // a skeleton-only object names none
+	}
+	var ids []string
+	for _, p := range parts {
+		if p.Ref == contentkey.RefWorker {
+			ids = append(ids, p.WorkerKey)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	wraps, err := s.store.Calendars().WorkerWraps(ctx, calendarID, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]e2eeWorkerKeyView, 0, len(wraps))
+	for _, id := range ids {
+		if w, ok := wraps[id]; ok {
+			out = append(out, e2eeWorkerKeyView{ID: w.ID, KeyVersion: w.Version, Wrapped: w.Wrapped})
+			delete(wraps, id)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) handleE2EEGetObject(w http.ResponseWriter, r *http.Request) {
@@ -427,8 +467,14 @@ func (s *Server) handleE2EEGetObject(w http.ResponseWriter, r *http.Request) {
 		s.writeE2EEStoreError(w, err)
 		return
 	}
+	workers, err := s.workerKeyViews(r.Context(), cal.ID, obj.Sealed)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
 	w.Header().Set("ETag", obj.ETag)
 	s.writeJSON(w, http.StatusOK, e2eeObjectView{
+		WorkerKeys:   workers,
 		Name:         obj.Name,
 		UID:          obj.UID,
 		Component:    obj.Component,

@@ -115,6 +115,20 @@ func cutoffList(t *testing.T, cs ...contentkey.Cutoff) []byte {
 	return b
 }
 
+// testMeta is a well-formed calendar-level part (EE3) under version 1 of a test key.
+func testMeta(t *testing.T, calID string) []byte {
+	t.Helper()
+	ck, err := contentkey.CalendarKeyFromSeed(calID, 1, bytes.Repeat([]byte{0x31}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ck.SealCalendarMeta(string(store.DefaultOrg), "name", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func sum32(b []byte) []byte {
 	h := sha256.Sum256(b)
 	return h[:]
@@ -159,7 +173,7 @@ func setupE2EEStore(t *testing.T) (store.Store, *store.User, *store.Calendar) {
 	_, chainBytes := mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg),
 		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, ik,
 		[]byte("calendar"), []byte(cal.ID), []byte("1"), []byte("1"), emptyV2List(t), []byte("create"), pub, holders, wraps, nil, nil)
-	if err := st.E2EE().CreateSealedCalendar(ctx, store.DefaultOrg, cal, []byte("sealed-cal-meta"), chainBytes, wrapBytes, wrappedSeed, 50); err != nil {
+	if err := st.E2EE().CreateSealedCalendar(ctx, store.DefaultOrg, cal, testMeta(t, cal.ID), chainBytes, wrapBytes, wrappedSeed, 50); err != nil {
 		t.Fatalf("CreateSealedCalendar: %v", err)
 	}
 	return st, u, cal
@@ -615,7 +629,7 @@ func TestE2EECrossOrgCrossCellAndAdminScope(t *testing.T) {
 		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: "u_a", Version: "1"}, ik,
 		[]byte("calendar"), []byte(gCal.ID), []byte("1"), []byte("1"), emptyV2List(t), []byte("create"), mustKemPub(t, 21), holders, wraps, nil, nil)
 	gCal.Name = ""
-	if err := st.E2EE().CreateSealedCalendar(ctx, "org-a", gCal, []byte("meta"), gChain, gWrap, wrapped, 0); err != nil {
+	if err := st.E2EE().CreateSealedCalendar(ctx, "org-a", gCal, testMeta(t, gCal.ID), gChain, gWrap, wrapped, 0); err != nil {
 		t.Fatalf("CreateSealedCalendar group: %v", err)
 	}
 
@@ -662,15 +676,26 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 	st, u, cal := setupE2EEStore(t)
 	ctx := context.Background()
 
-	// Update sealed calendar metadata (empty refused).
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, nil); !errors.Is(err, store.ErrInvalidParts) {
-		t.Fatalf("empty sealed metadata: got %v, want ErrInvalidParts", err)
+	// Update sealed calendar metadata (empty, plaintext and an unknown key version refused, EE3).
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, nil); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("empty sealed metadata: got %v, want ErrPlaintextRefused", err)
 	}
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, []byte("new-sealed-meta")); err != nil {
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, []byte("new-sealed-meta")); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("plaintext sealed metadata: got %v, want ErrPlaintextRefused", err)
+	}
+	v2, err := contentkey.CalendarKeyFromSeed(cal.ID, 2, bytes.Repeat([]byte{0x31}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta, _ := v2.SealCalendarMeta(string(store.DefaultOrg), "n", ""); !errors.Is(st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, meta), store.ErrInvalidParts) {
+		t.Fatal("metadata under a version the calendar lacks was stored")
+	}
+	newMeta := testMeta(t, cal.ID)
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, newMeta); err != nil {
 		t.Fatalf("UpdateSealedCalendarMetadata: %v", err)
 	}
 	gotCal, err := st.Calendars().GetCalendarByID(ctx, cal.ID)
-	if err != nil || !bytes.Equal(gotCal.SealedMetadata, []byte("new-sealed-meta")) {
+	if err != nil || !bytes.Equal(gotCal.SealedMetadata, newMeta) {
 		t.Fatalf("calendar metadata: %+v err=%v", gotCal, err)
 	}
 
@@ -783,7 +808,7 @@ func TestE2EEAppendChainAndResetScopeBinding(t *testing.T) {
 	_, chainRecB := mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg),
 		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: uB.ID, Version: "1"}, ik,
 		[]byte("calendar"), []byte(calB.ID), []byte("1"), []byte("1"), emptyV2List(t), []byte("create"), mustKemPub(t, 40), holdersB, wrapsB, nil, nil)
-	if err := st.E2EE().CreateSealedCalendar(ctx, store.DefaultOrg, calB, []byte("meta-b"), chainRecB, wrapRecB, wrappedB, 0); err != nil {
+	if err := st.E2EE().CreateSealedCalendar(ctx, store.DefaultOrg, calB, testMeta(t, calB.ID), chainRecB, wrapRecB, wrappedB, 0); err != nil {
 		t.Fatalf("CreateSealedCalendar B: %v", err)
 	}
 

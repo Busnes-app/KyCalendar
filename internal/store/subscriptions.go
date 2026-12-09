@@ -142,12 +142,39 @@ refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHE
 }
 
 func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
+	return c.replaceSubscription(ctx, calendarID, objs, lim, nil)
+}
+
+func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap) error {
+	return c.replaceSubscription(ctx, calendarID, objs, lim, &worker)
+}
+
+// underWorker reports whether every part of objs is a base under worker (a hosted refresh).
+func underWorker(objs []*CalendarObject, worker *WorkerWrap) bool {
+	for _, o := range objs {
+		parts, err := contentkey.DecodePartsV2(o.Sealed)
+		if err != nil {
+			return false
+		}
+		for _, p := range parts {
+			if p.Ref != contentkey.RefWorker || p.WorkerKey != worker.ID || p.KeyVersion != worker.Version || p.Provenance != "feed" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (c *calendarStore) replaceSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker *WorkerWrap) error {
 	now := time.Now().UTC()
 	hosted := c.store.requireSealed.Load()
 	var newBytes int64
+	if worker != nil && (len(worker.Wrapped) == 0 || !underWorker(objs, worker)) {
+		return ErrInvalidParts
+	}
 	for _, o := range objs {
 		o.CalendarID, o.ModifiedAt = calendarID, now
-		if hosted || len(o.Sealed) > 0 {
+		if hosted || worker != nil || len(o.Sealed) > 0 {
 			if len(o.Sealed) == 0 {
 				return ErrPlaintextRefused
 			}
@@ -192,6 +219,23 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 	}
 	if err := c.lockOwner(ctx, tx, ownerKind, ownerID); err != nil {
 		return err
+	}
+	if worker != nil {
+		// A rotation since the seal: the caller seals again to the new version (EE9(5)).
+		var newest int64
+		if err := tx.QueryRowContext(ctx, c.q(`SELECT COALESCE(MAX(version), 0) FROM calendar_keys WHERE calendar_id = ?`), calendarID).Scan(&newest); err != nil {
+			return err
+		}
+		if uint64(newest) != worker.Version {
+			return ErrRotateRequired
+		}
+		if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM worker_keys WHERE calendar_id = ?`), calendarID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO worker_keys (id, calendar_id, wrapped, created_at, key_version) VALUES (?, ?, ?, ?, ?)`),
+			worker.ID, calendarID, worker.Wrapped, now, int64(worker.Version)); err != nil {
+			return err
+		}
 	}
 	lim, guard, err := c.orgLimits(ctx, tx, calendarID, lim)
 	if err != nil {
@@ -262,14 +306,14 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 	for _, o := range objs {
 		cur, exists := current[o.Name]
 		delete(current, o.Name)
-		if !hosted && len(o.Sealed) == 0 && exists && cur.etag == o.ETag && cur.sealed == nil {
+		if !hosted && worker == nil && len(o.Sealed) == 0 && exists && cur.etag == o.ETag && cur.sealed == nil {
 			continue
 		}
 		if err := c.bump(ctx, tx, calendarID, o.Name, false); err != nil {
 			return err
 		}
 		var w sealedWrite
-		if hosted || len(o.Sealed) > 0 {
+		if hosted || worker != nil || len(o.Sealed) > 0 {
 			w, err = c.sealV2ForWrite(ctx, tx, o)
 			if err != nil {
 				return err
@@ -300,4 +344,83 @@ sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = e
 		return err
 	}
 	return tx.Commit()
+}
+
+func (c *calendarStore) AttachSubscription(ctx context.Context, org OrgID, ownerID, calendarID string, sub *Subscription, maxSubscriptions int) error {
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := c.lockOwner(ctx, tx, "user", ownerID); err != nil {
+		return err
+	}
+	// The caller's own personal calendar, client-created (sealed name, a key), empty, unsubscribed.
+	var ok bool
+	err = tx.QueryRowContext(ctx, c.q(`SELECT COUNT(*) = 1 FROM calendars c WHERE c.id = ? AND c.org_id = ? AND c.owner_kind = 'user' AND c.owner_id = ?
+AND c.sealed_metadata IS NOT NULL AND EXISTS (SELECT 1 FROM calendar_keys k WHERE k.calendar_id = c.id)
+AND NOT EXISTS (SELECT 1 FROM calendar_subscriptions s WHERE s.calendar_id = c.id)
+AND NOT EXISTS (SELECT 1 FROM calendar_objects o WHERE o.calendar_id = c.id)`), calendarID, org, ownerID).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+	if maxSubscriptions > 0 {
+		var n int
+		if err := tx.QueryRowContext(ctx, c.q(`SELECT COUNT(*) FROM calendar_subscriptions s JOIN calendars c ON c.id = s.calendar_id
+WHERE c.owner_kind = 'user' AND c.owner_id = ?`), ownerID).Scan(&n); err != nil {
+			return err
+		}
+		if n >= maxSubscriptions {
+			return ErrQuotaExceeded
+		}
+	}
+	sub.CalendarID, sub.OwnerID = calendarID, ownerID
+	if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_subscriptions
+(calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
+		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (c *calendarStore) DetachSubscription(ctx context.Context, calendarID string) error {
+	_, err := c.store.db.ExecContext(ctx, c.q(`DELETE FROM calendar_subscriptions WHERE calendar_id = ?`), calendarID)
+	return err
+}
+
+func (c *calendarStore) SubscriptionSealTarget(ctx context.Context, calendarID string) (OrgID, uint64, []byte, error) {
+	var org OrgID
+	var version int64
+	var pub []byte
+	err := c.store.db.QueryRowContext(ctx, c.q(`SELECT c.org_id, k.version, k.public_key FROM calendars c
+JOIN calendar_keys k ON k.calendar_id = c.id WHERE c.id = ? ORDER BY k.version DESC LIMIT 1`), calendarID).Scan(&org, &version, &pub)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil, ErrNotFound
+	}
+	return org, uint64(version), pub, err
+}
+
+func (c *calendarStore) WorkerWraps(ctx context.Context, calendarID string, ids []string) (map[string]WorkerWrap, error) {
+	out := map[string]WorkerWrap{}
+	for _, id := range ids {
+		if _, seen := out[id]; seen {
+			continue
+		}
+		var w WorkerWrap
+		var v int64
+		err := c.store.db.QueryRowContext(ctx, c.q(`SELECT id, key_version, wrapped FROM worker_keys WHERE calendar_id = ? AND id = ?`), calendarID, id).Scan(&w.ID, &v, &w.Wrapped)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		w.Version = uint64(v)
+		out[id] = w
+	}
+	return out, nil
 }

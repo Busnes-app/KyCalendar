@@ -75,8 +75,85 @@ func (s *Server) subscribedCalendar(w http.ResponseWriter, r *http.Request) (*st
 	return c, sub
 }
 
+// decodeHostedSubscription reads a hosted subscription body: only the fields in dst. Anything
+// else, a name or description above all, is refused ("Outside calendars", EE1, EE3).
+func (s *Server) decodeHostedSubscription(w http.ResponseWriter, r *http.Request, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A hosted subscription takes only a calendar ID and a link", "code": "plaintext_refused"})
+		return false
+	}
+	return true
+}
+
+// handleCreateHostedSubscription subscribes a calendar the client created through the sync API
+// (owner-signed create, sealed name) to a link: the body is the calendar ID and the URL only,
+// and every fetched version is sealed to the calendar's newest key version.
+func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.Request) {
+	user := sessionUser(r.Context())
+	var b struct {
+		CalendarID string `json:"calendar_id"`
+		URL        string `json:"url"`
+	}
+	if !s.decodeHostedSubscription(w, r, &b) {
+		return
+	}
+	notFound := func() { s.writeError(w, http.StatusNotFound, "No such calendar") }
+	c, err := s.store.Calendars().GetCalendarByID(r.Context(), b.CalendarID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (c.OrgID != store.OrgOf(user) || c.OwnerKind != "user" || c.OwnerID != user.ID)) {
+		notFound()
+		return
+	}
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to load the calendar")
+		return
+	}
+	link, host, f, objs, ok := s.loadLink(w, r, c.ID, b.URL)
+	if !ok {
+		return
+	}
+	sealed, err := feed.Seal(s.config.Security.EncryptionKey, link)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		return
+	}
+	now := time.Now().UTC()
+	sub := &store.Subscription{URLSealed: sealed, URLHost: host, ETag: f.ETag, LastModified: f.LastModified,
+		RefreshedAt: &now, CheckedAt: &now, NextCheckAt: now.Add(feed.Interval)}
+	ctx := context.WithoutCancel(r.Context())
+	switch err := s.store.Calendars().AttachSubscription(ctx, store.OrgOf(user), user.ID, c.ID, sub, feed.MaxPerUser); {
+	case errors.Is(err, store.ErrNotFound):
+		notFound()
+		return
+	case errors.Is(err, store.ErrQuotaExceeded):
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "You have reached the subscription limit", "code": "quota"})
+		return
+	case err != nil:
+		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		return
+	}
+	if err := s.feed.Replace(ctx, c.ID, objs); err != nil {
+		_ = s.store.Calendars().DetachSubscription(ctx, c.ID)
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			s.writeAPIError(w, quotaAPIError(err))
+			return
+		}
+		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		return
+	}
+	s.auditAction(ctx, r, "subscription.create", c.ID, "host="+host)
+	v := s.viewOf(user, c, access.Owner)
+	v.Subscription = subscriptionViewOf(sub)
+	s.writeJSON(w, http.StatusCreated, v)
+}
+
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(feedWriteBudget))
+	if s.hosted() {
+		s.handleCreateHostedSubscription(w, r)
+		return
+	}
 	user := sessionUser(r.Context())
 	var b struct {
 		URL string `json:"url"`
@@ -86,16 +163,8 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	if s.hosted() {
-		// EE1, "Outside calendars": hosted subscriptions never accept plaintext name or
-		// description (sealed calendar metadata lives on the calendar via /api/e2ee/v1/).
-		if b.Name != nil || b.Description != nil {
-			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Plaintext calendar metadata is refused in hosted mode", "code": "plaintext_refused"})
-			return
-		}
-	}
 	err := b.check()
-	if err == nil && !s.hosted() && b.Name == nil {
+	if err == nil && b.Name == nil {
 		err = errors.New("Name is required")
 	}
 	if err != nil {
@@ -166,12 +235,16 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		Name        *string `json:"name"`
 		Description *string `json:"description"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+	if s.hosted() {
+		var h struct {
+			URL string `json:"url"`
+		}
+		if !s.decodeHostedSubscription(w, r, &h) {
+			return
+		}
+		b.URL = h.URL
+	} else if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
-		return
-	}
-	if s.hosted() && (b.Name != nil || b.Description != nil) {
-		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Plaintext calendar metadata is refused in hosted mode", "code": "plaintext_refused"})
 		return
 	}
 	link, host, f, objs, ok := s.loadLink(w, r, c.ID, b.URL)
@@ -184,9 +257,7 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	if err := store.RetryStorageRefresh(ctx, func() error {
-		return s.store.Calendars().ReplaceSubscriptionObjects(ctx, c.ID, objs, s.objectLimits(), feed.ChangeKey(s.config.Security.EncryptionKey))
-	}); err != nil {
+	if err := s.feed.Replace(ctx, c.ID, objs); err != nil {
 		if errors.Is(err, store.ErrQuotaExceeded) {
 			s.writeAPIError(w, quotaAPIError(err))
 			return

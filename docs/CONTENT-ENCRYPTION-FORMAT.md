@@ -259,6 +259,20 @@ calendar key version, worker key ID)`. v2 HPKE output is ky-primitives xwing's o
 version byte included. A part under a worker or inbox key is untrusted whatever its label
 (`Untrusted`).
 
+**Sealed calendar metadata (EE3, P6):** a client-created calendar's name and description are a
+`KCP2` list of exactly one calendar-level part: a base (`kind = 1`, no `keep-alarms`), `ref =
+calendar` at the version it was sealed under, provenance `client`, sealed with the part AAD above
+and an empty UID, over `bind(name, description)` (at most 255 and 4096 bytes of UTF-8;
+`SealCalendarMeta`/`OpenCalendarMeta`). The server can't open it; it stores it only when it has
+that shape (`CalendarMetaVersion`), at most 8 KiB, under version 1 at creation and under a
+version the calendar has on update, and it refuses a slug other than the calendar's ID.
+
+**Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
+under one fresh worker key per run, wrapped to the newest calendar key version: one base per
+object with provenance `feed` and the object's UID. The wrap replaces the calendar's other worker
+keys in the same transaction (`worker_keys`), and `GET /api/e2ee/v1/calendars/{id}/objects/{name}`
+returns the wraps its parts name as `worker_keys` (`id`, `key_version`, `wrapped`).
+
 **v2 part list (`KCP2`, E2EE P3):** `calendar_objects.sealed` for a v2 row is:
 
 ```
