@@ -111,13 +111,13 @@ func (e *Env) accountsFor(addr string) []string {
 // orgAccount reports whether account id, whose verified bundle names an address on domain dom,
 // makes that address internal: it is in a signed roster, or its bundle names this org and the
 // domain is a platform one or the org has no `domains` record yet.
-func (e *Env) orgAccount(id string, dom string, doms []string) bool {
+func (e *Env) orgAccount(id, addr, dom string, doms []string) bool {
 	a := e.Dir[id]
 	if a == nil {
 		return false
 	}
 	b, ok := a.Bundles.Head()
-	return e.inRoster(id) || (ok && b.Scope == e.Org && (e.platform(dom) || len(doms) == 0))
+	return e.inRoster(id, addr) || (ok && b.Scope == e.Org && (e.platform(dom) || len(doms) == 0))
 }
 
 // pinnedOrg lists the contacts whose pinned bundle (the pin store's own evidence, not the
@@ -130,7 +130,7 @@ func (e *Env) pinnedOrg(addr, dom string, doms []string) []string {
 	var out []string
 	for id, bs := range e.Pins.ContactBundles() {
 		for _, b := range bs {
-			if bundleEmail(b) == addr && (e.inRoster(id) || (b.Scope == e.Org && (e.platform(dom) || len(doms) == 0))) {
+			if bundleEmail(b) == addr && (e.inRoster(id, addr) || (b.Scope == e.Org && (e.platform(dom) || len(doms) == 0))) {
 				out = append(out, id)
 				break
 			}
@@ -139,11 +139,30 @@ func (e *Env) pinnedOrg(addr, dom string, doms []string) []string {
 	return out
 }
 
-// inRoster reports whether account is a member of a verified roster.
-func (e *Env) inRoster(account string) bool {
+// inRoster reports whether account is a member of a verified roster for addr: the bundle the
+// roster entry pins (from the account's verified chain or the pin store's evidence) names addr.
+// A member's later bundle naming another address doesn't carry the membership to it (EE23).
+func (e *Env) inRoster(account, addr string) bool {
 	for _, r := range e.Rosters {
-		if st, ok := r.State(); ok && st[account] != "" {
-			return true
+		st, ok := r.State()
+		if !ok {
+			continue
+		}
+		bh, ok := contentkey.RosterMemberBundle(st, account)
+		if !ok {
+			continue
+		}
+		if a := e.Dir[account]; a != nil && a.Bundles != nil {
+			if b, ok := a.Bundles.Accepted[bh]; ok && bundleEmail(b) == addr {
+				return true
+			}
+		}
+		if e.Pins != nil {
+			for _, b := range e.Pins.ContactBundles()[account] {
+				if b.Hash() == bh && bundleEmail(b) == addr {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -193,10 +212,10 @@ func (e *Env) Classify(address string) Recipient {
 		}
 	}
 	internal := slices.Contains(doms, dom) ||
-		(a != nil && e.orgAccount(acct, dom, doms)) ||
+		(a != nil && e.orgAccount(acct, addr, dom, doms)) ||
 		(len(doms) == 0 && dom != "" && !e.platform(dom) && dom == domainOf(e.Address))
 	if len(ids) > 1 && (internal || slices.ContainsFunc(ids, func(id string) bool {
-		return e.orgAccount(id, dom, doms) || (e.Pins != nil && len(e.Pins.Contact(id).Candidates) > 0)
+		return e.orgAccount(id, addr, dom, doms) || (e.Pins != nil && len(e.Pins.Contact(id).Candidates) > 0)
 	})) {
 		// Several bundles claim an address the org's by any of them: the client can't tell which
 		// is meant, so it sends nothing. A server's extra bundle never turns a colleague external.

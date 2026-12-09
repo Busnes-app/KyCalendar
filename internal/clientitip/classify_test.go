@@ -63,6 +63,36 @@ func TestOrgAddressNeverExternal(t *testing.T) {
 		t.Fatalf("not set up: %v", p.NotSetUp)
 	}
 
+	// dave signs a later bundle naming an outside address: the roster admitted his earlier
+	// bundle, so the membership doesn't carry to pat's address, which stays outside mail.
+	orig := dave.res.Bundle
+	fs := slices.Clone(orig.Fields)
+	fs[1], fs[2] = []byte("pat@partner.example"), []byte(itoa(orig.FieldInt("bundle version")+1))
+	if fs[3], err = contentkey.EncodeHashes(orig.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	later, err := contentkey.NewRecord(contentkey.TypeBundle, tOrg, fs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := later.Sign(contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: "dave", Version: itoa(dave.dev.IdentityVer)}, dave.dev.IdentitySign); err != nil {
+		t.Fatal(err)
+	}
+	savedDave := *dave.acct
+	o.dir["dave"] = &contentkey.Account{Bundles: contentkey.VerifyBundles(tOrg, "dave", []contentkey.Record{orig, later}),
+		Devices: dave.acct.Devices}
+	if h, _ := o.dir["dave"].Bundles.Head(); string(h.Field("email")) != "pat@partner.example" {
+		t.Fatalf("dave's later bundle not accepted: %v", o.dir["dave"].Bundles.Refused)
+	}
+	if c := e.Classify("mailto:pat@partner.example").Class; c != External {
+		t.Fatalf("an address a roster member's later bundle names: class %d", c)
+	}
+	p = mustPlan(t, e, Edit{New: event("alice@acme.example", "uid-3", 0, "agenda", "pat@partner.example")})
+	if m := only(t, p, "pat@partner.example"); m.Kind != KindKyPost {
+		t.Fatalf("pat: kind %d", m.Kind)
+	}
+	o.dir["dave"] = &savedDave
+
 	// The server serves a second bundle claiming the roster member's address: the client can't
 	// tell which is meant, and sends nothing, never mail. An outside address two bundles claim,
 	// neither the org's, is still outside mail.
