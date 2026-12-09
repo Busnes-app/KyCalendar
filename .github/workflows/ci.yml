@@ -124,7 +124,7 @@ jobs:
         env:
           GOOS: js
           GOARCH: wasm
-        run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/ ./internal/clientitip/
+        run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/ ./internal/clientitip/ ./internal/clientbooking/
 
       - name: Tests with race detector and coverage
         run: go test -race -timeout 20m -covermode=atomic -coverprofile=coverage.out ./...

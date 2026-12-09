@@ -242,7 +242,8 @@ func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
 		t.Fatalf("SkeletonOnly with SUMMARY: got %v, want ErrInvalidSkeleton", err)
 	}
 
-	// 6. Plaintext booking hold refused; sealed hold with Name/Note refused; clean sealed hold accepted.
+	// 6. Plaintext booking hold refused; sealed hold with Name/Note refused; a hold that isn't in
+	// the browser-sealed shape refused (TestE2EEHostedBookingGuards takes a well-formed one).
 	bt := &store.BookingType{ID: "bt_1", UserID: u.ID, Slug: "meet", Title: "30m", Zone: "UTC", CalendarID: cal.ID, Windows: "[]", Enabled: true, DurationMin: 30}
 	if err := st.Bookings().CreateType(ctx, bt, 10); err != nil {
 		t.Fatal(err)
@@ -260,8 +261,8 @@ func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
 	}
 	sealedHold := *plainHold
 	sealedHold.ID, sealedHold.Name, sealedHold.Note, sealedHold.SealedHold = "bh_ok", "", "", []byte("sealed-hold")
-	if err := st.Bookings().Hold(ctx, &sealedHold, now, now, now+7200, 5, noopCheck); err != nil {
-		t.Fatalf("sealed Hold: %v", err)
+	if err := st.Bookings().Hold(ctx, &sealedHold, now, now, now+7200, 5, noopCheck); !errors.Is(err, store.ErrPlaintextRefused) {
+		t.Fatalf("malformed sealed Hold: got %v, want ErrPlaintextRefused", err)
 	}
 
 	// 7. Plaintext outbox row refused; sealed outbox accepted, wiped on FinishOutbox & 24h PruneOutbox.

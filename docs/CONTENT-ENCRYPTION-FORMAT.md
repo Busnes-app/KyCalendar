@@ -273,6 +273,32 @@ object with provenance `feed` and the object's UID. The wrap replaces the calend
 keys in the same transaction (`worker_keys`), and `GET /api/e2ee/v1/calendars/{id}/objects/{name}`
 returns the wraps its parts name as `worker_keys` (`id`, `key_version`, `wrapped`).
 
+**Booking pages (EE14, P6):** the visitor's browser (`internal/clientbooking`) seals a booking to
+what the hosted page serves as `seal` (`booking.Seal`: org, cell, calendar ID, newest key version
+and public key, chain head, type, title, host address, zone, `manage_prefix`
+`https://<host>/book/m#`). It makes a fresh worker key wrapped to that version, a 32-hex UID (also
+the booking ID), a 64-hex access token and a 32-byte copy key; the manage link is
+`<manage_prefix><UID>.<token>.<copy key base64url, 43 characters>`, and only the token's SHA-256
+reaches the server. The hold body (`booking.SealedHold`) holds:
+- `hold`: one base, `ref = worker`, provenance `booking`, the UID in its AAD, over
+  `bind(name, note)` (`SealBookingHold`/`OpenBookingHold`);
+- `parts`: the event's base (`skeleton.SplitV2(…, "booking")`) under the same worker key;
+- `copy`: `bind(AES-GCM(copy key, bind("kycalendar/e2ee/v2/booking-copy-key", org, UID), booking
+  key), AES-GCM(booking key, bind("kycalendar/e2ee/v2/booking-copy", org, UID), bind(name, note)))`
+  (`SealBookingCopy`/`OpenBookingCopy`);
+- `mail`: `xwing.Seal(KyPost sending key, "kycalendar/e2ee/v2/booking-mail", bind(org_id, UID),
+  bind(UID, name, note, manage link))` (`SealBookingMail`; `OpenBookingMail` is KyPost's side),
+  with `mail_key_version`.
+
+The server takes only that shape (`BookingParts`: one base, `seq` 1, under the hold's worker key and
+version with provenance `booking`; bounded wrap, copy and mail) at the calendar's newest version,
+and builds the event's skeleton itself from the UID, type, title, host, booker address and times.
+Confirmation stores the hold's parts unchanged as the event under the hold's version, UID and
+calendar, inserts the worker key's wrap, and queues the mail payload in the outbox (`kind =
+booking`) in the same transaction; the row then forgets the email, the hold and the payload. A
+reschedule moves the skeleton only; a reschedule or cancel brings a new payload the manage page
+sealed from the booker copy.
+
 **v2 part list (`KCP2`, E2EE P3):** `calendar_objects.sealed` for a v2 row is:
 
 ```

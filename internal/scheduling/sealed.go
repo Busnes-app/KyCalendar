@@ -19,6 +19,10 @@ type SealedSender interface {
 	SendSealed(ctx context.Context, req kypost.SealedRequest) error
 }
 
+// errBookingRoute is a booking mail row (EE14) while KyPost's booking-mail route isn't wired
+// here: the row is retried, its payload untouched, until it expires.
+var errBookingRoute = errors.New("kypost booking-mail route not available")
+
 // deliverSealed delivers a client-sealed row (E2EE P5). The server reads its skeleton and record
 // fields, never its content:
 //   - an envelope or reply goes to the recipient account's scheduling inbox in the sender's org,
@@ -27,6 +31,9 @@ type SealedSender interface {
 //
 // Nothing here falls back to plaintext or to another recipient.
 func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, sender *store.User) error {
+	if m.Kind == store.OutboxBooking {
+		return errBookingRoute
+	}
 	to, ok := itip.ParseAddress(m.Recipient)
 	if !ok {
 		return errPermanent{"bad_recipient"}
