@@ -718,3 +718,116 @@ func TestStorageRenewalAdmitsGrowthWithinReport(t *testing.T) {
 		}
 	})
 }
+
+// The batched reporter does per org what BeginStorageReport and ApplyStorageGrant do, across
+// more orgs than one transaction takes: an org refused (stale sequence, invalid answer) keeps
+// its state and never holds back the others.
+func TestStorageReportsInBatches(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		poolWorld(t, s)
+		var orgs []MirroredOrg
+		var due []StorageDemand
+		for i := range 2*storageChunk + 10 {
+			id := OrgID(fmt.Sprintf("org-b%02d", i))
+			orgs = append(orgs, MirroredOrg{ID: id, Status: "active", Revision: 1, Enabled: true, Quotas: `{}`})
+			due = append(due, StorageDemand{Org: id, WantBytes: 1000})
+		}
+		if err := s.ApplyOrgs(ctx, "org-staff", orgs, 2); err != nil {
+			t.Fatal(err)
+		}
+		stale, bad := due[7].Org, due[storageChunk+3].Org
+		r, err := s.BeginStorageReport(ctx, stale, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.StaleStorageReport(ctx, stale, r.Seq, r.Seq); err != nil {
+			t.Fatal(err)
+		}
+		begun, err := s.BeginStorageReports(ctx, append(due, StorageDemand{Org: "org-gone", WantBytes: 1000}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var grants []StorageGrant
+		for _, b := range begun {
+			switch b.Report.Org {
+			case stale:
+				if !errors.Is(b.Err, ErrStorageSequence) {
+					t.Fatalf("stale org: %v", b.Err)
+				}
+			case "org-gone":
+				if !errors.Is(b.Err, ErrNotFound) {
+					t.Fatalf("unknown org: %v", b.Err)
+				}
+			default:
+				if b.Err != nil || b.Report.Seq != 1 || b.Report.WantBytes != 1000 {
+					t.Fatalf("org %s: %+v %v", b.Report.Org, b.Report, b.Err)
+				}
+				ceiling := b.Report.UsedBytes + 1000
+				if b.Report.Org == bad {
+					ceiling = b.Report.UsedBytes + 5000 // more than was asked for
+				}
+				grants = append(grants, StorageGrant{Org: b.Report.Org, Seq: b.Report.Seq, Ceiling: ceiling, TTL: StorageGrantTTL})
+			}
+		}
+		if len(grants) != len(due)-1 {
+			t.Fatalf("%d reports begun, want %d", len(grants), len(due)-1)
+		}
+		if err := s.ApplyStorageGrants(ctx, grants); !errors.Is(err, ErrStorageGrant) {
+			t.Fatalf("an invalid answer in the batch: %v", err)
+		}
+		for _, d := range due {
+			var applied int64
+			var inflight bool
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT pool_applied_seq, pool_inflight FROM orgs WHERE id = ?`), d.Org).Scan(&applied, &inflight); err != nil {
+				t.Fatal(err)
+			}
+			switch d.Org {
+			case stale:
+				if applied != 0 || !inflight {
+					t.Fatalf("stale org changed: applied %d inflight %t", applied, inflight)
+				}
+			case bad:
+				if applied != 0 || !inflight {
+					t.Fatalf("an invalid answer was applied: applied %d inflight %t", applied, inflight)
+				}
+			default:
+				if applied != 1 || inflight {
+					t.Fatalf("org %s: applied %d inflight %t", d.Org, applied, inflight)
+				}
+			}
+		}
+	})
+}
+
+// A batched report waits for each org's write lock, as BeginStorageReport does: a write
+// holding it is in the snapshot or after it, never beside it.
+func TestStorageReportsTakeEachOrgsLock(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		if s.driver != "postgres" {
+			t.Skip("SQLite's single connection already serializes transactions")
+		}
+		ctx := context.Background()
+		poolWorld(t, s)
+		tx, err := s.lockedTx(ctx, orgLockKey("org-a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.BeginStorageReports(ctx, []StorageDemand{{Org: "org-a", WantBytes: 1000}})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			t.Fatalf("the batch did not wait for the org's write lock: %v", err)
+		case <-time.After(500 * time.Millisecond):
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}

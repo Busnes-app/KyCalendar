@@ -23,27 +23,29 @@ const (
 	presenceCacheMax = 5000
 )
 
-// SyncPresence sends due members' busy blocks to KyMessages. cmd/server calls it on a ticker.
-func (s *Server) SyncPresence(ctx context.Context) {
+// SyncPresence sends due members' busy blocks to KyMessages. cmd/server calls it from the
+// meetings job. It reports whether anything was due or the pass failed.
+func (s *Server) SyncPresence(ctx context.Context) bool {
 	if s.kymessages.Peer() == nil {
-		return
+		return false
 	}
 	cals := s.store.Calendars()
 	if err := cals.RefreshPresence(ctx, meetingNow()); err != nil {
 		log.Printf("[KYMESSAGES] refreshing status pushes failed: %v", err)
-		return
+		return true
 	}
 	due, err := cals.DuePresence(ctx, meetingNow(), presenceBatch)
 	if err != nil {
 		log.Printf("[KYMESSAGES] listing status pushes failed: %v", err)
-		return
+		return true
 	}
 	for _, p := range due {
 		if err := s.pushPresence(ctx, p); err != nil {
 			log.Printf("[KYMESSAGES] status push for %s: recording the result failed: %v", p.UserID, err)
-			return
+			return true
 		}
 	}
+	return len(due) > 0
 }
 
 // pushPresence makes one attempt for p's member and records it; only a store failure is returned.

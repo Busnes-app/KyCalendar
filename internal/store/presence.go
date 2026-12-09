@@ -19,9 +19,12 @@ const PresenceRefresh = 6 * time.Hour
 // touchPresence runs in every object write's transaction: the owner of a personal calendar is
 // owed a push.
 func (c *calendarStore) touchPresence(ctx context.Context, tx *sql.Tx, calendarID string) error {
-	_, err := tx.ExecContext(ctx, c.q(`UPDATE presence_pushes SET rev = rev + 1, attempts = 0, next_attempt_at = ?
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE presence_pushes SET rev = rev + 1, attempts = 0, next_attempt_at = ?
 WHERE user_id = (SELECT owner_id FROM calendars WHERE id = ? AND owner_kind = 'user')`), time.Now().UTC(), calendarID)
-	return err
+	if err != nil {
+		return err
+	}
+	return c.store.wakeIf(ctx, tx, res, WakeMeetings)
 }
 
 func (c *calendarStore) RefreshPresence(ctx context.Context, now time.Time) error {

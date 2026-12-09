@@ -10,10 +10,14 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/sso"
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// signinPoll is how often a PostgreSQL replica looks for a sign-in change saved on another.
-const signinPoll = 5 * time.Second
+// signinPoll is how often a PostgreSQL replica looks for a sign-in change saved on another
+// when no wake arrives: a save wakes every replica at once (store.WakeSignIn), so this only
+// keeps the 10 s bound (docs/RUNNING.md) through a lost wake. Callbacks recheck the database
+// themselves (signinCurrent).
+const signinPoll = 10 * time.Second
 
 // signinDigest digests every sign-in row (signin_*), in key order: a save on any replica
 // changes it.
@@ -32,9 +36,9 @@ func signinDigest(saved map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// FollowSignIn reloads the live sign-in provider whenever the stored sign-in rows change, so
-// a save on one PostgreSQL replica reaches every other within signinPoll. A no-op on SQLite,
-// where the saving process is the only one. It returns when ctx ends.
+// FollowSignIn reloads the live sign-in provider whenever the stored sign-in rows change: a
+// save on one PostgreSQL replica wakes every other, and signinPoll catches a lost wake. A
+// no-op on SQLite, where the saving process is the only one. It returns when ctx ends.
 func (s *Server) FollowSignIn(ctx context.Context) {
 	if s.shared == nil {
 		return
@@ -46,6 +50,7 @@ func (s *Server) FollowSignIn(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-s.store.Wake(store.WakeSignIn):
 		}
 		s.refreshSignIn(ctx)
 	}

@@ -137,6 +137,9 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 			return err
 		}
 	}
+	if len(fresh) > 0 {
+		return c.store.wake(ctx, tx, WakeOutbox)
+	}
 
 	return nil
 }

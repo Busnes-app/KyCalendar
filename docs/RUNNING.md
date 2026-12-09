@@ -194,7 +194,9 @@ or throughput claim is made. The design follows ky_server_base pull request #121
     (a PostgreSQL start never mints one: replicas must share it);
   - `KYCALENDAR_SCHEDULING` is `true` or `false` (automatic mode decides per process);
   - `KY_DB_MAX_OPEN_CONNS` is at least 4 (the worker lock, the backup lock, a snapshot and a
-    request each hold a connection).
+    request each hold a connection). Each replica also keeps one connection outside that pool,
+    listening for the other replicas' wakes (PostgreSQL `LISTEN`); count it in
+    `max_connections`.
 - `KY_CALENDAR_MAX_BYTES_TOTAL` defaults to 40 MiB on PostgreSQL as on SQLite, so one tenant
   cannot outgrow every capsule. It caps calendar-object bytes only; it does not guarantee that
   the whole database fits in a capsule (the audit log, change history and indexes add to it). An
