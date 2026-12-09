@@ -403,7 +403,7 @@ FROM users WHERE id = ? AND org_id = ?`), id, o.id))
 }
 
 func (o orgStore) GetGroup(ctx context.Context, id string) (*Group, error) {
-	grp, err := scanGroup(o.s.db.QueryRowContext(ctx, o.s.rebind("SELECT "+groupColumns+" FROM groups WHERE id = ? AND org_id = ?"), id, o.id))
+	grp, err := scanGroup(o.s.db.QueryRowContext(ctx, o.s.rebind("SELECT "+groupColumns+" FROM groups WHERE id = ? AND org_id = ? AND deleted_at IS NULL"), id, o.id))
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +422,17 @@ func (o orgStore) AddGroupMember(ctx context.Context, groupID, userID string) er
 	if err := o.bothInOrg(ctx, tx, "groups", groupID, "users", userID); err != nil {
 		return err
 	}
+	var alive int
+	if err := tx.QueryRowContext(ctx, o.s.rebind("SELECT COUNT(1) FROM groups WHERE id = ? AND deleted_at IS NULL"), groupID).Scan(&alive); err != nil {
+		return err
+	}
+	if alive != 1 {
+		return ErrNotFound
+	}
 	if _, err := tx.ExecContext(ctx, o.s.rebind("INSERT INTO group_members (group_id, user_id, org_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING"), groupID, userID, o.id); err != nil {
+		return err
+	}
+	if err := o.s.e2ee.queuePendingGroupMemberTx(ctx, tx, groupID, userID, time.Now().UTC()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -437,6 +447,13 @@ func (o orgStore) SetGrant(ctx context.Context, g CalendarGrant) error {
 	if err := o.bothInOrg(ctx, tx, "calendars", g.CalendarID, "groups", g.GroupID); err != nil {
 		return err
 	}
+	var alive int
+	if err := tx.QueryRowContext(ctx, o.s.rebind("SELECT COUNT(1) FROM groups WHERE id = ? AND deleted_at IS NULL"), g.GroupID).Scan(&alive); err != nil {
+		return err
+	}
+	if alive != 1 {
+		return ErrNotFound
+	}
 	var groupCal int
 	if err := tx.QueryRowContext(ctx, o.s.rebind(`SELECT COUNT(*) FROM calendars WHERE id = ? AND owner_kind = 'group'`), g.CalendarID).Scan(&groupCal); err != nil {
 		return err
@@ -446,6 +463,9 @@ func (o orgStore) SetGrant(ctx context.Context, g CalendarGrant) error {
 	}
 	if _, err := tx.ExecContext(ctx, o.s.rebind(`INSERT INTO calendar_grants (calendar_id, group_id, role, org_id) VALUES (?, ?, ?, ?)
 ON CONFLICT (calendar_id, group_id) DO UPDATE SET role = excluded.role`), g.CalendarID, g.GroupID, g.Role, o.id); err != nil {
+		return err
+	}
+	if err := o.s.e2ee.queuePendingCalendarGroupTx(ctx, tx, g.CalendarID, g.GroupID, time.Now().UTC()); err != nil {
 		return err
 	}
 	return tx.Commit()

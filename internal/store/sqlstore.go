@@ -35,6 +35,7 @@ type SQLStore struct {
 	resources     *resourceStore
 	audit         *auditStore
 	settings      *settingsStore
+	e2ee          *e2eeStore
 	wakes         map[string]chan struct{}
 	// dsn is PostgreSQL's, for ListenWakes' connection outside the pool.
 	dsn string
@@ -70,6 +71,7 @@ func newSQLStore(ctx context.Context, db *sql.DB, driver, lockPath string) (*SQL
 	s.resources = &resourceStore{store: s}
 	s.audit = &auditStore{store: s}
 	s.settings = &settingsStore{store: s}
+	s.e2ee = &e2eeStore{store: s}
 
 	return s, nil
 }
@@ -83,7 +85,7 @@ func (s *SQLStore) Bookings() BookingStore   { return s.bookings }
 func (s *SQLStore) Resources() ResourceStore { return s.resources }
 func (s *SQLStore) Audit() AuditStore        { return s.audit }
 func (s *SQLStore) Settings() SettingsStore  { return s.settings }
-func (s *SQLStore) E2EE() E2EEStore          { return &e2eeStore{store: s} }
+func (s *SQLStore) E2EE() E2EEStore          { return s.e2ee }
 func (s *SQLStore) RequireSealed(on bool)    { s.requireSealed.Store(on) }
 
 func (s *SQLStore) Driver() string                 { return s.driver }
@@ -1595,7 +1597,7 @@ func scanGroup(row interface{ Scan(...any) error }) (*Group, error) {
 // index is case-sensitive; this is what keeps "Team" and "team" from both existing.
 func (g *groupStore) refuseTwin(ctx context.Context, tx *sql.Tx, id, name string) error {
 	var n int
-	if err := tx.QueryRowContext(ctx, g.store.rebind("SELECT COUNT(1) FROM groups WHERE LOWER(display_name) = LOWER(?) AND id <> ?"), name, id).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, g.store.rebind("SELECT COUNT(1) FROM groups WHERE LOWER(display_name) = LOWER(?) AND id <> ? AND deleted_at IS NULL"), name, id).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -1624,7 +1626,7 @@ func (g *groupStore) UpdateSCIMGroup(ctx context.Context, scope SCIMScope, id st
 		return nil, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, g.store.rebind("UPDATE groups SET updated_at = ? WHERE id = ? AND source = ?"), time.Now().UTC(), id, GroupSourceSCIM)
+	res, err := tx.ExecContext(ctx, g.store.rebind("UPDATE groups SET updated_at = ? WHERE id = ? AND source = ? AND deleted_at IS NULL"), time.Now().UTC(), id, GroupSourceSCIM)
 	if err != nil {
 		return nil, err
 	}
@@ -1679,9 +1681,13 @@ func (g *groupStore) setSCIMMembers(ctx context.Context, tx *sql.Tx, scope SCIMS
 	if len(found) != len(next) {
 		return ErrInvalidMember
 	}
+	now := time.Now().UTC()
 	for _, id := range old {
 		if !slices.Contains(next, id) {
 			if _, err := tx.ExecContext(ctx, g.store.rebind("DELETE FROM group_members WHERE group_id = ? AND user_id = ?"), groupID, id); err != nil {
+				return err
+			}
+			if err := g.store.e2ee.markGroupMemberRemovedTx(ctx, tx, groupID, id); err != nil {
 				return err
 			}
 		}
@@ -1689,6 +1695,9 @@ func (g *groupStore) setSCIMMembers(ctx context.Context, tx *sql.Tx, scope SCIMS
 	for _, id := range next {
 		if !slices.Contains(old, id) {
 			if _, err := tx.ExecContext(ctx, g.store.rebind("INSERT INTO group_members (group_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING"), groupID, id); err != nil {
+				return err
+			}
+			if err := g.store.e2ee.queuePendingGroupMemberTx(ctx, tx, groupID, id, now); err != nil {
 				return err
 			}
 		}
@@ -1733,7 +1742,7 @@ func (g *groupStore) create(ctx context.Context, group *Group, then func(*sql.Tx
 }
 
 func (g *groupStore) GroupsByExternalID(ctx context.Context, externalID, source string) ([]*Group, error) {
-	rows, err := g.store.db.QueryContext(ctx, g.store.rebind("SELECT "+groupColumns+" FROM groups WHERE external_id = ? AND source = ? ORDER BY display_name"), externalID, source)
+	rows, err := g.store.db.QueryContext(ctx, g.store.rebind("SELECT "+groupColumns+" FROM groups WHERE external_id = ? AND source = ? AND deleted_at IS NULL ORDER BY display_name"), externalID, source)
 	if err != nil {
 		return nil, err
 	}
@@ -1758,7 +1767,7 @@ func (g *groupStore) GroupsByExternalID(ctx context.Context, externalID, source 
 }
 
 func (g *groupStore) GetGroupByName(ctx context.Context, name string) (*Group, error) {
-	grp, err := scanGroup(g.store.db.QueryRowContext(ctx, g.store.rebind("SELECT "+groupColumns+" FROM groups WHERE LOWER(display_name) = LOWER(?)"), name))
+	grp, err := scanGroup(g.store.db.QueryRowContext(ctx, g.store.rebind("SELECT "+groupColumns+" FROM groups WHERE LOWER(display_name) = LOWER(?) AND deleted_at IS NULL"), name))
 	if err != nil {
 		return nil, err
 	}
@@ -1797,7 +1806,7 @@ func (g *groupStore) UpdateGroup(ctx context.Context, group *Group) error {
 	}
 	defer tx.Rollback()
 	var old string
-	if err := tx.QueryRowContext(ctx, g.store.rebind("SELECT display_name FROM groups WHERE id = ?"), group.ID).Scan(&old); err != nil {
+	if err := tx.QueryRowContext(ctx, g.store.rebind("SELECT display_name FROM groups WHERE id = ? AND deleted_at IS NULL"), group.ID).Scan(&old); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -1818,16 +1827,57 @@ func (g *groupStore) UpdateGroup(ctx context.Context, group *Group) error {
 }
 
 func (g *groupStore) DeleteGroup(ctx context.Context, id string) error {
-	q := g.store.rebind("DELETE FROM groups WHERE id = ?")
-	res, err := g.store.db.ExecContext(ctx, q, id)
+	tx, err := g.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
-	rows, _ := res.RowsAffected()
-	if rows == 0 {
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRowContext(ctx, g.store.rebind("SELECT COUNT(1) FROM groups WHERE id = ? AND deleted_at IS NULL"), id).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// EE6: mark every calendar granted to this group rotate_required and mark existing calendar-group
+	// wraps former (never deleting former custody wraps when E2EE key material exists). Keep
+	// group_key_holders.former as-is so active members at deletion time remain distinguishable from
+	// members removed prior to deletion (normal wrap queries already exclude deleted_at IS NOT NULL).
+	if _, err := tx.ExecContext(ctx, g.store.rebind(`UPDATE calendars SET rotate_required = TRUE WHERE id IN (SELECT calendar_id FROM calendar_grants WHERE group_id = ?)`), id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, g.store.rebind(`UPDATE calendar_group_key_holders SET former = TRUE WHERE group_id = ?`), id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, g.store.rebind(`DELETE FROM pending_group_member_shares WHERE group_id = ?`), id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, g.store.rebind(`DELETE FROM pending_calendar_group_shares WHERE group_id = ?`), id); err != nil {
+		return err
+	}
+	var hasE2EE int
+	if err := tx.QueryRowContext(ctx, g.store.rebind(`SELECT (SELECT COUNT(1) FROM group_chain_records WHERE group_id = ?) + (SELECT COUNT(1) FROM group_keys WHERE group_id = ?) + (SELECT COUNT(1) FROM calendar_group_key_holders WHERE group_id = ?)`), id, id, id).Scan(&hasE2EE); err != nil {
+		return err
+	}
+	if hasE2EE > 0 {
+		// Tombstone the group row so former wraps, group keys and roster chains survive for EE6
+		// handover while freeing the group name and clearing active memberships and grants.
+		if _, err := tx.ExecContext(ctx, g.store.rebind(`DELETE FROM group_members WHERE group_id = ?`), id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, g.store.rebind(`DELETE FROM calendar_grants WHERE group_id = ?`), id); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, g.store.rebind(`UPDATE groups SET deleted_at = ?, display_name = ?, external_id = '', rotate_required = TRUE, updated_at = ? WHERE id = ?`), now, "deleted:"+id, now, id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, g.store.rebind("DELETE FROM groups WHERE id = ?"), id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (g *groupStore) ListGroups(ctx context.Context, offset, limit int, source string) ([]*Group, int, error) {
@@ -1837,9 +1887,9 @@ func (g *groupStore) ListGroups(ctx context.Context, offset, limit int, source s
 	if offset < 0 {
 		offset = 0
 	}
-	where, args := "", []any{}
+	where, args := " WHERE deleted_at IS NULL", []any{}
 	if source != "" {
-		where, args = " WHERE source = ?", []any{source}
+		where, args = " WHERE deleted_at IS NULL AND source = ?", []any{source}
 	}
 
 	var count int
@@ -1876,9 +1926,21 @@ func (g *groupStore) ListGroups(ctx context.Context, offset, limit int, source s
 }
 
 func (g *groupStore) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
-	q := g.store.rebind("DELETE FROM group_members WHERE group_id = ? AND user_id = ?")
-	_, err := g.store.db.ExecContext(ctx, q, groupID, userID)
-	return err
+	tx, err := g.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, g.store.rebind("DELETE FROM group_members WHERE group_id = ? AND user_id = ?"), groupID, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if err := g.store.e2ee.markGroupMemberRemovedTx(ctx, tx, groupID, userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (g *groupStore) GetUserGroups(ctx context.Context, userID string) ([]*Group, error) {
@@ -1886,7 +1948,7 @@ func (g *groupStore) GetUserGroups(ctx context.Context, userID string) ([]*Group
 SELECT g.id, g.display_name, g.external_id, g.source, g.created_at, g.updated_at, g.org_id
 FROM groups g
 JOIN group_members gm ON g.id = gm.group_id
-WHERE gm.user_id = ?
+WHERE gm.user_id = ? AND g.deleted_at IS NULL
 ORDER BY g.display_name ASC
 `)
 	rows, err := g.store.db.QueryContext(ctx, q, userID)

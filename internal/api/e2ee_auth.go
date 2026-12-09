@@ -525,7 +525,8 @@ func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.
 	return admins[caller.ID], nil
 }
 
-// resolveE2EECalendarRole resolves caller's role on calendarID within org, verifying org match.
+// resolveE2EECalendarRole resolves caller's role on calendarID within org, verifying org match
+// across both group grants and direct account grants (P4 / CE5).
 func (s *Server) resolveE2EECalendarRole(ctx context.Context, org store.OrgID, caller *store.User, calendarID string) (*store.Calendar, access.Role, error) {
 	cal, err := s.store.Calendars().GetCalendarByID(ctx, calendarID)
 	if err != nil {
@@ -538,7 +539,11 @@ func (s *Server) resolveE2EECalendarRole(ctx context.Context, org store.OrgID, c
 	if err != nil {
 		return nil, access.None, err
 	}
-	return cal, access.Resolve(caller, cal, grants), nil
+	acctGrants, err := s.store.E2EE().UserAccountGrants(ctx, org, caller.ID)
+	if err != nil {
+		return nil, access.None, err
+	}
+	return cal, access.ResolveE2EE(caller, cal, grants, acctGrants), nil
 }
 
 func decodeE2EEJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

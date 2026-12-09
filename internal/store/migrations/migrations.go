@@ -632,6 +632,10 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// Client-side E2EE P3 sync state: sealed calendar metadata, rotation flags, pre-commit device
 	// revocations (EE9(1)), scheduling inbox (EE23) and sealed outbox metadata (EE8, EE10).
 	{Version: 49, Name: "e2ee_v2_sync", SQLite: e2eeV2Sync("BLOB", "DATETIME"), Postgres: e2eeV2Sync("BYTEA", "TIMESTAMPTZ")},
+	// Client-side E2EE P4 sharing (CE5): direct account calendar grants, per-version pending
+	// calendar-account shares (split custody, round 15 Neon M3), and soft-deleted group tombstones
+	// so former wraps and chains survive group deletion for EE6 handover.
+	{Version: 50, Name: "e2ee_v2_sharing", SQLite: e2eeV2Sharing("DATETIME"), Postgres: e2eeV2Sharing("TIMESTAMPTZ")},
 }
 
 const sponsoredCopyUsage = `CREATE INDEX idx_calendar_objects_sponsored_copy ON calendar_objects(invitation_sender)
@@ -857,6 +861,30 @@ CREATE TABLE scheduling_inbox (
  UNIQUE (user_id, message_id)
 );
 CREATE INDEX scheduling_inbox_user ON scheduling_inbox(user_id, created_at);`
+}
+
+// e2eeV2Sharing is E2EE P4's additive migration: direct account calendar grants
+// (calendar_account_grants), per-version pending direct calendar shares
+// (pending_calendar_account_shares, EE4 / Sharing step 4 / round 15 Neon M3), and groups.deleted_at
+// so deleted E2EE groups retain their former wraps and chains for EE6 handover while still
+// cascading on org purge. Both new tables cascade from calendars and users (class d).
+func e2eeV2Sharing(ts string) string {
+	return `CREATE TABLE calendar_account_grants (
+ calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ role TEXT NOT NULL CHECK (role IN ('reader', 'editor', 'manager')),
+ org_id TEXT NOT NULL,
+ PRIMARY KEY (calendar_id, user_id)
+);
+CREATE INDEX calendar_account_grants_user ON calendar_account_grants(user_id);
+CREATE TABLE pending_calendar_account_shares (
+ calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL,
+ queued_at ` + ts + ` NOT NULL,
+ PRIMARY KEY (calendar_id, user_id, version)
+);
+ALTER TABLE groups ADD COLUMN deleted_at ` + ts + `;`
 }
 
 // contentEncryptionCE2 is CE2's migration: key versions (E3, E11), slot public keys and account

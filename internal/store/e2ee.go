@@ -167,6 +167,13 @@ type AppendChainRequest struct {
 	PreviousKey        *E2EEPreviousKey
 	MarkCalendarRotate bool
 	MarkGroupRotate    bool
+	// ActorUserID / ActorDeviceID identify the authenticated caller when invoked from an HTTP
+	// handler; validated against uploaded wraps and recorded in sharing/rotation audit logs.
+	ActorUserID   string
+	ActorDeviceID string
+	// Narrowed is true when a grant or roster record was verified as narrowed (EE6/EE17):
+	// the record is appended for audit/history, but its addition side effects are not applied.
+	Narrowed bool
 }
 
 // IdentityResetRequest commits an identity-changing bundle with its device and slot records as
@@ -218,6 +225,13 @@ type E2EEStore interface {
 	ListOrgNonPersonalCalendars(ctx context.Context, org OrgID) ([]*Calendar, error)
 	ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error)
 	IsPersonalCalendar(ctx context.Context, org OrgID, calendarID string) (bool, error)
+
+	BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool) error
+	UserAccountGrants(ctx context.Context, org OrgID, userID string) ([]CalendarAccountGrant, error)
+	ListCalendarAccountGrants(ctx context.Context, org OrgID, calendarID string) ([]CalendarAccountGrant, error)
+	HasPersonalCalendarGrantForGroup(ctx context.Context, org OrgID, ownerID, groupID string) (bool, error)
+	CountPersonalGroupGrants(ctx context.Context, org OrgID) (int, error)
+	ListCalendarSharingAudit(ctx context.Context, org OrgID, calendarID string, limit int) ([]AuditRecord, error)
 }
 
 type e2eeStore struct{ store *SQLStore }
@@ -407,6 +421,21 @@ func (e *e2eeStore) checkGroupOrg(ctx context.Context, q rowQuerier, org OrgID, 
 	}
 	var n int
 	if err := q.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM groups WHERE id = ? AND org_id = ?`), groupID, org).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// checkActiveGroupOrg requires groupID to belong to org and not be tombstoned (deleted_at IS NULL).
+func (e *e2eeStore) checkActiveGroupOrg(ctx context.Context, q rowQuerier, org OrgID, groupID string) error {
+	if err := e.checkOrgActive(ctx, q, org); err != nil {
+		return err
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM groups WHERE id = ? AND org_id = ? AND deleted_at IS NULL`), groupID, org).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {
@@ -906,13 +935,26 @@ func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org Org
 	if err := e.checkScopeOrgTx(ctx, tx, org, kind, scopeID); err != nil {
 		return contentkey.Record{}, err
 	}
-	curSeq, _, err := e.chainHeadTx(ctx, tx, kind, scopeID)
+	curSeq, curHead, err := e.chainHeadTx(ctx, tx, kind, scopeID)
 	if err != nil {
 		return contentkey.Record{}, err
 	}
 	seq := recordSeq(rec)
 	if seq != curSeq+1 {
 		return contentkey.Record{}, ErrChainConflict
+	}
+	if curSeq > 0 && len(curHead) == 32 {
+		prevs := rec.PreviousHashes()
+		matched := false
+		for _, p := range prevs {
+			if bytes.Equal(p[:], curHead) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return contentkey.Record{}, ErrChainConflict
+		}
 	}
 	h := rec.Hash()
 	if kind == "pins" {
@@ -949,6 +991,9 @@ func (e *e2eeStore) upsertSlotTx(ctx context.Context, tx *sql.Tx, org OrgID, s E
 	}
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
+	}
+	if s.Wrapped == nil {
+		s.Wrapped = []byte{}
 	}
 	_, err := tx.ExecContext(ctx, e.q(`INSERT INTO key_slots (user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1101,7 +1146,7 @@ ON CONFLICT (calendar_id, version) DO NOTHING`), req.ScopeID, req.CalendarKey.Ve
 		}
 	}
 	if req.GroupKey != nil {
-		if err := e.checkGroupOrg(ctx, tx, org, req.ScopeID); err != nil {
+		if err := e.checkActiveGroupOrg(ctx, tx, org, req.ScopeID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO group_keys (group_id, version, public_key) VALUES (?, ?, ?)
@@ -1115,45 +1160,16 @@ ON CONFLICT (group_id, version) DO NOTHING`), req.ScopeID, req.GroupKey.Version,
 			}
 		}
 	}
-	for _, w := range req.CalendarWraps {
-		if err := e.checkCalendarOrg(ctx, tx, org, w.CalendarID); err != nil {
-			return err
-		}
-		if err := e.checkUserOrg(ctx, tx, org, w.UserID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_key_holders (calendar_id, version, user_id, wrapped_seed, former, wrapper_id, wrapper_device, wrap_record)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (calendar_id, version, user_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, former = excluded.former, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record`),
-			w.CalendarID, w.Version, w.UserID, w.WrappedSeed, w.Former, w.WrapperID, w.WrapperDevice, w.WrapRecord); err != nil {
+	if err := e.validateAndCommitWrapsTx(ctx, tx, org, req, rec, now); err != nil {
+		return err
+	}
+	if req.ChainKind == "grant" {
+		if err := e.applyGrantSideEffectsTx(ctx, tx, org, req.ScopeID, req.ActorUserID, rec, req.Narrowed, now); err != nil {
 			return err
 		}
 	}
-	for _, w := range req.CalendarGroupWraps {
-		if err := e.checkCalendarOrg(ctx, tx, org, w.CalendarID); err != nil {
-			return err
-		}
-		if err := e.checkGroupOrg(ctx, tx, org, w.GroupID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_group_key_holders (calendar_id, version, group_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, former)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (calendar_id, version, group_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record, former = excluded.former`),
-			w.CalendarID, w.Version, w.GroupID, w.WrappedSeed, w.WrapperID, w.WrapperDevice, w.WrapRecord, w.Former); err != nil {
-			return err
-		}
-	}
-	for _, w := range req.GroupWraps {
-		if err := e.checkGroupOrg(ctx, tx, org, w.GroupID); err != nil {
-			return err
-		}
-		if err := e.checkUserOrg(ctx, tx, org, w.UserID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO group_key_holders (group_id, version, user_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, former)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (group_id, version, user_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record, former = excluded.former`),
-			w.GroupID, w.Version, w.UserID, w.WrappedSeed, w.WrapperID, w.WrapperDevice, w.WrapRecord, w.Former); err != nil {
+	if req.ChainKind == "roster" {
+		if err := e.applyRosterSideEffectsTx(ctx, tx, org, req.ScopeID, req.ActorUserID, rec, req.Narrowed, now); err != nil {
 			return err
 		}
 	}
@@ -1276,6 +1292,11 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 			return err
 		}
 	}
+	if req.PreviousKey == nil {
+		if err := e.queueResetPendingSharesTx(ctx, tx, userID, now); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1351,6 +1372,9 @@ func (e *e2eeStore) CreateAccountKeySlot(ctx context.Context, org OrgID, slot E2
 	if slot.CreatedAt.IsZero() {
 		slot.CreatedAt = time.Now().UTC()
 	}
+	if slot.Wrapped == nil {
+		slot.Wrapped = []byte{}
+	}
 	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO key_slots (user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		slot.UserID, slot.SlotID, slot.Kind, slot.Wrapped, slot.Params, slot.CreatedAt, utcPtr(slot.LastUsedAt), slot.PublicKey, slot.AccountWrap, slot.AccountKeyVersion, slot.AccountWrapRecord); err != nil {
@@ -1408,18 +1432,18 @@ func (e *e2eeStore) PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2E
 
 // ListAccountWraps returns wraps addressed to userID (and to groups userID currently belongs to),
 // excluding former custody wraps unless includeFormerHandover is set (Chain core item 4, EE6).
+// When includeFormerHandover is true, former calendar-group wraps (and the corresponding former
+// group wraps) are served ONLY for non-personal calendars that currently have no active key holders.
 func (e *e2eeStore) ListAccountWraps(ctx context.Context, org OrgID, userID string, includeFormerHandover bool) (E2EEWraps, error) {
 	var out E2EEWraps
 	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
 		return out, err
 	}
-	formerClause := ` AND h.former = FALSE`
-	if includeFormerHandover {
-		formerClause = ``
-	}
 	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.user_id, h.wrapped_seed, COALESCE(h.wrapper_id, ''), COALESCE(h.wrapper_device, ''), h.wrap_record, h.former
 FROM calendar_key_holders h JOIN calendars c ON c.id = h.calendar_id
-WHERE h.user_id = ? AND c.org_id = ?`+formerClause+` ORDER BY h.calendar_id, h.version`), userID, org)
+WHERE h.user_id = ? AND c.org_id = ? AND h.former = FALSE
+  AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM calendar_account_grants ag WHERE ag.calendar_id = c.id AND ag.user_id = ?))
+ORDER BY h.calendar_id, h.version`), userID, org, userID, userID)
 	if err != nil {
 		return out, err
 	}
@@ -1438,7 +1462,21 @@ WHERE h.user_id = ? AND c.org_id = ?`+formerClause+` ORDER BY h.calendar_id, h.v
 
 	grows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.group_id, h.version, h.user_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
 FROM group_key_holders h JOIN groups g ON g.id = h.group_id
-WHERE h.user_id = ? AND g.org_id = ? AND h.former = FALSE ORDER BY h.group_id, h.version`), userID, org)
+WHERE h.user_id = ? AND g.org_id = ? AND h.former = FALSE
+  AND (
+    (g.deleted_at IS NULL AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?))
+    OR (?
+      AND (g.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?))
+      AND EXISTS (
+        SELECT 1 FROM calendar_group_key_holders cg
+        JOIN calendars c ON c.id = cg.calendar_id
+        WHERE cg.group_id = h.group_id AND cg.former = TRUE
+          AND c.org_id = ? AND c.owner_kind <> 'user'
+          AND NOT EXISTS (SELECT 1 FROM calendar_key_holders ch WHERE ch.calendar_id = c.id AND ch.former = FALSE)
+          AND NOT EXISTS (SELECT 1 FROM calendar_group_key_holders cgh JOIN calendar_grants g2 ON g2.calendar_id = cgh.calendar_id AND g2.group_id = cgh.group_id WHERE cgh.calendar_id = c.id AND cgh.former = FALSE)
+      ))
+  )
+ORDER BY h.group_id, h.version`), userID, org, userID, org, includeFormerHandover, userID, org, org)
 	if err != nil {
 		return out, err
 	}
@@ -1458,8 +1496,19 @@ WHERE h.user_id = ? AND g.org_id = ? AND h.former = FALSE ORDER BY h.group_id, h
 	cgrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.group_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
 FROM calendar_group_key_holders h
 JOIN calendars c ON c.id = h.calendar_id
-JOIN group_members gm ON gm.group_id = h.group_id
-WHERE gm.user_id = ? AND c.org_id = ? AND gm.org_id = ?`+formerClause+` ORDER BY h.calendar_id, h.version, h.group_id`), userID, org, org)
+JOIN groups g ON g.id = h.group_id
+WHERE c.org_id = ? AND g.org_id = ?
+  AND (
+    (h.former = FALSE AND g.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?)
+      AND EXISTS (SELECT 1 FROM calendar_grants cg WHERE cg.calendar_id = h.calendar_id AND cg.group_id = h.group_id))
+    OR (? AND h.former = TRUE AND c.owner_kind <> 'user'
+      AND (g.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = h.group_id AND gm.user_id = ? AND gm.org_id = ?))
+      AND EXISTS (SELECT 1 FROM group_key_holders gh WHERE gh.group_id = h.group_id AND gh.user_id = ? AND gh.former = FALSE)
+      AND NOT EXISTS (SELECT 1 FROM calendar_key_holders ch WHERE ch.calendar_id = c.id AND ch.former = FALSE)
+      AND NOT EXISTS (SELECT 1 FROM calendar_group_key_holders cgh JOIN calendar_grants g2 ON g2.calendar_id = cgh.calendar_id AND g2.group_id = cgh.group_id WHERE cgh.calendar_id = c.id AND cgh.former = FALSE))
+  )
+ORDER BY h.calendar_id, h.version, h.group_id`), org, org, userID, org, includeFormerHandover, userID, org, userID)
 	if err != nil {
 		return out, err
 	}
@@ -1475,21 +1524,46 @@ WHERE gm.user_id = ? AND c.org_id = ? AND gm.org_id = ?`+formerClause+` ORDER BY
 	return out, cgrows.Err()
 }
 
+// ListPendingShares returns pending share work items visible to userID:
+//   - CalendarAccount / CalendarGroup: ONLY to write-authorized holders (owner, editor, manager —
+//     never readers, EE21) or former-group handover holders on holderless non-personal calendars (EE6).
+//   - GroupMember: to active members who hold a non-former wrap of that group key version.
 func (e *e2eeStore) ListPendingShares(ctx context.Context, org OrgID, userID string) (E2EEPendingShares, error) {
 	var out E2EEPendingShares
 	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
 		return out, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.user_id, p.queued_at
-FROM pending_key_shares p JOIN calendars c ON c.id = p.calendar_id
-WHERE c.org_id = ? AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM calendar_key_holders h WHERE h.calendar_id = p.calendar_id AND h.user_id = ? AND h.former = FALSE))
-ORDER BY p.queued_at, p.calendar_id, p.user_id`), org, userID, userID)
+	const calShareAuth = `(
+  (c.owner_kind = 'user' AND c.owner_id = ?)
+  OR EXISTS (SELECT 1 FROM calendar_account_grants ag WHERE ag.calendar_id = c.id AND ag.user_id = ? AND ag.role IN ('editor', 'manager'))
+  OR EXISTS (
+    SELECT 1 FROM calendar_grants cg
+    JOIN groups g ON g.id = cg.group_id
+    JOIN group_members gm ON gm.group_id = cg.group_id AND gm.user_id = ? AND gm.org_id = ?
+    WHERE cg.calendar_id = c.id AND g.deleted_at IS NULL AND cg.role IN ('editor', 'manager')
+  )
+  OR (c.owner_kind <> 'user'
+    AND NOT EXISTS (SELECT 1 FROM calendar_key_holders ch WHERE ch.calendar_id = c.id AND ch.former = FALSE)
+    AND NOT EXISTS (SELECT 1 FROM calendar_group_key_holders cgh JOIN calendar_grants g2 ON g2.calendar_id = cgh.calendar_id AND g2.group_id = cgh.group_id WHERE cgh.calendar_id = c.id AND cgh.former = FALSE)
+    AND EXISTS (
+      SELECT 1 FROM calendar_group_key_holders fcg
+      JOIN groups fg ON fg.id = fcg.group_id
+      JOIN group_key_holders fgh ON fgh.group_id = fcg.group_id AND fgh.user_id = ? AND fgh.former = FALSE
+      WHERE fcg.calendar_id = c.id AND fcg.former = TRUE
+        AND (fg.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM group_members fgm WHERE fgm.group_id = fg.id AND fgm.user_id = ? AND fgm.org_id = ?))
+    )
+  )
+)`
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.user_id, p.version, p.queued_at
+FROM pending_calendar_account_shares p JOIN calendars c ON c.id = p.calendar_id
+WHERE c.org_id = ? AND `+calShareAuth+`
+ORDER BY p.queued_at, p.calendar_id, p.user_id, p.version`), org, userID, userID, userID, org, userID, userID, org)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		var s E2EEPendingShare
-		if err := rows.Scan(&s.CalendarID, &s.UserID, &s.QueuedAt); err != nil {
+		if err := rows.Scan(&s.CalendarID, &s.UserID, &s.Version, &s.QueuedAt); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -1499,11 +1573,33 @@ ORDER BY p.queued_at, p.calendar_id, p.user_id`), org, userID, userID)
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
+	// Also include any legacy version-less pending_key_shares rows (e.g., SQL-injected in tests).
+	lrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.user_id, p.queued_at
+FROM pending_key_shares p JOIN calendars c ON c.id = p.calendar_id
+WHERE c.org_id = ? AND `+calShareAuth+`
+ORDER BY p.queued_at, p.calendar_id, p.user_id`), org, userID, userID, userID, org, userID, userID, org)
+	if err != nil {
+		return out, err
+	}
+	for lrows.Next() {
+		var s E2EEPendingShare
+		if err := lrows.Scan(&s.CalendarID, &s.UserID, &s.QueuedAt); err != nil {
+			lrows.Close()
+			return out, err
+		}
+		out.CalendarAccount = append(out.CalendarAccount, s)
+	}
+	lrows.Close()
+	if err := lrows.Err(); err != nil {
+		return out, err
+	}
 
 	grows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.group_id, p.user_id, p.version, p.queued_at
 FROM pending_group_member_shares p JOIN groups g ON g.id = p.group_id
-WHERE g.org_id = ? AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = p.group_id AND gm.user_id = ? AND gm.org_id = ?)
-ORDER BY p.queued_at, p.group_id, p.user_id, p.version`), org, userID, org)
+WHERE g.org_id = ? AND g.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = p.group_id AND gm.user_id = ? AND gm.org_id = ?)
+  AND EXISTS (SELECT 1 FROM group_key_holders h WHERE h.group_id = p.group_id AND h.version = p.version AND h.user_id = ? AND h.former = FALSE)
+ORDER BY p.queued_at, p.group_id, p.user_id, p.version`), org, userID, org, userID)
 	if err != nil {
 		return out, err
 	}
@@ -1522,8 +1618,8 @@ ORDER BY p.queued_at, p.group_id, p.user_id, p.version`), org, userID, org)
 
 	cgrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT p.calendar_id, p.group_id, p.version, p.queued_at
 FROM pending_calendar_group_shares p JOIN calendars c ON c.id = p.calendar_id
-WHERE c.org_id = ? AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM calendar_key_holders h WHERE h.calendar_id = p.calendar_id AND h.user_id = ? AND h.former = FALSE))
-ORDER BY p.queued_at, p.calendar_id, p.group_id, p.version`), org, userID, userID)
+WHERE c.org_id = ? AND `+calShareAuth+`
+ORDER BY p.queued_at, p.calendar_id, p.group_id, p.version`), org, userID, userID, userID, org, userID, userID, org)
 	if err != nil {
 		return out, err
 	}
@@ -1671,7 +1767,7 @@ func (e *e2eeStore) ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, err
 	if err := e.checkOrgActive(ctx, e.store.db, org); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, display_name, external_id, source, created_at, updated_at, org_id FROM groups WHERE org_id = ? ORDER BY id`), org)
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, display_name, external_id, source, created_at, updated_at, org_id FROM groups WHERE org_id = ? AND deleted_at IS NULL ORDER BY id`), org)
 	if err != nil {
 		return nil, err
 	}
