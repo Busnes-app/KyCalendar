@@ -493,6 +493,9 @@ type e2eePutObjectRequest struct {
 	// FoldInboxID files this scheduling-inbox item with the write (E2EE P5): the client folded
 	// it (clientitip.FoldTarget) and re-sealed it under the calendar key.
 	FoldInboxID string `json:"fold_inbox_id,omitempty"`
+	// Meeting turns the event's KyMessages room on or off (E2EE P6, EE15), as the web editor's
+	// switch does: the server then writes the room link as a meeting part, never the title.
+	Meeting *bool `json:"meeting,omitempty"`
 }
 
 func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
@@ -555,6 +558,26 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	obj.Sealed = req.Sealed
 	obj.WriterID = user.ID
 	obj.FoldInboxID = strings.TrimSpace(req.FoldInboxID)
+	if req.Meeting != nil {
+		if obj.Component != ical.CompEvent {
+			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an event takes a video meeting", "code": "meetings_off"})
+			return
+		}
+		prev, err := s.store.Calendars().GetObject(r.Context(), cal.ID, name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.writeE2EEStoreError(w, err)
+			return
+		}
+		if err != nil {
+			prev = nil
+		}
+		sw, apiErr := s.meetingSwitch(r.Context(), cal, prev, parsed, req.Meeting)
+		if apiErr != nil {
+			s.writeAPIError(w, apiErr)
+			return
+		}
+		obj.Meeting = sw
+	}
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
 	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match")) == "*"
 	created, err := s.store.E2EE().PutSealedObject(r.Context(), org, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())

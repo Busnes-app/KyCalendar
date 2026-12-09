@@ -125,6 +125,8 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 	if !access.CanEditEvents(c, access.Resolve(owner, c, grants)) {
 		return s.closeMeeting(ctx, m, who)
 	}
+	// A sealed event's cal is its skeleton, which never carries SUMMARY (EE3, refused by the
+	// store): its room is "Meeting" unless the organizer's client names it in KyMessages (EE15).
 	master, _ := calendar.Master(cal)
 	title, _ := master.Props.Text(ical.PropSummary)
 	req := kymessages.PutRequest{User: who, Title: kymessages.Title(title), MemberSubs: []string{}}
@@ -409,8 +411,7 @@ func (s *Server) resolveAs(ctx context.Context, u *store.User, emails []string) 
 // invitations sent from now on carry it. A conflicting edit makes the meeting due again anyway.
 func (s *Server) writeMeetingLink(ctx context.Context, owner *store.User, c *store.Calendar, o *store.CalendarObject, cal *ical.Calendar, url string) {
 	if len(o.Sealed) > 0 {
-		// Sealed events never take a server-side rewrite; the E2EE client attaches the link
-		// from the meeting record.
+		s.writeSealedMeetingLink(ctx, owner, c, o, cal, url)
 		return
 	}
 	if master, _ := calendar.Master(cal); master != nil && calendar.Conference(master) == url {

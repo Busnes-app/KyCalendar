@@ -640,6 +640,15 @@ sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = e
 	if err := c.touchMeeting(ctx, tx, o.CalendarID, o.Name, o.WriterID, o.Meeting, false); err != nil {
 		return false, err
 	}
+	if w := o.WorkerKey; w != nil {
+		if len(w.Wrapped) == 0 || !partsUnder(o.Sealed, w.ID, w.Version) {
+			return false, ErrInvalidParts
+		}
+		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO worker_keys (id, calendar_id, wrapped, created_at, key_version) VALUES (?, ?, ?, ?, ?)`),
+			w.ID, o.CalendarID, w.Wrapped, time.Now().UTC(), int64(w.Version)); err != nil {
+			return false, err
+		}
+	}
 	if err := c.touchPresence(ctx, tx, o.CalendarID); err != nil {
 		return false, err
 	}

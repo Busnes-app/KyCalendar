@@ -149,6 +149,20 @@ func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, calendarI
 	return c.replaceSubscription(ctx, calendarID, objs, lim, &worker)
 }
 
+// partsUnder reports whether sealed names worker key id at version in at least one part.
+func partsUnder(sealed []byte, id string, version uint64) bool {
+	parts, err := contentkey.DecodePartsV2(sealed)
+	if err != nil {
+		return false
+	}
+	for _, p := range parts {
+		if p.Ref == contentkey.RefWorker && p.WorkerKey == id && p.KeyVersion == version {
+			return true
+		}
+	}
+	return false
+}
+
 // underWorker reports whether every part of objs is a base under worker (a hosted refresh).
 func underWorker(objs []*CalendarObject, worker *WorkerWrap) bool {
 	for _, o := range objs {

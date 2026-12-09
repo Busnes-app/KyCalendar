@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- End-to-end encryption P6c (hosted meetings): a sealed event can turn its KyMessages room on
+  with the sealed write. The room is titled "Meeting", never the event's title, and its link comes
+  back into the event as a sealed part marked as written by the meeting service, beside a
+  readable room marker; the event's own sealed parts are left as they are.
+
 - End-to-end encryption P6a (hosted mode): a calendar's name and description reach the server
   only as a sealed calendar-level part, and a slug other than the calendar's ID is refused. A
   hosted subscription is created by the client (owner-signed, sealed name) and then subscribed
