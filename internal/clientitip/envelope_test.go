@@ -63,6 +63,35 @@ func TestEnvelopeSignatureAndOrder(t *testing.T) {
 			t.Fatal("an unsigned message moved the signed pair")
 		}
 	})
+	t.Run("an unsigned envelope never names its own trust", func(t *testing.T) {
+		// Anyone with bob's public inbox key (the server holding his inbox, say) can seal an
+		// unsigned envelope: whatever provenance it claims, it is never Holder or a signed source,
+		// and only the untrusted labels survive.
+		rec, err := contentkey.DecodeRecord(m0.Record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to := f.ea.Classify("mailto:bob@acme.example")
+		for claim, want := range map[string]skeleton.Source{"holder": "mail", "signed:alice": "mail",
+			"client": "mail", "booking": "booking", "nonsense": "mail"} {
+			env := contentkey.Envelope{Org: rec.Scope, SenderAccount: "alice", SenderBundleHash: rec.Fields[1],
+				RecipientAccount: "bob", Method: "REQUEST", UID: "uid-1", Sequence: 0, DTStamp: string(rec.Field("DTSTAMP")),
+				Provenance: claim, SkeletonHash: rec.Fields[11], MessageID: m0.MessageID}
+			forged, sealed, err := contentkey.SealEnvelope(env, to.InboxVersion, to.InboxKey, got.Content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := inbound(m0)
+			in.Record, in.Sealed = forged.Encode(), sealed
+			r, err := f.eb.Receive(in, Copy{})
+			if err != nil {
+				t.Fatalf("claimed %q: %v", claim, err)
+			}
+			if r.Signer != "" || r.Source != want || r.Outcome != skeleton.Apply {
+				t.Fatalf("claimed %q: source %q, signer %q, outcome %d", claim, r.Source, r.Signer, r.Outcome)
+			}
+		}
+	})
 	t.Run("a signature that doesn't verify is untrusted", func(t *testing.T) {
 		r, err := contentkey.DecodeRecord(bytes.Clone(m1.Record))
 		if err != nil {

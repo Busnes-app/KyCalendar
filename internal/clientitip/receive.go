@@ -3,7 +3,6 @@ package clientitip
 import (
 	"bytes"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/emersion/go-ical"
@@ -52,8 +51,9 @@ type Received struct {
 	Completion bool
 	// Content is the opened KYB2 base, nil for a skeleton-only envelope or when nothing applies.
 	Content []byte
-	// Source is the trust source a fold gives the content: Signed(signer), or the provenance
-	// label for an unsigned one ("client" from an unverified sender is shown as mail would be).
+	// Source is the trust source a fold gives the content: Signed(signer), or for an unsigned
+	// envelope one of the untrusted labels, "mail" unless it says booking, feed, room or meeting.
+	// It is never Holder or a signed source without a verified signature.
 	Source skeleton.Source
 	State  skeleton.State
 }
@@ -187,11 +187,8 @@ func (e *Env) Receive(in Inbound, cp Copy) (*Received, error) {
 		}
 		signer = "" // signed, but not by the ORGANIZER: untrusted, never authorised
 	}
-	out := &Received{Signer: signer, State: slices.Clone(cp.State)}
-	out.Source = skeleton.Source(rec.Field("provenance"))
-	if out.Source == "client" {
-		out.Source = "mail" // an unsigned client message is as untrusted as mail
-	}
+	out := &Received{Signer: signer, State: cp.State.Clone()}
+	out.Source = unsignedSource(rec.Field("provenance"))
 	if signer != "" {
 		out.Source = skeleton.Signed(signer)
 	}
@@ -211,6 +208,18 @@ func (e *Env) Receive(in Inbound, cp Copy) (*Received, error) {
 		out.Content = content
 	}
 	return out, nil
+}
+
+// unsignedSource is the trust source an envelope with no verified signature gets: its
+// provenance only when that is one of the untrusted labels, otherwise "mail". An unsigned
+// envelope never names itself Holder or Signed(account): anyone holding the public inbox key
+// can write one (EE4(4)).
+func unsignedSource(provenance []byte) skeleton.Source {
+	switch p := string(provenance); p {
+	case "mail", "booking", "feed", "room", "meeting":
+		return skeleton.Source(p)
+	}
+	return "mail"
 }
 
 // FoldTarget decides whether an inbox part the server placed in calendarID may be folded and
@@ -275,7 +284,7 @@ func (e *Env) ReceiveReply(in ReplyIn, cp Copy) (*ReplyResult, error) {
 		return nil, ErrEnvelope
 	}
 	addr := normalize(in.Attendee)
-	out := &ReplyResult{State: slices.Clone(cp.State)}
+	out := &ReplyResult{State: cp.State.Clone()}
 	var rec contentkey.Record
 	if in.Record != nil {
 		if rec, err = contentkey.DecodeRecord(in.Record); err != nil || rec.Type != contentkey.TypeReply || rec.Scope != e.Org ||
@@ -379,7 +388,7 @@ func (e *Env) ReceiveMail(in MailIn, cp Copy) (*Received, *MailOpened, error) {
 		!errors.Is(err, skeleton.ErrNotOrganizer) {
 		return nil, nil, err
 	}
-	out := &Received{Source: "mail", State: slices.Clone(cp.State)}
+	out := &Received{Source: "mail", State: cp.State.Clone()}
 	inst := out.State.Instance(sf.rid)
 	out.Outcome = inst.ApplyMessage(skeleton.Message{Pair: skeleton.Pair{Sequence: sf.seq, DTStamp: t},
 		MessageID: in.Fields.EventID, Method: sf.method, SkeletonHash: contentkey.SkeletonHash(op.Skeleton)}, false)

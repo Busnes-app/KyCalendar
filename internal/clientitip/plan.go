@@ -217,7 +217,7 @@ func (e *Env) PlanEdit(ed Edit) (*Plan, error) {
 	if err != nil {
 		return nil, ErrPlan
 	}
-	st := slices.Clone(ed.State)
+	st := ed.State.Clone()
 	plan := &Plan{}
 	for _, m := range msgs {
 		rid := messageRID(m.Calendar)

@@ -182,8 +182,12 @@ func PlanOrgRootDomains(dev *VerifiedDevice, root *OrgRoot, domains []string) (R
 	if err != nil {
 		return Record{}, err
 	}
+	norm := make([]string, len(domains))
+	for i, d := range domains {
+		norm[i] = NormalizeDomain(d)
+	}
 	ds := make([][]byte, 0, len(domains))
-	for _, d := range slices.Sorted(slices.Values(domains)) {
+	for _, d := range slices.Sorted(slices.Values(norm)) {
 		if d == "" || (len(ds) > 0 && string(ds[len(ds)-1]) == d) {
 			return Record{}, ErrLifecycle
 		}

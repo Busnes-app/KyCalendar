@@ -84,7 +84,7 @@ func domainOf(addr string) string {
 	if at < 0 {
 		return ""
 	}
-	return strings.ToLower(addr[at+1:])
+	return contentkey.NormalizeDomain(addr[at+1:])
 }
 
 // bundleEmail is the normalized address a verified bundle names.
@@ -129,7 +129,9 @@ func (e *Env) Domains() []string {
 	return e.Root.Domains()
 }
 
-func (e *Env) platform(domain string) bool { return slices.Contains(e.PlatformDomains, domain) }
+func (e *Env) platform(domain string) bool {
+	return slices.ContainsFunc(e.PlatformDomains, func(d string) bool { return contentkey.NormalizeDomain(d) == domain })
+}
 
 // Classify resolves one recipient address (EE23). The client never sends an org-domain
 // address as external mail, whatever the server says:
@@ -209,8 +211,16 @@ func (e *Env) sealTo(r Recipient, b contentkey.Record) Recipient {
 // member's client alerts on it (EE22).
 func DroppedDomains(before, after []string) []string {
 	var out []string
-	for _, d := range before {
-		if !slices.Contains(after, d) {
+	norm := func(ds []string) []string {
+		out := make([]string, len(ds))
+		for i, d := range ds {
+			out[i] = contentkey.NormalizeDomain(d)
+		}
+		return out
+	}
+	after = norm(after)
+	for _, d := range norm(before) {
+		if !slices.Contains(after, d) && !slices.Contains(out, d) {
 			out = append(out, d)
 		}
 	}

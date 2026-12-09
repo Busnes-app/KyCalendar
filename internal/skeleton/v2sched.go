@@ -73,6 +73,21 @@ type InstanceState struct {
 // State is a copy's scheduling state, one entry per RECURRENCE-ID.
 type State []InstanceState
 
+// Clone is a copy of s that shares nothing a method of InstanceState writes to, so planning or
+// receiving against it never changes the caller's state (a retry plans from the same one).
+func (s State) Clone() State {
+	if s == nil {
+		return nil
+	}
+	out := make(State, len(s))
+	for i, in := range s {
+		in.Replies = slices.Clone(in.Replies)
+		in.Awaiting = slices.Clone(in.Awaiting)
+		out[i] = in
+	}
+	return out
+}
+
 // ErrState is a malformed scheduling state.
 var ErrState = errors.New("skeleton: malformed scheduling state")
 

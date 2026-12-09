@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -833,5 +834,26 @@ func TestV2StateOnlyFromTrustedBase(t *testing.T) {
 	// A holder's own newer base sets it, unflagged.
 	if m := merged(t, sk, nil, base(1, a), base(2, high)); bytes.Equal(m.State, trusted) || len(m.Flags) != 0 {
 		t.Fatalf("a holder's newer base: flags %v", m.Flags)
+	}
+}
+
+// Planning or receiving against a clone never changes the state it was cloned from: a retry
+// after a failed upload plans from the same saved state.
+func TestStateCloneSharesNothing(t *testing.T) {
+	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	orig := State{{RecurrenceID: "", Replies: []ReplyState{{Address: "mailto:bob@acme.example"}},
+		Awaiting: []Awaiting{{Recipient: "bob", MessageID: "m1", SkeletonHash: []byte{1}}, {Recipient: "carol", MessageID: "m2"}}}}
+	c := orig.Clone()
+	in := c.Instance("")
+	in.ApplyReply("mailto:bob@acme.example", Pair{Sequence: 1, DTStamp: at}, true)
+	in.Awaiting = slices.DeleteFunc(in.Awaiting, func(a Awaiting) bool { return a.Recipient == "bob" })
+	if orig[0].Replies[0].Signed != nil {
+		t.Fatal("a reply applied to the clone changed the original")
+	}
+	if len(orig[0].Awaiting) != 2 || orig[0].Awaiting[0].MessageID != "m1" || orig[0].Awaiting[1].MessageID != "m2" {
+		t.Fatalf("removing an awaiting entry from the clone changed the original: %+v", orig[0].Awaiting)
+	}
+	if State(nil).Clone() != nil {
+		t.Fatal("nil state cloned to non-nil")
 	}
 }

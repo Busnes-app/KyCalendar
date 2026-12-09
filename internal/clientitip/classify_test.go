@@ -107,6 +107,30 @@ func TestPlatformAndOutsideDomains(t *testing.T) {
 	if got := DroppedDomains(before, o.root.Domains()); !slices.Equal(got, []string{"acme-labs.example"}) {
 		t.Fatalf("dropped domains alert: %v", got)
 	}
+	if got := DroppedDomains([]string{"ACME.example."}, []string{"acme.example"}); got != nil {
+		t.Fatalf("a case difference raised a dropped-domain alert: %v", got)
+	}
+	if got := DroppedDomains([]string{"acme.example"}, []string{"ACME.example."}); got != nil {
+		t.Fatalf("a case difference raised a dropped-domain alert: %v", got)
+	}
+
+	// Letter case never turns a colleague into outside mail: the list is signed lower case, and
+	// addresses and platform domains are compared in the same form.
+	o.setDomains(t, "ACME.example.")
+	e.Root = o.root
+	e.PlatformDomains = []string{"KrotriMail.com"}
+	if got := o.root.Domains(); !slices.Equal(got, []string{"acme.example"}) {
+		t.Fatalf("signed domains %v", got)
+	}
+	for addr, want := range map[string]Class{"bob@acme.example": Unenrolled, "Bob@ACME.Example": Unenrolled, "bob@acme.example.": Unenrolled,
+		"kim@krotrimail.com": Internal} {
+		if got := e.Classify("mailto:" + addr).Class; got != want {
+			t.Errorf("mixed case, %s: class %d, want %d", addr, got, want)
+		}
+	}
+	if _, err := contentkey.PlanOrgRootDomains(o.admin.dev, o.root, []string{"a.example", "A.example"}); err == nil {
+		t.Fatal("one domain in two cases was signed twice")
+	}
 }
 
 // A key-change block refuses: the recipient gets no content and no mail (EE23, Launch trust).

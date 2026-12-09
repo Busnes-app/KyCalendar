@@ -33,7 +33,7 @@ func (e *Env) Complete(p Pending, object []byte, state skeleton.State) (*Message
 	if p.DeviceID != e.Device.DeviceID || !bytes.Equal(object, p.Object) {
 		return nil, ErrNeedsApproval
 	}
-	st := slices.Clone(state)
+	st := state.Clone()
 	in := st.Instance(p.RecurrenceID)
 	if in.Sent == nil || in.Sent.Sequence != p.Pair.Sequence || !in.Sent.DTStamp.Equal(p.Pair.DTStamp) {
 		return nil, ErrNeedsApproval // the pair moved: a later message superseded it
