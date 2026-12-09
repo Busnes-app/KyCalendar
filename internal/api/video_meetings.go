@@ -161,11 +161,20 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 	if url == "" || resolved && (digest != m.Synced || len(guests) > 0 && m.GuestsError != "") {
 		res, guestsErr, err := s.putMeeting(ctx, m, req)
 		if err != nil {
+			refused := kymessages.Refused{}
+			closed := errors.As(err, &refused) && refused.Code == "closed"
+			if closed && len(o.Sealed) > 0 {
+				// A sealed event's dead link goes before the meeting closes: a write the store
+				// refused keeps the meeting open and due, and the next pass removes it.
+				if werr := s.writeMeetingLink(ctx, owner, c, o, cal, ""); werr != nil {
+					return s.store.Calendars().RetryMeeting(ctx, m.ID, meetingNow().Add(meetingWait(m.Attempts)), "link_unwritten")
+				}
+			}
 			if err := s.meetingFailed(ctx, m, err, "put"); err != nil {
 				return err
 			}
-			if refused := (kymessages.Refused{}); errors.As(err, &refused) && refused.Code == "closed" {
-				_ = s.writeMeetingLink(ctx, owner, c, o, cal, "") // a closed room's Join leads nowhere; a failure is logged
+			if closed && len(o.Sealed) == 0 {
+				_ = s.writeMeetingLink(ctx, owner, c, o, cal, "") // a closed room's Join leads nowhere
 			}
 			return nil
 		}

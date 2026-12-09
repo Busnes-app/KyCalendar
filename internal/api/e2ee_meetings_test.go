@@ -174,10 +174,24 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 	km.mu.Lock()
 	km.closed = true
 	km.mu.Unlock()
-	if _, err := w.raw().ExecContext(ctx, `UPDATE video_meetings SET rev = rev + 1, attempts = 0, synced = ''`); err != nil {
-		t.Fatal(err)
-	}
+	exec(`UPDATE video_meetings SET rev = rev + 1, attempts = 0, synced = ''`)
+	// A removal the store refuses keeps the meeting open and due.
+	exec(`UPDATE calendars SET rotate_required = TRUE WHERE id = '` + calID + `'`)
 	w.srv.SyncMeetings(ctx)
+	if o := w.objects(calID)["meet-1.ics"]; !strings.Contains(string(o.Data), "X-KY-ROOM") {
+		t.Fatal("the marker went though the write was refused")
+	}
+	var state string
+	if err := w.raw().QueryRowContext(ctx, `SELECT state, last_error, rev > done_rev FROM video_meetings`).Scan(&state, &lastErr, &due); err != nil ||
+		state != "open" || lastErr != "link_unwritten" || !due {
+		t.Fatalf("a refused removal: state %q, last_error %q, due %v, %v", state, lastErr, due, err)
+	}
+	exec(`UPDATE calendars SET rotate_required = FALSE WHERE id = '` + calID + `'`)
+	exec(`UPDATE video_meetings SET next_attempt_at = created_at`)
+	w.srv.SyncMeetings(ctx)
+	if err := w.raw().QueryRowContext(ctx, `SELECT state FROM video_meetings`).Scan(&state); err != nil || state != "closed" {
+		t.Fatalf("meeting state %q after the room closed: %v", state, err)
+	}
 	shut := w.objects(calID)["meet-1.ics"]
 	if shut == nil || shut.ETag == etag || strings.Contains(string(shut.Data), "X-KY-ROOM") {
 		t.Fatalf("a closed room's marker stayed:\n%s", shut.Data)
