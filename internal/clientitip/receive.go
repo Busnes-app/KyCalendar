@@ -93,10 +93,13 @@ func readSkeleton(sk []byte) (skelFields, error) {
 	return f, nil
 }
 
-// accountOf resolves an address to the account whose verified bundle names it.
+// accountOf resolves an address to the account whose verified bundle names it: none when no
+// bundle or several do.
 func (e *Env) accountOf(addr string) string {
-	acct, _ := e.accountFor(normalize(addr))
-	return acct
+	if ids := e.accountsFor(normalize(addr)); len(ids) == 1 {
+		return ids[0]
+	}
+	return ""
 }
 
 // verifySender returns the sender's account when the record carries a valid signature by one of

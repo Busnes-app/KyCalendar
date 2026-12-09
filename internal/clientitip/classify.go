@@ -92,22 +92,32 @@ func bundleEmail(b contentkey.Record) string {
 	return skeleton.NormalizeAddress("mailto:" + string(b.Field("email")))
 }
 
-// accountFor finds the account whose verified bundle names addr. Two accounts naming one
-// address resolve to none: the client can't tell which one is meant.
-func (e *Env) accountFor(addr string) (string, *contentkey.Account) {
-	found, n := "", 0
+// accountsFor lists, sorted, every account whose verified bundle names addr. More than one
+// means the client can't tell which is meant (Classify then sends nothing to an org address).
+func (e *Env) accountsFor(addr string) []string {
+	var ids []string
 	for id, a := range e.Dir {
 		if a == nil || a.Bundles == nil {
 			continue
 		}
 		if b, ok := a.Bundles.Head(); ok && bundleEmail(b) == addr {
-			found, n = id, n+1
+			ids = append(ids, id)
 		}
 	}
-	if n != 1 {
-		return "", nil
+	slices.Sort(ids)
+	return ids
+}
+
+// orgAccount reports whether account id, whose verified bundle names an address on domain dom,
+// makes that address internal: it is in a signed roster, or its bundle names this org and the
+// domain is a platform one or the org has no `domains` record yet.
+func (e *Env) orgAccount(id string, dom string, doms []string) bool {
+	a := e.Dir[id]
+	if a == nil {
+		return false
 	}
-	return found, e.Dir[found]
+	b, ok := a.Bundles.Head()
+	return e.inRoster(id) || (ok && b.Scope == e.Org && (e.platform(dom) || len(doms) == 0))
 }
 
 // inRoster reports whether account is a member of a verified roster.
@@ -151,7 +161,12 @@ func (e *Env) Classify(address string) Recipient {
 	r := Recipient{Address: addr}
 	dom := domainOf(addr)
 	doms := e.Domains()
-	acct, a := e.accountFor(addr)
+	ids := e.accountsFor(addr)
+	var acct string
+	var a *contentkey.Account
+	if len(ids) == 1 {
+		acct, a = ids[0], e.Dir[ids[0]]
+	}
 	var named bool // a verified bundle for addr names this org
 	if a != nil {
 		if b, ok := a.Bundles.Head(); ok && b.Scope == e.Org {
@@ -159,9 +174,16 @@ func (e *Env) Classify(address string) Recipient {
 		}
 	}
 	internal := slices.Contains(doms, dom) ||
-		(a != nil && e.inRoster(acct)) ||
-		(named && (e.platform(dom) || len(doms) == 0)) ||
+		(a != nil && e.orgAccount(acct, dom, doms)) ||
 		(len(doms) == 0 && dom != "" && !e.platform(dom) && dom == domainOf(e.Address))
+	if len(ids) > 1 && (internal || slices.ContainsFunc(ids, func(id string) bool {
+		return e.orgAccount(id, dom, doms) || (e.Pins != nil && len(e.Pins.Contact(id).Candidates) > 0)
+	})) {
+		// Several bundles claim an address the org's by any of them: the client can't tell which
+		// is meant, so it sends nothing. A server's extra bundle never turns a colleague external.
+		r.Class = Refused
+		return r
+	}
 	if !internal {
 		r.Class = External
 		return r

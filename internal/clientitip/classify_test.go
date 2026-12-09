@@ -62,6 +62,27 @@ func TestOrgAddressNeverExternal(t *testing.T) {
 	if !slices.Equal(p.NotSetUp, []string{"mailto:carol@acme.example"}) {
 		t.Fatalf("not set up: %v", p.NotSetUp)
 	}
+
+	// The server serves a second bundle claiming the roster member's address: the client can't
+	// tell which is meant, and sends nothing, never mail. An outside address two bundles claim,
+	// neither the org's, is still outside mail.
+	o.dir["dave2"] = enroll(t, "dave2", "dave@gmail.com", "org_evil", false).acct
+	o.dir["s1"] = enroll(t, "s1", "stranger@gmail.com", "org_x", false).acct
+	o.dir["s2"] = enroll(t, "s2", "stranger@gmail.com", "org_y", false).acct
+	if c := e.Classify("mailto:dave@gmail.com").Class; c != Refused {
+		t.Fatalf("roster member's address claimed twice: class %d", c)
+	}
+	o.dir["carol2"] = enroll(t, "carol2", "carol@acme.example", "org_evil", false).acct
+	if c := e.Classify("mailto:carol@acme.example").Class; c != Refused {
+		t.Fatalf("org-domain address claimed twice: class %d", c)
+	}
+	if c := e.Classify("mailto:stranger@gmail.com").Class; c != External {
+		t.Fatalf("outside address claimed twice: class %d", c)
+	}
+	p = mustPlan(t, e, Edit{New: event("alice@acme.example", "uid-2", 0, "agenda", "dave@gmail.com")})
+	if len(p.Messages) != 0 || !slices.Equal(p.Refused, []string{"mailto:dave@gmail.com"}) {
+		t.Fatalf("roster member claimed twice: %d messages, refused %v", len(p.Messages), p.Refused)
+	}
 }
 
 // P5 (bold): an @krotrimail.com address whose pinned bundle names this org is internal; before
@@ -102,6 +123,21 @@ func TestPlatformAndOutsideDomains(t *testing.T) {
 			t.Errorf("after domains, %s: class %d, want %d", addr, got, want)
 		}
 	}
+	// A second bundle claiming a platform-domain colleague's or a pinned contact's address: never
+	// mail, whatever else the server serves.
+	o.dir["kim2"] = enroll(t, "kim2", "kim@krotrimail.com", "org_evil", false).acct
+	o.dir["x2"] = enroll(t, "x2", "x@gmail.com", "org_evil", false).acct
+	for _, addr := range []string{"kim@krotrimail.com", "x@gmail.com"} {
+		if c := e.Classify("mailto:" + addr).Class; c != Refused {
+			t.Errorf("%s claimed twice: class %d", addr, c)
+		}
+		p := mustPlan(t, e, Edit{New: event("alice@acme.example", "uid-k", 0, "agenda", addr)})
+		if len(p.Messages) != 0 {
+			t.Errorf("%s claimed twice: %d messages", addr, len(p.Messages))
+		}
+	}
+	delete(o.dir, "kim2")
+	delete(o.dir, "x2")
 	before := e.Domains()
 	o.setDomains(t, "acme.example")
 	if got := DroppedDomains(before, o.root.Domains()); !slices.Equal(got, []string{"acme-labs.example"}) {
