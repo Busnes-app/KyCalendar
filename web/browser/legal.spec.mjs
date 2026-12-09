@@ -24,6 +24,13 @@ async function checkFooter(page, auth) {
       await expect(link).toHaveCSS('outline-style', 'solid');
     }
   }
+  if (!auth) {
+    // The shell rule: last child of the main column, never under the sidebar.
+    await expect(page.locator('.ky-content > .ky-legal-footer:last-child')).toHaveCount(1);
+    const [side, foot] = await Promise.all([page.locator('.ky-sidebar').boundingBox(), footer.boundingBox()]);
+    if (page.viewportSize().width > 720) expect(foot.x).toBeGreaterThanOrEqual(side.x + side.width - 1);
+    else expect(foot.y).toBeGreaterThanOrEqual(side.y + side.height - 1);
+  }
   await page.evaluate(() => document.fonts.ready);
   const metrics = await line.evaluate(el => {
     const range = document.createRange();

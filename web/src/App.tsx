@@ -214,7 +214,6 @@ export const App: React.FC = () => {
   const go = (tab: string) => { location.hash = `/${tab}`; };
 
   return (
-    <div className="ky-legal-page">
     <div className="ky-app">
       <AppHeader
         appName={names.calendar}
@@ -250,9 +249,8 @@ export const App: React.FC = () => {
         <LicenseFooter className="ky-content-foot" version={settings?.version} operated={settings?.operated_by_busnes === true}>
           <AppRail apps={apps} />
         </LicenseFooter>
+        <LegalFooter />
       </main>
-    </div>
-    <LegalFooter />
     </div>
   );
 };
