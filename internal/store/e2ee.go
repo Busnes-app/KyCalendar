@@ -499,6 +499,10 @@ func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Ca
 	if len(sealedMetadata) == 0 || len(chainRec) == 0 || len(wrapRec) == 0 || len(wrappedSeed) == 0 {
 		return ErrInvalidParts
 	}
+	// EE3: the name and description arrive only as a calendar-level part under version 1.
+	if v, ok := contentkey.CalendarMetaVersion(sealedMetadata); !ok || v != 1 {
+		return ErrPlaintextRefused
+	}
 	cr, err := contentkey.DecodeRecord(chainRec)
 	if err != nil || cr.Type != contentkey.TypeChain || cr.Scope != string(org) ||
 		string(cr.Field("scope")) != "calendar" || string(cr.Field("scope ID")) != cal.ID ||
@@ -593,18 +597,21 @@ VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID,
 }
 
 func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error {
-	if len(sealedMetadata) == 0 {
-		return ErrInvalidParts
+	// EE3: a calendar-level part under a version the calendar has.
+	v, ok := contentkey.CalendarMetaVersion(sealedMetadata)
+	if !ok {
+		return ErrPlaintextRefused
 	}
 	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
 		return err
 	}
-	res, err := e.store.db.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?`), sealedMetadata, calendarID, org)
+	res, err := e.store.db.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?
+AND EXISTS (SELECT 1 FROM calendar_keys WHERE calendar_id = ? AND version = ?)`), sealedMetadata, calendarID, org, calendarID, int64(v))
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return ErrInvalidParts // the calendar exists (checked above); the version it names doesn't
 	}
 	return nil
 }

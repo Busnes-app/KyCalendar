@@ -157,6 +157,14 @@ type Subscription struct {
 	Error                                   string // short message for the last failure; "" after a success
 }
 
+// WorkerWrap is one worker run's AES key wrapped to a calendar key version's public key
+// (E2EE EE4(3)): only that version's holders open it.
+type WorkerWrap struct {
+	ID      string // 32 lowercase hex characters
+	Version uint64
+	Wrapped []byte
+}
+
 type CalendarObject struct {
 	// WriterID is the authenticated writer, never read from calendar content.
 	WriterID string

@@ -97,6 +97,20 @@ func e2eeV2Skel(uid string, extra ...string) string {
 	return b.String()
 }
 
+// e2eeTestMeta is a well-formed calendar-level part (EE3) under a test calendar key.
+func e2eeTestMeta(t *testing.T, org, calID string, version uint32, name string) []byte {
+	t.Helper()
+	ck, err := contentkey.CalendarKeyFromSeed(calID, version, bytes.Repeat([]byte{0x31}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ck.SealCalendarMeta(org, name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func e2eeMustKCP2(t *testing.T, parts ...contentkey.PartV2) []byte {
 	t.Helper()
 	b, err := contentkey.EncodePartsV2(parts)
@@ -277,7 +291,7 @@ func createSealedCalViaAPI(t *testing.T, srv *api.Server, a enrolledAccount, cal
 	w := e2eeReq(t, srv, a.sess, "POST", "/api/e2ee/v1/calendars", map[string]any{
 		"id":              calID,
 		"slug":            calID,
-		"sealed_metadata": []byte("sealed-cal-meta-" + calID),
+		"sealed_metadata": e2eeTestMeta(t, string(a.sess.org), calID, 1, "name-"+calID),
 		"chain_record":    chBytes,
 		"wrap_record":     wrapRec,
 		"wrapped_seed":    wrapped,
@@ -319,7 +333,7 @@ func TestE2EESyncLifecyclePlaintextSkeletonXMLAndF11Bound(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "cal_e2ee_1") {
 		t.Fatalf("list calendars: got %d %s", w.Code, w.Body.String())
 	}
-	w = e2eeReq(t, srv, acct.sess, "PUT", "/api/e2ee/v1/calendars/cal_e2ee_1/metadata", map[string]any{"sealed_metadata": []byte("updated-meta")}, nil)
+	w = e2eeReq(t, srv, acct.sess, "PUT", "/api/e2ee/v1/calendars/cal_e2ee_1/metadata", map[string]any{"sealed_metadata": e2eeTestMeta(t, string(acct.sess.org), "cal_e2ee_1", 1, "updated")}, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("update metadata: got %d %s", w.Code, w.Body.String())
 	}
@@ -807,7 +821,7 @@ func TestE2EEOrgAdminCutoffMetadataWithoutContentOrPersonalGraph(t *testing.T) {
 		e2eeKemPub(t, 30), gHolders, gWraps, nil, nil)
 	if err := st.E2EE().CreateSealedCalendar(ctx, "org-a", &store.Calendar{
 		ID: "cal_eng_shared", OrgID: "org-a", OwnerKind: "group", OwnerID: "cal_eng_shared", Slug: "eng", Components: []string{"VEVENT"},
-	}, []byte("eng-meta"), gChainRec, gWrapRec, sharedWrap, 0); err != nil {
+	}, e2eeTestMeta(t, "org-a", "cal_eng_shared", 1, "eng"), gChainRec, gWrapRec, sharedWrap, 0); err != nil {
 		t.Fatalf("CreateSealedCalendar group: %v", err)
 	}
 	if err := st.Org("org-a").SetGrant(ctx, store.CalendarGrant{CalendarID: "cal_eng_shared", GroupID: "grp_eng", Role: "manager"}); err != nil {
@@ -1394,7 +1408,7 @@ func TestLegacyEditRefusesSealedObject(t *testing.T) {
 		"id":              calID,
 		"slug":            calID,
 		"components":      []string{"VEVENT", "VTODO"},
-		"sealed_metadata": []byte("sealed-cal-meta-" + calID),
+		"sealed_metadata": e2eeTestMeta(t, string(acct.sess.org), calID, 1, "name-"+calID),
 		"chain_record":    chBytes,
 		"wrap_record":     wrapRec,
 		"wrapped_seed":    wrapped,

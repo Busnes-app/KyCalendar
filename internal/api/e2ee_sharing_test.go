@@ -546,7 +546,7 @@ func (c *p4Client) createPersonalCalendar(calID string, dir contentkey.Directory
 		"id":              calID,
 		"slug":            calID,
 		"components":      []string{"VEVENT"},
-		"sealed_metadata": []byte("sealed-meta-" + calID),
+		"sealed_metadata": e2eeTestMeta(c.env.t, string(c.env.org), calID, 1, "name-"+calID),
 		"chain_record":    plan.Record.Encode(),
 		"wrap_record":     plan.Wraps[0].Record.Encode(),
 		"wrapped_seed":    plan.Wraps[0].Ciphertext,

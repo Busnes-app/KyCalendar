@@ -2,12 +2,15 @@ package feed
 
 import (
 	"context"
+	"errors"
 	"log"
 	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -17,6 +20,77 @@ type Refresher struct {
 	Key    []byte // the deployment encryption key; links are sealed under a key derived from it
 	Client *http.Client
 	Limits store.OwnerLimits
+	// Sealed seals every fetched version to the calendar's newest key version before it is
+	// stored (hosted mode, "Outside calendars"): no plaintext of a feed reaches the database.
+	Sealed bool
+}
+
+// errSeal is a feed version that could not be sealed; it names nothing from the feed.
+var errSeal = userError("the calendar could not be stored")
+
+// Replace makes objs calendarID's whole content in one write: sealed to its newest key version
+// when r.Sealed (sealed again once if a rotation lands in between), else as they are.
+func (r *Refresher) Replace(ctx context.Context, calendarID string, objs []*store.CalendarObject) error {
+	if !r.Sealed {
+		return store.RetryStorageRefresh(ctx, func() error {
+			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, calendarID, objs, r.Limits, ChangeKey(r.Key))
+		})
+	}
+	for attempt := 0; ; attempt++ {
+		sealed, wrap, err := r.seal(ctx, calendarID, objs)
+		if err != nil {
+			return err
+		}
+		err = store.RetryStorageRefresh(ctx, func() error {
+			return r.Store.Calendars().ReplaceSealedSubscription(ctx, calendarID, sealed, r.Limits, wrap)
+		})
+		if errors.Is(err, store.ErrRotateRequired) && attempt == 0 {
+			continue
+		}
+		return err
+	}
+}
+
+// seal splits each object into its readable skeleton (EE3) and a base sealed under one fresh
+// worker key, wrapped to the calendar's newest key version, with provenance feed (EE4, EE15).
+// objs keep their plaintext; the copies returned hold none.
+func (r *Refresher) seal(ctx context.Context, calendarID string, objs []*store.CalendarObject) ([]*store.CalendarObject, store.WorkerWrap, error) {
+	org, version, pub, err := r.Store.Calendars().SubscriptionSealTarget(ctx, calendarID)
+	if err != nil {
+		return nil, store.WorkerWrap{}, err
+	}
+	wk, err := contentkey.NewWorkerKey()
+	if err != nil {
+		return nil, store.WorkerWrap{}, errSeal
+	}
+	wrapped, err := wk.WrapForV2(string(org), calendarID, uint32(version), pub)
+	if err != nil {
+		return nil, store.WorkerWrap{}, errSeal
+	}
+	out := make([]*store.CalendarObject, len(objs))
+	for i, o := range objs {
+		skel, base, err := skeleton.SplitV2(o.Data, "feed")
+		if err != nil {
+			return nil, store.WorkerWrap{}, errSeal
+		}
+		plain, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			return nil, store.WorkerWrap{}, errSeal
+		}
+		part, err := wk.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "feed"}, calendarID, uint32(version), o.UID, plain)
+		clear(plain)
+		if err != nil {
+			return nil, store.WorkerWrap{}, errSeal
+		}
+		enc, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+		if err != nil {
+			return nil, store.WorkerWrap{}, errSeal
+		}
+		c := *o
+		c.Data, c.Sealed = skel, enc
+		out[i] = &c
+	}
+	return out, store.WorkerWrap{ID: wk.ID, Version: version, Wrapped: wrapped}, nil
 }
 
 // slots caps fetches and parses running at once across the whole server (routes and the refresh
@@ -88,9 +162,7 @@ func (r *Refresher) mirror(ctx context.Context, sub *store.Subscription, link st
 	if f.Body == nil {
 		return nil
 	}
-	if err := store.RetryStorageRefresh(ctx, func() error {
-		return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, sub.CalendarID, objs, r.Limits, ChangeKey(r.Key))
-	}); err != nil {
+	if err := r.Replace(ctx, sub.CalendarID, objs); err != nil {
 		return err
 	}
 	sub.ETag, sub.LastModified = f.ETag, f.LastModified
