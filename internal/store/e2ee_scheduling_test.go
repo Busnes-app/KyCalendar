@@ -76,6 +76,9 @@ func TestSchedulingInboxMailShapesAndCap(t *testing.T) {
 	if err := client("env-over"); !errors.Is(err, store.ErrQuotaExceeded) {
 		t.Fatalf("a full inbox: %v", err)
 	}
+	if err := client(fmt.Sprintf("env-%d", store.MaxInboxMail)); err != nil {
+		t.Fatalf("a redelivery into a full inbox is a no-op: %v", err)
+	}
 }
 
 // E2EE P5: mail is bounded in bytes too, and no inbox item is larger than an object.

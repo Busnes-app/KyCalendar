@@ -1786,6 +1786,14 @@ func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *Sch
 		if err := e.store.calendars.lockOwner(ctx, tx, "user", item.UserID); err != nil {
 			return struct{}{}, err
 		}
+		var dup int
+		switch err := tx.QueryRowContext(ctx, e.q(`SELECT 1 FROM scheduling_inbox WHERE user_id = ? AND message_id = ?`),
+			item.UserID, item.MessageID).Scan(&dup); {
+		case err == nil:
+			return struct{}{}, nil // a redelivery of a filed message is a no-op, even into a full inbox
+		case !errors.Is(err, sql.ErrNoRows):
+			return struct{}{}, err
+		}
 		var n, mail, mailBytes int64
 		if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(*),
  COALESCE(SUM(CASE WHEN sender_id = '' THEN 1 ELSE 0 END), 0),
