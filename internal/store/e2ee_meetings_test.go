@@ -41,4 +41,16 @@ func TestE2EEWorkerKeyStoredOnlyForItsParts(t *testing.T) {
 	if got, err := st.Calendars().WorkerWraps(ctx, cal.ID, []string{wk.ID}); err != nil || string(got[wk.ID].Wrapped) != "w" {
 		t.Fatalf("worker key: %+v %v", got, err)
 	}
+	// A key sealed to a version the calendar has not got (or no longer leads with) is refused.
+	late, _ := contentkey.NewWorkerKey()
+	lp, err := late.SealV2(string(store.DefaultOrg), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "meeting"}, cal.ID, 2, "m2", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, _ := contentkey.EncodePartsV2([]contentkey.PartV2{lp})
+	lo := &store.CalendarObject{CalendarID: cal.ID, Name: "m2.ics", Component: "VEVENT", UID: "m2", Data: v2Skel("m2"),
+		Sealed: ls, WriterID: u.ID, WorkerKey: &store.WorkerWrap{ID: late.ID, Version: 2, Wrapped: []byte("w")}}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, lo, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrRotateRequired) {
+		t.Fatalf("a worker key off the newest version: %v, want ErrRotateRequired", err)
+	}
 }

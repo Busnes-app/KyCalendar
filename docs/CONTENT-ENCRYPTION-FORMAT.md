@@ -278,6 +278,8 @@ appends one patch (`kind = 2`, the next `seq`) with provenance `meeting` and lab
 over `[{"op":"conference","url":…}]`, under a fresh worker key wrapped to the newest calendar key
 version; it replaces an older patch with that provenance and label and leaves every other part as
 it is. The skeleton carries the link as the readable `X-KY-ROOM` marker, which the sync compares.
+When the room closes, the server drops that patch and the marker and seals nothing new. The
+worker key's version must be the calendar's newest when the write lands (else `rotate_required`).
 The room's title is `Meeting`: the server never sends a sealed event's title.
 
 **v2 part list (`KCP2`, E2EE P3):** `calendar_objects.sealed` for a v2 row is:

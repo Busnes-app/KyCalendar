@@ -26,6 +26,8 @@ type p6KyMessages struct {
 	mu   sync.Mutex
 	puts []kymessages.PutRequest
 	raw  [][]byte
+	// closed makes every PUT answer that KyMessages closed the room.
+	closed bool
 }
 
 func (f *p6KyMessages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +41,11 @@ func (f *p6KyMessages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.raw = append(f.raw, b)
 	if r.Method != http.MethodPut {
 		_, _ = io.WriteString(w, `{"outcome":"closed"}`)
+		return
+	}
+	if f.closed {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"x","code":"closed"}`)
 		return
 	}
 	var req kymessages.PutRequest
@@ -140,6 +147,23 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 	w.srv.SyncMeetings(ctx)
 	if again := w.objects(calID)["meet-1.ics"]; again.ETag != etag {
 		t.Fatal("an unchanged room rewrote the event")
+	}
+
+	// KyMessages closes the room: the link part and the marker go, nothing new is sealed, and the
+	// event's own part stays as it was.
+	km.mu.Lock()
+	km.closed = true
+	km.mu.Unlock()
+	if _, err := w.raw().ExecContext(ctx, `UPDATE video_meetings SET rev = rev + 1, attempts = 0, synced = ''`); err != nil {
+		t.Fatal(err)
+	}
+	w.srv.SyncMeetings(ctx)
+	shut := w.objects(calID)["meet-1.ics"]
+	if shut == nil || shut.ETag == etag || strings.Contains(string(shut.Data), "X-KY-ROOM") {
+		t.Fatalf("a closed room's marker stayed:\n%s", shut.Data)
+	}
+	if !bytes.Equal(shut.Sealed, own) {
+		t.Fatal("closing the room left anything but the event's own part")
 	}
 	w.noMarker("MARKER-MEETING")
 }
