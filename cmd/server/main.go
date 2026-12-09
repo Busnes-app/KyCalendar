@@ -244,6 +244,7 @@ func runConfiguredServer(cfg *config.Config) {
 	// their secrets stay per process; every replica keeps its own.
 	srv.StartKyPost(ctx)
 	srv.StartKyMessages(ctx)
+	go st.ListenWakes(ctx)
 	go srv.FollowSignIn(ctx)
 
 	// Elected background work: one server at a time runs it (internal/worker).
@@ -353,14 +354,23 @@ func waitForBackupWork(ctx context.Context, backupDone <-chan struct{}, waitDeta
 	}
 }
 
+// electionRetry is how often a server that does not own the election tries again: it bounds
+// how long scheduled work pauses after an owner stops, not how soon a lost lock is noticed
+// (store.ProbeBound, which Grace outlasts).
+const electionRetry = 10 * time.Second
+
 // workerOptions times the election: a new PostgreSQL owner waits out the lock's probe bound
 // before its first job; SQLite's flock cannot be lost, so it starts at once.
 func workerOptions(st store.Store) worker.Options {
 	if st.Driver() == "postgres" {
-		return worker.Options{Retry: 2 * time.Second, Grace: store.ProbeBound() + time.Second}
+		return worker.Options{Retry: electionRetry, Grace: store.ProbeBound() + time.Second}
 	}
-	return worker.Options{Retry: 2 * time.Second}
+	return worker.Options{Retry: electionRetry}
 }
+
+// idlePoll is the slowest a woken job polls after finding nothing: the bound on how late work
+// whose wake was lost (or a retry coming due) is picked up.
+const idlePoll = time.Minute
 
 // scheduledJobs is the work exactly one server runs, at today's intervals, each on its own
 // goroutine so a slow KyMessages never delays invitations. Every job tolerates a repeat: an
@@ -378,14 +388,14 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 	jobs := []worker.Job{
 		{Name: "prune", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) { prune(ctx, st) }},
 		{Name: "subscriptions", Every: time.Minute, Run: refreshSubscriptions},
-		{Name: "deliveries", Every: 5 * time.Second, Run: srv.DeliverScheduled},
-		{Name: "meetings", Every: 5 * time.Second, Run: func(ctx context.Context) {
-			srv.SyncMeetings(ctx)
-			srv.SyncPresence(ctx)
+		{Name: "deliveries", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeOutbox), Poll: srv.DeliverScheduled},
+		{Name: "meetings", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeMeetings), Poll: func(ctx context.Context) bool {
+			meetings := srv.SyncMeetings(ctx)
+			return srv.SyncPresence(ctx) || meetings
 		}},
 		{Name: "orgs", Every: api.OrgsInterval, AtStart: true, Run: srv.SyncOrgs},
 		{Name: "org-purge", Every: api.OrgsInterval, Run: srv.PurgeDeletedOrgs},
-		{Name: "storage-refresh", Every: 5 * time.Second, Run: srv.SyncStorageRefresh},
+		{Name: "storage-refresh", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeStorage), Poll: srv.SyncStorageRefresh},
 		{Name: "suite-groups", Every: api.SuiteGroupsInterval, AtStart: true, Run: srv.SyncSuiteGroups},
 		// Every new client address adds a rate-window row on PostgreSQL; expired ones go often,
 		// so a spread of addresses cannot grow the table for a day.

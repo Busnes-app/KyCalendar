@@ -6,13 +6,15 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 func TestHostedBookingPruneHasSeparateSchedule(t *testing.T) {
+	st := openStore(t, serverConfig(t, testdb.Config(t)))
 	for _, multi := range []bool{false, true} {
 		cfg := &config.Config{Tenancy: config.TenancyConfig{Multi: multi}}
 		periods := map[string]time.Duration{}
-		for _, job := range scheduledJobs(cfg, nil, &api.Server{}, nil, time.Minute) {
+		for _, job := range scheduledJobs(cfg, st, &api.Server{}, nil, time.Minute) {
 			periods[job.Name] = job.Every
 		}
 		booking, separate := periods["booking-prune"]

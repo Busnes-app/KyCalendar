@@ -62,27 +62,33 @@ func (s *Server) meetingsFor(u *store.User) bool {
 		p.Kind == sso.KindKyIdentity && u.SSOIssuer == p.Binding && slices.Contains(sso.AccountProviders(p.Kind), u.SSOProvider)
 }
 
-// SyncMeetings sends due meetings to KyMessages until none is due. cmd/server calls it on a ticker.
-func (s *Server) SyncMeetings(ctx context.Context) {
+// SyncMeetings sends due meetings to KyMessages until none is due. cmd/server calls it from
+// the meetings job. It reports whether anything was due or the pass failed.
+func (s *Server) SyncMeetings(ctx context.Context) (busy bool) {
 	if err := s.store.Calendars().RefreshMeetings(ctx, meetingNow()); err != nil {
 		log.Printf("[KYMESSAGES] refreshing guest windows failed: %v", err)
+		busy = true
 	}
 	for ctx.Err() == nil {
 		due, err := s.store.Calendars().DueMeetings(ctx, meetingNow(), meetingBatch)
 		if err != nil {
 			log.Printf("[KYMESSAGES] listing due meetings failed: %v", err)
-			return
+			return true
 		}
 		for _, m := range due {
 			if err := s.syncMeeting(ctx, m); err != nil {
 				log.Printf("[KYMESSAGES] meeting %s: recording the result failed: %v", m.ID, err)
-				return
+				return true
 			}
 		}
+		if len(due) > 0 {
+			busy = true
+		}
 		if len(due) < meetingBatch {
-			return
+			return busy
 		}
 	}
+	return busy
 }
 
 // syncMeeting makes one attempt for m and records it; only a store failure is returned.

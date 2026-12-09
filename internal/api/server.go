@@ -726,16 +726,18 @@ func (s *Server) writeUnavailable(w http.ResponseWriter, err error) {
 }
 
 // DeliverScheduled delivers due scheduling messages, a batch at a time, until none is due.
-// A no-op while scheduling is off.
-func (s *Server) DeliverScheduled(ctx context.Context) {
+// A no-op while scheduling is off. It reports whether anything was due or the pass failed.
+func (s *Server) DeliverScheduled(ctx context.Context) (busy bool) {
 	for s.sched != nil && ctx.Err() == nil {
 		n, err := s.sched.DeliverDue(ctx)
 		if err != nil {
 			log.Printf("[SCHED] delivery failed: %v", err)
-			return
+			return true
 		}
 		if n == 0 {
-			return
+			return busy
 		}
+		busy = true
 	}
+	return busy
 }

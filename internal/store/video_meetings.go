@@ -50,18 +50,23 @@ WHERE calendar_id = ? AND name = ? AND state = 'open'`), now, calendarID, name)
 		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 || sw == nil || writerID == "" {
-		return nil
+		return c.store.wakeIf(ctx, tx, res, WakeMeetings)
 	}
-	_, err = tx.ExecContext(ctx, c.q(`INSERT INTO video_meetings (id, user_id, calendar_id, name, state, next_attempt_at, created_at)
-VALUES (?, ?, ?, ?, 'open', ?, ?)`), sw.NewID, writerID, calendarID, name, now, now)
-	return err
+	if _, err = tx.ExecContext(ctx, c.q(`INSERT INTO video_meetings (id, user_id, calendar_id, name, state, next_attempt_at, created_at)
+VALUES (?, ?, ?, ?, 'open', ?, ?)`), sw.NewID, writerID, calendarID, name, now, now); err != nil {
+		return err
+	}
+	return c.store.wake(ctx, tx, WakeMeetings)
 }
 
 // closeMeetings owes a close for every open meeting matching where.
 func (c *calendarStore) closeMeetings(ctx context.Context, tx *sql.Tx, where string, args ...any) error {
-	_, err := tx.ExecContext(ctx, c.q(`UPDATE video_meetings SET state = 'closing', rev = rev + 1, attempts = 0, next_attempt_at = ?
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE video_meetings SET state = 'closing', rev = rev + 1, attempts = 0, next_attempt_at = ?
 WHERE state = 'open' AND `+where), append([]any{time.Now().UTC()}, args...)...)
-	return err
+	if err != nil {
+		return err
+	}
+	return c.store.wakeIf(ctx, tx, res, WakeMeetings)
 }
 
 func (c *calendarStore) OpenMeeting(ctx context.Context, calendarID, name string) (*VideoMeeting, error) {

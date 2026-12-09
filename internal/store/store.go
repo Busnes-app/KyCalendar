@@ -112,6 +112,9 @@ type Store interface {
 	Audit() AuditStore
 	Settings() SettingsStore
 	Coordination() CoordinationStore
+	// Wake is a topic's signal for waiting jobs; ListenWakes relays other replicas' (wakes.go).
+	Wake(topic string) <-chan struct{}
+	ListenWakes(ctx context.Context)
 	// Org reaches one org's rows (orgs.go). Bind it only to an authenticated principal's org.
 	Org(id OrgID) OrgStore
 	// Tenancy is the install's recorded mode and, in multi-tenant mode, its staff org.
@@ -122,6 +125,10 @@ type Store interface {
 	// The transport is a later phase; it must retry frozen reports and fence stale answers.
 	BeginStorageReport(ctx context.Context, org OrgID, want int64) (StorageReport, error)
 	ApplyStorageGrant(ctx context.Context, org OrgID, seq, ceiling, ttl int64) error
+	// BeginStorageReports and ApplyStorageGrants are the same for many orgs, a chunk of them
+	// to a transaction: the reporter's batch path.
+	BeginStorageReports(ctx context.Context, due []StorageDemand) ([]StorageBegun, error)
+	ApplyStorageGrants(ctx context.Context, grants []StorageGrant) error
 	StaleStorageReport(ctx context.Context, org OrgID, seq, remoteSeq int64) error
 	ForgetStorageGrant(ctx context.Context, org OrgID, seq int64) error
 	StorageReportOrgs(ctx context.Context, early bool) ([]StorageDemand, error)

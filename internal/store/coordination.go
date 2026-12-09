@@ -228,7 +228,11 @@ func (c *coordinationStore) tryLock(ctx context.Context, name string) (*sql.Conn
 	}()
 	select {
 	case r := <-done:
-		if r.err != nil || !r.won {
+		if r.err == nil && !r.won {
+			_ = r.conn.Close() // a lost try holds no lock: the connection goes back to the pool
+			return nil, false, nil
+		}
+		if r.err != nil {
 			if r.conn != nil {
 				discard(r.conn)
 			}
