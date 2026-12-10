@@ -1,10 +1,13 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
 // BookingType is one of a member's booking pages. Windows is JSON (booking.Window list); the
@@ -25,9 +28,19 @@ type Booking struct {
 	CalendarID, ObjectName, UID                           string
 	Start, End, ExpiresAt                                 int64
 	CreatedAt                                             time.Time
-	// Format v2 sealed booking fields (EE14): required in hosted mode (EE1).
+	// Format v2 sealed booking fields (EE14), required in hosted mode (EE1); the visitor's
+	// browser seals them all. SealedHold is bind(name, note) and SealedParts the event's base,
+	// each one part under worker key WorkerID (wrapped in WrappedSeed) at calendar key version
+	// KeyVersion of CalendarID; SealedCopy is the booker copy, and SealedMail the booker's mail
+	// payload sealed to KyPost's sending key MailKeyVersion. PublicKey is unused.
 	SealedHold, PublicKey, WrappedSeed, SealedCopy []byte
+	KeyVersion, MailKeyVersion                     uint64
+	WorkerID                                       string
+	SealedParts, SealedMail                        []byte
 }
+
+// Sealed reports whether b is a browser-sealed (hosted) booking.
+func (b *Booking) Sealed() bool { return b.WorkerID != "" }
 
 // Booking statuses.
 const (
@@ -209,16 +222,19 @@ func (s *bookingStore) OwnerEvents(ctx context.Context, userID string, from, to 
 }
 
 const bookingCols = `id, type_id, user_id, status, email, email_hash, name, note, confirm_hash, manage_hash, calendar_id, object_name, uid,
-start_at, end_at, expires_at, created_at, sealed_hold, public_key, wrapped_seed, sealed_copy`
+start_at, end_at, expires_at, created_at, sealed_hold, public_key, wrapped_seed, sealed_copy, key_version, worker_id,
+sealed_parts, sealed_mail, mail_key_version`
 
 func scanBooking(row interface{ Scan(...any) error }) (*Booking, error) {
 	var b Booking
+	var kv, mkv int64
 	err := row.Scan(&b.ID, &b.TypeID, &b.UserID, &b.Status, &b.Email, &b.EmailHash, &b.Name, &b.Note, &b.ConfirmHash, &b.ManageHash,
 		&b.CalendarID, &b.ObjectName, &b.UID, &b.Start, &b.End, &b.ExpiresAt, &b.CreatedAt,
-		&b.SealedHold, &b.PublicKey, &b.WrappedSeed, &b.SealedCopy)
+		&b.SealedHold, &b.PublicKey, &b.WrappedSeed, &b.SealedCopy, &kv, &b.WorkerID, &b.SealedParts, &b.SealedMail, &mkv)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	b.KeyVersion, b.MailKeyVersion = uint64(kv), uint64(mkv)
 	return &b, err
 }
 
@@ -274,8 +290,8 @@ func (s *bookingStore) run(ctx context.Context, tx *sql.Tx, userID, selfID strin
 
 func (s *bookingStore) Hold(ctx context.Context, b *Booking, now, from, to int64, maxPerEmail int, check BookingCheck) error {
 	// EE1: hosted mode refuses every booking hold that is not in the sealed format or carries
-	// plaintext visitor name/note.
-	if s.c.store.requireSealed.Load() && (len(b.SealedHold) == 0 || b.Name != "" || b.Note != "") {
+	// plaintext visitor name/note (EE14).
+	if s.c.store.requireSealed.Load() && !sealedHold(b) {
 		return ErrPlaintextRefused
 	}
 	tx, err := s.c.store.orgTx(ctx, false, `SELECT org_id FROM users WHERE id = ?`, b.UserID)
@@ -290,6 +306,18 @@ func (s *bookingStore) Hold(ctx context.Context, b *Booking, now, from, to int64
 	if err := s.run(ctx, tx, b.UserID, "", now, from, to, "", "", check); err != nil {
 		return err
 	}
+	if b.Sealed() {
+		// The browser sealed to the newest version the page served; a rotation since then
+		// means it must fetch the page again. The calendar is the type's, the owner's own.
+		var newest int64
+		if err := tx.QueryRowContext(ctx, s.q(`SELECT COALESCE(MAX(k.version), 0) FROM calendar_keys k JOIN booking_types t ON t.calendar_id = k.calendar_id
+WHERE t.id = ? AND t.user_id = ? AND t.calendar_id = ?`), b.TypeID, b.UserID, b.CalendarID).Scan(&newest); err != nil {
+			return err
+		}
+		if newest == 0 || uint64(newest) != b.KeyVersion {
+			return ErrRotateRequired
+		}
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM bookings WHERE email_hash = ? AND status = 'held' AND expires_at > ?`), b.EmailHash, now).Scan(&n); err != nil {
 		return err
@@ -298,13 +326,26 @@ func (s *bookingStore) Hold(ctx context.Context, b *Booking, now, from, to int64
 		return ErrTooManyHolds
 	}
 	b.Status, b.CreatedAt = BookingHeld, time.Now().UTC()
-	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO bookings (`+bookingCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO bookings (`+bookingCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		b.ID, b.TypeID, b.UserID, b.Status, b.Email, b.EmailHash, b.Name, b.Note, b.ConfirmHash, b.ManageHash, b.CalendarID, b.ObjectName, b.UID,
-		b.Start, b.End, b.ExpiresAt, b.CreatedAt, b.SealedHold, b.PublicKey, b.WrappedSeed, b.SealedCopy); err != nil {
+		b.Start, b.End, b.ExpiresAt, b.CreatedAt, b.SealedHold, b.PublicKey, b.WrappedSeed, b.SealedCopy, int64(b.KeyVersion), b.WorkerID,
+		b.SealedParts, b.SealedMail, int64(b.MailKeyVersion)); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
+
+// sealedHold is a hold as hosted mode takes it (EE14): no name or note; the hold and the event
+// each one booking part under the hold's worker key and version; a worker wrap, booker copy and
+// mail payload within their bounds; and the access token's hash.
+func sealedHold(b *Booking) bool {
+	return b.Name == "" && b.Note == "" && b.Sealed() && b.KeyVersion > 0 && b.CalendarID != "" && b.MailKeyVersion > 0 &&
+		contentkey.BookingParts(b.SealedHold, b.WorkerID, b.KeyVersion) && contentkey.BookingParts(b.SealedParts, b.WorkerID, b.KeyVersion) &&
+		bounded(b.WrappedSeed, contentkey.MaxBookingWrap) && bounded(b.SealedCopy, contentkey.MaxBookingCopy) &&
+		bounded(b.SealedMail, contentkey.MaxBookingMail) && len(b.ManageHash) == 64
+}
+
+func bounded(b []byte, max int) bool { return len(b) > 0 && len(b) <= max }
 
 func (s *bookingStore) DeleteHold(ctx context.Context, id string) error {
 	_, err := s.db().ExecContext(ctx, s.q(`DELETE FROM bookings WHERE id = ? AND status = 'held'`), id)
@@ -341,11 +382,25 @@ func (s *bookingStore) Confirm(ctx context.Context, id string, now, from, to int
 	if err := s.run(ctx, tx, b.UserID, id, now, from, to, "", "", check); err != nil {
 		return err
 	}
+	if b.Sealed() {
+		// EE14: the hold's parts move into the event unchanged, under the hold's version, UID
+		// and calendar, with the worker key they were sealed under. Nothing is re-sealed.
+		if !bytes.Equal(o.Sealed, b.SealedParts) || o.UID != b.UID || o.CalendarID != b.CalendarID || manageHash != b.ManageHash {
+			return ErrInvalidParts
+		}
+		if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO worker_keys (id, calendar_id, wrapped, created_at, key_version) VALUES (?, ?, ?, ?, ?)`),
+			b.WorkerID, b.CalendarID, b.WrappedSeed, time.Now().UTC(), int64(b.KeyVersion)); err != nil {
+			return err
+		}
+	}
 	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx, false); err != nil {
 		return err
 	}
+	// The row forgets the visitor: email, name and note, and the hold's sealed copies, which
+	// the event and the outbox hold now. The booker copy stays for the manage page.
 	if _, err := tx.ExecContext(ctx, s.q(`UPDATE bookings SET status = 'confirmed', expires_at = 0, email = '', name = '', note = '', manage_hash = ?,
-calendar_id = ?, object_name = ?, uid = ? WHERE id = ?`), manageHash, o.CalendarID, o.Name, o.UID, id); err != nil {
+calendar_id = ?, object_name = ?, uid = ?, sealed_hold = NULL, sealed_parts = NULL, sealed_mail = NULL, wrapped_seed = NULL WHERE id = ?`),
+		manageHash, o.CalendarID, o.Name, o.UID, id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -389,6 +444,11 @@ func (s *bookingStore) Cancel(ctx context.Context, id string, lim OwnerLimits, p
 	}
 	if n > 0 {
 		if err := s.c.deleteObjectPlanned(ctx, b.CalendarID, b.ObjectName, "", lim, plan, tx); err != nil {
+			return err
+		}
+	}
+	if b.Sealed() {
+		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM worker_keys WHERE id = ? AND calendar_id = ?`), b.WorkerID, b.CalendarID); err != nil {
 			return err
 		}
 	}

@@ -176,6 +176,8 @@ var forbiddenImportPrefixes = []string{
 	"github.com/Busnes-app/kycalendar/internal/agentskill",
 	// The client's scheduling planner opens envelopes and comments (E2EE P5): never server-side.
 	"github.com/Busnes-app/kycalendar/internal/clientitip",
+	// The booking page's sealing opens the booker copy with the link's copy key (EE14): browser only.
+	"github.com/Busnes-app/kycalendar/internal/clientbooking",
 }
 
 func isForbiddenImport(pkg string) bool {

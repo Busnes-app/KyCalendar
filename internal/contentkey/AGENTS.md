@@ -24,7 +24,8 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
   part list encoding `EncodePartsV2`/`DecodePartsV2`/`IsPartsV2`, envelopes, comments;
   `DecodeChainID` in `v2bind.go`), `v2trust.go` (P2 launch trust: safety numbers, the device-link
   SAS, build-pinned KyPost keys), `v2meta.go` (P6: sealed calendar metadata, one calendar-level part, and the server's shape
-  check `CalendarMetaVersion`), `v2kypost.go` (P5: the release pin file `kypost-pins.json`,
+  check `CalendarMetaVersion`), `v2booking.go` (P6, EE14: the booking hold, booker copy and
+  booker mail payload, and the server's shape check `BookingParts`), `v2kypost.go` (P5: the release pin file `kypost-pins.json`,
   `ParseKyPostPins`/`ReleaseKyPostPins`, `SealKyPostMail` for external iMIP, `OpenKyPostInbound` for mail KyPost sealed at its edge), `v2slots.go` (P2 slot descriptor chains and the slots a new
   account key version may reach), `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the
   join, trust decisions), `v2lifecycle.go` (P2 device lifecycle planners: verified/web enrollment,

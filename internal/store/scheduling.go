@@ -46,6 +46,9 @@ const (
 	OutboxEnvelope = "envelope" // an envelope (sealed, or skeleton-only) to an internal account
 	OutboxReply    = "reply"    // a signed REPLY to an internal organizer, with its COMMENT sidecar
 	OutboxKyPost   = "kypost"   // iMIP sealed to KyPost's pinned sending key for an outside address
+	// OutboxBooking is a booker's mail payload, bind(UID, name, note, manage link), sealed in the
+	// visitor's browser to KyPost's sending key (EE14). Body is the event's skeleton.
+	OutboxBooking = "booking"
 )
 
 // pendingOutboxBytes is a scalar subquery: the bytes of every pending message. Every instance-cap
