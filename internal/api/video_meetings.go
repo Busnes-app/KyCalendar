@@ -125,6 +125,8 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 	if !access.CanEditEvents(c, access.Resolve(owner, c, grants)) {
 		return s.closeMeeting(ctx, m, who)
 	}
+	// A sealed event's cal is its skeleton, which never carries SUMMARY (EE3, refused by the
+	// store): its room is "Meeting" unless the organizer's client names it in KyMessages (EE15).
 	master, _ := calendar.Master(cal)
 	title, _ := master.Props.Text(ical.PropSummary)
 	req := kymessages.PutRequest{User: who, Title: kymessages.Title(title), MemberSubs: []string{}}
@@ -159,11 +161,20 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 	if url == "" || resolved && (digest != m.Synced || len(guests) > 0 && m.GuestsError != "") {
 		res, guestsErr, err := s.putMeeting(ctx, m, req)
 		if err != nil {
+			refused := kymessages.Refused{}
+			closed := errors.As(err, &refused) && refused.Code == "closed"
+			if closed && len(o.Sealed) > 0 {
+				// A sealed event's dead link goes before the meeting closes: a write the store
+				// refused keeps the meeting open and due, and the next pass removes it.
+				if werr := s.writeMeetingLink(ctx, owner, c, o, cal, ""); werr != nil {
+					return s.store.Calendars().RetryMeeting(ctx, m.ID, meetingNow().Add(meetingWait(m.Attempts)), "link_unwritten")
+				}
+			}
 			if err := s.meetingFailed(ctx, m, err, "put"); err != nil {
 				return err
 			}
-			if refused := (kymessages.Refused{}); errors.As(err, &refused) && refused.Code == "closed" {
-				s.writeMeetingLink(ctx, owner, c, o, cal, "") // a closed room's Join leads nowhere
+			if closed && len(o.Sealed) == 0 {
+				_ = s.writeMeetingLink(ctx, owner, c, o, cal, "") // a closed room's Join leads nowhere
 			}
 			return nil
 		}
@@ -186,7 +197,7 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 				if err := s.store.Calendars().SyncedMeeting(ctx, m.ID, m.DoneRev, "", url); err != nil {
 					return err
 				}
-				s.writeMeetingLink(ctx, owner, c, o, cal, url)
+				_ = s.writeMeetingLink(ctx, owner, c, o, cal, url) // due again anyway
 				return s.store.Calendars().RetryMeeting(ctx, m.ID, meetingNow().Add(meetingWait(m.Attempts)), "guest_link_missing")
 			}
 		}
@@ -196,13 +207,25 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 		if err := s.store.Calendars().SyncedMeeting(ctx, m.ID, m.DoneRev, m.Synced, url); err != nil {
 			return err
 		}
-		s.writeMeetingLink(ctx, owner, c, o, cal, url)
+		_ = s.writeMeetingLink(ctx, owner, c, o, cal, url) // due again anyway
 		return s.store.Calendars().RetryMeeting(ctx, m.ID, meetingNow().Add(meetingWait(m.Attempts)), "people_unavailable")
+	}
+	if len(o.Sealed) > 0 {
+		// A sealed event's link is written before the meeting counts as synced: a write the
+		// store refused (a rotation, a conflicting edit) stays due, its room unchanged, and is
+		// tried again with backoff.
+		if err := s.writeMeetingLink(ctx, owner, c, o, cal, url); err != nil {
+			if err := s.store.Calendars().SyncedMeeting(ctx, m.ID, m.DoneRev, digest, url); err != nil {
+				return err
+			}
+			return s.store.Calendars().RetryMeeting(ctx, m.ID, meetingNow().Add(meetingWait(m.Attempts)), "link_unwritten")
+		}
+		return s.store.Calendars().SyncedMeeting(ctx, m.ID, m.Rev, digest, url)
 	}
 	if err := s.store.Calendars().SyncedMeeting(ctx, m.ID, m.Rev, digest, url); err != nil {
 		return err
 	}
-	s.writeMeetingLink(ctx, owner, c, o, cal, url)
+	_ = s.writeMeetingLink(ctx, owner, c, o, cal, url) // plaintext: logged, never an error
 	return nil
 }
 
@@ -407,19 +430,18 @@ func (s *Server) resolveAs(ctx context.Context, u *store.User, emails []string) 
 
 // writeMeetingLink puts url into the organizer's event through the scheduled write path, so
 // invitations sent from now on carry it. A conflicting edit makes the meeting due again anyway.
-func (s *Server) writeMeetingLink(ctx context.Context, owner *store.User, c *store.Calendar, o *store.CalendarObject, cal *ical.Calendar, url string) {
+func (s *Server) writeMeetingLink(ctx context.Context, owner *store.User, c *store.Calendar, o *store.CalendarObject, cal *ical.Calendar, url string) error {
 	if len(o.Sealed) > 0 {
-		// Sealed events never take a server-side rewrite; the E2EE client attaches the link
-		// from the meeting record.
-		return
+		return s.writeSealedMeetingLink(ctx, owner, c, o, cal, url)
 	}
 	if master, _ := calendar.Master(cal); master != nil && calendar.Conference(master) == url {
-		return
+		return nil
 	}
 	calendar.SetConference(cal, url)
 	if _, apiErr := s.saveEvent(ctx, owner, c, o.Name, cal, o.ETag, false); apiErr != nil && apiErr != errEventChanged {
 		log.Printf("[KYMESSAGES] meeting %s: writing the link into its event failed: %s", o.Name, apiErr.msg)
 	}
+	return nil
 }
 
 func (s *Server) closeMeeting(ctx context.Context, m *store.VideoMeeting, who kymessages.User) error {

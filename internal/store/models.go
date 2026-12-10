@@ -175,6 +175,9 @@ type CalendarObject struct {
 	FoldInboxID string
 	// Meeting, when set, turns the object's video meeting on or off in the write's transaction.
 	Meeting *MeetingSwitch
+	// WorkerKey, when set, is the wrap of the worker key a server-written part of Sealed is
+	// under (E2EE EE15, a meeting's room link): it is stored with the write.
+	WorkerKey *WorkerWrap
 	// InvitationSender/Attendee are server-owned sponsorship, retained until an answer.
 	InvitationSender, InvitationAttendee, InvitationRecipient string
 	CalendarID, Name, UID, ETag                               string

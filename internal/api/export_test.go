@@ -13,6 +13,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
@@ -228,4 +229,10 @@ func SetE2EEMaxChainLoadForTest(s *Server, n int) {
 // E2EEChainVerificationsForTest returns (account, org-root) full chain verification counts.
 func E2EEChainVerificationsForTest(s *Server) (acct, orgRoot int64) {
 	return s.e2eeChains.acctVerifications.Load(), s.e2eeChains.orgRootVerifications.Load()
+}
+
+// SetKyMessagesForTest points the meetings worker at a KyMessages test server.
+func SetKyMessagesForTest(s *Server, url string, secret []byte, c *http.Client) {
+	s.kymessages.HTTP = c
+	s.kymessages.Set(&kymessages.Peer{URL: url, Secret: secret, Source: kymessages.SourceEnvironment})
 }

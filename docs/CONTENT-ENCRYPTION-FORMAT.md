@@ -273,6 +273,15 @@ object with provenance `feed` and the object's UID. The wrap replaces the calend
 keys in the same transaction (`worker_keys`), and `GET /api/e2ee/v1/calendars/{id}/objects/{name}`
 returns the wraps its parts name as `worker_keys` (`id`, `key_version`, `wrapped`).
 
+**Meeting room links (EE15, P6):** when a sealed event's KyMessages room has a link, the server
+appends one patch (`kind = 2`, the next `seq`) with provenance `meeting` and label `conference`,
+over `[{"op":"conference","url":…}]`, under a fresh worker key wrapped to the newest calendar key
+version; it replaces an older patch with that provenance and label and leaves every other part as
+it is. The skeleton carries the link as the readable `X-KY-ROOM` marker, which the sync compares.
+When the room closes, the server drops that patch and the marker and seals nothing new. The
+worker key's version must be the calendar's newest when the write lands (else `rotate_required`).
+The room's title is `Meeting`: the server never sends a sealed event's title.
+
 **Booking pages (EE14, P6):** the visitor's browser (`internal/clientbooking`) seals a booking to
 what the hosted page serves as `seal` (`booking.Seal`: org, cell, calendar ID, newest key version
 and public key, chain head, type, title, host address, zone, `manage_prefix`

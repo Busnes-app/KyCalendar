@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- End-to-end encryption P6c (hosted meetings): a sealed event can turn its KyMessages room on
+  with the sealed write. The room is titled "Meeting", never the event's title, and its link comes
+  back into the event as a sealed part marked as written by the meeting service, beside a
+  readable room marker; the event's own sealed parts are left as they are.
+
 - End-to-end encryption P6b (hosted booking pages): the visitor's browser seals the name, note,
   event, booker copy and booker mail before anything is sent. KyCalendar stores ciphertext, the
   visitor's email and the times, and never sees the copy key or the manage link. Confirmation
