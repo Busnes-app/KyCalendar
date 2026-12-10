@@ -283,3 +283,26 @@ func TestOpenExportCommand(t *testing.T) {
 		t.Fatal("accepted a recovery code on the command line")
 	}
 }
+
+// A calendar whose name key version the member does not hold is reported, not exported as
+// a nameless calendar that looks whole.
+func TestOpenExportReportsMetadataItCannotOpen(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	out := exportSealed(t, st)
+	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	var cal sealedexport.Calendar
+	b, _ := os.ReadFile(f)
+	if err := json.Unmarshal(b, &cal); err != nil {
+		t.Fatal(err)
+	}
+	cal.SealedMetadata[len(cal.SealedMetadata)-1] ^= 1
+	b, _ = json.Marshal(cal)
+	if err := os.WriteFile(f, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 1 || !strings.Contains(res[0].Calendars[0].Problems[0], "name and description") {
+		t.Fatalf("metadata that does not open was not reported: %+v %v", res, err)
+	}
+}

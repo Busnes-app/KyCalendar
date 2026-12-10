@@ -113,6 +113,7 @@ func Open(dir string, secret []byte) ([]Result, error) {
 			continue
 		}
 		r := Result{UserID: id}
+		groups := a.groupKeys(&m, keys)
 		for _, c := range man.Calendars {
 			if !c.Sealed {
 				continue
@@ -121,7 +122,7 @@ func Open(dir string, secret []byte) ([]Result, error) {
 			if err := readJSON(dir, c.File, &cal); err != nil {
 				return nil, err
 			}
-			oc, why := a.openCalendar(&m, keys, &cal)
+			oc, why := a.openCalendar(&m, keys, groups, &cal)
 			if oc == nil {
 				r.Unopened = append(r.Unopened, fmt.Sprintf("%s: %s", cal.ID, why))
 				continue
@@ -255,7 +256,7 @@ func (a *archive) groupKeys(m *sealedexport.Member, acctKeys map[uint64]*ck.KeyP
 }
 
 // openCalendar opens cal with m's keys. It returns nil and a reason when no key version opens.
-func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.KeyPair, cal *sealedexport.Calendar) (*Calendar, string) {
+func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.KeyPair, groups map[string]map[uint64]*ck.KeyPair, cal *sealedexport.Calendar) (*Calendar, string) {
 	owner := ""
 	if cal.OwnerKind == "user" {
 		owner = cal.OwnerID
@@ -265,7 +266,6 @@ func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.K
 	if len(kc.Heads) == 0 {
 		return nil, "its key chain does not verify"
 	}
-	groups := a.groupKeys(m, acctKeys)
 	keys := map[uint64]*ck.CalendarKey{}
 	for _, w := range m.CalendarWraps {
 		if rec, err := ck.DecodeRecord(w.Record); err == nil && w.ScopeID == cal.ID {
@@ -285,8 +285,14 @@ func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.K
 		return nil, "this member holds no key that opens it"
 	}
 	out := &Calendar{ID: cal.ID}
-	if v, ok := ck.CalendarMetaVersion(cal.SealedMetadata); ok && keys[v] != nil {
-		out.Name, out.Description, _ = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata)
+	var err error
+	if len(cal.SealedMetadata) > 0 {
+		v, ok := ck.CalendarMetaVersion(cal.SealedMetadata)
+		if !ok || keys[v] == nil {
+			out.Problems = append(out.Problems, "name and description: the key version that seals them is not held")
+		} else if out.Name, out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
+			out.Problems = append(out.Problems, "name and description: do not open")
+		}
 	}
 	workers := map[string][]byte{}
 	for _, w := range cal.Workers {

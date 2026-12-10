@@ -64,20 +64,24 @@ type reportCalendar struct {
 }
 
 // write puts each opened calendar in <out>/<user>/<calendar>.ics, 0600 in 0700 folders, beside a
-// report.json that lists what did not open: an export is never silently short.
+// report.json that lists what did not open: an export is never silently short. Every directory is
+// made with Mkdir and every file with O_EXCL, so nothing existing, a symlink included, is followed
+// or overwritten, and IDs that sanitize alike get distinct names (case-insensitively).
 func write(out string, res []openexport.Result) error {
-	if _, err := os.Lstat(out); err == nil {
-		return fmt.Errorf("the output directory must not exist yet: %s", out)
+	if err := os.Mkdir(out, 0o700); err != nil {
+		return fmt.Errorf("the output directory must be new: %w", err)
 	}
+	folders := names{}
 	for _, r := range res {
 		rep := report{UserID: r.UserID, Unopened: r.Unopened}
-		folder := filepath.Join(out, unsafe.ReplaceAllString(r.UserID, "_"))
-		if err := os.MkdirAll(folder, 0o700); err != nil {
+		folder := filepath.Join(out, folders.unique(unsafe.ReplaceAllString(r.UserID, "_"), ""))
+		if err := os.Mkdir(folder, 0o700); err != nil {
 			return err
 		}
+		files := names{"report.json": true}
 		for _, c := range r.Calendars {
-			file := unsafe.ReplaceAllString(c.ID, "_") + ".ics"
-			if err := os.WriteFile(filepath.Join(folder, file), c.ICS, 0o600); err != nil {
+			file := files.unique(unsafe.ReplaceAllString(c.ID, "_"), ".ics")
+			if err := writeNew(filepath.Join(folder, file), c.ICS); err != nil {
 				return err
 			}
 			rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, File: file, Items: c.Items, Problems: c.Problems})
@@ -89,10 +93,34 @@ func write(out string, res []openexport.Result) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(folder, "report.json"), append(b, '\n'), 0o600); err != nil {
+		if err := writeNew(filepath.Join(folder, "report.json"), append(b, '\n')); err != nil {
 			return err
 		}
 		fmt.Printf("%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
 	}
 	return nil
+}
+
+// names hands out names no earlier one equals, ignoring case.
+type names map[string]bool
+
+func (n names) unique(stem, ext string) string {
+	name := stem + ext
+	for i := 2; n[strings.ToLower(name)]; i++ {
+		name = fmt.Sprintf("%s~%d%s", stem, i, ext)
+	}
+	n[strings.ToLower(name)] = true
+	return name
+}
+
+func writeNew(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }

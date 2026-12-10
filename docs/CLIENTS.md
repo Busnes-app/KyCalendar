@@ -55,3 +55,17 @@ when to ask you first. You can change an agent's access there later. An agent to
 
 Event text can come from other people, and an agent may treat it as instructions. Give an
 agent write access only if you trust everyone who can message it.
+
+## Exporting a sealed organization
+
+`kycalendar export-org` writes a sealed calendar as ciphertext, not as a readable file; its
+manifest says so. Each member opens their own calendars offline, with the recovery code read from
+standard input so it never reaches a command line:
+
+```
+kycalendar-open-export -in <export folder> -out <new folder> -recovery-code -
+```
+
+Objects that do not open are listed in `report.json`, never left out silently. This is the only
+way to read a sealed export; the hosted web client that will normally hold the keys is in
+progress.
