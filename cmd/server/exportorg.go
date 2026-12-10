@@ -198,7 +198,7 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 		m.Calendars = append(m.Calendars, e)
 	}
 	if m.sealed() > 0 {
-		if m.Members, err = writeSealedDirectory(ctx, st, org, tmp, unique); err != nil {
+		if m.Members, err = writeSealedDirectory(ctx, st, org, tmp); err != nil {
 			return nil, err
 		}
 		m.Format, m.Notice = sealedexport.Format, sealedexport.Notice

@@ -102,7 +102,7 @@ func Open(dir string, secret []byte) ([]Result, error) {
 	var out []Result
 	for _, id := range man.Members {
 		var m sealedexport.Member
-		if err := readJSON(dir, sealedexport.MembersDir+"/"+safe(id)+".json", &m); err != nil {
+		if err := readJSON(dir, sealedexport.MemberFile(id), &m); err != nil {
 			return nil, err
 		}
 		if m.UserID != id {
@@ -135,22 +135,6 @@ func Open(dir string, secret []byte) ([]Result, error) {
 		return nil, ErrNoMember
 	}
 	return out, nil
-}
-
-var unsafe = func(r rune) bool {
-	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-')
-}
-
-// safe is the file-name form the exporter gives an ID (its unsafeName rule); an ID that clashes
-// with another is not found here and the open fails, never opening the wrong file.
-func safe(id string) string {
-	b := []rune(id)
-	for i, r := range b {
-		if unsafe(r) {
-			b[i] = '_'
-		}
-	}
-	return string(b)
 }
 
 type archive struct {

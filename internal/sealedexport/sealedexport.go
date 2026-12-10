@@ -4,7 +4,11 @@
 // links it; `kycalendar-open-export` (internal/openexport) is the client that reads it.
 package sealedexport
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
 
 // Format is manifest.json's format field.
 const Format = "kycalendar-sealed-export/1"
@@ -119,4 +123,11 @@ type Object struct {
 	UID      string `json:"uid"`
 	Skeleton []byte `json:"skeleton"`
 	Sealed   []byte `json:"sealed,omitempty"`
+}
+
+// MemberFile is the path of user id's member file: a hash of the ID, so no two IDs share one and
+// the opener finds it from the ID alone.
+func MemberFile(id string) string {
+	h := sha256.Sum256([]byte(id))
+	return MembersDir + "/" + hex.EncodeToString(h[:16]) + ".json"
 }

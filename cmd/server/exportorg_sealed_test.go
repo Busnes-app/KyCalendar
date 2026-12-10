@@ -306,3 +306,17 @@ func TestOpenExportReportsMetadataItCannotOpen(t *testing.T) {
 		t.Fatalf("metadata that does not open was not reported: %+v %v", res, err)
 	}
 }
+
+// Two members whose IDs sanitize to the same file name both open: member files are named by a hash
+// of the ID, not by a name an exporter has to make unique.
+func TestOpenExportOpensMembersWhoseIDsSanitizeAlike(t *testing.T) {
+	st := openBootstrapStore(t)
+	a, b := enrollSealed(t, st, "x y"), enrollSealed(t, st, "x_y")
+	out := exportSealed(t, st)
+	for _, m := range []sealedMember{a, b} {
+		res, err := openexport.Open(out, m.secret)
+		if err != nil || len(res) != 1 || res[0].UserID != m.user.ID || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 0 {
+			t.Fatalf("%s: %+v %v", m.user.ID, res, err)
+		}
+	}
+}

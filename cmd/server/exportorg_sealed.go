@@ -114,7 +114,7 @@ func writeSealedCalendar(ctx context.Context, st store.Store, org store.OrgID, c
 
 // writeSealedDirectory writes directory.json and a member file for every account in org that has
 // a key slot, and returns those accounts' IDs.
-func writeSealedDirectory(ctx context.Context, st store.Store, org store.OrgID, tmp string, unique func(string) string) ([]string, error) {
+func writeSealedDirectory(ctx context.Context, st store.Store, org store.OrgID, tmp string) ([]string, error) {
 	dir := sealedexport.Directory{OrgID: string(org), Accounts: map[string]sealedexport.AccountChains{}, Groups: map[string]sealedexport.GroupChains{}}
 	var err error
 	if dir.OrgRoot, err = chainRecords(ctx, st, org, "org-root", string(org)); err != nil {
@@ -167,7 +167,7 @@ func writeSealedDirectory(ctx context.Context, st store.Store, org store.OrgID, 
 		if len(m.Slots) == 0 {
 			continue
 		}
-		file := unique(sealedexport.MembersDir + "/" + unsafeName.ReplaceAllString(u.ID, "_") + ".json")
+		file := sealedexport.MemberFile(u.ID)
 		if err := writeJSON(tmp, file, m); err != nil {
 			return nil, err
 		}
