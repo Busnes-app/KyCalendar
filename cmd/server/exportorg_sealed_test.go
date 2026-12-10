@@ -1,0 +1,285 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/openexport"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+type sealedMember struct {
+	user   *store.User
+	secret []byte
+	code   string
+	cal    string
+	key    *contentkey.CalendarKey
+}
+
+// enrollSealed enrolls id the way a client does (verified device, recovery slot, personal calendar
+// with sealed metadata) and stores one sealed event, "Secret <id> dentist".
+func enrollSealed(t *testing.T, st store.Store, id string) sealedMember {
+	t.Helper()
+	ctx, org := context.Background(), store.DefaultOrg
+	u := &store.User{ID: "usr_" + id, Username: id, Email: id + "@example.com", Role: "user", Status: "active", SSOProvider: "local"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	cal := "cal_" + id
+	dev, res, err := contentkey.EnrollVerified(contentkey.VerifiedEnrollIn{Org: string(org), Account: u.ID, Email: u.Email,
+		DeviceID: "dev-" + id, ClientKind: "bridge", DeviceSlotID: "sd-" + id, RecoverySlotID: "sr-" + id,
+		PersonalCalendarID: cal, DefaultTaskListID: "tasks_" + id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := st.E2EE()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(e.AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "device", ScopeID: u.ID, Record: res.DeviceRecord.Encode()}))
+	for _, s := range res.Slots {
+		must(e.AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "slot", ScopeID: u.ID, Record: s.Descriptor.Encode(),
+			SlotUpserts: []store.E2EEKeySlot{{UserID: u.ID, SlotID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+				AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode()}}}))
+	}
+	must(e.AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "bundle", ScopeID: u.ID, Record: res.Bundle.Encode(),
+		AccountKey: &store.E2EEKeyVersion{ScopeID: u.ID, Version: dev.AccountVer, PublicKey: dev.AccountKey.PublicKey()}}))
+	pc := res.PersonalCalendar
+	meta, err := pc.Key.SealCalendarMeta(string(org), "Calendar of "+id, "")
+	must(err)
+	must(e.CreateSealedCalendar(ctx, org, &store.Calendar{ID: cal, OwnerKind: "user", OwnerID: u.ID, Slug: "personal", Components: []string{"VEVENT"}},
+		meta, pc.CreateRecord.Encode(), pc.SelfWrapRecord.Encode(), pc.SelfWrapBytes, 50))
+
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:ev-" + id + "\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Secret " + id + " dentist\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+	must(err)
+	plain, err := skeleton.EncodeBase(base, 0)
+	must(err)
+	part, err := pc.Key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, "ev-"+id, plain)
+	must(err)
+	sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	must(err)
+	_, err = e.PutSealedObject(ctx, org, &store.CalendarObject{CalendarID: cal, Name: "obj-" + id, UID: "ev-" + id, Component: "VEVENT", Data: sk, Sealed: sealed}, "", true, nil, store.OwnerLimits{})
+	must(err)
+	return sealedMember{user: u, secret: res.RecoverySecret, code: res.RecoveryCode, cal: cal, key: pc.Key}
+}
+
+func exportSealed(t *testing.T, st store.Store) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "export")
+	if _, err := exportOrg(context.Background(), st, store.DefaultOrg, out, time.Now().UTC()); err != nil {
+		t.Fatalf("export-org: %v", err)
+	}
+	return out
+}
+
+// An export-org archive of sealed calendars opens on a client with the member's recovery code,
+// holds no content the server could read, and says it is ciphertext. Another member's code opens
+// none of it.
+func TestExportOrgSealedArchiveOpensWithRecoveryCode(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice, bob := enrollSealed(t, st, "alice"), enrollSealed(t, st, "bob")
+	out := exportSealed(t, st)
+
+	var man struct {
+		Format, Notice string
+		Calendars      []struct {
+			ID     string
+			Sealed bool
+			Items  int
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(out, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &man); err != nil || man.Format != sealedexport.Format || !strings.Contains(man.Notice, "ciphertext") {
+		t.Fatalf("manifest does not say it is sealed: %+v %v", man, err)
+	}
+	for _, c := range man.Calendars {
+		if !c.Sealed || c.Items != 1 {
+			t.Fatalf("calendar %s listed as %+v", c.ID, c)
+		}
+	}
+	// No file of the archive holds a title, a calendar name or a .ics of content.
+	err = filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if strings.HasSuffix(p, ".ics") {
+			t.Errorf("a sealed archive wrote %s", p)
+		}
+		data, _ := os.ReadFile(p)
+		if bytes.Contains(data, []byte("dentist")) || bytes.Contains(data, []byte("Calendar of")) {
+			t.Errorf("%s holds readable content", p)
+		}
+		if fi, _ := d.Info(); fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s is %v", p, fi.Mode())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res) != 1 || res[0].UserID != alice.user.ID {
+		t.Fatalf("alice's code: %+v %v", res, err)
+	}
+	if len(res[0].Calendars) != 1 || res[0].Calendars[0].ID != alice.cal || res[0].Calendars[0].Name != "Calendar of alice" || len(res[0].Calendars[0].Problems) != 0 {
+		t.Fatalf("alice's calendars: %+v", res[0])
+	}
+	if ics := string(res[0].Calendars[0].ICS); !strings.Contains(ics, "SUMMARY:Secret alice dentist") || strings.Contains(ics, "bob") {
+		t.Fatalf("alice's ICS: %s", ics)
+	}
+	if len(res[0].Unopened) != 1 || !strings.HasPrefix(res[0].Unopened[0], bob.cal+":") {
+		t.Fatalf("bob's calendar is not alice's to open: %v", res[0].Unopened)
+	}
+	if _, err := openexport.Open(out, bytes.Repeat([]byte{7}, 16)); !errors.Is(err, openexport.ErrNoMember) {
+		t.Fatalf("a wrong code opened something: %v", err)
+	}
+}
+
+// A calendar key chain the server cut or altered is refused, not opened on faith.
+func TestOpenExportRefusesAnAlteredChain(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	out := exportSealed(t, st)
+	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	var cal sealedexport.Calendar
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &cal); err != nil || len(cal.Key) == 0 {
+		t.Fatal(err)
+	}
+	cal.Key[0][len(cal.Key[0])-1] ^= 1 // a signature byte
+	if b, err = json.Marshal(cal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res[0].Calendars) != 0 || len(res[0].Unopened) != 1 {
+		t.Fatalf("an altered key chain opened: %+v %v", res, err)
+	}
+}
+
+// A sealed part the member's keys cannot open is reported, never dropped from a calendar that
+// then looks whole.
+func TestOpenExportReportsAnObjectThatDoesNotOpen(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	out := exportSealed(t, st)
+	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	var cal sealedexport.Calendar
+	b, _ := os.ReadFile(f)
+	if err := json.Unmarshal(b, &cal); err != nil {
+		t.Fatal(err)
+	}
+	cal.Objects[0].Sealed[len(cal.Objects[0].Sealed)-1] ^= 1
+	b, _ = json.Marshal(cal)
+	if err := os.WriteFile(f, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 1 {
+		t.Fatalf("a part that does not open was not reported: %+v %v", res, err)
+	}
+}
+
+// A server-written part under a worker key (a feed) opens from the worker key row the archive
+// carries, and its item is untrusted: no holder wrote it.
+func TestOpenExportOpensWorkerKeyParts(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), string(store.DefaultOrg)
+	alice := enrollSealed(t, st, "alice")
+	wk, err := contentkey.NewWorkerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:feed-1\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261211T090000Z\r\nDTEND:20261211T100000Z\r\nSUMMARY:Feed holiday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, base, err := skeleton.SplitV2([]byte(raw), "feed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := skeleton.EncodeBase(base, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := wk.SealV2(org, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "feed"}, alice.cal, 1, "feed-1", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, _ := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	wrapped, err := wk.WrapForV2(org, alice.cal, 1, alice.key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{CalendarID: alice.cal, Name: "feed-1", UID: "feed-1", Component: "VEVENT",
+		Data: sk, Sealed: sealed, WriterID: alice.user.ID, WorkerKey: &store.WorkerWrap{ID: wk.ID, Version: 1, Wrapped: wrapped}}, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := openexport.Open(exportSealed(t, st), alice.secret)
+	if err != nil || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 0 || res[0].Calendars[0].Items != 2 {
+		t.Fatalf("worker part: %+v %v", res, err)
+	}
+	if !strings.Contains(string(res[0].Calendars[0].ICS), "Feed holiday") {
+		t.Fatalf("the worker part did not open:\n%s", res[0].Calendars[0].ICS)
+	}
+}
+
+// The command opens an archive from the recovery code on standard input, writes 0600 files and a
+// report, and refuses a wrong code, an existing output directory and a code on the command line.
+func TestOpenExportCommand(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	in := exportSealed(t, st)
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if out, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	code := alice.code
+	run := func(stdin string, args ...string) error {
+		c := exec.Command(bin, args...)
+		c.Stdin = strings.NewReader(stdin)
+		return c.Run()
+	}
+	out := filepath.Join(t.TempDir(), "opened")
+	if err := run(code+"\n", "-in", in, "-out", out, "-recovery-code", "-"); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ics := filepath.Join(out, "usr_alice", "cal_alice.ics")
+	if b, err := os.ReadFile(ics); err != nil || !strings.Contains(string(b), "Secret alice dentist") {
+		t.Fatalf("opened file: %v", err)
+	}
+	if fi, _ := os.Stat(ics); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	if err := run(code+"\n", "-in", in, "-out", out, "-recovery-code", "-"); err == nil {
+		t.Fatal("wrote over an existing directory")
+	}
+	if err := run("AAAA-AAAA-AAAA-AAAA-AAAAA-AAAAA\n", "-in", in, "-out", filepath.Join(t.TempDir(), "x"), "-recovery-code", "-"); err == nil {
+		t.Fatal("a wrong code opened the archive")
+	}
+	if err := run("", "-in", in, "-out", filepath.Join(t.TempDir(), "y"), "-recovery-code", code); err == nil {
+		t.Fatal("accepted a recovery code on the command line")
+	}
+}

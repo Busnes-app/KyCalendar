@@ -15,6 +15,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -45,6 +46,9 @@ func runExportOrg(args []string) error {
 		return err
 	}
 	log.Printf("✓ org %s exported to %s: %d calendars, %d items, %d copied as stored because they could not be merged (see manifest.json)", *org, *out, len(m.Calendars), m.Items, m.unmerged())
+	if m.sealed() > 0 {
+		log.Printf("! %d calendars are sealed: this export holds ciphertext, not their content. Each member opens theirs with kycalendar-open-export and a recovery code.", m.sealed())
+	}
 	return nil
 }
 
@@ -54,6 +58,20 @@ type exportManifest struct {
 	ExportedAt time.Time        `json:"exported_at"`
 	Items      int              `json:"items"`
 	Calendars  []exportCalendar `json:"calendars"`
+	// Set only when a calendar is sealed (sealedexport).
+	Format  string   `json:"format,omitempty"`
+	Notice  string   `json:"notice,omitempty"`
+	Members []string `json:"members,omitempty"`
+}
+
+func (m *exportManifest) sealed() int {
+	n := 0
+	for _, c := range m.Calendars {
+		if c.Sealed {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *exportManifest) unmerged() int {
@@ -75,6 +93,8 @@ type exportCalendar struct {
 	Subscribed bool     `json:"subscribed,omitempty"`
 	File       string   `json:"file"`
 	Items      int      `json:"items"`
+	// Sealed: File is a sealedexport.Calendar, ciphertext this export did not open.
+	Sealed bool `json:"sealed,omitempty"`
 	// Unmerged are stored objects that could not go into File (they do not parse, or go-ical cannot
 	// write them back), each copied byte for byte into its own file.
 	Unmerged []unmergedCopy `json:"unmerged,omitempty"`
@@ -145,6 +165,20 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 			folder = filepath.Join("members", unsafeName.ReplaceAllString(u.ID, "_"))
 		}
 		e.File = unique(filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics")))
+		sealed, err := isSealed(ctx, st, c)
+		if err != nil {
+			return nil, fmt.Errorf("calendar %s: %w", c.ID, err)
+		}
+		if sealed {
+			e.Sealed = true
+			e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
+			if e.Items, err = writeSealedCalendar(ctx, st, org, c, tmp, e.File, now); err != nil {
+				return nil, fmt.Errorf("calendar %s: %w", c.ID, err)
+			}
+			m.Items += e.Items
+			m.Calendars = append(m.Calendars, e)
+			continue
+		}
 		body, items, unmerged, err := calexport.CalendarICS(ctx, st, c.ID)
 		e.Items = items
 		if err != nil {
@@ -162,6 +196,12 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 		}
 		m.Items += e.Items
 		m.Calendars = append(m.Calendars, e)
+	}
+	if m.sealed() > 0 {
+		if m.Members, err = writeSealedDirectory(ctx, st, org, tmp, unique); err != nil {
+			return nil, err
+		}
+		m.Format, m.Notice = sealedexport.Format, sealedexport.Notice
 	}
 	manifest, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

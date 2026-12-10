@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- End-to-end encryption P8 (export): `export-org` no longer refuses a calendar holding sealed
+  content. It writes the ciphertext as stored (skeletons, sealed parts, wraps, signed chains and
+  worker keys) under `sealed/`, writes no `.ics` for it, and the manifest says the calendar is
+  sealed. A member opens their own calendars offline with `kycalendar-open-export -in <dir> -out
+  <dir> -recovery-code -` (the code is read from standard input). It is a separate command because
+  the server never links code that opens a key slot. It verifies every signed record against the
+  archive's own chains, and lists any object that does not open instead of leaving it out. The
+  hosted gate is unchanged: hosted Calendar still waits for the web client.
+
 - End-to-end encryption P6c (hosted meetings): a sealed event can turn its KyMessages room on
   with the sealed write. The room is titled "Meeting", never the event's title, and its link comes
   back into the event as a sealed part marked as written by the meeting service, beside a

@@ -32,6 +32,11 @@ func CalendarICS(ctx context.Context, st store.Store, calID string) (body []byte
 			return nil, 0, nil, ErrSealed
 		}
 	}
+	return MergeICS(objs)
+}
+
+// MergeICS is CalendarICS over objects already read, whose Data is plain iCalendar.
+func MergeICS(objs []*store.CalendarObject) (body []byte, items int, unmerged []*store.CalendarObject, err error) {
 	out := ical.NewCalendar()
 	out.Props.SetText(ical.PropVersion, "2.0")
 	out.Props.SetText(ical.PropProductID, "-//Busnes-app//KyCalendar export//EN")

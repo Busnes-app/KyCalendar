@@ -258,7 +258,26 @@ type E2EEStore interface {
 	ListCalendarSharingAudit(ctx context.Context, org OrgID, calendarID string, limit int) ([]AuditRecord, error)
 }
 
-type e2eeStore struct{ store *SQLStore }
+type e2eeStore struct {
+	store *SQLStore
+	// export is the read-only view `export-org` uses: an org leaving (deletion_scheduled) is
+	// readable, which the serving gate refuses (E2EEExport).
+	export bool
+}
+
+// E2EEExportReader is the read-only part of E2EEStore that `export-org` uses on sealed calendars.
+// It reads an org that is no longer served, since an export is how a leaving org gets its data.
+type E2EEExportReader interface {
+	ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error)
+	ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error)
+	ListAccountPreviousKeys(ctx context.Context, org OrgID, userID string) ([]E2EEPreviousKey, error)
+	ListAccountWraps(ctx context.Context, org OrgID, userID string, includeFormerHandover bool) (E2EEWraps, error)
+	ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error)
+}
+
+// E2EEExport returns the export view: the same reads as E2EE(), gated on the org existing, not on
+// it being served. It has no write.
+func (s *SQLStore) E2EEExport() E2EEExportReader { return &e2eeStore{store: s, export: true} }
 
 func (e *e2eeStore) q(query string) string { return e.store.rebind(query) }
 
@@ -416,7 +435,11 @@ func (e *e2eeStore) checkOrgActive(ctx context.Context, q rowQuerier, org OrgID)
 		return ErrNotFound
 	}
 	var ok bool
-	if err := q.QueryRowContext(ctx, e.q(`SELECT `+e.store.orgServes("?")), org).Scan(&ok); err != nil {
+	gate := e.store.orgServes("?")
+	if e.export {
+		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
+	}
+	if err := q.QueryRowContext(ctx, e.q(`SELECT `+gate), org).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {

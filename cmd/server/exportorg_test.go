@@ -15,7 +15,6 @@ import (
 
 	"github.com/emersion/go-ical"
 
-	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
@@ -272,9 +271,10 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 	}
 }
 
-// export-org opens nothing sealed, so a calendar holding sealed content is refused by name and
-// nothing is written, never exported as readable skeletons that look complete (H9).
-func TestExportOrgRefusesSealedContent(t *testing.T) {
+// export-org opens nothing sealed: a calendar holding sealed content goes out as the stored
+// ciphertext in the sealed layout, never as a skeleton .ics that looks complete (H9), and the
+// manifest says so.
+func TestExportOrgNeverWritesSealedContentAsReadable(t *testing.T) {
 	cfg := testdb.Config(t)
 	st, err := store.Open(context.Background(), cfg)
 	if err != nil {
@@ -306,10 +306,17 @@ func TestExportOrgRefusesSealedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "export")
-	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now()); !errors.Is(err, calexport.ErrSealed) || !strings.Contains(err.Error(), c.ID) {
-		t.Fatalf("export of a sealed calendar: %v", err)
+	m, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a refused export left %s: %v", out, err)
+	if len(m.Calendars) != 1 || !m.Calendars[0].Sealed || m.Format == "" || m.Notice == "" {
+		t.Fatalf("manifest does not say the calendar is sealed: %+v", m)
 	}
+	_ = filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+		if strings.HasSuffix(p, ".ics") {
+			t.Errorf("a sealed calendar was written as %s", p)
+		}
+		return nil
+	})
 }
