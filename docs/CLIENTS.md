@@ -25,18 +25,14 @@ not all built. The server side is built and tested. The hosted web client is in 
 hosted server refuses to start until it has passed review (the hosted gate is closed), so no hosted
 calendar is running and no one can sign in to one. Until then:
 
-- Everything on this page is for a **single-tenant install**, which keeps encryption at rest: the
-  server holds the key, and CalDAV, app passwords and MCP work as described.
-- A hosted install will mount **no CalDAV, no app passwords and no `/mcp`**, because they need the
-  server to read content. Native calendar apps will reach hosted calendars through a local bridge on
-  your computer, and Android will have its own app. Neither is built or released yet, and the
-  iPhone app is not planned for launch (web on iPhone instead).
+- **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
+  (`AGENTS.md`, Option 2 Cleanup-2), so the phone, app-password and AI-agent sections of this
+  page are out of date and describe nothing you can set up now. Native calendar apps are meant to
+  reach calendars through a local bridge on your computer, and Android through its own app. Neither
+  is built or released yet, and the iPhone app is not planned for launch (web on iPhone instead).
+  The web app is the client that works today on a single-tenant install.
 - A hosted account will unlock with a device, a passkey or a recovery code. A lost recovery code
   cannot be recovered by anyone, so keep it.
-- An organization's administrator can export a sealed organization (`kycalendar export-org`), but
-  the export holds ciphertext. Each member opens their own calendars offline with
-  `kycalendar-open-export -in <export> -out <new folder> -recovery-code -`, typing the recovery
-  code on standard input. Details and limits are in the [claims register](CLAIMS-REGISTER.md).
 
 ## Book a room from a phone or desktop app
 

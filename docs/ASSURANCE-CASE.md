@@ -141,8 +141,7 @@ the server's skeleton check (`TestClaimsRegisterListsTheWholeReadableSet`).
 running hosted service.** The hosted build refuses to start until the hosted web client exists and
 has passed review (`sealedModeComplete`, owner decision D2), and that client is in progress. A
 single-tenant install keeps encryption at rest, which is a different and weaker claim: the server
-holds the key. `export-org` on a sealed calendar writes ciphertext and says so; a member opens it
-offline with `kycalendar-open-export` and their recovery code.
+holds the key.
 
 ## Residual risk
 

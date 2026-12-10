@@ -12,7 +12,7 @@ page is its published form.
 **The hosted gate is closed.** A hosted (`kyhosted`) build refuses to start until the hosted web
 client exists and has been verified: owner decision D2, `sealedModeComplete` in
 `internal/config/hosted.go`. The server side of sealing is built and tested: sealed objects, signed
-chains, wraps, sharing, scheduling, booking, feeds, meetings and the export below. The clients are
+chains, wraps, sharing, scheduling, booking, feeds, meetings. The clients are
 not all built. The hosted web client is in progress and opens nothing yet; the desktop bridge and
 the Android app are separate work. Until the gate opens, **none of the claims below describes a
 running hosted service.** They describe what the hosted build will promise and what its tests
@@ -37,7 +37,10 @@ and counts below. The server refuses a skeleton that carries anything else
 `STANDARD` and `DAYLIGHT` are the rules inside a `VTIMEZONE`. `ATTENDEE` and `ORGANIZER` keep
 their address and only the scheduling parameters `PARTSTAT`, `ROLE`, `RSVP`, `CUTYPE`,
 `SCHEDULE-AGENT` and `SCHEDULE-STATUS`; their `CN`, `DIR`, `SENT-BY`, `X-*` and every other
-parameter are sealed. A test fails if this list and the server's check differ in either
+parameter are sealed. **Parameters on the other readable properties** (such as `TZID` and `VALUE`
+on `DTSTART`) are kept as written, and the server's check does not restrict which parameters they
+carry; the register lists property names, and a client that puts other parameters there makes them
+readable. Whether the server should refuse them is an open owner decision. A test fails if this list and the server's check differ in either
 direction (`TestClaimsRegisterListsTheWholeReadableSet`).
 
 Also readable by the server, beyond the properties:
@@ -64,9 +67,7 @@ Each claim says what it covers, what it does not, and where it is tested.
    set, sizes, wraps, signed records and ciphertext. Reading content needs a device key, a passkey
    output or the recovery code. *Does not cover:* a user's own unlocked device. *Tests:*
    `TestServerBuildOpensNoSlot`, `TestHostedBuildOpensNoSlot`, `TestServerPackagesCallNoSlotOpener`
-   (the server links no code that opens a slot, wrap or part). The `export-org` tests
-   (`cmd/server/exportorg_sealed_test.go`) show an archive holds no readable content and opens with
-   the recovery code.
+   (the server links no code that opens a slot, wrap or part).
 2. **Krotri operator and staff** see what a stolen database shows, for KyCalendar. Tooling that
    shows content cannot exist, so support works from metadata. KyPost is a separate boundary: it
    sends external invitations and receives inbound mail in plaintext, as any mail system does.
@@ -93,10 +94,6 @@ Each claim says what it covers, what it does not, and where it is tested.
 9. **External invitations are ordinary email** once they leave KyPost. Inside the org they are
    signed envelopes.
 10. **There is no escrow.** Lost secrets lose content. A recovery code is the user's own.
-11. **`export-org` says what it holds.** A sealed calendar is exported as ciphertext in the sealed
-    layout, with a manifest notice, never as a readable file that looks complete. Each member opens
-    theirs offline with `kycalendar-open-export` and their recovery code. Objects that do not open
-    are listed, not dropped (`cmd/server/exportorg_sealed_test.go`).
 
 ## Owner-accepted limits
 
