@@ -18,6 +18,26 @@ the server, your user name and the password once; revoke it there at any time.
 Enter the app password where the client asks for a password. Per-user caps are in
 [Calendar limits](ACCOUNTS-AND-GROUPS.md#calendar-limits).
 
+## Hosted Krotri calendars: what works today
+
+**Nothing yet.** Hosted calendars are end-to-end encrypted, and the clients that hold the keys are
+not all built. The server side is built and tested. The hosted web client is in progress, and the
+hosted server refuses to start until it has passed review (the hosted gate is closed), so no hosted
+calendar is running and no one can sign in to one. Until then:
+
+- Everything on this page is for a **single-tenant install**, which keeps encryption at rest: the
+  server holds the key, and CalDAV, app passwords and MCP work as described.
+- A hosted install will mount **no CalDAV, no app passwords and no `/mcp`**, because they need the
+  server to read content. Native calendar apps will reach hosted calendars through a local bridge on
+  your computer, and Android will have its own app. Neither is built or released yet, and the
+  iPhone app is not planned for launch (web on iPhone instead).
+- A hosted account will unlock with a device, a passkey or a recovery code. A lost recovery code
+  cannot be recovered by anyone, so keep it.
+- An organization's administrator can export a sealed organization (`kycalendar export-org`), but
+  the export holds ciphertext. Each member opens their own calendars offline with
+  `kycalendar-open-export -in <export> -out <new folder> -recovery-code -`, typing the recovery
+  code on standard input. Details and limits are in the [claims register](CLAIMS-REGISTER.md).
+
 ## Book a room from a phone or desktop app
 
 Add the room's calendar address as an attendee (an administrator copies it from Rooms and

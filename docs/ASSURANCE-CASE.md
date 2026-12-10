@@ -127,6 +127,23 @@ key (they are the server), and a malicious administrator.
 | Vulnerable dependencies | Dependabot for Go, npm, Actions and base images; `govulncheck` and `npm audit --audit-level=high` in CI | `.github/dependabot.yml`, `.github/workflows/ci.yml` |
 | Supply-chain tampering | Actions pinned by commit; base images pinned by digest; release images attested and built only from a commit that passed CI; the binary rebuilds to the same bytes | [VERIFYING-RELEASES.md](VERIFYING-RELEASES.md) |
 
+## Hosted calendars and client-side encryption
+
+Hosted (Krotri) calendars are designed so the server never holds a key that opens content: devices
+hold the keys, the server stores sealed objects, signed chains and wraps, and a test fails if any
+server build links a slot, wrap or part opener (`TestServerBuildOpensNoSlot`,
+`TestHostedBuildOpensNoSlot`, `TestServerPackagesCallNoSlotOpener`). What a stolen database, an
+operator or a compromised server can and cannot do, what the server can read, and the limits the
+owner has accepted are in the [claims register](CLAIMS-REGISTER.md), which a test keeps equal to
+the server's skeleton check (`TestClaimsRegisterListsTheWholeReadableSet`).
+
+**This section describes a design the server side of which is built; it does not describe a
+running hosted service.** The hosted build refuses to start until the hosted web client exists and
+has passed review (`sealedModeComplete`, owner decision D2), and that client is in progress. A
+single-tenant install keeps encryption at rest, which is a different and weaker claim: the server
+holds the key. `export-org` on a sealed calendar writes ciphertext and says so; a member opens it
+offline with `kycalendar-open-export` and their recovery code.
+
 ## Residual risk
 
 - A sibling host that can set cookies for this domain can still plant a whole session of its own
