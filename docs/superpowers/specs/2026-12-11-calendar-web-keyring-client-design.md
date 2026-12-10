@@ -94,20 +94,26 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
    the account key into the `keyring` slot under the KEK; signs the first bundle, slot descriptor and
    the personal calendar's and task list's `create` records and self-wraps with the enrollment
    identity key; **erases the identity key** (EE18, unless Q1 option W changes that); and uploads.
-4. **First-write authorization (§1.3).** The `keyring` slot `PUT` is the insert-only first write. A
+4. **First-write authorization (§1.3).** The enrollment batch (step 5), whose slot is the insert-only first write, needs this. A
    stolen cookie must not install a key, so it needs either the existing step-up or the new
    **60-second single-use `initial_key_setup` allowance**, granted only when the binding was claimed
    in time, `keyring_handoff.delivered == true` (set by KyIdentity from the device capability, never
    by the browser) and the account has no key. The allowance is consumed in the transaction that
-   inserts the slot. The slot `PUT` refuses any replace, rotate or delete without full step-up. The
-   remaining enrollment writes (bundle, chains, calendar create) are accepted only while the
-   account has a `keyring` slot and no completed enrollment, so they add nothing a cookie thief could
-   use to plant a key. (Unverified: how `handleE2EEUpsertSlot` and the chain routes gate a first
-   write today; W1 reads them before it relaxes anything.)
-5. Setup completes only when the server holds the slot, the bundle and the personal calendar's
-   records (EE1: nothing is writable before). A failure between writes leaves the account in
-   "enrollment incomplete"; the next sign-in resumes it from the same cached KEK, never creating a
-   second account key (insert-only slot: a second `PUT` is a `409`).
+   inserts the slot. The enrollment batch (step 5) refuses any replace, rotate or delete of an existing slot without
+   full step-up.
+5. **Enrollment is one atomic commit.** The client signs everything first (bundle, slot descriptor,
+   `create` records and self-wraps, pin store) and uploads the `keyring` slot and all of those
+   artifacts in a single batch that the server commits in one transaction or not at all, like the
+   reset batch of EE18. **The client erases the identity key only after the server confirms the
+   commit.** Until then the artifacts and the identity key live only in the page's memory, so a
+   closed tab or a failed upload leaves the server with no slot, no bundle and no records. The next
+   sign-in sees an account with no key and enrolls again from scratch under a fresh allowance; no
+   partial state exists to resume and no identity key has to be recovered. The batch route is a new
+   `POST` under `/api/e2ee/v1/accounts/me/` (W1); it is insert-only and takes the §1.3 allowance. A
+   second enrollment on an account that already has a slot is a `409`. (Unverified: whether the
+   existing per-chain routes can be wrapped in one transaction; W1 decides, and if not, adds the
+   batch route.) Test: kill the upload after each artifact; the server holds none, and a retry
+   succeeds with no second account key.
 6. `continued_without_key`, `downgrade_refused`, `binding_expired`, `seed_missing`, `decrypt_failed`,
    `rate_limited` and `storage_unavailable` behave as the §1.2 table says: a hosted member without a
    key sees the locked screen *Unlock with Krotri Account*, the app writes no plaintext, and no
@@ -314,7 +320,7 @@ below holds at the head it merges. It is held now (10 Dec).
    member.
 7. **First write needs proven delivery:** SSO through *Continue without encryption key*, and through
    a non-fresh session with no device wrapper and a forged client-sent `delivered: true`, claim the
-   binding, attempt the `keyring` slot `PUT`, assert the step-up error; the test fails with the
+   binding, attempt the enrollment batch, assert the step-up error; the test fails with the
    `delivered` check reverted.
 8. **Single-tenant golden parity:** self-hosted setup, unlock and every existing test unchanged; the
    `keyring` kind is refused outside multi mode.
@@ -359,7 +365,7 @@ starts before council and the owner sign-off.
 |---|---|---|---|---|
 | **K1** | `KyIdentity-server` | Register `kycalendar` as a keyring app client for hosted orgs: the client row and redirect URI, `ClientAccessAllowed`, the `keyring_handoff` claim for it (`admin_handlers.go:567` and `device_handlers.go:470` already list `kycalendar`, so confirm what remains), tests per keyring spec §7 item 3. Amend keyring spec §3.2 and §6.2 (KyIdentity repo): Calendar is no longer "no launch work". | 1 to 2 | keyring spec Wave 1 (rows 1 to 3) merged (check) |
 | **K2** | `KyCalendar` (this repo) | **Spec fix:** E2EE spec gains the `keyring/1` slot (Summary and EE2 slot list, "Key flows", P2) and Option W or A (Q1) as an amendment. Docs-only. | 0.5 | this spec approved |
-| **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback; `keyring-binding` route; `initial_key_setup` allowance and the insert-only `keyring` slot `PUT`; `keyring` refused outside multi; wipe on back-channel logout. Go and server tests. | 3 to 4 | K1 for staging only; code can start after sign-off |
+| **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback; `keyring-binding` route; `initial_key_setup` allowance and the atomic, insert-only enrollment batch (slot, bundle, records, pins); `keyring` refused outside multi; wipe on back-channel logout. Go and server tests. | 3 to 4 | K1 for staging only; code can start after sign-off |
 | **W2** | `KyCalendar` web | `cmd/calendarwasm`; loader and hash pin; Vite `ky-sri`, `inlineDynamicImports`; `Integrity-Policy` and CSP `'wasm-unsafe-eval'` in `web/embed.go` and the API headers; notice in `LegalFooter`; the committed `dist` rebuild; Chromium checks. **Independent of W1.** | 3 to 4 | none |
 | **W3** | `KyCalendar` web | Keyring helper wiring (`@busnes/ky-ui/keyring`, vendored as `web/src/ky-ui` is), enrollment, unlock, locked screens, sealed event and task read and write, personal calendars, safety numbers, pin store, the key-change block. | 6 to 8 | W1, W2 |
 | **W4** | `KyCalendar` web | Sharing and membership UI, receive shares, pending shares, `admin-signed` approvals, scheduling and invitations (P5, P6), per Q1. If Q1 is W, include the `web-keyring` device (§2.4). | 6 to 8 | W3 |
