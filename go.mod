@@ -1,6 +1,6 @@
 module github.com/Busnes-app/kycalendar
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/Busnes-app/ky-primitives v0.13.1
