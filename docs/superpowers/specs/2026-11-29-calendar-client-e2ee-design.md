@@ -5,6 +5,10 @@ owner, 29 Nov 2026; simplified after the owner accepted scheduling replay (5 Dec
 **Council closed: round 22 clean (Opus 9, Neon 9); P1 started 6 Dec** (Review status).
 Docs only; nothing here is built.
 
+**Hosted web client and suite keyring (11 Dec 2026):** this spec has no `keyring/1` slot and no
+browser client. `2026-12-11-calendar-web-keyring-client-design.md` adds both for hosted Calendar and
+asks the owner whether the hosted web may sign at launch (its Q1, which touches EE11 and EE18).
+
 This spec designs true client-side end-to-end encryption (E2EE) for KyCalendar: devices hold the
 keys and the server never decrypts. It also designs shared and group calendar keying (CE5). It
 builds on the at-rest design (`2026-11-22-content-encryption-design.md`, "the at-rest spec"),

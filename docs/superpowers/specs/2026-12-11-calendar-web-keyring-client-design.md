@@ -1,0 +1,409 @@
+# Hosted Calendar web client on the suite keyring, KyCalendar design
+
+Date: 2026-12-11. **Status: draft for council; nothing here is built. Do not build until it passes
+council and the owner signs off Q1 to Q8 ("Owner questions").** Author: candleberry (agent),
+coordinator brief of 10 Dec 2026. Agent-written; no human has reviewed it.
+
+This spec closes the gap Sorrel's P8 step 0 found (board post 16491, 10 Dec). The Calendar E2EE
+spec (`2026-11-29-calendar-client-e2ee-design.md`, "the E2EE spec") built the Go libraries and the
+server half (P1 to P6). It never built the browser half, and it never put Calendar on the suite
+keyring. The owner decided on 10 Dec ("Both in parallel") to build the web client on the keyring
+while P8's export, claims and docs go ahead. **The hosted gate flip (`sealedModeComplete`,
+`internal/config/hosted.go:26`) is held until this client lands and passes Daybreak and staging.**
+
+Parent: KyIdentity `docs/superpowers/specs/2026-12-07-app-keyring-integration-design.md` ("the
+keyring spec", `origin/master`). Section numbers below (§1.2, §3.2) are its.
+
+Checked on KyCalendar `origin/main` at `cba32ac8`. "Unverified" marks a claim this spec did not
+check in code or in a browser.
+
+## What is missing today (checked)
+
+| Gap | Evidence at `cba32ac8` |
+|---|---|
+| **No keyring slot.** The E2EE spec's slots are `device`, `passkey` (WebAuthn PRF) and `recovery` (its own code). Its lines 80-86 (Summary, "Devices own the keys") list no keyring slot, so the keyring spec's §3.2 row "KyCalendar: no launch work, its `keyring/1` slot is in its P2+ spec (`:80-86`)" is wrong. | `git grep -i -E 'keyring/1\|#kh\|wrapAlg'` outside `docs` and `dist`: nothing. `key_slots.kind` is `CHECK (kind IN (…'passkey','recovery',…,'device'))` (`internal/store/migrations/migrations.go:727`); `internal/contentkey/v2lifecycle.go:23-24` and `v2records.go:102` know three kinds. |
+| **No web E2EE client.** No enrollment, unlock, safety-number or sealing UI, and no WebAssembly. | `git grep -i -E 'WebAssembly\|\.wasm' -- web/src web/vite.config.ts web/package.json`: nothing. The Go side builds for `js/wasm` in CI (`.github/workflows/ci.yml:118`) but no `main` exports it (`cmd/` holds only `server`). |
+| **No SRI, `Integrity-Policy` or notice.** | The only security headers are `internal/api/server.go:577-584` (CSP `script-src 'self'`, no `'wasm-unsafe-eval'`). `web/hosted/dist/index.html` has no `integrity=`. |
+| The server half exists: sealed sync under `/api/e2ee/v1/` (slots, wraps, chains, calendars, objects, outbox, inbox, pending shares), allowlisted on the hosted mux (`internal/api/hosted_routes.go:81-82`). | `internal/api/e2ee_sync.go:47-48` and neighbours. |
+
+## Owner decisions this spec carries (not reopened)
+
+- Hosted Calendar is end-to-end encrypted before launch, and sharing (CE5) ships with it (E2EE spec,
+  3 Dec). A web client is the only client a hosted user has at launch (Android, bridge and iPhone
+  are not launch scope, "Launch scope").
+- **7 Dec, option A:** one keyring and one `KYR1` Emergency Kit for the suite, no per-app prompts.
+  **There is no separate recovery-code setup for hosted users; the kit is the recovery.**
+- **9 Dec:** Krotri Verify ships after launch. Launch keeps CSP, SRI, `Integrity-Policy` and the
+  "Code not verified" notice on every key-handling page. Rotation is off. A user who loses the kit
+  and every trusted browser loses their data (keyring spec §1.5, accepted).
+- **10 Dec:** web client and P8 in parallel; gate flip held.
+
+## 1. The `keyring/1` slot for hosted Calendar
+
+### 1.1 What the slot holds
+
+The keyring spec's contract (§1.3) makes the `#kh=` subkey a KEK root. Calendar's content formats do
+not change. The slot wraps **the account key and nothing else secret from the account**:
+
+- New slot kind **`keyring`**, one per account, slot ID `keyring`.
+- `wrapped` is a `keyring/1` envelope (`0x01 ‖ key_version[4, BE] ‖ nonce[12] ‖ ciphertext ‖ tag[16]`,
+  keyring spec §1.3) over the account key's private part (the X-Wing seed). Wrap key:
+  `HKDF-SHA-256(ikm = subkey, salt = 32 zero bytes, info = "kycalendar/keyring-wrap/v1\0" ‖ org_id ‖ "\0" ‖ user_id ‖ "\0" ‖ "account-key" ‖ "\0" ‖ key_version)`,
+  AES-256-GCM, non-extractable, AAD = the info. `key_version` is the keyring key version (1 at
+  launch). The account key's own version is a separate field in the slot row
+  (`key_slots.account_key_version`, `migrations.go:929`).
+- **The slot descriptor** (EE2) is signed like any other: at enrollment by the enrollment identity
+  key (E2EE spec, Enrollment step 4 and EE18). Its `public_key` column is the slot's X-Wing public
+  key, which for this slot is the account key's own public key, so the standard check "the opened
+  account key matches the signed bundle" (E2EE spec, "Signed records") covers it.
+- **Never in the slot:** the identity key (EE2: never sealed to a slot a web session opens). The
+  slot is opened by web code, so it is an unverified-session slot in the E2EE spec's terms.
+
+### 1.2 How it fits the existing slots
+
+| Slot | Hosted web (this spec) | Self-hosted |
+|---|---|---|
+| `keyring` | **The only unlock slot.** Written at enrollment; opened with the cached KEK. | Never written. `kind = 'keyring'` is refused when `tenancy != multi` (single-tenant behaviour unchanged, golden test). |
+| `recovery` | **Not created for hosted users.** The `KYR1` kit is the recovery (keyring spec §3.1). The enrollment flow's "type the recovery code back" step (E2EE spec, Enrollment step 5) is dropped for hosted. | Kept as the E2EE spec has it. |
+| `passkey` (WebAuthn PRF) | **Not offered at launch.** A second web unlock secret would be a second thing to lose or to retire at compromise recovery; the kit already covers loss. Re-add after launch only if the owner asks (Q3). | Kept. |
+| `device` | Unchanged server-side and for verified clients (bridge, Android) when they ship. A verified client added later is a normal device (EE18), unlocks with its own key, and never touches the keyring. | Kept. |
+
+A hosted account can therefore have `keyring` and (later) `device` slots. It has no `recovery` slot
+until a user with a verified client chooses to add one (not launch).
+
+**Consequence stated plainly.** Compromise recovery (EE18) retires slot descriptors and makes a new
+account key version wrapped to verified devices. With rotation off (keyring spec §1.5) and no
+verified client at launch, a hosted user cannot run compromise recovery from the web: the only exit
+is revoking the keyring app key (`key_version+1`, empty `sealed`), which locks the account's
+Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat and Mail accepted on
+9 Dec, and is listed under "Residual risks".
+
+### 1.3 Enrollment on the keyring, step by step
+
+1. Sign-in starts with `keyring_pk` by **POST** (§1.1), exactly as Notes does: the SPA generates the
+   X-Wing pair through `@busnes/ky-ui/keyring` with Calendar's Wasm as the `XWingAdapter` (§3),
+   POSTs `keyring_pk` to a new `POST /api/sso/kysignon/login`, and checks the authorize URL's origin
+   and `keyring_pk` before navigating. The existing GET route (`server.go:337`) rejects `keyring_pk`.
+2. The callback verifies the ID token including the `keyring_handoff` claim (§1.3), mints the
+   session, records the 60-second single-use binding, and answers `302` to a same-origin relative
+   `returnTo` with no fragment. The SPA captures and strips `#kh=`, claims the binding
+   (`POST /api/auth/sso/keyring-binding`), opens `#kh=` and caches the non-extractable KEK in
+   IndexedDB `ky-calendar-keyring` (§1.2, §1.4). The error table in §1.2 applies unchanged.
+3. **No account key on the server** (`GET /accounts/me/slots` empty): the client enrolls (E2EE spec,
+   Enrollment, web variant): it generates the account key, the identity key and the inbox key; seals
+   the account key into the `keyring` slot under the KEK; signs the first bundle, slot descriptor and
+   the personal calendar's and task list's `create` records and self-wraps with the enrollment
+   identity key; **erases the identity key** (EE18, unless Q1 option W changes that); and uploads.
+4. **First-write authorization (§1.3).** The `keyring` slot `PUT` is the insert-only first write. A
+   stolen cookie must not install a key, so it needs either the existing step-up or the new
+   **60-second single-use `initial_key_setup` allowance**, granted only when the binding was claimed
+   in time, `keyring_handoff.delivered == true` (set by KyIdentity from the device capability, never
+   by the browser) and the account has no key. The allowance is consumed in the transaction that
+   inserts the slot. The slot `PUT` refuses any replace, rotate or delete without full step-up. The
+   remaining enrollment writes (bundle, chains, calendar create) are accepted only while the
+   account has a `keyring` slot and no completed enrollment, so they add nothing a cookie thief could
+   use to plant a key. (Unverified: how `handleE2EEUpsertSlot` and the chain routes gate a first
+   write today; W1 reads them before it relaxes anything.)
+5. Setup completes only when the server holds the slot, the bundle and the personal calendar's
+   records (EE1: nothing is writable before). A failure between writes leaves the account in
+   "enrollment incomplete"; the next sign-in resumes it from the same cached KEK, never creating a
+   second account key (insert-only slot: a second `PUT` is a `409`).
+6. `continued_without_key`, `downgrade_refused`, `binding_expired`, `seed_missing`, `decrypt_failed`,
+   `rate_limited` and `storage_unavailable` behave as the §1.2 table says: a hosted member without a
+   key sees the locked screen *Unlock with Krotri Account*, the app writes no plaintext, and no
+   passphrase or recovery-code form exists. Admin, staff and export-only sessions continue without
+   E2EE surfaces (admins hold no calendars, EE22).
+
+### 1.4 Unlock: cached KEK, not a fresh sign-in (recommended)
+
+Two options, as the brief asked.
+
+| | Cached KEK (Drive, Notes, Chat; recommended) | Fresh sign-in each session |
+|---|---|---|
+| UX | A reload opens the calendar with no KyIdentity call. | Every reload and tab restarts SSO with `keyring_pk`. |
+| Exposure | A non-extractable `CryptoKey` stays in IndexedDB until sign-out, back-channel logout or a scope change (§1.4, §1.5). Modified web code can use it while a session is open (accepted, keyring spec §5.1). | No key at rest, but every page load asks KyIdentity, and a KyIdentity outage locks all Calendar users. |
+| Fit | Identical to the other four apps; one helper (`@busnes/ky-ui/keyring`). | A fifth behaviour; fails §1.5 "KyIdentity unreachable" for everyone. |
+
+**Recommended: the cached KEK.** On reload the client loads the KEK, `GET`s the `keyring` slot, opens
+the account key into WebAssembly memory only (no raw bytes in web storage), and zeroes the buffer on
+sign-out. Sign-out and back-channel logout (`handleBackchannelLogout`, `server.go:340`) wipe the
+cached KEK, the Wasm key store and any IndexedDB search index (Calendar's client search is not
+launch scope, so this is a one-line rule today). A cached KEK with no server slot shows the retry
+path (§1.2 `Retry`), never a silent re-enroll.
+
+### 1.5 Recovery
+
+Browser B with empty storage signs in, unlocks once with `KYR1` at KyIdentity, gets `#kh=` and opens
+the same `keyring` slot (§3.1). Calendar has no recovery UI of its own. A user who loses the kit and
+every trusted browser is locked out permanently (§1.5; owner, 9 Dec). The Calendar sign-in screen
+for a locked account says so in one sentence and links to the Suite keyring settings.
+
+## 2. Launch scope of the web client
+
+### 2.1 In launch scope
+
+The web client is what a hosted user needs to use Calendar, with the E2EE spec's guarantees:
+
+1. **Enrollment** on the keyring (§1.3), including the first bundle, the personal calendar and
+   task list, the pin store and the safety-number display of the account's own identity.
+2. **Unlock** from the cached KEK (§1.4).
+3. **Sealing and opening events and tasks:** split into skeleton and content, seal under the
+   calendar key, open on read, merge and fold exactly as `internal/contentkey` and
+   `internal/skeleton` do (EE5), through the sealed sync API (EE13). Recurrence, alarms and
+   attendee parameters ride the existing format; no format changes.
+4. **Sharing (P4):** direct shares and group grants as far as Q1 allows, receiving shares,
+   pending shares, the key-change block and the signed rosters the UI can sign, with safety numbers
+   on every contact and member page.
+5. **Scheduling and invites (P5, P6):** the client planner of EE8 (`internal/clientitip`), the
+   inbox and envelopes, replies, external iMIP through the outbox to KyPost (EE10) with the pinned
+   KyPost key carried in the bundle (the web pin is only as trustworthy as the served bundle, E2EE
+   spec Launch trust), and the booking page sealing in the visitor's browser (`internal/clientbooking`,
+   EE14; claim: protection from data theft only).
+6. **Safety numbers and the key-change block (Launch trust):** show, compare optionally, block sharing,
+   roster signing and inbox sealing on a pinned-key change, display keeps working.
+7. **The notice, SRI, `Integrity-Policy`, CSP and the Wasm hash pin** (§3).
+8. **Org admin surfaces that touch keys:** the org root genesis and the `admin-signed` approval
+   dialog (EE7, EE22) for Business admins (an admin holds no calendars but signs roster endings).
+   Q8 asks whether Business admin approval is launch scope; default yes.
+
+### 2.2 Not launch scope
+
+| P7 item or other | Why it can wait |
+|---|---|
+| **Client search** (EE16, IndexedDB index) | Free/busy, booking availability and room conflicts read skeletons on the server and keep working. Title search is a convenience, and a search index adds a second key store to wipe. |
+| **Local MCP** and bots (EE11) | The bridge hosts it; hosted has no server-side MCP that reads content. |
+| **The native bridge** (EE12) and CalDAV | Desktop calendar apps stay unsupported on hosted at launch. The hosted mux has no CalDAV (EE1). |
+| **Android app, iPhone app** (EE11, Q7) | Web on phones is the launch answer (owner, 29 Nov). |
+| **Verified-client features** (device add by SAS, `revoke`, compromise recovery, identity-key rotation) | Need a verified client or Krotri Verify (after launch). |
+| **Passkey PRF and recovery-code UI** | Dropped for hosted (§1.2); the self-hosted web client is Q5. |
+| **Two-way outside-calendar sync** | Out of scope for launch (E2EE spec, 5 Dec). Feeds (EE15) stay server-side. |
+
+### 2.3 The sharing question: web cannot sign (Q1, read this first)
+
+The E2EE spec says an unverified web session "never holds the identity key or a device signing key"
+and "can't sign roster, grant, device-list, `create`, `share` or `rotate` records" (EE11, EE18).
+Krotri Verify, the thing that makes the web a verified client, ships **after** launch (9 Dec). The
+bridge and the Android app are not launch scope. So **at launch no hosted client can sign a grant,
+a roster entry or a `share`**, which means:
+
+- Q1 default **A** (keep EE18 as written): launch Calendar is a personal, sealed calendar with
+  inbound scheduling. A user can enroll, read and write, receive invitations as unsigned messages
+  marked "sent from an unverified web session" (EE8 permits them), and book through booking pages.
+  **No outbound sharing, no group calendars, no `admin-signed` approvals.** This contradicts the
+  3 Dec decision that CE5 is built before launch and the brief's request for sharing in the web
+  client.
+- Q1 option **W** (recommended; needs a spec amendment and council): the web keeps its own device keys,
+  wrapped under the keyring KEK, the same trade Chat accepted on 8 Dec ("a compromised
+  `id.krotri.app` bundle can … sign as the user in Chat and add trusted devices without warning").
+  See §2.4.
+
+I recommend **W** because A fails two owner decisions at launch and W's cost is exactly the risk
+the owner already accepted for Chat. The recommendation is the agent's; the owner decides. If the
+owner picks A, §2.1 item 4 shrinks to receiving, and W-specific text in §2.4 and the work items
+(W3b) drops out.
+
+### 2.4 Option W: a keyring-held web device (amendment to EE11 and EE18)
+
+If the owner picks W, the changes to the E2EE spec are:
+
+- **One logical web device per account.** At enrollment the client also generates a device X-Wing
+  key and a device signing key (hybrid, EE20) and seals both, with the account key, in the same
+  `keyring/1` envelope (the slot's plaintext is a versioned bundle of the three secrets). Every
+  browser the user trusts unwraps the same device keys through the keyring, so there is no
+  per-browser device and no SAS between two browsers.
+- **The device chain's first `add`** names it with client kind `web-keyring`, signed by the
+  enrollment identity key and named in the first bundle (the existing web-enrollment path, which
+  already has the identity key sign the first bundle and `create` records). The identity key is
+  **still erased** at the end of enrollment and never sealed to the keyring slot.
+- **What a `web-keyring` device may sign:** `grant`, `revoke`, roster `add`/`remove`, `share`,
+  `rotate`, calendar `create`, envelopes and replies, and pin-store deltas. **What it may not:**
+  anything that needs the identity key (new bundles, new key versions of the account or inbox key,
+  device `add` or `revoke`, compromise recovery). Those wait for a verified client.
+- **How others see it.** Every record carries the signer's client kind. A contact's client shows
+  "signed from a web session" on shares and rosters, and `admin-signed` approvals show it
+  beside the member. Policy (Q1): such records count for TOFU pinning like any other.
+- **Residual risk (new, owner to accept in writing):** modified web code served from the Calendar
+  origin or `id.krotri.app` can use the cached KEK to open the device keys and sign shares, rosters
+  and envelopes as the user until the keyring key is revoked, with no warning. This is the keyring
+  spec's §5.1 trade applied to Calendar, and was accepted for Chat. Krotri Verify (§5.5) is the
+  fix and is after launch.
+- **Chain core is untouched:** the records and verification rules are the same; only the set of
+  devices allowed to hold a signing key grows by one kind. Council must check that "a signature
+  from a `web-keyring` device is a device signature for EE17/EE21 purposes" does not open a new
+  hole in the Chain core's cutoff or `re-anchor` rules, and that EE18's "an unverified web session
+  signs nothing" is replaced by "…except the one keyring-held device".
+
+If W is chosen, the first verified client the user later adds behaves as EE18 says today: it makes a
+new identity key version and a new device chain entry, and revokes the `web-keyring` device with
+cutoffs (the existing reset rule). So W costs a one-time key-change prompt for contacts at that
+point, and nothing earlier.
+
+## 3. The Wasm crypto bundle, SRI, `Integrity-Policy` and the notice
+
+Copy KyMessages-Native #111 (and KyNotes-server #256, KyPost #872).
+
+### 3.1 Wasm bundle
+
+- **One Go Wasm module,** `calendar.wasm`, built from a new `cmd/calendarwasm` (`GOOS=js
+  GOARCH=wasm`) linking `internal/contentkey`, `internal/skeleton`, `internal/clientitip`,
+  `internal/clientbooking`, ky-primitives `hybridsig` and `xwing`. It exposes the X-Wing
+  `generate`/`open` pair the keyring helper wants (`XWingAdapter`) plus the E2EE calls. One
+  download, not a second Wasm beside `pqc.wasm` (the keyring spec §6.1's "no second WASM download").
+  Go's `wasm_exec.js` is inlined into the entry script so it carries no file of its own.
+  Unverified: the module size (a Go Wasm with these packages is likely several MB; W2 measures it
+  and reports gzip and brotli sizes, and `-ldflags="-s -w"` plus `wasm-opt` if it helps).
+- **Hash-pinned (as #111):** the Krotri build writes the SHA-384 of `calendar.wasm` into the single
+  SRI-hashed entry script (`assetPin.ts`). The loader fetches the bytes, checks the hash, then
+  `WebAssembly.instantiate`s those exact bytes. A mismatch is `PQCUnavailable`: sign-in does not
+  start and no key loads. Other builds carry no pin.
+- **Reproducible:** the pinned hash is for a byte-identical build. The committed `web/hosted/dist`
+  must rebuild exactly (Go version pinned by `go.mod`, `-trimpath`, `-buildvcs=false`) and CI's
+  "Committed web/dist and web/hosted/dist match source" step (`ci.yml:291-294`) covers it. A
+  non-reproducible Wasm fails that step, which is the intended alarm. Rebuild with the Node
+  version CI uses (`NODE_VERSION: "26"`, `ci.yml:24`; locally Node 26.14.x from
+  `~/.local/share/ky-toolchains`).
+
+### 3.2 SRI and `Integrity-Policy`
+
+- The Krotri build's Vite config hashes every `<script>` and stylesheet in `index.html` with SHA-384
+  and writes `integrity=` and `crossorigin=anonymous` (the `ky-sri` plugin from #111/#256), builds
+  one entry script with `inlineDynamicImports` (a dynamic chunk cannot carry SRI under this policy;
+  the hosted bundle grows, an accepted trade in #111 and #256), and loads no worker or chunk file.
+- `web/embed.go` sends `Integrity-Policy: blocked-destinations=(script)` on HTML for the hosted tag
+  only (public and self-hosted builds send nothing, `embed_public_test.go`).
+- **CSP:** the hosted CSP needs `'wasm-unsafe-eval'` in `script-src` for `WebAssembly.instantiate`;
+  nothing else loosens (no `unsafe-eval`, no `unsafe-inline` for scripts). The current policy at
+  `internal/api/server.go:582` blocks Wasm. (Unverified in a browser until W2's Chromium run.)
+  Add `worker-src` only if a worker is ever needed; none is at launch.
+- **Stylesheets** carry `integrity` too; `style-src 'unsafe-inline'` stays as today (CSS cannot run
+  code), and is not widened.
+
+### 3.3 The notice
+
+Every page that handles keys shows **"Code not verified: you're trusting Krotri's server for this
+page."** (hosted build only; the Ky build shows nothing): the locked screen, sign-in, the calendar
+view, the sharing and safety-number pages, and the booking host settings. It sits in the existing
+`LegalFooter` (as in #111) and is repeated under the composer-like surfaces that write sealed content.
+The claim on Calendar's pages and in docs reads "verified with Krotri Verify or our apps" (E2EE
+spec, Launch trust) only for Verify; until then the notice is the honest text.
+
+## 4. How the gate flip depends on this
+
+`sealedModeComplete` flips in sorrel's P8 PR, **last**, and that PR does not open until every item
+below holds at the head it merges. It is held now (10 Dec).
+
+**Tests that must pass (each of the keyring spec's §7 items 1 to 9 and 12 as they apply, plus Calendar's own):**
+
+1. **No prompt on first open** on a trusted browser: SSO with `keyring_pk`, enrollment, an unlocked
+   calendar with no passphrase, recovery code or banner; reload opens from the cached KEK with zero
+   KyIdentity calls; `returnTo` with a fragment keeps `#kh=` and restores the fragment.
+2. **Subkey never reaches the Calendar server:** a network spy from SSO start through the first
+   write finds no raw subkey, no `#kh=`, no account key or device key in any URL, header, cookie,
+   body or log; the stored `keyring` envelope fails under a wrong key, `org_id`, `user_id` or
+   `key_version`; the cached KEK's `extractable === false`; nothing in `localStorage` or
+   `sessionStorage`.
+3. **Wrong client, tampered coordinates and downgrade refused** (`decrypt_failed`, `binding_expired`,
+   `downgrade_refused`); no unlock.
+4. **Revoked device and logout:** the cached KEK and Wasm keys are gone after logout, after
+   back-channel logout and after the revoke-others sign-out (§5.4).
+5. **Recovery through the kit:** browser A creates an event; browser B with empty storage unlocks
+   once with `KYR1` and reads it; no Calendar-specific code runs.
+6. **Fail closed:** KyIdentity `502` shows a retry screen, never a passphrase form, a second account
+   key or an unencrypted write; *Continue without encryption key* leaves a hosted member on the
+   locked gate and writes no plaintext even when the server says `handoff_expected: false` for a
+   member.
+7. **First write needs proven delivery:** SSO through *Continue without encryption key*, and through
+   a non-fresh session with no device wrapper and a forged client-sent `delivered: true`, claim the
+   binding, attempt the `keyring` slot `PUT`, assert the step-up error; the test fails with the
+   `delivered` check reverted.
+8. **Single-tenant golden parity:** self-hosted setup, unlock and every existing test unchanged; the
+   `keyring` kind is refused outside multi mode.
+9. **Flow-start hardening:** GET start with `keyring_pk` rejected; the SPA aborts on a foreign
+   authorize URL; an absolute, protocol-relative or `/\host` `returnTo` refused for keyring flows.
+10. **Calendar's own:** a v2 object sealed in the browser opens in `internal/contentkey` (Go) and the
+    reverse, byte for byte, with the shared vectors; an event written by browser A opens in browser
+    B; a share and an invitation round-trip (per Q1); a safety-number change blocks sharing until
+    confirmed; the server refuses an unsealed write from a hosted web session; `TestServerBuildOpensNoSlot`
+    and its two siblings stay green (the web client opens the slot in the browser only).
+11. **Supply chain tests:** every `<script>` and stylesheet has `integrity`; the one script's hash
+    equals the served bytes (`TestHostedBuildHasNoUnhashedCode`-style); `Integrity-Policy` is on
+    hosted HTML and absent in public builds; `calendar.wasm` tampered by one byte refuses to load
+    (reverting the hash check makes the test fail); a script without integrity is blocked in real
+    Chromium (as #111's gallery run); the notice shows in the Krotri build and not in the Ky build.
+12. **Mutation or revert proof** for every safety property above, recorded in each PR; anything
+    not provable says "unproven" in its PR.
+
+**Staging checks (`fsn1`, owner-supervised; Daybreak reviews the evidence):**
+
+- Full sign-in on staging KyIdentity with a real `KYR1`: enroll, create, reload, second browser
+  recovery with the kit, sign-out wipes the cache.
+- Real Chromium and Firefox: the Wasm loads under the real CSP and `Integrity-Policy`; the PWA's
+  service worker (`web/AGENTS.md`) does not cache a stale `index.html` against a new hash (unverified;
+  W2 tests a deploy that changes the bundle hash).
+- A booking made on a public booking page opens in the host's web client, and the booker's manage
+  link works (EE14), with the claim wording "protection from data theft only".
+- The notice, SRI and `Integrity-Policy` visible on every key-handling page in the browser's
+  devtools; a stripped `integrity` attribute is blocked.
+- `suite-e2e` (`.github/workflows/suite-e2e.yml`) gains a Calendar leg (W6).
+- Daybreak passes the built client (not just this spec), and the owner signs the residual-risk list.
+
+Until all of this passes at one head, `sealedModeComplete` stays `false` and `TestHostedBuildRefusesWithoutE2EE`
+keeps the `kyhosted` build refusing every start.
+
+## 5. Work items, in order
+
+Branch every item from `main`; stack only where a row says it depends on a merged row. No build
+starts before council and the owner sign-off.
+
+| # | Repo | Change | Size (agent days, unverified) | Depends on |
+|---|---|---|---|---|
+| **K1** | `KyIdentity-server` | Register `kycalendar` as a keyring app client for hosted orgs: the client row and redirect URI, `ClientAccessAllowed`, the `keyring_handoff` claim for it (`admin_handlers.go:567` and `device_handlers.go:470` already list `kycalendar`, so confirm what remains), tests per keyring spec §7 item 3. Amend keyring spec §3.2 and §6.2 (KyIdentity repo): Calendar is no longer "no launch work". | 1 to 2 | keyring spec Wave 1 (rows 1 to 3) merged (check) |
+| **K2** | `KyCalendar` (this repo) | **Spec fix:** E2EE spec gains the `keyring/1` slot (Summary and EE2 slot list, "Key flows", P2) and Option W or A (Q1) as an amendment. Docs-only. | 0.5 | this spec approved |
+| **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback; `keyring-binding` route; `initial_key_setup` allowance and the insert-only `keyring` slot `PUT`; `keyring` refused outside multi; wipe on back-channel logout. Go and server tests. | 3 to 4 | K1 for staging only; code can start after sign-off |
+| **W2** | `KyCalendar` web | `cmd/calendarwasm`; loader and hash pin; Vite `ky-sri`, `inlineDynamicImports`; `Integrity-Policy` and CSP `'wasm-unsafe-eval'` in `web/embed.go` and the API headers; notice in `LegalFooter`; the committed `dist` rebuild; Chromium checks. **Independent of W1.** | 3 to 4 | none |
+| **W3** | `KyCalendar` web | Keyring helper wiring (`@busnes/ky-ui/keyring`, vendored as `web/src/ky-ui` is), enrollment, unlock, locked screens, sealed event and task read and write, personal calendars, safety numbers, pin store, the key-change block. | 6 to 8 | W1, W2 |
+| **W4** | `KyCalendar` web | Sharing and membership UI, receive shares, pending shares, `admin-signed` approvals, scheduling and invitations (P5, P6), per Q1. If Q1 is W, include the `web-keyring` device (§2.4). | 6 to 8 | W3 |
+| **W5** | `KyCalendar` web | Booking page sealing in the visitor's browser, manage link, claims wording. | 2 to 3 | W2 (not W3) |
+| **W6** | `KyCalendar` + `suite-e2e` | Real-browser e2e against the real server and a staging-like KyIdentity (the §4 list), Calendar leg in `suite-e2e`, the staging runbook. | 3 | W3 to W5 |
+| **G** | `KyCalendar` | Gate flip (sorrel's P8 tail), only when §4 holds. | 0.5 | W6, P8 |
+
+Order: K1, K2 and W2 can start together. W1 can start with K1. W3 follows W1 and W2. W4 and W5 can run
+in parallel after W3 and W2. W6 and G are last. Total about 25 to 33 agent days (a rough guess, not
+measured; W3 and W4 carry the risk because they move P1 to P6's Go code into Wasm with a UI).
+Each PR is under the usual two-layer stack limit and ships the keyring spec's §7 tests that apply,
+with a revert run for each safety property.
+
+## 6. Owner questions, with recommended defaults
+
+| # | Question | Recommended default |
+|---|---|---|
+| **Q1** | **Can the hosted web sign shares and rosters at launch?** EE18 says no; Verify is after launch; so without a change no hosted user can share (§2.3). A: keep EE18, launch with personal calendars and inbound scheduling only. W: one keyring-held web device that signs (§2.4), residual risk accepted in writing as for Chat. | **W**, amendment and council first. If the owner prefers A, say so and drop W4's sharing. |
+| **Q2** | Unlock by cached KEK or fresh sign-in? | **Cached KEK** (§1.4). |
+| **Q3** | Offer a passkey PRF unlock for hosted web after launch? | **No** at launch; the kit is the recovery and a second secret adds a slot to retire. |
+| **Q4** | Is a hosted web client with Calendar's Wasm in one `calendar.wasm` (several MB) acceptable, rather than loading it lazily? | **Yes**, one hash-pinned module, loaded at sign-in; measure in W2. |
+| **Q5** | Self-hosted web client: Option 2 made the one binary strictly E2EE, but nothing here builds its passkey and recovery-code web UI. Build it after hosted, as slot providers on W3? | **Yes, after hosted**, as its own spec; not a hosted gate item. (Unverified: how single-tenant web behaves today under Option 2; W3 reads it first.) |
+| **Q6** | Booking pages (W5) at launch? | **Yes** (the claim is "data theft only", E2EE spec EE14). |
+| **Q7** | Calendar's first-open flow when the user has no keyring yet (never onboarded)? | KyIdentity onboarding provisions the app key (keyring spec §2.1); Calendar shows the locked screen until the handoff returns a key. No Calendar-side keyring creation. |
+| **Q8** | Is `admin-signed` Business approval launch scope? | **Yes** if Q1 is W; **no** if A (admins cannot sign). |
+
+## Residual risks (this spec's additions)
+
+- **Web code is server-delivered.** SRI and `Integrity-Policy` stop a script that does not match the
+  hashed entry; the server that serves the hash serves the page, so the notice, not the policy,
+  carries the honest claim (#111). Krotri Verify (after launch) is the fix.
+- **Compromised `id.krotri.app` bundle** can derive Calendar's subkey at the next handoff (keyring
+  spec §5.1), and open the account key (and, under W, the web device keys). Preserved: server at rest,
+  other apps' origins (independent subkeys).
+- **Lost kit and every trusted browser:** permanent loss of Calendar data (§1.5, owner 9 Dec).
+- **No compromise recovery from the web at launch** (§1.2); rotation is off.
+- **Under W:** the new signing exposure of §2.4.
+- **Wasm and dist reproducibility:** the pinned hash is only as good as the byte-identical build;
+  CI's dist check is the guard.
+
+## What this spec does not decide
+
+- The keyring spec's Wave 1 PRs (ky-primitives `keyringhandoff`, ky-ui `keyring`, KyIdentity changes)
+  are assumed merged; K1 is only Calendar's registration.
+- KT, Krotri Verify, native clients and `kycalendar-bridge`.
+- Any content-format change (none).
+- The self-hosted web client (Q5).
