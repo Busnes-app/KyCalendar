@@ -3,7 +3,7 @@ import { LicenseFooter } from './LicenseFooter';
 import { AppRail, type SuiteApp } from './AppRail';
 import { SettingsMenu } from './SettingsMenu';
 import { LogOut, Users, LayoutDashboard, Archive, CalendarDays, UsersRound, UserRound, KeyRound, Server, DoorOpen, ListChecks, Plus } from 'lucide-react';
-import { names } from '../brand';
+import { names, profile } from '../brand';
 
 interface AppHeaderProps {
   appName: string;
@@ -68,7 +68,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false,
         { id: 'server-settings', label: 'Server settings', icon: Server },
       ]
     : [{ id: 'calendar', label: 'Calendar', icon: CalendarDays }, { id: 'tasks', label: 'Tasks', icon: ListChecks }, ...(approver ? [{ id: 'room-requests', label: 'Requests', icon: DoorOpen }] : [])];
-  const role = user?.role === 'admin' ? 'Administrator' : 'Everyday account';
+  const role = user?.role === 'admin' ? 'Administrator' : profile === 'krotri' ? null : 'Everyday account';
   // Name over role, never the same word twice: a display name equal to the role yields to the username.
   const name = user?.display_name && user.display_name !== role ? user.display_name : user?.username;
   // Personal settings sit behind the gear, in the footer and the phone header, not in the navigation:
@@ -128,7 +128,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false,
           <div className="ky-user">
             <div className="ky-user-copy">
               <p className="ky-user-name">{name}</p>
-              <p className="ky-user-role">{role}</p>
+              {role && <p className="ky-user-role">{role}</p>}
             </div>
             <div className="ky-user-actions">{actions('ky-settings-menu')}</div>
           </div>

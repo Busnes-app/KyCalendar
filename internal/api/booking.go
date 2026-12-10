@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Busnes-app/kycalendar/internal/booking"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
@@ -534,9 +535,19 @@ func (s *Server) handleBookingPage(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Free times cannot be shown right now; try again later", "code": "unavailable"})
 		return
 	}
+	page := map[string]any{"host": s.hostName(h.owner), "title": h.t.Title, "duration_min": h.t.DurationMin, "slots": slotViews(slots)}
+	if s.hosted() {
+		// EE14: the browser seals to the host calendar's newest key before anything is sent.
+		seal, apiErr := s.sealedPage(r.Context(), h)
+		if apiErr != nil {
+			s.writeAPIError(w, apiErr)
+			return
+		}
+		page["seal"] = seal
+	}
 	s.issueBookingCSRF(w, r)
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, http.StatusOK, map[string]any{"host": s.hostName(h.owner), "title": h.t.Title, "duration_min": h.t.DurationMin, "slots": slotViews(slots)})
+	s.writeJSON(w, http.StatusOK, page)
 }
 
 // parseEmail is a visitor's address at the boundary.
@@ -566,6 +577,13 @@ func (s *Server) handleBookingHold(w http.ResponseWriter, r *http.Request) {
 		s.writeAPIError(w, apiErr)
 		return
 	}
+	if s.hosted() {
+		b, addr, start, ok := s.sealedHold(w, r, h)
+		if ok {
+			s.placeHold(w, r, h, b, addr, start)
+		}
+		return
+	}
 	var req struct{ Start, Name, Email, Note string }
 	if !decodeStrict(w, r, &req) {
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
@@ -587,18 +605,30 @@ func (s *Server) handleBookingHold(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a time", "code": "invalid"})
 		return
 	}
-	if !s.allowAccountAttempt(r.Context(), "book-hold-type:"+h.t.ID, 20, time.Hour) {
+	s.placeHold(w, r, h, &store.Booking{ID: uuid.NewString(), TypeID: h.t.ID, UserID: h.owner.ID, Email: addr.Email(),
+		EmailHash: crypto.SHA256Hex([]byte(addr.Email())), Name: name, Note: note, UID: uuid.NewString()}, addr, start)
+}
+
+// placeHold holds start for b, as a plaintext or a sealed hold, and mails addr the link that
+// confirms it.
+func (s *Server) placeHold(w http.ResponseWriter, r *http.Request, h *bookingHost, b *store.Booking, addr itip.Address, start time.Time) {
+	ctx := r.Context()
+	if !s.allowAccountAttempt(ctx, "book-hold-type:"+h.t.ID, 20, time.Hour) {
 		s.limited(w)
 		return
 	}
 	now := time.Now()
 	slot := booking.Interval{Start: start, End: start.Add(h.rules.Duration)}
 	token := crypto.RandomHex(32)
-	b := &store.Booking{ID: uuid.NewString(), TypeID: h.t.ID, UserID: h.owner.ID, Email: addr.Email(),
-		EmailHash: crypto.SHA256Hex([]byte(addr.Email())), Name: name, Note: note, ConfirmHash: crypto.SHA256Hex([]byte(token)),
-		UID: uuid.NewString(), Start: slot.Start.Unix(), End: slot.End.Unix(), ExpiresAt: now.Add(booking.HoldFor).Unix()}
+	b.ConfirmHash, b.Start, b.End, b.ExpiresAt = crypto.SHA256Hex([]byte(token)), slot.Start.Unix(), slot.End.Unix(), now.Add(booking.HoldFor).Unix()
 	from, to := h.checkSpan(slot)
 	switch err := s.store.Bookings().Hold(ctx, b, now.Unix(), from, to, booking.MaxHoldsPerMail, h.offeredCheck(now, start)); {
+	case errors.Is(err, store.ErrPlaintextRefused), errors.Is(err, store.ErrInvalidParts):
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "The booking was not sealed correctly; reload the page", "code": "plaintext_refused"})
+		return
+	case errors.Is(err, store.ErrRotateRequired):
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "This booking page changed; reload it and book again", "code": "reload"})
+		return
 	case errors.Is(err, errSlotTaken):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "That time is no longer free; choose another", "code": "slot_unavailable"})
 		return
@@ -654,6 +684,10 @@ type linkBody struct {
 	ID    string `json:"id"`
 	Token string `json:"token"`
 	Start string `json:"start,omitempty"`
+	// Mail is a hosted manage page's new booker mail payload, sealed in the browser to KyPost's
+	// sending key MailKeyVersion (EE14). A single-tenant server refuses both, as before.
+	Mail           []byte `json:"mail,omitempty"`
+	MailKeyVersion uint64 `json:"mail_key_version,omitempty"`
 }
 
 var errBadLink = &apiError{status: http.StatusNotFound, msg: "This link is not valid, or the booking no longer exists", code: "not_found"}
@@ -665,7 +699,13 @@ func (s *Server) linked(w http.ResponseWriter, r *http.Request, hash func(*store
 		return nil, nil, nil, false
 	}
 	var req linkBody
-	if !decodeStrict(w, r, &req) {
+	limit := int64(8 << 10)
+	if s.hosted() {
+		limit = 4*contentkey.MaxBookingMail/3 + 4<<10
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || (!s.hosted() && (req.Mail != nil || req.MailKeyVersion != 0)) {
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
 		return nil, nil, nil, false
 	}
@@ -727,6 +767,10 @@ func (s *Server) handleBookingConfirm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.hosted() {
+		s.confirmSealed(w, r, b, h)
+		return
+	}
 	ctx := context.WithoutCancel(r.Context()) // the event, its mail and the row land together
 	now := time.Now()
 	slot := booking.Interval{Start: time.Unix(b.Start, 0), End: time.Unix(b.End, 0)}
@@ -754,6 +798,11 @@ func (s *Server) handleBookingConfirm(w http.ResponseWriter, r *http.Request) {
 		attempt := *o
 		return s.store.Bookings().Confirm(ctx, b.ID, now.Unix(), from, to, h.heldCheck(now, slot), &attempt, manageHash, s.objectLimits(), plan)
 	})
+	s.confirmed(w, ctx, b, h, err)
+}
+
+// confirmed answers a confirmation that ended with err.
+func (s *Server) confirmed(w http.ResponseWriter, ctx context.Context, b *store.Booking, h *bookingHost, err error) {
 	if errors.Is(err, store.ErrBookingState) {
 		if cur, gerr := s.store.Bookings().Get(ctx, b.ID); gerr == nil && cur.Status == store.BookingConfirmed {
 			s.writeJSON(w, http.StatusConflict, map[string]string{"error": "This booking is already confirmed", "code": "already_confirmed"})
@@ -834,6 +883,10 @@ func (s *Server) handleBookingManage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := s.bookingView(h, b, "confirmed")
+	if s.hosted() {
+		// The booker copy, which only the copy key in the link's fragment opens (EE14).
+		v["org_id"], v["uid"], v["copy"] = h.owner.OrgID, b.UID, b.SealedCopy
+	}
 	slots, err := s.slots(r.Context(), h, time.Now(), b)
 	if err != nil {
 		slots = nil
@@ -843,8 +896,12 @@ func (s *Server) handleBookingManage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBookingCancel(w http.ResponseWriter, r *http.Request) {
-	_, b, h, _, ok := s.managed(w, r)
+	req, b, h, o, ok := s.managed(w, r)
 	if !ok {
+		return
+	}
+	if s.hosted() {
+		s.cancelSealed(w, r, req, b, h, o)
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
@@ -866,6 +923,10 @@ func (s *Server) handleBookingReschedule(w http.ResponseWriter, r *http.Request)
 	start, err := time.Parse(time.RFC3339, req.Start)
 	if err != nil {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a time", "code": "invalid"})
+		return
+	}
+	if s.hosted() {
+		s.rescheduleSealed(w, r, req, b, h, o, start)
 		return
 	}
 	cal, err := ical.NewDecoder(strings.NewReader(string(o.Data))).Decode()

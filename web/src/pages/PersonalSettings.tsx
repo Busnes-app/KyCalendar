@@ -3,7 +3,7 @@ import { Appearance } from './Appearance';
 import BookingPages from './BookingPages';
 import { PasswordForm } from './ChangePassword';
 import { StatusSettings } from './StatusSettings';
-import { names } from '../brand';
+import { names, profile } from '../brand';
 
 const SECTIONS = [
   { id: 'account', label: 'Account' },
@@ -23,7 +23,7 @@ export function PersonalSettings({ section, user, onPasswordChanged }: { section
   const open = sections.find((s) => s.id === section) ?? sections[0];
   // A local account's password is its own; an SSO account's belongs to its provider.
   const local = user.sso_provider === 'local';
-  const role = ROLE[user.role] ?? 'Everyday account';
+  const role = ROLE[user.role] ?? (profile === 'krotri' ? null : 'Everyday account');
   // Each section opens with its own description, so the tabs stay put when switching.
   const intro = {
     account: local
@@ -52,7 +52,7 @@ export function PersonalSettings({ section, user, onPasswordChanged }: { section
                 {user.display_name && ![user.username, role].includes(user.display_name) && <><dt>Name</dt><dd>{user.display_name}</dd></>}
                 <dt>Username</dt><dd>{user.username}</dd>
                 {user.email && <><dt>Email</dt><dd>{user.email}</dd></>}
-                <dt>Role</dt><dd>{role}</dd>
+                {role && <><dt>Role</dt><dd>{role}</dd></>}
               </dl>
             </div>
             {local && (

@@ -7,6 +7,14 @@
   back into the event as a sealed part marked as written by the meeting service, beside a
   readable room marker; the event's own sealed parts are left as they are.
 
+- End-to-end encryption P6b (hosted booking pages): the visitor's browser seals the name, note,
+  event, booker copy and booker mail before anything is sent. KyCalendar stores ciphertext, the
+  visitor's email and the times, and never sees the copy key or the manage link. Confirmation
+  files the hold's sealed parts unchanged under the hold's key version, even after a rotation.
+  A reschedule moves only the readable times. Booker mail is queued sealed for KyPost; KyPost's
+  booking-mail route is still to be agreed, so it isn't sent yet. Single-tenant booking pages are
+  unchanged.
+
 - End-to-end encryption P6a (hosted mode): a calendar's name and description reach the server
   only as a sealed calendar-level part, and a slug other than the calendar's ID is refused. A
   hosted subscription is created by the client (owner-signed, sealed name) and then subscribed

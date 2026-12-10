@@ -82,7 +82,10 @@ type p6World struct {
 
 // newP6World is a hosted (multi-tenant, E2EE-only) server with alice, bob and an org admin
 // enrolled through the API, and an outside calendar alice can subscribe to.
-func newP6World(t *testing.T) *p6World {
+func newP6World(t *testing.T) *p6World { return newP6WorldWith(t, nil) }
+
+// newP6WorldWith is newP6World with the config changed by edit before the server starts.
+func newP6WorldWith(t *testing.T, edit func(*config.Config)) *p6World {
 	t.Helper()
 	logs := captureLog(t)
 	cfg := &config.Config{
@@ -94,6 +97,9 @@ func newP6World(t *testing.T) *p6World {
 		SSO:      config.SSOConfig{Enabled: true, AutoProvision: true},
 		Calendar: config.CalendarConfig{Scheduling: config.SchedulingOn, MaxCalendarsPerUser: 50},
 		Tenancy:  config.TenancyConfig{Multi: true, StaffOrg: "org-staff", Cells: []string{"us-east-1"}},
+	}
+	if edit != nil {
+		edit(cfg)
 	}
 	db := testdb.Config(t)
 	st, err := store.Open(context.Background(), db)
@@ -194,6 +200,12 @@ func (w *p6World) objects(calID string) map[string]*store.CalendarObject {
 // object view, then the feed's base.
 func (w *p6World) open(c *p4Client, calID, name string, key *contentkey.CalendarKey) (string, error) {
 	w.t.Helper()
+	return w.openAs(c, calID, name, key, "feed")
+}
+
+// openAs is open for a worker part of provenance prov.
+func (w *p6World) openAs(c *p4Client, calID, name string, key *contentkey.CalendarKey, prov string) (string, error) {
+	w.t.Helper()
 	rec := e2eeReq(w.t, w.srv, c.sess, "GET", "/api/e2ee/v1/calendars/"+calID+"/objects/"+name, nil, nil)
 	if rec.Code != http.StatusOK {
 		w.t.Fatalf("GET %s: %d %s", name, rec.Code, rec.Body.String())
@@ -207,8 +219,8 @@ func (w *p6World) open(c *p4Client, calID, name string, key *contentkey.Calendar
 		w.t.Fatalf("parts: %v", err)
 	}
 	p := parts[0]
-	if p.Ref != contentkey.RefWorker || p.Provenance != "feed" || !p.Untrusted() {
-		w.t.Fatalf("feed part %+v: want an untrusted worker part with provenance feed", p)
+	if p.Ref != contentkey.RefWorker || p.Provenance != prov || !p.Untrusted() {
+		w.t.Fatalf("part %+v: want an untrusted worker part with provenance %s", p, prov)
 	}
 	pt, err := key.OpenV2(string(w.env.org), p, o.UID, func(id string) ([]byte, error) {
 		for _, k := range o.WorkerKeys {
@@ -259,6 +271,10 @@ func (w *p6World) noMarker(markers ...string) {
 			`SELECT COALESCE(string_agg(name || description || encode(COALESCE(sealed_metadata, ''::bytea), 'escape'), ''), '') FROM calendars`,
 			`SELECT COALESCE(string_agg(url_sealed || url_host || error, ''), '') FROM calendar_subscriptions`,
 			`SELECT COALESCE(string_agg(encode(wrapped, 'escape'), ''), '') FROM worker_keys`,
+			`SELECT COALESCE(string_agg(id || name || note || email || manage_hash || encode(COALESCE(sealed_hold, ''::bytea), 'escape') ||
+encode(COALESCE(sealed_parts, ''::bytea), 'escape') || encode(COALESCE(sealed_copy, ''::bytea), 'escape') ||
+encode(COALESCE(sealed_mail, ''::bytea), 'escape'), ''), '') FROM bookings`,
+			`SELECT COALESCE(string_agg(recipient || encode(body, 'escape') || encode(COALESCE(sealed, ''::bytea), 'escape'), ''), '') FROM scheduling_outbox`,
 		} {
 			var s string
 			if err := w.raw().QueryRowContext(w.ctx, q).Scan(&s); err != nil {

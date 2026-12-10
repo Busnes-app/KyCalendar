@@ -666,3 +666,26 @@ func TestBookingRowForgetsTheVisitorOnceConfirmed(t *testing.T) {
 		t.Fatalf("row after confirm %+v %v", b, err)
 	}
 }
+
+// A single-tenant server's booking forms are as they were: the hosted-only sealed fields (E2EE
+// P6b) are unknown fields there, refused like any other.
+func TestBookingSingleTenantRefusesSealedFields(t *testing.T) {
+	t.Parallel()
+	w := newBookingWorld(t)
+	v := newVisitor()
+	v.page(t, w, w.slug)
+	id, token := strings.Repeat("a", 36), strings.Repeat("0", 64)
+	for _, path := range []string{"/api/book/confirm", "/api/book/manage", "/api/book/manage/cancel", "/api/book/manage/reschedule"} {
+		for _, body := range []string{
+			fmt.Sprintf(`{"id":%q,"token":%q,"mail":"AAAA"}`, id, token),
+			fmt.Sprintf(`{"id":%q,"token":%q,"mail_key_version":1}`, id, token),
+		} {
+			if r := v.do(t, w.srv, "POST", path, body); r.Code != 400 {
+				t.Errorf("%s with %s: %d %s", path, body, r.Code, r.Body.String())
+			}
+		}
+	}
+	if r := v.do(t, w.srv, "POST", "/api/book/"+w.slug+"/hold", `{"start":"2026-12-20T10:00:00Z","email":"c@example.net","uid":"x"}`); r.Code != 400 {
+		t.Errorf("sealed hold on a single-tenant server: %d %s", r.Code, r.Body.String())
+	}
+}

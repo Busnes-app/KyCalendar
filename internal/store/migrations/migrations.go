@@ -640,6 +640,18 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// reply or KyPost mail), its client message ID and KyPost key version; where a mailed
 	// invitation came from and which inbox key KyPost sealed it to.
 	{Version: 51, Name: "e2ee_v2_scheduling", SQLite: e2eeV2Scheduling, Postgres: e2eeV2Scheduling},
+	// Client-side E2EE P6 booking pages (EE14): a hold's calendar key version, its worker key
+	// (wrapped in wrapped_seed), the event's sealed parts, and the booker's mail payload sealed
+	// to KyPost with that key's version.
+	{Version: 52, Name: "e2ee_v2_booking", SQLite: e2eeV2Booking("BLOB"), Postgres: e2eeV2Booking("BYTEA")},
+}
+
+func e2eeV2Booking(blob string) string {
+	return `ALTER TABLE bookings ADD COLUMN key_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN worker_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE bookings ADD COLUMN sealed_parts ` + blob + `;
+ALTER TABLE bookings ADD COLUMN sealed_mail ` + blob + `;
+ALTER TABLE bookings ADD COLUMN mail_key_version BIGINT NOT NULL DEFAULT 0;`
 }
 
 const e2eeV2Scheduling = `ALTER TABLE scheduling_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT '';
