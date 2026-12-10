@@ -107,9 +107,15 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 		}
 	}
 	exec(`UPDATE calendars SET rotate_required = TRUE WHERE id = '` + calID + `'`)
+	logs := captureLog(t)
 	w.srv.SyncMeetings(ctx)
 	if o := w.objects(calID)["meet-1.ics"]; strings.Contains(string(o.Data), "X-KY-ROOM") {
 		t.Fatal("a link was written into a calendar awaiting rotation")
+	}
+	// The object name comes from the request path, so the failure log quotes it: a name with
+	// a line break can't forge a log line.
+	if !strings.Contains(logs.String(), `meeting "meet-1.ics": writing the link`) {
+		t.Fatalf("the failed link write did not log the quoted object name:\n%s", logs)
 	}
 	var lastErr string
 	var due bool
