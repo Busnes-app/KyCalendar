@@ -17,7 +17,7 @@ import (
 func TestWriteKeepsCollidingCalendarIDsDistinct(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "o")
 	exportedAt := time.Date(2026, 12, 11, 15, 30, 0, 0, time.UTC)
-	cals := []openexport.Calendar{{ID: "a b", ICS: []byte("one")}, {ID: "a_b", ICS: []byte("two")}, {ID: "A_B", ICS: []byte("three")}}
+	cals := []openexport.Calendar{{ID: "a b", Name: "Alpha", Description: "Team notes", ICS: []byte("one")}, {ID: "a_b", ICS: []byte("two")}, {ID: "A_B", ICS: []byte("three")}}
 	arch := &openexport.Archive{
 		OrgID:       "org-acme",
 		ExportedAt:  exportedAt,
@@ -43,6 +43,9 @@ func TestWriteKeepsCollidingCalendarIDsDistinct(t *testing.T) {
 	}
 	if rep.OrgID != "org-acme" || !rep.ExportedAt.Equal(exportedAt) || rep.SignerKeyID != "mldsa65+ed25519:deadbeef" {
 		t.Fatalf("report metadata mismatch: %+v", rep)
+	}
+	if len(rep.Calendars) != 3 || rep.Calendars[0].Name != "Alpha" || rep.Calendars[0].Description != "Team notes" {
+		t.Fatalf("report calendar metadata mismatch: %+v", rep.Calendars)
 	}
 }
 

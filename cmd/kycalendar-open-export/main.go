@@ -118,11 +118,12 @@ type report struct {
 }
 
 type reportCalendar struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	File     string   `json:"file"`
-	Items    int      `json:"items"`
-	Problems []string `json:"problems,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	File        string   `json:"file"`
+	Items       int      `json:"items"`
+	Problems    []string `json:"problems,omitempty"`
 }
 
 // Test hooks for deterministic symlink-swap regression tests; nil in production.
@@ -202,7 +203,7 @@ func writeMemberDir(userRoot *os.Root, folderName string, r openexport.Result, r
 		if err := writeNewInRoot(userRoot, file, c.ICS); err != nil {
 			return err
 		}
-		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, File: file, Items: c.Items, Problems: c.Problems})
+		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: c.Problems})
 		if len(c.Problems) > 0 {
 			fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", c.ID, len(c.Problems))
 		}
