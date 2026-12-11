@@ -1229,3 +1229,59 @@ func TestExportOrgSignedCommitmentCatchesReplayAndPrefixRollback(t *testing.T) {
 		t.Fatal("accepted older valid chain prefix despite committed v2 chain head")
 	}
 }
+
+// export-org refuses by default to publish a sealed archive that default kycalendar-open-export
+// limits would reject (leaving no partial output behind), while -allow-large permits exporting
+// larger orgs and tells the operator which explicit kycalendar-open-export limit flags to pass.
+func TestExportOrgValidatesOpenerCompatibilityAndAllowsExplicitOverride(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+	_ = enrollSealed(t, st, "bob")
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	orig := defaultOpenerLimits
+	defaultOpenerLimits.maxMembers = 1
+	t.Cleanup(func() { defaultOpenerLimits = orig })
+
+	out := filepath.Join(t.TempDir(), "too-many-members")
+	if _, err := exportOrg(ctx, st, org, out, time.Now().UTC(), signer); err == nil || !strings.Contains(err.Error(), "-max-members 2") || !strings.Contains(err.Error(), "-allow-large") {
+		t.Fatalf("expected compatibility refusal naming -max-members 2 and -allow-large, got: %v", err)
+	}
+	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused incompatible export left output dir behind: %v", err)
+	}
+
+	// With AllowLarge=true, export-org publishes the archive and kycalendar-open-export opens it
+	// with -max-members 2 (while rejecting negative limits).
+	if _, err := exportOrgWithOptions(ctx, st, org, out, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("exportOrgWithOptions(AllowLarge): %v", err)
+	}
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if b, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, b)
+	}
+	run := func(args ...string) (string, error) {
+		c := exec.Command(bin, args...)
+		c.Stdin = strings.NewReader(alice.code + "\n")
+		b, err := c.CombinedOutput()
+		return string(b), err
+	}
+	if _, err := run("-in", out, "-out", filepath.Join(t.TempDir(), "neg"), "-export-key", pubFile, "-max-members", "-1", "-recovery-code", "-"); err == nil {
+		t.Fatal("accepted negative -max-members flag")
+	}
+	if _, err := run("-in", out, "-out", filepath.Join(t.TempDir(), "tight"), "-export-key", pubFile, "-max-members", "1", "-recovery-code", "-"); err == nil {
+		t.Fatal("opened 2-member archive under -max-members 1")
+	}
+	openedDir := filepath.Join(t.TempDir(), "opened")
+	if msg, err := run("-in", out, "-out", openedDir, "-export-key", pubFile, "-max-members", "2", "-recovery-code", "-"); err != nil {
+		t.Fatalf("open with -max-members 2: %v\n%s", err, msg)
+	}
+}

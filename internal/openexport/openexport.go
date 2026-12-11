@@ -45,18 +45,18 @@ var (
 )
 
 const (
-	defaultMaxFileBytes          int64 = sealedexport.MaxFileBytes // 64 MiB
-	defaultMaxTotalBytes         int64 = 512 << 20                 // 512 MiB
-	defaultMaxArchiveFiles             = 10_000
+	defaultMaxFileBytes          int64 = sealedexport.MaxFileBytes
+	defaultMaxTotalBytes         int64 = sealedexport.MaxTotalBytes
+	defaultMaxArchiveFiles             = sealedexport.MaxArchiveFiles
 	defaultMaxArchiveDirs              = 4_096
-	defaultMaxMembers                  = 1_000
-	defaultMaxCalendars                = 2_000
-	defaultMaxChunksPerCalendar        = 256
-	defaultMaxTotalChunks              = 4_096
-	defaultMaxObjectsPerCalendar       = 100_000
-	defaultMaxTotalObjects             = 250_000
-	defaultMaxDecodedOutputBytes int64 = 256 << 20 // 256 MiB
-	maxCommitmentBytes           int64 = 16 << 20  // 16 MiB
+	defaultMaxMembers                  = sealedexport.MaxMembers
+	defaultMaxCalendars                = sealedexport.MaxCalendars
+	defaultMaxChunksPerCalendar        = sealedexport.MaxChunksPerCalendar
+	defaultMaxTotalChunks              = sealedexport.MaxTotalChunks
+	defaultMaxObjectsPerCalendar       = sealedexport.MaxObjectsPerCalendar
+	defaultMaxTotalObjects             = sealedexport.MaxTotalObjects
+	defaultMaxDecodedOutputBytes int64 = sealedexport.MaxDecodedOutputBytes
+	maxCommitmentBytes           int64 = 16 << 20 // 16 MiB
 )
 
 // Limits bounds the total bytes, counts, and decoded output Open will process from one archive.

@@ -86,6 +86,10 @@ kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey
 ```
 
 Pass `-org <id>` and `-not-before <RFC3339>` to enforce an expected org ID and minimum export time.
-The tool prints the verified org ID and export timestamp and records them in `report.json`; objects
-that do not open are listed in `report.json`, never left out silently. This is the only way to read
-a sealed export; the hosted web client that will normally hold the keys is in progress.
+By default, `export-org` checks that the archive stays within `kycalendar-open-export`'s conservative
+default limits (64 MiB per file, 512 MiB total, 1,000 members, 2,000 calendars, 256 MiB decoded
+output); pass `-allow-large` to `export-org` and the reported `-max-*` limit flags to
+`kycalendar-open-export` when exporting a larger organization. The tool prints the verified org ID
+and export timestamp and records them in `report.json`; objects that do not open are listed in
+`report.json`, never left out silently. This is the only way to read a sealed export; the hosted
+web client that will normally hold the keys is in progress.

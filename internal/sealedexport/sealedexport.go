@@ -13,9 +13,21 @@ import (
 // Format is manifest.json's format field.
 const Format = "kycalendar-sealed-export/1"
 
-// MaxFileBytes is the largest single JSON file in a sealed archive that both exporter and opener
-// allow. Large calendars are split across bounded object chunk files so no file exceeds it.
-const MaxFileBytes = 64 << 20
+// Conservative default archive limits shared by exporter compatibility checks and the offline
+// opener (openexport.DefaultLimits). Large calendars are split across bounded object chunk files
+// so no single file exceeds MaxFileBytes.
+const (
+	MaxFileBytes          int64 = 64 << 20  // 64 MiB per archive file
+	MaxTotalBytes         int64 = 512 << 20 // 512 MiB cumulative raw archive bytes
+	MaxArchiveFiles             = 10_000
+	MaxMembers                  = 1_000
+	MaxCalendars                = 2_000
+	MaxChunksPerCalendar        = 256
+	MaxTotalChunks              = 4_096
+	MaxObjectsPerCalendar       = 100_000
+	MaxTotalObjects             = 250_000
+	MaxDecodedOutputBytes int64 = 256 << 20 // 256 MiB cumulative decoded iCalendar output
+)
 
 // Notice is written into every manifest that lists a sealed calendar, so the archive says what it
 // is instead of looking complete.

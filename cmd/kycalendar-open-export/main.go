@@ -35,11 +35,25 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	exportKeyPath := fs.String("export-key", "", "path to the authorized export signing public key (required)")
 	expectedOrg := fs.String("org", "", "expected org ID (optional; refuses archives for another org)")
 	notBeforeStr := fs.String("not-before", "", "minimum acceptable export timestamp in RFC3339 (optional)")
+	maxFileBytes := fs.Int64("max-file-bytes", 0, "override per-file byte limit (0 = default)")
+	maxTotalBytes := fs.Int64("max-total-bytes", 0, "override cumulative archive byte limit (0 = default)")
+	maxFiles := fs.Int("max-files", 0, "override archive file count limit (0 = default)")
+	maxMembers := fs.Int("max-members", 0, "override member count limit (0 = default)")
+	maxCalendars := fs.Int("max-calendars", 0, "override calendar count limit (0 = default)")
+	maxChunksPerCal := fs.Int("max-chunks-per-calendar", 0, "override object chunk limit per calendar (0 = default)")
+	maxTotalChunks := fs.Int("max-total-chunks", 0, "override total object chunk limit (0 = default)")
+	maxObjsPerCal := fs.Int("max-objects-per-calendar", 0, "override object limit per calendar (0 = default)")
+	maxTotalObjs := fs.Int("max-total-objects", 0, "override total object limit (0 = default)")
+	maxDecodedBytes := fs.Int64("max-decoded-bytes", 0, "override cumulative decoded output byte limit (0 = default)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *in == "" || *out == "" || *code != "-" || *exportKeyPath == "" || fs.NArg() > 0 {
 		return fmt.Errorf(`usage: kycalendar-open-export -in <dir> -out <dir> -export-key <pubkey-file> -recovery-code - [-org <id>] [-not-before <RFC3339>]   (the recovery code is read from standard input)`)
+	}
+	if *maxFileBytes < 0 || *maxTotalBytes < 0 || *maxFiles < 0 || *maxMembers < 0 || *maxCalendars < 0 ||
+		*maxChunksPerCal < 0 || *maxTotalChunks < 0 || *maxObjsPerCal < 0 || *maxTotalObjs < 0 || *maxDecodedBytes < 0 {
+		return fmt.Errorf("resource limits must be non-negative")
 	}
 	pub, err := sealedexport.LoadPublicKey(*exportKeyPath)
 	if err != nil {
@@ -64,6 +78,18 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		ExportKey:     pub,
 		ExpectedOrgID: *expectedOrg,
 		NotBefore:     notBefore,
+		Limits: openexport.Limits{
+			MaxFileBytes:          *maxFileBytes,
+			MaxTotalBytes:         *maxTotalBytes,
+			MaxArchiveFiles:       *maxFiles,
+			MaxMembers:            *maxMembers,
+			MaxCalendars:          *maxCalendars,
+			MaxChunksPerCalendar:  *maxChunksPerCal,
+			MaxTotalChunks:        *maxTotalChunks,
+			MaxObjectsPerCalendar: *maxObjsPerCal,
+			MaxTotalObjects:       *maxTotalObjs,
+			MaxDecodedOutputBytes: *maxDecodedBytes,
+		},
 	})
 	if err != nil {
 		return err
