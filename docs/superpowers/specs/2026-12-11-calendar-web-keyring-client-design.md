@@ -202,12 +202,17 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
    initial pin store. The identity key and `enrollment_cap` stay in page/Wasm memory only (never
    written to storage or sealed to any slot) until step 5 completes, then both are zeroed and
    erased.
-4. **First-write authorization bound to handoff-key possession (§1.3, CW5).** The enrollment batch
-   (step 5), whose slot is the insert-only first write, needs either full step-up or the
-   **60-second single-use `initial_key_setup` allowance**. A stolen Calendar session cookie and CSRF
-   token during the 60-second window must **never** be enough to claim the allowance and commit
-   attacker-generated enrollment material (which would permanently lock the user out). Therefore the
-   allowance requires **all four** of:
+4. **First-write authorization unconditionally bound to handoff-key possession (§1.3, CW5).**
+   **Every** hosted enrollment request (`POST /api/e2ee/v1/accounts/me/enroll`) — including fresh
+   step-up sessions and administrators — **must** present a valid, single-use, batch-bound
+   `enrollment_cap` proof from the **60-second single-use `initial_key_setup` allowance**.
+   Recency-based step-up (`full step-up`) **never** bypasses `enrollment_cap` on hosted `/enroll`:
+   a stolen fresh session cookie and CSRF token must never commit attacker-generated enrollment keys
+   without possessing the private `keyring_pk`. (If the 60-second allowance expires, recovery is a
+   fresh SSO sign-in with `keyring_pk` that mints a new single-use `enrollment_cap_sealed`; any
+   future fallback must remain single-use and cryptographically bound to both the handoff private
+   key and complete `batch_digest`.) Therefore every hosted `/enroll` request requires **all four**
+   of:
    - the binding was claimed within 60 seconds on this exact `session_id`,
    - `keyring_handoff.delivered == true` (set by KyIdentity from the device capability or step-up,
      never by the browser),
@@ -228,10 +233,11 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
    verifies `enrollment_proof` in constant time (`hmac.Equal`) and verifies `enrollment_commit_sig`
    against the first bundle's declared enrollment identity public key, and atomically deletes the
    single-use allowance row in the same transaction that commits the batch. Missing, wrong,
-   replayed, cross-session, or different-`batch_digest` proofs fail with `403` and write zero rows.
-   The enrollment batch refuses any replace, rotate or delete of an existing slot without full
-   step-up.
-5. **Enrollment is one atomic commit with server-pinned hosted bootstrap topology, then erase.**
+   replayed, cross-session, or different-`batch_digest` proofs fail with `403` and write zero rows
+   — even when the session satisfies full step-up. `/enroll` is strictly insert-only and never
+   replaces, rotates or deletes an existing slot (`409` once enrolled).
+5. **Enrollment is one atomic commit with server-pinned hosted bootstrap topology, ambiguous-commit
+   reconciliation, then erase.**
    The client uploads the `keyring` slot, all step-3 signed artifacts (bundle, slot descriptor,
    `web-keyring` device `add`, `create` records and self-wraps, pin store), and
    `(enrollment_proof, enrollment_commit_sig)` to the dedicated insert-only batch route
@@ -255,24 +261,38 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
      unchanged.)
    **Only after the server confirms the commit (or immediately on upload failure/abort) does the
    client zero and erase both the enrollment identity key and `enrollment_cap`** (EE18; Q1 = W
-   does not change this). Until then the artifacts, identity key and `enrollment_cap` live only in
-   page/Wasm memory, so a closed tab or failed upload leaves the server with no slot, no bundle and
-   no records; the next sign-in enrolls from scratch under a fresh allowance. A second enrollment on
-   an account that already has a slot is a `409`. **Tests (W1, with revert proof):**
-   - *Atomicity:* kill the upload mid-flight; the server holds zero rows, and a retry succeeds with
-     no second account key.
+   does not change this). **Ambiguous-commit reconciliation:** transaction atomicity guarantees that
+   either zero rows committed (interruption before commit) or the complete enrollment committed
+   (response lost after commit, or tab closed right after the server committed) — never a partial
+   state. Therefore, after any ambiguous upload outcome (network drop, timeout, closed tab, or `409`
+   on retry), the client reconciles by fetching `GET /accounts/me/slots` and the account chains:
+   - If the committed `keyring` slot is present, the client unlocks that committed slot directly
+     with its cached KEK (no fresh enrollment and no recovery of the erased identity key needed).
+   - Only when the server confirms **no** enrollment exists (`GET /accounts/me/slots` empty) does
+     the client enroll from scratch (restarting SSO with `keyring_pk` if the 60 s allowance expired
+     so it obtains a fresh `enrollment_cap_sealed`).
+   A second enrollment on an account that already has a slot returns `409`. **Tests (W1 & W3, with
+   revert proof):**
+   - *Atomicity and ambiguous-commit reconciliation:* (a) inject an interruption / DB failure before
+     transaction commit -> server holds zero slot, bundle or chain rows, and a fresh enrollment
+     succeeds with no second account key; (b) drop the HTTP response **after** the DB transaction
+     commits -> complete enrollment exists on the server, and the client's retry/reload reconciles
+     by fetching and unlocking the committed `keyring` slot with its cached KEK (never stuck on
+     `409` and never writing a second account key).
    - *Hosted bootstrap topology pinning:* submit otherwise valid enrollment batches carrying (a) an
      ordinary verified client kind instead of `web-keyring`, (b) a `device` slot, (c) more than one
      device `add`, (d) a first bundle whose `device` head does not match the `web-keyring` record,
      or (e) direct pre-enrollment calls to `chains/{bundle,device,slot}` bypassing `/enroll`; assert
      every case returns `4xx` with zero slot, bundle or chain rows committed. Fails with the
      bootstrap topology checks reverted.
-   - *Handoff-capability binding:* attempt binding and enrollment with a valid session cookie and
-     CSRF token (`delivered == true`, empty account) **without** `enrollment_cap` (missing or forged
-     proof), then with a valid `enrollment_cap` proof bound to a **different** `batch_digest`
-     (mutating any byte of the slot, bundle or device record), then replay a consumed proof; assert
-     all fail (`403`/`409`) with zero rows committed. Fails with the `enrollment_cap` or
-     `batch_digest` checks reverted.
+   - *Handoff-capability binding & no step-up bypass:*
+     `go test ./internal/api -run TestHostedEnrollmentFreshStepUpStillRequiresEnrollmentCap` proves
+     that a fresh step-up session (member or admin) with valid cookies, CSRF token, and
+     `delivered == true`, but **without** a valid `enrollment_cap` proof, receives `403` and
+     commits zero rows; companion cases submit a forged proof, a valid `enrollment_cap` proof bound
+     to a **different** `batch_digest` (mutating any byte of the slot, bundle or device record), and
+     a replay of a consumed proof, asserting all fail (`403`/`409`) with zero rows committed. Fails
+     if the `enrollment_cap`, `batch_digest`, or no-step-up-bypass checks are reverted.
 6. `continued_without_key`, `downgrade_refused`, `binding_expired`, `seed_missing`, `decrypt_failed`,
    `rate_limited` and `storage_unavailable` behave as the §1.2 table says: a hosted member without a
    key sees the locked screen *Unlock with Krotri Account*, the app writes no plaintext, and no
@@ -405,8 +425,8 @@ account, with a device and bundle but no personal calendar or task list"):
        identity key is gone afterwards.
     10. An admin batch with a calendar `create` is refused (`4xx`).
     11. An admin session with a forged client-sent `delivered: true`, or after *Continue without
-        encryption key*, gets the step-up error and signs nothing (non-key admin pages remain
-        accessible); fails with the `delivered` check reverted.
+        encryption key*, gets `403` on `/enroll` (no `enrollment_cap` minted) and signs nothing
+        (non-key admin pages remain accessible); fails with the `delivered` check reverted.
     12. A signed genesis and a signed `admin-signed` approval from the admin's web device verify in
         Go (`internal/contentkey` chain verifier).
     13. Staff and export-only sessions get `handoff_expected = false`, no enrollment and no E2EE
@@ -854,15 +874,18 @@ below holds at the head it merges. It is held now (10 Dec).
 7. **First write needs proven delivery and handoff-key possession (including Calendar admins, K1b +
    W1 + W3):** SSO through *Continue without encryption key*, and through a non-fresh session with
    no device wrapper and a forged client-sent `delivered: true`, claim the binding, attempt the
-   enrollment batch, assert the step-up error; the test fails with the `delivered` check reverted.
-   **Handoff-capability binding (§1.3 step 4):** with a valid session, CSRF token, and
-   `delivered == true` on an empty account, attempt binding and enrollment without `enrollment_cap`
-   (missing or forged proof), then with a valid `enrollment_cap` proof computed for a different
-   `batch_digest`, then replay a consumed proof; assert every attempt fails (`403`/`409`) with zero
-   rows written (fails if `enrollment_cap` or `batch_digest` verification is reverted). The same
-   tests run for an admin session (§1.3a), plus KyIdentity K1b's tests proving eligible
-   `kycalendar.admin` provisioning and `delivered == true` while excluding staff, export-only
-   sessions, non-Calendar admins, bearer tokens and every `client_id != 'kycalendar'`.
+   enrollment batch, assert `403` (no `enrollment_cap` minted, zero rows written); the test fails
+   with the `delivered` check reverted.
+   **Handoff-capability binding & no step-up bypass (§1.3 step 4):**
+   `TestHostedEnrollmentFreshStepUpStillRequiresEnrollmentCap` proves that a fresh step-up session
+   (member or admin) with valid cookies, CSRF token, and `delivered == true` on an empty account,
+   but without a valid `enrollment_cap` proof, receives `403` and writes zero rows; companion tests
+   attempt enrollment with a forged proof, a valid `enrollment_cap` proof computed for a different
+   `batch_digest`, and a replayed proof, asserting every attempt fails (`403`/`409`) with zero rows
+   written (fails if `enrollment_cap`, `batch_digest`, or no-step-up-bypass verification is
+   reverted). The same tests run for an admin session (§1.3a), plus KyIdentity K1b's tests proving
+   eligible `kycalendar.admin` provisioning and `delivered == true` while excluding staff,
+   export-only sessions, non-Calendar admins, bearer tokens and every `client_id != 'kycalendar'`.
 8. **Single-tenant golden parity:** self-hosted setup, unlock and every existing test unchanged; the
    `keyring` kind is refused outside multi mode.
 9. **Flow-start hardening:** GET start with `keyring_pk` rejected; the SPA aborts on a foreign
@@ -927,9 +950,9 @@ decisions Q1–Q10 are recorded in §6 (11 Dec); no build starts before council 
 | **K1** | `KyIdentity-server` | Register `kycalendar` as a keyring app client for hosted orgs: the client row and redirect URI, `ClientAccessAllowed`, the `keyring_handoff` claim for it (`admin_handlers.go:571` and `device_handlers.go:470` already list `kycalendar`, so confirm what remains), tests per keyring spec §7 item 3. Amend keyring spec §3.2 and §6.2 (KyIdentity repo): Calendar is no longer "no launch work". | 1 to 2 | keyring spec Wave 1 (rows 1 to 3) merged (check) |
 | **K1b** | `KyIdentity-server` | **Narrowly scoped Calendar-admin keyring path (§1.3a, CW3, Q8 = yes):** replace the bare `role = 'user'` gates in `internal/store/keyring.go:135-139,309-370` (`keyringPrincipalSQL`, `KeyringAppKey`, `PutKeyringAppKey`), `internal/store/keyring_delivery.go` (`KeyringDeliveryEvidence`, `KeyringHandoffClaim`, `ProvisionKeyringAppKey`), `internal/api/keyring.go:57`, `internal/api/keyring_handoff.go:43` (`loadKeyringHandoff`), and `internal/api/oauth_handlers.go:240-250` so a `role = 'admin'` account in an active `o.kind IN ('default','customer')` org (never `staff`) with `NOT s.export_only` and the exact `kycalendar.admin` app role + `effective_app_access` can initialize a keyring, provision the `kycalendar` v1 app key, and complete `/keyring-handoff` with real `delivered` evidence — **strictly for `client_id = 'kycalendar'` only**. Keep `GET /api/keyring/app` (`KeyringAppKeyForToken`) restricted to `role = 'user'`. Gate `web/src/components/Settings.tsx:20,26` on a server-computed `keyringEligible` session flag. Update `docs/KEYRING.md:155,234` and keyring spec §1.2/§3.2/§6.2. Ship all 8 K1b tests with revert proof (§1.3a). (May land in the same PR as K1, branched from `master`, no deep stack.) | 1.5 to 2.5 | keyring spec Wave 1 merged (independent of W1/W2 code; required for admin staging and W6) |
 | **K2** | `KyCalendar` (this repo) | **Spec fix:** E2EE spec gains the `keyring/1` slot (Summary and EE2 slot list, "Key flows", P2) and Q1 = W (§2.4, keyring-held web signer with capability matrix and forbidden web completions; first-verified-client reset deferred to the verified-client spec, §2.5). Docs-only. | 0.5 | this spec approved |
-| **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback (`handoff_expected = true` for members and `kycalendar.admin`, `false` for staff and `export_only`); `keyring-binding` route returning X-Wing-sealed `enrollment_cap_sealed` (to `binding.keyring_pk`) when `delivered == true` and account has no key; `initial_key_setup` allowance verifying `(enrollment_proof, enrollment_commit_sig)` over canonical `batch_digest` and consuming the allowance atomically with `POST /api/e2ee/v1/accounts/me/enroll` (§1.3 steps 2, 4, 5); **server-pinned hosted bootstrap topology** (exactly one `web-keyring` device, one `keyring` slot, no `device` slot, first bundle bound to that exact device record; pre-enrollment per-chain writes refused `403`, §1.3, §2.4); `keyring` refused outside multi; **multi-tenant slot-kind allowlist `keyring` and `device` only, with negative tests (§1.2)**; the slot's independent public key and signed `account-wrap` (§1.1); **server-side `clientKind` capability matrix in `e2ee_auth.go`/`e2ee_chains.go` and verifier checks in `internal/contentkey/v2chains.go`/`v2authz.go` (`web-keyring` rejected on `bundle`/`device`/`slot`, `PUT/DELETE /accounts/me/slots/{slotId}`, `PUT /accounts/me/previous-keys/{version}` with immutable/idempotent-only `account_previous_keys` rows, piggybacked `account_key`/`slot_upserts`/`previous_key`, org-root `policy`/`add-admin`/`remove-admin`/`re-root`, and `/accounts/me/reset`; hosted proof-less calls on `/accounts/me/reset` and `PUT/DELETE /accounts/me/slots/{slotId}` also refused `403`, §2.4)**; signing-only admin enrollment batch (§1.3a); back-channel logout revokes the server session and later calls return `401 session_revoked` (**no client wipe here**, that is W3). Go and server tests (including `TestWebKeyringCannotPutPreviousKey`, hosted bootstrap pinning, handoff-capability `batch_digest` binding, and the forbidden-action + reset-refusal API test with revert proof). *(First-verified-client reset, `verified_client_reset` grant and fresh-key restore are deferred to §2.5.)* | 4 to 5 | K1/K1b for staging only; code can start after council |
+| **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback (`handoff_expected = true` for members and `kycalendar.admin`, `false` for staff and `export_only`); `keyring-binding` route returning X-Wing-sealed `enrollment_cap_sealed` (to `binding.keyring_pk`) when `delivered == true` and account has no key; `initial_key_setup` allowance unconditionally required on every hosted `POST /api/e2ee/v1/accounts/me/enroll` (no recency/step-up bypass), verifying `(enrollment_proof, enrollment_commit_sig)` over canonical `batch_digest` and consuming the allowance atomically with `/enroll` (§1.3 steps 2, 4, 5); **server-pinned hosted bootstrap topology** (exactly one `web-keyring` device, one `keyring` slot, no `device` slot, first bundle bound to that exact device record; pre-enrollment per-chain writes refused `403`, §1.3, §2.4); `keyring` refused outside multi; **multi-tenant slot-kind allowlist `keyring` and `device` only, with negative tests (§1.2)**; the slot's independent public key and signed `account-wrap` (§1.1); **server-side `clientKind` capability matrix in `e2ee_auth.go`/`e2ee_chains.go` and verifier checks in `internal/contentkey/v2chains.go`/`v2authz.go` (`web-keyring` rejected on `bundle`/`device`/`slot`, `PUT/DELETE /accounts/me/slots/{slotId}`, `PUT /accounts/me/previous-keys/{version}` with immutable/idempotent-only `account_previous_keys` rows, piggybacked `account_key`/`slot_upserts`/`previous_key`, org-root `policy`/`add-admin`/`remove-admin`/`re-root`, and `/accounts/me/reset`; hosted proof-less calls on `/accounts/me/reset` and `PUT/DELETE /accounts/me/slots/{slotId}` also refused `403`, §2.4)**; signing-only admin enrollment batch (§1.3a); back-channel logout revokes the server session and later calls return `401 session_revoked` (**no client wipe here**, that is W3). Go and server tests (including `TestWebKeyringCannotPutPreviousKey`, `TestHostedEnrollmentFreshStepUpStillRequiresEnrollmentCap`, hosted bootstrap pinning, ambiguous-commit atomicity, handoff-capability `batch_digest` binding, and the forbidden-action + reset-refusal API test with revert proof). *(First-verified-client reset, `verified_client_reset` grant and fresh-key restore are deferred to §2.5.)* | 4 to 5 | K1/K1b for staging only; code can start after council |
 | **W2** | `KyCalendar` web | `cmd/calendarwasm`; loader and hash pin; Vite `ky-sri`, `inlineDynamicImports`; hosted build drops service-worker registration and `sw.js` (`404 no-store`), cleans old workers/caches, **forces a top-level navigation and refuses unlock/Wasm load until `navigator.serviceWorker.controller === null`**, with the real-browser upgrade test (§3.2); `Integrity-Policy` and CSP `'wasm-unsafe-eval'` in `web/embed.go` and the API headers; notice in `LegalFooter`; the committed `dist` rebuild; Chromium checks. **Independent of W1.** | 3.5 to 4.5 | none |
-| **W3** | `KyCalendar` web | Keyring helper wiring (`@busnes/ky-ui/keyring`, vendored as `web/src/ky-ui` is, using `sealEnvelope`/`openEnvelope` with `app: "kycalendar"`, `purpose: "slot-seed"` -> `kycalendar/keyring-wrap/v1`, §1.1), unwrapping `enrollment_cap_sealed` in Wasm before `consumeHandoff` and attaching `(enrollment_proof, enrollment_commit_sig)` over canonical `batch_digest` to `/accounts/me/enroll` (zeroing `enrollment_cap` in `finally`, §1.3), `controller === null` unlock gate (§3.2), enrollment, unlock, locked screens, sealed event and task read and write, personal calendars, safety numbers, pin store, the key-change block; **cross-tab revocation epoch (`localStorage`, secret-free) + `BroadcastChannel` wipe, pre-operation/wake epoch guard, session check, `401 session_revoked` wipe + cross-tab broadcast, E2EE operation block, and multi-tab real-browser test (§1.4)**; the signing-only admin enrollment UI (§1.3a). | 7.5 to 9.5 | W1, W2 |
+| **W3** | `KyCalendar` web | Keyring helper wiring (`@busnes/ky-ui/keyring`, vendored as `web/src/ky-ui` is, using `sealEnvelope`/`openEnvelope` with `app: "kycalendar"`, `purpose: "slot-seed"` -> `kycalendar/keyring-wrap/v1`, §1.1), unwrapping `enrollment_cap_sealed` in Wasm before `consumeHandoff`, attaching `(enrollment_proof, enrollment_commit_sig)` over canonical `batch_digest` to `/accounts/me/enroll` (zeroing `enrollment_cap` in `finally`), and reconciling ambiguous commit outcomes by fetching and unlocking any committed `keyring` slot with the cached KEK before retrying enrollment (§1.3), `controller === null` unlock gate (§3.2), enrollment, unlock, locked screens, sealed event and task read and write, personal calendars, safety numbers, pin store, the key-change block; **cross-tab revocation epoch (`localStorage`, secret-free) + `BroadcastChannel` wipe, pre-operation/wake epoch guard, session check, `401 session_revoked` wipe + cross-tab broadcast, E2EE operation block, and multi-tab real-browser test (§1.4)**; the signing-only admin enrollment UI (§1.3a). | 7.5 to 9.5 | W1, W2 |
 | **W4** | `KyCalendar` web | Sharing and membership UI, receive shares, pending shares, `admin-signed` approvals (Q8 = yes), scheduling and invitations (P5, P6), the `web-keyring` device, and refusal of web completions (§2.4). *(First-verified-client reset, default revocation and fresh-key restore are deferred to the verified-client spec, §2.5.)* | 6.5 to 8.5 | W3 |
 | **W5** | `KyCalendar` web | Booking page sealing in the visitor's browser, manage link, claims wording (Q6 = yes). | 2 to 3 | W2 (not W3) |
 | **W6** | `KyCalendar` + `suite-e2e` | Real-browser e2e against the real server and a staging-like KyIdentity (the §4 list, including the multi-tab sign-out / `401` wipe test, the legacy `sw.js` upgrade test, and the Calendar-admin signing-only flow against K1b), Calendar leg in `suite-e2e`, the staging runbook. | 3 | K1b, W3 to W5 |
