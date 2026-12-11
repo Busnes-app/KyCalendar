@@ -13,9 +13,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -23,9 +25,6 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
-
-// maxFile bounds one archive file read, so a hostile archive can't exhaust memory.
-const maxFile = 1 << 30
 
 // ErrNoMember is a recovery code that opens no member of the archive.
 var ErrNoMember = errors.New("openexport: this recovery code opens no member of the archive")
@@ -58,19 +57,27 @@ type manifest struct {
 	} `json:"calendars"`
 }
 
-func readJSON(dir, file string, v any) error {
+func readJSON(root *os.Root, file string, v any) error {
 	if !filepath.IsLocal(file) {
 		return fmt.Errorf("openexport: %q is outside the archive", file)
 	}
-	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(file)))
+	f, err := root.Open(filepath.FromSlash(file))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || fi.Size() > maxFile {
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > sealedexport.MaxFileBytes {
 		return fmt.Errorf("openexport: %s is unreadable or too large", file)
 	}
-	return json.NewDecoder(f).Decode(v)
+	lr := &io.LimitedReader{R: f, N: sealedexport.MaxFileBytes + 1}
+	if err := json.NewDecoder(lr).Decode(v); err != nil {
+		return err
+	}
+	if lr.N == 0 {
+		return fmt.Errorf("openexport: %s is unreadable or too large", file)
+	}
+	return nil
 }
 
 func records(raw [][]byte) []ck.Record {
@@ -87,22 +94,27 @@ func records(raw [][]byte) []ck.Record {
 // returns one Result per member the code opens, which is one in practice, and ErrNoMember when it
 // opens none.
 func Open(dir string, secret []byte) ([]Result, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	var man manifest
-	if err := readJSON(dir, sealedexport.ManifestFile, &man); err != nil {
+	if err := readJSON(root, sealedexport.ManifestFile, &man); err != nil {
 		return nil, err
 	}
 	if man.Format != sealedexport.Format {
 		return nil, fmt.Errorf("openexport: unknown archive format %q", man.Format)
 	}
 	var d sealedexport.Directory
-	if err := readJSON(dir, sealedexport.DirectoryFile, &d); err != nil {
+	if err := readJSON(root, sealedexport.DirectoryFile, &d); err != nil {
 		return nil, err
 	}
 	a := newArchive(d)
 	var out []Result
 	for _, id := range man.Members {
 		var m sealedexport.Member
-		if err := readJSON(dir, sealedexport.MemberFile(id), &m); err != nil {
+		if err := readJSON(root, sealedexport.MemberFile(id), &m); err != nil {
 			return nil, err
 		}
 		if m.UserID != id {
@@ -119,10 +131,13 @@ func Open(dir string, secret []byte) ([]Result, error) {
 				continue
 			}
 			var cal sealedexport.Calendar
-			if err := readJSON(dir, c.File, &cal); err != nil {
+			if err := readJSON(root, c.File, &cal); err != nil {
 				return nil, err
 			}
-			oc, why := a.openCalendar(&m, keys, groups, &cal)
+			oc, why, err := a.openCalendar(root, &m, keys, groups, &cal)
+			if err != nil {
+				return nil, err
+			}
 			if oc == nil {
 				r.Unopened = append(r.Unopened, fmt.Sprintf("%s: %s", cal.ID, why))
 				continue
@@ -240,7 +255,7 @@ func (a *archive) groupKeys(m *sealedexport.Member, acctKeys map[uint64]*ck.KeyP
 }
 
 // openCalendar opens cal with m's keys. It returns nil and a reason when no key version opens.
-func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.KeyPair, groups map[string]map[uint64]*ck.KeyPair, cal *sealedexport.Calendar) (*Calendar, string) {
+func (a *archive) openCalendar(root *os.Root, m *sealedexport.Member, acctKeys map[uint64]*ck.KeyPair, groups map[string]map[uint64]*ck.KeyPair, cal *sealedexport.Calendar) (*Calendar, string, error) {
 	owner := ""
 	if cal.OwnerKind == "user" {
 		owner = cal.OwnerID
@@ -248,7 +263,7 @@ func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.K
 	grants := ck.VerifyGrants(a.org, ck.Grants{Calendar: cal.ID, Owner: owner, Dir: a.dir, Root: a.root, Rosters: a.rosters}, records(cal.Grant))
 	kc := ck.VerifyKeyChain(a.org, ck.KeyChainIn{Scope: "calendar", ID: cal.ID, Owner: owner, Dir: a.dir, Authority: grants, Rosters: a.rosters}, records(cal.Key))
 	if len(kc.Heads) == 0 {
-		return nil, "its key chain does not verify"
+		return nil, "its key chain does not verify", nil
 	}
 	keys := map[uint64]*ck.CalendarKey{}
 	for _, w := range m.CalendarWraps {
@@ -266,7 +281,7 @@ func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.K
 		}
 	}
 	if len(keys) == 0 {
-		return nil, "this member holds no key that opens it"
+		return nil, "this member holds no key that opens it", nil
 	}
 	out := &Calendar{ID: cal.ID}
 	var err error
@@ -282,16 +297,38 @@ func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.K
 	for _, w := range cal.Workers {
 		workers[w.ID] = w.Wrapped
 	}
-	sort.Slice(cal.Objects, func(i, j int) bool { return cal.Objects[i].Name < cal.Objects[j].Name })
 	var bodies []*store.CalendarObject
-	for _, o := range cal.Objects {
-		body, err := a.openObject(cal.ID, kc, keys, workers, &o)
-		if err != nil {
-			out.Problems = append(out.Problems, fmt.Sprintf("%s: %v", o.Name, err))
-			continue
+	var objProblems []string
+	process := func(objs []sealedexport.Object) {
+		for _, o := range objs {
+			body, err := a.openObject(cal.ID, kc, keys, workers, &o)
+			if err != nil {
+				objProblems = append(objProblems, fmt.Sprintf("%s: %v", o.Name, err))
+				continue
+			}
+			bodies = append(bodies, &store.CalendarObject{Name: o.Name, Data: body})
 		}
-		bodies = append(bodies, &store.CalendarObject{Name: o.Name, Data: body})
 	}
+	process(cal.Objects)
+	seenParts := map[string]bool{}
+	for _, pf := range cal.ObjectFiles {
+		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(pf)))
+		if !filepath.IsLocal(pf) || !strings.HasPrefix(clean, sealedexport.CalendarsDir+"/") {
+			return nil, "", fmt.Errorf("openexport: object chunk %q is outside %s", pf, sealedexport.CalendarsDir)
+		}
+		if seenParts[clean] {
+			return nil, "", fmt.Errorf("openexport: duplicate object chunk %q", pf)
+		}
+		seenParts[clean] = true
+		var chunk sealedexport.ObjectChunk
+		if err := readJSON(root, pf, &chunk); err != nil {
+			return nil, "", err
+		}
+		process(chunk.Objects)
+	}
+	sort.Slice(bodies, func(i, j int) bool { return bodies[i].Name < bodies[j].Name })
+	sort.Strings(objProblems)
+	out.Problems = append(out.Problems, objProblems...)
 	ics, items, unmerged, err := calexport.MergeICS(bodies)
 	if err != nil {
 		out.Problems = append(out.Problems, "merge: "+err.Error())
@@ -300,7 +337,7 @@ func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.K
 		out.Problems = append(out.Problems, u.Name+": could not be merged into the calendar file")
 	}
 	out.ICS, out.Items = ics, items
-	return out, ""
+	return out, "", nil
 }
 
 var (

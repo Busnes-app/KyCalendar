@@ -722,3 +722,255 @@ func (m mapPinChains) Verified(chainID []byte, rec contentkey.Record) bool {
 func (m mapPinChains) IsAncestor(chainID []byte, ancestor, descendant [32]byte) bool {
 	return false
 }
+
+// A mixed self-hosted calendar holding both legacy plaintext objects and sealed objects exports
+// the plaintext objects to a separate plaintext .ics file while keeping only sealed and valid v2
+// skeleton-only objects in the sealed archive so kycalendar-open-export opens it cleanly.
+func TestExportOrgMixedSealedAndPlaintextCalendar(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+
+	// Add a valid v2 skeleton-only object and a legacy plaintext object (SUMMARY/DESCRIPTION, no
+	// Sealed bytes) to alice's sealed calendar.
+	validSkel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:skel-only\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261213T090000Z\r\nDTEND:20261213T100000Z\r\nSTATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
+		CalendarID: alice.cal, Name: "skel-only", UID: "skel-only", Component: "VEVENT", Data: []byte(validSkel),
+	}, "", true, store.OwnerLimits{}); err != nil {
+		t.Fatalf("put skeleton-only: %v", err)
+	}
+	legacyPlain := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:legacy-plain\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T120000Z\r\nDTEND:20261214T130000Z\r\nSUMMARY:Legacy plaintext lunch\r\nDESCRIPTION:Plaintext notes\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
+		CalendarID: alice.cal, Name: "legacy-plain", UID: "legacy-plain", Component: "VEVENT", Data: []byte(legacyPlain),
+	}, "", true, store.OwnerLimits{}); err != nil {
+		t.Fatalf("put legacy plaintext: %v", err)
+	}
+
+	// Also create a second mixed calendar without SealedMetadata (exercising the hasSealedObject
+	// branch) holding one legacy plaintext object and one sealed object.
+	cal2 := "cal_mixed_nometa"
+	bc := contentkey.VerifyBundles(string(org), alice.user.ID, []contentkey.Record{alice.bundleRec})
+	dc := contentkey.VerifyDeviceChain(string(org), alice.user.ID, bc.Identities, []contentkey.Record{alice.deviceRec})
+	dir := contentkey.Directory{alice.user.ID: {Bundles: bc, Devices: dc}}
+	cal2Plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{
+		Dev: alice.dev, CalendarID: cal2, Owner: alice.user.ID, Dir: dir,
+	})
+	if err != nil {
+		t.Fatalf("PlanCalendarCreate: %v", err)
+	}
+	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{
+		ID: cal2, OrgID: org, OwnerKind: "user", OwnerID: alice.user.ID, Slug: "mixed", Name: "Mixed Calendar", Components: []string{"VEVENT"},
+	}, 0); err != nil {
+		t.Fatalf("CreateCalendar cal2: %v", err)
+	}
+	if err := st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind:   "calendar",
+		ScopeID:     cal2,
+		Record:      cal2Plan.Record.Encode(),
+		CalendarKey: &store.E2EEKeyVersion{ScopeID: cal2, Version: 1, PublicKey: cal2Plan.CalendarKey.PublicKey()},
+		CalendarWraps: []store.E2EECalendarWrap{{
+			CalendarID: cal2, Version: 1, UserID: alice.user.ID, WrappedSeed: cal2Plan.Wraps[0].Ciphertext,
+			WrapperID: alice.user.ID, WrapperDevice: alice.dev.DeviceID, WrapRecord: cal2Plan.Wraps[0].Record.Encode(),
+		}},
+	}); err != nil {
+		t.Fatalf("AppendChainRecord cal2: %v", err)
+	}
+	plain2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:pre-e2ee\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:Pre-E2EE standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
+		CalendarID: cal2, Name: "pre-e2ee", UID: "pre-e2ee", Component: "VEVENT", Data: []byte(plain2),
+	}, "", true, store.OwnerLimits{}); err != nil {
+		t.Fatalf("put plain2: %v", err)
+	}
+	raw2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:post-e2ee\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261216T090000Z\r\nDTEND:20261216T100000Z\r\nSUMMARY:Post-E2EE secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk2, base2, err := skeleton.SplitV2([]byte(raw2), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb2, err := skeleton.EncodeBase(base2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part2, err := cal2Plan.CalendarKey.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, "post-e2ee", pb2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed2, err := contentkey.EncodePartsV2([]contentkey.PartV2{part2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+		CalendarID: cal2, Name: "post-e2ee", UID: "post-e2ee", Component: "VEVENT", Data: sk2, Sealed: sealed2,
+	}, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("put sealed2: %v", err)
+	}
+
+	out := filepath.Join(t.TempDir(), "export")
+	man, err := exportOrg(ctx, st, org, out, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("export-org: %v", err)
+	}
+	byID := map[string]exportCalendar{}
+	for _, c := range man.Calendars {
+		byID[c.ID] = c
+	}
+	for _, tc := range []struct {
+		id           string
+		wantSealed   int
+		wantPlain    int
+		plainSummary string
+	}{
+		{alice.cal, 2, 1, "SUMMARY:Legacy plaintext lunch"},
+		{cal2, 1, 1, "SUMMARY:Pre-E2EE standup"},
+	} {
+		ec := byID[tc.id]
+		if !ec.Sealed || ec.Items != tc.wantSealed || ec.PlaintextItems != tc.wantPlain || ec.PlaintextFile == "" {
+			t.Fatalf("%s manifest entry = %+v", tc.id, ec)
+		}
+		pb, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(ec.PlaintextFile)))
+		if err != nil {
+			t.Fatalf("read plaintext file for %s: %v", tc.id, err)
+		}
+		if fi, err := os.Stat(filepath.Join(out, filepath.FromSlash(ec.PlaintextFile))); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s plaintext file mode: %v %v", tc.id, fi, err)
+		}
+		if !strings.Contains(string(pb), tc.plainSummary) || strings.Contains(string(pb), "Secret alice dentist") || strings.Contains(string(pb), "Post-E2EE secret") {
+			t.Fatalf("%s plaintext file unexpected content:\n%s", tc.id, pb)
+		}
+	}
+
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res) != 1 || len(res[0].Calendars) != 2 {
+		t.Fatalf("open mixed archive: %+v %v", res, err)
+	}
+	opened := map[string]openexport.Calendar{}
+	for _, c := range res[0].Calendars {
+		opened[c.ID] = c
+	}
+	c1 := opened[alice.cal]
+	if len(c1.Problems) != 0 || c1.Items != 2 || !strings.Contains(string(c1.ICS), "SUMMARY:Secret alice dentist") || !strings.Contains(string(c1.ICS), "UID:skel-only") {
+		t.Fatalf("opened cal_alice: %+v\n%s", c1.Problems, c1.ICS)
+	}
+	if strings.Contains(string(c1.ICS), "Legacy plaintext lunch") {
+		t.Fatalf("legacy plaintext leaked into sealed output:\n%s", c1.ICS)
+	}
+	c2 := opened[cal2]
+	if len(c2.Problems) != 0 || c2.Items != 1 || !strings.Contains(string(c2.ICS), "SUMMARY:Post-E2EE secret") {
+		t.Fatalf("opened cal2: %+v\n%s", c2.Problems, c2.ICS)
+	}
+}
+
+// Large sealed calendars split their objects across bounded chunk files so every archive file
+// stays within sealedexport.MaxFileBytes and kycalendar-open-export opens all chunks cleanly while
+// rejecting traversal, symlink and duplicate chunk references.
+func TestExportOrgSealedCalendarChunkedRoundTrip(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+
+	for i := 1; i <= 4; i++ {
+		uid := "ev-chunk-" + strconv.Itoa(i)
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:2026122" + strconv.Itoa(i) + "T090000Z\r\nDTEND:2026122" + strconv.Itoa(i) +
+			"T100000Z\r\nSUMMARY:Chunked secret " + strconv.Itoa(i) + "\r\nDESCRIPTION:" + strings.Repeat("x", 400) +
+			"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pb, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := alice.key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, pb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+			CalendarID: alice.cal, Name: uid, UID: uid, Component: "VEVENT", Data: sk, Sealed: sealed,
+		}, "", true, nil, store.OwnerLimits{}); err != nil {
+			t.Fatalf("put %s: %v", uid, err)
+		}
+	}
+
+	origChunk := maxSealedChunkBytes
+	maxSealedChunkBytes = 2500
+	t.Cleanup(func() { maxSealedChunkBytes = origChunk })
+
+	out := exportSealed(t, st)
+	calPath := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	rawCal, err := os.ReadFile(calPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cal sealedexport.Calendar
+	if err := json.Unmarshal(rawCal, &cal); err != nil {
+		t.Fatal(err)
+	}
+	if len(cal.Objects) != 0 || len(cal.ObjectFiles) < 2 {
+		t.Fatalf("expected chunked calendar objects: inline=%d files=%v", len(cal.Objects), cal.ObjectFiles)
+	}
+	for _, pf := range cal.ObjectFiles {
+		fi, err := os.Stat(filepath.Join(out, filepath.FromSlash(pf)))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("chunk %s stat: %v %v", pf, fi, err)
+		}
+	}
+
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
+		t.Fatalf("open chunked archive: %+v %v", res, err)
+	}
+	got := res[0].Calendars[0]
+	if len(got.Problems) != 0 || got.Items != 5 {
+		t.Fatalf("chunked calendar items=%d problems=%v", got.Items, got.Problems)
+	}
+	ics := string(got.ICS)
+	if !strings.Contains(ics, "SUMMARY:Secret alice dentist") {
+		t.Fatalf("missing initial event:\n%s", ics)
+	}
+	for i := 1; i <= 4; i++ {
+		want := "SUMMARY:Chunked secret " + strconv.Itoa(i)
+		if !strings.Contains(ics, want) {
+			t.Fatalf("missing %q in opened ICS:\n%s", want, ics)
+		}
+	}
+
+	// Hostile archive checks: duplicate chunk reference, path outside sealed/calendars, and
+	// symlink escaping archive root must all be rejected.
+	writeCal := func(files []string) {
+		t.Helper()
+		mut := cal
+		mut.ObjectFiles = files
+		b, err := json.Marshal(mut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(calPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCal([]string{cal.ObjectFiles[0], cal.ObjectFiles[0]})
+	if _, err := openexport.Open(out, alice.secret); err == nil {
+		t.Fatal("duplicate object chunk was accepted")
+	}
+	writeCal([]string{"../directory.json"})
+	if _, err := openexport.Open(out, alice.secret); err == nil {
+		t.Fatal("object chunk outside sealed/calendars was accepted")
+	}
+	outside := filepath.Join(t.TempDir(), "escape.json")
+	if err := os.WriteFile(outside, []byte(`{"objects":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(out, sealedexport.CalendarsDir, "sym.json")
+	if err := os.Symlink(outside, sym); err != nil {
+		t.Fatal(err)
+	}
+	writeCal([]string{sealedexport.CalendarsDir + "/sym.json"})
+	if _, err := openexport.Open(out, alice.secret); err == nil {
+		t.Fatal("symlink object chunk escaping archive root was accepted")
+	}
+}

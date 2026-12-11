@@ -13,6 +13,10 @@ import (
 // Format is manifest.json's format field.
 const Format = "kycalendar-sealed-export/1"
 
+// MaxFileBytes is the largest single JSON file in a sealed archive that both exporter and opener
+// allow. Large calendars are split across bounded object chunk files so no file exceeds it.
+const MaxFileBytes = 1 << 30
+
 // Notice is written into every manifest that lists a sealed calendar, so the archive says what it
 // is instead of looking complete.
 const Notice = "Sealed calendars in this archive are ciphertext. The server cannot read them and " +
@@ -106,7 +110,13 @@ type Calendar struct {
 	Key            [][]byte  `json:"key"`
 	Workers        []Worker  `json:"workers,omitempty"`
 	Objects        []Object  `json:"objects"`
+	ObjectFiles    []string  `json:"object_files,omitempty"`
 	ExportedAt     time.Time `json:"exported_at"`
+}
+
+// ObjectChunk is one bounded object chunk file named in Calendar.ObjectFiles.
+type ObjectChunk struct {
+	Objects []Object `json:"objects"`
 }
 
 // Worker is a worker key wrapped to a calendar key version, named by sealed parts.

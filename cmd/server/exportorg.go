@@ -95,6 +95,10 @@ type exportCalendar struct {
 	Items      int      `json:"items"`
 	// Sealed: File is a sealedexport.Calendar, ciphertext this export did not open.
 	Sealed bool `json:"sealed,omitempty"`
+	// PlaintextFile holds pre-E2EE plaintext objects from a mixed calendar that cannot enter the
+	// sealed archive as v2 skeletons (exported as-is by the server, separate from File).
+	PlaintextFile  string `json:"plaintext_file,omitempty"`
+	PlaintextItems int    `json:"plaintext_items,omitempty"`
 	// Unmerged are stored objects that could not go into File (they do not parse, or go-ical cannot
 	// write them back), each copied byte for byte into its own file.
 	Unmerged []unmergedCopy `json:"unmerged,omitempty"`
@@ -177,14 +181,22 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 				e.Username, e.Email = u.Username, u.Email
 				folder = filepath.Join("members", unsafeName.ReplaceAllString(u.ID, "_"))
 			}
-			e.File = unique(filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics")))
+			plainPath := filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics"))
 			if len(c.SealedMetadata) > 0 {
 				e.Sealed = true
 				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
-				if e.Items, err = writeSealedCalendar(ctx, snap, org, c, nil, tmp, e.File, now); err != nil {
+				sealedItems, plainObjs, err := writeSealedCalendar(ctx, snap, org, c, nil, tmp, e.File, unique, now)
+				if err != nil {
 					return fmt.Errorf("calendar %s: %w", c.ID, err)
 				}
-				m.Items += e.Items
+				e.Items = sealedItems
+				if len(plainObjs) > 0 {
+					e.PlaintextFile = unique(plainPath)
+					if err := writePlaintextCalendar(tmp, e.PlaintextFile, plainObjs, unique, &e.PlaintextItems, &e.Unmerged); err != nil {
+						return fmt.Errorf("calendar %s: %w", c.ID, err)
+					}
+				}
+				m.Items += e.Items + e.PlaintextItems
 				m.Calendars = append(m.Calendars, e)
 				continue
 			}
@@ -195,27 +207,24 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 			if hasSealedObject(objs) {
 				e.Sealed = true
 				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
-				if e.Items, err = writeSealedCalendar(ctx, snap, org, c, objs, tmp, e.File, now); err != nil {
+				sealedItems, plainObjs, err := writeSealedCalendar(ctx, snap, org, c, objs, tmp, e.File, unique, now)
+				if err != nil {
 					return fmt.Errorf("calendar %s: %w", c.ID, err)
 				}
-				m.Items += e.Items
+				e.Items = sealedItems
+				if len(plainObjs) > 0 {
+					e.PlaintextFile = unique(plainPath)
+					if err := writePlaintextCalendar(tmp, e.PlaintextFile, plainObjs, unique, &e.PlaintextItems, &e.Unmerged); err != nil {
+						return fmt.Errorf("calendar %s: %w", c.ID, err)
+					}
+				}
+				m.Items += e.Items + e.PlaintextItems
 				m.Calendars = append(m.Calendars, e)
 				continue
 			}
-			body, items, unmerged, err := calexport.MergeICS(objs)
-			e.Items = items
-			if err != nil {
+			e.File = unique(plainPath)
+			if err := writePlaintextCalendar(tmp, e.File, objs, unique, &e.Items, &e.Unmerged); err != nil {
 				return fmt.Errorf("calendar %s: %w", c.ID, err)
-			}
-			if err := writeExport(filepath.Join(tmp, filepath.FromSlash(e.File)), body); err != nil {
-				return err
-			}
-			for _, o := range unmerged {
-				f := unique(strings.TrimSuffix(e.File, ".ics") + ".unmerged/" + unsafeName.ReplaceAllString(o.Name, "_"))
-				if err := writeExport(filepath.Join(tmp, filepath.FromSlash(f)), o.Data); err != nil {
-					return err
-				}
-				e.Unmerged = append(e.Unmerged, unmergedCopy{File: f, Name: o.Name})
 			}
 			m.Items += e.Items
 			m.Calendars = append(m.Calendars, e)
@@ -235,7 +244,11 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 	if err != nil {
 		return nil, err
 	}
-	if err := writeExport(filepath.Join(tmp, "manifest.json"), append(manifest, '\n')); err != nil {
+	manifest = append(manifest, '\n')
+	if m.sealed() > 0 && len(manifest) > sealedexport.MaxFileBytes {
+		return nil, fmt.Errorf("manifest.json exceeds archive file size limit (%d > %d bytes)", len(manifest), sealedexport.MaxFileBytes)
+	}
+	if err := writeExport(filepath.Join(tmp, "manifest.json"), manifest); err != nil {
 		return nil, err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
@@ -243,6 +256,25 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 	}
 	done = true
 	return m, nil
+}
+
+func writePlaintextCalendar(tmp, file string, objs []*store.CalendarObject, unique func(string) string, itemsOut *int, unmergedOut *[]unmergedCopy) error {
+	body, items, unmerged, err := calexport.MergeICS(objs)
+	*itemsOut = items
+	if err != nil {
+		return err
+	}
+	if err := writeExport(filepath.Join(tmp, filepath.FromSlash(file)), body); err != nil {
+		return err
+	}
+	for _, o := range unmerged {
+		f := unique(strings.TrimSuffix(file, ".ics") + ".unmerged/" + unsafeName.ReplaceAllString(o.Name, "_"))
+		if err := writeExport(filepath.Join(tmp, filepath.FromSlash(f)), o.Data); err != nil {
+			return err
+		}
+		*unmergedOut = append(*unmergedOut, unmergedCopy{File: f, Name: o.Name})
+	}
+	return nil
 }
 
 // writeExport writes one export file; a test replaces it to fail a write.
