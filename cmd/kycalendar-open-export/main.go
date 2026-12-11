@@ -12,28 +12,45 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/openexport"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stderr); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "kycalendar-open-export:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdin *os.File, stderr io.Writer) error {
+func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("kycalendar-open-export", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	in := fs.String("in", "", "directory of the export-org archive (required)")
 	out := fs.String("out", "", "new directory to write the opened calendars into (required)")
 	code := fs.String("recovery-code", "", `recovery code; "-" reads it from standard input (required)`)
+	exportKeyPath := fs.String("export-key", "", "path to the authorized export signing public key (required)")
+	expectedOrg := fs.String("org", "", "expected org ID (optional; refuses archives for another org)")
+	notBeforeStr := fs.String("not-before", "", "minimum acceptable export timestamp in RFC3339 (optional)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *in == "" || *out == "" || *code != "-" || fs.NArg() > 0 {
-		return fmt.Errorf(`usage: kycalendar-open-export -in <dir> -out <dir> -recovery-code -   (the code is read from standard input)`)
+	if *in == "" || *out == "" || *code != "-" || *exportKeyPath == "" || fs.NArg() > 0 {
+		return fmt.Errorf(`usage: kycalendar-open-export -in <dir> -out <dir> -export-key <pubkey-file> -recovery-code - [-org <id>] [-not-before <RFC3339>]   (the recovery code is read from standard input)`)
+	}
+	pub, err := sealedexport.LoadPublicKey(*exportKeyPath)
+	if err != nil {
+		return err
+	}
+	var notBefore time.Time
+	if *notBeforeStr != "" {
+		notBefore, err = time.Parse(time.RFC3339, *notBeforeStr)
+		if err != nil {
+			return fmt.Errorf("invalid -not-before timestamp %q: %w", *notBeforeStr, err)
+		}
 	}
 	line, err := readRecoveryCode(stdin, stderr)
 	if err != nil {
@@ -43,19 +60,35 @@ func run(args []string, stdin *os.File, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res, err := openexport.Open(*in, secret)
+	arch, err := openexport.Open(*in, secret, openexport.Options{
+		ExportKey:     pub,
+		ExpectedOrgID: *expectedOrg,
+		NotBefore:     notBefore,
+	})
 	if err != nil {
 		return err
 	}
-	return write(*out, res)
+	fmt.Fprintf(stdout, "Archive verified: org %s, exported at %s (key %s)\n", arch.OrgID, arch.ExportedAt.UTC().Format(time.RFC3339), arch.SignerKeyID)
+	return write(*out, arch, stdout, stderr)
 }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
+func safeName(raw, fallback string) string {
+	s := unsafe.ReplaceAllString(raw, "_")
+	if s == "" || s == "." || s == ".." {
+		return fallback
+	}
+	return s
+}
+
 type report struct {
-	UserID    string           `json:"user_id"`
-	Calendars []reportCalendar `json:"calendars"`
-	Unopened  []string         `json:"unopened,omitempty"`
+	OrgID       string           `json:"org_id"`
+	ExportedAt  time.Time        `json:"exported_at"`
+	SignerKeyID string           `json:"signer_key_id"`
+	UserID      string           `json:"user_id"`
+	Calendars   []reportCalendar `json:"calendars"`
+	Unopened    []string         `json:"unopened,omitempty"`
 }
 
 type reportCalendar struct {
@@ -66,42 +99,93 @@ type reportCalendar struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
+// Test hooks for deterministic symlink-swap regression tests; nil in production.
+var (
+	afterOutRootOpen  func()
+	afterUserDirMkdir func(folder string)
+	afterUserRootOpen func(folder string)
+)
+
 // write puts each opened calendar in <out>/<user>/<calendar>.ics, 0600 in 0700 folders, beside a
-// report.json that lists what did not open: an export is never silently short. Every directory is
-// made with Mkdir and every file with O_EXCL, so nothing existing, a symlink included, is followed
-// or overwritten, and IDs that sanitize alike get distinct names (case-insensitively).
-func write(out string, res []openexport.Result) error {
-	if err := os.Mkdir(out, 0o700); err != nil {
+// report.json that lists org, export time, and what did not open: an export is never silently
+// short. Every directory is created and opened through pinned os.Root directory handles and every
+// file through userRoot.OpenFile with O_EXCL, so swapping a parent directory with a symlink cannot
+// redirect writes outside the directory we created.
+func write(out string, arch *openexport.Archive, stdout, stderr io.Writer) error {
+	cleanOut := filepath.Clean(out)
+	baseName := filepath.Base(cleanOut)
+	if out == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return fmt.Errorf("invalid output directory %q", out)
+	}
+	parentRoot, err := os.OpenRoot(filepath.Dir(cleanOut))
+	if err != nil {
+		return fmt.Errorf("open output parent directory: %w", err)
+	}
+	defer parentRoot.Close()
+	if err := parentRoot.Mkdir(baseName, 0o700); err != nil {
 		return fmt.Errorf("the output directory must be new: %w", err)
 	}
+	outRoot, err := parentRoot.OpenRoot(baseName)
+	if err != nil {
+		return fmt.Errorf("open output directory without following symlinks: %w", err)
+	}
+	defer outRoot.Close()
+	if afterOutRootOpen != nil {
+		afterOutRootOpen()
+	}
+
 	folders := names{}
-	for _, r := range res {
-		rep := report{UserID: r.UserID, Unopened: r.Unopened}
-		folder := filepath.Join(out, folders.unique(unsafe.ReplaceAllString(r.UserID, "_"), ""))
-		if err := os.Mkdir(folder, 0o700); err != nil {
+	for _, r := range arch.Members {
+		rep := report{
+			OrgID:       arch.OrgID,
+			ExportedAt:  arch.ExportedAt,
+			SignerKeyID: arch.SignerKeyID,
+			UserID:      r.UserID,
+			Unopened:    r.Unopened,
+		}
+		folderName := folders.unique(safeName(r.UserID, "user"), "")
+		if err := outRoot.Mkdir(folderName, 0o700); err != nil {
 			return err
 		}
-		files := names{"report.json": true}
-		for _, c := range r.Calendars {
-			file := files.unique(unsafe.ReplaceAllString(c.ID, "_"), ".ics")
-			if err := writeNew(filepath.Join(folder, file), c.ICS); err != nil {
-				return err
-			}
-			rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, File: file, Items: c.Items, Problems: c.Problems})
-			if len(c.Problems) > 0 {
-				fmt.Fprintf(os.Stderr, "! %s: %d objects did not open (see report.json)\n", c.ID, len(c.Problems))
-			}
+		if afterUserDirMkdir != nil {
+			afterUserDirMkdir(folderName)
 		}
-		b, err := json.MarshalIndent(rep, "", "  ")
+		userRoot, err := outRoot.OpenRoot(folderName)
 		if err != nil {
+			return fmt.Errorf("open member output directory %s without following symlinks: %w", folderName, err)
+		}
+		if err := writeMemberDir(userRoot, folderName, r, &rep, stderr); err != nil {
+			userRoot.Close()
 			return err
 		}
-		if err := writeNew(filepath.Join(folder, "report.json"), append(b, '\n')); err != nil {
+		if err := userRoot.Close(); err != nil {
 			return err
 		}
-		fmt.Printf("%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
+		fmt.Fprintf(stdout, "%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
 	}
 	return nil
+}
+
+func writeMemberDir(userRoot *os.Root, folderName string, r openexport.Result, rep *report, stderr io.Writer) error {
+	if afterUserRootOpen != nil {
+		afterUserRootOpen(folderName)
+	}
+	files := names{"report.json": true}
+	for _, c := range r.Calendars {
+		file := files.unique(safeName(c.ID, "calendar"), ".ics")
+		if err := writeNewInRoot(userRoot, file, c.ICS); err != nil {
+			return err
+		}
+		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, File: file, Items: c.Items, Problems: c.Problems})
+		if len(c.Problems) > 0 {
+			fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", c.ID, len(c.Problems))
+		}
+	}
+	b, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeNewInRoot(userRoot, "report.json", append(b, '\n'))
 }
 
 // names hands out names no earlier one equals, ignoring case.
@@ -116,8 +200,8 @@ func (n names) unique(stem, ext string) string {
 	return name
 }
 
-func writeNew(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+func writeNewInRoot(root *os.Root, name string, data []byte) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

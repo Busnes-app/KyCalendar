@@ -1,13 +1,19 @@
 package openexport
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
@@ -52,13 +58,79 @@ func makeSealedObject(t *testing.T, org string, key *ck.CalendarKey, name, uid, 
 	return sealedexport.Object{Name: name, UID: uid, Skeleton: sk, Sealed: sealed}
 }
 
-func buildTestArchive(t *testing.T, inline []sealedexport.Object, chunks [][]sealedexport.Object) (string, []byte) {
+type testArchiveFixture struct {
+	dir        string
+	org        string
+	userID     string
+	calID      string
+	calFile    string
+	exportedAt time.Time
+	secret     []byte
+	signer     *hybridsig.PrivateKey
+	pub        *hybridsig.PublicKey
+	calKey     *ck.CalendarKey
+}
+
+func signTestArchive(t *testing.T, dir string, signer *hybridsig.PrivateKey, org string, exportedAt time.Time, members []string, cals []sealedexport.CommittedCalendar, chains sealedexport.CommittedOrgChains) sealedexport.Commitment {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var files []sealedexport.CommittedFile
+	if err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		rel := filepath.ToSlash(p)
+		if rel == sealedexport.CommitmentFile {
+			return nil
+		}
+		sz, sum, err := sealedexport.HashFile(root, rel)
+		if err != nil {
+			return err
+		}
+		files = append(files, sealedexport.CommittedFile{Path: rel, Size: sz, SHA256: sum})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	sortedMembers := append([]string(nil), members...)
+	sort.Strings(sortedMembers)
+	sort.Slice(cals, func(i, j int) bool { return cals[i].ID < cals[j].ID })
+	c := sealedexport.Commitment{
+		Format:     sealedexport.Format,
+		OrgID:      org,
+		ExportedAt: exportedAt.UTC().Truncate(0),
+		Files:      files,
+		Members:    sortedMembers,
+		Calendars:  cals,
+		Chains:     chains,
+	}
+	if err := sealedexport.SignCommitment(&c, signer); err != nil {
+		t.Fatalf("SignCommitment: %v", err)
+	}
+	writeTestJSON(t, dir, sealedexport.CommitmentFile, c)
+	return c
+}
+
+func buildTestArchiveAt(t *testing.T, exportedAt time.Time, signer *hybridsig.PrivateKey, inline []sealedexport.Object, chunks [][]sealedexport.Object) testArchiveFixture {
 	t.Helper()
 	const (
 		org    = "default"
 		userID = "usr_alice"
 		calID  = "cal_alice"
 	)
+	if signer == nil {
+		var err error
+		signer, err = hybridsig.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	exportedAt = exportedAt.UTC().Truncate(0)
 	_, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
 		Org: org, Account: userID, Email: "alice@example.com",
 		DeviceID: "dev-alice", ClientKind: "bridge",
@@ -77,8 +149,11 @@ func buildTestArchive(t *testing.T, inline []sealedexport.Object, chunks [][]sea
 	dir := t.TempDir()
 	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
 	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
-		"format":  sealedexport.Format,
-		"members": []string{userID},
+		"org_id":      org,
+		"exported_at": exportedAt,
+		"format":      sealedexport.Format,
+		"notice":      sealedexport.Notice,
+		"members":     []string{userID},
 		"calendars": []map[string]any{{
 			"id":     calID,
 			"file":   calFile,
@@ -86,9 +161,11 @@ func buildTestArchive(t *testing.T, inline []sealedexport.Object, chunks [][]sea
 		}},
 	})
 	var slotChain [][]byte
+	var slotRecs []ck.Record
 	var slots []sealedexport.Slot
 	for _, s := range res.Slots {
 		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
 		slots = append(slots, sealedexport.Slot{
 			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
 			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
@@ -114,7 +191,6 @@ func buildTestArchive(t *testing.T, inline []sealedexport.Object, chunks [][]sea
 		}},
 	})
 
-	// Materialize objects signed under pc.Key.
 	obj1 := makeSealedObject(t, org, pc.Key, "obj-1", "uid-1", "First event")
 	obj2 := makeSealedObject(t, org, pc.Key, "obj-2", "uid-2", "Second event")
 	resolve := func(src []sealedexport.Object) []sealedexport.Object {
@@ -151,28 +227,102 @@ func buildTestArchive(t *testing.T, inline []sealedexport.Object, chunks [][]sea
 		SealedMetadata: meta,
 		Key:            [][]byte{pc.CreateRecord.Encode()},
 		Objects:        resolve(inline),
-		ExportedAt:     time.Now().UTC(),
+		ExportedAt:     exportedAt,
 	}
 	for i, ch := range chunks {
-		pf := sealedexport.CalendarsDir + "/cal_alice.parts/" + string(rune('a'+i)) + ".json"
+		pf := sealedexport.CalendarsDir + "/cal_alice.parts/" + strconv.Itoa(i+1) + ".json"
 		writeTestJSON(t, dir, pf, sealedexport.ObjectChunk{Objects: resolve(ch)})
 		cal.ObjectFiles = append(cal.ObjectFiles, pf)
 	}
 	writeTestJSON(t, dir, calFile, cal)
-	return dir, res.RecoverySecret
+
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{pc.CreateRecord})
+
+	signTestArchive(t, dir, signer, org, exportedAt, []string{userID}, []sealedexport.CommittedCalendar{{
+		ID:          calID,
+		File:        calFile,
+		ObjectFiles: cal.ObjectFiles,
+		KeyHeads:    sealedexport.FormatHeads(kc.Heads),
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	})
+
+	return testArchiveFixture{
+		dir: dir, org: org, userID: userID, calID: calID, calFile: calFile,
+		exportedAt: exportedAt, secret: res.RecoverySecret, signer: signer, pub: signer.Public(), calKey: pc.Key,
+	}
+}
+
+func resignFixtureCommitment(t *testing.T, dir string, signer *hybridsig.PrivateKey, mutate func(*sealedexport.Commitment)) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, sealedexport.CommitmentFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c sealedexport.Commitment
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var files []sealedexport.CommittedFile
+	if err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		rel := filepath.ToSlash(p)
+		if rel == sealedexport.CommitmentFile {
+			return nil
+		}
+		sz, sum, err := sealedexport.HashFile(root, rel)
+		if err != nil {
+			return err
+		}
+		files = append(files, sealedexport.CommittedFile{Path: rel, Size: sz, SHA256: sum})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	c.Files = files
+	if mutate != nil {
+		mutate(&c)
+	}
+	if err := sealedexport.SignCommitment(&c, signer); err != nil {
+		t.Fatalf("SignCommitment: %v", err)
+	}
+	writeTestJSON(t, dir, sealedexport.CommitmentFile, c)
 }
 
 func TestOpenRejectsDuplicateObjectsAcrossChunks(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+
 	t.Run("distinct chunks succeed", func(t *testing.T) {
-		dir, secret := buildTestArchive(t, nil, [][]sealedexport.Object{
+		fx := buildTestArchiveAt(t, now, nil, nil, [][]sealedexport.Object{
 			{{Name: "$OBJ1"}},
 			{{Name: "$OBJ2"}},
 		})
-		res, err := Open(dir, secret)
-		if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
-			t.Fatalf("open valid chunks: %+v %v", res, err)
+		arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+		if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+			t.Fatalf("open valid chunks: %+v %v", arch, err)
 		}
-		c := res[0].Calendars[0]
+		if arch.OrgID != fx.org || !arch.ExportedAt.Equal(fx.exportedAt) || arch.SignerKeyID != fx.pub.ID() {
+			t.Fatalf("archive metadata mismatch: %+v", arch)
+		}
+		c := arch.Members[0].Calendars[0]
 		if len(c.Problems) != 0 || c.Items != 2 {
 			t.Fatalf("unexpected result: items=%d problems=%v", c.Items, c.Problems)
 		}
@@ -183,59 +333,479 @@ func TestOpenRejectsDuplicateObjectsAcrossChunks(t *testing.T) {
 	})
 
 	t.Run("same object repeated in two differently named chunks", func(t *testing.T) {
-		dir, secret := buildTestArchive(t, nil, [][]sealedexport.Object{
+		fx := buildTestArchiveAt(t, now, nil, nil, [][]sealedexport.Object{
 			{{Name: "$OBJ1"}},
 			{{Name: "$OBJ1"}},
 		})
-		if _, err := Open(dir, secret); err == nil {
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub}); err == nil {
 			t.Fatal("accepted replayed object across distinct chunks")
 		}
 	})
 
 	t.Run("same object repeated with different name and same UID", func(t *testing.T) {
-		dir, secret := buildTestArchive(t, nil, [][]sealedexport.Object{
+		fx := buildTestArchiveAt(t, now, nil, nil, [][]sealedexport.Object{
 			{{Name: "$OBJ1"}},
 			{{Name: "$OBJ1_RENAMED"}},
 		})
-		if _, err := Open(dir, secret); err == nil {
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub}); err == nil {
 			t.Fatal("accepted replayed object with renamed name across chunks")
 		}
 	})
 
 	t.Run("same object repeated in inline and chunk", func(t *testing.T) {
-		dir, secret := buildTestArchive(t, []sealedexport.Object{{Name: "$OBJ1"}}, [][]sealedexport.Object{
+		fx := buildTestArchiveAt(t, now, nil, []sealedexport.Object{{Name: "$OBJ1"}}, [][]sealedexport.Object{
 			{{Name: "$OBJ1"}},
 		})
-		if _, err := Open(dir, secret); err == nil {
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub}); err == nil {
 			t.Fatal("accepted replayed object across inline and chunk")
 		}
 	})
 
 	t.Run("different UIDs colliding on object name", func(t *testing.T) {
-		dir, secret := buildTestArchive(t, nil, [][]sealedexport.Object{
+		fx := buildTestArchiveAt(t, now, nil, nil, [][]sealedexport.Object{
 			{{Name: "$OBJ1"}},
 			{{Name: "$OBJ2_SAME_NAME"}},
 		})
-		if _, err := Open(dir, secret); err == nil {
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub}); err == nil {
 			t.Fatal("accepted duplicate object name across chunks")
 		}
 	})
 
 	t.Run("mismatched declared UID rejected before merge", func(t *testing.T) {
-		dir, secret := buildTestArchive(t, nil, [][]sealedexport.Object{
+		fx := buildTestArchiveAt(t, now, nil, nil, [][]sealedexport.Object{
 			{{Name: "$OBJ1"}},
 			{{Name: "$OBJ1_MISMATCH_SKELETON"}},
 		})
-		res, err := Open(dir, secret)
-		if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
-			t.Fatalf("open: %+v %v", res, err)
+		arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+		if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+			t.Fatalf("open: %+v %v", arch, err)
 		}
-		c := res[0].Calendars[0]
+		c := arch.Members[0].Calendars[0]
 		if len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "does not match declared UID") {
 			t.Fatalf("expected UID mismatch problem, got %v", c.Problems)
 		}
 		if c.Items != 1 {
 			t.Fatalf("mismatched UID object was merged (items=%d)", c.Items)
+		}
+	})
+}
+
+// Signed snapshot commitment, freshness, inventory completeness, ID binding, and strict malformed
+// record refusal guard against replay, substitution, omission, and duplication.
+func TestOpenCommitmentReplaySubstitutionOmissionDuplicationAndMalformedRecords(t *testing.T) {
+	t1 := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSigner, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("missing or unauthorized export key refused", func(t *testing.T) {
+		fx := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		if _, err := Open(fx.dir, fx.secret, Options{}); err == nil {
+			t.Fatal("opened archive without an authorized export public key")
+		}
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: otherSigner.Public()}); err == nil {
+			t.Fatal("opened archive with wrong export public key")
+		}
+		if err := os.Remove(filepath.Join(fx.dir, sealedexport.CommitmentFile)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub}); err == nil {
+			t.Fatal("opened archive without commitment.json")
+		}
+	})
+
+	t.Run("replay of older archive and wrong org refused", func(t *testing.T) {
+		oldFx := buildTestArchiveAt(t, t1, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		newFx := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}, {Name: "$OBJ2"}}, nil)
+
+		if _, err := Open(oldFx.dir, oldFx.secret, Options{ExportKey: signer.Public(), NotBefore: t2}); err == nil {
+			t.Fatal("accepted replayed archive older than NotBefore")
+		}
+		if _, err := Open(newFx.dir, newFx.secret, Options{ExportKey: signer.Public(), ExpectedOrgID: "other-org"}); err == nil {
+			t.Fatal("accepted archive for a different org")
+		}
+		arch, err := Open(newFx.dir, newFx.secret, Options{ExportKey: signer.Public(), ExpectedOrgID: newFx.org, NotBefore: t2})
+		if err != nil {
+			t.Fatalf("fresh archive failed: %v", err)
+		}
+		if arch.OrgID != newFx.org || !arch.ExportedAt.Equal(t2) {
+			t.Fatalf("unexpected archive metadata: %+v", arch)
+		}
+	})
+
+	t.Run("substitution of calendar file or mismatched manifest ID refused", func(t *testing.T) {
+		oldFx := buildTestArchiveAt(t, t1, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		newFx := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}, {Name: "$OBJ2"}}, nil)
+
+		// Substitute an older calendar file into the newer archive without re-signing.
+		oldCalBytes, err := os.ReadFile(filepath.Join(oldFx.dir, filepath.FromSlash(oldFx.calFile)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(newFx.dir, filepath.FromSlash(newFx.calFile)), oldCalBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(newFx.dir, newFx.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted substituted older calendar file")
+		}
+
+		// Even if re-signed, a manifest calendar ID that disagrees with the calendar file's ID is refused.
+		fx := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		writeTestJSON(t, fx.dir, sealedexport.ManifestFile, map[string]any{
+			"org_id":      fx.org,
+			"exported_at": fx.exportedAt,
+			"format":      sealedexport.Format,
+			"members":     []string{fx.userID},
+			"calendars": []map[string]any{{
+				"id":     "cal_substituted",
+				"file":   fx.calFile,
+				"sealed": true,
+			}},
+		})
+		resignFixtureCommitment(t, fx.dir, signer, func(c *sealedexport.Commitment) {
+			c.Calendars[0].ID = "cal_substituted"
+		})
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted calendar file whose internal ID differs from manifest/commitment ID")
+		}
+
+		// Manifest org_id and exported_at must match commitment even if re-signed.
+		fxOrg := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		writeTestJSON(t, fxOrg.dir, sealedexport.ManifestFile, map[string]any{
+			"org_id":      "wrong-org",
+			"exported_at": fxOrg.exportedAt,
+			"format":      sealedexport.Format,
+			"members":     []string{fxOrg.userID},
+			"calendars":   []map[string]any{{"id": fxOrg.calID, "file": fxOrg.calFile, "sealed": true}},
+		})
+		resignFixtureCommitment(t, fxOrg.dir, signer, nil)
+		if _, err := Open(fxOrg.dir, fxOrg.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted manifest with mismatched org_id")
+		}
+
+		fxTime := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		writeTestJSON(t, fxTime.dir, sealedexport.ManifestFile, map[string]any{
+			"org_id":      fxTime.org,
+			"exported_at": t1,
+			"format":      sealedexport.Format,
+			"members":     []string{fxTime.userID},
+			"calendars":   []map[string]any{{"id": fxTime.calID, "file": fxTime.calFile, "sealed": true}},
+		})
+		resignFixtureCommitment(t, fxTime.dir, signer, nil)
+		if _, err := Open(fxTime.dir, fxTime.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted manifest with mismatched exported_at")
+		}
+	})
+
+	t.Run("omission of committed file or injection of uncommitted file refused", func(t *testing.T) {
+		fx := buildTestArchiveAt(t, t2, signer, nil, [][]sealedexport.Object{{{Name: "$OBJ1"}}, {{Name: "$OBJ2"}}})
+		// Inject extra uncommitted file.
+		extra := filepath.Join(fx.dir, sealedexport.CalendarsDir, "extra.json")
+		if err := os.WriteFile(extra, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted archive with uncommitted extra file")
+		}
+		if err := os.Remove(extra); err != nil {
+			t.Fatal(err)
+		}
+		// Inject symlink inside archive.
+		sym := filepath.Join(fx.dir, "link")
+		if err := os.Symlink(filepath.Join(fx.dir, sealedexport.ManifestFile), sym); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted archive containing a symlink")
+		}
+		if err := os.Remove(sym); err != nil {
+			t.Fatal(err)
+		}
+		// Delete a committed chunk file (omission).
+		chunk2 := filepath.Join(fx.dir, sealedexport.CalendarsDir, "cal_alice.parts", "2.json")
+		if err := os.Remove(chunk2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted archive with omitted committed chunk file")
+		}
+	})
+
+	t.Run("duplication in manifest refused even when re-signed", func(t *testing.T) {
+		fx := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		writeTestJSON(t, fx.dir, sealedexport.ManifestFile, map[string]any{
+			"org_id":      fx.org,
+			"exported_at": fx.exportedAt,
+			"format":      sealedexport.Format,
+			"members":     []string{fx.userID, fx.userID},
+			"calendars":   []map[string]any{{"id": fx.calID, "file": fx.calFile, "sealed": true}},
+		})
+		resignFixtureCommitment(t, fx.dir, signer, nil)
+		if _, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted duplicate member in manifest")
+		}
+
+		fx2 := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		writeTestJSON(t, fx2.dir, sealedexport.ManifestFile, map[string]any{
+			"org_id":      fx2.org,
+			"exported_at": fx2.exportedAt,
+			"format":      sealedexport.Format,
+			"members":     []string{fx2.userID},
+			"calendars": []map[string]any{
+				{"id": fx2.calID, "file": fx2.calFile, "sealed": true},
+				{"id": fx2.calID, "file": fx2.calFile, "sealed": true},
+			},
+		})
+		resignFixtureCommitment(t, fx2.dir, signer, nil)
+		if _, err := Open(fx2.dir, fx2.secret, Options{ExportKey: signer.Public()}); err == nil {
+			t.Fatal("accepted duplicate calendar entry in manifest")
+		}
+	})
+
+	t.Run("malformed chain and wrap records refused instead of silently dropped", func(t *testing.T) {
+		badRec := []byte("not-a-valid-v2-record")
+		cases := []struct {
+			name   string
+			mutate func(t *testing.T, fx testArchiveFixture)
+		}{
+			{
+				name: "directory bundle record",
+				mutate: func(t *testing.T, fx testArchiveFixture) {
+					var d sealedexport.Directory
+					b, _ := os.ReadFile(filepath.Join(fx.dir, sealedexport.DirectoryFile))
+					_ = json.Unmarshal(b, &d)
+					ac := d.Accounts[fx.userID]
+					ac.Bundle = append(ac.Bundle, badRec)
+					d.Accounts[fx.userID] = ac
+					writeTestJSON(t, fx.dir, sealedexport.DirectoryFile, d)
+				},
+			},
+			{
+				name: "directory device record",
+				mutate: func(t *testing.T, fx testArchiveFixture) {
+					var d sealedexport.Directory
+					b, _ := os.ReadFile(filepath.Join(fx.dir, sealedexport.DirectoryFile))
+					_ = json.Unmarshal(b, &d)
+					ac := d.Accounts[fx.userID]
+					ac.Device = append(ac.Device, badRec)
+					d.Accounts[fx.userID] = ac
+					writeTestJSON(t, fx.dir, sealedexport.DirectoryFile, d)
+				},
+			},
+			{
+				name: "directory slot record",
+				mutate: func(t *testing.T, fx testArchiveFixture) {
+					var d sealedexport.Directory
+					b, _ := os.ReadFile(filepath.Join(fx.dir, sealedexport.DirectoryFile))
+					_ = json.Unmarshal(b, &d)
+					ac := d.Accounts[fx.userID]
+					ac.Slot = append(ac.Slot, badRec)
+					d.Accounts[fx.userID] = ac
+					writeTestJSON(t, fx.dir, sealedexport.DirectoryFile, d)
+				},
+			},
+			{
+				name: "calendar key record",
+				mutate: func(t *testing.T, fx testArchiveFixture) {
+					var cal sealedexport.Calendar
+					b, _ := os.ReadFile(filepath.Join(fx.dir, filepath.FromSlash(fx.calFile)))
+					_ = json.Unmarshal(b, &cal)
+					cal.Key = append(cal.Key, badRec)
+					writeTestJSON(t, fx.dir, fx.calFile, cal)
+				},
+			},
+			{
+				name: "calendar grant record",
+				mutate: func(t *testing.T, fx testArchiveFixture) {
+					var cal sealedexport.Calendar
+					b, _ := os.ReadFile(filepath.Join(fx.dir, filepath.FromSlash(fx.calFile)))
+					_ = json.Unmarshal(b, &cal)
+					cal.Grant = append(cal.Grant, badRec)
+					writeTestJSON(t, fx.dir, fx.calFile, cal)
+				},
+			},
+			{
+				name: "member slot account-wrap record",
+				mutate: func(t *testing.T, fx testArchiveFixture) {
+					var m sealedexport.Member
+					b, _ := os.ReadFile(filepath.Join(fx.dir, filepath.FromSlash(sealedexport.MemberFile(fx.userID))))
+					_ = json.Unmarshal(b, &m)
+					m.Slots[0].AccountWrapRecord = badRec
+					writeTestJSON(t, fx.dir, sealedexport.MemberFile(fx.userID), m)
+				},
+			},
+			{
+				name: "member calendar wrap record",
+				mutate: func(t *testing.T, fx testArchiveFixture) {
+					var m sealedexport.Member
+					b, _ := os.ReadFile(filepath.Join(fx.dir, filepath.FromSlash(sealedexport.MemberFile(fx.userID))))
+					_ = json.Unmarshal(b, &m)
+					m.CalendarWraps = append(m.CalendarWraps, sealedexport.Wrap{ScopeID: fx.calID, Version: 1, Sealed: []byte{1}, Record: badRec})
+					writeTestJSON(t, fx.dir, sealedexport.MemberFile(fx.userID), m)
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				fx := buildTestArchiveAt(t, t2, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+				tc.mutate(t, fx)
+				resignFixtureCommitment(t, fx.dir, signer, nil)
+				if _, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public()}); err == nil {
+					t.Fatalf("silently dropped malformed %s instead of refusing", tc.name)
+				}
+			})
+		}
+	})
+}
+
+// Multi-file archive bomb tests: even when every individual file is well below MaxFileBytes,
+// cumulative byte, file, member, calendar, chunk, object, and decoded output limits halt opening
+// cleanly with ErrLimitExceeded.
+func TestOpenMultiFileArchiveBomb(t *testing.T) {
+	def := DefaultLimits()
+	if def.MaxFileBytes <= 0 || def.MaxFileBytes > 64<<20 {
+		t.Fatalf("DefaultLimits.MaxFileBytes=%d is not conservative", def.MaxFileBytes)
+	}
+	if def.MaxTotalBytes <= 0 || def.MaxArchiveFiles <= 0 || def.MaxMembers <= 0 ||
+		def.MaxCalendars <= 0 || def.MaxChunksPerCalendar <= 0 || def.MaxTotalChunks <= 0 ||
+		def.MaxObjectsPerCalendar <= 0 || def.MaxTotalObjects <= 0 || def.MaxDecodedOutputBytes <= 0 {
+		t.Fatalf("DefaultLimits has unbounded field: %+v", def)
+	}
+
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a multi-chunk archive with 6 distinct chunks, each containing 2 sealed objects with ~4 KiB
+	// summaries (each chunk well below 32 KiB, combined archive ~80 KiB).
+	fx := buildTestArchiveAt(t, now, signer, nil, nil)
+	bigText := strings.Repeat("A", 4096)
+	var chunkFiles []string
+	for ci := 0; ci < 6; ci++ {
+		var objs []sealedexport.Object
+		for oi := 0; oi < 2; oi++ {
+			id := strconv.Itoa(ci*2 + oi + 1)
+			objs = append(objs, makeSealedObject(t, fx.org, fx.calKey, "bomb-"+id, "uid-bomb-"+id, bigText+"-"+id))
+		}
+		pf := sealedexport.CalendarsDir + "/cal_alice.parts/" + strconv.Itoa(ci+1) + ".json"
+		writeTestJSON(t, fx.dir, pf, sealedexport.ObjectChunk{Objects: objs})
+		chunkFiles = append(chunkFiles, pf)
+	}
+	var cal sealedexport.Calendar
+	calBytes, err := os.ReadFile(filepath.Join(fx.dir, filepath.FromSlash(fx.calFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(calBytes, &cal); err != nil {
+		t.Fatal(err)
+	}
+	cal.ObjectFiles = chunkFiles
+	writeTestJSON(t, fx.dir, fx.calFile, cal)
+	resignFixtureCommitment(t, fx.dir, signer, func(c *sealedexport.Commitment) {
+		c.Calendars[0].ObjectFiles = chunkFiles
+	})
+
+	// Baseline succeeds under default limits.
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public()})
+	if err != nil || len(arch.Members) != 1 || arch.Members[0].Calendars[0].Items != 12 {
+		t.Fatalf("baseline multi-chunk archive failed: %+v %v", arch, err)
+	}
+
+	cases := []struct {
+		name   string
+		limits Limits
+	}{
+		{
+			name:   "cumulative total bytes across many small files",
+			limits: Limits{MaxFileBytes: 64 << 10, MaxTotalBytes: 40 << 10},
+		},
+		{
+			name:   "per-file limit",
+			limits: Limits{MaxFileBytes: 4 << 10},
+		},
+		{
+			name:   "archive file count",
+			limits: Limits{MaxArchiveFiles: 5},
+		},
+		{
+			name:   "chunks per calendar",
+			limits: Limits{MaxChunksPerCalendar: 4},
+		},
+		{
+			name:   "total chunks",
+			limits: Limits{MaxTotalChunks: 5},
+		},
+		{
+			name:   "objects per calendar (streaming mid-chunk)",
+			limits: Limits{MaxObjectsPerCalendar: 7},
+		},
+		{
+			name:   "total objects (streaming mid-chunk)",
+			limits: Limits{MaxTotalObjects: 9},
+		},
+		{
+			name:   "decoded output bytes",
+			limits: Limits{MaxDecodedOutputBytes: 16 << 10},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Open(fx.dir, fx.secret, Options{ExportKey: signer.Public(), Limits: tc.limits})
+			if !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("expected ErrLimitExceeded for %s, got: %v", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("member count and calendar count limits", func(t *testing.T) {
+		fx2 := buildTestArchiveAt(t, now, signer, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+		// Add a second member file and second calendar file, then re-sign commitment so both
+		// MaxMembers: 1 and MaxCalendars: 1 are exercised against a valid signed archive.
+		mem2File := sealedexport.MemberFile("usr_bob")
+		writeTestJSON(t, fx2.dir, mem2File, sealedexport.Member{UserID: "usr_bob", Username: "bob", Email: "bob@example.com"})
+		cal2File := sealedexport.CalendarsDir + "/cal_bob.json"
+		writeTestJSON(t, fx2.dir, cal2File, sealedexport.Calendar{ID: "cal_bob", OwnerKind: "user", OwnerID: "usr_bob", ExportedAt: fx2.exportedAt})
+		writeTestJSON(t, fx2.dir, sealedexport.ManifestFile, map[string]any{
+			"org_id":      fx2.org,
+			"exported_at": fx2.exportedAt,
+			"format":      sealedexport.Format,
+			"members":     []string{fx2.userID, "usr_bob"},
+			"calendars": []map[string]any{
+				{"id": fx2.calID, "file": fx2.calFile, "sealed": true},
+				{"id": "cal_bob", "file": cal2File, "sealed": true},
+			},
+		})
+		resignFixtureCommitment(t, fx2.dir, signer, func(c *sealedexport.Commitment) {
+			c.Members = []string{fx2.userID, "usr_bob"}
+			sort.Strings(c.Members)
+			c.Chains.Accounts["usr_bob"] = sealedexport.CommittedAccountChains{}
+			c.Calendars = append(c.Calendars, sealedexport.CommittedCalendar{ID: "cal_bob", File: cal2File})
+			sort.Slice(c.Calendars, func(i, j int) bool { return c.Calendars[i].ID < c.Calendars[j].ID })
+		})
+		if _, err := Open(fx2.dir, fx2.secret, Options{ExportKey: signer.Public(), Limits: Limits{MaxMembers: 1}}); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded for MaxMembers=1, got %v", err)
+		}
+		if _, err := Open(fx2.dir, fx2.secret, Options{ExportKey: signer.Public(), Limits: Limits{MaxCalendars: 1}}); !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded for MaxCalendars=1, got %v", err)
+		}
+	})
+
+	t.Run("oversized commitment.json rejected before parsing", func(t *testing.T) {
+		badDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(badDir, sealedexport.CommitmentFile), bytes.Repeat([]byte(" "), 8192), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Open(badDir, fx.secret, Options{ExportKey: signer.Public(), Limits: Limits{MaxFileBytes: 4096}})
+		if !errors.Is(err, ErrLimitExceeded) {
+			t.Fatalf("expected ErrLimitExceeded for oversized commitment.json, got: %v", err)
 		}
 	})
 }

@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
@@ -32,7 +35,18 @@ func hasSealedObject(objs []*store.CalendarObject) bool {
 
 // maxSealedChunkBytes bounds each serialized calendar object chunk file so large calendars stay
 // well below sealedexport.MaxFileBytes after JSON/base64 expansion. Overridden in tests.
-var maxSealedChunkBytes = 64 << 20
+var maxSealedChunkBytes = 16 << 20
+
+// sealedCalendarSnapshot captures the calendar chains and files needed to sign commitment.json.
+type sealedCalendarSnapshot struct {
+	ID          string
+	File        string
+	OwnerKind   string
+	OwnerID     string
+	ObjectFiles []string
+	Grant       [][]byte
+	Key         [][]byte
+}
 
 // afterSealedChainRead, when set by a test, runs after reading a calendar's chains and before
 // reading its objects, to verify that concurrent rotations do not split the export snapshot.
@@ -80,14 +94,15 @@ func estimateObjectJSONBytes(o sealedexport.Object) int {
 // (splitting large calendars across bounded ObjectFiles chunks) and returns the sealed object count
 // plus any legacy plaintext objects from a mixed calendar so exportOrg can write them separately.
 // When objs is nil it reads the calendar's objects from snap.
-func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, c *store.Calendar, objs []*store.CalendarObject, tmp, file string, unique func(string) string, now time.Time) (int, []*store.CalendarObject, error) {
+func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, c *store.Calendar, objs []*store.CalendarObject, tmp, file string, unique func(string) string, now time.Time) (int, []*store.CalendarObject, sealedCalendarSnapshot, error) {
 	out := sealedexport.Calendar{ID: c.ID, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, SealedMetadata: c.SealedMetadata, ExportedAt: now, Objects: []sealedexport.Object{}}
+	var calSnap sealedCalendarSnapshot
 	var err error
 	if out.Grant, err = chainRecords(ctx, snap, org, "grant", c.ID); err != nil {
-		return 0, nil, err
+		return 0, nil, calSnap, err
 	}
 	if out.Key, err = chainRecords(ctx, snap, org, "calendar", c.ID); err != nil {
-		return 0, nil, err
+		return 0, nil, calSnap, err
 	}
 	if afterSealedChainRead != nil {
 		afterSealedChainRead()
@@ -95,7 +110,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 	if objs == nil {
 		objs, err = snap.ListCalendarObjects(ctx, org, c.ID)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, calSnap, err
 		}
 	}
 	workers := map[string]bool{}
@@ -133,12 +148,20 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 	sort.Strings(ids)
 	wraps, err := snap.WorkerWraps(ctx, org, c.ID, ids)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, calSnap, err
 	}
 	for _, id := range ids {
 		if w, ok := wraps[id]; ok {
 			out.Workers = append(out.Workers, sealedexport.Worker{ID: w.ID, Version: w.Version, Wrapped: w.Wrapped})
 		}
+	}
+	calSnap = sealedCalendarSnapshot{
+		ID:        c.ID,
+		File:      file,
+		OwnerKind: c.OwnerKind,
+		OwnerID:   c.OwnerID,
+		Grant:     out.Grant,
+		Key:       out.Key,
 	}
 	chunkLimit := maxSealedChunkBytes
 	if chunkLimit <= 0 || chunkLimit > sealedexport.MaxFileBytes {
@@ -151,11 +174,11 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		}
 		b, err := json.MarshalIndent(out, "", " ")
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, calSnap, err
 		}
 		b = append(b, '\n')
 		if len(b) <= chunkLimit && len(b) <= sealedexport.MaxFileBytes {
-			return len(sealedObjs), plainObjs, writeExport(filepath.Join(tmp, filepath.FromSlash(file)), b)
+			return len(sealedObjs), plainObjs, calSnap, writeExport(filepath.Join(tmp, filepath.FromSlash(file)), b)
 		}
 		out.Objects = []sealedexport.Object{}
 	}
@@ -181,37 +204,38 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		sz := estimateObjectJSONBytes(so)
 		if len(chunk) > 0 && chunkBytes+sz > chunkLimit {
 			if err := flush(); err != nil {
-				return 0, nil, err
+				return 0, nil, calSnap, err
 			}
 		}
 		chunk = append(chunk, so)
 		chunkBytes += sz
 	}
 	if err := flush(); err != nil {
-		return 0, nil, err
+		return 0, nil, calSnap, err
 	}
-	return len(sealedObjs), plainObjs, writeJSON(tmp, file, out)
+	calSnap.ObjectFiles = out.ObjectFiles
+	return len(sealedObjs), plainObjs, calSnap, writeJSON(tmp, file, out)
 }
 
 // writeSealedDirectory writes directory.json and a member file for every account in org that has
-// a key slot, and returns those accounts' IDs.
-func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, users []*store.User, tmp string) ([]string, error) {
+// a key slot, and returns those accounts' sorted IDs plus the directory written.
+func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, users []*store.User, tmp string) ([]string, sealedexport.Directory, error) {
 	dir := sealedexport.Directory{OrgID: string(org), Accounts: map[string]sealedexport.AccountChains{}, Groups: map[string]sealedexport.GroupChains{}}
 	var err error
 	if dir.OrgRoot, err = chainRecords(ctx, snap, org, "org-root", string(org)); err != nil {
-		return nil, err
+		return nil, dir, err
 	}
 	groups, err := snap.ListOrgGroups(ctx, org)
 	if err != nil {
-		return nil, err
+		return nil, dir, err
 	}
 	for _, g := range groups {
 		var gc sealedexport.GroupChains
 		if gc.Roster, err = chainRecords(ctx, snap, org, "roster", g.ID); err != nil {
-			return nil, err
+			return nil, dir, err
 		}
 		if gc.Key, err = chainRecords(ctx, snap, org, "group", g.ID); err != nil {
-			return nil, err
+			return nil, dir, err
 		}
 		dir.Groups[g.ID] = gc
 	}
@@ -223,7 +247,7 @@ func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org 
 			to   *[][]byte
 		}{{"bundle", &ac.Bundle}, {"device", &ac.Device}, {"slot", &ac.Slot}} {
 			if *k.to, err = chainRecords(ctx, snap, org, k.kind, u.ID); err != nil {
-				return nil, err
+				return nil, dir, err
 			}
 		}
 		if len(ac.Bundle) == 0 && len(ac.Device) == 0 {
@@ -232,18 +256,166 @@ func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org 
 		dir.Accounts[u.ID] = ac
 		m, err := memberFile(ctx, snap, org, u)
 		if err != nil {
-			return nil, err
+			return nil, dir, err
 		}
 		if len(m.Slots) == 0 {
 			continue
 		}
 		file := sealedexport.MemberFile(u.ID)
 		if err := writeJSON(tmp, file, m); err != nil {
-			return nil, err
+			return nil, dir, err
 		}
 		members = append(members, u.ID)
 	}
-	return members, writeJSON(tmp, sealedexport.DirectoryFile, dir)
+	sort.Strings(members)
+	return members, dir, writeJSON(tmp, sealedexport.DirectoryFile, dir)
+}
+
+func decodeExportRecords(label string, raw [][]byte) ([]contentkey.Record, error) {
+	out := make([]contentkey.Record, 0, len(raw))
+	for i, b := range raw {
+		r, err := contentkey.DecodeRecord(b)
+		if err != nil {
+			return nil, fmt.Errorf("malformed %s record %d: %w", label, i, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// writeSealedCommitment hashes every file in tmp, verifies current chain heads across the exported
+// directory and sealed calendars, signs commitment.json with signer, and writes it to tmp.
+func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir sealedexport.Directory, members []string, cals []sealedCalendarSnapshot, signer *hybridsig.PrivateKey) error {
+	orgStr := string(org)
+	ckDir := contentkey.Directory{}
+	chains := sealedexport.CommittedOrgChains{
+		Accounts: make(map[string]sealedexport.CommittedAccountChains, len(dir.Accounts)),
+		Groups:   make(map[string]sealedexport.CommittedGroupChains, len(dir.Groups)),
+	}
+	for id, ac := range dir.Accounts {
+		bRecs, err := decodeExportRecords("bundle "+id, ac.Bundle)
+		if err != nil {
+			return err
+		}
+		dRecs, err := decodeExportRecords("device "+id, ac.Device)
+		if err != nil {
+			return err
+		}
+		sRecs, err := decodeExportRecords("slot "+id, ac.Slot)
+		if err != nil {
+			return err
+		}
+		bc := contentkey.VerifyBundles(orgStr, id, bRecs)
+		dc := contentkey.VerifyDeviceChain(orgStr, id, bc.Identities, dRecs)
+		sc := contentkey.VerifySlotChain(orgStr, id, bc.Identities, dc, sRecs)
+		ckDir[id] = &contentkey.Account{Bundles: bc, Devices: dc}
+		chains.Accounts[id] = sealedexport.CommittedAccountChains{
+			BundleHeads: sealedexport.FormatHeads(bc.Heads),
+			DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+			SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+		}
+	}
+	var root *contentkey.OrgRoot
+	if len(dir.OrgRoot) > 0 {
+		rRecs, err := decodeExportRecords("org-root", dir.OrgRoot)
+		if err != nil {
+			return err
+		}
+		root = contentkey.VerifyOrgRoot(orgStr, ckDir, nil, rRecs)
+		chains.OrgRootHeads = sealedexport.FormatHeads(root.Heads)
+	}
+	rosters := make(map[string]*contentkey.AuthChain, len(dir.Groups))
+	for id, g := range dir.Groups {
+		rRecs, err := decodeExportRecords("roster "+id, g.Roster)
+		if err != nil {
+			return err
+		}
+		kRecs, err := decodeExportRecords("group "+id, g.Key)
+		if err != nil {
+			return err
+		}
+		var rc *contentkey.AuthChain
+		var gc sealedexport.CommittedGroupChains
+		if len(rRecs) > 0 {
+			rc = contentkey.VerifyRoster(orgStr, id, ckDir, root, rRecs)
+			rosters[id] = rc
+			gc.RosterHeads = sealedexport.FormatHeads(rc.Heads)
+		}
+		if len(kRecs) > 0 {
+			gkc := contentkey.VerifyKeyChain(orgStr, contentkey.KeyChainIn{Scope: "group", ID: id, Dir: ckDir, Authority: rc}, kRecs)
+			gc.KeyHeads = sealedexport.FormatHeads(gkc.Heads)
+		}
+		chains.Groups[id] = gc
+	}
+	committedCals := make([]sealedexport.CommittedCalendar, 0, len(cals))
+	for _, c := range cals {
+		owner := ""
+		if c.OwnerKind == "user" {
+			owner = c.OwnerID
+		}
+		gRecs, err := decodeExportRecords("grant "+c.ID, c.Grant)
+		if err != nil {
+			return err
+		}
+		kRecs, err := decodeExportRecords("calendar "+c.ID, c.Key)
+		if err != nil {
+			return err
+		}
+		grants := contentkey.VerifyGrants(orgStr, contentkey.Grants{Calendar: c.ID, Owner: owner, Dir: ckDir, Root: root, Rosters: rosters}, gRecs)
+		kc := contentkey.VerifyKeyChain(orgStr, contentkey.KeyChainIn{Scope: "calendar", ID: c.ID, Owner: owner, Dir: ckDir, Authority: grants, Rosters: rosters}, kRecs)
+		committedCals = append(committedCals, sealedexport.CommittedCalendar{
+			ID:          c.ID,
+			File:        c.File,
+			ObjectFiles: c.ObjectFiles,
+			GrantHeads:  sealedexport.FormatHeads(grants.Heads),
+			KeyHeads:    sealedexport.FormatHeads(kc.Heads),
+		})
+	}
+	sort.Slice(committedCals, func(i, j int) bool { return committedCals[i].ID < committedCals[j].ID })
+
+	tmpRoot, err := os.OpenRoot(tmp)
+	if err != nil {
+		return err
+	}
+	defer tmpRoot.Close()
+	var files []sealedexport.CommittedFile
+	if err := fs.WalkDir(tmpRoot.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel := filepath.ToSlash(p)
+		if rel == sealedexport.CommitmentFile {
+			return nil
+		}
+		sz, sum, err := sealedexport.HashFile(tmpRoot, rel)
+		if err != nil {
+			return err
+		}
+		files = append(files, sealedexport.CommittedFile{Path: rel, Size: sz, SHA256: sum})
+		return nil
+	}); err != nil {
+		return err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+
+	sortedMembers := append([]string(nil), members...)
+	sort.Strings(sortedMembers)
+	commit := sealedexport.Commitment{
+		Format:     sealedexport.Format,
+		OrgID:      orgStr,
+		ExportedAt: now,
+		Files:      files,
+		Members:    sortedMembers,
+		Calendars:  committedCals,
+		Chains:     chains,
+	}
+	if err := sealedexport.SignCommitment(&commit, signer); err != nil {
+		return err
+	}
+	return writeJSON(tmp, sealedexport.CommitmentFile, commit)
 }
 
 func memberFile(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, u *store.User) (*sealedexport.Member, error) {

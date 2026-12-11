@@ -74,14 +74,18 @@ agent write access only if you trust everyone who can message it.
 
 ## Exporting a sealed organization
 
-`kycalendar export-org` writes a sealed calendar as ciphertext, not as a readable file; its
-manifest says so. Each member opens their own calendars offline, with the recovery code read from
-standard input so it never reaches a command line:
+`kycalendar export-org -org <id> -out <dir> -signing-key <keyfile>` (or `KY_EXPORT_SIGNING_KEY_FILE`)
+writes a sealed calendar as ciphertext, not as a readable file, and signs a snapshot commitment
+(`commitment.json`) covering the org ID, export timestamp, every archive file's digest, exact
+calendar IDs, and current chain heads. Each member verifies the archive against the authorized
+export public key and opens their own calendars offline, with the recovery code read from standard
+input so it never reaches a command line:
 
 ```
-kycalendar-open-export -in <export folder> -out <new folder> -recovery-code -
+kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey file> -recovery-code -
 ```
 
-Objects that do not open are listed in `report.json`, never left out silently. This is the only
-way to read a sealed export; the hosted web client that will normally hold the keys is in
-progress.
+Pass `-org <id>` and `-not-before <RFC3339>` to enforce an expected org ID and minimum export time.
+The tool prints the verified org ID and export timestamp and records them in `report.json`; objects
+that do not open are listed in `report.json`, never left out silently. This is the only way to read
+a sealed export; the hosted web client that will normally hold the keys is in progress.

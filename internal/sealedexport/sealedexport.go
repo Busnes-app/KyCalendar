@@ -15,7 +15,7 @@ const Format = "kycalendar-sealed-export/1"
 
 // MaxFileBytes is the largest single JSON file in a sealed archive that both exporter and opener
 // allow. Large calendars are split across bounded object chunk files so no file exceeds it.
-const MaxFileBytes = 1 << 30
+const MaxFileBytes = 64 << 20
 
 // Notice is written into every manifest that lists a sealed calendar, so the archive says what it
 // is instead of looking complete.
@@ -26,10 +26,11 @@ const Notice = "Sealed calendars in this archive are ciphertext. The server cann
 
 // File names, relative to the export directory.
 const (
-	ManifestFile  = "manifest.json"
-	DirectoryFile = "directory.json"
-	MembersDir    = "sealed/members"
-	CalendarsDir  = "sealed/calendars"
+	CommitmentFile = "commitment.json"
+	ManifestFile   = "manifest.json"
+	DirectoryFile  = "directory.json"
+	MembersDir     = "sealed/members"
+	CalendarsDir   = "sealed/calendars"
 )
 
 // Manifest is the part of manifest.json the sealed path adds to the plaintext export's fields.

@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/openexport"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
@@ -86,13 +88,70 @@ func enrollSealed(t *testing.T, st store.Store, id string) sealedMember {
 		secret: res.RecoverySecret, code: res.RecoveryCode, cal: cal, key: pc.Key}
 }
 
-func exportSealed(t *testing.T, st store.Store) string {
+func exportSealed(t *testing.T, st store.Store) (string, *hybridsig.PrivateKey, openexport.Options) {
 	t.Helper()
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(t.TempDir(), "export")
-	if _, err := exportOrg(context.Background(), st, store.DefaultOrg, out, time.Now().UTC()); err != nil {
+	if _, err := exportOrg(context.Background(), st, store.DefaultOrg, out, time.Now().UTC(), signer); err != nil {
 		t.Fatalf("export-org: %v", err)
 	}
-	return out
+	return out, signer, openexport.Options{ExportKey: signer.Public()}
+}
+
+// resignExportCommitment updates commitment.json's file hashes (and optional commitment mutations)
+// and re-signs it with signer, allowing tests to verify defense-in-depth inside openexport even
+// when an archive has been signed by an export key.
+func resignExportCommitment(t *testing.T, dir string, signer *hybridsig.PrivateKey, mutate func(*sealedexport.Commitment)) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, sealedexport.CommitmentFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c sealedexport.Commitment
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var files []sealedexport.CommittedFile
+	if err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		rel := filepath.ToSlash(p)
+		if rel == sealedexport.CommitmentFile {
+			return nil
+		}
+		sz, sum, err := sealedexport.HashFile(root, rel)
+		if err != nil {
+			return err
+		}
+		files = append(files, sealedexport.CommittedFile{Path: rel, Size: sz, SHA256: sum})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	c.Files = files
+	if mutate != nil {
+		mutate(&c)
+	}
+	if err := sealedexport.SignCommitment(&c, signer); err != nil {
+		t.Fatalf("SignCommitment: %v", err)
+	}
+	out, err := json.MarshalIndent(c, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, sealedexport.CommitmentFile), append(out, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // An export-org archive of sealed calendars opens on a client with the member's recovery code,
@@ -101,7 +160,7 @@ func exportSealed(t *testing.T, st store.Store) string {
 func TestExportOrgSealedArchiveOpensWithRecoveryCode(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice, bob := enrollSealed(t, st, "alice"), enrollSealed(t, st, "bob")
-	out := exportSealed(t, st)
+	out, _, opts := exportSealed(t, st)
 
 	var man struct {
 		Format, Notice string
@@ -144,10 +203,14 @@ func TestExportOrgSealedArchiveOpensWithRecoveryCode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res) != 1 || res[0].UserID != alice.user.ID {
-		t.Fatalf("alice's code: %+v %v", res, err)
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members) != 1 || arch.Members[0].UserID != alice.user.ID {
+		t.Fatalf("alice's code: %+v %v", arch, err)
 	}
+	if arch.OrgID != string(store.DefaultOrg) || arch.ExportedAt.IsZero() {
+		t.Fatalf("missing archive org/export time: %+v", arch)
+	}
+	res := arch.Members
 	if len(res[0].Calendars) != 1 || res[0].Calendars[0].ID != alice.cal || res[0].Calendars[0].Name != "Calendar of alice" || len(res[0].Calendars[0].Problems) != 0 {
 		t.Fatalf("alice's calendars: %+v", res[0])
 	}
@@ -157,7 +220,7 @@ func TestExportOrgSealedArchiveOpensWithRecoveryCode(t *testing.T) {
 	if len(res[0].Unopened) != 1 || !strings.HasPrefix(res[0].Unopened[0], bob.cal+":") {
 		t.Fatalf("bob's calendar is not alice's to open: %v", res[0].Unopened)
 	}
-	if _, err := openexport.Open(out, bytes.Repeat([]byte{7}, 16)); !errors.Is(err, openexport.ErrNoMember) {
+	if _, err := openexport.Open(out, bytes.Repeat([]byte{7}, 16), opts); !errors.Is(err, openexport.ErrNoMember) {
 		t.Fatalf("a wrong code opened something: %v", err)
 	}
 }
@@ -166,7 +229,7 @@ func TestExportOrgSealedArchiveOpensWithRecoveryCode(t *testing.T) {
 func TestOpenExportRefusesAnAlteredChain(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
-	out := exportSealed(t, st)
+	out, signer, opts := exportSealed(t, st)
 	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
 	var cal sealedexport.Calendar
 	b, err := os.ReadFile(f)
@@ -183,9 +246,22 @@ func TestOpenExportRefusesAnAlteredChain(t *testing.T) {
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res[0].Calendars) != 0 || len(res[0].Unopened) != 1 {
-		t.Fatalf("an altered key chain opened: %+v %v", res, err)
+	// First: tampering without re-signing fails commitment verification.
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
+		t.Fatal("tampered calendar file passed commitment verification")
+	}
+	// Second: even if re-signed with the original key head, head verification refuses it.
+	resignExportCommitment(t, out, signer, nil)
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
+		t.Fatal("altered key chain passed committed head check")
+	}
+	// Third: even if a compromised exporter commits empty key heads, the client still refuses to open the calendar.
+	resignExportCommitment(t, out, signer, func(c *sealedexport.Commitment) {
+		c.Calendars[0].KeyHeads = nil
+	})
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members[0].Calendars) != 0 || len(arch.Members[0].Unopened) != 1 {
+		t.Fatalf("an altered key chain opened: %+v %v", arch, err)
 	}
 }
 
@@ -194,7 +270,7 @@ func TestOpenExportRefusesAnAlteredChain(t *testing.T) {
 func TestOpenExportReportsAnObjectThatDoesNotOpen(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
-	out := exportSealed(t, st)
+	out, signer, opts := exportSealed(t, st)
 	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
 	var cal sealedexport.Calendar
 	b, _ := os.ReadFile(f)
@@ -206,9 +282,13 @@ func TestOpenExportReportsAnObjectThatDoesNotOpen(t *testing.T) {
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 1 {
-		t.Fatalf("a part that does not open was not reported: %+v %v", res, err)
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
+		t.Fatal("un-resigned object mutation passed commitment verification")
+	}
+	resignExportCommitment(t, out, signer, nil)
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members[0].Calendars) != 1 || len(arch.Members[0].Calendars[0].Problems) != 1 {
+		t.Fatalf("a part that does not open was not reported: %+v %v", arch, err)
 	}
 }
 
@@ -244,34 +324,54 @@ func TestOpenExportOpensWorkerKeyParts(t *testing.T) {
 		Data: sk, Sealed: sealed, WriterID: alice.user.ID, WorkerKey: &store.WorkerWrap{ID: wk.ID, Version: 1, Wrapped: wrapped}}, "", true, nil, store.OwnerLimits{}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := openexport.Open(exportSealed(t, st), alice.secret)
-	if err != nil || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 0 || res[0].Calendars[0].Items != 2 {
-		t.Fatalf("worker part: %+v %v", res, err)
+	dir, _, opts := exportSealed(t, st)
+	arch, err := openexport.Open(dir, alice.secret, opts)
+	if err != nil || len(arch.Members[0].Calendars) != 1 || len(arch.Members[0].Calendars[0].Problems) != 0 || arch.Members[0].Calendars[0].Items != 2 {
+		t.Fatalf("worker part: %+v %v", arch, err)
 	}
-	if !strings.Contains(string(res[0].Calendars[0].ICS), "Feed holiday") {
-		t.Fatalf("the worker part did not open:\n%s", res[0].Calendars[0].ICS)
+	if !strings.Contains(string(arch.Members[0].Calendars[0].ICS), "Feed holiday") {
+		t.Fatalf("the worker part did not open:\n%s", arch.Members[0].Calendars[0].ICS)
 	}
 }
 
-// The command opens an archive from the recovery code on standard input, writes 0600 files and a
-// report, and refuses a wrong code, an existing output directory and a code on the command line.
+// The command opens an archive from the recovery code on standard input with an authorized export
+// public key, shows the verified org and export time, writes 0600 files and a report, and refuses
+// missing/wrong export keys, wrong org, replayed export times, a wrong code, an existing output
+// directory, and a code on the command line.
 func TestOpenExportCommand(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
-	in := exportSealed(t, st)
+	in, signer, _ := exportSealed(t, st)
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	otherSigner, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPubFile := filepath.Join(t.TempDir(), "other.pub")
+	if err := os.WriteFile(otherPubFile, sealedexport.EncodePublicKey(otherSigner.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	bin := filepath.Join(t.TempDir(), "open-export")
 	if out, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	code := alice.code
-	run := func(stdin string, args ...string) error {
+	run := func(stdin string, args ...string) (string, error) {
 		c := exec.Command(bin, args...)
 		c.Stdin = strings.NewReader(stdin)
-		return c.Run()
+		b, err := c.CombinedOutput()
+		return string(b), err
 	}
 	out := filepath.Join(t.TempDir(), "opened")
-	if err := run(code+"\n", "-in", in, "-out", out, "-recovery-code", "-"); err != nil {
-		t.Fatalf("open: %v", err)
+	output, err := run(code+"\n", "-in", in, "-out", out, "-export-key", pubFile, "-org", string(store.DefaultOrg), "-recovery-code", "-")
+	if err != nil {
+		t.Fatalf("open: %v\n%s", err, output)
+	}
+	if !strings.Contains(output, "org "+string(store.DefaultOrg)) || !strings.Contains(output, "exported at ") {
+		t.Fatalf("expected verified org and export time in stdout, got:\n%s", output)
 	}
 	ics := filepath.Join(out, "usr_alice", "cal_alice.ics")
 	if b, err := os.ReadFile(ics); err != nil || !strings.Contains(string(b), "Secret alice dentist") {
@@ -280,13 +380,33 @@ func TestOpenExportCommand(t *testing.T) {
 	if fi, _ := os.Stat(ics); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode())
 	}
-	if err := run(code+"\n", "-in", in, "-out", out, "-recovery-code", "-"); err == nil {
+	repBytes, err := os.ReadFile(filepath.Join(out, "usr_alice", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(repBytes), `"org_id": "`+string(store.DefaultOrg)+`"`) || !strings.Contains(string(repBytes), `"exported_at":`) {
+		t.Fatalf("report.json missing org_id/exported_at:\n%s", repBytes)
+	}
+	if _, err := run(code+"\n", "-in", in, "-out", out, "-export-key", pubFile, "-recovery-code", "-"); err == nil {
 		t.Fatal("wrote over an existing directory")
 	}
-	if err := run("AAAA-AAAA-AAAA-AAAA-AAAAA-AAAAA\n", "-in", in, "-out", filepath.Join(t.TempDir(), "x"), "-recovery-code", "-"); err == nil {
+	if _, err := run(code+"\n", "-in", in, "-out", filepath.Join(t.TempDir(), "nokey"), "-recovery-code", "-"); err == nil {
+		t.Fatal("opened archive without -export-key")
+	}
+	if _, err := run(code+"\n", "-in", in, "-out", filepath.Join(t.TempDir(), "wrongkey"), "-export-key", otherPubFile, "-recovery-code", "-"); err == nil {
+		t.Fatal("opened archive with unauthorized -export-key")
+	}
+	if _, err := run(code+"\n", "-in", in, "-out", filepath.Join(t.TempDir(), "wrongorg"), "-export-key", pubFile, "-org", "other-org", "-recovery-code", "-"); err == nil {
+		t.Fatal("opened archive with mismatched -org")
+	}
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	if _, err := run(code+"\n", "-in", in, "-out", filepath.Join(t.TempDir(), "stale"), "-export-key", pubFile, "-not-before", future, "-recovery-code", "-"); err == nil {
+		t.Fatal("opened replayed archive older than -not-before")
+	}
+	if _, err := run("AAAA-AAAA-AAAA-AAAA-AAAAA-AAAAA\n", "-in", in, "-out", filepath.Join(t.TempDir(), "x"), "-export-key", pubFile, "-recovery-code", "-"); err == nil {
 		t.Fatal("a wrong code opened the archive")
 	}
-	if err := run("", "-in", in, "-out", filepath.Join(t.TempDir(), "y"), "-recovery-code", code); err == nil {
+	if _, err := run("", "-in", in, "-out", filepath.Join(t.TempDir(), "y"), "-export-key", pubFile, "-recovery-code", code); err == nil {
 		t.Fatal("accepted a recovery code on the command line")
 	}
 }
@@ -296,7 +416,7 @@ func TestOpenExportCommand(t *testing.T) {
 func TestOpenExportReportsMetadataItCannotOpen(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
-	out := exportSealed(t, st)
+	out, signer, opts := exportSealed(t, st)
 	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
 	var cal sealedexport.Calendar
 	b, _ := os.ReadFile(f)
@@ -308,9 +428,13 @@ func TestOpenExportReportsMetadataItCannotOpen(t *testing.T) {
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 1 || !strings.Contains(res[0].Calendars[0].Problems[0], "name and description") {
-		t.Fatalf("metadata that does not open was not reported: %+v %v", res, err)
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
+		t.Fatal("un-resigned metadata mutation passed commitment check")
+	}
+	resignExportCommitment(t, out, signer, nil)
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members[0].Calendars) != 1 || len(arch.Members[0].Calendars[0].Problems) != 1 || !strings.Contains(arch.Members[0].Calendars[0].Problems[0], "name and description") {
+		t.Fatalf("metadata that does not open was not reported: %+v %v", arch, err)
 	}
 }
 
@@ -319,11 +443,11 @@ func TestOpenExportReportsMetadataItCannotOpen(t *testing.T) {
 func TestOpenExportOpensMembersWhoseIDsSanitizeAlike(t *testing.T) {
 	st := openBootstrapStore(t)
 	a, b := enrollSealed(t, st, "x y"), enrollSealed(t, st, "x_y")
-	out := exportSealed(t, st)
+	out, _, opts := exportSealed(t, st)
 	for _, m := range []sealedMember{a, b} {
-		res, err := openexport.Open(out, m.secret)
-		if err != nil || len(res) != 1 || res[0].UserID != m.user.ID || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 0 {
-			t.Fatalf("%s: %+v %v", m.user.ID, res, err)
+		arch, err := openexport.Open(out, m.secret, opts)
+		if err != nil || len(arch.Members) != 1 || arch.Members[0].UserID != m.user.ID || len(arch.Members[0].Calendars) != 1 || len(arch.Members[0].Calendars[0].Problems) != 0 {
+			t.Fatalf("%s: %+v %v", m.user.ID, arch, err)
 		}
 	}
 }
@@ -333,7 +457,7 @@ func TestOpenExportOpensMembersWhoseIDsSanitizeAlike(t *testing.T) {
 func TestOpenExportRejectsForgedSkeletonOnlyObject(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
-	out := exportSealed(t, st)
+	out, signer, opts := exportSealed(t, st)
 	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
 	var cal sealedexport.Calendar
 	b, err := os.ReadFile(f)
@@ -356,12 +480,16 @@ func TestOpenExportRejectsForgedSkeletonOnlyObject(t *testing.T) {
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
-		t.Fatalf("open: %+v %v", res, err)
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
+		t.Fatal("un-resigned forged skeleton mutation passed commitment check")
 	}
-	got := res[0].Calendars[0]
+	resignExportCommitment(t, out, signer, nil)
+
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+		t.Fatalf("open: %+v %v", arch, err)
+	}
+	got := arch.Members[0].Calendars[0]
 	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "forged-skel") {
 		t.Fatalf("expected forged skeleton-only object to be reported, got problems=%v", got.Problems)
 	}
@@ -378,7 +506,7 @@ func TestOpenExportRejectsForgedSkeletonOnlyObject(t *testing.T) {
 func TestOpenExportReportsInboxPart(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
-	out := exportSealed(t, st)
+	out, signer, opts := exportSealed(t, st)
 	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
 	var cal sealedexport.Calendar
 	b, err := os.ReadFile(f)
@@ -403,11 +531,15 @@ func TestOpenExportReportsInboxPart(t *testing.T) {
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
-		t.Fatalf("open: %+v %v", res, err)
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
+		t.Fatal("un-resigned inbox part mutation passed commitment check")
 	}
-	got := res[0].Calendars[0]
+	resignExportCommitment(t, out, signer, nil)
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+		t.Fatalf("open: %+v %v", arch, err)
+	}
+	got := arch.Members[0].Calendars[0]
 	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "inbox-obj") || !strings.Contains(got.Problems[0], "inbox-key") {
 		t.Fatalf("expected inbox-key problem, got %v", got.Problems)
 	}
@@ -496,8 +628,12 @@ func TestExportOrgSealedSnapshotIgnoresConcurrentRotation(t *testing.T) {
 	}
 	t.Cleanup(func() { afterSealedChainRead = prevHook })
 
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(t.TempDir(), "export-snap")
-	if _, err := exportOrg(ctx, st1, org, out, time.Now().UTC()); err != nil {
+	if _, err := exportOrg(ctx, st1, org, out, time.Now().UTC(), signer); err != nil {
 		t.Fatalf("exportOrg: %v", err)
 	}
 	if !rotated {
@@ -508,11 +644,11 @@ func TestExportOrgSealedSnapshotIgnoresConcurrentRotation(t *testing.T) {
 	}
 
 	// The archive must open cleanly with 0 problems (pre-rotation snapshot: v1 chain + v1 object).
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
-		t.Fatalf("open snapshot export: %+v %v", res, err)
+	arch, err := openexport.Open(out, alice.secret, openexport.Options{ExportKey: signer.Public()})
+	if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+		t.Fatalf("open snapshot export: %+v %v", arch, err)
 	}
-	got := res[0].Calendars[0]
+	got := arch.Members[0].Calendars[0]
 	if len(got.Problems) != 0 {
 		t.Fatalf("snapshot export had torn-read problems: %v", got.Problems)
 	}
@@ -675,13 +811,14 @@ func TestExportOrgSealedDeletedGroupHandover(t *testing.T) {
 		t.Fatalf("export ListOrgGroups missed tombstoned group: %+v %v", exp, err)
 	}
 
-	out := exportSealed(t, st)
+	out, _, opts := exportSealed(t, st)
 
 	// Alice (active member when g1 was deleted) recovers the holderless calendar cleanly.
-	aRes, err := openexport.Open(out, alice.secret)
-	if err != nil || len(aRes) != 1 {
-		t.Fatalf("alice open: %+v %v", aRes, err)
+	aArch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(aArch.Members) != 1 {
+		t.Fatalf("alice open: %+v %v", aArch, err)
 	}
+	aRes := aArch.Members
 	var found *openexport.Calendar
 	for i := range aRes[0].Calendars {
 		if aRes[0].Calendars[i].ID == calID {
@@ -697,11 +834,11 @@ func TestExportOrgSealedDeletedGroupHandover(t *testing.T) {
 
 	// Carol (removed before group deletion) and Bob (non-member) must NOT receive g1's wraps or open calID.
 	for name, member := range map[string]sealedMember{"carol": carol, "bob": bob} {
-		res, err := openexport.Open(out, member.secret)
-		if err != nil || len(res) != 1 {
-			t.Fatalf("%s open: %+v %v", name, res, err)
+		arch, err := openexport.Open(out, member.secret, opts)
+		if err != nil || len(arch.Members) != 1 {
+			t.Fatalf("%s open: %+v %v", name, arch, err)
 		}
-		for _, c := range res[0].Calendars {
+		for _, c := range arch.Members[0].Calendars {
 			if c.ID == calID {
 				t.Fatalf("%s unexpectedly opened deleted-group calendar %s", name, calID)
 			}
@@ -804,8 +941,12 @@ func TestExportOrgMixedSealedAndPlaintextCalendar(t *testing.T) {
 		t.Fatalf("put sealed2: %v", err)
 	}
 
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(t.TempDir(), "export")
-	man, err := exportOrg(ctx, st, org, out, time.Now().UTC())
+	man, err := exportOrg(ctx, st, org, out, time.Now().UTC(), signer)
 	if err != nil {
 		t.Fatalf("export-org: %v", err)
 	}
@@ -838,12 +979,12 @@ func TestExportOrgMixedSealedAndPlaintextCalendar(t *testing.T) {
 		}
 	}
 
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res) != 1 || len(res[0].Calendars) != 2 {
-		t.Fatalf("open mixed archive: %+v %v", res, err)
+	arch, err := openexport.Open(out, alice.secret, openexport.Options{ExportKey: signer.Public()})
+	if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 2 {
+		t.Fatalf("open mixed archive: %+v %v", arch, err)
 	}
 	opened := map[string]openexport.Calendar{}
-	for _, c := range res[0].Calendars {
+	for _, c := range arch.Members[0].Calendars {
 		opened[c.ID] = c
 	}
 	c1 := opened[alice.cal]
@@ -900,7 +1041,7 @@ func TestExportOrgSealedCalendarChunkedRoundTrip(t *testing.T) {
 	maxSealedChunkBytes = 2500
 	t.Cleanup(func() { maxSealedChunkBytes = origChunk })
 
-	out := exportSealed(t, st)
+	out, _, opts := exportSealed(t, st)
 	calPath := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
 	rawCal, err := os.ReadFile(calPath)
 	if err != nil {
@@ -920,11 +1061,11 @@ func TestExportOrgSealedCalendarChunkedRoundTrip(t *testing.T) {
 		}
 	}
 
-	res, err := openexport.Open(out, alice.secret)
-	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
-		t.Fatalf("open chunked archive: %+v %v", res, err)
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+		t.Fatalf("open chunked archive: %+v %v", arch, err)
 	}
-	got := res[0].Calendars[0]
+	got := arch.Members[0].Calendars[0]
 	if len(got.Problems) != 0 || got.Items != 5 {
 		t.Fatalf("chunked calendar items=%d problems=%v", got.Items, got.Problems)
 	}
@@ -954,11 +1095,11 @@ func TestExportOrgSealedCalendarChunkedRoundTrip(t *testing.T) {
 		}
 	}
 	writeCal([]string{cal.ObjectFiles[0], cal.ObjectFiles[0]})
-	if _, err := openexport.Open(out, alice.secret); err == nil {
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
 		t.Fatal("duplicate object chunk was accepted")
 	}
 	writeCal([]string{"../directory.json"})
-	if _, err := openexport.Open(out, alice.secret); err == nil {
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
 		t.Fatal("object chunk outside sealed/calendars was accepted")
 	}
 	outside := filepath.Join(t.TempDir(), "escape.json")
@@ -970,7 +1111,121 @@ func TestExportOrgSealedCalendarChunkedRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCal([]string{sealedexport.CalendarsDir + "/sym.json"})
-	if _, err := openexport.Open(out, alice.secret); err == nil {
+	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
 		t.Fatal("symlink object chunk escaping archive root was accepted")
+	}
+}
+
+// End-to-end signed snapshot commitment check across a real key rotation: replaying an older
+// archive, substituting an older valid chain prefix into a newer archive, omitting a file, or
+// injecting an uncommitted file are all refused.
+func TestExportOrgSignedCommitmentCatchesReplayAndPrefixRollback(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := openexport.Options{ExportKey: signer.Public()}
+
+	t1 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	out1 := filepath.Join(t.TempDir(), "export-t1")
+	if _, err := exportOrg(ctx, st, org, out1, t1, signer); err != nil {
+		t.Fatalf("export t1: %v", err)
+	}
+
+	// Rotate alice's calendar key v1 -> v2 and add a v2-sealed event.
+	bc := contentkey.VerifyBundles(string(org), alice.user.ID, []contentkey.Record{alice.bundleRec})
+	dc := contentkey.VerifyDeviceChain(string(org), alice.user.ID, bc.Identities, []contentkey.Record{alice.deviceRec})
+	dir := contentkey.Directory{alice.user.ID: {Bundles: bc, Devices: dc}}
+	kc := contentkey.VerifyKeyChain(string(org), contentkey.KeyChainIn{Scope: "calendar", ID: alice.cal, Owner: alice.user.ID, Dir: dir}, []contentkey.Record{alice.calCreate})
+	plan, err := contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{
+		Dev: alice.dev, CalendarID: alice.cal, Owner: alice.user.ID, Chain: kc, Dir: dir,
+	})
+	if err != nil {
+		t.Fatalf("PlanCalendarRotate: %v", err)
+	}
+	var wraps []store.E2EECalendarWrap
+	for _, w := range plan.Wraps {
+		wraps = append(wraps, store.E2EECalendarWrap{
+			CalendarID: alice.cal, Version: uint64(plan.CalendarKey.Version()), UserID: w.TargetID,
+			WrappedSeed: w.Ciphertext, WrapperID: alice.user.ID, WrapperDevice: alice.dev.DeviceID, WrapRecord: w.Record.Encode(),
+		})
+	}
+	if err := st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "calendar", ScopeID: alice.cal, Record: plan.Record.Encode(),
+		CalendarKey:   &store.E2EEKeyVersion{ScopeID: alice.cal, Version: uint64(plan.CalendarKey.Version()), PublicKey: plan.CalendarKey.PublicKey()},
+		CalendarWraps: wraps,
+	}); err != nil {
+		t.Fatalf("append rotated key: %v", err)
+	}
+	rawV2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:ev-v2\r\nDTSTAMP:20261211T000000Z\r\nDTSTART:20261218T090000Z\r\nDTEND:20261218T100000Z\r\nSUMMARY:Post-rotation secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	skV2, baseV2, err := skeleton.SplitV2([]byte(rawV2), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbV2, err := skeleton.EncodeBase(baseV2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partV2, err := plan.CalendarKey.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, "ev-v2", pbV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedV2, err := contentkey.EncodePartsV2([]contentkey.PartV2{partV2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+		CalendarID: alice.cal, Name: "obj-v2", UID: "ev-v2", Component: "VEVENT", Data: skV2, Sealed: sealedV2,
+	}, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatalf("put v2 object: %v", err)
+	}
+
+	t2 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	out2 := filepath.Join(t.TempDir(), "export-t2")
+	if _, err := exportOrg(ctx, st, org, out2, t2, signer); err != nil {
+		t.Fatalf("export t2: %v", err)
+	}
+
+	// Whole-archive replay of t1 when caller requires NotBefore=t2 is refused.
+	if _, err := openexport.Open(out1, alice.secret, openexport.Options{ExportKey: signer.Public(), NotBefore: t2}); err == nil {
+		t.Fatal("accepted replayed t1 archive with NotBefore=t2")
+	}
+
+	// Fresh t2 archive opens with both v1 and v2 events and reports org + t2.
+	arch, err := openexport.Open(out2, alice.secret, openexport.Options{ExportKey: signer.Public(), ExpectedOrgID: string(org), NotBefore: t2})
+	if err != nil || !arch.ExportedAt.Equal(t2) || arch.OrgID != string(org) || arch.Members[0].Calendars[0].Items != 2 {
+		t.Fatalf("fresh t2 archive: %+v %v", arch, err)
+	}
+
+	// Substitute valid older v1 calendar file from t1 into t2 (prefix rollback):
+	// refused without re-signing (digest mismatch), and STILL refused even if file hashes are
+	// re-signed while keeping t2's committed v2 chain head.
+	oldCalBytes, err := os.ReadFile(filepath.Join(out1, sealedexport.CalendarsDir, "cal_alice.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out2, sealedexport.CalendarsDir, "cal_alice.json"), oldCalBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openexport.Open(out2, alice.secret, opts); err == nil {
+		t.Fatal("accepted substituted older prefix calendar file in t2")
+	}
+	// Update timestamp inside old calendar file to t2 and re-sign file hashes ONLY (leaving v2
+	// KeyHeads committed): verified v1 head != committed v2 head -> STILL refused!
+	var oldCal sealedexport.Calendar
+	if err := json.Unmarshal(oldCalBytes, &oldCal); err != nil {
+		t.Fatal(err)
+	}
+	oldCal.ExportedAt = t2
+	patched, _ := json.Marshal(oldCal)
+	if err := os.WriteFile(filepath.Join(out2, sealedexport.CalendarsDir, "cal_alice.json"), patched, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resignExportCommitment(t, out2, signer, nil)
+	if _, err := openexport.Open(out2, alice.secret, opts); err == nil {
+		t.Fatal("accepted older valid chain prefix despite committed v2 chain head")
 	}
 }

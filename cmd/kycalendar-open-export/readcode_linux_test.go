@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"golang.org/x/sys/unix"
 )
 
@@ -203,7 +205,15 @@ func TestCommandRestoresTerminalEchoOnSIGINT(t *testing.T) {
 		}
 	}
 
-	cmd := exec.Command(bin, "-in", t.TempDir(), "-out", filepath.Join(t.TempDir(), "out"), "-recovery-code", "-")
+	key, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatalf("generate export key: %v", err)
+	}
+	pubPath := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubPath, sealedexport.EncodePublicKey(key.Public()), 0o600); err != nil {
+		t.Fatalf("write pubkey: %v", err)
+	}
+	cmd := exec.Command(bin, "-in", t.TempDir(), "-out", filepath.Join(t.TempDir(), "out"), "-export-key", pubPath, "-recovery-code", "-")
 	cmd.Stdin = pts
 	cmd.Stdout = pts
 	cmd.Stderr = pts

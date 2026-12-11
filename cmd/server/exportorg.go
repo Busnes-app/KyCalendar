@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
@@ -25,11 +26,24 @@ func runExportOrg(args []string) error {
 	fs := flag.NewFlagSet("export-org", flag.ContinueOnError)
 	org := fs.String("org", "", "ID of the org to export (required)")
 	out := fs.String("out", "", "new directory to write the export into (required)")
+	signingKeyPath := fs.String("signing-key", "", "path to the 0600 export signing key file (or KY_EXPORT_SIGNING_KEY_FILE; required for sealed orgs)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *org == "" || *out == "" || fs.NArg() > 0 {
-		return errors.New("usage: kycalendar export-org -org <id> -out <dir>")
+		return errors.New("usage: kycalendar export-org -org <id> -out <dir> [-signing-key <file>]")
+	}
+	keyPath := strings.TrimSpace(*signingKeyPath)
+	if keyPath == "" {
+		keyPath = strings.TrimSpace(os.Getenv("KY_EXPORT_SIGNING_KEY_FILE"))
+	}
+	var signer *hybridsig.PrivateKey
+	if keyPath != "" {
+		var err error
+		signer, err = sealedexport.LoadSigningKey(keyPath)
+		if err != nil {
+			return err
+		}
 	}
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
@@ -41,13 +55,13 @@ func runExportOrg(args []string) error {
 		return err
 	}
 	defer st.Close()
-	m, err := exportOrg(ctx, st, store.OrgID(*org), *out, time.Now().UTC())
+	m, err := exportOrg(ctx, st, store.OrgID(*org), *out, time.Now().UTC(), signer)
 	if err != nil {
 		return err
 	}
 	log.Printf("✓ org %s exported to %s: %d calendars, %d items, %d copied as stored because they could not be merged (see manifest.json)", *org, *out, len(m.Calendars), m.Items, m.unmerged())
 	if m.sealed() > 0 {
-		log.Printf("! %d calendars are sealed: this export holds ciphertext, not their content. Each member opens theirs with kycalendar-open-export and a recovery code.", m.sealed())
+		log.Printf("! %d calendars are sealed (signed by %s): this export holds ciphertext, not their content. Each member opens theirs with kycalendar-open-export and a recovery code.", m.sealed(), signer.Public().ID())
 	}
 	return nil
 }
@@ -118,8 +132,11 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 // object that cannot be merged into its calendar's file is copied as stored next to it
 // (<calendar ID>.unmerged/<object name>) and listed in the manifest, so an export handed over
 // before a purge is never short and no single object can stop it.
-func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string, now time.Time) (*exportManifest, error) {
+func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string, now time.Time, signer *hybridsig.PrivateKey) (*exportManifest, error) {
+	now = now.UTC().Truncate(0)
 	var m *exportManifest
+	var sealedDir *sealedexport.Directory
+	var sealedCals []sealedCalendarSnapshot
 	var tmp string
 	done := false
 	defer func() {
@@ -159,7 +176,7 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 		m = &exportManifest{OrgID: org, ExportedAt: now, Calendars: []exportCalendar{}}
 		// Names are made safe by replacing characters, so two can collide (a b.ics, a_b.ics): every
 		// path gets a numbered suffix until it is unused, and nothing is written over.
-		used := map[string]bool{"manifest.json": true}
+		used := map[string]bool{sealedexport.ManifestFile: true, sealedexport.CommitmentFile: true}
 		unique := func(path string) string {
 			ext := filepath.Ext(path)
 			stem := strings.TrimSuffix(path, ext)
@@ -183,12 +200,16 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 			}
 			plainPath := filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics"))
 			if len(c.SealedMetadata) > 0 {
+				if signer == nil {
+					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE)")
+				}
 				e.Sealed = true
 				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
-				sealedItems, plainObjs, err := writeSealedCalendar(ctx, snap, org, c, nil, tmp, e.File, unique, now)
+				sealedItems, plainObjs, calSnap, err := writeSealedCalendar(ctx, snap, org, c, nil, tmp, e.File, unique, now)
 				if err != nil {
 					return fmt.Errorf("calendar %s: %w", c.ID, err)
 				}
+				sealedCals = append(sealedCals, calSnap)
 				e.Items = sealedItems
 				if len(plainObjs) > 0 {
 					e.PlaintextFile = unique(plainPath)
@@ -205,12 +226,16 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 				return fmt.Errorf("calendar %s: %w", c.ID, err)
 			}
 			if hasSealedObject(objs) {
+				if signer == nil {
+					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE)")
+				}
 				e.Sealed = true
 				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
-				sealedItems, plainObjs, err := writeSealedCalendar(ctx, snap, org, c, objs, tmp, e.File, unique, now)
+				sealedItems, plainObjs, calSnap, err := writeSealedCalendar(ctx, snap, org, c, objs, tmp, e.File, unique, now)
 				if err != nil {
 					return fmt.Errorf("calendar %s: %w", c.ID, err)
 				}
+				sealedCals = append(sealedCals, calSnap)
 				e.Items = sealedItems
 				if len(plainObjs) > 0 {
 					e.PlaintextFile = unique(plainPath)
@@ -230,9 +255,11 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 			m.Calendars = append(m.Calendars, e)
 		}
 		if m.sealed() > 0 {
-			if m.Members, err = writeSealedDirectory(ctx, snap, org, users, tmp); err != nil {
+			var dirVal sealedexport.Directory
+			if m.Members, dirVal, err = writeSealedDirectory(ctx, snap, org, users, tmp); err != nil {
 				return err
 			}
+			sealedDir = &dirVal
 			m.Format, m.Notice = sealedexport.Format, sealedexport.Notice
 		}
 		return nil
@@ -250,6 +277,11 @@ func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string,
 	}
 	if err := writeExport(filepath.Join(tmp, "manifest.json"), manifest); err != nil {
 		return nil, err
+	}
+	if m.sealed() > 0 {
+		if err := writeSealedCommitment(tmp, org, now, *sealedDir, m.Members, sealedCals, signer); err != nil {
+			return nil, err
+		}
 	}
 	if err := os.Rename(tmp, dir); err != nil {
 		return nil, err
