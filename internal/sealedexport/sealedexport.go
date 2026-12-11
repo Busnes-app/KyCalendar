@@ -116,6 +116,8 @@ type Wrap struct {
 // Calendar is calendars/<id>.json.
 type Calendar struct {
 	ID             string    `json:"id"`
+	Name           string    `json:"name,omitempty"`
+	Description    string    `json:"description,omitempty"`
 	OwnerKind      string    `json:"owner_kind"`
 	OwnerID        string    `json:"owner_id"`
 	SealedMetadata []byte    `json:"sealed_metadata,omitempty"`

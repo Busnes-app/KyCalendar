@@ -896,7 +896,7 @@ func TestExportOrgMixedSealedAndPlaintextCalendar(t *testing.T) {
 		t.Fatalf("PlanCalendarCreate: %v", err)
 	}
 	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{
-		ID: cal2, OrgID: org, OwnerKind: "user", OwnerID: alice.user.ID, Slug: "mixed", Name: "Mixed Calendar", Components: []string{"VEVENT"},
+		ID: cal2, OrgID: org, OwnerKind: "user", OwnerID: alice.user.ID, Slug: "mixed", Name: "Mixed Calendar", Description: "Legacy description", Components: []string{"VEVENT"},
 	}, 0); err != nil {
 		t.Fatalf("CreateCalendar cal2: %v", err)
 	}
@@ -995,8 +995,8 @@ func TestExportOrgMixedSealedAndPlaintextCalendar(t *testing.T) {
 		t.Fatalf("legacy plaintext leaked into sealed output:\n%s", c1.ICS)
 	}
 	c2 := opened[cal2]
-	if len(c2.Problems) != 0 || c2.Items != 1 || !strings.Contains(string(c2.ICS), "SUMMARY:Post-E2EE secret") {
-		t.Fatalf("opened cal2: %+v\n%s", c2.Problems, c2.ICS)
+	if len(c2.Problems) != 0 || c2.Items != 1 || c2.Name != "Mixed Calendar" || c2.Description != "Legacy description" || !strings.Contains(string(c2.ICS), "SUMMARY:Post-E2EE secret") {
+		t.Fatalf("opened cal2: name=%q desc=%q problems=%+v\n%s", c2.Name, c2.Description, c2.Problems, c2.ICS)
 	}
 }
 

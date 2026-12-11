@@ -1050,6 +1050,11 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			} else if err := b.addDecoded(int64(len(st.out.Name) + len(st.out.Description))); err != nil {
 				return err
 			}
+		} else if cal.Name != "" || cal.Description != "" {
+			st.out.Name, st.out.Description = cal.Name, cal.Description
+			if err := b.addDecoded(int64(len(st.out.Name) + len(st.out.Description))); err != nil {
+				return err
+			}
 		}
 		openers = append(openers, st)
 	}

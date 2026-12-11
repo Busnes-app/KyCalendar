@@ -128,6 +128,9 @@ func estimateObjectJSONBytes(o sealedexport.Object) int {
 // When objs is nil it reads the calendar's objects from snap.
 func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, c *store.Calendar, objs []*store.CalendarObject, tmp, file string, unique func(string) string, now time.Time) (int, []*store.CalendarObject, sealedCalendarSnapshot, error) {
 	out := sealedexport.Calendar{ID: c.ID, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, SealedMetadata: c.SealedMetadata, ExportedAt: now, Objects: []sealedexport.Object{}}
+	if len(c.SealedMetadata) == 0 {
+		out.Name, out.Description = c.Name, c.Description
+	}
 	var calSnap sealedCalendarSnapshot
 	var err error
 	if out.Grant, err = chainRecords(ctx, snap, org, "grant", c.ID); err != nil {
@@ -191,13 +194,17 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 			out.Workers = append(out.Workers, sealedexport.Worker{ID: w.ID, Version: w.Version, Wrapped: w.Wrapped})
 		}
 	}
+	metaBytes := int64(len(c.SealedMetadata))
+	if len(c.SealedMetadata) == 0 {
+		metaBytes = int64(len(c.Name) + len(c.Description))
+	}
 	calSnap = sealedCalendarSnapshot{
 		ID:          c.ID,
 		File:        file,
 		OwnerKind:   c.OwnerKind,
 		OwnerID:     c.OwnerID,
 		ObjectCount: len(sealedObjs),
-		PlainBytes:  plainBytes + int64(len(c.SealedMetadata)),
+		PlainBytes:  plainBytes + metaBytes,
 		Grant:       out.Grant,
 		Key:         out.Key,
 	}
