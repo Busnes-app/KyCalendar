@@ -204,6 +204,13 @@ func prepareStart(ctx context.Context, cfg *config.Config, st store.Store) error
 	}
 	// EE1: hosted (multi-tenant) mode is E2EE-only from the first write.
 	st.RequireSealed(ten.Multi)
+	// Hosted keeps no out-of-office comments: clear the old ones before anything serves, and
+	// refuse to start if that fails. (The periodic job covers a replica still on the old build.)
+	if ten.Multi {
+		if _, err := st.Users().ClearOutOfOfficeComments(ctx); err != nil {
+			return fmt.Errorf("clear out-of-office comments: %w", err)
+		}
+	}
 	if n, err := backup.RemoveStaleSnapshots(cfg.Database.DataDir); err != nil {
 		log.Printf("[BACKUP] leftover snapshot scratch under %s not removed: %v", cfg.Database.DataDir, err)
 	} else if n > 0 {
@@ -414,8 +421,8 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 	}
 	if cfg.Tenancy.Multi {
 		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings})
-		// Rows written before hosted mode stopped keeping out-of-office comments.
-		jobs = append(jobs, worker.Job{Name: "ooo-comment-scrub", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) {
+		// Comments an older replica wrote during a rolling upgrade; prepareStart cleared the rest.
+		jobs = append(jobs, worker.Job{Name: "ooo-comment-scrub", Every: 10 * time.Minute, Run: func(ctx context.Context) {
 			if _, err := st.Users().ClearOutOfOfficeComments(ctx); err != nil {
 				log.Printf("out-of-office comments not cleared: %v", err)
 			}
