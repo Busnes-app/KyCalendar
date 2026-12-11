@@ -1,24 +1,35 @@
 # Hosted Calendar web client on the suite keyring, KyCalendar design
 
-Date: 2026-12-11. **Status: draft for council; nothing here is built. Do not build until it passes
-council and the owner signs off Q1 to Q10 ("Owner questions").** Author: candleberry (agent);
-revision 3 by candleberry-two (agent), coordinator brief of 11 Dec 2026. Agent-written; no human has
-reviewed it.
+Date: 2026-12-11. **Status: draft for council (owner decisions Q1 to Q10 recorded on 11 Dec 2026);
+nothing here is built. Do not build until it passes council.** Author: candleberry (agent);
+revision 3 by candleberry-two (agent); revision 4 by candleberry-three (agent), coordinator brief
+of 11 Dec 2026. Agent-written; no human has reviewed the prose.
 **Revision 2 (10 Dec, after Daybreak's round 1, 4/10):** the keyring slot now wraps an independent
 slot seed (§1.1); admins enroll signing-only (§1.3a); web completions are forbidden (§2.4); hosted
 slots are only `keyring` and `device` (§1.2); the browser wipe runs on the next authenticated call,
 in W3 (§1.4).
-**Revision 3 (11 Dec, after Daybreak's round 2, 4/10):** identity reset revokes the `web-keyring`
-signer by default with cutoffs and no key reuse, authorized via a dedicated `verified_client_reset`
-grant, and restores web signing only with freshly generated keys approved by a verified client via
-SAS (§2.5); both the server (`e2ee_auth.go`, `e2ee_chains.go`) and `internal/contentkey` enforce a
-`web-keyring` capability matrix rejecting forbidden device/slot/policy/admin/reset actions (§2.4);
-a narrowly scoped KyIdentity Calendar-admin keyring path (work item K1b) handles admin provisioning
-and `delivered` while keeping staff and export sessions excluded (§1.3a, §5); hosted service-worker
-cleanup forces a top-level navigation and refuses unlock until `navigator.serviceWorker.controller
-=== null`, with a real-browser upgrade test (§3.2); the wrap HKDF label aligns to
-`kycalendar/keyring-wrap/v1` (§1.1); enrollment signs all artifacts before the atomic commit and
-erases the identity key only afterwards (§1.3); and the Decisions table below records CW1 to CW8.
+**Revision 3 (11 Dec, after Daybreak's round 2, 4/10):** both the server (`e2ee_auth.go`,
+`e2ee_chains.go`) and `internal/contentkey` enforce a `web-keyring` capability matrix rejecting
+forbidden device/slot/previous-key/policy/admin/reset actions (§2.4); a narrowly scoped KyIdentity
+Calendar-admin keyring path (work item K1b) handles admin provisioning and `delivered` while keeping
+staff and export sessions excluded (§1.3a, §5); hosted service-worker cleanup forces a top-level
+navigation and refuses unlock until `navigator.serviceWorker.controller === null`, with a
+real-browser upgrade test (§3.2); the wrap HKDF label aligns to `kycalendar/keyring-wrap/v1` (§1.1);
+enrollment signs all artifacts before the atomic commit and erases the identity key only afterwards
+(§1.3); and the Decisions table below records CW1 to CW8. (Revision 3's first-verified-client reset
+machinery was deferred in Revision 4 below.)
+**Revision 4 (11 Dec, after Daybreak's round 3, 5/10, and the owner's 11 Dec answers):** records
+the owner's decisions in §6 (**Q1 = W with the reset deferred**, **Q8 = yes** via K1b, and
+**Q2–Q10 recommended defaults accepted**; `sealedModeComplete` stays HELD); removes
+first-verified-client identity reset, default web-signer revocation, the `verified_client_reset`
+grant, reset key-reuse checks and fresh-key restore from launch scope (W1, W4, W6, §4, estimate) and
+replaces §2.5 with **"Deferred to the verified-client spec"** as a hard prerequisite before any
+verified (non-web) Calendar client ships, carrying round 3's two High findings verbatim as
+requirements; keeps the server-side and verifier `web-keyring` capability matrix at launch (§2.4,
+including hosted fail-closed refusal on `/accounts/me/reset` and `PUT/DELETE /accounts/me/slots/{slotId}`);
+and fixes multi-tab sign-out wipe (§1.4, §4 item 4, W3, W6) with a secret-free cross-tab revocation
+epoch + `BroadcastChannel` wipe, pre-operation epoch guard, session-check fallback, multi-tab
+real-browser test, and honest offline-tab residual risk.
 
 This spec closes the gap Sorrel's P8 step 0 found (board post 16491, 10 Dec). The Calendar E2EE
 spec (`2026-11-29-calendar-client-e2ee-design.md`, "the E2EE spec") built the Go libraries and the
@@ -57,19 +68,25 @@ code or in a browser.
   and every trusted browser loses their data (keyring spec §1.5, accepted).
 - **10 Dec:** web client and P8 in parallel; **`sealedModeComplete` (`internal/config/hosted.go:26`)
   stays HELD** until this client lands and passes Daybreak and staging.
+- **11 Dec (Q1–Q10, recorded in §6):** **Q1 = W with the reset deferred** (hosted web signs shares
+  and rosters at launch through one keyring-held `web-keyring` signer, web completions forbidden;
+  first-verified-client identity reset, default web-signer revocation, `verified_client_reset` grant
+  and fresh-key restore leave launch scope and become a hard prerequisite in the future
+  verified-client spec, §2.5); **Q8 = yes** (`admin-signed` Business approval via K1b); **Q2–Q10**
+  recommended defaults accepted. `sealedModeComplete` stays HELD.
 
 ## Decisions this spec makes
 
 | ID | Decision | Why |
 |---|---|---|
-| **CW1** | Independent X-Wing slot seed with signed `account-wrap`, sealed in `keyring/1` using HKDF label **`kycalendar/keyring-wrap/v1`** (recommended over extending the shared contract to `/v2`, §1.1, Q10). | Keeps EE9 forward security across account-key rotations and matches the normative keyring contract (§1.3) and `@busnes/ky-ui/keyring` (`src/keyring.js:259-299`) with zero pre-W3 contract churn. |
-| **CW2** | Hosted server accepts only `keyring` and `device` slots; `recovery` and `passkey` are refused on every write route (§1.2). | Enforces "`KYR1` is the only recovery" on the server regardless of client. |
-| **CW3** | Narrowly scoped Calendar-admin keyring path in KyIdentity (**K1b**, §1.3a, §5): admits non-staff, non-export `role='admin'` accounts holding `kycalendar.admin` + `effective_app_access` to keyring setup, `provision-app` and handoff **strictly for `client_id='kycalendar'`**, with real `delivered` evidence. Staff, export-only, bearer-token, non-Calendar admins and all other clients stay refused. | Current KyIdentity rejects every `role != 'user'` account, which would break `admin-signed` launch flows while avoiding opening admin keyrings to staff, export sessions or other suite apps. |
-| **CW4** | Cached non-extractable KEK in IndexedDB (`@busnes/ky-ui/keyring`); client wipes KEK, Wasm keys and IndexedDB on `401 session_revoked` or 60 s session check and fails closed on E2EE ops meanwhile (§1.4). | Matches Drive, Notes and Chat; survives KyIdentity outages; honestly bounds open-tab lifetime. |
-| **CW5** | Under Q1 option W, one keyring-held `web-keyring` device per account; `web-keyring` completions are forbidden rather than per-browser keys; **both the server (`e2ee_auth.go`, `e2ee_chains.go`) and `internal/contentkey` verifiers enforce a signer-kind capability matrix** rejecting `web-keyring` proofs and signatures on device/slot/previous-key admin, piggybacked `AccountKey`/`SlotUpserts`/`PreviousKey` writes, bundle/policy/admin changes and identity reset, and making `account_previous_keys` rows immutable/idempotent-only (§2.4, Q9). | Removes shared-signer ambiguity without a per-browser key store and prevents a compromised web session from bypassing the verified-client boundary or destroying account key history. |
-| **CW6** | First verified client's EE18 identity reset **revokes the `web-keyring` signer by default with cutoffs and adds no successor**, authorized via a dedicated MFA-step-up / SAS-bound `verified_client_reset` grant (never a `web-keyring` proof or proof-less reset); `checkDevice` refuses re-adding any previously seen device public key. Web signing is restored only as an explicit opt-in with **freshly generated** web keys approved by a verified client via EE18 SAS (§2.5). | Reauthorizing old signing keys under a new device ID would let a private-key compromise survive the identity reset; keeps EE18's reset rule intact and blocks unauthorized web-triggered resets. |
+| **CW1** | Independent X-Wing slot seed with signed `account-wrap`, sealed in `keyring/1` using HKDF label **`kycalendar/keyring-wrap/v1`** (owner-decided Q10, §1.1). | Keeps EE9 forward security across account-key rotations and matches the normative keyring contract (§1.3) and `@busnes/ky-ui/keyring` (`src/keyring.js:259-299`) with zero pre-W3 contract churn. |
+| **CW2** | Hosted server accepts only `keyring` and `device` slots; `recovery` and `passkey` are refused on every write route (§1.2, Q3). | Enforces "`KYR1` is the only recovery" on the server regardless of client. |
+| **CW3** | Narrowly scoped Calendar-admin keyring path in KyIdentity (**K1b**, §1.3a, §5, Q8 = yes): admits non-staff, non-export `role='admin'` accounts holding `kycalendar.admin` + `effective_app_access` to keyring setup, `provision-app` and handoff **strictly for `client_id='kycalendar'`**, with real `delivered` evidence. Staff, export-only, bearer-token, non-Calendar admins and all other clients stay refused. | Current KyIdentity rejects every `role != 'user'` account, which would break `admin-signed` launch flows while avoiding opening admin keyrings to staff, export sessions or other suite apps. |
+| **CW4** | Cached non-extractable KEK in IndexedDB (`@busnes/ky-ui/keyring`, Q2); sign-out wipes the initiating tab at once and notifies sibling tabs via a secret-free `localStorage` revocation epoch + `BroadcastChannel`, with a pre-operation epoch guard and `401 session_revoked` / 60 s session-check fallback (which also broadcasts cross-tab) and fail-closed E2EE ops meanwhile (§1.4). | Matches Drive, Notes and Chat; survives KyIdentity outages; wipes live `CryptoKey` and Wasm-key references across open tabs immediately on sign-out while honestly bounding offline/suspended tab lifetime. |
+| **CW5** | Per Q1 = W (owner, 11 Dec), one keyring-held `web-keyring` device per account; `web-keyring` completions are forbidden rather than per-browser keys (Q9); **both the server (`e2ee_auth.go`, `e2ee_chains.go`) and `internal/contentkey` verifiers enforce a signer-kind capability matrix** rejecting `web-keyring` proofs and signatures on device/slot/previous-key admin, piggybacked `AccountKey`/`SlotUpserts`/`PreviousKey` writes, bundle/policy/admin changes and identity reset, refusing hosted proof-less calls on `/accounts/me/reset` and `PUT/DELETE /accounts/me/slots/{slotId}`, and making `account_previous_keys` rows immutable/idempotent-only (§2.4). | Removes shared-signer ambiguity without a per-browser key store and prevents a compromised web session from bypassing the verified-client boundary or destroying account key history. |
+| **CW6** | First-verified-client identity reset, default `web-keyring` revocation, the `verified_client_reset` grant, reset key-reuse checks and fresh-key restore are **deferred to the verified-client spec** (§2.5, owner 11 Dec). They MUST be designed, councilled and built before any verified (non-web) Calendar client ships; at launch, hosted `/accounts/me/reset` fails closed (`403`) for both `web-keyring` proofs and proof-less calls (§2.4). | Keeps unowned verified-client reset machinery out of launch scope while preserving launch-time web-signer isolation and recording round 3's reset-binding and key-transfer requirements so they are not lost. |
 | **CW7** | Hosted build compiles out service-worker registration, ships no `sw.js` (`404 no-store`), cleans old registrations and caches, **forces a top-level navigation**, and refuses unlock/Wasm load until a new document has `navigator.serviceWorker.controller === null` (§3.2). | Unregistering alone does not detach a `clients.claim()` controller from the current document; only a fresh top-level navigation removes the worker from asset fetches. |
-| **CW8** | Single hash-pinned `calendar.wasm`, `ky-sri` + `inlineDynamicImports`, `Integrity-Policy: blocked-destinations=(script)`, CSP `'wasm-unsafe-eval'`, and the "Code not verified" notice (§3.1–§3.3). | Copies the approved #111 / #256 / #872 supply-chain boundary with no second Wasm download. |
+| **CW8** | Single hash-pinned `calendar.wasm` (Q4), `ky-sri` + `inlineDynamicImports`, `Integrity-Policy: blocked-destinations=(script)`, CSP `'wasm-unsafe-eval'`, and the "Code not verified" notice (§3.1–§3.3). | Copies the approved #111 / #256 / #872 supply-chain boundary with no second Wasm download. |
 
 ## 1. The `keyring/1` slot for hosted Calendar
 
@@ -86,14 +103,14 @@ slot's key.
   key, exactly as for the other slot kinds, with `account_key_version` beside it
   (`migrations.go:929`).
 - `wrapped` is a `keyring/1` envelope (`0x01 ‖ key_version[4, BE] ‖ nonce[12] ‖ ciphertext ‖ tag[16]`,
-  keyring spec §1.3) over **the slot seed and, under Q1 option W, the web device keys** (§2.4), as a versioned bundle,
+  keyring spec §1.3) over **the slot seed and the web device keys** (Q1 = W, §2.4), as a versioned bundle,
   and nothing else. Wrap key (CW1):
   `HKDF-SHA-256(ikm = subkey, salt = 32 zero bytes, info = "kycalendar/keyring-wrap/v1\0" ‖ org_id ‖ "\0" ‖ user_id ‖ "\0" ‖ "slot-seed" ‖ "\0" ‖ key_version)`,
   AES-256-GCM, non-extractable, AAD = the info, produced directly by `@busnes/ky-ui/keyring`'s
   `sealEnvelope` / `openEnvelope` with `app: "kycalendar"` and `purpose: "slot-seed"`
   (`ky-ui` `origin/main:src/keyring.js:257-299`; `SECRET_PURPOSES` reserves only `master` and
   `backup`). `key_version` is the keyring key version (1 at launch).
-  **Why `/v1` (recommended, Q10):** the normative keyring contract (keyring spec §1.3) and
+  **Why `/v1` (decided, Q10):** the normative keyring contract (keyring spec §1.3) and
   `@busnes/ky-ui/keyring` hardcode `<app>/keyring-wrap/v1`. KyCalendar has no previously deployed
   `keyring/1` envelope — "v2" in the E2EE spec is Calendar's content format (EE4), not a prior
   keyring wrap version — so `/v1` matches the shared helper and contract with zero pre-W3 churn.
@@ -129,8 +146,8 @@ slot's key.
 |---|---|---|
 | `keyring` | **The only unlock slot.** Written at enrollment; opened with the cached KEK. | Never written. `kind = 'keyring'` is refused when `tenancy != multi` (single-tenant behaviour unchanged, golden test). |
 | `recovery` | **Not created for hosted users, by any client, ever: the server refuses the kind (below).** The `KYR1` kit is the recovery (keyring spec §3.1). The enrollment flow's "type the recovery code back" step (E2EE spec, Enrollment step 5) is dropped for hosted. | Kept as the E2EE spec has it. |
-| `passkey` (WebAuthn PRF) | **Refused by the server on hosted.** A second web unlock secret would be a second thing to lose or to retire at compromise recovery; the kit already covers loss. Changing this needs a new owner decision and a spec amendment (Q3). | Kept. |
-| `device` | Unchanged server-side and for verified clients (bridge, Android) when they ship. A verified client added later is a normal device (EE18), unlocks with its own key, and never touches the keyring. The web device (§2.4, Q1 option W) has keys but no `device` slot: it unlocks through `keyring`. | Kept. |
+| `passkey` (WebAuthn PRF) | **Refused by the server on hosted.** A second web unlock secret would be a second thing to lose or to retire at compromise recovery; the kit already covers loss. Changing this needs a new owner decision and a spec amendment (Q3, decided no). | Kept. |
+| `device` | Unchanged server-side and for verified clients (bridge, Android) when they ship. A verified client added later is a normal device (EE18), unlocks with its own key, and never touches the keyring. The web device (§2.4, Q1 = W) has keys but no `device` slot: it unlocks through `keyring`. | Kept. |
 
 **Slot validation (W1).** In multi-tenant mode the server accepts only the kinds **`keyring` and
 `device`** on every route that writes `key_slots` (enrollment batch, add, replace, rotate, and the
@@ -162,13 +179,13 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
    IndexedDB `ky-calendar-keyring` (§1.2, §1.4). The error table in §1.2 applies unchanged.
 3. **No account key on the server** (`GET /accounts/me/slots` empty): the client enrolls (E2EE spec,
    Enrollment, web variant) in one ordered sequence: it generates the account key, the identity key,
-   the inbox key, the independent slot seed (§1.1) and, under Q1 option W, the `web-keyring` device
-   keys (§2.4); wraps the account key to the slot's public key; seals the slot seed (and the web
-   device keys under W) into the `keyring/1` envelope under the KEK; and signs **all** enrollment
-   artifacts in memory with the enrollment identity key — the first bundle, the slot descriptor, the
-   `web-keyring` device's first `add` record (under W), the personal calendar's and task list's
-   `create` records and self-wraps, and the initial pin store. The identity key stays in page memory
-   only (never written to storage or sealed to any slot) until step 5 completes, then is erased.
+   the inbox key, the independent slot seed (§1.1) and the `web-keyring` device keys (§2.4); wraps
+   the account key to the slot's public key; seals the slot seed and the web device keys into the
+   `keyring/1` envelope under the KEK; and signs **all** enrollment artifacts in memory with the
+   enrollment identity key — the first bundle, the slot descriptor, the `web-keyring` device's first
+   `add` record, the personal calendar's and task list's `create` records and self-wraps, and the
+   initial pin store. The identity key stays in page memory only (never written to storage or sealed
+   to any slot) until step 5 completes, then is erased.
 4. **First-write authorization (§1.3).** The enrollment batch (step 5), whose slot is the insert-only first write, needs this. A
    stolen cookie must not install a key, so it needs either the existing step-up or the new
    **60-second single-use `initial_key_setup` allowance**, granted only when the binding was claimed
@@ -177,11 +194,11 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
    inserts the slot. The enrollment batch (step 5) refuses any replace, rotate or delete of an existing slot without
    full step-up.
 5. **Enrollment is one atomic commit, then erase.** The client uploads the `keyring` slot and all
-   step-3 signed artifacts (bundle, slot descriptor, `web-keyring` device `add` under W, `create`
-   records and self-wraps, pin store) in a single batch that the server commits in one transaction
-   or not at all, like the reset batch of EE18. **Only after the server confirms the commit (or
-   immediately on upload failure/abort) does the client zero and erase the enrollment identity key**
-   (EE18; option W does not change this). Until then the artifacts and the identity key live only in
+   step-3 signed artifacts (bundle, slot descriptor, `web-keyring` device `add`, `create` records and
+   self-wraps, pin store) in a single batch that the server commits in one transaction or not at all,
+   like the reset batch of EE18. **Only after the server confirms the commit (or immediately on
+   upload failure/abort) does the client zero and erase the enrollment identity key** (EE18; Q1 = W
+   does not change this). Until then the artifacts and the identity key live only in
    the page's memory, so a closed tab or a failed upload leaves the server with no slot, no bundle
    and no records. The next sign-in sees an account with no key and enrolls again from scratch under
    a fresh allowance; no partial state exists to resume and no identity key has to be recovered. The
@@ -199,19 +216,19 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
 ### 1.3a Admins: signing-only keyring enrollment
 
 An admin holds no calendars (EE22), but the web client must sign the org genesis, grants and roster
-approvals for them (§2.1 item 8, Q8), and a signature needs a device in the admin's chain. So admins
+approvals for them (§2.1 item 8, Q8 = yes), and a signature needs a device in the admin's chain. So admins
 **enroll like any account but with no calendar content** (EE22 already says an admin "enrolls like any
 account, with a device and bundle but no personal calendar or task list"):
 
 - **What key.** The same keyring enrollment as §1.3: account key, identity key (erased after commit),
-  inbox key, independent slot seed, `keyring` slot and, under option W, the one `web-keyring` device
-  (§2.4) added in the first bundle. The enrollment batch has **no calendar `create`, no task list and
-  no self-wraps**. The server refuses a calendar or task-list create from an admin account (EE22), so
+  inbox key, independent slot seed, `keyring` slot and the one `web-keyring` device (§2.4) added in
+  the first bundle. The enrollment batch has **no calendar `create`, no task list and no
+  self-wraps**. The server refuses a calendar or task-list create from an admin account (EE22), so
   an admin's batch that contains one is a `4xx`.
 - **How authorized.** By the same first-write rule as a member (§1.3 step 4): the 60-second
   `initial_key_setup` allowance, which needs the claimed binding and `delivered == true`. Nothing is
-  waived for admins. **The signing power is only what option W gives the web device** (§2.4); an admin
-  who needs more (adding an admin by a `policy` record from a verified device, EE22) waits for a
+  waived for admins. **The signing power is only what §2.4 gives the web device**; an admin who
+  needs more (adding an admin by a `policy` record from a verified device, EE22) waits for a
   verified client. Org genesis is signed by the admin's `web-keyring` device, which amends EE22's
   "the first admin's verified client signs it" for hosted Calendar (council item).
 - **How it relates to `delivered` and why KyIdentity must change (CW3, work item K1b).** `delivered`
@@ -327,36 +344,78 @@ account, with a device and bundle but no personal calendar or task list"):
     13. Staff and export-only sessions get `handoff_expected = false`, no enrollment and no E2EE
         surfaces.
 
-### 1.4 Unlock: cached KEK, not a fresh sign-in (recommended)
+### 1.4 Unlock: cached KEK, not a fresh sign-in (decided, Q2)
 
 Two options, as the brief asked.
 
-| | Cached KEK (Drive, Notes, Chat; recommended) | Fresh sign-in each session |
+| | Cached KEK (Drive, Notes, Chat; decided, Q2) | Fresh sign-in each session |
 |---|---|---|
 | UX | A reload opens the calendar with no KyIdentity call. | Every reload and tab restarts SSO with `keyring_pk`. |
 | Exposure | A non-extractable `CryptoKey` stays in IndexedDB until sign-out, back-channel logout or a scope change (§1.4, §1.5). Modified web code can use it while a session is open (accepted, keyring spec §5.1). | No key at rest, but every page load asks KyIdentity, and a KyIdentity outage locks all Calendar users. |
 | Fit | Identical to the other four apps; one helper (`@busnes/ky-ui/keyring`). | A fifth behaviour; fails §1.5 "KyIdentity unreachable" for everyone. |
 
-**Recommended: the cached KEK.** On reload the client loads the KEK, `GET`s the `keyring` slot, opens
-the account key into WebAssembly memory only (no raw bytes in web storage), and zeroes the buffer on
-sign-out. **Sign-out wipes locally and at once.** The server cannot reach into an open browser: back-channel
-logout (`handleBackchannelLogout`, `server.go:340`) can only revoke the session on the server and
-mark it so the next request fails. So **the client wipes when it learns**:
+**Decided (Q2): the cached KEK.** On reload the client loads the KEK, `GET`s the `keyring` slot,
+opens the account key into WebAssembly memory only (no raw bytes in web storage), and zeroes the
+buffer on sign-out.
 
-- Every authenticated call that returns `401` (a new `session_revoked` code on revocation) and the
-  periodic **session check** (`GET /api/auth/session`, at most every 60 seconds while the page is
-  visible, on `visibilitychange` and on focus) trigger the wipe: cached KEK, Wasm key store (device
-  keys, account key, calendar keys) and any IndexedDB search index (client search is not launch
-  scope).
-- **Until then the client blocks E2EE operations:** each sealing, signing, share, upload and key
-  operation first requires a session check no older than 60 seconds; when the check cannot reach the
+**Cross-tab sign-out and revocation wipe (`BroadcastChannel` + revocation epoch + session-check
+fallback, CW4):** deleting IndexedDB in one tab does **not** drop live `CryptoKey` or Wasm-key
+references already held in memory by other open tabs. Therefore every hosted tab participates in a
+same-origin cross-tab wipe protocol alongside the server session check:
+
+- **Initiating tab wipes at once and broadcasts:** on user sign-out, scope change, `401
+  session_revoked`, or a revoked session-check result, the tab immediately drops its in-memory
+  `CryptoKey` reference, zeroes and clears its Wasm key store (device keys, account key, calendar
+  keys), clears IndexedDB `ky-calendar-keyring` (and any IndexedDB search index if ever added;
+  client search is not launch scope), and transitions to the locked/signed-out state. In the same
+  step it **advances a secret-free cross-tab revocation epoch** in `localStorage`
+  (`ky-calendar-revocation-epoch`, a monotonic integer counter carrying no key material and no user
+  identifiers) **and** posts `{ type: "wipe", epoch }` on same-origin
+  `BroadcastChannel("ky-calendar-session")` (when supported).
+- **Sibling tabs wipe immediately on signal:** every open same-origin tab subscribes to both
+  `BroadcastChannel("ky-calendar-session")` and the `window` `storage` event for
+  `ky-calendar-revocation-epoch`. On receiving a `wipe` message or observing an epoch change (or
+  `event.key === null` storage clear), the tab **immediately** drops its live `CryptoKey` reference,
+  zeroes and clears its Wasm key store, and transitions to the locked/signed-out UI — **without
+  waiting for its 60-second session check**.
+- **Pre-operation and wake epoch guard (closes missed broadcasts):** on unlock, each tab records the
+  current `ky-calendar-revocation-epoch` in page memory. Before every E2EE operation (sealing,
+  signing, share, upload, key operation) and on `visibilitychange` / `focus`, the tab compares its
+  recorded epoch against `localStorage` (and confirms the cached KEK still exists in IndexedDB). If
+  the epoch advanced or storage was cleared/unavailable, the tab wipes immediately and refuses the
+  operation.
+- **Remote revocation / back-channel logout fallback:** the server cannot reach into an open
+  browser: back-channel logout (`handleBackchannelLogout`, `server.go:340`) revokes the server
+  session and causes subsequent authenticated calls to return `401 session_revoked`. Every
+  authenticated call returning `401 session_revoked` and the periodic **session check** (`GET
+  /api/auth/session`, at most every 60 seconds while the page is visible, on `visibilitychange` and
+  on `focus`) trigger the local wipe **and** advance the cross-tab revocation epoch + broadcast
+  `wipe`, so the first tab that learns of revocation wipes every sibling tab in the same browser
+  immediately.
+- **Until wiped, E2EE operations fail closed:** each sealing, signing, share, upload and key
+  operation still requires a session check no older than 60 seconds; when the check cannot reach the
   server it fails closed (the operation is refused, nothing is sent). Reading what is already
   decrypted on screen is not blocked. The server also refuses every E2EE route for a revoked session.
-- **Residual (disclosed):** an offline tab keeps its keys in memory until it reconnects or closes;
-  the window is bounded by the browser's own lifetime, not by the server.
-- **Owner of the work:** the client wipe, the session check and the operation block are **W3**.
-  W1 only revokes the server session on back-channel logout and returns `401 session_revoked`. A cached KEK with no server slot shows the retry
-path (§1.2 `Retry`), never a silent re-enroll.
+- **Multi-tab real-browser test (W3 and W6, Chromium Playwright, with revert proof):** open Tab A
+  and Tab B in the same browser context, both unlocked with live `CryptoKey` and Wasm keys loaded.
+  Sign out in Tab A (and in a second case, trigger `401 session_revoked` in Tab A after back-channel
+  logout) while blocking Tab B's network requests so Tab B cannot rely on its own 60 s session
+  check. Assert Tab B immediately drops its live `CryptoKey` and Wasm keys, refuses any subsequent
+  seal/sign/share operation, and transitions to the locked/signed-out UI. Also test a missed
+  `BroadcastChannel` message: Tab B still detects the incremented revocation epoch on
+  `visibilitychange` or its next E2EE operation and wipes immediately. **Revert proof:** removing
+  the `BroadcastChannel` / revocation-epoch listener causes the multi-tab test to fail (Tab B
+  retains live Wasm keys until its next session check).
+- **Residual (disclosed):** an offline or suspended tab that never hears the broadcast or `storage`
+  event (or an offline tab after a remote back-channel logout from another device) keeps its live
+  in-memory keys until it wakes, attempts an E2EE operation (caught by the epoch guard and 60 s
+  fail-closed check), reconnects, or closes; the window is bounded by the browser's own lifetime,
+  not by the server.
+- **Owner of the work:** the client wipe, cross-tab revocation epoch / `BroadcastChannel`, session
+  check, operation block and multi-tab real-browser test are **W3** (and verified end-to-end in
+  **W6**). W1 only revokes the server session on back-channel logout and returns `401
+  session_revoked`. A cached KEK with no server slot shows the retry path (§1.2 `Retry`), never a
+  silent re-enroll.
 
 ### 1.5 Recovery
 
@@ -378,9 +437,9 @@ The web client is what a hosted user needs to use Calendar, with the E2EE spec's
    calendar key, open on read, merge and fold exactly as `internal/contentkey` and
    `internal/skeleton` do (EE5), through the sealed sync API (EE13). Recurrence, alarms and
    attendee parameters ride the existing format; no format changes.
-4. **Sharing (P4):** direct shares and group grants as far as Q1 allows, receiving shares,
-   pending shares, the key-change block and the signed rosters the UI can sign, with safety numbers
-   on every contact and member page.
+4. **Sharing (P4):** direct shares and group grants through the keyring-held web signer (Q1 = W,
+   §2.4), receiving shares, pending shares, the key-change block and the signed rosters the UI can
+   sign, with safety numbers on every contact and member page.
 5. **Scheduling and invites (P5, P6):** the client planner of EE8 (`internal/clientitip`), the
    inbox and envelopes, replies, external iMIP through the outbox to KyPost (EE10) with the pinned
    KyPost key carried in the bundle (the web pin is only as trustworthy as the served bundle, E2EE
@@ -390,9 +449,8 @@ The web client is what a hosted user needs to use Calendar, with the E2EE spec's
    roster signing and inbox sealing on a pinned-key change, display keeps working.
 7. **The notice, SRI, `Integrity-Policy`, CSP and the Wasm hash pin** (§3).
 8. **Org admin surfaces that touch keys:** the org root genesis and the `admin-signed` approval
-   dialog (EE7, EE22) for Business admins (an admin holds no calendars but signs roster endings), through
-   the signing-only enrollment of §1.3a. Q8 asks whether Business admin approval is launch scope;
-   default yes.
+   dialog (EE7, EE22) for Business admins (an admin holds no calendars but signs roster endings),
+   through K1b and the signing-only enrollment of §1.3a (decided in launch scope, Q8 = yes, 11 Dec).
 
 ### 2.2 Not launch scope
 
@@ -401,38 +459,34 @@ The web client is what a hosted user needs to use Calendar, with the E2EE spec's
 | **Client search** (EE16, IndexedDB index) | Free/busy, booking availability and room conflicts read skeletons on the server and keep working. Title search is a convenience, and a search index adds a second key store to wipe. |
 | **Local MCP** and bots (EE11) | The bridge hosts it; hosted has no server-side MCP that reads content. |
 | **The native bridge** (EE12) and CalDAV | Desktop calendar apps stay unsupported on hosted at launch. The hosted mux has no CalDAV (EE1). |
-| **Android app, iPhone app** (EE11, Q7) | Web on phones is the launch answer (owner, 29 Nov). |
-| **Verified-client features** (device add by SAS, `revoke`, compromise recovery, identity-key rotation) | Need a verified client or Krotri Verify (after launch). |
-| **Passkey PRF and recovery-code UI** | Dropped for hosted (§1.2); the self-hosted web client is Q5. |
+| **Android app, iPhone app** (EE11) | Web on phones is the launch answer (owner, 29 Nov). |
+| **Verified-client features** (first-verified-client identity reset, default `web-keyring` revocation, fresh-key web-signing restore, device add by SAS, `revoke`, compromise recovery, identity-key rotation) | Deferred to the verified-client spec (§2.5); must be designed, councilled and built before any verified (non-web) Calendar client ships. |
+| **Passkey PRF and recovery-code UI** | Dropped for hosted (§1.2); the self-hosted web client is deferred after hosted (Q5). |
 | **Two-way outside-calendar sync** | Out of scope for launch (E2EE spec, 5 Dec). Feeds (EE15) stay server-side. |
 
-### 2.3 The sharing question: web cannot sign (Q1, read this first)
+### 2.3 The sharing question: web signing at launch (Q1 — decided W, reset deferred)
 
 The E2EE spec says an unverified web session "never holds the identity key or a device signing key"
 and "can't sign roster, grant, device-list, `create`, `share` or `rotate` records" (EE11, EE18).
 Krotri Verify, the thing that makes the web a verified client, ships **after** launch (9 Dec). The
-bridge and the Android app are not launch scope. So **at launch no hosted client can sign a grant,
-a roster entry or a `share`**, which means:
+bridge and the Android app are not launch scope. So **without amending EE18, no hosted client at
+launch could sign a grant, a roster entry or a `share`**:
 
-- Q1 default **A** (keep EE18 as written): launch Calendar is a personal, sealed calendar with
-  inbound scheduling. A user can enroll, read and write, receive invitations as unsigned messages
-  marked "sent from an unverified web session" (EE8 permits them), and book through booking pages.
-  **No outbound sharing, no group calendars, no `admin-signed` approvals.** This contradicts the
-  3 Dec decision that CE5 is built before launch and the brief's request for sharing in the web
-  client.
-- Q1 option **W** (recommended; needs a spec amendment and council): the web keeps its own device keys,
-  wrapped under the keyring KEK, the same trade Chat accepted on 8 Dec ("a compromised
+- Q1 option **A** (rejected): keep EE18 as written — launch Calendar as a personal, sealed calendar
+  with inbound scheduling only, with no outbound sharing, no group calendars and no `admin-signed`
+  approvals. Rejected because it contradicts the 3 Dec decision that sharing (CE5) ships at launch.
+- Q1 option **W, with the reset deferred** (**decided by the owner on 11 Dec 2026**, §6): the web
+  keeps one keyring-held device key pair wrapped under the keyring KEK so hosted web signs shares
+  and rosters at launch (§2.4), accepting the same trade Chat accepted on 8 Dec ("a compromised
   `id.krotri.app` bundle can … sign as the user in Chat and add trusted devices without warning").
-  See §2.4.
+  The first-verified-client identity reset, default web-signer revocation, `verified_client_reset`
+  grant and fresh-key restore leave launch scope and move to the deferred verified-client spec
+  (§2.5).
 
-I recommend **W** because A fails two owner decisions at launch and W's cost is exactly the risk
-the owner already accepted for Chat. The recommendation is the agent's; the owner decides. If the
-owner picks A, §2.1 item 4 shrinks to receiving, and W-specific text in §2.4 and the work items
-(W4's web-device work) drops out.
+### 2.4 Option W (decided): a keyring-held web device (amendment to EE8, EE11, EE18, EE22)
 
-### 2.4 Option W: a keyring-held web device (amendment to EE8, EE11, EE18, EE22)
-
-If the owner picks W, the changes to the E2EE spec are:
+Under the owner's 11 Dec decision (**Q1 = W, reset deferred**), the launch changes to the E2EE spec
+are:
 
 - **One logical web device per account.** At enrollment the client also generates a device X-Wing
   key and a device signing key (hybrid, EE20) and seals both in the `keyring/1` envelope next to the
@@ -447,17 +501,17 @@ If the owner picks W, the changes to the E2EE spec are:
     (an existing browser must approve each new one, and with every browser lost only a shared
     admission key can; that key is a second shared signer), a local content record per browser (a new
     key store to wipe), and a device-chain write at every browser change.
-  - **(b) Forbid `web-keyring` completions (recommended).** A message a `web-keyring` device sends
+  - **(b) Forbid `web-keyring` completions (decided, Q9 = no).** A message a `web-keyring` device sends
     is **never completed**: it is a *signed*, skeleton-only message that stays so, and when the
     recipient has enrolled, the user approves and sends a **new message** (EE8 already says this for
     a web session's message: "the client never completes … after the user approves the copy's …
     sends a new message"). A recipient's client refuses a `completes` envelope whose signer is a
     `web-keyring` device. Nothing is stored locally and no admission path exists.
-  I recommend **(b)**: it removes the shared-signer ambiguity by deleting the operation, adds no key
-  store, and the cost is one extra confirm for an invitee who enrolls late. Per-browser keys can be
-  added after launch with Krotri Verify. Tests: a second browser (same keys) cannot complete a
-  skeleton-only message (the envelope is refused); a `web-keyring` device's own `completes` is
-  refused; both fail with the refusal reverted.
+  **(b) is selected (Q9 = no):** it removes the shared-signer ambiguity by deleting the operation,
+  adds no key store, and the cost is one extra confirm for an invitee who enrolls late. Per-browser
+  keys can be added after launch with Krotri Verify. Tests: a second browser (same keys) cannot
+  complete a skeleton-only message (the envelope is refused); a `web-keyring` device's own
+  `completes` is refused; both fail with the refusal reverted.
 - **The device chain's first `add`** names the web device with client kind `web-keyring`, signed by
   the enrollment identity key and named in the first bundle (the existing web-enrollment path, which
   already has the identity key sign the first bundle and `create` records). The identity key is
@@ -500,17 +554,21 @@ If the owner picks W, the changes to the E2EE spec are:
        `calendars/{id}/chains/{kind}`, `groups/{id}/chains/{kind}`), reject any request carrying
        non-empty `account_key`, `slot_upserts` or `previous_key` (`e2ee_chains.go:92,98,99`) with
        `403 web_keyring_forbidden` when `clientKind == "web-keyring"`.
-     - `PUT/DELETE /api/e2ee/v1/accounts/me/slots/{slotId}` (`e2ee_chains.go:469`): refuse adding,
-       deleting or changing `kind`, `public_key`, `account_wrap` or `account_wrap_record` with a
-       `web-keyring` proof (`403 web_keyring_forbidden`); only the initial insert-only enrollment
-       batch (§1.3) and the step-up-gated `wrapped`-only envelope update (§2.5) are permitted.
+     - `PUT/DELETE /api/e2ee/v1/accounts/me/slots/{slotId}` (`e2ee_chains.go:469`): in hosted
+       multi-tenant mode, **always refuse `web-keyring` device proofs** (`403
+       web_keyring_forbidden`) and refuse proof-less writes (`403 verified_device_required`). At
+       launch, the `keyring` slot is created only through the insert-only enrollment batch (§1.3);
+       any future `wrapped`-only update for fresh-key restore is deferred to §2.5.
      - `POST /api/e2ee/v1/org/root` (`e2ee_chains.go:671`): when `clientKind == "web-keyring"`,
        allow only initial `action == "genesis"` (`existing == 0`, caller holds `kycalendar.admin`);
        refuse `policy`, `add-admin`, `remove-admin`, `re-root` and any other post-genesis org-root
        record with `403 web_keyring_forbidden`.
      - `POST /api/e2ee/v1/accounts/me/reset` (`e2ee_chains.go:333`): **always refuse `web-keyring`
-       device proofs** (`403 web_keyring_forbidden`), and require the dedicated verified-client
-       reset authorization of §2.5.
+       device proofs** (`403 web_keyring_forbidden`) **and**, in hosted multi-tenant mode at launch,
+       refuse proof-less reset calls (`403 verified_device_required`) as well — requiring a valid
+       non-`web-keyring` verified device proof so no hosted web session can trigger a reset until
+       the verified-client reset protocol is designed and built (§2.5). (Single-tenant behaviour is
+       unchanged.)
      - `POST /api/e2ee/v1/outbox` (`e2ee_sync.go:821`): refuse `completes` envelopes signed by
        `web-keyring`.
   3. **Chain-verifier enforcement (`internal/contentkey/v2chains.go` and `v2authz.go`):** every
@@ -521,123 +579,64 @@ If the owner picks W, the changes to the E2EE spec are:
      records (EE17/EE21) remain unchanged, and EE18's "an unverified web session signs nothing" is
      amended to "…except the one keyring-held device, within the capability matrix above".
   4. **API verification tests (W1, with revert proof):**
-     - *Capability matrix & reset test:* enroll an account with only a `web-keyring` device (and an
-       admin with `web-keyring` after genesis); submit valid `X-Ky-Device-Proof` and valid
+     - *Capability matrix & reset-refusal test:* enroll an account with only a `web-keyring` device
+       (and an admin with `web-keyring` after genesis); submit valid `X-Ky-Device-Proof` and valid
        `web-keyring` signatures to every forbidden route (`chains/bundle`, `chains/device`
-       add/revoke/re-anchor, `chains/slot`, slot key/wrap replace, `org/root`
+       add/revoke/re-anchor, `chains/slot`, `PUT/DELETE /accounts/me/slots/{slotId}`, `org/root`
        policy/add-admin/remove-admin/re-root, `accounts/me/reset` both with `web-keyring` proof and
        proof-less, and piggybacked `account_key`/`slot_upserts`/`previous_key` on `chains/pins` or
        calendar/group appends); assert every call returns `403` with zero chain-head changes and
-       zero `revoked_devices` rows; assert the dedicated verified-client reset flow (§2.5) succeeds.
+       zero `revoked_devices` rows.
      - *`TestWebKeyringCannotPutPreviousKey` (`internal/api`):* seed an existing
        `account_previous_keys` row, attempt `PUT /api/e2ee/v1/accounts/me/previous-keys/{version}`
        with a valid `web-keyring` proof (and verify a `web-keyring`-signed `previous-key` record is
        rejected in `internal/contentkey`), assert `403` and that the existing row remains
        byte-for-byte unchanged; also assert a conflicting overwrite by a verified device returns
        `409` while an identical re-PUT is idempotent.
-     - Both tests fail if the `clientKind` checks, `previous-key` immutability, or reset grant gate
-       are reverted.
+     - Both tests fail if the `clientKind` checks, `previous-key` immutability, or hosted proof-less
+       reset/slot refusal are reverted.
 - **How others see it.** Every record carries the signer's client kind. A contact's client shows
   "signed from a web session" on shares and rosters, and `admin-signed` approvals show it
-  beside the member. Policy (Q1): such records count for TOFU pinning like any other.
-- **Residual risk (new, owner to accept in writing):** modified web code served from the Calendar
+  beside the member. Policy (Q1 = W): such records count for TOFU pinning like any other.
+- **Residual risk (accepted under Q1 = W, 11 Dec):** modified web code served from the Calendar
   origin or `id.krotri.app` can use the cached KEK to open the device keys and sign shares, rosters
   and envelopes as the user until the keyring key is revoked, with no warning. This is the keyring
   spec's §5.1 trade applied to Calendar, and was accepted for Chat. Krotri Verify (§5.5) is the
   fix and is after launch.
 
-### 2.5 Identity reset revokes the web signer by default; fresh-key restore needs verified-client approval
+### 2.5 Deferred to the verified-client spec
 
-EE18 says the account's first verified client makes a new identity key version and revokes every
-earlier device with cutoffs. Revision 2 proposed carrying the same `web-keyring` public keys forward
-under a successor device ID during that reset — **that is dropped.** Reauthorizing the same web
-signing keys under a new device ID preserves any private-key compromise that the identity reset is
-meant to contain. Instead, this spec keeps EE18's reset rule intact and requires freshly generated
-keys approved by a verified client to restore web signing (CW6):
+**Owner decision (11 Dec 2026, Q1 = W with the reset deferred; CW6):** hosted Calendar launches with
+the web client only. The flows below are **removed from launch scope** (no launch work item owns
+them; W1, W4 and W6 do not implement or test them), and **MUST be designed, councilled and built
+in a dedicated verified-client spec before any verified (non-web) Calendar client ships** (native
+bridge, Android, iPhone, or Krotri Verify):
 
-1. **Default on identity reset: revoke by default, no successor.** In the EE18 reset batch (one
-   atomic compare-and-set), the first verified client's new identity key signs a new bundle (with
-   cutoffs for the web-enrollment identity key), a `revoke` of the `web-keyring` device ID with
-   **cutoffs** (so records it signed before the reset keep verifying against history up to the
-   cutoffs, and nothing it signs afterwards adds anything), and an `add` of **only the verified
-   client's own device**. No successor `web-keyring` device is added. **EE18's reset rule is not
-   amended.**
-   - **Authorizing the first-verified-client reset (`POST /api/e2ee/v1/accounts/me/reset`, W1):**
-     a `web-keyring` device never counts as a verified device on `/reset` (its `X-Ky-Device-Proof`
-     is always `403 web_keyring_forbidden`), and an account whose only active device is
-     `web-keyring` **never** falls through to a proof-less reset (`e2ee_chains.go:336-346` is
-     tightened so no web session can silently reset the account). Instead:
-     - When an active **verified** (non-`web-keyring`) device exists, `/reset` requires a valid
-       `X-Ky-Device-Proof` from an active verified device (as today).
-     - When **no verified device exists yet** (only `web-keyring`, or device-less recovery), `/reset`
-       requires a dedicated, single-use, 5-minute **`verified_client_reset` grant** bound to
-       `(org_id, user_id, new_device_pub_hash)` and minted only after **fresh real-MFA step-up**
-       (never a plain session cookie, never `initial_key_setup`, never a `web-keyring` proof) plus
-       the verified client's registration/SAS commitment to its new non-`web-keyring` device public
-       keys. The reset handler verifies that the batch revokes every existing `web-keyring` device
-       with cutoffs, adds a non-`web-keyring` verified device matching `new_device_pub_hash`, and
-       contains no `web-keyring` `add`. The grant is consumed atomically in the reset transaction
-       and audited (`e2ee.identity_reset`).
-2. **Never reuse revoked device keys (enforced in the chain verifier).** `internal/contentkey/v2chains.go`
-   (`checkDevice`, `case "add"`, currently checking only duplicate `device ID` at `:468-473`) is
-   tightened to refuse any `add` whose `X-Wing public key` or `signing public key` equals any earlier
-   accepted `add` in the ancestor set. Even a buggy or rogue client cannot reauthorize a revoked web
-   device's keys under a new device ID.
-3. **Immediate effect on browsers.** On its next unlock or chain sync, a browser sees its
-   `web-keyring` device revoked with no active replacement and drops back to EE18's "signs nothing":
-   reading and writing calendar content keeps working (so long as the `keyring` slot itself was not
-   retired by compromise recovery), while sharing, roster signing, org-root signing and signed
-   envelopes are disabled and direct the user to their verified client (or to opt in to restoring web
-   signing below).
-4. **Restoring web signing: explicit opt-in with freshly generated keys, verified-client approved.**
-   If the user chooses to sign from web sessions again after enrolling a verified client, it is a
-   separate explicit ceremony after the reset — never automatic:
-   - A web session holding the cached keyring KEK generates **fresh** web device keys (a brand-new
-     X-Wing key pair and a brand-new hybrid signing key pair, independent of the revoked pair).
-   - The web session and an enrolled **verified client** run the standard **EE18 SAS device-linking
-     ceremony** (normative commit/reveal and 6-digit SAS / QR binding both devices' public keys,
-     client kind `web-keyring`, and fresh 32-byte nonces).
-   - The web session updates only the `wrapped` `keyring/1` envelope of its existing `keyring` slot
-     (requires full step-up, never the one-time `initial_key_setup` allowance) to hold the unchanged
-     slot seed beside the **fresh** web device keys. `key_slots.public_key` and `account_wrap` do not
-     change, so content access is never disrupted if the user cancels.
-   - Only after the user confirms the SAS on the **verified client**, the verified client appends a
-     signed `add` of the **new** `web-keyring` device (new device ID, fresh X-Wing and signing public
-     keys) to the device chain and signs a new bundle naming the post-add device head.
-   - **Cancel/crash safety:** if the user aborts before the verified client commits `add`, the fresh
-     keys are not in the device chain so no browser can sign, while the unchanged slot seed keeps
-     content read/write intact. Once the verified client commits `add`, every trusted browser unwraps
-     the fresh keys from the updated `keyring/1` envelope on its next unlock and signs under the new
-     device ID.
-   - **Boundary with compromise recovery:** fresh-key restore contains a compromised web signing key
-     at the reset cutoffs, but does not rotate the `keyring` slot seed or account key. If a user
-     suspects browser or origin compromise of content keys, they run EE18 compromise recovery (retire
-     the `keyring` slot with `slot remove`, mint a new account key version wrapped only to verified
-     devices, and revoke the keyring app key) instead of restoring web signing.
-5. **Atomicity.** The reset batch commits in one compare-and-set: either the whole reset (new bundle,
-   `web-keyring` revoke with cutoffs, verified client `add`, no successor) lands or nothing changes.
-6. **Tests (W1, W4, and first verified client, each with revert proof).**
-   - A web-signed `share` made before the reset verifies up to the cutoffs; a web-signed `share` made
-     under the old `web-keyring` ID after the cutoffs is refused and adds nothing.
-   - The default reset batch leaves no active `web-keyring` device; the browser disables signing
-     surfaces, keeps content read/write (when the `keyring` slot remains), and any signature from the
-     revoked key is rejected.
-   - **Reset authorization & capability isolation (W1):** attempting `/accounts/me/reset` with a
-     `web-keyring` proof or proof-less (without the dedicated MFA-step-up / key-bound
-     `verified_client_reset` grant) returns `403` and leaves all chain heads unchanged; submitting
-     the reset with a valid `verified_client_reset` grant succeeds, consumes the grant (replay
-     returns `403`), revokes `web-keyring` with cutoffs, and activates only the bound verified
-     device.
-   - **Key-reuse refusal (`v2chains.go`):** attempting to `add` a new device ID carrying the revoked
-     device's `signing public key` or `X-Wing public key` (inside the reset batch or in a later
-     record) fails verification with `ErrChain`; the test fails with the public-key uniqueness check
-     reverted.
-   - **Fresh-key restore:** a browser generates a fresh key pair, updates the `keyring/1` envelope
-     under step-up (refused `403` without step-up), completes EE18 SAS approval with a verified
-     client, the verified client signs `add` + new bundle, and a `share` signed under the new
-     `web-keyring` ID verifies in Go; aborting before verified-client approval leaves web unable to
-     sign; attempting restore without verified-client `add` fails.
-   - Killing the reset batch upload mid-flight leaves either the whole reset or none of it.
+- **First-verified-client identity reset:** transitioning a hosted account whose only active signer
+  is `web-keyring` to its first verified client under EE18. (At launch, hosted
+  `POST /api/e2ee/v1/accounts/me/reset` fails closed with `403` for both `web-keyring` proofs and
+  proof-less calls, §2.4.)
+- **Default `web-keyring` revocation with cutoffs and public-key non-reuse:** revoking the launch
+  `web-keyring` signer by default with cutoffs and adding no automatic same-key successor, plus
+  tightening `internal/contentkey/v2chains.go` (`checkDevice`, `case "add"`) to refuse reusing any
+  previously added device's X-Wing or signing public key under a new device ID.
+- **Authorization of the first-verified-client reset:** replacing the dropped `verified_client_reset`
+  grant draft with a complete, councilled authorization protocol.
+- **Opt-in fresh-key web-signing restore:** explicit post-reset ceremony generating fresh web device
+  keys, updating only the `wrapped` `keyring/1` envelope under step-up, and approving the new
+  `web-keyring` device `add` + bundle on a verified client via EE18 SAS.
+
+**Requirements raised by Daybreak council round 3 (recorded verbatim so they are not lost):**
+
+1. **[High] (formerly l.565):** `verified_client_reset` binding: no MFA-assurance contract, no
+   new-device proof of possession, not bound to the full reset digest.
+2. **[High] (formerly l.572):** how a first verified client gets the account key and pin state;
+   HPKE/SAS-bound transfer; new client generates the replacement identity key and authorizes the
+   reset.
+3. **[Medium] (formerly l.405, ownership):** the verified-client spec must assign explicit work
+   items and revert-proven gate tests for every deferred flow above (including `v2chains.go`
+   public-key non-reuse and fresh-key restore) and gate shipping any verified Calendar client on
+   their completion.
 
 ## 3. The Wasm crypto bundle, SRI, `Integrity-Policy` and the notice
 
@@ -747,13 +746,20 @@ below holds at the head it merges. It is held now (10 Dec).
 2. **Subkey never reaches the Calendar server:** a network spy from SSO start through the first
    write finds no raw subkey, no `#kh=`, no account key or device key in any URL, header, cookie,
    body or log; the stored `keyring` envelope fails under a wrong key, `org_id`, `user_id` or
-   `key_version`; the cached KEK's `extractable === false`; nothing in `localStorage` or
-   `sessionStorage`.
+   `key_version`; the cached KEK's `extractable === false`; **no key material** in `localStorage` or
+   `sessionStorage` (the cross-tab revocation epoch in `localStorage` and single-shot SW-reload
+   guard in `sessionStorage` carry no keys or user identifiers).
 3. **Wrong client, tampered coordinates and downgrade refused** (`decrypt_failed`, `binding_expired`,
    `downgrade_refused`); no unlock.
-4. **Revoked device and logout:** the cached KEK and Wasm keys are gone after logout; after
-   back-channel logout, **an open browser wipes on its next authenticated call or session check
-   (no later than 60 seconds)** and, until it does, refuses sealing, signing, sharing and upload
+4. **Revoked device, logout and multi-tab wipe (W3, W6):** the cached KEK and Wasm keys are gone
+   after logout; **multi-tab real-browser test (§1.4):** signing out (or receiving `401
+   session_revoked` after back-channel logout) in Tab A immediately bumps the `localStorage`
+   revocation epoch and broadcasts `wipe` on `BroadcastChannel`, wiping Tab B's live `CryptoKey`
+   and Wasm keys without waiting for Tab B's 60 s session check (asserted with Tab B's network
+   blocked, plus a missed-broadcast test caught by the epoch check on `visibilitychange`/next E2EE
+   op, failing if the `BroadcastChannel` / epoch listener is reverted); after back-channel logout,
+   an open browser wipes on its next authenticated call or session check (no later than 60 seconds,
+   broadcasting to sibling tabs) and, until it does, refuses sealing, signing, sharing and upload
    when the session check cannot reach the server; and after the revoke-others sign-out (§5.4).
    Fails with the check reverted. A browser cannot be wiped by the server directly, and no test
    claims it can.
@@ -777,19 +783,19 @@ below holds at the head it merges. It is held now (10 Dec).
 10. **Calendar's own:** a v2 object sealed in the browser opens in `internal/contentkey` (Go) and the
     reverse, byte for byte, with the shared vectors; the `keyring/1` slot wraps and opens through
     `@busnes/ky-ui/keyring` under `kycalendar/keyring-wrap/v1` (§1.1); an event written by browser A
-    opens in browser B; a share and an invitation round-trip (per Q1); a safety-number change blocks
+    opens in browser B; a share and an invitation round-trip (Q1 = W); a safety-number change blocks
     sharing until confirmed; the server refuses an unsealed write from a hosted web session;
     `TestServerBuildOpensNoSlot` and its two siblings stay green (the web client opens the slot in
     the browser only); **rotation is forward-secure** (a leaked account key v1 does not open v2's
     wrap, §1.1); **hosted slot kinds are only `keyring` and `device`** (§1.2); **web completions are
     refused** and **server + verifier enforce the `web-keyring` capability matrix** (rejecting
-    `web-keyring` proofs/signatures on `bundle`/`device`/`slot`, `previous-keys` with immutable
-    rows and `TestWebKeyringCannotPutPreviousKey`, piggybacked `account_key`/`slot_upserts`/`previous_key`,
-    org-root `policy`/`add-admin`/`remove-admin`/`re-root`, and `/accounts/me/reset`, §2.4); **the first
-    verified client revokes the web signer by default with cutoffs via a dedicated
-    `verified_client_reset` grant, key reuse is refused by `v2chains.go`, and web signing restores
-    only with freshly generated keys approved by a verified client via SAS** (§2.5); **admins enroll
-    signing-only** (§1.3a).
+    `web-keyring` proofs/signatures on `bundle`/`device`/`slot`, `PUT/DELETE /accounts/me/slots/{slotId}`,
+    `previous-keys` with immutable rows and `TestWebKeyringCannotPutPreviousKey`, piggybacked
+    `account_key`/`slot_upserts`/`previous_key`, org-root `policy`/`add-admin`/`remove-admin`/`re-root`,
+    and `/accounts/me/reset`, plus refusing hosted proof-less calls on `/accounts/me/reset` and
+    `PUT/DELETE /accounts/me/slots/{slotId}`, §2.4); **admins enroll signing-only** (§1.3a, Q8 = yes).
+    *(First-verified-client reset, default revocation and fresh-key restore are deferred to the
+    verified-client spec, §2.5, and are not launch gate items.)*
 11. **Supply chain and service-worker upgrade tests:** every `<script>` and stylesheet has
     `integrity`; the one script's hash equals the served bytes (`TestHostedBuildHasNoUnhashedCode`-style);
     `Integrity-Policy` is on hosted HTML and absent in public builds; `calendar.wasm` tampered by
@@ -823,43 +829,47 @@ keeps the `kyhosted` build refusing every start.
 
 ## 5. Work items, in order
 
-Branch every item from `main`; stack only where a row says it depends on a merged row. No build
-starts before council and the owner sign-off.
+Branch every item from `main`; stack only where a row says it depends on a merged row. Owner
+decisions Q1–Q10 are recorded in §6 (11 Dec); no build starts before council passes this revision.
 
 | # | Repo | Change | Size (agent days, unverified) | Depends on |
 |---|---|---|---|---|
 | **K1** | `KyIdentity-server` | Register `kycalendar` as a keyring app client for hosted orgs: the client row and redirect URI, `ClientAccessAllowed`, the `keyring_handoff` claim for it (`admin_handlers.go:571` and `device_handlers.go:470` already list `kycalendar`, so confirm what remains), tests per keyring spec §7 item 3. Amend keyring spec §3.2 and §6.2 (KyIdentity repo): Calendar is no longer "no launch work". | 1 to 2 | keyring spec Wave 1 (rows 1 to 3) merged (check) |
-| **K1b** | `KyIdentity-server` | **Narrowly scoped Calendar-admin keyring path (§1.3a, CW3):** replace the bare `role = 'user'` gates in `internal/store/keyring.go:135-139,309-370` (`keyringPrincipalSQL`, `KeyringAppKey`, `PutKeyringAppKey`), `internal/store/keyring_delivery.go` (`KeyringDeliveryEvidence`, `KeyringHandoffClaim`, `ProvisionKeyringAppKey`), `internal/api/keyring.go:57`, `internal/api/keyring_handoff.go:43` (`loadKeyringHandoff`), and `internal/api/oauth_handlers.go:240-250` so a `role = 'admin'` account in an active `o.kind IN ('default','customer')` org (never `staff`) with `NOT s.export_only` and the exact `kycalendar.admin` app role + `effective_app_access` can initialize a keyring, provision the `kycalendar` v1 app key, and complete `/keyring-handoff` with real `delivered` evidence — **strictly for `client_id = 'kycalendar'` only**. Keep `GET /api/keyring/app` (`KeyringAppKeyForToken`) restricted to `role = 'user'`. Gate `web/src/components/Settings.tsx:20,26` on a server-computed `keyringEligible` session flag. Update `docs/KEYRING.md:155,234` and keyring spec §1.2/§3.2/§6.2. Ship all 8 K1b tests with revert proof (§1.3a). (May land in the same PR as K1, branched from `master`, no deep stack.) | 1.5 to 2.5 | keyring spec Wave 1 merged (independent of W1/W2 code; required for admin staging and W6) |
-| **K2** | `KyCalendar` (this repo) | **Spec fix:** E2EE spec gains the `keyring/1` slot (Summary and EE2 slot list, "Key flows", P2) and Option W or A (Q1) as an amendment (EE18's reset rule stays unchanged, §2.5). Docs-only. | 0.5 | this spec approved |
-| **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback (`handoff_expected = true` for members and `kycalendar.admin`, `false` for staff and `export_only`); `keyring-binding` route; `initial_key_setup` allowance and the atomic, insert-only enrollment batch (slot, bundle, records, pins); step-up-gated `keyring` slot `wrapped` envelope update for fresh-key restore (§2.5); `keyring` refused outside multi; **multi-tenant slot-kind allowlist `keyring` and `device` only, with negative tests (§1.2)**; the slot's independent public key and signed `account-wrap` (§1.1); **server-side `clientKind` capability matrix in `e2ee_auth.go`/`e2ee_chains.go` and verifier checks in `internal/contentkey/v2chains.go` (`web-keyring` rejected on `bundle`/`device`/`slot`, `PUT /accounts/me/previous-keys/{version}` with immutable/idempotent-only `account_previous_keys` rows, piggybacked `account_key`/`slot_upserts`/`previous_key`, org-root `policy`/`add-admin`/`remove-admin`/`re-root`, and `/accounts/me/reset`; dedicated MFA-step-up / key-bound `verified_client_reset` grant for first-verified-client reset; `checkDevice` refuses reusing a previously added device's X-Wing or signing public key, §2.4, §2.5)**; signing-only admin enrollment batch (§1.3a); back-channel logout revokes the server session and later calls return `401 session_revoked` (**no client wipe here**, that is W3). Go and server tests (including `TestWebKeyringCannotPutPreviousKey` and the forbidden-action + reset API test with revert proof). | 5 to 6 | K1/K1b for staging only; code can start after sign-off |
+| **K1b** | `KyIdentity-server` | **Narrowly scoped Calendar-admin keyring path (§1.3a, CW3, Q8 = yes):** replace the bare `role = 'user'` gates in `internal/store/keyring.go:135-139,309-370` (`keyringPrincipalSQL`, `KeyringAppKey`, `PutKeyringAppKey`), `internal/store/keyring_delivery.go` (`KeyringDeliveryEvidence`, `KeyringHandoffClaim`, `ProvisionKeyringAppKey`), `internal/api/keyring.go:57`, `internal/api/keyring_handoff.go:43` (`loadKeyringHandoff`), and `internal/api/oauth_handlers.go:240-250` so a `role = 'admin'` account in an active `o.kind IN ('default','customer')` org (never `staff`) with `NOT s.export_only` and the exact `kycalendar.admin` app role + `effective_app_access` can initialize a keyring, provision the `kycalendar` v1 app key, and complete `/keyring-handoff` with real `delivered` evidence — **strictly for `client_id = 'kycalendar'` only**. Keep `GET /api/keyring/app` (`KeyringAppKeyForToken`) restricted to `role = 'user'`. Gate `web/src/components/Settings.tsx:20,26` on a server-computed `keyringEligible` session flag. Update `docs/KEYRING.md:155,234` and keyring spec §1.2/§3.2/§6.2. Ship all 8 K1b tests with revert proof (§1.3a). (May land in the same PR as K1, branched from `master`, no deep stack.) | 1.5 to 2.5 | keyring spec Wave 1 merged (independent of W1/W2 code; required for admin staging and W6) |
+| **K2** | `KyCalendar` (this repo) | **Spec fix:** E2EE spec gains the `keyring/1` slot (Summary and EE2 slot list, "Key flows", P2) and Q1 = W (§2.4, keyring-held web signer with capability matrix and forbidden web completions; first-verified-client reset deferred to the verified-client spec, §2.5). Docs-only. | 0.5 | this spec approved |
+| **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback (`handoff_expected = true` for members and `kycalendar.admin`, `false` for staff and `export_only`); `keyring-binding` route; `initial_key_setup` allowance and the atomic, insert-only enrollment batch (slot, bundle, records, pins); `keyring` refused outside multi; **multi-tenant slot-kind allowlist `keyring` and `device` only, with negative tests (§1.2)**; the slot's independent public key and signed `account-wrap` (§1.1); **server-side `clientKind` capability matrix in `e2ee_auth.go`/`e2ee_chains.go` and verifier checks in `internal/contentkey/v2chains.go`/`v2authz.go` (`web-keyring` rejected on `bundle`/`device`/`slot`, `PUT/DELETE /accounts/me/slots/{slotId}`, `PUT /accounts/me/previous-keys/{version}` with immutable/idempotent-only `account_previous_keys` rows, piggybacked `account_key`/`slot_upserts`/`previous_key`, org-root `policy`/`add-admin`/`remove-admin`/`re-root`, and `/accounts/me/reset`; hosted proof-less calls on `/accounts/me/reset` and `PUT/DELETE /accounts/me/slots/{slotId}` also refused `403`, §2.4)**; signing-only admin enrollment batch (§1.3a); back-channel logout revokes the server session and later calls return `401 session_revoked` (**no client wipe here**, that is W3). Go and server tests (including `TestWebKeyringCannotPutPreviousKey` and the forbidden-action + reset-refusal API test with revert proof). *(First-verified-client reset, `verified_client_reset` grant and fresh-key restore are deferred to §2.5.)* | 4 to 5 | K1/K1b for staging only; code can start after council |
 | **W2** | `KyCalendar` web | `cmd/calendarwasm`; loader and hash pin; Vite `ky-sri`, `inlineDynamicImports`; hosted build drops service-worker registration and `sw.js` (`404 no-store`), cleans old workers/caches, **forces a top-level navigation and refuses unlock/Wasm load until `navigator.serviceWorker.controller === null`**, with the real-browser upgrade test (§3.2); `Integrity-Policy` and CSP `'wasm-unsafe-eval'` in `web/embed.go` and the API headers; notice in `LegalFooter`; the committed `dist` rebuild; Chromium checks. **Independent of W1.** | 3.5 to 4.5 | none |
-| **W3** | `KyCalendar` web | Keyring helper wiring (`@busnes/ky-ui/keyring`, vendored as `web/src/ky-ui` is, using `sealEnvelope`/`openEnvelope` with `app: "kycalendar"`, `purpose: "slot-seed"` -> `kycalendar/keyring-wrap/v1`, §1.1), `controller === null` unlock gate (§3.2), enrollment, unlock, locked screens, sealed event and task read and write, personal calendars, safety numbers, pin store, the key-change block; **the session check, the 401 wipe of the KEK, Wasm keys and IndexedDB, and the E2EE operation block (§1.4)**; the signing-only admin enrollment UI (§1.3a). | 7 to 9 | W1, W2 |
-| **W4** | `KyCalendar` web | Sharing and membership UI, receive shares, pending shares, `admin-signed` approvals, scheduling and invitations (P5, P6), per Q1. If Q1 is W, include the `web-keyring` device, the refusal of web completions, and the default-revoke identity-reset, key-reuse refusal and fresh-key verified-client restore tests (§2.4, §2.5; the verified-client side of §2.5 is specified here and built with the first verified client). | 7 to 9 | W3 |
-| **W5** | `KyCalendar` web | Booking page sealing in the visitor's browser, manage link, claims wording. | 2 to 3 | W2 (not W3) |
-| **W6** | `KyCalendar` + `suite-e2e` | Real-browser e2e against the real server and a staging-like KyIdentity (the §4 list, including the legacy `sw.js` upgrade test and Calendar-admin signing-only flow against K1b), Calendar leg in `suite-e2e`, the staging runbook. | 3 | K1b, W3 to W5 |
+| **W3** | `KyCalendar` web | Keyring helper wiring (`@busnes/ky-ui/keyring`, vendored as `web/src/ky-ui` is, using `sealEnvelope`/`openEnvelope` with `app: "kycalendar"`, `purpose: "slot-seed"` -> `kycalendar/keyring-wrap/v1`, §1.1), `controller === null` unlock gate (§3.2), enrollment, unlock, locked screens, sealed event and task read and write, personal calendars, safety numbers, pin store, the key-change block; **cross-tab revocation epoch (`localStorage`, secret-free) + `BroadcastChannel` wipe, pre-operation/wake epoch guard, session check, `401 session_revoked` wipe + cross-tab broadcast, E2EE operation block, and multi-tab real-browser test (§1.4)**; the signing-only admin enrollment UI (§1.3a). | 7.5 to 9.5 | W1, W2 |
+| **W4** | `KyCalendar` web | Sharing and membership UI, receive shares, pending shares, `admin-signed` approvals (Q8 = yes), scheduling and invitations (P5, P6), the `web-keyring` device, and refusal of web completions (§2.4). *(First-verified-client reset, default revocation and fresh-key restore are deferred to the verified-client spec, §2.5.)* | 6.5 to 8.5 | W3 |
+| **W5** | `KyCalendar` web | Booking page sealing in the visitor's browser, manage link, claims wording (Q6 = yes). | 2 to 3 | W2 (not W3) |
+| **W6** | `KyCalendar` + `suite-e2e` | Real-browser e2e against the real server and a staging-like KyIdentity (the §4 list, including the multi-tab sign-out / `401` wipe test, the legacy `sw.js` upgrade test, and the Calendar-admin signing-only flow against K1b), Calendar leg in `suite-e2e`, the staging runbook. | 3 | K1b, W3 to W5 |
 | **G** | `KyCalendar` | Gate flip (sorrel's P8 tail), only when §4 holds. | 0.5 | W6, P8 |
 
 Order: K1/K1b, K2 and W2 can start together. W1 can start with K1/K1b. W3 follows W1 and W2. W4 and
-W5 can run in parallel after W3 and W2. W6 and G are last. Total about 31 to 40.5 agent days
-(revision 3 added K1b's KyIdentity Calendar-admin path, the server/verifier `web-keyring` capability
-matrix + `verified_client_reset` grant, the `v2chains.go` key-reuse check, and the forced-navigation
-SW upgrade test, about 3 to 3.5 days over revision 2's 28 to 37) (a rough guess,
-not measured; W3 and W4 carry the risk because they move P1 to P6's Go code into Wasm with a UI).
+W5 can run in parallel after W3 and W2. W6 and G are last. Total about 30 to 39 agent days
+(revision 4 removed the deferred §2.5 reset/restore work from W1 and W4, saving about 1.5 days, and
+added the cross-tab revocation epoch / `BroadcastChannel` wipe and multi-tab test to W3, adding
+about 0.5 days — net -1 day vs revision 3's 31 to 40.5) (a rough guess, not measured; W3 and W4
+carry the risk because they move P1 to P6's Go code into Wasm with a UI).
 Each PR is under the usual two-layer stack limit and ships the keyring spec's §7 tests that apply,
 with a revert run for each safety property.
 
-## 6. Owner questions, with recommended defaults
+## 6. Owner decisions (decided 11 Dec 2026)
 
-| # | Question | Recommended default |
+All ten owner questions (Q1–Q10) were answered by the owner on 11 Dec 2026 (board post 16864):
+**Q1 = W with the reset deferred**, **Q8 = yes**, and **Q2–Q10 recommended defaults accepted**.
+`sealedModeComplete` stays HELD.
+
+| # | Question | Decision (11 Dec 2026) |
 |---|---|---|
-| **Q1** | **Can the hosted web sign shares and rosters at launch?** EE18 says no; Verify is after launch; so without a change no hosted user can share (§2.3). A: keep EE18, launch with personal calendars and inbound scheduling only. W: one keyring-held web device that signs (§2.4), with web completions forbidden, default revocation with cutoffs at the first verified client and opt-in fresh-key restore approved via SAS (§2.5), residual risk accepted in writing as for Chat. | **W**, amendment and council first. If the owner prefers A, say so and drop W4's sharing. |
-| **Q2** | Unlock by cached KEK or fresh sign-in? | **Cached KEK** (§1.4). |
-| **Q3** | Offer a passkey PRF unlock for hosted web after launch? | **No**; the server refuses `passkey` and `recovery` slots on hosted (§1.2); the kit is the recovery. |
-| **Q4** | Is a hosted web client with Calendar's Wasm in one `calendar.wasm` (several MB) acceptable, rather than loading it lazily? | **Yes**, one hash-pinned module, loaded at sign-in; measure in W2. |
+| **Q1** | **Can the hosted web sign shares and rosters at launch?** EE18 says no; Verify is after launch; so without a change no hosted user can share (§2.3). | **W, with the reset deferred.** Hosted web signs shares and rosters at launch through one keyring-held `web-keyring` signer (§2.4), web completions forbidden, server + verifier capability matrix enforced, residual risk accepted as for Chat. First-verified-client identity reset, default web-signer revocation, `verified_client_reset` grant and fresh-key restore are removed from launch scope and deferred as a hard prerequisite to the verified-client spec (§2.5). |
+| **Q2** | Unlock by cached KEK or fresh sign-in? | **Cached KEK** (§1.4, with cross-tab revocation epoch / `BroadcastChannel` wipe and 60 s session-check fallback). |
+| **Q3** | Offer a passkey PRF unlock for hosted web after launch? | **No**; the server refuses `passkey` and `recovery` slots on hosted (§1.2); the `KYR1` kit is the recovery. |
+| **Q4** | Is a hosted web client with Calendar's Wasm in one `calendar.wasm` (several MB) acceptable, rather than loading it lazily? | **Yes**, one hash-pinned module, loaded at sign-in; measure in W2 (§3.1). |
 | **Q5** | Self-hosted web client: Option 2 made the one binary strictly E2EE, but nothing here builds its passkey and recovery-code web UI. Build it after hosted, as slot providers on W3? | **Yes, after hosted**, as its own spec; not a hosted gate item. (Unverified: how single-tenant web behaves today under Option 2; W3 reads it first.) |
 | **Q6** | Booking pages (W5) at launch? | **Yes** (the claim is "data theft only", E2EE spec EE14). |
-| **Q7** | Calendar's first-open flow when the user has no keyring yet (never onboarded)? | KyIdentity onboarding provisions the app key (keyring spec §2.1); Calendar shows the locked screen until the handoff returns a key. No Calendar-side keyring creation. (Dedicated Calendar admins initialize their keyring in `/keyring-handoff` under K1b, §1.3a.) |
-| **Q8** | Is `admin-signed` Business approval launch scope (requiring KyIdentity K1b's narrow Calendar-admin keyring path, §1.3a)? | **Yes** if Q1 is W, through K1b and signing-only admin enrollment (§1.3a); **no** if A (admins cannot sign, and K1b drops out). |
+| **Q7** | Calendar's first-open flow when the user has no keyring yet (never onboarded)? | **Default accepted:** KyIdentity onboarding provisions the app key (keyring spec §2.1); Calendar shows the locked screen until the handoff returns a key. No Calendar-side keyring creation. Dedicated Calendar admins initialize their keyring in `/keyring-handoff` under K1b (§1.3a). |
+| **Q8** | Is `admin-signed` Business approval launch scope (requiring KyIdentity K1b's narrow Calendar-admin keyring path, §1.3a)? | **Yes**, through K1b and signing-only admin enrollment (§1.3a). |
 | **Q9** | Per-browser web signing keys instead of one keyring-held device (§2.4(a))? | **No** at launch; forbid web completions (§2.4(b)) and revisit with Krotri Verify. |
 | **Q10** | Keyring wrap HKDF label: align to `kycalendar/keyring-wrap/v1` (matching `@busnes/ky-ui/keyring` and keyring spec §1.3) or extend the shared contract for `/v2` (§1.1)? | **`kycalendar/keyring-wrap/v1`** (CW1); zero shared-contract churn and no prior deployed v1 envelope exists. |
 
@@ -869,18 +879,25 @@ with a revert run for each safety property.
   hashed entry; the server that serves the hash serves the page, so the notice, not the policy,
   carries the honest claim (#111). Krotri Verify (after launch) is the fix.
 - **Compromised `id.krotri.app` bundle** can derive Calendar's subkey at the next handoff (keyring
-  spec §5.1), and open the account key (and, under W, the web device keys). Preserved: server at rest,
+  spec §5.1), and open the account key and the web device keys. Preserved: server at rest,
   other apps' origins (independent subkeys).
 - **Lost kit and every trusted browser:** permanent loss of Calendar data (§1.5, owner 9 Dec).
 - **No compromise recovery from the web at launch** (§1.2); rotation is off.
 - **Calendar scheduling replay (carried, owner 5 Dec 2026):** a malicious server may replay, roll
   back, withhold or reorder signed scheduling messages (E2EE spec, Residual risks); accepted.
-- **Under W:** the new signing exposure of §2.4. All browsers share one web signer, so a signature
-  cannot say which browser made it (hence no web completions). The first verified client revokes the
-  web signer by default with cutoffs (§2.5); web signing stays off until explicitly restored with
-  freshly generated keys approved by a verified client. (Compromise of the slot seed or account key
-  still requires EE18 compromise recovery.)
-- **Wipe is on the next call, not instant (§1.4):** an offline open tab keeps its keys until it reconnects or closes.
+- **Under Q1 = W (accepted 11 Dec):** the signing exposure of §2.4. All browsers share one web
+  signer, so a signature cannot say which browser made it (hence no web completions). Transitioning
+  from web-only signing to a first verified client (identity reset, default web-signer revocation
+  and opt-in fresh-key restore) is deferred as a hard prerequisite to the verified-client spec
+  (§2.5); until a verified client ships, hosted `/accounts/me/reset` fails closed and compromise
+  recovery requires revoking the keyring app key.
+- **Cross-tab wipe cannot reach offline or suspended tabs (§1.4):** sign-out wipes the initiating
+  tab at once and notifies open same-origin tabs via `BroadcastChannel` and a secret-free
+  `localStorage` revocation epoch (and any tab hitting `401 session_revoked` or a revoked session
+  check broadcasts the same wipe). However, an offline or suspended tab that never hears the
+  broadcast (or an offline tab after a remote back-channel logout from another device) keeps its
+  live in-memory keys until it wakes, attempts an E2EE operation (caught by the epoch guard and 60 s
+  fail-closed check), reconnects, or closes.
 - **Wasm and dist reproducibility:** the pinned hash is only as good as the byte-identical build;
   CI's dist check is the guard.
 
@@ -889,6 +906,8 @@ with a revert run for each safety property.
 - The keyring spec's Wave 1 PRs (ky-primitives `keyringhandoff`, ky-ui `keyring`, KyIdentity changes)
   are assumed merged; K1 is Calendar's registration and K1b is the narrow Calendar-admin keyring path
   in KyIdentity.
+- First-verified-client identity reset, default `web-keyring` revocation, reset authorization and
+  opt-in fresh-key restore (deferred as a hard prerequisite to the verified-client spec, §2.5).
 - KT, Krotri Verify, native clients and `kycalendar-bridge`.
 - Any content-format change (none).
 - The self-hosted web client (Q5).
