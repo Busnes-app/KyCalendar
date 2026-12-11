@@ -2,6 +2,7 @@ package migrations_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -11,8 +12,9 @@ import (
 
 // Migration 54: records hard_expires_at on sessions. Single-tenant installs (SQLite and
 // PostgreSQL) keep every session's existing expires_at unchanged; multi-tenant PostgreSQL
-// clamps pre-existing sessions to 24 h hard / 8 h idle (1 h for export-only) without extending
-// shorter or already-expired rows.
+// clamps pre-existing sessions and post-migration inserts (including legacy inserts without
+// hard_expires_at) to 24 h hard / 8 h idle (1 h for export-only) without extending shorter or
+// already-expired rows.
 func TestMigration54SessionHardExpires(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,12 +59,24 @@ func TestMigration54SessionHardExpires(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		readTimes := func(hash string) (exp, hard time.Time) {
+		readTimes := func(hash string) (exp time.Time, hard sql.NullTime) {
 			t.Helper()
 			if err := db.QueryRowContext(ctx, bind(subCfg.Driver, `SELECT expires_at, hard_expires_at FROM sessions WHERE token_hash = ?`), hash).Scan(&exp, &hard); err != nil {
 				t.Fatalf("read %s: %v", hash, err)
 			}
-			return exp.UTC(), hard.UTC()
+			exp = exp.UTC()
+			if hard.Valid {
+				hard.Time = hard.Time.UTC()
+			}
+			return exp, hard
+		}
+		readBoth := func(hash string) (exp, hard time.Time) {
+			t.Helper()
+			e, h := readTimes(hash)
+			if !h.Valid {
+				t.Fatalf("%s: hard_expires_at is NULL (expires_at=%v)", hash, e)
+			}
+			return e, h.Time
 		}
 
 		if !multi {
@@ -73,17 +87,23 @@ func TestMigration54SessionHardExpires(t *testing.T) {
 				"exp_short": halfHour,
 				"past":      expired,
 			} {
-				exp, hard := readTimes(hash)
+				exp, hard := readBoth(hash)
 				if !exp.Equal(want) || !hard.Equal(want) {
 					t.Errorf("single %s: got (%v, %v), want (%v, %v)", hash, exp, hard, want, want)
 				}
+			}
+			// Post-migration legacy insert without hard_expires_at stays untouched in single-tenant mode.
+			must(ins, "legacy_single", now, sevenDay, false)
+			exp, hardNull := readTimes("legacy_single")
+			if !exp.Equal(sevenDay) || hardNull.Valid {
+				t.Errorf("single legacy_single: got (%v, %v), want (%v, NULL)", exp, hardNull, sevenDay)
 			}
 			return
 		}
 
 		// Multi-tenant PostgreSQL: 7d session clamped to <= 8h idle and <= 24h hard.
 		after := time.Now().UTC()
-		exp, hard := readTimes("long")
+		exp, hard := readBoth("long")
 		if exp.After(after.Add(8*time.Hour+time.Minute)) || exp.Before(now.Add(7*time.Hour+55*time.Minute)) {
 			t.Errorf("multi long expires_at = %v, want ~now+8h", exp)
 		}
@@ -91,23 +111,82 @@ func TestMigration54SessionHardExpires(t *testing.T) {
 			t.Errorf("multi long hard_expires_at = %v, want ~now+24h", hard)
 		}
 		// Shorter 4h session stays 4h (never loosened).
-		exp, hard = readTimes("short")
+		exp, hard = readBoth("short")
 		if !exp.Equal(fourHour) || !hard.Equal(fourHour) {
 			t.Errorf("multi short = (%v, %v), want (%v, %v)", exp, hard, fourHour, fourHour)
 		}
 		// Export-only sessions capped at 1h, shorter kept.
-		exp, hard = readTimes("exp_long")
+		exp, hard = readBoth("exp_long")
 		if exp.After(after.Add(time.Hour+time.Minute)) || hard.After(after.Add(time.Hour+time.Minute)) {
 			t.Errorf("multi exp_long = (%v, %v), want <= now+1h", exp, hard)
 		}
-		exp, hard = readTimes("exp_short")
+		exp, hard = readBoth("exp_short")
 		if !exp.Equal(halfHour) || !hard.Equal(halfHour) {
 			t.Errorf("multi exp_short = (%v, %v), want (%v, %v)", exp, hard, halfHour, halfHour)
 		}
 		// Already-expired session stays expired.
-		exp, hard = readTimes("past")
+		exp, hard = readBoth("past")
 		if !exp.Equal(expired) || !hard.Equal(expired) {
 			t.Errorf("multi past = (%v, %v), want (%v, %v)", exp, hard, expired, expired)
+		}
+
+		// Rolling upgrade: post-migration legacy INSERTs without hard_expires_at are assigned and
+		// clamped by the database trigger (8h idle / 24h hard; 1h for export-only), without
+		// extending shorter or expired deadlines.
+		twelveHour := now.Add(12 * time.Hour)
+		beforeInsert := time.Now().UTC()
+		must(ins, "legacy_long", now, sevenDay, false)
+		must(ins, "legacy_short", now, fourHour, false)
+		must(ins, "legacy_mid", now, twelveHour, false)
+		must(ins, "legacy_exp_long", now, sevenDay, true)
+		must(ins, "legacy_exp_short", now, halfHour, true)
+		must(ins, "legacy_past", now.Add(-2*time.Hour), expired, false)
+		insFull := `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, export_only) VALUES (?, 'u1', ?, ?, ?, ?)`
+		must(insFull, "explicit_over", now, sevenDay, sevenDay, false)
+		must(insFull, "explicit_exp_over", now, fourHour, fourHour, true)
+		must(insFull, "explicit_strict", now, now.Add(2*time.Hour), now.Add(6*time.Hour), false)
+		afterInsert := time.Now().UTC()
+
+		for _, hash := range []string{"legacy_long", "explicit_over"} {
+			exp, hard = readBoth(hash)
+			if exp.After(afterInsert.Add(8*time.Hour+time.Minute)) || exp.Before(beforeInsert.Add(7*time.Hour+55*time.Minute)) {
+				t.Errorf("multi %s expires_at = %v, want ~now+8h", hash, exp)
+			}
+			if hard.After(afterInsert.Add(24*time.Hour+time.Minute)) || hard.Before(beforeInsert.Add(23*time.Hour+55*time.Minute)) {
+				t.Errorf("multi %s hard_expires_at = %v, want ~now+24h", hash, hard)
+			}
+		}
+		exp, hard = readBoth("legacy_short")
+		if !exp.Equal(fourHour) || !hard.Equal(fourHour) {
+			t.Errorf("multi legacy_short = (%v, %v), want (%v, %v)", exp, hard, fourHour, fourHour)
+		}
+		exp, hard = readBoth("legacy_mid")
+		if exp.After(afterInsert.Add(8*time.Hour+time.Minute)) || exp.Before(beforeInsert.Add(7*time.Hour+55*time.Minute)) {
+			t.Errorf("multi legacy_mid expires_at = %v, want ~now+8h", exp)
+		}
+		if !hard.Equal(twelveHour) {
+			t.Errorf("multi legacy_mid hard_expires_at = %v, want %v", hard, twelveHour)
+		}
+		for _, hash := range []string{"legacy_exp_long", "explicit_exp_over"} {
+			exp, hard = readBoth(hash)
+			if exp.After(afterInsert.Add(time.Hour+time.Minute)) || exp.Before(beforeInsert.Add(55*time.Minute)) {
+				t.Errorf("multi %s expires_at = %v, want ~now+1h", hash, exp)
+			}
+			if hard.After(afterInsert.Add(time.Hour+time.Minute)) || hard.Before(beforeInsert.Add(55*time.Minute)) {
+				t.Errorf("multi %s hard_expires_at = %v, want ~now+1h", hash, hard)
+			}
+		}
+		exp, hard = readBoth("legacy_exp_short")
+		if !exp.Equal(halfHour) || !hard.Equal(halfHour) {
+			t.Errorf("multi legacy_exp_short = (%v, %v), want (%v, %v)", exp, hard, halfHour, halfHour)
+		}
+		exp, hard = readBoth("legacy_past")
+		if !exp.Equal(expired) || !hard.Equal(expired) {
+			t.Errorf("multi legacy_past = (%v, %v), want (%v, %v)", exp, hard, expired, expired)
+		}
+		exp, hard = readBoth("explicit_strict")
+		if !exp.Equal(now.Add(2*time.Hour)) || !hard.Equal(now.Add(6*time.Hour)) {
+			t.Errorf("multi explicit_strict = (%v, %v), want (+2h, +6h)", exp, hard)
 		}
 	}
 

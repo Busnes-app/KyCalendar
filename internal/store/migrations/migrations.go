@@ -649,8 +649,9 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// Single-tenant installs, and SQLite, are untouched.
 	{Version: 53, Name: "hosted_ooo_no_comments", SQLite: `SELECT 1;`, Postgres: hostedOOONoComments},
 	// Hosted session ceiling (24 h absolute / 8 h sliding idle; export-only 1 h): records each
-	// session's immutable hard_expires_at and clamps pre-existing multi-tenant sessions to the
-	// ceiling. Single-tenant sessions keep their existing expires_at unchanged.
+	// session's immutable hard_expires_at, clamps existing multi-tenant sessions, and enforces the
+	// ceiling on PostgreSQL multi-tenant session inserts. Single-tenant installs keep their
+	// existing expires_at unchanged.
 	{Version: 54, Name: "session_hard_expires", SQLite: sessionHardExpiresSQLite, Postgres: sessionHardExpiresPostgres},
 }
 
@@ -675,7 +676,22 @@ SET hard_expires_at = CASE
             END
         ELSE expires_at
     END
-WHERE hard_expires_at IS NULL;`
+WHERE hard_expires_at IS NULL;
+CREATE FUNCTION sessions_hosted_ceiling() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM server_settings WHERE key = 'tenancy_mode' AND value = 'multi') THEN
+        IF NEW.export_only THEN
+            NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '1 hour');
+            NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at);
+        ELSE
+            NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '24 hours');
+            NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at, NOW() + INTERVAL '8 hours');
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER sessions_hosted_ceiling BEFORE INSERT ON sessions
+FOR EACH ROW EXECUTE FUNCTION sessions_hosted_ceiling();`
 
 const hostedOOONoComments = `CREATE FUNCTION kypost_ooo_no_comments() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
