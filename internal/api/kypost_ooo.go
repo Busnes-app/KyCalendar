@@ -72,6 +72,10 @@ func (s *Server) handleKyPostOutOfOffice(w http.ResponseWriter, r *http.Request)
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid out-of-office state", "code": "bad_body"})
 		return
 	}
+	if s.hosted() {
+		// Hosted answers carry no server-written comment (EE8): nothing reads the text, so keep none.
+		o.CommentLocal, o.CommentRemote = "", ""
+	}
 	stored, err := s.store.Users().SetOutOfOffice(r.Context(), o)
 	if err != nil {
 		s.retryKyPost(r)

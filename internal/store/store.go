@@ -202,6 +202,9 @@ type UserStore interface {
 	// SetOutOfOffice stores o unless a newer revision is stored; false then. The same revision
 	// again is stored again, so a retry after a failed apply applies.
 	SetOutOfOffice(ctx context.Context, o *OutOfOffice) (bool, error)
+	// ClearOutOfOfficeComments empties every stored comment: hosted mode keeps none. It returns
+	// the rows changed, and a rerun changes none.
+	ClearOutOfOfficeComments(ctx context.Context) (int64, error)
 	UpdateUser(ctx context.Context, u *User) error
 	// ResetAdminPassword is ResetPassword for init-admin: it also reactivates the account and
 	// makes it an administrator.
