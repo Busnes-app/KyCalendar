@@ -32,6 +32,16 @@ before upgrading an installation.
 | Other credentials | Sessions and app-password secrets use random 256-bit values and SHA-256 storage. SCIM requires its existing explicit 32-character bearer token. OAuth client secrets and bearer tokens are credentials, separate from raw signing/cipher keys. Password hashing remains Argon2id in the shared library. |
 | Recovery | Seal `kycap/3` to the pinned fixed-suite recovery public key. The service never opens product capsules; offline restore uses the recorded digest and custodian shares. |
 
+### Hosted sealed calendars
+
+Hosted calendar content is sealed on clients, not by the server (see the
+[claims register](CLAIMS-REGISTER.md)). Slots are `device`, `passkey` and `recovery` only, with no
+passphrase: a recovery code carries 128 bits and a passkey output at least 128, and `SecretKEK`
+refuses less. Keys and signatures use `ky-primitives` X-Wing and `hybridsig`; parts are AES-256-GCM
+under per-version calendar keys. `KY_ENCRYPTION_KEY` opens no calendar content in hosted mode; it
+still opens stored subscription links. The hosted web client is not built yet, so the hosted
+build does not start, and this configuration changes nothing for a single-tenant install.
+
 Startup refuses an undersized signing secret without rewriting any keyfile or
 database. Changing the session signing secret invalidates outstanding PoW/CSRF
 values; refresh the browser's CSRF state. A weak IdP key requires deliberate

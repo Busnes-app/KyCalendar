@@ -18,6 +18,22 @@ the server, your user name and the password once; revoke it there at any time.
 Enter the app password where the client asks for a password. Per-user caps are in
 [Calendar limits](ACCOUNTS-AND-GROUPS.md#calendar-limits).
 
+## Hosted Krotri calendars: what works today
+
+**Nothing yet.** Hosted calendars are end-to-end encrypted, and the clients that hold the keys are
+not all built. The server side is built and tested. The hosted web client is in progress, and the
+hosted server refuses to start until it has passed review (the hosted gate is closed), so no hosted
+calendar is running and no one can sign in to one. Until then:
+
+- **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
+  (`AGENTS.md`, Option 2 Cleanup-2), so the phone, app-password and AI-agent sections of this
+  page are out of date and describe nothing you can set up now. Native calendar apps are meant to
+  reach calendars through a local bridge on your computer, and Android through its own app. Neither
+  is built or released yet, and the iPhone app is not planned for launch (web on iPhone instead).
+  The web app is the client that works today on a single-tenant install.
+- A hosted account will unlock with a device, a passkey or a recovery code. A lost recovery code
+  cannot be recovered by anyone, so keep it.
+
 ## Book a room from a phone or desktop app
 
 Add the room's calendar address as an attendee (an administrator copies it from Rooms and
