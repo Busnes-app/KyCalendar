@@ -1,0 +1,287 @@
+package auth_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/auth"
+	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
+)
+
+func setupSessionTest(t *testing.T, sec config.SecurityConfig) (*auth.SessionManager, store.Store, *store.User, *time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, testdb.Config(t))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Now().UTC().Truncate(time.Second)
+	u := &store.User{
+		ID:          "usr_alice",
+		Username:    "alice",
+		Role:        "user",
+		Status:      "active",
+		SSOProvider: "kysignon",
+		SSOSubject:  "sub-alice",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	u, err = st.Users().GetUserByID(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	sec.SessionSecret = strings.Repeat("s", 32)
+	sm := auth.NewSessionManager(st, sec)
+	sm.Now = func() time.Time { return now }
+	return sm, st, u, &now
+}
+
+func cookieByName(w *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func reqWithCookie(c *http.Cookie, path string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.AddCookie(c)
+	return req
+}
+
+func TestHostedSessionIdleBoundaryAndSlide(t *testing.T) {
+	t.Parallel()
+	sec := config.ApplyHostedSessionCeiling(config.SecurityConfig{})
+	sm, st, u, clock := setupSessionTest(t, sec)
+	ctx := context.Background()
+	t0 := *clock
+
+	// Issue a hosted session: 8 h sliding idle, 24 h absolute cap, cookies <= 24 h.
+	w := httptest.NewRecorder()
+	sess, _, err := sm.IssueSSOSession(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil), u, "", "sid-1", t0, false, false)
+	if err != nil {
+		t.Fatalf("IssueSSOSession: %v", err)
+	}
+	if !sess.ExpiresAt.Equal(t0.Add(8 * time.Hour)) {
+		t.Fatalf("initial ExpiresAt = %v, want %v", sess.ExpiresAt, t0.Add(8*time.Hour))
+	}
+	if !sess.HardExpiresAt.Equal(t0.Add(24 * time.Hour)) {
+		t.Fatalf("initial HardExpiresAt = %v, want %v", sess.HardExpiresAt, t0.Add(24*time.Hour))
+	}
+	sc := cookieByName(w, auth.SessionCookieName)
+	cc := cookieByName(w, auth.CSRFCookieName)
+	if sc == nil || cc == nil {
+		t.Fatalf("missing cookies: session=%v csrf=%v", sc, cc)
+	}
+	if !sc.Expires.Equal(t0.Add(24*time.Hour)) || sc.MaxAge != 24*3600 {
+		t.Fatalf("session cookie Expires=%v MaxAge=%d, want %v and %d", sc.Expires, sc.MaxAge, t0.Add(24*time.Hour), 24*3600)
+	}
+	if !cc.Expires.Equal(t0.Add(24*time.Hour)) || cc.MaxAge != 24*3600 {
+		t.Fatalf("csrf cookie Expires=%v MaxAge=%d, want %v and %d", cc.Expires, cc.MaxAge, t0.Add(24*time.Hour), 24*3600)
+	}
+
+	// Request inside the 5 m debounce window does NOT slide ExpiresAt.
+	*clock = t0.Add(auth.SessionTouchInterval - time.Second)
+	_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars"))
+	if err != nil {
+		t.Fatalf("auth at +4m59s: %v", err)
+	}
+	if !got.ExpiresAt.Equal(t0.Add(8 * time.Hour)) {
+		t.Fatalf("ExpiresAt slid inside debounce window: %v", got.ExpiresAt)
+	}
+
+	// Idle right up to 7h59m59s still passes and slides the idle deadline.
+	*clock = t0.Add(8*time.Hour - time.Second)
+	_, got, err = sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars"))
+	if err != nil {
+		t.Fatalf("auth at +7h59m59s: %v", err)
+	}
+	wantSlide := clock.Add(8 * time.Hour)
+	if !got.ExpiresAt.Equal(wantSlide) {
+		t.Fatalf("ExpiresAt after slide = %v, want %v", got.ExpiresAt, wantSlide)
+	}
+	// CreatedAt (credential time for step-up) is never modified by sliding.
+	if !got.CreatedAt.Equal(t0) {
+		t.Fatalf("CreatedAt changed after slide: %v, want %v", got.CreatedAt, t0)
+	}
+
+	// Idle to exact boundary of the slid deadline -> rejected with ErrSessionExpired and deleted.
+	*clock = wantSlide
+	if _, _, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars")); !errors.Is(err, store.ErrSessionExpired) {
+		t.Fatalf("auth at exact idle boundary: got %v, want ErrSessionExpired", err)
+	}
+	if _, err := st.Sessions().GetSession(ctx, sess.TokenHash); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expired session not deleted: %v", err)
+	}
+}
+
+func TestHostedSessionAbsoluteCapAndNearCapSlide(t *testing.T) {
+	t.Parallel()
+	sec := config.ApplyHostedSessionCeiling(config.SecurityConfig{})
+	sm, st, u, clock := setupSessionTest(t, sec)
+	ctx := context.Background()
+	t0 := *clock
+
+	w := httptest.NewRecorder()
+	sess, _, err := sm.IssueSSOSession(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil), u, "", "sid-cap", t0, false, false)
+	if err != nil {
+		t.Fatalf("IssueSSOSession: %v", err)
+	}
+	sc := cookieByName(w, auth.SessionCookieName)
+
+	// Stay active across the workday: 6h, 12h, 15h57m, 16h02m (within 5m of hard cap!), 23h59m59s.
+	for _, offset := range []time.Duration{
+		6 * time.Hour,
+		12 * time.Hour,
+		15*time.Hour + 57*time.Minute,
+		16*time.Hour + 2*time.Minute,
+		23*time.Hour + 59*time.Minute + 59*time.Second,
+	} {
+		*clock = t0.Add(offset)
+		_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars"))
+		if err != nil {
+			t.Fatalf("auth at +%v: %v", offset, err)
+		}
+		if got.ExpiresAt.After(t0.Add(24 * time.Hour)) {
+			t.Fatalf("ExpiresAt %v exceeded 24h cap at +%v", got.ExpiresAt, offset)
+		}
+		if !got.HardExpiresAt.Equal(t0.Add(24 * time.Hour)) {
+			t.Fatalf("HardExpiresAt mutated to %v", got.HardExpiresAt)
+		}
+	}
+
+	// At exact 24 h boundary, even after activity 1 second earlier, the session MUST expire.
+	*clock = t0.Add(24 * time.Hour)
+	if _, _, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars")); !errors.Is(err, store.ErrSessionExpired) {
+		t.Fatalf("auth at exact 24h cap: got %v, want ErrSessionExpired", err)
+	}
+	if _, err := st.Sessions().GetSession(ctx, sess.TokenHash); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("hard-expired session not deleted: %v", err)
+	}
+}
+
+func TestHostedExportOnlyRemainsOneHourFixed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(ctx, testdb.Config(t))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Now().UTC().Truncate(time.Second)
+	t0 := now
+
+	if err := st.RecordTenancy(ctx, true, "org-staff", []string{"us-east-1"}); err != nil {
+		t.Fatalf("RecordTenancy: %v", err)
+	}
+	if err := st.ServeCells([]string{"us-east-1"}); err != nil {
+		t.Fatalf("ServeCells: %v", err)
+	}
+	if err := st.ApplyOrgs(ctx, "org-staff", []store.MirroredOrg{
+		{ID: "org-del", Status: "deletion_scheduled", Enabled: true, HomeRegion: "us-east-1"},
+	}, 1); err != nil {
+		t.Fatalf("ApplyOrgs: %v", err)
+	}
+	u := &store.User{
+		ID:          "usr_del",
+		OrgID:       "org-del",
+		Username:    "deluser",
+		Role:        "user",
+		Status:      "active",
+		SSOProvider: "kysignon",
+		SSOSubject:  "sub-del",
+		CreatedAt:   t0,
+		UpdatedAt:   t0,
+	}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	u, err = st.Users().GetUserByID(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	sec := config.ApplyHostedSessionCeiling(config.SecurityConfig{SessionSecret: strings.Repeat("s", 32)})
+	sm := auth.NewSessionManager(st, sec)
+	clock := &now
+	sm.Now = func() time.Time { return *clock }
+
+	w := httptest.NewRecorder()
+	sess, _, err := sm.IssueSSOSession(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil), u, "", "sid-exp", t0, false, true)
+	if err != nil {
+		t.Fatalf("IssueSSOSession export_only: %v", err)
+	}
+	if !sess.ExpiresAt.Equal(t0.Add(auth.ExportOnlyTTL)) || !sess.HardExpiresAt.Equal(t0.Add(auth.ExportOnlyTTL)) {
+		t.Fatalf("export_only expires=(%v, hard %v), want %v", sess.ExpiresAt, sess.HardExpiresAt, t0.Add(auth.ExportOnlyTTL))
+	}
+	sc := cookieByName(w, auth.SessionCookieName)
+	if !sc.Expires.Equal(t0.Add(auth.ExportOnlyTTL)) || sc.MaxAge != 3600 {
+		t.Fatalf("export_only cookie Expires=%v MaxAge=%d, want +1h and 3600", sc.Expires, sc.MaxAge)
+	}
+
+	// Active request at +30m does NOT slide export-only past 1 h.
+	*clock = t0.Add(30 * time.Minute)
+	_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/export"))
+	if err != nil {
+		t.Fatalf("export_only auth at +30m: %v", err)
+	}
+	if !got.ExpiresAt.Equal(t0.Add(auth.ExportOnlyTTL)) {
+		t.Fatalf("export_only slid to %v", got.ExpiresAt)
+	}
+
+	// Exact 1 h boundary -> expired.
+	*clock = t0.Add(auth.ExportOnlyTTL)
+	if _, _, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/export")); !errors.Is(err, store.ErrSessionExpired) {
+		t.Fatalf("export_only at +1h: got %v, want ErrSessionExpired", err)
+	}
+}
+
+func TestSingleTenantSessionRemainsSevenDaysFixed(t *testing.T) {
+	t.Parallel()
+	sec := config.SecurityConfig{SessionTTL: config.DefaultSessionTTL}
+	sm, _, u, clock := setupSessionTest(t, sec)
+	ctx := context.Background()
+	t0 := *clock
+
+	w := httptest.NewRecorder()
+	sess, _, err := sm.IssueSSOSession(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil), u, "", "sid-single", t0, false, false)
+	if err != nil {
+		t.Fatalf("IssueSSOSession single: %v", err)
+	}
+	wantExp := t0.Add(7 * 24 * time.Hour)
+	if !sess.ExpiresAt.Equal(wantExp) || !sess.HardExpiresAt.Equal(wantExp) {
+		t.Fatalf("single expires=(%v, hard %v), want %v", sess.ExpiresAt, sess.HardExpiresAt, wantExp)
+	}
+	sc := cookieByName(w, auth.SessionCookieName)
+	if !sc.Expires.Equal(wantExp) || sc.MaxAge != 0 {
+		t.Fatalf("single cookie Expires=%v MaxAge=%d, want %v and 0", sc.Expires, sc.MaxAge, wantExp)
+	}
+
+	// Idle 25 hours (past both 8 h hosted idle and 24 h hosted cap) still succeeds in single-tenant mode.
+	*clock = t0.Add(25 * time.Hour)
+	_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars"))
+	if err != nil {
+		t.Fatalf("single auth at +25h idle: %v", err)
+	}
+	if !got.ExpiresAt.Equal(wantExp) {
+		t.Fatalf("single ExpiresAt slid to %v, want fixed %v", got.ExpiresAt, wantExp)
+	}
+
+	// Exact 7 d boundary -> expired.
+	*clock = wantExp
+	if _, _, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars")); !errors.Is(err, store.ErrSessionExpired) {
+		t.Fatalf("single auth at +7d: got %v, want ErrSessionExpired", err)
+	}
+}

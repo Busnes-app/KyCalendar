@@ -282,6 +282,9 @@ type SessionStore interface {
 	// active; ErrNotFound otherwise.
 	CreateSession(ctx context.Context, s *Session, expected Credentials) error
 	GetSession(ctx context.Context, tokenHash string) (*Session, error)
+	// TouchSession advances a live session's sliding idle deadline to newExpires, never past
+	// hard_expires_at and never moving expires_at backward.
+	TouchSession(ctx context.Context, tokenHash string, now, newExpires time.Time) error
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose

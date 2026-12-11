@@ -38,6 +38,10 @@ var ErrExportOnly = errors.New("export-only session")
 // and one download needs minutes.
 const ExportOnlyTTL = time.Hour
 
+// SessionTouchInterval debounces sliding idle updates so ordinary bursts of API requests do not
+// rewrite the session row on every request.
+const SessionTouchInterval = 5 * time.Minute
+
 // exportOnlyRoute is a route an export-only session may reach: who am I, sign out, and the export itself.
 func exportOnlyRoute(r *http.Request) bool {
 	return r.Method == http.MethodGet && (r.URL.Path == "/api/auth/me" || r.URL.Path == "/api/export") ||
@@ -53,6 +57,15 @@ func SignedOut(err error) bool {
 type SessionManager struct {
 	store  store.Store
 	config config.SecurityConfig
+	// Now is the clock for session issuance, expiry checks, and idle sliding; nil uses time.Now.
+	Now func() time.Time
+}
+
+func (sm *SessionManager) now() time.Time {
+	if sm.Now != nil {
+		return sm.Now()
+	}
+	return time.Now()
 }
 
 func NewSessionManager(st store.Store, cfg config.SecurityConfig) *SessionManager {
@@ -65,7 +78,7 @@ func NewSessionManager(st store.Store, cfg config.SecurityConfig) *SessionManage
 // IssueSession creates an active session for credentials verified just now and writes the
 // HttpOnly cookie + CSRF token.
 func (sm *SessionManager) IssueSession(ctx context.Context, w http.ResponseWriter, r *http.Request, user *store.User) (*store.Session, string, error) {
-	return sm.IssueSSOSession(ctx, w, r, user, "", "", time.Now(), false, false)
+	return sm.IssueSSOSession(ctx, w, r, user, "", "", sm.now(), false, false)
 }
 
 // IssueSSOSession is IssueSession for an SSO login the provider names by sid, dated by the ID
@@ -76,28 +89,37 @@ func (sm *SessionManager) IssueSession(ctx context.Context, w http.ResponseWrite
 // A non-empty binding must still be the stored sign-in binding and the account's when the
 // session is written (store.ErrBindingChanged otherwise).
 func (sm *SessionManager) IssueSSOSession(ctx context.Context, w http.ResponseWriter, r *http.Request, user *store.User, binding, sid string, issuedAt time.Time, unproven, exportOnly bool) (*store.Session, string, error) {
+	now := sm.now().UTC()
 	authenticatedAt := issuedAt.UTC()
 	rawToken := crypto.RandomHex(32)
 	tokenHash := crypto.SHA256Hex([]byte(rawToken))
 
-	ttl := sm.config.SessionTTL
-	if ttl <= 0 {
-		ttl = 7 * 24 * time.Hour
+	absTTL := sm.config.SessionTTL
+	if absTTL <= 0 {
+		absTTL = config.DefaultSessionTTL
 	}
 	if exportOnly {
-		ttl = min(ttl, ExportOnlyTTL)
+		absTTL = min(absTTL, ExportOnlyTTL)
+	}
+	hardExpiresAt := now.Add(absTTL)
+	expiresAt := hardExpiresAt
+	if !exportOnly && sm.config.SessionIdleTTL > 0 {
+		if idleExp := now.Add(sm.config.SessionIdleTTL); idleExp.Before(expiresAt) {
+			expiresAt = idleExp
+		}
 	}
 
 	sess := &store.Session{
-		TokenHash:  tokenHash,
-		UserID:     user.ID,
-		UserAgent:  r.UserAgent(),
-		IPAddress:  ClientIP(r, sm.config.TrustedProxies),
-		CreatedAt:  authenticatedAt,
-		ExpiresAt:  time.Now().UTC().Add(ttl),
-		SSOSID:     sid,
-		Unproven:   unproven,
-		ExportOnly: exportOnly,
+		TokenHash:     tokenHash,
+		UserID:        user.ID,
+		UserAgent:     r.UserAgent(),
+		IPAddress:     ClientIP(r, sm.config.TrustedProxies),
+		CreatedAt:     authenticatedAt,
+		ExpiresAt:     expiresAt,
+		HardExpiresAt: hardExpiresAt,
+		SSOSID:        sid,
+		Unproven:      unproven,
+		ExportOnly:    exportOnly,
 	}
 
 	creds := user.Credentials()
@@ -106,19 +128,25 @@ func (sm *SessionManager) IssueSSOSession(ctx context.Context, w http.ResponseWr
 		return nil, "", err
 	}
 
+	maxAge := 0
+	if sm.config.SessionIdleTTL > 0 {
+		maxAge = max(1, int(absTTL/time.Second))
+	}
+
 	// Set HttpOnly session cookie
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    rawToken,
 		Path:     "/",
-		Expires:  sess.ExpiresAt,
+		Expires:  sess.HardExpiresAt,
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   sm.config.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
 		Domain:   sm.config.CookieDomain,
 	})
 
-	sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, rawToken), sess.ExpiresAt)
+	sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, rawToken), sess.HardExpiresAt, maxAge)
 	sm.clearCookie(w, PreSessionCookieName, true)
 
 	return sess, rawToken, nil
@@ -170,7 +198,19 @@ func (sm *SessionManager) validCSRF(r *http.Request, cookieName, binding string)
 // lost the cookie, or holds one from before tokens were bound, gets the right token back.
 func (sm *SessionManager) RefreshCSRF(w http.ResponseWriter, r *http.Request, sess *store.Session) {
 	if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
-		sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, cookie.Value), sess.ExpiresAt)
+		exp := sess.HardExpiresAt
+		if exp.IsZero() {
+			exp = sess.ExpiresAt
+		}
+		maxAge := 0
+		if sm.config.SessionIdleTTL > 0 {
+			rem := exp.Sub(sm.now().UTC())
+			if sm.config.SessionTTL > 0 && rem > sm.config.SessionTTL {
+				rem = sm.config.SessionTTL
+			}
+			maxAge = max(1, int(rem/time.Second))
+		}
+		sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, cookie.Value), exp, maxAge)
 	}
 }
 
@@ -188,17 +228,18 @@ func (sm *SessionManager) IssuePreSession(w http.ResponseWriter) {
 		SameSite: http.SameSiteLaxMode,
 		Domain:   sm.config.CookieDomain,
 	})
-	sm.writeCSRFCookie(w, PreSessionCSRFToken(sm.config.SessionSecret, value), time.Time{})
+	sm.writeCSRFCookie(w, PreSessionCSRFToken(sm.config.SessionSecret, value), time.Time{}, 0)
 }
 
 // writeCSRFCookie sets the ky_csrf cookie the SPA reads into the X-CSRF-Token header. A zero
-// expires makes it a browser-session cookie.
-func (sm *SessionManager) writeCSRFCookie(w http.ResponseWriter, token string, expires time.Time) {
+// expires and maxAge makes it a browser-session cookie.
+func (sm *SessionManager) writeCSRFCookie(w http.ResponseWriter, token string, expires time.Time, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CSRFCookieName,
 		Value:    token,
 		Path:     "/",
 		Expires:  expires,
+		MaxAge:   maxAge,
 		HttpOnly: false, // Read by JS to put into X-CSRF-Token header
 		Secure:   sm.config.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
@@ -245,6 +286,15 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	if err != nil {
 		return nil, nil, err
 	}
+	now := sm.now().UTC()
+	hardExp := sess.HardExpiresAt
+	if hardExp.IsZero() {
+		hardExp = sess.ExpiresAt
+	}
+	if !now.Before(sess.ExpiresAt) || !now.Before(hardExp) {
+		_ = sm.store.Sessions().DeleteSession(r.Context(), tokenHash)
+		return nil, nil, store.ErrSessionExpired
+	}
 
 	user, err := sm.store.Users().GetUserByID(r.Context(), sess.UserID)
 	if err != nil {
@@ -279,6 +329,18 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	// A restricted session never authorizes product operations or private settings.
 	if user.MustChangePassword && !((r.Method == http.MethodGet && r.URL.Path == "/api/auth/me") || (r.Method == http.MethodPost && (r.URL.Path == "/api/auth/change-password" || r.URL.Path == "/api/auth/logout"))) {
 		return nil, nil, ErrPasswordChangeRequired
+	}
+	if !sess.ExportOnly && sm.config.SessionIdleTTL > 0 {
+		rawNewExpires := now.Add(sm.config.SessionIdleTTL)
+		newExpires := rawNewExpires
+		if newExpires.After(hardExp) {
+			newExpires = hardExp
+		}
+		if newExpires.After(sess.ExpiresAt) && rawNewExpires.Sub(sess.ExpiresAt) >= SessionTouchInterval {
+			if err := sm.store.Sessions().TouchSession(r.Context(), tokenHash, now, newExpires); err == nil {
+				sess.ExpiresAt = newExpires
+			}
+		}
 	}
 	return user, sess, nil
 }

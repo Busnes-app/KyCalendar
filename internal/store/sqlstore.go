@@ -805,8 +805,18 @@ func (s *SQLStore) withLockedUser(ctx context.Context, where string, args []any,
 // older: an SSO session is dated from when the provider last checked the credentials). A session of an SSO login
 // whose sid, or whose subject's earlier logins, are fenced is deleted again: ErrSSOSessionEnded.
 func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expected Credentials) error {
+	hardExpires := sess.HardExpiresAt.UTC()
+	if sess.HardExpiresAt.IsZero() {
+		hardExpires = sess.ExpiresAt.UTC()
+	}
+	expiresAt := sess.ExpiresAt.UTC()
+	if expiresAt.After(hardExpires) {
+		expiresAt = hardExpires
+	}
+	sess.ExpiresAt = expiresAt
+	sess.HardExpiresAt = hardExpires
 	err := s.store.withCredentials(ctx, sess.UserID, expected, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, sess.UserAgent, sess.IPAddress, sess.CreatedAt, sess.ExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, sess.UserAgent, sess.IPAddress, sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE users SET last_login_at = ? WHERE id = ?`), time.Now().UTC(), sess.UserID)
@@ -1390,12 +1400,13 @@ func (u *userStore) checkActor(ctx context.Context, tx *sql.Tx, actor Actor) err
 	if actor.system {
 		return nil
 	}
+	now := time.Now().UTC()
 	for _, q := range []struct {
 		sql  string
 		args []any
 	}{
 		{`UPDATE users SET id = id WHERE id = ? AND role = 'admin' AND status = 'active'`, []any{actor.userID}},
-		{`UPDATE sessions SET token_hash = token_hash WHERE token_hash = ? AND user_id = ? AND expires_at > ?`, []any{actor.sessionHash, actor.userID, time.Now().UTC()}},
+		{`UPDATE sessions SET token_hash = token_hash WHERE token_hash = ? AND user_id = ? AND expires_at > ? AND (hard_expires_at IS NULL OR hard_expires_at > ?)`, []any{actor.sessionHash, actor.userID, now, now}},
 	} {
 		res, err := tx.ExecContext(ctx, u.store.rebind(q.sql), q.args...)
 		if err != nil {
@@ -1457,13 +1468,14 @@ func (u *userStore) changeAccess(ctx context.Context, actor Actor, userID string
 
 func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Session, error) {
 	q := s.store.rebind(`
-SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, unproven, export_only
+SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, unproven, export_only
 FROM sessions WHERE token_hash = ?
 `)
 	var sess Session
+	var hardExpires sql.NullTime
 	err := s.store.db.QueryRowContext(ctx, q, tokenHash).Scan(
 		&sess.TokenHash, &sess.UserID, &sess.UserAgent, &sess.IPAddress,
-		&sess.CreatedAt, &sess.ExpiresAt, &sess.Unproven, &sess.ExportOnly,
+		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly,
 	)
 	if err != nil {
 		if errorsIs(err, sql.ErrNoRows) {
@@ -1471,11 +1483,34 @@ FROM sessions WHERE token_hash = ?
 		}
 		return nil, err
 	}
-	if time.Now().UTC().After(sess.ExpiresAt) {
+	if hardExpires.Valid {
+		sess.HardExpiresAt = hardExpires.Time
+	} else {
+		sess.HardExpiresAt = sess.ExpiresAt
+	}
+	now := time.Now().UTC()
+	if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
 		_ = s.DeleteSession(ctx, tokenHash)
 		return nil, ErrSessionExpired
 	}
 	return &sess, nil
+}
+
+func (s *sessionStore) TouchSession(ctx context.Context, tokenHash string, now, newExpires time.Time) error {
+	nowUTC := now.UTC()
+	expUTC := newExpires.UTC()
+	q := s.store.rebind(`
+UPDATE sessions
+SET expires_at = ?
+WHERE token_hash = ?
+  AND expires_at > ?
+  AND expires_at < ?
+  AND hard_expires_at IS NOT NULL
+  AND ? <= hard_expires_at
+  AND hard_expires_at > ?
+`)
+	_, err := s.store.db.ExecContext(ctx, q, expUTC, tokenHash, nowUTC, expUTC, expUTC, nowUTC)
+	return err
 }
 
 func (s *sessionStore) DeleteSession(ctx context.Context, tokenHash string) error {
@@ -1491,8 +1526,9 @@ func (s *sessionStore) DeleteUserSessions(ctx context.Context, userID string) er
 }
 
 func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
-	q := s.store.rebind("DELETE FROM sessions WHERE expires_at < ?")
-	_, err := s.store.db.ExecContext(ctx, q, time.Now().UTC())
+	now := time.Now().UTC()
+	q := s.store.rebind("DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)")
+	_, err := s.store.db.ExecContext(ctx, q, now, now)
 	return err
 }
 
