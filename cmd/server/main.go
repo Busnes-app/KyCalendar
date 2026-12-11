@@ -414,6 +414,12 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 	}
 	if cfg.Tenancy.Multi {
 		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings})
+		// Rows written before hosted mode stopped keeping out-of-office comments.
+		jobs = append(jobs, worker.Job{Name: "ooo-comment-scrub", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) {
+			if _, err := st.Users().ClearOutOfOfficeComments(ctx); err != nil {
+				log.Printf("out-of-office comments not cleared: %v", err)
+			}
+		}})
 	}
 	if j, ok := backupJob(cfg, st, client, backupTick); ok {
 		jobs = append(jobs, j)
