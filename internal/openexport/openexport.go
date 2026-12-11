@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/emersion/go-ical"
+
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
@@ -299,8 +301,21 @@ func (a *archive) openCalendar(root *os.Root, m *sealedexport.Member, acctKeys m
 	}
 	var bodies []*store.CalendarObject
 	var objProblems []string
-	process := func(objs []sealedexport.Object) {
+	seenNames := map[string]bool{}
+	seenUIDs := map[string]bool{}
+	process := func(objs []sealedexport.Object) error {
 		for _, o := range objs {
+			if o.Name == "" || o.UID == "" {
+				return fmt.Errorf("openexport: object in calendar %s is missing name or UID", cal.ID)
+			}
+			if seenNames[o.Name] {
+				return fmt.Errorf("openexport: duplicate object name %q in calendar %s", o.Name, cal.ID)
+			}
+			if seenUIDs[o.UID] {
+				return fmt.Errorf("openexport: duplicate object UID %q in calendar %s", o.UID, cal.ID)
+			}
+			seenNames[o.Name] = true
+			seenUIDs[o.UID] = true
 			body, err := a.openObject(cal.ID, kc, keys, workers, &o)
 			if err != nil {
 				objProblems = append(objProblems, fmt.Sprintf("%s: %v", o.Name, err))
@@ -308,12 +323,15 @@ func (a *archive) openCalendar(root *os.Root, m *sealedexport.Member, acctKeys m
 			}
 			bodies = append(bodies, &store.CalendarObject{Name: o.Name, Data: body})
 		}
+		return nil
 	}
-	process(cal.Objects)
+	if err := process(cal.Objects); err != nil {
+		return nil, "", err
+	}
 	seenParts := map[string]bool{}
 	for _, pf := range cal.ObjectFiles {
 		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(pf)))
-		if !filepath.IsLocal(pf) || !strings.HasPrefix(clean, sealedexport.CalendarsDir+"/") {
+		if !filepath.IsLocal(pf) || strings.Contains(pf, "\\") || !strings.HasPrefix(clean, sealedexport.CalendarsDir+"/") {
 			return nil, "", fmt.Errorf("openexport: object chunk %q is outside %s", pf, sealedexport.CalendarsDir)
 		}
 		if seenParts[clean] {
@@ -324,7 +342,9 @@ func (a *archive) openCalendar(root *os.Root, m *sealedexport.Member, acctKeys m
 		if err := readJSON(root, pf, &chunk); err != nil {
 			return nil, "", err
 		}
-		process(chunk.Objects)
+		if err := process(chunk.Objects); err != nil {
+			return nil, "", err
+		}
 	}
 	sort.Slice(bodies, func(i, j int) bool { return bodies[i].Name < bodies[j].Name })
 	sort.Strings(objProblems)
@@ -350,6 +370,13 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 	if len(o.Sealed) == 0 {
 		if err := skeleton.ValidateV2(o.Skeleton); err != nil {
 			return nil, fmt.Errorf("invalid skeleton: %w", err)
+		}
+		uid, err := objectUID(o.Skeleton)
+		if err != nil {
+			return nil, err
+		}
+		if uid != o.UID {
+			return nil, fmt.Errorf("opened UID %q does not match declared UID %q", uid, o.UID)
 		}
 		return o.Skeleton, nil // a skeleton-only write holds nothing sealed
 	}
@@ -395,5 +422,38 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 	if err != nil {
 		return nil, err
 	}
+	uid, err := objectUID(m.ICal)
+	if err != nil {
+		return nil, err
+	}
+	if uid != o.UID {
+		return nil, fmt.Errorf("opened UID %q does not match declared UID %q", uid, o.UID)
+	}
 	return m.ICal, nil
+}
+
+// objectUID returns the single UID carried by all non-VTIMEZONE components of data.
+func objectUID(data []byte) (string, error) {
+	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
+	if err != nil {
+		return "", fmt.Errorf("invalid iCalendar: %w", err)
+	}
+	uid := ""
+	for _, c := range cal.Children {
+		if c.Name == ical.CompTimezone {
+			continue
+		}
+		p := c.Props.Get(ical.PropUID)
+		if p == nil || p.Value == "" {
+			return "", errors.New("component missing UID")
+		}
+		if uid != "" && p.Value != uid {
+			return "", fmt.Errorf("mixed component UIDs %q and %q", uid, p.Value)
+		}
+		uid = p.Value
+	}
+	if uid == "" {
+		return "", errors.New("object has no component UID")
+	}
+	return uid, nil
 }
