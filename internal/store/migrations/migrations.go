@@ -644,7 +644,22 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// (wrapped in wrapped_seed), the event's sealed parts, and the booker's mail payload sealed
 	// to KyPost with that key's version.
 	{Version: 52, Name: "e2ee_v2_booking", SQLite: e2eeV2Booking("BLOB"), Postgres: e2eeV2Booking("BYTEA")},
+	// Hosted (multi-tenant, PostgreSQL only) keeps no out-of-office comments: the database blanks
+	// them on every write, so an older replica running during a rolling upgrade cannot store one.
+	// Single-tenant installs, and SQLite, are untouched.
+	{Version: 53, Name: "hosted_ooo_no_comments", SQLite: `SELECT 1;`, Postgres: hostedOOONoComments},
 }
+
+const hostedOOONoComments = `CREATE FUNCTION kypost_ooo_no_comments() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM server_settings WHERE key = 'tenancy_mode' AND value = 'multi') THEN
+        NEW.comment_local := '';
+        NEW.comment_remote := '';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER kypost_ooo_no_comments BEFORE INSERT OR UPDATE ON kypost_out_of_office
+FOR EACH ROW EXECUTE FUNCTION kypost_ooo_no_comments();`
 
 func e2eeV2Booking(blob string) string {
 	return `ALTER TABLE bookings ADD COLUMN key_version BIGINT NOT NULL DEFAULT 0;

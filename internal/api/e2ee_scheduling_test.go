@@ -734,6 +734,9 @@ func TestE2EEHostedAnswersStoreNoText(t *testing.T) {
 		"comment_local": p5Marker, "comment_remote": p5Marker}); r.Code != http.StatusOK {
 		t.Fatalf("out-of-office: %d %s", r.Code, r.Body.String())
 	}
+	if o, err := w.st.Users().OutOfOffice(w.ctx, w.bob.user.ID); err != nil || o.CommentLocal != "" || o.CommentRemote != "" {
+		t.Fatalf("hosted mode kept the out-of-office comments: %+v %v", o, err)
+	}
 	cals, err := w.st.Calendars().ListCalendarsByOwner(w.ctx, "user", w.bob.user.ID)
 	if err != nil {
 		t.Fatal(err)

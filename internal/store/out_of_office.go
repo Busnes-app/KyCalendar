@@ -53,3 +53,12 @@ WHERE kypost_out_of_office.revision <= excluded.revision`),
 	n, err := res.RowsAffected()
 	return n == 1, err
 }
+
+func (u *userStore) ClearOutOfOfficeComments(ctx context.Context) (int64, error) {
+	res, err := u.store.db.ExecContext(ctx, `UPDATE kypost_out_of_office SET comment_local = '', comment_remote = ''
+WHERE comment_local <> '' OR comment_remote <> ''`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
