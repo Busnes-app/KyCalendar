@@ -568,6 +568,7 @@ func verifyArchiveInventory(root *os.Root, committed map[string]sealedexport.Com
 	found := make(map[string]bool, len(committed))
 	filesSeen := 0
 	dirsSeen := 0
+	maxDirs := max(defaultMaxArchiveDirs, limits.MaxArchiveFiles)
 	if err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -578,7 +579,7 @@ func verifyArchiveInventory(root *os.Root, committed map[string]sealedexport.Com
 		typ := d.Type()
 		if typ.IsDir() {
 			dirsSeen++
-			if dirsSeen > defaultMaxArchiveDirs {
+			if dirsSeen > maxDirs {
 				return fmt.Errorf("%w: archive contains too many directories", ErrLimitExceeded)
 			}
 			return nil

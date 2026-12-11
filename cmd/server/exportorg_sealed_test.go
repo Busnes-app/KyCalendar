@@ -1284,4 +1284,27 @@ func TestExportOrgValidatesOpenerCompatibilityAndAllowsExplicitOverride(t *testi
 	if msg, err := run("-in", out, "-out", openedDir, "-export-key", pubFile, "-max-members", "2", "-recovery-code", "-"); err != nil {
 		t.Fatalf("open with -max-members 2: %v\n%s", err, msg)
 	}
+
+	// Mixed archive regression: plaintext calendars count toward manifest calendars checked by
+	// verifyManifest(MaxCalendars), so export-org must count them too and emit -max-calendars.
+	defaultOpenerLimits = orig
+	defaultOpenerLimits.maxCalendars = 2
+	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{
+		ID: "cal_plain_extra", OrgID: org, OwnerKind: "group", OwnerID: "cal_plain_extra", Slug: "plain-extra", Name: "Plain Extra", Components: []string{"VEVENT"},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	mixedOut := filepath.Join(t.TempDir(), "mixed-too-many-cals")
+	if _, err := exportOrg(ctx, st, org, mixedOut, time.Now().UTC(), signer); err == nil || !strings.Contains(err.Error(), "-max-calendars 3") {
+		t.Fatalf("expected compatibility refusal counting plaintext + sealed calendars (-max-calendars 3), got: %v", err)
+	}
+	if _, err := exportOrgWithOptions(ctx, st, org, mixedOut, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("exportOrgWithOptions mixed AllowLarge: %v", err)
+	}
+	if _, err := run("-in", mixedOut, "-out", filepath.Join(t.TempDir(), "mixed-tight"), "-export-key", pubFile, "-max-calendars", "2", "-recovery-code", "-"); err == nil {
+		t.Fatal("opened 3-calendar mixed archive under -max-calendars 2")
+	}
+	if msg, err := run("-in", mixedOut, "-out", filepath.Join(t.TempDir(), "mixed-ok"), "-export-key", pubFile, "-max-calendars", "3", "-recovery-code", "-"); err != nil {
+		t.Fatalf("open mixed archive with -max-calendars 3: %v\n%s", err, msg)
+	}
 }

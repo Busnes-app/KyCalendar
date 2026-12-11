@@ -293,7 +293,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 		return nil, err
 	}
 	if m.sealed() > 0 {
-		if err := writeSealedCommitment(tmp, org, now, *sealedDir, m.Members, sealedCals, signer, opts.AllowLarge); err != nil {
+		if err := writeSealedCommitment(tmp, org, now, *sealedDir, m.Members, len(m.Calendars), sealedCals, signer, opts.AllowLarge); err != nil {
 			return nil, err
 		}
 	}

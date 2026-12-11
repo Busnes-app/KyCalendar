@@ -197,7 +197,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		OwnerKind:   c.OwnerKind,
 		OwnerID:     c.OwnerID,
 		ObjectCount: len(sealedObjs),
-		PlainBytes:  plainBytes,
+		PlainBytes:  plainBytes + int64(len(c.SealedMetadata)),
 		Grant:       out.Grant,
 		Key:         out.Key,
 	}
@@ -324,7 +324,7 @@ func decodeExportRecords(label string, raw [][]byte) ([]contentkey.Record, error
 // writeSealedCommitment hashes every file in tmp, verifies current chain heads across the exported
 // directory and sealed calendars, signs commitment.json with signer, checks default opener limits
 // (refusing unless allowLarge is set), and writes commitment.json to tmp.
-func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir sealedexport.Directory, members []string, cals []sealedCalendarSnapshot, signer *hybridsig.PrivateKey, allowLarge bool) error {
+func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir sealedexport.Directory, members []string, manifestCalendars int, cals []sealedCalendarSnapshot, signer *hybridsig.PrivateKey, allowLarge bool) error {
 	orgStr := string(org)
 	ckDir := contentkey.Directory{}
 	chains := sealedexport.CommittedOrgChains{
@@ -462,7 +462,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 	if int64(len(commitBytes)) > sealedexport.MaxFileBytes {
 		return fmt.Errorf("%s exceeds archive file size limit (%d > %d bytes)", sealedexport.CommitmentFile, len(commitBytes), sealedexport.MaxFileBytes)
 	}
-	if exceeded, flags := checkOpenerCompatibility(int64(len(commitBytes)), &commit, cals, defaultOpenerLimits); len(exceeded) > 0 {
+	if exceeded, flags := checkOpenerCompatibility(int64(len(commitBytes)), &commit, manifestCalendars, cals, defaultOpenerLimits); len(exceeded) > 0 {
 		if !allowLarge {
 			return fmt.Errorf("sealed archive exceeds default kycalendar-open-export limits (%s); rerun export-org with -allow-large and open with: kycalendar-open-export %s ...", strings.Join(exceeded, "; "), strings.Join(flags, " "))
 		}
@@ -471,7 +471,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 	return writeExport(filepath.Join(tmp, filepath.FromSlash(sealedexport.CommitmentFile)), commitBytes)
 }
 
-func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment, cals []sealedCalendarSnapshot, lim exportLimits) (exceeded, flags []string) {
+func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment, manifestCalendars int, cals []sealedCalendarSnapshot, lim exportLimits) (exceeded, flags []string) {
 	totalFiles := len(commit.Files) + 1
 	if lim.maxArchiveFiles > 0 && totalFiles > lim.maxArchiveFiles {
 		exceeded = append(exceeded, fmt.Sprintf("files=%d>%d", totalFiles, lim.maxArchiveFiles))
@@ -497,9 +497,10 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		exceeded = append(exceeded, fmt.Sprintf("members=%d>%d", len(commit.Members), lim.maxMembers))
 		flags = append(flags, fmt.Sprintf("-max-members %d", len(commit.Members)))
 	}
-	if lim.maxCalendars > 0 && len(commit.Calendars) > lim.maxCalendars {
-		exceeded = append(exceeded, fmt.Sprintf("calendars=%d>%d", len(commit.Calendars), lim.maxCalendars))
-		flags = append(flags, fmt.Sprintf("-max-calendars %d", len(commit.Calendars)))
+	calCount := max(manifestCalendars, len(commit.Calendars))
+	if lim.maxCalendars > 0 && calCount > lim.maxCalendars {
+		exceeded = append(exceeded, fmt.Sprintf("calendars=%d>%d", calCount, lim.maxCalendars))
+		flags = append(flags, fmt.Sprintf("-max-calendars %d", calCount))
 	}
 	maxChunksCal, totalChunks := 0, 0
 	maxObjsCal, totalObjs := 0, 0
