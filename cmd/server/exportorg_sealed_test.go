@@ -591,7 +591,7 @@ func TestExportOrgSealedDeletedGroupHandover(t *testing.T) {
 	must(err)
 	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "roster", ScopeID: g1, Record: r1.Encode()}))
 	roster := contentkey.VerifyRoster(string(org), g1, dir, root, []contentkey.Record{r1})
-	r2, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: adm.dev, GroupID: g1, Roster: roster, Root: root, Dir: dir, MemberAccount: carol.user.ID, MemberBundle: cBnd})
+	r2, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: alice.dev, GroupID: g1, Roster: roster, Root: root, Dir: dir, MemberAccount: carol.user.ID, MemberBundle: cBnd})
 	must(err)
 	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "roster", ScopeID: g1, Record: r2.Encode()}))
 	roster = contentkey.VerifyRoster(string(org), g1, dir, root, []contentkey.Record{r1, r2})
