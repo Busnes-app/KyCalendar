@@ -56,7 +56,6 @@ const (
 	defaultMaxObjectsPerCalendar       = sealedexport.MaxObjectsPerCalendar
 	defaultMaxTotalObjects             = sealedexport.MaxTotalObjects
 	defaultMaxDecodedOutputBytes int64 = sealedexport.MaxDecodedOutputBytes
-	maxCommitmentBytes           int64 = 16 << 20 // 16 MiB
 )
 
 // Limits bounds the total bytes, counts, and decoded output Open will process from one archive.
@@ -293,9 +292,6 @@ func decodeSingleJSON(br *budgetReader, v any, strict bool) error {
 
 func readCommitment(root *os.Root, b *budget) (*sealedexport.Commitment, int64, error) {
 	limit := b.limits.MaxFileBytes
-	if limit > maxCommitmentBytes {
-		limit = maxCommitmentBytes
-	}
 	f, _, err := openRegular(root, sealedexport.CommitmentFile, limit)
 	if err != nil {
 		return nil, 0, fmt.Errorf("openexport: read %s: %w", sealedexport.CommitmentFile, err)
