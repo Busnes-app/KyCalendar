@@ -42,6 +42,15 @@ const ExportOnlyTTL = time.Hour
 // rewrite the session row on every request.
 const SessionTouchInterval = 5 * time.Minute
 
+// touchInterval bounds the idle-slide debounce to half of idleTTL when a stricter idle timeout
+// is configured, so active sessions with idleTTL <= SessionTouchInterval still slide before expiry.
+func touchInterval(idleTTL time.Duration) time.Duration {
+	if half := idleTTL / 2; half < SessionTouchInterval {
+		return half
+	}
+	return SessionTouchInterval
+}
+
 // exportOnlyRoute is a route an export-only session may reach: who am I, sign out, and the export itself.
 func exportOnlyRoute(r *http.Request) bool {
 	return r.Method == http.MethodGet && (r.URL.Path == "/api/auth/me" || r.URL.Path == "/api/export") ||
@@ -336,7 +345,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 		if newExpires.After(hardExp) {
 			newExpires = hardExp
 		}
-		if newExpires.After(sess.ExpiresAt) && rawNewExpires.Sub(sess.ExpiresAt) >= SessionTouchInterval {
+		if newExpires.After(sess.ExpiresAt) && rawNewExpires.Sub(sess.ExpiresAt) >= touchInterval(sm.config.SessionIdleTTL) {
 			if err := sm.store.Sessions().TouchSession(r.Context(), tokenHash, now, newExpires); err == nil {
 				sess.ExpiresAt = newExpires
 			}

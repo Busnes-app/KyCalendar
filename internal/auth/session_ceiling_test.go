@@ -285,3 +285,60 @@ func TestSingleTenantSessionRemainsSevenDaysFixed(t *testing.T) {
 		t.Fatalf("single auth at +7d: got %v, want ErrSessionExpired", err)
 	}
 }
+
+func TestHostedSessionShortIdleTimeoutSlides(t *testing.T) {
+	t.Parallel()
+	sec := config.ApplyHostedSessionCeiling(config.SecurityConfig{
+		SessionTTL:     10 * time.Minute,
+		SessionIdleTTL: 2 * time.Minute,
+	})
+	sm, _, u, clock := setupSessionTest(t, sec)
+	ctx := context.Background()
+	t0 := *clock
+
+	w := httptest.NewRecorder()
+	sess, _, err := sm.IssueSSOSession(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil), u, "", "sid-short", t0, false, false)
+	if err != nil {
+		t.Fatalf("IssueSSOSession: %v", err)
+	}
+	if !sess.ExpiresAt.Equal(t0.Add(2*time.Minute)) || !sess.HardExpiresAt.Equal(t0.Add(10*time.Minute)) {
+		t.Fatalf("short session = (%v, hard %v), want (+2m, +10m)", sess.ExpiresAt, sess.HardExpiresAt)
+	}
+	sc := cookieByName(w, auth.SessionCookieName)
+
+	// Inside idleTTL/2 (1m) debounce -> does not slide.
+	*clock = t0.Add(59 * time.Second)
+	_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars"))
+	if err != nil {
+		t.Fatalf("auth at +59s: %v", err)
+	}
+	if !got.ExpiresAt.Equal(t0.Add(2 * time.Minute)) {
+		t.Fatalf("ExpiresAt slid inside idleTTL/2 debounce: %v", got.ExpiresAt)
+	}
+
+	// Active every 90s stays signed in well past the initial 2m idle timeout up to the 10m hard cap.
+	for _, offset := range []time.Duration{
+		time.Minute,
+		2*time.Minute + 30*time.Second,
+		4 * time.Minute,
+		5*time.Minute + 30*time.Second,
+		7 * time.Minute,
+		8*time.Minute + 30*time.Second,
+		9*time.Minute + 59*time.Second,
+	} {
+		*clock = t0.Add(offset)
+		_, got, err = sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars"))
+		if err != nil {
+			t.Fatalf("short-idle active auth at +%v: %v", offset, err)
+		}
+		if got.ExpiresAt.After(t0.Add(10 * time.Minute)) {
+			t.Fatalf("ExpiresAt %v exceeded 10m cap at +%v", got.ExpiresAt, offset)
+		}
+	}
+
+	// Exact 10m hard cap -> expired.
+	*clock = t0.Add(10 * time.Minute)
+	if _, _, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars")); !errors.Is(err, store.ErrSessionExpired) {
+		t.Fatalf("short-idle auth at +10m cap: got %v, want ErrSessionExpired", err)
+	}
+}
