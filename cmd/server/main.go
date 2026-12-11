@@ -205,7 +205,7 @@ func prepareStart(ctx context.Context, cfg *config.Config, st store.Store) error
 	// EE1: hosted (multi-tenant) mode is E2EE-only from the first write.
 	st.RequireSealed(ten.Multi)
 	// Hosted keeps no out-of-office comments: clear the old ones before anything serves, and
-	// refuse to start if that fails. (The periodic job covers a replica still on the old build.)
+	// refuse to start if that fails. Migration 53's trigger keeps any replica, old builds included, from storing one after.
 	if ten.Multi {
 		if _, err := st.Users().ClearOutOfOfficeComments(ctx); err != nil {
 			return fmt.Errorf("clear out-of-office comments: %w", err)
@@ -253,10 +253,6 @@ func runConfiguredServer(cfg *config.Config) {
 	srv.StartKyMessages(ctx)
 	go st.ListenWakes(ctx)
 	go srv.FollowSignIn(ctx)
-
-	if cfg.Tenancy.Multi {
-		go scrubOutOfOfficeComments(ctx, st, time.Minute)
-	}
 
 	// Elected background work: one server at a time runs it (internal/worker).
 	workCtx, stopWork := context.WithCancel(ctx)
@@ -430,24 +426,6 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 		jobs = append(jobs, j)
 	}
 	return jobs
-}
-
-// scrubOutOfOfficeComments clears comments an older replica still writes during a rolling
-// upgrade. Every hosted replica runs it, not only the elected worker: the old build may hold
-// that election. One UPDATE that matches nothing once clear.
-func scrubOutOfOfficeComments(ctx context.Context, st store.Store, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if _, err := st.Users().ClearOutOfOfficeComments(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("out-of-office comments not cleared: %v", err)
-			}
-		}
-	}
 }
 
 // prune is the daily housekeeping.

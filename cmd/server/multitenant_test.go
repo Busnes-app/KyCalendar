@@ -155,8 +155,17 @@ func TestHostedStartClearsOutOfOfficeComments(t *testing.T) {
 			t.Fatal(err)
 		}
 		now := time.Now().UTC()
+		// A row from before the upgrade: written while the database was not yet marked multi.
+		if err := st.Settings().SetSetting(ctx, store.TenancySetting, "single"); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := st.Users().SetOutOfOffice(ctx, &store.OutOfOffice{UserID: u.ID, Revision: 1, Away: true, Start: now, End: now.Add(time.Hour), CommentLocal: "legacy", CommentRemote: "legacy"}); err != nil {
 			t.Fatal(err)
+		}
+		if multi {
+			if err := st.Settings().SetSetting(ctx, store.TenancySetting, "multi"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := prepareStart(ctx, cfg, st); err != nil {
 			t.Fatal(err)
@@ -168,12 +177,11 @@ func TestHostedStartClearsOutOfOfficeComments(t *testing.T) {
 	}
 }
 
-// The periodic scrub runs on any hosted replica, so comments an old build writes after the start
-// are cleared without waiting for the worker election.
-func TestScrubOutOfOfficeCommentsRunsPeriodically(t *testing.T) {
+// After a hosted start, a comment-bearing write by any binary (an older replica during a rolling
+// upgrade) is stored empty: the database blanks it (migration 53).
+func TestHostedStoresNoOutOfOfficeCommentAfterStart(t *testing.T) {
 	requirePostgres(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 	cfg := multiConfig(t, testdb.Config(t))
 	t.Setenv("KY_ADMIN_PASSWORD", adminPassword)
 	st := openStore(t, cfg)
@@ -184,15 +192,11 @@ func TestScrubOutOfOfficeCommentsRunsPeriodically(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
-	go scrubOutOfOfficeComments(ctx, st, 20*time.Millisecond)
 	now := time.Now().UTC()
 	if _, err := st.Users().SetOutOfOffice(ctx, &store.OutOfOffice{UserID: u.ID, Revision: 1, Away: true, Start: now, End: now.Add(time.Hour), CommentLocal: "late", CommentRemote: "late"}); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if o, err := st.Users().OutOfOffice(ctx, u.ID); err == nil && o.CommentLocal == "" && o.CommentRemote == "" {
-			return
-		}
+	if o, err := st.Users().OutOfOffice(ctx, u.ID); err != nil || o.CommentLocal != "" || o.CommentRemote != "" {
+		t.Fatalf("stored comments %+v %v", o, err)
 	}
-	t.Fatal("a comment written after the start was never cleared")
 }
