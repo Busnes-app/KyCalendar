@@ -405,6 +405,15 @@ Copy KyMessages-Native #111 (and KyNotes-server #256, KyPost #872).
   and writes `integrity=` and `crossorigin=anonymous` (the `ky-sri` plugin from #111/#256), builds
   one entry script with `inlineDynamicImports` (a dynamic chunk cannot carry SRI under this policy;
   the hosted bundle grows, an accepted trade in #111 and #256), and loads no worker or chunk file.
+- **No service worker on the hosted build.** Today the production entry registers `/sw.js`
+  (`web/src/main.tsx:11-13`), and a service worker is code outside the page's SRI that controls later
+  HTML and asset responses, so a tampered one would defeat the integrity boundary and could reach
+  keys in the page. The hosted build therefore **compiles the registration out and ships no `sw.js`**
+  (public and self-hosted builds are unchanged). On every hosted load, **before any key unlock**, the
+  entry script unregisters any existing registration and deletes its caches (which also cleans
+  browsers that registered one earlier), and refuses to unlock until that finishes. Test (Chromium,
+  `KY_BROWSER_BRAND=krotri`): no service worker registration controls the hosted page before unlock,
+  and `/sw.js` is not served; the test fails with the registration restored. W2 owns it.
 - `web/embed.go` sends `Integrity-Policy: blocked-destinations=(script)` on HTML for the hosted tag
   only (public and self-hosted builds send nothing, `embed_public_test.go`).
 - **CSP:** the hosted CSP needs `'wasm-unsafe-eval'` in `script-src` for `WebAssembly.instantiate`;
@@ -480,9 +489,8 @@ below holds at the head it merges. It is held now (10 Dec).
 
 - Full sign-in on staging KyIdentity with a real `KYR1`: enroll, create, reload, second browser
   recovery with the kit, sign-out wipes the cache.
-- Real Chromium and Firefox: the Wasm loads under the real CSP and `Integrity-Policy`; the PWA's
-  service worker (`web/AGENTS.md`) does not cache a stale `index.html` against a new hash (unverified;
-  W2 tests a deploy that changes the bundle hash).
+- Real Chromium and Firefox: the Wasm loads under the real CSP and `Integrity-Policy`; with **no service worker** (§3.2), a deploy that changes the bundle hash serves the new
+  `index.html` and matching hash on the next load (W2 tests it).
 - A booking made on a public booking page opens in the host's web client, and the booker's manage
   link works (EE14), with the claim wording "protection from data theft only".
 - The notice, SRI and `Integrity-Policy` visible on every key-handling page in the browser's
@@ -503,7 +511,7 @@ starts before council and the owner sign-off.
 | **K1** | `KyIdentity-server` | Register `kycalendar` as a keyring app client for hosted orgs: the client row and redirect URI, `ClientAccessAllowed`, the `keyring_handoff` claim for it (`admin_handlers.go:567` and `device_handlers.go:470` already list `kycalendar`, so confirm what remains), tests per keyring spec §7 item 3. Amend keyring spec §3.2 and §6.2 (KyIdentity repo): Calendar is no longer "no launch work". | 1 to 2 | keyring spec Wave 1 (rows 1 to 3) merged (check) |
 | **K2** | `KyCalendar` (this repo) | **Spec fix:** E2EE spec gains the `keyring/1` slot (Summary and EE2 slot list, "Key flows", P2) and Option W or A (Q1) as an amendment. Docs-only. | 0.5 | this spec approved |
 | **W1** | `KyCalendar` server | Migration (new version, SQLite and PostgreSQL; never edit a merged one): `key_slots.kind` gains `keyring`, `contentkey` slot kind and `v2records` enum; POST SSO start and GET refuses `keyring_pk`; fragment-free callback; `keyring-binding` route; `initial_key_setup` allowance and the atomic, insert-only enrollment batch (slot, bundle, records, pins); `keyring` refused outside multi; **multi-tenant slot-kind allowlist `keyring` and `device` only, with negative tests (§1.2)**; the slot's independent public key and signed `account-wrap` (§1.1); signing-only admin enrollment batch (§1.3a); back-channel logout revokes the server session and later calls return `401 session_revoked` (**no client wipe here**, that is W3). Go and server tests. | 4 to 5 | K1 for staging only; code can start after sign-off |
-| **W2** | `KyCalendar` web | `cmd/calendarwasm`; loader and hash pin; Vite `ky-sri`, `inlineDynamicImports`; `Integrity-Policy` and CSP `'wasm-unsafe-eval'` in `web/embed.go` and the API headers; notice in `LegalFooter`; the committed `dist` rebuild; Chromium checks. **Independent of W1.** | 3 to 4 | none |
+| **W2** | `KyCalendar` web | `cmd/calendarwasm`; loader and hash pin; Vite `ky-sri`, `inlineDynamicImports`; hosted build drops service-worker registration and `sw.js` and clears old ones before unlock (§3.2); `Integrity-Policy` and CSP `'wasm-unsafe-eval'` in `web/embed.go` and the API headers; notice in `LegalFooter`; the committed `dist` rebuild; Chromium checks. **Independent of W1.** | 3 to 4 | none |
 | **W3** | `KyCalendar` web | Keyring helper wiring (`@busnes/ky-ui/keyring`, vendored as `web/src/ky-ui` is), enrollment, unlock, locked screens, sealed event and task read and write, personal calendars, safety numbers, pin store, the key-change block; **the session check, the 401 wipe of the KEK, Wasm keys and IndexedDB, and the E2EE operation block (§1.4)**; the signing-only admin enrollment UI (§1.3a). | 7 to 9 | W1, W2 |
 | **W4** | `KyCalendar` web | Sharing and membership UI, receive shares, pending shares, `admin-signed` approvals, scheduling and invitations (P5, P6), per Q1. If Q1 is W, include the `web-keyring` device, the refusal of web completions and the successor-device replacement tests (§2.4, §2.5; the verified-client side of §2.5 is specified here and built with the first verified client). | 7 to 9 | W3 |
 | **W5** | `KyCalendar` web | Booking page sealing in the visitor's browser, manage link, claims wording. | 2 to 3 | W2 (not W3) |
