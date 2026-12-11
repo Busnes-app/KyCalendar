@@ -115,93 +115,121 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 // (<calendar ID>.unmerged/<object name>) and listed in the manifest, so an export handed over
 // before a purge is never short and no single object can stop it.
 func exportOrg(ctx context.Context, st store.Store, org store.OrgID, dir string, now time.Time) (*exportManifest, error) {
-	if _, err := st.OrgQuotas(ctx, org); errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("no org %s here", org)
-	} else if err != nil {
-		return nil, err
-	}
-	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("the output directory must not exist yet: %s", dir)
-	}
-	// Written into a private sibling and renamed into place only when complete, so a failed
-	// export leaves nothing that looks like one and a retry can use the same -out.
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".partial-")
-	if err != nil {
-		return nil, err
-	}
+	var m *exportManifest
+	var tmp string
 	done := false
 	defer func() {
-		if !done {
+		if !done && tmp != "" {
 			_ = os.RemoveAll(tmp)
 		}
 	}()
-	cals, err := st.Org(org).ListCalendars(ctx)
-	if err != nil {
-		return nil, err
-	}
-	m := &exportManifest{OrgID: org, ExportedAt: now, Calendars: []exportCalendar{}}
-	// Names are made safe by replacing characters, so two can collide (a b.ics, a_b.ics): every
-	// path gets a numbered suffix until it is unused, and nothing is written over.
-	used := map[string]bool{"manifest.json": true}
-	unique := func(path string) string {
-		ext := filepath.Ext(path)
-		stem := strings.TrimSuffix(path, ext)
-		p := path
-		for n := 2; used[strings.ToLower(p)]; n++ {
-			p = fmt.Sprintf("%s~%d%s", stem, n, ext)
-		}
-		used[strings.ToLower(p)] = true
-		return p
-	}
-	for _, c := range cals {
-		e := exportCalendar{ID: c.ID, Name: c.Name, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, Components: c.Components, Subscribed: c.Subscribed}
-		folder := "groups"
-		if c.OwnerKind == "user" {
-			u, err := st.Org(org).GetUser(ctx, c.OwnerID)
-			if err != nil {
-				return nil, fmt.Errorf("owner of calendar %s: %w", c.ID, err)
-			}
-			e.Username, e.Email = u.Username, u.Email
-			folder = filepath.Join("members", unsafeName.ReplaceAllString(u.ID, "_"))
-		}
-		e.File = unique(filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics")))
-		sealed, err := isSealed(ctx, st, c)
+	err := st.E2EEExport().Snapshot(ctx, func(snap store.E2EEExportReader) error {
+		ok, err := snap.OrgExists(ctx, org)
 		if err != nil {
-			return nil, fmt.Errorf("calendar %s: %w", c.ID, err)
+			return err
 		}
-		if sealed {
-			e.Sealed = true
-			e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
-			if e.Items, err = writeSealedCalendar(ctx, st, org, c, tmp, e.File, now); err != nil {
-				return nil, fmt.Errorf("calendar %s: %w", c.ID, err)
+		if !ok {
+			return fmt.Errorf("no org %s here", org)
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the output directory must not exist yet: %s", dir)
+		}
+		// Written into a private sibling and renamed into place only when complete, so a failed
+		// export leaves nothing that looks like one and a retry can use the same -out.
+		tmp, err = os.MkdirTemp(filepath.Dir(dir), "."+filepath.Base(dir)+".partial-")
+		if err != nil {
+			return err
+		}
+		cals, err := snap.ListOrgCalendars(ctx, org)
+		if err != nil {
+			return err
+		}
+		users, err := snap.ListOrgUsers(ctx, org)
+		if err != nil {
+			return err
+		}
+		userByID := make(map[string]*store.User, len(users))
+		for _, u := range users {
+			userByID[u.ID] = u
+		}
+		m = &exportManifest{OrgID: org, ExportedAt: now, Calendars: []exportCalendar{}}
+		// Names are made safe by replacing characters, so two can collide (a b.ics, a_b.ics): every
+		// path gets a numbered suffix until it is unused, and nothing is written over.
+		used := map[string]bool{"manifest.json": true}
+		unique := func(path string) string {
+			ext := filepath.Ext(path)
+			stem := strings.TrimSuffix(path, ext)
+			p := path
+			for n := 2; used[strings.ToLower(p)]; n++ {
+				p = fmt.Sprintf("%s~%d%s", stem, n, ext)
+			}
+			used[strings.ToLower(p)] = true
+			return p
+		}
+		for _, c := range cals {
+			e := exportCalendar{ID: c.ID, Name: c.Name, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, Components: c.Components, Subscribed: c.Subscribed}
+			folder := "groups"
+			if c.OwnerKind == "user" {
+				u := userByID[c.OwnerID]
+				if u == nil {
+					return fmt.Errorf("owner of calendar %s: %w", c.ID, store.ErrNotFound)
+				}
+				e.Username, e.Email = u.Username, u.Email
+				folder = filepath.Join("members", unsafeName.ReplaceAllString(u.ID, "_"))
+			}
+			e.File = unique(filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics")))
+			if len(c.SealedMetadata) > 0 {
+				e.Sealed = true
+				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
+				if e.Items, err = writeSealedCalendar(ctx, snap, org, c, nil, tmp, e.File, now); err != nil {
+					return fmt.Errorf("calendar %s: %w", c.ID, err)
+				}
+				m.Items += e.Items
+				m.Calendars = append(m.Calendars, e)
+				continue
+			}
+			objs, err := snap.ListCalendarObjects(ctx, org, c.ID)
+			if err != nil {
+				return fmt.Errorf("calendar %s: %w", c.ID, err)
+			}
+			if hasSealedObject(objs) {
+				e.Sealed = true
+				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
+				if e.Items, err = writeSealedCalendar(ctx, snap, org, c, objs, tmp, e.File, now); err != nil {
+					return fmt.Errorf("calendar %s: %w", c.ID, err)
+				}
+				m.Items += e.Items
+				m.Calendars = append(m.Calendars, e)
+				continue
+			}
+			body, items, unmerged, err := calexport.MergeICS(objs)
+			e.Items = items
+			if err != nil {
+				return fmt.Errorf("calendar %s: %w", c.ID, err)
+			}
+			if err := writeExport(filepath.Join(tmp, filepath.FromSlash(e.File)), body); err != nil {
+				return err
+			}
+			for _, o := range unmerged {
+				f := unique(strings.TrimSuffix(e.File, ".ics") + ".unmerged/" + unsafeName.ReplaceAllString(o.Name, "_"))
+				if err := writeExport(filepath.Join(tmp, filepath.FromSlash(f)), o.Data); err != nil {
+					return err
+				}
+				e.Unmerged = append(e.Unmerged, unmergedCopy{File: f, Name: o.Name})
 			}
 			m.Items += e.Items
 			m.Calendars = append(m.Calendars, e)
-			continue
 		}
-		body, items, unmerged, err := calexport.CalendarICS(ctx, st, c.ID)
-		e.Items = items
-		if err != nil {
-			return nil, fmt.Errorf("calendar %s: %w", c.ID, err)
-		}
-		if err := writeExport(filepath.Join(tmp, filepath.FromSlash(e.File)), body); err != nil {
-			return nil, err
-		}
-		for _, o := range unmerged {
-			f := unique(strings.TrimSuffix(e.File, ".ics") + ".unmerged/" + unsafeName.ReplaceAllString(o.Name, "_"))
-			if err := writeExport(filepath.Join(tmp, filepath.FromSlash(f)), o.Data); err != nil {
-				return nil, err
+		if m.sealed() > 0 {
+			if m.Members, err = writeSealedDirectory(ctx, snap, org, users, tmp); err != nil {
+				return err
 			}
-			e.Unmerged = append(e.Unmerged, unmergedCopy{File: f, Name: o.Name})
+			m.Format, m.Notice = sealedexport.Format, sealedexport.Notice
 		}
-		m.Items += e.Items
-		m.Calendars = append(m.Calendars, e)
-	}
-	if m.sealed() > 0 {
-		if m.Members, err = writeSealedDirectory(ctx, st, org, tmp); err != nil {
-			return nil, err
-		}
-		m.Format, m.Notice = sealedexport.Format, sealedexport.Notice
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	manifest, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

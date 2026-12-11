@@ -163,7 +163,11 @@ WHERE owner_kind = ? AND owner_id = ? AND slug = ?`), ownerKind, ownerID, slug))
 }
 
 func (c *calendarStore) queryCalendars(ctx context.Context, query string, args ...any) ([]*Calendar, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(query), args...)
+	return c.queryCalendarsOn(ctx, c.store.db, query, args...)
+}
+
+func (c *calendarStore) queryCalendarsOn(ctx context.Context, q dbConn, query string, args ...any) ([]*Calendar, error) {
+	rows, err := q.QueryContext(ctx, c.q(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +294,11 @@ func scanObject(row interface{ Scan(...any) error }) (*CalendarObject, error) {
 }
 
 func (c *calendarStore) queryObjects(ctx context.Context, query string, args ...any) ([]*CalendarObject, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(query), args...)
+	return c.queryObjectsOn(ctx, c.store.db, query, args...)
+}
+
+func (c *calendarStore) queryObjectsOn(ctx context.Context, q dbConn, query string, args ...any) ([]*CalendarObject, error) {
+	rows, err := q.QueryContext(ctx, c.q(query), args...)
 	if err != nil {
 		return nil, err
 	}

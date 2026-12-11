@@ -303,11 +303,17 @@ func (a *archive) openCalendar(m *sealedexport.Member, acctKeys map[uint64]*ck.K
 	return out, ""
 }
 
-var errNoKey = errors.New("no key version this member holds opens it")
+var (
+	errNoKey     = errors.New("no key version this member holds opens it")
+	errInboxPart = errors.New("inbox-key part cannot be opened from a calendar archive (invitations live in scheduling_inbox until folded under a calendar key)")
+)
 
 // openObject is the object a reader is shown: its skeleton with the opened parts merged in (EE4).
 func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.CalendarKey, workers map[string][]byte, o *sealedexport.Object) ([]byte, error) {
 	if len(o.Sealed) == 0 {
+		if err := skeleton.ValidateV2(o.Skeleton); err != nil {
+			return nil, fmt.Errorf("invalid skeleton: %w", err)
+		}
 		return o.Skeleton, nil // a skeleton-only write holds nothing sealed
 	}
 	parts, err := ck.DecodePartsV2(o.Sealed)
@@ -316,8 +322,14 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 	}
 	var layers []skeleton.LayerV2
 	for _, p := range parts {
+		if p.Ref == ck.RefInbox {
+			// Delivered invitations sit in scheduling_inbox until clients fold them under a
+			// calendar key (RefCalendar); calendar_objects carries neither the envelope record
+			// needed for OpenEnvelope's AAD nor wrapped inbox private keys in the server schema.
+			return nil, errInboxPart
+		}
 		key := keys[p.KeyVersion]
-		if key == nil || p.Ref == ck.RefInbox {
+		if key == nil {
 			return nil, errNoKey
 		}
 		pt, err := key.OpenV2(a.org, p, o.UID, func(id string) ([]byte, error) {

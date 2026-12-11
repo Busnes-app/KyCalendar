@@ -4,10 +4,10 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,13 +18,13 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "kycalendar-open-export:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdin *os.File) error {
+func run(args []string, stdin *os.File, stderr io.Writer) error {
 	fs := flag.NewFlagSet("kycalendar-open-export", flag.ContinueOnError)
 	in := fs.String("in", "", "directory of the export-org archive (required)")
 	out := fs.String("out", "", "new directory to write the opened calendars into (required)")
@@ -35,7 +35,10 @@ func run(args []string, stdin *os.File) error {
 	if *in == "" || *out == "" || *code != "-" || fs.NArg() > 0 {
 		return fmt.Errorf(`usage: kycalendar-open-export -in <dir> -out <dir> -recovery-code -   (the code is read from standard input)`)
 	}
-	line, _ := bufio.NewReader(stdin).ReadString('\n')
+	line, err := readRecoveryCode(stdin, stderr)
+	if err != nil {
+		return err
+	}
 	secret, err := contentkey.ParseRecoveryCode(strings.TrimSpace(line))
 	if err != nil {
 		return err

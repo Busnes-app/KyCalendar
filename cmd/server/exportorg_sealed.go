@@ -16,30 +16,27 @@ import (
 // Sealed calendars are exported as the server stores them (E2EE spec, Org lifecycle): this code
 // opens nothing and decodes only the part list, to learn which worker keys to include.
 
-// isSealed reports whether c is an E2EE calendar: it has sealed metadata or any sealed object. A sealed calendar never goes through calexport, which would write a skeleton
-// that looks like the whole calendar.
-func isSealed(ctx context.Context, st store.Store, c *store.Calendar) (bool, error) {
-	if len(c.SealedMetadata) > 0 {
-		return true, nil
-	}
-	objs, err := st.Calendars().ListObjects(ctx, c.ID)
-	if err != nil {
-		return false, err
-	}
+// hasSealedObject reports whether any object in objs holds sealed parts. A sealed calendar never
+// goes through calexport, which would write a skeleton that looks like the whole calendar.
+func hasSealedObject(objs []*store.CalendarObject) bool {
 	for _, o := range objs {
 		if o.Sealed != nil {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
+// afterSealedChainRead, when set by a test, runs after reading a calendar's chains and before
+// reading its objects, to verify that concurrent rotations do not split the export snapshot.
+var afterSealedChainRead func()
+
 // chainRecords is every stored record of one chain, as encoded.
-func chainRecords(ctx context.Context, st store.Store, org store.OrgID, kind, scope string) ([][]byte, error) {
+func chainRecords(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, kind, scope string) ([][]byte, error) {
 	var out [][]byte
 	var after uint64
 	for {
-		batch, err := st.E2EEExport().ListChainRecords(ctx, org, kind, scope, after, store.E2EEMaxPageSize)
+		batch, err := snap.ListChainRecords(ctx, org, kind, scope, after, store.E2EEMaxPageSize)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return out, nil
@@ -65,19 +62,24 @@ func writeJSON(tmp, file string, v any) error {
 }
 
 // writeSealedCalendar writes calendar c's chains, worker keys and objects to file and returns
-// the object count.
-func writeSealedCalendar(ctx context.Context, st store.Store, org store.OrgID, c *store.Calendar, tmp, file string, now time.Time) (int, error) {
+// the object count. When objs is nil it reads the calendar's objects from snap.
+func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, c *store.Calendar, objs []*store.CalendarObject, tmp, file string, now time.Time) (int, error) {
 	out := sealedexport.Calendar{ID: c.ID, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, SealedMetadata: c.SealedMetadata, ExportedAt: now, Objects: []sealedexport.Object{}}
 	var err error
-	if out.Grant, err = chainRecords(ctx, st, org, "grant", c.ID); err != nil {
+	if out.Grant, err = chainRecords(ctx, snap, org, "grant", c.ID); err != nil {
 		return 0, err
 	}
-	if out.Key, err = chainRecords(ctx, st, org, "calendar", c.ID); err != nil {
+	if out.Key, err = chainRecords(ctx, snap, org, "calendar", c.ID); err != nil {
 		return 0, err
 	}
-	objs, err := st.Calendars().ListObjects(ctx, c.ID)
-	if err != nil {
-		return 0, err
+	if afterSealedChainRead != nil {
+		afterSealedChainRead()
+	}
+	if objs == nil {
+		objs, err = snap.ListCalendarObjects(ctx, org, c.ID)
+		if err != nil {
+			return 0, err
+		}
 	}
 	workers := map[string]bool{}
 	for _, o := range objs {
@@ -100,7 +102,7 @@ func writeSealedCalendar(ctx context.Context, st store.Store, org store.OrgID, c
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	wraps, err := st.Calendars().WorkerWraps(ctx, c.ID, ids)
+	wraps, err := snap.WorkerWraps(ctx, org, c.ID, ids)
 	if err != nil {
 		return 0, err
 	}
@@ -114,33 +116,22 @@ func writeSealedCalendar(ctx context.Context, st store.Store, org store.OrgID, c
 
 // writeSealedDirectory writes directory.json and a member file for every account in org that has
 // a key slot, and returns those accounts' IDs.
-func writeSealedDirectory(ctx context.Context, st store.Store, org store.OrgID, tmp string) ([]string, error) {
+func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, users []*store.User, tmp string) ([]string, error) {
 	dir := sealedexport.Directory{OrgID: string(org), Accounts: map[string]sealedexport.AccountChains{}, Groups: map[string]sealedexport.GroupChains{}}
 	var err error
-	if dir.OrgRoot, err = chainRecords(ctx, st, org, "org-root", string(org)); err != nil {
+	if dir.OrgRoot, err = chainRecords(ctx, snap, org, "org-root", string(org)); err != nil {
 		return nil, err
 	}
-	var users []*store.User
-	for off := 0; ; {
-		page, total, err := st.Users().ListUsers(ctx, off, 200, store.UserFilter{Org: org})
-		if err != nil {
-			return nil, err
-		}
-		users = append(users, page...)
-		if off += len(page); len(page) == 0 || off >= total {
-			break
-		}
-	}
-	groups, err := st.E2EEExport().ListOrgGroups(ctx, org)
+	groups, err := snap.ListOrgGroups(ctx, org)
 	if err != nil {
 		return nil, err
 	}
 	for _, g := range groups {
 		var gc sealedexport.GroupChains
-		if gc.Roster, err = chainRecords(ctx, st, org, "roster", g.ID); err != nil {
+		if gc.Roster, err = chainRecords(ctx, snap, org, "roster", g.ID); err != nil {
 			return nil, err
 		}
-		if gc.Key, err = chainRecords(ctx, st, org, "group", g.ID); err != nil {
+		if gc.Key, err = chainRecords(ctx, snap, org, "group", g.ID); err != nil {
 			return nil, err
 		}
 		dir.Groups[g.ID] = gc
@@ -152,7 +143,7 @@ func writeSealedDirectory(ctx context.Context, st store.Store, org store.OrgID, 
 			kind string
 			to   *[][]byte
 		}{{"bundle", &ac.Bundle}, {"device", &ac.Device}, {"slot", &ac.Slot}} {
-			if *k.to, err = chainRecords(ctx, st, org, k.kind, u.ID); err != nil {
+			if *k.to, err = chainRecords(ctx, snap, org, k.kind, u.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -160,7 +151,7 @@ func writeSealedDirectory(ctx context.Context, st store.Store, org store.OrgID, 
 			continue // never enrolled: nothing sealed to it
 		}
 		dir.Accounts[u.ID] = ac
-		m, err := memberFile(ctx, st, org, u)
+		m, err := memberFile(ctx, snap, org, u)
 		if err != nil {
 			return nil, err
 		}
@@ -176,9 +167,9 @@ func writeSealedDirectory(ctx context.Context, st store.Store, org store.OrgID, 
 	return members, writeJSON(tmp, sealedexport.DirectoryFile, dir)
 }
 
-func memberFile(ctx context.Context, st store.Store, org store.OrgID, u *store.User) (*sealedexport.Member, error) {
+func memberFile(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, u *store.User) (*sealedexport.Member, error) {
 	m := &sealedexport.Member{UserID: u.ID, Username: u.Username, Email: u.Email, Slots: []sealedexport.Slot{}}
-	slots, err := st.E2EEExport().ListAccountKeySlots(ctx, org, u.ID)
+	slots, err := snap.ListAccountKeySlots(ctx, org, u.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -186,14 +177,14 @@ func memberFile(ctx context.Context, st store.Store, org store.OrgID, u *store.U
 		m.Slots = append(m.Slots, sealedexport.Slot{ID: s.SlotID, Kind: s.Kind, Wrapped: s.Wrapped, PublicKey: s.PublicKey,
 			AccountWrap: s.AccountWrap, AccountKeyVersion: s.AccountKeyVersion, AccountWrapRecord: s.AccountWrapRecord})
 	}
-	prev, err := st.E2EEExport().ListAccountPreviousKeys(ctx, org, u.ID)
+	prev, err := snap.ListAccountPreviousKeys(ctx, org, u.ID)
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range prev {
 		m.PreviousKeys = append(m.PreviousKeys, sealedexport.PreviousKey{KeyVersion: p.KeyVersion, Sealed: p.SealedSeed, Record: p.Record})
 	}
-	w, err := st.E2EEExport().ListAccountWraps(ctx, org, u.ID, false)
+	w, err := snap.ListAccountWraps(ctx, org, u.ID, false)
 	if err != nil {
 		return nil, err
 	}

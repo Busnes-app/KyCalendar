@@ -18,14 +18,19 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 type sealedMember struct {
-	user   *store.User
-	secret []byte
-	code   string
-	cal    string
-	key    *contentkey.CalendarKey
+	user      *store.User
+	dev       *contentkey.VerifiedDevice
+	bundleRec contentkey.Record
+	deviceRec contentkey.Record
+	calCreate contentkey.Record
+	secret    []byte
+	code      string
+	cal       string
+	key       *contentkey.CalendarKey
 }
 
 // enrollSealed enrolls id the way a client does (verified device, recovery slot, personal calendar
@@ -76,7 +81,8 @@ func enrollSealed(t *testing.T, st store.Store, id string) sealedMember {
 	must(err)
 	_, err = e.PutSealedObject(ctx, org, &store.CalendarObject{CalendarID: cal, Name: "obj-" + id, UID: "ev-" + id, Component: "VEVENT", Data: sk, Sealed: sealed}, "", true, nil, store.OwnerLimits{})
 	must(err)
-	return sealedMember{user: u, secret: res.RecoverySecret, code: res.RecoveryCode, cal: cal, key: pc.Key}
+	return sealedMember{user: u, dev: dev, bundleRec: res.Bundle, deviceRec: *res.DeviceRecord, calCreate: pc.CreateRecord,
+		secret: res.RecoverySecret, code: res.RecoveryCode, cal: cal, key: pc.Key}
 }
 
 func exportSealed(t *testing.T, st store.Store) string {
@@ -318,5 +324,198 @@ func TestOpenExportOpensMembersWhoseIDsSanitizeAlike(t *testing.T) {
 		if err != nil || len(res) != 1 || res[0].UserID != m.user.ID || len(res[0].Calendars) != 1 || len(res[0].Calendars[0].Problems) != 0 {
 			t.Fatalf("%s: %+v %v", m.user.ID, res, err)
 		}
+	}
+}
+
+// A skeleton-only object carrying properties outside the EE3 readable set is reported and excluded
+// from the opened calendar; a valid skeleton-only object still merges cleanly.
+func TestOpenExportRejectsForgedSkeletonOnlyObject(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	out := exportSealed(t, st)
+	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	var cal sealedexport.Calendar
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &cal); err != nil {
+		t.Fatal(err)
+	}
+	forgedSkel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:forged-uid\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261212T090000Z\r\nDTEND:20261212T100000Z\r\nSUMMARY:Forged meeting\r\nDESCRIPTION:Injected content\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	validSkel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:skel-ok\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261213T090000Z\r\nDTEND:20261213T100000Z\r\nSTATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	cal.Objects = append(cal.Objects,
+		sealedexport.Object{Name: "forged-skel", UID: "forged-uid", Skeleton: []byte(forgedSkel)},
+		sealedexport.Object{Name: "valid-skel", UID: "skel-ok", Skeleton: []byte(validSkel)},
+	)
+	b, err = json.Marshal(cal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
+		t.Fatalf("open: %+v %v", res, err)
+	}
+	got := res[0].Calendars[0]
+	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "forged-skel") {
+		t.Fatalf("expected forged skeleton-only object to be reported, got problems=%v", got.Problems)
+	}
+	ics := string(got.ICS)
+	if strings.Contains(ics, "Forged meeting") || strings.Contains(ics, "Injected content") || strings.Contains(ics, "forged-uid") {
+		t.Fatalf("forged skeleton-only object leaked into opened ICS:\n%s", ics)
+	}
+	if got.Items != 2 || !strings.Contains(ics, "Secret alice dentist") || !strings.Contains(ics, "UID:skel-ok") {
+		t.Fatalf("expected valid sealed + valid skeleton-only objects to open (items=%d):\n%s", got.Items, ics)
+	}
+}
+
+// An object containing an inbox-key part is reported explicitly and excluded from the opened ICS.
+func TestOpenExportReportsInboxPart(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	out := exportSealed(t, st)
+	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	var cal sealedexport.Calendar
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &cal); err != nil {
+		t.Fatal(err)
+	}
+	skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:inbox-uid\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	inboxSealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{
+		{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefInbox, KeyVersion: 1, Provenance: "client", Sealed: []byte("inbox-ciphertext")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cal.Objects = append(cal.Objects, sealedexport.Object{Name: "inbox-obj", UID: "inbox-uid", Skeleton: []byte(skel), Sealed: inboxSealed})
+	b, err = json.Marshal(cal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
+		t.Fatalf("open: %+v %v", res, err)
+	}
+	got := res[0].Calendars[0]
+	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "inbox-obj") || !strings.Contains(got.Problems[0], "inbox-key") {
+		t.Fatalf("expected inbox-key problem, got %v", got.Problems)
+	}
+	if got.Items != 1 || strings.Contains(string(got.ICS), "inbox-uid") {
+		t.Fatalf("inbox-part object should not be merged into ICS (items=%d)", got.Items)
+	}
+}
+
+// A concurrent calendar key rotation and v2 object write committed after the export begins must
+// not produce a torn archive (v1 chain + v2 object): export-org reads chains, objects and wraps
+// from one database snapshot.
+func TestExportOrgSealedSnapshotIgnoresConcurrentRotation(t *testing.T) {
+	ctx, org := context.Background(), store.DefaultOrg
+	cfg := testdb.Config(t)
+	st1, err := store.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+	st2, err := store.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	alice := enrollSealed(t, st1, "alice")
+
+	// Prepare a genuine calendar key rotation v1 -> v2 + a v2-sealed event to commit concurrently
+	// from st2 right between reading the calendar key chain and reading its objects.
+	bc := contentkey.VerifyBundles(string(org), alice.user.ID, []contentkey.Record{alice.bundleRec})
+	dc := contentkey.VerifyDeviceChain(string(org), alice.user.ID, bc.Identities, []contentkey.Record{alice.deviceRec})
+	dir := contentkey.Directory{alice.user.ID: {Bundles: bc, Devices: dc}}
+	kc := contentkey.VerifyKeyChain(string(org), contentkey.KeyChainIn{Scope: "calendar", ID: alice.cal, Owner: alice.user.ID, Dir: dir}, []contentkey.Record{alice.calCreate})
+	plan, err := contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{
+		Dev: alice.dev, CalendarID: alice.cal, Owner: alice.user.ID, Chain: kc, Dir: dir,
+	})
+	if err != nil {
+		t.Fatalf("PlanCalendarRotate: %v", err)
+	}
+	rawV2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:ev-v2\r\nDTSTAMP:20261202T000000Z\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:Rotated v2 secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	skV2, baseV2, err := skeleton.SplitV2([]byte(rawV2), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainV2, err := skeleton.EncodeBase(baseV2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partV2, err := plan.CalendarKey.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, "ev-v2", plainV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedV2, err := contentkey.EncodePartsV2([]contentkey.PartV2{partV2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rotateErr error
+	rotated := false
+	prevHook := afterSealedChainRead
+	afterSealedChainRead = func() {
+		if rotated {
+			return
+		}
+		rotated = true
+		var wraps []store.E2EECalendarWrap
+		for _, w := range plan.Wraps {
+			wraps = append(wraps, store.E2EECalendarWrap{
+				CalendarID: alice.cal, Version: uint64(plan.CalendarKey.Version()), UserID: w.TargetID,
+				WrappedSeed: w.Ciphertext, WrapperID: alice.user.ID, WrapperDevice: alice.dev.DeviceID, WrapRecord: w.Record.Encode(),
+			})
+		}
+		if err := st2.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+			ChainKind: "calendar", ScopeID: alice.cal, Record: plan.Record.Encode(),
+			CalendarKey:   &store.E2EEKeyVersion{ScopeID: alice.cal, Version: uint64(plan.CalendarKey.Version()), PublicKey: plan.CalendarKey.PublicKey()},
+			CalendarWraps: wraps,
+		}); err != nil {
+			rotateErr = err
+			return
+		}
+		if _, err := st2.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+			CalendarID: alice.cal, Name: "obj-v2", UID: "ev-v2", Component: "VEVENT", Data: skV2, Sealed: sealedV2,
+		}, "", true, nil, store.OwnerLimits{}); err != nil {
+			rotateErr = err
+		}
+	}
+	t.Cleanup(func() { afterSealedChainRead = prevHook })
+
+	out := filepath.Join(t.TempDir(), "export-snap")
+	if _, err := exportOrg(ctx, st1, org, out, time.Now().UTC()); err != nil {
+		t.Fatalf("exportOrg: %v", err)
+	}
+	if !rotated {
+		t.Fatal("afterSealedChainRead hook did not fire")
+	}
+	if rotateErr != nil {
+		t.Fatalf("concurrent rotation via second handle failed: %v", rotateErr)
+	}
+
+	// The archive must open cleanly with 0 problems (pre-rotation snapshot: v1 chain + v1 object).
+	res, err := openexport.Open(out, alice.secret)
+	if err != nil || len(res) != 1 || len(res[0].Calendars) != 1 {
+		t.Fatalf("open snapshot export: %+v %v", res, err)
+	}
+	got := res[0].Calendars[0]
+	if len(got.Problems) != 0 {
+		t.Fatalf("snapshot export had torn-read problems: %v", got.Problems)
+	}
+	if !strings.Contains(string(got.ICS), "Secret alice dentist") {
+		t.Fatalf("missing v1 object in snapshot ICS:\n%s", got.ICS)
 	}
 }
