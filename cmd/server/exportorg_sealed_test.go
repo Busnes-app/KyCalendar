@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -518,4 +519,206 @@ func TestExportOrgSealedSnapshotIgnoresConcurrentRotation(t *testing.T) {
 	if !strings.Contains(string(got.ICS), "Secret alice dentist") {
 		t.Fatalf("missing v1 object in snapshot ICS:\n%s", got.ICS)
 	}
+}
+
+// A holderless non-personal calendar whose group was deleted remains recoverable in export-org
+// through eligible former handover wraps and the tombstoned group's chains, while members removed
+// prior to group deletion and non-members remain excluded (EE6).
+func TestExportOrgSealedDeletedGroupHandover(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	adm := enrollSealed(t, st, "adm")
+	alice := enrollSealed(t, st, "alice")
+	carol := enrollSealed(t, st, "carol")
+	bob := enrollSealed(t, st, "bob")
+
+	dir := contentkey.Directory{}
+	for _, m := range []sealedMember{adm, alice, carol, bob} {
+		bc := contentkey.VerifyBundles(string(org), m.user.ID, []contentkey.Record{m.bundleRec})
+		dc := contentkey.VerifyDeviceChain(string(org), m.user.ID, bc.Identities, []contentkey.Record{m.deviceRec})
+		dir[m.user.ID] = &contentkey.Account{Bundles: bc, Devices: dc}
+	}
+	pinContact := func(self, other sealedMember) *contentkey.PinState {
+		b, ok := dir[other.user.ID].Bundles.Head()
+		if !ok {
+			t.Fatalf("no bundle head for %s", other.user.ID)
+		}
+		cid := contentkey.ChainID("bundle", other.user.ID)
+		chains := map[string]map[[32]byte]contentkey.Record{string(cid): {b.Hash(): b}}
+		ev := contentkey.HeadEvidence(cid, b)
+		k := contentkey.PinKey(contentkey.PinContact, []byte(other.user.ID), []byte(strconv.FormatUint(b.FieldInt("identity key version"), 10)), b.Field("identity public key"))
+		val, err := contentkey.EncodeHashes(b.Hash())
+		must(err)
+		p := &contentkey.PinPayload{
+			Changes:  []contentkey.PinChange{{Key: k, Op: "set", Value: val, Evidence: [][32]byte{ev.Hash()}}},
+			Evidence: []contentkey.PinEvidence{ev},
+		}
+		plain, err := p.Encode()
+		must(err)
+		_, ph, err := contentkey.SealPins(self.dev.AccountKey.PublicKey(), string(org), self.user.ID, self.dev.AccountVer, 1, plain)
+		must(err)
+		emptyH, err := contentkey.EncodeHashes()
+		must(err)
+		rec, err := contentkey.NewRecord(contentkey.TypePins, string(org), []byte(self.user.ID), []byte("1"), emptyH, ph[:])
+		must(err)
+		must(rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: self.dev.Account, Version: self.dev.DeviceID}, self.dev.DeviceSign))
+		states, refused := contentkey.FoldPins(string(org), self.user.ID, []contentkey.PinRecord{{Record: rec, Payload: p, Mode: contentkey.PinFull}}, mapPinChains(chains))
+		if len(refused) != 0 {
+			t.Fatalf("FoldPins refused: %v", refused)
+		}
+		return states[rec.Hash()]
+	}
+	alicePins := pinContact(alice, carol)
+
+	// Org root + group g1 with alice and carol.
+	gen, err := contentkey.PlanOrgRootGenesis(adm.dev, dir[adm.user.ID].Bundles, "confirm", 0, nil)
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "org-root", ScopeID: string(org), Record: gen.Encode()}))
+	root := contentkey.VerifyOrgRoot(string(org), dir, nil, []contentkey.Record{gen})
+
+	const g1 = "grp_ho_del"
+	must(st.Groups().CreateGroup(ctx, &store.Group{ID: g1, DisplayName: "Deleted Team", OrgID: org}))
+	aBnd, _ := dir[alice.user.ID].Bundles.Head()
+	cBnd, _ := dir[carol.user.ID].Bundles.Head()
+	r1, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: adm.dev, GroupID: g1, Root: root, Dir: dir, MemberAccount: alice.user.ID, MemberBundle: aBnd})
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "roster", ScopeID: g1, Record: r1.Encode()}))
+	roster := contentkey.VerifyRoster(string(org), g1, dir, root, []contentkey.Record{r1})
+	r2, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: adm.dev, GroupID: g1, Roster: roster, Root: root, Dir: dir, MemberAccount: carol.user.ID, MemberBundle: cBnd})
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "roster", ScopeID: g1, Record: r2.Encode()}))
+	roster = contentkey.VerifyRoster(string(org), g1, dir, root, []contentkey.Record{r1, r2})
+
+	gk1, err := contentkey.PlanGroupCreate(alice.dev, g1, roster, root, dir, alicePins)
+	must(err)
+	var gWraps []store.E2EEGroupWrap
+	for _, w := range gk1.Wraps {
+		gWraps = append(gWraps, store.E2EEGroupWrap{
+			GroupID: g1, Version: 1, UserID: w.TargetID, WrappedSeed: w.Ciphertext,
+			WrapperID: alice.user.ID, WrapperDevice: alice.dev.DeviceID, WrapRecord: w.Record.Encode(),
+		})
+	}
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "group", ScopeID: g1, Record: gk1.Record.Encode(),
+		GroupKey:   &store.E2EEKeyVersion{ScopeID: g1, Version: 1, PublicKey: gk1.GroupKey.PublicKey()},
+		GroupWraps: gWraps,
+	}))
+	gChain := contentkey.VerifyKeyChain(string(org), contentkey.KeyChainIn{Scope: "group", ID: g1, Dir: dir, Authority: roster}, []contentkey.Record{gk1.Record})
+
+	// Create non-personal group calendar granted to g1 and sealed under calendar key v1.
+	const calID = "cal_ho_team"
+	must(st.Calendars().CreateCalendar(ctx, &store.Calendar{
+		ID: calID, OrgID: org, OwnerKind: "group", OwnerID: calID, Slug: calID, Components: []string{"VEVENT"},
+	}, 0))
+	rosters := map[string]*contentkey.AuthChain{g1: roster}
+	gr1, err := contentkey.PlanGrant(contentkey.GrantIn{
+		Dev: adm.dev, CalendarID: calID, Root: root, Rosters: rosters,
+		TargetKind: "group", TargetID: g1, Role: "editor", ConfirmedBootstrap: true,
+	})
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "grant", ScopeID: calID, Record: gr1.Encode()}))
+	grants := contentkey.VerifyGrants(string(org), contentkey.Grants{Calendar: calID, Dir: dir, Root: root, Rosters: rosters}, []contentkey.Record{gr1})
+
+	c1, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{
+		Dev: alice.dev, CalendarID: calID, Grants: grants, Rosters: rosters,
+		GroupChains: map[string]*contentkey.KeyChain{g1: gChain}, Dir: dir, Pins: alicePins,
+	})
+	must(err)
+	var cgWraps []store.E2EECalendarGroupWrap
+	for _, w := range c1.Wraps {
+		cgWraps = append(cgWraps, store.E2EECalendarGroupWrap{
+			CalendarID: calID, Version: 1, GroupID: w.TargetID, WrappedSeed: w.Ciphertext,
+			WrapperID: alice.user.ID, WrapperDevice: alice.dev.DeviceID, WrapRecord: w.Record.Encode(),
+		})
+	}
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "calendar", ScopeID: calID, Record: c1.Record.Encode(),
+		CalendarKey:        &store.E2EEKeyVersion{ScopeID: calID, Version: 1, PublicKey: c1.CalendarKey.PublicKey()},
+		CalendarGroupWraps: cgWraps,
+	}))
+	meta, err := c1.CalendarKey.SealCalendarMeta(string(org), "Handover Team", "")
+	must(err)
+	must(st.E2EE().UpdateSealedCalendarMetadata(ctx, org, calID, meta))
+
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:ev-ho\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261216T090000Z\r\nDTEND:20261216T100000Z\r\nSUMMARY:Deleted group handover secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+	must(err)
+	plain, err := skeleton.EncodeBase(base, 0)
+	must(err)
+	part, err := c1.CalendarKey.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, "ev-ho", plain)
+	must(err)
+	sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	must(err)
+	_, err = st.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+		CalendarID: calID, Name: "obj-ho", UID: "ev-ho", Component: "VEVENT", Data: sk, Sealed: sealed,
+	}, "", true, nil, store.OwnerLimits{})
+	must(err)
+
+	// Remove carol from g1 before g1 is deleted: carol's group_key_holders row becomes former=TRUE.
+	must(st.Groups().RemoveGroupMember(ctx, g1, carol.user.ID))
+
+	// Delete g1: tombstones g1 and marks calendar_group_key_holders.former=TRUE, leaving calID holderless.
+	must(st.Groups().DeleteGroup(ctx, g1))
+
+	// Serving view still hides tombstoned g1; export view includes it.
+	if active, err := st.E2EE().ListOrgGroups(ctx, org); err != nil || len(active) != 0 {
+		t.Fatalf("serving ListOrgGroups returned tombstoned group: %+v %v", active, err)
+	}
+	if exp, err := st.E2EEExport().ListOrgGroups(ctx, org); err != nil || len(exp) != 1 || exp[0].ID != g1 {
+		t.Fatalf("export ListOrgGroups missed tombstoned group: %+v %v", exp, err)
+	}
+
+	out := exportSealed(t, st)
+
+	// Alice (active member when g1 was deleted) recovers the holderless calendar cleanly.
+	aRes, err := openexport.Open(out, alice.secret)
+	if err != nil || len(aRes) != 1 {
+		t.Fatalf("alice open: %+v %v", aRes, err)
+	}
+	var found *openexport.Calendar
+	for i := range aRes[0].Calendars {
+		if aRes[0].Calendars[i].ID == calID {
+			found = &aRes[0].Calendars[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("alice did not open holderless deleted-group calendar %s (unopened=%v)", calID, aRes[0].Unopened)
+	}
+	if len(found.Problems) != 0 || found.Name != "Handover Team" || !strings.Contains(string(found.ICS), "Deleted group handover secret") {
+		t.Fatalf("alice recovered unexpected calendar state: name=%q problems=%v ics=%s", found.Name, found.Problems, found.ICS)
+	}
+
+	// Carol (removed before group deletion) and Bob (non-member) must NOT receive g1's wraps or open calID.
+	for name, member := range map[string]sealedMember{"carol": carol, "bob": bob} {
+		res, err := openexport.Open(out, member.secret)
+		if err != nil || len(res) != 1 {
+			t.Fatalf("%s open: %+v %v", name, res, err)
+		}
+		for _, c := range res[0].Calendars {
+			if c.ID == calID {
+				t.Fatalf("%s unexpectedly opened deleted-group calendar %s", name, calID)
+			}
+		}
+	}
+}
+
+type mapPinChains map[string]map[[32]byte]contentkey.Record
+
+func (m mapPinChains) Verified(chainID []byte, rec contentkey.Record) bool {
+	if recs := m[string(chainID)]; recs != nil {
+		_, ok := recs[rec.Hash()]
+		return ok
+	}
+	return false
+}
+
+func (m mapPinChains) IsAncestor(chainID []byte, ancestor, descendant [32]byte) bool {
+	return false
 }

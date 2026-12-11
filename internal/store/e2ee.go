@@ -2038,7 +2038,13 @@ func (e *e2eeStore) ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, err
 	if err := e.checkOrgActive(ctx, q, org); err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, e.q(`SELECT id, display_name, external_id, source, created_at, updated_at, org_id FROM groups WHERE org_id = ? AND deleted_at IS NULL ORDER BY id`), org)
+	// Serving reads hide tombstoned groups; export-org includes them so holderless calendars whose
+	// group was deleted still carry that group's roster and key chains for EE6 handover recovery.
+	where := `WHERE org_id = ? AND deleted_at IS NULL`
+	if e.export {
+		where = `WHERE org_id = ?`
+	}
+	rows, err := q.QueryContext(ctx, e.q(`SELECT id, display_name, external_id, source, created_at, updated_at, org_id FROM groups `+where+` ORDER BY id`), org)
 	if err != nil {
 		return nil, err
 	}

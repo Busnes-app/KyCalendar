@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -79,12 +77,4 @@ func readRecoveryCode(stdin *os.File, stderr io.Writer) (string, error) {
 		_, _ = io.WriteString(stderr, "\n")
 	}
 	return line, readErr
-}
-
-func readLine(r io.Reader) (string, error) {
-	line, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	return line, nil
 }

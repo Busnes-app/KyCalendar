@@ -126,6 +126,36 @@ func TestReadRecoveryCodeHidesTerminalEcho(t *testing.T) {
 			t.Fatalf("recovery code fragment %q appeared in PTY output: %q", secretPart, out)
 		}
 	}
+
+	t.Run("fallback rejects interactive char device", func(t *testing.T) {
+		fptmx, fpts := openPTY(t)
+		// Pre-load input so a broken fallback that reads the PTY fails fast rather than hanging.
+		if _, err := fptmx.Write([]byte(want + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readRecoveryCodeFallback(fpts); err == nil {
+			t.Fatal("fallback accepted interactive PTY input without disabling echo")
+		}
+	})
+
+	t.Run("fallback accepts redirected pipe", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if _, err := w.WriteString(want + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		got, err := readRecoveryCodeFallback(r)
+		if err != nil {
+			t.Fatalf("readRecoveryCodeFallback(pipe): %v", err)
+		}
+		if strings.TrimSpace(got) != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
 }
 
 // Redirected (non-terminal) input retains buffered reading without prompting.

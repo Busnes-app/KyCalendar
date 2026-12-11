@@ -184,7 +184,9 @@ func memberFile(ctx context.Context, snap store.E2EEExportReader, org store.OrgI
 	for _, p := range prev {
 		m.PreviousKeys = append(m.PreviousKeys, sealedexport.PreviousKey{KeyVersion: p.KeyVersion, Sealed: p.SealedSeed, Record: p.Record})
 	}
-	w, err := snap.ListAccountWraps(ctx, org, u.ID, false)
+	// Include eligible former handover wraps (EE6) so a holderless calendar whose group was
+	// deleted can still be opened offline by eligible former group members before org purge.
+	w, err := snap.ListAccountWraps(ctx, org, u.ID, true)
 	if err != nil {
 		return nil, err
 	}
