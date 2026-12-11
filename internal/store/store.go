@@ -285,6 +285,9 @@ type SessionStore interface {
 	// TouchSession advances a live session's sliding idle deadline to newExpires, never past
 	// hard_expires_at and never moving expires_at backward.
 	TouchSession(ctx context.Context, tokenHash string, now, newExpires time.Time) error
+	// DeleteExpiredSession deletes tokenHash only if it is expired at now (idle or hard cap)
+	// and reports whether a row was deleted.
+	DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error)
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose

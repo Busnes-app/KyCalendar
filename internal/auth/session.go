@@ -301,8 +301,26 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 		hardExp = sess.ExpiresAt
 	}
 	if !now.Before(sess.ExpiresAt) || !now.Before(hardExp) {
-		_ = sm.store.Sessions().DeleteSession(r.Context(), tokenHash)
-		return nil, nil, store.ErrSessionExpired
+		deleted, delErr := sm.store.Sessions().DeleteExpiredSession(r.Context(), tokenHash, now)
+		if delErr != nil {
+			return nil, nil, delErr
+		}
+		if deleted {
+			return nil, nil, store.ErrSessionExpired
+		}
+		// Another request may have extended expires_at concurrently; reload once.
+		sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
+		if err != nil {
+			return nil, nil, err
+		}
+		now = sm.now().UTC()
+		hardExp = sess.HardExpiresAt
+		if hardExp.IsZero() {
+			hardExp = sess.ExpiresAt
+		}
+		if !now.Before(sess.ExpiresAt) || !now.Before(hardExp) {
+			return nil, nil, store.ErrSessionExpired
+		}
 	}
 
 	user, err := sm.store.Users().GetUserByID(r.Context(), sess.UserID)

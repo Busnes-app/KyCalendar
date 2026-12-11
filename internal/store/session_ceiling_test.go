@@ -143,4 +143,20 @@ func TestSessionStoreHardExpiryTouchAndCleanup(t *testing.T) {
 	if _, err := st.Sessions().GetSession(ctx, "tok_hard_clean"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("CleanExpiredSessions did not remove hard-expired row: %v", err)
 	}
+
+	// 3. DeleteExpiredSession leaves a live (concurrently extended) session intact and deletes only expired ones.
+	deleted, err := st.Sessions().DeleteExpiredSession(ctx, sess.TokenHash, now.Add(2*time.Hour))
+	if err != nil || deleted {
+		t.Fatalf("DeleteExpiredSession on live extended row: deleted=%v err=%v, want false/nil", deleted, err)
+	}
+	if _, err := st.Sessions().GetSession(ctx, sess.TokenHash); err != nil {
+		t.Fatalf("live extended row was deleted: %v", err)
+	}
+	deleted, err = st.Sessions().DeleteExpiredSession(ctx, sess.TokenHash, now.Add(5*time.Hour))
+	if err != nil || !deleted {
+		t.Fatalf("DeleteExpiredSession at exact expiry: deleted=%v err=%v, want true/nil", deleted, err)
+	}
+	if _, err := st.Sessions().GetSession(ctx, sess.TokenHash); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expired row still present after DeleteExpiredSession: %v", err)
+	}
 }

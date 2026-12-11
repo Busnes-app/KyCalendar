@@ -1466,7 +1466,7 @@ func (u *userStore) changeAccess(ctx context.Context, actor Actor, userID string
 	return tx.Commit()
 }
 
-func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Session, error) {
+func (s *sessionStore) readSession(ctx context.Context, tokenHash string) (*Session, error) {
 	q := s.store.rebind(`
 SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, unproven, export_only
 FROM sessions WHERE token_hash = ?
@@ -1488,12 +1488,45 @@ FROM sessions WHERE token_hash = ?
 	} else {
 		sess.HardExpiresAt = sess.ExpiresAt
 	}
+	return &sess, nil
+}
+
+func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Session, error) {
+	sess, err := s.readSession(ctx, tokenHash)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
-		_ = s.DeleteSession(ctx, tokenHash)
-		return nil, ErrSessionExpired
+		deleted, delErr := s.DeleteExpiredSession(ctx, tokenHash, now)
+		if delErr != nil {
+			return nil, delErr
+		}
+		if deleted {
+			return nil, ErrSessionExpired
+		}
+		// Another request may have extended expires_at concurrently; reload once.
+		sess, err = s.readSession(ctx, tokenHash)
+		if err != nil {
+			return nil, err
+		}
+		now = time.Now().UTC()
+		if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
+			return nil, ErrSessionExpired
+		}
 	}
-	return &sess, nil
+	return sess, nil
+}
+
+func (s *sessionStore) DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
+	nowUTC := now.UTC()
+	q := s.store.rebind(`DELETE FROM sessions WHERE token_hash = ? AND (expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?))`)
+	res, err := s.store.db.ExecContext(ctx, q, tokenHash, nowUTC, nowUTC)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (s *sessionStore) TouchSession(ctx context.Context, tokenHash string, now, newExpires time.Time) error {

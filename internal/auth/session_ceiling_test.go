@@ -342,3 +342,74 @@ func TestHostedSessionShortIdleTimeoutSlides(t *testing.T) {
 		t.Fatalf("short-idle auth at +10m cap: got %v, want ErrSessionExpired", err)
 	}
 }
+
+type racyExtendStore struct {
+	store.Store
+	sessions *racyExtendSessions
+}
+
+func (r *racyExtendStore) Sessions() store.SessionStore { return r.sessions }
+
+type racyExtendSessions struct {
+	store.SessionStore
+	extended bool
+	onFirst  func()
+}
+
+func (r *racyExtendSessions) GetSession(ctx context.Context, tokenHash string) (*store.Session, error) {
+	sess, err := r.SessionStore.GetSession(ctx, tokenHash)
+	if err == nil && !r.extended {
+		r.extended = true
+		// Return the stale pre-extension snapshot while another request extends the row in DB.
+		stale := *sess
+		r.onFirst()
+		return &stale, nil
+	}
+	return sess, err
+}
+
+func TestHostedSessionConcurrentExtendNotDeletedAtBoundary(t *testing.T) {
+	t.Parallel()
+	sec := config.ApplyHostedSessionCeiling(config.SecurityConfig{})
+	_, st, u, clock := setupSessionTest(t, sec)
+	ctx := context.Background()
+	t0 := *clock
+
+	sec.SessionSecret = strings.Repeat("s", 32)
+	smBase := auth.NewSessionManager(st, sec)
+	smBase.Now = func() time.Time { return *clock }
+
+	w := httptest.NewRecorder()
+	sess, _, err := smBase.IssueSSOSession(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil), u, "", "sid-race", t0, false, false)
+	if err != nil {
+		t.Fatalf("IssueSSOSession: %v", err)
+	}
+	sc := cookieByName(w, auth.SessionCookieName)
+
+	// Simulate Request A reading the session just before t0+8h, Request B extending it to
+	// t0+15h59m59s via TouchSession, and Request A resuming at t0+8h (past old ExpiresAt).
+	extendedExp := t0.Add(16*time.Hour - time.Second)
+	racy := &racyExtendSessions{
+		SessionStore: st.Sessions(),
+		onFirst: func() {
+			if err := st.Sessions().TouchSession(ctx, sess.TokenHash, t0.Add(8*time.Hour-time.Second), extendedExp); err != nil {
+				t.Errorf("concurrent TouchSession: %v", err)
+			}
+		},
+	}
+	sm := auth.NewSessionManager(&racyExtendStore{Store: st, sessions: racy}, sec)
+	sm.Now = func() time.Time { return *clock }
+
+	*clock = t0.Add(8 * time.Hour)
+	_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/calendars"))
+	if err != nil {
+		t.Fatalf("concurrently extended session was rejected/deleted: %v", err)
+	}
+	if !got.ExpiresAt.Equal(extendedExp) {
+		t.Fatalf("reloaded ExpiresAt = %v, want %v", got.ExpiresAt, extendedExp)
+	}
+	// Row must still exist in the store.
+	if _, err := st.Sessions().GetSession(ctx, sess.TokenHash); err != nil {
+		t.Fatalf("extended session row missing from store: %v", err)
+	}
+}
