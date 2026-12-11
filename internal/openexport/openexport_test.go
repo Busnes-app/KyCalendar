@@ -996,4 +996,29 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 	if len(arch.Members) != 2 || len(arch.Members[0].Calendars) != 1 || len(arch.Members[1].Calendars) != 1 {
 		t.Fatalf("unexpected multi-member result: %+v", arch.Members)
 	}
+	// Verify per-member MaxDecodedOutputBytes matches exporter per-archive accounting without
+	// summing distinct members' outputs against a single member's cap.
+	maxMemberICS := max(int64(len(arch.Members[0].Calendars[0].ICS)), int64(len(arch.Members[1].Calendars[0].ICS)))
+	if _, err := Open(dir, resA.RecoverySecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxTotalBytes:         exactTotal,
+			MaxTotalChunks:        2,
+			MaxTotalObjects:       2,
+			MaxDecodedOutputBytes: maxMemberICS,
+		},
+	}); err != nil {
+		t.Fatalf("expected multi-member open at per-member MaxDecodedOutputBytes=%d to succeed, got: %v", maxMemberICS, err)
+	}
+	if _, err := Open(dir, resA.RecoverySecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxTotalBytes:         exactTotal,
+			MaxTotalChunks:        2,
+			MaxTotalObjects:       2,
+			MaxDecodedOutputBytes: maxMemberICS - 1,
+		},
+	}); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded below per-member decoded size, got: %v", err)
+	}
 }

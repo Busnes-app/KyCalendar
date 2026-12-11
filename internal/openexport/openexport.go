@@ -186,11 +186,11 @@ type manifestCalendar struct {
 }
 
 type budget struct {
-	limits       Limits
-	totalBytes   int64
-	totalChunks  int
-	totalObjects int
-	decodedBytes int64
+	limits        Limits
+	totalBytes    int64
+	totalChunks   int
+	totalObjects  int
+	memberDecoded []int64
 }
 
 func (b *budget) addBytes(file string, n int64) error {
@@ -204,14 +204,19 @@ func (b *budget) addBytes(file string, n int64) error {
 	return nil
 }
 
-func (b *budget) addDecoded(n int64) error {
+// addDecoded accounts decoded output per matched member against MaxDecodedOutputBytes.
+// OpenSlotV2 binds each slot's KEK and AAD to its unique account ID, so an attacker without the
+// recovery code cannot cause multiple members to open; scoping decoded output per matched member
+// aligns opener enforcement with export-org's per-archive compatibility check even when two
+// members legitimately share a recovery code and a calendar.
+func (b *budget) addDecoded(memberIdx int, n int64) error {
 	if n < 0 {
 		return errors.New("openexport: invalid decoded output size")
 	}
-	if b.decodedBytes+n > b.limits.MaxDecodedOutputBytes {
+	if b.memberDecoded[memberIdx]+n > b.limits.MaxDecodedOutputBytes {
 		return fmt.Errorf("%w: decoded output exceeds %d bytes", ErrLimitExceeded, b.limits.MaxDecodedOutputBytes)
 	}
-	b.decodedBytes += n
+	b.memberDecoded[memberIdx] += n
 	return nil
 }
 
@@ -526,6 +531,7 @@ func Open(dir string, secret []byte, opts Options) (*Archive, error) {
 
 	active := make([]activeMember, len(matched))
 	results := make([]Result, len(matched))
+	b.memberDecoded = make([]int64, len(matched))
 	for i, mm := range matched {
 		groups, err := a.groupKeys(&mm.member, mm.keys)
 		if err != nil {
@@ -1047,12 +1053,12 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				st.out.Problems = append(st.out.Problems, "name and description: the key version that seals them is not held")
 			} else if st.out.Name, st.out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
 				st.out.Problems = append(st.out.Problems, "name and description: do not open")
-			} else if err := b.addDecoded(int64(len(st.out.Name) + len(st.out.Description))); err != nil {
+			} else if err := b.addDecoded(st.idx, int64(len(st.out.Name)+len(st.out.Description))); err != nil {
 				return err
 			}
 		} else if cal.Name != "" || cal.Description != "" {
 			st.out.Name, st.out.Description = cal.Name, cal.Description
-			if err := b.addDecoded(int64(len(st.out.Name) + len(st.out.Description))); err != nil {
+			if err := b.addDecoded(st.idx, int64(len(st.out.Name)+len(st.out.Description))); err != nil {
 				return err
 			}
 		}
@@ -1100,7 +1106,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				st.objProblems = append(st.objProblems, fmt.Sprintf("%s: %v", o.Name, err))
 				continue
 			}
-			if err := b.addDecoded(int64(len(body))); err != nil {
+			if err := b.addDecoded(st.idx, int64(len(body))); err != nil {
 				return err
 			}
 			st.bodiesBytes += int64(len(body))
@@ -1143,7 +1149,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			st.out.Problems = append(st.out.Problems, "merge: "+err.Error())
 		}
 		if extra := int64(len(ics)) - st.bodiesBytes; extra > 0 {
-			if err := b.addDecoded(extra); err != nil {
+			if err := b.addDecoded(st.idx, extra); err != nil {
 				return err
 			}
 		}
