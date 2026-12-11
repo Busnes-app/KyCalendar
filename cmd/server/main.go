@@ -254,6 +254,10 @@ func runConfiguredServer(cfg *config.Config) {
 	go st.ListenWakes(ctx)
 	go srv.FollowSignIn(ctx)
 
+	if cfg.Tenancy.Multi {
+		go scrubOutOfOfficeComments(ctx, st, time.Minute)
+	}
+
 	// Elected background work: one server at a time runs it (internal/worker).
 	workCtx, stopWork := context.WithCancel(ctx)
 	defer stopWork()
@@ -421,17 +425,29 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 	}
 	if cfg.Tenancy.Multi {
 		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings})
-		// Comments an older replica wrote during a rolling upgrade; prepareStart cleared the rest.
-		jobs = append(jobs, worker.Job{Name: "ooo-comment-scrub", Every: 10 * time.Minute, Run: func(ctx context.Context) {
-			if _, err := st.Users().ClearOutOfOfficeComments(ctx); err != nil {
-				log.Printf("out-of-office comments not cleared: %v", err)
-			}
-		}})
 	}
 	if j, ok := backupJob(cfg, st, client, backupTick); ok {
 		jobs = append(jobs, j)
 	}
 	return jobs
+}
+
+// scrubOutOfOfficeComments clears comments an older replica still writes during a rolling
+// upgrade. Every hosted replica runs it, not only the elected worker: the old build may hold
+// that election. One UPDATE that matches nothing once clear.
+func scrubOutOfOfficeComments(ctx context.Context, st store.Store, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := st.Users().ClearOutOfOfficeComments(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("out-of-office comments not cleared: %v", err)
+			}
+		}
+	}
 }
 
 // prune is the daily housekeeping.

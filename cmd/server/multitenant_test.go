@@ -167,3 +167,32 @@ func TestHostedStartClearsOutOfOfficeComments(t *testing.T) {
 		}
 	}
 }
+
+// The periodic scrub runs on any hosted replica, so comments an old build writes after the start
+// are cleared without waiting for the worker election.
+func TestScrubOutOfOfficeCommentsRunsPeriodically(t *testing.T) {
+	requirePostgres(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := multiConfig(t, testdb.Config(t))
+	t.Setenv("KY_ADMIN_PASSWORD", adminPassword)
+	st := openStore(t, cfg)
+	if err := prepareStart(ctx, cfg, st); err != nil {
+		t.Fatal(err)
+	}
+	u := &store.User{ID: "usr_ooo", Username: "ooo", Role: "user", Status: "active", SSOProvider: "local"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	go scrubOutOfOfficeComments(ctx, st, 20*time.Millisecond)
+	now := time.Now().UTC()
+	if _, err := st.Users().SetOutOfOffice(ctx, &store.OutOfOffice{UserID: u.ID, Revision: 1, Away: true, Start: now, End: now.Add(time.Hour), CommentLocal: "late", CommentRemote: "late"}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if o, err := st.Users().OutOfOffice(ctx, u.ID); err == nil && o.CommentLocal == "" && o.CommentRemote == "" {
+			return
+		}
+	}
+	t.Fatal("a comment written after the start was never cleared")
+}
