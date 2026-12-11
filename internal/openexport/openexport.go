@@ -509,9 +509,9 @@ func Open(dir string, secret []byte, opts Options) (*Archive, error) {
 		}
 	}
 
-	// Verify every sealed calendar's file, ID, timestamp, chains, and chunk inventory even if no
-	// member opens it, and open calendars for each matched member.
-	var results []Result
+	// Verify every sealed calendar's file, ID, timestamp, chains, and chunk inventory once across
+	// all matched members so shared files, chunks, and objects are never double-counted against
+	// archive-wide budgets.
 	if len(matched) == 0 {
 		for _, cc := range commit.Calendars {
 			if err := a.verifyCalendarOnly(root, committedFiles, verifiedFiles, b, commit.ExportedAt, cc); err != nil {
@@ -524,28 +524,25 @@ func Open(dir string, secret []byte, opts Options) (*Archive, error) {
 		return nil, ErrNoMember
 	}
 
-	for _, mm := range matched {
-		r := Result{UserID: mm.member.UserID}
+	active := make([]activeMember, len(matched))
+	results := make([]Result, len(matched))
+	for i, mm := range matched {
 		groups, err := a.groupKeys(&mm.member, mm.keys)
 		if err != nil {
 			return nil, err
 		}
-		for _, c := range man.Calendars {
-			if !c.Sealed {
-				continue
-			}
-			cc := commitCalByID[c.ID]
-			oc, why, err := a.openCalendar(root, committedFiles, verifiedFiles, b, commit.ExportedAt, &mm.member, mm.keys, groups, cc)
-			if err != nil {
-				return nil, err
-			}
-			if oc == nil {
-				r.Unopened = append(r.Unopened, fmt.Sprintf("%s: %s", cc.ID, why))
-				continue
-			}
-			r.Calendars = append(r.Calendars, *oc)
+		active[i] = activeMember{member: mm.member, keys: mm.keys, groups: groups}
+		results[i] = Result{UserID: mm.member.UserID}
+	}
+
+	for _, c := range man.Calendars {
+		if !c.Sealed {
+			continue
 		}
-		results = append(results, r)
+		cc := commitCalByID[c.ID]
+		if err := a.openCalendarForMembers(root, committedFiles, verifiedFiles, b, commit.ExportedAt, active, results, cc); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := verifyRemainingFiles(root, commit.Files, committedFiles, verifiedFiles, b); err != nil {
@@ -978,71 +975,97 @@ func (a *archive) verifyCalendarOnly(root *os.Root, committedFiles map[string]se
 	return nil
 }
 
-// openCalendar opens cal with m's keys. It returns nil and a reason when no key version opens.
-func (a *archive) openCalendar(root *os.Root, committedFiles map[string]sealedexport.CommittedFile, verifiedFiles map[string]bool, b *budget, exportedAt time.Time, m *sealedexport.Member, acctKeys map[uint64]*ck.KeyPair, groups map[string]map[uint64]*ck.KeyPair, cc sealedexport.CommittedCalendar) (*Calendar, string, error) {
+type activeMember struct {
+	member sealedexport.Member
+	keys   map[uint64]*ck.KeyPair
+	groups map[string]map[uint64]*ck.KeyPair
+}
+
+// openCalendarForMembers reads and verifies cal and its chunks exactly once, opening it for every
+// matched member that holds a key version for cal.
+func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[string]sealedexport.CommittedFile, verifiedFiles map[string]bool, b *budget, exportedAt time.Time, active []activeMember, results []Result, cc sealedexport.CommittedCalendar) error {
 	cal, kc, err := a.loadAndVerifyCalendar(root, committedFiles, verifiedFiles, b, exportedAt, cc)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
 	if len(kc.Heads) == 0 {
 		for _, pf := range cal.ObjectFiles {
 			if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
-				return nil, "", err
+				return err
 			}
 		}
-		return nil, "its key chain does not verify", nil
+		for i := range results {
+			results[i].Unopened = append(results[i].Unopened, fmt.Sprintf("%s: its key chain does not verify", cc.ID))
+		}
+		return nil
 	}
-	keys := map[uint64]*ck.CalendarKey{}
-	for _, w := range m.CalendarWraps {
-		if w.ScopeID != cal.ID {
+
+	type memberCalState struct {
+		idx         int
+		keys        map[uint64]*ck.CalendarKey
+		out         Calendar
+		bodies      []*store.CalendarObject
+		bodiesBytes int64
+		objProblems []string
+	}
+	var openers []*memberCalState
+	for i := range active {
+		m := &active[i].member
+		keys := map[uint64]*ck.CalendarKey{}
+		for _, w := range m.CalendarWraps {
+			if w.ScopeID != cal.ID {
+				continue
+			}
+			rec, err := ck.DecodeRecord(w.Record)
+			if err != nil {
+				return fmt.Errorf("openexport: malformed calendar wrap record for %s: %w", cal.ID, err)
+			}
+			if k, _, err := ck.OpenCalendarKeyDirectV2(a.org, cal.ID, kc, a.dir, active[i].keys, rec, w.Sealed); err == nil {
+				keys[w.Version] = k
+			}
+		}
+		for _, w := range m.ViaGroupWraps {
+			if w.ScopeID != cal.ID {
+				continue
+			}
+			rec, err := ck.DecodeRecord(w.Record)
+			if err != nil {
+				return fmt.Errorf("openexport: malformed calendar-group wrap record for %s: %w", cal.ID, err)
+			}
+			if k, _, err := ck.OpenCalendarKeyViaGroupV2(a.org, cal.ID, kc, active[i].groups[w.Holder], a.dir, rec, w.Sealed); err == nil && keys[w.Version] == nil {
+				keys[w.Version] = k
+			}
+		}
+		if len(keys) == 0 {
+			results[i].Unopened = append(results[i].Unopened, fmt.Sprintf("%s: this member holds no key that opens it", cc.ID))
 			continue
 		}
-		rec, err := ck.DecodeRecord(w.Record)
-		if err != nil {
-			return nil, "", fmt.Errorf("openexport: malformed calendar wrap record for %s: %w", cal.ID, err)
+		st := &memberCalState{idx: i, keys: keys, out: Calendar{ID: cal.ID}}
+		if len(cal.SealedMetadata) > 0 {
+			v, ok := ck.CalendarMetaVersion(cal.SealedMetadata)
+			if !ok || keys[v] == nil {
+				st.out.Problems = append(st.out.Problems, "name and description: the key version that seals them is not held")
+			} else if st.out.Name, st.out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
+				st.out.Problems = append(st.out.Problems, "name and description: do not open")
+			} else if err := b.addDecoded(int64(len(st.out.Name) + len(st.out.Description))); err != nil {
+				return err
+			}
 		}
-		if k, _, err := ck.OpenCalendarKeyDirectV2(a.org, cal.ID, kc, a.dir, acctKeys, rec, w.Sealed); err == nil {
-			keys[w.Version] = k
-		}
+		openers = append(openers, st)
 	}
-	for _, w := range m.ViaGroupWraps {
-		if w.ScopeID != cal.ID {
-			continue
-		}
-		rec, err := ck.DecodeRecord(w.Record)
-		if err != nil {
-			return nil, "", fmt.Errorf("openexport: malformed calendar-group wrap record for %s: %w", cal.ID, err)
-		}
-		if k, _, err := ck.OpenCalendarKeyViaGroupV2(a.org, cal.ID, kc, groups[w.Holder], a.dir, rec, w.Sealed); err == nil && keys[w.Version] == nil {
-			keys[w.Version] = k
-		}
-	}
-	if len(keys) == 0 {
+	if len(openers) == 0 {
 		for _, pf := range cal.ObjectFiles {
 			if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
-				return nil, "", err
+				return err
 			}
 		}
-		return nil, "this member holds no key that opens it", nil
+		return nil
 	}
-	out := &Calendar{ID: cal.ID}
-	if len(cal.SealedMetadata) > 0 {
-		v, ok := ck.CalendarMetaVersion(cal.SealedMetadata)
-		if !ok || keys[v] == nil {
-			out.Problems = append(out.Problems, "name and description: the key version that seals them is not held")
-		} else if out.Name, out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
-			out.Problems = append(out.Problems, "name and description: do not open")
-		} else if err := b.addDecoded(int64(len(out.Name) + len(out.Description))); err != nil {
-			return nil, "", err
-		}
-	}
+
 	workers := map[string][]byte{}
 	for _, w := range cal.Workers {
 		workers[w.ID] = w.Wrapped
 	}
-	var bodies []*store.CalendarObject
-	var bodiesBytes int64
-	var objProblems []string
 	seenNames := map[string]bool{}
 	seenUIDs := map[string]bool{}
 	calObjects := 0
@@ -1066,21 +1089,23 @@ func (a *archive) openCalendar(root *os.Root, committedFiles map[string]sealedex
 		}
 		seenNames[o.Name] = true
 		seenUIDs[o.UID] = true
-		body, err := a.openObject(cal.ID, kc, keys, workers, o)
-		if err != nil {
-			objProblems = append(objProblems, fmt.Sprintf("%s: %v", o.Name, err))
-			return nil
+		for _, st := range openers {
+			body, err := a.openObject(cal.ID, kc, st.keys, workers, o)
+			if err != nil {
+				st.objProblems = append(st.objProblems, fmt.Sprintf("%s: %v", o.Name, err))
+				continue
+			}
+			if err := b.addDecoded(int64(len(body))); err != nil {
+				return err
+			}
+			st.bodiesBytes += int64(len(body))
+			st.bodies = append(st.bodies, &store.CalendarObject{Name: o.Name, Data: body})
 		}
-		if err := b.addDecoded(int64(len(body))); err != nil {
-			return err
-		}
-		bodiesBytes += int64(len(body))
-		bodies = append(bodies, &store.CalendarObject{Name: o.Name, Data: body})
 		return nil
 	}
 	for i := range cal.Objects {
 		if err := processOne(&cal.Objects[i]); err != nil {
-			return nil, "", err
+			return err
 		}
 	}
 	cal.Objects = nil
@@ -1089,37 +1114,41 @@ func (a *archive) openCalendar(root *os.Root, committedFiles map[string]sealedex
 	for _, pf := range cal.ObjectFiles {
 		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(pf)))
 		if !filepath.IsLocal(pf) || strings.Contains(pf, "\\") || !strings.HasPrefix(clean, sealedexport.CalendarsDir+"/") {
-			return nil, "", fmt.Errorf("openexport: object chunk %q is outside %s", pf, sealedexport.CalendarsDir)
+			return fmt.Errorf("openexport: object chunk %q is outside %s", pf, sealedexport.CalendarsDir)
 		}
 		if seenParts[clean] {
-			return nil, "", fmt.Errorf("openexport: duplicate object chunk %q", pf)
+			return fmt.Errorf("openexport: duplicate object chunk %q", pf)
 		}
 		seenParts[clean] = true
 		b.totalChunks++
 		if b.totalChunks > b.limits.MaxTotalChunks {
-			return nil, "", fmt.Errorf("%w: archive exceeds %d total object chunks", ErrLimitExceeded, b.limits.MaxTotalChunks)
+			return fmt.Errorf("%w: archive exceeds %d total object chunks", ErrLimitExceeded, b.limits.MaxTotalChunks)
 		}
 		if err := streamObjectChunk(root, committedFiles, verifiedFiles, b, pf, processOne); err != nil {
-			return nil, "", err
+			return err
 		}
 	}
-	sort.Slice(bodies, func(i, j int) bool { return bodies[i].Name < bodies[j].Name })
-	sort.Strings(objProblems)
-	out.Problems = append(out.Problems, objProblems...)
-	ics, items, unmerged, err := calexport.MergeICS(bodies)
-	if err != nil {
-		out.Problems = append(out.Problems, "merge: "+err.Error())
-	}
-	if extra := int64(len(ics)) - bodiesBytes; extra > 0 {
-		if err := b.addDecoded(extra); err != nil {
-			return nil, "", err
+
+	for _, st := range openers {
+		sort.Slice(st.bodies, func(i, j int) bool { return st.bodies[i].Name < st.bodies[j].Name })
+		sort.Strings(st.objProblems)
+		st.out.Problems = append(st.out.Problems, st.objProblems...)
+		ics, items, unmerged, err := calexport.MergeICS(st.bodies)
+		if err != nil {
+			st.out.Problems = append(st.out.Problems, "merge: "+err.Error())
 		}
+		if extra := int64(len(ics)) - st.bodiesBytes; extra > 0 {
+			if err := b.addDecoded(extra); err != nil {
+				return err
+			}
+		}
+		for _, u := range unmerged {
+			st.out.Problems = append(st.out.Problems, u.Name+": could not be merged into the calendar file")
+		}
+		st.out.ICS, st.out.Items = ics, items
+		results[st.idx].Calendars = append(results[st.idx].Calendars, st.out)
 	}
-	for _, u := range unmerged {
-		out.Problems = append(out.Problems, u.Name+": could not be merged into the calendar file")
-	}
-	out.ICS, out.Items = ics, items
-	return out, "", nil
+	return nil
 }
 
 // streamObjectChunk decodes a committed object chunk file one sealedexport.Object at a time while

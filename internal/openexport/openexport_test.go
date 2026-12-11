@@ -2,6 +2,7 @@ package openexport
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -808,4 +809,191 @@ func TestOpenMultiFileArchiveBomb(t *testing.T) {
 			t.Fatalf("expected ErrLimitExceeded for oversized commitment.json, got: %v", err)
 		}
 	})
+}
+
+// When a recovery code opens two members in one archive, calendar files, chunks, and objects are
+// read and counted exactly once against archive-wide budgets (no double-counting).
+func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t *testing.T) {
+	const (
+		org   = "default"
+		alice = "usr_alice"
+		bob   = "usr_bob"
+		calA  = "cal_alice"
+		calB  = "cal_bob"
+	)
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, resA, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: alice, Email: "alice@example.com",
+		DeviceID: "dev-a", ClientKind: "bridge",
+		DeviceSlotID: "sd-a", RecoverySlotID: "sr-a",
+		PersonalCalendarID: calA, DefaultTaskListID: "tasks_a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devB, resB, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: bob, Email: "bob@example.com",
+		DeviceID: "dev-b", ClientKind: "bridge",
+		DeviceSlotID: "sd-b", RecoverySlotID: "sr-b",
+		PersonalCalendarID: calB, DefaultTaskListID: "tasks_b",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Add a second recovery slot to Bob wrapped under Alice's recovery secret so one recovery code
+	// opens both Alice and Bob.
+	sharedSlot, sharedWrapped, err := ck.SealSlotV2(org, bob, "sr-shared", ck.SlotRecovery, resA.RecoverySecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevSlotHash := resB.Slots[len(resB.Slots)-1].Descriptor.Hash()
+	prevHashes, err := ck.EncodeHashes(prevSlotHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyList, err := ck.EncodeHashes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedDesc, err := ck.NewRecord(ck.TypeSlot, org,
+		[]byte(bob), []byte("sr-shared"), []byte(ck.SlotRecovery), sharedSlot.PublicKey(),
+		[]byte(strconv.Itoa(len(resB.Slots)+1)), prevHashes, []byte("add"), emptyList,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devBRef := ck.SignerRef{Kind: ck.SignerDevice, ID: bob, Version: devB.DeviceID}
+	if err := sharedDesc.Sign(devBRef, devB.DeviceSign); err != nil {
+		t.Fatal(err)
+	}
+	awBytes, err := ck.SealAccountToSlotV2(org, bob, "sr-shared", ck.SlotRecovery, sharedSlot.PublicKey(), devB.AccountVer, devB.AccountKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awHash := sha256.Sum256(awBytes)
+	awRec, err := ck.NewRecord(ck.TypeAccountWrap, org,
+		[]byte(bob), []byte("sr-shared"), sharedSlot.PublicKey(),
+		[]byte(strconv.FormatUint(devB.AccountVer, 10)), awHash[:],
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awRec.Sign(devBRef, devB.DeviceSign); err != nil {
+		t.Fatal(err)
+	}
+	resB.Slots = append(resB.Slots, ck.EnrollSlot{
+		Slot:    ck.Slot{ID: "sr-shared", Kind: string(ck.SlotRecovery), PublicKey: sharedSlot.PublicKey()},
+		Wrapped: sharedWrapped, Descriptor: sharedDesc, AccountWrap: awRec, AccountWrapBytes: awBytes,
+	})
+
+	dir := t.TempDir()
+	calAFile := sealedexport.CalendarsDir + "/" + calA + ".json"
+	calBFile := sealedexport.CalendarsDir + "/" + calB + ".json"
+	chunkA := sealedexport.CalendarsDir + "/" + calA + ".parts/0001.json"
+	chunkB := sealedexport.CalendarsDir + "/" + calB + ".parts/0001.json"
+
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id":      org,
+		"exported_at": now,
+		"format":      sealedexport.Format,
+		"notice":      sealedexport.Notice,
+		"members":     []string{alice, bob},
+		"calendars": []map[string]any{
+			{"id": calA, "file": calAFile, "sealed": true},
+			{"id": calB, "file": calBFile, "sealed": true},
+		},
+	})
+
+	buildMember := func(uid, uname, email, cid string, res *ck.EnrollResult) (sealedexport.AccountChains, sealedexport.Member, sealedexport.CommittedAccountChains, sealedexport.CommittedCalendar) {
+		var slotChain [][]byte
+		var slotRecs []ck.Record
+		var slots []sealedexport.Slot
+		for _, s := range res.Slots {
+			slotChain = append(slotChain, s.Descriptor.Encode())
+			slotRecs = append(slotRecs, s.Descriptor)
+			slots = append(slots, sealedexport.Slot{
+				ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+				AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+			})
+		}
+		ac := sealedexport.AccountChains{
+			Bundle: [][]byte{res.Bundle.Encode()},
+			Device: [][]byte{res.DeviceRecord.Encode()},
+			Slot:   slotChain,
+		}
+		m := sealedexport.Member{
+			UserID: uid, Username: uname, Email: email, Slots: slots,
+			CalendarWraps: []sealedexport.Wrap{{
+				ScopeID: cid, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+			}},
+		}
+		bc := ck.VerifyBundles(org, uid, []ck.Record{res.Bundle})
+		dc := ck.VerifyDeviceChain(org, uid, bc.Identities, []ck.Record{*res.DeviceRecord})
+		sc := ck.VerifySlotChain(org, uid, bc.Identities, dc, slotRecs)
+		ckDir := ck.Directory{uid: {Bundles: bc, Devices: dc}}
+		kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: cid, Owner: uid, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+		heads := sealedexport.CommittedAccountChains{
+			BundleHeads: sealedexport.FormatHeads(bc.Heads),
+			DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+			SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+		}
+		cc := sealedexport.CommittedCalendar{
+			ID:       cid,
+			File:     sealedexport.CalendarsDir + "/" + cid + ".json",
+			KeyHeads: sealedexport.FormatHeads(kc.Heads),
+		}
+		return ac, m, heads, cc
+	}
+
+	acA, memA, headsA, ccA := buildMember(alice, "alice", "alice@example.com", calA, resA)
+	acB, memB, headsB, ccB := buildMember(bob, "bob", "bob@example.com", calB, resB)
+	ccA.ObjectFiles = []string{chunkA}
+	ccB.ObjectFiles = []string{chunkB}
+
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID:    org,
+		Accounts: map[string]sealedexport.AccountChains{alice: acA, bob: acB},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(alice), memA)
+	writeTestJSON(t, dir, sealedexport.MemberFile(bob), memB)
+
+	writeTestJSON(t, dir, chunkA, sealedexport.ObjectChunk{Objects: []sealedexport.Object{makeSealedObject(t, org, resA.PersonalCalendar.Key, "a1", "uid-a1", "Alice secret")}})
+	writeTestJSON(t, dir, chunkB, sealedexport.ObjectChunk{Objects: []sealedexport.Object{makeSealedObject(t, org, resB.PersonalCalendar.Key, "b1", "uid-b1", "Bob secret")}})
+	writeTestJSON(t, dir, calAFile, sealedexport.Calendar{ID: calA, OwnerKind: "user", OwnerID: alice, Key: [][]byte{resA.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkA}, ExportedAt: now})
+	writeTestJSON(t, dir, calBFile, sealedexport.Calendar{ID: calB, OwnerKind: "user", OwnerID: bob, Key: [][]byte{resB.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkB}, ExportedAt: now})
+
+	commit := signTestArchive(t, dir, signer, org, now, []string{alice, bob}, []sealedexport.CommittedCalendar{ccA, ccB}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{alice: headsA, bob: headsB},
+	})
+
+	// Compute exact total archive bytes (commitment.json + every committed file).
+	fi, err := os.Stat(filepath.Join(dir, sealedexport.CommitmentFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactTotal := fi.Size()
+	for _, f := range commit.Files {
+		exactTotal += f.Size
+	}
+
+	// Set budgets to the EXACT archive totals (exactTotal bytes, 2 chunks, 2 objects): if
+	// calendars/chunks/objects were double-counted across the two matched members, Open would fail.
+	arch, err := Open(dir, resA.RecoverySecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxTotalBytes:   exactTotal,
+			MaxTotalChunks:  2,
+			MaxTotalObjects: 2,
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected multi-member open at exact archive budgets to succeed, got: %v", err)
+	}
+	if len(arch.Members) != 2 || len(arch.Members[0].Calendars) != 1 || len(arch.Members[1].Calendars) != 1 {
+		t.Fatalf("unexpected multi-member result: %+v", arch.Members)
+	}
 }
