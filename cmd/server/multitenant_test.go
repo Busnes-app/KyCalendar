@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
@@ -132,4 +133,70 @@ func TestMultiTenantStartRefusals(t *testing.T) {
 			t.Fatal("a refused start changed the recorded mode")
 		}
 	})
+}
+
+// A hosted start clears out-of-office comments written before hosted mode stopped keeping
+// them, before it serves; a single-tenant start leaves them.
+func TestHostedStartClearsOutOfOfficeComments(t *testing.T) {
+	requirePostgres(t)
+	ctx := context.Background()
+	for _, multi := range []bool{true, false} {
+		t.Setenv("KY_ADMIN_PASSWORD", adminPassword)
+		cfg := multiConfig(t, testdb.Config(t))
+		if !multi {
+			cfg = serverConfig(t, testdb.Config(t))
+		}
+		st := openStore(t, cfg)
+		if err := prepareStart(ctx, cfg, st); err != nil {
+			t.Fatal(err)
+		}
+		u := &store.User{ID: "usr_ooo", Username: "ooo", Role: "user", Status: "active", SSOProvider: "local"}
+		if err := st.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		// A row from before the upgrade: written while the database was not yet marked multi.
+		if err := st.Settings().SetSetting(ctx, store.TenancySetting, "single"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Users().SetOutOfOffice(ctx, &store.OutOfOffice{UserID: u.ID, Revision: 1, Away: true, Start: now, End: now.Add(time.Hour), CommentLocal: "legacy", CommentRemote: "legacy"}); err != nil {
+			t.Fatal(err)
+		}
+		if multi {
+			if err := st.Settings().SetSetting(ctx, store.TenancySetting, "multi"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := prepareStart(ctx, cfg, st); err != nil {
+			t.Fatal(err)
+		}
+		o, err := st.Users().OutOfOffice(ctx, u.ID)
+		if err != nil || (o.CommentLocal == "" && o.CommentRemote == "") != multi {
+			t.Fatalf("multi=%t: comments after start %+v %v", multi, o, err)
+		}
+	}
+}
+
+// After a hosted start, a comment-bearing write by any binary (an older replica during a rolling
+// upgrade) is stored empty: the database blanks it (migration 53).
+func TestHostedStoresNoOutOfOfficeCommentAfterStart(t *testing.T) {
+	requirePostgres(t)
+	ctx := context.Background()
+	cfg := multiConfig(t, testdb.Config(t))
+	t.Setenv("KY_ADMIN_PASSWORD", adminPassword)
+	st := openStore(t, cfg)
+	if err := prepareStart(ctx, cfg, st); err != nil {
+		t.Fatal(err)
+	}
+	u := &store.User{ID: "usr_ooo", Username: "ooo", Role: "user", Status: "active", SSOProvider: "local"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := st.Users().SetOutOfOffice(ctx, &store.OutOfOffice{UserID: u.ID, Revision: 1, Away: true, Start: now, End: now.Add(time.Hour), CommentLocal: "late", CommentRemote: "late"}); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := st.Users().OutOfOffice(ctx, u.ID); err != nil || o.CommentLocal != "" || o.CommentRemote != "" {
+		t.Fatalf("stored comments %+v %v", o, err)
+	}
 }
