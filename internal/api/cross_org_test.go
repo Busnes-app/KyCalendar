@@ -363,7 +363,8 @@ func TestMultiTenantSchedulesWithinTheOrg(t *testing.T) {
 
 // In multi-tenant mode out-of-office answers a colleague's invitation internally, as on a
 // single-tenant install, and one from another org's member by mail. Multi-tenant keeps no
-// out-of-office comments (migration 53), so neither answer carries one.
+// out-of-office comments on PostgreSQL (migration 53), so there neither answer carries one; this
+// test fakes multi mode on SQLite too, where hosted mode never runs and the texts are kept.
 func TestMultiTenantOutOfOfficeByOrg(t *testing.T) {
 	w := newOOOWorld(t)
 	otherOrgUser(t, w.st, "dave")
@@ -384,7 +385,8 @@ func TestMultiTenantOutOfOfficeByOrg(t *testing.T) {
 		t.Fatalf("inbound: %d %s", r.Code, r.Body.String())
 	}
 	w.srv.DeliverScheduled(context.Background())
-	if sent := w.fake.take(); len(sent) != 1 || strings.Contains(sent[0].ICS, "COMMENT") || !strings.Contains(sent[0].ICS, "PARTSTAT=TENTATIVE") {
+	kept := w.st.Driver() != "postgres"
+	if sent := w.fake.take(); len(sent) != 1 || strings.Contains(sent[0].ICS, "COMMENT:I am away.") != kept || !strings.Contains(sent[0].ICS, "PARTSTAT=TENTATIVE") {
 		t.Fatalf("reply to dave in another org %+v", sent)
 	}
 
@@ -406,8 +408,8 @@ func TestMultiTenantOutOfOfficeByOrg(t *testing.T) {
 	if sent := w.fake.take(); len(sent) != 0 {
 		t.Errorf("a colleague's answer went by mail: %+v", sent)
 	}
-	if o := bobCopy(t, w.st, "plan"); o == nil || strings.Contains(string(o.Data), "COMMENT") || !strings.Contains(string(o.Data), "PARTSTAT=TENTATIVE") {
-		t.Errorf("bob's copy of a colleague's invitation should be tentative with no comment: %v", o)
+	if o := bobCopy(t, w.st, "plan"); o == nil || strings.Contains(string(o.Data), `COMMENT:Away\; ask Sam.`) != kept || !strings.Contains(string(o.Data), "PARTSTAT=TENTATIVE") {
+		t.Errorf("bob's copy of a colleague's invitation should be tentative, with the local text only where comments are kept (%t): %v", kept, o)
 	}
 }
 
