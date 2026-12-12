@@ -178,6 +178,8 @@ var forbiddenImportPrefixes = []string{
 	"github.com/Busnes-app/kycalendar/internal/clientitip",
 	// The booking page's sealing opens the booker copy with the link's copy key (EE14): browser only.
 	"github.com/Busnes-app/kycalendar/internal/clientbooking",
+	// The export opener opens slots, wraps and parts with a recovery code: kycalendar-open-export only.
+	"github.com/Busnes-app/kycalendar/internal/openexport",
 }
 
 func isForbiddenImport(pkg string) bool {

@@ -108,6 +108,8 @@ type Store interface {
 	TaskGoals() TaskGoalStore
 	// E2EE is client-side E2EE format v2's org-scoped sync, chains, wraps and inbox store (e2ee.go).
 	E2EE() E2EEStore
+	// E2EEExport is E2EE's read-only view for `export-org`, which reads an org that is leaving.
+	E2EEExport() E2EEExportReader
 	// RequireSealed turns on hosted E2EE-only write enforcement (EE1): non-sealed objects, v1 KCP1
 	// rows, non-sealed outbox rows and non-sealed booking holds are refused.
 	RequireSealed(on bool)

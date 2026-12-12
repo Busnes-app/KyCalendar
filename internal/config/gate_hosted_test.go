@@ -64,7 +64,7 @@ func TestHostedBuildRefusesWithoutE2EE(t *testing.T) {
 			if _, err := config.LoadFromEnv(); err == nil || err.Error() != want {
 				t.Errorf("LoadFromEnv: got %v, want %q", err, want)
 			}
-			for _, args := range [][]string{nil, {"version"}, {"purge-org"}, {"export-org"}, {"advance-storage-sequence"}, {"accept-replica-config"}} {
+			for _, args := range [][]string{nil, {"version"}, {"purge-org"}, {"export-org"}, {"export-signing-key"}, {"advance-storage-sequence"}, {"accept-replica-config"}} {
 				if err := config.HostedCommand(args); err == nil || err.Error() != want {
 					t.Errorf("%v: got %v, want %q", args, err, want)
 				}
@@ -149,7 +149,7 @@ func TestHostedBuildMode(t *testing.T) {
 // every command that acts on a single-tenant install or its local accounts is refused.
 func TestHostedBuildCommands(t *testing.T) {
 	hostedEnv(t)
-	for _, args := range [][]string{nil, {"version"}, {"purge-org", "-h"}, {"advance-storage-sequence"}, {"export-org"}, {"accept-replica-config"}} {
+	for _, args := range [][]string{nil, {"version"}, {"purge-org", "-h"}, {"advance-storage-sequence"}, {"export-org"}, {"export-signing-key"}, {"accept-replica-config"}} {
 		if err := config.HostedCommand(args); err != nil {
 			t.Errorf("%v: %v", args, err)
 		}
