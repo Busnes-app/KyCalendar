@@ -180,15 +180,18 @@ func (l *Link) Put(ctx context.Context, id, eventID string, req PutRequest) (Put
 	return out, nil
 }
 
-// Close closes meeting id; an unknown or already closed ID is success too.
-func (l *Link) Close(ctx context.Context, id, eventID string, u User) error {
+// Close closes meeting id under the paired-service signature (plus orgID in multi-tenant mode).
+// Organizer identity is omitted because KyMessages authorizes DELETE by the pair signature and
+// stored meeting ownership, independent of whether the organizer is still active. An unknown or
+// already closed ID is success too.
+func (l *Link) Close(ctx context.Context, id, eventID, orgID string) error {
 	if !ValidID(id) {
 		return Refused{Code: "bad_id"}
 	}
 	_, err := l.do(ctx, http.MethodDelete, EventClose, MeetPath+id, eventID, struct {
-		ID string `json:"id"`
-		User
-	}{id, u})
+		ID    string `json:"id"`
+		OrgID string `json:"org_id,omitempty"`
+	}{ID: id, OrgID: orgID})
 	return err
 }
 

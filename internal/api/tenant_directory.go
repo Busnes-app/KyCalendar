@@ -147,10 +147,14 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// eraseAccount first ends access durably. A failed handover (for example a slug collision)
-// must not leave an erased identity signed in while KyIdentity retries the erasure.
+// eraseAccount first ends access durably and closes the account's KyMessages video meetings
+// before deleting the user row. A failed close or handover must not leave an erased identity
+// signed in or drop unclosed rooms while KyIdentity retries the erasure.
 func (s *Server) eraseAccount(ctx context.Context, id string) error {
 	if err := s.store.Users().RevokeSSOUser(ctx, id, true); err != nil {
+		return err
+	}
+	if err := s.closeUserMeetings(ctx, id); err != nil {
 		return err
 	}
 	return s.store.Users().DeleteUser(ctx, id)
