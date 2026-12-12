@@ -32,12 +32,34 @@ type AddrPolicy func(netip.Addr) error
 // and Alibaba's.
 var metadataAddrs = []netip.Addr{netip.MustParseAddr("fd00:ec2::254"), netip.MustParseAddr("100.100.100.200")}
 
+// localRefusedPrefixes are "this network" (0.0.0.0/8) and IPv4-translating or embedding IPv6
+// prefixes that are not direct LAN addresses and could carry loopback, link-local or metadata
+// destinations.
+var localRefusedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this network" (RFC 1122)
+	netip.MustParsePrefix("::/96"),           // deprecated IPv4-compatible IPv6 (RFC 4291)
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated / SIIT (RFC 2765)
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known prefix (RFC 6052)
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix (RFC 8215)
+	netip.MustParsePrefix("2001::/32"),       // Teredo (RFC 4380)
+	netip.MustParsePrefix("2002::/16"),       // 6to4 (RFC 3056)
+}
+
 // RefuseLocal admits public and private LAN addresses and refuses loopback, link-local (cloud
-// metadata answers at 169.254.169.254), unspecified and multicast ones, and metadataAddrs.
+// metadata answers at 169.254.169.254), unspecified, multicast, metadataAddrs, and
+// localRefusedPrefixes.
 func RefuseLocal(a netip.Addr) error {
-	a = a.Unmap()
+	if !a.IsValid() {
+		return ErrAddressRefused
+	}
+	a = a.WithZone("").Unmap()
 	if slices.Contains(metadataAddrs, a) || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
 		return fmt.Errorf("%w: %s", ErrAddressRefused, a)
+	}
+	for _, p := range localRefusedPrefixes {
+		if p.Contains(a) {
+			return fmt.Errorf("%w: %s", ErrAddressRefused, a)
+		}
 	}
 	return nil
 }

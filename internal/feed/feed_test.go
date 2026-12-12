@@ -34,13 +34,27 @@ func TestNormalizeURL(t *testing.T) {
 func TestRefusePrivate(t *testing.T) {
 	for addr, refused := range map[string]bool{
 		"127.0.0.1": true, "::1": true, "169.254.169.254": true, "fe80::1": true, "0.0.0.0": true,
-		"10.0.0.1": true, "172.16.5.4": true, "192.168.1.1": true, "fd00::1": true, "100.64.0.1": true,
-		"100.100.100.200": true, "::ffff:192.168.1.1": true, "fd00:ec2::254": true,
-		"52.96.0.1": false, "2603:1026::1": false, "1.1.1.1": false,
+		"0.1.2.3": true, "10.0.0.1": true, "172.16.5.4": true, "192.168.1.1": true, "fd00::1": true,
+		"100.64.0.1": true, "100.100.100.200": true, "::ffff:192.168.1.1": true, "::ffff:100.64.0.1": true,
+		"::ffff:0.1.2.3": true, "fd00:ec2::254": true,
+		// IPv4-translating / embedding IPv6 prefixes and other non-global ranges.
+		"64:ff9b::a00:5": true, "64:ff9b::169.254.169.254": true, "64:ff9b::1.1.1.1": true,
+		"64:ff9b:1::a00:5": true, "2002:a00:5::1": true, "2002:0101:0101::1": true,
+		"::a00:5": true, "::127.0.0.1": true, "::ffff:0:a00:5": true,
+		"2001:0:4136:e378:8000:63bf:f5ff:fffa": true, "2001:2::1": true,
+		"100::1": true, "fec0::1": true,
+		"192.0.0.1": true, "198.18.0.1": true, "240.0.0.1": true, "255.255.255.255": true,
+		"2603:1026::1%eth0": true, "64:ff9b::a00:5%lo": true,
+		// Public unicast controls.
+		"52.96.0.1": false, "2603:1026::1": false, "2001:4860:4860::8888": false,
+		"1.1.1.1": false, "::ffff:1.1.1.1": false,
 	} {
 		if err := RefusePrivate(netip.MustParseAddr(addr)); (err != nil) != refused {
 			t.Errorf("RefusePrivate(%s) = %v, want refused=%t", addr, err, refused)
 		}
+	}
+	if err := RefusePrivate(netip.Addr{}); err == nil {
+		t.Error("RefusePrivate(invalid) = nil, want refused")
 	}
 }
 
@@ -199,11 +213,16 @@ func TestFetch(t *testing.T) {
 			t.Errorf("%s: %v (%q), want %q", path, err, Message(err), want)
 		}
 	}
-	// The real policy refuses the loopback listener, after DNS, at dial time.
+	// The real policy refuses loopback and IPv4-translating IPv6 addresses at dial time.
 	if _, err := Fetch(ctx, tlsClient(ts, RefusePrivate), ts.URL+"/cal.ics", "", ""); Message(err) != string(errRefused) {
 		t.Errorf("loopback: %v", err)
 	}
 	if _, err := Fetch(ctx, tlsClient(ts, RefusePrivate), strings.Replace(ts.URL, "127.0.0.1", "localhost", 1)+"/cal.ics", "", ""); Message(err) != string(errRefused) {
 		t.Errorf("localhost by name: %v", err)
+	}
+	for _, host := range []string{"[64:ff9b::a00:5]", "[2002:a00:5::1]", "[::a00:5]"} {
+		if _, err := Fetch(ctx, tlsClient(ts, RefusePrivate), "https://"+host+"/cal.ics", "", ""); Message(err) != string(errRefused) {
+			t.Errorf("translated v6 %s: %v (%q), want %q", host, err, Message(err), errRefused)
+		}
 	}
 }

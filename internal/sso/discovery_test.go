@@ -98,6 +98,8 @@ func TestDiscoverRefusals(t *testing.T) {
 		{"cloud metadata", "https://169.254.169.254", trusting(good, sso.RefuseLocal), "loopback or link-local"},
 		{"link-local v6", "https://[fe80::1]", trusting(good, sso.RefuseLocal), "loopback or link-local"},
 		{"mapped metadata", "https://[::ffff:169.254.169.254]", trusting(good, sso.RefuseLocal), "loopback or link-local"},
+		{"nat64 metadata", "https://[64:ff9b::169.254.169.254]", trusting(good, sso.RefuseLocal), "loopback or link-local"},
+		{"ipv4-compatible loopback", "https://[::127.0.0.1]", trusting(good, sso.RefuseLocal), "loopback or link-local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := sso.Discover(context.Background(), tc.client, tc.issuer)
@@ -142,11 +144,17 @@ func TestRefuseLocal(t *testing.T) {
 	t.Parallel()
 	for addr, refused := range map[string]bool{
 		"127.0.0.1": true, "::1": true, "169.254.169.254": true, "fe80::1": true, "::ffff:127.0.0.1": true, "::ffff:169.254.169.254": true,
-		"0.0.0.0": true, "224.0.0.1": true, "fd00:ec2::254": true, "100.100.100.200": true,
-		"10.0.0.5": false, "192.168.1.2": false, "172.16.0.1": false, "100.64.0.1": false, "203.0.113.7": false,
+		"0.0.0.0": true, "0.1.2.3": true, "224.0.0.1": true, "fd00:ec2::254": true, "fd00:ec2::254%eth0": true, "100.100.100.200": true,
+		"64:ff9b::a00:5": true, "64:ff9b::169.254.169.254": true, "64:ff9b:1::a00:5": true,
+		"2002:a00:5::1": true, "2002:a9fe:a9fe::1": true, "::a00:5": true, "::127.0.0.1": true,
+		"::ffff:0:a00:5": true, "2001:0:4136:e378:8000:63bf:f5ff:fffa": true,
+		"10.0.0.5": false, "192.168.1.2": false, "172.16.0.1": false, "100.64.0.1": false, "fd00::1": false, "203.0.113.7": false, "2001:4860:4860::8888": false,
 	} {
 		if err := sso.RefuseLocal(netip.MustParseAddr(addr)); (err != nil) != refused {
 			t.Errorf("%s: refused=%v, want %v", addr, err != nil, refused)
 		}
+	}
+	if err := sso.RefuseLocal(netip.Addr{}); err == nil {
+		t.Error("RefuseLocal(invalid) = nil, want refused")
 	}
 }

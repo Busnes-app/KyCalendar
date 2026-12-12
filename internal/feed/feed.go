@@ -95,17 +95,34 @@ func NormalizeURL(raw string) (link, host string, err error) {
 	return u.String(), strings.ToLower(u.Hostname()), nil
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var privateRefusedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), // shared address space / CGNAT (RFC 6598)
+	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments (RFC 6890)
+	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking (RFC 2544)
+	netip.MustParsePrefix("240.0.0.0/4"),   // reserved and limited broadcast (RFC 1112)
+	netip.MustParsePrefix("100::/64"),      // discard-only (RFC 6666)
+	netip.MustParsePrefix("2001:2::/48"),   // benchmarking (RFC 5180)
+	netip.MustParsePrefix("fec0::/10"),     // deprecated site-local (RFC 3879)
+}
 
 // RefusePrivate admits public addresses only. A link comes from an everyday user, so the LAN
-// (RFC 1918, IPv6 ULA, CGNAT) is refused as well as everything sso.RefuseLocal refuses.
+// (RFC 1918, IPv6 ULA, CGNAT), non-global reserved ranges, zoned addresses, and everything
+// sso.RefuseLocal refuses are refused.
 func RefusePrivate(a netip.Addr) error {
+	if !a.IsValid() || a.Zone() != "" {
+		return sso.ErrAddressRefused
+	}
 	a = a.Unmap()
 	if err := sso.RefuseLocal(a); err != nil {
 		return err
 	}
-	if a.IsPrivate() || cgnat.Contains(a) {
+	if a.IsPrivate() {
 		return sso.ErrAddressRefused
+	}
+	for _, p := range privateRefusedPrefixes {
+		if p.Contains(a) {
+			return sso.ErrAddressRefused
+		}
 	}
 	return nil
 }
