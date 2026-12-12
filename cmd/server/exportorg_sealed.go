@@ -531,11 +531,17 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		exceeded = append(exceeded, fmt.Sprintf("total_bytes=%d>%d", totalBytes, lim.maxTotalBytes))
 		flags = append(flags, fmt.Sprintf("-max-total-bytes %d", totalBytes))
 	}
-	if lim.maxMembers > 0 && len(commit.Members) > lim.maxMembers {
-		exceeded = append(exceeded, fmt.Sprintf("members=%d>%d", len(commit.Members), lim.maxMembers))
-		flags = append(flags, fmt.Sprintf("-max-members %d", len(commit.Members)))
+	memberCount := max(len(commit.Members), len(commit.Chains.Accounts))
+	if lim.maxMembers > 0 && memberCount > lim.maxMembers {
+		exceeded = append(exceeded, fmt.Sprintf("members=%d>%d", memberCount, lim.maxMembers))
+		flags = append(flags, fmt.Sprintf("-max-members %d", memberCount))
 	}
 	calCount := max(manifestCalendars, len(commit.Calendars))
+	effMaxMembers := max(lim.maxMembers, memberCount)
+	effMaxCalendars := max(lim.maxCalendars, calCount)
+	if lim.maxCalendars > 0 && lim.maxMembers > 0 && len(commit.Chains.Groups) > max(effMaxCalendars, effMaxMembers) {
+		calCount = len(commit.Chains.Groups)
+	}
 	if lim.maxCalendars > 0 && calCount > lim.maxCalendars {
 		exceeded = append(exceeded, fmt.Sprintf("calendars=%d>%d", calCount, lim.maxCalendars))
 		flags = append(flags, fmt.Sprintf("-max-calendars %d", calCount))

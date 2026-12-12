@@ -1345,6 +1345,51 @@ func TestExportOrgValidatesOpenerCompatibilityAndAllowsExplicitOverride(t *testi
 	if msg, err := run("-in", memOut, "-out", filepath.Join(t.TempDir(), "mem-ok"), "-export-key", pubFile, "-max-memory-bytes", "65536", "-recovery-code", "-"); err != nil {
 		t.Fatalf("open archive with -max-memory-bytes override: %v\n%s", err, msg)
 	}
+
+	// Slotless enrolled account regression: an enrolled account with bundle/device chains but zero
+	// remaining slots stays in directory.json / commit.Chains.Accounts even though it is omitted
+	// from commit.Members. export-org must count max(len(commit.Members), len(commit.Chains.Accounts))
+	// against MaxMembers and recommend -max-members <directory accounts> so default opener limits
+	// cannot reject the published archive.
+	slotlessUser := &store.User{ID: "usr_slotless", Username: "slotless", Email: "slotless@example.com", Role: "user", Status: "active", SSOProvider: "local"}
+	if err := st.Users().CreateUser(ctx, slotlessUser); err != nil {
+		t.Fatal(err)
+	}
+	slotlessDev, slotlessRes, err := contentkey.EnrollVerified(contentkey.VerifiedEnrollIn{
+		Org: string(org), Account: slotlessUser.ID, Email: slotlessUser.Email,
+		DeviceID: "dev-slotless", ClientKind: "bridge", DeviceSlotID: "sd-slotless", RecoverySlotID: "sr-slotless",
+		PersonalCalendarID: "cal_slotless", DefaultTaskListID: "tasks_slotless",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "device", ScopeID: slotlessUser.ID, Record: slotlessRes.DeviceRecord.Encode(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "bundle", ScopeID: slotlessUser.ID, Record: slotlessRes.Bundle.Encode(),
+		AccountKey: &store.E2EEKeyVersion{ScopeID: slotlessUser.ID, Version: slotlessDev.AccountVer, PublicKey: slotlessDev.AccountKey.PublicKey()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	defaultOpenerLimits = orig
+	defaultOpenerLimits.maxMembers = 2 // equals len(commit.Members), below len(commit.Chains.Accounts)=3
+	slotlessOut := filepath.Join(t.TempDir(), "slotless-account-limit")
+	if _, err := exportOrg(ctx, st, org, slotlessOut, time.Now().UTC(), signer); err == nil || !strings.Contains(err.Error(), "-max-members 3") || !strings.Contains(err.Error(), "-allow-large") {
+		t.Fatalf("expected compatibility refusal counting slotless enrolled account (-max-members 3), got: %v", err)
+	}
+	if _, err := exportOrgWithOptions(ctx, st, org, slotlessOut, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("exportOrgWithOptions slotless AllowLarge: %v", err)
+	}
+	if _, err := run("-in", slotlessOut, "-out", filepath.Join(t.TempDir(), "slotless-tight"), "-export-key", pubFile, "-max-members", "2", "-recovery-code", "-"); err == nil {
+		t.Fatal("opened archive with 3 enrolled directory accounts under -max-members 2")
+	}
+	if msg, err := run("-in", slotlessOut, "-out", filepath.Join(t.TempDir(), "slotless-ok"), "-export-key", pubFile, "-max-members", "3", "-recovery-code", "-"); err != nil {
+		t.Fatalf("open archive with -max-members 3: %v\n%s", err, msg)
+	}
 }
 
 // When multiple members hold wraps for a shared group calendar and share a recovery code,
