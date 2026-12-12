@@ -42,17 +42,19 @@ var maxSealedChunkBytes = 16 << 20
 // sealedCalendarSnapshot captures the calendar chains and files needed to sign commitment.json
 // and verify opener compatibility before publishing.
 type sealedCalendarSnapshot struct {
-	ID          string
-	File        string
-	OwnerKind   string
-	OwnerID     string
-	ObjectFiles []string
-	ObjectCount int
-	PlainBytes  int64
-	MetaBytes   int64
-	MaxObjBytes int64
-	Grant       [][]byte
-	Key         [][]byte
+	ID            string
+	File          string
+	OwnerKind     string
+	OwnerID       string
+	ObjectFiles   []string
+	ObjectCount   int
+	PlainBytes    int64
+	MetaBytes     int64
+	MaxObjBytes   int64
+	IdentBytes    int64
+	BodyNameBytes int64
+	Grant         [][]byte
+	Key           [][]byte
 }
 
 type exportLimits struct {
@@ -130,21 +132,21 @@ func estimateObjectJSONBytes(o sealedexport.Object) int {
 }
 
 // writeSealedCalendar writes calendar c's chains, worker keys and sealed/v2-skeleton objects to file
-// (splitting large calendars across bounded ObjectFiles chunks) and returns the sealed object count
-// plus any legacy plaintext objects from a mixed calendar so exportOrg can write them separately.
-// When objs is nil it reads the calendar's objects from snap.
-func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, c *store.Calendar, objs []*store.CalendarObject, tmp, file string, unique func(string) string, now time.Time) (int, []*store.CalendarObject, sealedCalendarSnapshot, error) {
-	out := sealedexport.Calendar{ID: c.ID, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, SealedMetadata: c.SealedMetadata, ExportedAt: now, Objects: []sealedexport.Object{}}
-	if len(c.SealedMetadata) == 0 {
-		out.Name, out.Description = c.Name, c.Description
-	}
+// (splitting large calendars across bounded ObjectFiles chunks). Any legacy plaintext object or
+// unsealed plaintext calendar metadata is refused so a sealed archive distributed to members never
+// exposes plaintext content. When objs is nil it reads the calendar's objects from snap.
+func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, c *store.Calendar, objs []*store.CalendarObject, tmp, file string, unique func(string) string, now time.Time) (int, sealedCalendarSnapshot, error) {
 	var calSnap sealedCalendarSnapshot
+	if len(c.SealedMetadata) == 0 && (c.Name != "" || c.Description != "") {
+		return 0, calSnap, fmt.Errorf("calendar %s has unsealed plaintext name or description; mixed plaintext/sealed archives are refused", c.ID)
+	}
+	out := sealedexport.Calendar{ID: c.ID, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, SealedMetadata: c.SealedMetadata, ExportedAt: now, Objects: []sealedexport.Object{}}
 	var err error
 	if out.Grant, err = chainRecords(ctx, snap, org, "grant", c.ID); err != nil {
-		return 0, nil, calSnap, err
+		return 0, calSnap, err
 	}
 	if out.Key, err = chainRecords(ctx, snap, org, "calendar", c.ID); err != nil {
-		return 0, nil, calSnap, err
+		return 0, calSnap, err
 	}
 	if afterSealedChainRead != nil {
 		afterSealedChainRead()
@@ -152,21 +154,16 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 	if objs == nil {
 		objs, err = snap.ListCalendarObjects(ctx, org, c.ID)
 		if err != nil {
-			return 0, nil, calSnap, err
+			return 0, calSnap, err
 		}
 	}
 	workers := map[string]bool{}
 	var sealedObjs []sealedexport.Object
-	var plainObjs []*store.CalendarObject
 	var estTotal int
-	var plainBytes, maxObjBytes int64
+	var plainBytes, maxObjBytes, identBytes, bodyNameBytes int64
 	for _, o := range objs {
 		if len(o.Sealed) == 0 && skeleton.ValidateV2(o.Data) != nil {
-			// Legacy plaintext object in a mixed self-hosted calendar: keep it out of the sealed
-			// archive (where openexport refuses non-v2 skeletons) so exportOrg writes a plaintext
-			// .ics alongside it.
-			plainObjs = append(plainObjs, o)
-			continue
+			return 0, calSnap, fmt.Errorf("calendar %s contains legacy plaintext object %q; mixed plaintext/sealed archives are refused", c.ID, o.Name)
 		}
 		so := sealedexport.Object{Name: o.Name, UID: o.UID, Skeleton: o.Data, Sealed: o.Sealed}
 		sealedObjs = append(sealedObjs, so)
@@ -177,6 +174,8 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		rawBytes := int64(len(o.Data) + len(o.Sealed))
 		objBytes := rawBytes + rawBytes/8 + int64(bytes.Count(o.Data, []byte{'\n'})) + 128
 		plainBytes += objBytes
+		identBytes += int64(len(o.Name)) + int64(len(o.UID)) + 192
+		bodyNameBytes += int64(len(o.Name)) + 64
 		if objBytes > maxObjBytes {
 			maxObjBytes = objBytes
 		}
@@ -200,7 +199,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 	sort.Strings(ids)
 	wraps, err := snap.WorkerWraps(ctx, org, c.ID, ids)
 	if err != nil {
-		return 0, nil, calSnap, err
+		return 0, calSnap, err
 	}
 	for _, id := range ids {
 		if w, ok := wraps[id]; ok {
@@ -208,22 +207,21 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		}
 	}
 	metaBytes := int64(len(c.SealedMetadata))
-	if len(c.SealedMetadata) == 0 {
-		metaBytes = int64(len(c.Name) + len(c.Description))
-	}
 	// Include merged VCALENDAR header/footer wrapper overhead (even for empty calendars).
 	const icsWrapperOverheadBytes = 256
 	calSnap = sealedCalendarSnapshot{
-		ID:          c.ID,
-		File:        file,
-		OwnerKind:   c.OwnerKind,
-		OwnerID:     c.OwnerID,
-		ObjectCount: len(sealedObjs),
-		PlainBytes:  plainBytes + metaBytes + icsWrapperOverheadBytes,
-		MetaBytes:   metaBytes,
-		MaxObjBytes: maxObjBytes,
-		Grant:       out.Grant,
-		Key:         out.Key,
+		ID:            c.ID,
+		File:          file,
+		OwnerKind:     c.OwnerKind,
+		OwnerID:       c.OwnerID,
+		ObjectCount:   len(sealedObjs),
+		PlainBytes:    plainBytes + metaBytes + icsWrapperOverheadBytes,
+		MetaBytes:     metaBytes,
+		MaxObjBytes:   maxObjBytes,
+		IdentBytes:    identBytes,
+		BodyNameBytes: bodyNameBytes,
+		Grant:         out.Grant,
+		Key:           out.Key,
 	}
 	chunkLimit := maxSealedChunkBytes
 	if chunkLimit <= 0 || int64(chunkLimit) > sealedexport.MaxFileBytes {
@@ -236,11 +234,11 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		}
 		b, err := json.MarshalIndent(out, "", " ")
 		if err != nil {
-			return 0, nil, calSnap, err
+			return 0, calSnap, err
 		}
 		b = append(b, '\n')
 		if len(b) <= chunkLimit && int64(len(b)) <= sealedexport.MaxFileBytes {
-			return len(sealedObjs), plainObjs, calSnap, writeExport(filepath.Join(tmp, filepath.FromSlash(file)), b)
+			return len(sealedObjs), calSnap, writeExport(filepath.Join(tmp, filepath.FromSlash(file)), b)
 		}
 		out.Objects = []sealedexport.Object{}
 	}
@@ -266,17 +264,17 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		sz := estimateObjectJSONBytes(so)
 		if len(chunk) > 0 && chunkBytes+sz > chunkLimit {
 			if err := flush(); err != nil {
-				return 0, nil, calSnap, err
+				return 0, calSnap, err
 			}
 		}
 		chunk = append(chunk, so)
 		chunkBytes += sz
 	}
 	if err := flush(); err != nil {
-		return 0, nil, calSnap, err
+		return 0, calSnap, err
 	}
 	calSnap.ObjectFiles = out.ObjectFiles
-	return len(sealedObjs), plainObjs, calSnap, writeJSON(tmp, file, out)
+	return len(sealedObjs), calSnap, writeJSON(tmp, file, out)
 }
 
 // writeSealedDirectory writes directory.json and a member file for every account in org that has
@@ -593,7 +591,9 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		}
 		estMem := totalMetaBytes + 256
 		if c.ObjectCount > 0 {
-			estMem = totalMetaBytes + calBodies*(holders+1) + c.MaxObjBytes*3 + 4096
+			readPeak := totalMetaBytes + c.IdentBytes + (calBodies+c.BodyNameBytes)*holders
+			mergePeak := totalMetaBytes + (calBodies+c.BodyNameBytes)*(holders+1) + c.MaxObjBytes*3 + 4096
+			estMem = max(readPeak, mergePeak)
 		}
 		if estMem > maxMergeMemBytes {
 			maxMergeMemBytes = estMem

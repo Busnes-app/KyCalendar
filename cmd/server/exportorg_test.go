@@ -294,9 +294,9 @@ func TestExportOrgNeverWritesSealedContentAsReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	exportFixture(t, st, c.ID, "a1", "Alice dentist")
-	driver, q := "sqlite", `UPDATE calendar_objects SET sealed = ?, plain_size = LENGTH(data) WHERE calendar_id = ?`
+	driver, q, qCal := "sqlite", `UPDATE calendar_objects SET sealed = ?, plain_size = LENGTH(data) WHERE calendar_id = ?`, `UPDATE calendars SET name = '', description = '' WHERE id = ?`
 	if cfg.Driver == "postgres" {
-		driver, q = "pgx", `UPDATE calendar_objects SET sealed = $1, plain_size = LENGTH(data) WHERE calendar_id = $2`
+		driver, q, qCal = "pgx", `UPDATE calendar_objects SET sealed = $1, plain_size = LENGTH(data) WHERE calendar_id = $2`, `UPDATE calendars SET name = '', description = '' WHERE id = $1`
 	}
 	db, err := sql.Open(driver, cfg.DSN)
 	if err != nil {
@@ -304,6 +304,9 @@ func TestExportOrgNeverWritesSealedContentAsReadable(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.Exec(q, []byte{1}, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(qCal, c.ID); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "export")

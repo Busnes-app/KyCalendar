@@ -219,10 +219,12 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		afterParentRootValidate()
 	}
 
+	const maxMemberReportProblems = 1024
 	type memberStream struct {
-		folderName string
-		files      names
-		calendars  []reportCalendar
+		folderName     string
+		files          names
+		calendars      []reportCalendar
+		reportProblems int
 	}
 	var outRoot *os.Root
 	folders := names{}
@@ -301,8 +303,21 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		if cerr != nil {
 			return cerr
 		}
+		probs := c.Problems
+		if len(probs) > 0 {
+			rem := maxMemberReportProblems - ms.reportProblems
+			if rem <= 0 {
+				probs = []string{fmt.Sprintf("... %d problem(s) omitted (member report limit %d reached)", len(probs), maxMemberReportProblems)}
+			} else if len(probs) > rem {
+				omitted := len(probs) - rem
+				probs = append(append([]string(nil), probs[:rem]...), fmt.Sprintf("... and %d additional problem(s) omitted (member report limit %d reached)", omitted, maxMemberReportProblems))
+				ms.reportProblems = maxMemberReportProblems
+			} else {
+				ms.reportProblems += len(probs)
+			}
+		}
 		ms.calendars = append(ms.calendars, reportCalendar{
-			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: c.Problems,
+			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: probs,
 		})
 		return nil
 	})

@@ -2117,3 +2117,368 @@ func TestOpenExportBoundsTimezoneVariants(t *testing.T) {
 		t.Fatalf("timezone variant check took too long (%v), suspected quadratic lookup", elapsed)
 	}
 }
+
+// Worker-key parts whose wrapping calendar key version has been superseded by a newer verified
+// key-chain head must be rejected and reported as problems rather than opened and merged, while
+// current-version worker-key parts and current calendar-key parts still open cleanly.
+func TestOpenRejectsSupersededWorkerKeyPart(t *testing.T) {
+	org := "org_superseded_worker"
+	userID := "usr_alice"
+	calID := "cal_alice"
+	now := time.Date(2026, 12, 12, 7, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kcV1 := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	rot, err := ck.PlanCalendarRotate(ck.CalendarChainIn{
+		Dev: dev, CalendarID: calID, Owner: userID, Chain: kcV1, Dir: ckDir,
+	})
+	if err != nil {
+		t.Fatalf("PlanCalendarRotate: %v", err)
+	}
+	kcV2 := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord, rot.Record})
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+
+	wraps := []sealedexport.Wrap{{
+		ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+	}}
+	for _, w := range rot.Wraps {
+		if w.TargetID == userID {
+			wraps = append(wraps, sealedexport.Wrap{
+				ScopeID: calID, Version: uint64(rot.CalendarKey.Version()), Sealed: w.Ciphertext, Record: w.Record.Encode(),
+			})
+		}
+	}
+
+	makeWorkerObj := func(name, uid, summary string, calKey *ck.CalendarKey) (sealedexport.Object, sealedexport.Worker) {
+		wk, err := ck.NewWorkerKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:" + summary +
+			"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		sk, base, err := skeleton.SplitV2([]byte(raw), "feed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pb, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ver := calKey.Version()
+		part, err := wk.SealV2(org, ck.PartV2{Kind: ck.PartBase, Seq: 1, Provenance: "feed"}, calID, ver, uid, pb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := ck.EncodePartsV2([]ck.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapped, err := wk.WrapForV2(org, calID, ver, calKey.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sealedexport.Object{Name: name, UID: uid, Skeleton: sk, Sealed: sealed},
+			sealedexport.Worker{ID: wk.ID, Version: uint64(ver), Wrapped: wrapped}
+	}
+
+	staleWorkerObj, staleWorkerWrap := makeWorkerObj("obj-stale-worker-v1", "uid-worker-v1", "Stale v1 worker injection", res.PersonalCalendar.Key)
+	freshWorkerObj, freshWorkerWrap := makeWorkerObj("obj-fresh-worker-v2", "uid-worker-v2", "Current v2 worker feed", rot.CalendarKey)
+
+	dir := t.TempDir()
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members":   []string{userID},
+		"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots, CalendarWraps: wraps,
+	})
+	writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{
+		Objects: []sealedexport.Object{
+			staleWorkerObj,
+			freshWorkerObj,
+			makeSealedObject(t, org, rot.CalendarKey, "obj-current-v2", "uid-v2", "Current post-rotation secret"),
+		},
+	})
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID,
+		Key:         [][]byte{res.PersonalCalendar.CreateRecord.Encode(), rot.Record.Encode()},
+		Workers:     []sealedexport.Worker{staleWorkerWrap, freshWorkerWrap},
+		ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kcV2.Heads),
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	})
+
+	arch, err := Open(dir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	cal := arch.Members[0].Calendars[0]
+	if cal.Items != 2 {
+		t.Fatalf("expected 2 current v2 items (1 holder + 1 worker) and 0 stale v1 worker items, got items=%d problems=%v", cal.Items, cal.Problems)
+	}
+	ics := string(cal.ICS)
+	if strings.Contains(ics, "Stale v1 worker injection") {
+		t.Fatalf("superseded v1 worker-key object leaked into merged ICS:\n%s", ics)
+	}
+	if !strings.Contains(ics, "Current v2 worker feed") || !strings.Contains(ics, "Current post-rotation secret") {
+		t.Fatalf("missing current v2 items in merged ICS:\n%s", ics)
+	}
+	foundProblem := false
+	for _, p := range cal.Problems {
+		if strings.HasPrefix(p, "obj-stale-worker-v1:") && strings.Contains(p, "superseded") {
+			foundProblem = true
+			break
+		}
+	}
+	if !foundProblem {
+		t.Fatalf("expected superseded v1 worker-key object reported in Problems, got: %v", cal.Problems)
+	}
+}
+
+// Signed archives carrying many large distinct object names/UIDs and failing objects must be
+// charged against MaxMemoryBytes (and oversized identifiers rejected immediately) so OpenStream
+// returns ErrLimitExceeded before invoking its callback rather than exhausting memory.
+func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testing.T) {
+	org := "org_id_mem_bomb"
+	userID := "usr_alice"
+	calID := "cal_alice"
+	now := time.Date(2026, 12, 12, 7, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+
+	// Build 3,000 distinct objects with 512-byte names and 512-byte UIDs (~3 MiB of distinct
+	// identifiers + corrupt Sealed bytes so every object also generates a diagnostic).
+	namePad := strings.Repeat("n", 500)
+	uidPad := strings.Repeat("u", 500)
+	objs := make([]sealedexport.Object, 3000)
+	for i := range objs {
+		objs[i] = sealedexport.Object{
+			Name:   fmt.Sprintf("o-%05d-%s", i, namePad),
+			UID:    fmt.Sprintf("u-%05d-%s", i, uidPad),
+			Sealed: []byte("corrupt-sealed-part"),
+		}
+	}
+
+	dir := t.TempDir()
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members":   []string{userID},
+		"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots,
+		CalendarWraps: []sealedexport.Wrap{{
+			ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+		}},
+	})
+	writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{Objects: objs})
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	})
+
+	pubPath := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubPath, sealedexport.EncodePublicKey(signer.Public()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(secretPath, res.RecoverySecret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOpenStreamRetainedIdentifiersSubprocessHelper$")
+	cmd.Env = append(os.Environ(),
+		"KY_IDMEM_SUBPROC_DIR="+dir,
+		"KY_IDMEM_SUBPROC_PUB="+pubPath,
+		"KY_IDMEM_SUBPROC_SECRET="+secretPath,
+		"GOMEMLIMIT=48MiB",
+		"GOGC=20",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("memory-limited subprocess failed: %v\n%s", err, out)
+	}
+
+	// Also verify bounded diagnostics when MaxMemoryBytes is generous: 3,000 failing objects must
+	// be capped at maxCalendarProblems + 1 summary entry rather than retaining 3,000 strings.
+	var streamedProblems []string
+	_, err = OpenStream(dir, res.RecoverySecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxDecodedOutputBytes: 16 << 20,
+			MaxMemoryBytes:        16 << 20,
+		},
+	}, func(userID string, c Calendar) error {
+		streamedProblems = append([]string(nil), c.Problems...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("OpenStream(generous memory) failed: %v", err)
+	}
+	if len(streamedProblems) != maxCalendarProblems+1 || !strings.Contains(streamedProblems[len(streamedProblems)-1], "omitted") {
+		t.Fatalf("expected %d bounded problems + omitted summary, got %d (last=%q)", maxCalendarProblems, len(streamedProblems), streamedProblems[len(streamedProblems)-1])
+	}
+
+	// Oversized individual object Name or UID (> maxObjectNameBytes / maxObjectUIDBytes) must fail
+	// immediately with ErrLimitExceeded even with a generous memory limit.
+	for _, tc := range []struct {
+		label string
+		obj   sealedexport.Object
+	}{
+		{"oversized_name", sealedexport.Object{Name: strings.Repeat("a", maxObjectNameBytes+1), UID: "uid-ok", Sealed: []byte("x")}},
+		{"oversized_uid", sealedexport.Object{Name: "name-ok", UID: strings.Repeat("u", maxObjectUIDBytes+1), Sealed: []byte("x")}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{Objects: []sealedexport.Object{tc.obj}})
+			signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+				ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+			}}, sealedexport.CommittedOrgChains{
+				Accounts: map[string]sealedexport.CommittedAccountChains{
+					userID: {
+						BundleHeads: sealedexport.FormatHeads(bc.Heads),
+						DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+						SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+					},
+				},
+			})
+			cbs := 0
+			_, err := OpenStream(dir, res.RecoverySecret, Options{ExportKey: signer.Public()}, func(string, Calendar) error {
+				cbs++
+				return nil
+			})
+			if !errors.Is(err, ErrLimitExceeded) || cbs != 0 {
+				t.Fatalf("%s: expected ErrLimitExceeded with 0 callbacks, got err=%v cbs=%d", tc.label, err, cbs)
+			}
+		})
+	}
+}
+
+func TestOpenStreamRetainedIdentifiersSubprocessHelper(t *testing.T) {
+	dir := os.Getenv("KY_IDMEM_SUBPROC_DIR")
+	pubPath := os.Getenv("KY_IDMEM_SUBPROC_PUB")
+	secretPath := os.Getenv("KY_IDMEM_SUBPROC_SECRET")
+	if dir == "" || pubPath == "" || secretPath == "" {
+		t.Skip("helper subprocess test")
+	}
+	debug.SetMemoryLimit(48 << 20)
+	pub, err := sealedexport.LoadPublicKey(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callbacks := 0
+	_, err = OpenStream(dir, secret, Options{
+		ExportKey: pub,
+		Limits: Limits{
+			MaxDecodedOutputBytes: 16 << 20,
+			MaxMemoryBytes:        512 << 10, // 512 KiB: far below ~3 MiB of distinct identifiers + problems
+		},
+	}, func(userID string, c Calendar) error {
+		callbacks++
+		return nil
+	})
+	if !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for large retained object identifiers/diagnostics, got: %v (callbacks=%d)", err, callbacks)
+	}
+	if callbacks != 0 {
+		t.Fatalf("OpenStream invoked callback %d times despite exceeding memory limit", callbacks)
+	}
+}

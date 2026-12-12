@@ -213,12 +213,16 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 	}
 
 	zones := newZoneRegistry(hooks.MaxTimezones)
-	var zonesMem int64
+	var zonesMem, unmergedMem int64
 	defer func() {
 		zones = nil
 		if zonesMem > 0 {
 			release(zonesMem)
 			zonesMem = 0
+		}
+		if unmergedMem > 0 {
+			release(unmergedMem)
+			unmergedMem = 0
 		}
 	}()
 
@@ -240,6 +244,11 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 		if decErr != nil {
 			cal = nil
 			release(parseMem)
+			uMem := int64(len(o.Name)) + 32
+			if err := reserve(uMem); err != nil {
+				return 0, nil, err
+			}
+			unmergedMem += uMem
 			unmergedNames = append(unmergedNames, o.Name)
 			continue
 		}

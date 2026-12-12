@@ -113,10 +113,6 @@ type exportCalendar struct {
 	Items      int      `json:"items"`
 	// Sealed: File is a sealedexport.Calendar, ciphertext this export did not open.
 	Sealed bool `json:"sealed,omitempty"`
-	// PlaintextFile holds pre-E2EE plaintext objects from a mixed calendar that cannot enter the
-	// sealed archive as v2 skeletons (exported as-is by the server, separate from File).
-	PlaintextFile  string `json:"plaintext_file,omitempty"`
-	PlaintextItems int    `json:"plaintext_items,omitempty"`
 	// Unmerged are stored objects that could not go into File (they do not parse, or go-ical cannot
 	// write them back), each copied byte for byte into its own file.
 	Unmerged []unmergedCopy `json:"unmerged,omitempty"`
@@ -202,7 +198,39 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 			used[strings.ToLower(p)] = true
 			return p
 		}
+		type calPlan struct {
+			cal    *store.Calendar
+			objs   []*store.CalendarObject
+			sealed bool
+		}
+		plans := make([]calPlan, 0, len(cals))
+		sealedCount, plainCount := 0, 0
 		for _, c := range cals {
+			if len(c.SealedMetadata) > 0 {
+				plans = append(plans, calPlan{cal: c, sealed: true})
+				sealedCount++
+				continue
+			}
+			objs, err := snap.ListCalendarObjects(ctx, org, c.ID)
+			if err != nil {
+				return fmt.Errorf("calendar %s: %w", c.ID, err)
+			}
+			if hasSealedObject(objs) {
+				plans = append(plans, calPlan{cal: c, objs: objs, sealed: true})
+				sealedCount++
+			} else {
+				plans = append(plans, calPlan{cal: c, objs: objs, sealed: false})
+				plainCount++
+			}
+		}
+		if sealedCount > 0 && plainCount > 0 {
+			return fmt.Errorf("mixed plaintext and sealed org export is refused (%d sealed, %d plaintext calendars): sealed archives are distributed to members and must not include plaintext calendars", sealedCount, plainCount)
+		}
+		if sealedCount > 0 && signer == nil {
+			return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE; generate one with 'kycalendar export-signing-key generate')")
+		}
+		for _, cp := range plans {
+			c := cp.cal
 			e := exportCalendar{ID: c.ID, Name: c.Name, OwnerKind: c.OwnerKind, OwnerID: c.OwnerID, Components: c.Components, Subscribed: c.Subscribed}
 			folder := "groups"
 			if c.OwnerKind == "user" {
@@ -213,57 +241,23 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 				e.Username, e.Email = u.Username, u.Email
 				folder = filepath.Join("members", unsafeName.ReplaceAllString(u.ID, "_"))
 			}
+			if cp.sealed {
+				e.Name = ""
+				e.Sealed = true
+				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
+				sealedItems, calSnap, err := writeSealedCalendar(ctx, snap, org, c, cp.objs, tmp, e.File, unique, now)
+				if err != nil {
+					return fmt.Errorf("calendar %s: %w", c.ID, err)
+				}
+				sealedCals = append(sealedCals, calSnap)
+				e.Items = sealedItems
+				m.Items += e.Items
+				m.Calendars = append(m.Calendars, e)
+				continue
+			}
 			plainPath := filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics"))
-			if len(c.SealedMetadata) > 0 {
-				if signer == nil {
-					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE; generate one with 'kycalendar export-signing-key generate')")
-				}
-				e.Sealed = true
-				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
-				sealedItems, plainObjs, calSnap, err := writeSealedCalendar(ctx, snap, org, c, nil, tmp, e.File, unique, now)
-				if err != nil {
-					return fmt.Errorf("calendar %s: %w", c.ID, err)
-				}
-				sealedCals = append(sealedCals, calSnap)
-				e.Items = sealedItems
-				if len(plainObjs) > 0 {
-					e.PlaintextFile = unique(plainPath)
-					if err := writePlaintextCalendar(tmp, e.PlaintextFile, plainObjs, unique, &e.PlaintextItems, &e.Unmerged); err != nil {
-						return fmt.Errorf("calendar %s: %w", c.ID, err)
-					}
-				}
-				m.Items += e.Items + e.PlaintextItems
-				m.Calendars = append(m.Calendars, e)
-				continue
-			}
-			objs, err := snap.ListCalendarObjects(ctx, org, c.ID)
-			if err != nil {
-				return fmt.Errorf("calendar %s: %w", c.ID, err)
-			}
-			if hasSealedObject(objs) {
-				if signer == nil {
-					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE; generate one with 'kycalendar export-signing-key generate')")
-				}
-				e.Sealed = true
-				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
-				sealedItems, plainObjs, calSnap, err := writeSealedCalendar(ctx, snap, org, c, objs, tmp, e.File, unique, now)
-				if err != nil {
-					return fmt.Errorf("calendar %s: %w", c.ID, err)
-				}
-				sealedCals = append(sealedCals, calSnap)
-				e.Items = sealedItems
-				if len(plainObjs) > 0 {
-					e.PlaintextFile = unique(plainPath)
-					if err := writePlaintextCalendar(tmp, e.PlaintextFile, plainObjs, unique, &e.PlaintextItems, &e.Unmerged); err != nil {
-						return fmt.Errorf("calendar %s: %w", c.ID, err)
-					}
-				}
-				m.Items += e.Items + e.PlaintextItems
-				m.Calendars = append(m.Calendars, e)
-				continue
-			}
 			e.File = unique(plainPath)
-			if err := writePlaintextCalendar(tmp, e.File, objs, unique, &e.Items, &e.Unmerged); err != nil {
+			if err := writePlaintextCalendar(tmp, e.File, cp.objs, unique, &e.Items, &e.Unmerged); err != nil {
 				return fmt.Errorf("calendar %s: %w", c.ID, err)
 			}
 			m.Items += e.Items

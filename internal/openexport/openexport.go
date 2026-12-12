@@ -61,7 +61,20 @@ const (
 	defaultMaxDecodedOutputBytes       int64 = sealedexport.MaxDecodedOutputBytes
 	defaultMaxMemberDecodedOutputBytes int64 = sealedexport.MaxMemberDecodedOutputBytes
 	defaultMaxMemoryBytes              int64 = sealedexport.MaxMemoryBytes
+
+	// Per-object identifier and per-calendar diagnostic bounds enforced while opening calendars.
+	maxObjectNameBytes  = 1024
+	maxObjectUIDBytes   = 1024
+	maxProblemBytes     = 1024
+	maxCalendarProblems = 256
 )
+
+func truncateProblem(s string) string {
+	if len(s) <= maxProblemBytes {
+		return s
+	}
+	return s[:maxProblemBytes-3] + "..."
+}
 
 // Limits bounds the total bytes, counts, decoded output, and live decoded memory Open will process
 // from one archive. Zero fields fall back to DefaultLimits (with MaxMemberDecodedOutputBytes and
@@ -1355,34 +1368,23 @@ func verifyManifest(man *manifest, commit *sealedexport.Commitment, committedFil
 			return fmt.Errorf("openexport: duplicate calendar file %q in manifest", c.File)
 		}
 		seenFiles[strings.ToLower(c.File)] = true
+		if !c.Sealed {
+			return fmt.Errorf("openexport: sealed archive manifest calendar %q is not marked sealed", c.ID)
+		}
 		if c.PlaintextFile != "" {
-			if _, ok := committedFiles[c.PlaintextFile]; !ok {
-				return fmt.Errorf("openexport: manifest plaintext file %q for %q is not committed", c.PlaintextFile, c.ID)
-			}
-			if seenFiles[strings.ToLower(c.PlaintextFile)] {
-				return fmt.Errorf("openexport: duplicate plaintext file %q in manifest", c.PlaintextFile)
-			}
-			seenFiles[strings.ToLower(c.PlaintextFile)] = true
+			return fmt.Errorf("openexport: sealed archive manifest calendar %q must not include plaintext file %q", c.ID, c.PlaintextFile)
 		}
-		for _, u := range c.Unmerged {
-			if _, ok := committedFiles[u.File]; !ok {
-				return fmt.Errorf("openexport: manifest unmerged file %q for %q is not committed", u.File, c.ID)
-			}
-			if seenFiles[strings.ToLower(u.File)] {
-				return fmt.Errorf("openexport: duplicate unmerged file %q in manifest", u.File)
-			}
-			seenFiles[strings.ToLower(u.File)] = true
+		if len(c.Unmerged) > 0 {
+			return fmt.Errorf("openexport: sealed archive manifest calendar %q must not include unmerged plaintext files", c.ID)
 		}
-		if c.Sealed {
-			cc, ok := commitCals[c.ID]
-			if !ok {
-				return fmt.Errorf("openexport: sealed calendar %q in manifest is not committed", c.ID)
-			}
-			if cc.File != c.File {
-				return fmt.Errorf("openexport: manifest file %q for calendar %q does not match committed file %q", c.File, c.ID, cc.File)
-			}
-			sealedCount++
+		cc, ok := commitCals[c.ID]
+		if !ok {
+			return fmt.Errorf("openexport: sealed calendar %q in manifest is not committed", c.ID)
 		}
+		if cc.File != c.File {
+			return fmt.Errorf("openexport: manifest file %q for calendar %q does not match committed file %q", c.File, c.ID, cc.File)
+		}
+		sealedCount++
 	}
 	if sealedCount != len(commit.Calendars) {
 		return fmt.Errorf("openexport: manifest lists %d sealed calendars, commitment has %d", sealedCount, len(commit.Calendars))
@@ -1683,14 +1685,47 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	}
 
 	type memberCalState struct {
-		idx         int
-		keys        map[uint64]*ck.CalendarKey
-		out         Calendar
-		bodies      []*store.CalendarObject
-		bodiesBytes int64
-		objProblems []string
+		idx                int
+		keys               map[uint64]*ck.CalendarKey
+		out                Calendar
+		bodies             []*store.CalendarObject
+		bodiesBytes        int64
+		metaBytes          int64
+		problemsBytes      int64
+		retainedProblems   int
+		suppressedProblems int
+		objProblems        []string
 	}
 	var openers []*memberCalState
+	var calIdentMem int64
+	defer func() {
+		if calIdentMem > 0 {
+			b.releaseMemory(calIdentMem)
+			calIdentMem = 0
+		}
+		for _, st := range openers {
+			if st.bodiesBytes > 0 {
+				st.bodies = nil
+				b.releaseMemory(st.bodiesBytes)
+				st.bodiesBytes = 0
+			}
+		}
+	}()
+	recordProblem := func(st *memberCalState, target *[]string, msg string) error {
+		msg = truncateProblem(msg)
+		if st.retainedProblems >= maxCalendarProblems {
+			st.suppressedProblems++
+			return nil
+		}
+		probMem := int64(len(msg)) + 64
+		if err := b.addMemory(probMem); err != nil {
+			return err
+		}
+		st.problemsBytes += probMem
+		st.retainedProblems++
+		*target = append(*target, msg)
+		return nil
+	}
 	for i := range active {
 		keys := map[uint64]*ck.CalendarKey{}
 		for _, w := range active[i].calendarWraps {
@@ -1725,13 +1760,21 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		if len(cal.SealedMetadata) > 0 {
 			v, ok := ck.CalendarMetaVersion(cal.SealedMetadata)
 			if !ok {
-				st.out.Problems = append(st.out.Problems, "name and description: do not open")
+				if err := recordProblem(st, &st.out.Problems, "name and description: do not open"); err != nil {
+					return err
+				}
 			} else if isSupersededKeyVersion(kc, v) {
-				st.out.Problems = append(st.out.Problems, "name and description: "+errSupersededKey.Error())
+				if err := recordProblem(st, &st.out.Problems, "name and description: "+errSupersededKey.Error()); err != nil {
+					return err
+				}
 			} else if keys[v] == nil {
-				st.out.Problems = append(st.out.Problems, "name and description: the key version that seals them is not held")
+				if err := recordProblem(st, &st.out.Problems, "name and description: the key version that seals them is not held"); err != nil {
+					return err
+				}
 			} else if st.out.Name, st.out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
-				st.out.Problems = append(st.out.Problems, "name and description: do not open")
+				if err := recordProblem(st, &st.out.Problems, "name and description: do not open"); err != nil {
+					return err
+				}
 			} else {
 				metaBytes := int64(len(st.out.Name) + len(st.out.Description))
 				if err := b.addDecoded(st.idx, metaBytes); err != nil {
@@ -1740,6 +1783,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				if err := b.addMemory(metaBytes); err != nil {
 					return err
 				}
+				st.metaBytes = metaBytes
 			}
 		} else if cal.Name != "" || cal.Description != "" {
 			st.out.Name, st.out.Description = cal.Name, cal.Description
@@ -1750,6 +1794,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			if err := b.addMemory(metaBytes); err != nil {
 				return err
 			}
+			st.metaBytes = metaBytes
 		}
 		openers = append(openers, st)
 	}
@@ -1764,6 +1809,9 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 
 	workers := map[string][]byte{}
 	for _, w := range cal.Workers {
+		if isSupersededKeyVersion(kc, w.Version) {
+			continue
+		}
 		workers[w.ID] = w.Wrapped
 	}
 	seenNames := map[string]bool{}
@@ -1781,25 +1829,38 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		if o.Name == "" || o.UID == "" {
 			return fmt.Errorf("openexport: object in calendar %s is missing name or UID", cal.ID)
 		}
+		if len(o.Name) > maxObjectNameBytes {
+			return fmt.Errorf("%w: object name in calendar %s exceeds %d bytes", ErrLimitExceeded, cal.ID, maxObjectNameBytes)
+		}
+		if len(o.UID) > maxObjectUIDBytes {
+			return fmt.Errorf("%w: object UID in calendar %s exceeds %d bytes", ErrLimitExceeded, cal.ID, maxObjectUIDBytes)
+		}
 		if seenNames[o.Name] {
 			return fmt.Errorf("openexport: duplicate object name %q in calendar %s", o.Name, cal.ID)
 		}
 		if seenUIDs[o.UID] {
 			return fmt.Errorf("openexport: duplicate object UID %q in calendar %s", o.UID, cal.ID)
 		}
+		idMem := int64(len(o.Name)) + int64(len(o.UID)) + 192
+		if err := b.addMemory(idMem); err != nil {
+			return err
+		}
+		calIdentMem += idMem
 		seenNames[o.Name] = true
 		seenUIDs[o.UID] = true
 		for _, st := range openers {
 			body, err := a.openObject(cal.ID, kc, st.keys, workers, o)
 			if err != nil {
-				st.objProblems = append(st.objProblems, fmt.Sprintf("%s: %v", o.Name, err))
+				if rerr := recordProblem(st, &st.objProblems, fmt.Sprintf("%s: %v", o.Name, err)); rerr != nil {
+					return rerr
+				}
 				continue
 			}
-			bodyLen := int64(len(body))
-			if err := b.addMemory(bodyLen); err != nil {
+			bodyMem := int64(len(body)) + int64(len(o.Name)) + 64
+			if err := b.addMemory(bodyMem); err != nil {
 				return err
 			}
-			st.bodiesBytes += bodyLen
+			st.bodiesBytes += bodyMem
 			st.bodies = append(st.bodies, &store.CalendarObject{Name: o.Name, Data: body})
 		}
 		return nil
@@ -1828,6 +1889,13 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		if err := streamObjectChunk(root, committedFiles, verifiedFiles, b, pf, processOne); err != nil {
 			return err
 		}
+	}
+	// Release per-calendar duplicate-detection identifier maps before merging bodies.
+	seenNames = nil
+	seenUIDs = nil
+	if calIdentMem > 0 {
+		b.releaseMemory(calIdentMem)
+		calIdentMem = 0
 	}
 
 	for _, st := range openers {
@@ -1859,21 +1927,47 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			if errors.Is(err, ErrLimitExceeded) {
 				return err
 			}
-			st.out.Problems = append(st.out.Problems, "merge: "+err.Error())
+			if rerr := recordProblem(st, &st.out.Problems, "merge: "+err.Error()); rerr != nil {
+				return rerr
+			}
 		}
 		ics := outBuf.buf.Bytes()
 		icsLen := outBuf.memAccounted
 		for _, name := range unmergedNames {
-			st.out.Problems = append(st.out.Problems, name+": could not be merged into the calendar file")
+			if rerr := recordProblem(st, &st.out.Problems, name+": could not be merged into the calendar file"); rerr != nil {
+				b.releaseMemory(icsLen)
+				return rerr
+			}
+		}
+		if st.suppressedProblems > 0 {
+			summary := fmt.Sprintf("... and %d additional problem(s) omitted", st.suppressedProblems)
+			sumMem := int64(len(summary)) + 64
+			if rerr := b.addMemory(sumMem); rerr != nil {
+				b.releaseMemory(icsLen)
+				return rerr
+			}
+			st.problemsBytes += sumMem
+			st.out.Problems = append(st.out.Problems, summary)
 		}
 		st.out.ICS, st.out.Items = ics, items
 		if onCalendar != nil {
 			if err := onCalendar(active[st.idx].userID, st.out); err != nil {
 				b.releaseMemory(icsLen)
+				b.releaseMemory(st.problemsBytes)
+				st.problemsBytes = 0
+				b.releaseMemory(st.metaBytes)
+				st.metaBytes = 0
 				return err
 			}
 			st.out.ICS = nil
 			b.releaseMemory(icsLen)
+			st.out.Problems = nil
+			b.releaseMemory(st.problemsBytes)
+			st.problemsBytes = 0
+			st.out.Name = ""
+			st.out.Description = ""
+			b.releaseMemory(st.metaBytes)
+			st.metaBytes = 0
 		}
 		results[st.idx].Calendars = append(results[st.idx].Calendars, st.out)
 	}
@@ -2027,7 +2121,7 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 			// needed for OpenEnvelope's AAD nor wrapped inbox private keys in the server schema.
 			return nil, errInboxPart
 		}
-		if p.Ref == ck.RefCalendar && isSupersededKeyVersion(kc, p.KeyVersion) {
+		if (p.Ref == ck.RefCalendar || p.Ref == ck.RefWorker) && isSupersededKeyVersion(kc, p.KeyVersion) {
 			return nil, errSupersededKey
 		}
 		key := keys[p.KeyVersion]
