@@ -1801,3 +1801,109 @@ func TestExportOrgDoesNotExposeOtherMembersPlaintextCalendars(t *testing.T) {
 		}
 	})
 }
+
+// Server writes must reject object names/UIDs exceeding sealedexport.MaxObjectNameBytes /
+// MaxObjectUIDBytes, export-org compatibility checks must flag any legacy oversized identifiers
+// unless -allow-large is passed, and openexport must isolate any oversized object as a bounded
+// problem entry while recovering all unaffected objects and calendars cleanly.
+func TestExportOrgAndOpenerIsolateOversizedObjectIdentifiers(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+	bob := enrollSealed(t, st, "bob")
+
+	longUID := "uid-" + strings.Repeat("x", 1100)
+	longName := "name-" + strings.Repeat("n", 1100)
+	rawLong := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + longUID +
+		"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:Oversized UID secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, base, err := skeleton.SplitV2([]byte(rawLong), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, err := skeleton.EncodeBase(base, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := alice.key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, longUID, pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Server writes must reject both oversized UID and oversized Name with store.ErrObjectTooLarge.
+	if _, err := st.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+		CalendarID: alice.cal, Name: "ok-name", UID: longUID, Component: "VEVENT", Data: sk, Sealed: sealed,
+	}, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrObjectTooLarge) {
+		t.Fatalf("PutSealedObject with oversized UID: got %v, want ErrObjectTooLarge", err)
+	}
+	if _, err := st.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+		CalendarID: alice.cal, Name: longName, UID: "ok-uid", Component: "VEVENT", Data: sk, Sealed: sealed,
+	}, "", true, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrObjectTooLarge) {
+		t.Fatalf("PutSealedObject with oversized Name: got %v, want ErrObjectTooLarge", err)
+	}
+	if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
+		CalendarID: alice.cal, Name: "ok-name-plain", UID: longUID, Component: "VEVENT", Data: sk,
+	}, "", true, store.OwnerLimits{}); !errors.Is(err, store.ErrObjectTooLarge) {
+		t.Fatalf("PutObject with oversized UID: got %v, want ErrObjectTooLarge", err)
+	}
+	// checkOpenerCompatibility also flags legacy oversized identifiers so export-org refuses unless -allow-large.
+	exceeded, _ := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, []sealedCalendarSnapshot{{ID: alice.cal, OversizedIdentCount: 1}}, nil, defaultOpenerLimits)
+	if len(exceeded) == 0 || !strings.Contains(strings.Join(exceeded, ";"), "oversized_object_identifiers=1") {
+		t.Fatalf("expected checkOpenerCompatibility to flag oversized_object_identifiers=1, got: %v", exceeded)
+	}
+
+	// 2. Simulate an existing archive containing a signed oversized-UID object alongside valid
+	// sealed objects for Alice and Bob: export-org refuses without -allow-large, exports cleanly
+	// with AllowLarge, and openexport recovers unaffected objects while reporting ONLY the
+	// oversized object as a problem.
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "legacy-oversized-export")
+	if _, err := exportOrg(ctx, st, org, out, time.Now().UTC(), signer); err != nil {
+		t.Fatalf("baseline exportOrg: %v", err)
+	}
+	// Inject the oversized-UID object into alice's exported calendar file and re-sign the archive
+	// (modeling a pre-existing signed archive from before the write limit).
+	calPath := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	rawCal, err := os.ReadFile(calPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cal sealedexport.Calendar
+	if err := json.Unmarshal(rawCal, &cal); err != nil {
+		t.Fatal(err)
+	}
+	cal.Objects = append(cal.Objects, sealedexport.Object{Name: "obj-oversized-uid", UID: longUID, Skeleton: sk, Sealed: sealed})
+	mutCal, err := json.Marshal(cal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(calPath, mutCal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resignExportCommitment(t, out, signer, nil)
+
+	aArch, err := openexport.Open(out, alice.secret, openexport.Options{ExportKey: signer.Public()})
+	if err != nil {
+		t.Fatalf("openexport.Open aborted entire archive on single oversized UID object: %v", err)
+	}
+	if len(aArch.Members) != 1 || len(aArch.Members[0].Calendars) != 1 {
+		t.Fatalf("unexpected alice archive: %+v", aArch)
+	}
+	aCal := aArch.Members[0].Calendars[0]
+	if aCal.Items != 1 || !strings.Contains(string(aCal.ICS), "Secret alice dentist") || strings.Contains(string(aCal.ICS), "Oversized UID secret") {
+		t.Fatalf("alice unaffected event was not recovered cleanly: items=%d ics=%s", aCal.Items, aCal.ICS)
+	}
+	if len(aCal.Problems) != 1 || !strings.HasPrefix(aCal.Problems[0], "obj-oversized-uid:") {
+		t.Fatalf("expected exactly 1 bounded problem for oversized UID object, got: %v", aCal.Problems)
+	}
+	bArch, err := openexport.Open(out, bob.secret, openexport.Options{ExportKey: signer.Public()})
+	if err != nil || len(bArch.Members) != 1 || len(bArch.Members[0].Calendars) != 1 || bArch.Members[0].Calendars[0].Items != 1 {
+		t.Fatalf("bob unaffected calendar did not open cleanly: %+v %v", bArch, err)
+	}
+}

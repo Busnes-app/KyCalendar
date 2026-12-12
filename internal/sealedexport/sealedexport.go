@@ -29,6 +29,8 @@ const (
 	MaxDecodedOutputBytes       int64 = 256 << 20 // 256 MiB archive-wide cumulative decoded iCalendar output
 	MaxMemberDecodedOutputBytes int64 = 256 << 20 // 256 MiB per-member decoded iCalendar output
 	MaxMemoryBytes              int64 = 256 << 20 // 256 MiB archive-wide live decoded memory budget
+	MaxObjectNameBytes                = 1024      // CalDAV/stored object names are short identifiers
+	MaxObjectUIDBytes                 = 1024      // RFC 5545 UIDs are short identifiers
 )
 
 // Notice is written into every manifest that lists a sealed calendar, so the archive says what it

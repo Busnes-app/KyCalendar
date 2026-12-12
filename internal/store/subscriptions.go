@@ -8,6 +8,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
@@ -290,6 +291,9 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 	}
 
 	for _, o := range objs {
+		if len(o.Name) > sealedexport.MaxObjectNameBytes || len(o.UID) > sealedexport.MaxObjectUIDBytes {
+			return ErrObjectTooLarge
+		}
 		o.ETag = objectETag(o.Data, o.Sealed)
 	}
 

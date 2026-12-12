@@ -63,10 +63,15 @@ const (
 	defaultMaxMemoryBytes              int64 = sealedexport.MaxMemoryBytes
 
 	// Per-object identifier and per-calendar diagnostic bounds enforced while opening calendars.
-	maxObjectNameBytes  = 1024
-	maxObjectUIDBytes   = 1024
+	maxObjectNameBytes  = sealedexport.MaxObjectNameBytes
+	maxObjectUIDBytes   = sealedexport.MaxObjectUIDBytes
 	maxProblemBytes     = 1024
 	maxCalendarProblems = 256
+
+	// Files up to stageInMemThreshold are staged in a bounded byte buffer for pre-decode SHA-256
+	// authentication; larger committed files stream to a private 0600 temp file using a fixed
+	// 32 KiB copy buffer so unauthenticated files cannot trigger large heap allocations.
+	stageInMemThreshold int64 = 64 << 10
 )
 
 func truncateProblem(s string) string {
@@ -353,8 +358,8 @@ func openRegular(root *os.Root, file string, maxBytes int64) (*os.File, os.FileI
 	return f, fi, nil
 }
 
-func decodeSingleJSON(br *budgetReader, v any, strict bool) error {
-	dec := json.NewDecoder(br)
+func decodeSingleJSON(r io.Reader, file string, v any, strict bool) error {
+	dec := json.NewDecoder(r)
 	if strict {
 		dec.DisallowUnknownFields()
 	}
@@ -364,11 +369,11 @@ func decodeSingleJSON(br *budgetReader, v any, strict bool) error {
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
-			return fmt.Errorf("openexport: unexpected trailing JSON data in %s", br.file)
+			return fmt.Errorf("openexport: unexpected trailing JSON data in %s", file)
 		}
 		return err
 	}
-	if _, err := io.Copy(io.Discard, br); err != nil {
+	if _, err := io.Copy(io.Discard, r); err != nil {
 		return err
 	}
 	return nil
@@ -941,33 +946,81 @@ func decodeCommittedGroups(dec *json.Decoder, limits Limits, cm *commitMemBudget
 	return out, nil
 }
 
-func readCommittedJSON(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string, v any, strict bool) error {
+// stageVerifiedCommittedFile copies file from root into bounded trusted staging (an in-memory
+// buffer for small files <= stageInMemThreshold, or a private 0600 temp file streamed via a fixed
+// 32 KiB buffer for larger files), verifies exact byte count and SHA-256 against the signed
+// commitment, and returns a reader over the verified copy only after authentication succeeds.
+func stageVerifiedCommittedFile(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string) (io.Reader, func(), error) {
 	cf, ok := committed[file]
 	if !ok {
-		return fmt.Errorf("openexport: %q is not listed in the signed commitment", file)
+		return nil, nil, fmt.Errorf("openexport: %q is not listed in the signed commitment", file)
 	}
 	if cf.Size > b.limits.MaxFileBytes {
-		return fmt.Errorf("%w: %s is %d bytes (limit %d)", ErrLimitExceeded, file, cf.Size, b.limits.MaxFileBytes)
+		return nil, nil, fmt.Errorf("%w: %s is %d bytes (limit %d)", ErrLimitExceeded, file, cf.Size, b.limits.MaxFileBytes)
 	}
 	f, fi, err := openRegular(root, file, b.limits.MaxFileBytes)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer f.Close()
 	if fi.Size() != cf.Size {
-		return fmt.Errorf("openexport: %s size %d does not match committed size %d", file, fi.Size(), cf.Size)
+		return nil, nil, fmt.Errorf("openexport: %s size %d does not match committed size %d", file, fi.Size(), cf.Size)
 	}
 	br := newBudgetReader(f, file, b.limits.MaxFileBytes, b)
-	if err := decodeSingleJSON(br, v, strict); err != nil {
-		return fmt.Errorf("openexport: %s: %w", file, err)
+	copyBuf := make([]byte, 32<<10)
+	if cf.Size <= stageInMemThreshold {
+		buf := bytes.NewBuffer(make([]byte, 0, cf.Size))
+		if _, err := io.CopyBuffer(buf, br, copyBuf); err != nil {
+			return nil, nil, err
+		}
+		if br.fileRead != cf.Size {
+			return nil, nil, fmt.Errorf("openexport: %s read %d bytes, committed %d", file, br.fileRead, cf.Size)
+		}
+		if got := br.sumHex(); got != cf.SHA256 {
+			return nil, nil, fmt.Errorf("openexport: %s digest mismatch against signed commitment", file)
+		}
+		verified[file] = true
+		return bytes.NewReader(buf.Bytes()), func() {}, nil
+	}
+
+	tmp, err := os.CreateTemp("", "kyopen-stage-*")
+	if err != nil {
+		return nil, nil, fmt.Errorf("openexport: stage %s: %w", file, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := io.CopyBuffer(tmp, br, copyBuf); err != nil {
+		cleanup()
+		return nil, nil, err
 	}
 	if br.fileRead != cf.Size {
-		return fmt.Errorf("openexport: %s read %d bytes, committed %d", file, br.fileRead, cf.Size)
+		cleanup()
+		return nil, nil, fmt.Errorf("openexport: %s read %d bytes, committed %d", file, br.fileRead, cf.Size)
 	}
 	if got := br.sumHex(); got != cf.SHA256 {
-		return fmt.Errorf("openexport: %s digest mismatch against signed commitment", file)
+		cleanup()
+		return nil, nil, fmt.Errorf("openexport: %s digest mismatch against signed commitment", file)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("openexport: rewind staged %s: %w", file, err)
 	}
 	verified[file] = true
+	return tmp, cleanup, nil
+}
+
+func readCommittedJSON(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string, v any, strict bool) error {
+	r, cleanup, err := stageVerifiedCommittedFile(root, committed, verified, b, file)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if err := decodeSingleJSON(r, file, v, strict); err != nil {
+		return fmt.Errorf("openexport: %s: %w", file, err)
+	}
 	return nil
 }
 
@@ -1824,11 +1877,17 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		if o.Name == "" || o.UID == "" {
 			return fmt.Errorf("openexport: object in calendar %s is missing name or UID", cal.ID)
 		}
-		if len(o.Name) > maxObjectNameBytes {
-			return fmt.Errorf("%w: object name in calendar %s exceeds %d bytes", ErrLimitExceeded, cal.ID, maxObjectNameBytes)
-		}
-		if len(o.UID) > maxObjectUIDBytes {
-			return fmt.Errorf("%w: object UID in calendar %s exceeds %d bytes", ErrLimitExceeded, cal.ID, maxObjectUIDBytes)
+		if len(o.Name) > maxObjectNameBytes || len(o.UID) > maxObjectUIDBytes {
+			nameLabel := o.Name
+			if len(nameLabel) > 64 {
+				nameLabel = nameLabel[:64] + "..."
+			}
+			for _, st := range openers {
+				if rerr := recordProblem(st, &st.objProblems, fmt.Sprintf("%s: object name or UID exceeds %d bytes and was skipped", nameLabel, maxObjectNameBytes)); rerr != nil {
+					return rerr
+				}
+			}
+			return nil
 		}
 		if seenNames[o.Name] {
 			return fmt.Errorf("openexport: duplicate object name %q in calendar %s", o.Name, cal.ID)
@@ -1957,27 +2016,15 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	return nil
 }
 
-// streamObjectChunk decodes a committed object chunk file one sealedexport.Object at a time while
-// enforcing per-file, cumulative byte, object count, and decoded output budgets, then verifies the
-// chunk's exact byte size and SHA-256 against the signed commitment.
+// streamObjectChunk authenticates a committed object chunk file against the signed commitment via
+// bounded staging first, then decodes the verified copy one sealedexport.Object at a time.
 func streamObjectChunk(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string, fn func(*sealedexport.Object) error) error {
-	cf, ok := committed[file]
-	if !ok {
-		return fmt.Errorf("openexport: object chunk %q is not listed in the signed commitment", file)
-	}
-	if cf.Size > b.limits.MaxFileBytes {
-		return fmt.Errorf("%w: %s is %d bytes (limit %d)", ErrLimitExceeded, file, cf.Size, b.limits.MaxFileBytes)
-	}
-	f, fi, err := openRegular(root, file, b.limits.MaxFileBytes)
+	r, cleanup, err := stageVerifiedCommittedFile(root, committed, verified, b, file)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if fi.Size() != cf.Size {
-		return fmt.Errorf("openexport: %s size %d does not match committed size %d", file, fi.Size(), cf.Size)
-	}
-	br := newBudgetReader(f, file, b.limits.MaxFileBytes, b)
-	dec := json.NewDecoder(br)
+	defer cleanup()
+	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 
 	tok, err := dec.Token()
@@ -2038,16 +2085,6 @@ func streamObjectChunk(root *os.Root, committed map[string]sealedexport.Committe
 		}
 		return fmt.Errorf("openexport: %s: %w", file, err)
 	}
-	if _, err := io.Copy(io.Discard, br); err != nil {
-		return err
-	}
-	if br.fileRead != cf.Size {
-		return fmt.Errorf("openexport: %s read %d bytes, committed %d", file, br.fileRead, cf.Size)
-	}
-	if got := br.sumHex(); got != cf.SHA256 {
-		return fmt.Errorf("openexport: %s digest mismatch against signed commitment", file)
-	}
-	verified[file] = true
 	return nil
 }
 

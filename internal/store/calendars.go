@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
 )
 
@@ -419,6 +420,9 @@ func (c *calendarStore) PutObjectPlanned(ctx context.Context, o *CalendarObject,
 var beforeObjectWrite func()
 
 func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx, forceV2 bool) (bool, error) {
+	if len(o.Name) > sealedexport.MaxObjectNameBytes || len(o.UID) > sealedexport.MaxObjectUIDBytes {
+		return false, ErrObjectTooLarge
+	}
 	o.ModifiedAt = time.Now().UTC()
 
 	ownTx := tx == nil

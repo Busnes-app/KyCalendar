@@ -2425,8 +2425,10 @@ func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testin
 		t.Fatalf("OpenStream dropped Problems from returned archive: got %d, want %d", len(retCal.Problems), len(streamedProblems))
 	}
 
-	// Oversized individual object Name or UID (> maxObjectNameBytes / maxObjectUIDBytes) must fail
-	// immediately with ErrLimitExceeded even with a generous memory limit.
+	// Oversized individual object Name or UID (> maxObjectNameBytes / maxObjectUIDBytes) in an
+	// existing signed archive must be isolated as a bounded per-object problem rather than aborting
+	// recovery of unaffected objects in the calendar.
+	validObj := makeSealedObject(t, org, res.PersonalCalendar.Key, "obj-good", "uid-good", "Unaffected recovery secret")
 	for _, tc := range []struct {
 		label string
 		obj   sealedexport.Object
@@ -2435,7 +2437,7 @@ func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testin
 		{"oversized_uid", sealedexport.Object{Name: "name-ok", UID: strings.Repeat("u", maxObjectUIDBytes+1), Sealed: []byte("x")}},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{Objects: []sealedexport.Object{tc.obj}})
+			writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{Objects: []sealedexport.Object{tc.obj, validObj}})
 			signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
 				ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
 			}}, sealedexport.CommittedOrgChains{
@@ -2447,13 +2449,23 @@ func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testin
 					},
 				},
 			})
+			var gotCal Calendar
+			var gotICS []byte
 			cbs := 0
-			_, err := OpenStream(dir, res.RecoverySecret, Options{ExportKey: signer.Public()}, func(string, Calendar) error {
+			_, err := OpenStream(dir, res.RecoverySecret, Options{ExportKey: signer.Public()}, func(_ string, c Calendar) error {
 				cbs++
+				gotCal = c
+				gotICS = append([]byte(nil), c.ICS...)
 				return nil
 			})
-			if !errors.Is(err, ErrLimitExceeded) || cbs != 0 {
-				t.Fatalf("%s: expected ErrLimitExceeded with 0 callbacks, got err=%v cbs=%d", tc.label, err, cbs)
+			if err != nil || cbs != 1 {
+				t.Fatalf("%s: expected isolated recovery with 1 callback, got err=%v cbs=%d", tc.label, err, cbs)
+			}
+			if gotCal.Items != 1 || !strings.Contains(string(gotICS), "Unaffected recovery secret") {
+				t.Fatalf("%s: unaffected object did not recover cleanly: items=%d ics=%s", tc.label, gotCal.Items, gotICS)
+			}
+			if len(gotCal.Problems) != 1 || !strings.Contains(gotCal.Problems[0], "skipped") || len(gotCal.Problems[0]) > maxProblemBytes {
+				t.Fatalf("%s: expected 1 bounded problem for oversized object, got: %v", tc.label, gotCal.Problems)
 			}
 		})
 	}
@@ -2491,5 +2503,201 @@ func TestOpenStreamRetainedIdentifiersSubprocessHelper(t *testing.T) {
 	}
 	if callbacks != 0 {
 		t.Fatalf("OpenStream invoked callback %d times despite exceeding memory limit", callbacks)
+	}
+}
+
+// Same-length tampered committed JSON and chunk files must be rejected on digest mismatch BEFORE
+// any JSON decoding or object processing occurs, using bounded staging memory.
+func TestOpenRejectsTamperedCommittedFileBeforeDecodingInSubprocess(t *testing.T) {
+	org := "org_tamper_stage"
+	userID := "usr_alice"
+	calID := "cal_alice"
+	now := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+
+	// Build a valid ~8 MiB committed object chunk file (1 large padded valid object).
+	dir := t.TempDir()
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members":   []string{userID},
+		"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots,
+		CalendarWraps: []sealedexport.Wrap{{
+			ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+		}},
+	})
+	// Write an 8 MiB chunk file padded with trailing JSON whitespace so it is valid JSON of size 8 MiB.
+	validChunkBytes, err := json.Marshal(sealedexport.ObjectChunk{
+		Objects: []sealedexport.Object{makeSealedObject(t, org, res.PersonalCalendar.Key, "obj-1", "uid-1", "Valid event")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const targetSize = 8 << 20
+	chunkPath := filepath.Join(dir, filepath.FromSlash(chunkFile))
+	if err := os.MkdirAll(filepath.Dir(chunkPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	padded := make([]byte, targetSize)
+	copy(padded, validChunkBytes)
+	for i := len(validChunkBytes); i < targetSize; i++ {
+		padded[i] = ' '
+	}
+	if err := os.WriteFile(chunkPath, padded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	})
+
+	// Subcase 1: Replace the 8 MiB committed chunk file with an EXACT same-length hostile JSON
+	// payload full of corrupt objects (which would trigger object decoding/limits/allocations if
+	// decoded before digest verification).
+	var hostile bytes.Buffer
+	hostile.Grow(targetSize)
+	hostile.WriteString(`{"objects":[`)
+	entry := `{"name":"x","uid":"x"},`
+	for hostile.Len()+len(entry)+32 < targetSize {
+		hostile.WriteString(entry)
+	}
+	hostile.WriteString(`{"name":"z","uid":"z"}]}`)
+	for hostile.Len() < targetSize {
+		hostile.WriteByte(' ')
+	}
+	if err := os.WriteFile(chunkPath, hostile.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pubPath := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubPath, sealedexport.EncodePublicKey(signer.Public()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(secretPath, res.RecoverySecret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOpenTamperedCommittedFileSubprocessHelper$")
+	cmd.Env = append(os.Environ(),
+		"KY_TAMPER_SUBPROC_DIR="+dir,
+		"KY_TAMPER_SUBPROC_PUB="+pubPath,
+		"KY_TAMPER_SUBPROC_SECRET="+secretPath,
+		"GOMEMLIMIT=48MiB",
+		"GOGC=20",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tampered committed chunk subprocess failed: %v\n%s", err, out)
+	}
+
+	// Subcase 2: Also verify readCommittedJSON authenticates before decoding JSON by overwriting
+	// directory.json with exact same-length non-JSON garbage; must fail with "digest mismatch"
+	// rather than a JSON syntax error.
+	dirPath := filepath.Join(dir, sealedexport.DirectoryFile)
+	origDirBytes, err := os.ReadFile(dirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	garbage := bytes.Repeat([]byte{'!'}, len(origDirBytes))
+	if err := os.WriteFile(dirPath, garbage, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Open(dir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	if err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected readCommittedJSON to reject same-length tampered directory.json with digest mismatch before JSON decoding, got: %v", err)
+	}
+}
+
+func TestOpenTamperedCommittedFileSubprocessHelper(t *testing.T) {
+	dir := os.Getenv("KY_TAMPER_SUBPROC_DIR")
+	pubPath := os.Getenv("KY_TAMPER_SUBPROC_PUB")
+	secretPath := os.Getenv("KY_TAMPER_SUBPROC_SECRET")
+	if dir == "" || pubPath == "" || secretPath == "" {
+		t.Skip("helper subprocess test")
+	}
+	debug.SetMemoryLimit(48 << 20)
+	pub, err := sealedexport.LoadPublicKey(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	callbacks := 0
+	_, err = OpenStream(dir, secret, Options{
+		ExportKey: pub,
+		Limits: Limits{
+			MaxDecodedOutputBytes: 16 << 20,
+			MaxMemoryBytes:        512 << 10,
+		},
+	}, func(string, Calendar) error {
+		callbacks++
+		return nil
+	})
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected digest mismatch before JSON/object processing, got: %v", err)
+	}
+	if callbacks != 0 {
+		t.Fatalf("OpenStream invoked callback %d times on tampered chunk", callbacks)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
+		t.Fatalf("tampered 8 MiB chunk allocated %d bytes (>4 MiB) before digest rejection", delta)
 	}
 }
