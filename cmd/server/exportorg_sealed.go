@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -170,9 +171,11 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		so := sealedexport.Object{Name: o.Name, UID: o.UID, Skeleton: o.Data, Sealed: o.Sealed}
 		sealedObjs = append(sealedObjs, so)
 		estTotal += estimateObjectJSONBytes(so)
-		// Ciphertext carries AEAD framing overhead, so len(Data)+len(Sealed) upper-bounds the
-		// decoded object size for default opener compatibility checks.
-		objBytes := int64(len(o.Data) + len(o.Sealed))
+		// Account for RFC 5545 75-octet line folding (+3 bytes per 74 octets), LF->CRLF
+		// normalization, and per-object TZID/property serialization overhead so the estimate
+		// upper-bounds emitted merged ICS bytes even for unfolded skeleton-only objects.
+		rawBytes := int64(len(o.Data) + len(o.Sealed))
+		objBytes := rawBytes + rawBytes/8 + int64(bytes.Count(o.Data, []byte{'\n'})) + 128
 		plainBytes += objBytes
 		if objBytes > maxObjBytes {
 			maxObjBytes = objBytes
@@ -208,13 +211,15 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 	if len(c.SealedMetadata) == 0 {
 		metaBytes = int64(len(c.Name) + len(c.Description))
 	}
+	// Include merged VCALENDAR header/footer wrapper overhead (even for empty calendars).
+	const icsWrapperOverheadBytes = 256
 	calSnap = sealedCalendarSnapshot{
 		ID:          c.ID,
 		File:        file,
 		OwnerKind:   c.OwnerKind,
 		OwnerID:     c.OwnerID,
 		ObjectCount: len(sealedObjs),
-		PlainBytes:  plainBytes + metaBytes,
+		PlainBytes:  plainBytes + metaBytes + icsWrapperOverheadBytes,
 		MetaBytes:   metaBytes,
 		MaxObjBytes: maxObjBytes,
 		Grant:       out.Grant,
@@ -618,8 +623,12 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		exceeded = append(exceeded, fmt.Sprintf("member_decoded_bytes=%d>%d", maxMemberDecodedBytes, lim.maxMemberDecodedOutputBytes))
 		flags = append(flags, fmt.Sprintf("-max-member-decoded-bytes %d", maxMemberDecodedBytes))
 	}
-	if lim.maxMemoryBytes > 0 && maxMergeMemBytes > lim.maxMemoryBytes {
-		exceeded = append(exceeded, fmt.Sprintf("memory_bytes=%d>%d", maxMergeMemBytes, lim.maxMemoryBytes))
+	effMaxMemory := lim.maxMemoryBytes
+	if lim.maxDecodedOutputBytes > 0 && decodedBytes > lim.maxDecodedOutputBytes {
+		effMaxMemory = decodedBytes
+	}
+	if lim.maxMemoryBytes > 0 && (maxMergeMemBytes > lim.maxMemoryBytes || maxMergeMemBytes > effMaxMemory) {
+		exceeded = append(exceeded, fmt.Sprintf("memory_bytes=%d>%d", maxMergeMemBytes, min(lim.maxMemoryBytes, effMaxMemory)))
 		flags = append(flags, fmt.Sprintf("-max-memory-bytes %d", maxMergeMemBytes))
 	}
 	return exceeded, flags

@@ -1624,3 +1624,98 @@ func TestExportOrgSharedCalendarMultiMemberCompatibilityRoundTrip(t *testing.T) 
 		}
 	}
 }
+
+// Skeleton-only v2 objects have empty Sealed bytes and can expand during iCalendar merging (for
+// example via RFC 5545 75-octet line folding of a long RDATE list, LF->CRLF normalization, and
+// VCALENDAR wrapper lines). The exact -max-decoded-bytes and -max-member-decoded-bytes flags
+// recommended by export-org must be sufficient for kycalendar-open-export to open the archive.
+func TestExportOrgSkeletonOnlyLongLineCompatibilityRoundTrip(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "skelcompat")
+
+	// Build a valid v2 skeleton-only object with an unfolded ~8 KiB RDATE line and LF endings so
+	// merging expands it past len(Data)+len(Sealed).
+	var rdates []string
+	baseDay := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	for i := 0; i < 500; i++ {
+		rdates = append(rdates, baseDay.AddDate(0, 0, i).Format("20060102T150405Z"))
+	}
+	longSkel := "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nBEGIN:VEVENT\nUID:skel-long-rdate\nDTSTAMP:20261201T000000Z\nDTSTART:20270101T090000Z\nDTEND:20270101T100000Z\nRDATE:" +
+		strings.Join(rdates, ",") + "\nSTATUS:CONFIRMED\nEND:VEVENT\nEND:VCALENDAR\n"
+	if err := skeleton.ValidateV2([]byte(longSkel)); err != nil {
+		t.Fatalf("long skeleton must be valid v2: %v", err)
+	}
+	if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
+		CalendarID: alice.cal, Name: "skel-long-rdate", UID: "skel-long-rdate", Component: "VEVENT", Data: []byte(longSkel),
+	}, "", true, store.OwnerLimits{}); err != nil {
+		t.Fatalf("put long skeleton-only object: %v", err)
+	}
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := defaultOpenerLimits
+	t.Cleanup(func() { defaultOpenerLimits = orig })
+	defaultOpenerLimits.maxDecodedOutputBytes = 100
+	defaultOpenerLimits.maxMemberDecodedOutputBytes = 100
+
+	out := filepath.Join(t.TempDir(), "long-skel-compat")
+	_, compatErr := exportOrg(ctx, st, org, out, time.Now().UTC(), signer)
+	if compatErr == nil {
+		t.Fatal("expected compatibility refusal for calendar exceeding tight decoded-output limits")
+	}
+	errMsg := compatErr.Error()
+	if !strings.Contains(errMsg, "-max-decoded-bytes ") || !strings.Contains(errMsg, "-max-member-decoded-bytes ") {
+		t.Fatalf("expected both -max-decoded-bytes and -max-member-decoded-bytes in refusal, got: %s", errMsg)
+	}
+	marker := "open with: kycalendar-open-export "
+	idx := strings.Index(errMsg, marker)
+	if idx < 0 {
+		t.Fatalf("missing flag hint in error: %s", errMsg)
+	}
+	recommended := strings.Fields(strings.TrimSuffix(errMsg[idx+len(marker):], " ..."))
+
+	if _, err := exportOrgWithOptions(ctx, st, org, out, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("exportOrgWithOptions(AllowLarge): %v", err)
+	}
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if b, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build kycalendar-open-export: %v\n%s", err, b)
+	}
+
+	openedDir := filepath.Join(t.TempDir(), "opened")
+	args := append([]string{"-in", out, "-out", openedDir, "-export-key", pubFile, "-recovery-code", "-"}, recommended...)
+	cmd := exec.Command(bin, args...)
+	cmd.Stdin = strings.NewReader(alice.code + "\n")
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("kycalendar-open-export with exact recommended flags %v failed: %v\n%s", recommended, err, msg)
+	}
+	icsBytes, err := os.ReadFile(filepath.Join(openedDir, alice.user.ID, alice.cal+".ics"))
+	if err != nil || !strings.Contains(string(icsBytes), "UID:skel-long-rdate") {
+		t.Fatalf("opened calendar missing skeleton-only long RDATE object: err=%v len=%d", err, len(icsBytes))
+	}
+	// Also prove the recommended -max-decoded-bytes value itself (not just memory) covers the
+	// folded merged ICS + calendar metadata bytes, and that setting defaultOpenerLimits just below
+	// actual folded output refuses rather than letting an unopenable archive pass.
+	actualDecoded := int64(len(icsBytes) + len("Calendar of skelcompat"))
+	for i := 0; i+1 < len(recommended); i++ {
+		if recommended[i] == "-max-decoded-bytes" {
+			recDecoded, err := strconv.ParseInt(recommended[i+1], 10, 64)
+			if err != nil || recDecoded < actualDecoded {
+				t.Fatalf("recommended -max-decoded-bytes=%q < actual folded decoded bytes %d (err=%v)", recommended[i+1], actualDecoded, err)
+			}
+		}
+	}
+	defaultOpenerLimits = orig
+	defaultOpenerLimits.maxDecodedOutputBytes = actualDecoded - 1
+	defaultOpenerLimits.maxMemberDecodedOutputBytes = actualDecoded - 1
+	if _, err := exportOrg(ctx, st, org, filepath.Join(t.TempDir(), "just-under-actual"), time.Now().UTC(), signer); err == nil {
+		t.Fatalf("exportOrg accepted archive whose folded decoded output (%d bytes) exceeds maxDecodedOutputBytes (%d)", actualDecoded, actualDecoded-1)
+	}
+}
