@@ -101,6 +101,9 @@ func purgeWorld(t *testing.T, s *SQLStore) (gone, kept []string) {
 	gone = append([]string{org}, values(t, s, `SELECT id FROM users WHERE org_id = ?`, org)...)
 	gone = append(gone, values(t, s, `SELECT id FROM calendars WHERE org_id = ?`, org)...)
 	gone = append(gone, values(t, s, `SELECT id FROM groups WHERE org_id = ?`, org)...)
+	if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE video_meetings SET state = 'closed', done_rev = rev WHERE id = 'v1'`)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ?`), org); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +366,151 @@ func TestPurgeAuditsOnceThroughRetriesAndRaces(t *testing.T) {
 		}
 		if got := fmt.Sprint(count("platform.org_purge_started"), count("platform.org_deleted")); got != "1 1" {
 			t.Errorf("started and deleted audit rows: %s, want 1 1", got)
+		}
+	})
+}
+
+// PurgeOrg refuses to delete an org while any of its video meetings are open or closing,
+// without writing platform.org_purge_started or deleting data. ApplyOrgs(deleted),
+// TombstoneOrg and CloseOrgMeetings durably mark open meetings closing while preserving
+// already-closing backoff state and leaving other orgs untouched; deleted orgs also cannot
+// open new meetings via touchMeeting.
+func TestPurgeOrgRefusesUnclosedMeetingsAndCloseOrgMeetingsGuards(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		const staff OrgID = "org-staff"
+		if err := s.RecordTenancy(ctx, true, staff, []string{"us-east-2"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApplyOrgs(ctx, staff, []MirroredOrg{
+			{ID: "org-a", Status: "active", Revision: 1, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+			{ID: "org-b", Status: "active", Revision: 1, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+			{ID: "org-c", Status: "active", Revision: 1, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+		}, 1); err != nil {
+			t.Fatal(err)
+		}
+		seedOrgUser := func(id string, org OrgID) (*User, *Calendar) {
+			u := &User{ID: id, Username: id, Email: id + "@example.com", DisplayName: id, Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-" + id, SSOIssuer: "kyidentity https://id.example", OrgID: org}
+			if err := s.Users().CreateUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			cal := &Calendar{ID: "cal_" + id, OwnerKind: "user", OwnerID: id, Slug: "personal", Name: "Personal", Components: []string{"VEVENT"}}
+			if err := s.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
+				t.Fatal(err)
+			}
+			return u, cal
+		}
+		uA, calA := seedOrgUser("u_org_a", "org-a")
+		uB, calB := seedOrgUser("u_org_b", "org-b")
+		uC, calC := seedOrgUser("u_org_c", "org-c")
+
+		seedOpenMeeting(t, s, calA.ID, uA.ID, "a1.ics", "meet_org_a_open_0001")
+		seedOpenMeeting(t, s, calA.ID, uA.ID, "a2.ics", "meet_org_a_close_002")
+		seedOpenMeeting(t, s, calB.ID, uB.ID, "b1.ics", "meet_org_b_open_0001")
+		seedOpenMeeting(t, s, calC.ID, uC.ID, "c1.ics", "meet_org_c_open_0001")
+
+		// CloseOrgMeetings refuses staff, default, active, and unknown orgs without touching meetings.
+		for _, bad := range []OrgID{staff, DefaultOrg, "org-a"} {
+			if err := s.Calendars().CloseOrgMeetings(ctx, staff, bad); !errors.Is(err, ErrNotPurgeable) {
+				t.Errorf("CloseOrgMeetings(%s) = %v, want ErrNotPurgeable", bad, err)
+			}
+		}
+		if err := s.Calendars().CloseOrgMeetings(ctx, staff, "org-missing"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("CloseOrgMeetings(org-missing) = %v, want ErrNotFound", err)
+		}
+		if m, err := s.Calendars().OpenMeeting(ctx, calA.ID, "a1.ics"); err != nil || m.State != "open" {
+			t.Fatalf("active org-a meeting touched: %+v %v", m, err)
+		}
+
+		// Simulate a2 already closing with persisted retry/backoff before org-a is deleted.
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE video_meetings SET state = 'closing' WHERE id = 'meet_org_a_close_002'`)); err != nil {
+			t.Fatal(err)
+		}
+		backoffAt := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second)
+		if err := s.Calendars().RetryMeeting(ctx, "meet_org_a_close_002", backoffAt, "unavailable"); err != nil {
+			t.Fatal(err)
+		}
+
+		// ApplyOrgs(deleted) marks org-a's open meeting closing while keeping a2's backoff intact
+		// and leaving org-b/org-c untouched.
+		if err := s.ApplyOrgs(ctx, staff, []MirroredOrg{
+			{ID: "org-a", Status: "deleted", Revision: 2, Enabled: false, Quotas: `{}`, HomeRegion: "us-east-2"},
+		}, 2); err != nil {
+			t.Fatal(err)
+		}
+		unclosedA, err := s.Calendars().UnclosedOrgMeetings(ctx, "org-a")
+		if err != nil || len(unclosedA) != 2 {
+			t.Fatalf("org-a unclosed after ApplyOrgs(deleted): %+v %v", unclosedA, err)
+		}
+		byID := map[string]*VideoMeeting{}
+		for _, m := range unclosedA {
+			byID[m.ID] = m
+		}
+		if byID["meet_org_a_open_0001"].State != "closing" || byID["meet_org_a_open_0001"].Attempts != 0 {
+			t.Fatalf("a1 after ApplyOrgs(deleted): %+v", byID["meet_org_a_open_0001"])
+		}
+		if byID["meet_org_a_close_002"].State != "closing" || byID["meet_org_a_close_002"].Attempts != 1 || byID["meet_org_a_close_002"].LastError != "unavailable" || !byID["meet_org_a_close_002"].NextAttempt.UTC().Truncate(time.Second).Equal(backoffAt) {
+			t.Fatalf("a2 backoff was overwritten: %+v (want %v)", byID["meet_org_a_close_002"], backoffAt)
+		}
+
+		// Deleted org cannot open a new video meeting via touchMeeting.
+		seedOpenMeeting(t, s, calA.ID, uA.ID, "a3.ics", "meet_org_a_new_00003")
+		if _, err := s.Calendars().OpenMeeting(ctx, calA.ID, "a3.ics"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("deleted org opened a new video meeting: %v", err)
+		}
+
+		// PurgeOrg refuses org-a while meetings remain unclosed, writing no start audit and
+		// deleting no objects or users.
+		if err := s.PurgeOrg(ctx, staff, "org-a"); !errors.Is(err, ErrUnclosedMeetings) {
+			t.Fatalf("PurgeOrg with unclosed meetings = %v, want ErrUnclosedMeetings", err)
+		}
+		var started int
+		if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM audit_records WHERE action = 'platform.org_purge_started' AND resource = 'org:org-a'`)).Scan(&started); err != nil || started != 0 {
+			t.Fatalf("platform.org_purge_started written despite unclosed meetings: %d %v", started, err)
+		}
+		if _, err := s.Users().GetUserByID(ctx, uA.ID); err != nil {
+			t.Fatalf("org-a user deleted despite unclosed meetings: %v", err)
+		}
+
+		// Closing only one meeting still blocks PurgeOrg.
+		if err := s.Calendars().ClosedMeeting(ctx, "meet_org_a_open_0001"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PurgeOrg(ctx, staff, "org-a"); !errors.Is(err, ErrUnclosedMeetings) {
+			t.Fatalf("PurgeOrg with 1 unclosed meeting = %v, want ErrUnclosedMeetings", err)
+		}
+
+		// Closing the last meeting admits PurgeOrg, leaving org-b untouched.
+		if err := s.Calendars().ClosedMeeting(ctx, "meet_org_a_close_002"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PurgeOrg(ctx, staff, "org-a"); err != nil {
+			t.Fatalf("PurgeOrg after all meetings closed: %v", err)
+		}
+		if _, err := s.Users().GetUserByID(ctx, uA.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("org-a user still present: %v", err)
+		}
+		if m, err := s.Calendars().OpenMeeting(ctx, calB.ID, "b1.ics"); err != nil || m.State != "open" {
+			t.Fatalf("org-b meeting affected: %+v %v", m, err)
+		}
+
+		// TombstoneOrg on a stale org durably marks its open meetings closing.
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'stale' WHERE id = 'org-c'`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
+			t.Fatalf("TombstoneOrg(org-c): %v", err)
+		}
+		unclosedC, err := s.Calendars().UnclosedOrgMeetings(ctx, "org-c")
+		if err != nil || len(unclosedC) != 1 || unclosedC[0].ID != "meet_org_c_open_0001" || unclosedC[0].State != "closing" {
+			t.Fatalf("org-c unclosed after TombstoneOrg: %+v %v", unclosedC, err)
+		}
+		if err := s.PurgeOrg(ctx, staff, "org-c"); !errors.Is(err, ErrUnclosedMeetings) {
+			t.Fatalf("PurgeOrg(org-c) before meeting closed = %v, want ErrUnclosedMeetings", err)
+		}
+		if m, err := s.Calendars().OpenMeeting(ctx, calB.ID, "b1.ics"); err != nil || m.State != "open" {
+			t.Fatalf("org-b meeting affected by org-c tombstone: %+v %v", m, err)
 		}
 	})
 }

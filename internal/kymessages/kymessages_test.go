@@ -53,18 +53,26 @@ func TestPutSignsAndReadsTheLink(t *testing.T) {
 	if r := (*seen)[0]; r.Method != http.MethodPut || r.URL.Path != "/api/meetings/"+meetingID {
 		t.Fatalf("request %s %s", r.Method, r.URL.Path)
 	}
-	if err := l.Close(context.Background(), meetingID, "evt-2", User{Sub: "s1"}); err != nil {
+	if err := l.Close(context.Background(), meetingID, "evt-2", ""); err != nil {
 		t.Fatal(err)
 	}
 	if r := (*seen)[1]; r.Method != http.MethodDelete || r.URL.Path != "/api/meetings/"+meetingID {
 		t.Fatalf("request %s %s", r.Method, r.URL.Path)
 	}
-	// Both signed bodies name the path's meeting.
-	for _, r := range *seen {
-		var b struct{ ID, Sub string }
-		if raw, _ := io.ReadAll(r.Body); json.Unmarshal(raw, &b) != nil || b.ID != meetingID || b.Sub != "s1" {
-			t.Errorf("%s body %+v", r.Method, b)
-		}
+	// PUT names the meeting and organizer; DELETE carries only the meeting ID (plus org_id in
+	// multi-tenant mode) so closure works independently of organizer status.
+	var putBody struct{ ID, Sub string }
+	if raw, _ := io.ReadAll((*seen)[0].Body); json.Unmarshal(raw, &putBody) != nil || putBody.ID != meetingID || putBody.Sub != "s1" {
+		t.Errorf("PUT body %+v", putBody)
+	}
+	if raw, _ := io.ReadAll((*seen)[1].Body); string(raw) != `{"id":"`+meetingID+`"}` {
+		t.Errorf("DELETE body %s, want only id", raw)
+	}
+	if err := l.Close(context.Background(), meetingID, "evt-3", "00000000-0000-4000-8000-00000000000a"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := io.ReadAll((*seen)[2].Body); string(raw) != `{"id":"`+meetingID+`","org_id":"00000000-0000-4000-8000-00000000000a"}` {
+		t.Errorf("multi-tenant DELETE body %s", raw)
 	}
 }
 
@@ -123,7 +131,7 @@ func TestNotConnectedAndBadID(t *testing.T) {
 	l2, seen := peer(t, 200, `{}`)
 	for _, id := range []string{"short", strings.Repeat("a", 65), "abcdefghijklmnop/../x", "abcdefghijklmnop?x"} {
 		var refused Refused
-		if err := l2.Close(context.Background(), id, "e", User{}); !errors.As(err, &refused) || refused.Code != "bad_id" {
+		if err := l2.Close(context.Background(), id, "e", ""); !errors.As(err, &refused) || refused.Code != "bad_id" {
 			t.Fatalf("%q: %v", id, err)
 		}
 	}
