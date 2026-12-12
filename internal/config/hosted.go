@@ -15,7 +15,7 @@ var hostedIssuerHosts = []string{"id.krotri.app", "id.staging.krotri.app"}
 
 // hostedCommands are what a hosted build runs besides the server: the multi-tenant maintenance
 // commands. The others act on a single-tenant install or its local accounts.
-var hostedCommands = []string{"purge-org", "advance-storage-sequence", "export-org", "accept-replica-config", "version"}
+var hostedCommands = []string{"purge-org", "advance-storage-sequence", "export-org", "export-signing-key", "accept-replica-config", "version"}
 
 // errHostedMode: a hosted build has no single-tenant mode to fall back to.
 var errHostedMode = errors.New("this is a hosted build: KYCALENDAR_TENANCY=multi is required")

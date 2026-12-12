@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -996,29 +997,298 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 	if len(arch.Members) != 2 || len(arch.Members[0].Calendars) != 1 || len(arch.Members[1].Calendars) != 1 {
 		t.Fatalf("unexpected multi-member result: %+v", arch.Members)
 	}
-	// Verify per-member MaxDecodedOutputBytes matches exporter per-archive accounting without
-	// summing distinct members' outputs against a single member's cap.
-	maxMemberICS := max(int64(len(arch.Members[0].Calendars[0].ICS)), int64(len(arch.Members[1].Calendars[0].ICS)))
+	// Verify BOTH archive-wide MaxDecodedOutputBytes and per-member MaxMemberDecodedOutputBytes:
+	// two members together must fit within MaxDecodedOutputBytes, and each individually must fit
+	// within MaxMemberDecodedOutputBytes.
+	icsA := int64(len(arch.Members[0].Calendars[0].ICS))
+	icsB := int64(len(arch.Members[1].Calendars[0].ICS))
+	totalICS := icsA + icsB
+	maxMemberICS := max(icsA, icsB)
 	if _, err := Open(dir, resA.RecoverySecret, Options{
 		ExportKey: signer.Public(),
 		Limits: Limits{
-			MaxTotalBytes:         exactTotal,
-			MaxTotalChunks:        2,
-			MaxTotalObjects:       2,
-			MaxDecodedOutputBytes: maxMemberICS,
+			MaxTotalBytes:               exactTotal,
+			MaxTotalChunks:              2,
+			MaxTotalObjects:             2,
+			MaxDecodedOutputBytes:       totalICS,
+			MaxMemberDecodedOutputBytes: maxMemberICS,
 		},
 	}); err != nil {
-		t.Fatalf("expected multi-member open at per-member MaxDecodedOutputBytes=%d to succeed, got: %v", maxMemberICS, err)
+		t.Fatalf("expected multi-member open at exact archive (%d) and per-member (%d) budgets to succeed, got: %v", totalICS, maxMemberICS, err)
 	}
 	if _, err := Open(dir, resA.RecoverySecret, Options{
 		ExportKey: signer.Public(),
 		Limits: Limits{
-			MaxTotalBytes:         exactTotal,
-			MaxTotalChunks:        2,
-			MaxTotalObjects:       2,
-			MaxDecodedOutputBytes: maxMemberICS - 1,
+			MaxTotalBytes:               exactTotal,
+			MaxTotalChunks:              2,
+			MaxTotalObjects:             2,
+			MaxDecodedOutputBytes:       totalICS - 1,
+			MaxMemberDecodedOutputBytes: maxMemberICS,
 		},
 	}); !errors.Is(err, ErrLimitExceeded) {
-		t.Fatalf("expected ErrLimitExceeded below per-member decoded size, got: %v", err)
+		t.Fatalf("expected ErrLimitExceeded when combined members exceed archive MaxDecodedOutputBytes (%d), got: %v", totalICS-1, err)
+	}
+	if _, err := Open(dir, resA.RecoverySecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxTotalBytes:               exactTotal,
+			MaxTotalChunks:              2,
+			MaxTotalObjects:             2,
+			MaxDecodedOutputBytes:       totalICS,
+			MaxMemberDecodedOutputBytes: maxMemberICS - 1,
+		},
+	}); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded below per-member MaxMemberDecodedOutputBytes (%d), got: %v", maxMemberICS-1, err)
+	}
+}
+
+// One recovery code that opens many members cannot bypass the archive-wide decoded output or
+// memory budget even when every individual member stays well below the per-member cap. Streaming
+// via OpenStream bounds live memory to the active calendar while still enforcing the archive-wide
+// decoded output budget.
+func TestOpenManyMembersExceedArchiveDecodedAndMemoryBudget(t *testing.T) {
+	const numMembers = 8
+	org := "org-many-budget"
+	now := time.Date(2026, 12, 11, 21, 0, 0, 0, time.UTC)
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Enroll member 0 to get a recovery secret, then enroll additional members and bind each to
+	// that same recovery secret so one Open call matches all numMembers.
+	var sharedSecret []byte
+	var memberIDs []string
+	var manifestCals []map[string]any
+	dirAccounts := map[string]sealedexport.AccountChains{}
+	commitAccounts := map[string]sealedexport.CommittedAccountChains{}
+	var commitCals []sealedexport.CommittedCalendar
+
+	dir := t.TempDir()
+	summaryPad := strings.Repeat("Z", 1024)
+
+	for i := 0; i < numMembers; i++ {
+		uid := fmt.Sprintf("u%02d", i)
+		cid := fmt.Sprintf("cal_%02d", i)
+		dev, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+			Org: org, Account: uid, Email: uid + "@example.com",
+			DeviceID: fmt.Sprintf("dev-%02d", i), ClientKind: "bridge",
+			DeviceSlotID: fmt.Sprintf("sd-%02d", i), RecoverySlotID: fmt.Sprintf("sr-%02d", i),
+			PersonalCalendarID: cid, DefaultTaskListID: fmt.Sprintf("tasks_%02d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			sharedSecret = res.RecoverySecret
+		} else {
+			sharedSlot, sharedWrapped, err := ck.SealSlotV2(org, uid, "sr-shared", ck.SlotRecovery, sharedSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prevSlotHash := res.Slots[len(res.Slots)-1].Descriptor.Hash()
+			prevHashes, err := ck.EncodeHashes(prevSlotHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			emptyList, err := ck.EncodeHashes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			slotDesc, err := ck.NewRecord(ck.TypeSlot, org,
+				[]byte(uid), []byte("sr-shared"), []byte(ck.SlotRecovery), sharedSlot.PublicKey(),
+				[]byte(strconv.Itoa(len(res.Slots)+1)), prevHashes, []byte("add"), emptyList,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			devRef := ck.SignerRef{Kind: ck.SignerDevice, ID: uid, Version: dev.DeviceID}
+			if err := slotDesc.Sign(devRef, dev.DeviceSign); err != nil {
+				t.Fatal(err)
+			}
+			awBytes, err := ck.SealAccountToSlotV2(org, uid, "sr-shared", ck.SlotRecovery, sharedSlot.PublicKey(), dev.AccountVer, dev.AccountKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			awHash := sha256.Sum256(awBytes)
+			awRec, err := ck.NewRecord(ck.TypeAccountWrap, org,
+				[]byte(uid), []byte("sr-shared"), sharedSlot.PublicKey(),
+				[]byte(strconv.FormatUint(dev.AccountVer, 10)), awHash[:],
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := awRec.Sign(devRef, dev.DeviceSign); err != nil {
+				t.Fatal(err)
+			}
+			res.Slots = append(res.Slots, ck.EnrollSlot{
+				Slot:    ck.Slot{ID: "sr-shared", Kind: string(ck.SlotRecovery), PublicKey: sharedSlot.PublicKey()},
+				Wrapped: sharedWrapped, Descriptor: slotDesc, AccountWrap: awRec, AccountWrapBytes: awBytes,
+			})
+		}
+
+		var slotChain [][]byte
+		var slotRecs []ck.Record
+		var slots []sealedexport.Slot
+		for _, s := range res.Slots {
+			slotChain = append(slotChain, s.Descriptor.Encode())
+			slotRecs = append(slotRecs, s.Descriptor)
+			slots = append(slots, sealedexport.Slot{
+				ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+				AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+			})
+		}
+		dirAccounts[uid] = sealedexport.AccountChains{
+			Bundle: [][]byte{res.Bundle.Encode()},
+			Device: [][]byte{res.DeviceRecord.Encode()},
+			Slot:   slotChain,
+		}
+		bc := ck.VerifyBundles(org, uid, []ck.Record{res.Bundle})
+		dc := ck.VerifyDeviceChain(org, uid, bc.Identities, []ck.Record{*res.DeviceRecord})
+		sc := ck.VerifySlotChain(org, uid, bc.Identities, dc, slotRecs)
+		ckDir := ck.Directory{uid: {Bundles: bc, Devices: dc}}
+		kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: cid, Owner: uid, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+		commitAccounts[uid] = sealedexport.CommittedAccountChains{
+			BundleHeads: sealedexport.FormatHeads(bc.Heads),
+			DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+			SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+		}
+
+		writeTestJSON(t, dir, sealedexport.MemberFile(uid), sealedexport.Member{
+			UserID: uid, Username: uid, Email: uid + "@example.com", Slots: slots,
+			CalendarWraps: []sealedexport.Wrap{{
+				ScopeID: cid, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+			}},
+		})
+
+		calFile := sealedexport.CalendarsDir + "/" + cid + ".json"
+		chunkFile := sealedexport.CalendarsDir + "/" + cid + ".parts/0001.json"
+		writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{
+			Objects: []sealedexport.Object{
+				makeSealedObject(t, org, res.PersonalCalendar.Key, fmt.Sprintf("ev-%02d", i), fmt.Sprintf("uid-%02d", i), fmt.Sprintf("Member %d %s", i, summaryPad)),
+			},
+		})
+		writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+			ID: cid, OwnerKind: "user", OwnerID: uid,
+			Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+		})
+
+		memberIDs = append(memberIDs, uid)
+		manifestCals = append(manifestCals, map[string]any{"id": cid, "file": calFile, "sealed": true})
+		commitCals = append(commitCals, sealedexport.CommittedCalendar{
+			ID: cid, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+		})
+	}
+
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id":      org,
+		"exported_at": now,
+		"format":      sealedexport.Format,
+		"notice":      sealedexport.Notice,
+		"members":     memberIDs,
+		"calendars":   manifestCals,
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID:    org,
+		Accounts: dirAccounts,
+	})
+	signTestArchive(t, dir, signer, org, now, memberIDs, commitCals, sealedexport.CommittedOrgChains{
+		Accounts: commitAccounts,
+	})
+
+	// Baseline open with default limits measures exact per-member and total decoded sizes.
+	baseline, err := Open(dir, sharedSecret, Options{ExportKey: signer.Public()})
+	if err != nil {
+		t.Fatalf("baseline open: %v", err)
+	}
+	if len(baseline.Members) != numMembers {
+		t.Fatalf("matched %d members, want %d", len(baseline.Members), numMembers)
+	}
+	var perMemberMax, totalDecoded int64
+	for _, m := range baseline.Members {
+		sz := int64(len(m.Calendars[0].ICS))
+		totalDecoded += sz
+		if sz > perMemberMax {
+			perMemberMax = sz
+		}
+	}
+
+	// 1. Archive-wide decoded-output refusal: each member is ~1/8 of the total (well below the
+	// generous per-member cap), yet all 8 members combined exceed MaxDecodedOutputBytes and must
+	// be refused in both Open and OpenStream.
+	tightArchiveCap := perMemberMax * 3
+	if _, err := Open(dir, sharedSecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxDecodedOutputBytes:       tightArchiveCap,
+			MaxMemberDecodedOutputBytes: perMemberMax * 2,
+			MaxMemoryBytes:              totalDecoded * 2,
+		},
+	}); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("Open: expected ErrLimitExceeded when %d members exceed archive cap %d (total %d), got: %v", numMembers, tightArchiveCap, totalDecoded, err)
+	}
+	if _, err := OpenStream(dir, sharedSecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxDecodedOutputBytes:       tightArchiveCap,
+			MaxMemberDecodedOutputBytes: perMemberMax * 2,
+			MaxMemoryBytes:              totalDecoded * 2,
+		},
+	}, func(string, Calendar) error { return nil }); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("OpenStream: expected ErrLimitExceeded when %d members exceed archive cap %d, got: %v", numMembers, tightArchiveCap, err)
+	}
+
+	// 2. Archive-wide memory budget vs streaming: set MaxMemoryBytes to hold ~2 calendars (enough
+	// for one active calendar, far below all 8 calendars combined) while allowing totalDecoded.
+	// In-memory Open must refuse because it retains all 8 ICS buffers; OpenStream must succeed
+	// because it emits and releases each calendar's ICS buffer as it goes.
+	streamMemCap := perMemberMax * 2
+	if _, err := Open(dir, sharedSecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxDecodedOutputBytes:       totalDecoded * 2,
+			MaxMemberDecodedOutputBytes: perMemberMax * 2,
+			MaxMemoryBytes:              streamMemCap,
+		},
+	}); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("Open: expected ErrLimitExceeded when retained ICS exceeds MaxMemoryBytes=%d (total %d), got: %v", streamMemCap, totalDecoded, err)
+	}
+	streamedCount := 0
+	streamedArch, err := OpenStream(dir, sharedSecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxDecodedOutputBytes:       totalDecoded * 2,
+			MaxMemberDecodedOutputBytes: perMemberMax * 2,
+			MaxMemoryBytes:              streamMemCap,
+		},
+	}, func(_ string, cal Calendar) error {
+		if len(cal.ICS) == 0 {
+			t.Errorf("streamed calendar %s had empty ICS", cal.ID)
+		}
+		streamedCount++
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("OpenStream with per-calendar MaxMemoryBytes=%d failed: %v", streamMemCap, err)
+	}
+	if streamedCount != numMembers {
+		t.Fatalf("streamed %d calendars, want %d", streamedCount, numMembers)
+	}
+	for _, m := range streamedArch.Members {
+		if len(m.Calendars) != 1 || m.Calendars[0].ICS != nil {
+			t.Fatalf("expected OpenStream to drop retained ICS buffer for %s, got len=%d", m.UserID, len(m.Calendars[0].ICS))
+		}
+	}
+
+	// 3. Single-calendar memory cap: even OpenStream refuses if one calendar exceeds MaxMemoryBytes.
+	if _, err := OpenStream(dir, sharedSecret, Options{
+		ExportKey: signer.Public(),
+		Limits: Limits{
+			MaxDecodedOutputBytes:       totalDecoded * 2,
+			MaxMemberDecodedOutputBytes: perMemberMax * 2,
+			MaxMemoryBytes:              perMemberMax - 1,
+		},
+	}, func(string, Calendar) error { return nil }); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("OpenStream: expected ErrLimitExceeded when single calendar exceeds MaxMemoryBytes=%d, got: %v", perMemberMax-1, err)
 	}
 }

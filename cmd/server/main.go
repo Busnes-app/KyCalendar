@@ -96,6 +96,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "export-signing-key":
+			if err := runExportSigningKey(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
+				fmt.Fprintln(os.Stderr, "export-signing-key:", err)
+				os.Exit(1)
+			}
+			return
 		case "restore-reset":
 			runRestoreReset(os.Args[2:])
 			return

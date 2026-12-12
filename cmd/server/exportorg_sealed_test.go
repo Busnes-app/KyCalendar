@@ -1277,6 +1277,19 @@ func TestExportOrgValidatesOpenerCompatibilityAndAllowsExplicitOverride(t *testi
 	if _, err := run("-in", out, "-out", filepath.Join(t.TempDir(), "neg"), "-export-key", pubFile, "-max-members", "-1", "-recovery-code", "-"); err == nil {
 		t.Fatal("accepted negative -max-members flag")
 	}
+	if _, err := run("-in", out, "-out", filepath.Join(t.TempDir(), "neg-member-decoded"), "-export-key", pubFile, "-max-member-decoded-bytes", "-1", "-recovery-code", "-"); err == nil {
+		t.Fatal("accepted negative -max-member-decoded-bytes flag")
+	}
+	if _, err := run("-in", out, "-out", filepath.Join(t.TempDir(), "neg-mem"), "-export-key", pubFile, "-max-memory-bytes", "-1", "-recovery-code", "-"); err == nil {
+		t.Fatal("accepted negative -max-memory-bytes flag")
+	}
+	tightDecodedOut := filepath.Join(t.TempDir(), "tight-decoded")
+	if _, err := run("-in", out, "-out", tightDecodedOut, "-export-key", pubFile, "-max-members", "2", "-max-decoded-bytes", "10", "-recovery-code", "-"); err == nil {
+		t.Fatal("opened archive under -max-decoded-bytes 10")
+	}
+	if _, err := os.Lstat(tightDecodedOut); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed streaming open left partial output dir behind: %v", err)
+	}
 	if _, err := run("-in", out, "-out", filepath.Join(t.TempDir(), "tight"), "-export-key", pubFile, "-max-members", "1", "-recovery-code", "-"); err == nil {
 		t.Fatal("opened 2-member archive under -max-members 1")
 	}

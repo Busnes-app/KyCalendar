@@ -215,7 +215,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 			plainPath := filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics"))
 			if len(c.SealedMetadata) > 0 {
 				if signer == nil {
-					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE)")
+					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE; generate one with 'kycalendar export-signing-key generate')")
 				}
 				e.Sealed = true
 				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
@@ -241,7 +241,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 			}
 			if hasSealedObject(objs) {
 				if signer == nil {
-					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE)")
+					return errors.New("sealed org export requires an authorized export signing key (-signing-key or KY_EXPORT_SIGNING_KEY_FILE; generate one with 'kycalendar export-signing-key generate')")
 				}
 				e.Sealed = true
 				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")

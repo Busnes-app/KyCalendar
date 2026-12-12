@@ -17,16 +17,18 @@ const Format = "kycalendar-sealed-export/1"
 // opener (openexport.DefaultLimits). Large calendars are split across bounded object chunk files
 // so no single file exceeds MaxFileBytes.
 const (
-	MaxFileBytes          int64 = 64 << 20  // 64 MiB per archive file
-	MaxTotalBytes         int64 = 512 << 20 // 512 MiB cumulative raw archive bytes
-	MaxArchiveFiles             = 10_000
-	MaxMembers                  = 1_000
-	MaxCalendars                = 2_000
-	MaxChunksPerCalendar        = 256
-	MaxTotalChunks              = 4_096
-	MaxObjectsPerCalendar       = 100_000
-	MaxTotalObjects             = 250_000
-	MaxDecodedOutputBytes int64 = 256 << 20 // 256 MiB cumulative decoded iCalendar output
+	MaxFileBytes                int64 = 64 << 20  // 64 MiB per archive file
+	MaxTotalBytes               int64 = 512 << 20 // 512 MiB cumulative raw archive bytes
+	MaxArchiveFiles                   = 10_000
+	MaxMembers                        = 1_000
+	MaxCalendars                      = 2_000
+	MaxChunksPerCalendar              = 256
+	MaxTotalChunks                    = 4_096
+	MaxObjectsPerCalendar             = 100_000
+	MaxTotalObjects                   = 250_000
+	MaxDecodedOutputBytes       int64 = 256 << 20 // 256 MiB archive-wide cumulative decoded iCalendar output
+	MaxMemberDecodedOutputBytes int64 = 256 << 20 // 256 MiB per-member decoded iCalendar output
+	MaxMemoryBytes              int64 = 256 << 20 // 256 MiB archive-wide live decoded memory budget
 )
 
 // Notice is written into every manifest that lists a sealed calendar, so the archive says what it

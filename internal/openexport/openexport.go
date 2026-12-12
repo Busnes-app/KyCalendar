@@ -45,47 +45,54 @@ var (
 )
 
 const (
-	defaultMaxFileBytes          int64 = sealedexport.MaxFileBytes
-	defaultMaxTotalBytes         int64 = sealedexport.MaxTotalBytes
-	defaultMaxArchiveFiles             = sealedexport.MaxArchiveFiles
-	defaultMaxArchiveDirs              = 4_096
-	defaultMaxMembers                  = sealedexport.MaxMembers
-	defaultMaxCalendars                = sealedexport.MaxCalendars
-	defaultMaxChunksPerCalendar        = sealedexport.MaxChunksPerCalendar
-	defaultMaxTotalChunks              = sealedexport.MaxTotalChunks
-	defaultMaxObjectsPerCalendar       = sealedexport.MaxObjectsPerCalendar
-	defaultMaxTotalObjects             = sealedexport.MaxTotalObjects
-	defaultMaxDecodedOutputBytes int64 = sealedexport.MaxDecodedOutputBytes
+	defaultMaxFileBytes                int64 = sealedexport.MaxFileBytes
+	defaultMaxTotalBytes               int64 = sealedexport.MaxTotalBytes
+	defaultMaxArchiveFiles                   = sealedexport.MaxArchiveFiles
+	defaultMaxArchiveDirs                    = 4_096
+	defaultMaxMembers                        = sealedexport.MaxMembers
+	defaultMaxCalendars                      = sealedexport.MaxCalendars
+	defaultMaxChunksPerCalendar              = sealedexport.MaxChunksPerCalendar
+	defaultMaxTotalChunks                    = sealedexport.MaxTotalChunks
+	defaultMaxObjectsPerCalendar             = sealedexport.MaxObjectsPerCalendar
+	defaultMaxTotalObjects                   = sealedexport.MaxTotalObjects
+	defaultMaxDecodedOutputBytes       int64 = sealedexport.MaxDecodedOutputBytes
+	defaultMaxMemberDecodedOutputBytes int64 = sealedexport.MaxMemberDecodedOutputBytes
+	defaultMaxMemoryBytes              int64 = sealedexport.MaxMemoryBytes
 )
 
-// Limits bounds the total bytes, counts, and decoded output Open will process from one archive.
-// Zero fields fall back to DefaultLimits.
+// Limits bounds the total bytes, counts, decoded output, and live decoded memory Open will process
+// from one archive. Zero fields fall back to DefaultLimits (with MaxMemberDecodedOutputBytes and
+// MaxMemoryBytes defaulting to MaxDecodedOutputBytes when left zero).
 type Limits struct {
-	MaxFileBytes          int64
-	MaxTotalBytes         int64
-	MaxArchiveFiles       int
-	MaxMembers            int
-	MaxCalendars          int
-	MaxChunksPerCalendar  int
-	MaxTotalChunks        int
-	MaxObjectsPerCalendar int
-	MaxTotalObjects       int
-	MaxDecodedOutputBytes int64
+	MaxFileBytes                int64
+	MaxTotalBytes               int64
+	MaxArchiveFiles             int
+	MaxMembers                  int
+	MaxCalendars                int
+	MaxChunksPerCalendar        int
+	MaxTotalChunks              int
+	MaxObjectsPerCalendar       int
+	MaxTotalObjects             int
+	MaxDecodedOutputBytes       int64
+	MaxMemberDecodedOutputBytes int64
+	MaxMemoryBytes              int64
 }
 
 // DefaultLimits returns conservative cumulative limits for opening a sealed archive.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxFileBytes:          defaultMaxFileBytes,
-		MaxTotalBytes:         defaultMaxTotalBytes,
-		MaxArchiveFiles:       defaultMaxArchiveFiles,
-		MaxMembers:            defaultMaxMembers,
-		MaxCalendars:          defaultMaxCalendars,
-		MaxChunksPerCalendar:  defaultMaxChunksPerCalendar,
-		MaxTotalChunks:        defaultMaxTotalChunks,
-		MaxObjectsPerCalendar: defaultMaxObjectsPerCalendar,
-		MaxTotalObjects:       defaultMaxTotalObjects,
-		MaxDecodedOutputBytes: defaultMaxDecodedOutputBytes,
+		MaxFileBytes:                defaultMaxFileBytes,
+		MaxTotalBytes:               defaultMaxTotalBytes,
+		MaxArchiveFiles:             defaultMaxArchiveFiles,
+		MaxMembers:                  defaultMaxMembers,
+		MaxCalendars:                defaultMaxCalendars,
+		MaxChunksPerCalendar:        defaultMaxChunksPerCalendar,
+		MaxTotalChunks:              defaultMaxTotalChunks,
+		MaxObjectsPerCalendar:       defaultMaxObjectsPerCalendar,
+		MaxTotalObjects:             defaultMaxTotalObjects,
+		MaxDecodedOutputBytes:       defaultMaxDecodedOutputBytes,
+		MaxMemberDecodedOutputBytes: defaultMaxMemberDecodedOutputBytes,
+		MaxMemoryBytes:              defaultMaxMemoryBytes,
 	}
 }
 
@@ -120,6 +127,12 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxDecodedOutputBytes <= 0 {
 		l.MaxDecodedOutputBytes = d.MaxDecodedOutputBytes
+	}
+	if l.MaxMemberDecodedOutputBytes <= 0 {
+		l.MaxMemberDecodedOutputBytes = l.MaxDecodedOutputBytes
+	}
+	if l.MaxMemoryBytes <= 0 {
+		l.MaxMemoryBytes = l.MaxDecodedOutputBytes
 	}
 	return l
 }
@@ -190,34 +203,60 @@ type budget struct {
 	totalBytes    int64
 	totalChunks   int
 	totalObjects  int
+	totalDecoded  int64
 	memberDecoded []int64
+	liveMem       int64
 }
 
 func (b *budget) addBytes(file string, n int64) error {
 	if n < 0 {
 		return fmt.Errorf("openexport: invalid byte count for %s", file)
 	}
-	if b.totalBytes+n > b.limits.MaxTotalBytes {
+	if n > b.limits.MaxTotalBytes-b.totalBytes {
 		return fmt.Errorf("%w: total archive bytes exceed %d while reading %s", ErrLimitExceeded, b.limits.MaxTotalBytes, file)
 	}
 	b.totalBytes += n
 	return nil
 }
 
-// addDecoded accounts decoded output per matched member against MaxDecodedOutputBytes.
-// OpenSlotV2 binds each slot's KEK and AAD to its unique account ID, so an attacker without the
-// recovery code cannot cause multiple members to open; scoping decoded output per matched member
-// aligns opener enforcement with export-org's per-archive compatibility check even when two
-// members legitimately share a recovery code and a calendar.
+// addDecoded enforces both the per-member decoded output cap (MaxMemberDecodedOutputBytes) and the
+// archive-wide cumulative decoded output budget (MaxDecodedOutputBytes) across all matched members.
 func (b *budget) addDecoded(memberIdx int, n int64) error {
 	if n < 0 {
 		return errors.New("openexport: invalid decoded output size")
 	}
-	if b.memberDecoded[memberIdx]+n > b.limits.MaxDecodedOutputBytes {
-		return fmt.Errorf("%w: decoded output exceeds %d bytes", ErrLimitExceeded, b.limits.MaxDecodedOutputBytes)
+	if n > b.limits.MaxMemberDecodedOutputBytes-b.memberDecoded[memberIdx] {
+		return fmt.Errorf("%w: member decoded output exceeds %d bytes", ErrLimitExceeded, b.limits.MaxMemberDecodedOutputBytes)
+	}
+	if n > b.limits.MaxDecodedOutputBytes-b.totalDecoded {
+		return fmt.Errorf("%w: archive decoded output exceeds %d bytes", ErrLimitExceeded, b.limits.MaxDecodedOutputBytes)
 	}
 	b.memberDecoded[memberIdx] += n
+	b.totalDecoded += n
 	return nil
+}
+
+// addMemory enforces the archive-wide live decoded memory budget across all in-flight and retained
+// decoded buffers.
+func (b *budget) addMemory(n int64) error {
+	if n < 0 {
+		return errors.New("openexport: invalid memory size")
+	}
+	if n > b.limits.MaxMemoryBytes-b.liveMem {
+		return fmt.Errorf("%w: archive decoded memory exceeds %d bytes", ErrLimitExceeded, b.limits.MaxMemoryBytes)
+	}
+	b.liveMem += n
+	return nil
+}
+
+func (b *budget) releaseMemory(n int64) {
+	if n <= 0 {
+		return
+	}
+	b.liveMem -= n
+	if b.liveMem < 0 {
+		b.liveMem = 0
+	}
 }
 
 // budgetReader enforces per-file and cumulative archive byte limits while computing SHA-256 over
@@ -391,11 +430,27 @@ func checkHeads(label string, got [][32]byte, want []string) error {
 	return nil
 }
 
+// CalendarHandler receives each opened calendar as soon as its archive file and object chunks have
+// passed commitment, chain, and digest verification. OpenStream drops cal.ICS immediately after the
+// handler returns so live memory stays bounded to the active calendar instead of the whole archive.
+type CalendarHandler func(userID string, cal Calendar) error
+
 // Open verifies and opens the sealed archive in dir with a recovery code's secret
 // (ck.ParseRecoveryCode) and Options (requiring an authorized ExportKey). It returns the verified
 // archive metadata (org ID, export time, signing key ID) plus one Result per member the code opens,
 // and ErrNoMember when the archive is valid but the code opens no member.
 func Open(dir string, secret []byte, opts Options) (*Archive, error) {
+	return openArchive(dir, secret, opts, nil)
+}
+
+// OpenStream verifies and opens the sealed archive in dir like Open, streaming each verified
+// calendar to onCalendar and releasing its ICS buffer immediately afterward. When onCalendar is
+// non-nil, the returned Archive carries calendar metadata, item counts, and Problems with ICS nil.
+func OpenStream(dir string, secret []byte, opts Options, onCalendar CalendarHandler) (*Archive, error) {
+	return openArchive(dir, secret, opts, onCalendar)
+}
+
+func openArchive(dir string, secret []byte, opts Options, onCalendar CalendarHandler) (*Archive, error) {
 	if opts.ExportKey == nil {
 		return nil, errors.New("openexport: an authorized export public key is required")
 	}
@@ -537,8 +592,33 @@ func Open(dir string, secret []byte, opts Options) (*Archive, error) {
 		if err != nil {
 			return nil, err
 		}
-		active[i] = activeMember{member: mm.member, keys: mm.keys, groups: groups}
+		active[i] = activeMember{
+			userID:        mm.member.UserID,
+			calendarWraps: mm.member.CalendarWraps,
+			viaGroupWraps: mm.member.ViaGroupWraps,
+			keys:          mm.keys,
+			groups:        groups,
+		}
 		results[i] = Result{UserID: mm.member.UserID}
+	}
+	matched = nil
+
+	// Verify non-sealed committed files (e.g. legacy plaintext calendars in a mixed org) before
+	// streaming any opened calendars out to onCalendar.
+	sealedCalPaths := make(map[string]bool, len(commit.Calendars)*2)
+	for _, cc := range commit.Calendars {
+		sealedCalPaths[cc.File] = true
+		for _, pf := range cc.ObjectFiles {
+			sealedCalPaths[pf] = true
+		}
+	}
+	for _, f := range commit.Files {
+		if verifiedFiles[f.Path] || sealedCalPaths[f.Path] {
+			continue
+		}
+		if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, f.Path); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, c := range man.Calendars {
@@ -546,7 +626,7 @@ func Open(dir string, secret []byte, opts Options) (*Archive, error) {
 			continue
 		}
 		cc := commitCalByID[c.ID]
-		if err := a.openCalendarForMembers(root, committedFiles, verifiedFiles, b, commit.ExportedAt, active, results, cc); err != nil {
+		if err := a.openCalendarForMembers(root, committedFiles, verifiedFiles, b, commit.ExportedAt, active, results, cc, onCalendar); err != nil {
 			return nil, err
 		}
 	}
@@ -982,14 +1062,16 @@ func (a *archive) verifyCalendarOnly(root *os.Root, committedFiles map[string]se
 }
 
 type activeMember struct {
-	member sealedexport.Member
-	keys   map[uint64]*ck.KeyPair
-	groups map[string]map[uint64]*ck.KeyPair
+	userID        string
+	calendarWraps []sealedexport.Wrap
+	viaGroupWraps []sealedexport.Wrap
+	keys          map[uint64]*ck.KeyPair
+	groups        map[string]map[uint64]*ck.KeyPair
 }
 
 // openCalendarForMembers reads and verifies cal and its chunks exactly once, opening it for every
 // matched member that holds a key version for cal.
-func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[string]sealedexport.CommittedFile, verifiedFiles map[string]bool, b *budget, exportedAt time.Time, active []activeMember, results []Result, cc sealedexport.CommittedCalendar) error {
+func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[string]sealedexport.CommittedFile, verifiedFiles map[string]bool, b *budget, exportedAt time.Time, active []activeMember, results []Result, cc sealedexport.CommittedCalendar, onCalendar CalendarHandler) error {
 	cal, kc, err := a.loadAndVerifyCalendar(root, committedFiles, verifiedFiles, b, exportedAt, cc)
 	if err != nil {
 		return err
@@ -1016,9 +1098,8 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	}
 	var openers []*memberCalState
 	for i := range active {
-		m := &active[i].member
 		keys := map[uint64]*ck.CalendarKey{}
-		for _, w := range m.CalendarWraps {
+		for _, w := range active[i].calendarWraps {
 			if w.ScopeID != cal.ID {
 				continue
 			}
@@ -1030,7 +1111,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				keys[w.Version] = k
 			}
 		}
-		for _, w := range m.ViaGroupWraps {
+		for _, w := range active[i].viaGroupWraps {
 			if w.ScopeID != cal.ID {
 				continue
 			}
@@ -1053,12 +1134,22 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				st.out.Problems = append(st.out.Problems, "name and description: the key version that seals them is not held")
 			} else if st.out.Name, st.out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
 				st.out.Problems = append(st.out.Problems, "name and description: do not open")
-			} else if err := b.addDecoded(st.idx, int64(len(st.out.Name)+len(st.out.Description))); err != nil {
-				return err
+			} else {
+				metaBytes := int64(len(st.out.Name) + len(st.out.Description))
+				if err := b.addDecoded(st.idx, metaBytes); err != nil {
+					return err
+				}
+				if err := b.addMemory(metaBytes); err != nil {
+					return err
+				}
 			}
 		} else if cal.Name != "" || cal.Description != "" {
 			st.out.Name, st.out.Description = cal.Name, cal.Description
-			if err := b.addDecoded(st.idx, int64(len(st.out.Name)+len(st.out.Description))); err != nil {
+			metaBytes := int64(len(st.out.Name) + len(st.out.Description))
+			if err := b.addDecoded(st.idx, metaBytes); err != nil {
+				return err
+			}
+			if err := b.addMemory(metaBytes); err != nil {
 				return err
 			}
 		}
@@ -1106,10 +1197,14 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				st.objProblems = append(st.objProblems, fmt.Sprintf("%s: %v", o.Name, err))
 				continue
 			}
-			if err := b.addDecoded(st.idx, int64(len(body))); err != nil {
+			bodyLen := int64(len(body))
+			if err := b.addDecoded(st.idx, bodyLen); err != nil {
 				return err
 			}
-			st.bodiesBytes += int64(len(body))
+			if err := b.addMemory(bodyLen); err != nil {
+				return err
+			}
+			st.bodiesBytes += bodyLen
 			st.bodies = append(st.bodies, &store.CalendarObject{Name: o.Name, Data: body})
 		}
 		return nil
@@ -1145,18 +1240,33 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		sort.Strings(st.objProblems)
 		st.out.Problems = append(st.out.Problems, st.objProblems...)
 		ics, items, unmerged, err := calexport.MergeICS(st.bodies)
+		st.bodies = nil
 		if err != nil {
 			st.out.Problems = append(st.out.Problems, "merge: "+err.Error())
 		}
-		if extra := int64(len(ics)) - st.bodiesBytes; extra > 0 {
+		icsLen := int64(len(ics))
+		if extra := icsLen - st.bodiesBytes; extra > 0 {
 			if err := b.addDecoded(st.idx, extra); err != nil {
 				return err
 			}
+			if err := b.addMemory(extra); err != nil {
+				return err
+			}
+		} else if saved := st.bodiesBytes - icsLen; saved > 0 {
+			b.releaseMemory(saved)
 		}
+		st.bodiesBytes = 0
 		for _, u := range unmerged {
 			st.out.Problems = append(st.out.Problems, u.Name+": could not be merged into the calendar file")
 		}
 		st.out.ICS, st.out.Items = ics, items
+		if onCalendar != nil {
+			if err := onCalendar(active[st.idx].userID, st.out); err != nil {
+				return err
+			}
+			st.out.ICS = nil
+			b.releaseMemory(icsLen)
+		}
 		results[st.idx].Calendars = append(results[st.idx].Calendars, st.out)
 	}
 	return nil

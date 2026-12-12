@@ -102,6 +102,7 @@ func LoadSigningKey(file string) (*hybridsig.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sealedexport: load signing key: %w", err)
 	}
+	defer clear(raw)
 	k, err := hybridsig.FromSeeds(raw[:hybridsig.SeedBytes], raw[hybridsig.SeedBytes:])
 	if err != nil {
 		return nil, fmt.Errorf("sealedexport: parse signing key: %w", err)
@@ -115,9 +116,12 @@ func StoreSigningKey(file string, key *hybridsig.PrivateKey) error {
 		return errors.New("sealedexport: nil signing key")
 	}
 	m, e := key.Seeds()
+	defer clear(m)
+	defer clear(e)
 	raw := make([]byte, 0, SigningKeyBytes)
 	raw = append(raw, m...)
 	raw = append(raw, e...)
+	defer clear(raw)
 	if err := keyfile.Store(file, raw, keyfile.Hex); err != nil {
 		return fmt.Errorf("sealedexport: store signing key: %w", err)
 	}

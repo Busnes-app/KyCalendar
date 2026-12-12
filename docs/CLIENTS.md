@@ -77,19 +77,24 @@ agent write access only if you trust everyone who can message it.
 `kycalendar export-org -org <id> -out <dir> -signing-key <keyfile>` (or `KY_EXPORT_SIGNING_KEY_FILE`)
 writes a sealed calendar as ciphertext, not as a readable file, and signs a snapshot commitment
 (`commitment.json`) covering the org ID, export timestamp, every archive file's digest, exact
-calendar IDs, and current chain heads. Each member verifies the archive against the authorized
-export public key and opens their own calendars offline, with the recovery code read from standard
-input so it never reaches a command line:
+calendar IDs, and current chain heads. See [Sealed export signing key](RUNNING.md#sealed-export-signing-key)
+for generating, provisioning, and rotating the export signing keypair. Each member verifies the
+archive against the authorized export public key and opens their own calendars offline, with the
+recovery code read from standard input so it never reaches a command line:
 
 ```
-kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey file> -recovery-code -
+kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey-file> -recovery-code -
 ```
 
 Pass `-org <id>` and `-not-before <RFC3339>` to enforce an expected org ID and minimum export time.
 By default, `export-org` checks that the archive stays within `kycalendar-open-export`'s conservative
-default limits (64 MiB per file, 512 MiB total, 1,000 members, 2,000 calendars, 256 MiB decoded
-output); pass `-allow-large` to `export-org` and the reported `-max-*` limit flags to
-`kycalendar-open-export` when exporting a larger organization. The tool prints the verified org ID
-and export timestamp and records them in `report.json`; objects that do not open are listed in
-`report.json`, never left out silently. This is the only way to read a sealed export; the hosted
-web client that will normally hold the keys is in progress.
+default limits (64 MiB per file, 512 MiB total archive bytes, 10,000 files, 1,000 members, 2,000
+calendars, 256 chunks per calendar, 4,096 total chunks, 100,000 objects per calendar, 250,000 total
+objects, and 256 MiB archive-wide decoded output, per-member decoded output, and live decoded
+memory); `kycalendar-open-export` streams verified calendars to disk so live memory stays bounded to
+the active calendar. Pass `-allow-large` to `export-org` and the reported `-max-*` limit flags
+(including optional `-max-member-decoded-bytes` and `-max-memory-bytes`) to `kycalendar-open-export`
+when exporting a larger organization. The tool prints the verified org ID and export timestamp and
+records them in `report.json`; objects that do not open are listed in `report.json`, never left out
+silently. This is the only way to read a sealed export; the hosted web client that will normally
+hold the keys is in progress.

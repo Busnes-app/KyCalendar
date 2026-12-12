@@ -2,14 +2,23 @@
 
 ## Unreleased
 
-- End-to-end encryption P8 (export): `export-org` no longer refuses a calendar holding sealed
-  content. It writes the ciphertext as stored (skeletons, sealed parts, wraps, signed chains and
-  worker keys) under `sealed/`, writes no `.ics` for it, and the manifest says the calendar is
-  sealed. A member opens their own calendars offline with `kycalendar-open-export -in <dir> -out
-  <dir> -recovery-code -` (the code is read from standard input). It is a separate command because
-  the server never links code that opens a key slot. It verifies every signed record against the
-  archive's own chains, and lists any object that does not open instead of leaving it out. The
-  hosted gate is unchanged: hosted Calendar still waits for the web client.
+- End-to-end encryption P8 (export): `kycalendar export-org -org <id> -out <dir> -signing-key <keyfile>`
+  (or `KY_EXPORT_SIGNING_KEY_FILE`) no longer refuses a calendar holding sealed content. It writes
+  the ciphertext as stored (skeletons, sealed parts, wraps, signed chains and worker keys) under
+  `sealed/`, writes no `.ics` for it, records in `manifest.json` that the calendar is sealed, and
+  signs a snapshot commitment (`commitment.json`) with a hybrid ML-DSA-65 + Ed25519 export signing
+  key. Operators generate and inspect export signing keypairs on their own machine with
+  `kycalendar export-signing-key generate -out <keyfile> -pub-out <pubkey-file>` (mode `0600`,
+  never logged) and `kycalendar export-signing-key public -in <keyfile> [-out <pubkey-file>]`. A
+  member verifies the archive against the authorized export public key and opens their own
+  calendars offline with `kycalendar-open-export -in <dir> -out <dir> -export-key <pubkey-file>
+  -recovery-code -` (the code is read from standard input; optional `-org <id>`, `-not-before
+  <RFC3339>`, and explicit `-max-*` overrides when opening a `-allow-large` export). It is a
+  separate command because the server never links code that opens a key slot. It verifies every
+  signed record and file digest against the archive's commitment and chains, streams opened
+  calendars under archive-wide decoded-output/memory and per-member budgets, and lists any object
+  that does not open instead of leaving it out. The hosted gate is unchanged: hosted Calendar still
+  waits for the web client.
 
 - End-to-end encryption P6c (hosted meetings): a sealed event can turn its KyMessages room on
   with the sealed write. The room is titled "Meeting", never the event's title, and its link comes

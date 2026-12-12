@@ -44,7 +44,9 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	maxTotalChunks := fs.Int("max-total-chunks", 0, "override total object chunk limit (0 = default)")
 	maxObjsPerCal := fs.Int("max-objects-per-calendar", 0, "override object limit per calendar (0 = default)")
 	maxTotalObjs := fs.Int("max-total-objects", 0, "override total object limit (0 = default)")
-	maxDecodedBytes := fs.Int64("max-decoded-bytes", 0, "override cumulative decoded output byte limit (0 = default)")
+	maxDecodedBytes := fs.Int64("max-decoded-bytes", 0, "override archive-wide cumulative decoded output byte limit (0 = default)")
+	maxMemberDecodedBytes := fs.Int64("max-member-decoded-bytes", 0, "override per-member decoded output byte limit (0 = default)")
+	maxMemoryBytes := fs.Int64("max-memory-bytes", 0, "override archive-wide live decoded memory byte limit (0 = default)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -52,7 +54,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		return fmt.Errorf(`usage: kycalendar-open-export -in <dir> -out <dir> -export-key <pubkey-file> -recovery-code - [-org <id>] [-not-before <RFC3339>]   (the recovery code is read from standard input)`)
 	}
 	if *maxFileBytes < 0 || *maxTotalBytes < 0 || *maxFiles < 0 || *maxMembers < 0 || *maxCalendars < 0 ||
-		*maxChunksPerCal < 0 || *maxTotalChunks < 0 || *maxObjsPerCal < 0 || *maxTotalObjs < 0 || *maxDecodedBytes < 0 {
+		*maxChunksPerCal < 0 || *maxTotalChunks < 0 || *maxObjsPerCal < 0 || *maxTotalObjs < 0 ||
+		*maxDecodedBytes < 0 || *maxMemberDecodedBytes < 0 || *maxMemoryBytes < 0 {
 		return fmt.Errorf("resource limits must be non-negative")
 	}
 	pub, err := sealedexport.LoadPublicKey(*exportKeyPath)
@@ -74,28 +77,26 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	arch, err := openexport.Open(*in, secret, openexport.Options{
+	opts := openexport.Options{
 		ExportKey:     pub,
 		ExpectedOrgID: *expectedOrg,
 		NotBefore:     notBefore,
 		Limits: openexport.Limits{
-			MaxFileBytes:          *maxFileBytes,
-			MaxTotalBytes:         *maxTotalBytes,
-			MaxArchiveFiles:       *maxFiles,
-			MaxMembers:            *maxMembers,
-			MaxCalendars:          *maxCalendars,
-			MaxChunksPerCalendar:  *maxChunksPerCal,
-			MaxTotalChunks:        *maxTotalChunks,
-			MaxObjectsPerCalendar: *maxObjsPerCal,
-			MaxTotalObjects:       *maxTotalObjs,
-			MaxDecodedOutputBytes: *maxDecodedBytes,
+			MaxFileBytes:                *maxFileBytes,
+			MaxTotalBytes:               *maxTotalBytes,
+			MaxArchiveFiles:             *maxFiles,
+			MaxMembers:                  *maxMembers,
+			MaxCalendars:                *maxCalendars,
+			MaxChunksPerCalendar:        *maxChunksPerCal,
+			MaxTotalChunks:              *maxTotalChunks,
+			MaxObjectsPerCalendar:       *maxObjsPerCal,
+			MaxTotalObjects:             *maxTotalObjs,
+			MaxDecodedOutputBytes:       *maxDecodedBytes,
+			MaxMemberDecodedOutputBytes: *maxMemberDecodedBytes,
+			MaxMemoryBytes:              *maxMemoryBytes,
 		},
-	})
-	if err != nil {
-		return err
 	}
-	fmt.Fprintf(stdout, "Archive verified: org %s, exported at %s (key %s)\n", arch.OrgID, arch.ExportedAt.UTC().Format(time.RFC3339), arch.SignerKeyID)
-	return write(*out, arch, stdout, stderr)
+	return streamOpenAndWrite(*in, *out, secret, opts, stdout, stderr)
 }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
@@ -132,6 +133,162 @@ var (
 	afterUserDirMkdir func(folder string)
 	afterUserRootOpen func(folder string)
 )
+
+// streamOpenAndWrite streams each verified calendar directly to disk through pinned os.Root
+// handles so large multi-calendar archives do not retain every calendar's ICS bytes in memory at
+// once. If opening or writing fails partway through, every directory created inside the pinned
+// output root is removed before returning.
+func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, stdout, stderr io.Writer) error {
+	cleanOut := filepath.Clean(out)
+	baseName := filepath.Base(cleanOut)
+	if out == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return fmt.Errorf("invalid output directory %q", out)
+	}
+	parentRoot, err := os.OpenRoot(filepath.Dir(cleanOut))
+	if err != nil {
+		return fmt.Errorf("open output parent directory: %w", err)
+	}
+	defer parentRoot.Close()
+	if _, err := parentRoot.Lstat(baseName); err == nil {
+		return fmt.Errorf("the output directory must be new: %s already exists", out)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("check output directory: %w", err)
+	}
+
+	type memberStream struct {
+		folderName string
+		files      names
+		calendars  []reportCalendar
+	}
+	var outRoot *os.Root
+	folders := names{}
+	byUser := map[string]*memberStream{}
+	var createdFolders []string
+	done := false
+	defer func() {
+		if !done && outRoot != nil {
+			for _, f := range createdFolders {
+				_ = outRoot.RemoveAll(f)
+			}
+			_ = outRoot.Close()
+			_ = parentRoot.Remove(baseName)
+		} else if outRoot != nil {
+			_ = outRoot.Close()
+		}
+	}()
+
+	ensureOutRoot := func() error {
+		if outRoot != nil {
+			return nil
+		}
+		if err := parentRoot.Mkdir(baseName, 0o700); err != nil {
+			return fmt.Errorf("the output directory must be new: %w", err)
+		}
+		r, err := parentRoot.OpenRoot(baseName)
+		if err != nil {
+			_ = parentRoot.Remove(baseName)
+			return fmt.Errorf("open output directory without following symlinks: %w", err)
+		}
+		outRoot = r
+		if afterOutRootOpen != nil {
+			afterOutRootOpen()
+		}
+		return nil
+	}
+
+	ensureMember := func(userID string) (*memberStream, error) {
+		if ms, ok := byUser[userID]; ok {
+			return ms, nil
+		}
+		if err := ensureOutRoot(); err != nil {
+			return nil, err
+		}
+		folderName := folders.unique(safeName(userID, "user"), "")
+		if err := outRoot.Mkdir(folderName, 0o700); err != nil {
+			return nil, err
+		}
+		createdFolders = append(createdFolders, folderName)
+		if afterUserDirMkdir != nil {
+			afterUserDirMkdir(folderName)
+		}
+		ms := &memberStream{folderName: folderName, files: names{"report.json": true}}
+		byUser[userID] = ms
+		return ms, nil
+	}
+
+	arch, err := openexport.OpenStream(in, secret, opts, func(userID string, c openexport.Calendar) error {
+		ms, err := ensureMember(userID)
+		if err != nil {
+			return err
+		}
+		userRoot, err := outRoot.OpenRoot(ms.folderName)
+		if err != nil {
+			return fmt.Errorf("open member output directory %s without following symlinks: %w", ms.folderName, err)
+		}
+		if afterUserRootOpen != nil {
+			afterUserRootOpen(ms.folderName)
+		}
+		file := ms.files.unique(safeName(c.ID, "calendar"), ".ics")
+		werr := writeNewInRoot(userRoot, file, c.ICS)
+		cerr := userRoot.Close()
+		if werr != nil {
+			return werr
+		}
+		if cerr != nil {
+			return cerr
+		}
+		ms.calendars = append(ms.calendars, reportCalendar{
+			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: c.Problems,
+		})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if err := ensureOutRoot(); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Archive verified: org %s, exported at %s (key %s)\n", arch.OrgID, arch.ExportedAt.UTC().Format(time.RFC3339), arch.SignerKeyID)
+	for _, r := range arch.Members {
+		ms, err := ensureMember(r.UserID)
+		if err != nil {
+			return err
+		}
+		for _, rc := range ms.calendars {
+			if len(rc.Problems) > 0 {
+				fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", rc.ID, len(rc.Problems))
+			}
+		}
+		rep := report{
+			OrgID:       arch.OrgID,
+			ExportedAt:  arch.ExportedAt,
+			SignerKeyID: arch.SignerKeyID,
+			UserID:      r.UserID,
+			Calendars:   ms.calendars,
+			Unopened:    r.Unopened,
+		}
+		b, err := json.MarshalIndent(&rep, "", "  ")
+		if err != nil {
+			return err
+		}
+		userRoot, err := outRoot.OpenRoot(ms.folderName)
+		if err != nil {
+			return fmt.Errorf("open member output directory %s without following symlinks: %w", ms.folderName, err)
+		}
+		werr := writeNewInRoot(userRoot, "report.json", append(b, '\n'))
+		cerr := userRoot.Close()
+		if werr != nil {
+			return werr
+		}
+		if cerr != nil {
+			return cerr
+		}
+		fmt.Fprintf(stdout, "%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
+	}
+	done = true
+	return nil
+}
 
 // write puts each opened calendar in <out>/<user>/<calendar>.ics, 0600 in 0700 folders, beside a
 // report.json that lists org, export time, and what did not open: an export is never silently
