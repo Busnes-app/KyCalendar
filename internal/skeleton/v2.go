@@ -419,8 +419,17 @@ func stripV2(c *ical.Component, parent string) *ical.Component {
 	return out
 }
 
-func decode(raw []byte) (*ical.Calendar, error) {
-	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+func decode(raw []byte) (cal *ical.Calendar, err error) {
+	if calendar.LongParams(raw) {
+		return nil, errors.New("skeleton: iCalendar parameter value too long")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			cal = nil
+			err = fmt.Errorf("skeleton: malformed iCalendar: %v", r)
+		}
+	}()
+	cal, err = ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil, fmt.Errorf("skeleton: %w", err)
 	}

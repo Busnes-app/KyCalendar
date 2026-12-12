@@ -11,6 +11,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -42,7 +43,7 @@ func MergeICS(objs []*store.CalendarObject) (body []byte, items int, unmerged []
 	out.Props.SetText(ical.PropProductID, "-//Busnes-app//KyCalendar export//EN")
 	zones := map[string][]byte{} // TZID -> the encoded VTIMEZONE written under it
 	for _, o := range objs {
-		cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
+		cal, err := decodeICalSafe(o.Data)
 		if err == nil {
 			err = ical.NewEncoder(io.Discard).Encode(cal) // what is merged must write back
 		}
@@ -144,7 +145,7 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 			return 0, nil, err
 		}
 
-		cal, decErr := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
+		cal, decErr := decodeICalSafe(o.Data)
 		if decErr == nil {
 			decErr = ical.NewEncoder(io.Discard).Encode(cal)
 		}
@@ -335,6 +336,21 @@ func (s *stripCalendarWrapperWriter) Finish() error {
 	}
 	s.tail = nil
 	return nil
+}
+
+// decodeICalSafe refuses pathologically long parameters (quadratic in go-ical) and contains
+// go-ical decoder panics as ordinary errors.
+func decodeICalSafe(data []byte) (cal *ical.Calendar, err error) {
+	if calendar.LongParams(data) {
+		return nil, errors.New("calexport: iCalendar parameter value too long")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			cal = nil
+			err = fmt.Errorf("calexport: malformed iCalendar: %v", r)
+		}
+	}()
+	return ical.NewDecoder(bytes.NewReader(data)).Decode()
 }
 
 // countContentLines counts unfolded iCalendar content lines, ignoring RFC 5545 folded

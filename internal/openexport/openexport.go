@@ -12,6 +12,7 @@ package openexport
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,12 +24,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
@@ -358,19 +361,571 @@ func decodeSingleJSON(br *budgetReader, v any, strict bool) error {
 	return nil
 }
 
+const (
+	defaultMaxCommitmentMemoryBytes int64 = 32 << 20
+	minCommitmentMemoryBytes        int64 = 1 << 20
+	maxCommitmentStringBytes              = 4096
+	maxCommitmentSignatureBytes           = 16 << 10
+	maxCommitmentHeadsPerChain            = 64
+)
+
+type commitMemBudget struct {
+	used, limit int64
+}
+
+func (m *commitMemBudget) reserve(n int64) error {
+	if n < 0 || n > m.limit-m.used {
+		return fmt.Errorf("%w: commitment exceeds memory limit of %d bytes", ErrLimitExceeded, m.limit)
+	}
+	m.used += n
+	return nil
+}
+
 func readCommitment(root *os.Root, b *budget) (*sealedexport.Commitment, int64, error) {
-	limit := b.limits.MaxFileBytes
+	memLimit := defaultMaxCommitmentMemoryBytes
+	if b.limits.MaxArchiveFiles > defaultMaxArchiveFiles || b.limits.MaxCalendars > defaultMaxCalendars || b.limits.MaxMembers > defaultMaxMembers {
+		memLimit = b.limits.MaxMemoryBytes
+	} else if b.limits.MaxMemoryBytes < memLimit {
+		memLimit = b.limits.MaxMemoryBytes
+	}
+	if memLimit < minCommitmentMemoryBytes {
+		memLimit = minCommitmentMemoryBytes
+	}
+	if memLimit > b.limits.MaxFileBytes {
+		memLimit = b.limits.MaxFileBytes
+	}
+	limit := min(b.limits.MaxFileBytes, memLimit)
 	f, _, err := openRegular(root, sealedexport.CommitmentFile, limit)
 	if err != nil {
 		return nil, 0, fmt.Errorf("openexport: read %s: %w", sealedexport.CommitmentFile, err)
 	}
 	defer f.Close()
 	br := newBudgetReader(f, sealedexport.CommitmentFile, limit, b)
-	var commit sealedexport.Commitment
-	if err := decodeSingleJSON(br, &commit, true); err != nil {
+	commit, err := decodeCommitmentStream(br, b.limits, &commitMemBudget{limit: memLimit})
+	if err != nil {
 		return nil, 0, fmt.Errorf("openexport: decode %s: %w", sealedexport.CommitmentFile, err)
 	}
-	return &commit, br.fileRead, nil
+	return commit, br.fileRead, nil
+}
+
+// decodeCommitmentStream stream-decodes commitment.json token by token, enforcing every configured
+// collection count limit and commitment memory budget before materializing entries or verifying
+// the signature.
+func decodeCommitmentStream(br *budgetReader, limits Limits, cm *commitMemBudget) (*sealedexport.Commitment, error) {
+	dec := json.NewDecoder(br)
+	dec.UseNumber()
+	if err := expectDelim(dec, '{'); err != nil {
+		return nil, err
+	}
+	commit := &sealedexport.Commitment{}
+	seen := map[string]bool{}
+	for dec.More() {
+		key, err := readObjectKey(dec, seen)
+		if err != nil {
+			return nil, err
+		}
+		switch key {
+		case "format":
+			s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
+			if err != nil {
+				return nil, err
+			}
+			commit.Format = s
+		case "org_id":
+			s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
+			if err != nil {
+				return nil, err
+			}
+			commit.OrgID = s
+		case "exported_at":
+			s, err := readBoundedString(dec, cm, 128)
+			if err != nil {
+				return nil, err
+			}
+			t, err := time.Parse(time.RFC3339Nano, s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid exported_at: %w", err)
+			}
+			commit.ExportedAt = t
+		case "key_id":
+			s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
+			if err != nil {
+				return nil, err
+			}
+			commit.KeyID = s
+		case "files":
+			files, err := decodeCommittedFiles(dec, limits, cm)
+			if err != nil {
+				return nil, err
+			}
+			commit.Files = files
+		case "members":
+			members, err := readBoundedStringSlice(dec, cm, limits.MaxMembers, "members")
+			if err != nil {
+				return nil, err
+			}
+			commit.Members = members
+		case "calendars":
+			cals, err := decodeCommittedCalendars(dec, limits, cm)
+			if err != nil {
+				return nil, err
+			}
+			commit.Calendars = cals
+		case "chains":
+			chains, err := decodeCommittedOrgChains(dec, limits, cm)
+			if err != nil {
+				return nil, err
+			}
+			commit.Chains = chains
+		case "signature":
+			sig, err := readBoundedBase64(dec, cm, maxCommitmentSignatureBytes)
+			if err != nil {
+				return nil, err
+			}
+			commit.Signature = sig
+		default:
+			return nil, fmt.Errorf("unexpected JSON key %q", key)
+		}
+	}
+	if err := expectDelim(dec, '}'); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, fmt.Errorf("unexpected trailing JSON data in %s", br.file)
+		}
+		return nil, err
+	}
+	if _, err := io.Copy(io.Discard, br); err != nil {
+		return nil, err
+	}
+	return commit, nil
+}
+
+func expectDelim(dec *json.Decoder, want json.Delim) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != want {
+		return fmt.Errorf("expected %q, got %v", want, tok)
+	}
+	return nil
+}
+
+func readObjectKey(dec *json.Decoder, seen map[string]bool) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	key, ok := tok.(string)
+	if !ok {
+		return "", fmt.Errorf("expected string key, got %T", tok)
+	}
+	if len(key) > maxCommitmentStringBytes {
+		return "", fmt.Errorf("%w: commitment key exceeds %d bytes", ErrLimitExceeded, maxCommitmentStringBytes)
+	}
+	if seen[key] {
+		return "", fmt.Errorf("duplicate JSON key %q", key)
+	}
+	seen[key] = true
+	return key, nil
+}
+
+func readBoundedString(dec *json.Decoder, cm *commitMemBudget, maxLen int) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	if tok == nil {
+		return "", nil
+	}
+	s, ok := tok.(string)
+	if !ok {
+		return "", fmt.Errorf("expected JSON string, got %T", tok)
+	}
+	if len(s) > maxLen {
+		return "", fmt.Errorf("%w: commitment string exceeds %d bytes", ErrLimitExceeded, maxLen)
+	}
+	if err := cm.reserve(int64(len(s)) + 16); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+func readBoundedBase64(dec *json.Decoder, cm *commitMemBudget, maxDecoded int) ([]byte, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	s, ok := tok.(string)
+	if !ok {
+		return nil, fmt.Errorf("expected base64 string, got %T", tok)
+	}
+	if len(s) > base64.StdEncoding.EncodedLen(maxDecoded) {
+		return nil, fmt.Errorf("%w: commitment signature exceeds %d bytes", ErrLimitExceeded, maxDecoded)
+	}
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxDecoded {
+		return nil, fmt.Errorf("%w: commitment signature exceeds %d bytes", ErrLimitExceeded, maxDecoded)
+	}
+	if err := cm.reserve(int64(len(b)) + 24); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func readBoundedInt64(dec *json.Decoder) (int64, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return 0, err
+	}
+	num, ok := tok.(json.Number)
+	if !ok {
+		return 0, fmt.Errorf("expected integer, got %T", tok)
+	}
+	return strconv.ParseInt(string(num), 10, 64)
+}
+
+func readBoundedStringSlice(dec *json.Decoder, cm *commitMemBudget, maxEntries int, label string) ([]string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, fmt.Errorf("expected JSON array for %s", label)
+	}
+	var out []string
+	for dec.More() {
+		if len(out) >= maxEntries {
+			return nil, fmt.Errorf("%w: commitment %s exceeds limit of %d", ErrLimitExceeded, label, maxEntries)
+		}
+		s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	if err := expectDelim(dec, ']'); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeCommittedFiles(dec *json.Decoder, limits Limits, cm *commitMemBudget) ([]sealedexport.CommittedFile, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, errors.New("expected JSON array for files")
+	}
+	maxFiles := max(0, limits.MaxArchiveFiles-1)
+	var out []sealedexport.CommittedFile
+	for dec.More() {
+		if len(out) >= maxFiles {
+			return nil, fmt.Errorf("%w: commitment archive has more than %d files (limit %d)", ErrLimitExceeded, limits.MaxArchiveFiles, limits.MaxArchiveFiles)
+		}
+		if err := cm.reserve(96); err != nil {
+			return nil, err
+		}
+		if err := expectDelim(dec, '{'); err != nil {
+			return nil, err
+		}
+		var cf sealedexport.CommittedFile
+		seen := map[string]bool{}
+		for dec.More() {
+			k, err := readObjectKey(dec, seen)
+			if err != nil {
+				return nil, err
+			}
+			switch k {
+			case "path":
+				s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
+				if err != nil {
+					return nil, err
+				}
+				cf.Path = s
+			case "size":
+				sz, err := readBoundedInt64(dec)
+				if err != nil {
+					return nil, err
+				}
+				cf.Size = sz
+			case "sha256":
+				s, err := readBoundedString(dec, cm, 128)
+				if err != nil {
+					return nil, err
+				}
+				cf.SHA256 = s
+			default:
+				return nil, fmt.Errorf("unexpected JSON key %q in files entry", k)
+			}
+		}
+		if err := expectDelim(dec, '}'); err != nil {
+			return nil, err
+		}
+		out = append(out, cf)
+	}
+	if err := expectDelim(dec, ']'); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeCommittedCalendars(dec *json.Decoder, limits Limits, cm *commitMemBudget) ([]sealedexport.CommittedCalendar, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, errors.New("expected JSON array for calendars")
+	}
+	var out []sealedexport.CommittedCalendar
+	totalChunks := 0
+	for dec.More() {
+		if len(out) >= limits.MaxCalendars {
+			return nil, fmt.Errorf("%w: commitment calendars exceeds limit of %d", ErrLimitExceeded, limits.MaxCalendars)
+		}
+		if err := cm.reserve(128); err != nil {
+			return nil, err
+		}
+		if err := expectDelim(dec, '{'); err != nil {
+			return nil, err
+		}
+		var cc sealedexport.CommittedCalendar
+		seen := map[string]bool{}
+		for dec.More() {
+			k, err := readObjectKey(dec, seen)
+			if err != nil {
+				return nil, err
+			}
+			switch k {
+			case "id":
+				s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
+				if err != nil {
+					return nil, err
+				}
+				cc.ID = s
+			case "file":
+				s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
+				if err != nil {
+					return nil, err
+				}
+				cc.File = s
+			case "object_files":
+				remaining := limits.MaxTotalChunks - totalChunks
+				capHere := min(limits.MaxChunksPerCalendar, remaining)
+				files, err := readBoundedStringSlice(dec, cm, max(0, capHere), "object_files")
+				if err != nil {
+					return nil, err
+				}
+				totalChunks += len(files)
+				cc.ObjectFiles = files
+			case "grant_heads":
+				heads, err := readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "grant_heads")
+				if err != nil {
+					return nil, err
+				}
+				cc.GrantHeads = heads
+			case "key_heads":
+				heads, err := readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "key_heads")
+				if err != nil {
+					return nil, err
+				}
+				cc.KeyHeads = heads
+			default:
+				return nil, fmt.Errorf("unexpected JSON key %q in calendars entry", k)
+			}
+		}
+		if err := expectDelim(dec, '}'); err != nil {
+			return nil, err
+		}
+		out = append(out, cc)
+	}
+	if err := expectDelim(dec, ']'); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeCommittedOrgChains(dec *json.Decoder, limits Limits, cm *commitMemBudget) (sealedexport.CommittedOrgChains, error) {
+	var out sealedexport.CommittedOrgChains
+	tok, err := dec.Token()
+	if err != nil {
+		return out, err
+	}
+	if tok == nil {
+		return out, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return out, errors.New("expected JSON object for chains")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		k, err := readObjectKey(dec, seen)
+		if err != nil {
+			return out, err
+		}
+		switch k {
+		case "org_root_heads":
+			heads, err := readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "org_root_heads")
+			if err != nil {
+				return out, err
+			}
+			out.OrgRootHeads = heads
+		case "accounts":
+			accts, err := decodeCommittedAccounts(dec, limits, cm)
+			if err != nil {
+				return out, err
+			}
+			out.Accounts = accts
+		case "groups":
+			groups, err := decodeCommittedGroups(dec, limits, cm)
+			if err != nil {
+				return out, err
+			}
+			out.Groups = groups
+		default:
+			return out, fmt.Errorf("unexpected JSON key %q in chains", k)
+		}
+	}
+	if err := expectDelim(dec, '}'); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func decodeCommittedAccounts(dec *json.Decoder, limits Limits, cm *commitMemBudget) (map[string]sealedexport.CommittedAccountChains, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, errors.New("expected JSON object for chains.accounts")
+	}
+	out := map[string]sealedexport.CommittedAccountChains{}
+	seen := map[string]bool{}
+	for dec.More() {
+		if len(out) >= limits.MaxMembers {
+			return nil, fmt.Errorf("%w: commitment accounts exceeds limit of %d", ErrLimitExceeded, limits.MaxMembers)
+		}
+		id, err := readObjectKey(dec, seen)
+		if err != nil {
+			return nil, err
+		}
+		if err := cm.reserve(int64(len(id)) + 128); err != nil {
+			return nil, err
+		}
+		if err := expectDelim(dec, '{'); err != nil {
+			return nil, err
+		}
+		var ac sealedexport.CommittedAccountChains
+		fseen := map[string]bool{}
+		for dec.More() {
+			fk, err := readObjectKey(dec, fseen)
+			if err != nil {
+				return nil, err
+			}
+			switch fk {
+			case "bundle_heads":
+				ac.BundleHeads, err = readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "bundle_heads")
+			case "device_heads":
+				ac.DeviceHeads, err = readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "device_heads")
+			case "slot_heads":
+				ac.SlotHeads, err = readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "slot_heads")
+			default:
+				return nil, fmt.Errorf("unexpected JSON key %q in chains.accounts[%q]", fk, id)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := expectDelim(dec, '}'); err != nil {
+			return nil, err
+		}
+		out[id] = ac
+	}
+	if err := expectDelim(dec, '}'); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeCommittedGroups(dec *json.Decoder, limits Limits, cm *commitMemBudget) (map[string]sealedexport.CommittedGroupChains, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, errors.New("expected JSON object for chains.groups")
+	}
+	maxGroups := max(limits.MaxCalendars, limits.MaxMembers)
+	out := map[string]sealedexport.CommittedGroupChains{}
+	seen := map[string]bool{}
+	for dec.More() {
+		if len(out) >= maxGroups {
+			return nil, fmt.Errorf("%w: commitment groups exceeds limit of %d", ErrLimitExceeded, maxGroups)
+		}
+		id, err := readObjectKey(dec, seen)
+		if err != nil {
+			return nil, err
+		}
+		if err := cm.reserve(int64(len(id)) + 96); err != nil {
+			return nil, err
+		}
+		if err := expectDelim(dec, '{'); err != nil {
+			return nil, err
+		}
+		var gc sealedexport.CommittedGroupChains
+		fseen := map[string]bool{}
+		for dec.More() {
+			fk, err := readObjectKey(dec, fseen)
+			if err != nil {
+				return nil, err
+			}
+			switch fk {
+			case "roster_heads":
+				gc.RosterHeads, err = readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "roster_heads")
+			case "key_heads":
+				gc.KeyHeads, err = readBoundedStringSlice(dec, cm, maxCommitmentHeadsPerChain, "key_heads")
+			default:
+				return nil, fmt.Errorf("unexpected JSON key %q in chains.groups[%q]", fk, id)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := expectDelim(dec, '}'); err != nil {
+			return nil, err
+		}
+		out[id] = gc
+	}
+	if err := expectDelim(dec, '}'); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func readCommittedJSON(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string, v any, strict bool) error {
@@ -474,17 +1029,32 @@ func OpenStream(dir string, secret []byte, opts Options, onCalendar CalendarHand
 	return openArchive(dir, secret, opts, onCalendar)
 }
 
+// OpenStreamRoot is OpenStream over an already-pinned archive root handle so callers that have
+// validated filesystem identity on the root never reopen the archive by pathname.
+func OpenStreamRoot(root *os.Root, secret []byte, opts Options, onCalendar CalendarHandler) (*Archive, error) {
+	if root == nil {
+		return nil, errors.New("openexport: nil archive root")
+	}
+	return openArchiveRoot(root, secret, opts, onCalendar)
+}
+
 func openArchive(dir string, secret []byte, opts Options, onCalendar CalendarHandler) (*Archive, error) {
 	if opts.ExportKey == nil {
 		return nil, errors.New("openexport: an authorized export public key is required")
 	}
-	b := &budget{limits: opts.Limits.withDefaults()}
-
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
+	return openArchiveRoot(root, secret, opts, onCalendar)
+}
+
+func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar CalendarHandler) (*Archive, error) {
+	if opts.ExportKey == nil {
+		return nil, errors.New("openexport: an authorized export public key is required")
+	}
+	b := &budget{limits: opts.Limits.withDefaults()}
 
 	commit, commitSize, err := readCommitment(root, b)
 	if err != nil {
@@ -1398,9 +1968,30 @@ func streamObjectChunk(root *os.Root, committed map[string]sealedexport.Committe
 }
 
 var (
-	errNoKey     = errors.New("no key version this member holds opens it")
-	errInboxPart = errors.New("inbox-key part cannot be opened from a calendar archive (invitations live in scheduling_inbox until folded under a calendar key)")
+	errNoKey         = errors.New("no key version this member holds opens it")
+	errInboxPart     = errors.New("inbox-key part cannot be opened from a calendar archive (invitations live in scheduling_inbox until folded under a calendar key)")
+	errSupersededKey = errors.New("sealed under a superseded calendar key version without authenticated pre-rotation ordering evidence")
 )
+
+// isSupersededKeyVersion reports whether ver has been superseded by a newer verified head version
+// on kc. Offline export archives carry no client-authenticated arrival/rotation ordering evidence,
+// so parts sealed under a superseded calendar key version cannot be distinguished from rolled-back
+// ciphertext and must be reported and excluded rather than trusted as current holder content.
+func isSupersededKeyVersion(kc *ck.KeyChain, ver uint64) bool {
+	if kc == nil || len(kc.Heads) == 0 {
+		return true
+	}
+	var maxHeadVer uint64
+	headVers := make(map[uint64]bool, len(kc.Heads))
+	for _, h := range kc.Heads {
+		v := kc.Accepted[h].FieldInt("version")
+		headVers[v] = true
+		if v > maxHeadVer {
+			maxHeadVer = v
+		}
+	}
+	return !headVers[ver] || ver < maxHeadVer
+}
 
 // openObject is the object a reader is shown: its skeleton with the opened parts merged in (EE4).
 func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.CalendarKey, workers map[string][]byte, o *sealedexport.Object) ([]byte, error) {
@@ -1428,6 +2019,9 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 			// calendar key (RefCalendar); calendar_objects carries neither the envelope record
 			// needed for OpenEnvelope's AAD nor wrapped inbox private keys in the server schema.
 			return nil, errInboxPart
+		}
+		if p.Ref == ck.RefCalendar && isSupersededKeyVersion(kc, p.KeyVersion) {
+			return nil, errSupersededKey
 		}
 		key := keys[p.KeyVersion]
 		if key == nil {
@@ -1470,12 +2064,20 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 }
 
 // objectUID returns the single UID carried by all non-VTIMEZONE components of data.
-func objectUID(data []byte) (string, error) {
+func objectUID(data []byte) (uid string, err error) {
+	if calendar.LongParams(data) {
+		return "", errors.New("invalid iCalendar: parameter value too long")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			uid = ""
+			err = fmt.Errorf("invalid iCalendar: %v", r)
+		}
+	}()
 	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
 	if err != nil {
 		return "", fmt.Errorf("invalid iCalendar: %w", err)
 	}
-	uid := ""
 	for _, c := range cal.Children {
 		if c.Name == ical.CompTimezone {
 			continue

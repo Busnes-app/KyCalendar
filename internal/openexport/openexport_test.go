@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -1456,5 +1459,362 @@ func TestOpenStreamRejectsMergePeakOverMemoryLimit(t *testing.T) {
 				t.Fatalf("expected ErrLimitExceeded below final icsLen=%d, got: %v", icsLen-1, err)
 			}
 		})
+	}
+}
+
+// Hostile iCalendar payloads sealed inside encrypted base parts (malformed parameter syntax that
+// panics go-ical and multi-megabyte parameters that trigger quadratic decoding) must be contained
+// as per-object problems without panicking, stalling, or preventing healthy sibling objects from
+// opening.
+func TestOpenExportContainsHostileICal(t *testing.T) {
+	org := "org-hostile-ical"
+	userID := "usr_alice"
+	calID := "cal_hostile"
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeHostileSealedObj := func(name, uid, hostileBaseICal string) sealedexport.Object {
+		// Valid readable skeleton; the hostile iCalendar lives strictly inside the encrypted base
+		// payload where the server cannot inspect it.
+		validSkel := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+		plain, err := skeleton.EncodeBase(skeleton.Base{ICal: []byte(hostileBaseICal)}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := res.PersonalCalendar.Key.SealV2(org, ck.PartV2{Kind: ck.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := ck.EncodePartsV2([]ck.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sealedexport.Object{Name: name, UID: uid, Skeleton: validSkel, Sealed: sealed}
+	}
+
+	head := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260101T090000Z\r\n"
+	tail := "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	big := strings.Repeat("a", 512<<10) // 512 KiB parameter value triggers quadratic stall in unguarded go-ical
+
+	hostileCases := []struct {
+		name string
+		body string
+	}{
+		{"hostile-junk-after-quoted", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nX-A;P=\"v\"x:1\r\nEND:VCALENDAR\r\n"},
+		{"hostile-param-eol", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nX-A;P=\r\nEND:VCALENDAR\r\n"},
+		{"hostile-missing-end", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n"},
+		{"hostile-long-plain", head + "X-A;P=" + big + ":v" + tail},
+		{"hostile-long-folded", head + "X-A;P=" + strings.Repeat("a", 70) + strings.Repeat("\r\n "+strings.Repeat("a", 70), 8000) + ":v" + tail},
+		{"hostile-long-after-colon", head + "X-A;A:=" + big + ":v" + tail},
+		{"hostile-long-quoted", head + `X-A;P="` + strings.Repeat("a:", 256<<10) + `":v` + tail},
+		{"hostile-long-unterminated", head + `X-A;P="` + big + tail},
+	}
+
+	objs := make([]sealedexport.Object, 0, len(hostileCases)+1)
+	objs = append(objs, makeSealedObject(t, org, res.PersonalCalendar.Key, "healthy.ics", "uid-healthy", "Healthy sibling event"))
+	for i, hc := range hostileCases {
+		objs = append(objs, makeHostileSealedObj(hc.name, fmt.Sprintf("uid-hostile-%d", i), hc.body))
+	}
+
+	dir := t.TempDir()
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members":   []string{userID},
+		"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots,
+		CalendarWraps: []sealedexport.Wrap{{
+			ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+		}},
+	})
+	writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{Objects: objs})
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	})
+
+	start := time.Now()
+	arch, err := Open(dir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Open failed on calendar with hostile sibling objects: %v", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("Open stalled on hostile iCalendar parameters: took %v", elapsed)
+	}
+	cal := arch.Members[0].Calendars[0]
+	if cal.Items != 1 || !strings.Contains(string(cal.ICS), "SUMMARY:Healthy sibling event") {
+		t.Fatalf("expected healthy sibling event to open, got items=%d ics=%q", cal.Items, string(cal.ICS))
+	}
+	if len(cal.Problems) != len(hostileCases) {
+		t.Fatalf("expected %d hostile object problems, got %d: %v", len(hostileCases), len(cal.Problems), cal.Problems)
+	}
+	for _, hc := range hostileCases {
+		found := false
+		for _, prob := range cal.Problems {
+			if strings.HasPrefix(prob, hc.name+":") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing problem entry for hostile object %q in %v", hc.name, cal.Problems)
+		}
+	}
+}
+
+// Without trustworthy client-authenticated arrival/rotation ordering evidence, an offline export
+// opener must report and exclude parts sealed under a superseded calendar key version once the
+// calendar's verified key chain has rotated past that version.
+func TestOpenRejectsSupersededCalendarKeyPart(t *testing.T) {
+	org := "org-superseded"
+	userID := "usr_alice"
+	calID := "cal_rotated"
+	now := time.Date(2026, 12, 12, 12, 30, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kcV1 := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	rot, err := ck.PlanCalendarRotate(ck.CalendarChainIn{
+		Dev: dev, CalendarID: calID, Owner: userID, Chain: kcV1, Dir: ckDir,
+	})
+	if err != nil {
+		t.Fatalf("PlanCalendarRotate: %v", err)
+	}
+	calRecs := []ck.Record{res.PersonalCalendar.CreateRecord, rot.Record}
+	kcV2 := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, calRecs)
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+
+	wraps := []sealedexport.Wrap{{
+		ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+	}}
+	for _, w := range rot.Wraps {
+		if w.TargetID == userID {
+			wraps = append(wraps, sealedexport.Wrap{
+				ScopeID: calID, Version: uint64(rot.CalendarKey.Version()), Sealed: w.Ciphertext, Record: w.Record.Encode(),
+			})
+		}
+	}
+
+	dir := t.TempDir()
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members":   []string{userID},
+		"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots, CalendarWraps: wraps,
+	})
+	writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{
+		Objects: []sealedexport.Object{
+			makeSealedObject(t, org, res.PersonalCalendar.Key, "obj-stale-v1", "uid-v1", "Stale pre-rotation secret"),
+			makeSealedObject(t, org, rot.CalendarKey, "obj-current-v2", "uid-v2", "Current post-rotation secret"),
+		},
+	})
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode(), rot.Record.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kcV2.Heads),
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	})
+
+	arch, err := Open(dir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	cal := arch.Members[0].Calendars[0]
+	if cal.Items != 1 {
+		t.Fatalf("expected only current v2 object to merge (items=1), got items=%d problems=%v", cal.Items, cal.Problems)
+	}
+	if strings.Contains(string(cal.ICS), "Stale pre-rotation secret") {
+		t.Fatalf("superseded v1 object leaked into merged ICS: %s", string(cal.ICS))
+	}
+	if !strings.Contains(string(cal.ICS), "SUMMARY:Current post-rotation secret") {
+		t.Fatalf("current v2 object missing from merged ICS: %s", string(cal.ICS))
+	}
+	foundProblem := false
+	for _, p := range cal.Problems {
+		if strings.HasPrefix(p, "obj-stale-v1:") {
+			foundProblem = true
+			break
+		}
+	}
+	if !foundProblem {
+		t.Fatalf("expected superseded v1 object to be reported in Problems, got: %v", cal.Problems)
+	}
+}
+
+// Streaming commitment decoding must reject an unauthenticated commitment.json whose collection
+// counts exceed limits (or whose entries exceed the commitment memory budget) with ErrLimitExceeded
+// without allocating memory proportional to the whole file.
+func TestOpenCommitmentStreamRejectsOversizedEntryCountInMemoryLimitedSubprocess(t *testing.T) {
+	dir := t.TempDir()
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPath := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubPath, sealedexport.EncodePublicKey(signer.Public()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a ~12 MiB (well below 64 MiB MaxFileBytes) unauthenticated commitment.json containing
+	// 4,000,000 empty objects in "files", far above DefaultLimits().MaxArchiveFiles (10,000).
+	commitPath := filepath.Join(dir, sealedexport.CommitmentFile)
+	f, err := os.OpenFile(commitPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"format":"kycalendar-sealed-export/1","org_id":"org-bomb","files":[`); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	chunk := strings.Repeat("{},", 10000)
+	for i := 0; i < 400; i++ {
+		if _, err := f.WriteString(chunk); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.WriteString(`{}]}`); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run inside a memory-limited subprocess (GOMEMLIMIT=48MiB) and verify normal ErrLimitExceeded
+	// with low heap usage rather than OOM or huge slice materialization.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOpenCommitmentStreamMemoryLimitHelper$")
+	cmd.Env = append(os.Environ(),
+		"KY_COMMIT_SUBPROC_DIR="+dir,
+		"KY_COMMIT_SUBPROC_PUB="+pubPath,
+		"GOMEMLIMIT=48MiB",
+		"GOGC=20",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("memory-limited subprocess failed: %v\n%s", err, out)
+	}
+}
+
+func TestOpenCommitmentStreamMemoryLimitHelper(t *testing.T) {
+	dir := os.Getenv("KY_COMMIT_SUBPROC_DIR")
+	pubPath := os.Getenv("KY_COMMIT_SUBPROC_PUB")
+	if dir == "" || pubPath == "" {
+		t.Skip("helper subprocess test")
+	}
+	debug.SetMemoryLimit(48 << 20)
+	pub, err := sealedexport.LoadPublicKey(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = Open(dir, make([]byte, 32), Options{ExportKey: pub})
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for oversized unauthenticated commitment files array, got: %v", err)
+	}
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	if allocDelta > 32<<20 {
+		t.Fatalf("commitment decoding allocated %d bytes (>32 MiB) before rejecting", allocDelta)
 	}
 }

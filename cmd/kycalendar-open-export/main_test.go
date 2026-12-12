@@ -468,3 +468,55 @@ func TestStreamOpenRejectsOutputInsideInputArchive(t *testing.T) {
 		t.Fatalf("expected decrypted calendar in sibling output, got %q %v", b, err)
 	}
 }
+
+// Because streamOpenAndWrite pins both the input archive and the output parent via os.Root before
+// checking containment and never reopens either by pathname, swapping the output parent pathname
+// to an archive subdirectory after validation cannot redirect decrypted plaintext into the archive.
+func TestStreamOpenPinsOutputParentBeforeContainmentCheck(t *testing.T) {
+	base := t.TempDir()
+	inDir := filepath.Join(base, "archive")
+	secret, pub := buildSignedTestArchive(t, inDir)
+
+	outParent := filepath.Join(base, "outparent")
+	if err := os.Mkdir(outParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	movedParent := filepath.Join(base, "outparent.moved")
+	archiveSub := filepath.Join(inDir, "sealed")
+	outPath := filepath.Join(outParent, "opened")
+
+	swapped := false
+	prev := afterParentRootValidate
+	afterParentRootValidate = func() {
+		swapped = true
+		if err := os.Rename(outParent, movedParent); err != nil {
+			t.Errorf("rename outParent: %v", err)
+			return
+		}
+		if err := os.Symlink(archiveSub, outParent); err != nil {
+			t.Errorf("symlink outParent -> archiveSub: %v", err)
+		}
+	}
+	t.Cleanup(func() { afterParentRootValidate = prev })
+
+	var stdout, stderr bytes.Buffer
+	if err := streamOpenAndWrite(inDir, outPath, secret, openexport.Options{ExportKey: pub}, &stdout, &stderr); err != nil {
+		t.Fatalf("streamOpenAndWrite failed after parent pathname swap: %v", err)
+	}
+	if !swapped {
+		t.Fatal("swap hook did not run")
+	}
+	// Confirm ZERO output or plaintext was created inside the archive subdirectory.
+	if _, err := os.Lstat(filepath.Join(archiveSub, "opened")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("swapped output parent wrote decrypted output into archive subdirectory: %v", err)
+	}
+	// Confirm the archive itself still verifies cleanly with no uncommitted files.
+	if _, err := openexport.Open(inDir, secret, openexport.Options{ExportKey: pub}); err != nil {
+		t.Fatalf("archive verification failed after swapped parent open: %v", err)
+	}
+	// Confirm writes landed strictly inside the originally pinned parent directory.
+	b, err := os.ReadFile(filepath.Join(movedParent, "opened", "usr_alice", "cal_alice.ics"))
+	if err != nil || !strings.Contains(string(b), "SUMMARY:Confidential") {
+		t.Fatalf("expected decrypted calendar in originally pinned parent, got %q %v", b, err)
+	}
+}

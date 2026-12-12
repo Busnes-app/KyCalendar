@@ -1195,10 +1195,17 @@ func TestExportOrgSignedCommitmentCatchesReplayAndPrefixRollback(t *testing.T) {
 		t.Fatal("accepted replayed t1 archive with NotBefore=t2")
 	}
 
-	// Fresh t2 archive opens with both v1 and v2 events and reports org + t2.
+	// Fresh t2 archive opens the current v2 event and reports + excludes the superseded v1 object
+	// (since offline exports carry no client-authenticated pre-rotation ordering evidence).
 	arch, err := openexport.Open(out2, alice.secret, openexport.Options{ExportKey: signer.Public(), ExpectedOrgID: string(org), NotBefore: t2})
-	if err != nil || !arch.ExportedAt.Equal(t2) || arch.OrgID != string(org) || arch.Members[0].Calendars[0].Items != 2 {
+	if err != nil || !arch.ExportedAt.Equal(t2) || arch.OrgID != string(org) || arch.Members[0].Calendars[0].Items != 1 {
 		t.Fatalf("fresh t2 archive: %+v %v", arch, err)
+	}
+	if !strings.Contains(string(arch.Members[0].Calendars[0].ICS), "Post-rotation secret") || strings.Contains(string(arch.Members[0].Calendars[0].ICS), "Secret alice dentist") {
+		t.Fatalf("fresh t2 archive should include v2 event and exclude superseded v1 event: %s", string(arch.Members[0].Calendars[0].ICS))
+	}
+	if len(arch.Members[0].Calendars[0].Problems) != 1 || !strings.HasPrefix(arch.Members[0].Calendars[0].Problems[0], "obj-alice:") {
+		t.Fatalf("expected superseded v1 object reported in Problems, got: %v", arch.Members[0].Calendars[0].Problems)
 	}
 
 	// Substitute valid older v1 calendar file from t1 into t2 (prefix rollback):
