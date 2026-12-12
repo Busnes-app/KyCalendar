@@ -95,24 +95,38 @@ func NormalizeURL(raw string) (link, host string, err error) {
 	return u.String(), strings.ToLower(u.Hostname()), nil
 }
 
+// Remaining blocks from the IANA IPv4 and IPv6 Special-Purpose Address
+// Registries after RefuseLocal and IsPrivate. Exclude entire allocations,
+// including special-purpose anycast assignments. See AGENTS.md for updates.
 var privateRefusedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"), // shared address space / CGNAT (RFC 6598)
-	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments (RFC 6890)
-	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking (RFC 2544)
-	netip.MustParsePrefix("240.0.0.0/4"),   // reserved and limited broadcast (RFC 1112)
-	netip.MustParsePrefix("100::/64"),      // discard-only (RFC 6666)
-	netip.MustParsePrefix("2001:2::/48"),   // benchmarking (RFC 5180)
-	netip.MustParsePrefix("fec0::/10"),     // deprecated site-local (RFC 3879)
+	netip.MustParsePrefix("100.64.0.0/10"),     // shared address space / CGNAT
+	netip.MustParsePrefix("192.0.0.0/24"),      // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),      // TEST-NET-1
+	netip.MustParsePrefix("192.31.196.0/24"),   // AS112
+	netip.MustParsePrefix("192.52.193.0/24"),   // AMT
+	netip.MustParsePrefix("192.88.99.0/24"),    // deprecated 6to4 relay
+	netip.MustParsePrefix("192.175.48.0/24"),   // direct delegation AS112
+	netip.MustParsePrefix("198.18.0.0/15"),     // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"),   // TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),    // TEST-NET-3
+	netip.MustParsePrefix("240.0.0.0/4"),       // reserved and limited broadcast
+	netip.MustParsePrefix("100::/64"),          // discard-only
+	netip.MustParsePrefix("100:0:0:1::/64"),    // dummy IPv6 prefix
+	netip.MustParsePrefix("2001::/23"),         // IETF protocol assignments
+	netip.MustParsePrefix("2001:db8::/32"),     // documentation
+	netip.MustParsePrefix("2620:4f:8000::/48"), // direct delegation AS112
+	netip.MustParsePrefix("3fff::/20"),         // documentation
+	netip.MustParsePrefix("5f00::/16"),         // segment routing SIDs
+	netip.MustParsePrefix("fec0::/10"),         // deprecated site-local
 }
 
 // RefusePrivate admits public addresses only. A link comes from an everyday user, so the LAN
-// (RFC 1918, IPv6 ULA, CGNAT), non-global reserved ranges, zoned addresses, and everything
+// (RFC 1918, IPv6 ULA, CGNAT), special-purpose ranges, zoned addresses, and everything
 // sso.RefuseLocal refuses are refused.
 func RefusePrivate(a netip.Addr) error {
-	if !a.IsValid() || a.Zone() != "" {
+	if a.Zone() != "" {
 		return sso.ErrAddressRefused
 	}
-	a = a.Unmap()
 	if err := sso.RefuseLocal(a); err != nil {
 		return err
 	}

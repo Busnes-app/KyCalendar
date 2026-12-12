@@ -45,9 +45,14 @@ func TestRefusePrivate(t *testing.T) {
 		"100::1": true, "fec0::1": true,
 		"192.0.0.1": true, "198.18.0.1": true, "240.0.0.1": true, "255.255.255.255": true,
 		"2603:1026::1%eth0": true, "64:ff9b::a00:5%lo": true,
+		"::ffff:1.1.1.1": true, "2603:1026::5efe:101:101": true, "2603:1026::200:5efe:101:101": true,
+		"192.0.2.1": true, "198.51.100.1": true, "203.0.113.1": true, "192.88.99.2": true,
+		"192.31.196.1": true, "192.52.193.1": true, "192.175.48.1": true,
+		"100:0:0:1::1": true, "2001:1::1": true, "2001:20::1": true, "2001:db8::1": true,
+		"2620:4f:8000::1": true, "3fff:fff::1": true, "5f00::1": true,
 		// Public unicast controls.
 		"52.96.0.1": false, "2603:1026::1": false, "2001:4860:4860::8888": false,
-		"1.1.1.1": false, "::ffff:1.1.1.1": false,
+		"1.1.1.1": false, "2603:1026::1:5efe:101:101": false,
 	} {
 		if err := RefusePrivate(netip.MustParseAddr(addr)); (err != nil) != refused {
 			t.Errorf("RefusePrivate(%s) = %v, want refused=%t", addr, err, refused)
@@ -220,9 +225,20 @@ func TestFetch(t *testing.T) {
 	if _, err := Fetch(ctx, tlsClient(ts, RefusePrivate), strings.Replace(ts.URL, "127.0.0.1", "localhost", 1)+"/cal.ics", "", ""); Message(err) != string(errRefused) {
 		t.Errorf("localhost by name: %v", err)
 	}
-	for _, host := range []string{"[64:ff9b::a00:5]", "[2002:a00:5::1]", "[::a00:5]"} {
-		if _, err := Fetch(ctx, tlsClient(ts, RefusePrivate), "https://"+host+"/cal.ics", "", ""); Message(err) != string(errRefused) {
-			t.Errorf("translated v6 %s: %v (%q), want %q", host, err, Message(err), errRefused)
+	// Keep the test offline even if a destination is admitted by mistake.
+	guarded := tlsClient(ts, func(a netip.Addr) error {
+		if err := RefusePrivate(a); err != nil {
+			return err
+		}
+		return fmt.Errorf("unexpectedly admitted %s", a)
+	})
+	for _, host := range []string{
+		"[64:ff9b::a00:5]", "[2002:a00:5::1]", "[::a00:5]",
+		"[2603:1026::5efe:101:101]", "[2603:1026::200:5efe:101:101]", "[::ffff:1.1.1.1]",
+		"192.0.2.1", "198.51.100.1", "203.0.113.1", "[2001:db8::1]",
+	} {
+		if _, err := Fetch(ctx, guarded, "https://"+host+"/cal.ics", "", ""); Message(err) != string(errRefused) {
+			t.Errorf("destination %s: %v (%q), want %q", host, err, Message(err), errRefused)
 		}
 	}
 }

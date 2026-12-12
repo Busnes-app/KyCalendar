@@ -56,10 +56,12 @@ key (they are the server), and a malicious administrator.
    capabilities dropped (`TestComposeAndImageAreHardenedByDefault`).
 2. **KyCalendar → outbound hosts.** Every outbound fetch uses one guarded client
    (`NewGuardedClientLimit` in `internal/sso/discovery.go`): HTTPS only, the policy applied to the
-   address actually dialled after DNS. Identity providers an admin enters are refused loopback,
+   address actually dialled after DNS. IPv4-mapped literals are checked before Go converts
+   them to IPv4. Identity providers an admin enters are refused loopback,
    link-local (including 169.254.169.254), other cloud-metadata addresses, `0.0.0.0/8`, and
-   IPv4-translating IPv6 ranges (`RefuseLocal`). Subscription links come from everyday users, so
-   the LAN, CGNAT, non-global reserved, and zoned addresses are refused as well (`RefusePrivate`
+   IPv4-mapped, ISATAP and IPv4-translating IPv6 addresses (`RefuseLocal`). Subscription links
+   come from everyday users, so LAN, CGNAT, IANA special-purpose and zoned addresses are
+   refused as well (`RefusePrivate`
    in `internal/feed/feed.go`); the KyPost connection uses the same policy unless the operator
    allows private addresses, whether its address came from the environment or from KyIdentity.
 3. **CalDAV clients → KyCalendar.** App passwords, never the account password. A path that is not
