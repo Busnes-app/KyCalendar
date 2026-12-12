@@ -117,8 +117,11 @@ closed ID is also 200.
 - **Issuer.** `issuer` is the KyIdentity issuer URL the organizer signed in with: the account's
   `sso_issuer` binding (`kyidentity <issuer URL>`) without its kind, so KyMessages can match it
   against its own issuer.
-- **DELETE body.** The contract names none; KyCalendar signs `{"id","sub","issuer"}` of the
-  organizer, like every other body.
+- **DELETE body.** KyCalendar signs `{"id"}` (single-tenant) or `{"id","org_id"}` (multi-tenant),
+  omitting organizer `"sub"` and `"issuer"`. Account erasure and org purge (scheduled `org-purge`
+  and CLI `purge-org`) durably mark open meetings `closing`, send `DELETE` for every unclosed
+  meeting with persisted retry/backoff, and hold deletion/purge until every `DELETE` returns `2xx`
+  or `409 closed`.
 - **`id` in both bodies.** The signature does not cover the URL, so both bodies also carry the
   path's meeting ID as `"id"`; KyMessages answers 400 `bad_body` when they differ (its
   `docs/KYCALENDAR.md`). A KyMessages that predates the check ignores the field.

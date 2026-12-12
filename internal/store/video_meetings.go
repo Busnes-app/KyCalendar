@@ -53,7 +53,8 @@ WHERE calendar_id = ? AND name = ? AND state = 'open'`), now, calendarID, name)
 		return c.store.wakeIf(ctx, tx, res, WakeMeetings)
 	}
 	res, err = tx.ExecContext(ctx, c.q(`INSERT INTO video_meetings (id, user_id, calendar_id, name, state, next_attempt_at, created_at)
-SELECT ?, id, ?, ?, 'open', ?, ? FROM users WHERE id = ? AND status = 'active' AND role = 'user'`),
+SELECT ?, u.id, ?, ?, 'open', ?, ? FROM users u JOIN orgs o ON o.id = u.org_id
+WHERE u.id = ? AND u.status = 'active' AND u.role = 'user' AND o.status <> 'deleted'`),
 		sw.NewID, calendarID, name, now, now, writerID)
 	if err != nil {
 		return err
@@ -63,7 +64,7 @@ SELECT ?, id, ?, ?, 'open', ?, ? FROM users WHERE id = ? AND status = 'active' A
 
 // closeMeetings owes a close for every open meeting matching where.
 func (c *calendarStore) closeMeetings(ctx context.Context, tx *sql.Tx, where string, args ...any) error {
-	res, err := tx.ExecContext(ctx, c.q(`UPDATE video_meetings SET state = 'closing', rev = rev + 1, attempts = 0, next_attempt_at = ?
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE video_meetings SET state = 'closing', rev = rev + 1, attempts = 0, last_error = '', next_attempt_at = ?
 WHERE state = 'open' AND `+where), append([]any{time.Now().UTC()}, args...)...)
 	if err != nil {
 		return err
@@ -107,6 +108,46 @@ func (c *calendarStore) CloseUserMeetings(ctx context.Context, userID string) er
 
 func (c *calendarStore) UnclosedMeetings(ctx context.Context, userID string) ([]*VideoMeeting, error) {
 	return c.meetings(ctx, `WHERE user_id = ? AND state <> 'closed' ORDER BY created_at, id`, userID)
+}
+
+func (c *calendarStore) CloseOrgMeetings(ctx context.Context, staff, org OrgID) error {
+	if org == staff || org == DefaultOrg {
+		return ErrNotPurgeable
+	}
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	var purged sql.NullInt64
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT status, purged_at FROM orgs WHERE id = ?`), org).Scan(&status, &purged); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if purged.Valid {
+		return nil
+	}
+	if status != "deleted" {
+		return ErrNotPurgeable
+	}
+	if err := c.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE org_id = ?)`, org); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (c *calendarStore) UnclosedOrgMeetings(ctx context.Context, org OrgID) ([]*VideoMeeting, error) {
+	return c.meetings(ctx, `WHERE state <> 'closed' AND user_id IN (SELECT id FROM users WHERE org_id = ?) ORDER BY created_at, id`, org)
+}
+
+func (c *calendarStore) DeferOrgMeetings(ctx context.Context, org OrgID, now, next time.Time, lastError string) error {
+	_, err := c.store.db.ExecContext(ctx, c.q(`UPDATE video_meetings SET next_attempt_at = ?, last_error = ?
+WHERE state = 'closing' AND next_attempt_at < ? AND (next_attempt_at <= ? OR (attempts = 0 AND last_error = ''))
+  AND user_id IN (SELECT id FROM users WHERE org_id = ?)`), next.UTC(), lastError, next.UTC(), now.UTC(), org)
+	return err
 }
 
 func (c *calendarStore) meetings(ctx context.Context, rest string, args ...any) ([]*VideoMeeting, error) {

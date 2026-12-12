@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
@@ -512,6 +513,77 @@ func (s *Server) closeUserMeetings(ctx context.Context, userID string) error {
 	return nil
 }
 
+// closeOrgMeetings durably marks every open video meeting of a deleted org as closing and sends
+// KyMessages DELETE (with org_id and no organizer identity) for each due unclosed meeting,
+// recording retry/backoff in the database on any failure so progress and backoff survive
+// restarts. Returns an error wrapping store.ErrUnclosedMeetings while any meeting of the org
+// remains unclosed (including meetings awaiting backoff), blocking org purge until every DELETE
+// succeeds or KyMessages confirms the room is already closed.
+func closeOrgMeetings(ctx context.Context, st store.Store, km *kymessages.Link, staff, org store.OrgID) error {
+	if err := st.Calendars().CloseOrgMeetings(ctx, staff, org); err != nil {
+		return err
+	}
+	meetings, err := st.Calendars().UnclosedOrgMeetings(ctx, org)
+	if err != nil || len(meetings) == 0 {
+		return err
+	}
+	now := meetingNow().UTC()
+	var pending int
+	for _, m := range meetings {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if (m.Attempts > 0 || m.LastError != "") && m.NextAttempt.After(now) {
+			pending++
+			continue
+		}
+		var closeErr error
+		if km == nil {
+			closeErr = kymessages.ErrNotConnected
+		} else {
+			closeErr = km.Close(ctx, m.ID, "evt_"+crypto.RandomHex(16), string(org))
+		}
+		if closeErr == nil {
+			auditMeetingWith(ctx, st, m, "meeting.close", "")
+			if err := st.Calendars().ClosedMeeting(ctx, m.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		var refused kymessages.Refused
+		if errors.As(closeErr, &refused) && refused.Code == "closed" {
+			auditMeetingWith(ctx, st, m, "meeting.refused", "op=close code=closed")
+			if err := st.Calendars().ClosedMeeting(ctx, m.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		pending++
+		next := now.Add(meetingWait(m.Attempts))
+		code := "unavailable"
+		switch {
+		case errors.As(closeErr, &refused):
+			auditMeetingWith(ctx, st, m, "meeting.refused", "op=close code="+refused.Code)
+			code = refused.Code
+		case errors.Is(closeErr, kymessages.ErrNotConnected):
+			code = "not_connected"
+		}
+		if err := st.Calendars().RetryMeeting(ctx, m.ID, next, code); err != nil {
+			return err
+		}
+		if errors.Is(closeErr, kymessages.ErrNotConnected) || errors.Is(closeErr, kymessages.ErrRetry) {
+			if err := st.Calendars().DeferOrgMeetings(ctx, org, now, next, code); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: %v", store.ErrUnclosedMeetings, closeErr)
+		}
+	}
+	if pending > 0 {
+		return fmt.Errorf("%w (%d remaining)", store.ErrUnclosedMeetings, pending)
+	}
+	return nil
+}
+
 // meetingFailed records err: a retry with backoff, or a refusal that stays until the event
 // changes. A PUT refused as closed means KyMessages closed the room: so is the meeting.
 func (s *Server) meetingFailed(ctx context.Context, m *store.VideoMeeting, err error, op string) error {
@@ -542,7 +614,11 @@ func meetingWait(attempts int) time.Duration {
 
 // auditMeeting records an outcome with IDs only: never a title, an address or the link.
 func (s *Server) auditMeeting(ctx context.Context, m *store.VideoMeeting, action, details string) {
-	_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: m.UserID, Action: action, Resource: "meeting:" + m.ID, Details: details})
+	auditMeetingWith(ctx, s.store, m, action, details)
+}
+
+func auditMeetingWith(ctx context.Context, st store.Store, m *store.VideoMeeting, action, details string) {
+	_ = st.Audit().LogAudit(ctx, &store.AuditRecord{UserID: m.UserID, Action: action, Resource: "meeting:" + m.ID, Details: details})
 }
 
 var (

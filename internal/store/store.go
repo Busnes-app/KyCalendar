@@ -61,6 +61,8 @@ var (
 	// does not hold version, target lacks current grant/membership or is unenrolled, or wrap is
 	// unbound/invalid).
 	ErrShareRefused = errors.New("store: key share refused")
+	// ErrUnclosedMeetings refuses an org purge while any video meeting of the org is not closed.
+	ErrUnclosedMeetings = errors.New("org still has unclosed video meetings")
 )
 
 // PersonalGroupGrantsError carries the count of personal calendars in an org that currently hold
@@ -454,6 +456,15 @@ type CalendarStore interface {
 	CloseUserMeetings(ctx context.Context, userID string) error
 	// UnclosedMeetings lists every non-closed video meeting created by userID, oldest first.
 	UnclosedMeetings(ctx context.Context, userID string) ([]*VideoMeeting, error)
+	// CloseOrgMeetings marks every open video meeting of a deleted org as closing, leaving
+	// already-closing meetings' retry/backoff state intact. Refuses staff, DefaultOrg, or any
+	// non-deleted org with ErrNotPurgeable; returns ErrNotFound if missing.
+	CloseOrgMeetings(ctx context.Context, staff, org OrgID) error
+	// UnclosedOrgMeetings lists every non-closed video meeting owned by a user of org, oldest first.
+	UnclosedOrgMeetings(ctx context.Context, org OrgID) ([]*VideoMeeting, error)
+	// DeferOrgMeetings postpones currently-due or freshly-closing meetings of org to next during
+	// a peer outage without incrementing attempts or shortening longer backoffs.
+	DeferOrgMeetings(ctx context.Context, org OrgID, now, next time.Time, lastError string) error
 	ChangesSince(ctx context.Context, calendarID string, seq int64) ([]CalendarChange, error)
 	PruneChanges(ctx context.Context, before time.Time) error
 	SyncEpoch(ctx context.Context) (string, error)
