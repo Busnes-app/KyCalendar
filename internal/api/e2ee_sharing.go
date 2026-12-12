@@ -405,12 +405,13 @@ func (s *Server) isFormerHandoverGroupMember(ctx context.Context, org store.OrgI
 	return false, nil
 }
 
-func (s *Server) auditE2EERefusal(ctx context.Context, userID, action, resource, details string) {
-	_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{
+func (s *Server) auditE2EERefusal(r *http.Request, userID, action, resource, details string) {
+	_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{
 		UserID:    userID,
 		Action:    action,
 		Resource:  resource,
 		Details:   details,
+		IPAddress: s.hashIP(r),
 		CreatedAt: time.Now().UTC(),
 	})
 }
@@ -503,7 +504,7 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 	// verified org-root under policy confirm; directory/active/granted groups and orgs without
 	// an org-root require an org administrator.
 	if !isAdmin && (root == nil || root.Policy() != "confirm") {
-		s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.grant_refused", cal.ID, "non-admin bootstrap requires confirm org-root")
+		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "non-admin bootstrap requires confirm org-root")
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Non-admin bootstrap requires confirm policy", "code": "forbidden"})
 		return
 	}
@@ -514,7 +515,7 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 	}
 	rh := rRec.Hash()
 	if ro == nil || ro.Accepted[rh].Type != contentkey.TypeRoster || ro.Narrowed[rh] {
-		s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.grant_refused", cal.ID, "bootstrap roster refused group="+groupID)
+		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "bootstrap roster refused group="+groupID)
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Bootstrap roster record refused", "code": "roster_refused"})
 		return
 	}
@@ -525,7 +526,7 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 	}
 	gh := gRec.Hash()
 	if gr == nil || gr.Accepted[gh].Type != contentkey.TypeGrant || gr.Narrowed[gh] {
-		s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.grant_refused", cal.ID, "bootstrap grant refused group="+groupID)
+		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "bootstrap grant refused group="+groupID)
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Bootstrap grant record refused", "code": "grant_refused"})
 		return
 	}

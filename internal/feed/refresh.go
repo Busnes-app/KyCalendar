@@ -6,7 +6,6 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -149,7 +148,7 @@ func (r *Refresher) Load(ctx context.Context, calendarID, host, link, etag, last
 		return nil, nil, err
 	}
 	if skipped > 0 {
-		log.Printf("[FEED] %s (%s): skipped %d events that are not valid calendar objects", calendarID, strings.NewReplacer("\n", "", "\r", "").Replace(host), skipped)
+		log.Printf("[FEED] %s: skipped %d events that are not valid calendar objects", calendarID, skipped)
 	}
 	return f, objs, nil
 }
@@ -182,8 +181,7 @@ func (r *Refresher) RunDue(ctx context.Context, now time.Time) {
 		}
 		cctx, cancel := context.WithTimeout(ctx, time.Minute)
 		if err := r.Check(cctx, sub, now); err != nil {
-			// Host only: the path and query of a published link are its secret.
-			log.Printf("[FEED] %s (%s): %s", sub.CalendarID, sub.URLHost, Message(err))
+			log.Printf("[FEED] %s: %s", sub.CalendarID, Message(err))
 		}
 		cancel()
 	}

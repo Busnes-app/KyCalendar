@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/iphash"
 	"github.com/Busnes-app/ky-primitives/netallow"
 	"github.com/Busnes-app/ky-primitives/recoveryclient"
 	"github.com/Busnes-app/ky-primitives/syncauth"
@@ -123,6 +124,17 @@ type Server struct {
 	draining atomic.Bool
 	ready    readiness
 	handler  http.Handler
+	// ipHasher computes ephemeral 24h-rotating keyed IP tokens for failure/denial audit rows.
+	// Call Close on shutdown to stop its rotation timer and zero the key.
+	ipHasher *iphash.Hasher
+}
+
+// Close stops background resources held by the server (such as the rotating IP hasher).
+// Safe to call more than once.
+func (s *Server) Close() {
+	if s.ipHasher != nil {
+		s.ipHasher.Close()
+	}
 }
 
 // StopDetached aborts the slow legs of every detached handler in flight: a backup's snapshot
@@ -237,7 +249,9 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 		mux:      http.NewServeMux(),
 		attempts: make(map[string]attemptWindow),
 		accounts: make(map[string]attemptWindow),
+		ipHasher: iphash.New(),
 	}
+	scimSrv.SetIPHasher(s.hashIP)
 
 	// No provider is live yet: LoadSignIn stores one after binding accounts to it.
 	s.signinHTTP = sso.NewGuardedClient(sso.RefuseLocal, nil)
@@ -292,11 +306,20 @@ func bumpWindow(entry attemptWindow, now time.Time, window time.Duration) attemp
 	return entry
 }
 
-// requestIP is the limiter's key for unauthenticated routes. It resolves to the same address
-// a session is bound to, and honours X-Forwarded-For only from a configured trusted proxy:
-// keying on a caller-supplied header would make every limit here bypassable.
+// requestIP is the limiter's key for unauthenticated routes. It resolves to the client address
+// and honours X-Forwarded-For only from a configured trusted proxy: keying on a caller-supplied
+// header would make every limit here bypassable. Never persist or log raw requestIP values.
 func (s *Server) requestIP(r *http.Request) string {
 	return auth.ClientIP(r, s.config.Security.TrustedProxies)
+}
+
+// hashIP returns an ephemeral 24h-rotating keyed IP token ("iph_...") for failure/denial audit
+// rows, or "" when r is nil, has no parseable IP, or the hasher has been closed.
+func (s *Server) hashIP(r *http.Request) string {
+	if r == nil || s.ipHasher == nil {
+		return ""
+	}
+	return s.ipHasher.Hash(s.requestIP(r))
 }
 
 // limitIP is requestIP with IPv6 cut to its /64: one host is routinely given a whole /64, so

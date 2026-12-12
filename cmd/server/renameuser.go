@@ -35,9 +35,9 @@ func runRenameUser(args []string) {
 	}
 	defer st.Close()
 	if err := renameUser(ctx, st, *from, *to); err != nil {
-		log.Fatalf("Failed to rename %q: %v", *from, err)
+		log.Fatalf("Failed to rename user: %v", err)
 	}
-	log.Printf("✓ %q renamed to %q", *from, *to)
+	log.Print("✓ User renamed")
 }
 
 func renameUser(ctx context.Context, st store.Store, from, to string) error {

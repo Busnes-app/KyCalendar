@@ -120,7 +120,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		if in.OrgID != "" {
 			details = "org=" + string(store.OrgOf(u)) + " token_org=" + in.OrgID + " event=" + event.Type
 		}
-		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: u.ID, Action: "sso.webhook_org_mismatch", Details: details, IPAddress: "kyidentity"})
+		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: u.ID, Action: "sso.webhook_org_mismatch", Details: details, IPAddress: s.hashIP(r)})
 	}
 	users := s.store.Users()
 	switch {
