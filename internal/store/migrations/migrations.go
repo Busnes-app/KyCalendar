@@ -653,6 +653,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// ceiling on PostgreSQL multi-tenant session inserts. Single-tenant installs keep their
 	// existing expires_at unchanged.
 	{Version: 54, Name: "session_hard_expires", SQLite: sessionHardExpiresSQLite, Postgres: sessionHardExpiresPostgres},
+	{Version: 55, Name: "hosted_keyring_slot", SQLite: keyringSlotSQLite, Postgres: keyringSlotPostgres},
 }
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;

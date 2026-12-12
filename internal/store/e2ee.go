@@ -212,6 +212,7 @@ type IdentityResetRequest struct {
 
 // E2EEStore provides org-scoped, cell-checked persistence for format v2 sync, chains and keys.
 type E2EEStore interface {
+	HasKeyringEnrollment(ctx context.Context, org OrgID, userID string) (bool, error)
 	CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error
 	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error
 	SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error
@@ -1127,14 +1128,36 @@ VALUES (?, 'pins', ?, ?, ?, ?, ?, ?)`), scopeID, seq, h[:], raw, sealed, akv, no
 	return rec, nil
 }
 
-func (e *e2eeStore) upsertSlotTx(ctx context.Context, tx *sql.Tx, org OrgID, s E2EEKeySlot, now time.Time) error {
-	if err := e.checkUserOrg(ctx, tx, org, s.UserID); err != nil {
+// validateSlotWrite is shared by insert-only setup and all slot/chain upserts.
+func (e *e2eeStore) validateSlotWrite(ctx context.Context, tx *sql.Tx, org OrgID, slot E2EEKeySlot) error {
+	if err := e.checkUserOrg(ctx, tx, org, slot.UserID); err != nil {
 		return err
 	}
-	if s.Kind == "passphrase" || s.Kind == "password" || s.Kind == "apppass" || s.Kind == "mcp" || s.Kind == "session" || s.Kind == "transition" {
+	var mode string
+	if err := tx.QueryRowContext(ctx, e.q(`SELECT COALESCE((SELECT value FROM server_settings WHERE key = ?), '')`), TenancySetting).Scan(&mode); err != nil {
+		return err
+	}
+	if mode == "multi" {
+		if (slot.Kind == "keyring" && slot.SlotID == "keyring") || (slot.Kind == "device" && slot.SlotID != "keyring") {
+			return nil
+		}
+		return ErrInvalidParts
+	}
+	if mode != "single" || slot.Kind == "keyring" {
+		return ErrInvalidParts
+	}
+	switch slot.Kind {
+	case "passphrase", "password", "apppass", "mcp", "session", "transition":
 		if e.store.requireSealed.Load() {
 			return ErrPlaintextRefused
 		}
+	}
+	return nil
+}
+
+func (e *e2eeStore) upsertSlotTx(ctx context.Context, tx *sql.Tx, org OrgID, s E2EEKeySlot, now time.Time) error {
+	if err := e.validateSlotWrite(ctx, tx, org, s); err != nil {
+		return err
 	}
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
@@ -1171,10 +1194,28 @@ func (e *e2eeStore) putPreviousKeyTx(ctx context.Context, tx *sql.Tx, org OrgID,
 	if err := e.checkUserOrg(ctx, tx, org, pk.UserID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, e.q(`INSERT INTO account_previous_keys (user_id, key_version, sealed_seed, record) VALUES (?, ?, ?, ?)
-ON CONFLICT (user_id, key_version) DO UPDATE SET sealed_seed = excluded.sealed_seed, record = excluded.record`),
-		pk.UserID, pk.KeyVersion, pk.SealedSeed, pk.Record)
-	return err
+	// Single-tenant installs retain the legacy replacement semantics. A hosted
+	// history row belongs to the first committed write for this key version.
+	result, err := tx.ExecContext(ctx, e.q(`INSERT INTO account_previous_keys (user_id, key_version, sealed_seed, record) VALUES (?, ?, ?, ?)
+ON CONFLICT (user_id, key_version) DO UPDATE SET sealed_seed = excluded.sealed_seed, record = excluded.record
+WHERE EXISTS (SELECT 1 FROM server_settings WHERE key = ? AND value = 'single')`),
+		pk.UserID, pk.KeyVersion, pk.SealedSeed, pk.Record, TenancySetting)
+	if err != nil {
+		return err
+	}
+	writes, err := result.RowsAffected()
+	if err != nil || writes != 0 {
+		return err
+	}
+	var seed, record []byte
+	if err := tx.QueryRowContext(ctx, e.q(`SELECT sealed_seed, record FROM account_previous_keys WHERE user_id = ? AND key_version = ?`),
+		pk.UserID, pk.KeyVersion).Scan(&seed, &record); err != nil {
+		return err
+	}
+	if !bytes.Equal(seed, pk.SealedSeed) || !bytes.Equal(record, pk.Record) {
+		return ErrChainConflict
+	}
+	return nil
 }
 
 func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req AppendChainRequest) error {
@@ -1472,6 +1513,17 @@ func (e *e2eeStore) IsDeviceRevoked(ctx context.Context, org OrgID, userID, devi
 	return n > 0, nil
 }
 
+// HasKeyringEnrollment checks the two durable markers of a committed hosted bootstrap
+// in one snapshot. A legacy device or a partially populated account cannot unlock writes.
+func (e *e2eeStore) HasKeyringEnrollment(ctx context.Context, org OrgID, userID string) (bool, error) {
+	var enrolled bool
+	err := e.store.db.QueryRowContext(ctx, e.q(`SELECT EXISTS (
+SELECT 1 FROM users u JOIN key_slots s ON s.user_id = u.id
+WHERE u.org_id = ? AND u.id = ? AND s.slot_id = 'keyring' AND s.kind = 'keyring'
+AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = u.id AND b.chain = 'bundle'))`), org, userID).Scan(&enrolled)
+	return enrolled, err
+}
+
 func (e *e2eeStore) ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error) {
 	q := e.db()
 	if err := e.checkUserOrg(ctx, q, org, userID); err != nil {
@@ -1509,13 +1561,8 @@ func (e *e2eeStore) CreateAccountKeySlot(ctx context.Context, org OrgID, slot E2
 		return err
 	}
 	defer tx.Rollback()
-	if err := e.checkUserOrg(ctx, tx, org, slot.UserID); err != nil {
+	if err := e.validateSlotWrite(ctx, tx, org, slot); err != nil {
 		return err
-	}
-	if slot.Kind == "passphrase" || slot.Kind == "password" || slot.Kind == "apppass" || slot.Kind == "mcp" || slot.Kind == "session" || slot.Kind == "transition" {
-		if e.store.requireSealed.Load() {
-			return ErrPlaintextRefused
-		}
 	}
 	if slot.CreatedAt.IsZero() {
 		slot.CreatedAt = time.Now().UTC()
