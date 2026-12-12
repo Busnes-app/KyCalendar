@@ -169,7 +169,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "Failed to create the group")
 		return
 	}
-	s.auditAction(r.Context(), r, "admin.group_create", g.ID, "name="+strconv.Quote(name))
+	s.auditAction(r.Context(), r, "admin.group_create", g.ID, "")
 	s.writeJSON(w, http.StatusCreated, groupView{ID: g.ID, DisplayName: g.DisplayName, Source: g.Source})
 }
 
@@ -206,7 +206,7 @@ func (s *Server) handleRenameGroup(w http.ResponseWriter, r *http.Request) {
 			log.Printf("groups: SCIM conflict flag for %s not cleared: %v", g.ID, err)
 		}
 	}
-	s.auditAction(r.Context(), r, "admin.group_rename", g.ID, "from="+strconv.Quote(from)+" to="+strconv.Quote(name))
+	s.auditAction(r.Context(), r, "admin.group_rename", g.ID, "")
 	s.writeJSON(w, http.StatusOK, groupView{ID: g.ID, DisplayName: g.DisplayName, Source: g.Source, MemberCount: len(g.Members)})
 }
 
@@ -289,6 +289,6 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Settings().DeleteSetting(r.Context(), scim.ConflictKey(g.DisplayName)); err != nil {
 		log.Printf("groups: SCIM conflict flag for %s not cleared: %v", g.ID, err)
 	}
-	s.auditAction(r.Context(), r, "admin.group_delete", g.ID, "name="+strconv.Quote(g.DisplayName)+" calendars="+strconv.Itoa(counts[g.ID]))
+	s.auditAction(r.Context(), r, "admin.group_delete", g.ID, "calendars="+strconv.Itoa(counts[g.ID]))
 	w.WriteHeader(http.StatusNoContent)
 }

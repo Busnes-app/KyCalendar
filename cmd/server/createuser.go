@@ -43,7 +43,7 @@ func runCreateUser(args []string) {
 	if err := createUser(ctx, st, *username, pw); err != nil {
 		log.Fatalf("Failed to create user: %v", err)
 	}
-	log.Printf("✓ User %q created; they must change the password at first sign-in", *username)
+	log.Print("✓ User created; they must change the password at first sign-in")
 }
 
 // readPasswordLine reads one password line from r: never argv, which ps and shell history see.

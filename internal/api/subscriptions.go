@@ -142,7 +142,7 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
-	s.auditAction(ctx, r, "subscription.create", c.ID, "host="+host)
+	s.auditAction(ctx, r, "subscription.create", c.ID, "")
 	v := s.viewOf(user, c, access.Owner)
 	v.Subscription = subscriptionViewOf(sub)
 	s.writeJSON(w, http.StatusCreated, v)
@@ -216,7 +216,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
-	s.auditAction(ctx, r, "subscription.create", c.ID, "host="+host)
+	s.auditAction(ctx, r, "subscription.create", c.ID, "")
 	v := s.viewOf(user, c, access.Owner)
 	v.Subscription = subscriptionViewOf(sub)
 	s.writeJSON(w, http.StatusCreated, v)
@@ -276,7 +276,7 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
-	s.auditAction(ctx, r, "subscription.url_change", c.ID, "host="+host)
+	s.auditAction(ctx, r, "subscription.url_change", c.ID, "")
 	v := s.viewOf(sessionUser(r.Context()), c, access.Owner)
 	v.Subscription = subscriptionViewOf(sub)
 	s.writeJSON(w, http.StatusOK, v)

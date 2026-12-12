@@ -10,7 +10,7 @@ the refresh (`Refresher.Check`, `RunDue`). Routes live in `internal/api/subscrip
 storage and the read-only guard in `internal/store`.
 
 ## Local Contracts
-- A link is a bearer secret. `Seal`/`Open` encrypt it under `crypto.DeriveKey(master, "kycalendar:calendar-subscription-url")`. Logs and errors carry the host at most; `Message` maps every failure to a fixed user-facing string and never to response text or the URL.
+- A link is a bearer secret. `Seal`/`Open` encrypt it under `crypto.DeriveKey(master, "kycalendar:calendar-subscription-url")`. Logs carry only the opaque calendar ID (never the external feed hostname or URL); `Message` maps every failure to a fixed user-facing string and never to response text or the URL.
 - `NormalizeURL`: `https://` or `webcal://` (rewritten to https), a host, no user info, at most 2048 bytes; the fragment is dropped.
 - `NewClient` is `sso.NewGuardedClientLimit` with the body cap at `MaxBody`+1 (10 MiB; over it is "too large") and up to 3 redirects; every hop is HTTPS and every dial passes the policy. `RefusePrivate` (production) refuses everything `sso.RefuseLocal` does plus RFC 1918, IPv6 ULA, CGNAT (`100.64.0.0/10`), all IANA special-purpose blocks (including documentation and anycast), deprecated site-local IPv6, and zoned addresses. Pass the original address to `sso.RefuseLocal`.
 - When refreshing `privateRefusedPrefixes`, compare the [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/) and [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) registries with `sso.RefuseLocal` and `Addr.IsPrivate`. Cover each remaining allocation in full, including more-specific entries, and update `TestRefusePrivate`.
