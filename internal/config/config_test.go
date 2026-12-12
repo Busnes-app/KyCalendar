@@ -609,6 +609,54 @@ func TestMultiTenantStartupRequirements(t *testing.T) {
 	}
 }
 
+func TestMultiTenantSessionCeiling(t *testing.T) {
+	t.Cleanup(config.OpenMultiTenantGateForTest())
+	loadEnv := func(t *testing.T, env map[string]string) (*config.Config, error) {
+		t.Helper()
+		t.Setenv("KY_DATA_DIR", t.TempDir())
+		for k := range multiEnv(t) {
+			t.Setenv(k, "")
+		}
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		return config.LoadFromEnv()
+	}
+	multiCfg, err := loadEnv(t, multiEnv(t))
+	if err != nil {
+		t.Fatalf("multi LoadFromEnv: %v", err)
+	}
+	if multiCfg.Security.SessionTTL != config.HostedSessionTTL || multiCfg.Security.SessionIdleTTL != config.HostedSessionIdleTTL {
+		t.Fatalf("multi session = (%v, idle %v), want (%v, idle %v)",
+			multiCfg.Security.SessionTTL, multiCfg.Security.SessionIdleTTL, config.HostedSessionTTL, config.HostedSessionIdleTTL)
+	}
+	singleCfg, err := loadEnv(t, map[string]string{"KYCALENDAR_TENANCY": "single"})
+	if err != nil {
+		t.Fatalf("single LoadFromEnv: %v", err)
+	}
+	if singleCfg.Security.SessionTTL != config.DefaultSessionTTL || singleCfg.Security.SessionIdleTTL != 0 {
+		t.Fatalf("single session = (%v, idle %v), want (%v, idle 0)",
+			singleCfg.Security.SessionTTL, singleCfg.Security.SessionIdleTTL, config.DefaultSessionTTL)
+	}
+	for name, tc := range map[string]struct {
+		in       config.SecurityConfig
+		wantAbs  time.Duration
+		wantIdle time.Duration
+	}{
+		"zero defaults to ceiling":  {config.SecurityConfig{}, 24 * time.Hour, 8 * time.Hour},
+		"looser clamped to ceiling": {config.SecurityConfig{SessionTTL: 7 * 24 * time.Hour, SessionIdleTTL: 24 * time.Hour}, 24 * time.Hour, 8 * time.Hour},
+		"stricter preserved":        {config.SecurityConfig{SessionTTL: 12 * time.Hour, SessionIdleTTL: 2 * time.Hour}, 12 * time.Hour, 2 * time.Hour},
+		"idle clamped to abs":       {config.SecurityConfig{SessionTTL: 4 * time.Hour, SessionIdleTTL: 8 * time.Hour}, 4 * time.Hour, 4 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := config.ApplyHostedSessionCeiling(tc.in)
+			if got.SessionTTL != tc.wantAbs || got.SessionIdleTTL != tc.wantIdle {
+				t.Fatalf("got (%v, %v), want (%v, %v)", got.SessionTTL, got.SessionIdleTTL, tc.wantAbs, tc.wantIdle)
+			}
+		})
+	}
+}
+
 // The end-to-end test build takes only an https issuer under the reserved .test domain.
 func TestTestIssuer(t *testing.T) {
 	for issuer, ok := range map[string]bool{
