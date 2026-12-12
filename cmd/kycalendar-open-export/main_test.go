@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"testing"
@@ -518,5 +522,90 @@ func TestStreamOpenPinsOutputParentBeforeContainmentCheck(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(movedParent, "opened", "usr_alice", "cal_alice.ics"))
 	if err != nil || !strings.Contains(string(b), "SUMMARY:Confidential") {
 		t.Fatalf("expected decrypted calendar in originally pinned parent, got %q %v", b, err)
+	}
+}
+
+// The pre-validation archive walk in streamOpenAndWrite must enumerate directories in bounded
+// ReadDir batches and enforce file/directory limits before materializing wide directories or
+// creating any output directory.
+func TestStreamOpenRejectsWideDirectoryArchiveInSubprocess(t *testing.T) {
+	base := t.TempDir()
+	inDir := filepath.Join(base, "in")
+	outDir := filepath.Join(base, "out")
+	secret, pub := buildSignedTestArchive(t, inDir)
+
+	wideSub := filepath.Join(inDir, "wide")
+	if err := os.MkdirAll(wideSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("w", 190)
+	for i := 0; i < 20000; i++ {
+		f, err := os.OpenFile(filepath.Join(wideSub, fmt.Sprintf("f-%06d-%s", i, pad)), os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+
+	pubPath := filepath.Join(base, "export.pub")
+	if err := os.WriteFile(pubPath, sealedexport.EncodePublicKey(pub), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(base, "secret.bin")
+	if err := os.WriteFile(secretPath, secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStreamOpenWideDirectorySubprocessHelper$")
+	cmd.Env = append(os.Environ(),
+		"KY_CLI_WIDEDIR_IN="+inDir,
+		"KY_CLI_WIDEDIR_OUT="+outDir,
+		"KY_CLI_WIDEDIR_PUB="+pubPath,
+		"KY_CLI_WIDEDIR_SECRET="+secretPath,
+		"GOMEMLIMIT=32MiB",
+		"GOGC=20",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("CLI wide directory subprocess failed: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(outDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected wide directory open created output directory: %v", err)
+	}
+}
+
+func TestStreamOpenWideDirectorySubprocessHelper(t *testing.T) {
+	inDir := os.Getenv("KY_CLI_WIDEDIR_IN")
+	outDir := os.Getenv("KY_CLI_WIDEDIR_OUT")
+	pubPath := os.Getenv("KY_CLI_WIDEDIR_PUB")
+	secretPath := os.Getenv("KY_CLI_WIDEDIR_SECRET")
+	if inDir == "" || outDir == "" || pubPath == "" || secretPath == "" {
+		t.Skip("helper subprocess test")
+	}
+	debug.SetMemoryLimit(32 << 20)
+	pub, err := sealedexport.LoadPublicKey(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	var stdout, stderr bytes.Buffer
+	err = streamOpenAndWrite(inDir, outDir, secret, openexport.Options{
+		ExportKey: pub,
+		Limits: openexport.Limits{
+			MaxArchiveFiles: 200,
+		},
+	}, &stdout, &stderr)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, openexport.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded on wide directory archive, got: %v", err)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
+		t.Fatalf("CLI wide directory rejection allocated %d bytes (>4 MiB), suspected full-directory fs.WalkDir materialization", delta)
 	}
 }

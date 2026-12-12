@@ -2701,3 +2701,153 @@ func TestOpenTamperedCommittedFileSubprocessHelper(t *testing.T) {
 		t.Fatalf("tampered 8 MiB chunk allocated %d bytes (>4 MiB) before digest rejection", delta)
 	}
 }
+
+// A wide directory containing far more entries than MaxArchiveFiles must be rejected incrementally
+// during batched ReadDir enumeration without reading or sorting the entire directory into memory.
+func TestOpenRejectsWideDirectoryWithinMemoryBudget(t *testing.T) {
+	org := "org_wide_dir"
+	userID := "usr_alice"
+	calID := "cal_alice"
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+
+	dir := t.TempDir()
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members":   []string{userID},
+		"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots,
+		CalendarWraps: []sealedexport.Wrap{{
+			ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+		}},
+	})
+	writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{
+		Objects: []sealedexport.Object{makeSealedObject(t, org, res.PersonalCalendar.Key, "obj-1", "uid-1", "Valid secret")},
+	})
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	})
+
+	// Add 20,000 extra files with 200-byte names in a wide subdirectory; fs.WalkDir would read
+	// and sort all 20,000 DirEntry objects (>10 MiB allocated) before rejecting.
+	wideSub := filepath.Join(dir, "wide")
+	if err := os.MkdirAll(wideSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("w", 190)
+	for i := 0; i < 20000; i++ {
+		f, err := os.OpenFile(filepath.Join(wideSub, fmt.Sprintf("f-%06d-%s", i, pad)), os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+
+	pubPath := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubPath, sealedexport.EncodePublicKey(signer.Public()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(secretPath, res.RecoverySecret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOpenWideDirectorySubprocessHelper$")
+	cmd.Env = append(os.Environ(),
+		"KY_WIDEDIR_SUBPROC_DIR="+dir,
+		"KY_WIDEDIR_SUBPROC_PUB="+pubPath,
+		"KY_WIDEDIR_SUBPROC_SECRET="+secretPath,
+		"GOMEMLIMIT=32MiB",
+		"GOGC=20",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("wide directory subprocess failed: %v\n%s", err, out)
+	}
+}
+
+func TestOpenWideDirectorySubprocessHelper(t *testing.T) {
+	dir := os.Getenv("KY_WIDEDIR_SUBPROC_DIR")
+	pubPath := os.Getenv("KY_WIDEDIR_SUBPROC_PUB")
+	secretPath := os.Getenv("KY_WIDEDIR_SUBPROC_SECRET")
+	if dir == "" || pubPath == "" || secretPath == "" {
+		t.Skip("helper subprocess test")
+	}
+	debug.SetMemoryLimit(32 << 20)
+	pub, err := sealedexport.LoadPublicKey(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = Open(dir, secret, Options{
+		ExportKey: pub,
+		Limits: Limits{
+			MaxArchiveFiles: 200,
+		},
+	})
+	runtime.ReadMemStats(&after)
+	if err == nil {
+		t.Fatal("expected wide directory archive to be rejected")
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
+		t.Fatalf("wide directory rejection allocated %d bytes (>4 MiB), suspected full-directory fs.WalkDir materialization", delta)
+	}
+}

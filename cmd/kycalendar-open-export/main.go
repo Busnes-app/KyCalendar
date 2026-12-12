@@ -5,10 +5,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,30 +159,66 @@ func validatePinnedParentOutsideArchive(inRoot, parentRoot *os.Root, baseName, i
 	if os.SameFile(pInfo, inInfo) {
 		return fmt.Errorf("output directory %q must not be inside input archive %q", out, in)
 	}
-	maxDirs := max(4096, maxArchiveFiles)
+	maxFiles := maxArchiveFiles
+	if maxFiles <= 0 {
+		maxFiles = openexport.DefaultLimits().MaxArchiveFiles
+	}
+	maxDirs := max(4096, maxFiles)
+	filesSeen := 0
 	dirsSeen := 0
-	var errInsideArchive = fmt.Errorf("output directory %q must not be inside input archive %q", out, in)
-	if err := fs.WalkDir(inRoot.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if p == "." || !d.IsDir() {
-			return nil
-		}
-		dirsSeen++
-		if dirsSeen > maxDirs {
-			return fmt.Errorf("input archive %q contains too many directories", in)
-		}
-		fi, err := inRoot.Stat(p)
+	const readDirBatchSize = 256
+	errInsideArchive := fmt.Errorf("output directory %q must not be inside input archive %q", out, in)
+	queue := []string{"."}
+	for len(queue) > 0 {
+		dirRel := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		f, err := inRoot.Open(dirRel)
 		if err != nil {
 			return err
 		}
-		if os.SameFile(pInfo, fi) {
-			return errInsideArchive
+		for {
+			entries, readErr := f.ReadDir(readDirBatchSize)
+			for _, d := range entries {
+				name := d.Name()
+				rel := name
+				if dirRel != "." {
+					rel = dirRel + "/" + name
+				}
+				if d.Type().IsDir() {
+					dirsSeen++
+					if dirsSeen > maxDirs {
+						_ = f.Close()
+						return fmt.Errorf("%w: input archive %q contains too many directories", openexport.ErrLimitExceeded, in)
+					}
+					fi, err := inRoot.Stat(rel)
+					if err != nil {
+						_ = f.Close()
+						return err
+					}
+					if os.SameFile(pInfo, fi) {
+						_ = f.Close()
+						return errInsideArchive
+					}
+					queue = append(queue, rel)
+					continue
+				}
+				filesSeen++
+				if filesSeen > maxFiles {
+					_ = f.Close()
+					return fmt.Errorf("%w: input archive %q contains more than %d files", openexport.ErrLimitExceeded, in, maxFiles)
+				}
+			}
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				_ = f.Close()
+				return readErr
+			}
 		}
-		return nil
-	}); err != nil {
-		return err
+		if err := f.Close(); err != nil {
+			return err
+		}
 	}
 	if _, err := parentRoot.Lstat(baseName); err == nil {
 		return fmt.Errorf("the output directory must be new: %s already exists", out)

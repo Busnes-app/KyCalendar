@@ -72,6 +72,7 @@ const (
 	// authentication; larger committed files stream to a private 0600 temp file using a fixed
 	// 32 KiB copy buffer so unauthenticated files cannot trigger large heap allocations.
 	stageInMemThreshold int64 = 64 << 10
+	readDirBatchSize          = 256
 )
 
 func truncateProblem(s string) string {
@@ -1303,34 +1304,76 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 	}, nil
 }
 
-func verifyArchiveInventory(root *os.Root, committed map[string]sealedexport.CommittedFile, limits Limits) error {
-	found := make(map[string]bool, len(committed))
+// walkRootBounded enumerates root incrementally using bounded ReadDir batches (never reading or
+// sorting an entire wide directory into memory), enforcing maxFiles and maxDirs as entries arrive.
+func walkRootBounded(root *os.Root, maxFiles, maxDirs int, fn func(rel string, d fs.DirEntry) error) error {
+	queue := []string{"."}
 	filesSeen := 0
 	dirsSeen := 0
+	for len(queue) > 0 {
+		dirRel := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		f, err := root.Open(dirRel)
+		if err != nil {
+			return err
+		}
+		for {
+			entries, readErr := f.ReadDir(readDirBatchSize)
+			for _, d := range entries {
+				name := d.Name()
+				rel := name
+				if dirRel != "." {
+					rel = dirRel + "/" + name
+				}
+				if d.Type().IsDir() {
+					dirsSeen++
+					if maxDirs > 0 && dirsSeen > maxDirs {
+						_ = f.Close()
+						return fmt.Errorf("%w: archive contains too many directories", ErrLimitExceeded)
+					}
+					if err := fn(rel, d); err != nil {
+						_ = f.Close()
+						return err
+					}
+					queue = append(queue, rel)
+					continue
+				}
+				filesSeen++
+				if maxFiles > 0 && filesSeen > maxFiles {
+					_ = f.Close()
+					return fmt.Errorf("%w: archive contains more than %d files", ErrLimitExceeded, maxFiles)
+				}
+				if err := fn(rel, d); err != nil {
+					_ = f.Close()
+					return err
+				}
+			}
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				_ = f.Close()
+				return readErr
+			}
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyArchiveInventory(root *os.Root, committed map[string]sealedexport.CommittedFile, limits Limits) error {
+	found := make(map[string]bool, len(committed))
 	maxDirs := max(defaultMaxArchiveDirs, limits.MaxArchiveFiles)
-	if err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if p == "." {
-			return nil
-		}
+	if err := walkRootBounded(root, limits.MaxArchiveFiles, maxDirs, func(rel string, d fs.DirEntry) error {
 		typ := d.Type()
 		if typ.IsDir() {
-			dirsSeen++
-			if dirsSeen > maxDirs {
-				return fmt.Errorf("%w: archive contains too many directories", ErrLimitExceeded)
-			}
 			return nil
 		}
 		if !typ.IsRegular() {
-			return fmt.Errorf("openexport: archive contains non-regular entry %q", p)
+			return fmt.Errorf("openexport: archive contains non-regular entry %q", rel)
 		}
-		filesSeen++
-		if filesSeen > limits.MaxArchiveFiles {
-			return fmt.Errorf("%w: archive contains more than %d files", ErrLimitExceeded, limits.MaxArchiveFiles)
-		}
-		rel := filepath.ToSlash(p)
 		if rel == sealedexport.CommitmentFile {
 			return nil
 		}
