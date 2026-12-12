@@ -3,6 +3,8 @@ package calexport
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -113,4 +115,64 @@ func TestMergeICSStreamMatchesMergeICSAndBalancesMemory(t *testing.T) {
 			t.Fatalf("leaked %d reserved bytes after reserve error", live)
 		}
 	})
+}
+
+func TestMergeICSStreamTimezoneVariantDedupAndCap(t *testing.T) {
+	makeObj := func(name, tzid, tzname string) *store.CalendarObject {
+		ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" +
+			"BEGIN:VTIMEZONE\r\nTZID:" + tzid + "\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nTZNAME:" + tzname + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+			"BEGIN:VEVENT\r\nUID:" + name + "\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=" + tzid + ":20261210T090000\r\nSUMMARY:" + name + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		return &store.CalendarObject{Name: name, Data: []byte(ics)}
+	}
+
+	// Pre-existing literal "Custom (2)" must not collide with a renamed "Custom" variant, and
+	// reusing that renamed variant in a later object must resolve in O(1) without re-emitting it.
+	objs := []*store.CalendarObject{
+		makeObj("1.ics", "Custom (2)", "LITERAL"),
+		makeObj("2.ics", "Custom", "BASE"),
+		makeObj("3.ics", "Custom", "ALT"),
+		makeObj("4.ics", "Custom", "ALT"),
+	}
+	var buf bytes.Buffer
+	var live int64
+	items, unmerged, err := MergeICSStream(objs, &buf, MemoryHooks{
+		Reserve: func(n int64) error { live += n; return nil },
+		Release: func(n int64) { live -= n },
+	})
+	if err != nil || items != 4 || len(unmerged) != 0 || live != 0 {
+		t.Fatalf("MergeICSStream collision/dedup: items=%d unmerged=%v live=%d err=%v", items, unmerged, live, err)
+	}
+	ics := buf.String()
+	if got := strings.Count(ics, "BEGIN:VTIMEZONE"); got != 3 {
+		t.Fatalf("expected 3 VTIMEZONE blocks, got %d:\n%s", got, ics)
+	}
+	if !strings.Contains(ics, "TZID:Custom (3)") {
+		t.Fatalf("expected renamed variant to skip occupied Custom (2) and use Custom (3):\n%s", ics)
+	}
+	wantBody, _, _, err := MergeICS(objs)
+	if err != nil {
+		t.Fatalf("MergeICS: %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), wantBody) {
+		t.Fatalf("MergeICSStream output differed from MergeICS")
+	}
+
+	// Exceeding MaxTimezones returns ErrTooManyTimezones and releases all reserved memory.
+	var many []*store.CalendarObject
+	for i := 0; i < 6; i++ {
+		many = append(many, makeObj(fmt.Sprintf("m%d.ics", i), "Shared", fmt.Sprintf("V%d", i)))
+	}
+	buf.Reset()
+	live = 0
+	_, _, err = MergeICSStream(many, &buf, MemoryHooks{
+		Reserve:      func(n int64) error { live += n; return nil },
+		Release:      func(n int64) { live -= n },
+		MaxTimezones: 5,
+	})
+	if !errors.Is(err, ErrTooManyTimezones) {
+		t.Fatalf("expected ErrTooManyTimezones, got %v", err)
+	}
+	if live != 0 {
+		t.Fatalf("leaked %d reserved bytes after ErrTooManyTimezones", live)
+	}
 }

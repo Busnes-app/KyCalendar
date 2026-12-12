@@ -1724,7 +1724,11 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		st := &memberCalState{idx: i, keys: keys, out: Calendar{ID: cal.ID}}
 		if len(cal.SealedMetadata) > 0 {
 			v, ok := ck.CalendarMetaVersion(cal.SealedMetadata)
-			if !ok || keys[v] == nil {
+			if !ok {
+				st.out.Problems = append(st.out.Problems, "name and description: do not open")
+			} else if isSupersededKeyVersion(kc, v) {
+				st.out.Problems = append(st.out.Problems, "name and description: "+errSupersededKey.Error())
+			} else if keys[v] == nil {
 				st.out.Problems = append(st.out.Problems, "name and description: the key version that seals them is not held")
 			} else if st.out.Name, st.out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
 				st.out.Problems = append(st.out.Problems, "name and description: do not open")
@@ -1849,6 +1853,9 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			b.releaseMemory(outBuf.memAccounted)
 			outBuf.memAccounted = 0
 			outBuf.buf.Reset()
+			if errors.Is(err, calexport.ErrTooManyTimezones) {
+				return fmt.Errorf("%w: %v", ErrLimitExceeded, err)
+			}
 			if errors.Is(err, ErrLimitExceeded) {
 				return err
 			}

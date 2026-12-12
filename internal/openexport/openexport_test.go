@@ -1818,3 +1818,302 @@ func TestOpenCommitmentStreamMemoryLimitHelper(t *testing.T) {
 		t.Fatalf("commitment decoding allocated %d bytes (>32 MiB) before rejecting", allocDelta)
 	}
 }
+
+// Sealed calendar metadata encrypted under a superseded calendar key version must not be decrypted
+// or presented when the verified calendar key chain has rotated to a newer head version; instead it
+// must be reported as a metadata problem while current-key content still opens cleanly.
+func TestOpenRejectsSupersededCalendarMetadata(t *testing.T) {
+	org := "org_superseded_meta"
+	userID := "usr_alice"
+	calID := "cal_alice"
+	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kcV1 := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	rot, err := ck.PlanCalendarRotate(ck.CalendarChainIn{
+		Dev: dev, CalendarID: calID, Owner: userID, Chain: kcV1, Dir: ckDir,
+	})
+	if err != nil {
+		t.Fatalf("PlanCalendarRotate: %v", err)
+	}
+	kcV2 := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord, rot.Record})
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+
+	wraps := []sealedexport.Wrap{{
+		ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+	}}
+	for _, w := range rot.Wraps {
+		if w.TargetID == userID {
+			wraps = append(wraps, sealedexport.Wrap{
+				ScopeID: calID, Version: uint64(rot.CalendarKey.Version()), Sealed: w.Ciphertext, Record: w.Record.Encode(),
+			})
+		}
+	}
+
+	v1Meta, err := res.PersonalCalendar.Key.SealCalendarMeta(org, "Rolled-Back Name", "Rolled-Back Description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Meta, err := rot.CalendarKey.SealCalendarMeta(org, "Current v2 Name", "Current v2 Description")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members":   []string{userID},
+		"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots, CalendarWraps: wraps,
+	})
+	writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{
+		Objects: []sealedexport.Object{
+			makeSealedObject(t, org, rot.CalendarKey, "obj-current-v2", "uid-v2", "Current post-rotation secret"),
+		},
+	})
+	chains := sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{
+			userID: {
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		},
+	}
+	committedCals := []sealedexport.CommittedCalendar{{
+		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kcV2.Heads),
+	}}
+
+	// Case 1: v1 SealedMetadata under verified v2 calendar key chain must be rejected and reported.
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID, SealedMetadata: v1Meta,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode(), rot.Record.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, committedCals, chains)
+
+	arch, err := Open(dir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	if err != nil {
+		t.Fatalf("Open(superseded metadata): %v", err)
+	}
+	if len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+		t.Fatalf("unexpected opened archive shape: %+v", arch)
+	}
+	cal := arch.Members[0].Calendars[0]
+	if cal.Name != "" || cal.Description != "" {
+		t.Fatalf("superseded v1 calendar metadata was decrypted: name=%q desc=%q", cal.Name, cal.Description)
+	}
+	if cal.Items != 1 || !strings.Contains(string(cal.ICS), "Current post-rotation secret") {
+		t.Fatalf("current v2 event did not open cleanly: items=%d ics=%s", cal.Items, cal.ICS)
+	}
+	foundMetaProblem := false
+	for _, p := range cal.Problems {
+		if strings.HasPrefix(p, "name and description:") && strings.Contains(p, "superseded") {
+			foundMetaProblem = true
+			break
+		}
+	}
+	if !foundMetaProblem {
+		t.Fatalf("expected superseded metadata problem in Problems, got: %v", cal.Problems)
+	}
+
+	// Case 2: fresh v2 SealedMetadata under the same v2 calendar chain opens cleanly.
+	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID, SealedMetadata: v2Meta,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode(), rot.Record.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, dir, signer, org, now, []string{userID}, committedCals, chains)
+
+	arch2, err := Open(dir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	if err != nil {
+		t.Fatalf("Open(current v2 metadata): %v", err)
+	}
+	cal2 := arch2.Members[0].Calendars[0]
+	if cal2.Name != "Current v2 Name" || cal2.Description != "Current v2 Description" || len(cal2.Problems) != 0 {
+		t.Fatalf("current v2 metadata did not open cleanly: name=%q desc=%q problems=%v", cal2.Name, cal2.Description, cal2.Problems)
+	}
+}
+
+// Merging many calendar objects with distinct VTIMEZONE definitions sharing one TZID must run in
+// linear time (not quadratic scanning) and fail with ErrLimitExceeded once total distinct timezone
+// variants exceed the cap.
+func TestOpenExportBoundsTimezoneVariants(t *testing.T) {
+	org := "org_tz_variants"
+	userID := "usr_alice"
+	calID := "cal_alice"
+	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+
+	makeTZObj := func(idx int, tzName string) sealedexport.Object {
+		uid := fmt.Sprintf("uid-tz-%04d", idx)
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" +
+			"BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nTZNAME:" + tzName + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+			"BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nSUMMARY:TZ event " + strconv.Itoa(idx) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pb, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := res.PersonalCalendar.Key.SealV2(org, ck.PartV2{Kind: ck.PartBase, Seq: 1, Provenance: "client"}, uid, pb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := ck.EncodePartsV2([]ck.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sealedexport.Object{Name: fmt.Sprintf("obj-%04d", idx), UID: uid, Skeleton: sk, Sealed: sealed}
+	}
+
+	writeArchive := func(t *testing.T, objs []sealedexport.Object) string {
+		t.Helper()
+		dir := t.TempDir()
+		calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+		chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+		writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+			"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+			"members":   []string{userID},
+			"calendars": []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+		})
+		writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+			OrgID: org,
+			Accounts: map[string]sealedexport.AccountChains{
+				userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+			},
+		})
+		writeTestJSON(t, dir, sealedexport.MemberFile(userID), sealedexport.Member{
+			UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots,
+			CalendarWraps: []sealedexport.Wrap{{
+				ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+			}},
+		})
+		writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{Objects: objs})
+		writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+			ID: calID, OwnerKind: "user", OwnerID: userID,
+			Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+		})
+		signTestArchive(t, dir, signer, org, now, []string{userID}, []sealedexport.CommittedCalendar{{
+			ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+		}}, sealedexport.CommittedOrgChains{
+			Accounts: map[string]sealedexport.CommittedAccountChains{
+				userID: {
+					BundleHeads: sealedexport.FormatHeads(bc.Heads),
+					DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+					SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+				},
+			},
+		})
+		return dir
+	}
+
+	// Subcase 1: within-cap distinct variants + duplicates deduplicate cleanly and rename in O(1).
+	okObjs := make([]sealedexport.Object, 0, 12)
+	for i := 0; i < 6; i++ {
+		okObjs = append(okObjs, makeTZObj(i, fmt.Sprintf("V%d", i)))
+	}
+	for i := 0; i < 6; i++ {
+		okObjs = append(okObjs, makeTZObj(6+i, fmt.Sprintf("V%d", i))) // exact duplicate of V0..V5
+	}
+	okDir := writeArchive(t, okObjs)
+	arch, err := Open(okDir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	if err != nil {
+		t.Fatalf("Open(within-cap variants): %v", err)
+	}
+	cal := arch.Members[0].Calendars[0]
+	if cal.Items != 12 || len(cal.Problems) != 0 {
+		t.Fatalf("within-cap variants items=%d problems=%v", cal.Items, cal.Problems)
+	}
+	if got := strings.Count(string(cal.ICS), "BEGIN:VTIMEZONE"); got != 6 {
+		t.Fatalf("expected 6 deduplicated VTIMEZONEs, got %d", got)
+	}
+	if !strings.Contains(string(cal.ICS), "DTSTART;TZID=\"Custom/Shared (6)\"") && !strings.Contains(string(cal.ICS), "DTSTART;TZID=Custom/Shared (6)") {
+		t.Fatalf("expected renamed TZID Custom/Shared (6) in merged ICS:\n%s", cal.ICS)
+	}
+
+	// Subcase 2: exceeding DefaultMaxTimezones (1024) distinct variants sharing one TZID must fail
+	// promptly with ErrLimitExceeded.
+	bombObjs := make([]sealedexport.Object, 1030)
+	for i := range bombObjs {
+		bombObjs[i] = makeTZObj(i, fmt.Sprintf("BOMB%04d", i))
+	}
+	bombDir := writeArchive(t, bombObjs)
+	start := time.Now()
+	_, err = Open(bombDir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for 1030 distinct VTIMEZONE variants, got: %v (in %v)", err, elapsed)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("timezone variant check took too long (%v), suspected quadratic lookup", elapsed)
+	}
+}

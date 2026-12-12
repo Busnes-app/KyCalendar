@@ -5,6 +5,7 @@ package calexport
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,87 @@ import (
 // ErrSealed is an export of sealed content with no credential to open it: a skeleton is not an
 // export.
 var ErrSealed = errors.New("calexport: the calendar holds sealed content, which this export cannot open")
+
+// ErrTooManyTimezones is returned when a merged calendar exceeds the distinct VTIMEZONE variant
+// limit.
+var ErrTooManyTimezones = errors.New("calexport: calendar exceeds timezone variant limit")
+
+// DefaultMaxTimezones bounds the total distinct VTIMEZONE definitions retained while merging one
+// calendar.
+const DefaultMaxTimezones = 1024
+
+type zoneKey struct {
+	origID string
+	digest [32]byte
+}
+
+type zoneEntry struct {
+	name string
+	body []byte
+}
+
+// zoneRegistry deduplicates canonical VTIMEZONE definitions per TZID in O(1) using a SHA-256
+// digest verified by exact byte comparison, allocates renamed variants in amortized O(1), and caps
+// total distinct variants.
+type zoneRegistry struct {
+	used         map[string][]byte
+	byOrigDigest map[zoneKey][]zoneEntry
+	nextSuffix   map[string]int
+	maxZones     int
+}
+
+func newZoneRegistry(maxZones int) *zoneRegistry {
+	if maxZones <= 0 {
+		maxZones = DefaultMaxTimezones
+	}
+	return &zoneRegistry{
+		used:         map[string][]byte{},
+		byOrigDigest: map[zoneKey][]zoneEntry{},
+		nextSuffix:   map[string]int{},
+		maxZones:     maxZones,
+	}
+}
+
+func (r *zoneRegistry) lookup(origID string, digest [32]byte, body []byte) (string, bool) {
+	if existing, ok := r.used[origID]; ok && bytes.Equal(existing, body) {
+		return origID, true
+	}
+	for _, e := range r.byOrigDigest[zoneKey{origID: origID, digest: digest}] {
+		if bytes.Equal(e.body, body) {
+			return e.name, true
+		}
+	}
+	return "", false
+}
+
+func (r *zoneRegistry) allocateName(origID string) (name string, next int, err error) {
+	if len(r.used) >= r.maxZones {
+		return "", 0, fmt.Errorf("%w (%d)", ErrTooManyTimezones, r.maxZones)
+	}
+	if _, exists := r.used[origID]; !exists {
+		return origID, r.nextSuffix[origID], nil
+	}
+	n := r.nextSuffix[origID]
+	if n < 2 {
+		n = 2
+	}
+	for {
+		cand := fmt.Sprintf("%s (%d)", origID, n)
+		n++
+		if _, exists := r.used[cand]; !exists {
+			return cand, n, nil
+		}
+	}
+}
+
+func (r *zoneRegistry) insert(origID, name string, next int, digest [32]byte, body []byte) {
+	r.used[name] = body
+	k := zoneKey{origID: origID, digest: digest}
+	r.byOrigDigest[k] = append(r.byOrigDigest[k], zoneEntry{name: name, body: body})
+	if next > r.nextSuffix[origID] {
+		r.nextSuffix[origID] = next
+	}
+}
 
 // CalendarICS is one VCALENDAR holding every stored object of calendar calID, each time zone
 // once, how many objects it holds, and the objects it could not merge: those that do not parse or
@@ -41,7 +123,7 @@ func MergeICS(objs []*store.CalendarObject) (body []byte, items int, unmerged []
 	out := ical.NewCalendar()
 	out.Props.SetText(ical.PropVersion, "2.0")
 	out.Props.SetText(ical.PropProductID, "-//Busnes-app//KyCalendar export//EN")
-	zones := map[string][]byte{} // TZID -> the encoded VTIMEZONE written under it
+	zones := newZoneRegistry(DefaultMaxTimezones)
 	for _, o := range objs {
 		cal, err := decodeICalSafe(o.Data)
 		if err == nil {
@@ -65,18 +147,22 @@ func MergeICS(objs []*store.CalendarObject) (body []byte, items int, unmerged []
 			}
 			// One TZID may name different rules in different objects (Outlook's "Customized Time
 			// Zone"): only an identical definition is shared; another gets a TZID of its own.
-			name := id
-			for n := 2; zones[name] != nil && !bytes.Equal(zones[name], body); n++ {
-				name = fmt.Sprintf("%s (%d)", id, n)
+			digest := sha256.Sum256(body)
+			if name, reused := zones.lookup(id, digest, body); reused {
+				if name != id {
+					renamed[id] = name // point at the already-emitted renamed variant
+				}
+				continue
+			}
+			name, next, err := zones.allocateName(id)
+			if err != nil {
+				return nil, 0, nil, err
 			}
 			if name != id {
-				renamed[id] = name // set before sharing, so a reused renamed zone is still pointed at
-			}
-			if zones[name] != nil {
-				continue // this exact definition is already written under name
+				renamed[id] = name
 			}
 			child.Props.SetText(ical.PropTimezoneID, name)
-			zones[name] = body
+			zones.insert(id, name, next, digest, body)
 			out.Children = append(out.Children, child)
 		}
 		for _, c := range comps {
@@ -97,11 +183,13 @@ func MergeICS(objs []*store.CalendarObject) (body []byte, items int, unmerged []
 	return b.Bytes(), items, unmerged, nil
 }
 
-// MemoryHooks lets a caller account for and bound working-set memory during MergeICSStream before
-// allocations occur. Returning an error from Reserve aborts the merge immediately.
+// MemoryHooks lets a caller account for and bound working-set memory and distinct VTIMEZONE
+// variants during MergeICSStream before allocations occur. Returning an error from Reserve aborts
+// the merge immediately.
 type MemoryHooks struct {
-	Reserve func(n int64) error
-	Release func(n int64)
+	Reserve      func(n int64) error
+	Release      func(n int64)
+	MaxTimezones int // defaults to DefaultMaxTimezones when <= 0
 }
 
 const (
@@ -124,7 +212,7 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 		release = func(int64) {}
 	}
 
-	zones := map[string][]byte{}
+	zones := newZoneRegistry(hooks.MaxTimezones)
 	var zonesMem int64
 	defer func() {
 		zones = nil
@@ -171,27 +259,34 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 				release(parseMem)
 				return 0, nil, err
 			}
-			name := id
-			for n := 2; zones[name] != nil && !bytes.Equal(zones[name], body); n++ {
-				name = fmt.Sprintf("%s (%d)", id, n)
-			}
-			if name != id {
-				renamed[id] = name
-			}
-			if zones[name] != nil {
+			digest := sha256.Sum256(body)
+			if name, reused := zones.lookup(id, digest, body); reused {
+				if name != id {
+					renamed[id] = name
+				}
 				release(zMem)
 				continue
 			}
-			nameMem := int64(len(name))
-			if err := reserve(nameMem); err != nil {
+			name, next, err := zones.allocateName(id)
+			if err != nil {
 				release(zMem)
 				cal = nil
 				release(parseMem)
 				return 0, nil, err
 			}
+			entryMem := int64(len(name)) + int64(len(id)) + 128
+			if err := reserve(entryMem); err != nil {
+				release(zMem)
+				cal = nil
+				release(parseMem)
+				return 0, nil, err
+			}
+			if name != id {
+				renamed[id] = name
+			}
 			child.Props.SetText(ical.PropTimezoneID, name)
-			zones[name] = body
-			zonesMem += zMem + nameMem
+			zones.insert(id, name, next, digest, body)
+			zonesMem += zMem + entryMem
 			toEmit = append(toEmit, child)
 		}
 		for _, c := range comps {
