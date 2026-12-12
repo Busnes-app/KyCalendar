@@ -55,7 +55,10 @@ type Session struct {
 	// CreatedAt is when the credentials behind this session were verified; a session derived
 	// by pairing carries its parent's time, never a fresh one.
 	CreatedAt time.Time `json:"created_at"`
+	// ExpiresAt is the current expiry deadline (sliding idle deadline when idle timeout is enabled).
 	ExpiresAt time.Time `json:"expires_at"`
+	// HardExpiresAt is the immutable absolute expiry ceiling that ExpiresAt can never slide past.
+	HardExpiresAt time.Time `json:"-"`
 	// SSOSID is the identity provider's sid for an SSO login; empty for a local sign-in.
 	SSOSID string `json:"-"`
 	// Unproven: an SSO login whose ID token had no auth_time. CreatedAt is then the token's

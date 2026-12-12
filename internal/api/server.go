@@ -216,7 +216,11 @@ type attemptWindow struct {
 const attemptsCap = 10000
 
 func NewServer(cfg *config.Config, st store.Store) *Server {
-	sessions := auth.NewSessionManager(st, cfg.Security)
+	sec := cfg.Security
+	if cfg.Tenancy.Multi {
+		sec = config.ApplyHostedSessionCeiling(sec)
+	}
+	sessions := auth.NewSessionManager(st, sec)
 	kysignon := sso.NewKySignOnClient(cfg.SSO, st)
 	saml := sso.NewSAMLServiceProvider(cfg.SSO.SAMLEntityID, cfg.Server.AppURL+"/saml/acs")
 	scimSrv := scim.NewServer(st, cfg.SCIM, cfg.Server.AppURL)
