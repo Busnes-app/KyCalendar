@@ -50,6 +50,21 @@ func (s *Server) StartKyMessages(ctx context.Context) {
 	}()
 }
 
+// ResolveKyMessagesOnce resolves the KyMessages peer once for a one-shot CLI command (such as
+// purge-org) without starting background loops or mutating sign-in bindings. If KyMessages is
+// already linked (for example via the environment), it does nothing.
+func (s *Server) ResolveKyMessagesOnce(ctx context.Context) {
+	if s.kymessages.Peer() != nil {
+		return
+	}
+	if s.signin.Load() == nil {
+		if st, err := s.signInSettings(ctx); err == nil {
+			s.signin.Store(s.buildProvider(st))
+		}
+	}
+	s.resolveKyMessages(ctx)
+}
+
 // resolveKyMessages is resolveKyPost for the kymessage client ID. The secret is never logged.
 func (s *Server) resolveKyMessages(ctx context.Context) bool {
 	p := s.signin.Load()

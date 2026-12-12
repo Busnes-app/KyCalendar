@@ -617,6 +617,9 @@ func (u *userStore) deleteUser(ctx context.Context, id, clause string, args ...a
 	if err := u.transferCalendars(ctx, tx, id); err != nil {
 		return err
 	}
+	if err := u.store.calendars.closeMeetings(ctx, tx, `calendar_id IN (SELECT id FROM calendars WHERE owner_kind = 'user' AND owner_id = ?)`, id); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, u.store.rebind("DELETE FROM calendars WHERE owner_kind = 'user' AND owner_id = ?"), id); err != nil {
 		return err
 	}
@@ -1050,6 +1053,9 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 				return 0, err
 			}
 		}
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN (`+in+`))`, args...); err != nil {
+			return 0, err
+		}
 	}
 	now := time.Now().UTC()
 	if b.Stamp != "" && len(b.StampProviders) > 0 {
@@ -1193,6 +1199,11 @@ func (u *userStore) SetSSORole(ctx context.Context, userID, role, binding string
 	if err := u.revokeGrants(ctx, tx, userID); err != nil {
 		return err
 	}
+	if role != "user" {
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, userID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1220,7 +1231,13 @@ func (u *userStore) setSSOAccess(ctx context.Context, tx *sql.Tx, id, oldRole, o
 	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET role = ?, status = ? WHERE id = ?`), role, status, id); err != nil {
 		return err
 	}
-	return u.revokeGrants(ctx, tx, id)
+	if err := u.revokeGrants(ctx, tx, id); err != nil {
+		return err
+	}
+	if status != "active" || role != "user" {
+		return u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, id)
+	}
+	return nil
 }
 
 // betweenSCIMWrites runs between UpdateSCIMUser's removal and grant transactions; a test seam.
@@ -1303,6 +1320,30 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 	return tx.Commit()
 }
 
+func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id string) error {
+	tx, err := u.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	role, status, err := u.lockSSOAccess(ctx, tx, scope, id, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := u.setSSOAccess(ctx, tx, id, role, status, role, "inactive"); err != nil {
+		return err
+	}
+	if status != "active" {
+		if err := u.revokeGrants(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
@@ -1325,6 +1366,11 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	}
 	if err := u.revokeGrants(ctx, tx, userID); err != nil {
 		return err
+	}
+	if deactivate {
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, userID); err != nil {
+			return err
+		}
 	}
 	var managed int
 	if err = tx.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(*) FROM server_settings z WHERE z.key LIKE 'installer.user.%' AND 'usr_' || substr(z.key,16,24) = ?"), userID).Scan(&managed); err != nil {

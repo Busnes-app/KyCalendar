@@ -95,6 +95,11 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 			}
 		}
 	}
+	if status != "active" {
+		if err = s.calendars.closeMeetings(ctx, tx, `user_id = ?`, owned.UserID); err != nil {
+			return err
+		}
+	}
 	next, _ := json.Marshal(struct {
 		Revision uint64
 		Digest   string

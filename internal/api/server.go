@@ -270,6 +270,8 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 	}
 	s.newKyPost()
 	s.newKyMessages()
+	s.kysignon.BeforeDelete = s.closeUserMeetings
+	s.scim.SetBeforeDelete(s.closeUserMeetings)
 	s.stopping, s.stopDetached = context.WithCancel(context.Background())
 	s.loadExemptNetworks()
 	s.routes()

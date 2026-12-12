@@ -18,6 +18,8 @@ import (
 type KySignOnClient struct {
 	config config.SSOConfig
 	store  store.Store
+	// BeforeDelete runs after deactivation and before DeleteUser (e.g. closing video meetings).
+	BeforeDelete func(ctx context.Context, userID string) error
 }
 
 func NewKySignOnClient(cfg config.SSOConfig, st store.Store) *KySignOnClient {
@@ -124,6 +126,14 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		// Deleting a user deletes their personal calendars; for a SCIM-owned user that is
 		// SCIM's decision, so the webhook only takes their access away.
 		if payload.Event == "user.deleted" && existing.SSOProvider != "scim" {
+			if err := users.RevokeSSOUser(ctx, existing.ID, true); err != nil {
+				return err
+			}
+			if k.BeforeDelete != nil {
+				if err := k.BeforeDelete(ctx, existing.ID); err != nil {
+					return err
+				}
+			}
 			return users.DeleteUser(ctx, existing.ID)
 		}
 		return users.RevokeSSOUser(ctx, existing.ID, true)

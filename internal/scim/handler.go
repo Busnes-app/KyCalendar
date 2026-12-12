@@ -65,6 +65,13 @@ func (s *Server) SetIPHasher(fn func(*http.Request) string) {
 	}
 }
 
+// SetBeforeDelete registers a hook that runs before DeleteSCIMUser (e.g. closing video meetings).
+func (s *Server) SetBeforeDelete(fn func(ctx context.Context, userID string) error) {
+	if s.users != nil {
+		s.users.beforeDelete = fn
+	}
+}
+
 // RegisterRoutes mounts the SCIM endpoints through handle, which records them.
 func (s *Server) RegisterRoutes(handle func(pattern string, h http.Handler)) {
 	h := http.StripPrefix("/scim", s.protocol)
@@ -111,8 +118,9 @@ func Scope(ctx context.Context, settings store.SettingsStore) (store.SCIMScope, 
 }
 
 type userResourceHandler struct {
-	store  store.Store
-	hashIP func(*http.Request) string
+	store        store.Store
+	hashIP       func(*http.Request) string
+	beforeDelete func(ctx context.Context, userID string) error
 }
 
 func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAttributes) (protocol.Resource, error) {
@@ -265,6 +273,17 @@ func (h *userResourceHandler) Delete(r *http.Request, id string) error {
 	scope, err := Scope(r.Context(), h.store.Settings())
 	if err != nil {
 		return err
+	}
+	if h.beforeDelete != nil {
+		// Durably deactivate the in-scope account first so no concurrent write can open a new
+		// video meeting while beforeDelete sends KyMessages DELETE requests.
+		if err := h.store.Users().RevokeSCIMUser(r.Context(), scope, id); err != nil {
+			return scimStoreError(err, id)
+		}
+		if err := h.beforeDelete(r.Context(), id); err != nil {
+			log.Printf("[SCIM] closing meetings for %q before delete: %v", id, err)
+			return protocolErrors.ScimErrorInternal
+		}
 	}
 	return scimStoreError(h.store.Users().DeleteSCIMUser(r.Context(), scope, id), id)
 }

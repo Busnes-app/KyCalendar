@@ -17,6 +17,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/ssoroute"
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
+	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"golang.org/x/oauth2"
@@ -562,6 +563,12 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 	}
 
 	if err := s.kysignon.HandleSyncWebhook(r.Context(), body, sig); err != nil {
+		var refused kymessages.Refused
+		if errors.Is(err, kymessages.ErrRetry) || errors.Is(err, kymessages.ErrNotConnected) || errors.As(err, &refused) {
+			log.Printf("[SSO] sync webhook meeting cleanup failed: %v", err)
+			s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
+			return
+		}
 		s.writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
