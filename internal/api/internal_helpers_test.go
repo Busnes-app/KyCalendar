@@ -27,6 +27,7 @@ func davInternalServer(t *testing.T) (*Server, http.Handler) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	s := NewServer(cfg, st)
+	t.Cleanup(s.Close)
 	return s, s
 }
 

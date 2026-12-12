@@ -125,8 +125,8 @@ func TestAdminGroupsCreateListRename(t *testing.T) {
 	if w := call(t, srv, "PATCH", "/api/admin/groups/grp_scim", `{"display_name":"Mine now"}`, admin); w.Code != http.StatusConflict || codeOf(t, w.Body.Bytes()) != "managed_externally" {
 		t.Errorf("rename a SCIM group: %d %s, want 409 managed_externally", w.Code, w.Body.String())
 	}
-	if d := auditDetails(t, st, "admin.group_rename"); len(d) != 1 || !strings.Contains(d[0], `to="Crew 2"`) {
-		t.Errorf("rename audit: %v", d)
+	if d := auditDetails(t, st, "admin.group_rename"); len(d) != 1 || strings.Contains(d[0], "Crew") {
+		t.Errorf("rename audit must omit group display names: %v", d)
 	}
 }
 

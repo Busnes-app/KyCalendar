@@ -26,8 +26,8 @@ func TestRenameUserAuditsTheActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) == 0 || recs[0].Action != "user.renamed" || recs[0].UserID != "usr_admin" || recs[0].Details != "from=lee to=lee2" {
-		t.Fatalf("audit %+v, want user.renamed by usr_admin", recs)
+	if len(recs) == 0 || recs[0].Action != "user.renamed" || recs[0].UserID != "usr_admin" || recs[0].Resource != "usr_l" || recs[0].Details != "" {
+		t.Fatalf("audit %+v, want user.renamed by usr_admin with opaque resource and empty details", recs)
 	}
 }
 

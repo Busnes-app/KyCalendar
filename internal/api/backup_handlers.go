@@ -86,14 +86,19 @@ func auditValue(v any) string {
 // auditBackup records a backup event against the acting admin. Details never carry the
 // token or capsule bytes, and both text fields are bounded and printable before they are
 // stored: a resource may be an operator-typed URL and details may quote a remote body.
-func (s *Server) auditBackup(ctx context.Context, userID string, r *http.Request, action, resource, details string) {
+// Success rows leave IPAddress empty; failures record an ephemeral keyed IP hash.
+func (s *Server) auditBackup(ctx context.Context, userID string, r *http.Request, action, resource, details string, failed bool) {
 	resource, details = recoveryclient.AuditSafe(resource), recoveryclient.AuditSafe(details)
+	ip := ""
+	if failed {
+		ip = s.hashIP(r)
+	}
 	if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{
 		UserID:    userID,
 		Action:    action,
 		Resource:  resource,
 		Details:   details,
-		IPAddress: s.requestIP(r),
+		IPAddress: ip,
 	}); err != nil {
 		log.Printf("[BACKUP] audit %s for %s not recorded: %v", action, resource, err)
 	}
@@ -252,7 +257,7 @@ func (s *Server) exportCapsule(w http.ResponseWriter, r *http.Request, ctx conte
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.kycap"`, recoveryclient.FilenameSafe(m.CapsuleID)))
 	w.Header().Set("X-Recovery-Key-ID", m.RecoveryKeyID)
 	// A capsule leaving the server is a copy of everything it holds; the trail says who took one.
-	s.auditBackup(ctx, actor, r, "admin.backup_export", m.CapsuleID, AuditDetails(map[string]any{"size_bytes": len(raw)}))
+	s.auditBackup(ctx, actor, r, "admin.backup_export", m.CapsuleID, AuditDetails(map[string]any{"size_bytes": len(raw)}), false)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -306,7 +311,7 @@ func (s *Server) handlePairRemoteRecovery(w http.ResponseWriter, r *http.Request
 	// Only shutdown cancels the claim; nothing has been written this side while it is in flight.
 	result, err := s.recovery.ClaimPairing(s.stopping, req.RecoveryURL, req.PairingCode, backup.ServiceName, s.config.Server.AppName)
 	if err != nil {
-		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error="+err.Error())
+		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error="+err.Error(), true)
 		s.writeError(w, http.StatusBadRequest, "Recovery pairing failed")
 		return
 	}
@@ -328,27 +333,27 @@ func (s *Server) handlePairRemoteRecovery(w http.ResponseWriter, r *http.Request
 	})
 	switch {
 	case err != nil && !pinned && errors.Is(err, backup.ErrTopologyPinned):
-		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error=the pinned recovery key has another custodian split")
+		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error=the pinned recovery key has another custodian split", true)
 		s.writeError(w, http.StatusConflict, "Already pinned to this recovery key with a different custodian split; to replace a pin, see docs/RUNNING.md (Backups on replicas)")
 		return
 	case err != nil && !pinned && errors.Is(err, fs.ErrExist):
-		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error=already paired to a different recovery key")
+		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error=already paired to a different recovery key", true)
 		s.writeError(w, http.StatusConflict, "Already paired to a different recovery key")
 		return
 	case err != nil && !pinned:
-		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error=key not pinned: "+err.Error())
+		s.auditBackup(ctx, actor, r, "backup.pair_failed", target, "error=key not pinned: "+err.Error(), true)
 		s.writeError(w, http.StatusInternalServerError, "Failed to save recovery key")
 		return
 	case err != nil:
 		// The key is pinned whatever happens next, so it is recorded: a write-once pin that
 		// exists nowhere in the audit trail is the gap this closes.
 		s.auditBackup(ctx, actor, r, "backup.pair_failed", target,
-			"error=key pinned but the pairing was not stored: "+err.Error())
+			"error=key pinned but the pairing was not stored: "+err.Error(), true)
 		s.writeError(w, http.StatusInternalServerError, "Failed to save recovery pairing")
 		return
 	}
 	s.auditBackup(ctx, actor, r, "backup.paired", target,
-		fmt.Sprintf("recovery_key_id=%s allow_private=%v", result.Key.Public.ID(), s.config.Backup.AllowPrivateRecovery))
+		fmt.Sprintf("recovery_key_id=%s allow_private=%v", result.Key.Public.ID(), s.config.Backup.AllowPrivateRecovery), false)
 
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"recovery_key_id": result.Key.Public.ID(),
@@ -402,7 +407,7 @@ func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request) {
 
 	action, outcome, details := recoveryclient.Outcome(res, err)
 	details["outcome"] = outcome
-	s.auditBackup(ctx, actor, r, action, res.Manifest.CapsuleID, AuditDetails(details))
+	s.auditBackup(ctx, actor, r, action, res.Manifest.CapsuleID, AuditDetails(details), outcome != "success")
 	if !errors.Is(err, recoveryclient.ErrInProgress) {
 		RecordLastRun(ctx, s.store.Settings(), outcome, err)
 	}
@@ -490,11 +495,11 @@ func (s *Server) handleUnpair(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusPreconditionFailed, "Not paired with KyRecovery")
 			return
 		}
-		s.auditBackup(ctx, actor, r, "admin.backup_unpair", target, "error="+err.Error())
+		s.auditBackup(ctx, actor, r, "admin.backup_unpair", target, "error="+err.Error(), true)
 		s.writeError(w, http.StatusInternalServerError, "Failed to remove the pairing")
 		return
 	}
-	s.auditBackup(ctx, actor, r, "admin.backup_unpair", target, "success")
+	s.auditBackup(ctx, actor, r, "admin.backup_unpair", target, "success", false)
 	s.writeJSON(w, http.StatusOK, map[string]any{"paired": false})
 }
 
@@ -532,12 +537,12 @@ func (s *Server) handlePinKey(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	if err := backup.PinRecoveryKey(ctx, s.config, s.store, key); err != nil {
 		if errors.Is(err, backup.ErrTopologyPinned) {
-			s.auditBackup(ctx, actor, r, "admin.backup_key_pin", key.Public.ID(), "error=pinned with another custodian split")
+			s.auditBackup(ctx, actor, r, "admin.backup_key_pin", key.Public.ID(), "error=pinned with another custodian split", true)
 			s.writeError(w, http.StatusConflict, "Already pinned to this recovery key with a different custodian split; to replace a pin, see docs/RUNNING.md (Backups on replicas)")
 			return
 		}
 		if errors.Is(err, fs.ErrExist) {
-			s.auditBackup(ctx, actor, r, "admin.backup_key_pin", key.Public.ID(), "error=already pinned to a different recovery key")
+			s.auditBackup(ctx, actor, r, "admin.backup_key_pin", key.Public.ID(), "error=already pinned to a different recovery key", true)
 			s.writeError(w, http.StatusConflict, "Already pinned to a different recovery key")
 			return
 		}
@@ -545,7 +550,7 @@ func (s *Server) handlePinKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditBackup(ctx, actor, r, "admin.backup_key_pin", key.Public.ID(),
-		fmt.Sprintf("threshold=%d total_shares=%d", key.Threshold, key.TotalShares))
+		fmt.Sprintf("threshold=%d total_shares=%d", key.Threshold, key.TotalShares), false)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"recovery_key_id": key.Public.ID(), "threshold": key.Threshold, "total_shares": key.TotalShares,
 	})
@@ -586,7 +591,7 @@ func (s *Server) handleSetSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sec := int64(stored / time.Second)
-	s.auditBackup(ctx, actor, r, "admin.backup_schedule", "", fmt.Sprintf("interval_sec=%d", sec))
+	s.auditBackup(ctx, actor, r, "admin.backup_schedule", "", fmt.Sprintf("interval_sec=%d", sec), false)
 	s.writeJSON(w, http.StatusOK, map[string]any{"interval_sec": sec})
 }
 

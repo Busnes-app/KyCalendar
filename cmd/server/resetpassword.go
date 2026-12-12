@@ -44,9 +44,9 @@ func runResetPassword(args []string) {
 	}
 	defer st.Close()
 	if err := resetPassword(ctx, st, *username, pw); err != nil {
-		log.Fatalf("Failed to reset %q: %v", *username, err)
+		log.Fatalf("Failed to reset password: %v", err)
 	}
-	log.Printf("✓ Password for %q reset; sessions revoked; they must change it at next sign-in", *username)
+	log.Print("✓ User password reset; sessions revoked; they must change it at next sign-in")
 }
 
 func resetPassword(ctx context.Context, st store.Store, username, pw string) error {

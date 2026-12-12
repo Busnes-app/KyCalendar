@@ -71,7 +71,7 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ten.Multi {
-		org, ok := s.staffOrg(w, r, true)
+		org, ok := s.staffOrg(w, r, true, "GET /api/admin/users")
 		if !ok {
 			return
 		}

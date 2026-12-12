@@ -50,7 +50,9 @@ func newHostedTestServer(t *testing.T, opt ...func(*config.Config)) (*api.Server
 	}, 1); err != nil {
 		t.Fatal(err)
 	}
-	return api.NewServer(cfg, st), st, cfg
+	srv := api.NewServer(cfg, st)
+	t.Cleanup(srv.Close)
+	return srv, st, cfg
 }
 
 // EE1, F12, round 2 M7/N11: the hosted mux mounts ONLY explicitly allowlisted routes; CalDAV,

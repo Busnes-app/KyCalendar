@@ -28,6 +28,8 @@ import (
 type Server struct {
 	config   config.SCIMConfig
 	protocol http.Handler
+	users    *userResourceHandler
+	groups   *groupResourceHandler
 }
 
 func NewServer(st store.Store, cfg config.SCIMConfig, appURL string) *Server {
@@ -49,7 +51,18 @@ func NewServer(st store.Store, cfg config.SCIMConfig, appURL string) *Server {
 			http.Error(w, "SCIM initialization failed", http.StatusInternalServerError)
 		})}
 	}
-	return &Server{config: cfg, protocol: server}
+	return &Server{config: cfg, protocol: server, users: userHandler, groups: groupHandler}
+}
+
+// SetIPHasher configures the ephemeral keyed IP hasher recorded on SCIM refusal audit rows.
+// Call before serving requests.
+func (s *Server) SetIPHasher(fn func(*http.Request) string) {
+	if s.users != nil {
+		s.users.hashIP = fn
+	}
+	if s.groups != nil {
+		s.groups.hashIP = fn
+	}
 }
 
 // RegisterRoutes mounts the SCIM endpoints through handle, which records them.
@@ -97,7 +110,10 @@ func Scope(ctx context.Context, settings store.SettingsStore) (store.SCIMScope, 
 	return store.SCIMScope{Issuer: bound, Providers: sso.AccountProviders(sso.KindKyIdentity)}, err
 }
 
-type userResourceHandler struct{ store store.Store }
+type userResourceHandler struct {
+	store  store.Store
+	hashIP func(*http.Request) string
+}
 
 func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAttributes) (protocol.Resource, error) {
 	username, _ := attrs["userName"].(string)
@@ -111,12 +127,12 @@ func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAtt
 	if ext := stringValue(attrs, "externalId", ""); ext != "" {
 		existing, err := h.store.Users().GetUserBySSO(r.Context(), "kysignon", ext)
 		if err == nil && !scope.Contains(existing) {
-			return protocol.Resource{}, refusedUser(r, h.store, existing.ID, "other_binding", protocolErrors.ScimErrorUniqueness)
+			return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, existing.ID, "other_binding", protocolErrors.ScimErrorUniqueness)
 		}
 		if err == nil {
 			res, err := h.Replace(r, existing.ID, attrs)
 			if err == nil {
-				_ = h.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: existing.ID, Action: "scim.user.adopt", Resource: username})
+				_ = h.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: existing.ID, Action: "scim.user.adopt", Resource: existing.ID})
 			}
 			return res, err
 		}
@@ -127,11 +143,11 @@ func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAtt
 	user := &store.User{ID: "usr_" + crypto.RandomHex(12), Username: username, Email: primaryValue(attrs["emails"]), DisplayName: stringValue(attrs, "displayName", username), Role: roleFromSCIM(attrs["roles"]), Status: statusFromActive(attrs), SSOProvider: "scim", SSOSubject: stringValue(attrs, "externalId", ""), SSOIssuer: scope.Issuer}
 	if err := h.store.Users().CreateUser(r.Context(), user); err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
-			return protocol.Resource{}, refusedUser(r, h.store, "", "name_taken", protocolErrors.ScimErrorUniqueness)
+			return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, "", "name_taken", protocolErrors.ScimErrorUniqueness)
 		}
 		return protocol.Resource{}, scimStoreError(err, user.ID)
 	}
-	_ = h.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: user.ID, Action: "scim.user.create", Resource: user.Username})
+	_ = h.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: user.ID, Action: "scim.user.create", Resource: user.ID})
 	return userResource(user), nil
 }
 
@@ -286,7 +302,7 @@ func (h *userResourceHandler) Patch(r *http.Request, id string, operations []pro
 func (h *userResourceHandler) saveAndRead(r *http.Request, scope store.SCIMScope, user *store.User, expectedRole, expectedStatus string) (protocol.Resource, error) {
 	if err := h.save(r, scope, user, expectedRole, expectedStatus); err != nil {
 		if errors.Is(err, store.ErrAccessChanged) {
-			return protocol.Resource{}, refusedUser(r, h.store, user.ID, "access_changed", scimStoreError(err, user.ID))
+			return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, user.ID, "access_changed", scimStoreError(err, user.ID))
 		}
 		return protocol.Resource{}, scimStoreError(err, user.ID)
 	}
@@ -355,7 +371,10 @@ func userResource(user *store.User) protocol.Resource {
 	return protocol.Resource{ID: user.ID, ExternalID: optional.NewString(user.SSOSubject), Attributes: attrs, Meta: protocol.Meta{Created: &user.CreatedAt, LastModified: &user.UpdatedAt}}
 }
 
-type groupResourceHandler struct{ store store.Store }
+type groupResourceHandler struct {
+	store  store.Store
+	hashIP func(*http.Request) string
+}
 
 // ConflictKey names the setting that flags a SCIM group name a local group already holds, so the
 // Groups screen can ask an admin to rename the local group. Hashed: names outgrow the key column.
@@ -398,7 +417,7 @@ func (h *groupResourceHandler) write(r *http.Request, id string, write func(stor
 	}
 	group, err := write(scope)
 	if errors.Is(err, store.ErrInvalidMember) {
-		return protocol.Resource{}, refusedGroup(r, h.store, id, "invalid_member", protocolErrors.ScimErrorInvalidValue)
+		return protocol.Resource{}, refusedGroup(r, h.store, h.hashIP, id, "invalid_member", protocolErrors.ScimErrorInvalidValue)
 	}
 	if err != nil {
 		return protocol.Resource{}, scimStoreError(err, id)
@@ -412,7 +431,7 @@ func (h *groupResourceHandler) Create(r *http.Request, attrs protocol.ResourceAt
 		return group, h.store.Groups().CreateSCIMGroup(r.Context(), scope, group)
 	})
 	if errors.Is(err, protocolErrors.ScimErrorUniqueness) {
-		return protocol.Resource{}, refusedGroup(r, h.store, h.flagLocalTwin(r, group.DisplayName), "name_taken", err)
+		return protocol.Resource{}, refusedGroup(r, h.store, h.hashIP, h.flagLocalTwin(r, group.DisplayName), "name_taken", err)
 	}
 	return res, err
 }
@@ -640,15 +659,18 @@ func statusFromActive(attrs protocol.ResourceAttributes) string {
 
 // refusedUser and refusedGroup log and audit a refused SCIM write with the target ID (or "")
 // and a reason code only, never the request, and return err.
-func refusedUser(r *http.Request, st store.Store, id, reason string, err error) error {
-	return refused(r, st, &store.AuditRecord{UserID: id, Action: "scim.user.refused", Resource: id, Details: "reason=" + reason}, err)
+func refusedUser(r *http.Request, st store.Store, hashIP func(*http.Request) string, id, reason string, err error) error {
+	return refused(r, st, hashIP, &store.AuditRecord{UserID: id, Action: "scim.user.refused", Resource: id, Details: "reason=" + reason}, err)
 }
 
-func refusedGroup(r *http.Request, st store.Store, id, reason string, err error) error {
-	return refused(r, st, &store.AuditRecord{Action: "scim.group.refused", Resource: id, Details: "reason=" + reason}, err)
+func refusedGroup(r *http.Request, st store.Store, hashIP func(*http.Request) string, id, reason string, err error) error {
+	return refused(r, st, hashIP, &store.AuditRecord{Action: "scim.group.refused", Resource: id, Details: "reason=" + reason}, err)
 }
 
-func refused(r *http.Request, st store.Store, rec *store.AuditRecord, err error) error {
+func refused(r *http.Request, st store.Store, hashIP func(*http.Request) string, rec *store.AuditRecord, err error) error {
+	if hashIP != nil {
+		rec.IPAddress = hashIP(r)
+	}
 	log.Printf("[SCIM] %s id=%q %s", rec.Action, rec.Resource, rec.Details)
 	// Detached: a client that hangs up never drops the audit row.
 	if aerr := st.Audit().LogAudit(context.WithoutCancel(r.Context()), rec); aerr != nil {

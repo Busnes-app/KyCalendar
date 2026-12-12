@@ -385,7 +385,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		upsert = s.exportOnlyUser
 	}
-	user, err := upsert(r.Context(), claims, p.Binding)
+	user, err := upsert(withAuditIPHash(r.Context(), s.hashIP(r)), claims, p.Binding)
 	switch {
 	case errors.Is(err, store.ErrBindingChanged):
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
@@ -415,7 +415,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	case errors.Is(err, errUsernameTaken):
-		log.Printf("sso: sign-in for subject %s refused: username %q belongs to another account", claims.Subject, claims.PreferredUsername)
+		log.Printf("sso: sign-in for subject %s refused: username belongs to another account", claims.Subject)
 		fail(http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it on the People screen")
 		return
 	case err != nil:
@@ -602,7 +602,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
-	if refused, err := s.logoutOrgRefused(r.Context(), p, claims); err != nil {
+	if refused, err := s.logoutOrgRefused(r.Context(), s.hashIP(r), p, claims); err != nil {
 		log.Printf("sso: back-channel logout failed: %v", err)
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
@@ -619,7 +619,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !fresh {
-		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_logout_replayed", Resource: "session", IPAddress: s.requestIP(r)})
+		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_logout_replayed", Resource: "session", IPAddress: s.hashIP(r)})
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -636,7 +636,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	}
-	_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session", IPAddress: s.requestIP(r)})
+	_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session"})
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -644,13 +644,13 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 // not the org of an account it names, by sub or by a live session's sid, before anything
 // changes; the refusal is audited auth.sso_org_mismatch. A token naming no local account ends
 // nothing but its fences, so it passes.
-func (s *Server) logoutOrgRefused(ctx context.Context, p *sso.Provider, claims *sso.LogoutClaims) (bool, error) {
+func (s *Server) logoutOrgRefused(ctx context.Context, ipHash string, p *sso.Provider, claims *sso.LogoutClaims) (bool, error) {
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil || !ten.Multi {
 		return false, err
 	}
 	refuse := func(userID, details string) (bool, error) {
-		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: userID, Action: "auth.sso_org_mismatch", Resource: "session", Details: details})
+		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: userID, Action: "auth.sso_org_mismatch", Resource: "session", Details: details, IPAddress: ipHash})
 		return true, nil
 	}
 	if claims.OrgID == "" {
@@ -694,10 +694,24 @@ func (s *Server) handleSAMLMetadata(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(s.saml.GenerateMetadata()))
 }
 
+type auditIPHashKey struct{}
+
+func withAuditIPHash(ctx context.Context, ipHash string) context.Context {
+	if ipHash == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, auditIPHashKey{}, ipHash)
+}
+
+func auditIPHashFrom(ctx context.Context) string {
+	v, _ := ctx.Value(auditIPHashKey{}).(string)
+	return v
+}
+
 // auditSSORefusal records a refused multi-tenant sign-in. userID is the account it named, or ""
 // when there is none (a platform row).
 func (s *Server) auditSSORefusal(ctx context.Context, userID, details string) {
-	if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: userID, Action: "auth.sso_refused", Resource: "user", Details: details}); err != nil {
+	if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: userID, Action: "auth.sso_refused", Resource: "user", Details: details, IPAddress: auditIPHashFrom(ctx)}); err != nil {
 		log.Printf("sso: auditing a refused sign-in: %v", err)
 	}
 }
