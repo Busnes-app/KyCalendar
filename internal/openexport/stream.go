@@ -332,16 +332,7 @@ func verifyStreamEOF(dec *json.Decoder, tr *tokenBoundedReader, file string) err
 	return nil
 }
 
-func recordMem(r ck.Record) int64 {
-	n := int64(len(r.Type)) + int64(len(r.Scope)) + 96
-	for _, f := range r.Fields {
-		n += int64(len(f)) + 24
-	}
-	for _, s := range r.Sigs {
-		n += int64(len(s.Signer.Kind)) + int64(len(s.Signer.ID)) + int64(len(s.Signer.Version)) + int64(len(s.Sig)) + 96
-	}
-	return n
-}
+func recordMem(r ck.Record) int64 { return r.MemBytes() }
 
 func acceptedMapMem(m map[[32]byte]ck.Record) int64 {
 	var n int64 = 64
@@ -370,20 +361,6 @@ func slotChainMem(sc *ck.SlotChain) int64 {
 		return 0
 	}
 	return acceptedMapMem(sc.Accepted) + int64(len(sc.Heads))*32 + int64(len(sc.Refused))*96 + int64(len(sc.Slots))*128 + 128
-}
-
-func orgRootMem(or *ck.OrgRoot) int64 {
-	if or == nil {
-		return 0
-	}
-	return acceptedMapMem(or.Accepted) + int64(len(or.Heads))*32 + int64(len(or.Refused))*96 + 128
-}
-
-func authChainMem(ac *ck.AuthChain) int64 {
-	if ac == nil {
-		return 0
-	}
-	return acceptedMapMem(ac.Accepted) + int64(len(ac.Heads))*32 + int64(len(ac.Refused))*96 + 128
 }
 
 func keyChainMem(kc *ck.KeyChain) int64 {
@@ -602,7 +579,7 @@ func loadArchiveStream(root *os.Root, committed map[string]sealedexport.Committe
 			if err := checkHeads("org-root", a.root.Heads, committedChains.OrgRootHeads); err != nil {
 				return err
 			}
-			if err := a.dirLease.add(orgRootMem(a.root)); err != nil {
+			if err := a.dirLease.add(a.root.RetainedBytes()); err != nil {
 				return err
 			}
 		} else if len(committedChains.OrgRootHeads) > 0 {
@@ -630,7 +607,7 @@ func loadArchiveStream(root *os.Root, committed map[string]sealedexport.Committe
 			if err := checkHeads("roster "+id, rc.Heads, want.RosterHeads); err != nil {
 				return err
 			}
-			if err := a.dirLease.add(authChainMem(rc) + int64(len(id)) + 64); err != nil {
+			if err := a.dirLease.add(rc.RetainedBytes() + int64(len(id)) + 64); err != nil {
 				return err
 			}
 			a.rosters[id] = rc
@@ -1715,6 +1692,11 @@ func (a *archive) loadAndVerifyCalendarStream(root *os.Root, committedFiles map[
 	grants := ck.VerifyGrants(a.org, ck.Grants{Calendar: lc.cal.ID, Owner: owner, Dir: a.dir, Root: a.root, Rosters: a.rosters}, gRecs)
 	lc.cal.Grant = nil
 	grantLease.releaseAll()
+	// The grants chain only lives until the key chain is verified against it.
+	grantMem := grants.RetainedBytes()
+	if err := lc.lease.add(grantMem); err != nil {
+		return nil, err
+	}
 	if err := checkHeads("grant "+lc.cal.ID, grants.Heads, cc.GrantHeads); err != nil {
 		return nil, err
 	}
@@ -1725,6 +1707,7 @@ func (a *archive) loadAndVerifyCalendarStream(root *os.Root, committedFiles map[
 	kc := ck.VerifyKeyChain(a.org, ck.KeyChainIn{Scope: "calendar", ID: lc.cal.ID, Owner: owner, Dir: a.dir, Authority: grants, Rosters: a.rosters}, kRecs)
 	lc.cal.Key = nil
 	keyLease.releaseAll()
+	lc.lease.release(grantMem)
 	if err := checkHeads("calendar "+lc.cal.ID, kc.Heads, cc.KeyHeads); err != nil {
 		return nil, err
 	}

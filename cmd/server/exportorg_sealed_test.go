@@ -1907,3 +1907,87 @@ func TestExportOrgAndOpenerIsolateOversizedObjectIdentifiers(t *testing.T) {
 		t.Fatalf("bob unaffected calendar did not open cleanly: %+v %v", bArch, err)
 	}
 }
+
+// A roster chain keeps its graph and per-record state in memory, so the opener must charge all of
+// it to MaxMemoryBytes. Adding one long roster history to a signed archive raises the smallest
+// limit that opens it by at least the chain's retained size, and any lower limit fails closed
+// before a calendar is handed out.
+func TestOpenExportBoundsRetainedRosterState(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	adm := enrollSealed(t, st, "adm")
+	members := []sealedMember{enrollSealed(t, st, "m000")}
+	dir := contentkey.Directory{}
+	addDir := func(m sealedMember) {
+		bc := contentkey.VerifyBundles(string(org), m.user.ID, []contentkey.Record{m.bundleRec})
+		dc := contentkey.VerifyDeviceChain(string(org), m.user.ID, bc.Identities, []contentkey.Record{m.deviceRec})
+		dir[m.user.ID] = &contentkey.Account{Bundles: bc, Devices: dc}
+	}
+	addDir(adm)
+	addDir(members[0])
+	for i := 1; i < 80; i++ {
+		m := enrollSealed(t, st, "m"+strconv.Itoa(1000+i))
+		members = append(members, m)
+		addDir(m)
+	}
+
+	// The smallest memory limit that opens the archive, found by bisection.
+	minLimit := func(out string, signer *hybridsig.PrivateKey) int64 {
+		lo, hi := int64(1), int64(256<<20)
+		for lo < hi {
+			mid := (lo + hi) / 2
+			called := 0
+			_, err := openexport.OpenStream(out, members[0].secret, openexport.Options{ExportKey: signer.Public(), Limits: openexport.Limits{MaxMemoryBytes: mid}},
+				func(string, openexport.Calendar) error { called++; return nil })
+			switch {
+			case err == nil:
+				hi = mid
+			case errors.Is(err, openexport.ErrLimitExceeded) && called == 0:
+				lo = mid + 1
+			default:
+				t.Fatalf("limit %d: err=%v callbacks=%d, want success or ErrLimitExceeded with none", mid, err, called)
+			}
+		}
+		return lo
+	}
+	outBase, signerBase, _ := exportSealed(t, st)
+	base := minLimit(outBase, signerBase)
+
+	gen, err := contentkey.PlanOrgRootGenesis(adm.dev, dir[adm.user.ID].Bundles, "confirm", 0, nil)
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "org-root", ScopeID: string(org), Record: gen.Encode()}))
+	root := contentkey.VerifyOrgRoot(string(org), dir, nil, []contentkey.Record{gen})
+
+	const g = "grp_long_roster"
+	must(st.Groups().CreateGroup(ctx, &store.Group{ID: g, DisplayName: g, OrgID: org}))
+	var recs []contentkey.Record
+	var roster *contentkey.AuthChain
+	for i, m := range members {
+		in := contentkey.RosterAddIn{Dev: adm.dev, GroupID: g, Root: root, Dir: dir, MemberAccount: m.user.ID}
+		in.MemberBundle, _ = dir[m.user.ID].Bundles.Head()
+		if i > 0 {
+			in.Dev, in.Roster = members[0].dev, roster
+		}
+		r, err := contentkey.PlanRosterAdd(in)
+		must(err)
+		must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "roster", ScopeID: g, Record: r.Encode()}))
+		recs = append(recs, r)
+		roster = contentkey.VerifyRoster(string(org), g, dir, root, recs)
+	}
+	retained := roster.RetainedBytes()
+
+	out, signer, _ := exportSealed(t, st)
+	if got := minLimit(out, signer) - base; got < retained {
+		t.Fatalf("a %d-byte roster chain raises the smallest opening limit by only %d bytes", retained, got)
+	}
+	arch, err := openexport.Open(out, members[0].secret, openexport.Options{ExportKey: signer.Public()})
+	if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+		t.Fatalf("default limits: %+v %v", arch, err)
+	}
+}
