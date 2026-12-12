@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,7 +59,7 @@ func TestRevokedOrganizerClosesVideoMeetingAndRevokesGuestLink(t *testing.T) {
 
 	r.sync()
 	calls = r.km.seen()
-	if methods(calls) != "PUT DELETE" || calls[1].ID != roomID || calls[1].Body.Sub != "sub-org" {
+	if methods(calls) != "PUT DELETE" || calls[1].ID != roomID || calls[1].Body.Sub != "" || calls[1].Body.Issuer != "" {
 		t.Fatalf("after revoke: %s %+v", methods(calls), calls)
 	}
 	if unclosed, err := r.s.store.Calendars().UnclosedMeetings(ctx, r.org.ID); err != nil || len(unclosed) != 0 {
@@ -203,7 +204,7 @@ func TestTenantDirectoryOffboardingAndErasureCloseVideoMeetings(t *testing.T) {
 		}
 		s.SyncMeetings(context.Background())
 		calls := km.seen()
-		if methods(calls) != "PUT DELETE" || calls[1].ID != roomID || calls[1].Body.OrgID != "org-a" || calls[1].Body.Sub != "alice" {
+		if methods(calls) != "PUT DELETE" || calls[1].ID != roomID || calls[1].Body.OrgID != "org-a" || calls[1].Body.Sub != "" || calls[1].Body.Issuer != "" {
 			t.Fatalf("calls %s %+v", methods(calls), calls)
 		}
 	})
@@ -233,7 +234,7 @@ func TestTenantDirectoryOffboardingAndErasureCloseVideoMeetings(t *testing.T) {
 			t.Fatalf("erased user still present: %v", err)
 		}
 		calls := km.seen()
-		if methods(calls) != "PUT DELETE" || calls[1].ID != roomID || calls[1].Body.OrgID != "org-a" || calls[1].Body.Sub != "alice" {
+		if methods(calls) != "PUT DELETE" || calls[1].ID != roomID || calls[1].Body.OrgID != "org-a" || calls[1].Body.Sub != "" || calls[1].Body.Issuer != "" {
 			t.Fatalf("erasure calls %s %+v", methods(calls), calls)
 		}
 	})
@@ -489,4 +490,259 @@ func TestSingleTenantWebhookAndSCIMDeleteCloseVideoMeetings(t *testing.T) {
 			t.Fatalf("calls %s %+v", methods(calls), calls)
 		}
 	})
+}
+
+// Offboarding DELETE /api/meetings/{id} authorizes by the paired-service signature and meeting
+// ownership (plus org_id in multi-tenant mode) without sending organizer sub/issuer, so room
+// closure, guest-link revocation, and user deletion succeed even when KyMessages processed the
+// organizer's deactivation first.
+func TestOffboardDeleteOmitsOrganizerIdentityAndClosesAfterPeerDeactivation(t *testing.T) {
+	t.Run("single-tenant user.deleted after KyMessages deactivated organizer", func(t *testing.T) {
+		r, _ := guestRig(t, "")
+		ctx := context.Background()
+		secret := "single-tenant-webhook-secret-0123456789abcdef"
+		r.s.config.SSO.Enabled = true
+		r.s.config.SSO.KySignOnHMACSecret = secret
+		r.s.kysignon = sso.NewKySignOnClient(r.s.config.SSO, r.s.store)
+		r.s.kysignon.BeforeDelete = r.s.closeUserMeetings
+		if err := r.s.store.Settings().SetSetting(ctx, sso.KeyBound, r.org.SSOIssuer); err != nil {
+			t.Fatal(err)
+		}
+
+		// Stateful fake KyMessages enforcing active-user checks on PUT, and pair-signature +
+		// meeting-ID authorization (no sub/issuer) on DELETE.
+		var (
+			mu              sync.Mutex
+			organizerActive = true
+			roomID          string
+			roomOpen        bool
+			guestActive     bool
+			deleteBodies    []map[string]any
+		)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			b, _ := io.ReadAll(req.Body)
+			h := syncauth.FromRequest(req)
+			want := map[string]string{http.MethodPut: kymessages.EventPut, http.MethodDelete: kymessages.EventClose}[req.Method]
+			if _, err := syncauth.Verify(meetSecret, h, b, syncauth.Options{}); err != nil || h.EventType != want {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"code":"bad_signature"}`)
+				return
+			}
+			id := strings.TrimPrefix(req.URL.Path, kymessages.MeetPath)
+			var fields map[string]any
+			if err := json.Unmarshal(b, &fields); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"code":"bad_body"}`)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch req.Method {
+			case http.MethodPut:
+				if !organizerActive {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"error":"account not found","code":"no_user"}`)
+					return
+				}
+				roomID = id
+				roomOpen = true
+				guestURLs := map[string]string{}
+				if gs, ok := fields["guests"].([]any); ok {
+					for _, raw := range gs {
+						if g, ok := raw.(map[string]any); ok {
+							if k, _ := g["key"].(string); k != "" {
+								guestURLs[k] = "https://chat.example/meet/" + k
+								guestActive = true
+							}
+						}
+					}
+				}
+				resp, _ := json.Marshal(map[string]any{
+					"member_url":   roomURL(id),
+					"skipped_subs": []string{},
+					"guest_urls":   guestURLs,
+				})
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(resp)
+			case http.MethodDelete:
+				deleteBodies = append(deleteBodies, fields)
+				if fields["id"] != id {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"code":"bad_body"}`)
+					return
+				}
+				if id == roomID {
+					roomOpen = false
+					guestActive = false
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"closed":true}`)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		r.s.kymessages.HTTP = srv.Client()
+		r.s.kymessages.Set(&kymessages.Peer{URL: srv.URL, Secret: meetSecret, Source: kymessages.SourceEnvironment})
+
+		r.create(t, meetingAt(3*24*time.Hour, "guest@outside.example"))
+		r.sync()
+		mu.Lock()
+		if !roomOpen || !guestActive || roomID == "" {
+			mu.Unlock()
+			t.Fatalf("expected live room and guest link, got room=%q open=%v guest=%v", roomID, roomOpen, guestActive)
+		}
+		// KyMessages deactivates the organizer BEFORE KyCalendar receives user.deleted.
+		organizerActive = false
+		mu.Unlock()
+
+		raw, _ := json.Marshal(map[string]any{
+			"event":     "user.deleted",
+			"id":        r.org.SSOSubject,
+			"timestamp": time.Now().Unix(),
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
+		req.Header.Set("X-KySignOn-Signature", crypto.ComputeHMACSHA256(raw, secret))
+		w := httptest.NewRecorder()
+		r.s.handleKySignOnSyncWebhook(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("user.deleted after peer deactivation = %d %s", w.Code, w.Body.String())
+		}
+		if _, err := r.s.store.Users().GetUserByID(ctx, r.org.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("user still present after DELETE: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if roomOpen || guestActive {
+			t.Fatalf("room or guest link stayed live: open=%v guest=%v", roomOpen, guestActive)
+		}
+		if len(deleteBodies) != 1 {
+			t.Fatalf("expected 1 DELETE, got %d", len(deleteBodies))
+		}
+		if _, has := deleteBodies[0]["sub"]; has {
+			t.Fatalf("DELETE carried organizer sub: %+v", deleteBodies[0])
+		}
+		if _, has := deleteBodies[0]["issuer"]; has {
+			t.Fatalf("DELETE carried organizer issuer: %+v", deleteBodies[0])
+		}
+		if _, has := deleteBodies[0]["org_id"]; has {
+			t.Fatalf("single-tenant DELETE carried org_id: %+v", deleteBodies[0])
+		}
+	})
+
+	t.Run("multi-tenant erase sends id and org_id without sub/issuer", func(t *testing.T) {
+		s, alice, _ := directoryWorld(t)
+		ctx := context.Background()
+
+		var (
+			mu          sync.Mutex
+			deleteRaw   map[string]any
+			roomID      string
+			roomOpen    bool
+			guestActive bool
+		)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+			b, _ := io.ReadAll(req.Body)
+			h := syncauth.FromRequest(req)
+			want := map[string]string{http.MethodPut: kymessages.EventPut, http.MethodDelete: kymessages.EventClose}[req.Method]
+			if _, err := syncauth.Verify(meetSecret, h, b, syncauth.Options{}); err != nil || h.EventType != want {
+				rw.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			id := strings.TrimPrefix(req.URL.Path, kymessages.MeetPath)
+			var fields map[string]any
+			_ = json.Unmarshal(b, &fields)
+			mu.Lock()
+			defer mu.Unlock()
+			if req.Method == http.MethodPut {
+				roomID = id
+				roomOpen = true
+				guestActive = true
+				rw.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprintf(rw, `{"member_url":%q,"skipped_subs":[]}`, roomURL(id))
+				return
+			}
+			deleteRaw = fields
+			if fields["id"] == roomID && fields["org_id"] == "org-a" {
+				roomOpen = false
+				guestActive = false
+			}
+			rw.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(rw, `{"closed":true}`)
+		}))
+		t.Cleanup(srv.Close)
+		s.kymessages.HTTP = srv.Client()
+		s.kymessages.Set(&kymessages.Peer{URL: srv.URL, Secret: meetSecret, Source: kymessages.SourceEnvironment})
+
+		cal := &store.Calendar{ID: "cal_mt_nosub", OwnerKind: "user", OwnerID: alice.ID, Slug: "personal", Name: "Personal", Components: []string{"VEVENT"}}
+		if err := s.store.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.store.Calendars().PutObject(ctx, &store.CalendarObject{
+			CalendarID: cal.ID,
+			Name:       "mt-nosub.ics",
+			Component:  "VEVENT",
+			UID:        "mt-nosub-uid",
+			Data:       []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:mt-nosub-uid\r\nDTSTAMP:20261211T000000Z\r\nDTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:MT Sync\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+			WriterID:   alice.ID,
+			Meeting:    &store.MeetingSwitch{Open: true, NewID: newMeetingID()},
+		}, "", true, store.OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		s.SyncMeetings(ctx)
+
+		if code := directoryEvent(t, s, "user.erased", "ev-mt-nosub-del", scimBody("alice", "org-a", false, "alice")); code != http.StatusNoContent {
+			t.Fatalf("multi-tenant user.erased = %d", code)
+		}
+		if _, err := s.store.Users().GetUserByID(ctx, alice.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("user still present: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if roomOpen || guestActive {
+			t.Fatalf("room or guest link stayed live: open=%v guest=%v", roomOpen, guestActive)
+		}
+		if deleteRaw["id"] != roomID || deleteRaw["org_id"] != "org-a" {
+			t.Fatalf("unexpected multi-tenant DELETE body: %+v", deleteRaw)
+		}
+		if _, has := deleteRaw["sub"]; has {
+			t.Fatalf("multi-tenant DELETE carried sub: %+v", deleteRaw)
+		}
+		if _, has := deleteRaw["issuer"]; has {
+			t.Fatalf("multi-tenant DELETE carried issuer: %+v", deleteRaw)
+		}
+	})
+}
+
+// KyCalendar never treats a peer's 404 no_user refusal on DELETE as successful closure: user
+// deletion fails closed for retry while the account stays inactive and the meeting closing.
+func TestOffboardDeleteNeverTreatsNoUserAsClosed(t *testing.T) {
+	s, alice, _ := directoryWorld(t)
+	ctx := context.Background()
+	km, roomID := attachMultiTenantMeeting(t, s, alice)
+
+	km.answer(func(method, _ string) (int, string) {
+		if method == http.MethodDelete {
+			return http.StatusNotFound, `{"error":"account not found","code":"no_user"}`
+		}
+		return http.StatusOK, `{}`
+	})
+	if code := directoryEvent(t, s, "user.erased", "ev-nouser-1", scimBody("alice", "org-a", false, "alice")); code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when peer refuses DELETE with no_user, got %d", code)
+	}
+	u, err := s.store.Users().GetUserByID(ctx, alice.ID)
+	if err != nil || u.Status != "inactive" {
+		t.Fatalf("expected inactive user retained after no_user refusal, got %+v %v", u, err)
+	}
+	unclosed, err := s.store.Calendars().UnclosedMeetings(ctx, alice.ID)
+	if err != nil || len(unclosed) != 1 || unclosed[0].State != "closing" || unclosed[0].ID != roomID {
+		t.Fatalf("expected meeting kept closing after no_user refusal, got %+v %v", unclosed, err)
+	}
+
+	// Once the peer accepts DELETE, retry closes the room and removes the user.
+	km.answer(nil)
+	if code := directoryEvent(t, s, "user.erased", "ev-nouser-2", scimBody("alice", "org-a", false, "alice")); code != http.StatusNoContent {
+		t.Fatalf("expected 204 on retry after peer accepts DELETE, got %d", code)
+	}
+	if _, err := s.store.Users().GetUserByID(ctx, alice.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("user still present after retry: %v", err)
+	}
 }

@@ -24,7 +24,9 @@ and show the feature as unavailable.
 - Unpaired receiver: 404 `<peer>_off` (e.g. `kycalendar_off`).
 - Bodies name the user by `"sub"` and `"issuer"`. The receiver resolves an active everyday
   account linked to that subject and issuer, else 404 `no_user`. Dedicated administrator
-  identities cannot use these workflows.
+  identities cannot use these workflows. Exception: `DELETE /api/meetings/{id}` authorizes by
+  the paired-service signature and stored meeting ownership (plus `"org_id"` in multi-tenant
+  installs) without requiring an active organizer.
 - Multi-tenant installs only: every body also carries `"org_id"`, the account's org. The
   receiver requires it to equal the resolved account's org; a wrong or absent one answers 404
   `no_user`, exactly as an unknown subject. A KyMessages answering for subjects (member subs,
@@ -83,8 +85,17 @@ Pairing is the suite pair `kycalendar`↔`kymessage`.
 
 ### DELETE
 
-Closes the room as the console's Close does (blocked, members out, history kept). 200
-`{"outcome":"closed"}`; an unknown or already closed ID is also 200.
+```json
+{"id":"<meeting_id>"}
+```
+
+(Multi-tenant installs also carry `"org_id"`.) Authorized by the paired-service signature
+(`kycalendar.meeting.close`), signed `id`, and stored meeting ownership rather than an active
+organizer account — `"sub"` and `"issuer"` are omitted and `no_user` does not apply, so closing
+a room succeeds even after the organizer has been deactivated or erased in KyMessages. Closes
+the room as the console's Close does (blocked, members out, guest links revoked, history kept).
+200 `{"outcome":"closed"}` (or `{"closed":true}` on KyMessages-Native); an unknown or already
+closed ID is also 200.
 
 ### KyCalendar side
 

@@ -97,27 +97,30 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	var who kymessages.User
+	var orgID string
 	if owner != nil {
-		if who, err = s.kymUser(ctx, owner); err != nil {
+		if orgID, err = store.PeerOrg(ctx, s.store, owner); err != nil {
 			return err
 		}
 	}
 	if m.State == "closing" {
-		return s.closeMeeting(ctx, m, who)
+		return s.closeMeeting(ctx, m, orgID)
 	}
-	if owner == nil || owner.SSOSubject == "" {
+	if owner == nil {
 		return s.refuseMeeting(ctx, m, "no_account")
 	}
 	if owner.Status != "active" || owner.Role != "user" {
-		return s.closeMeeting(ctx, m, who)
+		return s.closeMeeting(ctx, m, orgID)
+	}
+	if owner.SSOSubject == "" {
+		return s.refuseMeeting(ctx, m, "no_account")
 	}
 	c, o, cal, err := s.meetingEvent(ctx, m)
 	if err != nil {
 		return err
 	}
 	if cal == nil || !s.drivesMeeting(ctx, owner, cal) {
-		return s.closeMeeting(ctx, m, who)
+		return s.closeMeeting(ctx, m, orgID)
 	}
 	// The creator must still be able to edit the event: access revoked on a shared calendar
 	// ends the room, so nothing of the event reaches them any more.
@@ -126,7 +129,11 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 		return err
 	}
 	if !access.CanEditEvents(c, access.Resolve(owner, c, grants)) {
-		return s.closeMeeting(ctx, m, who)
+		return s.closeMeeting(ctx, m, orgID)
+	}
+	who, err := s.kymUser(ctx, owner)
+	if err != nil {
+		return err
 	}
 	// A sealed event's cal is its skeleton, which never carries SUMMARY (EE3, refused by the
 	// store): its room is "Meeting" unless the organizer's client names it in KyMessages (EE15).
@@ -447,8 +454,8 @@ func (s *Server) writeMeetingLink(ctx context.Context, owner *store.User, c *sto
 	return nil
 }
 
-func (s *Server) closeMeeting(ctx context.Context, m *store.VideoMeeting, who kymessages.User) error {
-	if err := s.kymessages.Close(ctx, m.ID, "evt_"+crypto.RandomHex(16), who); err != nil {
+func (s *Server) closeMeeting(ctx context.Context, m *store.VideoMeeting, orgID string) error {
+	if err := s.kymessages.Close(ctx, m.ID, "evt_"+crypto.RandomHex(16), orgID); err != nil {
 		return s.meetingFailed(ctx, m, err, "close")
 	}
 	s.auditMeeting(ctx, m, "meeting.close", "")
@@ -457,8 +464,11 @@ func (s *Server) closeMeeting(ctx context.Context, m *store.VideoMeeting, who ky
 
 // closeUserMeetings marks any open video meetings of userID closing and sends KyMessages DELETE
 // for every unclosed meeting before the account is deleted (deleting the user cascades
-// video_meetings away). Every failure except KyMessages answering "closed" returns an error so
-// deletion retries rather than dropping an open room.
+// video_meetings away). DELETE is authorized by the paired-service signature and meeting
+// ownership (plus org_id in multi-tenant mode) without organizer sub/issuer so it succeeds even
+// when KyMessages has already deactivated the organizer. Every failure except KyMessages
+// answering "closed" (including "no_user") returns an error so deletion retries rather than
+// dropping an open room.
 func (s *Server) closeUserMeetings(ctx context.Context, userID string) error {
 	if err := s.store.Calendars().CloseUserMeetings(ctx, userID); err != nil {
 		return err
@@ -474,7 +484,7 @@ func (s *Server) closeUserMeetings(ctx context.Context, userID string) error {
 	if err != nil {
 		return err
 	}
-	who, err := s.kymUser(ctx, owner)
+	orgID, err := store.PeerOrg(ctx, s.store, owner)
 	if err != nil {
 		return err
 	}
@@ -482,7 +492,7 @@ func (s *Server) closeUserMeetings(ctx context.Context, userID string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.kymessages.Close(ctx, m.ID, "evt_"+crypto.RandomHex(16), who); err != nil {
+		if err := s.kymessages.Close(ctx, m.ID, "evt_"+crypto.RandomHex(16), orgID); err != nil {
 			var refused kymessages.Refused
 			if errors.As(err, &refused) && refused.Code == "closed" {
 				s.auditMeeting(ctx, m, "meeting.refused", "op=close code=closed")
