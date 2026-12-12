@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1850,7 +1852,7 @@ func TestExportOrgAndOpenerIsolateOversizedObjectIdentifiers(t *testing.T) {
 		t.Fatalf("PutObject with oversized UID: got %v, want ErrObjectTooLarge", err)
 	}
 	// checkOpenerCompatibility also flags legacy oversized identifiers so export-org refuses unless -allow-large.
-	exceeded, _ := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, []sealedCalendarSnapshot{{ID: alice.cal, OversizedIdentCount: 1}}, nil, defaultOpenerLimits)
+	exceeded, _ := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, []sealedCalendarSnapshot{{ID: alice.cal, OversizedIdentCount: 1}}, nil, 0, defaultOpenerLimits)
 	if len(exceeded) == 0 || !strings.Contains(strings.Join(exceeded, ";"), "oversized_object_identifiers=1") {
 		t.Fatalf("expected checkOpenerCompatibility to flag oversized_object_identifiers=1, got: %v", exceeded)
 	}
@@ -1959,6 +1961,23 @@ func TestOpenExportBoundsRetainedRosterState(t *testing.T) {
 	outBase, signerBase, _ := exportSealed(t, st)
 	base := minLimit(outBase, signerBase)
 
+	// The -max-memory-bytes that export-org recommends: forcing the memory check to fail makes it
+	// print the value it would publish with.
+	orig := defaultOpenerLimits
+	t.Cleanup(func() { defaultOpenerLimits = orig })
+	recommend := func() int64 {
+		defaultOpenerLimits.maxMemoryBytes = 1
+		defer func() { defaultOpenerLimits = orig }()
+		_, err := exportOrg(ctx, st, org, filepath.Join(t.TempDir(), "rec"), time.Now().UTC(), signerBase)
+		m := regexp.MustCompile(`-max-memory-bytes (\d+)`).FindStringSubmatch(fmt.Sprint(err))
+		if m == nil {
+			t.Fatalf("export-org did not recommend -max-memory-bytes: %v", err)
+		}
+		n, _ := strconv.ParseInt(m[1], 10, 64)
+		return n
+	}
+	recBase := recommend()
+
 	gen, err := contentkey.PlanOrgRootGenesis(adm.dev, dir[adm.user.ID].Bundles, "confirm", 0, nil)
 	must(err)
 	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "org-root", ScopeID: string(org), Record: gen.Encode()}))
@@ -1989,5 +2008,16 @@ func TestOpenExportBoundsRetainedRosterState(t *testing.T) {
 	arch, err := openexport.Open(out, members[0].secret, openexport.Options{ExportKey: signer.Public()})
 	if err != nil || len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
 		t.Fatalf("default limits: %+v %v", arch, err)
+	}
+
+	// The exporter's recommendation must grow with the roster as the opener's limit does, and
+	// must open the archive.
+	if got := recommend() - recBase; got < retained {
+		t.Fatalf("a %d-byte roster chain raises the recommended -max-memory-bytes by only %d bytes", retained, got)
+	}
+	_, err = openexport.OpenStream(out, members[0].secret, openexport.Options{ExportKey: signer.Public(), Limits: openexport.Limits{MaxMemoryBytes: recommend()}},
+		func(string, openexport.Calendar) error { return nil })
+	if err != nil {
+		t.Fatalf("recommended -max-memory-bytes does not open the archive: %v", err)
 	}
 }

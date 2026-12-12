@@ -56,6 +56,7 @@ type sealedCalendarSnapshot struct {
 	BodyNameBytes       int64
 	Grant               [][]byte
 	Key                 [][]byte
+	GrantBytes          int64 // retained size of the verified grants chain, as the opener charges it
 }
 
 type exportLimits struct {
@@ -401,6 +402,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 		}
 	}
 	var root *contentkey.OrgRoot
+	var retainedDirBytes int64 // org-root and roster chains the opener keeps for its whole run
 	if len(dir.OrgRoot) > 0 {
 		rRecs, err := decodeExportRecords("org-root", dir.OrgRoot)
 		if err != nil {
@@ -408,6 +410,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 		}
 		root = contentkey.VerifyOrgRoot(orgStr, ckDir, nil, rRecs)
 		chains.OrgRootHeads = sealedexport.FormatHeads(root.Heads)
+		retainedDirBytes += root.RetainedBytes()
 	}
 	rosters := make(map[string]*contentkey.AuthChain, len(dir.Groups))
 	for id, g := range dir.Groups {
@@ -425,6 +428,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 			rc = contentkey.VerifyRoster(orgStr, id, ckDir, root, rRecs)
 			rosters[id] = rc
 			gc.RosterHeads = sealedexport.FormatHeads(rc.Heads)
+			retainedDirBytes += rc.RetainedBytes() + int64(len(id)) + 64
 		}
 		if len(kRecs) > 0 {
 			gkc := contentkey.VerifyKeyChain(orgStr, contentkey.KeyChainIn{Scope: "group", ID: id, Dir: ckDir, Authority: rc}, kRecs)
@@ -433,7 +437,8 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 		chains.Groups[id] = gc
 	}
 	committedCals := make([]sealedexport.CommittedCalendar, 0, len(cals))
-	for _, c := range cals {
+	for i := range cals {
+		c := &cals[i]
 		owner := ""
 		if c.OwnerKind == "user" {
 			owner = c.OwnerID
@@ -447,6 +452,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 			return err
 		}
 		grants := contentkey.VerifyGrants(orgStr, contentkey.Grants{Calendar: c.ID, Owner: owner, Dir: ckDir, Root: root, Rosters: rosters}, gRecs)
+		c.GrantBytes = grants.RetainedBytes()
 		kc := contentkey.VerifyKeyChain(orgStr, contentkey.KeyChainIn{Scope: "calendar", ID: c.ID, Owner: owner, Dir: ckDir, Authority: grants, Rosters: rosters}, kRecs)
 		committedCals = append(committedCals, sealedexport.CommittedCalendar{
 			ID:          c.ID,
@@ -508,7 +514,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 	if int64(len(commitBytes)) > sealedexport.MaxFileBytes {
 		return fmt.Errorf("%s exceeds archive file size limit (%d > %d bytes)", sealedexport.CommitmentFile, len(commitBytes), sealedexport.MaxFileBytes)
 	}
-	if exceeded, flags := checkOpenerCompatibility(int64(len(commitBytes)), &commit, manifestCalendars, cals, calHolders, defaultOpenerLimits); len(exceeded) > 0 {
+	if exceeded, flags := checkOpenerCompatibility(int64(len(commitBytes)), &commit, manifestCalendars, cals, calHolders, retainedDirBytes, defaultOpenerLimits); len(exceeded) > 0 {
 		hint := ""
 		if len(flags) > 0 {
 			hint = fmt.Sprintf(" and open with: kycalendar-open-export %s ...", strings.Join(flags, " "))
@@ -525,7 +531,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 	return writeExport(filepath.Join(tmp, filepath.FromSlash(sealedexport.CommitmentFile)), commitBytes)
 }
 
-func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment, manifestCalendars int, cals []sealedCalendarSnapshot, calHolders map[string][]string, lim exportLimits) (exceeded, flags []string) {
+func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment, manifestCalendars int, cals []sealedCalendarSnapshot, calHolders map[string][]string, retainedDirBytes int64, lim exportLimits) (exceeded, flags []string) {
 	totalFiles := len(commit.Files) + 1
 	if lim.maxArchiveFiles > 0 && totalFiles > lim.maxArchiveFiles {
 		exceeded = append(exceeded, fmt.Sprintf("files=%d>%d", totalFiles, lim.maxArchiveFiles))
@@ -605,7 +611,7 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	}
 	// Account for decoded commitment, directory, and retained matched-member structures that
 	// openexport charges to MaxMemoryBytes across the archive lifecycle.
-	structBase := commitBytes + dirFileBytes + memberTotalBytes + 4096
+	structBase := commitBytes + dirFileBytes + memberTotalBytes + retainedDirBytes + 4096
 	if memberPhasePeak := structBase + 32768; memberPhasePeak > maxMergeMemBytes {
 		maxMergeMemBytes = memberPhasePeak
 	}
@@ -621,7 +627,8 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 			calBodies = 0
 		}
 		calBase := structBase + calFileBytes[c.File]
-		estMem := calBase + totalMetaBytes + 256
+		// The grants chain lives only while the calendar key chain is verified against it.
+		estMem := max(calBase+totalMetaBytes+256, calBase+c.GrantBytes)
 		if c.ObjectCount > 0 {
 			readPeak := calBase + totalMetaBytes + c.IdentBytes + (calBodies+c.BodyNameBytes)*holders
 			mergePeak := calBase + totalMetaBytes + (calBodies+c.BodyNameBytes)*(holders+1) + c.MaxObjBytes*3 + 4096
