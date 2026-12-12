@@ -15,7 +15,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
-	"github.com/Busnes-app/kycalendar/internal/calexport"
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
@@ -87,7 +87,7 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 	exportFixtureZone(t, st, "cal_team", "t4", "Outlook three", "Customized Time Zone", "-0500")
 
 	out := filepath.Join(t.TempDir(), "export")
-	m, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
+	m, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,17 +164,17 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 		}
 	}
 
-	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now()); err == nil {
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now(), nil); err == nil {
 		t.Error("an existing output directory was written over")
 	}
 	empty := filepath.Join(t.TempDir(), "empty")
 	if err := os.Mkdir(empty, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := exportOrg(ctx, st, store.DefaultOrg, empty, time.Now()); err == nil {
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, empty, time.Now(), nil); err == nil {
 		t.Error("an existing empty output directory was replaced")
 	}
-	if _, err := exportOrg(ctx, st, "org-none", filepath.Join(t.TempDir(), "x"), time.Now()); err == nil {
+	if _, err := exportOrg(ctx, st, "org-none", filepath.Join(t.TempDir(), "x"), time.Now(), nil); err == nil {
 		t.Error("an unknown org was exported")
 	}
 	// Nothing stored is left out: an object that does not parse, and one that parses but go-ical
@@ -189,7 +189,7 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 		}
 	}
 	kept := filepath.Join(t.TempDir(), "kept")
-	mk, err := exportOrg(ctx, st, "org-b", kept, time.Now())
+	mk, err := exportOrg(ctx, st, "org-b", kept, time.Now(), nil)
 	if err != nil || mk.Items != 1 || mk.unmerged() != 2 {
 		t.Fatalf("export with unmergeable objects: %+v %v", mk, err)
 	}
@@ -213,7 +213,7 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 		}
 	}
 	twinOut := filepath.Join(t.TempDir(), "twins")
-	mt, err := exportOrg(ctx, st, "org-b", twinOut, time.Now())
+	mt, err := exportOrg(ctx, st, "org-b", twinOut, time.Now(), nil)
 	if err != nil || mt.unmerged() != 4 {
 		t.Fatalf("export with colliding names: %+v %v", mt, err)
 	}
@@ -250,7 +250,7 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 		}
 		return writePrivate(path, data)
 	}
-	_, err = exportOrg(ctx, st, "org-b", failed, time.Now())
+	_, err = exportOrg(ctx, st, "org-b", failed, time.Now(), nil)
 	writeExport = writePrivate
 	if err == nil {
 		t.Fatal("an export whose manifest write failed succeeded")
@@ -258,7 +258,7 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 	if left, _ := os.ReadDir(parent); len(left) != 0 {
 		t.Errorf("a failed export left %v", left)
 	}
-	if _, err := exportOrg(ctx, st, "org-b", failed, time.Now()); err != nil {
+	if _, err := exportOrg(ctx, st, "org-b", failed, time.Now(), nil); err != nil {
 		t.Errorf("the retry with the same -out: %v", err)
 	}
 	for _, o := range []*store.CalendarObject{garbled, noUID} {
@@ -267,14 +267,15 @@ func TestExportOrgWritesOnlyThatOrg(t *testing.T) {
 		}
 	}
 	outB := filepath.Join(t.TempDir(), "b")
-	if mb, err := exportOrg(ctx, st, "org-b", outB, time.Now()); err != nil || mb.Items != 1 {
+	if mb, err := exportOrg(ctx, st, "org-b", outB, time.Now(), nil); err != nil || mb.Items != 1 {
 		t.Fatalf("org-b, deletion scheduled: %+v %v", mb, err)
 	}
 }
 
-// export-org opens nothing sealed, so a calendar holding sealed content is refused by name and
-// nothing is written, never exported as readable skeletons that look complete (H9).
-func TestExportOrgRefusesSealedContent(t *testing.T) {
+// export-org opens nothing sealed: a calendar holding sealed content goes out as the stored
+// ciphertext in the sealed layout, never as a skeleton .ics that looks complete (H9), and the
+// manifest says so.
+func TestExportOrgNeverWritesSealedContentAsReadable(t *testing.T) {
 	cfg := testdb.Config(t)
 	st, err := store.Open(context.Background(), cfg)
 	if err != nil {
@@ -293,9 +294,9 @@ func TestExportOrgRefusesSealedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	exportFixture(t, st, c.ID, "a1", "Alice dentist")
-	driver, q := "sqlite", `UPDATE calendar_objects SET sealed = ?, plain_size = LENGTH(data) WHERE calendar_id = ?`
+	driver, q, qCal := "sqlite", `UPDATE calendar_objects SET sealed = ?, plain_size = LENGTH(data) WHERE calendar_id = ?`, `UPDATE calendars SET name = '', description = '' WHERE id = ?`
 	if cfg.Driver == "postgres" {
-		driver, q = "pgx", `UPDATE calendar_objects SET sealed = $1, plain_size = LENGTH(data) WHERE calendar_id = $2`
+		driver, q, qCal = "pgx", `UPDATE calendar_objects SET sealed = $1, plain_size = LENGTH(data) WHERE calendar_id = $2`, `UPDATE calendars SET name = '', description = '' WHERE id = $1`
 	}
 	db, err := sql.Open(driver, cfg.DSN)
 	if err != nil {
@@ -305,11 +306,28 @@ func TestExportOrgRefusesSealedContent(t *testing.T) {
 	if _, err := db.Exec(q, []byte{1}, c.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(qCal, c.ID); err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(t.TempDir(), "export")
-	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now()); !errors.Is(err, calexport.ErrSealed) || !strings.Contains(err.Error(), c.ID) {
-		t.Fatalf("export of a sealed calendar: %v", err)
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now(), nil); err == nil {
+		t.Fatal("sealed export succeeded without an authorized export signing key")
 	}
-	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a refused export left %s: %v", out, err)
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
 	}
+	m, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now(), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Calendars) != 1 || !m.Calendars[0].Sealed || m.Format == "" || m.Notice == "" {
+		t.Fatalf("manifest does not say the calendar is sealed: %+v", m)
+	}
+	_ = filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+		if strings.HasSuffix(p, ".ics") {
+			t.Errorf("a sealed calendar was written as %s", p)
+		}
+		return nil
+	})
 }

@@ -1,0 +1,512 @@
+// Command kycalendar-open-export opens a sealed `kycalendar export-org` archive with a member's
+// recovery code, offline. It is a separate binary because the server never links code that opens
+// a slot, a wrap or a part (EE2; TestServerBuildOpensNoSlot).
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/openexport"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
+)
+
+func main() {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "kycalendar-open-export:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("kycalendar-open-export", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	in := fs.String("in", "", "directory of the export-org archive (required)")
+	out := fs.String("out", "", "new directory to write the opened calendars into (required)")
+	code := fs.String("recovery-code", "", `recovery code; "-" reads it from standard input (required)`)
+	exportKeyPath := fs.String("export-key", "", "path to the authorized export signing public key (required)")
+	expectedOrg := fs.String("org", "", "expected org ID (optional; refuses archives for another org)")
+	notBeforeStr := fs.String("not-before", "", "minimum acceptable export timestamp in RFC3339 (optional)")
+	maxFileBytes := fs.Int64("max-file-bytes", 0, "override per-file byte limit (0 = default)")
+	maxTotalBytes := fs.Int64("max-total-bytes", 0, "override cumulative archive byte limit (0 = default)")
+	maxFiles := fs.Int("max-files", 0, "override archive file count limit (0 = default)")
+	maxMembers := fs.Int("max-members", 0, "override member count limit (0 = default)")
+	maxCalendars := fs.Int("max-calendars", 0, "override calendar count limit (0 = default)")
+	maxChunksPerCal := fs.Int("max-chunks-per-calendar", 0, "override object chunk limit per calendar (0 = default)")
+	maxTotalChunks := fs.Int("max-total-chunks", 0, "override total object chunk limit (0 = default)")
+	maxObjsPerCal := fs.Int("max-objects-per-calendar", 0, "override object limit per calendar (0 = default)")
+	maxTotalObjs := fs.Int("max-total-objects", 0, "override total object limit (0 = default)")
+	maxDecodedBytes := fs.Int64("max-decoded-bytes", 0, "override archive-wide cumulative decoded output byte limit (0 = default)")
+	maxMemberDecodedBytes := fs.Int64("max-member-decoded-bytes", 0, "override per-member decoded output byte limit (0 = default)")
+	maxMemoryBytes := fs.Int64("max-memory-bytes", 0, "override archive-wide live decoded memory byte limit (0 = default)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *in == "" || *out == "" || *code != "-" || *exportKeyPath == "" || fs.NArg() > 0 {
+		return fmt.Errorf(`usage: kycalendar-open-export -in <dir> -out <dir> -export-key <pubkey-file> -recovery-code - [-org <id>] [-not-before <RFC3339>]   (the recovery code is read from standard input)`)
+	}
+	if *maxFileBytes < 0 || *maxTotalBytes < 0 || *maxFiles < 0 || *maxMembers < 0 || *maxCalendars < 0 ||
+		*maxChunksPerCal < 0 || *maxTotalChunks < 0 || *maxObjsPerCal < 0 || *maxTotalObjs < 0 ||
+		*maxDecodedBytes < 0 || *maxMemberDecodedBytes < 0 || *maxMemoryBytes < 0 {
+		return fmt.Errorf("resource limits must be non-negative")
+	}
+	pub, err := sealedexport.LoadPublicKey(*exportKeyPath)
+	if err != nil {
+		return err
+	}
+	var notBefore time.Time
+	if *notBeforeStr != "" {
+		notBefore, err = time.Parse(time.RFC3339, *notBeforeStr)
+		if err != nil {
+			return fmt.Errorf("invalid -not-before timestamp %q: %w", *notBeforeStr, err)
+		}
+	}
+	line, err := readRecoveryCode(stdin, stderr)
+	if err != nil {
+		return err
+	}
+	secret, err := contentkey.ParseRecoveryCode(strings.TrimSpace(line))
+	if err != nil {
+		return err
+	}
+	opts := openexport.Options{
+		ExportKey:     pub,
+		ExpectedOrgID: *expectedOrg,
+		NotBefore:     notBefore,
+		Limits: openexport.Limits{
+			MaxFileBytes:                *maxFileBytes,
+			MaxTotalBytes:               *maxTotalBytes,
+			MaxArchiveFiles:             *maxFiles,
+			MaxMembers:                  *maxMembers,
+			MaxCalendars:                *maxCalendars,
+			MaxChunksPerCalendar:        *maxChunksPerCal,
+			MaxTotalChunks:              *maxTotalChunks,
+			MaxObjectsPerCalendar:       *maxObjsPerCal,
+			MaxTotalObjects:             *maxTotalObjs,
+			MaxDecodedOutputBytes:       *maxDecodedBytes,
+			MaxMemberDecodedOutputBytes: *maxMemberDecodedBytes,
+			MaxMemoryBytes:              *maxMemoryBytes,
+		},
+	}
+	return streamOpenAndWrite(*in, *out, secret, opts, stdout, stderr)
+}
+
+var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
+func safeName(raw, fallback string) string {
+	s := unsafe.ReplaceAllString(raw, "_")
+	if s == "" || s == "." || s == ".." {
+		return fallback
+	}
+	return s
+}
+
+type report struct {
+	OrgID       string           `json:"org_id"`
+	ExportedAt  time.Time        `json:"exported_at"`
+	SignerKeyID string           `json:"signer_key_id"`
+	UserID      string           `json:"user_id"`
+	Calendars   []reportCalendar `json:"calendars"`
+	Unopened    []string         `json:"unopened,omitempty"`
+}
+
+type reportCalendar struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	File        string   `json:"file"`
+	Items       int      `json:"items"`
+	Problems    []string `json:"problems,omitempty"`
+}
+
+// Test hooks for deterministic symlink-swap regression tests; nil in production.
+var (
+	afterParentRootValidate func()
+	afterOutRootOpen        func()
+	afterUserDirMkdir       func(folder string)
+	afterUserRootOpen       func(folder string)
+)
+
+// validatePinnedParentOutsideArchive checks by filesystem identity (os.SameFile) that the
+// already-pinned output parent directory is neither the pinned input archive root nor any
+// directory inside it, and that baseName does not yet exist in parentRoot. Because both roots are
+// pinned before validation and never reopened by pathname, swapping pathnames afterward cannot
+// redirect writes into the archive.
+func validatePinnedParentOutsideArchive(inRoot, parentRoot *os.Root, baseName, in, out string, maxArchiveFiles int) error {
+	inInfo, err := inRoot.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat input directory: %w", err)
+	}
+	if !inInfo.IsDir() {
+		return fmt.Errorf("input archive %q is not a directory", in)
+	}
+	pInfo, err := parentRoot.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat output parent directory: %w", err)
+	}
+	if !pInfo.IsDir() {
+		return fmt.Errorf("output parent of %q is not a directory", out)
+	}
+	if os.SameFile(pInfo, inInfo) {
+		return fmt.Errorf("output directory %q must not be inside input archive %q", out, in)
+	}
+	maxFiles := maxArchiveFiles
+	if maxFiles <= 0 {
+		maxFiles = openexport.DefaultLimits().MaxArchiveFiles
+	}
+	maxDirs := max(4096, maxFiles)
+	filesSeen := 0
+	dirsSeen := 0
+	const readDirBatchSize = 256
+	errInsideArchive := fmt.Errorf("output directory %q must not be inside input archive %q", out, in)
+	queue := []string{"."}
+	for len(queue) > 0 {
+		dirRel := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		f, err := inRoot.Open(dirRel)
+		if err != nil {
+			return err
+		}
+		for {
+			entries, readErr := f.ReadDir(readDirBatchSize)
+			for _, d := range entries {
+				name := d.Name()
+				rel := name
+				if dirRel != "." {
+					rel = dirRel + "/" + name
+				}
+				if d.Type().IsDir() {
+					dirsSeen++
+					if dirsSeen > maxDirs {
+						_ = f.Close()
+						return fmt.Errorf("%w: input archive %q contains too many directories", openexport.ErrLimitExceeded, in)
+					}
+					fi, err := inRoot.Stat(rel)
+					if err != nil {
+						_ = f.Close()
+						return err
+					}
+					if os.SameFile(pInfo, fi) {
+						_ = f.Close()
+						return errInsideArchive
+					}
+					queue = append(queue, rel)
+					continue
+				}
+				filesSeen++
+				if filesSeen > maxFiles {
+					_ = f.Close()
+					return fmt.Errorf("%w: input archive %q contains more than %d files", openexport.ErrLimitExceeded, in, maxFiles)
+				}
+			}
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				_ = f.Close()
+				return readErr
+			}
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+	if _, err := parentRoot.Lstat(baseName); err == nil {
+		return fmt.Errorf("the output directory must be new: %s already exists", out)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("check output directory: %w", err)
+	}
+	return nil
+}
+
+// streamOpenAndWrite streams each verified calendar directly to disk through pinned os.Root
+// handles so large multi-calendar archives do not retain every calendar's ICS bytes in memory at
+// once. If opening or writing fails partway through, every directory created inside the pinned
+// output root is removed before returning.
+func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, stdout, stderr io.Writer) error {
+	cleanOut := filepath.Clean(out)
+	baseName := filepath.Base(cleanOut)
+	if out == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return fmt.Errorf("invalid output directory %q", out)
+	}
+	inRoot, err := os.OpenRoot(in)
+	if err != nil {
+		return fmt.Errorf("open input archive: %w", err)
+	}
+	defer inRoot.Close()
+	parentRoot, err := os.OpenRoot(filepath.Dir(cleanOut))
+	if err != nil {
+		return fmt.Errorf("open output parent directory: %w", err)
+	}
+	defer parentRoot.Close()
+	if err := validatePinnedParentOutsideArchive(inRoot, parentRoot, baseName, in, out, opts.Limits.MaxArchiveFiles); err != nil {
+		return err
+	}
+	if afterParentRootValidate != nil {
+		afterParentRootValidate()
+	}
+
+	const maxMemberReportProblems = 1024
+	type memberStream struct {
+		folderName     string
+		files          names
+		calendars      []reportCalendar
+		reportProblems int
+	}
+	var outRoot *os.Root
+	folders := names{}
+	byUser := map[string]*memberStream{}
+	var createdFolders []string
+	done := false
+	defer func() {
+		if !done && outRoot != nil {
+			for _, f := range createdFolders {
+				_ = outRoot.RemoveAll(f)
+			}
+			_ = outRoot.Close()
+			_ = parentRoot.Remove(baseName)
+		} else if outRoot != nil {
+			_ = outRoot.Close()
+		}
+	}()
+
+	ensureOutRoot := func() error {
+		if outRoot != nil {
+			return nil
+		}
+		if err := parentRoot.Mkdir(baseName, 0o700); err != nil {
+			return fmt.Errorf("the output directory must be new: %w", err)
+		}
+		r, err := parentRoot.OpenRoot(baseName)
+		if err != nil {
+			_ = parentRoot.Remove(baseName)
+			return fmt.Errorf("open output directory without following symlinks: %w", err)
+		}
+		outRoot = r
+		if afterOutRootOpen != nil {
+			afterOutRootOpen()
+		}
+		return nil
+	}
+
+	ensureMember := func(userID string) (*memberStream, error) {
+		if ms, ok := byUser[userID]; ok {
+			return ms, nil
+		}
+		if err := ensureOutRoot(); err != nil {
+			return nil, err
+		}
+		folderName := folders.unique(safeName(userID, "user"), "")
+		if err := outRoot.Mkdir(folderName, 0o700); err != nil {
+			return nil, err
+		}
+		createdFolders = append(createdFolders, folderName)
+		if afterUserDirMkdir != nil {
+			afterUserDirMkdir(folderName)
+		}
+		ms := &memberStream{folderName: folderName, files: names{"report.json": true}}
+		byUser[userID] = ms
+		return ms, nil
+	}
+
+	arch, err := openexport.OpenStreamRoot(inRoot, secret, opts, func(userID string, c openexport.Calendar) error {
+		ms, err := ensureMember(userID)
+		if err != nil {
+			return err
+		}
+		userRoot, err := outRoot.OpenRoot(ms.folderName)
+		if err != nil {
+			return fmt.Errorf("open member output directory %s without following symlinks: %w", ms.folderName, err)
+		}
+		if afterUserRootOpen != nil {
+			afterUserRootOpen(ms.folderName)
+		}
+		file := ms.files.unique(safeName(c.ID, "calendar"), ".ics")
+		werr := writeNewInRoot(userRoot, file, c.ICS)
+		cerr := userRoot.Close()
+		if werr != nil {
+			return werr
+		}
+		if cerr != nil {
+			return cerr
+		}
+		probs := c.Problems
+		if len(probs) > 0 {
+			rem := maxMemberReportProblems - ms.reportProblems
+			if rem <= 0 {
+				probs = []string{fmt.Sprintf("... %d problem(s) omitted (member report limit %d reached)", len(probs), maxMemberReportProblems)}
+			} else if len(probs) > rem {
+				omitted := len(probs) - rem
+				probs = append(append([]string(nil), probs[:rem]...), fmt.Sprintf("... and %d additional problem(s) omitted (member report limit %d reached)", omitted, maxMemberReportProblems))
+				ms.reportProblems = maxMemberReportProblems
+			} else {
+				ms.reportProblems += len(probs)
+			}
+		}
+		ms.calendars = append(ms.calendars, reportCalendar{
+			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: probs,
+		})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if err := ensureOutRoot(); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Archive verified: org %s, exported at %s (key %s)\n", arch.OrgID, arch.ExportedAt.UTC().Format(time.RFC3339), arch.SignerKeyID)
+	for _, r := range arch.Members {
+		ms, err := ensureMember(r.UserID)
+		if err != nil {
+			return err
+		}
+		for _, rc := range ms.calendars {
+			if len(rc.Problems) > 0 {
+				fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", rc.ID, len(rc.Problems))
+			}
+		}
+		rep := report{
+			OrgID:       arch.OrgID,
+			ExportedAt:  arch.ExportedAt,
+			SignerKeyID: arch.SignerKeyID,
+			UserID:      r.UserID,
+			Calendars:   ms.calendars,
+			Unopened:    r.Unopened,
+		}
+		b, err := json.MarshalIndent(&rep, "", "  ")
+		if err != nil {
+			return err
+		}
+		userRoot, err := outRoot.OpenRoot(ms.folderName)
+		if err != nil {
+			return fmt.Errorf("open member output directory %s without following symlinks: %w", ms.folderName, err)
+		}
+		werr := writeNewInRoot(userRoot, "report.json", append(b, '\n'))
+		cerr := userRoot.Close()
+		if werr != nil {
+			return werr
+		}
+		if cerr != nil {
+			return cerr
+		}
+		fmt.Fprintf(stdout, "%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
+	}
+	done = true
+	return nil
+}
+
+// write puts each opened calendar in <out>/<user>/<calendar>.ics, 0600 in 0700 folders, beside a
+// report.json that lists org, export time, and what did not open: an export is never silently
+// short. Every directory is created and opened through pinned os.Root directory handles and every
+// file through userRoot.OpenFile with O_EXCL, so swapping a parent directory with a symlink cannot
+// redirect writes outside the directory we created.
+func write(out string, arch *openexport.Archive, stdout, stderr io.Writer) error {
+	cleanOut := filepath.Clean(out)
+	baseName := filepath.Base(cleanOut)
+	if out == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return fmt.Errorf("invalid output directory %q", out)
+	}
+	parentRoot, err := os.OpenRoot(filepath.Dir(cleanOut))
+	if err != nil {
+		return fmt.Errorf("open output parent directory: %w", err)
+	}
+	defer parentRoot.Close()
+	if err := parentRoot.Mkdir(baseName, 0o700); err != nil {
+		return fmt.Errorf("the output directory must be new: %w", err)
+	}
+	outRoot, err := parentRoot.OpenRoot(baseName)
+	if err != nil {
+		return fmt.Errorf("open output directory without following symlinks: %w", err)
+	}
+	defer outRoot.Close()
+	if afterOutRootOpen != nil {
+		afterOutRootOpen()
+	}
+
+	folders := names{}
+	for _, r := range arch.Members {
+		rep := report{
+			OrgID:       arch.OrgID,
+			ExportedAt:  arch.ExportedAt,
+			SignerKeyID: arch.SignerKeyID,
+			UserID:      r.UserID,
+			Unopened:    r.Unopened,
+		}
+		folderName := folders.unique(safeName(r.UserID, "user"), "")
+		if err := outRoot.Mkdir(folderName, 0o700); err != nil {
+			return err
+		}
+		if afterUserDirMkdir != nil {
+			afterUserDirMkdir(folderName)
+		}
+		userRoot, err := outRoot.OpenRoot(folderName)
+		if err != nil {
+			return fmt.Errorf("open member output directory %s without following symlinks: %w", folderName, err)
+		}
+		if err := writeMemberDir(userRoot, folderName, r, &rep, stderr); err != nil {
+			userRoot.Close()
+			return err
+		}
+		if err := userRoot.Close(); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
+	}
+	return nil
+}
+
+func writeMemberDir(userRoot *os.Root, folderName string, r openexport.Result, rep *report, stderr io.Writer) error {
+	if afterUserRootOpen != nil {
+		afterUserRootOpen(folderName)
+	}
+	files := names{"report.json": true}
+	for _, c := range r.Calendars {
+		file := files.unique(safeName(c.ID, "calendar"), ".ics")
+		if err := writeNewInRoot(userRoot, file, c.ICS); err != nil {
+			return err
+		}
+		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: c.Problems})
+		if len(c.Problems) > 0 {
+			fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", c.ID, len(c.Problems))
+		}
+	}
+	b, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeNewInRoot(userRoot, "report.json", append(b, '\n'))
+}
+
+// names hands out names no earlier one equals, ignoring case.
+type names map[string]bool
+
+func (n names) unique(stem, ext string) string {
+	name := stem + ext
+	for i := 2; n[strings.ToLower(name)]; i++ {
+		name = fmt.Sprintf("%s~%d%s", stem, i, ext)
+	}
+	n[strings.ToLower(name)] = true
+	return name
+}
+
+func writeNewInRoot(root *os.Root, name string, data []byte) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}

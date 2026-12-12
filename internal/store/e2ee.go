@@ -258,7 +258,118 @@ type E2EEStore interface {
 	ListCalendarSharingAudit(ctx context.Context, org OrgID, calendarID string, limit int) ([]AuditRecord, error)
 }
 
-type e2eeStore struct{ store *SQLStore }
+type e2eeStore struct {
+	store *SQLStore
+	// export is the read-only view `export-org` uses: an org leaving (deletion_scheduled) is
+	// readable, which the serving gate refuses (E2EEExport).
+	export bool
+	// tx pins every read of an export snapshot to one read-only transaction (Snapshot).
+	tx dbConn
+}
+
+func (e *e2eeStore) db() dbConn {
+	if e.tx != nil {
+		return e.tx
+	}
+	return e.store.db
+}
+
+// E2EEExportReader is the read-only view `export-org` uses. It reads an org that is no longer
+// served, since an export is how a leaving org gets its data, and Snapshot pins every read to a
+// single consistent database snapshot so concurrent rotations cannot split chains from objects.
+type E2EEExportReader interface {
+	Snapshot(ctx context.Context, fn func(E2EEExportReader) error) error
+	OrgExists(ctx context.Context, org OrgID) (bool, error)
+	ListOrgCalendars(ctx context.Context, org OrgID) ([]*Calendar, error)
+	ListOrgUsers(ctx context.Context, org OrgID) ([]*User, error)
+	ListCalendarObjects(ctx context.Context, org OrgID, calendarID string) ([]*CalendarObject, error)
+	WorkerWraps(ctx context.Context, org OrgID, calendarID string, ids []string) (map[string]WorkerWrap, error)
+	ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error)
+	ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error)
+	ListAccountPreviousKeys(ctx context.Context, org OrgID, userID string) ([]E2EEPreviousKey, error)
+	ListAccountWraps(ctx context.Context, org OrgID, userID string, includeFormerHandover bool) (E2EEWraps, error)
+	ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error)
+}
+
+// E2EEExport returns the export view: the same reads as E2EE(), gated on the org existing, not on
+// it being served. It has no write.
+func (s *SQLStore) E2EEExport() E2EEExportReader { return &e2eeStore{store: s, export: true} }
+
+// Snapshot runs fn against one read-only transaction (REPEATABLE READ on PostgreSQL, WAL read
+// snapshot on SQLite) pinned immediately so concurrent writes cannot skew chains against objects.
+func (e *e2eeStore) Snapshot(ctx context.Context, fn func(E2EEExportReader) error) error {
+	if e.tx != nil {
+		return fn(e)
+	}
+	opts := &sql.TxOptions{ReadOnly: true}
+	if e.store.driver == "postgres" {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := e.store.db.BeginTx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Pin the transaction's snapshot before fn starts (both PostgreSQL REPEATABLE READ and SQLite
+	// WAL acquire their snapshot on the first table read).
+	var zero int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM orgs WHERE 1 = 0`).Scan(&zero); err != nil {
+		return err
+	}
+	return fn(&e2eeStore{store: e.store, export: true, tx: tx})
+}
+
+func (e *e2eeStore) OrgExists(ctx context.Context, org OrgID) (bool, error) {
+	if org == "" {
+		return false, nil
+	}
+	var ok bool
+	if err := e.db().QueryRowContext(ctx, e.q(`SELECT EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)`), org).Scan(&ok); err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
+func (e *e2eeStore) ListOrgCalendars(ctx context.Context, org OrgID) ([]*Calendar, error) {
+	if err := e.checkOrgActive(ctx, e.db(), org); err != nil {
+		return nil, err
+	}
+	return e.store.calendars.queryCalendarsOn(ctx, e.db(), `SELECT `+calendarCols+` FROM calendars WHERE org_id = ? ORDER BY owner_kind, owner_id, created_at, id`, org)
+}
+
+func (e *e2eeStore) ListOrgUsers(ctx context.Context, org OrgID) ([]*User, error) {
+	if err := e.checkOrgActive(ctx, e.db(), org); err != nil {
+		return nil, err
+	}
+	rows, err := e.db().QueryContext(ctx, e.q(`SELECT id, username, email, org_id FROM users WHERE org_id = ? ORDER BY id`), org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.OrgID); err != nil {
+			return nil, err
+		}
+		out = append(out, &u)
+	}
+	return out, rows.Err()
+}
+
+func (e *e2eeStore) ListCalendarObjects(ctx context.Context, org OrgID, calendarID string) ([]*CalendarObject, error) {
+	if err := e.checkCalendarOrg(ctx, e.db(), org, calendarID); err != nil {
+		return nil, err
+	}
+	return e.store.calendars.queryObjectsOn(ctx, e.db(), `SELECT `+readCols+` FROM calendar_objects WHERE calendar_id = ? ORDER BY name`, calendarID)
+}
+
+func (e *e2eeStore) WorkerWraps(ctx context.Context, org OrgID, calendarID string, ids []string) (map[string]WorkerWrap, error) {
+	if err := e.checkCalendarOrg(ctx, e.db(), org, calendarID); err != nil {
+		return nil, err
+	}
+	return e.store.calendars.workerWrapsOn(ctx, e.db(), calendarID, ids)
+}
 
 func (e *e2eeStore) q(query string) string { return e.store.rebind(query) }
 
@@ -416,7 +527,11 @@ func (e *e2eeStore) checkOrgActive(ctx context.Context, q rowQuerier, org OrgID)
 		return ErrNotFound
 	}
 	var ok bool
-	if err := q.QueryRowContext(ctx, e.q(`SELECT `+e.store.orgServes("?")), org).Scan(&ok); err != nil {
+	gate := e.store.orgServes("?")
+	if e.export {
+		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
+	}
+	if err := q.QueryRowContext(ctx, e.q(`SELECT `+gate), org).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -919,7 +1034,8 @@ func (e *e2eeStore) ListChainRecords(ctx context.Context, org OrgID, kind, scope
 	if !ok {
 		return nil, ErrNotFound
 	}
-	if err := e.checkScopeOrgTx(ctx, e.store.db, org, kind, scopeID); err != nil {
+	q := e.db()
+	if err := e.checkScopeOrgTx(ctx, q, org, kind, scopeID); err != nil {
 		return nil, err
 	}
 	limit = clampLimit(limit)
@@ -927,7 +1043,7 @@ func (e *e2eeStore) ListChainRecords(ctx context.Context, org OrgID, kind, scope
 	if kind == "pins" {
 		cols = `seq, hash, record, sealed, account_key_version, created_at`
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT `+cols+` FROM `+table+` WHERE `+col+` = ? AND chain = ? AND seq > ? ORDER BY seq ASC LIMIT ?`),
+	rows, err := q.QueryContext(ctx, e.q(`SELECT `+cols+` FROM `+table+` WHERE `+col+` = ? AND chain = ? AND seq > ? ORDER BY seq ASC LIMIT ?`),
 		scopeID, kind, afterSeq, limit)
 	if err != nil {
 		return nil, err
@@ -1357,10 +1473,11 @@ func (e *e2eeStore) IsDeviceRevoked(ctx context.Context, org OrgID, userID, devi
 }
 
 func (e *e2eeStore) ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	q := e.db()
+	if err := e.checkUserOrg(ctx, q, org, userID); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record
+	rows, err := q.QueryContext(ctx, e.q(`SELECT user_id, slot_id, kind, wrapped, params, created_at, last_used_at, public_key, account_wrap, account_key_version, account_wrap_record
 FROM key_slots WHERE user_id = ? ORDER BY created_at, slot_id`), userID)
 	if err != nil {
 		return nil, err
@@ -1430,10 +1547,11 @@ func (e *e2eeStore) UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2
 }
 
 func (e *e2eeStore) ListAccountPreviousKeys(ctx context.Context, org OrgID, userID string) ([]E2EEPreviousKey, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	q := e.db()
+	if err := e.checkUserOrg(ctx, q, org, userID); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT user_id, key_version, sealed_seed, record FROM account_previous_keys WHERE user_id = ? ORDER BY key_version ASC`), userID)
+	rows, err := q.QueryContext(ctx, e.q(`SELECT user_id, key_version, sealed_seed, record FROM account_previous_keys WHERE user_id = ? ORDER BY key_version ASC`), userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1467,10 +1585,11 @@ func (e *e2eeStore) PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2E
 // group wraps) are served ONLY for non-personal calendars that currently have no active key holders.
 func (e *e2eeStore) ListAccountWraps(ctx context.Context, org OrgID, userID string, includeFormerHandover bool) (E2EEWraps, error) {
 	var out E2EEWraps
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	q := e.db()
+	if err := e.checkUserOrg(ctx, q, org, userID); err != nil {
 		return out, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.user_id, h.wrapped_seed, COALESCE(h.wrapper_id, ''), COALESCE(h.wrapper_device, ''), h.wrap_record, h.former
+	rows, err := q.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.user_id, h.wrapped_seed, COALESCE(h.wrapper_id, ''), COALESCE(h.wrapper_device, ''), h.wrap_record, h.former
 FROM calendar_key_holders h JOIN calendars c ON c.id = h.calendar_id
 WHERE h.user_id = ? AND c.org_id = ? AND h.former = FALSE
   AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM calendar_account_grants ag WHERE ag.calendar_id = c.id AND ag.user_id = ?))
@@ -1491,7 +1610,7 @@ ORDER BY h.calendar_id, h.version`), userID, org, userID, userID)
 		return out, err
 	}
 
-	grows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.group_id, h.version, h.user_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
+	grows, err := q.QueryContext(ctx, e.q(`SELECT h.group_id, h.version, h.user_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
 FROM group_key_holders h JOIN groups g ON g.id = h.group_id
 WHERE h.user_id = ? AND g.org_id = ? AND h.former = FALSE
   AND (
@@ -1524,7 +1643,7 @@ ORDER BY h.group_id, h.version`), userID, org, userID, org, includeFormerHandove
 		return out, err
 	}
 
-	cgrows, err := e.store.db.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.group_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
+	cgrows, err := q.QueryContext(ctx, e.q(`SELECT h.calendar_id, h.version, h.group_id, h.wrapped_seed, h.wrapper_id, h.wrapper_device, h.wrap_record, h.former
 FROM calendar_group_key_holders h
 JOIN calendars c ON c.id = h.calendar_id
 JOIN groups g ON g.id = h.group_id
@@ -1915,10 +2034,17 @@ func (e *e2eeStore) ListOrgNonPersonalCalendars(ctx context.Context, org OrgID) 
 }
 
 func (e *e2eeStore) ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error) {
-	if err := e.checkOrgActive(ctx, e.store.db, org); err != nil {
+	q := e.db()
+	if err := e.checkOrgActive(ctx, q, org); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, display_name, external_id, source, created_at, updated_at, org_id FROM groups WHERE org_id = ? AND deleted_at IS NULL ORDER BY id`), org)
+	// Serving reads hide tombstoned groups; export-org includes them so holderless calendars whose
+	// group was deleted still carry that group's roster and key chains for EE6 handover recovery.
+	where := `WHERE org_id = ? AND deleted_at IS NULL`
+	if e.export {
+		where = `WHERE org_id = ?`
+	}
+	rows, err := q.QueryContext(ctx, e.q(`SELECT id, display_name, external_id, source, created_at, updated_at, org_id FROM groups `+where+` ORDER BY id`), org)
 	if err != nil {
 		return nil, err
 	}
