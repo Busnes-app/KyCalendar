@@ -17,6 +17,8 @@ Own the product's user manual and documentation workflow.
 - `book/` is generated and ignored. `.github/workflows/docs.yml` builds/checks the book and uploads an artifact; public-site publication is separate.
 - Verify with `mdbook build docs` and `python3 docs/check-links.py` from the repository root. The checker validates generated local links/anchors, not external URLs.
 
+- The client E2EE spec records the hosted slot and signer contract. The hosted web design owns its wire protocol, capability matrix and staging gates. Keep operator-facing claims tied to shipped behavior.
+
 ## Work Guidance
 
 - Use task-based language for users. Link detailed configuration and contributor material from their own chapters.
