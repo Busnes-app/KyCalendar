@@ -114,7 +114,7 @@ func (s *Server) handleSetBookingAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	if was != *req.Allowed {
 		if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: sessionUser(r.Context()).ID, Action: "admin.booking_pages",
-			Resource: "settings", Details: fmt.Sprintf("from=%t to=%t", was, *req.Allowed), IPAddress: s.requestIP(r)}); err != nil {
+			Resource: "settings", Details: fmt.Sprintf("from=%t to=%t", was, *req.Allowed)}); err != nil {
 			log.Printf("[SECURITY] audit admin.booking_pages not recorded: %v", err)
 		}
 	}

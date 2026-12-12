@@ -244,6 +244,7 @@ func runConfiguredServer(cfg *config.Config) {
 	}
 
 	srv := api.NewServer(cfg, st)
+	defer srv.Close()
 	if err := srv.LoadSignIn(ctx); err != nil {
 		log.Printf("[SSO] sign-in closed: settings not applied: %v", err)
 	}
@@ -327,6 +328,7 @@ func gracefulStop(srv *api.Server, httpServer *http.Server, stopWork, cancel fun
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), backupWaitTimeout)
 	defer waitCancel()
 	waitForBackupWork(waitCtx, workDone, srv.WaitDetached)
+	srv.Close()
 	log.Println("[KY-BASE] Server stopped")
 }
 
@@ -589,7 +591,7 @@ func runInitAdmin(args []string) {
 		if err := st.Users().ResetAdminPassword(ctx, existing.ID, hash); err != nil {
 			log.Fatalf("Failed to update admin: %v", err)
 		}
-		log.Printf("✓ Admin user %q password successfully reset", *username)
+		log.Print("✓ Admin user password successfully reset")
 		return
 	}
 
@@ -616,7 +618,7 @@ func runInitAdmin(args []string) {
 	if err := st.Users().CreateUser(ctx, user); err != nil {
 		log.Fatalf("Failed to create admin: %v", err)
 	}
-	log.Printf("✓ Admin user %q created successfully", *username)
+	log.Print("✓ Admin user created successfully")
 }
 
 // collectFiles is what every CLI seal uses; the sealed-only members are safe here and nowhere else.

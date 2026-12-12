@@ -177,7 +177,7 @@ func (s *Server) handleTestSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.discover(r.Context(), st); err != nil {
-		s.auditAction(r.Context(), r, "admin.signin_test", st.Provider.Value, "outcome=failure issuer="+strconv.Quote(st.Issuer.Value))
+		s.auditActionFailure(r.Context(), r, "admin.signin_test", st.Provider.Value, "outcome=failure issuer="+strconv.Quote(st.Issuer.Value))
 		s.writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
@@ -253,7 +253,7 @@ func (s *Server) handleSaveSignIn(w http.ResponseWriter, r *http.Request) {
 	// The environment's issuer is the operator's and is not rediscovered here.
 	if st.Provider.Value != sso.KindNone && st.Issuer.Source != sso.SourceEnvironment {
 		if err := s.discover(ctx, st); err != nil {
-			s.auditAction(ctx, r, "admin.signin_save", st.Provider.Value, "outcome=failure issuer="+strconv.Quote(st.Issuer.Value))
+			s.auditActionFailure(ctx, r, "admin.signin_save", st.Provider.Value, "outcome=failure issuer="+strconv.Quote(st.Issuer.Value))
 			s.writeError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
@@ -285,7 +285,7 @@ func (s *Server) handleSaveSignIn(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		s.setSignIn(nil)
 		log.Printf("[SSO] sign-in save failed: %v", err)
-		s.auditAction(ctx, r, "admin.signin_save", st.Provider.Value, "outcome=failure step=commit")
+		s.auditActionFailure(ctx, r, "admin.signin_save", st.Provider.Value, "outcome=failure step=commit")
 		s.writeError(w, http.StatusInternalServerError, "Sign-in is closed: the settings could not be saved; nothing changed, save again")
 		return
 	}

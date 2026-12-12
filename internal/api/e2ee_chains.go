@@ -933,7 +933,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !accepted {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.grant_refused", cal.ID, "grant chain verification refused")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "grant chain verification refused")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Grant record refused by chain verification", "code": "grant_refused"})
 			return
 		}
@@ -944,7 +944,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if formerOnly && string(rec.Field("reason")) != "handover" {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "former holder may only submit handover")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", cal.ID, "former holder may only submit handover")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Former holder may only submit handover", "code": "share_refused"})
 			return
 		}
@@ -959,7 +959,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !w1OK || !w2OK {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "wrap record signature invalid")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", cal.ID, "wrap record signature invalid")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Wrap record signature invalid", "code": "bad_signature"})
 			return
 		}
@@ -969,14 +969,14 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !accepted {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "calendar key chain verification refused")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", cal.ID, "calendar key chain verification refused")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar key record refused by chain verification", "code": "share_refused"})
 			return
 		}
 	}
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
 		if errors.Is(err, store.ErrShareRefused) {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", cal.ID, "server wrap acceptance refused")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", cal.ID, "server wrap acceptance refused")
 		}
 		s.writeE2EEStoreError(w, err)
 		return
@@ -1153,7 +1153,7 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if !accepted {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.roster_refused", groupID, "roster chain verification refused")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.roster_refused", groupID, "roster chain verification refused")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Roster record refused by chain verification", "code": "roster_refused"})
 			return
 		}
@@ -1169,7 +1169,7 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if !wOK {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", groupID, "wrap record signature invalid")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", groupID, "wrap record signature invalid")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Wrap record signature invalid", "code": "bad_signature"})
 			return
 		}
@@ -1179,14 +1179,14 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if !accepted {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", groupID, "group key chain verification refused")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", groupID, "group key chain verification refused")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Group key record refused by chain verification", "code": "share_refused"})
 			return
 		}
 	}
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
 		if errors.Is(err, store.ErrShareRefused) {
-			s.auditE2EERefusal(r.Context(), caller.ID, "e2ee.share_refused", groupID, "server wrap acceptance refused")
+			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", groupID, "server wrap acceptance refused")
 		}
 		s.writeE2EEStoreError(w, err)
 		return

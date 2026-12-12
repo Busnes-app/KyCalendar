@@ -162,7 +162,7 @@ func (s *SQLStore) ApplyInstaller(ctx context.Context, b applysetup.Common, chec
 		return r, nil
 	}
 	if len(r.Created) > 0 {
-		if err = s.insertAudit(ctx, tx, AuditRecord{Action: "installer.setup_created", Resource: b.Service, Details: b.SetupID, IPAddress: "installer-local", CreatedAt: now}); err != nil {
+		if err = s.insertAudit(ctx, tx, AuditRecord{Action: "installer.setup_created", Resource: b.Service, Details: b.SetupID, CreatedAt: now}); err != nil {
 			return r, err
 		}
 	}

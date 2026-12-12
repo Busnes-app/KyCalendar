@@ -819,7 +819,7 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 	sess.ExpiresAt = expiresAt
 	sess.HardExpiresAt = hardExpires
 	err := s.store.withCredentials(ctx, sess.UserID, expected, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, sess.UserAgent, sess.IPAddress, sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE users SET last_login_at = ? WHERE id = ?`), time.Now().UTC(), sess.UserID)
@@ -897,7 +897,7 @@ func (u *userStore) CompletePasswordChange(ctx context.Context, userID, oldHash,
 		if n != 1 {
 			return ErrNotFound
 		}
-		return u.revokePasswordGrants(ctx, tx, userID, "password changed; sessions revoked", ip, now)
+		return u.revokePasswordGrants(ctx, tx, userID, "password changed; sessions revoked", "", now)
 	})
 }
 
@@ -937,7 +937,7 @@ func (u *userStore) RenameUser(ctx context.Context, actor, userID, newName strin
 		}
 		return err
 	}
-	if err := u.store.insertAudit(ctx, tx, AuditRecord{UserID: actor, Action: "user.renamed", Resource: userID, Details: "from=" + from + " to=" + newName, CreatedAt: now}); err != nil {
+	if err := u.store.insertAudit(ctx, tx, AuditRecord{UserID: actor, Action: "user.renamed", Resource: userID, CreatedAt: now}); err != nil {
 		return err
 	}
 	return tx.Commit()
