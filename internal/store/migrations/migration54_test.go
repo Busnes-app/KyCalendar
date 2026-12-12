@@ -44,12 +44,18 @@ func TestMigration54SessionHardExpires(t *testing.T) {
 		must(`INSERT INTO users (id, username, created_at, updated_at) VALUES ('u1', 'alice', ?, ?)`, now, now)
 
 		sevenDay := now.Add(7 * 24 * time.Hour)
+		fourDay := now.Add(4 * 24 * time.Hour)
+		sixDayFourHour := now.Add(6*24*time.Hour + 4*time.Hour)
+		fiveDay := now.Add(5 * 24 * time.Hour)
 		fourHour := now.Add(4 * time.Hour)
 		halfHour := now.Add(30 * time.Minute)
 		expired := now.Add(-time.Hour)
 
 		ins := `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, export_only) VALUES (?, 'u1', ?, ?, ?)`
 		must(ins, "long", now, sevenDay, false)
+		must(ins, "aged_over", now.Add(-3*24*time.Hour), fourDay, false)
+		must(ins, "aged_mid", now.Add(-20*time.Hour), sixDayFourHour, false)
+		must(ins, "aged_exp", now.Add(-2*time.Hour), fiveDay, true)
 		must(ins, "short", now, fourHour, false)
 		must(ins, "exp_long", now, sevenDay, true)
 		must(ins, "exp_short", now, halfHour, true)
@@ -82,6 +88,9 @@ func TestMigration54SessionHardExpires(t *testing.T) {
 		if !multi {
 			for hash, want := range map[string]time.Time{
 				"long":      sevenDay,
+				"aged_over": fourDay,
+				"aged_mid":  sixDayFourHour,
+				"aged_exp":  fiveDay,
 				"short":     fourHour,
 				"exp_long":  sevenDay,
 				"exp_short": halfHour,
@@ -109,6 +118,22 @@ func TestMigration54SessionHardExpires(t *testing.T) {
 		}
 		if hard.After(after.Add(24*time.Hour+time.Minute)) || hard.Before(now.Add(23*time.Hour+55*time.Minute)) {
 			t.Errorf("multi long hard_expires_at = %v, want ~now+24h", hard)
+		}
+		// Three-day-old session (legacy expiry four days away) is already past its 24h cap from issuance.
+		wantAgedOver := now.Add(-2 * 24 * time.Hour)
+		exp, hard = readBoth("aged_over")
+		if !exp.Equal(wantAgedOver) || !hard.Equal(wantAgedOver) || exp.After(now) || hard.After(now) {
+			t.Errorf("multi aged_over = (%v, %v), want expired at %v", exp, hard, wantAgedOver)
+		}
+		// 20-hour-old session keeps only the remaining 4h of its 24h cap (and idle clamped to hard).
+		exp, hard = readBoth("aged_mid")
+		if !exp.Equal(fourHour) || !hard.Equal(fourHour) {
+			t.Errorf("multi aged_mid = (%v, %v), want (%v, %v)", exp, hard, fourHour, fourHour)
+		}
+		// Two-hour-old export-only session is already past its 1h cap from issuance.
+		exp, hard = readBoth("aged_exp")
+		if !exp.Equal(expired) || !hard.Equal(expired) || exp.After(now) || hard.After(now) {
+			t.Errorf("multi aged_exp = (%v, %v), want expired at %v", exp, hard, expired)
 		}
 		// Shorter 4h session stays 4h (never loosened).
 		exp, hard = readBoth("short")

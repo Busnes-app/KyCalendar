@@ -663,16 +663,16 @@ UPDATE sessions
 SET hard_expires_at = CASE
         WHEN EXISTS (SELECT 1 FROM server_settings WHERE key = 'tenancy_mode' AND value = 'multi') THEN
             CASE
-                WHEN export_only THEN LEAST(expires_at, NOW() + INTERVAL '1 hour')
-                ELSE LEAST(expires_at, NOW() + INTERVAL '24 hours')
+                WHEN export_only THEN LEAST(expires_at, created_at + INTERVAL '1 hour', NOW() + INTERVAL '1 hour')
+                ELSE LEAST(expires_at, created_at + INTERVAL '24 hours', NOW() + INTERVAL '24 hours')
             END
         ELSE expires_at
     END,
     expires_at = CASE
         WHEN EXISTS (SELECT 1 FROM server_settings WHERE key = 'tenancy_mode' AND value = 'multi') THEN
             CASE
-                WHEN export_only THEN LEAST(expires_at, NOW() + INTERVAL '1 hour')
-                ELSE LEAST(expires_at, NOW() + INTERVAL '8 hours')
+                WHEN export_only THEN LEAST(expires_at, created_at + INTERVAL '1 hour', NOW() + INTERVAL '1 hour')
+                ELSE LEAST(expires_at, created_at + INTERVAL '24 hours', NOW() + INTERVAL '8 hours')
             END
         ELSE expires_at
     END
