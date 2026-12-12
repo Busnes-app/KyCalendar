@@ -124,7 +124,8 @@ jobs:
         env:
           GOOS: js
           GOARCH: wasm
-        run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/ ./internal/clientitip/ ./internal/clientbooking/
+          GOMAXPROCS: 1
+        run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/ ./internal/clientitip/ ./internal/clientbooking/ ./cmd/calendarwasm/
 
       - name: Tests with race detector and coverage
         run: go test -race -timeout 20m -covermode=atomic -coverprofile=coverage.out ./...
@@ -265,6 +266,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -284,6 +288,10 @@ jobs:
         run: npm test
         working-directory: web
 
+      - name: Hosted Vite development module
+        run: node --test calendar-wasm-dev.test.mjs
+        working-directory: web
+
       - name: Typecheck and build
         run: npm run build
         working-directory: web
@@ -291,7 +299,9 @@ jobs:
       # web/dist (public) and web/hosted/dist (private hosted) are embedded into the Go binary, so a
       # stale commit ships a stale UI.
       - name: Committed web/dist and web/hosted/dist match source
-        run: git diff --exit-code -- web/dist web/hosted/dist
+        run: |
+          git diff --exit-code -- web/dist web/hosted/dist
+          test -z "$(git ls-files --others --exclude-standard -- web/dist web/hosted/dist)"
 
       - name: Public (Ky) and hosted (Krotri) builds name their own brand
         run: scripts/check-brand-builds.sh
@@ -326,11 +336,12 @@ jobs:
       - run: npm run build
         working-directory: web
       - run: go build -o .browser/server ./cmd/server
+      - run: e2e/hostedassets/build.sh
       - run: npm run test:browser
         working-directory: web
         timeout-minutes: 15
-      - name: Krotri legal footer against real local API state
-        run: KY_BROWSER_BRAND=krotri npm run test:browser -- browser/legal.spec.mjs --output=test-results/krotri-legal
+      - name: Krotri legal footer and hosted asset integrity
+        run: KY_BROWSER_BRAND=krotri npm run test:browser -- browser/legal.spec.mjs browser/keyring-integrity.spec.mjs --output=test-results/krotri
         working-directory: web
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

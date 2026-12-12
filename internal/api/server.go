@@ -585,7 +585,7 @@ func (s *Server) securityHeaders(h http.Header) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	h.Set("Content-Security-Policy", web.ContentSecurityPolicy)
 	if s.config.Security.CookieSecure {
 		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}

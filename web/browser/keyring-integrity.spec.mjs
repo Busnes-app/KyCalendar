@@ -1,0 +1,166 @@
+import { test, expect } from '@playwright/test';
+import { createServer } from 'node:http';
+import { readdir, readFile } from 'node:fs/promises';
+
+// Switch a single disposable origin from the old worker to the real hosted asset
+// handler. Chromium must carry the old registration across the deployment.
+async function upgradeOrigin(baseURL) {
+  const sw = await readFile(new URL('../public/sw.js', import.meta.url));
+  // Only built assets and these fixture endpoints can be requested upstream.
+  const assets = await readdir(new URL('../hosted/dist/', import.meta.url), { recursive: true });
+  const paths = ['/', '/sw.js', '/api/auth/me', '/api/settings', ...assets.map(name => '/' + name)];
+  const upstreamURLs = new Map(paths.map(path => [path, new URL(path, baseURL)]));
+
+  const phase = { legacy: true, tamperWasm: false, stripIntegrity: false };
+  const server = createServer(async (req, res) => {
+    try {
+      const path = new URL(req.url, 'http://localhost').pathname;
+      if (phase.legacy && path === '/sw.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' });
+        return res.end(sw);
+      }
+      if (phase.legacy && (path === '/' || path === '/index.html')) {
+        res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+        return res.end('<!doctype html><title>Legacy Calendar</title>');
+      }
+      const target = upstreamURLs.get(path);
+      if (!target || req.method !== 'GET') return res.writeHead(404).end();
+      const upstream = await fetch(target, { redirect: 'manual' });
+      const headers = Object.fromEntries(upstream.headers);
+      delete headers['content-length'];
+      delete headers['transfer-encoding'];
+      delete headers['content-encoding'];
+      let body = Buffer.from(await upstream.arrayBuffer());
+      if (phase.tamperWasm && path.endsWith('.wasm')) {
+        // Change only diagnostic text. The altered module can still instantiate.
+        const offset = body.indexOf('Calendar operation failed');
+        if (offset < 0) throw new Error('Missing Wasm test marker');
+        body[offset] ^= 0x20;
+        if (!WebAssembly.validate(body)) throw new Error('Invalid Wasm fixture');
+      }
+      if (phase.stripIntegrity && path === '/') {
+        body = Buffer.from(body.toString().replace(/(<script\b[^>]*?)\s+integrity="[^"]+"/, '$1'));
+      }
+      res.writeHead(upstream.status, headers);
+      res.end(body);
+    } catch { res.writeHead(502).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { phase, url: 'http://127.0.0.1:' + server.address().port, close: () => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  } };
+}
+
+async function installLegacy(page, origin) {
+  await page.goto(origin);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    }
+    await (await caches.open('ky-base-pwa-busnes-v3')).put('/assets/sentinel', new Response('legacy'));
+  });
+  expect(await page.evaluate(async () => ({
+    state: (await navigator.serviceWorker.getRegistration()).active.state,
+    sentinel: Boolean(await caches.match('/assets/sentinel')),
+    controlled: Boolean(navigator.serviceWorker.controller),
+  }))).toEqual({ state: 'activated', sentinel: true, controlled: true });
+}
+
+test.beforeEach(() => test.skip(process.env.KY_BROWSER_BRAND !== 'krotri', 'Hosted bundle only'));
+
+for (const fragment of ['', '#kh=synthetic-handoff']) {
+  test('legacy worker cleanup before Wasm ' + (fragment ? 'with handoff' : 'without handoff'), async ({ page, baseURL }) => {
+    const site = await upgradeOrigin(baseURL);
+    try {
+      await installLegacy(page, site.url);
+      const loads = [];
+      const fetches = [];
+      await page.exposeFunction('recordDocument', info => loads.push(info));
+      await page.exposeFunction('recordWasmFetch', info => fetches.push(info));
+      await page.addInitScript(() => {
+        void window.recordDocument({ controlled: Boolean(navigator.serviceWorker.controller), hash: location.hash });
+        const get = window.fetch;
+        window.fetch = function(input, options) {
+          if (String(input).endsWith('.wasm')) void window.recordWasmFetch(Boolean(navigator.serviceWorker.controller));
+          return get.call(this, input, options);
+        };
+      });
+      site.phase.legacy = false;
+      await page.goto(site.url + '/?upgrade' + fragment, { waitUntil: 'commit' });
+      await expect(page.getByRole('note')).toContainText('Code not verified');
+      expect(loads).toEqual([{ controlled: true, hash: fragment }, { controlled: false, hash: '' }]);
+      expect(fetches).toEqual([false]);
+      expect(await page.evaluate(async () => ({
+        workers: (await navigator.serviceWorker.getRegistrations()).length,
+        caches: await caches.keys(), controlled: Boolean(navigator.serviceWorker.controller),
+      }))).toEqual({ workers: 0, caches: [], controlled: false });
+      const gone = await page.request.get(site.url + '/sw.js');
+      expect(gone.status()).toBe(404);
+      expect(gone.headers()['cache-control']).toBe('no-store');
+    } finally { await site.close(); }
+  });
+}
+
+test('a worker still controlling the next document blocks startup', async ({ page, baseURL }) => {
+  const site = await upgradeOrigin(baseURL);
+  try {
+    await installLegacy(page, site.url);
+    let navigations = 0;
+    let modules = 0;
+    page.on('request', req => {
+      if (req.isNavigationRequest()) navigations++;
+      if (req.url().endsWith('.wasm')) modules++;
+    });
+    // Preserve the real controller across the cleanup navigation.
+    await page.addInitScript(() => {
+      ServiceWorkerRegistration.prototype.unregister = async () => false;
+      // Also exercise a document whose registration is gone but controller is live.
+      if (performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+        navigator.serviceWorker.getRegistrations = async () => [];
+      }
+    });
+    site.phase.legacy = false;
+    await page.goto(site.url + '/?upgrade#kh=unused', { waitUntil: 'commit' });
+    await expect.poll(() => navigations).toBe(2);
+    await expect(page.getByRole('alert')).toContainText('Clear site data and reload to unlock');
+    expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    expect(page.url()).not.toContain('#kh=');
+    expect(modules).toBe(0);
+  } finally { await site.close(); }
+});
+
+test('modified Wasm blocks sign-in', async ({ page, baseURL }) => {
+  const site = await upgradeOrigin(baseURL);
+  try {
+    site.phase.legacy = false;
+    site.phase.tamperWasm = true;
+    let instantiations = 0;
+    await page.exposeFunction('recordInstantiation', () => { instantiations++; });
+    await page.addInitScript(() => {
+      const instantiate = WebAssembly.instantiate;
+      WebAssembly.instantiate = (...args) => { void window.recordInstantiation(); return instantiate(...args); };
+    });
+    const moduleResponse = page.waitForResponse(r => r.url().endsWith('.wasm'));
+    await page.goto(site.url);
+    await expect(page.getByRole('alert')).toContainText('Calendar encryption could not be loaded');
+    expect((await moduleResponse).status()).toBe(200);
+    expect(instantiations).toBe(0);
+    await expect(page.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+  } finally { await site.close(); }
+});
+
+test('Chromium blocks the entry script when its integrity attribute is removed', async ({ page, baseURL }) => {
+  const site = await upgradeOrigin(baseURL);
+  try {
+    site.phase.legacy = false;
+    site.phase.stripIntegrity = true;
+    const scriptFailure = page.waitForEvent('requestfailed', r => r.resourceType() === 'script');
+    const response = await page.goto(site.url);
+    expect(response.headers()['integrity-policy']).toBe('blocked-destinations=(script)');
+    await scriptFailure;
+    expect(await page.locator('#root').innerHTML()).toBe('');
+  } finally { await site.close(); }
+});

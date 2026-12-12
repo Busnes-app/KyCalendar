@@ -78,5 +78,12 @@ The two hashes must match. This works because the binary embeds the committed `w
 fails any commit whose `web/dist` differs from a fresh `npm run build`. The distroless layers around
 the binary are not rebuilt bit for bit; the binary is what you are checking.
 
+For the hosted browser build, use Node 26 and the Go version in `go.mod`. Run
+`npm ci` and `npm run build` in `web/`. From the repository root, compare
+`web/hosted/dist` with the checkout using `git status --short -- web/hosted/dist`.
+The build compiles `cmd/calendarwasm` with trimmed paths and an empty build ID.
+The embedded entry pins those Wasm bytes with SHA-384. The entry HTML carries
+integrity attributes for its script and stylesheets.
+
 `-buildvcs=false` is needed only because a clone has a `.git` directory; the image build context
 excludes `.git` (`.dockerignore`), so Go stamps nothing there.
