@@ -440,6 +440,10 @@ type CalendarStore interface {
 	RetryMeeting(ctx context.Context, id string, next time.Time, lastError string) error
 	// FailedMeeting records a refusal for rev; the next write makes it due again.
 	FailedMeeting(ctx context.Context, id string, rev int64, lastError string) error
+	// CloseUserMeetings marks every open video meeting created by userID as closing.
+	CloseUserMeetings(ctx context.Context, userID string) error
+	// UnclosedMeetings lists every non-closed video meeting created by userID, oldest first.
+	UnclosedMeetings(ctx context.Context, userID string) ([]*VideoMeeting, error)
 	ChangesSince(ctx context.Context, calendarID string, seq int64) ([]CalendarChange, error)
 	PruneChanges(ctx context.Context, before time.Time) error
 	SyncEpoch(ctx context.Context) (string, error)

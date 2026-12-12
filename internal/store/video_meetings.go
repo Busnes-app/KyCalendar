@@ -52,11 +52,13 @@ WHERE calendar_id = ? AND name = ? AND state = 'open'`), now, calendarID, name)
 	if n, _ := res.RowsAffected(); n > 0 || sw == nil || writerID == "" {
 		return c.store.wakeIf(ctx, tx, res, WakeMeetings)
 	}
-	if _, err = tx.ExecContext(ctx, c.q(`INSERT INTO video_meetings (id, user_id, calendar_id, name, state, next_attempt_at, created_at)
-VALUES (?, ?, ?, ?, 'open', ?, ?)`), sw.NewID, writerID, calendarID, name, now, now); err != nil {
+	res, err = tx.ExecContext(ctx, c.q(`INSERT INTO video_meetings (id, user_id, calendar_id, name, state, next_attempt_at, created_at)
+SELECT ?, id, ?, ?, 'open', ?, ? FROM users WHERE id = ? AND status = 'active' AND role = 'user'`),
+		sw.NewID, calendarID, name, now, now, writerID)
+	if err != nil {
 		return err
 	}
-	return c.store.wake(ctx, tx, WakeMeetings)
+	return c.store.wakeIf(ctx, tx, res, WakeMeetings)
 }
 
 // closeMeetings owes a close for every open meeting matching where.
@@ -89,6 +91,22 @@ func (c *calendarStore) OpenMeetings(ctx context.Context, calendarID string) (ma
 
 func (c *calendarStore) DueMeetings(ctx context.Context, now time.Time, limit int) ([]*VideoMeeting, error) {
 	return c.meetings(ctx, `WHERE state <> 'closed' AND rev > done_rev AND next_attempt_at <= ? AND `+c.store.orgServes("(SELECT org_id FROM users WHERE users.id = video_meetings.user_id)")+` ORDER BY created_at, id LIMIT ?`, now.UTC(), limit)
+}
+
+func (c *calendarStore) CloseUserMeetings(ctx context.Context, userID string) error {
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := c.closeMeetings(ctx, tx, `user_id = ?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (c *calendarStore) UnclosedMeetings(ctx context.Context, userID string) ([]*VideoMeeting, error) {
+	return c.meetings(ctx, `WHERE user_id = ? AND state <> 'closed' ORDER BY created_at, id`, userID)
 }
 
 func (c *calendarStore) meetings(ctx context.Context, rest string, args ...any) ([]*VideoMeeting, error) {

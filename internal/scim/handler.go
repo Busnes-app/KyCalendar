@@ -28,6 +28,7 @@ import (
 type Server struct {
 	config   config.SCIMConfig
 	protocol http.Handler
+	users    *userResourceHandler
 }
 
 func NewServer(st store.Store, cfg config.SCIMConfig, appURL string) *Server {
@@ -49,7 +50,14 @@ func NewServer(st store.Store, cfg config.SCIMConfig, appURL string) *Server {
 			http.Error(w, "SCIM initialization failed", http.StatusInternalServerError)
 		})}
 	}
-	return &Server{config: cfg, protocol: server}
+	return &Server{config: cfg, protocol: server, users: userHandler}
+}
+
+// SetBeforeDelete registers a hook that runs before DeleteSCIMUser (e.g. closing video meetings).
+func (s *Server) SetBeforeDelete(fn func(ctx context.Context, userID string) error) {
+	if s.users != nil {
+		s.users.beforeDelete = fn
+	}
 }
 
 // RegisterRoutes mounts the SCIM endpoints through handle, which records them.
@@ -97,7 +105,10 @@ func Scope(ctx context.Context, settings store.SettingsStore) (store.SCIMScope, 
 	return store.SCIMScope{Issuer: bound, Providers: sso.AccountProviders(sso.KindKyIdentity)}, err
 }
 
-type userResourceHandler struct{ store store.Store }
+type userResourceHandler struct {
+	store        store.Store
+	beforeDelete func(ctx context.Context, userID string) error
+}
 
 func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAttributes) (protocol.Resource, error) {
 	username, _ := attrs["userName"].(string)
@@ -246,6 +257,24 @@ func (h *userResourceHandler) Replace(r *http.Request, id string, attrs protocol
 }
 
 func (h *userResourceHandler) Delete(r *http.Request, id string) error {
+	if h.beforeDelete != nil {
+		user, scope, err := h.scimUser(r, id)
+		if err != nil {
+			return err
+		}
+		managed, _, err := h.store.InstallerIdentity(r.Context(), strings.TrimPrefix(user.SSOIssuer, sso.KindKyIdentity+" "), user.SSOSubject)
+		if err != nil {
+			return err
+		}
+		if managed {
+			return scimStoreError(store.ErrNotFound, id)
+		}
+		if err := h.beforeDelete(r.Context(), user.ID); err != nil {
+			log.Printf("[SCIM] closing meetings for %s before delete: %v", user.ID, err)
+			return protocolErrors.ScimErrorInternal
+		}
+		return scimStoreError(h.store.Users().DeleteSCIMUser(r.Context(), scope, id), id)
+	}
 	scope, err := Scope(r.Context(), h.store.Settings())
 	if err != nil {
 		return err
