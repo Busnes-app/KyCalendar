@@ -354,24 +354,55 @@ func TestTaskPastedImage(t *testing.T) {
 	bob := loginAs(t, srv, st, "bob", "user")
 	list := taskList(t, srv, alice)
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{1}, 100)...)
+	jpeg := append([]byte{0xff, 0xd8, 0xff, 0xe0}, bytes.Repeat([]byte{2}, 100)...)
+	webp := append([]byte("RIFF\x24\x00\x00\x00WEBP"), bytes.Repeat([]byte{3}, 100)...)
+	mz := []byte("MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00")
 	enc := base64.StdEncoding.EncodeToString
-	made := createTask(t, srv, alice, list, map[string]any{"title": "Screenshot 21:05", "image": map[string]any{"name": "Screenshot 21:05.png", "data": enc(png)}})
+	made := createTask(t, srv, alice, list, map[string]any{"title": "Screenshot 21:05", "image": map[string]any{"name": "Screenshot 21:05.png", "type": "image/png", "data": enc(png)}})
+	madeJPEG := createTask(t, srv, alice, list, map[string]any{"title": "Photo", "image": map[string]any{"name": "Photo.jpg", "type": "image/jpeg", "data": enc(jpeg)}})
+	madeWebP := createTask(t, srv, alice, list, map[string]any{"title": "Clip", "image": map[string]any{"name": "Clip.webp", "type": "image/webp", "data": enc(webp)}})
 	for name, img := range map[string]map[string]any{
-		"svg":       {"name": "x.svg", "data": enc([]byte(`<svg onload="alert(1)"/>`))},
-		"gif":       {"name": "x.gif", "data": enc([]byte("GIF89a......"))},
-		"oversize":  {"name": "x.png", "data": enc(append(png, make([]byte, 512<<10)...))},
-		"not b64":   {"name": "x.png", "data": "!!!"},
-		"bad name":  {"name": "a\"b.png", "data": enc(png)},
-		"ctrl name": {"name": "a\nb.png", "data": enc(png)},
+		"mz labelled png":   {"name": "evil.png", "type": "image/png", "data": enc(mz)},
+		"svg":               {"name": "x.svg", "data": enc([]byte(`<svg onload="alert(1)"/>`))},
+		"gif":               {"name": "x.gif", "data": enc([]byte("GIF89a......"))},
+		"empty":             {"name": "x.png", "type": "image/png", "data": ""},
+		"type mismatch png": {"name": "x.png", "type": "image/png", "data": enc(jpeg)},
+		"type mismatch web": {"name": "x.webp", "type": "image/webp", "data": enc(png)},
+		"type non-image":    {"name": "x.png", "type": "application/x-msdownload", "data": enc(png)},
+		"ext mismatch":      {"name": "x.png", "data": enc(jpeg)},
+		"exe extension":     {"name": "payload.exe", "data": enc(png)},
+		"oversize":          {"name": "x.png", "data": enc(append(png, make([]byte, 512<<10)...))},
+		"not b64":           {"name": "x.png", "data": "!!!"},
+		"bad name":          {"name": "a\"b.png", "data": enc(png)},
+		"ctrl name":         {"name": "a\nb.png", "data": enc(png)},
 	} {
-		if w := taskReq(t, srv, "POST", "/api/calendars/"+list+"/tasks", "", alice, map[string]any{"title": "t", "image": img}); w.Code != http.StatusBadRequest {
-			t.Errorf("%s: %d", name, w.Code)
+		w := taskReq(t, srv, "POST", "/api/calendars/"+list+"/tasks", "", alice, map[string]any{"title": "t", "image": img})
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, w.Code)
+			continue
+		}
+		var errBody struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &errBody); err != nil || errBody.Code != "bad_image" || errBody.Error == "" {
+			t.Errorf("%s: body %q, want bad_image error", name, w.Body.String())
 		}
 	}
-	w := taskReq(t, srv, "GET", "/api/tasks/"+list+"/"+made.UID+"/images/0", "", alice, "")
-	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), png) || w.Header().Get("Content-Type") != "image/png" ||
-		w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox") {
-		t.Fatalf("image: %d %v", w.Code, w.Header())
+	for _, tc := range []struct {
+		uid  string
+		want []byte
+		ct   string
+	}{
+		{made.UID, png, "image/png"},
+		{madeJPEG.UID, jpeg, "image/jpeg"},
+		{madeWebP.UID, webp, "image/webp"},
+	} {
+		w := taskReq(t, srv, "GET", "/api/tasks/"+list+"/"+tc.uid+"/images/0", "", alice, "")
+		if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), tc.want) || w.Header().Get("Content-Type") != tc.ct ||
+			w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox") {
+			t.Fatalf("image %s: %d %v", tc.ct, w.Code, w.Header())
+		}
 	}
 	if w := taskReq(t, srv, "GET", "/api/tasks/"+list+"/"+made.UID+"/images/1", "", alice, ""); w.Code != http.StatusNotFound {
 		t.Errorf("missing index: %d", w.Code)

@@ -18,7 +18,7 @@ export interface TaskBody {
   title?: string; notes?: string; status?: Status; priority?: number; due?: string; start?: string; zone?: string;
   duration_min?: number; estimate_min?: number; tags?: string[]; parent?: string; rrule?: string;
   repeat_from_completion?: boolean; habit?: boolean; reminders?: Reminder[]; files?: FileLink[];
-  image?: { name: string; data: string }; // create only: base64 PNG, JPEG or WebP, at most 512 KiB
+  image?: { name: string; type?: string; data: string }; // create only: base64 PNG, JPEG or WebP, at most 512 KiB
 }
 export type PriorityName = 'high' | 'medium' | 'low' | 'none';
 export type StatusName = 'needs-action' | 'in-process' | 'completed' | 'cancelled';
