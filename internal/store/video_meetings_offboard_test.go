@@ -129,6 +129,27 @@ func TestSCIMRoleAndBindSignInCloseOpenMeetings(t *testing.T) {
 			t.Fatalf("scim unclosed: %+v %v", got, err)
 		}
 
+		// RevokeSCIMUser deactivates and closes meetings only for accounts in scope.
+		revUser, revCal := seedMeetingUser(t, s, "usr_scim_rev", "scim", "sub-scim-rev", binding)
+		otherUser, otherCal := seedMeetingUser(t, s, "usr_other_iss", "scim", "sub-other", "kyidentity https://other.example")
+		seedOpenMeeting(t, s, revCal.ID, revUser.ID, "rev.ics", "meet_scim_rev_000001")
+		seedOpenMeeting(t, s, otherCal.ID, otherUser.ID, "oth.ics", "meet_other_iss_00001")
+		if err := s.Users().RevokeSCIMUser(ctx, scope, otherUser.ID); err != ErrNotFound {
+			t.Fatalf("RevokeSCIMUser outside scope: %v, want ErrNotFound", err)
+		}
+		if m, err := s.Calendars().OpenMeeting(ctx, otherCal.ID, "oth.ics"); err != nil || m.State != "open" {
+			t.Fatalf("out-of-scope meeting touched: %+v %v", m, err)
+		}
+		if err := s.Users().RevokeSCIMUser(ctx, scope, revUser.ID); err != nil {
+			t.Fatalf("RevokeSCIMUser: %v", err)
+		}
+		if u, err := s.Users().GetUserByID(ctx, revUser.ID); err != nil || u.Status != "inactive" {
+			t.Fatalf("RevokeSCIMUser status: %+v %v", u, err)
+		}
+		if got, err := s.Calendars().UnclosedMeetings(ctx, revUser.ID); err != nil || len(got) != 1 || got[0].State != "closing" {
+			t.Fatalf("RevokeSCIMUser unclosed: %+v %v", got, err)
+		}
+
 		// Promoting an everyday SSO user to admin marks open meetings closing.
 		if err := s.Users().SetSSORole(ctx, roleUser.ID, "admin", ""); err != nil {
 			t.Fatalf("SetSSORole: %v", err)

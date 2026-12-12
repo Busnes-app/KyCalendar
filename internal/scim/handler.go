@@ -257,27 +257,20 @@ func (h *userResourceHandler) Replace(r *http.Request, id string, attrs protocol
 }
 
 func (h *userResourceHandler) Delete(r *http.Request, id string) error {
-	if h.beforeDelete != nil {
-		user, scope, err := h.scimUser(r, id)
-		if err != nil {
-			return err
-		}
-		managed, _, err := h.store.InstallerIdentity(r.Context(), strings.TrimPrefix(user.SSOIssuer, sso.KindKyIdentity+" "), user.SSOSubject)
-		if err != nil {
-			return err
-		}
-		if managed {
-			return scimStoreError(store.ErrNotFound, id)
-		}
-		if err := h.beforeDelete(r.Context(), user.ID); err != nil {
-			log.Printf("[SCIM] closing meetings for %s before delete: %v", user.ID, err)
-			return protocolErrors.ScimErrorInternal
-		}
-		return scimStoreError(h.store.Users().DeleteSCIMUser(r.Context(), scope, id), id)
-	}
 	scope, err := Scope(r.Context(), h.store.Settings())
 	if err != nil {
 		return err
+	}
+	if h.beforeDelete != nil {
+		// Durably deactivate the in-scope account first so no concurrent write can open a new
+		// video meeting while beforeDelete sends KyMessages DELETE requests.
+		if err := h.store.Users().RevokeSCIMUser(r.Context(), scope, id); err != nil {
+			return scimStoreError(err, id)
+		}
+		if err := h.beforeDelete(r.Context(), id); err != nil {
+			log.Printf("[SCIM] closing meetings for %q before delete: %v", id, err)
+			return protocolErrors.ScimErrorInternal
+		}
 	}
 	return scimStoreError(h.store.Users().DeleteSCIMUser(r.Context(), scope, id), id)
 }

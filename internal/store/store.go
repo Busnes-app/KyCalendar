@@ -241,6 +241,10 @@ type UserStore interface {
 	UpdateSCIMUser(ctx context.Context, scope SCIMScope, u *User, expectedRole, expectedStatus string) error
 	// DeleteSCIMUser is DeleteUser for an account in scope; outside scope or missing: ErrNotFound.
 	DeleteSCIMUser(ctx context.Context, scope SCIMScope, id string) error
+	// RevokeSCIMUser deactivates an account in scope, revokes its grants, and marks its open
+	// video meetings closing in one row-first transaction; outside scope, installer-owned or
+	// missing: ErrNotFound.
+	RevokeSCIMUser(ctx context.Context, scope SCIMScope, id string) error
 	// RevokeSSOUser deletes a non-local account's sessions, MFA challenges, device pairings and
 	// app passwords in one transaction, after setting it inactive when deactivate is true (rows
 	// first). It never sets an account active. Local or missing: ErrNotFound.

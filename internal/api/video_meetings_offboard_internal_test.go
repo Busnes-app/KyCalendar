@@ -445,13 +445,42 @@ func TestSingleTenantWebhookAndSCIMDeleteCloseVideoMeetings(t *testing.T) {
 		if code := doSCIMDelete(); code != http.StatusInternalServerError {
 			t.Fatalf("expected 500 during outage, got %d", code)
 		}
+		if u, err := r.s.store.Users().GetUserByID(ctx, r.org.ID); err != nil || u.Status != "inactive" {
+			t.Fatalf("SCIM DELETE did not deactivate user before meeting close: %+v %v", u, err)
+		}
 		if unclosed, err := r.s.store.Calendars().UnclosedMeetings(ctx, r.org.ID); err != nil || len(unclosed) != 1 || unclosed[0].State != "closing" {
 			t.Fatalf("meeting not kept closing: %+v %v", unclosed, err)
 		}
 
-		r.km.answer(nil)
+		// A concurrent event write arriving while KyMessages DELETE is in flight cannot open
+		// another video meeting because SCIM DELETE durably deactivated the account first.
+		raceAttempted := false
+		r.km.answer(func(method, _ string) (int, string) {
+			if method == http.MethodDelete && !raceAttempted {
+				raceAttempted = true
+				raced := &store.CalendarObject{
+					CalendarID: r.cal.ID,
+					Name:       "raced-during-scim-delete.ics",
+					Component:  "VEVENT",
+					UID:        "raced-during-scim-delete",
+					Data:       []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:raced-during-scim-delete\r\nDTSTAMP:20261211T000000Z\r\nDTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:Raced\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+					WriterID:   r.org.ID,
+					Meeting:    &store.MeetingSwitch{Open: true, NewID: newMeetingID()},
+				}
+				if _, err := r.s.store.Calendars().PutObject(ctx, raced, "", true, store.OwnerLimits{}); err != nil {
+					t.Errorf("concurrent PutObject: %v", err)
+				}
+				if _, err := r.s.store.Calendars().OpenMeeting(ctx, r.cal.ID, raced.Name); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("concurrent write opened a meeting during SCIM DELETE: %v", err)
+				}
+			}
+			return http.StatusOK, `{"outcome":"closed"}`
+		})
 		if code := doSCIMDelete(); code != http.StatusNoContent {
 			t.Fatalf("expected 204 on retry, got %d", code)
+		}
+		if !raceAttempted {
+			t.Fatal("concurrent write hook did not run during DELETE")
 		}
 		if _, err := r.s.store.Users().GetUserByID(ctx, r.org.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("user still present after SCIM DELETE: %v", err)

@@ -1310,6 +1310,30 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 	return tx.Commit()
 }
 
+func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id string) error {
+	tx, err := u.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	role, status, err := u.lockSSOAccess(ctx, tx, scope, id, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := u.setSSOAccess(ctx, tx, id, role, status, role, "inactive"); err != nil {
+		return err
+	}
+	if status != "active" {
+		if err := u.revokeGrants(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
