@@ -130,7 +130,9 @@ closed ID is also 200.
   on the receiver, so this is safe.
 - **`kycalendar_off`** is retried with backoff (a pairing settling on KyMessages' side), as are
   429, 5xx, the network and, on a KyIdentity peer, 401 (after a fresh lookup of the secret).
-  Any other refusal is kept as the meeting's error and not retried until the event changes;
+  Any other PUT refusal is kept as the meeting's error and not retried until the event changes;
+  any non-`closed` DELETE failure backs off and retries with `RetryMeeting` (and `DueMeetings`
+  processes `closing` rows regardless of org serving state) so closing rooms are never abandoned;
   `closed` ends the meeting.
 - **`member_url`** must be absolute `https`, without credentials, at most 2048 bytes; anything
   else is treated as a refusal (`bad_reply`) and never written into an event.

@@ -221,3 +221,193 @@ func TestCloseUserMeetingsTouchGuardAndDeleteUserCalendarCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestDueMeetingsProcessesClosingRowsAcrossEveryStoppedOrgState(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		const staff OrgID = "org-staff"
+		if err := s.RecordTenancy(ctx, true, staff, []string{"us-east-2"}); err != nil {
+			t.Fatalf("RecordTenancy: %v", err)
+		}
+		if err := s.ServeCells([]string{"us-east-2"}); err != nil {
+			t.Fatalf("ServeCells: %v", err)
+		}
+
+		type orgCase struct {
+			name    string
+			org     MirroredOrg
+			stale   bool
+			serving bool
+		}
+		cases := []orgCase{
+			{name: "serving", org: MirroredOrg{ID: "org-serving", Status: "active", Revision: 1, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"}, serving: true},
+			{name: "suspended", org: MirroredOrg{ID: "org-suspended", Status: "suspended", Revision: 2, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"}},
+			{name: "disabled", org: MirroredOrg{ID: "org-disabled", Status: "active", Revision: 3, Enabled: false, Quotas: `{}`, HomeRegion: "us-east-2"}},
+			{name: "stale", org: MirroredOrg{ID: "org-stale", Status: "active", Revision: 4, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"}, stale: true},
+			{name: "deletion_scheduled", org: MirroredOrg{ID: "org-del-sched", Status: "deletion_scheduled", Revision: 5, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"}},
+			{name: "deleted", org: MirroredOrg{ID: "org-deleted", Status: "deleted", Revision: 6, Enabled: false, Quotas: `{}`, HomeRegion: "us-east-2"}},
+			{name: "off_cell", org: MirroredOrg{ID: "org-offcell", Status: "active", Revision: 7, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-1"}},
+		}
+
+		// Seed every org active first so seedOpenMeeting can create open rows before stopping them.
+		var initial []MirroredOrg
+		for i, tc := range cases {
+			initial = append(initial, MirroredOrg{
+				ID:         tc.org.ID,
+				Status:     "active",
+				Revision:   int64(i + 1),
+				Enabled:    true,
+				Quotas:     `{}`,
+				HomeRegion: "us-east-2",
+			})
+		}
+		if err := s.ApplyOrgs(ctx, staff, initial, int64(len(initial))); err != nil {
+			t.Fatalf("initial ApplyOrgs: %v", err)
+		}
+
+		wantDue := map[string]bool{}
+		for _, tc := range cases {
+			uid := "usr_" + tc.name
+			u := &User{
+				ID:          uid,
+				Username:    uid,
+				Email:       uid + "@example.com",
+				DisplayName: uid,
+				Role:        "user",
+				Status:      "active",
+				SSOProvider: "kysignon",
+				SSOSubject:  "sub-" + tc.name,
+				SSOIssuer:   "kyidentity https://id.example",
+				OrgID:       tc.org.ID,
+			}
+			if err := s.Users().CreateUser(ctx, u); err != nil {
+				t.Fatalf("CreateUser(%s): %v", tc.name, err)
+			}
+			cal := &Calendar{
+				ID:         "cal_" + tc.name,
+				OwnerKind:  "user",
+				OwnerID:    uid,
+				Slug:       "personal",
+				Name:       "Personal",
+				Components: []string{"VEVENT"},
+			}
+			if err := s.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
+				t.Fatalf("CreateCalendar(%s): %v", tc.name, err)
+			}
+
+			closingID := "meet_close_" + tc.name + "_0001"
+			openID := "meet_open_" + tc.name + "_00001"
+			closedID := "meet_done_" + tc.name + "_00001"
+			backoffID := "meet_wait_" + tc.name + "_00001"
+
+			seedOpenMeeting(t, s, cal.ID, uid, "closing.ics", closingID)
+			seedOpenMeeting(t, s, cal.ID, uid, "open.ics", openID)
+			seedOpenMeeting(t, s, cal.ID, uid, "closed.ics", closedID)
+			seedOpenMeeting(t, s, cal.ID, uid, "backoff.ics", backoffID)
+
+			if err := s.Calendars().ClosedMeeting(ctx, closedID); err != nil {
+				t.Fatalf("ClosedMeeting(%s): %v", tc.name, err)
+			}
+			// Mark closingID and backoffID closing (keep openID open).
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE video_meetings SET state = 'closing', rev = rev + 1, next_attempt_at = ? WHERE id = ?`), time.Now().UTC().Add(-time.Minute), closingID); err != nil {
+				t.Fatalf("mark closing(%s): %v", tc.name, err)
+			}
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE video_meetings SET state = 'closing', rev = rev + 1, next_attempt_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), backoffID); err != nil {
+				t.Fatalf("mark backoff(%s): %v", tc.name, err)
+			}
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE video_meetings SET next_attempt_at = ? WHERE id = ?`), time.Now().UTC().Add(-time.Minute), openID); err != nil {
+				t.Fatalf("mark open due(%s): %v", tc.name, err)
+			}
+
+			wantDue[closingID] = true
+			if tc.serving {
+				wantDue[openID] = true
+			}
+		}
+
+		// Transition each org to its target state. Note: ApplyOrgs(deleted) also marks open rows
+		// closing, so restore org-deleted's open row afterwards to test open-vs-closing filtering.
+		var updates []MirroredOrg
+		rev := int64(len(cases) + 1)
+		for _, tc := range cases {
+			o := tc.org
+			o.Revision = rev
+			rev++
+			updates = append(updates, o)
+		}
+		if err := s.ApplyOrgs(ctx, staff, updates, rev); err != nil {
+			t.Fatalf("target ApplyOrgs: %v", err)
+		}
+		// Age org-stale past OrgFresh.
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET seen_at = seen_at - ? WHERE id = ?`), int64(OrgFresh.Seconds())+60, OrgID("org-stale")); err != nil {
+			t.Fatalf("age org-stale: %v", err)
+		}
+		// Restore org-deleted's open row to state='open' to confirm DueMeetings still excludes open
+		// rows in deleted orgs while including closing rows.
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE video_meetings SET state = 'open', next_attempt_at = ? WHERE id = ?`), time.Now().UTC().Add(-time.Minute), "meet_open_deleted_00001"); err != nil {
+			t.Fatalf("restore open row for org-deleted: %v", err)
+		}
+
+		for _, tc := range cases {
+			ok, err := s.OrgServes(ctx, tc.org.ID)
+			if err != nil {
+				t.Fatalf("OrgServes(%s): %v", tc.name, err)
+			}
+			if ok != tc.serving {
+				t.Fatalf("OrgServes(%s) = %v, want %v", tc.name, ok, tc.serving)
+			}
+		}
+
+		due, err := s.Calendars().DueMeetings(ctx, time.Now().UTC(), 100)
+		if err != nil {
+			t.Fatalf("DueMeetings: %v", err)
+		}
+		gotDue := map[string]bool{}
+		for _, m := range due {
+			gotDue[m.ID] = true
+		}
+		for id := range wantDue {
+			if !gotDue[id] {
+				t.Errorf("missing expected due meeting %s (got %v)", id, gotDue)
+			}
+		}
+		for id := range gotDue {
+			if !wantDue[id] {
+				t.Errorf("unexpected due meeting %s (want %v)", id, wantDue)
+			}
+		}
+
+		// Defense-in-depth: FailedMeeting must not mark a closing meeting done, while it still
+		// marks an open meeting done.
+		var closingRev, openRev int64
+		for _, m := range due {
+			switch m.ID {
+			case "meet_close_suspended_0001":
+				closingRev = m.Rev
+			case "meet_open_serving_00001":
+				openRev = m.Rev
+			}
+		}
+		if err := s.Calendars().FailedMeeting(ctx, "meet_close_suspended_0001", closingRev, "no_user"); err != nil {
+			t.Fatalf("FailedMeeting(closing): %v", err)
+		}
+		if err := s.Calendars().FailedMeeting(ctx, "meet_open_serving_00001", openRev, "no_user"); err != nil {
+			t.Fatalf("FailedMeeting(open): %v", err)
+		}
+		after, err := s.Calendars().DueMeetings(ctx, time.Now().UTC(), 100)
+		if err != nil {
+			t.Fatalf("DueMeetings after FailedMeeting: %v", err)
+		}
+		afterIDs := map[string]bool{}
+		for _, m := range after {
+			afterIDs[m.ID] = true
+		}
+		if !afterIDs["meet_close_suspended_0001"] {
+			t.Fatalf("FailedMeeting cleared a closing meeting from DueMeetings")
+		}
+		if afterIDs["meet_open_serving_00001"] {
+			t.Fatalf("FailedMeeting did not clear an open meeting from DueMeetings")
+		}
+	})
+}

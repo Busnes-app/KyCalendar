@@ -91,7 +91,7 @@ func (c *calendarStore) OpenMeetings(ctx context.Context, calendarID string) (ma
 }
 
 func (c *calendarStore) DueMeetings(ctx context.Context, now time.Time, limit int) ([]*VideoMeeting, error) {
-	return c.meetings(ctx, `WHERE state <> 'closed' AND rev > done_rev AND next_attempt_at <= ? AND `+c.store.orgServes("(SELECT org_id FROM users WHERE users.id = video_meetings.user_id)")+` ORDER BY created_at, id LIMIT ?`, now.UTC(), limit)
+	return c.meetings(ctx, `WHERE state <> 'closed' AND rev > done_rev AND next_attempt_at <= ? AND (state = 'closing' OR `+c.store.orgServes("(SELECT org_id FROM users WHERE users.id = video_meetings.user_id)")+`) ORDER BY created_at, id LIMIT ?`, now.UTC(), limit)
 }
 
 func (c *calendarStore) CloseUserMeetings(ctx context.Context, userID string) error {
@@ -183,10 +183,11 @@ func (c *calendarStore) RetryMeeting(ctx context.Context, id string, next time.T
 	return err
 }
 
-// FailedMeeting records a refusal retrying cannot fix: nothing more is sent until the event changes.
+// FailedMeeting records a PUT refusal retrying cannot fix: nothing more is sent until the event
+// changes. It updates only open rows so closing rooms are never abandoned.
 func (c *calendarStore) FailedMeeting(ctx context.Context, id string, rev int64, lastError string) error {
 	_, err := c.store.db.ExecContext(ctx, c.q(`UPDATE video_meetings SET done_rev = CASE WHEN done_rev > ? THEN done_rev ELSE ? END,
-last_error = ?, attempts = 0 WHERE id = ?`), rev, rev, lastError, id)
+last_error = ?, attempts = 0 WHERE id = ? AND state = 'open'`), rev, rev, lastError, id)
 	return err
 }
 

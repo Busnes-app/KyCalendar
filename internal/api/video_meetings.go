@@ -584,8 +584,10 @@ func closeOrgMeetings(ctx context.Context, st store.Store, km *kymessages.Link, 
 	return nil
 }
 
-// meetingFailed records err: a retry with backoff, or a refusal that stays until the event
-// changes. A PUT refused as closed means KyMessages closed the room: so is the meeting.
+// meetingFailed records err: a retry with backoff, or (for PUT only) a refusal that stays until
+// the event changes. Close failures other than "closed" always back off with RetryMeeting so
+// the durable worker never abandons closing a room. "closed" means KyMessages closed the room:
+// so is the meeting.
 func (s *Server) meetingFailed(ctx context.Context, m *store.VideoMeeting, err error, op string) error {
 	var refused kymessages.Refused
 	switch {
@@ -594,6 +596,10 @@ func (s *Server) meetingFailed(ctx context.Context, m *store.VideoMeeting, err e
 		return s.store.Calendars().ClosedMeeting(ctx, m.ID)
 	case errors.As(err, &refused):
 		s.auditMeeting(ctx, m, "meeting.refused", "op="+op+" code="+refused.Code)
+		if op == "close" {
+			log.Printf("[KYMESSAGES] meeting %s close refused (retrying): %s", m.ID, refused.Code)
+			return s.store.Calendars().RetryMeeting(ctx, m.ID, meetingNow().Add(meetingWait(m.Attempts)), refused.Code)
+		}
 		return s.refuseMeeting(ctx, m, refused.Code)
 	}
 	code := "unavailable"

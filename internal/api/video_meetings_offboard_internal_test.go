@@ -753,3 +753,294 @@ func TestOffboardDeleteNeverTreatsNoUserAsClosed(t *testing.T) {
 		t.Fatalf("user still present after retry: %v", err)
 	}
 }
+
+// SyncMeetings closes state='closing' video meetings even when their org is suspended, disabled,
+// stale, deletion_scheduled, deleted, or outside the serving cell, while leaving state='open'
+// meetings in stopped orgs held.
+func TestSyncMeetingsClosesRoomsInEveryStoppedOrgState(t *testing.T) {
+	const staff store.OrgID = "org-staff"
+	s, idp := multiTenantSignIn(t, string(staff), map[string]string{
+		string(staff):   "active",
+		"org-suspended": "active",
+		"org-disabled":  "active",
+		"org-stale":     "active",
+		"org-del-sched": "active",
+		"org-deleted":   "active",
+		"org-offcell":   "active",
+	})
+	ctx := context.Background()
+	if err := s.store.ServeCells([]string{"us-east-2"}); err != nil {
+		t.Fatalf("ServeCells: %v", err)
+	}
+
+	orgIDs := []store.OrgID{"org-suspended", "org-disabled", "org-stale", "org-del-sched", "org-deleted", "org-offcell"}
+	// Move every customer org into us-east-2 first so sign-in and initial PUT succeed.
+	initial := make([]store.MirroredOrg, 0, len(orgIDs))
+	for i, id := range orgIDs {
+		initial = append(initial, store.MirroredOrg{
+			ID: id, Status: "active", Revision: int64(10 + i), Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2",
+		})
+	}
+	if err := s.store.ApplyOrgs(ctx, staff, initial, 20); err != nil {
+		t.Fatalf("initial ApplyOrgs: %v", err)
+	}
+
+	km := &fakeKyMessages{}
+	km.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		h := syncauth.FromRequest(r)
+		want := map[string]string{http.MethodPut: kymessages.EventPut, http.MethodDelete: kymessages.EventClose}[r.Method]
+		if _, err := syncauth.Verify(meetSecret, h, b, syncauth.Options{}); err != nil || h.EventType != want {
+			http.Error(w, `{"error":"x","code":"bad_signature"}`, http.StatusUnauthorized)
+			return
+		}
+		c := meetCall{Method: r.Method, ID: strings.TrimPrefix(r.URL.Path, kymessages.MeetPath)}
+		_ = json.Unmarshal(b, &c.Body)
+		km.mu.Lock()
+		km.calls = append(km.calls, c)
+		km.mu.Unlock()
+		if r.Method == http.MethodPut {
+			_, _ = fmt.Fprintf(w, `{"member_url":%q,"skipped_subs":[]}`, roomURL(c.ID))
+			return
+		}
+		_, _ = io.WriteString(w, `{"outcome":"closed"}`)
+	}))
+	t.Cleanup(km.Close)
+	s.kymessages.HTTP = km.Client()
+	s.kymessages.Set(&kymessages.Peer{URL: km.URL, Secret: meetSecret, Source: kymessages.SourceEnvironment})
+
+	wantCloseByRoom := map[string]store.OrgID{}
+	usersByOrg := map[store.OrgID]*store.User{}
+	for _, orgID := range orgIDs {
+		sub := "off-" + string(orgID)
+		if code := loginWithOrg(t, s, idp, sub, string(orgID)); code != http.StatusFound && code != http.StatusSeeOther {
+			t.Fatalf("sign-in %s: %d", sub, code)
+		}
+		u, err := s.store.Users().GetUserBySSO(ctx, "kysignon", sub)
+		if err != nil {
+			t.Fatalf("GetUserBySSO(%s): %v", sub, err)
+		}
+		usersByOrg[orgID] = u
+		roomID := seedMultiTenantMeeting(t, s, u, "cal_"+string(orgID), "m.ics", "uid-"+string(orgID))
+		wantCloseByRoom[roomID] = orgID
+	}
+
+	// Also create a second active user in org-suspended whose meeting stays open (and due).
+	if code := loginWithOrg(t, s, idp, "open-suspended", "org-suspended"); code != http.StatusFound && code != http.StatusSeeOther {
+		t.Fatalf("sign-in open-suspended: %d", code)
+	}
+	openUser, err := s.store.Users().GetUserBySSO(ctx, "kysignon", "open-suspended")
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRoom := seedMultiTenantMeeting(t, s, openUser, "cal_open_susp", "open.ics", "uid-open-susp")
+	// Bump openRoom's rev so it is due for PUT, then suspend the org.
+	if _, err := s.store.Calendars().PutObject(ctx, &store.CalendarObject{
+		CalendarID: "cal_open_susp",
+		Name:       "open.ics",
+		Component:  "VEVENT",
+		UID:        "uid-open-susp",
+		Data:       []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:uid-open-susp\r\nDTSTAMP:20261211T000000Z\r\nDTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:Updated\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+		WriterID:   openUser.ID,
+	}, "", false, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stop every org in its distinct stopped state BEFORE deactivating organizers.
+	if err := s.store.ApplyOrgs(ctx, staff, []store.MirroredOrg{
+		{ID: "org-suspended", Status: "suspended", Revision: 30, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-disabled", Status: "active", Revision: 31, Enabled: false, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-stale", Status: "active", Revision: 32, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-del-sched", Status: "deletion_scheduled", Revision: 33, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-deleted", Status: "deleted", Revision: 34, Enabled: false, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-offcell", Status: "active", Revision: 35, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-1"},
+	}, 35); err != nil {
+		t.Fatalf("stop ApplyOrgs: %v", err)
+	}
+	// Age org-stale past OrgFresh via ResetAfterRestore, then refresh the non-stale stopped orgs
+	// with a partial cursor (< 43) so only org-stale is stopped purely for staleness.
+	if err := s.store.ResetAfterRestore(ctx); err != nil {
+		t.Fatalf("ResetAfterRestore: %v", err)
+	}
+	if err := s.store.ApplyOrgs(ctx, staff, []store.MirroredOrg{
+		{ID: "org-suspended", Status: "suspended", Revision: 40, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-disabled", Status: "active", Revision: 41, Enabled: false, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-del-sched", Status: "deletion_scheduled", Revision: 42, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-2"},
+		{ID: "org-offcell", Status: "active", Revision: 43, Enabled: true, Quotas: `{}`, HomeRegion: "us-east-1"},
+	}, 42); err != nil { // partial cursor (< 43) so org-stale is NOT stamped fresh
+		t.Fatalf("partial ApplyOrgs: %v", err)
+	}
+
+	for _, orgID := range orgIDs {
+		if ok, err := s.store.OrgServes(ctx, orgID); err != nil || ok {
+			t.Fatalf("OrgServes(%s) = %v %v, want false", orgID, ok, err)
+		}
+		if orgID != "org-deleted" {
+			if err := s.store.Users().RevokeSSOUser(ctx, usersByOrg[orgID].ID, true); err != nil {
+				t.Fatalf("RevokeSSOUser(%s): %v", orgID, err)
+			}
+		}
+	}
+
+	putsBefore := 0
+	for _, c := range km.seen() {
+		if c.Method == http.MethodPut {
+			putsBefore++
+		}
+	}
+
+	clock := time.Now().UTC().Add(time.Minute)
+	oldNow := meetingNow
+	meetingNow = func() time.Time { return clock }
+	t.Cleanup(func() { meetingNow = oldNow })
+
+	s.SyncMeetings(ctx)
+
+	gotClosed := map[string]string{}
+	putsAfter := 0
+	for _, c := range km.seen() {
+		switch c.Method {
+		case http.MethodPut:
+			putsAfter++
+		case http.MethodDelete:
+			if c.Body.Sub != "" || c.Body.Issuer != "" {
+				t.Errorf("DELETE %s leaked organizer identity: %+v", c.ID, c.Body)
+			}
+			gotClosed[c.ID] = c.Body.OrgID
+		}
+	}
+	if putsAfter != putsBefore {
+		t.Errorf("open meeting in suspended org sent PUT: before=%d after=%d", putsBefore, putsAfter)
+	}
+	for roomID, wantOrg := range wantCloseByRoom {
+		if gotOrg, ok := gotClosed[roomID]; !ok || gotOrg != string(wantOrg) {
+			t.Errorf("room %s (%s): got DELETE org=%q ok=%v", roomID, wantOrg, gotOrg, ok)
+		}
+	}
+	for _, orgID := range orgIDs {
+		unclosed, err := s.store.Calendars().UnclosedMeetings(ctx, usersByOrg[orgID].ID)
+		if err != nil || len(unclosed) != 0 {
+			t.Errorf("%s unclosed after SyncMeetings: %+v %v", orgID, unclosed, err)
+		}
+	}
+	if m, err := s.store.Calendars().OpenMeeting(ctx, "cal_open_susp", "open.ics"); err != nil || m.ID != openRoom || m.State != "open" {
+		t.Fatalf("open meeting in suspended org was altered: %+v %v", m, err)
+	}
+}
+
+// A DELETE refusal other than "closed" backs off with RetryMeeting rather than calling
+// FailedMeeting (which would set done_rev=rev and permanently abandon closing the room).
+// Once backoff elapses and KyMessages accepts DELETE, the durable worker closes the room
+// without needing a repeated directory event.
+func TestDeleteRefusalBacksOffAndRetriesUntilCloseSucceeds(t *testing.T) {
+	t.Run("SyncMeetings retries non-closed DELETE refusals with backoff", func(t *testing.T) {
+		r := newMeetRig(t)
+		ctx := context.Background()
+		r.create(t, map[string]any{"meeting": true})
+		r.sync()
+		roomID := r.km.seen()[0].ID
+
+		r.km.answer(func(method, _ string) (int, string) {
+			if method != http.MethodDelete {
+				return http.StatusOK, `{}`
+			}
+			switch len(deleteCalls(r.km.seen())) {
+			case 1:
+				return http.StatusNotFound, `{"error":"account not found","code":"no_user"}`
+			case 2:
+				return http.StatusForbidden, `{"error":"forbidden","code":"forbidden"}`
+			default:
+				return http.StatusOK, `{"outcome":"closed"}`
+			}
+		})
+
+		if err := r.s.store.Users().RevokeSSOUser(ctx, r.org.ID, true); err != nil {
+			t.Fatal(err)
+		}
+
+		// First DELETE fails with 404 no_user: must stay due (rev > done_rev) with attempts=1.
+		r.clock = r.clock.Add(time.Second)
+		r.s.SyncMeetings(ctx)
+		unclosed, err := r.s.store.Calendars().UnclosedMeetings(ctx, r.org.ID)
+		if err != nil || len(unclosed) != 1 {
+			t.Fatalf("after 1st DELETE refusal: %+v %v", unclosed, err)
+		}
+		if unclosed[0].State != "closing" || unclosed[0].Rev <= unclosed[0].DoneRev || unclosed[0].Attempts != 1 || unclosed[0].LastError != "no_user" {
+			t.Fatalf("expected closing retry state after no_user, got %+v", unclosed[0])
+		}
+
+		// Inside 1m backoff: no retry yet.
+		r.clock = r.clock.Add(30 * time.Second)
+		r.s.SyncMeetings(ctx)
+		if n := len(deleteCalls(r.km.seen())); n != 1 {
+			t.Fatalf("retried inside 1m backoff: deletes=%d", n)
+		}
+
+		// Past 1m backoff: second DELETE fails with 403 forbidden -> attempts=2, still due.
+		r.clock = r.clock.Add(31 * time.Second)
+		r.s.SyncMeetings(ctx)
+		if n := len(deleteCalls(r.km.seen())); n != 2 {
+			t.Fatalf("expected 2nd DELETE after 1m backoff, got deletes=%d", n)
+		}
+		unclosed, err = r.s.store.Calendars().UnclosedMeetings(ctx, r.org.ID)
+		if err != nil || len(unclosed) != 1 || unclosed[0].Rev <= unclosed[0].DoneRev || unclosed[0].Attempts != 2 || unclosed[0].LastError != "forbidden" {
+			t.Fatalf("after 2nd DELETE refusal: %+v %v", unclosed, err)
+		}
+
+		// Inside doubled 2m backoff: no retry yet.
+		r.clock = r.clock.Add(90 * time.Second)
+		r.s.SyncMeetings(ctx)
+		if n := len(deleteCalls(r.km.seen())); n != 2 {
+			t.Fatalf("retried inside 2m backoff: deletes=%d", n)
+		}
+
+		// Past 2m backoff: third DELETE succeeds and closes the room.
+		r.clock = r.clock.Add(31 * time.Second)
+		r.s.SyncMeetings(ctx)
+		calls := r.km.seen()
+		if methods(calls) != "PUT DELETE DELETE DELETE" || calls[3].ID != roomID {
+			t.Fatalf("calls = %s %+v", methods(calls), calls)
+		}
+		if unclosed, err := r.s.store.Calendars().UnclosedMeetings(ctx, r.org.ID); err != nil || len(unclosed) != 0 {
+			t.Fatalf("unclosed after successful retry: %+v %v", unclosed, err)
+		}
+	})
+
+	t.Run("user.erased DELETE refusal is retried by SyncMeetings without repeating the webhook", func(t *testing.T) {
+		s, alice, _ := directoryWorld(t)
+		ctx := context.Background()
+		km, roomID := attachMultiTenantMeeting(t, s, alice)
+
+		clock := time.Now().UTC().Add(time.Second)
+		oldNow := meetingNow
+		meetingNow = func() time.Time { return clock }
+		t.Cleanup(func() { meetingNow = oldNow })
+
+		km.answer(func(method, _ string) (int, string) {
+			if method == http.MethodDelete {
+				return http.StatusNotFound, `{"error":"account not found","code":"no_user"}`
+			}
+			return http.StatusOK, `{}`
+		})
+		if code := directoryEvent(t, s, "user.erased", "ev-erase-refused-worker", scimBody("alice", "org-a", false, "alice")); code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on DELETE refusal, got %d", code)
+		}
+		unclosed, err := s.store.Calendars().UnclosedMeetings(ctx, alice.ID)
+		if err != nil || len(unclosed) != 1 || unclosed[0].State != "closing" || unclosed[0].Rev <= unclosed[0].DoneRev || unclosed[0].Attempts != 1 || unclosed[0].LastError != "no_user" {
+			t.Fatalf("expected closing row still due with attempts=1, got %+v %v", unclosed, err)
+		}
+
+		// Peer recovers; without repeating user.erased, SyncMeetings closes the room after backoff.
+		km.answer(nil)
+		clock = clock.Add(2 * time.Minute)
+		s.SyncMeetings(ctx)
+
+		calls := km.seen()
+		if methods(calls) != "PUT DELETE DELETE" || calls[2].ID != roomID || calls[2].Body.OrgID != "org-a" {
+			t.Fatalf("calls = %s %+v", methods(calls), calls)
+		}
+		if unclosed, err := s.store.Calendars().UnclosedMeetings(ctx, alice.ID); err != nil || len(unclosed) != 0 {
+			t.Fatalf("room still unclosed after SyncMeetings recovery: %+v %v", unclosed, err)
+		}
+	})
+}

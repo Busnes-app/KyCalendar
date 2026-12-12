@@ -443,6 +443,7 @@ type CalendarStore interface {
 	// OpenMeetings maps object names in calendarID to their open video meeting.
 	OpenMeetings(ctx context.Context, calendarID string) (map[string]*VideoMeeting, error)
 	// DueMeetings lists up to limit meetings owed a sync whose next attempt is due, oldest first.
+	// Open rows require a serving org; closing rows are returned regardless of org serving state.
 	DueMeetings(ctx context.Context, now time.Time, limit int) ([]*VideoMeeting, error)
 	// SyncedMeeting records a PUT KyMessages accepted for rev; a later write keeps it due.
 	SyncedMeeting(ctx context.Context, id string, rev int64, synced, memberURL string) error
@@ -450,7 +451,7 @@ type CalendarStore interface {
 	ClosedMeeting(ctx context.Context, id string) error
 	// RetryMeeting records a failed attempt to retry at next.
 	RetryMeeting(ctx context.Context, id string, next time.Time, lastError string) error
-	// FailedMeeting records a refusal for rev; the next write makes it due again.
+	// FailedMeeting records a PUT refusal for rev on an open meeting; the next write makes it due again.
 	FailedMeeting(ctx context.Context, id string, rev int64, lastError string) error
 	// CloseUserMeetings marks every open video meeting created by userID as closing.
 	CloseUserMeetings(ctx context.Context, userID string) error
