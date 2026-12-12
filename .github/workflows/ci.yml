@@ -288,6 +288,10 @@ jobs:
         run: npm test
         working-directory: web
 
+      - name: Hosted Vite development module
+        run: node --test calendar-wasm-dev.test.mjs
+        working-directory: web
+
       - name: Typecheck and build
         run: npm run build
         working-directory: web
