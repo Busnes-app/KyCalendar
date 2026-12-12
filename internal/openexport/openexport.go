@@ -281,6 +281,13 @@ func (b *budget) releaseMemory(n int64) {
 	}
 }
 
+func (b *budget) remainingMemory() int64 {
+	if b.liveMem >= b.limits.MaxMemoryBytes {
+		return 0
+	}
+	return b.limits.MaxMemoryBytes - b.liveMem
+}
+
 // boundedICSBuffer buffers the merged ICS bytes for one calendar while charging decoded output
 // and live memory before every write.
 type boundedICSBuffer struct {
@@ -359,36 +366,15 @@ func openRegular(root *os.Root, file string, maxBytes int64) (*os.File, os.FileI
 	return f, fi, nil
 }
 
-func decodeSingleJSON(r io.Reader, file string, v any, strict bool) error {
-	dec := json.NewDecoder(r)
-	if strict {
-		dec.DisallowUnknownFields()
-	}
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return fmt.Errorf("openexport: unexpected trailing JSON data in %s", file)
-		}
-		return err
-	}
-	if _, err := io.Copy(io.Discard, r); err != nil {
-		return err
-	}
-	return nil
-}
-
 const (
 	defaultMaxCommitmentMemoryBytes int64 = 32 << 20
-	minCommitmentMemoryBytes        int64 = 1 << 20
 	maxCommitmentStringBytes              = 4096
 	maxCommitmentSignatureBytes           = 16 << 10
 	maxCommitmentHeadsPerChain            = 64
 )
 
 type commitMemBudget struct {
+	lease       *memLease
 	used, limit int64
 }
 
@@ -396,19 +382,21 @@ func (m *commitMemBudget) reserve(n int64) error {
 	if n < 0 || n > m.limit-m.used {
 		return fmt.Errorf("%w: commitment exceeds memory limit of %d bytes", ErrLimitExceeded, m.limit)
 	}
+	if m.lease != nil {
+		if err := m.lease.add(n); err != nil {
+			return err
+		}
+	}
 	m.used += n
 	return nil
 }
 
-func readCommitment(root *os.Root, b *budget) (*sealedexport.Commitment, int64, error) {
+func readCommitment(root *os.Root, b *budget) (*sealedexport.Commitment, int64, memLease, int64, int64, error) {
 	memLimit := defaultMaxCommitmentMemoryBytes
 	if b.limits.MaxArchiveFiles > defaultMaxArchiveFiles || b.limits.MaxCalendars > defaultMaxCalendars || b.limits.MaxMembers > defaultMaxMembers {
 		memLimit = b.limits.MaxMemoryBytes
 	} else if b.limits.MaxMemoryBytes < memLimit {
 		memLimit = b.limits.MaxMemoryBytes
-	}
-	if memLimit < minCommitmentMemoryBytes {
-		memLimit = minCommitmentMemoryBytes
 	}
 	if memLimit > b.limits.MaxFileBytes {
 		memLimit = b.limits.MaxFileBytes
@@ -416,109 +404,117 @@ func readCommitment(root *os.Root, b *budget) (*sealedexport.Commitment, int64, 
 	limit := min(b.limits.MaxFileBytes, memLimit)
 	f, _, err := openRegular(root, sealedexport.CommitmentFile, limit)
 	if err != nil {
-		return nil, 0, fmt.Errorf("openexport: read %s: %w", sealedexport.CommitmentFile, err)
+		return nil, 0, memLease{b: b}, 0, 0, fmt.Errorf("openexport: read %s: %w", sealedexport.CommitmentFile, err)
 	}
 	defer f.Close()
 	br := newBudgetReader(f, sealedexport.CommitmentFile, limit, b)
-	commit, err := decodeCommitmentStream(br, b.limits, &commitMemBudget{limit: memLimit})
+	lease := memLease{b: b}
+	cm := &commitMemBudget{lease: &lease, limit: memLimit}
+	commit, sigMem, chainsMem, err := decodeCommitmentStream(br, b.limits, cm)
 	if err != nil {
-		return nil, 0, fmt.Errorf("openexport: decode %s: %w", sealedexport.CommitmentFile, err)
+		lease.releaseAll()
+		return nil, 0, memLease{b: b}, 0, 0, fmt.Errorf("openexport: decode %s: %w", sealedexport.CommitmentFile, err)
 	}
-	return commit, br.fileRead, nil
+	return commit, br.fileRead, lease, sigMem, chainsMem, nil
 }
 
 // decodeCommitmentStream stream-decodes commitment.json token by token, enforcing every configured
 // collection count limit and commitment memory budget before materializing entries or verifying
 // the signature.
-func decodeCommitmentStream(br *budgetReader, limits Limits, cm *commitMemBudget) (*sealedexport.Commitment, error) {
+func decodeCommitmentStream(br *budgetReader, limits Limits, cm *commitMemBudget) (*sealedexport.Commitment, int64, int64, error) {
 	dec := json.NewDecoder(br)
 	dec.UseNumber()
 	if err := expectDelim(dec, '{'); err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	commit := &sealedexport.Commitment{}
+	var sigMem, chainsMem int64
 	seen := map[string]bool{}
 	for dec.More() {
 		key, err := readObjectKey(dec, seen)
 		if err != nil {
-			return nil, err
+			return nil, 0, 0, err
 		}
 		switch key {
 		case "format":
 			s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
 			commit.Format = s
 		case "org_id":
 			s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
 			commit.OrgID = s
 		case "exported_at":
 			s, err := readBoundedString(dec, cm, 128)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
 			t, err := time.Parse(time.RFC3339Nano, s)
 			if err != nil {
-				return nil, fmt.Errorf("invalid exported_at: %w", err)
+				return nil, 0, 0, fmt.Errorf("invalid exported_at: %w", err)
 			}
 			commit.ExportedAt = t
 		case "key_id":
 			s, err := readBoundedString(dec, cm, maxCommitmentStringBytes)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
 			commit.KeyID = s
 		case "files":
 			files, err := decodeCommittedFiles(dec, limits, cm)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
 			commit.Files = files
 		case "members":
 			members, err := readBoundedStringSlice(dec, cm, limits.MaxMembers, "members")
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
 			commit.Members = members
 		case "calendars":
 			cals, err := decodeCommittedCalendars(dec, limits, cm)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
 			commit.Calendars = cals
 		case "chains":
+			before := cm.used
 			chains, err := decodeCommittedOrgChains(dec, limits, cm)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
+			chainsMem = cm.used - before
 			commit.Chains = chains
 		case "signature":
+			before := cm.used
 			sig, err := readBoundedBase64(dec, cm, maxCommitmentSignatureBytes)
 			if err != nil {
-				return nil, err
+				return nil, 0, 0, err
 			}
+			sigMem = cm.used - before
 			commit.Signature = sig
 		default:
-			return nil, fmt.Errorf("unexpected JSON key %q", key)
+			return nil, 0, 0, fmt.Errorf("unexpected JSON key %q", key)
 		}
 	}
 	if err := expectDelim(dec, '}'); err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		if err == nil {
-			return nil, fmt.Errorf("unexpected trailing JSON data in %s", br.file)
+			return nil, 0, 0, fmt.Errorf("unexpected trailing JSON data in %s", br.file)
 		}
-		return nil, err
+		return nil, 0, 0, err
 	}
 	if _, err := io.Copy(io.Discard, br); err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
-	return commit, nil
+	return commit, sigMem, chainsMem, nil
 }
 
 func expectDelim(dec *json.Decoder, want json.Delim) error {
@@ -951,7 +947,7 @@ func decodeCommittedGroups(dec *json.Decoder, limits Limits, cm *commitMemBudget
 // buffer for small files <= stageInMemThreshold, or a private 0600 temp file streamed via a fixed
 // 32 KiB buffer for larger files), verifies exact byte count and SHA-256 against the signed
 // commitment, and returns a reader over the verified copy only after authentication succeeds.
-func stageVerifiedCommittedFile(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string) (io.Reader, func(), error) {
+func stageVerifiedCommittedFile(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string) (io.ReadSeeker, func(), error) {
 	cf, ok := committed[file]
 	if !ok {
 		return nil, nil, fmt.Errorf("openexport: %q is not listed in the signed commitment", file)
@@ -1011,18 +1007,6 @@ func stageVerifiedCommittedFile(root *os.Root, committed map[string]sealedexport
 	}
 	verified[file] = true
 	return tmp, cleanup, nil
-}
-
-func readCommittedJSON(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string, v any, strict bool) error {
-	r, cleanup, err := stageVerifiedCommittedFile(root, committed, verified, b, file)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if err := decodeSingleJSON(r, file, v, strict); err != nil {
-		return fmt.Errorf("openexport: %s: %w", file, err)
-	}
-	return nil
 }
 
 func verifyCommittedFileHash(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string) error {
@@ -1123,13 +1107,16 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 	}
 	b := &budget{limits: opts.Limits.withDefaults()}
 
-	commit, commitSize, err := readCommitment(root, b)
+	commit, commitSize, commitLease, sigMem, chainsMem, err := readCommitment(root, b)
 	if err != nil {
 		return nil, err
 	}
+	defer commitLease.releaseAll()
 	if err := sealedexport.VerifyCommitment(commit, opts.ExportKey); err != nil {
 		return nil, fmt.Errorf("openexport: %w", err)
 	}
+	commit.Signature = nil
+	commitLease.release(sigMem)
 	if opts.ExpectedOrgID != "" && commit.OrgID != opts.ExpectedOrgID {
 		return nil, fmt.Errorf("openexport: archive is for org %q, expected %q", commit.OrgID, opts.ExpectedOrgID)
 	}
@@ -1184,56 +1171,44 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 
 	verifiedFiles := make(map[string]bool, len(committedFiles))
 
-	var man manifest
-	if err := readCommittedJSON(root, committedFiles, verifiedFiles, b, sealedexport.ManifestFile, &man, false); err != nil {
-		return nil, err
-	}
-	if err := verifyManifest(&man, commit, committedFiles, b.limits); err != nil {
-		return nil, err
-	}
-
-	var d sealedexport.Directory
-	if err := readCommittedJSON(root, committedFiles, verifiedFiles, b, sealedexport.DirectoryFile, &d, true); err != nil {
-		return nil, err
-	}
-	if d.OrgID != commit.OrgID {
-		return nil, fmt.Errorf("openexport: directory org_id %q does not match commitment %q", d.OrgID, commit.OrgID)
-	}
-	a, err := newArchive(d, commit.Chains)
+	sealedCalOrder, err := readAndVerifyManifest(root, committedFiles, verifiedFiles, b, commit)
 	if err != nil {
 		return nil, err
 	}
 
-	// Read and validate every committed member file, matching the recovery code against each.
-	type matchedMember struct {
-		member sealedexport.Member
-		keys   map[uint64]*ck.KeyPair
+	a, err := loadArchiveStream(root, committedFiles, verifiedFiles, b, commit.OrgID, commit.Chains)
+	if err != nil {
+		return nil, err
 	}
-	var matched []matchedMember
+	defer a.releaseAll()
+	commit.Chains = sealedexport.CommittedOrgChains{}
+	commitLease.release(chainsMem)
+
+	// Stream, validate, and immediately reduce every committed member file so transient slots,
+	// previous keys, and group wraps are never retained across members and all retained matched
+	// member state is charged to MaxMemoryBytes.
+	var active []activeMember
+	defer func() {
+		for i := range active {
+			active[i].lease.releaseAll()
+		}
+	}()
 	for _, id := range commit.Members {
-		var m sealedexport.Member
-		if err := readCommittedJSON(root, committedFiles, verifiedFiles, b, sealedexport.MemberFile(id), &m, true); err != nil {
-			return nil, err
-		}
-		if m.UserID != id {
-			return nil, fmt.Errorf("openexport: member file of %s names %s", id, m.UserID)
-		}
-		if err := validateMemberRecords(&m); err != nil {
-			return nil, err
-		}
-		keys, err := a.accountKeys(&m, secret)
+		am, ok, err := a.streamAndReduceMember(root, committedFiles, verifiedFiles, b, commitCalByID, id, secret)
 		if err != nil {
 			return nil, err
 		}
-		if len(keys) > 0 {
-			matched = append(matched, matchedMember{member: m, keys: keys})
+		if ok {
+			active = append(active, am)
 		}
 	}
+	// Slot and group key chains are only needed while reducing member files.
+	a.releaseMemberPhase()
 
 	// Verify every sealed calendar's file, ID, timestamp, chains, and chunk inventory once across
 	// all matched members so shared files, chunks, and objects are never double-counted against
 	// archive-wide budgets.
-	if len(matched) == 0 {
+	if len(active) == 0 {
 		for _, cc := range commit.Calendars {
 			if err := a.verifyCalendarOnly(root, committedFiles, verifiedFiles, b, commit.ExportedAt, cc); err != nil {
 				return nil, err
@@ -1245,24 +1220,11 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 		return nil, ErrNoMember
 	}
 
-	active := make([]activeMember, len(matched))
-	results := make([]Result, len(matched))
-	b.memberDecoded = make([]int64, len(matched))
-	for i, mm := range matched {
-		groups, err := a.groupKeys(&mm.member, mm.keys)
-		if err != nil {
-			return nil, err
-		}
-		active[i] = activeMember{
-			userID:        mm.member.UserID,
-			calendarWraps: mm.member.CalendarWraps,
-			viaGroupWraps: mm.member.ViaGroupWraps,
-			keys:          mm.keys,
-			groups:        groups,
-		}
-		results[i] = Result{UserID: mm.member.UserID}
+	results := make([]Result, len(active))
+	b.memberDecoded = make([]int64, len(active))
+	for i := range active {
+		results[i] = Result{UserID: active[i].userID}
 	}
-	matched = nil
 
 	// Verify non-sealed committed files (e.g. legacy plaintext calendars in a mixed org) before
 	// streaming any opened calendars out to onCalendar.
@@ -1282,11 +1244,8 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 		}
 	}
 
-	for _, c := range man.Calendars {
-		if !c.Sealed {
-			continue
-		}
-		cc := commitCalByID[c.ID]
+	for _, calID := range sealedCalOrder {
+		cc := commitCalByID[calID]
 		if err := a.openCalendarForMembers(root, committedFiles, verifiedFiles, b, commit.ExportedAt, active, results, cc, onCalendar); err != nil {
 			return nil, err
 		}
@@ -1488,264 +1447,41 @@ func verifyManifest(man *manifest, commit *sealedexport.Commitment, committedFil
 	return nil
 }
 
-func validateMemberRecords(m *sealedexport.Member) error {
-	for i, s := range m.Slots {
-		if s.Kind == string(ck.SlotRecovery) || len(s.AccountWrapRecord) > 0 {
-			if _, err := ck.DecodeRecord(s.AccountWrapRecord); err != nil {
-				return fmt.Errorf("openexport: malformed slot %d account-wrap record for %s: %w", i, m.UserID, err)
-			}
-		}
-	}
-	for i, p := range m.PreviousKeys {
-		if _, err := ck.DecodeRecord(p.Record); err != nil {
-			return fmt.Errorf("openexport: malformed previous-key record %d for %s: %w", i, m.UserID, err)
-		}
-	}
-	for i, w := range m.CalendarWraps {
-		if _, err := ck.DecodeRecord(w.Record); err != nil {
-			return fmt.Errorf("openexport: malformed calendar wrap record %d for %s: %w", i, m.UserID, err)
-		}
-	}
-	for i, w := range m.GroupWraps {
-		if _, err := ck.DecodeRecord(w.Record); err != nil {
-			return fmt.Errorf("openexport: malformed group wrap record %d for %s: %w", i, m.UserID, err)
-		}
-	}
-	for i, w := range m.ViaGroupWraps {
-		if _, err := ck.DecodeRecord(w.Record); err != nil {
-			return fmt.Errorf("openexport: malformed calendar-group wrap record %d for %s: %w", i, m.UserID, err)
-		}
-	}
-	return nil
-}
-
 type archive struct {
-	org     string
-	d       sealedexport.Directory
-	dir     ck.Directory
-	slots   map[string]*ck.SlotChain
-	root    *ck.OrgRoot
-	rosters map[string]*ck.AuthChain
-	grpKeys map[string]*ck.KeyChain
+	org          string
+	dir          ck.Directory
+	slots        map[string]*ck.SlotChain
+	root         *ck.OrgRoot
+	rosters      map[string]*ck.AuthChain
+	grpKeys      map[string]*ck.KeyChain
+	dirLease     memLease
+	slotsLease   memLease
+	grpKeysLease memLease
 }
 
-func newArchive(d sealedexport.Directory, committed sealedexport.CommittedOrgChains) (*archive, error) {
-	if len(d.Accounts) != len(committed.Accounts) {
-		return nil, fmt.Errorf("openexport: directory has %d accounts, commitment has %d", len(d.Accounts), len(committed.Accounts))
-	}
-	if len(d.Groups) != len(committed.Groups) {
-		return nil, fmt.Errorf("openexport: directory has %d groups, commitment has %d", len(d.Groups), len(committed.Groups))
-	}
-	a := &archive{
-		org:     d.OrgID,
-		d:       d,
-		dir:     ck.Directory{},
-		slots:   map[string]*ck.SlotChain{},
-		rosters: map[string]*ck.AuthChain{},
-		grpKeys: map[string]*ck.KeyChain{},
-	}
-	for id, ac := range d.Accounts {
-		want, ok := committed.Accounts[id]
-		if !ok {
-			return nil, fmt.Errorf("openexport: directory account %q is not in signed commitment", id)
-		}
-		bRecs, err := decodeRecords("bundle "+id, ac.Bundle)
-		if err != nil {
-			return nil, err
-		}
-		dRecs, err := decodeRecords("device "+id, ac.Device)
-		if err != nil {
-			return nil, err
-		}
-		sRecs, err := decodeRecords("slot "+id, ac.Slot)
-		if err != nil {
-			return nil, err
-		}
-		bc := ck.VerifyBundles(a.org, id, bRecs)
-		dc := ck.VerifyDeviceChain(a.org, id, bc.Identities, dRecs)
-		sc := ck.VerifySlotChain(a.org, id, bc.Identities, dc, sRecs)
-		if err := checkHeads("bundle "+id, bc.Heads, want.BundleHeads); err != nil {
-			return nil, err
-		}
-		if err := checkHeads("device "+id, dc.Heads, want.DeviceHeads); err != nil {
-			return nil, err
-		}
-		if err := checkHeads("slot "+id, sc.Heads, want.SlotHeads); err != nil {
-			return nil, err
-		}
-		a.dir[id] = &ck.Account{Bundles: bc, Devices: dc}
-		a.slots[id] = sc
-	}
-	if len(d.OrgRoot) > 0 {
-		rRecs, err := decodeRecords("org-root", d.OrgRoot)
-		if err != nil {
-			return nil, err
-		}
-		a.root = ck.VerifyOrgRoot(a.org, a.dir, nil, rRecs)
-		if err := checkHeads("org-root", a.root.Heads, committed.OrgRootHeads); err != nil {
-			return nil, err
-		}
-	} else if len(committed.OrgRootHeads) > 0 {
-		return nil, errors.New("openexport: org-root chain missing from directory")
-	}
-	for id, g := range d.Groups {
-		want, ok := committed.Groups[id]
-		if !ok {
-			return nil, fmt.Errorf("openexport: directory group %q is not in signed commitment", id)
-		}
-		rRecs, err := decodeRecords("roster "+id, g.Roster)
-		if err != nil {
-			return nil, err
-		}
-		kRecs, err := decodeRecords("group "+id, g.Key)
-		if err != nil {
-			return nil, err
-		}
-		var rc *ck.AuthChain
-		if len(rRecs) > 0 {
-			rc = ck.VerifyRoster(a.org, id, a.dir, a.root, rRecs)
-			a.rosters[id] = rc
-			if err := checkHeads("roster "+id, rc.Heads, want.RosterHeads); err != nil {
-				return nil, err
-			}
-		} else if len(want.RosterHeads) > 0 {
-			return nil, fmt.Errorf("openexport: roster chain for group %q missing from directory", id)
-		}
-		if len(kRecs) > 0 {
-			gkc := ck.VerifyKeyChain(a.org, ck.KeyChainIn{Scope: "group", ID: id, Dir: a.dir, Authority: rc}, kRecs)
-			a.grpKeys[id] = gkc
-			if err := checkHeads("group "+id, gkc.Heads, want.KeyHeads); err != nil {
-				return nil, err
-			}
-		} else if len(want.KeyHeads) > 0 {
-			return nil, fmt.Errorf("openexport: key chain for group %q missing from directory", id)
-		}
-	}
-	return a, nil
+func (a *archive) releaseMemberPhase() {
+	a.slots = nil
+	a.slotsLease.releaseAll()
+	a.grpKeys = nil
+	a.grpKeysLease.releaseAll()
 }
 
-// accountKeys opens m's recovery slots with secret, then walks the previous-key chain back. It
-// returns the account key versions that opened, none when the code is not m's.
-func (a *archive) accountKeys(m *sealedexport.Member, secret []byte) (map[uint64]*ck.KeyPair, error) {
-	acct := a.dir[m.UserID]
-	if acct == nil {
-		return nil, fmt.Errorf("openexport: member %s missing from directory", m.UserID)
-	}
-	sc := a.slots[m.UserID]
-	keys := map[uint64]*ck.KeyPair{}
-	for _, s := range m.Slots {
-		if s.Kind != string(ck.SlotRecovery) {
-			continue
-		}
-		aw, err := ck.DecodeRecord(s.AccountWrapRecord)
-		if err != nil {
-			return nil, fmt.Errorf("openexport: malformed account-wrap record on slot %s: %w", s.ID, err)
-		}
-		slot, err := ck.OpenSlotV2(a.org, m.UserID, s.ID, ck.SlotRecovery, secret, s.Wrapped)
-		if err != nil {
-			continue
-		}
-		d, signed := sc.Slots[s.ID]
-		signed = signed && d.Kind == s.Kind && bytes.Equal(d.PublicKey, s.PublicKey)
-		k, err := ck.OpenAccountFromSlotV2(a.org, m.UserID, slot, ck.SlotRecovery, s.ID, aw, s.AccountWrap, signed, acct)
-		if err != nil {
-			continue
-		}
-		keys[aw.FieldInt("account key version")] = k
-	}
-	for more := len(keys) > 0; more; {
-		more = false
-		for _, p := range m.PreviousKeys {
-			rec, err := ck.DecodeRecord(p.Record)
-			if err != nil {
-				return nil, fmt.Errorf("openexport: malformed previous-key record: %w", err)
-			}
-			if keys[rec.FieldInt("older version")] != nil {
-				continue
-			}
-			newer := keys[rec.FieldInt("newer version")]
-			if newer == nil {
-				continue
-			}
-			if k, err := ck.OpenPreviousAccountV2(a.org, m.UserID, newer, rec, p.Sealed, acct); err == nil {
-				keys[rec.FieldInt("older version")] = k
-				more = true
-			}
-		}
-	}
-	return keys, nil
-}
-
-// groupKeys opens the group key versions m holds, each checked against the group's verified key chain.
-func (a *archive) groupKeys(m *sealedexport.Member, acctKeys map[uint64]*ck.KeyPair) (map[string]map[uint64]*ck.KeyPair, error) {
-	out := map[string]map[uint64]*ck.KeyPair{}
-	for _, w := range m.GroupWraps {
-		rec, err := ck.DecodeRecord(w.Record)
-		if err != nil {
-			return nil, fmt.Errorf("openexport: malformed group wrap record for %s: %w", w.ScopeID, err)
-		}
-		kc := a.grpKeys[w.ScopeID]
-		if kc == nil {
-			continue
-		}
-		k, _, err := ck.OpenGroupKeyV2(a.org, w.ScopeID, kc, a.dir, acctKeys, rec, w.Sealed)
-		if err != nil {
-			continue
-		}
-		if out[w.ScopeID] == nil {
-			out[w.ScopeID] = map[uint64]*ck.KeyPair{}
-		}
-		out[w.ScopeID][w.Version] = k
-	}
-	return out, nil
-}
-
-func (a *archive) loadAndVerifyCalendar(root *os.Root, committedFiles map[string]sealedexport.CommittedFile, verifiedFiles map[string]bool, b *budget, exportedAt time.Time, cc sealedexport.CommittedCalendar) (*sealedexport.Calendar, *ck.KeyChain, error) {
-	var cal sealedexport.Calendar
-	if err := readCommittedJSON(root, committedFiles, verifiedFiles, b, cc.File, &cal, true); err != nil {
-		return nil, nil, err
-	}
-	if cal.ID != cc.ID {
-		return nil, nil, fmt.Errorf("openexport: calendar file %s declares ID %q, expected %q", cc.File, cal.ID, cc.ID)
-	}
-	if cal.ExportedAt.IsZero() || !cal.ExportedAt.Equal(exportedAt) {
-		return nil, nil, fmt.Errorf("openexport: calendar %s exported_at %s does not match commitment %s", cal.ID, cal.ExportedAt.UTC().Format(time.RFC3339Nano), exportedAt.UTC().Format(time.RFC3339Nano))
-	}
-	if !slices.Equal(cal.ObjectFiles, cc.ObjectFiles) {
-		return nil, nil, fmt.Errorf("openexport: calendar %s object_files do not match signed commitment", cal.ID)
-	}
-	if len(cal.ObjectFiles) > b.limits.MaxChunksPerCalendar {
-		return nil, nil, fmt.Errorf("%w: calendar %s has %d object chunks (limit %d)", ErrLimitExceeded, cal.ID, len(cal.ObjectFiles), b.limits.MaxChunksPerCalendar)
-	}
-	owner := ""
-	if cal.OwnerKind == "user" {
-		owner = cal.OwnerID
-	}
-	gRecs, err := decodeRecords("grant "+cal.ID, cal.Grant)
-	if err != nil {
-		return nil, nil, err
-	}
-	kRecs, err := decodeRecords("calendar "+cal.ID, cal.Key)
-	if err != nil {
-		return nil, nil, err
-	}
-	grants := ck.VerifyGrants(a.org, ck.Grants{Calendar: cal.ID, Owner: owner, Dir: a.dir, Root: a.root, Rosters: a.rosters}, gRecs)
-	if err := checkHeads("grant "+cal.ID, grants.Heads, cc.GrantHeads); err != nil {
-		return nil, nil, err
-	}
-	kc := ck.VerifyKeyChain(a.org, ck.KeyChainIn{Scope: "calendar", ID: cal.ID, Owner: owner, Dir: a.dir, Authority: grants, Rosters: a.rosters}, kRecs)
-	if err := checkHeads("calendar "+cal.ID, kc.Heads, cc.KeyHeads); err != nil {
-		return nil, nil, err
-	}
-	return &cal, kc, nil
+func (a *archive) releaseAll() {
+	a.releaseMemberPhase()
+	a.dir = nil
+	a.root = nil
+	a.rosters = nil
+	a.dirLease.releaseAll()
 }
 
 func (a *archive) verifyCalendarOnly(root *os.Root, committedFiles map[string]sealedexport.CommittedFile, verifiedFiles map[string]bool, b *budget, exportedAt time.Time, cc sealedexport.CommittedCalendar) error {
-	cal, _, err := a.loadAndVerifyCalendar(root, committedFiles, verifiedFiles, b, exportedAt, cc)
+	lc, err := a.loadAndVerifyCalendarStream(root, committedFiles, verifiedFiles, b, exportedAt, cc)
 	if err != nil {
 		return err
 	}
-	for _, pf := range cal.ObjectFiles {
+	objectFiles := append([]string(nil), lc.cal.ObjectFiles...)
+	lc.releaseAll()
+	for _, pf := range objectFiles {
 		if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
 			return err
 		}
@@ -1755,27 +1491,55 @@ func (a *archive) verifyCalendarOnly(root *os.Root, committedFiles map[string]se
 
 type activeMember struct {
 	userID        string
-	calendarWraps []sealedexport.Wrap
-	viaGroupWraps []sealedexport.Wrap
+	calendarWraps map[string][]sealedexport.Wrap
+	calWrapMem    map[string]int64
+	viaGroupWraps map[string][]sealedexport.Wrap
+	viaWrapMem    map[string]int64
 	keys          map[uint64]*ck.KeyPair
 	groups        map[string]map[uint64]*ck.KeyPair
+	lease         memLease
+}
+
+func (m *activeMember) releaseCalendarWraps(calID string) {
+	delete(m.calendarWraps, calID)
+	if mem := m.calWrapMem[calID]; mem > 0 {
+		m.lease.release(mem)
+		delete(m.calWrapMem, calID)
+	}
+	delete(m.viaGroupWraps, calID)
+	if mem := m.viaWrapMem[calID]; mem > 0 {
+		m.lease.release(mem)
+		delete(m.viaWrapMem, calID)
+	}
 }
 
 // openCalendarForMembers reads and verifies cal and its chunks exactly once, opening it for every
 // matched member that holds a key version for cal.
 func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[string]sealedexport.CommittedFile, verifiedFiles map[string]bool, b *budget, exportedAt time.Time, active []activeMember, results []Result, cc sealedexport.CommittedCalendar, onCalendar CalendarHandler) error {
-	cal, kc, err := a.loadAndVerifyCalendar(root, committedFiles, verifiedFiles, b, exportedAt, cc)
+	lc, err := a.loadAndVerifyCalendarStream(root, committedFiles, verifiedFiles, b, exportedAt, cc)
 	if err != nil {
 		return err
 	}
+	defer lc.releaseAll()
+	cal := &lc.cal
+	kc := lc.kc
 	if len(kc.Heads) == 0 {
-		for _, pf := range cal.ObjectFiles {
+		objectFiles := append([]string(nil), cal.ObjectFiles...)
+		lc.releaseAll()
+		for i := range active {
+			active[i].releaseCalendarWraps(cc.ID)
+		}
+		for _, pf := range objectFiles {
 			if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
 				return err
 			}
 		}
 		for i := range results {
-			results[i].Unopened = append(results[i].Unopened, fmt.Sprintf("%s: its key chain does not verify", cc.ID))
+			msg := truncateProblem(fmt.Sprintf("%s: its key chain does not verify", cc.ID))
+			if err := b.addMemory(int64(len(msg)) + 64); err != nil {
+				return err
+			}
+			results[i].Unopened = append(results[i].Unopened, msg)
 		}
 		return nil
 	}
@@ -1821,32 +1585,39 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	}
 	for i := range active {
 		keys := map[uint64]*ck.CalendarKey{}
-		for _, w := range active[i].calendarWraps {
-			if w.ScopeID != cal.ID {
-				continue
-			}
+		for _, w := range active[i].calendarWraps[cal.ID] {
 			rec, err := ck.DecodeRecord(w.Record)
 			if err != nil {
 				return fmt.Errorf("openexport: malformed calendar wrap record for %s: %w", cal.ID, err)
 			}
 			if k, _, err := ck.OpenCalendarKeyDirectV2(a.org, cal.ID, kc, a.dir, active[i].keys, rec, w.Sealed); err == nil {
+				if keys[w.Version] == nil {
+					if err := lc.lease.add(keyPairMemBytes); err != nil {
+						return err
+					}
+				}
 				keys[w.Version] = k
 			}
 		}
-		for _, w := range active[i].viaGroupWraps {
-			if w.ScopeID != cal.ID {
-				continue
-			}
+		for _, w := range active[i].viaGroupWraps[cal.ID] {
 			rec, err := ck.DecodeRecord(w.Record)
 			if err != nil {
 				return fmt.Errorf("openexport: malformed calendar-group wrap record for %s: %w", cal.ID, err)
 			}
 			if k, _, err := ck.OpenCalendarKeyViaGroupV2(a.org, cal.ID, kc, active[i].groups[w.Holder], a.dir, rec, w.Sealed); err == nil && keys[w.Version] == nil {
+				if err := lc.lease.add(keyPairMemBytes); err != nil {
+					return err
+				}
 				keys[w.Version] = k
 			}
 		}
+		active[i].releaseCalendarWraps(cal.ID)
 		if len(keys) == 0 {
-			results[i].Unopened = append(results[i].Unopened, fmt.Sprintf("%s: this member holds no key that opens it", cc.ID))
+			msg := truncateProblem(fmt.Sprintf("%s: this member holds no key that opens it", cc.ID))
+			if err := b.addMemory(int64(len(msg)) + 64); err != nil {
+				return err
+			}
+			results[i].Unopened = append(results[i].Unopened, msg)
 			continue
 		}
 		st := &memberCalState{idx: i, keys: keys, out: Calendar{ID: cal.ID}}
@@ -1889,8 +1660,11 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		}
 		openers = append(openers, st)
 	}
+	lc.releaseMetaRaw()
 	if len(openers) == 0 {
-		for _, pf := range cal.ObjectFiles {
+		objectFiles := append([]string(nil), cal.ObjectFiles...)
+		lc.releaseAll()
+		for _, pf := range objectFiles {
 			if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
 				return err
 			}
@@ -1905,6 +1679,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		}
 		workers[w.ID] = w.Wrapped
 	}
+	cal.Workers = nil
 	seenNames := map[string]bool{}
 	seenUIDs := map[string]bool{}
 	calObjects := 0
@@ -1962,12 +1737,12 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		}
 		return nil
 	}
-	for i := range cal.Objects {
-		if err := processOne(&cal.Objects[i]); err != nil {
+	if lc.hasInlineObjects {
+		if err := streamCalendarInlineObjects(lc.staged, cc.File, b, processOne); err != nil {
 			return err
 		}
 	}
-	cal.Objects = nil
+	lc.closeStaged()
 
 	seenParts := map[string]bool{}
 	for _, pf := range cal.ObjectFiles {
@@ -1987,13 +1762,20 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			return err
 		}
 	}
-	// Release per-calendar duplicate-detection identifier maps before merging bodies.
+	// Release per-calendar duplicate-detection maps, chains, workers, and calendar keys before
+	// merging decrypted bodies so merge working-set accounting has maximum headroom.
 	seenNames = nil
 	seenUIDs = nil
 	if calIdentMem > 0 {
 		b.releaseMemory(calIdentMem)
 		calIdentMem = 0
 	}
+	workers = nil
+	kc = nil
+	for _, st := range openers {
+		st.keys = nil
+	}
+	lc.releaseAll()
 
 	for _, st := range openers {
 		sort.Slice(st.bodies, func(i, j int) bool { return st.bodies[i].Name < st.bodies[j].Name })
@@ -2060,35 +1842,32 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 }
 
 // streamObjectChunk authenticates a committed object chunk file against the signed commitment via
-// bounded staging first, then decodes the verified copy one sealedexport.Object at a time.
+// bounded staging first, then decodes the verified copy one sealedexport.Object at a time under
+// MaxMemoryBytes.
 func streamObjectChunk(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string, fn func(*sealedexport.Object) error) error {
 	r, cleanup, err := stageVerifiedCommittedFile(root, committed, verified, b, file)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
+	tr := newTokenBoundedReader(r, b)
+	dec := json.NewDecoder(tr)
+	dec.UseNumber()
 
-	tok, err := dec.Token()
-	if err != nil {
+	if err := expectStreamDelim(dec, tr, '{'); err != nil {
 		return fmt.Errorf("openexport: %s: %w", file, err)
 	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return fmt.Errorf("openexport: %s: expected JSON object", file)
-	}
 	seenObjectsKey := false
-	for dec.More() {
-		kt, err := dec.Token()
+	for streamMore(dec, tr) {
+		key, err := readStreamKey(dec, tr, nil)
 		if err != nil {
 			return fmt.Errorf("openexport: %s: %w", file, err)
 		}
-		key, ok := kt.(string)
-		if !ok || key != "objects" || seenObjectsKey {
-			return fmt.Errorf("openexport: %s: unexpected JSON key %v", file, kt)
+		if key != "objects" || seenObjectsKey {
+			return fmt.Errorf("openexport: %s: unexpected JSON key %q", file, key)
 		}
 		seenObjectsKey = true
-		vt, err := dec.Token()
+		vt, err := readStreamToken(dec, tr)
 		if err != nil {
 			return fmt.Errorf("openexport: %s: %w", file, err)
 		}
@@ -2098,37 +1877,27 @@ func streamObjectChunk(root *os.Root, committed map[string]sealedexport.Committe
 		if delim, ok := vt.(json.Delim); !ok || delim != '[' {
 			return fmt.Errorf("openexport: %s: expected objects array", file)
 		}
-		for dec.More() {
-			var o sealedexport.Object
-			if err := dec.Decode(&o); err != nil {
+		for streamMore(dec, tr) {
+			objLease := memLease{b: b}
+			o, err := decodeObjectStream(dec, tr, &objLease)
+			if err != nil {
+				objLease.releaseAll()
 				return fmt.Errorf("openexport: %s: %w", file, err)
 			}
-			if err := fn(&o); err != nil {
-				return err
+			perr := fn(&o)
+			objLease.releaseAll()
+			if perr != nil {
+				return perr
 			}
 		}
-		endArr, err := dec.Token()
-		if err != nil {
+		if err := expectStreamDelim(dec, tr, ']'); err != nil {
 			return fmt.Errorf("openexport: %s: %w", file, err)
 		}
-		if delim, ok := endArr.(json.Delim); !ok || delim != ']' {
-			return fmt.Errorf("openexport: %s: expected closing ']'", file)
-		}
 	}
-	endObj, err := dec.Token()
-	if err != nil {
+	if err := expectStreamDelim(dec, tr, '}'); err != nil {
 		return fmt.Errorf("openexport: %s: %w", file, err)
 	}
-	if delim, ok := endObj.(json.Delim); !ok || delim != '}' {
-		return fmt.Errorf("openexport: %s: expected closing '}'", file)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return fmt.Errorf("openexport: unexpected trailing JSON data in %s", file)
-		}
-		return fmt.Errorf("openexport: %s: %w", file, err)
-	}
-	return nil
+	return verifyStreamEOF(dec, tr, file)
 }
 
 var (

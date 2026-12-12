@@ -1335,7 +1335,7 @@ func TestExportOrgValidatesOpenerCompatibilityAndAllowsExplicitOverride(t *testi
 	if _, err := exportOrgWithOptions(ctx, st, org, memOut, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
 		t.Fatalf("exportOrgWithOptions mem AllowLarge: %v", err)
 	}
-	if msg, err := run("-in", memOut, "-out", filepath.Join(t.TempDir(), "mem-ok"), "-export-key", pubFile, "-max-memory-bytes", "65536", "-recovery-code", "-"); err != nil {
+	if msg, err := run("-in", memOut, "-out", filepath.Join(t.TempDir(), "mem-ok"), "-export-key", pubFile, "-max-memory-bytes", "524288", "-recovery-code", "-"); err != nil {
 		t.Fatalf("open archive with -max-memory-bytes override: %v\n%s", err, msg)
 	}
 

@@ -533,10 +533,20 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	}
 	totalBytes := commitBytes
 	var maxFile int64 = commitBytes
+	var dirFileBytes, memberTotalBytes int64
+	calFileBytes := make(map[string]int64, len(cals))
 	for _, f := range commit.Files {
 		totalBytes += f.Size
 		if f.Size > maxFile {
 			maxFile = f.Size
+		}
+		switch {
+		case f.Path == sealedexport.DirectoryFile:
+			dirFileBytes = f.Size
+		case strings.HasPrefix(f.Path, sealedexport.MembersDir+"/"):
+			memberTotalBytes += f.Size
+		case strings.HasPrefix(f.Path, sealedexport.CalendarsDir+"/"):
+			calFileBytes[f.Path] = f.Size
 		}
 	}
 	if lim.maxFileBytes > 0 && maxFile > lim.maxFileBytes {
@@ -593,20 +603,28 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 			}
 		}
 	}
+	// Account for decoded commitment, directory, and retained matched-member structures that
+	// openexport charges to MaxMemoryBytes across the archive lifecycle.
+	structBase := commitBytes + dirFileBytes + memberTotalBytes + 4096
+	if memberPhasePeak := structBase + 32768; memberPhasePeak > maxMergeMemBytes {
+		maxMergeMemBytes = memberPhasePeak
+	}
 	for _, c := range cals {
-		// Conservative upper bound for OpenStream's simultaneous merge working set on calendar c
-		// when every member holding a wrap for c matches the same recovery code: retained calendar
-		// metadata across all holders + one decrypted body slice per holder + active merged ICS
-		// output + active object parser/VTIMEZONE headroom.
+		// Conservative upper bound for OpenStream's simultaneous live memory on calendar c when
+		// every member holding a wrap for c matches the same recovery code: decoded archive
+		// structure + calendar file chains/workers + retained calendar metadata across all holders
+		// + one decrypted body slice per holder + active merged ICS output + active object
+		// parser/VTIMEZONE headroom.
 		holders := int64(max(1, len(calHolders[c.ID])))
 		calBodies := c.PlainBytes - c.MetaBytes
 		if calBodies < 0 {
 			calBodies = 0
 		}
-		estMem := totalMetaBytes + 256
+		calBase := structBase + calFileBytes[c.File]
+		estMem := calBase + totalMetaBytes + 256
 		if c.ObjectCount > 0 {
-			readPeak := totalMetaBytes + c.IdentBytes + (calBodies+c.BodyNameBytes)*holders
-			mergePeak := totalMetaBytes + (calBodies+c.BodyNameBytes)*(holders+1) + c.MaxObjBytes*3 + 4096
+			readPeak := calBase + totalMetaBytes + c.IdentBytes + (calBodies+c.BodyNameBytes)*holders
+			mergePeak := calBase + totalMetaBytes + (calBodies+c.BodyNameBytes)*(holders+1) + c.MaxObjBytes*3 + 4096
 			estMem = max(readPeak, mergePeak)
 		}
 		if estMem > maxMergeMemBytes {

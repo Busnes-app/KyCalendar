@@ -1008,7 +1008,7 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 	icsB := int64(len(arch.Members[1].Calendars[0].ICS))
 	totalICS := icsA + icsB
 	maxMemberICS := max(icsA, icsB)
-	mergeMemHeadroom := totalICS*4 + 4096
+	mergeMemHeadroom := totalICS*4 + 256<<10
 	if _, err := Open(dir, resA.RecoverySecret, Options{
 		ExportKey: signer.Public(),
 		Limits: Limits{
@@ -1073,7 +1073,7 @@ func TestOpenManyMembersExceedArchiveDecodedAndMemoryBudget(t *testing.T) {
 	var commitCals []sealedexport.CommittedCalendar
 
 	dir := t.TempDir()
-	summaryPad := strings.Repeat("Z", 1024)
+	summaryPad := strings.Repeat("Z", 96<<10)
 
 	for i := 0; i < numMembers; i++ {
 		uid := fmt.Sprintf("u%02d", i)
@@ -1246,11 +1246,12 @@ func TestOpenManyMembersExceedArchiveDecodedAndMemoryBudget(t *testing.T) {
 		t.Fatalf("OpenStream: expected ErrLimitExceeded when %d members exceed archive cap %d, got: %v", numMembers, tightArchiveCap, err)
 	}
 
-	// 2. Archive-wide memory budget vs streaming: set MaxMemoryBytes to hold one active calendar's
-	// merge working set (bodies + active parser + output), still well below all 8 calendars
-	// combined. In-memory Open must refuse because it retains all 8 ICS buffers; OpenStream must
-	// succeed because it emits and releases each calendar's ICS buffer as it goes.
-	streamMemCap := perMemberMax*4 + 2048
+	// 2. Archive-wide memory budget vs streaming: set MaxMemoryBytes to hold structural archive
+	// state (directory + matched members) plus one active calendar's merge working set (bodies +
+	// active parser + output), still well below all 8 calendars retained simultaneously. In-memory
+	// Open must refuse because it retains all 8 ICS buffers; OpenStream must succeed because it
+	// emits and releases each calendar's ICS buffer as it goes.
+	streamMemCap := perMemberMax*4 + 320<<10
 	if _, err := Open(dir, sharedSecret, Options{
 		ExportKey: signer.Public(),
 		Limits: Limits{
@@ -1395,8 +1396,8 @@ func TestOpenStreamRejectsMergePeakOverMemoryLimit(t *testing.T) {
 		objCount int
 		padBytes int
 	}{
-		{name: "multi-object shared calendar merge peak", objCount: 8, padBytes: 4096},
-		{name: "single large object merge peak", objCount: 1, padBytes: 16384},
+		{name: "multi-object shared calendar merge peak", objCount: 8, padBytes: 16384},
+		{name: "single large object merge peak", objCount: 1, padBytes: 65536},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := buildArchive(t, tc.objCount, tc.padBytes)
@@ -1405,9 +1406,10 @@ func TestOpenStreamRejectsMergePeakOverMemoryLimit(t *testing.T) {
 				t.Fatalf("baseline open: %v", err)
 			}
 			icsLen := int64(len(baseline.Members[0].Calendars[0].ICS))
-			// Pick MaxMemoryBytes comfortably above both the decrypted bodies total and the final
-			// ICS size, yet below the simultaneous bodies + parser + output merge working set.
-			tightMem := icsLen + int64(tc.objCount)*128 + 1024
+			// Pick MaxMemoryBytes comfortably above structural archive state + decrypted bodies
+			// alone and above the final ICS size, yet below the simultaneous bodies + parser +
+			// output merge working set.
+			tightMem := icsLen + int64(tc.objCount)*128 + 48<<10
 			delivered := 0
 			_, err = OpenStream(dir, res.RecoverySecret, Options{
 				ExportKey: signer.Public(),
@@ -1427,17 +1429,17 @@ func TestOpenStreamRejectsMergePeakOverMemoryLimit(t *testing.T) {
 				t.Fatalf("expected 0 calendars delivered after merge memory limit failure, got %d", delivered)
 			}
 
-			// Positive control: a budget large enough for the simultaneous merge working set succeeds,
-			// and setting MaxDecodedOutputBytes to the exact final merged ICS size (strictly smaller
-			// than the sum of unmerged per-object VCALENDAR wrappers on multi-object calendars) also
-			// succeeds while icsLen-1 is refused.
+			// Positive control: a budget large enough for structural state plus the simultaneous
+			// merge working set succeeds, and setting MaxDecodedOutputBytes to the exact final
+			// merged ICS size (strictly smaller than the sum of unmerged per-object VCALENDAR
+			// wrappers on multi-object calendars) also succeeds while icsLen-1 is refused.
 			var streamedICS []byte
 			if _, err := OpenStream(dir, res.RecoverySecret, Options{
 				ExportKey: signer.Public(),
 				Limits: Limits{
 					MaxDecodedOutputBytes:       icsLen,
 					MaxMemberDecodedOutputBytes: icsLen,
-					MaxMemoryBytes:              icsLen*4 + 8192,
+					MaxMemoryBytes:              icsLen*4 + 128<<10,
 				},
 			}, func(_ string, cal Calendar) error {
 				streamedICS = append([]byte(nil), cal.ICS...)
@@ -1453,7 +1455,7 @@ func TestOpenStreamRejectsMergePeakOverMemoryLimit(t *testing.T) {
 				Limits: Limits{
 					MaxDecodedOutputBytes:       icsLen - 1,
 					MaxMemberDecodedOutputBytes: icsLen,
-					MaxMemoryBytes:              icsLen*4 + 8192,
+					MaxMemoryBytes:              icsLen*4 + 128<<10,
 				},
 			}, func(string, Calendar) error { return nil }); !errors.Is(err, ErrLimitExceeded) {
 				t.Fatalf("expected ErrLimitExceeded below final icsLen=%d, got: %v", icsLen-1, err)
@@ -2849,5 +2851,358 @@ func TestOpenWideDirectorySubprocessHelper(t *testing.T) {
 	}
 	if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
 		t.Fatalf("wide directory rejection allocated %d bytes (>4 MiB), suspected full-directory fs.WalkDir materialization", delta)
+	}
+}
+
+// MaxMemoryBytes must cover decoded directory.json, calendar JSON, and retained matched-member
+// structures, while streaming and reducing transient member records (such as non-retained Slots)
+// immediately so archives with many members sharing one recovery secret stay strictly within the
+// live-memory budget in a memory-limited subprocess.
+func TestOpenBoundsDirectoryMemberAndCalendarMemoryInSubprocess(t *testing.T) {
+	const numMembers = 16
+	org := "org_struct_mem"
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type memberFixture struct {
+		uid       string
+		cid       string
+		slots     []sealedexport.Slot
+		wrap      sealedexport.Wrap
+		calCreate []byte
+		calKey    *ck.CalendarKey
+		calHeads  []string
+		dirAcct   sealedexport.AccountChains
+		commitAcc sealedexport.CommittedAccountChains
+	}
+
+	var sharedSecret []byte
+	fixtures := make([]memberFixture, numMembers)
+	for i := 0; i < numMembers; i++ {
+		uid := fmt.Sprintf("u%02d", i)
+		cid := fmt.Sprintf("cal_%02d", i)
+		dev, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+			Org: org, Account: uid, Email: uid + "@example.com",
+			DeviceID: fmt.Sprintf("dev-%02d", i), ClientKind: "bridge",
+			DeviceSlotID: fmt.Sprintf("sd-%02d", i), RecoverySlotID: fmt.Sprintf("sr-%02d", i),
+			PersonalCalendarID: cid, DefaultTaskListID: fmt.Sprintf("tasks_%02d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			sharedSecret = res.RecoverySecret
+		} else {
+			sharedSlot, sharedWrapped, err := ck.SealSlotV2(org, uid, "sr-shared", ck.SlotRecovery, sharedSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prevHashes, err := ck.EncodeHashes(res.Slots[len(res.Slots)-1].Descriptor.Hash())
+			if err != nil {
+				t.Fatal(err)
+			}
+			emptyList, err := ck.EncodeHashes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			slotDesc, err := ck.NewRecord(ck.TypeSlot, org,
+				[]byte(uid), []byte("sr-shared"), []byte(ck.SlotRecovery), sharedSlot.PublicKey(),
+				[]byte(strconv.Itoa(len(res.Slots)+1)), prevHashes, []byte("add"), emptyList,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			devRef := ck.SignerRef{Kind: ck.SignerDevice, ID: uid, Version: dev.DeviceID}
+			if err := slotDesc.Sign(devRef, dev.DeviceSign); err != nil {
+				t.Fatal(err)
+			}
+			awBytes, err := ck.SealAccountToSlotV2(org, uid, "sr-shared", ck.SlotRecovery, sharedSlot.PublicKey(), dev.AccountVer, dev.AccountKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			awHash := sha256.Sum256(awBytes)
+			awRec, err := ck.NewRecord(ck.TypeAccountWrap, org,
+				[]byte(uid), []byte("sr-shared"), sharedSlot.PublicKey(),
+				[]byte(strconv.FormatUint(dev.AccountVer, 10)), awHash[:],
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := awRec.Sign(devRef, dev.DeviceSign); err != nil {
+				t.Fatal(err)
+			}
+			res.Slots = append(res.Slots, ck.EnrollSlot{
+				Slot:    ck.Slot{ID: "sr-shared", Kind: string(ck.SlotRecovery), PublicKey: sharedSlot.PublicKey()},
+				Wrapped: sharedWrapped, Descriptor: slotDesc, AccountWrap: awRec, AccountWrapBytes: awBytes,
+			})
+		}
+
+		var slotChain [][]byte
+		var slotRecs []ck.Record
+		var slots []sealedexport.Slot
+		for _, s := range res.Slots {
+			slotChain = append(slotChain, s.Descriptor.Encode())
+			slotRecs = append(slotRecs, s.Descriptor)
+			slots = append(slots, sealedexport.Slot{
+				ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+				AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+			})
+		}
+		bc := ck.VerifyBundles(org, uid, []ck.Record{res.Bundle})
+		dc := ck.VerifyDeviceChain(org, uid, bc.Identities, []ck.Record{*res.DeviceRecord})
+		sc := ck.VerifySlotChain(org, uid, bc.Identities, dc, slotRecs)
+		ckDir := ck.Directory{uid: {Bundles: bc, Devices: dc}}
+		kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: cid, Owner: uid, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+		fixtures[i] = memberFixture{
+			uid:   uid,
+			cid:   cid,
+			slots: slots,
+			wrap: sealedexport.Wrap{
+				ScopeID: cid, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+			},
+			calCreate: res.PersonalCalendar.CreateRecord.Encode(),
+			calKey:    res.PersonalCalendar.Key,
+			calHeads:  sealedexport.FormatHeads(kc.Heads),
+			dirAcct: sealedexport.AccountChains{
+				Bundle: [][]byte{res.Bundle.Encode()},
+				Device: [][]byte{res.DeviceRecord.Encode()},
+				Slot:   slotChain,
+			},
+			commitAcc: sealedexport.CommittedAccountChains{
+				BundleHeads: sealedexport.FormatHeads(bc.Heads),
+				DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+				SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+			},
+		}
+	}
+
+	buildManyMemberArchive := func(t *testing.T, extraTransientSlots int, repeatCalWraps int) string {
+		t.Helper()
+		dir := t.TempDir()
+		var memberIDs []string
+		var manifestCals []map[string]any
+		var commitCals []sealedexport.CommittedCalendar
+		dirAccounts := make(map[string]sealedexport.AccountChains, numMembers)
+		commitAccounts := make(map[string]sealedexport.CommittedAccountChains, numMembers)
+		padWrapped := bytes.Repeat([]byte("S"), 4096)
+
+		for i, fx := range fixtures {
+			slots := append([]sealedexport.Slot(nil), fx.slots...)
+			for j := 0; j < extraTransientSlots; j++ {
+				slots = append(slots, sealedexport.Slot{
+					ID:        fmt.Sprintf("dev-extra-%03d", j),
+					Kind:      string(ck.SlotDevice),
+					Wrapped:   padWrapped,
+					PublicKey: padWrapped[:1024],
+				})
+			}
+			wraps := make([]sealedexport.Wrap, 0, repeatCalWraps)
+			for j := 0; j < repeatCalWraps; j++ {
+				wraps = append(wraps, fx.wrap)
+			}
+			writeTestJSON(t, dir, sealedexport.MemberFile(fx.uid), sealedexport.Member{
+				UserID: fx.uid, Username: fx.uid, Email: fx.uid + "@example.com",
+				Slots: slots, CalendarWraps: wraps,
+			})
+			calFile := sealedexport.CalendarsDir + "/" + fx.cid + ".json"
+			chunkFile := sealedexport.CalendarsDir + "/" + fx.cid + ".parts/0001.json"
+			writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{
+				Objects: []sealedexport.Object{
+					makeSealedObject(t, org, fx.calKey, fmt.Sprintf("ev-%02d", i), fmt.Sprintf("uid-%02d", i), fmt.Sprintf("Event %d", i)),
+				},
+			})
+			writeTestJSON(t, dir, calFile, sealedexport.Calendar{
+				ID: fx.cid, OwnerKind: "user", OwnerID: fx.uid,
+				Key: [][]byte{fx.calCreate}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+			})
+			memberIDs = append(memberIDs, fx.uid)
+			manifestCals = append(manifestCals, map[string]any{"id": fx.cid, "file": calFile, "sealed": true})
+			commitCals = append(commitCals, sealedexport.CommittedCalendar{
+				ID: fx.cid, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: fx.calHeads,
+			})
+			dirAccounts[fx.uid] = fx.dirAcct
+			commitAccounts[fx.uid] = fx.commitAcc
+		}
+		writeTestJSON(t, dir, sealedexport.ManifestFile, map[string]any{
+			"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+			"members": memberIDs, "calendars": manifestCals,
+		})
+		writeTestJSON(t, dir, sealedexport.DirectoryFile, sealedexport.Directory{
+			OrgID: org, Accounts: dirAccounts,
+		})
+		signTestArchive(t, dir, signer, org, now, memberIDs, commitCals, sealedexport.CommittedOrgChains{
+			Accounts: commitAccounts,
+		})
+		return dir
+	}
+
+	// 1. Archive with 16 matched members each carrying 48 valid CalendarWraps (~3.5 MiB retained
+	// matched-member wraps, ~400 KiB directory.json, ~5 KiB decoded ICS).
+	retainedMembersDir := buildManyMemberArchive(t, 0, 48)
+	// 2. Archive with 16 matched members each carrying 64 transient non-recovery device slots
+	// (~5 MiB raw member structs across the 16 members) and 1 CalendarWrap each; streaming and
+	// immediate reduction must keep live memory well below 1.5 MiB.
+	transientMembersDir := buildManyMemberArchive(t, 64, 1)
+
+	// 3. Single-member archive with a large calendar JSON (~2 MiB of worker wraps) while directory,
+	// member, and decoded ICS are all tiny.
+	largeCalDir := t.TempDir()
+	fx0 := fixtures[0]
+	calFile := sealedexport.CalendarsDir + "/" + fx0.cid + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + fx0.cid + ".parts/0001.json"
+	workers := make([]sealedexport.Worker, 2048)
+	workerPad := bytes.Repeat([]byte("W"), 1024)
+	for i := range workers {
+		workers[i] = sealedexport.Worker{
+			ID:      fmt.Sprintf("wk-%04d", i),
+			Version: 1,
+			Wrapped: workerPad,
+		}
+	}
+	writeTestJSON(t, largeCalDir, sealedexport.ManifestFile, map[string]any{
+		"org_id": org, "exported_at": now, "format": sealedexport.Format, "notice": sealedexport.Notice,
+		"members": []string{fx0.uid}, "calendars": []map[string]any{{"id": fx0.cid, "file": calFile, "sealed": true}},
+	})
+	writeTestJSON(t, largeCalDir, sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org, Accounts: map[string]sealedexport.AccountChains{fx0.uid: fx0.dirAcct},
+	})
+	writeTestJSON(t, largeCalDir, sealedexport.MemberFile(fx0.uid), sealedexport.Member{
+		UserID: fx0.uid, Username: fx0.uid, Email: fx0.uid + "@example.com",
+		Slots: fx0.slots, CalendarWraps: []sealedexport.Wrap{fx0.wrap},
+	})
+	writeTestJSON(t, largeCalDir, chunkFile, sealedexport.ObjectChunk{
+		Objects: []sealedexport.Object{
+			makeSealedObject(t, org, fx0.calKey, "ev-0", "uid-0", "Tiny event"),
+		},
+	})
+	writeTestJSON(t, largeCalDir, calFile, sealedexport.Calendar{
+		ID: fx0.cid, OwnerKind: "user", OwnerID: fx0.uid,
+		Key: [][]byte{fx0.calCreate}, Workers: workers, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+	signTestArchive(t, largeCalDir, signer, org, now, []string{fx0.uid}, []sealedexport.CommittedCalendar{{
+		ID: fx0.cid, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: fx0.calHeads,
+	}}, sealedexport.CommittedOrgChains{
+		Accounts: map[string]sealedexport.CommittedAccountChains{fx0.uid: fx0.commitAcc},
+	})
+
+	pubPath := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubPath, sealedexport.EncodePublicKey(signer.Public()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(secretPath, sharedSecret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOpenStructureMemorySubprocessHelper$")
+	cmd.Env = append(os.Environ(),
+		"KY_STRUCTMEM_RETAINED_DIR="+retainedMembersDir,
+		"KY_STRUCTMEM_TRANSIENT_DIR="+transientMembersDir,
+		"KY_STRUCTMEM_CALENDAR_DIR="+largeCalDir,
+		"KY_STRUCTMEM_PUB="+pubPath,
+		"KY_STRUCTMEM_SECRET="+secretPath,
+		"GOMEMLIMIT=48MiB",
+		"GOGC=20",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("structure memory subprocess failed: %v\n%s", err, out)
+	}
+}
+
+func TestOpenStructureMemorySubprocessHelper(t *testing.T) {
+	retainedDir := os.Getenv("KY_STRUCTMEM_RETAINED_DIR")
+	transientDir := os.Getenv("KY_STRUCTMEM_TRANSIENT_DIR")
+	calendarDir := os.Getenv("KY_STRUCTMEM_CALENDAR_DIR")
+	pubPath := os.Getenv("KY_STRUCTMEM_PUB")
+	secretPath := os.Getenv("KY_STRUCTMEM_SECRET")
+	if retainedDir == "" || transientDir == "" || calendarDir == "" || pubPath == "" || secretPath == "" {
+		t.Skip("helper subprocess test")
+	}
+	debug.SetMemoryLimit(48 << 20)
+	pub, err := sealedexport.LoadPublicKey(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. directory.json (~400 KiB) must be refused under MaxMemoryBytes = 200 KiB.
+	callbacks := 0
+	_, err = OpenStream(retainedDir, secret, Options{
+		ExportKey: pub,
+		Limits: Limits{
+			MaxDecodedOutputBytes: 16 << 20,
+			MaxMemoryBytes:        200 << 10,
+		},
+	}, func(string, Calendar) error {
+		callbacks++
+		return nil
+	})
+	if !errors.Is(err, ErrLimitExceeded) || callbacks != 0 {
+		t.Fatalf("directory.json over MaxMemoryBytes=200KiB: want ErrLimitExceeded with 0 callbacks, got err=%v callbacks=%d", err, callbacks)
+	}
+
+	// 2. Retained matched-member wraps (~3.5 MiB across 16 members sharing one recovery secret)
+	// must be refused under MaxMemoryBytes = 1 MiB (above directory.json, below retained members).
+	callbacks = 0
+	_, err = OpenStream(retainedDir, secret, Options{
+		ExportKey: pub,
+		Limits: Limits{
+			MaxDecodedOutputBytes: 16 << 20,
+			MaxMemoryBytes:        1 << 20,
+		},
+	}, func(string, Calendar) error {
+		callbacks++
+		return nil
+	})
+	if !errors.Is(err, ErrLimitExceeded) || callbacks != 0 {
+		t.Fatalf("retained matched members over MaxMemoryBytes=1MiB: want ErrLimitExceeded with 0 callbacks, got err=%v callbacks=%d", err, callbacks)
+	}
+
+	// 3. Transient non-recovery slots (~5 MiB raw across 16 members) must be streamed and reduced
+	// immediately so OpenStream succeeds under MaxMemoryBytes = 1.5 MiB and delivers all 16 calendars.
+	callbacks = 0
+	arch, err := OpenStream(transientDir, secret, Options{
+		ExportKey: pub,
+		Limits: Limits{
+			MaxDecodedOutputBytes: 16 << 20,
+			MaxMemoryBytes:        1536 << 10,
+		},
+	}, func(string, Calendar) error {
+		callbacks++
+		return nil
+	})
+	if err != nil || callbacks != 16 || len(arch.Members) != 16 {
+		t.Fatalf("streaming transient member records under MaxMemoryBytes=1.5MiB failed: err=%v callbacks=%d members=%d", err, callbacks, len(arch.Members))
+	}
+
+	// 4. Large calendar JSON (~2 MiB of workers) must be refused under MaxMemoryBytes = 512 KiB.
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	callbacks = 0
+	_, err = OpenStream(calendarDir, secret, Options{
+		ExportKey: pub,
+		Limits: Limits{
+			MaxDecodedOutputBytes: 16 << 20,
+			MaxMemoryBytes:        512 << 10,
+		},
+	}, func(string, Calendar) error {
+		callbacks++
+		return nil
+	})
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrLimitExceeded) || callbacks != 0 {
+		t.Fatalf("large calendar JSON over MaxMemoryBytes=512KiB: want ErrLimitExceeded with 0 callbacks, got err=%v callbacks=%d", err, callbacks)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 12<<20 {
+		t.Fatalf("large calendar JSON rejection allocated %d bytes (>12 MiB)", delta)
 	}
 }
