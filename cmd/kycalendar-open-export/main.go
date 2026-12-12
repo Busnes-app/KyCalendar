@@ -134,21 +134,88 @@ var (
 	afterUserRootOpen func(folder string)
 )
 
+// resolveAndValidateOutputPaths canonicalizes both the input archive and the output parent
+// directory (resolving symlinks on both) and refuses any output directory located at or inside the
+// input archive so decrypted plaintext is never written into a verified archive directory.
+func resolveAndValidateOutputPaths(in, out string) (realIn, realOutParent, baseName string, inInfo os.FileInfo, err error) {
+	cleanOut := filepath.Clean(out)
+	baseName = filepath.Base(cleanOut)
+	if out == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return "", "", "", nil, fmt.Errorf("invalid output directory %q", out)
+	}
+	absIn, err := filepath.Abs(in)
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("resolve input directory: %w", err)
+	}
+	realIn, err = filepath.EvalSymlinks(absIn)
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("resolve input directory: %w", err)
+	}
+	inInfo, err = os.Stat(realIn)
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("stat input directory: %w", err)
+	}
+	if !inInfo.IsDir() {
+		return "", "", "", nil, fmt.Errorf("input archive %q is not a directory", in)
+	}
+	absOutParent, err := filepath.Abs(filepath.Dir(cleanOut))
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("resolve output parent directory: %w", err)
+	}
+	realOutParent, err = filepath.EvalSymlinks(absOutParent)
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("open output parent directory: %w", err)
+	}
+	if pathWithinOrSame(realIn, realOutParent, inInfo) {
+		return "", "", "", nil, fmt.Errorf("output directory %q must not be inside input archive %q", out, in)
+	}
+	if filepath.Join(realOutParent, baseName) == realIn {
+		return "", "", "", nil, fmt.Errorf("output directory %q must not be the input archive %q", out, in)
+	}
+	return realIn, realOutParent, baseName, inInfo, nil
+}
+
+// pathWithinOrSame reports whether realTarget is equal to or a descendant of realBase, checking
+// both canonical paths and ancestor os.SameFile identity (for bind mounts or case-folded aliases).
+func pathWithinOrSame(realBase, realTarget string, baseInfo os.FileInfo) bool {
+	if rel, err := filepath.Rel(realBase, realTarget); err == nil {
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return true
+		}
+	}
+	cur := realTarget
+	for {
+		if fi, err := os.Stat(cur); err == nil && os.SameFile(fi, baseInfo) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false
+}
+
 // streamOpenAndWrite streams each verified calendar directly to disk through pinned os.Root
 // handles so large multi-calendar archives do not retain every calendar's ICS bytes in memory at
 // once. If opening or writing fails partway through, every directory created inside the pinned
 // output root is removed before returning.
 func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, stdout, stderr io.Writer) error {
-	cleanOut := filepath.Clean(out)
-	baseName := filepath.Base(cleanOut)
-	if out == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
-		return fmt.Errorf("invalid output directory %q", out)
+	realIn, realOutParent, baseName, inInfo, err := resolveAndValidateOutputPaths(in, out)
+	if err != nil {
+		return err
 	}
-	parentRoot, err := os.OpenRoot(filepath.Dir(cleanOut))
+	parentRoot, err := os.OpenRoot(realOutParent)
 	if err != nil {
 		return fmt.Errorf("open output parent directory: %w", err)
 	}
 	defer parentRoot.Close()
+	if pInfo, err := parentRoot.Stat("."); err != nil {
+		return fmt.Errorf("stat output parent directory: %w", err)
+	} else if os.SameFile(pInfo, inInfo) {
+		return fmt.Errorf("output directory %q must not be inside input archive %q", out, in)
+	}
 	if _, err := parentRoot.Lstat(baseName); err == nil {
 		return fmt.Errorf("the output directory must be new: %s already exists", out)
 	} else if !os.IsNotExist(err) {
@@ -216,7 +283,7 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		return ms, nil
 	}
 
-	arch, err := openexport.OpenStream(in, secret, opts, func(userID string, c openexport.Calendar) error {
+	arch, err := openexport.OpenStream(realIn, secret, opts, func(userID string, c openexport.Calendar) error {
 		ms, err := ensureMember(userID)
 		if err != nil {
 			return err

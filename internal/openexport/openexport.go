@@ -259,6 +259,39 @@ func (b *budget) releaseMemory(n int64) {
 	}
 }
 
+// boundedICSBuffer buffers the merged ICS bytes for one calendar while charging live memory before
+// every write and enforcing decoded output caps for any expansion beyond bodiesBytes.
+type boundedICSBuffer struct {
+	b            *budget
+	memberIdx    int
+	bodiesBytes  int64
+	decodedExtra int64
+	memAccounted int64
+	buf          bytes.Buffer
+}
+
+func (w *boundedICSBuffer) Write(p []byte) (int, error) {
+	n := int64(len(p))
+	if n == 0 {
+		return 0, nil
+	}
+	newLen := int64(w.buf.Len()) + n
+	if newLen > w.bodiesBytes {
+		extra := newLen - w.bodiesBytes - w.decodedExtra
+		if extra > 0 {
+			if err := w.b.addDecoded(w.memberIdx, extra); err != nil {
+				return 0, err
+			}
+			w.decodedExtra += extra
+		}
+	}
+	if err := w.b.addMemory(n); err != nil {
+		return 0, err
+	}
+	w.memAccounted += n
+	return w.buf.Write(p)
+}
+
 // budgetReader enforces per-file and cumulative archive byte limits while computing SHA-256 over
 // the exact bytes read.
 type budgetReader struct {
@@ -1239,29 +1272,40 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		sort.Slice(st.bodies, func(i, j int) bool { return st.bodies[i].Name < st.bodies[j].Name })
 		sort.Strings(st.objProblems)
 		st.out.Problems = append(st.out.Problems, st.objProblems...)
-		ics, items, unmerged, err := calexport.MergeICS(st.bodies)
+		st.objProblems = nil
+
+		outBuf := &boundedICSBuffer{
+			b:           b,
+			memberIdx:   st.idx,
+			bodiesBytes: st.bodiesBytes,
+		}
+		items, unmergedNames, err := calexport.MergeICSStream(st.bodies, outBuf, calexport.MemoryHooks{
+			Reserve: b.addMemory,
+			Release: b.releaseMemory,
+		})
+		// Release decrypted body accounting only after MergeICSStream has returned and all
+		// references to st.bodies are dropped (unmergedNames carries names only).
 		st.bodies = nil
+		b.releaseMemory(st.bodiesBytes)
+		st.bodiesBytes = 0
 		if err != nil {
+			b.releaseMemory(outBuf.memAccounted)
+			outBuf.memAccounted = 0
+			outBuf.buf.Reset()
+			if errors.Is(err, ErrLimitExceeded) {
+				return err
+			}
 			st.out.Problems = append(st.out.Problems, "merge: "+err.Error())
 		}
-		icsLen := int64(len(ics))
-		if extra := icsLen - st.bodiesBytes; extra > 0 {
-			if err := b.addDecoded(st.idx, extra); err != nil {
-				return err
-			}
-			if err := b.addMemory(extra); err != nil {
-				return err
-			}
-		} else if saved := st.bodiesBytes - icsLen; saved > 0 {
-			b.releaseMemory(saved)
-		}
-		st.bodiesBytes = 0
-		for _, u := range unmerged {
-			st.out.Problems = append(st.out.Problems, u.Name+": could not be merged into the calendar file")
+		ics := outBuf.buf.Bytes()
+		icsLen := outBuf.memAccounted
+		for _, name := range unmergedNames {
+			st.out.Problems = append(st.out.Problems, name+": could not be merged into the calendar file")
 		}
 		st.out.ICS, st.out.Items = ics, items
 		if onCalendar != nil {
 			if err := onCalendar(active[st.idx].userID, st.out); err != nil {
+				b.releaseMemory(icsLen)
 				return err
 			}
 			st.out.ICS = nil

@@ -3,13 +3,20 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/openexport"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 // IDs that sanitize or case-fold alike get distinct files: none is overwritten, and report.json
@@ -222,4 +229,242 @@ func TestWriteResistsParentSymlinkSwap(t *testing.T) {
 			t.Fatalf("expected pinned writes in original member directory %s, got %q %v", moved, b, err)
 		}
 	})
+}
+
+func buildSignedTestArchive(t *testing.T, dir string) (secret []byte, pub *hybridsig.PublicKey) {
+	t.Helper()
+	org := "org-path-check"
+	userID := "usr_alice"
+	calID := "cal_alice"
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := ck.EnrollVerified(ck.VerifiedEnrollIn{
+		Org: org, Account: userID, Email: "alice@example.com",
+		DeviceID: "dev-1", ClientKind: "bridge",
+		DeviceSlotID: "sd-1", RecoverySlotID: "sr-1",
+		PersonalCalendarID: calID, DefaultTaskListID: "tasks_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeJSON := func(rel string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var slotChain [][]byte
+	var slotRecs []ck.Record
+	var slots []sealedexport.Slot
+	for _, s := range res.Slots {
+		slotChain = append(slotChain, s.Descriptor.Encode())
+		slotRecs = append(slotRecs, s.Descriptor)
+		slots = append(slots, sealedexport.Slot{
+			ID: s.Slot.ID, Kind: s.Slot.Kind, Wrapped: s.Wrapped, PublicKey: s.Slot.PublicKey,
+			AccountWrap: s.AccountWrapBytes, AccountKeyVersion: 1, AccountWrapRecord: s.AccountWrap.Encode(),
+		})
+	}
+	bc := ck.VerifyBundles(org, userID, []ck.Record{res.Bundle})
+	dc := ck.VerifyDeviceChain(org, userID, bc.Identities, []ck.Record{*res.DeviceRecord})
+	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
+	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
+	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
+
+	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
+	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:uid-1\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Confidential\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := skeleton.EncodeBase(base, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := res.PersonalCalendar.Key.SealV2(org, ck.PartV2{Kind: ck.PartBase, Seq: 1, Provenance: "client"}, "uid-1", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := ck.EncodePartsV2([]ck.PartV2{part})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeJSON(sealedexport.ManifestFile, map[string]any{
+		"org_id":      org,
+		"exported_at": now,
+		"format":      sealedexport.Format,
+		"notice":      sealedexport.Notice,
+		"members":     []string{userID},
+		"calendars":   []map[string]any{{"id": calID, "file": calFile, "sealed": true}},
+	})
+	writeJSON(sealedexport.DirectoryFile, sealedexport.Directory{
+		OrgID: org,
+		Accounts: map[string]sealedexport.AccountChains{
+			userID: {Bundle: [][]byte{res.Bundle.Encode()}, Device: [][]byte{res.DeviceRecord.Encode()}, Slot: slotChain},
+		},
+	})
+	writeJSON(sealedexport.MemberFile(userID), sealedexport.Member{
+		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots,
+		CalendarWraps: []sealedexport.Wrap{{
+			ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+		}},
+	})
+	writeJSON(chunkFile, sealedexport.ObjectChunk{
+		Objects: []sealedexport.Object{{Name: "ev1", UID: "uid-1", Skeleton: sk, Sealed: sealed}},
+	})
+	writeJSON(calFile, sealedexport.Calendar{
+		ID: calID, OwnerKind: "user", OwnerID: userID,
+		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
+	})
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	var files []sealedexport.CommittedFile
+	if err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		rel := filepath.ToSlash(p)
+		if rel == sealedexport.CommitmentFile {
+			return nil
+		}
+		sz, sum, err := sealedexport.HashFile(root, rel)
+		if err != nil {
+			return err
+		}
+		files = append(files, sealedexport.CommittedFile{Path: rel, Size: sz, SHA256: sum})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	commit := sealedexport.Commitment{
+		Format:     sealedexport.Format,
+		OrgID:      org,
+		ExportedAt: now,
+		Files:      files,
+		Members:    []string{userID},
+		Calendars: []sealedexport.CommittedCalendar{{
+			ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kc.Heads),
+		}},
+		Chains: sealedexport.CommittedOrgChains{
+			Accounts: map[string]sealedexport.CommittedAccountChains{
+				userID: {
+					BundleHeads: sealedexport.FormatHeads(bc.Heads),
+					DeviceHeads: sealedexport.FormatHeads(dc.Heads),
+					SlotHeads:   sealedexport.FormatHeads(sc.Heads),
+				},
+			},
+		},
+	}
+	if err := sealedexport.SignCommitment(&commit, signer); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(sealedexport.CommitmentFile, commit)
+	return res.RecoverySecret, signer.Public()
+}
+
+// Output directories inside the input archive (directly, nested, or via symlinks on either side)
+// must be refused before creating any output directory or decrypted file, while sibling paths that
+// merely share a name prefix remain allowed.
+func TestStreamOpenRejectsOutputInsideInputArchive(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, base, inDir string) (in, out, checkPath string)
+	}{
+		{
+			name: "direct child of input archive",
+			setup: func(_ *testing.T, _, inDir string) (string, string, string) {
+				out := filepath.Join(inDir, "opened")
+				return inDir, out, out
+			},
+		},
+		{
+			name: "nested inside archive subdirectory",
+			setup: func(_ *testing.T, _, inDir string) (string, string, string) {
+				out := filepath.Join(inDir, "sealed", "opened")
+				return inDir, out, out
+			},
+		},
+		{
+			name: "output parent symlinked to input archive",
+			setup: func(t *testing.T, base, inDir string) (string, string, string) {
+				link := filepath.Join(base, "link-to-in")
+				if err := os.Symlink(inDir, link); err != nil {
+					t.Fatal(err)
+				}
+				return inDir, filepath.Join(link, "via-link"), filepath.Join(inDir, "via-link")
+			},
+		},
+		{
+			name: "output parent symlinked to archive subdirectory",
+			setup: func(t *testing.T, base, inDir string) (string, string, string) {
+				link := filepath.Join(base, "link-to-sub")
+				if err := os.Symlink(filepath.Join(inDir, "sealed"), link); err != nil {
+					t.Fatal(err)
+				}
+				return inDir, filepath.Join(link, "via-sub-link"), filepath.Join(inDir, "sealed", "via-sub-link")
+			},
+		},
+		{
+			name: "input opened via symlink and output inside real archive",
+			setup: func(t *testing.T, base, inDir string) (string, string, string) {
+				link := filepath.Join(base, "in-link")
+				if err := os.Symlink(inDir, link); err != nil {
+					t.Fatal(err)
+				}
+				out := filepath.Join(inDir, "via-in-link")
+				return link, out, out
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			inDir := filepath.Join(base, "archive")
+			secret, pub := buildSignedTestArchive(t, inDir)
+			in, out, checkPath := tc.setup(t, base, inDir)
+			var stdout, stderr bytes.Buffer
+			err := streamOpenAndWrite(in, out, secret, openexport.Options{ExportKey: pub}, &stdout, &stderr)
+			if err == nil {
+				t.Fatalf("expected refusal for in=%q out=%q, got nil (stdout=%q)", in, out, stdout.String())
+			}
+			if _, statErr := os.Lstat(checkPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("refused open created output at %q: statErr=%v", checkPath, statErr)
+			}
+		})
+	}
+
+	// Sibling with a shared prefix is outside the archive and must succeed without touching inDir.
+	base := t.TempDir()
+	inDir := filepath.Join(base, "archive")
+	secret, pub := buildSignedTestArchive(t, inDir)
+	siblingOut := filepath.Join(base, "archive-opened")
+	var stdout, stderr bytes.Buffer
+	if err := streamOpenAndWrite(inDir, siblingOut, secret, openexport.Options{ExportKey: pub}, &stdout, &stderr); err != nil {
+		t.Fatalf("expected sibling output %q to succeed, got: %v", siblingOut, err)
+	}
+	b, err := os.ReadFile(filepath.Join(siblingOut, "usr_alice", "cal_alice.ics"))
+	if err != nil || !strings.Contains(string(b), "SUMMARY:Confidential") {
+		t.Fatalf("expected decrypted calendar in sibling output, got %q %v", b, err)
+	}
 }
