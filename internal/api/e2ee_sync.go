@@ -797,6 +797,17 @@ func (s *Server) checkOutboxRecord(ctx context.Context, org store.OrgID, caller 
 			!bytes.Equal(rec.Field("ciphertext hash"), sealedHash) {
 			return "", nil, outboxRefused("bad_record", "The envelope does not bind this message")
 		}
+		if s.hosted() && field("completes") != "" {
+			// Outbox submissions can omit a request proof. Resolve the record signer
+			// itself, from the sender's verified chain, before accepting a completion.
+			chains, err := s.verifiedAccountChains(ctx, org, caller.ID)
+			if err != nil {
+				return "", nil, err
+			}
+			if len(rec.Sigs) != 1 || chains == nil || chains.devices == nil || chains.devices.VerifyLive(rec, true) != nil {
+				return "", nil, outboxRefused("bad_record", "A verified device must sign a completion")
+			}
+		}
 		// A copy is bound to its organizer (EE8): an organizer's message names the caller.
 		if org, ok := itip.Organizer(cal); !ok || !strings.EqualFold(org.Email(), caller.Email) {
 			return "", nil, outboxRefused("bad_record", "The caller is not the message's ORGANIZER")

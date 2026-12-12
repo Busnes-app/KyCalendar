@@ -101,6 +101,17 @@ type e2eeAppendChainRequest struct {
 	MarkGroupRotate    bool                 `json:"mark_group_rotate,omitempty"`
 }
 
+func (s *Server) decodeChainAppend(w http.ResponseWriter, r *http.Request, body *e2eeAppendChainRequest) bool {
+	if !decodeE2EEJSON(w, r, body) {
+		return false
+	}
+	if proofDevice(r.Context()).kind == contentkey.ClientWebKeyring && (body.AccountKey != nil || len(body.SlotUpserts) != 0 || body.PreviousKey != nil) {
+		s.forbidWebSigner(w)
+		return false
+	}
+	return true
+}
+
 func buildAppendRequest(kind, scopeID, userID, deviceID string, b e2eeAppendChainRequest) store.AppendChainRequest {
 	req := store.AppendChainRequest{
 		ChainKind:          kind,
@@ -260,7 +271,7 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 		}
 	}
 	var body e2eeAppendChainRequest
-	if !decodeE2EEJSON(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body) {
 		return
 	}
 	if len(body.Record) == 0 {
@@ -683,6 +694,10 @@ func (s *Server) handleE2EEAppendOrgRoot(w http.ResponseWriter, r *http.Request)
 		s.writeUnavailable(w, err)
 		return
 	}
+	if len(existing) != 0 && proofDevice(r.Context()).kind == contentkey.ClientWebKeyring {
+		s.forbidWebSigner(w)
+		return
+	}
 	if len(existing) == 0 && caller.Role != "admin" {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Administrator role required for org-root genesis", "code": "forbidden"})
 		return
@@ -692,7 +707,7 @@ func (s *Server) handleE2EEAppendOrgRoot(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body e2eeAppendChainRequest
-	if !decodeE2EEJSON(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body) {
 		return
 	}
 	if len(body.Record) == 0 {
@@ -899,7 +914,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body e2eeAppendChainRequest
-	if !decodeE2EEJSON(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body) {
 		return
 	}
 	if len(body.Record) == 0 {
@@ -1119,7 +1134,7 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var body e2eeAppendChainRequest
-	if !decodeE2EEJSON(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body) {
 		return
 	}
 	if len(body.Record) == 0 {

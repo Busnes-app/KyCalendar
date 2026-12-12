@@ -19,6 +19,7 @@ import (
 type SlotKind string
 
 const (
+	SlotKeyring  SlotKind = "keyring" // hosted suite-keyring envelope
 	SlotDevice   SlotKind = "device"
 	SlotPasskey  SlotKind = "passkey" // WebAuthn PRF output
 	SlotRecovery SlotKind = "recovery"

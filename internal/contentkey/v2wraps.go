@@ -174,7 +174,7 @@ func VerifyPreviousKey(pk Record, ciphertext []byte, acct *Account, opened *KeyP
 	if len(pk.Sigs) != 1 {
 		return ErrSignature
 	}
-	key, ok := acct.Devices.DeviceKey(pk.Sigs[0].Signer.Version)
+	key, ok := acct.Devices.RecordSigningKey(pk.Sigs[0].Signer.Version, pk)
 	if !ok {
 		return ErrSigner
 	}

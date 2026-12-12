@@ -62,11 +62,13 @@ func (s *Server) viewOf(_ *store.User, c *store.Calendar, role access.Role) cale
 	return calendarView{ID: c.ID, Name: c.Name, Color: c.Color, Description: c.Description, Kind: kind, Role: roleName(role), Components: c.Components}
 }
 
-// visibleCalendars lists the user's personal calendars (creating the default) and every group
+// visibleCalendars lists the user's personal calendars (creating the default on single-tenant installs) and every group
 // calendar a grant lets them read, with the user's grants for resolving roles.
 func (s *Server) visibleCalendars(ctx context.Context, user *store.User) ([]*store.Calendar, []store.CalendarGrant, error) {
-	if err := scheduling.EnsureDefault(ctx, s.store, user.ID, s.config.Calendar.MaxCalendarsPerUser); err != nil {
-		return nil, nil, err
+	if !s.hosted() {
+		if err := scheduling.EnsureDefault(ctx, s.store, user.ID, s.config.Calendar.MaxCalendarsPerUser); err != nil {
+			return nil, nil, err
+		}
 	}
 	cals, err := s.store.Calendars().ListCalendarsByOwner(ctx, "user", user.ID)
 	if err != nil {

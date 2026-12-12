@@ -54,7 +54,8 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
     for a new format.
   - Every v2 AAD binds `org_id`; a part's trust comes from its key reference, never its label.
   - `DecodePartsV2` and `IsPartsV2` refuse `KCP1` and any unknown magic.
-  - Only `device`, `passkey`, and `recovery` slots exist (`SecretKEK` accepts only `passkey` and
+  - The signed client kind `web-keyring` permits device proofs under the hosted session binding. Record verification refuses its signatures on device changes, slot changes, previous keys, post-genesis org-root actions and scheduling completions. Bundle records require an identity signature.
+  - Signed slot descriptors accept `device`, `passkey`, `recovery`, and the hosted `keyring` kind (`SecretKEK` accepts only `passkey` and
     `recovery` with at least 128 bits of entropy). No passphrase, password, session, app-password,
     MCP or transition slot exists.
   - `kypostPins` is filled only from the embedded release file `kypost-pins.json`; no server

@@ -529,6 +529,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 	case errors.Is(err, auth.ErrExportOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only download your calendars", "code": "export_only"})
 	case auth.SignedOut(err):
+		if s.hosted() && hasSessionCookie(r) {
+			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
+			break
+		}
 		s.writeError(w, http.StatusUnauthorized, "Authentication required")
 	default:
 		s.writeUnavailable(w, err)

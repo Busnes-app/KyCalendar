@@ -116,7 +116,7 @@ func (g *graph) deviceSigner(dir Directory, n *cnode, chainID []byte, ps [][32]b
 	if a == nil || a.Devices == nil {
 		return "", void, ErrSigner
 	}
-	key, ok := a.Devices.DeviceKey(ref.Version)
+	key, ok := a.Devices.RecordSigningKey(ref.Version, n.r)
 	if !ok {
 		return "", void, ErrSigner
 	}

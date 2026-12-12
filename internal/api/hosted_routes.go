@@ -18,6 +18,7 @@ var hostedRouteAllowlist = map[string]bool{
 	"GET /metrics":                                           true,
 	"/api/auth/pow-challenge":                                true,
 	"/api/auth/logout":                                       true,
+	"GET /api/auth/session":                                  true,
 	"/api/auth/me":                                           true,
 	"/api/sso/kysignon/login":                                true,
 	"/api/sso/kysignon/callback":                             true,
@@ -103,6 +104,16 @@ var hostedRouteAllowlist = map[string]bool{
 // commit 27ae9e12 until P8 migrates the suite end-to-end harness to E2EE.
 func (s *Server) hosted() bool { return s.config.Tenancy.Multi }
 
+// Booking-page management and subscription writes use the same enrollment boundary
+// as sealed writes, after the everyday-session check.
+func (s *Server) requireEnrolledEveryday(h http.HandlerFunc) http.HandlerFunc {
+	return s.requireEveryday(func(w http.ResponseWriter, r *http.Request) {
+		if s.checkHostedEnrollment(w, r, sessionUser(r.Context())) {
+			h(w, r)
+		}
+	})
+}
+
 // handleHosted registers pattern on the hosted mux only when hostedRouteAllowlist names it.
 // Adding a route to hostedRoutes without adding it to the allowlist fails immediately.
 func (s *Server) handleHosted(pattern string, h http.Handler) {
@@ -120,6 +131,7 @@ func (s *Server) hostedRoutes() {
 
 	s.handleHosted("/api/auth/pow-challenge", http.HandlerFunc(s.handlePoWChallenge))
 	s.handleHosted("/api/auth/logout", http.HandlerFunc(s.handleLogout))
+	s.handleHosted("GET /api/auth/session", http.HandlerFunc(s.handleWebProofSession))
 	s.handleHosted("/api/auth/me", http.HandlerFunc(s.handleMe))
 
 	s.handleHosted("/api/sso/kysignon/login", s.requireSSO(s.handleKySignOnLogin))
@@ -155,10 +167,10 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("GET /api/freebusy", s.requireEveryday(s.handleFreeBusy))
 
 	s.handleHosted("GET /api/booking-types", s.requireEveryday(s.handleListBookingTypes))
-	s.handleHosted("POST /api/booking-types", s.requireEveryday(s.handleCreateBookingType))
-	s.handleHosted("PUT /api/booking-types/{id}", s.requireEveryday(s.handleUpdateBookingType))
-	s.handleHosted("POST /api/booking-types/{id}/rotate", s.requireEveryday(s.handleRotateBookingType))
-	s.handleHosted("DELETE /api/booking-types/{id}", s.requireEveryday(s.handleDeleteBookingType))
+	s.handleHosted("POST /api/booking-types", s.requireEnrolledEveryday(s.handleCreateBookingType))
+	s.handleHosted("PUT /api/booking-types/{id}", s.requireEnrolledEveryday(s.handleUpdateBookingType))
+	s.handleHosted("POST /api/booking-types/{id}/rotate", s.requireEnrolledEveryday(s.handleRotateBookingType))
+	s.handleHosted("DELETE /api/booking-types/{id}", s.requireEnrolledEveryday(s.handleDeleteBookingType))
 	s.handleHosted("GET /api/book/{slug}", http.HandlerFunc(s.handleBookingPage))
 	s.handleHosted("POST /api/book/{slug}/hold", http.HandlerFunc(s.handleBookingHold))
 	s.handleHosted("POST /api/book/confirm/view", http.HandlerFunc(s.handleBookingConfirmView))
@@ -171,9 +183,9 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("POST /api/itip/respond", http.HandlerFunc(s.handleITIPRespond))
 	s.handleHosted("POST /api/kypost/out-of-office", http.HandlerFunc(s.handleKyPostOutOfOffice))
 	s.handleHosted("POST /api/kypost/inbox-key", http.HandlerFunc(s.handleKyPostInboxKey))
-	s.handleHosted("POST /api/subscriptions", s.requireEveryday(s.handleCreateSubscription))
-	s.handleHosted("PATCH /api/subscriptions/{id}", s.requireEveryday(s.handlePatchSubscription))
-	s.handleHosted("POST /api/calendars/{id}/refresh", s.requireEveryday(s.handleRefreshSubscription))
+	s.handleHosted("POST /api/subscriptions", s.requireEnrolledEveryday(s.handleCreateSubscription))
+	s.handleHosted("PATCH /api/subscriptions/{id}", s.requireEnrolledEveryday(s.handlePatchSubscription))
+	s.handleHosted("POST /api/calendars/{id}/refresh", s.requireEnrolledEveryday(s.handleRefreshSubscription))
 
 	s.registerE2EERoutes(s.handleHosted)
 
