@@ -13,8 +13,10 @@ it.each(['ky', 'krotri'])('renders only the %s build footer, with safe external 
   if (profile === 'ky') {
     expect(line?.textContent).toBe('Built on Ky Technologies.');
     expect(links).toHaveLength(0);
+    expect(screen.queryByRole('note')).toBeNull();
   } else {
     expect(line?.textContent).toBe('Krotri, built on Ky Technologies.');
+    expect(screen.getByRole('note').textContent).toBe("Code not verified: you're trusting Krotri's server for this page.");
     expect(links.map(link => [link.textContent, link.getAttribute('href')])).toEqual([
       ['EULA', 'https://krotri.com/eula.html'], ['Privacy Policy', 'https://krotri.com/privacy.html'],
     ]);

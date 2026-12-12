@@ -1,0 +1,98 @@
+import { checkedWasm } from './assetPin';
+import { assertWorkerFree } from './hostedWorker';
+
+type Failure = { error: string };
+type Result<T> = T | Failure;
+
+export interface CalendarObjectScope {
+  org: string;
+  calendar: string;
+  uid: string;
+  version: number;
+  sequence: bigint;
+}
+
+interface Exports {
+  generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
+  open(seed: Uint8Array, info: Uint8Array, aad: Uint8Array, packet: Uint8Array): Result<Uint8Array>;
+  splitObject(ical: Uint8Array): Result<{ skeleton: Uint8Array; base: Uint8Array }>;
+  sealBase(seed: Uint8Array, scope: Uint8Array, base: Uint8Array): Result<Uint8Array>;
+  openBase(seed: Uint8Array, scope: Uint8Array, sealed: Uint8Array): Result<Uint8Array>;
+  identitySafetyNumber(org: Uint8Array, account: Uint8Array, version: Uint8Array, publicKey: Uint8Array): Result<Uint8Array>;
+  newMessageID(): Result<string>;
+  bookingAccessHash(token: Uint8Array): Result<string>;
+}
+
+type GoRuntime = { importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void> };
+const runtime = globalThis as typeof globalThis & { Go: new () => GoRuntime; calendarWasm?: Exports };
+
+async function start() {
+  await assertWorkerFree();
+  const { url, pin } = await import('virtual:calendar-wasm');
+  await assertWorkerFree();
+  const response = await fetch(url, { credentials: 'omit', redirect: 'error' });
+  if (!response.ok) throw new Error('Could not load Calendar encryption.');
+  const bytes = await checkedWasm(await response.arrayBuffer(), pin);
+  await assertWorkerFree();
+  const go = new runtime.Go();
+  const { instance } = await WebAssembly.instantiate(bytes, go.importObject);
+  await assertWorkerFree();
+  // Go installs the bindings synchronously on entry and then waits for callbacks.
+  void go.run(instance);
+  const bindings = runtime.calendarWasm;
+  delete runtime.calendarWasm;
+  if (!bindings) throw new Error('Calendar encryption did not start.');
+  return bindings;
+}
+
+let loading: Promise<Exports> | undefined;
+async function bindings() {
+  await assertWorkerFree();
+  loading ??= start().catch(error => { loading = undefined; throw error; });
+  const wasm = await loading;
+  await assertWorkerFree();
+  return wasm;
+}
+
+export async function loadCalendarWasm(): Promise<void> {
+  await bindings();
+}
+
+// Recheck worker control even when a caller kept the adapter across navigation
+// events. The raw Go exports stay inside this module.
+async function invoke<T>(op: (wasm: Exports) => Result<T>): Promise<T> {
+  const value = op(await bindings());
+  if (isFailure(value)) throw new Error(value.error);
+  return value;
+}
+
+function isFailure(value: unknown): value is Failure {
+  return typeof value === 'object' && value !== null && 'error' in value;
+}
+
+const utf8 = new TextEncoder();
+function scopeBytes(scope: CalendarObjectScope): Uint8Array {
+  return utf8.encode(JSON.stringify({ ...scope, sequence: scope.sequence.toString() }));
+}
+
+export const calendarXWing = {
+  generate: () => invoke(wasm => wasm.generate()),
+  open: (seed: Uint8Array, info: Uint8Array, aad: Uint8Array, packet: Uint8Array) =>
+    invoke(wasm => wasm.open(seed, info, aad, packet)),
+};
+
+export const calendarCrypto = {
+  splitObject: (ical: Uint8Array) => invoke(wasm => wasm.splitObject(ical)),
+  sealBase: (seed: Uint8Array, scope: CalendarObjectScope, base: Uint8Array) =>
+    invoke(wasm => wasm.sealBase(seed, scopeBytes(scope), base)),
+  openBase: (seed: Uint8Array, scope: CalendarObjectScope, sealed: Uint8Array) =>
+    invoke(wasm => wasm.openBase(seed, scopeBytes(scope), sealed)),
+  identitySafetyNumber: (org: string, account: string, version: bigint, publicKey: Uint8Array) => {
+    if (version < 0n || version > 0xffffffffffffffffn) throw new RangeError('Invalid identity version');
+    const encoded = new Uint8Array(8);
+    new DataView(encoded.buffer).setBigUint64(0, version);
+    return invoke(wasm => wasm.identitySafetyNumber(utf8.encode(org), utf8.encode(account), encoded, publicKey));
+  },
+  newMessageID: () => invoke(wasm => wasm.newMessageID()),
+  bookingAccessHash: (token: string) => invoke(wasm => wasm.bookingAccessHash(utf8.encode(token))),
+};

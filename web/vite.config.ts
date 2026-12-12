@@ -3,6 +3,8 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { calendarWasm } from './calendar-wasm-build.ts';
+import { hostedSRI } from './hosted-sri.ts';
 
 // Only KY_BRAND=krotri (our private hosted build) selects Krotri; anything else is Ky (ky-ui
 // README "Brand"). The choice is made once here: the alias swaps every import of ky-ui's
@@ -22,8 +24,8 @@ const staticBrand = (): Plugin => ({
 });
 
 export default defineConfig({
-  plugins: [react(), staticBrand()],
-  define: { __KY_BRAND__: JSON.stringify(profile) },
+  plugins: [react(), staticBrand(), calendarWasm(Boolean(suffix)), ...(suffix ? [hostedSRI()] : [])],
+  define: { __KY_BRAND__: JSON.stringify(profile), __KY_HOSTED_WEB__: Boolean(suffix) },
   resolve: { alias: suffix ? [{ find: /^(.*\/ky-ui\/brand(?:-build)?)\.json$/, replacement: `$1${suffix}.json` }] : [] },
   server: {
     port: 5173,
@@ -37,6 +39,8 @@ export default defineConfig({
   build: {
     outDir: suffix ? 'hosted/dist' : 'dist',
     emptyOutDir: true,
+    // SRI covers one hosted entry, including the calendar UI and Go runtime.
+    ...(suffix ? { chunkSizeWarningLimit: 950, rolldownOptions: { output: { codeSplitting: false } } } : {}),
   },
   test: {
     include: ['src/**/*.test.{ts,tsx}'],

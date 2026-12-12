@@ -449,6 +449,8 @@ Spec `docs/superpowers/specs/2026-11-15-tasks-design.md` (mapping table, routes,
 
 #### Server child DOX index
 
+- [cmd/calendarwasm/AGENTS.md](cmd/calendarwasm/AGENTS.md) owns the client-only Go Wasm bindings for hosted Calendar.
+
 - [internal/config/AGENTS.md](internal/config/AGENTS.md): Configuration management and environment loader.
 - [internal/store/AGENTS.md](internal/store/AGENTS.md): Pluggable database abstraction layer (SQLite & PostgreSQL).
 - [internal/crypto/AGENTS.md](internal/crypto/AGENTS.md): Cryptographic primitives (AES-256-GCM, HMAC, SHA-256, randomness, PKCE).
