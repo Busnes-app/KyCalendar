@@ -126,11 +126,45 @@ func TestRevokedOrganizerMeetingCloseRetriesWhenKyMessagesDown(t *testing.T) {
 	}
 }
 
+// seedMultiTenantMeeting creates a personal calendar and seeds one plaintext VEVENT with an
+// open video meeting for alice, disabling sealed-only writes so the fixture works regardless
+// of whether the multi-tenant test harness enabled RequireSealed.
+func seedMultiTenantMeeting(t *testing.T, s *Server, alice *store.User, calID, name, uid string) string {
+	t.Helper()
+	ctx := context.Background()
+	cal := &store.Calendar{
+		ID:         calID,
+		OwnerKind:  "user",
+		OwnerID:    alice.ID,
+		Slug:       "personal",
+		Name:       "Personal",
+		Components: []string{"VEVENT"},
+	}
+	if err := s.store.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
+		t.Fatal(err)
+	}
+	roomID := newMeetingID()
+	obj := &store.CalendarObject{
+		CalendarID: cal.ID,
+		Name:       name,
+		Component:  "VEVENT",
+		UID:        uid,
+		Data:       []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261211T000000Z\r\nDTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:Team sync\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+		WriterID:   alice.ID,
+		Meeting:    &store.MeetingSwitch{Open: true, NewID: roomID},
+	}
+	s.store.RequireSealed(false)
+	if _, err := s.store.Calendars().PutObject(ctx, obj, "", true, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	s.SyncMeetings(ctx)
+	return roomID
+}
+
 // attachMultiTenantMeeting pairs a fake KyMessages with a multi-tenant directoryWorld server
 // and seeds one open, synced video meeting for alice in org-a.
 func attachMultiTenantMeeting(t *testing.T, s *Server, alice *store.User) (*fakeKyMessages, string) {
 	t.Helper()
-	ctx := context.Background()
 	km := &fakeKyMessages{}
 	km.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -160,32 +194,7 @@ func attachMultiTenantMeeting(t *testing.T, s *Server, alice *store.User) (*fake
 	s.kymessages.HTTP = km.Client()
 	s.kymessages.Set(&kymessages.Peer{URL: km.URL, Secret: meetSecret, Source: kymessages.SourceEnvironment})
 
-	cal := &store.Calendar{
-		ID:         "cal_mt_meet",
-		OwnerKind:  "user",
-		OwnerID:    alice.ID,
-		Slug:       "personal",
-		Name:       "Personal",
-		Components: []string{"VEVENT"},
-	}
-	if err := s.store.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
-		t.Fatal(err)
-	}
-	roomID := newMeetingID()
-	obj := &store.CalendarObject{
-		CalendarID: cal.ID,
-		Name:       "mt-meet.ics",
-		Component:  "VEVENT",
-		UID:        "mt-meet-1",
-		Data:       []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:mt-meet-1\r\nDTSTAMP:20261211T000000Z\r\nDTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:Team sync\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
-		WriterID:   alice.ID,
-		Meeting:    &store.MeetingSwitch{Open: true, NewID: roomID},
-	}
-	s.store.RequireSealed(false)
-	if _, err := s.store.Calendars().PutObject(ctx, obj, "", true, store.OwnerLimits{}); err != nil {
-		t.Fatal(err)
-	}
-	s.SyncMeetings(ctx)
+	roomID := seedMultiTenantMeeting(t, s, alice, "cal_mt_meet", "mt-meet.ics", "mt-meet-1")
 	if calls := km.seen(); methods(calls) != "PUT" || calls[0].ID != roomID || calls[0].Body.OrgID != "org-a" {
 		t.Fatalf("setup PUT: %s %+v", methods(calls), calls)
 	}
@@ -649,7 +658,10 @@ func TestOffboardDeleteOmitsOrganizerIdentityAndClosesAfterPeerDeactivation(t *t
 			}
 			id := strings.TrimPrefix(req.URL.Path, kymessages.MeetPath)
 			var fields map[string]any
-			_ = json.Unmarshal(b, &fields)
+			if err := json.Unmarshal(b, &fields); err != nil {
+				rw.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if req.Method == http.MethodPut {
@@ -661,7 +673,11 @@ func TestOffboardDeleteOmitsOrganizerIdentityAndClosesAfterPeerDeactivation(t *t
 				return
 			}
 			deleteRaw = fields
-			if fields["id"] == roomID && fields["org_id"] == "org-a" {
+			if fields["id"] != id {
+				rw.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if id == roomID && fields["org_id"] == "org-a" {
 				roomOpen = false
 				guestActive = false
 			}
@@ -672,22 +688,13 @@ func TestOffboardDeleteOmitsOrganizerIdentityAndClosesAfterPeerDeactivation(t *t
 		s.kymessages.HTTP = srv.Client()
 		s.kymessages.Set(&kymessages.Peer{URL: srv.URL, Secret: meetSecret, Source: kymessages.SourceEnvironment})
 
-		cal := &store.Calendar{ID: "cal_mt_nosub", OwnerKind: "user", OwnerID: alice.ID, Slug: "personal", Name: "Personal", Components: []string{"VEVENT"}}
-		if err := s.store.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
-			t.Fatal(err)
+		wantRoomID := seedMultiTenantMeeting(t, s, alice, "cal_mt_nosub", "mt-nosub.ics", "mt-nosub-uid")
+		mu.Lock()
+		if !roomOpen || !guestActive || roomID != wantRoomID {
+			mu.Unlock()
+			t.Fatalf("expected live room %q, got room=%q open=%v guest=%v", wantRoomID, roomID, roomOpen, guestActive)
 		}
-		if _, err := s.store.Calendars().PutObject(ctx, &store.CalendarObject{
-			CalendarID: cal.ID,
-			Name:       "mt-nosub.ics",
-			Component:  "VEVENT",
-			UID:        "mt-nosub-uid",
-			Data:       []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:mt-nosub-uid\r\nDTSTAMP:20261211T000000Z\r\nDTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:MT Sync\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
-			WriterID:   alice.ID,
-			Meeting:    &store.MeetingSwitch{Open: true, NewID: newMeetingID()},
-		}, "", true, store.OwnerLimits{}); err != nil {
-			t.Fatal(err)
-		}
-		s.SyncMeetings(ctx)
+		mu.Unlock()
 
 		if code := directoryEvent(t, s, "user.erased", "ev-mt-nosub-del", scimBody("alice", "org-a", false, "alice")); code != http.StatusNoContent {
 			t.Fatalf("multi-tenant user.erased = %d", code)
