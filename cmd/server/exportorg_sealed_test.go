@@ -2021,3 +2021,20 @@ func TestOpenExportBoundsRetainedRosterState(t *testing.T) {
 		t.Fatalf("recommended -max-memory-bytes does not open the archive: %v", err)
 	}
 }
+
+// A calendar with objects keeps its grants-chain verification peak: a long grant history and a
+// small event must still raise the memory recommendation above the grants chain's retained size.
+func TestOpenerCompatibilityKeepsGrantPeakWithObjects(t *testing.T) {
+	grant := defaultOpenerLimits.maxMemoryBytes * 2
+	cals := []sealedCalendarSnapshot{{ID: "cal", ObjectCount: 1, PlainBytes: 64, MetaBytes: 32, MaxObjBytes: 64, GrantBytes: grant}}
+	exceeded, _ := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, cals, nil, 0, defaultOpenerLimits)
+	var got, limit int64
+	for _, e := range exceeded {
+		if _, err := fmt.Sscanf(e, "memory_bytes=%d>%d", &got, &limit); err == nil {
+			break
+		}
+	}
+	if got < grant {
+		t.Fatalf("memory estimate %d below grants chain %d (exceeded: %v)", got, grant, exceeded)
+	}
+}

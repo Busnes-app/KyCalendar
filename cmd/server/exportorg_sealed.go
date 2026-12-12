@@ -632,7 +632,7 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		if c.ObjectCount > 0 {
 			readPeak := calBase + totalMetaBytes + c.IdentBytes + (calBodies+c.BodyNameBytes)*holders
 			mergePeak := calBase + totalMetaBytes + (calBodies+c.BodyNameBytes)*(holders+1) + c.MaxObjBytes*3 + 4096
-			estMem = max(readPeak, mergePeak)
+			estMem = max(estMem, readPeak, mergePeak)
 		}
 		if estMem > maxMergeMemBytes {
 			maxMergeMemBytes = estMem
