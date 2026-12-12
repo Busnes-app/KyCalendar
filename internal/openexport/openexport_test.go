@@ -1424,23 +1424,36 @@ func TestOpenStreamRejectsMergePeakOverMemoryLimit(t *testing.T) {
 				t.Fatalf("expected 0 calendars delivered after merge memory limit failure, got %d", delivered)
 			}
 
-			// Positive control: a budget large enough for the simultaneous merge working set succeeds.
+			// Positive control: a budget large enough for the simultaneous merge working set succeeds,
+			// and setting MaxDecodedOutputBytes to the exact final merged ICS size (strictly smaller
+			// than the sum of unmerged per-object VCALENDAR wrappers on multi-object calendars) also
+			// succeeds while icsLen-1 is refused.
 			var streamedICS []byte
 			if _, err := OpenStream(dir, res.RecoverySecret, Options{
 				ExportKey: signer.Public(),
 				Limits: Limits{
-					MaxDecodedOutputBytes:       icsLen * 4,
-					MaxMemberDecodedOutputBytes: icsLen * 4,
+					MaxDecodedOutputBytes:       icsLen,
+					MaxMemberDecodedOutputBytes: icsLen,
 					MaxMemoryBytes:              icsLen*4 + 8192,
 				},
 			}, func(_ string, cal Calendar) error {
 				streamedICS = append([]byte(nil), cal.ICS...)
 				return nil
 			}); err != nil {
-				t.Fatalf("expected OpenStream with adequate merge working-set budget to succeed, got: %v", err)
+				t.Fatalf("expected OpenStream at exact final icsLen=%d with adequate merge working-set budget to succeed, got: %v", icsLen, err)
 			}
 			if !bytes.Equal(streamedICS, baseline.Members[0].Calendars[0].ICS) {
 				t.Fatalf("streamed ICS differed from baseline Open output")
+			}
+			if _, err := OpenStream(dir, res.RecoverySecret, Options{
+				ExportKey: signer.Public(),
+				Limits: Limits{
+					MaxDecodedOutputBytes:       icsLen - 1,
+					MaxMemberDecodedOutputBytes: icsLen,
+					MaxMemoryBytes:              icsLen*4 + 8192,
+				},
+			}, func(string, Calendar) error { return nil }); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("expected ErrLimitExceeded below final icsLen=%d, got: %v", icsLen-1, err)
 			}
 		})
 	}

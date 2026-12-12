@@ -259,13 +259,11 @@ func (b *budget) releaseMemory(n int64) {
 	}
 }
 
-// boundedICSBuffer buffers the merged ICS bytes for one calendar while charging live memory before
-// every write and enforcing decoded output caps for any expansion beyond bodiesBytes.
+// boundedICSBuffer buffers the merged ICS bytes for one calendar while charging decoded output
+// and live memory before every write.
 type boundedICSBuffer struct {
 	b            *budget
 	memberIdx    int
-	bodiesBytes  int64
-	decodedExtra int64
 	memAccounted int64
 	buf          bytes.Buffer
 }
@@ -275,15 +273,8 @@ func (w *boundedICSBuffer) Write(p []byte) (int, error) {
 	if n == 0 {
 		return 0, nil
 	}
-	newLen := int64(w.buf.Len()) + n
-	if newLen > w.bodiesBytes {
-		extra := newLen - w.bodiesBytes - w.decodedExtra
-		if extra > 0 {
-			if err := w.b.addDecoded(w.memberIdx, extra); err != nil {
-				return 0, err
-			}
-			w.decodedExtra += extra
-		}
+	if err := w.b.addDecoded(w.memberIdx, n); err != nil {
+		return 0, err
 	}
 	if err := w.b.addMemory(n); err != nil {
 		return 0, err
@@ -1231,9 +1222,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				continue
 			}
 			bodyLen := int64(len(body))
-			if err := b.addDecoded(st.idx, bodyLen); err != nil {
-				return err
-			}
 			if err := b.addMemory(bodyLen); err != nil {
 				return err
 			}
@@ -1275,9 +1263,8 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		st.objProblems = nil
 
 		outBuf := &boundedICSBuffer{
-			b:           b,
-			memberIdx:   st.idx,
-			bodiesBytes: st.bodiesBytes,
+			b:         b,
+			memberIdx: st.idx,
 		}
 		items, unmergedNames, err := calexport.MergeICSStream(st.bodies, outBuf, calexport.MemoryHooks{
 			Reserve: b.addMemory,

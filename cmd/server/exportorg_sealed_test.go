@@ -1320,4 +1320,21 @@ func TestExportOrgValidatesOpenerCompatibilityAndAllowsExplicitOverride(t *testi
 	if msg, err := run("-in", mixedOut, "-out", filepath.Join(t.TempDir(), "mixed-ok"), "-export-key", pubFile, "-max-calendars", "3", "-recovery-code", "-"); err != nil {
 		t.Fatalf("open mixed archive with -max-calendars 3: %v\n%s", err, msg)
 	}
+
+	// Merge working-set compatibility check: a calendar that fits MaxDecodedOutputBytes but whose
+	// estimated merge working set exceeds MaxMemoryBytes is refused with -max-memory-bytes unless
+	// -allow-large is set, and opens cleanly when that flag is passed to kycalendar-open-export.
+	defaultOpenerLimits = orig
+	defaultOpenerLimits.maxMemoryBytes = 128
+	memOut := filepath.Join(t.TempDir(), "too-much-merge-mem")
+	_, memErr := exportOrg(ctx, st, org, memOut, time.Now().UTC(), signer)
+	if memErr == nil || !strings.Contains(memErr.Error(), "-max-memory-bytes ") || !strings.Contains(memErr.Error(), "-allow-large") {
+		t.Fatalf("expected compatibility refusal naming -max-memory-bytes and -allow-large, got: %v", memErr)
+	}
+	if _, err := exportOrgWithOptions(ctx, st, org, memOut, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("exportOrgWithOptions mem AllowLarge: %v", err)
+	}
+	if msg, err := run("-in", memOut, "-out", filepath.Join(t.TempDir(), "mem-ok"), "-export-key", pubFile, "-max-memory-bytes", "65536", "-recovery-code", "-"); err != nil {
+		t.Fatalf("open archive with -max-memory-bytes override: %v\n%s", err, msg)
+	}
 }

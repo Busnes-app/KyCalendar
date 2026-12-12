@@ -48,6 +48,8 @@ type sealedCalendarSnapshot struct {
 	ObjectFiles []string
 	ObjectCount int
 	PlainBytes  int64
+	MetaBytes   int64
+	MaxObjBytes int64
 	Grant       [][]byte
 	Key         [][]byte
 }
@@ -63,6 +65,7 @@ type exportLimits struct {
 	maxObjectsPerCalendar int
 	maxTotalObjects       int
 	maxDecodedOutputBytes int64
+	maxMemoryBytes        int64
 }
 
 // defaultOpenerLimits mirrors openexport.DefaultLimits so export-org refuses by default to publish
@@ -78,6 +81,7 @@ var defaultOpenerLimits = exportLimits{
 	maxObjectsPerCalendar: sealedexport.MaxObjectsPerCalendar,
 	maxTotalObjects:       sealedexport.MaxTotalObjects,
 	maxDecodedOutputBytes: sealedexport.MaxDecodedOutputBytes,
+	maxMemoryBytes:        sealedexport.MaxMemoryBytes,
 }
 
 // afterSealedChainRead, when set by a test, runs after reading a calendar's chains and before
@@ -152,7 +156,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 	var sealedObjs []sealedexport.Object
 	var plainObjs []*store.CalendarObject
 	var estTotal int
-	var plainBytes int64
+	var plainBytes, maxObjBytes int64
 	for _, o := range objs {
 		if len(o.Sealed) == 0 && skeleton.ValidateV2(o.Data) != nil {
 			// Legacy plaintext object in a mixed self-hosted calendar: keep it out of the sealed
@@ -166,7 +170,11 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		estTotal += estimateObjectJSONBytes(so)
 		// Ciphertext carries AEAD framing overhead, so len(Data)+len(Sealed) upper-bounds the
 		// decoded object size for default opener compatibility checks.
-		plainBytes += int64(len(o.Data) + len(o.Sealed))
+		objBytes := int64(len(o.Data) + len(o.Sealed))
+		plainBytes += objBytes
+		if objBytes > maxObjBytes {
+			maxObjBytes = objBytes
+		}
 		if len(o.Sealed) == 0 {
 			continue
 		}
@@ -205,6 +213,8 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		OwnerID:     c.OwnerID,
 		ObjectCount: len(sealedObjs),
 		PlainBytes:  plainBytes + metaBytes,
+		MetaBytes:   metaBytes,
+		MaxObjBytes: maxObjBytes,
 		Grant:       out.Grant,
 		Key:         out.Key,
 	}
@@ -511,7 +521,7 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	}
 	maxChunksCal, totalChunks := 0, 0
 	maxObjsCal, totalObjs := 0, 0
-	var decodedBytes int64
+	var decodedBytes, totalMetaBytes, maxMergeMemBytes int64
 	for _, c := range cals {
 		if len(c.ObjectFiles) > maxChunksCal {
 			maxChunksCal = len(c.ObjectFiles)
@@ -522,6 +532,23 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		}
 		totalObjs += c.ObjectCount
 		decodedBytes += c.PlainBytes
+		totalMetaBytes += c.MetaBytes
+	}
+	for _, c := range cals {
+		// Conservative upper bound for OpenStream's simultaneous merge working set on calendar c:
+		// retained calendar metadata across the archive + decrypted bodies + merged ICS output +
+		// active object parser/VTIMEZONE headroom.
+		calBodies := c.PlainBytes - c.MetaBytes
+		if calBodies < 0 {
+			calBodies = 0
+		}
+		estMem := totalMetaBytes + 256
+		if c.ObjectCount > 0 {
+			estMem = totalMetaBytes + calBodies*2 + c.MaxObjBytes*3 + 4096
+		}
+		if estMem > maxMergeMemBytes {
+			maxMergeMemBytes = estMem
+		}
 	}
 	if lim.maxChunksPerCalendar > 0 && maxChunksCal > lim.maxChunksPerCalendar {
 		exceeded = append(exceeded, fmt.Sprintf("chunks_per_calendar=%d>%d", maxChunksCal, lim.maxChunksPerCalendar))
@@ -542,6 +569,10 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	if lim.maxDecodedOutputBytes > 0 && decodedBytes > lim.maxDecodedOutputBytes {
 		exceeded = append(exceeded, fmt.Sprintf("decoded_bytes=%d>%d", decodedBytes, lim.maxDecodedOutputBytes))
 		flags = append(flags, fmt.Sprintf("-max-decoded-bytes %d", decodedBytes))
+	}
+	if lim.maxMemoryBytes > 0 && maxMergeMemBytes > lim.maxMemoryBytes {
+		exceeded = append(exceeded, fmt.Sprintf("memory_bytes=%d>%d", maxMergeMemBytes, lim.maxMemoryBytes))
+		flags = append(flags, fmt.Sprintf("-max-memory-bytes %d", maxMergeMemBytes))
 	}
 	return exceeded, flags
 }
