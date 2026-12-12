@@ -331,3 +331,41 @@ func TestExportOrgNeverWritesSealedContentAsReadable(t *testing.T) {
 		return nil
 	})
 }
+
+// A plaintext calendar's ID is client-chosen too: a long one must not abort the export, and two
+// long IDs that differ only past the cut stay two files.
+func TestExportOrgPlaintextLongCalendarID(t *testing.T) {
+	if os.Getenv("KY_TEST_POSTGRES_DSN") != "" {
+		t.Skip("PostgreSQL stores calendar IDs in 64 bytes; long legacy IDs exist on SQLite only")
+	}
+	st := openBootstrapStore(t)
+	ctx := context.Background()
+	ids := []string{"cal_" + strings.Repeat("x", 300) + "1", "cal_" + strings.Repeat("x", 300) + "2"}
+	for _, id := range ids {
+		if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: id, OwnerKind: "group", OwnerID: id, Slug: id, Name: "Team", Components: []string{"VEVENT"}}, 0); err != nil {
+			t.Fatal(err)
+		}
+		exportFixture(t, st, id, "e1", "Long id "+id[len(id)-1:])
+	}
+	out := filepath.Join(t.TempDir(), "export")
+	m, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now().UTC(), nil)
+	if err != nil {
+		t.Fatalf("export-org: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, c := range m.Calendars {
+		if len(filepath.Base(c.File)) > 255 || seen[c.File] {
+			t.Fatalf("bad file for %q: %q", c.ID, c.File)
+		}
+		seen[c.File] = true
+		if b, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(c.File))); err != nil || !strings.Contains(string(b), "Long id "+c.ID[len(c.ID)-1:]) {
+			t.Fatalf("calendar %q file unreadable or wrong: %v", c.ID, err)
+		}
+	}
+	if len(m.Calendars) != 2 {
+		t.Fatalf("calendars: %+v", m.Calendars)
+	}
+	if got := fileStem("a b"); got != "a_b" {
+		t.Fatalf("short names are kept readable, got %q", got)
+	}
+}

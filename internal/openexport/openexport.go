@@ -63,10 +63,10 @@ const (
 	defaultMaxMemoryBytes              int64 = sealedexport.MaxMemoryBytes
 
 	// Per-object identifier and per-calendar diagnostic bounds enforced while opening calendars.
-	maxObjectNameBytes  = sealedexport.MaxObjectNameBytes
-	maxObjectUIDBytes   = sealedexport.MaxObjectUIDBytes
-	maxProblemBytes     = 1024
-	maxCalendarProblems = 256
+	maxObjectNameBytes      = sealedexport.MaxObjectNameBytes
+	maxObjectUIDBytes       = sealedexport.MaxObjectUIDBytes
+	maxProblemBytes         = sealedexport.MaxProblemBytes
+	maxDiagnosticsPerHolder = sealedexport.MaxDiagnosticsPerHolder
 
 	// Files up to stageInMemThreshold are staged in a bounded byte buffer for pre-decode SHA-256
 	// authentication; larger committed files stream to a private 0600 temp file using a fixed
@@ -228,6 +228,37 @@ type budget struct {
 	totalDecoded  int64
 	memberDecoded []int64
 	liveMem       int64
+	// Retained diagnostic strings per member, shared across every calendar and Unopened list, and
+	// the unopened calendars past the cap.
+	diag, unopenedOmitted []int
+}
+
+// retainDiag reserves memory for one retained diagnostic string of member i. It reports false,
+// reserving nothing, once the member's shared cap is spent.
+func (b *budget) retainDiag(i int, msg string) (bool, error) {
+	if b.diag[i] >= maxDiagnosticsPerHolder {
+		return false, nil
+	}
+	if err := b.addMemory(int64(len(msg)) + sealedexport.DiagnosticOverheadBytes); err != nil {
+		return false, err
+	}
+	b.diag[i]++
+	return true, nil
+}
+
+// addUnopened records why member i's keys do not open a calendar, within the shared cap.
+func (b *budget) addUnopened(results []Result, i int, msg string) error {
+	msg = truncateProblem(msg)
+	ok, err := b.retainDiag(i, msg)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		b.unopenedOmitted[i]++
+		return nil
+	}
+	results[i].Unopened = append(results[i].Unopened, msg)
+	return nil
 }
 
 func (b *budget) addBytes(file string, n int64) error {
@@ -1222,6 +1253,7 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 
 	results := make([]Result, len(active))
 	b.memberDecoded = make([]int64, len(active))
+	b.diag, b.unopenedOmitted = make([]int, len(active)), make([]int, len(active))
 	for i := range active {
 		results[i] = Result{UserID: active[i].userID}
 	}
@@ -1253,6 +1285,16 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 
 	if err := verifyRemainingFiles(root, commit.Files, committedFiles, verifiedFiles, b); err != nil {
 		return nil, err
+	}
+	for i, n := range b.unopenedOmitted {
+		if n == 0 {
+			continue
+		}
+		msg := fmt.Sprintf("... and %d more calendar(s) not opened", n)
+		if err := b.addMemory(int64(len(msg)) + sealedexport.DiagnosticOverheadBytes); err != nil {
+			return nil, err
+		}
+		results[i].Unopened = append(results[i].Unopened, msg)
 	}
 
 	return &Archive{
@@ -1535,11 +1577,9 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			}
 		}
 		for i := range results {
-			msg := truncateProblem(fmt.Sprintf("%s: its key chain does not verify", cc.ID))
-			if err := b.addMemory(int64(len(msg)) + 64); err != nil {
+			if err := b.addUnopened(results, i, fmt.Sprintf("%s: its key chain does not verify", cc.ID)); err != nil {
 				return err
 			}
-			results[i].Unopened = append(results[i].Unopened, msg)
 		}
 		return nil
 	}
@@ -1550,7 +1590,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		out                Calendar
 		bodies             []*store.CalendarObject
 		bodiesBytes        int64
-		retainedProblems   int
 		suppressedProblems int
 		objProblems        []string
 	}
@@ -1571,15 +1610,14 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	}()
 	recordProblem := func(st *memberCalState, target *[]string, msg string) error {
 		msg = truncateProblem(msg)
-		if st.retainedProblems >= maxCalendarProblems {
+		ok, err := b.retainDiag(st.idx, msg)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			st.suppressedProblems++
 			return nil
 		}
-		probMem := int64(len(msg)) + 64
-		if err := b.addMemory(probMem); err != nil {
-			return err
-		}
-		st.retainedProblems++
 		*target = append(*target, msg)
 		return nil
 	}
@@ -1613,12 +1651,14 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		}
 		active[i].releaseCalendarWraps(cal.ID)
 		if len(keys) == 0 {
-			msg := truncateProblem(fmt.Sprintf("%s: this member holds no key that opens it", cc.ID))
-			if err := b.addMemory(int64(len(msg)) + 64); err != nil {
+			if err := b.addUnopened(results, i, fmt.Sprintf("%s: this member holds no key that opens it", cc.ID)); err != nil {
 				return err
 			}
-			results[i].Unopened = append(results[i].Unopened, msg)
 			continue
+		}
+		// The result keeps the calendar's ID for the rest of the run.
+		if err := b.addMemory(int64(len(cal.ID)) + sealedexport.CalendarResultBytes); err != nil {
+			return err
 		}
 		st := &memberCalState{idx: i, keys: keys, out: Calendar{ID: cal.ID}}
 		if len(cal.SealedMetadata) > 0 {
@@ -1820,7 +1860,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		}
 		if st.suppressedProblems > 0 {
 			summary := fmt.Sprintf("... and %d additional problem(s) omitted", st.suppressedProblems)
-			sumMem := int64(len(summary)) + 64
+			sumMem := int64(len(summary)) + sealedexport.DiagnosticOverheadBytes
 			if rerr := b.addMemory(sumMem); rerr != nil {
 				b.releaseMemory(icsLen)
 				return rerr

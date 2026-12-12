@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -126,6 +128,17 @@ type unmergedCopy struct {
 
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
+// fileStem is name made safe for one path component. A long one is cut and tagged with a hash of
+// the whole, so a client-chosen ID or object name cannot exceed the filesystem's name limit.
+func fileStem(name string) string {
+	s := unsafeName.ReplaceAllString(name, "_")
+	if len(s) <= 100 {
+		return s
+	}
+	h := sha256.Sum256([]byte(name))
+	return s[:64] + "~" + hex.EncodeToString(h[:8])
+}
+
 // exportOrg writes org's calendars under dir, which must not exist yet: one .ics per calendar,
 // in a folder per member (members/<user ID>/) or groups/, and manifest.json. Every file is 0600
 // and every folder 0700, since they hold calendar content. Nothing stored is ever left out: an
@@ -244,7 +257,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 			if cp.sealed {
 				e.Name = ""
 				e.Sealed = true
-				e.File = unique(sealedexport.CalendarsDir + "/" + unsafeName.ReplaceAllString(c.ID, "_") + ".json")
+				e.File = unique(sealedexport.CalendarFile(c.ID))
 				sealedItems, calSnap, err := writeSealedCalendar(ctx, snap, org, c, cp.objs, tmp, e.File, unique, now)
 				if err != nil {
 					return fmt.Errorf("calendar %s: %w", c.ID, err)
@@ -255,7 +268,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 				m.Calendars = append(m.Calendars, e)
 				continue
 			}
-			plainPath := filepath.ToSlash(filepath.Join(folder, unsafeName.ReplaceAllString(c.ID, "_")+".ics"))
+			plainPath := filepath.ToSlash(filepath.Join(folder, fileStem(c.ID)+".ics"))
 			e.File = unique(plainPath)
 			if err := writePlaintextCalendar(tmp, e.File, cp.objs, unique, &e.Items, &e.Unmerged); err != nil {
 				return fmt.Errorf("calendar %s: %w", c.ID, err)
@@ -309,7 +322,7 @@ func writePlaintextCalendar(tmp, file string, objs []*store.CalendarObject, uniq
 		return err
 	}
 	for _, o := range unmerged {
-		f := unique(strings.TrimSuffix(file, ".ics") + ".unmerged/" + unsafeName.ReplaceAllString(o.Name, "_"))
+		f := unique(strings.TrimSuffix(file, ".ics") + ".unmerged/" + fileStem(o.Name))
 		if err := writeExport(filepath.Join(tmp, filepath.FromSlash(f)), o.Data); err != nil {
 			return err
 		}

@@ -31,6 +31,15 @@ const (
 	MaxMemoryBytes              int64 = 256 << 20 // 256 MiB archive-wide live decoded memory budget
 	MaxObjectNameBytes                = 1024      // CalDAV/stored object names are short identifiers
 	MaxObjectUIDBytes                 = 1024      // RFC 5545 UIDs are short identifiers
+
+	// The opener keeps at most MaxDiagnosticsPerHolder problem and unopened-calendar strings per
+	// member across the whole archive, each cut to MaxProblemBytes, then one "... and N more"
+	// line. The exporter's memory estimate charges the same constants.
+	MaxDiagnosticsPerHolder = 256
+	MaxProblemBytes         = 1024
+	DiagnosticOverheadBytes = 64  // allocation overhead charged with every retained string
+	CalendarResultBytes     = 64  // a retained Calendar result, beside its ID
+	DiagnosticSummaryBytes  = 128 // one "... and N more" line, overhead included
 )
 
 // Notice is written into every manifest that lists a sealed calendar, so the archive says what it
@@ -152,6 +161,13 @@ type Object struct {
 	UID      string `json:"uid"`
 	Skeleton []byte `json:"skeleton"`
 	Sealed   []byte `json:"sealed,omitempty"`
+}
+
+// CalendarFile is the path of calendar id's file: a hash of the ID, so a long client-chosen ID
+// never exceeds a filesystem name limit. The opener finds files through the signed commitment.
+func CalendarFile(id string) string {
+	h := sha256.Sum256([]byte(id))
+	return CalendarsDir + "/" + hex.EncodeToString(h[:16]) + ".json"
 }
 
 // MemberFile is the path of user id's member file: a hash of the ID, so no two IDs share one and

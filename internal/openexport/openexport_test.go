@@ -2397,7 +2397,7 @@ func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testin
 	}
 
 	// Also verify bounded diagnostics when MaxMemoryBytes is generous: 3,000 failing objects must
-	// be capped at maxCalendarProblems + 1 summary entry rather than retaining 3,000 strings, and
+	// be capped at maxDiagnosticsPerHolder + 1 summary entry rather than retaining 3,000 strings, and
 	// the returned Archive must preserve calendar metadata and bounded Problems while omitting ICS.
 	var streamedProblems []string
 	arch, err := OpenStream(dir, res.RecoverySecret, Options{
@@ -2413,8 +2413,8 @@ func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testin
 	if err != nil {
 		t.Fatalf("OpenStream(generous memory) failed: %v", err)
 	}
-	if len(streamedProblems) != maxCalendarProblems+1 || !strings.Contains(streamedProblems[len(streamedProblems)-1], "omitted") {
-		t.Fatalf("expected %d bounded problems + omitted summary, got %d (last=%q)", maxCalendarProblems, len(streamedProblems), streamedProblems[len(streamedProblems)-1])
+	if len(streamedProblems) != maxDiagnosticsPerHolder+1 || !strings.Contains(streamedProblems[len(streamedProblems)-1], "omitted") {
+		t.Fatalf("expected %d bounded problems + omitted summary, got %d (last=%q)", maxDiagnosticsPerHolder, len(streamedProblems), streamedProblems[len(streamedProblems)-1])
 	}
 	if len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
 		t.Fatalf("unexpected OpenStream archive shape: %+v", arch)

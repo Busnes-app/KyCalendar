@@ -582,6 +582,11 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	maxObjsCal, totalObjs, oversizedIdents := 0, 0, 0
 	var decodedBytes, maxMemberDecodedBytes, totalMetaBytes, maxMergeMemBytes int64
 	memberDecoded := map[string]int64{}
+	// Diagnostics the opener keeps until the run ends: per member, at most one string per object
+	// (plus metadata and merge) of each calendar it holds, and one per calendar it does not. The ""
+	// member holds nothing: the worst case for a member who matches but holds no calendar.
+	diagCands, held := map[string]int{"": 0}, map[string]int{}
+	var resultBytes int64
 	for _, c := range cals {
 		oversizedIdents += c.OversizedIdentCount
 		if len(c.ObjectFiles) > maxChunksCal {
@@ -596,6 +601,15 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		holders := int64(max(1, len(holdersList)))
 		decodedBytes += c.PlainBytes * holders
 		totalMetaBytes += c.MetaBytes * holders
+		resultBytes += holders * (int64(len(c.ID)) + sealedexport.CalendarResultBytes + sealedexport.DiagnosticSummaryBytes)
+		who := holdersList
+		if len(who) == 0 {
+			who = []string{""}
+		}
+		for _, uid := range who {
+			diagCands[uid] += c.ObjectCount + 2
+			held[uid]++
+		}
 		if len(holdersList) == 0 {
 			if c.PlainBytes > maxMemberDecodedBytes {
 				maxMemberDecodedBytes = c.PlainBytes
@@ -615,6 +629,13 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	if memberPhasePeak := structBase + 32768; memberPhasePeak > maxMergeMemBytes {
 		maxMergeMemBytes = memberPhasePeak
 	}
+	// Each member also gets one Unopened string per calendar it does not hold, and one omitted
+	// line; every retained string is at most MaxProblemBytes.
+	diagBytes := resultBytes
+	for uid, n := range diagCands {
+		n += len(cals) - held[uid]
+		diagBytes += int64(min(n, sealedexport.MaxDiagnosticsPerHolder))*(sealedexport.MaxProblemBytes+sealedexport.DiagnosticOverheadBytes) + sealedexport.DiagnosticSummaryBytes
+	}
 	for _, c := range cals {
 		// Conservative upper bound for OpenStream's simultaneous live memory on calendar c when
 		// every member holding a wrap for c matches the same recovery code: decoded archive
@@ -626,13 +647,15 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		if calBodies < 0 {
 			calBodies = 0
 		}
-		calBase := structBase + calFileBytes[c.File]
-		// The grants chain lives only while the calendar key chain is verified against it.
-		estMem := max(calBase+totalMetaBytes+256, calBase+c.GrantBytes)
+		calBase := structBase + diagBytes + calFileBytes[c.File]
+		// The grants chain lives only while the calendar key chain is verified against it, and
+		// the opener holds every calendar's retained metadata beside it.
+		grantPeak := calBase + totalMetaBytes + c.GrantBytes
+		estMem := max(calBase+totalMetaBytes+256, grantPeak)
 		if c.ObjectCount > 0 {
 			readPeak := calBase + totalMetaBytes + c.IdentBytes + (calBodies+c.BodyNameBytes)*holders
 			mergePeak := calBase + totalMetaBytes + (calBodies+c.BodyNameBytes)*(holders+1) + c.MaxObjBytes*3 + 4096
-			estMem = max(estMem, readPeak, mergePeak)
+			estMem = max(estMem, grantPeak, readPeak, mergePeak)
 		}
 		if estMem > maxMergeMemBytes {
 			maxMergeMemBytes = estMem

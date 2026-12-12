@@ -233,7 +233,7 @@ func TestOpenExportRefusesAnAlteredChain(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
 	out, signer, opts := exportSealed(t, st)
-	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	f := filepath.Join(out, filepath.FromSlash(sealedexport.CalendarFile("cal_alice")))
 	var cal sealedexport.Calendar
 	b, err := os.ReadFile(f)
 	if err != nil {
@@ -274,7 +274,7 @@ func TestOpenExportReportsAnObjectThatDoesNotOpen(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
 	out, signer, opts := exportSealed(t, st)
-	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	f := filepath.Join(out, filepath.FromSlash(sealedexport.CalendarFile("cal_alice")))
 	var cal sealedexport.Calendar
 	b, _ := os.ReadFile(f)
 	if err := json.Unmarshal(b, &cal); err != nil {
@@ -420,7 +420,7 @@ func TestOpenExportReportsMetadataItCannotOpen(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
 	out, signer, opts := exportSealed(t, st)
-	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	f := filepath.Join(out, filepath.FromSlash(sealedexport.CalendarFile("cal_alice")))
 	var cal sealedexport.Calendar
 	b, _ := os.ReadFile(f)
 	if err := json.Unmarshal(b, &cal); err != nil {
@@ -461,7 +461,7 @@ func TestOpenExportRejectsForgedSkeletonOnlyObject(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
 	out, signer, opts := exportSealed(t, st)
-	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	f := filepath.Join(out, filepath.FromSlash(sealedexport.CalendarFile("cal_alice")))
 	var cal sealedexport.Calendar
 	b, err := os.ReadFile(f)
 	if err != nil {
@@ -510,7 +510,7 @@ func TestOpenExportReportsInboxPart(t *testing.T) {
 	st := openBootstrapStore(t)
 	alice := enrollSealed(t, st, "alice")
 	out, signer, opts := exportSealed(t, st)
-	f := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	f := filepath.Join(out, filepath.FromSlash(sealedexport.CalendarFile("cal_alice")))
 	var cal sealedexport.Calendar
 	b, err := os.ReadFile(f)
 	if err != nil {
@@ -1018,7 +1018,7 @@ func TestExportOrgSealedCalendarChunkedRoundTrip(t *testing.T) {
 	t.Cleanup(func() { maxSealedChunkBytes = origChunk })
 
 	out, _, opts := exportSealed(t, st)
-	calPath := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	calPath := filepath.Join(out, filepath.FromSlash(sealedexport.CalendarFile("cal_alice")))
 	rawCal, err := os.ReadFile(calPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1192,11 +1192,11 @@ func TestExportOrgSignedCommitmentCatchesReplayAndPrefixRollback(t *testing.T) {
 	// Substitute valid older v1 calendar file from t1 into t2 (prefix rollback):
 	// refused without re-signing (digest mismatch), and STILL refused even if file hashes are
 	// re-signed while keeping t2's committed v2 chain head.
-	oldCalBytes, err := os.ReadFile(filepath.Join(out1, sealedexport.CalendarsDir, "cal_alice.json"))
+	oldCalBytes, err := os.ReadFile(filepath.Join(out1, filepath.FromSlash(sealedexport.CalendarFile("cal_alice"))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(out2, sealedexport.CalendarsDir, "cal_alice.json"), oldCalBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(out2, filepath.FromSlash(sealedexport.CalendarFile("cal_alice"))), oldCalBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := openexport.Open(out2, alice.secret, opts); err == nil {
@@ -1210,7 +1210,7 @@ func TestExportOrgSignedCommitmentCatchesReplayAndPrefixRollback(t *testing.T) {
 	}
 	oldCal.ExportedAt = t2
 	patched, _ := json.Marshal(oldCal)
-	if err := os.WriteFile(filepath.Join(out2, sealedexport.CalendarsDir, "cal_alice.json"), patched, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(out2, filepath.FromSlash(sealedexport.CalendarFile("cal_alice"))), patched, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	resignExportCommitment(t, out2, signer, nil)
@@ -1871,7 +1871,7 @@ func TestExportOrgAndOpenerIsolateOversizedObjectIdentifiers(t *testing.T) {
 	}
 	// Inject the oversized-UID object into alice's exported calendar file and re-sign the archive
 	// (modeling a pre-existing signed archive from before the write limit).
-	calPath := filepath.Join(out, sealedexport.CalendarsDir, "cal_alice.json")
+	calPath := filepath.Join(out, filepath.FromSlash(sealedexport.CalendarFile("cal_alice")))
 	rawCal, err := os.ReadFile(calPath)
 	if err != nil {
 		t.Fatal(err)
@@ -2036,5 +2036,209 @@ func TestOpenerCompatibilityKeepsGrantPeakWithObjects(t *testing.T) {
 	}
 	if got < grant {
 		t.Fatalf("memory estimate %d below grants chain %d (exceeded: %v)", got, grant, exceeded)
+	}
+}
+
+// addSealedCalendar creates a personal calendar for owner, with a sealed name of nameLen bytes.
+func addSealedCalendar(t *testing.T, st store.Store, owner sealedMember, calID string, nameLen int) *contentkey.CalendarKey {
+	t.Helper()
+	ctx, org := context.Background(), store.DefaultOrg
+	bc := contentkey.VerifyBundles(string(org), owner.user.ID, []contentkey.Record{owner.bundleRec})
+	dc := contentkey.VerifyDeviceChain(string(org), owner.user.ID, bc.Identities, []contentkey.Record{owner.deviceRec})
+	plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: owner.dev, CalendarID: calID, Owner: owner.user.ID,
+		Dir: contentkey.Directory{owner.user.ID: {Bundles: bc, Devices: dc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := plan.CalendarKey.SealCalendarMeta(string(org), strings.Repeat("n", nameLen), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.E2EE().CreateSealedCalendar(ctx, org, &store.Calendar{ID: calID, OwnerKind: "user", OwnerID: owner.user.ID, Slug: calID, Components: []string{"VEVENT"}},
+		meta, plan.Record.Encode(), plan.Wraps[0].Record.Encode(), plan.Wraps[0].Ciphertext, 0); err != nil {
+		t.Fatal(err)
+	}
+	return plan.CalendarKey
+}
+
+// putSealedEvent stores one event in calID sealed under key. A key that is not calID's makes an
+// object that is well formed but does not open.
+func putSealedEvent(t *testing.T, st store.Store, calID string, key *contentkey.CalendarKey, name, uid, summary string) {
+	t.Helper()
+	org := store.DefaultOrg
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:" + summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := skeleton.EncodeBase(base, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.E2EE().PutSealedObject(context.Background(), org, &store.CalendarObject{CalendarID: calID, Name: name, UID: uid, Component: "VEVENT", Data: sk, Sealed: sealed}, "", true, nil, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Calendar IDs are client-chosen and unbounded in storage, so an archive file must not be named
+// from the whole ID: a long one would exceed the filesystem's name limit and abort the export.
+func TestExportOrgSealedLongCalendarIDRoundTrip(t *testing.T) {
+	if os.Getenv("KY_TEST_POSTGRES_DSN") != "" {
+		t.Skip("PostgreSQL stores calendar IDs in 64 bytes; long legacy IDs exist on SQLite only")
+	}
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	longID := "cal_" + strings.Repeat("x", 300)
+	putSealedEvent(t, st, longID, addSealedCalendar(t, st, alice, longID, 10), "obj-long", "ev-long", "Long id dentist")
+	out, _, opts := exportSealed(t, st)
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil || len(arch.Members) != 1 {
+		t.Fatalf("open: %+v %v", arch, err)
+	}
+	var found bool
+	for _, c := range arch.Members[0].Calendars {
+		if c.ID == longID {
+			found = true
+			if c.Items != 1 || !strings.Contains(string(c.ICS), "Long id dentist") || len(c.Problems) != 0 {
+				t.Fatalf("long-ID calendar did not open whole: items=%d problems=%v", c.Items, c.Problems)
+			}
+		}
+	}
+	if !found || len(arch.Members[0].Calendars) != 2 {
+		t.Fatalf("calendars: %+v", arch.Members[0].Calendars)
+	}
+}
+
+// minOpenLimit is the smallest MaxMemoryBytes that opens out, by bisection.
+func minOpenLimit(t *testing.T, out string, signer *hybridsig.PrivateKey, secret []byte) int64 {
+	t.Helper()
+	lo, hi := int64(1), int64(256<<20)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		_, err := openexport.OpenStream(out, secret, openexport.Options{ExportKey: signer.Public(), Limits: openexport.Limits{MaxMemoryBytes: mid}},
+			func(string, openexport.Calendar) error { return nil })
+		switch {
+		case err == nil:
+			hi = mid
+		case errors.Is(err, openexport.ErrLimitExceeded):
+			lo = mid + 1
+		default:
+			t.Fatalf("limit %d: %v", mid, err)
+		}
+	}
+	return lo
+}
+
+// recommendedMemory is the -max-memory-bytes export-org publishes for the current store: forcing
+// the memory check to fail makes it print the value.
+func recommendedMemory(t *testing.T, st store.Store, signer *hybridsig.PrivateKey) int64 {
+	t.Helper()
+	orig := defaultOpenerLimits
+	defaultOpenerLimits.maxMemoryBytes = 1
+	defer func() { defaultOpenerLimits = orig }()
+	_, err := exportOrg(context.Background(), st, store.DefaultOrg, filepath.Join(t.TempDir(), "rec"), time.Now().UTC(), signer)
+	m := regexp.MustCompile(`-max-memory-bytes (\d+)`).FindStringSubmatch(fmt.Sprint(err))
+	if m == nil {
+		t.Fatalf("export-org did not recommend -max-memory-bytes: %v", err)
+	}
+	n, _ := strconv.ParseInt(m[1], 10, 64)
+	return n
+}
+
+// Objects that do not open are reported by name and the opener keeps those reports for the whole
+// run, so the exporter must charge them: with many calendars of undecryptable objects named at the
+// length limit, the -max-memory-bytes it recommends opens the archive.
+func TestExportOrgCompatibilityAccountsForRetainedProblems(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice")
+	bob := enrollSealed(t, st, "bob")
+	// Many calendars with one bad object each: each calendar's own estimate is small, so only the
+	// total the opener keeps across calendars can raise it.
+	for c := 0; c < 300; c++ {
+		calID := "cal_alice_bad" + strconv.Itoa(c)
+		addSealedCalendar(t, st, alice, calID, 10)
+		name := fmt.Sprintf("%04d-", c) + strings.Repeat("n", sealedexport.MaxObjectNameBytes-5)
+		putSealedEvent(t, st, calID, bob.key, name, fmt.Sprintf("ev-%d", c), "x")
+	}
+	out, signer, opts := exportSealed(t, st)
+	arch, err := openexport.Open(out, alice.secret, opts)
+	if err != nil {
+		t.Fatalf("default limits: %v", err)
+	}
+	kept := len(arch.Members[0].Unopened)
+	for _, c := range arch.Members[0].Calendars {
+		if strings.HasPrefix(c.ID, "cal_alice_bad") && len(c.Problems) == 0 {
+			t.Fatalf("calendar %s with undecryptable objects reported no problem", c.ID)
+		}
+		kept += len(c.Problems)
+	}
+	// The cap, plus one omitted line per calendar and one for the unopened ones.
+	if limit := sealedexport.MaxDiagnosticsPerHolder + len(arch.Members[0].Calendars) + 1; kept > limit {
+		t.Fatalf("opener kept %d diagnostic strings for one member, want at most %d", kept, limit)
+	}
+	rec := recommendedMemory(t, st, signer)
+	if min := minOpenLimit(t, out, signer, alice.secret); rec < min {
+		t.Fatalf("recommended -max-memory-bytes %d is below the smallest limit that opens the archive (%d)", rec, min)
+	}
+	if _, err := openexport.OpenStream(out, alice.secret, openexport.Options{ExportKey: opts.ExportKey, Limits: openexport.Limits{MaxMemoryBytes: rec}},
+		func(string, openexport.Calendar) error { return nil }); err != nil {
+		t.Fatalf("recommended -max-memory-bytes does not open the archive: %v", err)
+	}
+
+	// With nothing else changing, the estimate grows with the failures a member's calendars can
+	// produce, up to the cap.
+	recommendation := func(objects int) int64 {
+		var cals []sealedCalendarSnapshot
+		holders := map[string][]string{}
+		for i := 0; i < 4; i++ {
+			id := "cal" + strconv.Itoa(i)
+			cals = append(cals, sealedCalendarSnapshot{ID: id, ObjectCount: objects, PlainBytes: 64, MaxObjBytes: 64})
+			holders[id] = []string{"usr"}
+		}
+		lim := defaultOpenerLimits
+		lim.maxMemoryBytes = 1
+		_, flags := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, len(cals), cals, holders, 0, lim)
+		var n int64
+		for _, f := range flags {
+			fmt.Sscanf(f, "-max-memory-bytes %d", &n)
+		}
+		return n
+	}
+	perString := int64(sealedexport.MaxProblemBytes + sealedexport.DiagnosticOverheadBytes)
+	// 4 calendars of 30 objects can fail 128 times, of 300 objects 1208 times, capped at 256.
+	if got, want := recommendation(300)-recommendation(30), int64(sealedexport.MaxDiagnosticsPerHolder-128)*perString; got < want {
+		t.Fatalf("more possible failures raise the recommended -max-memory-bytes by %d, want at least %d", got, want)
+	}
+}
+
+// The opener holds every calendar's metadata and the current grants chain at once, so a limit
+// that fits either alone but not both must be refused, and the recommendation must cover both.
+func TestOpenerCompatibilityChargesMetadataWithGrants(t *testing.T) {
+	const meta, grants = 4 << 20, 4 << 20
+	cals := []sealedCalendarSnapshot{{ID: "cal", ObjectCount: 1, PlainBytes: 64 + meta, MetaBytes: meta, MaxObjBytes: 64, GrantBytes: grants}}
+	lim := defaultOpenerLimits
+	lim.maxMemoryBytes = 6 << 20 // each fits (about 4 MiB), both together (8 MiB) do not
+	exceeded, flags := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, cals, nil, 0, lim)
+	if !strings.Contains(strings.Join(exceeded, ";"), "memory_bytes=") {
+		t.Fatalf("metadata and grants together exceed the limit but were accepted: %v", exceeded)
+	}
+	var rec int64
+	for _, f := range flags {
+		fmt.Sscanf(f, "-max-memory-bytes %d", &rec)
+	}
+	if rec < meta+grants {
+		t.Fatalf("recommended -max-memory-bytes %d does not cover metadata+grants %d", rec, meta+grants)
+	}
+	lim.maxMemoryBytes = rec
+	if exceeded, _ := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, cals, nil, 0, lim); len(exceeded) != 0 {
+		t.Fatalf("the recommended limit is still refused: %v", exceeded)
 	}
 }
