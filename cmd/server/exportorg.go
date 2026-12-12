@@ -151,6 +151,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 	var m *exportManifest
 	var sealedDir *sealedexport.Directory
 	var sealedCals []sealedCalendarSnapshot
+	var calHolders map[string][]string
 	var tmp string
 	done := false
 	defer func() {
@@ -270,7 +271,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 		}
 		if m.sealed() > 0 {
 			var dirVal sealedexport.Directory
-			if m.Members, dirVal, err = writeSealedDirectory(ctx, snap, org, users, tmp); err != nil {
+			if m.Members, dirVal, calHolders, err = writeSealedDirectory(ctx, snap, org, users, tmp); err != nil {
 				return err
 			}
 			sealedDir = &dirVal
@@ -293,7 +294,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 		return nil, err
 	}
 	if m.sealed() > 0 {
-		if err := writeSealedCommitment(tmp, org, now, *sealedDir, m.Members, len(m.Calendars), sealedCals, signer, opts.AllowLarge); err != nil {
+		if err := writeSealedCommitment(tmp, org, now, *sealedDir, m.Members, len(m.Calendars), sealedCals, calHolders, signer, opts.AllowLarge); err != nil {
 			return nil, err
 		}
 	}

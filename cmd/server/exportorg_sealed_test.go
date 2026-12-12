@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -1336,5 +1337,232 @@ func TestExportOrgValidatesOpenerCompatibilityAndAllowsExplicitOverride(t *testi
 	}
 	if msg, err := run("-in", memOut, "-out", filepath.Join(t.TempDir(), "mem-ok"), "-export-key", pubFile, "-max-memory-bytes", "65536", "-recovery-code", "-"); err != nil {
 		t.Fatalf("open archive with -max-memory-bytes override: %v\n%s", err, msg)
+	}
+}
+
+// When multiple members hold wraps for a shared group calendar and share a recovery code,
+// export-org's compatibility check must account for all matched members' decoded output and
+// simultaneous merge memory copies, and the exact -max-* flags it recommends must open the
+// archive cleanly via kycalendar-open-export for every matched member.
+func TestExportOrgSharedCalendarMultiMemberCompatibilityRoundTrip(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	adm := enrollSealed(t, st, "shadm")
+	alice := enrollSealed(t, st, "shalice")
+	carol := enrollSealed(t, st, "shcarol")
+
+	// Bind carol to alice's recovery secret so one recovery code opens both members.
+	carolSlotRecs, err := st.E2EE().ListChainRecords(ctx, org, "slot", carol.user.ID, 0, 100)
+	must(err)
+	lastSlot, err := contentkey.DecodeRecord(carolSlotRecs[len(carolSlotRecs)-1].Record)
+	must(err)
+	sharedSlot, sharedWrapped, err := contentkey.SealSlotV2(string(org), carol.user.ID, "sr-shared", contentkey.SlotRecovery, alice.secret)
+	must(err)
+	prevHashes, err := contentkey.EncodeHashes(lastSlot.Hash())
+	must(err)
+	emptyH, err := contentkey.EncodeHashes()
+	must(err)
+	slotDesc, err := contentkey.NewRecord(contentkey.TypeSlot, string(org),
+		[]byte(carol.user.ID), []byte("sr-shared"), []byte(contentkey.SlotRecovery), sharedSlot.PublicKey(),
+		[]byte(strconv.Itoa(len(carolSlotRecs)+1)), prevHashes, []byte("add"), emptyH,
+	)
+	must(err)
+	carolDevRef := contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: carol.user.ID, Version: carol.dev.DeviceID}
+	must(slotDesc.Sign(carolDevRef, carol.dev.DeviceSign))
+	awBytes, err := contentkey.SealAccountToSlotV2(string(org), carol.user.ID, "sr-shared", contentkey.SlotRecovery, sharedSlot.PublicKey(), carol.dev.AccountVer, carol.dev.AccountKey)
+	must(err)
+	awHash := sha256.Sum256(awBytes)
+	awRec, err := contentkey.NewRecord(contentkey.TypeAccountWrap, string(org),
+		[]byte(carol.user.ID), []byte("sr-shared"), sharedSlot.PublicKey(),
+		[]byte(strconv.FormatUint(carol.dev.AccountVer, 10)), awHash[:],
+	)
+	must(err)
+	must(awRec.Sign(carolDevRef, carol.dev.DeviceSign))
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "slot", ScopeID: carol.user.ID, Record: slotDesc.Encode(),
+		SlotUpserts: []store.E2EEKeySlot{{
+			UserID: carol.user.ID, SlotID: "sr-shared", Kind: string(contentkey.SlotRecovery),
+			Wrapped: sharedWrapped, PublicKey: sharedSlot.PublicKey(),
+			AccountWrap: awBytes, AccountKeyVersion: carol.dev.AccountVer, AccountWrapRecord: awRec.Encode(),
+		}},
+	}))
+
+	dir := contentkey.Directory{}
+	for _, m := range []sealedMember{adm, alice, carol} {
+		bc := contentkey.VerifyBundles(string(org), m.user.ID, []contentkey.Record{m.bundleRec})
+		dc := contentkey.VerifyDeviceChain(string(org), m.user.ID, bc.Identities, []contentkey.Record{m.deviceRec})
+		dir[m.user.ID] = &contentkey.Account{Bundles: bc, Devices: dc}
+	}
+
+	b := carol.bundleRec
+	cid := contentkey.ChainID("bundle", carol.user.ID)
+	ev := contentkey.HeadEvidence(cid, b)
+	pk := contentkey.PinKey(contentkey.PinContact, []byte(carol.user.ID), []byte(strconv.FormatUint(b.FieldInt("identity key version"), 10)), b.Field("identity public key"))
+	val, err := contentkey.EncodeHashes(b.Hash())
+	must(err)
+	p := &contentkey.PinPayload{
+		Changes:  []contentkey.PinChange{{Key: pk, Op: "set", Value: val, Evidence: [][32]byte{ev.Hash()}}},
+		Evidence: []contentkey.PinEvidence{ev},
+	}
+	plainPin, err := p.Encode()
+	must(err)
+	_, ph, err := contentkey.SealPins(alice.dev.AccountKey.PublicKey(), string(org), alice.user.ID, alice.dev.AccountVer, 1, plainPin)
+	must(err)
+	pinRec, err := contentkey.NewRecord(contentkey.TypePins, string(org), []byte(alice.user.ID), []byte("1"), emptyH, ph[:])
+	must(err)
+	must(pinRec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: alice.dev.Account, Version: alice.dev.DeviceID}, alice.dev.DeviceSign))
+	states, refused := contentkey.FoldPins(string(org), alice.user.ID, []contentkey.PinRecord{{Record: pinRec, Payload: p, Mode: contentkey.PinFull}}, mapPinChains(map[string]map[[32]byte]contentkey.Record{string(cid): {b.Hash(): b}}))
+	if len(refused) != 0 {
+		t.Fatalf("FoldPins refused: %v", refused)
+	}
+	alicePins := states[pinRec.Hash()]
+
+	gen, err := contentkey.PlanOrgRootGenesis(adm.dev, dir[adm.user.ID].Bundles, "confirm", 0, nil)
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "org-root", ScopeID: string(org), Record: gen.Encode()}))
+	root := contentkey.VerifyOrgRoot(string(org), dir, nil, []contentkey.Record{gen})
+
+	const g1 = "grp_shared_compat"
+	must(st.Groups().CreateGroup(ctx, &store.Group{ID: g1, DisplayName: "Shared Compat Team", OrgID: org}))
+	aBnd, _ := dir[alice.user.ID].Bundles.Head()
+	cBnd, _ := dir[carol.user.ID].Bundles.Head()
+	r1, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: adm.dev, GroupID: g1, Root: root, Dir: dir, MemberAccount: alice.user.ID, MemberBundle: aBnd})
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "roster", ScopeID: g1, Record: r1.Encode()}))
+	roster := contentkey.VerifyRoster(string(org), g1, dir, root, []contentkey.Record{r1})
+	r2, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: alice.dev, GroupID: g1, Roster: roster, Root: root, Dir: dir, MemberAccount: carol.user.ID, MemberBundle: cBnd})
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "roster", ScopeID: g1, Record: r2.Encode()}))
+	roster = contentkey.VerifyRoster(string(org), g1, dir, root, []contentkey.Record{r1, r2})
+
+	gk1, err := contentkey.PlanGroupCreate(alice.dev, g1, roster, root, dir, alicePins)
+	must(err)
+	var gWraps []store.E2EEGroupWrap
+	for _, w := range gk1.Wraps {
+		gWraps = append(gWraps, store.E2EEGroupWrap{
+			GroupID: g1, Version: 1, UserID: w.TargetID, WrappedSeed: w.Ciphertext,
+			WrapperID: alice.user.ID, WrapperDevice: alice.dev.DeviceID, WrapRecord: w.Record.Encode(),
+		})
+	}
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "group", ScopeID: g1, Record: gk1.Record.Encode(),
+		GroupKey:   &store.E2EEKeyVersion{ScopeID: g1, Version: 1, PublicKey: gk1.GroupKey.PublicKey()},
+		GroupWraps: gWraps,
+	}))
+	gChain := contentkey.VerifyKeyChain(string(org), contentkey.KeyChainIn{Scope: "group", ID: g1, Dir: dir, Authority: roster}, []contentkey.Record{gk1.Record})
+
+	const calID = "cal_shared_compat"
+	must(st.Calendars().CreateCalendar(ctx, &store.Calendar{
+		ID: calID, OrgID: org, OwnerKind: "group", OwnerID: calID, Slug: calID, Components: []string{"VEVENT"},
+	}, 0))
+	rosters := map[string]*contentkey.AuthChain{g1: roster}
+	gr1, err := contentkey.PlanGrant(contentkey.GrantIn{
+		Dev: adm.dev, CalendarID: calID, Root: root, Rosters: rosters,
+		TargetKind: "group", TargetID: g1, Role: "editor", ConfirmedBootstrap: true,
+	})
+	must(err)
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{ChainKind: "grant", ScopeID: calID, Record: gr1.Encode()}))
+	grants := contentkey.VerifyGrants(string(org), contentkey.Grants{Calendar: calID, Dir: dir, Root: root, Rosters: rosters}, []contentkey.Record{gr1})
+
+	c1, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{
+		Dev: alice.dev, CalendarID: calID, Grants: grants, Rosters: rosters,
+		GroupChains: map[string]*contentkey.KeyChain{g1: gChain}, Dir: dir, Pins: alicePins,
+	})
+	must(err)
+	var cgWraps []store.E2EECalendarGroupWrap
+	for _, w := range c1.Wraps {
+		cgWraps = append(cgWraps, store.E2EECalendarGroupWrap{
+			CalendarID: calID, Version: 1, GroupID: w.TargetID, WrappedSeed: w.Ciphertext,
+			WrapperID: alice.user.ID, WrapperDevice: alice.dev.DeviceID, WrapRecord: w.Record.Encode(),
+		})
+	}
+	must(st.E2EE().AppendChainRecord(ctx, org, store.AppendChainRequest{
+		ChainKind: "calendar", ScopeID: calID, Record: c1.Record.Encode(),
+		CalendarKey:        &store.E2EEKeyVersion{ScopeID: calID, Version: 1, PublicKey: c1.CalendarKey.PublicKey()},
+		CalendarGroupWraps: cgWraps,
+	}))
+	meta, err := c1.CalendarKey.SealCalendarMeta(string(org), "Shared Compat Calendar", "")
+	must(err)
+	must(st.E2EE().UpdateSealedCalendarMetadata(ctx, org, calID, meta))
+
+	// Store 4 objects of ~4 KiB each (~16 KiB single-member copy) so 2 holders require ~32 KiB
+	// decoded output and ~52+ KiB merge working set.
+	pad := strings.Repeat("S", 4096)
+	for i := 0; i < 4; i++ {
+		uid := "ev-sh-" + strconv.Itoa(i)
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261216T090000Z\r\nDTEND:20261216T100000Z\r\nSUMMARY:Shared " + strconv.Itoa(i) + " " + pad +
+			"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		must(err)
+		plain, err := skeleton.EncodeBase(base, 0)
+		must(err)
+		part, err := c1.CalendarKey.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+		must(err)
+		sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+		must(err)
+		_, err = st.E2EE().PutSealedObject(ctx, org, &store.CalendarObject{
+			CalendarID: calID, Name: "obj-sh-" + strconv.Itoa(i), UID: uid, Component: "VEVENT", Data: sk, Sealed: sealed,
+		}, "", true, nil, store.OwnerLimits{})
+		must(err)
+	}
+
+	signer, err := hybridsig.Generate()
+	must(err)
+	orig := defaultOpenerLimits
+	t.Cleanup(func() { defaultOpenerLimits = orig })
+
+	// Set budgets that would fit ONE member's copy (~20 KiB decoded, ~42 KiB memory) but NOT TWO
+	// matched members opening the same shared calendar (~38 KiB decoded, ~65+ KiB memory).
+	defaultOpenerLimits.maxDecodedOutputBytes = 24000
+	defaultOpenerLimits.maxMemoryBytes = 44000
+	out := filepath.Join(t.TempDir(), "shared-compat")
+	_, compatErr := exportOrg(ctx, st, org, out, time.Now().UTC(), signer)
+	if compatErr == nil {
+		t.Fatal("expected compatibility refusal for 2-holder shared calendar exceeding archive decoded/memory limits")
+	}
+	errMsg := compatErr.Error()
+	if !strings.Contains(errMsg, "-max-decoded-bytes ") || !strings.Contains(errMsg, "-max-memory-bytes ") {
+		t.Fatalf("expected both -max-decoded-bytes and -max-memory-bytes in refusal, got: %s", errMsg)
+	}
+
+	// Parse the exact recommended flags out of the refusal message and prove they are sufficient
+	// for kycalendar-open-export to open the -allow-large archive for both matched members.
+	marker := "open with: kycalendar-open-export "
+	idx := strings.Index(errMsg, marker)
+	if idx < 0 {
+		t.Fatalf("missing flag hint in error: %s", errMsg)
+	}
+	recommended := strings.Fields(strings.TrimSuffix(errMsg[idx+len(marker):], " ..."))
+
+	if _, err := exportOrgWithOptions(ctx, st, org, out, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("exportOrgWithOptions(AllowLarge): %v", err)
+	}
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	must(os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644))
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if b, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build kycalendar-open-export: %v\n%s", err, b)
+	}
+
+	openedDir := filepath.Join(t.TempDir(), "opened")
+	args := append([]string{"-in", out, "-out", openedDir, "-export-key", pubFile, "-recovery-code", "-"}, recommended...)
+	cmd := exec.Command(bin, args...)
+	cmd.Stdin = strings.NewReader(alice.code + "\n")
+	if msg, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("kycalendar-open-export with exact recommended flags %v failed: %v\n%s", recommended, err, msg)
+	}
+	for _, uid := range []string{alice.user.ID, carol.user.ID} {
+		b, err := os.ReadFile(filepath.Join(openedDir, uid, calID+".ics"))
+		if err != nil || !strings.Contains(string(b), "SUMMARY:Shared 0 ") || !strings.Contains(string(b), "SUMMARY:Shared 3 ") {
+			t.Fatalf("member %s missing opened shared calendar %s: err=%v len=%d", uid, calID, err, len(b))
+		}
 	}
 }

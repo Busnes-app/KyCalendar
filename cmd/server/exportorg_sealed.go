@@ -55,33 +55,35 @@ type sealedCalendarSnapshot struct {
 }
 
 type exportLimits struct {
-	maxFileBytes          int64
-	maxTotalBytes         int64
-	maxArchiveFiles       int
-	maxMembers            int
-	maxCalendars          int
-	maxChunksPerCalendar  int
-	maxTotalChunks        int
-	maxObjectsPerCalendar int
-	maxTotalObjects       int
-	maxDecodedOutputBytes int64
-	maxMemoryBytes        int64
+	maxFileBytes                int64
+	maxTotalBytes               int64
+	maxArchiveFiles             int
+	maxMembers                  int
+	maxCalendars                int
+	maxChunksPerCalendar        int
+	maxTotalChunks              int
+	maxObjectsPerCalendar       int
+	maxTotalObjects             int
+	maxDecodedOutputBytes       int64
+	maxMemberDecodedOutputBytes int64
+	maxMemoryBytes              int64
 }
 
 // defaultOpenerLimits mirrors openexport.DefaultLimits so export-org refuses by default to publish
 // a sealed archive that default kycalendar-open-export cannot open. Overridden in tests.
 var defaultOpenerLimits = exportLimits{
-	maxFileBytes:          sealedexport.MaxFileBytes,
-	maxTotalBytes:         sealedexport.MaxTotalBytes,
-	maxArchiveFiles:       sealedexport.MaxArchiveFiles,
-	maxMembers:            sealedexport.MaxMembers,
-	maxCalendars:          sealedexport.MaxCalendars,
-	maxChunksPerCalendar:  sealedexport.MaxChunksPerCalendar,
-	maxTotalChunks:        sealedexport.MaxTotalChunks,
-	maxObjectsPerCalendar: sealedexport.MaxObjectsPerCalendar,
-	maxTotalObjects:       sealedexport.MaxTotalObjects,
-	maxDecodedOutputBytes: sealedexport.MaxDecodedOutputBytes,
-	maxMemoryBytes:        sealedexport.MaxMemoryBytes,
+	maxFileBytes:                sealedexport.MaxFileBytes,
+	maxTotalBytes:               sealedexport.MaxTotalBytes,
+	maxArchiveFiles:             sealedexport.MaxArchiveFiles,
+	maxMembers:                  sealedexport.MaxMembers,
+	maxCalendars:                sealedexport.MaxCalendars,
+	maxChunksPerCalendar:        sealedexport.MaxChunksPerCalendar,
+	maxTotalChunks:              sealedexport.MaxTotalChunks,
+	maxObjectsPerCalendar:       sealedexport.MaxObjectsPerCalendar,
+	maxTotalObjects:             sealedexport.MaxTotalObjects,
+	maxDecodedOutputBytes:       sealedexport.MaxDecodedOutputBytes,
+	maxMemberDecodedOutputBytes: sealedexport.MaxMemberDecodedOutputBytes,
+	maxMemoryBytes:              sealedexport.MaxMemoryBytes,
 }
 
 // afterSealedChainRead, when set by a test, runs after reading a calendar's chains and before
@@ -273,24 +275,26 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 }
 
 // writeSealedDirectory writes directory.json and a member file for every account in org that has
-// a key slot, and returns those accounts' sorted IDs plus the directory written.
-func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, users []*store.User, tmp string) ([]string, sealedexport.Directory, error) {
+// a key slot, and returns those accounts' sorted IDs, the directory written, and a per-calendar
+// map of member user IDs that hold a wrap opening that calendar.
+func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org store.OrgID, users []*store.User, tmp string) ([]string, sealedexport.Directory, map[string][]string, error) {
 	dir := sealedexport.Directory{OrgID: string(org), Accounts: map[string]sealedexport.AccountChains{}, Groups: map[string]sealedexport.GroupChains{}}
+	calHolders := map[string][]string{}
 	var err error
 	if dir.OrgRoot, err = chainRecords(ctx, snap, org, "org-root", string(org)); err != nil {
-		return nil, dir, err
+		return nil, dir, nil, err
 	}
 	groups, err := snap.ListOrgGroups(ctx, org)
 	if err != nil {
-		return nil, dir, err
+		return nil, dir, nil, err
 	}
 	for _, g := range groups {
 		var gc sealedexport.GroupChains
 		if gc.Roster, err = chainRecords(ctx, snap, org, "roster", g.ID); err != nil {
-			return nil, dir, err
+			return nil, dir, nil, err
 		}
 		if gc.Key, err = chainRecords(ctx, snap, org, "group", g.ID); err != nil {
-			return nil, dir, err
+			return nil, dir, nil, err
 		}
 		dir.Groups[g.ID] = gc
 	}
@@ -302,7 +306,7 @@ func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org 
 			to   *[][]byte
 		}{{"bundle", &ac.Bundle}, {"device", &ac.Device}, {"slot", &ac.Slot}} {
 			if *k.to, err = chainRecords(ctx, snap, org, k.kind, u.ID); err != nil {
-				return nil, dir, err
+				return nil, dir, nil, err
 			}
 		}
 		if len(ac.Bundle) == 0 && len(ac.Device) == 0 {
@@ -311,19 +315,36 @@ func writeSealedDirectory(ctx context.Context, snap store.E2EEExportReader, org 
 		dir.Accounts[u.ID] = ac
 		m, err := memberFile(ctx, snap, org, u)
 		if err != nil {
-			return nil, dir, err
+			return nil, dir, nil, err
 		}
 		if len(m.Slots) == 0 {
 			continue
 		}
 		file := sealedexport.MemberFile(u.ID)
 		if err := writeJSON(tmp, file, m); err != nil {
-			return nil, dir, err
+			return nil, dir, nil, err
 		}
 		members = append(members, u.ID)
+		groupHeld := make(map[string]bool, len(m.GroupWraps))
+		for _, gw := range m.GroupWraps {
+			groupHeld[gw.ScopeID] = true
+		}
+		seenCals := map[string]bool{}
+		for _, cw := range m.CalendarWraps {
+			if !seenCals[cw.ScopeID] {
+				seenCals[cw.ScopeID] = true
+				calHolders[cw.ScopeID] = append(calHolders[cw.ScopeID], u.ID)
+			}
+		}
+		for _, vgw := range m.ViaGroupWraps {
+			if groupHeld[vgw.Holder] && !seenCals[vgw.ScopeID] {
+				seenCals[vgw.ScopeID] = true
+				calHolders[vgw.ScopeID] = append(calHolders[vgw.ScopeID], u.ID)
+			}
+		}
 	}
 	sort.Strings(members)
-	return members, dir, writeJSON(tmp, sealedexport.DirectoryFile, dir)
+	return members, dir, calHolders, writeJSON(tmp, sealedexport.DirectoryFile, dir)
 }
 
 func decodeExportRecords(label string, raw [][]byte) ([]contentkey.Record, error) {
@@ -341,7 +362,7 @@ func decodeExportRecords(label string, raw [][]byte) ([]contentkey.Record, error
 // writeSealedCommitment hashes every file in tmp, verifies current chain heads across the exported
 // directory and sealed calendars, signs commitment.json with signer, checks default opener limits
 // (refusing unless allowLarge is set), and writes commitment.json to tmp.
-func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir sealedexport.Directory, members []string, manifestCalendars int, cals []sealedCalendarSnapshot, signer *hybridsig.PrivateKey, allowLarge bool) error {
+func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir sealedexport.Directory, members []string, manifestCalendars int, cals []sealedCalendarSnapshot, calHolders map[string][]string, signer *hybridsig.PrivateKey, allowLarge bool) error {
 	orgStr := string(org)
 	ckDir := contentkey.Directory{}
 	chains := sealedexport.CommittedOrgChains{
@@ -479,7 +500,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 	if int64(len(commitBytes)) > sealedexport.MaxFileBytes {
 		return fmt.Errorf("%s exceeds archive file size limit (%d > %d bytes)", sealedexport.CommitmentFile, len(commitBytes), sealedexport.MaxFileBytes)
 	}
-	if exceeded, flags := checkOpenerCompatibility(int64(len(commitBytes)), &commit, manifestCalendars, cals, defaultOpenerLimits); len(exceeded) > 0 {
+	if exceeded, flags := checkOpenerCompatibility(int64(len(commitBytes)), &commit, manifestCalendars, cals, calHolders, defaultOpenerLimits); len(exceeded) > 0 {
 		if !allowLarge {
 			return fmt.Errorf("sealed archive exceeds default kycalendar-open-export limits (%s); rerun export-org with -allow-large and open with: kycalendar-open-export %s ...", strings.Join(exceeded, "; "), strings.Join(flags, " "))
 		}
@@ -488,7 +509,7 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 	return writeExport(filepath.Join(tmp, filepath.FromSlash(sealedexport.CommitmentFile)), commitBytes)
 }
 
-func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment, manifestCalendars int, cals []sealedCalendarSnapshot, lim exportLimits) (exceeded, flags []string) {
+func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment, manifestCalendars int, cals []sealedCalendarSnapshot, calHolders map[string][]string, lim exportLimits) (exceeded, flags []string) {
 	totalFiles := len(commit.Files) + 1
 	if lim.maxArchiveFiles > 0 && totalFiles > lim.maxArchiveFiles {
 		exceeded = append(exceeded, fmt.Sprintf("files=%d>%d", totalFiles, lim.maxArchiveFiles))
@@ -521,7 +542,8 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	}
 	maxChunksCal, totalChunks := 0, 0
 	maxObjsCal, totalObjs := 0, 0
-	var decodedBytes, totalMetaBytes, maxMergeMemBytes int64
+	var decodedBytes, maxMemberDecodedBytes, totalMetaBytes, maxMergeMemBytes int64
+	memberDecoded := map[string]int64{}
 	for _, c := range cals {
 		if len(c.ObjectFiles) > maxChunksCal {
 			maxChunksCal = len(c.ObjectFiles)
@@ -531,20 +553,36 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 			maxObjsCal = c.ObjectCount
 		}
 		totalObjs += c.ObjectCount
-		decodedBytes += c.PlainBytes
-		totalMetaBytes += c.MetaBytes
+		holdersList := calHolders[c.ID]
+		holders := int64(max(1, len(holdersList)))
+		decodedBytes += c.PlainBytes * holders
+		totalMetaBytes += c.MetaBytes * holders
+		if len(holdersList) == 0 {
+			if c.PlainBytes > maxMemberDecodedBytes {
+				maxMemberDecodedBytes = c.PlainBytes
+			}
+		} else {
+			for _, uid := range holdersList {
+				memberDecoded[uid] += c.PlainBytes
+				if memberDecoded[uid] > maxMemberDecodedBytes {
+					maxMemberDecodedBytes = memberDecoded[uid]
+				}
+			}
+		}
 	}
 	for _, c := range cals {
-		// Conservative upper bound for OpenStream's simultaneous merge working set on calendar c:
-		// retained calendar metadata across the archive + decrypted bodies + merged ICS output +
-		// active object parser/VTIMEZONE headroom.
+		// Conservative upper bound for OpenStream's simultaneous merge working set on calendar c
+		// when every member holding a wrap for c matches the same recovery code: retained calendar
+		// metadata across all holders + one decrypted body slice per holder + active merged ICS
+		// output + active object parser/VTIMEZONE headroom.
+		holders := int64(max(1, len(calHolders[c.ID])))
 		calBodies := c.PlainBytes - c.MetaBytes
 		if calBodies < 0 {
 			calBodies = 0
 		}
 		estMem := totalMetaBytes + 256
 		if c.ObjectCount > 0 {
-			estMem = totalMetaBytes + calBodies*2 + c.MaxObjBytes*3 + 4096
+			estMem = totalMetaBytes + calBodies*(holders+1) + c.MaxObjBytes*3 + 4096
 		}
 		if estMem > maxMergeMemBytes {
 			maxMergeMemBytes = estMem
@@ -569,6 +607,10 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	if lim.maxDecodedOutputBytes > 0 && decodedBytes > lim.maxDecodedOutputBytes {
 		exceeded = append(exceeded, fmt.Sprintf("decoded_bytes=%d>%d", decodedBytes, lim.maxDecodedOutputBytes))
 		flags = append(flags, fmt.Sprintf("-max-decoded-bytes %d", decodedBytes))
+	}
+	if lim.maxMemberDecodedOutputBytes > 0 && maxMemberDecodedBytes > lim.maxMemberDecodedOutputBytes {
+		exceeded = append(exceeded, fmt.Sprintf("member_decoded_bytes=%d>%d", maxMemberDecodedBytes, lim.maxMemberDecodedOutputBytes))
+		flags = append(flags, fmt.Sprintf("-max-member-decoded-bytes %d", maxMemberDecodedBytes))
 	}
 	if lim.maxMemoryBytes > 0 && maxMergeMemBytes > lim.maxMemoryBytes {
 		exceeded = append(exceeded, fmt.Sprintf("memory_bytes=%d>%d", maxMergeMemBytes, lim.maxMemoryBytes))
