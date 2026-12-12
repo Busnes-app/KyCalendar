@@ -61,6 +61,8 @@ var (
 	// does not hold version, target lacks current grant/membership or is unenrolled, or wrap is
 	// unbound/invalid).
 	ErrShareRefused = errors.New("store: key share refused")
+	// ErrUnclosedMeetings refuses an org purge while any video meeting of the org is not closed.
+	ErrUnclosedMeetings = errors.New("org still has unclosed video meetings")
 )
 
 // PersonalGroupGrantsError carries the count of personal calendars in an org that currently hold
@@ -241,6 +243,10 @@ type UserStore interface {
 	UpdateSCIMUser(ctx context.Context, scope SCIMScope, u *User, expectedRole, expectedStatus string) error
 	// DeleteSCIMUser is DeleteUser for an account in scope; outside scope or missing: ErrNotFound.
 	DeleteSCIMUser(ctx context.Context, scope SCIMScope, id string) error
+	// RevokeSCIMUser deactivates an account in scope, revokes its grants, and marks its open
+	// video meetings closing in one row-first transaction; outside scope, installer-owned or
+	// missing: ErrNotFound.
+	RevokeSCIMUser(ctx context.Context, scope SCIMScope, id string) error
 	// RevokeSSOUser deletes a non-local account's sessions, MFA challenges, device pairings and
 	// app passwords in one transaction, after setting it inactive when deactivate is true (rows
 	// first). It never sets an account active. Local or missing: ErrNotFound.
@@ -437,6 +443,7 @@ type CalendarStore interface {
 	// OpenMeetings maps object names in calendarID to their open video meeting.
 	OpenMeetings(ctx context.Context, calendarID string) (map[string]*VideoMeeting, error)
 	// DueMeetings lists up to limit meetings owed a sync whose next attempt is due, oldest first.
+	// Open rows require a serving org; closing rows are returned regardless of org serving state.
 	DueMeetings(ctx context.Context, now time.Time, limit int) ([]*VideoMeeting, error)
 	// SyncedMeeting records a PUT KyMessages accepted for rev; a later write keeps it due.
 	SyncedMeeting(ctx context.Context, id string, rev int64, synced, memberURL string) error
@@ -444,8 +451,21 @@ type CalendarStore interface {
 	ClosedMeeting(ctx context.Context, id string) error
 	// RetryMeeting records a failed attempt to retry at next.
 	RetryMeeting(ctx context.Context, id string, next time.Time, lastError string) error
-	// FailedMeeting records a refusal for rev; the next write makes it due again.
+	// FailedMeeting records a PUT refusal for rev on an open meeting; the next write makes it due again.
 	FailedMeeting(ctx context.Context, id string, rev int64, lastError string) error
+	// CloseUserMeetings marks every open video meeting created by userID as closing.
+	CloseUserMeetings(ctx context.Context, userID string) error
+	// UnclosedMeetings lists every non-closed video meeting created by userID, oldest first.
+	UnclosedMeetings(ctx context.Context, userID string) ([]*VideoMeeting, error)
+	// CloseOrgMeetings marks every open video meeting of a deleted org as closing, leaving
+	// already-closing meetings' retry/backoff state intact. Refuses staff, DefaultOrg, or any
+	// non-deleted org with ErrNotPurgeable; returns ErrNotFound if missing.
+	CloseOrgMeetings(ctx context.Context, staff, org OrgID) error
+	// UnclosedOrgMeetings lists every non-closed video meeting owned by a user of org, oldest first.
+	UnclosedOrgMeetings(ctx context.Context, org OrgID) ([]*VideoMeeting, error)
+	// DeferOrgMeetings postpones currently-due or freshly-closing meetings of org to next during
+	// a peer outage without incrementing attempts or shortening longer backoffs.
+	DeferOrgMeetings(ctx context.Context, org OrgID, now, next time.Time, lastError string) error
 	ChangesSince(ctx context.Context, calendarID string, seq int64) ([]CalendarChange, error)
 	PruneChanges(ctx context.Context, before time.Time) error
 	SyncEpoch(ctx context.Context) (string, error)

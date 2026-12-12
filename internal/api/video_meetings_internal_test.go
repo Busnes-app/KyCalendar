@@ -295,7 +295,7 @@ func TestMeetingCloseFollowsPuts(t *testing.T) {
 	r.sync()
 	r.sync()
 	calls := r.km.seen()
-	if methods(calls) != "PUT PUT PUT DELETE" || calls[3].ID != calls[0].ID || calls[3].Body.Sub != "sub-org" {
+	if methods(calls) != "PUT PUT PUT DELETE" || calls[3].ID != calls[0].ID || calls[3].Body.Sub != "" || calls[3].Body.Issuer != "" {
 		t.Fatalf("calls %s %+v", methods(calls), calls)
 	}
 }
