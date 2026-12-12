@@ -1,11 +1,16 @@
 import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 
 // Switch a single disposable origin from the old worker to the real hosted asset
 // handler. Chromium must carry the old registration across the deployment.
 async function upgradeOrigin(baseURL) {
   const sw = await readFile(new URL('../public/sw.js', import.meta.url));
+  // Only built assets and these fixture endpoints can be requested upstream.
+  const assets = await readdir(new URL('../hosted/dist/', import.meta.url), { recursive: true });
+  const paths = ['/', '/sw.js', '/api/auth/me', '/api/settings', ...assets.map(name => '/' + name)];
+  const upstreamURLs = new Map(paths.map(path => [path, new URL(path, baseURL)]));
+
   const phase = { legacy: true, tamperWasm: false, stripIntegrity: false };
   const server = createServer(async (req, res) => {
     try {
@@ -18,8 +23,8 @@ async function upgradeOrigin(baseURL) {
         res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
         return res.end('<!doctype html><title>Legacy Calendar</title>');
       }
-      const target = new URL(req.url, baseURL);
-      if (target.origin !== new URL(baseURL).origin) return res.writeHead(400).end();
+      const target = upstreamURLs.get(path);
+      if (!target || req.method !== 'GET') return res.writeHead(404).end();
       const upstream = await fetch(target, { redirect: 'manual' });
       const headers = Object.fromEntries(upstream.headers);
       delete headers['content-length'];

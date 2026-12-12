@@ -39,7 +39,7 @@ This directory owns test setup, disposable server launch and UI assertions. The 
 - `legal.spec.mjs` checks both real build artifacts at 390px/1280px in light/dark: footer text, safe links, bottom placement, one-line fitting, contrast and 320px/200% text zoom. The default server exercises the embedded Ky build. `KY_BROWSER_BRAND=krotri` uses `hosted-server.mjs`: `e2e/hostedassets/build.sh` builds the loopback fixture serving the embedded hosted assets and production CSP on port 5391. The disposable Go API runs on 5392. This proves build/UI composition and real local authentication, not hosted tenant admission or a KyIdentity deployment.
 - Screenshots and failure traces live in ignored `test-results/` and CI artifacts, not production assets.
 
-- `keyring-integrity.spec.mjs` upgrades an activated legacy worker on one disposable origin, checks the new document before Wasm load, and exercises SRI, Wasm tamper rejection and a persistent controller in Chromium.
+- `keyring-integrity.spec.mjs` upgrades an activated legacy worker on one disposable origin that forwards only built asset paths and named test endpoints, checks the new document before Wasm load, and exercises SRI, Wasm tamper rejection and a persistent controller in Chromium.
 
 ## Work Guidance
 
