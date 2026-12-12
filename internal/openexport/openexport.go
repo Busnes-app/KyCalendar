@@ -1690,8 +1690,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		out                Calendar
 		bodies             []*store.CalendarObject
 		bodiesBytes        int64
-		metaBytes          int64
-		problemsBytes      int64
 		retainedProblems   int
 		suppressedProblems int
 		objProblems        []string
@@ -1721,7 +1719,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		if err := b.addMemory(probMem); err != nil {
 			return err
 		}
-		st.problemsBytes += probMem
 		st.retainedProblems++
 		*target = append(*target, msg)
 		return nil
@@ -1783,7 +1780,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				if err := b.addMemory(metaBytes); err != nil {
 					return err
 				}
-				st.metaBytes = metaBytes
 			}
 		} else if cal.Name != "" || cal.Description != "" {
 			st.out.Name, st.out.Description = cal.Name, cal.Description
@@ -1794,7 +1790,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			if err := b.addMemory(metaBytes); err != nil {
 				return err
 			}
-			st.metaBytes = metaBytes
 		}
 		openers = append(openers, st)
 	}
@@ -1946,28 +1941,16 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				b.releaseMemory(icsLen)
 				return rerr
 			}
-			st.problemsBytes += sumMem
 			st.out.Problems = append(st.out.Problems, summary)
 		}
 		st.out.ICS, st.out.Items = ics, items
 		if onCalendar != nil {
 			if err := onCalendar(active[st.idx].userID, st.out); err != nil {
 				b.releaseMemory(icsLen)
-				b.releaseMemory(st.problemsBytes)
-				st.problemsBytes = 0
-				b.releaseMemory(st.metaBytes)
-				st.metaBytes = 0
 				return err
 			}
 			st.out.ICS = nil
 			b.releaseMemory(icsLen)
-			st.out.Problems = nil
-			b.releaseMemory(st.problemsBytes)
-			st.problemsBytes = 0
-			st.out.Name = ""
-			st.out.Description = ""
-			b.releaseMemory(st.metaBytes)
-			st.metaBytes = 0
 		}
 		results[st.idx].Calendars = append(results[st.idx].Calendars, st.out)
 	}

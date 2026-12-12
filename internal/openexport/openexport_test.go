@@ -2395,9 +2395,10 @@ func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testin
 	}
 
 	// Also verify bounded diagnostics when MaxMemoryBytes is generous: 3,000 failing objects must
-	// be capped at maxCalendarProblems + 1 summary entry rather than retaining 3,000 strings.
+	// be capped at maxCalendarProblems + 1 summary entry rather than retaining 3,000 strings, and
+	// the returned Archive must preserve calendar metadata and bounded Problems while omitting ICS.
 	var streamedProblems []string
-	_, err = OpenStream(dir, res.RecoverySecret, Options{
+	arch, err := OpenStream(dir, res.RecoverySecret, Options{
 		ExportKey: signer.Public(),
 		Limits: Limits{
 			MaxDecodedOutputBytes: 16 << 20,
@@ -2412,6 +2413,16 @@ func TestOpenStreamBoundsRetainedIdentifiersAndDiagnosticsInSubprocess(t *testin
 	}
 	if len(streamedProblems) != maxCalendarProblems+1 || !strings.Contains(streamedProblems[len(streamedProblems)-1], "omitted") {
 		t.Fatalf("expected %d bounded problems + omitted summary, got %d (last=%q)", maxCalendarProblems, len(streamedProblems), streamedProblems[len(streamedProblems)-1])
+	}
+	if len(arch.Members) != 1 || len(arch.Members[0].Calendars) != 1 {
+		t.Fatalf("unexpected OpenStream archive shape: %+v", arch)
+	}
+	retCal := arch.Members[0].Calendars[0]
+	if retCal.ICS != nil {
+		t.Fatalf("OpenStream retained ICS bytes in returned archive: len=%d", len(retCal.ICS))
+	}
+	if len(retCal.Problems) != len(streamedProblems) {
+		t.Fatalf("OpenStream dropped Problems from returned archive: got %d, want %d", len(retCal.Problems), len(streamedProblems))
 	}
 
 	// Oversized individual object Name or UID (> maxObjectNameBytes / maxObjectUIDBytes) must fail
