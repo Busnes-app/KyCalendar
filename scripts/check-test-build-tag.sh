@@ -45,7 +45,8 @@ go test -count=1 -tags "$tag" -run '^TestE2EBuild' ./internal/config/
 # The hosted build runs only multi, only with its own issuers and commands, and serves the Krotri
 # web app; both tags together do not compile.
 go vet -tags kyhosted ./...
-go test -count=1 -tags kyhosted -run '^TestHostedBuild' ./internal/config/ ./cmd/server/ ./web/
+go test -count=1 -tags kyhosted -run '^TestHostedBuild' ./internal/config/ ./cmd/server/
+go test -count=1 -tags kyhosted ./web/
 if out=$(go build -tags "$tag",kyhosted ./internal/config/ 2>&1); then
   echo "::error::kye2e and kyhosted together compiled; they must not" >&2; exit 1
 fi
