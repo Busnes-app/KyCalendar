@@ -7,6 +7,7 @@ import { AppRail, loadSuiteApps, type SuiteApp } from './components/AppRail';
 import { driveOrigin } from './drivePicker';
 import { Dashboard } from './pages/Dashboard';
 import { Login, WebSSO } from './pages/Login';
+import { SigningAdmin } from './pages/SigningAdmin';
 import { ChangePassword } from './pages/ChangePassword';
 import { Backup } from './pages/Backup';
 import { SCIMAdmin } from './pages/SCIMAdmin';
@@ -121,7 +122,7 @@ export const App: React.FC = () => {
   }, [railUser]);
 
   // The capture box is one key away on every everyday screen: n, outside fields and dialogs.
-  const everyday = !!user && user.role !== 'admin' && !user.must_change_password;
+  const everyday = !!user && user.role !== 'admin' && user.role !== 'signing_admin' && !user.must_change_password;
   useEffect(() => {
     if (!everyday) return;
     const onKey = (e: KeyboardEvent) => {
@@ -206,6 +207,10 @@ export const App: React.FC = () => {
   };
   if (user.must_change_password) {
     return <ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />;
+  }
+
+  if (__KY_HOSTED_WEB__ && user.role === 'signing_admin') {
+    return <SigningAdmin issuer={settings?.keyring_issuer} signOut={handleLogout} />;
   }
 
   const isAdmin = user.role === 'admin';
