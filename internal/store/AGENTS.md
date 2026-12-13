@@ -122,6 +122,8 @@ Owns data models, store interfaces (`UserStore`, `SessionStore`, `DeviceStore`, 
 
 - KyPost out-of-office (migration 29, `kypost_out_of_office`): one row per user, KyPost's whole state. `SetOutOfOffice` upserts only when the stored `revision` is not newer (the same revision again is stored again, so a retry applies); `OutOfOffice` reads it (`ErrNotFound` when KyPost never sent one). Times are unix seconds.
 
+- Migration 56 ties a one-use Calendar handoff and its first-setup allowance to the live session with cascading foreign keys. Claim consumes the handoff in the same transaction that records the 60-second nonce for an empty account with verified delivery. Persist only the capability nonce. Expiry is enforced on use and cleaned by the session sweeper.
+
 ## Verification
 - `go test -v ./internal/store/...`
 

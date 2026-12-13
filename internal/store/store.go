@@ -286,6 +286,7 @@ type UserStore interface {
 
 // SessionStore defines repository operations for active login sessions.
 type SessionStore interface {
+	ClaimCalendarHandoff(ctx context.Context, org OrgID, userID, sessionID string, now time.Time) (*CalendarHandoff, string, error)
 	// CreateSession inserts s only while the user still has the expected credentials and is
 	// active; ErrNotFound otherwise.
 	CreateSession(ctx context.Context, s *Session, expected Credentials) error

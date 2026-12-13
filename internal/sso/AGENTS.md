@@ -33,6 +33,8 @@ Owns the application adapters around OAuth/OIDC login, KySignOn HMAC-SHA256 sign
 
 - The web keyring uses the issuer of a KyIdentity provider with client ID `kycalendar`. Other providers have no Calendar keyring issuer.
 
+- Only a verified KyIdentity token for the configured kycalendar relying party supplies the keyring delivery claim and tenant signing role. The signed handoff organization must match the token organization.
+
 ## Verification
 - `go test -v ./internal/sso/...` (`TestVerifyLogoutToken` holds one rejection case per logout-token rule; `TestGuardedClientNegotiatesHybridPQTLS` proves `NewGuardedClient` negotiates `X25519MLKEM768` via `pqtls.RequireHybrid`)
 - Repeat with `GODEBUG=fips140=on`; real signed-token casing/key-size regressions

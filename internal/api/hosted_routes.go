@@ -18,6 +18,7 @@ var hostedRouteAllowlist = map[string]bool{
 	"GET /metrics":                                           true,
 	"/api/auth/pow-challenge":                                true,
 	"/api/auth/logout":                                       true,
+	"POST /api/auth/sso/keyring-binding":                     true,
 	"GET /api/auth/session":                                  true,
 	"/api/auth/me":                                           true,
 	"/api/sso/kysignon/login":                                true,
@@ -131,6 +132,7 @@ func (s *Server) hostedRoutes() {
 
 	s.handleHosted("/api/auth/pow-challenge", http.HandlerFunc(s.handlePoWChallenge))
 	s.handleHosted("/api/auth/logout", http.HandlerFunc(s.handleLogout))
+	s.handleHosted("POST /api/auth/sso/keyring-binding", http.HandlerFunc(s.handleClaimCalendarHandoff))
 	s.handleHosted("GET /api/auth/session", http.HandlerFunc(s.handleWebProofSession))
 	s.handleHosted("/api/auth/me", http.HandlerFunc(s.handleMe))
 

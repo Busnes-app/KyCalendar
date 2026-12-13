@@ -12,6 +12,13 @@ var (
 	ErrInvalidLogoutToken = errors.New("invalid logout token")
 )
 
+// HandoffClaim is read only from the verified KyIdentity ID token.
+type HandoffClaim struct {
+	OrgID      string `json:"org_id"`
+	Delivered  bool   `json:"delivered"`
+	KeyVersion int    `json:"key_version"`
+}
+
 // IdentityClaims holds the unified identity extracted from any SSO provider.
 type IdentityClaims struct {
 	Issuer            string `json:"-"`
@@ -34,7 +41,9 @@ type IdentityClaims struct {
 	OrgID string `json:"-"`
 	// ExportOnly is KyIdentity's export_only: the org is deletion_scheduled and this sign-in may
 	// only export (tenancy spec, Export).
-	ExportOnly bool `json:"-"`
+	ExportOnly            bool          `json:"-"`
+	CalendarKeyringClient bool          `json:"-"`
+	Handoff               *HandoffClaim `json:"-"`
 }
 
 // SSOState represents ephemeral state held during OAuth/OIDC authorization flow.

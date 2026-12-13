@@ -186,3 +186,46 @@ func TestWebKeyringCannotPutPreviousKey(t *testing.T) {
 		t.Fatal("history changed")
 	}
 }
+
+func TestHostedTenantSigningAuthority(t *testing.T) {
+	srv, st, cfg := newHostedTestServer(t)
+	for _, role := range []string{"user", store.SigningAdminRole} {
+		u := &store.User{ID: role, Username: role, Email: role + "@example.test", Role: role, Status: "active", OrgID: "org-a"}
+		if err := st.Users().CreateUser(t.Context(), u); err != nil {
+			t.Fatal(err)
+		}
+		s := makeE2EESession(t, st, cfg, u)
+		const device = "keyring-browser"
+		signer := seedProofDevice(t, st, s, device, contentkey.ClientWebKeyring)
+		if err := st.E2EE().CreateAccountKeySlot(t.Context(), s.org, store.E2EEKeySlot{UserID: u.ID, SlotID: "keyring", Kind: "keyring", Wrapped: []byte("sealed")}); err != nil {
+			t.Fatal(err)
+		}
+		_, bundle, err := st.E2EE().ChainHead(t.Context(), s.org, "bundle", u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var live struct {
+			Binding string `json:"proof_binding"`
+		}
+		sessionReply := e2eeReq(t, srv, s, "GET", "/api/auth/session", nil, nil)
+		if sessionReply.Code != 200 || json.Unmarshal(sessionReply.Body.Bytes(), &live) != nil || live.Binding == "" {
+			t.Fatal("missing session binding")
+		}
+		proofSession := s
+		proofSession.tokenHash = live.Binding
+		for _, org := range []string{"org-b", "org-a"} {
+			ref := contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: device}
+			_, record := e2eeSignRec(t, contentkey.TypeOrgRoot, org, ref, signer, []byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(u.ID), bundle, e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
+			const path = "/api/e2ee/v1/org/root"
+			hdr := makeDeviceProofHeader(t, proofSession, device, signer, "POST", path)
+			got := e2eeReq(t, srv, s, "POST", path, map[string]any{"record": record}, map[string]string{api.HeaderDeviceProof: hdr})
+			want := 403
+			if role == store.SigningAdminRole && org == "org-a" {
+				want = 201
+			}
+			if got.Code != want {
+				t.Fatalf("%s signing for %s: %d %s", role, org, got.Code, got.Body.String())
+			}
+		}
+	}
+}

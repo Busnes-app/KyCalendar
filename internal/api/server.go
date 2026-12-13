@@ -599,7 +599,7 @@ func (s *Server) requireEveryday(h http.HandlerFunc) http.HandlerFunc {
 		if user == nil {
 			return
 		}
-		if user.Role == "admin" {
+		if user.AdministrativeAccount() {
 			s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 			return
 		}
@@ -704,6 +704,8 @@ func (s *Server) requireSSO(next http.HandlerFunc) http.HandlerFunc {
 // credential to forge with; the signed directory webhook is server-to-server.
 func (s *Server) csrfValid(r *http.Request) bool {
 	switch {
+	case s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost && hasSessionCookie(r):
+		return s.sessions.ValidateCSRF(r)
 	case credentialRoute(r.URL.Path) || (s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost):
 		return !browserRequest(r) || s.sessions.ValidatePreSessionCSRF(r)
 	case publicBookingRoute(r.URL.Path):

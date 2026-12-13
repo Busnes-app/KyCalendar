@@ -124,6 +124,23 @@ func isXMLContentType(ct string) bool {
 	return ct == "application/xml" || ct == "text/xml" || strings.HasSuffix(ct, "+xml")
 }
 
+// signingAdminRoute admits the public chains needed to verify approvals and the
+// account's own enrollment/unlock state. New content routes are closed by default.
+func signingAdminRoute(r *http.Request) bool {
+	switch r.Pattern {
+	case "GET /api/e2ee/v1/accounts/me/slots", "POST /api/e2ee/v1/accounts/me/enroll",
+		"GET /api/e2ee/v1/org/root", "POST /api/e2ee/v1/org/root", "GET /api/e2ee/v1/org/admin-chains":
+		return true
+	case "GET /api/e2ee/v1/accounts/{userId}/chains/{kind}":
+		return r.PathValue("kind") == "bundle" || r.PathValue("kind") == "device" || r.PathValue("kind") == "slot" || r.PathValue("kind") == "pins"
+	case "GET /api/e2ee/v1/calendars/{id}/chains/{kind}", "POST /api/e2ee/v1/calendars/{id}/chains/{kind}":
+		return r.PathValue("kind") == "grant"
+	case "GET /api/e2ee/v1/groups/{id}/chains/{kind}", "POST /api/e2ee/v1/groups/{id}/chains/{kind}":
+		return r.PathValue("kind") == "roster"
+	}
+	return false
+}
+
 // requireE2EE authenticates the session, checks active org + served KY_CELLS, rejects XML bodies
 // (EE13), and validates X-Ky-Device-Proof when present (refusing revoked devices immediately,
 // EE9(1)). If requireDevice is true, requests without a valid verified-device proof are refused
@@ -139,6 +156,10 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			return
 		}
 		org := store.OrgOf(user)
+		if s.hosted() && (string(org) == s.config.Tenancy.StaffOrg || (user.Role == store.SigningAdminRole && !signingAdminRoute(r))) {
+			s.writeError(w, http.StatusForbidden, "This account cannot use this Calendar route")
+			return
+		}
 		ok, err := s.store.OrgServes(r.Context(), org)
 		if err != nil {
 			s.writeUnavailable(w, err)
@@ -165,6 +186,10 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 		device, status, code, msg := s.verifyDeviceProof(r.Context(), org, user.ID, sess.TokenHash, r.Method, r.URL.Path, hdr)
 		if status != 0 {
 			s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
+			return
+		}
+		if user.Role == store.SigningAdminRole && device.kind != contentkey.ClientWebKeyring {
+			s.forbidWebSigner(w)
 			return
 		}
 		if device.kind == contentkey.ClientWebKeyring && (protectIdentity ||
@@ -513,11 +538,17 @@ func (s *Server) isEnrolledAccount(ctx context.Context, org store.OrgID, userID 
 	return dSeq > 0, nil
 }
 
-// isOrgAdmin reports whether caller is an admin of org for E2EE cutoff reads (EE13, EE22):
-// either listed as an active admin in org's verified org-root chain, or (when no org-root exists
-// yet) holding user.Role == "admin". Never grants access to another org or to personal calendars.
+func (s *Server) canSignOrgGenesis(caller *store.User) bool {
+	if s.hosted() {
+		return caller.Role == store.SigningAdminRole && string(store.OrgOf(caller)) != s.config.Tenancy.StaffOrg
+	}
+	return caller.Role == "admin"
+}
+
+// isOrgAdmin checks the tenant authority first on hosted Calendar. After genesis
+// the verified org-root chain must also list the signer as active.
 func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.User) (bool, error) {
-	if store.OrgOf(caller) != org {
+	if store.OrgOf(caller) != org || (s.hosted() && !s.canSignOrgGenesis(caller)) {
 		return false, nil
 	}
 	rSeq, rHash, err := s.store.E2EE().ChainHead(ctx, org, "org-root", string(org))
@@ -528,9 +559,8 @@ func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.
 		return false, err
 	}
 	if rSeq == 0 {
-		// Before an org-root exists, only administrators (Role == "admin") hold admin status in
-		// both single-tenant and multi-tenant modes (EE22).
-		return caller.Role == "admin", nil
+		// Genesis requires the role assigned for this deployment.
+		return s.canSignOrgGenesis(caller), nil
 	}
 	if rh, ok := makeChainHead(rSeq, rHash); ok {
 		if hit := s.e2eeChains.getOrgRoot(org, rh); hit != nil {
@@ -564,7 +594,7 @@ func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.
 		return false, err
 	}
 	if len(recs) == 0 {
-		return caller.Role == "admin", nil
+		return s.canSignOrgGenesis(caller), nil
 	}
 	// Build minimal Directory for every signer account referenced in org-root records.
 	dir := contentkey.Directory{}

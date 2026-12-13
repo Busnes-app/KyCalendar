@@ -822,6 +822,11 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
 			return err
 		}
+		if sess.Handoff != nil {
+			if err := s.insertCalendarHandoff(ctx, tx, sess.TokenHash, sess.Handoff); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE users SET last_login_at = ? WHERE id = ?`), time.Now().UTC(), sess.UserID)
 		return err
 	})
@@ -1606,6 +1611,11 @@ func (s *sessionStore) DeleteUserSessions(ctx context.Context, userID string) er
 
 func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 	now := time.Now().UTC()
+	for _, table := range []string{"calendar_handoff", "calendar_initial_key_setup"} {
+		if _, err := s.store.db.ExecContext(ctx, s.store.rebind("DELETE FROM "+table+" WHERE expires_ms <= ?"), now.UnixMilli()); err != nil {
+			return err
+		}
+	}
 	q := s.store.rebind("DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)")
 	_, err := s.store.db.ExecContext(ctx, q, now, now)
 	return err

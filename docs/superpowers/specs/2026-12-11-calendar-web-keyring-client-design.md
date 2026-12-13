@@ -352,6 +352,8 @@ authentication with only the binding, and the existing native-device proof forma
 
 ### 1.3a Admins: signing-only keyring enrollment
 
+**D7 amendment for hosted Calendar (13 Dec 2026).** Staff retain instance administration and cannot sign. On the kycalendar relying party, a non-staff identity carrying the verified exact `kycalendar.admin` app role receives a separate `signing_admin` role scoped to its own tenant. It may sign org genesis, grants and roster approvals. Everyday calendars, tasks, shares, feeds and booking content and instance-management routes refuse that identity. Customer members without the claim retain the ordinary user role.
+
 An admin holds no calendars (EE22), but the web client must sign the org genesis, grants and roster
 approvals for them (§2.1 item 8, Q8 = yes), and a signature needs a device in the admin's chain. So admins
 **enroll like any account but with no calendar content** (EE22 already says an admin "enrolls like any

@@ -41,7 +41,7 @@ func CanEditEvents(c *store.Calendar, r Role) bool {
 // calendar, because they never read events. Personal calendars are owner-only. A group calendar
 // takes the highest role among the grants naming it.
 func Resolve(u *store.User, c *store.Calendar, grants []store.CalendarGrant) Role {
-	if u.Role == "admin" {
+	if u.AdministrativeAccount() {
 		return None
 	}
 	switch c.OwnerKind {
@@ -66,7 +66,7 @@ func Resolve(u *store.User, c *store.Calendar, grants []store.CalendarGrant) Rol
 // and (under confirm policy) shared personal calendars. Administrators and unknown owner kinds
 // always resolve to None.
 func ResolveE2EE(u *store.User, c *store.Calendar, grants []store.CalendarGrant, accountGrants []store.CalendarAccountGrant) Role {
-	if u.Role == "admin" {
+	if u.AdministrativeAccount() {
 		return None
 	}
 	if c.OwnerKind != "user" && c.OwnerKind != "group" {

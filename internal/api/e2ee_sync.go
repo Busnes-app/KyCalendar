@@ -128,7 +128,7 @@ type e2eeCalendarView struct {
 
 func (s *Server) handleE2EEListCalendars(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -241,7 +241,7 @@ type e2eeCreateCalendarRequest struct {
 
 func (s *Server) handleE2EECreateCalendar(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -315,7 +315,7 @@ type e2eeUpdateMetadataRequest struct {
 
 func (s *Server) handleE2EEUpdateCalendarMetadata(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -357,7 +357,7 @@ type e2eeChangeItem struct {
 
 func (s *Server) handleE2EECalendarChanges(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -454,7 +454,7 @@ func (s *Server) workerKeyViews(ctx context.Context, calendarID string, sealed [
 
 func (s *Server) handleE2EEGetObject(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -508,7 +508,7 @@ type e2eePutObjectRequest struct {
 
 func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -608,7 +608,7 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -665,7 +665,7 @@ type e2eeInboxView struct {
 
 func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -696,7 +696,7 @@ func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleE2EEDeleteInbox(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -769,7 +769,7 @@ func (s *Server) checkOutboxRecord(ctx context.Context, org store.OrgID, caller 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return "", nil, err // a failed lookup is retried, never read as "no such account"
 	}
-	if err != nil || recipient.Role == "admin" || store.OrgOf(recipient) != org {
+	if err != nil || recipient.AdministrativeAccount() || store.OrgOf(recipient) != org {
 		return "", nil, outboxRefused("unknown_recipient", "The recipient is not an account in this organization")
 	}
 	cal, err := ical.NewDecoder(bytes.NewReader(skel)).Decode()
@@ -839,7 +839,7 @@ func (s *Server) checkOutboxRecord(ctx context.Context, org store.OrgID, caller 
 // delivery or at its expiry, at most 24 hours.
 func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
-	if user.Role == "admin" {
+	if user.AdministrativeAccount() {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}

@@ -237,16 +237,17 @@ func authTime(sec float64) time.Time {
 
 func claimsFromIDToken(idToken *oidc.IDToken) (*IdentityClaims, error) {
 	var raw struct {
-		Sub               string  `json:"sub"`
-		SID               string  `json:"sid"`
-		Email             string  `json:"email"`
-		EmailVerified     any     `json:"email_verified"` // a boolean; some IdPs send "true"
-		Name              string  `json:"name"`
-		PreferredUsername string  `json:"preferred_username"`
-		Roles             any     `json:"roles"`
-		AuthTime          float64 `json:"auth_time"`
-		OrgID             string  `json:"org_id"`
-		ExportOnly        bool    `json:"export_only"`
+		Sub               string        `json:"sub"`
+		SID               string        `json:"sid"`
+		Email             string        `json:"email"`
+		EmailVerified     any           `json:"email_verified"` // a boolean; some IdPs send "true"
+		Name              string        `json:"name"`
+		PreferredUsername string        `json:"preferred_username"`
+		Roles             any           `json:"roles"`
+		AuthTime          float64       `json:"auth_time"`
+		OrgID             string        `json:"org_id"`
+		ExportOnly        bool          `json:"export_only"`
+		Handoff           *HandoffClaim `json:"keyring_handoff"`
 	}
 	if err := idToken.Claims(&raw); err != nil || raw.Sub == "" {
 		return nil, ErrInvalidIDToken
@@ -259,5 +260,5 @@ func claimsFromIDToken(idToken *oidc.IDToken) (*IdentityClaims, error) {
 		username = raw.Sub
 	}
 	// The global `role` claim is deliberately not read: it is never a KyCalendar admin.
-	return &IdentityClaims{Issuer: idToken.Issuer, Subject: raw.Sub, Email: raw.Email, EmailVerified: raw.EmailVerified == true || raw.EmailVerified == "true", Name: raw.Name, PreferredUsername: username, Roles: access.RoleValues(raw.Roles), SessionID: raw.SID, IssuedAt: idToken.IssuedAt, AuthTime: authTime(raw.AuthTime), OrgID: raw.OrgID, ExportOnly: raw.ExportOnly}, nil
+	return &IdentityClaims{Issuer: idToken.Issuer, Subject: raw.Sub, Email: raw.Email, EmailVerified: raw.EmailVerified == true || raw.EmailVerified == "true", Name: raw.Name, PreferredUsername: username, Roles: access.RoleValues(raw.Roles), SessionID: raw.SID, IssuedAt: idToken.IssuedAt, AuthTime: authTime(raw.AuthTime), OrgID: raw.OrgID, ExportOnly: raw.ExportOnly, Handoff: raw.Handoff}, nil
 }

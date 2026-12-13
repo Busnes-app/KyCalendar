@@ -98,6 +98,11 @@ func (sm *SessionManager) IssueSession(ctx context.Context, w http.ResponseWrite
 // A non-empty binding must still be the stored sign-in binding and the account's when the
 // session is written (store.ErrBindingChanged otherwise).
 func (sm *SessionManager) IssueSSOSession(ctx context.Context, w http.ResponseWriter, r *http.Request, user *store.User, binding, sid string, issuedAt time.Time, unproven, exportOnly bool) (*store.Session, string, error) {
+	return sm.IssueSSOSessionWithHandoff(ctx, w, r, user, binding, sid, issuedAt, unproven, exportOnly, nil)
+}
+
+// IssueSSOSessionWithHandoff commits the callback binding before exposing the session cookie.
+func (sm *SessionManager) IssueSSOSessionWithHandoff(ctx context.Context, w http.ResponseWriter, r *http.Request, user *store.User, binding, sid string, issuedAt time.Time, unproven, exportOnly bool, handoff *store.CalendarHandoff) (*store.Session, string, error) {
 	now := sm.now().UTC()
 	authenticatedAt := issuedAt.UTC()
 	rawToken := crypto.RandomHex(32)
@@ -120,6 +125,7 @@ func (sm *SessionManager) IssueSSOSession(ctx context.Context, w http.ResponseWr
 
 	sess := &store.Session{
 		TokenHash: tokenHash,
+		Handoff:   handoff,
 		UserID:    user.ID,
 		// Decision #2: never persist raw IP addresses or User-Agents on active sessions.
 		UserAgent:     "",

@@ -84,8 +84,10 @@ func (p *Provider) VerifyLogout(ctx context.Context, raw string) (*LogoutClaims,
 // and the email is who they invite and answer as.
 func (p *Provider) stamp(c *IdentityClaims) *IdentityClaims {
 	c.Provider = p.accountProvider()
+	c.CalendarKeyringClient = p.CalendarKeyringIssuer() != ""
 	if p.Kind != KindKyIdentity {
 		c.Roles = nil
+		c.Handoff = nil
 		if !c.EmailVerified {
 			c.Email = ""
 		}

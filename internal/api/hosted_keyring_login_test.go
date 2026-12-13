@@ -62,3 +62,114 @@ func TestHostedKeyringLoginStart(t *testing.T) {
 		t.Errorf("repeated automatic start: %d", repeated.Code)
 	}
 }
+
+func TestHostedCalendarHandoffPrincipals(t *testing.T) {
+	base, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
+	cfg := *base.config
+	cfg.Tenancy.Multi = true
+	cfg.Tenancy.StaffOrg = "org-staff"
+	s := NewServer(&cfg, base.store)
+	t.Cleanup(s.Close)
+	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kycalendar", "", idp.Client()))
+	for _, tc := range []struct {
+		name, org, appRole, localRole string
+		delivered, expected           bool
+	}{
+		{"member", "org-a", "", "user", true, true}, {"member-skip", "org-a", "", "user", false, true},
+		{"tenant-admin", "org-a", "kycalendar.admin", "signing_admin", true, true},
+		{"wrong-grant", "org-a", "other.admin", "user", true, true}, {"staff", "org-staff", "kycalendar.admin", "admin", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key, err := xwing.Generate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pk := base64.RawURLEncoding.EncodeToString(key.Public().Bytes())
+			startBody, _ := json.Marshal(map[string]any{"return_to": "/calendar", "keyring_pk": pk, "auto": false})
+			start := httptest.NewRequest("POST", "/api/sso/kysignon/login", strings.NewReader(string(startBody)))
+			start.Header.Set("Content-Type", "application/json")
+			login := httptest.NewRecorder()
+			s.ServeHTTP(login, start)
+			var response struct {
+				URL string `json:"authorizeUrl"`
+			}
+			if login.Code != 200 || json.Unmarshal(login.Body.Bytes(), &response) != nil {
+				t.Fatalf("start: %d", login.Code)
+			}
+			target, err := url.Parse(response.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			idp.nonce = target.Query().Get("nonce")
+			idp.sub = tc.name
+			idp.roles = nil
+			if tc.appRole != "" {
+				idp.roles = []string{tc.appRole}
+			}
+			idp.extra = map[string]any{"aud": "kycalendar", "org_id": tc.org, "keyring_handoff": map[string]any{"org_id": tc.org, "delivered": tc.delivered, "key_version": 1}}
+			cb := httptest.NewRequest("GET", "/api/sso/kysignon/callback?code=spent&state="+target.Query().Get("state"), nil)
+			for _, c := range login.Result().Cookies() {
+				cb.AddCookie(c)
+			}
+			landing := httptest.NewRecorder()
+			s.ServeHTTP(landing, cb)
+			if landing.Code != 302 || landing.Header().Get("Location") != "/calendar" || ssoSession(landing) == nil {
+				t.Fatalf("callback: %d %s", landing.Code, landing.Header().Get("Location"))
+			}
+			u, err := base.store.Users().GetUserBySSO(t.Context(), "kysignon", tc.name)
+			if err != nil || u.Role != tc.localRole {
+				t.Fatalf("role: %v %v", u, err)
+			}
+			request := func(method, path, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				for _, c := range landing.Result().Cookies() {
+					r.AddCookie(c)
+					if c.Name == "ky_csrf" {
+						r.Header.Set("X-CSRF-Token", c.Value)
+					}
+				}
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, r)
+				return w
+			}
+			if tc.localRole == "signing_admin" {
+				for _, path := range []string{"/api/calendars", "/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/pending-shares", "/api/booking-types", "/api/admin/users"} {
+					if w := request("GET", path, ""); w.Code != 403 {
+						t.Errorf("%s: %d", path, w.Code)
+					}
+				}
+			}
+			if tc.localRole == "admin" {
+				if w := request("POST", "/api/e2ee/v1/org/root", "{}"); w.Code != 403 {
+					t.Errorf("staff signing: %d", w.Code)
+				}
+			}
+			const path = "/api/auth/sso/keyring-binding"
+			w := request("POST", path, `{"delivered":true}`)
+			var b struct {
+				Expected  bool   `json:"handoff_expected"`
+				Delivered bool   `json:"delivered"`
+				Cap       string `json:"enrollment_cap_sealed"`
+				PK        string `json:"keyring_pk"`
+			}
+			if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &b) != nil || b.Expected != tc.expected || b.Delivered != tc.delivered || b.PK != pk || (b.Cap != "") != tc.delivered {
+				t.Fatalf("unexpected handoff, status %d, expected=%v delivered=%v sealed=%v", w.Code, b.Expected, b.Delivered, b.Cap != "")
+			}
+			if b.Cap != "" {
+				packet, err := base64.RawURLEncoding.DecodeString(b.Cap)
+				if err != nil {
+					t.Fatal(err)
+				}
+				aad, _ := json.Marshal([]string{calendarCapLabel, tc.org, tc.name, "spent", pk})
+				secret, err := xwing.Open(key, append([]byte(calendarCapLabel+"\x00"), aad...), aad, packet)
+				if err != nil || len(secret) != 32 {
+					t.Fatal("recipient could not open its enrollment capability")
+				}
+				clear(secret)
+			}
+			if again := request("POST", path, ""); again.Code != 404 {
+				t.Fatalf("second claim: %d", again.Code)
+			}
+		})
+	}
+}

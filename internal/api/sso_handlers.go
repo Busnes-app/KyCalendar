@@ -94,6 +94,12 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 	}
 	// D7: in multi-tenant mode only the staff org's accounts may be administrators.
 	admin := access.IsAdmin(claims.Roles) && (!ten.Multi || org == ten.Staff)
+	role := "user"
+	if claims.Provider == "kysignon" && admin {
+		role = "admin"
+	} else if ten.Multi && ten.Staff != "" && claims.CalendarKeyringClient && access.IsAdmin(claims.Roles) && org != ten.Staff {
+		role = store.SigningAdminRole
+	}
 	managed, allowed, ownershipErr := s.store.InstallerIdentity(ctx, claims.Issuer, claims.Subject)
 	if ownershipErr != nil {
 		return nil, ownershipErr
@@ -112,17 +118,13 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		if err := sameOrg(user); err != nil {
 			return nil, err
 		}
-		if (user.Role == "admin") != admin {
+		if (user.Role == "admin") != admin || (role == store.SigningAdminRole) != (user.Role == store.SigningAdminRole) {
 			if err = s.store.Users().RevokeSSOUser(ctx, user.ID, true); err != nil {
 				return nil, err
 			}
 			return nil, errNotProvisioned
 		}
 		return user, nil
-	}
-	role := "user"
-	if claims.Provider == "kysignon" && admin {
-		role = "admin"
 	}
 	user, err := s.store.Users().GetUserBySSO(ctx, claims.Provider, claims.Subject)
 	if errors.Is(err, store.ErrNotFound) && claims.Provider == "kysignon" {
@@ -194,7 +196,7 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		return nil, errAccountInactive
 	} else if err != nil {
 		// A demotion fails closed: the role stays, but the administrator's grants do not.
-		if user.Role == "admin" {
+		if user.AdministrativeAccount() {
 			if rerr := s.store.Users().RevokeSSOUser(ctx, user.ID, false); rerr != nil {
 				log.Printf("sso: revoking %s after a failed demotion: %v", user.ID, rerr)
 			}
@@ -380,9 +382,10 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	p := s.signin.Load()
+	var keyringPK string
 	value, encodedReturn, web := strings.Cut(value, "~")
 	if web {
-		encodedReturn, _, _ = strings.Cut(encodedReturn, "~") // a keyed start also binds its public key in this signed cookie
+		encodedReturn, keyringPK, _ = strings.Cut(encodedReturn, "~")
 		decoded, err := base64.RawURLEncoding.DecodeString(encodedReturn)
 		if err == nil {
 			returnTo = webSSOLanding(string(decoded))
@@ -501,7 +504,21 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	if s.shared != nil {
 		binding = p.Binding
 	}
-	_, _, err = s.sessions.IssueSSOSession(r.Context(), w, r, user, binding, ssoSID(p, claims.SessionID), verified, claims.AuthTime.IsZero(), claims.ExportOnly)
+	var handoff *store.CalendarHandoff
+	if keyringPK != "" {
+		if !s.hosted() || p.CalendarKeyringIssuer() != claims.Issuer || claims.Issuer == "" ||
+			(claims.Handoff != nil && claims.Handoff.OrgID != claims.OrgID) {
+			fail(http.StatusUnauthorized, "Invalid Calendar sign-in")
+			return
+		}
+		expected := claims.OrgID != s.config.Tenancy.StaffOrg && !claims.ExportOnly &&
+			(user.Role == "user" || (user.Role == store.SigningAdminRole && access.IsAdmin(claims.Roles)))
+		handoff = &store.CalendarHandoff{Binding: keyringhandoff.Binding{
+			HandoffExpected: expected, Issuer: claims.Issuer, OrgID: claims.OrgID, UserID: claims.Subject, ClientID: "kycalendar",
+			RedirectURI: redirectURI, Code: code, Nonce: nonce, KeyringPK: keyringPK,
+		}, Delivered: expected && claims.Handoff != nil && claims.Handoff.Delivered && claims.Handoff.KeyVersion == 1}
+	}
+	_, _, err = s.sessions.IssueSSOSessionWithHandoff(r.Context(), w, r, user, binding, ssoSID(p, claims.SessionID), verified, claims.AuthTime.IsZero(), claims.ExportOnly, handoff)
 	if errors.Is(err, store.ErrBindingChanged) {
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
 		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
