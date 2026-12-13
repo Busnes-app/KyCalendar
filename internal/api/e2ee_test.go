@@ -129,6 +129,10 @@ type e2eeSession struct {
 }
 
 func makeE2EESession(t *testing.T, st store.Store, cfg *config.Config, u *store.User) e2eeSession {
+	return makeHandoffSession(t, st, cfg, u, nil)
+}
+
+func makeHandoffSession(t *testing.T, st store.Store, cfg *config.Config, u *store.User, handoff *store.CalendarHandoff) e2eeSession {
 	t.Helper()
 	ctx := context.Background()
 	var rb [16]byte
@@ -137,7 +141,7 @@ func makeE2EESession(t *testing.T, st store.Store, cfg *config.Config, u *store.
 	h := crypto.SHA256Hex([]byte(tok))
 	now := time.Now().UTC()
 	if err := st.Sessions().CreateSession(ctx, &store.Session{
-		TokenHash: h, UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Handoff: handoff, TokenHash: h, UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 	}, store.Credentials{}); err != nil {
 		t.Fatal(err)
 	}

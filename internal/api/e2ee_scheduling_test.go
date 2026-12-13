@@ -107,13 +107,6 @@ func p5User(t *testing.T, st store.Store, name string) *store.User {
 	if err := st.Users().CreateUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
-	if err := scheduling.EnsureDefault(ctx, st, u.ID, 0); err != nil {
-		t.Fatal(err)
-	}
-	u, err := st.Users().GetUserByID(ctx, u.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	return u
 }
 

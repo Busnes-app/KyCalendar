@@ -88,9 +88,12 @@ type typeRule struct {
 // filled, optional ones may be, and every other action-governed field must be empty.
 type actionRule struct{ req, opt []string }
 
+// ClientWebKeyring identifies the hosted keyring-held signer in a device record.
+const ClientWebKeyring = "web-keyring"
+
 var (
 	enumDeviceAction = []string{"add", "revoke", "re-anchor"}
-	enumClientKind   = []string{"bridge", "android", "ios", "verify-extension"}
+	enumClientKind   = []string{"bridge", "android", "ios", "verify-extension", ClientWebKeyring}
 	enumRootAction   = []string{"genesis", "add-admin", "remove-admin", "re-root", "domains", "policy", "re-anchor"}
 	enumPolicy       = []string{"admin-signed", "confirm"}
 	enumGrantAction  = []string{"grant", "revoke", "re-anchor"}
@@ -99,7 +102,7 @@ var (
 	enumRosterAction = []string{"add", "remove", "re-anchor"}
 	enumScope        = []string{"calendar", "group"}
 	enumReason       = []string{"create", "share", "rotate", "reset", "handover", "resolve"}
-	enumSlotKind     = []string{"passkey", "recovery", "device"}
+	enumSlotKind     = []string{"passkey", "recovery", "device", string(SlotKeyring)}
 	enumSlotAction   = []string{"add", "remove", "re-anchor"}
 )
 

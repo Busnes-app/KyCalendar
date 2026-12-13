@@ -329,7 +329,30 @@ Calendar permanently (§1.5, §2.1). This is the same limit Drive, Notes, Chat a
    passphrase or recovery-code form exists. Staff and export-only sessions continue without E2EE surfaces. **Admins do not skip enrollment**
    (§1.3a).
 
+### Trust boundary for hosted browser device proofs (W1/W3, confirmed 12 Dec)
+
+The authenticated hosted `GET /api/auth/session` supplies `proof_binding` to the browser for
+EE13 signatures. The value is lowercase hex HMAC-SHA-256 under the configured server session
+secret over `"kycalendar-web-keyring-proof/v1" || 0x00 || session_id`. Here `session_id` is
+the server-side Calendar session row’s primary key. The HttpOnly cookie stays in the browser’s
+cookie jar. The response uses `Cache-Control: no-store` and includes the Calendar account ID,
+organization ID and KyIdentity subject so the client can check the account before unlocking.
+The binding stays in page memory. Omit it from `/api/auth/me`, URLs, logs, audit rows and error bodies.
+
+A binding alone grants no access through a cookie, bearer header or device-proof header.
+Calendar authenticates the current request and derives the binding again for each hosted
+`web-keyring` proof. The signed device record selects the proof format. Other devices continue
+to sign the existing EE13 transcript with the session token hash. A new login or session rotation
+produces a different binding. Sign-out, back-channel logout, idle expiry and hard expiry invalidate
+proofs through the normal session check. The signature still covers the account, organization,
+device, method, path, timestamp and one-use nonce. The existing signer capability limits apply.
+
+Verification covers two sessions for the same account and signer, replay after logout, attempted
+authentication with only the binding, and the existing native-device proof format.
+
 ### 1.3a Admins: signing-only keyring enrollment
+
+**D7 amendment for hosted Calendar (13 Dec 2026).** Staff retain instance administration and cannot sign. On the kycalendar relying party, a non-staff identity carrying the verified exact `kycalendar.admin` app role receives a separate `signing_admin` role scoped to its own tenant. It may sign org genesis, grants and roster approvals. Everyday calendars, tasks, shares, feeds and booking content and instance-management routes refuse that identity. Customer members without the claim retain the ordinary user role.
 
 An admin holds no calendars (EE22), but the web client must sign the org genesis, grants and roster
 approvals for them (§2.1 item 8, Q8 = yes), and a signature needs a device in the admin's chain. So admins

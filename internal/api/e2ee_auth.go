@@ -20,6 +20,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -39,9 +40,18 @@ const (
 
 type e2eeDeviceKey struct{}
 
+type verifiedProofDevice struct {
+	id   string
+	kind string
+}
+
+func proofDevice(ctx context.Context) verifiedProofDevice {
+	device, _ := ctx.Value(e2eeDeviceKey{}).(verifiedProofDevice)
+	return device
+}
+
 func e2eeDeviceID(ctx context.Context) string {
-	id, _ := ctx.Value(e2eeDeviceKey{}).(string)
-	return id
+	return proofDevice(ctx).id
 }
 
 // DeviceProof is the JSON payload carried in X-Ky-Device-Proof (base64url raw).
@@ -64,17 +74,71 @@ func bindProofFields(fs ...[]byte) []byte {
 
 // DeviceProofMessage is the canonical bytes signed by a verified device's hybridsig key under
 // label "kycalendar/e2ee/v2/dpop" for X-Ky-Device-Proof (EE13).
-func DeviceProofMessage(orgID, userID, deviceID, method, path, sessionTokenHash string, ts int64, nonce string) []byte {
+func DeviceProofMessage(orgID, userID, deviceID, method, path, sessionBinding string, ts int64, nonce string) []byte {
 	return bindProofFields(
 		[]byte(orgID), []byte(userID), []byte(deviceID),
-		[]byte(method), []byte(path), []byte(sessionTokenHash),
+		[]byte(method), []byte(path), []byte(sessionBinding),
 		[]byte(strconv.FormatInt(ts, 10)), []byte(nonce),
 	)
+}
+
+// webProofBinding uses the authenticated session row's primary key, which is the
+// token hash. The raw cookie and the provider SID never enter this derivation.
+func (s *Server) webProofBinding(sessionID string) (string, error) {
+	if s.config.Security.SessionSecret == "" {
+		return "", errors.New("web proof key unavailable")
+	}
+	return crypto.ComputeHMACSHA256([]byte("kycalendar-web-keyring-proof/v1\x00"+sessionID), s.config.Security.SessionSecret), nil
+}
+
+func (s *Server) handleWebProofSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	user, sess := s.authenticate(w, r)
+	if user == nil {
+		return
+	}
+	if string(store.OrgOf(user)) == s.config.Tenancy.StaffOrg {
+		s.writeError(w, http.StatusForbidden, "Calendar keyring unavailable")
+		return
+	}
+	binding, err := s.webProofBinding(sess.TokenHash)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]string{
+		"proof_binding": binding,
+		"account_id":    user.ID,
+		"org_id":        string(store.OrgOf(user)),
+		"subject":       user.SSOSubject,
+	})
 }
 
 func isXMLContentType(ct string) bool {
 	ct = strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
 	return ct == "application/xml" || ct == "text/xml" || strings.HasSuffix(ct, "+xml")
+}
+
+// signingAdminRoute admits the public chains needed to verify approvals and the
+// account's own enrollment/unlock state. New content routes are closed by default.
+func signingAdminRoute(r *http.Request) bool {
+	switch r.Pattern {
+	case "GET /api/e2ee/v1/accounts/me/slots", "POST /api/e2ee/v1/accounts/me/enroll",
+		"GET /api/e2ee/v1/org/root", "POST /api/e2ee/v1/org/root", "GET /api/e2ee/v1/org/admin-chains":
+		return true
+	case "GET /api/e2ee/v1/accounts/{userId}/chains/{kind}":
+		return r.PathValue("kind") == "bundle" || r.PathValue("kind") == "device" || r.PathValue("kind") == "slot" || r.PathValue("kind") == "pins"
+	case "GET /api/e2ee/v1/calendars/{id}/chains/{kind}", "POST /api/e2ee/v1/calendars/{id}/chains/{kind}":
+		return r.PathValue("kind") == "grant"
+	case "GET /api/e2ee/v1/groups/{id}/chains/{kind}", "POST /api/e2ee/v1/groups/{id}/chains/{kind}":
+		return r.PathValue("kind") == "roster"
+	}
+	return false
 }
 
 // requireE2EE authenticates the session, checks active org + served KY_CELLS, rejects XML bodies
@@ -92,6 +156,10 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			return
 		}
 		org := store.OrgOf(user)
+		if s.hosted() && (string(org) == s.config.Tenancy.StaffOrg || (user.Role == store.SigningAdminRole && !signingAdminRoute(r))) {
+			s.writeError(w, http.StatusForbidden, "This account cannot use this Calendar route")
+			return
+		}
 		ok, err := s.store.OrgServes(r.Context(), org)
 		if err != nil {
 			s.writeUnavailable(w, err)
@@ -101,71 +169,111 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeError(w, http.StatusForbidden, "Organization is not served here")
 			return
 		}
+		if s.hosted() && isUnsafeMethod(r.Method) && r.Pattern != enrollWebPattern && !s.checkHostedEnrollment(w, r, user) {
+			return
+		}
 		r = withSessionUser(r, user, sess)
 		hdr := strings.TrimSpace(r.Header.Get(HeaderDeviceProof))
+		protectIdentity := s.hosted() && (r.Pattern == "POST /api/e2ee/v1/accounts/me/reset" || r.Pattern == "PUT /api/e2ee/v1/accounts/me/slots/{slotId}")
 		if hdr == "" {
-			if requireDevice {
+			if requireDevice || protectIdentity {
 				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 				return
 			}
 			h(w, r)
 			return
 		}
-		devID, status, code, msg := s.verifyDeviceProof(r.Context(), org, user.ID, sess.TokenHash, r.Method, r.URL.Path, hdr)
+		device, status, code, msg := s.verifyDeviceProof(r.Context(), org, user.ID, sess.TokenHash, r.Method, r.URL.Path, hdr)
 		if status != 0 {
 			s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
 			return
 		}
-		h(w, r.WithContext(context.WithValue(r.Context(), e2eeDeviceKey{}, devID)))
+		if user.Role == store.SigningAdminRole && device.kind != contentkey.ClientWebKeyring {
+			s.forbidWebSigner(w)
+			return
+		}
+		if device.kind == contentkey.ClientWebKeyring && (protectIdentity ||
+			r.Pattern == "PUT /api/e2ee/v1/accounts/me/previous-keys/{version}" ||
+			(r.Pattern == "POST /api/e2ee/v1/accounts/me/chains/{kind}" && r.PathValue("kind") != "pins")) {
+			s.forbidWebSigner(w)
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), e2eeDeviceKey{}, device)))
 	}
 }
 
-func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID, sessHash, method, path, hdr string) (devID string, status int, code, msg string) {
+func (s *Server) checkHostedEnrollment(w http.ResponseWriter, r *http.Request, user *store.User) bool {
+	enrolled, err := s.store.E2EE().HasKeyringEnrollment(r.Context(), store.OrgOf(user), user.ID)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return false
+	}
+	if !enrolled {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar enrollment required", "code": "enrollment_required"})
+	}
+	return enrolled
+}
+
+func (s *Server) forbidWebSigner(w http.ResponseWriter) {
+	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This action requires a verified client", "code": "web_keyring_forbidden"})
+}
+
+func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID, sessHash, method, path, hdr string) (device verifiedProofDevice, status int, code, msg string) {
 	if len(hdr) > dpopMaxHeader {
-		return "", http.StatusUnauthorized, "bad_device_proof", "Device proof too large"
+		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Device proof too large"
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(hdr)
 	if err != nil {
-		return "", http.StatusUnauthorized, "bad_device_proof", "Invalid device proof encoding"
+		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Invalid device proof encoding"
 	}
 	var proof DeviceProof
 	if err := json.Unmarshal(raw, &proof); err != nil || proof.DeviceID == "" || len(proof.Nonce) < 16 || len(proof.Nonce) > 128 || len(proof.Sig) == 0 {
-		return "", http.StatusUnauthorized, "bad_device_proof", "Malformed device proof"
+		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Malformed device proof"
 	}
 	now := time.Now().UTC()
 	ts := time.Unix(proof.TS, 0).UTC()
 	if math.Abs(now.Sub(ts).Seconds()) > dpopSkew.Seconds() {
-		return "", http.StatusUnauthorized, "bad_device_proof", "Expired device proof"
+		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Expired device proof"
 	}
 	// EE9(1): check pre-commit revoked_devices BEFORE verifying or committing anything else.
 	revoked, err := s.store.E2EE().IsDeviceRevoked(ctx, org, userID, proof.DeviceID)
 	if err != nil {
-		return "", http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
+		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
 	if revoked {
-		return "", http.StatusForbidden, "device_revoked", "Device has been revoked"
+		return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
 	}
-	pub, ok, err := s.activeDeviceKey(ctx, org, userID, proof.DeviceID)
+	acct, err := s.verifiedAccountChains(ctx, org, userID)
 	if err != nil {
-		return "", http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
+		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
-	if !ok {
-		return "", http.StatusForbidden, "device_revoked", "Device is not active"
+	if acct == nil || acct.pubKeys[proof.DeviceID] == nil {
+		return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device is not active"
 	}
-	msgBytes := DeviceProofMessage(string(org), userID, proof.DeviceID, method, path, sessHash, proof.TS, proof.Nonce)
-	if err := pub.Verify(dpopLabel, msgBytes, proof.Sig); err != nil {
-		return "", http.StatusUnauthorized, "bad_device_proof", "Invalid device proof signature"
+	binding := sessHash
+	if acct.devices.Devices[proof.DeviceID].Kind == contentkey.ClientWebKeyring {
+		if !s.hosted() || string(org) == s.config.Tenancy.StaffOrg {
+			return verifiedProofDevice{}, http.StatusForbidden, "web_keyring_forbidden", "Calendar keyring unavailable"
+		}
+		binding, err = s.webProofBinding(sessHash)
+		if err != nil {
+			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
+		}
+	}
+	msgBytes := DeviceProofMessage(string(org), userID, proof.DeviceID, method, path, binding, proof.TS, proof.Nonce)
+	if err := acct.pubKeys[proof.DeviceID].Verify(dpopLabel, msgBytes, proof.Sig); err != nil {
+		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Invalid device proof signature"
 	}
 	// Replay guard on (userID, deviceID, nonce) after signature check so invalid junk cannot
 	// fill the replay table.
 	replayKey := "dpop:" + userID + ":" + proof.DeviceID + ":" + proof.Nonce
 	if err := s.e2eeReplay.Check(replayKey, ts); err != nil {
 		if errors.Is(err, syncauth.ErrReplay) {
-			return "", http.StatusUnauthorized, "bad_device_proof", "Replayed device proof"
+			return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Replayed device proof"
 		}
-		return "", http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
+		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
-	return proof.DeviceID, 0, "", ""
+	return verifiedProofDevice{id: proof.DeviceID, kind: acct.devices.Devices[proof.DeviceID].Kind}, 0, "", ""
 }
 
 // loadChainRecords decodes all stored records of a chain in org, failing closed with
@@ -430,11 +538,17 @@ func (s *Server) isEnrolledAccount(ctx context.Context, org store.OrgID, userID 
 	return dSeq > 0, nil
 }
 
-// isOrgAdmin reports whether caller is an admin of org for E2EE cutoff reads (EE13, EE22):
-// either listed as an active admin in org's verified org-root chain, or (when no org-root exists
-// yet) holding user.Role == "admin". Never grants access to another org or to personal calendars.
+func (s *Server) canSignOrgGenesis(caller *store.User) bool {
+	if s.hosted() {
+		return caller.Role == store.SigningAdminRole && string(store.OrgOf(caller)) != s.config.Tenancy.StaffOrg
+	}
+	return caller.Role == "admin"
+}
+
+// isOrgAdmin checks the tenant authority first on hosted Calendar. After genesis
+// the verified org-root chain must also list the signer as active.
 func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.User) (bool, error) {
-	if store.OrgOf(caller) != org {
+	if store.OrgOf(caller) != org || (s.hosted() && !s.canSignOrgGenesis(caller)) {
 		return false, nil
 	}
 	rSeq, rHash, err := s.store.E2EE().ChainHead(ctx, org, "org-root", string(org))
@@ -445,9 +559,8 @@ func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.
 		return false, err
 	}
 	if rSeq == 0 {
-		// Before an org-root exists, only administrators (Role == "admin") hold admin status in
-		// both single-tenant and multi-tenant modes (EE22).
-		return caller.Role == "admin", nil
+		// Genesis requires the role assigned for this deployment.
+		return s.canSignOrgGenesis(caller), nil
 	}
 	if rh, ok := makeChainHead(rSeq, rHash); ok {
 		if hit := s.e2eeChains.getOrgRoot(org, rh); hit != nil {
@@ -481,7 +594,7 @@ func (s *Server) isOrgAdmin(ctx context.Context, org store.OrgID, caller *store.
 		return false, err
 	}
 	if len(recs) == 0 {
-		return caller.Role == "admin", nil
+		return s.canSignOrgGenesis(caller), nil
 	}
 	// Build minimal Directory for every signer account referenced in org-root records.
 	dir := contentkey.Directory{}

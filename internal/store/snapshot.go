@@ -22,7 +22,7 @@ import (
 // rows land last. TestMigrationTablesCoverTheSchema fails when a table is missing.
 var migrationTables = []string{
 	"orgs", // first: every org-owned row names one
-	"users", "sessions", "mfa_challenges", "device_pairings",
+	"users", "sessions", "calendar_handoff", "calendar_initial_key_setup", "mfa_challenges", "device_pairings",
 	"groups", "group_members", "audit_records", "server_settings",
 	"calendars", "calendar_meta", "calendar_objects", "org_usage", "calendar_changes",
 	"calendar_grants", "calendar_account_grants", "calendar_subscriptions",

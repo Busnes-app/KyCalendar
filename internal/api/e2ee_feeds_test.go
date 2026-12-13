@@ -131,7 +131,7 @@ func newP6WorldWith(t *testing.T, edit func(*config.Config)) *p6World {
 		link:   ts.URL + "/cal.ics?token=" + secret,
 		env:    &p4Env{t: t, srv: srv, st: st, cfg: cfg, org: "org-a"},
 		calKey: map[uint64]*contentkey.CalendarKey{}}
-	w.adm = w.env.enroll("u_p6_adm", "adm@example.com", "admin")
+	w.adm = w.env.enroll("u_p6_adm", "adm@example.com", store.SigningAdminRole)
 	w.alice = w.env.enroll("u_p6_alice", "alice@example.com", "user")
 	w.bob = w.env.enroll("u_p6_bob", "bob@example.com", "user")
 	w.dir = w.alice.fetchDir(w.adm, w.alice, w.bob)

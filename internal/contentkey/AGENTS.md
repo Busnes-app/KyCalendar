@@ -54,7 +54,8 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
     for a new format.
   - Every v2 AAD binds `org_id`; a part's trust comes from its key reference, never its label.
   - `DecodePartsV2` and `IsPartsV2` refuse `KCP1` and any unknown magic.
-  - Only `device`, `passkey`, and `recovery` slots exist (`SecretKEK` accepts only `passkey` and
+  - The signed client kind `web-keyring` permits device proofs under the hosted session binding. Record verification refuses its signatures on device changes, slot changes, previous keys, post-genesis org-root actions and scheduling completions. Bundle records require an identity signature.
+  - Signed slot descriptors accept `device`, `passkey`, `recovery`, and the hosted `keyring` kind (`SecretKEK` accepts only `passkey` and
     `recovery` with at least 128 bits of entropy). No passphrase, password, session, app-password,
     MCP or transition slot exists.
   - `kypostPins` is filled only from the embedded release file `kypost-pins.json`; no server
@@ -69,9 +70,12 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
     record is `ErrTooLong`), each signature checked once per check (`graph.verify`), and no
     per-pair rescans in the ending graph or dominator. `TestV2EndingGraphIsBounded` and
     `TestV2BundleMergeFanout` guard this; keep new graph steps index-based.
+- The server may seal a one-use enrollment capability to the browser’s public handoff key with `SealEnrollmentCapability`. The sealed packet includes the X-Wing version byte.
 - **Browsers run this package and `internal/skeleton` as WebAssembly (EE5).** Both must build for
   `GOOS=js GOARCH=wasm` and pass their tests there (CI's "Client crypto as WebAssembly" step);
   keep OS-specific, cgo and server-only imports out.
+
+Hosted enrollment accepts one identity-signed web device and keyring slot. The first bundle binds both heads. Initial self-wraps and pins bind their sealed bytes. Both sides digest the typed `WebEnrollment` as compact JSON in declared field order, using padded base64 for byte fields and null for absent collections. A web signer can never receive an identity-key wrap.
 
 ## Verification
 `go test ./internal/contentkey` and `GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey`

@@ -19,6 +19,7 @@ import (
 type SlotKind string
 
 const (
+	SlotKeyring  SlotKind = "keyring" // hosted suite-keyring envelope
 	SlotDevice   SlotKind = "device"
 	SlotPasskey  SlotKind = "passkey" // WebAuthn PRF output
 	SlotRecovery SlotKind = "recovery"
@@ -83,11 +84,11 @@ const (
 	aadV2Slot          = "kycalendar/e2ee/v2/slot"
 )
 
-// hostedSlotKind reports whether k is one of hosted mode's three slot kinds (EE2, Signed
+// hostedSlotKind reports whether k is one of the v2 account-wrap slot kinds (EE2, Signed
 // records `slot`). Passphrase, password and server-opened slots are never allowed in hosted
 // mode.
 func hostedSlotKind(k SlotKind) bool {
-	return k == SlotDevice || k == SlotPasskey || k == SlotRecovery
+	return k == SlotDevice || k == SlotPasskey || k == SlotRecovery || k == SlotKeyring
 }
 
 func webUnlockSlotKind(k SlotKind) bool {
@@ -95,7 +96,7 @@ func webUnlockSlotKind(k SlotKind) bool {
 }
 
 func verifiedClientKind(kind string) bool {
-	return slices.Contains(enumClientKind, kind)
+	return kind != ClientWebKeyring && slices.Contains(enumClientKind, kind)
 }
 
 // ---- org-bound v2 slot, key and seed sealing (EE2, EE4(1), EE8, EE18) ----
@@ -392,6 +393,15 @@ func (d *VerifiedDevice) valid() bool {
 		verifiedClientKind(d.ClientKind) && d.DeviceXWing != nil && d.DeviceSign != nil &&
 		d.IdentityVer > 0 && d.IdentitySign != nil && d.AccountVer > 0 && d.AccountKey != nil &&
 		d.InboxVer > 0 && d.InboxKey != nil
+}
+
+// canSignSharedRecords permits the hosted signer to operate on calendar and
+// group content without giving it any verified-device lifecycle authority.
+func (d *VerifiedDevice) canSignSharedRecords() bool {
+	if d != nil && d.ClientKind == ClientWebKeyring {
+		return d.Org != "" && d.Account != "" && d.DeviceID != "" && d.DeviceSign != nil && d.IdentitySign == nil && d.AccountKey != nil && d.AccountVer > 0
+	}
+	return d.valid()
 }
 
 // LinkParty returns this verified device's LinkParty for starting a SAS device link as existing.
