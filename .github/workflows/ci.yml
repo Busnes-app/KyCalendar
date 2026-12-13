@@ -380,6 +380,15 @@ jobs:
 
       - run: shellcheck scripts/*.sh
       - run: scripts/check-no-binaries.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build hosted assets including the pinned Wasm module
+        working-directory: web
+        run: npm ci && npm run build
       - run: scripts/check-test-build-tag.sh
       - run: scripts/check-pqc-tls.sh
       # Stamped as a release build is, so the smoke test proves the -X path end to end.

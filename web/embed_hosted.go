@@ -6,7 +6,7 @@ import "embed"
 
 // The private hosted build embeds the Krotri web app (`KY_BRAND=krotri`, web/hosted/dist).
 //
-//go:embed hosted/dist/*
+//go:embed hosted/dist/* hosted/dist/assets/calendar-*.wasm
 var distFS embed.FS
 
 const distDir = "hosted/dist"

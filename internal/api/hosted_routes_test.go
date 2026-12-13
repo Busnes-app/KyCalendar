@@ -34,7 +34,8 @@ func newHostedTestServer(t *testing.T, opt ...func(*config.Config)) (*api.Server
 	for _, fn := range opt {
 		fn(cfg)
 	}
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	cfg.Database = testdb.Config(t)
+	st, err := store.Open(context.Background(), cfg.Database)
 	if err != nil {
 		t.Fatal(err)
 	}

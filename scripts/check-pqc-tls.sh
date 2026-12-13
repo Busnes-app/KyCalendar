@@ -14,7 +14,7 @@ if [ -n "$curve_hits" ]; then
 fi
 
 # The generated browser module includes Go runtime setting names as binary data.
-mlkem_hits=$(git grep -n -i 'tlsmlkem' -- . ':!*_test.go' ':!*.md' ':!scripts/check-pqc-tls.sh' ':!web/hosted/dist/assets/calendar-*.wasm' || true)
+mlkem_hits=$(git grep -n -i 'tlsmlkem' -- . ':!*_test.go' ':!*.md' ':!scripts/check-pqc-tls.sh' || true)
 if [ -n "$mlkem_hits" ]; then
   echo "::error::tlsmlkem reference outside tests and docs:" >&2
   echo "$mlkem_hits" >&2

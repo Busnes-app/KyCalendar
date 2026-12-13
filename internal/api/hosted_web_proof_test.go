@@ -188,6 +188,13 @@ func TestWebKeyringCannotPutPreviousKey(t *testing.T) {
 }
 
 func TestHostedTenantSigningAuthority(t *testing.T) {
+	for _, transport := range []string{"cookie", "bearer"} {
+		t.Run(transport, func(t *testing.T) { checkTenantSigningAuthority(t, transport) })
+	}
+}
+
+func checkTenantSigningAuthority(t *testing.T, transport string) {
+	t.Helper()
 	srv, st, cfg := newHostedTestServer(t)
 	for _, principal := range []string{"member", "org-admin"} {
 		u := &store.User{ID: principal, Username: principal, Email: principal + "@example.test", Role: "user", Status: "active", OrgID: "org-a"}
@@ -227,7 +234,12 @@ func TestHostedTenantSigningAuthority(t *testing.T) {
 			_, record := e2eeSignRec(t, contentkey.TypeOrgRoot, org, ref, signer, []byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(u.ID), bundle, e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
 			const path = "/api/e2ee/v1/org/root"
 			hdr := makeDeviceProofHeader(t, proofSession, device, signer, "POST", path)
-			got := e2eeReq(t, srv, s, "POST", path, map[string]any{"record": record}, map[string]string{api.HeaderDeviceProof: hdr})
+			headers := map[string]string{api.HeaderDeviceProof: hdr}
+			if transport == "bearer" {
+				headers["Cookie"] = ""
+				headers["Authorization"] = "Bearer " + s.token
+			}
+			got := e2eeReq(t, srv, s, "POST", path, map[string]any{"record": record}, headers)
 			want := 403
 			if principal == "org-admin" && org == "org-a" {
 				want = 201

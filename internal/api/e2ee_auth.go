@@ -19,6 +19,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 
 	"github.com/Busnes-app/kycalendar/internal/access"
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -124,6 +125,22 @@ func isXMLContentType(ct string) bool {
 	return ct == "application/xml" || ct == "text/xml" || strings.HasSuffix(ct, "+xml")
 }
 
+// A hosted mutation or device-signed read has exactly one session identity.
+// Reject both transports even when they carry the same session.
+func mixedSigningCredentials(r *http.Request) bool {
+	for _, header := range r.Header.Values("Authorization") {
+		scheme, token, _ := strings.Cut(strings.TrimSpace(header), " ")
+		if strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) != "" {
+			for _, cookie := range r.CookiesNamed(auth.SessionCookieName) {
+				if cookie.Value != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // requireE2EE authenticates the session, checks active org + served KY_CELLS, rejects XML bodies
 // (EE13), and validates X-Ky-Device-Proof when present (refusing revoked devices immediately,
 // EE9(1)). If requireDevice is true, requests without a valid verified-device proof are refused
@@ -132,6 +149,10 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 	return func(w http.ResponseWriter, r *http.Request) {
 		if isXMLContentType(r.Header.Get("Content-Type")) {
 			s.writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "XML bodies are not accepted", "code": "xml_refused"})
+			return
+		}
+		if s.hosted() && (isUnsafeMethod(r.Method) || requireDevice || r.Header.Get(HeaderDeviceProof) != "") && mixedSigningCredentials(r) {
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Use one session credential", "code": "mixed_credentials"})
 			return
 		}
 		user, sess := s.authenticate(w, r)

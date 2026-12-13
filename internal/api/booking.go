@@ -644,7 +644,7 @@ func (s *Server) placeHold(w http.ResponseWriter, r *http.Request, h *bookingHos
 	msg := booking.HoldMessage(b.UID, h.t.Title, s.hostName(h.owner), h.org.Email(), addr.Email(), s.appURL("/book/c#"+b.ID+"."+token), slot, expires, now)
 	if err := s.sendHold(ctx, h, b, msg); err != nil {
 		_ = s.store.Bookings().DeleteHold(context.WithoutCancel(ctx), b.ID)
-		log.Printf("booking hold %s: confirmation not mailed: %v", b.ID, err)
+		log.Print("booking hold: confirmation not mailed")
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "This booking page cannot send mail right now; try again later", "code": "mail_failed"})
 		return
 	}
