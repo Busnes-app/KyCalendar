@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { enrolledBrowserAccount } from './calendar-account-fixture.mjs';
 import { createServer } from 'node:http';
 import { readdir, readFile } from 'node:fs/promises';
 
@@ -262,3 +263,34 @@ test('a hosted member must unlock before a content URL can load collections', as
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(content).toEqual([]);
 });
+
+
+for (const reason of ['sign-out', 'revoked session']) {
+  test(`two unlocked tabs discard their calendar on ${reason}`, async ({ page, context }) => {
+    const session = await enrolledBrowserAccount(context, page);
+    const other = await context.newPage();
+    for (const tab of [page, other]) {
+      await tab.goto('/');
+      await expect(tab.getByRole('listitem')).toHaveText(['Calendar', 'Tasks']);
+    }
+    if (reason === 'sign-out') {
+      await page.getByRole('button', { name: 'Sign out' }).click();
+    } else {
+      session.revoked = true;
+      await page.bringToFront();
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
+    }
+    await expect(other.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
+    await expect(other.getByRole('listitem')).toHaveCount(0);
+    // Even a later valid session cannot use the deleted IndexedDB key after reload.
+    session.revoked = false;
+    const reads = [];
+    other.on('request', req => {
+      if (new URL(req.url()).pathname.startsWith('/api/e2ee/v1/')) reads.push(req.url());
+    });
+    await other.reload();
+    await expect(other.getByRole('button', { name: 'Unlock with Krotri Account' })).toBeVisible();
+    expect(reads).toEqual([]);
+  });
+}
