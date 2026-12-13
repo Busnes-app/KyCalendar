@@ -224,6 +224,10 @@ func (s *Server) handleE2EEListCalendars(w http.ResponseWriter, r *http.Request)
 	s.writeJSON(w, http.StatusOK, map[string]any{"calendars": views})
 }
 
+// maxCalendarIDBytes bounds a client-chosen calendar ID to what PostgreSQL's calendars.id holds;
+// generated IDs are 40 bytes. SQLite is unbounded, so older rows may be longer.
+const maxCalendarIDBytes = 64
+
 type e2eeCreateCalendarRequest struct {
 	ID             string   `json:"id"`
 	Slug           string   `json:"slug"`
@@ -265,6 +269,10 @@ func (s *Server) handleE2EECreateCalendar(w http.ResponseWriter, r *http.Request
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
 		id = "cal_" + uuid.NewString()
+	}
+	if len(id) > maxCalendarIDBytes {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Calendar ID is too long", "code": "invalid_id"})
+		return
 	}
 	// EE3: only the sealed part names the calendar; a readable slug would be a second name.
 	if slug := strings.TrimSpace(req.Slug); slug != "" && slug != id {

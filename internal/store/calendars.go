@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
 )
 
@@ -163,7 +164,11 @@ WHERE owner_kind = ? AND owner_id = ? AND slug = ?`), ownerKind, ownerID, slug))
 }
 
 func (c *calendarStore) queryCalendars(ctx context.Context, query string, args ...any) ([]*Calendar, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(query), args...)
+	return c.queryCalendarsOn(ctx, c.store.db, query, args...)
+}
+
+func (c *calendarStore) queryCalendarsOn(ctx context.Context, q dbConn, query string, args ...any) ([]*Calendar, error) {
+	rows, err := q.QueryContext(ctx, c.q(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +295,11 @@ func scanObject(row interface{ Scan(...any) error }) (*CalendarObject, error) {
 }
 
 func (c *calendarStore) queryObjects(ctx context.Context, query string, args ...any) ([]*CalendarObject, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(query), args...)
+	return c.queryObjectsOn(ctx, c.store.db, query, args...)
+}
+
+func (c *calendarStore) queryObjectsOn(ctx context.Context, q dbConn, query string, args ...any) ([]*CalendarObject, error) {
+	rows, err := q.QueryContext(ctx, c.q(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -411,6 +420,9 @@ func (c *calendarStore) PutObjectPlanned(ctx context.Context, o *CalendarObject,
 var beforeObjectWrite func()
 
 func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx, forceV2 bool) (bool, error) {
+	if len(o.Name) > sealedexport.MaxObjectNameBytes || len(o.UID) > sealedexport.MaxObjectUIDBytes {
+		return false, ErrObjectTooLarge
+	}
 	o.ModifiedAt = time.Now().UTC()
 
 	ownTx := tx == nil

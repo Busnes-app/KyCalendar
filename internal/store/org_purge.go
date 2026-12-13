@@ -48,14 +48,30 @@ func (s *SQLStore) TombstoneOrg(ctx context.Context, staff, org OrgID) error {
 	if org == staff || org == DefaultOrg {
 		return ErrNotPurgeable
 	}
-	res, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted')`), org)
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted')`), org)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotPurgeable
 	}
-	return nil
+	if err := s.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE org_id = ?)`, org); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLStore) orgHasUnclosedMeetings(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, org OrgID) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM video_meetings m JOIN users u ON u.id = m.user_id WHERE u.org_id = ? AND m.state <> 'closed'`), org).Scan(&n)
+	return n > 0, err
 }
 
 // PurgeOrg deletes every row of a deleted org (tenancy spec, Lifecycle, Deleted) and keeps its
@@ -83,6 +99,11 @@ func (s *SQLStore) purgeOrg(ctx context.Context, org OrgID) error {
 	}
 	if status != "deleted" {
 		return ErrNotPurgeable
+	}
+	if hasOpen, err := s.orgHasUnclosedMeetings(ctx, s.db, org); err != nil {
+		return err
+	} else if hasOpen {
+		return ErrUnclosedMeetings
 	}
 	// One start row per org, however often a failing purge is retried; none, none deleted.
 	var started int
@@ -191,6 +212,11 @@ pool_expires_at = 0, pool_inflight = FALSE, pool_since = 0 WHERE id = ? AND purg
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
+	}
+	if hasOpen, err := s.orgHasUnclosedMeetings(ctx, tx, org); err != nil {
+		return err
+	} else if hasOpen {
+		return ErrUnclosedMeetings
 	}
 	counts := []string{fmt.Sprintf("calendar_objects=%d calendars=%d", objects, cals)}
 	// sso_subject_logouts is platform-wide: the org's users are its only map to the org.

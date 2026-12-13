@@ -631,3 +631,30 @@ func TestE2EEP6FeedSealsToNewVersionAfterRotate(t *testing.T) {
 		}
 	}
 }
+
+// A calendar ID is client-chosen, so its length is bounded at creation: export files and URLs are
+// built from it (64 bytes, as PostgreSQL stores; generated IDs are 40).
+func TestE2EECreateCalendarBoundsIDLength(t *testing.T) {
+	w := newP6World(t)
+	w.createFeedCalendar(w.alice, "cal_"+strings.Repeat("a", 60), "At the limit", "")
+	longID := "cal_" + strings.Repeat("a", 61)
+	plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: longID, Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := plan.CalendarKey.SealCalendarMeta(string(w.env.org), "Too long", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/e2ee/v1/calendars"
+	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", path, map[string]any{
+		"id": longID, "components": []string{"VEVENT"}, "sealed_metadata": meta,
+		"chain_record": plan.Record.Encode(), "wrap_record": plan.Wraps[0].Record.Encode(), "wrapped_seed": plan.Wraps[0].Ciphertext,
+	}, w.alice.proof("POST", path))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_id") {
+		t.Fatalf("a %d-byte calendar ID: %d %s, want 422 invalid_id", len(longID), rec.Code, rec.Body.String())
+	}
+	if _, err := w.st.Calendars().GetCalendarByID(w.ctx, longID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("refused calendar was stored: %v", err)
+	}
+}

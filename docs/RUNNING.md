@@ -443,3 +443,53 @@ Every later `up` sees the move is done and skips both steps; a fresh install jus
 `scripts/test-postgres-17-to-18.sh` proves this in CI through `docker-compose.yml`: real 17
 data from the previous service definition, the move, rollback, the refusal after 17 ran again
 and both ways on, rerun, the dump clean-up (with a rollback after it), a bad dump and a fresh install. `scripts/postgres-17-to-18.sh` is the shared Ky upgrade kit, byte-identical across repos.
+
+## Sealed export signing key
+
+Exporting an organization with sealed calendars (`kycalendar export-org`) signs a snapshot
+commitment (`commitment.json`) with a hybrid ML-DSA-65 + Ed25519 keypair so members can verify the
+archive offline with `kycalendar-open-export -export-key <pubkey-file>`.
+
+### Provisioning
+
+1. **Generate the keypair on the operator's own machine** (never in CI or shared logs):
+
+   ```sh
+   kycalendar export-signing-key generate -out /secure/path/export-signing.key -pub-out /secure/path/export-signing.pub
+   ```
+
+   This writes the 64-byte hex seed pair atomically with mode `0600` (refusing to overwrite an
+   existing file), writes the base64 public key to `-pub-out` (refusing to overwrite or follow a
+   symlink), and prints only the key ID — private key material is never printed or logged. Omit
+   `-pub-out` to write the base64 public key to standard output instead.
+2. **Derive the public key from an existing private key at any time:**
+
+   ```sh
+   kycalendar export-signing-key public -in /secure/path/export-signing.key -out /secure/path/export-signing.pub
+   ```
+
+   (`-in` falls back to `KY_EXPORT_SIGNING_KEY_FILE` when omitted; omitting `-out` writes the base64
+   public key to standard output and the key ID to standard error.)
+3. **Provision the private key for `export-org`:** store `/secure/path/export-signing.key` at mode
+   `0600`, owned by the account that runs `kycalendar export-org`, and pass it via
+   `-signing-key /secure/path/export-signing.key` or `KY_EXPORT_SIGNING_KEY_FILE`. `export-org`
+   refuses key files readable by group or other users, symlinks, or non-regular files.
+4. **Publish the public key out-of-band:** distribute `export-signing.pub` and its key ID over an
+   authenticated channel separate from the archive itself (for example your organization's
+   documentation or release notes). Members verify and open an export with:
+
+   ```sh
+   kycalendar-open-export -in <export-dir> -out <opened-dir> -export-key export-signing.pub -org <org-id> -recovery-code -
+   ```
+
+### Rotation
+
+- **Planned rotation:**
+  1. Generate a fresh keypair at a new path on the operator's machine (`kycalendar export-signing-key generate -out export-signing-2027.key -pub-out export-signing-2027.pub`). Never overwrite the previous keyfile in place.
+  2. Publish the new public key and its key ID alongside the previous public key (labelled with their key IDs and active date ranges) before switching `export-org` (`-signing-key` or `KY_EXPORT_SIGNING_KEY_FILE`) to the new private key.
+  3. Keep retired, non-compromised public keys archived so members can still verify older archives against the key recorded in `commitment.json`'s `key_id`.
+  4. Delete the retired private key once no further exports need it.
+- **Compromise response:**
+  1. Stop signing with the affected key immediately and remove its private key from export hosts.
+  2. Generate and provision a replacement keypair as above and publish its public key.
+  3. Re-export any organizations whose archives are still needed under the new key, and instruct members to verify with the new `-export-key <new-pubkey-file>` and `-not-before <RFC3339>` set to the re-export time so archives signed by the retired key are rejected.

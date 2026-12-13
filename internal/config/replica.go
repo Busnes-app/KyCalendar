@@ -85,6 +85,7 @@ var replicaFields = map[string]replicaField{
 	"Security.CookieSecure":            {"KY_COOKIE_SECURE", func(c *Config) string { return strconv.FormatBool(c.Security.CookieSecure) }},
 	"Security.CookieDomain":            {"KY_COOKIE_DOMAIN", func(c *Config) string { return c.Security.CookieDomain }},
 	"Security.SessionTTL":              {"session lifetime", func(c *Config) string { return c.Security.SessionTTL.String() }},
+	"Security.SessionIdleTTL":          {"session idle lifetime", func(c *Config) string { return c.Security.SessionIdleTTL.String() }},
 	"Security.TrustedProxies":          perHost("KY_TRUSTED_PROXIES"),
 	"Security.RateLimitExemptNetworks": {"KY_RATE_LIMIT_EXEMPT_NETWORKS", func(c *Config) string { return canonicalList(c.Security.RateLimitExemptNetworks) }},
 

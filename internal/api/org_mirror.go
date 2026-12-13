@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -163,8 +165,33 @@ func (s *Server) awaitOrg(ctx context.Context, org store.OrgID) {
 	}
 }
 
+// PurgeDeletedOrg closes every open video meeting of a deleted org in KyMessages (with
+// durable closing state and persisted retry/backoff) and blocks store.PurgeOrg until every
+// DELETE succeeds or KyMessages confirms the room is already closed. Shared by the scheduled
+// org-purge worker and the purge-org CLI.
+func PurgeDeletedOrg(ctx context.Context, st store.Store, km *kymessages.Link, org store.OrgID) error {
+	ten, err := st.Tenancy(ctx)
+	if err != nil {
+		return err
+	}
+	if !ten.Multi {
+		return errors.New("a single-tenant install has one org; nothing to purge")
+	}
+	if err := closeOrgMeetings(ctx, st, km, ten.Staff, org); err != nil {
+		return err
+	}
+	return st.PurgeOrg(ctx, ten.Staff, org)
+}
+
+// PurgeDeletedOrg closes org's video meetings through the server's KyMessages link before
+// purging org's data.
+func (s *Server) PurgeDeletedOrg(ctx context.Context, org store.OrgID) error {
+	return PurgeDeletedOrg(ctx, s.store, s.kymessages, org)
+}
+
 // PurgeDeletedOrgs deletes the data of every org KyIdentity reported deleted (tenancy spec D12),
-// in multi-tenant mode. A purge cut short resumes on the next run.
+// in multi-tenant mode, closing each org's video meetings first. A purge cut short or held by a
+// KyMessages outage resumes on the next run.
 func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil || !ten.Multi {
@@ -179,7 +206,7 @@ func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.store.PurgeOrg(ctx, ten.Staff, org); err != nil {
+		if err := s.PurgeDeletedOrg(ctx, org); err != nil {
 			log.Printf("orgs: purge of %s stopped, resumes next run: %v", org, err)
 			continue
 		}
