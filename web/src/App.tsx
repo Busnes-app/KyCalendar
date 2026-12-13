@@ -183,7 +183,7 @@ export const App: React.FC = () => {
   if (!user) {
     const hosted = settings?.sso_required === true;
     const failedSSO = location.pathname === '/login' && new URLSearchParams(location.search).get('sso_error') === '1';
-    if (hosted || failedSSO) return <WebSSO hosted={hosted} stepUp={signedOut} />;
+    if (hosted || failedSSO) return <WebSSO hosted={hosted} stepUp={signedOut} issuer={settings?.keyring_issuer} />;
     return (
       <Login
         appName={names.calendar}

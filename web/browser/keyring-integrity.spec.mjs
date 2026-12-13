@@ -199,3 +199,49 @@ test('hosted CSP blocks service-worker registration in Chromium', async ({ page,
     expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0);
   } finally { await site.close(); }
 });
+
+test('hosted sign-in posts a fresh handoff key and checks it before navigation', async ({ page }) => {
+  const issuer = 'https://id.calendar.test';
+  const starts = [];
+  await page.route('**/api/settings', route => route.fulfill({ json: { sso_required: true, keyring_issuer: issuer } }));
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { authenticated: false } }));
+  await page.route('**/api/sso/kysignon/login*', async route => {
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(new URL(request.url()).search).toBe('');
+    const start = request.postDataJSON();
+    expect(start.return_to).toBe('/');
+    expect(start.keyring_pk).toMatch(/^[A-Za-z0-9_-]{1622}$/);
+    starts.push(start);
+    // The first response names a different recipient, the retry echoes the generated key.
+    const recipient = starts.length === 1 ? 'incorrect' : start.keyring_pk;
+    await route.fulfill({ json: { authorizeUrl: issuer + '/authorize?keyring_pk=' + recipient } });
+  });
+  await page.route(issuer + '/authorize?*', route => route.fulfill({ contentType: 'text/html', body: '<title>Sign in</title>' }));
+  await page.goto('/#/tasks');
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  expect(starts).toHaveLength(1);
+  expect(starts[0].auto).toBe(true);
+  const pendingSeeds = await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('ky-calendar-keyring');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const req = db.transaction('seed').objectStore('seed').count();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    } finally { db.close(); }
+  });
+  expect(pendingSeeds).toBe(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('ky-keyring-return-hash'))).toBe('#/tasks');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page).toHaveTitle('Sign in');
+  expect(starts).toHaveLength(2);
+  expect(starts[1].auto).toBe(false);
+  expect(starts[1].keyring_pk).not.toBe(starts[0].keyring_pk);
+  expect(new URL(page.url()).searchParams.get('keyring_pk')).toBe(starts[1].keyring_pk);
+});

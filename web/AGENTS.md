@@ -8,6 +8,7 @@ Owns user interface components, service worker caching, PWA installation manifes
 
 ## Local Contracts
 
+- Hosted sign-in obtains the KyIdentity issuer from public Calendar settings, stashes only the UI return fragment, and POSTs a fresh X-Wing public key with pre-session CSRF. Authorize navigation requires the same issuer origin and exact recipient. Aborted or failed starts delete the pending seed.
 - Hosted browser handoff validates the current Calendar account and obtains the EE13 proof binding from same-origin `GET /api/auth/session` before opening the handoff. Keep the binding in memory for web-keyring signatures and use a fresh session response after sign-in. Never use it as an authorization header, cookie, storage value, URL parameter or log field.
 - Hosted Krotri sign-in shows the 64px bird, the branded app name and “Checking your session” in that order while the session or automatic SSO is pending. Keep the static image for reduced motion and show prompts, errors and ready views immediately.
 - Web themes default to the Busnes.app cream/light and charcoal/dark palettes with orange accents, following the OS until a browser-local choice is saved. Preserve existing named themes and saved choices.

@@ -5,6 +5,7 @@ import {
 
 type CalendarBinding = HandoffBinding & {
   handoff_expected: boolean;
+  delivered: boolean;
   enrollment_cap_sealed?: string;
 };
 
@@ -52,7 +53,7 @@ export async function withCalendarHandoff(
     if (binding.issuer !== session.issuer || binding.org_id !== session.orgId ||
         binding.user_id !== session.subject || binding.client_id !== 'kycalendar' ||
         binding.redirect_uri !== session.redirectUri) throw new KeyringError('decrypt_failed');
-    if (binding.handoff_expected !== true || !fragment?.kh) throw new KeyringError('continued_without_key');
+    if (binding.handoff_expected !== true || binding.delivered !== true || !fragment?.kh) throw new KeyringError('continued_without_key');
     const proofSession = await readWebProofSession(session);
     if (binding.enrollment_cap_sealed !== undefined) {
       const packet = capabilityPacket(binding.enrollment_cap_sealed);

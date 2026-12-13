@@ -17,7 +17,7 @@ function fixture() {
   packet[0] = 1;
   const encoded = encodeBytes(packet);
   const binding = { issuer: session.issuer, org_id: session.orgId, user_id: session.subject, client_id: 'kycalendar',
-    code: 'code', nonce: 'nonce', keyring_pk: 'pk', redirect_uri: session.redirectUri, handoff_expected: true, enrollment_cap_sealed: encoded };
+    code: 'code', nonce: 'nonce', keyring_pk: 'pk', redirect_uri: session.redirectUri, handoff_expected: true, delivered: true, enrollment_cap_sealed: encoded };
   const fragment = { kh: encoded, kh_kv: '1', kh_pk: 'xwing:1', kh_rv: '891e7472-6f51-4579-8fe8-d1f0280be898' };
   const capability = new Uint8Array(32).fill(4);
   let consumed = false;
@@ -96,6 +96,16 @@ it.each([
   const useKey = vi.fn();
   await expect(withCalendarHandoff(f.session, f.binding, f.fragment, f.adapter, f.store, useKey))
     .rejects.toThrow('Calendar session unavailable.');
+  expect(f.adapter.open).not.toHaveBeenCalled();
+  expect(useKey).not.toHaveBeenCalled();
+  expect(await f.store.getSeed(f.binding.keyring_pk)).toBeUndefined();
+});
+
+it('requires server-confirmed delivery before opening an enrollment capability', async () => {
+  const f = fixture();
+  const useKey = vi.fn();
+  await expect(withCalendarHandoff(f.session, { ...f.binding, delivered: false }, f.fragment, f.adapter, f.store, useKey))
+    .rejects.toMatchObject({ code: 'continued_without_key' });
   expect(f.adapter.open).not.toHaveBeenCalled();
   expect(useKey).not.toHaveBeenCalled();
   expect(await f.store.getSeed(f.binding.keyring_pk)).toBeUndefined();

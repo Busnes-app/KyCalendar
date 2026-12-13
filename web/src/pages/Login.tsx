@@ -31,22 +31,38 @@ function ssoStart(stepUp: boolean, explicit: boolean, loginHint?: string): strin
   return `/api/sso/kysignon/login?${query}`;
 }
 
-export function WebSSO({ hosted, stepUp }: { hosted: boolean; stepUp: boolean }) {
+export function WebSSO({ hosted, stepUp, issuer }: { hosted: boolean; stepUp: boolean; issuer?: string }) {
   const query = new URLSearchParams(location.search);
   const failed = location.pathname === '/login' && query.get('sso_error') === '1';
   const fresh = stepUp || (failed && query.get('step_up') === '1');
-  const start = ssoStart(fresh, stepUp);
+  const [attempt, setAttempt] = useState(0);
+  const [startFailed, setStartFailed] = useState(false);
+  const showError = startFailed || (failed && attempt === 0);
+  const landing = returnPath();
   useEffect(() => {
-    if (!failed && hosted) location.replace(start);
-  }, [failed, hosted, start]);
-  if (!failed) return profile !== 'ky' ? <LoginLoader /> : null;
+    if (!hosted || showError) return;
+    if (!__KY_HOSTED_WEB__) {
+      location.replace(ssoStart(fresh, stepUp || attempt > 0));
+      return;
+    }
+    const controller = new AbortController();
+    void import('../calendarLogin').then(({ startCalendarLogin }) => {
+      controller.signal.throwIfAborted();
+      return startCalendarLogin(issuer, landing, fresh, !stepUp && attempt === 0, controller.signal);
+    }).catch(() => { if (!controller.signal.aborted) setStartFailed(true); });
+    return () => controller.abort();
+  }, [hosted, showError, attempt, issuer, landing, fresh, stepUp]);
+  if (!showError) return profile !== 'ky' ? <LoginLoader /> : null;
   return (
     <main className="ky-auth auth-page">
       <div className="ky-auth-body">
         <div className="ky-auth-card">
           <h1>Couldn't sign in</h1>
           <p>Single sign-on didn’t finish. Try again to continue.</p>
-          <button type="button" className="ky-auth-submit" onClick={() => location.replace(ssoStart(fresh, true))}>Try again</button>
+          <button type="button" className="ky-auth-submit" onClick={() => {
+            if (!hosted) location.replace(ssoStart(fresh, true));
+            else { setStartFailed(false); setAttempt(previous => previous + 1); }
+          }}>Try again</button>
           {!hosted && <a className="ky-auth-link" href="/">Back to sign-in</a>}
         </div>
       </div>
