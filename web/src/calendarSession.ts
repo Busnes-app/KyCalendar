@@ -41,7 +41,7 @@ export class CalendarSession {
     }, options);
     window.addEventListener('focus', this.wake, options);
     document.addEventListener('visibilitychange', this.wake, options);
-    window.addEventListener('pagehide', () => this.close(), options);
+    window.addEventListener('pagehide', () => this.lock(), options);
     window.addEventListener('ky-calendar-session-revoked', () => { void this.revoke(); }, options);
     this.timer = setInterval(this.wake, maxAge);
   }

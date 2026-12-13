@@ -9,6 +9,12 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
   const email = user?.email;
   useEffect(() => {
     if (!__KY_HOSTED_WEB__) return;
+    const restore = (event: PageTransitionEvent) => {
+      // The cached document dropped its Wasm keys on pagehide. Start from the
+      // current authenticated account, even if another tab changed it meanwhile.
+      if (id && event.persisted) window.location.reload();
+    };
+    window.addEventListener('pageshow', restore);
     let cancelled = false;
     setState('checking');
     // StrictMode may unmount and remount once before the first paint. Claim the
@@ -28,6 +34,7 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
       }
     });
     return () => {
+      window.removeEventListener('pageshow', restore);
       cancelled = true;
       session.current?.close();
       session.current = null;

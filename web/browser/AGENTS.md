@@ -46,7 +46,7 @@ This directory owns test setup, disposable server launch and UI assertions. The 
 
 Prefer browser-native behavior and assertions over screenshot-only checks. A passing suite covers these workflows, not every page or a complete accessibility audit.
 
-- The hosted keyring fixture creates signed enrollment data with the compiled Wasm module. The personal event and task tests inspect storage requests for sealed content and write preconditions, reload the page, and edit the opened item. The tab tests cover offline notification and missed-notification epoch checks.
+- The hosted keyring fixture creates signed enrollment data with the compiled Wasm module. The personal event and task tests inspect storage requests for sealed content and write preconditions, reload the page, and edit the opened item. The tab tests cover offline notification and missed-notification epoch checks. Persisted history-event tests check fresh session lookup for a live or revoked member.
 
 ## Verification
 

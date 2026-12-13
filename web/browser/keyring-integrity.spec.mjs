@@ -402,3 +402,28 @@ test('an unlocked member creates a named collection using a session-bound device
   await expect(page.getByRole('button', { name: 'New task list' })).toBeVisible();
   expect(created).toBeDefined();
 });
+
+for (const revoked of [false, true]) {
+  test(`restoring an unlocked page checks its ${revoked ? 'revoked' : 'live'} session`, async ({ page, context }) => {
+    const session = await enrolledBrowserAccount(context, page);
+    const calendar = page.getByRole('button', { name: 'Calendar', exact: true });
+    await page.goto('/');
+    await expect(calendar).toBeVisible();
+    // Chromium's automation flags disable BFCache. Deliver its persisted lifecycle
+    // events to the real page and change the session while the tab is away.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    await expect(calendar).toHaveCount(0);
+    session.revoked = revoked;
+    const checked = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/session');
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    expect((await checked).status()).toBe(revoked ? 401 : 200);
+    if (revoked) {
+      await expect(page.getByRole('button', { name: 'Unlock with Krotri Account' })).toBeVisible();
+      await expect(calendar).toHaveCount(0);
+    } else {
+      await expect(calendar).toBeVisible();
+      await page.getByText('My safety number').click();
+      await expect(page.locator('details p')).toHaveText(session.safetyNumber);
+    }
+  });
+}
