@@ -61,8 +61,47 @@ test('tasks: quick add, complete, detail and capture', async ({ browser }, testI
   // The capture box, from anywhere: n outside fields.
   await page.locator('h1').click();
   await page.keyboard.press('n');
-  await expect(page.getByRole('dialog', { name: 'Add' })).toBeVisible();
-  await page.keyboard.press('Escape');
+  const capture = page.getByRole('dialog', { name: 'Add' });
+  await expect(capture).toBeVisible();
+
+  const pasteFile = (bytes, name, type) =>
+    capture.locator('#capture-text').evaluate((el, { bytes: raw, name: n, type: t }) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(raw)], n, { type: t }));
+      const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+      el.dispatchEvent(ev);
+    }, { bytes, name, type });
+
+  // Non-image bytes labelled image/png and mismatched image bytes are refused before upload.
+  await pasteFile([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00], 'fake.png', 'image/png');
+  await expect(capture.getByRole('alert')).toHaveText('That paste is not a PNG, JPEG or WebP image.');
+  await expect(capture.locator('.tk-image')).toHaveCount(0);
+
+  await pasteFile([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01], 'mismatch.png', 'image/png');
+  await expect(capture.getByRole('alert')).toHaveText('The pasted file does not match its declared image type.');
+  await expect(capture.locator('.tk-image')).toHaveCount(0);
+
+  // A real 1x1 PNG matching its declared type attaches, submits, and serves back as image/png.
+  const png1x1 = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+  ];
+  await pasteFile(png1x1, 'shot.png', 'image/png');
+  await expect(capture.locator('.tk-image img')).toBeVisible();
+  await expect(capture.getByRole('alert')).toHaveCount(0);
+  const [createRes] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/calendars\/[^/]+\/tasks$/.test(r.url())),
+    capture.getByRole('button', { name: 'Add' }).click(),
+  ]);
+  expect(createRes.status()).toBe(201);
+  const created = await createRes.json();
+  await expect(capture).toHaveCount(0);
+  const imgRes = await context.request.get(`/api/tasks/${encodeURIComponent(created.calendar_id)}/${encodeURIComponent(created.uid)}/images/0`);
+  expect(imgRes.status()).toBe(200);
+  expect(imgRes.headers()['content-type']).toBe('image/png');
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(violations).toEqual([]);
