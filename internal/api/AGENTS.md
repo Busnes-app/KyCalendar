@@ -204,6 +204,8 @@ Owns HTTP routing, request parsing, session cookie validation, CORS headers, and
 
 - D7 reserves instance administration for the staff organization. Hosted customer Org Admin is a permission on an everyday member. Calendar checks session-bound verified tenant authority before accepting an org-root genesis or a grant/roster approval relying on that authority. With no verified claim source wired, these operations are refused. Member enrollment, calendars and task lists use ordinary member rules.
 
+Hosted E2EE mutations and device-signed reads reject mixed bearer and session-cookie credentials before session lookup. A setup commitment is usable only under its issuing live session, organization and unexpired allowance.
+
 Hosted `POST /api/e2ee/v1/accounts/me/enroll` accepts a typed batch and its handoff-bound proof and signature. A verified member batch creates a personal calendar and task list. The KyPost enrollment notification runs after the member transaction commits. Hosted out-of-office requests require enrollment before recording a revision.
 
 ## Verification
