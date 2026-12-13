@@ -4,6 +4,8 @@ import { LegalFooter } from '../components/LegalFooter';
 export function CalendarKeyScreen({ issuer, signOut, checking }: {
   issuer?: string; signOut: () => Promise<void>; checking: boolean;
 }) {
+  const settingsURL = issuer && URL.canParse(issuer) ? new URL(issuer) : undefined;
+  const keyringSettings = settingsURL?.protocol === 'https:' ? settingsURL.origin + '/#/settings/keyring' : undefined;
   const attempt = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -32,6 +34,8 @@ export function CalendarKeyScreen({ issuer, signOut, checking }: {
         <div className="ky-auth-card">
           <h1>Unlock Calendar</h1>
           <p role="status">{checking ? 'Opening your Calendar key…' : 'Sign in with your encryption key to open your calendar.'}</p>
+          {!checking && <p>If you lose your Emergency Kit and access to every trusted browser, you’ll permanently lose access to your encrypted calendar.</p>}
+          {!checking && keyringSettings && <a href={keyringSettings} referrerPolicy="no-referrer">Suite keyring settings</a>}
           {failed && <p role="alert">Sign-in could not start. Try again.</p>}
           {!checking && <button className="ky-auth-submit" type="button" aria-disabled={busy} onClick={() => void unlock()}>
             {busy ? 'Starting sign-in…' : 'Unlock with Krotri Account'}

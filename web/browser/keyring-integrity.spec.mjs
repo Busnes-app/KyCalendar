@@ -259,6 +259,8 @@ test('a hosted member must unlock before a content URL can load collections', as
   await page.goto('/#/tasks');
   await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Unlock with Krotri Account' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Suite keyring settings' })).toHaveAttribute('href', 'https://id.calendar.test/#/settings/keyring');
+  await expect(page.getByText(/lose your Emergency Kit and access to every trusted browser/)).toBeVisible();
   await page.keyboard.press('n');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(content).toEqual([]);
