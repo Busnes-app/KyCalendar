@@ -1,0 +1,114 @@
+//go:build js && wasm
+
+// Calendar's browser-only cryptography. No server package imports this command.
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"syscall/js"
+
+	"github.com/Busnes-app/ky-primitives/xwing"
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/clientbooking"
+	"github.com/Busnes-app/kycalendar/internal/clientitip"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+)
+
+var errInput = errors.New("invalid Calendar operation input")
+
+// Each operation receives bounded Uint8Arrays. The caller owns the returned JS
+// buffers. Drop the copies in Go once the underlying operation is finished.
+func operation(arity int, apply func([][]byte) (any, error)) js.Func {
+	return js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) != arity {
+			return map[string]any{"error": errInput.Error()}
+		}
+		in := make([][]byte, arity)
+		defer func() {
+			for _, b := range in {
+				clear(b)
+			}
+		}()
+		for i, arg := range args {
+			if arg.Type() != js.TypeObject || !arg.InstanceOf(js.Global().Get("Uint8Array")) || arg.Length() > calendar.MaxObjectSize {
+				return map[string]any{"error": errInput.Error()}
+			}
+			in[i] = make([]byte, arg.Length())
+			js.CopyBytesToGo(in[i], arg)
+		}
+		result, err := apply(in)
+		if err != nil {
+			return map[string]any{"error": "Calendar operation failed"}
+		}
+		return result
+	})
+}
+
+func copyOut(b []byte) js.Value {
+	out := js.Global().Get("Uint8Array").New(len(b))
+	js.CopyBytesToJS(out, b)
+	return out
+}
+
+func generate(_ [][]byte) (any, error) {
+	key, err := contentkey.NewKeyPair()
+	if err != nil {
+		return nil, err
+	}
+	seed := key.Seed()
+	defer clear(seed)
+	return map[string]any{"seed": copyOut(seed), "publicKey": copyOut(key.PublicKey())}, nil
+}
+
+func openHandoff(in [][]byte) (any, error) {
+	key, err := xwing.FromSeed(in[0])
+	if err != nil {
+		return nil, err
+	}
+	plain, err := xwing.Open(key, in[1], in[2], in[3])
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	return copyOut(plain), nil
+}
+
+func splitObject(in [][]byte) (any, error) {
+	skel, base, err := skeleton.SplitV2(in[0], skeleton.Holder)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := skeleton.EncodeBase(base, calendar.MaxObjectSize)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	return map[string]any{"skeleton": copyOut(skel), "base": copyOut(plain)}, nil
+}
+
+func safetyNumber(in [][]byte) (any, error) {
+	if len(in[2]) != 8 {
+		return nil, errInput
+	}
+	number, err := contentkey.IdentitySafetyNumber(string(in[0]), string(in[1]), binary.BigEndian.Uint64(in[2]), in[3])
+	if err != nil {
+		return nil, err
+	}
+	return copyOut(number[:]), nil
+}
+
+func main() {
+	js.Global().Set("calendarWasm", map[string]any{
+		"generate":             operation(0, generate),
+		"open":                 operation(4, openHandoff),
+		"sealBase":             operation(3, sealBase),
+		"openBase":             operation(3, openBase),
+		"identitySafetyNumber": operation(4, safetyNumber),
+		"splitObject":          operation(1, splitObject),
+		"newMessageID":         operation(0, func(_ [][]byte) (any, error) { return clientitip.NewMessageID() }),
+		"bookingAccessHash":    operation(1, func(in [][]byte) (any, error) { return clientbooking.AccessHash(string(in[0])), nil }),
+	})
+	select {}
+}
