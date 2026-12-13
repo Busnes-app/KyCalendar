@@ -10,3 +10,7 @@ import "embed"
 var distFS embed.FS
 
 const distDir = "hosted/dist"
+
+const hostedAssets = true
+
+const scriptSources = "'self' 'wasm-unsafe-eval'"
