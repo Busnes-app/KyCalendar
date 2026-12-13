@@ -1,3 +1,4 @@
+import { LoginLoader } from './LoginLoader';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { AppHeader } from './components/AppHeader';
 import { LicenseFooter } from './components/LicenseFooter';
@@ -25,7 +26,7 @@ import './ky-ui/shell.css';
 import './ky-ui/appearance.css';
 import './ky-ui/appearance-themes.css';
 import { secureFetch } from './api';
-import { names } from './brand';
+import { names, profile } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
@@ -151,6 +152,7 @@ export const App: React.FC = () => {
   };
 
   if (loading) {
+    if (profile !== 'ky') return <LoginLoader />;
     return (
       <div className="app-loading" role="status">
         Loading {names.calendar}…

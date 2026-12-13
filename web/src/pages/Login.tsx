@@ -1,3 +1,5 @@
+import { LoginLoader } from '../LoginLoader';
+import { profile } from '../brand';
 import React, { useEffect, useState } from 'react';
 import { Key, AlertCircle, LogIn } from 'lucide-react';
 import { CaptchaWidget } from '../components/CaptchaWidget';
@@ -37,7 +39,7 @@ export function WebSSO({ hosted, stepUp }: { hosted: boolean; stepUp: boolean })
   useEffect(() => {
     if (!failed && hosted) location.replace(start);
   }, [failed, hosted, start]);
-  if (!failed) return null;
+  if (!failed) return profile !== 'ky' ? <LoginLoader /> : null;
   return (
     <main className="ky-auth auth-page">
       <div className="ky-auth-body">
