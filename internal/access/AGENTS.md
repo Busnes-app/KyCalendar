@@ -13,8 +13,6 @@ Owns `AdminAppRole`, `IsAdmin`, `RoleValues` and the role resolver (`Resolve`, `
 - `ResolveE2EE(user, calendar, groupGrants, accountGrants)` extends `Resolve` for `/api/e2ee/v1/` sharing (P4 / CE5): administrators still get `None` everywhere; personal calendars return `Owner` for their owner, or the highest valid grant across direct `calendar_account_grants` and group `calendar_grants` (under `confirm`); group calendars take the highest valid grant across `groupGrants` and `accountGrants`.
 - Capabilities: `CanRead` is reader and above, `CanWrite` editor and above, `CanManage` manager and owner (rename, recolour, grants). Event writes ask `CanEditEvents(c, role)`: `CanWrite` and neither a subscribed calendar nor an archived suite group's calendar (`Calendar.Archived`).
 
-- Calendar role resolution returns no content privileges for either an instance administrator or a hosted tenant signing administrator, including through existing owner IDs and grants.
-
 ## Verification
 - `go test ./internal/access/`
 

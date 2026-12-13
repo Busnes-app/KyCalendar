@@ -15,12 +15,12 @@ import (
 // Only KyIdentity's roles can make an administrator: an oidc provider's roles claim is dropped.
 func TestStampKeepsRolesForKyIdentityOnly(t *testing.T) {
 	t.Parallel()
-	ky := NewProvider(KindKyIdentity, "KyIdentity", "https://issuer.test", "kycalendar", "", nil).stamp(&IdentityClaims{Subject: "s", Roles: []string{access.AdminAppRole}})
-	if !ky.CalendarKeyringClient || ky.Provider != "kysignon" || !access.IsAdmin(ky.Roles) {
+	ky := (&Provider{Kind: KindKyIdentity}).stamp(&IdentityClaims{Subject: "s", Roles: []string{access.AdminAppRole}})
+	if ky.Provider != "kysignon" || !access.IsAdmin(ky.Roles) {
 		t.Fatalf("kyidentity: %+v", ky)
 	}
-	oidc := NewProvider(KindOIDC, "OIDC", "https://issuer.test", "kycalendar", "", nil).stamp(&IdentityClaims{Subject: "s", Roles: []string{access.AdminAppRole}})
-	if oidc.CalendarKeyringClient || oidc.Provider != "oidc" || oidc.Roles != nil {
+	oidc := (&Provider{Kind: KindOIDC}).stamp(&IdentityClaims{Subject: "s", Roles: []string{access.AdminAppRole}})
+	if oidc.Provider != "oidc" || oidc.Roles != nil {
 		t.Fatalf("oidc: %+v", oidc)
 	}
 }
@@ -74,7 +74,7 @@ func TestStampKeepsOnlyVerifiedOIDCEmail(t *testing.T) {
 		verified bool
 		want     string
 	}{{KindOIDC, false, ""}, {KindOIDC, true, "bob@example.com"}, {KindKyIdentity, false, "bob@example.com"}} {
-		got := NewProvider(tc.kind, "provider", "https://issuer.test", "kycalendar", "", nil).stamp(&IdentityClaims{Subject: "s", Email: "bob@example.com", EmailVerified: tc.verified})
+		got := (&Provider{Kind: tc.kind}).stamp(&IdentityClaims{Subject: "s", Email: "bob@example.com", EmailVerified: tc.verified})
 		if got.Email != tc.want {
 			t.Errorf("%s, verified %v: email %q, want %q", tc.kind, tc.verified, got.Email, tc.want)
 		}

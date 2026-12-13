@@ -627,6 +627,8 @@ func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Ca
 	return tx.Commit()
 }
 
+// createSealedCalendarTx uses the caller's org lock and transaction for the
+// collection and its key records. The enrollment caller commits both collections together.
 func (e *e2eeStore) createSealedCalendarTx(ctx context.Context, tx *sql.Tx, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error {
 	if cal.Name != "" || cal.Description != "" {
 		return ErrPlaintextRefused

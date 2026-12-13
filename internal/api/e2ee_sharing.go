@@ -247,6 +247,21 @@ func (s *Server) loadVerifiedGrants(ctx context.Context, org store.OrgID, cal *s
 	return gr, rosters, nil
 }
 
+// The caller may also be a holder or group member. Only the authority the
+// verifier actually used for this record determines whether it needs an Org Admin claim.
+func (s *Server) authorizeCandidate(ctx context.Context, org store.OrgID, chain *contentkey.AuthChain, hash [32]byte) (bool, bool, error) {
+	if _, ok := chain.Accepted[hash]; !ok {
+		return false, false, nil
+	}
+	if s.hosted() && chain.OrgAdminSigned[hash] {
+		ok, err := s.isOrgAdmin(ctx, org, sessionUser(ctx))
+		if !ok || err != nil {
+			return false, false, err
+		}
+	}
+	return true, chain.Narrowed[hash], nil
+}
+
 func (s *Server) verifyCandidateGrantAppend(ctx context.Context, org store.OrgID, cal *store.Calendar, cand contentkey.Record) (accepted, narrowed bool, err error) {
 	dir := contentkey.Directory{}
 	root, err := s.loadVerifiedOrgRoot(ctx, org, dir)
@@ -282,7 +297,7 @@ func (s *Server) verifyCandidateGrantAppend(ctx context.Context, org store.OrgID
 			return false, false, nil
 		}
 	}
-	return true, gr.Narrowed[h], nil
+	return s.authorizeCandidate(ctx, org, gr, h)
 }
 
 func (s *Server) verifyCandidateRosterAppend(ctx context.Context, org store.OrgID, groupID string, cand contentkey.Record) (accepted, narrowed bool, err error) {
@@ -299,8 +314,7 @@ func (s *Server) verifyCandidateRosterAppend(ctx context.Context, org store.OrgI
 		return false, false, nil
 	}
 	h := cand.Hash()
-	_, ok := ro.Accepted[h]
-	return ok, ro.Narrowed[h], nil
+	return s.authorizeCandidate(ctx, org, ro, h)
 }
 
 func (s *Server) verifyCandidateCalendarKeyAppend(ctx context.Context, org store.OrgID, cal *store.Calendar, cand contentkey.Record) (bool, error) {
@@ -514,7 +528,7 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	rh := rRec.Hash()
-	if ro == nil || ro.Accepted[rh].Type != contentkey.TypeRoster || ro.Narrowed[rh] {
+	if ro == nil || ro.Accepted[rh].Type != contentkey.TypeRoster || ro.Narrowed[rh] || (s.hosted() && ro.OrgAdminSigned[rh] && !isAdmin) {
 		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "bootstrap roster refused group="+groupID)
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Bootstrap roster record refused", "code": "roster_refused"})
 		return
@@ -525,7 +539,7 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	gh := gRec.Hash()
-	if gr == nil || gr.Accepted[gh].Type != contentkey.TypeGrant || gr.Narrowed[gh] {
+	if gr == nil || gr.Accepted[gh].Type != contentkey.TypeGrant || gr.Narrowed[gh] || (s.hosted() && gr.OrgAdminSigned[gh] && !isAdmin) {
 		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "bootstrap grant refused group="+groupID)
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Bootstrap grant record refused", "code": "grant_refused"})
 		return

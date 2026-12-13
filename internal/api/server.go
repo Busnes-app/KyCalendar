@@ -37,11 +37,12 @@ type recoveryClient interface {
 }
 
 type Server struct {
-	config   *config.Config
-	store    store.Store
-	sessions *auth.SessionManager
-	kysignon *sso.KySignOnClient
-	saml     *sso.SAMLServiceProvider
+	orgSigning orgSigningAuthority
+	config     *config.Config
+	store      store.Store
+	sessions   *auth.SessionManager
+	kysignon   *sso.KySignOnClient
+	saml       *sso.SAMLServiceProvider
 	// signin is the live sign-in provider, nil until LoadSignIn binds accounts to one; saving
 	// sign-in settings swaps it.
 	signin atomic.Pointer[sso.Provider]
@@ -599,7 +600,7 @@ func (s *Server) requireEveryday(h http.HandlerFunc) http.HandlerFunc {
 		if user == nil {
 			return
 		}
-		if user.AdministrativeAccount() {
+		if user.Role == "admin" {
 			s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 			return
 		}

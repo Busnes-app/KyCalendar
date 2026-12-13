@@ -4,7 +4,7 @@ import "github.com/Busnes-app/ky-primitives/hybridsig"
 
 // WebEnrollmentInput contains the browser-generated public keys and encrypted
 // keyring envelope. The independent slot seed and device secrets stay with the
-// caller. Signing-only accounts omit both personal collection IDs.
+// caller.
 type WebEnrollmentInput struct {
 	Org, Account, Email    string
 	Device                 Device
@@ -16,7 +16,7 @@ type WebEnrollmentInput struct {
 // BuildWebEnrollment signs each genesis artifact with the caller's ephemeral
 // enrollment identity. It returns only material that may be sent to Calendar.
 func BuildWebEnrollment(in WebEnrollmentInput, identity *hybridsig.PrivateKey) (*WebEnrollment, error) {
-	if identity == nil || in.Org == "" || in.Account == "" || in.Email == "" || in.Device.Kind != ClientWebKeyring || (in.CalendarID == "") != (in.TaskListID == "") {
+	if identity == nil || in.Org == "" || in.Account == "" || in.Email == "" || in.Device.Kind != ClientWebKeyring || in.CalendarID == "" || in.TaskListID == "" {
 		return nil, ErrLifecycle
 	}
 	account, err := NewKeyPair()
@@ -58,24 +58,22 @@ func BuildWebEnrollment(in WebEnrollmentInput, identity *hybridsig.PrivateKey) (
 		return nil, err
 	}
 	b := &WebEnrollment{Bundle: bundle.Encode(), Device: device.Encode(), Descriptor: slot.Encode(), Wrapped: in.Wrapped, AccountWrapRecord: awRecord.Encode(), AccountWrap: aw, InboxWrap: inboxWrap, Pins: pins.Encode(), PinsSealed: sealed}
-	if in.CalendarID != "" {
-		build := func(id, name string) (*WebEnrollmentCalendar, error) {
-			cal, err := makeEnrollCalendar(in.Org, in.Account, id, 1, account.PublicKey(), bundle.Hash(), ref, identity)
-			if err != nil {
-				return nil, err
-			}
-			metadata, err := cal.Key.SealCalendarMeta(in.Org, name, "")
-			if err != nil {
-				return nil, err
-			}
-			return &WebEnrollmentCalendar{Create: cal.CreateRecord.Encode(), WrapRecord: cal.SelfWrapRecord.Encode(), WrappedSeed: cal.SelfWrapBytes, Metadata: metadata}, nil
-		}
-		if b.Calendar, err = build(in.CalendarID, "Calendar"); err != nil {
+	build := func(id, name string) (*WebEnrollmentCalendar, error) {
+		cal, err := makeEnrollCalendar(in.Org, in.Account, id, 1, account.PublicKey(), bundle.Hash(), ref, identity)
+		if err != nil {
 			return nil, err
 		}
-		if b.Tasks, err = build(in.TaskListID, "Tasks"); err != nil {
+		metadata, err := cal.Key.SealCalendarMeta(in.Org, name, "")
+		if err != nil {
 			return nil, err
 		}
+		return &WebEnrollmentCalendar{Create: cal.CreateRecord.Encode(), WrapRecord: cal.SelfWrapRecord.Encode(), WrappedSeed: cal.SelfWrapBytes, Metadata: metadata}, nil
+	}
+	if b.Calendar, err = build(in.CalendarID, "Calendar"); err != nil {
+		return nil, err
+	}
+	if b.Tasks, err = build(in.TaskListID, "Tasks"); err != nil {
+		return nil, err
 	}
 	return b, nil
 }

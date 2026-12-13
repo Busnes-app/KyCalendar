@@ -53,10 +53,8 @@ func (e *p4Env) enrollHosted(u *store.User) *p4Client {
 		t.Fatal(err)
 	}
 	in := contentkey.WebEnrollmentInput{Org: string(e.org), Account: u.ID, Email: u.Email, Device: contentkey.Device{ID: "web-" + u.ID, Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: sign.Public().Bytes()}, SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, make([]byte, 64)...)}
-	if u.Role == "user" {
-		in.CalendarID = "cal-init-" + u.ID
-		in.TaskListID = "tasks-init-" + u.ID
-	}
+	in.CalendarID = "cal-init-" + u.ID
+	in.TaskListID = "tasks-init-" + u.ID
 	batch, err := contentkey.BuildWebEnrollment(in, identity)
 	if err != nil {
 		t.Fatal(err)

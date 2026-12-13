@@ -189,8 +189,8 @@ func TestWebKeyringCannotPutPreviousKey(t *testing.T) {
 
 func TestHostedTenantSigningAuthority(t *testing.T) {
 	srv, st, cfg := newHostedTestServer(t)
-	for _, role := range []string{"user", store.SigningAdminRole} {
-		u := &store.User{ID: role, Username: role, Email: role + "@example.test", Role: role, Status: "active", OrgID: "org-a"}
+	for _, principal := range []string{"member", "org-admin"} {
+		u := &store.User{ID: principal, Username: principal, Email: principal + "@example.test", Role: "user", Status: "active", OrgID: "org-a"}
 		if err := st.Users().CreateUser(t.Context(), u); err != nil {
 			t.Fatal(err)
 		}
@@ -213,6 +213,15 @@ func TestHostedTenantSigningAuthority(t *testing.T) {
 		}
 		proofSession := s
 		proofSession.tokenHash = live.Binding
+		if principal == "org-admin" {
+			api.SetOrgAdminClaimForTest(srv, s.org, u.ID, s.tokenHash)
+			if got := e2eeReq(t, srv, s, "GET", "/api/e2ee/v1/calendars", nil, nil); got.Code != 200 {
+				t.Fatalf("member with Org Admin claim lost calendar access: %d", got.Code)
+			}
+			if got := e2eeReq(t, srv, s, "GET", "/api/admin/users", nil, nil); got.Code != 403 {
+				t.Fatalf("Org Admin reached instance administration: %d", got.Code)
+			}
+		}
 		for _, org := range []string{"org-b", "org-a"} {
 			ref := contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: device}
 			_, record := e2eeSignRec(t, contentkey.TypeOrgRoot, org, ref, signer, []byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(u.ID), bundle, e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
@@ -220,11 +229,21 @@ func TestHostedTenantSigningAuthority(t *testing.T) {
 			hdr := makeDeviceProofHeader(t, proofSession, device, signer, "POST", path)
 			got := e2eeReq(t, srv, s, "POST", path, map[string]any{"record": record}, map[string]string{api.HeaderDeviceProof: hdr})
 			want := 403
-			if role == store.SigningAdminRole && org == "org-a" {
+			if principal == "org-admin" && org == "org-a" {
 				want = 201
 			}
 			if got.Code != want {
-				t.Fatalf("%s signing for %s: %d %s", role, org, got.Code, got.Body.String())
+				t.Fatalf("%s signing for %s: %d %s", principal, org, got.Code, got.Body.String())
+			}
+		}
+		if principal == "org-admin" {
+			const approvals = "/api/e2ee/v1/org/admin-chains"
+			if got := e2eeReq(t, srv, s, "GET", approvals, nil, nil); got.Code != 200 {
+				t.Fatalf("claim and root did not authorize signing data: %d", got.Code)
+			}
+			other := makeE2EESession(t, st, cfg, u)
+			if got := e2eeReq(t, srv, other, "GET", approvals, nil, nil); got.Code != 403 {
+				t.Fatalf("root standing leaked to another session: %d", got.Code)
 			}
 		}
 	}

@@ -306,7 +306,7 @@ func (e *e2eeStore) markCalendarAccountRevokedTx(ctx context.Context, tx *sql.Tx
 func (e *e2eeStore) isUserEnrolledAndActiveTx(ctx context.Context, tx *sql.Tx, org OrgID, userID string) (bool, error) {
 	var n int
 	if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(1) FROM users u
-WHERE u.id = ? AND u.org_id = ? AND u.status = 'active' AND u.role NOT IN ('admin', 'signing_admin')
+WHERE u.id = ? AND u.org_id = ? AND u.status = 'active' AND u.role <> 'admin'
   AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = u.id AND b.chain = 'bundle')`), userID, org).Scan(&n); err != nil {
 		return false, err
 	}
@@ -926,7 +926,7 @@ func (e *e2eeStore) applyRosterSideEffectsTx(ctx context.Context, tx *sql.Tx, or
 		if err := tx.QueryRowContext(ctx, e.q(`SELECT role, status FROM users WHERE id = ? AND org_id = ?`), memberID, org).Scan(&role, &status); err != nil {
 			return err
 		}
-		if role == "admin" || role == SigningAdminRole || status != "active" {
+		if role == "admin" || status != "active" {
 			return ErrShareRefused
 		}
 		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO group_members (group_id, user_id, org_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`), groupID, memberID, org); err != nil {
