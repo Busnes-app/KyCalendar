@@ -101,7 +101,9 @@ func flakyServer(t *testing.T) (*api.Server, *flaky, store.Store, *config.Config
 	t.Helper()
 	_, st, cfg := setupTestServer(t)
 	f := &flaky{Store: st}
-	return api.NewServer(cfg, f), f, st, cfg
+	srv := api.NewServer(cfg, f)
+	t.Cleanup(srv.Close)
+	return srv, f, st, cfg
 }
 
 // replica is a second server on cfg's database: its own data directory on PostgreSQL; on
@@ -117,7 +119,9 @@ func replica(t *testing.T, cfg *config.Config) (*api.Server, store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return api.NewServer(&c, st), st
+	srv := api.NewServer(&c, st)
+	t.Cleanup(srv.Close)
+	return srv, st
 }
 
 func requirePostgres(t *testing.T) {

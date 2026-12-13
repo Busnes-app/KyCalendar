@@ -119,10 +119,11 @@ func (sm *SessionManager) IssueSSOSession(ctx context.Context, w http.ResponseWr
 	}
 
 	sess := &store.Session{
-		TokenHash:     tokenHash,
-		UserID:        user.ID,
-		UserAgent:     r.UserAgent(),
-		IPAddress:     ClientIP(r, sm.config.TrustedProxies),
+		TokenHash: tokenHash,
+		UserID:    user.ID,
+		// Decision #2: never persist raw IP addresses or User-Agents on active sessions.
+		UserAgent:     "",
+		IPAddress:     "",
 		CreatedAt:     authenticatedAt,
 		ExpiresAt:     expiresAt,
 		HardExpiresAt: hardExpiresAt,

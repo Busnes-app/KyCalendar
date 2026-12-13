@@ -47,13 +47,22 @@ func groupCalendarViewOf(c *store.Calendar, gs []store.CalendarGrant) groupCalen
 	return groupCalendarView{ID: c.ID, Name: c.Name, Color: c.Color, Description: c.Description, CreatedAt: c.CreatedAt, Components: c.Components, Grants: grantViews(gs), Archived: c.Archived}
 }
 
-// auditAction records an admin or access change by the session user; IDs and names only.
+// auditAction records a successful admin or access change by the session user; opaque IDs only.
 func (s *Server) auditAction(ctx context.Context, r *http.Request, action, resource, details string) {
 	actor := ""
 	if u := sessionUser(r.Context()); u != nil {
 		actor = u.ID
 	}
-	_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: actor, Action: action, Resource: resource, Details: details, IPAddress: s.requestIP(r)})
+	_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: actor, Action: action, Resource: resource, Details: details})
+}
+
+// auditActionFailure records a failed or denied admin or access action with an ephemeral keyed IP hash.
+func (s *Server) auditActionFailure(ctx context.Context, r *http.Request, action, resource, details string) {
+	actor := ""
+	if u := sessionUser(r.Context()); u != nil {
+		actor = u.ID
+	}
+	_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: actor, Action: action, Resource: resource, Details: details, IPAddress: s.hashIP(r)})
 }
 
 func listPage(r *http.Request) (offset, limit int) {
@@ -162,7 +171,7 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	var total int
 	if ten.Multi {
 		// Platform rows by default; ?org= reads one org's rows, recorded as a staff read.
-		org, ok := s.staffOrg(w, r, false)
+		org, ok := s.staffOrg(w, r, false, "GET /api/admin/audit")
 		if !ok {
 			return
 		}

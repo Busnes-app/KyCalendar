@@ -3,7 +3,7 @@ module github.com/Busnes-app/kycalendar
 go 1.27.5
 
 require (
-	github.com/Busnes-app/ky-primitives v0.13.1
+	github.com/Busnes-app/ky-primitives v0.14.0
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/elimity-com/scim v0.0.0-20261113092633-5fffe914c211
 	github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723

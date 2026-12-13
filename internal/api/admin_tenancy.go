@@ -65,8 +65,9 @@ func (s *Server) signInFixedInMulti(h http.HandlerFunc) http.HandlerFunc {
 var orgIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // staffOrg is the ?org= of a staff read in multi-tenant mode, written to a platform audit row
-// (staff.read) before anything is read. ok is false when an answer was written.
-func (s *Server) staffOrg(w http.ResponseWriter, r *http.Request, required bool) (org store.OrgID, ok bool) {
+// (staff.read) before anything is read. route is the registered route pattern fallback when
+// r.Pattern is empty; raw r.URL.Path is never recorded. ok is false when an answer was written.
+func (s *Server) staffOrg(w http.ResponseWriter, r *http.Request, required bool, route string) (org store.OrgID, ok bool) {
 	q := r.URL.Query().Get("org")
 	if q == "" {
 		if required {
@@ -79,10 +80,14 @@ func (s *Server) staffOrg(w http.ResponseWriter, r *http.Request, required bool)
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Not an org ID", "code": "bad_org"})
 		return "", false
 	}
+	pattern := r.Pattern
+	if pattern == "" {
+		pattern = route
+	}
 	// The read is recorded first, so no staff read of an org goes unrecorded; the row is a
 	// platform row and outlives the org's purge (tenancy spec, Admin surface).
 	rec := &store.AuditRecord{UserID: sessionUser(r.Context()).ID, Action: "staff.read", Resource: q,
-		Details: "org=" + q + " route=" + r.Method + " " + r.URL.Path, IPAddress: s.requestIP(r)}
+		Details: "org=" + q + " route=" + pattern}
 	if err := s.store.Audit().LogPlatformAudit(r.Context(), rec); err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Try again in a moment")
 		return "", false

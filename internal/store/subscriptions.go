@@ -8,6 +8,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
@@ -290,6 +291,9 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 	}
 
 	for _, o := range objs {
+		if len(o.Name) > sealedexport.MaxObjectNameBytes || len(o.UID) > sealedexport.MaxObjectUIDBytes {
+			return ErrObjectTooLarge
+		}
 		o.ETag = objectETag(o.Data, o.Sealed)
 	}
 
@@ -419,6 +423,10 @@ JOIN calendar_keys k ON k.calendar_id = c.id WHERE c.id = ? ORDER BY k.version D
 }
 
 func (c *calendarStore) WorkerWraps(ctx context.Context, calendarID string, ids []string) (map[string]WorkerWrap, error) {
+	return c.workerWrapsOn(ctx, c.store.db, calendarID, ids)
+}
+
+func (c *calendarStore) workerWrapsOn(ctx context.Context, q dbConn, calendarID string, ids []string) (map[string]WorkerWrap, error) {
 	out := map[string]WorkerWrap{}
 	for _, id := range ids {
 		if _, seen := out[id]; seen {
@@ -426,7 +434,7 @@ func (c *calendarStore) WorkerWraps(ctx context.Context, calendarID string, ids 
 		}
 		var w WorkerWrap
 		var v int64
-		err := c.store.db.QueryRowContext(ctx, c.q(`SELECT id, key_version, wrapped FROM worker_keys WHERE calendar_id = ? AND id = ?`), calendarID, id).Scan(&w.ID, &v, &w.Wrapped)
+		err := q.QueryRowContext(ctx, c.q(`SELECT id, key_version, wrapped FROM worker_keys WHERE calendar_id = ? AND id = ?`), calendarID, id).Scan(&w.ID, &v, &w.Wrapped)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"flag"
 	"log"
+	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -31,15 +33,22 @@ func runPurgeOrg(args []string) error {
 		return err
 	}
 	defer st.Close()
-	if err := purgeOrg(ctx, st, store.OrgID(*org)); err != nil {
+	if err := loadInstallerConfiguration(ctx, cfg, st); err != nil {
+		return err
+	}
+	srv := api.NewServer(cfg, st)
+	defer srv.StopDetached()
+	if err := purgeOrg(ctx, st, store.OrgID(*org), srv.ResolveKyMessagesOnce, srv.PurgeDeletedOrg); err != nil {
 		return err
 	}
 	log.Printf("✓ org %s purged; its row stays as a tombstone", *org)
 	return nil
 }
 
-// purgeOrg tombstones org if it is stale or deleted, then purges it. Multi-tenant installs only.
-func purgeOrg(ctx context.Context, st store.Store, org store.OrgID) error {
+// purgeOrg tombstones org if it is stale or deleted, then closes its video meetings and purges
+// it through the same api.PurgeDeletedOrg path the scheduled org-purge worker uses.
+// Multi-tenant installs only.
+func purgeOrg(ctx context.Context, st store.Store, org store.OrgID, resolve func(context.Context), purge func(context.Context, store.OrgID) error) error {
 	ten, err := st.Tenancy(ctx)
 	if err != nil {
 		return err
@@ -50,5 +59,16 @@ func purgeOrg(ctx context.Context, st store.Store, org store.OrgID) error {
 	if err := st.TombstoneOrg(ctx, ten.Staff, org); err != nil {
 		return err
 	}
-	return st.PurgeOrg(ctx, ten.Staff, org)
+	if resolve != nil {
+		unclosed, err := st.Calendars().UnclosedOrgMeetings(ctx, org)
+		if err != nil {
+			return err
+		}
+		if len(unclosed) > 0 {
+			resolveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			resolve(resolveCtx)
+			cancel()
+		}
+	}
+	return purge(ctx, org)
 }

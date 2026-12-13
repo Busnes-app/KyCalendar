@@ -131,11 +131,10 @@ func (s *Server) handleSetExemptNetworks(w http.ResponseWriter, r *http.Request)
 	s.exemptStored, s.exemptLoaded = stored, time.Now()
 	s.exemptMu.Unlock()
 	if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{
-		UserID:    sessionUser(r.Context()).ID,
-		Action:    "admin.rate_limit_networks",
-		Resource:  "settings",
-		Details:   fmt.Sprintf("from=%q to=%q", previous, stored),
-		IPAddress: s.requestIP(r),
+		UserID:   sessionUser(r.Context()).ID,
+		Action:   "admin.rate_limit_networks",
+		Resource: "settings",
+		Details:  fmt.Sprintf("from=%q to=%q", previous, stored),
 	}); err != nil {
 		log.Printf("[SECURITY] audit admin.rate_limit_networks not recorded: %v", err)
 	}
