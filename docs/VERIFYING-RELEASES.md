@@ -80,7 +80,7 @@ the binary are not rebuilt bit for bit; the binary is what you are checking.
 
 For the hosted browser build, use Node 26 and the Go version in `go.mod`. Run
 `npm ci` and `npm run build` in `web/`. From the repository root, compare
-`web/hosted/dist` with the checkout using `git status --short -- web/hosted/dist`.
+`web/hosted/dist` with the checkout using `git status --short -- web/hosted/dist`. The generated Wasm module is ignored by Git. Run `go test -tags kyhosted ./web` from the root to verify its SHA-384 pin against the entry bundle.
 The build compiles `cmd/calendarwasm` with trimmed paths and an empty build ID.
 The embedded entry pins those Wasm bytes with SHA-384. The entry HTML carries
 integrity attributes for its script and stylesheets.

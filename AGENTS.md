@@ -280,7 +280,7 @@ CI (`.github/workflows/ci.yml`) runs on every push and every non-draft pull requ
 - `make lint` equivalent: gofmt, `go vet`, `go mod tidy`/`verify`
 - The release binary is repeatable: two `git archive` builds with the Dockerfile's flags (`-trimpath`) in different directories must be byte-identical
 - `go test -race -timeout 20m` with coverage on SQLite and PostgreSQL 18 + disposable versioned S3 (`postgres` job, dynamically scoped to packages whose tests depend on `internal/testdb` or `KY_TEST_POSTGRES_DSN`/`KY_TEST_S3_*`). Both backends also run full `GODEBUG=fips140=on` suites without duplicating `-race` (`sqlite-fips` in parallel for SQLite; a second step in `postgres` for PostgreSQL).
-- Frontend vitest suite, then typecheck/build plus a check that committed `web/dist` and `web/hosted/dist` match source (embedded in the public and `kyhosted` binary)
+- Frontend vitest suite, then typecheck/build plus a check that committed `web/dist` and `web/hosted/dist` match source (embedded in the public and `kyhosted` binary). Build the hosted Wasm module with `cd web && npm ci && npm run build` before any private hosted compilation. Only its URL and integrity pin ship in Git.
 - `govulncheck` (pinned version in `ci.yml`, bumped by hand) and `npm audit --audit-level=high`
 - The authorization matrix (`internal/api/authz_matrix_test.go`) runs inside `go test` and fails when a registered route has no row.
 - `scripts/smoke-test.sh`: runs the built binary and asserts CLI, auth, session, and SPA behavior
