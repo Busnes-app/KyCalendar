@@ -14,6 +14,7 @@ async function checkFooter(page, auth) {
   await expect(line).toHaveText(brand.strings.operatorLine);
   await expect(footer.getByRole('link')).toHaveCount(krotri ? 2 : 0);
   if (krotri) {
+    await expect(footer.getByRole('note')).toHaveText("Code not verified: you're trusting Krotri's server for this page.");
     for (const [label, href] of [['EULA', brand.legal.eula], ['Privacy Policy', brand.legal.privacy]]) {
       const link = footer.getByRole('link', { name: label, exact: true });
       await expect(link).toHaveAttribute('href', href);

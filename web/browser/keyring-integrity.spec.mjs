@@ -15,6 +15,11 @@ async function upgradeOrigin(baseURL) {
   const server = createServer(async (req, res) => {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
+      // An inert, valid same-origin worker isolates CSP enforcement from the retired /sw.js.
+      if (path === '/policy-worker.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' });
+        return res.end('// Intentionally empty.');
+      }
       if (phase.legacy && path === '/sw.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' });
         return res.end(sw);
@@ -162,5 +167,35 @@ test('Chromium blocks the entry script when its integrity attribute is removed',
     expect(response.headers()['integrity-policy']).toBe('blocked-destinations=(script)');
     await scriptFailure;
     expect(await page.locator('#root').innerHTML()).toBe('');
+  } finally { await site.close(); }
+});
+
+test('hosted CSP blocks service-worker registration in Chromium', async ({ page, baseURL }) => {
+  const site = await upgradeOrigin(baseURL);
+  try {
+    site.phase.legacy = false;
+    await page.goto(site.url);
+    await expect(page.getByRole('note')).toContainText('Code not verified');
+    const workerURL = site.url + '/policy-worker.js';
+    const script = await page.request.get(workerURL);
+    expect(script.status()).toBe(200);
+    expect(script.headers()['content-type']).toBe('application/javascript');
+
+    const violations = [];
+    await page.exposeFunction('recordWorkerViolation', event => violations.push(event));
+    const registered = await page.evaluate(async url => {
+      document.addEventListener('securitypolicyviolation', event => {
+        void window.recordWorkerViolation([event.effectiveDirective, event.disposition, event.blockedURI]);
+      });
+      try {
+        await navigator.serviceWorker.register(url);
+        return true;
+      } catch {
+        return false;
+      }
+    }, workerURL);
+    expect(registered).toBe(false);
+    await expect.poll(() => violations).toContainEqual(['worker-src', 'enforce', workerURL]);
+    expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0);
   } finally { await site.close(); }
 });

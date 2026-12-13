@@ -13,4 +13,4 @@ const distDir = "hosted/dist"
 
 const hostedAssets = true
 
-const scriptSources = "'self' 'wasm-unsafe-eval'"
+const scriptAndWorkerPolicy = "script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'"
