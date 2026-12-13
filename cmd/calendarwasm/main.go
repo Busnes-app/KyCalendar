@@ -101,6 +101,10 @@ func safetyNumber(in [][]byte) (any, error) {
 
 func main() {
 	js.Global().Set("calendarWasm", map[string]any{
+		"enrollmentRequest":    operation(5, enrollmentRequest),
+		"personalMetadata":     operation(1, personalMetadata),
+		"unlockAccount":        operation(2, unlockAccount),
+		"wipeAccount":          operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),
 		"generate":             operation(0, generate),
 		"open":                 operation(4, openHandoff),
 		"sealBase":             operation(3, sealBase),

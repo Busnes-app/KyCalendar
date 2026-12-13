@@ -1,0 +1,143 @@
+import { secureFetch } from './api';
+import { calendarCrypto, wipeCalendarAccount } from './calendarWasm';
+import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
+
+type Account = { accountID: string; orgID: string; email: string; signingAdmin: boolean };
+type Allowance = { capability: Uint8Array; code: string; pk: string };
+const api = '/api/e2ee/v1/accounts/me';
+
+function row(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function base64(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 1_400_000;
+}
+
+async function get(path: string, signal: AbortSignal): Promise<unknown> {
+  const response = await secureFetch(path, { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
+  if (!response.ok) throw new Error('Calendar key records are unavailable.');
+  return response.json();
+}
+
+async function readSlot(signal: AbortSignal) {
+  const body = await get(api + '/slots', signal);
+  if (!row(body) || !Array.isArray(body.slots)) throw new Error('Invalid Calendar slots.');
+  if (body.slots.length === 0) return null;
+  const slots = body.slots.filter(slot => row(slot) && slot.slot_id === 'keyring');
+  const slot = slots[0];
+  if (slots.length !== 1 || slot.kind !== 'keyring' || !base64(slot.wrapped) || !base64(slot.account_wrap) ||
+      !base64(slot.account_wrap_record) || !base64(slot.params) || !/^[A-Za-z0-9_-]+$/.test(slot.params)) {
+    throw new Error('Calendar keyring slot unavailable.');
+  }
+  const inbox = slot.params.replaceAll('-', '+').replaceAll('_', '/');
+  return {
+    wrapped: Uint8Array.from(atob(slot.wrapped), c => c.charCodeAt(0)),
+    accountWrap: slot.account_wrap, accountWrapRecord: slot.account_wrap_record,
+    inboxWrap: inbox.padEnd(Math.ceil(inbox.length / 4) * 4, '='),
+  };
+}
+
+async function readChain(path: string, signal: AbortSignal) {
+  const records: string[] = [];
+  let after = 0;
+  for (;;) {
+    const body = await get(path + '?limit=64&after=' + after, signal);
+    if (!row(body) || !Array.isArray(body.records) || body.records.length > 64) throw new Error('Invalid Calendar chain.');
+    for (const record of body.records) {
+      if (!row(record) || !base64(record.record) || typeof record.seq !== 'number' ||
+          !Number.isSafeInteger(record.seq) || record.seq <= after) throw new Error('Invalid Calendar record.');
+      records.push(record.record);
+      after = record.seq;
+    }
+    if (body.records.length < 64) return records;
+  }
+}
+
+/** Read enrollment state before any write. A dropped response and a conflict both
+ * lead through the committed slot and signed chains; a failed read never restarts setup. */
+export async function openCalendarAccount(account: Account, kek: CachedKek, allowance: Allowance | undefined,
+    signal: AbortSignal, guard: () => Promise<void>) {
+  const ctx = { app: 'kycalendar', orgId: account.orgID, userId: kek.scope[2], purpose: 'slot-seed', keyVersion: kek.key_version };
+  const check = async () => { await guard(); signal.throwIfAborted(); };
+  await check();
+  let slot = await readSlot(signal);
+  if (!slot) {
+    if (!allowance) throw new Error('Sign in with your encryption key to set up Calendar.');
+    const identity = crypto.getRandomValues(new Uint8Array(64));
+    const payload = crypto.getRandomValues(new Uint8Array(129));
+    payload[0] = 1;
+    try {
+      await check();
+      const wrapped = await sealEnvelope(kek.kek, ctx, payload);
+      const scope = {
+        Org: account.orgID, Account: account.accountID, Email: account.email, Subject: ctx.userId,
+        Code: allowance.code, PK: allowance.pk,
+        CalendarID: account.signingAdmin ? '' : crypto.randomUUID(), TaskListID: account.signingAdmin ? '' : crypto.randomUUID(),
+      };
+      await check();
+      const request = await calendarCrypto.enrollmentRequest(scope, payload, identity, wrapped, allowance.capability);
+      await check();
+      let response;
+      try {
+        response = await secureFetch(api + '/enroll', {
+          method: 'POST', body: new Blob([new Uint8Array(request)], { type: 'application/json' }),
+          signal, redirect: 'error', mode: 'same-origin', cache: 'no-store',
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // The server may already have committed. Read its state below.
+      }
+      if (response && !response.ok && response.status < 500 && response.status !== 409) throw new Error('Calendar enrollment refused.');
+    } finally {
+      payload.fill(0);
+      identity.fill(0);
+    }
+    await check();
+    slot = await readSlot(signal);
+    if (!slot) throw new Error('Calendar setup was interrupted. Sign in again.');
+  }
+  const [Bundles, Devices, Slots] = await Promise.all(['bundle', 'device', 'slot'].map(kind => readChain(api + '/chains/' + kind, signal)));
+  await check();
+  const payload = await openEnvelope(kek.kek, ctx, slot.wrapped);
+  try {
+    await check();
+    await calendarCrypto.unlockAccount({
+      Org: account.orgID, Account: account.accountID, Bundles, Devices, Slots,
+      AccountWrap: slot.accountWrap, AccountWrapRecord: slot.accountWrapRecord, InboxWrap: slot.inboxWrap,
+    }, payload);
+    await check();
+  } catch (error) {
+    wipeCalendarAccount();
+    throw error;
+  } finally {
+    payload.fill(0);
+  }
+}
+
+export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>) {
+  await guard();
+  const [calendars, wraps] = await Promise.all([
+    get('/api/e2ee/v1/calendars', signal), get(api + '/wraps', signal),
+  ]);
+  if (!row(calendars) || !Array.isArray(calendars.calendars) || !row(wraps) || !Array.isArray(wraps.calendar_wraps)) {
+    throw new Error('Invalid Calendar collections.');
+  }
+  const result: { id: string; name: string }[] = [];
+  for (const calendar of calendars.calendars) {
+    if (!row(calendar) || calendar.role !== 'owner' || calendar.kind !== 'personal' || calendar.archived) continue;
+    const id = calendar.id;
+    if (typeof id !== 'string' || !id || !base64(calendar.sealed_metadata)) throw new Error('Invalid Calendar collection.');
+    const candidates = wraps.calendar_wraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
+    const newest = candidates.sort((a, b) => b.version - a.version)[0];
+    if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
+    const chain = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal);
+    await guard();
+    const name = await calendarCrypto.personalMetadata({
+      ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
+    });
+    result.push({ id, name });
+  }
+  await guard();
+  return result;
+}

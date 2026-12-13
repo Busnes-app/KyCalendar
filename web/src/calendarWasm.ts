@@ -13,6 +13,10 @@ export interface CalendarObjectScope {
 }
 
 interface Exports {
+  enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
+  personalMetadata(snapshot: Uint8Array): Result<string>;
+  unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<boolean>;
+  wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
   open(seed: Uint8Array, info: Uint8Array, aad: Uint8Array, packet: Uint8Array): Result<Uint8Array>;
   splitObject(ical: Uint8Array): Result<{ skeleton: Uint8Array; base: Uint8Array }>;
@@ -42,10 +46,17 @@ async function start() {
   const bindings = runtime.calendarWasm;
   delete runtime.calendarWasm;
   if (!bindings) throw new Error('Calendar encryption did not start.');
+  started = bindings;
   return bindings;
 }
 
 let loading: Promise<Exports> | undefined;
+let started: Exports | undefined;
+
+// Sign-out calls this synchronously, even if storage or the network is unavailable.
+export function wipeCalendarAccount() {
+  started?.wipeAccount();
+}
 async function bindings() {
   await assertWorkerFree();
   loading ??= start().catch(error => { loading = undefined; throw error; });
@@ -82,6 +93,11 @@ export const calendarXWing = {
 };
 
 export const calendarCrypto = {
+  personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
+  enrollmentRequest: (scope: object, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array) =>
+    invoke(wasm => wasm.enrollmentRequest(utf8.encode(JSON.stringify(scope)), payload, identity, wrapped, cap)),
+  unlockAccount: (snapshot: object, payload: Uint8Array) =>
+    invoke(wasm => wasm.unlockAccount(utf8.encode(JSON.stringify(snapshot)), payload)),
   splitObject: (ical: Uint8Array) => invoke(wasm => wasm.splitObject(ical)),
   sealBase: (seed: Uint8Array, scope: CalendarObjectScope, base: Uint8Array) =>
     invoke(wasm => wasm.sealBase(seed, scopeBytes(scope), base)),

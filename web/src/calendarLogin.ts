@@ -3,6 +3,10 @@ import { calendarXWing } from './calendarWasm';
 import { assertWorkerFree } from './hostedWorker';
 import { assertAuthorizeUrl, beginHandoff, openKeyringStore, stashReturnTo, wipeSeed } from './ky-ui/keyring';
 
+// The callback tab owns a one-use claim, including 'continue without key'
+// returns with no fragment. An unrelated open tab must never consume it.
+export const pendingHandoffKey = 'ky-calendar-claim-pending';
+
 export async function startCalendarLogin(
   issuer: string | undefined, landing: string, stepUp: boolean, auto: boolean, signal: AbortSignal,
 ): Promise<void> {
@@ -32,9 +36,11 @@ export async function startCalendarLogin(
     const authorizeUrl = assertAuthorizeUrl(row.authorizeUrl, { issuerOrigin, keyringPk: pk });
     await assertWorkerFree();
     signal.throwIfAborted();
+    sessionStorage.setItem(pendingHandoffKey, '1');
     location.replace(authorizeUrl);
   } catch (error) {
     await wipeSeed(store, pk);
+    sessionStorage.removeItem(pendingHandoffKey);
     throw error;
   }
 }

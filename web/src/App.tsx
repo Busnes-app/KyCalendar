@@ -7,7 +7,8 @@ import { AppRail, loadSuiteApps, type SuiteApp } from './components/AppRail';
 import { driveOrigin } from './drivePicker';
 import { Dashboard } from './pages/Dashboard';
 import { Login, WebSSO } from './pages/Login';
-import { SigningAdmin } from './pages/SigningAdmin';
+import { CalendarKeyScreen } from './pages/CalendarKeyScreen';
+import { useCalendarUnlock } from './useCalendarUnlock';
 import { ChangePassword } from './pages/ChangePassword';
 import { Backup } from './pages/Backup';
 import { SCIMAdmin } from './pages/SCIMAdmin';
@@ -30,6 +31,9 @@ import { secureFetch } from './api';
 import { names, profile } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
+const HostedCalendars = __KY_HOSTED_WEB__
+  ? lazy(() => import('./pages/HostedCalendars').then(m => ({ default: m.HostedCalendars })))
+  : () => null;
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
 const TasksPage = lazy(() => import('./pages/TasksPage').then((m) => ({ default: m.TasksPage })));
 // The capture box parses and formats with the calendar's formatter: loaded on first use.
@@ -86,7 +90,7 @@ export const App: React.FC = () => {
       }
       // The server answers 503 when it cannot reach its database; a proxy may answer 502/504
       // or 429. Anything else (a 401 or 404 from a proxy) is not an outage: sign in.
-      if (authResp.status >= 500 || authResp.status === 429) {
+      if ((__KY_HOSTED_WEB__ && !setResp?.ok) || authResp.status >= 500 || authResp.status === 429) {
         down = true;
         return;
       }
@@ -122,7 +126,9 @@ export const App: React.FC = () => {
   }, [railUser]);
 
   // The capture box is one key away on every everyday screen: n, outside fields and dialogs.
-  const everyday = !!user && user.role !== 'admin' && user.role !== 'signing_admin' && !user.must_change_password;
+  const keyringUser = __KY_HOSTED_WEB__ && settings?.sso_required && user && user.role !== 'admin' && !user.must_change_password ? user : null;
+  const keyring = useCalendarUnlock(keyringUser, settings?.keyring_issuer);
+  const everyday = !keyringUser && !!user && user.role !== 'admin' && user.role !== 'signing_admin' && !user.must_change_password;
   useEffect(() => {
     if (!everyday) return;
     const onKey = (e: KeyboardEvent) => {
@@ -145,6 +151,7 @@ export const App: React.FC = () => {
   };
 
   const handleLogout = async () => {
+    await keyring.signOut();
     await secureFetch('/api/auth/logout', { method: 'POST' });
     setSignedOut(true);
     setUser(null);
@@ -209,9 +216,12 @@ export const App: React.FC = () => {
     return <ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />;
   }
 
-  if (__KY_HOSTED_WEB__ && user.role === 'signing_admin') {
-    return <SigningAdmin issuer={settings?.keyring_issuer} signOut={handleLogout} />;
+  if (keyringUser && (user.role === 'signing_admin' || keyring.state !== 'open')) {
+    return <CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout} signingAdmin={user.role === 'signing_admin'}
+      checking={keyring.state === 'checking'} unlocked={keyring.state === 'open'} />;
   }
+
+  if (keyringUser && keyring.session.current) return <Suspense fallback={<p role="status">Opening calendars…</p>}><HostedCalendars session={keyring.session.current} signOut={handleLogout} /></Suspense>;
 
   const isAdmin = user.role === 'admin';
   const tabs = [...(isAdmin ? ADMIN_TABS : ['calendar', 'tasks', ...(settings?.resource_approver === true ? ['room-requests'] : [])]), ...settingsSections(user).map((s) => `settings/${s.id}`)];

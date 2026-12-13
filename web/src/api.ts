@@ -4,11 +4,16 @@ function cookieValue(name: string): string {
   return item ? decodeURIComponent(item.slice(prefix.length)) : '';
 }
 
-export function secureFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+export async function secureFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const csrf = cookieValue('ky_csrf');
   if (csrf) headers.set('X-CSRF-Token', csrf);
-  return fetch(input, { ...init, headers });
+  const response = await fetch(input, { ...init, headers });
+  if (__KY_HOSTED_WEB__ && response.status === 401) {
+    const body = await response.clone().json().catch(() => null);
+    if (body?.code === 'session_revoked') window.dispatchEvent(new Event('ky-calendar-session-revoked'));
+  }
+  return response;
 }
 
 /**

@@ -3,34 +3,41 @@ import {
   type CachedKek, type HandoffBinding, type KeyringStore, type RawFragment, type XWingAdapter,
 } from './ky-ui/keyring';
 
-type CalendarBinding = HandoffBinding & {
+export type CalendarBinding = HandoffBinding & {
   handoff_expected: boolean;
   delivered: boolean;
   enrollment_cap_sealed?: string;
 };
 
-type CalendarSession = { issuer: string; orgId: string; subject: string; redirectUri: string };
+export type CalendarSession = { issuer: string; orgId: string; subject: string; redirectUri: string };
 const label = 'kycalendar/initial-setup-cap/v1';
 const utf8 = new TextEncoder();
 
 /** EE13 signs the Calendar account ID and the binding for this live browser session. */
 type WebProofSession = { accountID: string; orgID: string; proofBinding: string };
 
-export async function readWebProofSession(session: CalendarSession): Promise<WebProofSession> {
+export async function liveCalendarSession() {
   const response = await fetch('/api/auth/session', {
     method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
   });
+  if (response.status === 401) throw new KeyringError('binding_expired', 'Calendar session unavailable.');
   if (!response.ok) throw new Error('Calendar session unavailable.');
   const row: unknown = await response.json();
   if (typeof row !== 'object' || row === null ||
-      !('org_id' in row) || row.org_id !== session.orgId ||
-      !('subject' in row) || row.subject !== session.subject ||
+      !('org_id' in row) || typeof row.org_id !== 'string' || !row.org_id ||
+      !('subject' in row) || typeof row.subject !== 'string' || !row.subject ||
       !('account_id' in row) || typeof row.account_id !== 'string' || !row.account_id ||
       !('proof_binding' in row) || typeof row.proof_binding !== 'string' ||
       row.proof_binding.length !== 64 || !/^[a-f0-9]+$/.test(row.proof_binding)) {
     throw new Error('Calendar session unavailable.');
   }
-  return { accountID: row.account_id, orgID: row.org_id, proofBinding: row.proof_binding };
+  return { accountID: row.account_id, orgID: row.org_id, subject: row.subject, proofBinding: row.proof_binding };
+}
+
+export async function readWebProofSession(session: CalendarSession): Promise<WebProofSession> {
+  const { subject, ...proof } = await liveCalendarSession();
+  if (proof.orgID !== session.orgId || subject !== session.subject) throw new Error('Calendar session unavailable.');
+  return proof;
 }
 
 // A v1 X-Wing packet containing exactly one 32-byte capability (raw base64url).

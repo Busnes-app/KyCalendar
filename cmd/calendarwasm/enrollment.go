@@ -1,0 +1,202 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+)
+
+const webDeviceID = "web-keyring"
+
+type enrollmentContext struct {
+	Org, Account, Email, Subject, Code, PK string
+	CalendarID, TaskListID                 string
+}
+
+// The keyring/1 plaintext is version 1 followed by four independent 32-byte
+// seeds: slot X-Wing, device X-Wing, device ML-DSA and device Ed25519.
+func browserKeys(payload []byte) (*contentkey.KeyPair, *contentkey.KeyPair, *hybridsig.PrivateKey, error) {
+	if len(payload) != 129 || payload[0] != 1 {
+		return nil, nil, nil, errInput
+	}
+	slot, err := contentkey.KeyPairFromSeed(payload[1:33])
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	dev, err := contentkey.KeyPairFromSeed(payload[33:65])
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	signer, err := hybridsig.FromSeeds(payload[65:97], payload[97:129])
+	return slot, dev, signer, err
+}
+
+func enrollmentRequest(in [][]byte) (any, error) {
+	var ctx enrollmentContext
+	if json.Unmarshal(in[0], &ctx) != nil || len(in[2]) != 64 {
+		return nil, errInput
+	}
+	slot, device, signer, err := browserKeys(in[1])
+	if err != nil {
+		return nil, err
+	}
+	identity, err := hybridsig.FromSeeds(in[2][:32], in[2][32:])
+	if err != nil {
+		return nil, err
+	}
+	batch, err := contentkey.BuildWebEnrollment(contentkey.WebEnrollmentInput{
+		Org: ctx.Org, Account: ctx.Account, Email: ctx.Email, CalendarID: ctx.CalendarID, TaskListID: ctx.TaskListID,
+		Device:     contentkey.Device{ID: webDeviceID, Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: signer.Public().Bytes()},
+		SlotPublic: slot.PublicKey(), Wrapped: in[3],
+	}, identity)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := batch.SignCommitment(identity, in[4], ctx.Org, ctx.Subject, ctx.Code, ctx.PK)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(struct {
+		Batch *contentkey.WebEnrollment `json:"batch"`
+		contentkey.EnrollmentCommitment
+	}{batch, proof})
+	if err != nil {
+		return nil, err
+	}
+	return copyOut(body), nil
+}
+
+type accountSnapshot struct {
+	Org, Account                              string
+	Bundles, Devices, Slots                   [][]byte
+	AccountWrapRecord, AccountWrap, InboxWrap []byte
+}
+
+// Only the seeds needed after unlock survive the Wasm call. Wiping the session
+// clears these buffers synchronously. Expanded keys are local to an operation.
+type unlockedAccount struct {
+	directory                           contentkey.Directory
+	accountVersion                      uint64
+	org, account                        string
+	accountSeed, inboxSeed, signerSeeds []byte
+}
+
+var activeAccount unlockedAccount
+
+func wipeAccount() {
+	clear(activeAccount.accountSeed)
+	clear(activeAccount.inboxSeed)
+	clear(activeAccount.signerSeeds)
+	activeAccount = unlockedAccount{}
+}
+
+func decodeChain(rows [][]byte, kind string) ([]contentkey.Record, error) {
+	if len(rows) == 0 {
+		return nil, errInput
+	}
+	records := make([]contentkey.Record, len(rows))
+	for i, raw := range rows {
+		record, err := contentkey.DecodeRecord(raw)
+		if err != nil || record.Type != kind {
+			return nil, errInput
+		}
+		records[i] = record
+	}
+	return records, nil
+}
+
+func unlockAccount(in [][]byte) (any, error) {
+	wipeAccount()
+	var snapshot accountSnapshot
+	if err := json.Unmarshal(in[0], &snapshot); err != nil {
+		return nil, err
+	}
+	slot, device, signer, err := browserKeys(in[1])
+	if err != nil {
+		return nil, err
+	}
+	b, err := decodeChain(snapshot.Bundles, contentkey.TypeBundle)
+	if err != nil {
+		return nil, err
+	}
+	d, err := decodeChain(snapshot.Devices, contentkey.TypeDevice)
+	if err != nil {
+		return nil, err
+	}
+	s, err := decodeChain(snapshot.Slots, contentkey.TypeSlot)
+	if err != nil {
+		return nil, err
+	}
+	org, account := snapshot.Org, snapshot.Account
+	bundles := contentkey.VerifyBundles(org, account, b)
+	devices := contentkey.VerifyDeviceChain(org, account, bundles.Identities, d)
+	slots := contentkey.VerifySlotChain(org, account, bundles.Identities, devices, s)
+	if bundles.KeyChange || len(bundles.Heads) != 1 || len(devices.Heads) != 1 || len(slots.Heads) != 1 ||
+		len(bundles.Refused)+len(devices.Refused)+len(slots.Refused) != 0 {
+		return nil, errInput
+	}
+	bundle := bundles.Accepted[bundles.Heads[0]]
+	dh, sh := devices.Heads[0], slots.Heads[0]
+	descriptor := slots.Slots["keyring"]
+	web := devices.Devices[webDeviceID]
+	if descriptor.Kind != "keyring" || !bytes.Equal(descriptor.PublicKey, slot.PublicKey()) ||
+		web.Kind != contentkey.ClientWebKeyring || !bytes.Equal(web.XWing, device.PublicKey()) || !bytes.Equal(web.Signing, signer.Public().Bytes()) ||
+		!bytes.Equal(dh[:], bundle.Field("device chain head hash")) || !bytes.Equal(sh[:], bundle.Field("slot chain head hash")) {
+		return nil, errInput
+	}
+	aw, err := contentkey.DecodeRecord(snapshot.AccountWrapRecord)
+	if err != nil {
+		return nil, err
+	}
+	ac := &contentkey.Account{Bundles: bundles, Devices: devices}
+	opened, err := contentkey.OpenAccountFromSlotV2(org, account, slot, contentkey.SlotKeyring, "keyring", aw, snapshot.AccountWrap, true, ac)
+	if err != nil {
+		return nil, err
+	}
+	inbox, err := contentkey.OpenInboxKeyV2(org, account, bundle.FieldInt("account key version"), bundle.FieldInt("inbox key version"), opened, snapshot.InboxWrap, ac)
+	if err != nil {
+		return nil, err
+	}
+	activeAccount = unlockedAccount{org: org, account: account, accountSeed: opened.Seed(), inboxSeed: inbox.Seed(),
+		signerSeeds: bytes.Clone(in[1][65:129]), directory: contentkey.Directory{account: ac}, accountVersion: bundle.FieldInt("account key version")}
+	return true, nil
+}
+
+func personalMetadata(in [][]byte) (any, error) {
+	var row struct {
+		ID                                string
+		Chain                             [][]byte
+		WrapRecord, WrappedSeed, Metadata []byte
+	}
+	if activeAccount.account == "" || json.Unmarshal(in[0], &row) != nil || row.ID == "" {
+		return nil, errInput
+	}
+	records, err := decodeChain(row.Chain, contentkey.TypeChain)
+	if err != nil {
+		return nil, err
+	}
+	dir := activeAccount.directory
+	owner, org := activeAccount.account, activeAccount.org
+	chain := contentkey.VerifyKeyChain(org, contentkey.KeyChainIn{Scope: "calendar", ID: row.ID, Owner: owner, Dir: dir}, records)
+	if len(chain.Heads) != 1 || len(chain.Refused) != 0 {
+		return nil, errInput
+	}
+	wrap, err := contentkey.DecodeRecord(row.WrapRecord)
+	if err != nil || wrap.Type != contentkey.TypeWrap || string(wrap.Field("target ID")) != owner {
+		return nil, errInput
+	}
+	account, err := contentkey.KeyPairFromSeed(activeAccount.accountSeed)
+	if err != nil {
+		return nil, err
+	}
+	calendar, untrusted, err := contentkey.OpenCalendarKeyDirectV2(org, row.ID, chain, dir, map[uint64]*contentkey.KeyPair{activeAccount.accountVersion: account}, wrap, row.WrappedSeed)
+	if err != nil || untrusted {
+		return nil, errInput
+	}
+	name, _, err := calendar.OpenCalendarMeta(org, row.Metadata)
+	return name, err
+}

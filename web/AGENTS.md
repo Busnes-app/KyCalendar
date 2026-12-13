@@ -7,6 +7,8 @@ React 19 + TypeScript + Vite PWA frontend using the ky-ui suite theme catalog (s
 Owns user interface components, service worker caching, PWA installation manifests, and frontend theme switching.
 
 ## Local Contracts
+- Hosted Calendar captures the handoff before the router mounts. `calendarAccount.ts` reads committed slots before enrollment and reconciles an uncertain upload by reopening the signed server records. Only the independent slot and device seeds enter the keyring envelope. Account, inbox and collection keys are opened in Wasm. Members read personal collection names from sealed metadata.
+- The Calendar session watches the same-origin revocation epoch and broadcast channel. Guard every new key operation and upload against the epoch, cached KEK scope and current session. Sign-out clears local keys before its HTTP request. A stored epoch contains only a counter.
 
 - Hosted `signing_admin` sessions open Calendar approvals at any app route, with the keyring unlock and sign-out controls. Keep the ordinary content navigation, capture shortcut and instance management out of this view.
 - Hosted sign-in obtains the KyIdentity issuer from public Calendar settings, stashes only the UI return fragment, and POSTs a fresh X-Wing public key with pre-session CSRF. Authorize navigation requires the same issuer origin and exact recipient. Aborted or failed starts delete the pending seed.

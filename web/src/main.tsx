@@ -26,6 +26,8 @@ async function start() {
       return;
     }
     try {
+      const { captureCalendarHandoff } = await import('./calendarUnlock');
+      captureCalendarHandoff();
       const { loadCalendarWasm } = await import('./calendarWasm');
       await loadCalendarWasm();
     } catch {
