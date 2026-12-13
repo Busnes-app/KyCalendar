@@ -653,6 +653,8 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	// ceiling on PostgreSQL multi-tenant session inserts. Single-tenant installs keep their
 	// existing expires_at unchanged.
 	{Version: 54, Name: "session_hard_expires", SQLite: sessionHardExpiresSQLite, Postgres: sessionHardExpiresPostgres},
+	{Version: 55, Name: "hosted_keyring_slot", SQLite: keyringSlotSQLite, Postgres: keyringSlotPostgres},
+	{Version: 56, Name: "calendar_handoff", SQLite: calendarHandoff, Postgres: calendarHandoff},
 }
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;
@@ -1640,3 +1642,17 @@ CREATE TABLE resource_busy (
 CREATE INDEX resource_busy_time ON resource_busy(resource_id, start_at);
 CREATE INDEX resource_busy_booking ON resource_busy(booking_id);`
 }
+
+// The 60-second handoff and setup grant die with the session, including on logout.
+const calendarHandoff = `CREATE TABLE calendar_handoff (
+ session_id TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+ org_id TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+ code TEXT NOT NULL, nonce TEXT NOT NULL, public_key TEXT NOT NULL,
+ expected BOOLEAN NOT NULL, delivered BOOLEAN NOT NULL, expires_ms BIGINT NOT NULL
+);
+CREATE INDEX calendar_handoff_expiry ON calendar_handoff(expires_ms);
+CREATE TABLE calendar_initial_key_setup (
+ session_id TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+ public_key TEXT NOT NULL, code TEXT NOT NULL, cap_nonce TEXT NOT NULL, expires_ms BIGINT NOT NULL
+);
+CREATE INDEX calendar_initial_key_setup_expiry ON calendar_initial_key_setup(expires_ms);`

@@ -1213,3 +1213,62 @@ func TestResourceDecideKeepsSealedObjectAndSkipsBump(t *testing.T) {
 		t.Fatalf("sealed object mutated by Decide: sealed=%q etag=%q, want sealed=%q etag=%q", got.Sealed, got.ETag, kcp2, obj.ETag)
 	}
 }
+
+func TestHostedPreviousKeyHistoryIsImmutable(t *testing.T) {
+	t.Parallel()
+	st, user, _ := setupE2EEStore(t)
+	ctx := context.Background()
+	if err := st.Settings().SetSetting(ctx, store.TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	first := store.E2EEPreviousKey{UserID: user.ID, KeyVersion: 1, SealedSeed: []byte("sealed"), Record: []byte("signed")}
+	put := func(pk store.E2EEPreviousKey) error {
+		return st.E2EE().PutAccountPreviousKey(ctx, store.DefaultOrg, pk)
+	}
+	for range 2 {
+		if err := put(first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, field := range []string{"sealed seed", "record"} {
+		changed := first
+		if field == "record" {
+			changed.Record = []byte("different record")
+		} else {
+			changed.SealedSeed = []byte("different seed")
+		}
+		if err := put(changed); !errors.Is(err, store.ErrChainConflict) {
+			t.Fatalf("conflicting %s: got %v, want ErrChainConflict", field, err)
+		}
+	}
+	got, err := st.E2EE().ListAccountPreviousKeys(ctx, store.DefaultOrg, user.ID)
+	if err != nil || len(got) != 1 || !bytes.Equal(got[0].SealedSeed, first.SealedSeed) || !bytes.Equal(got[0].Record, first.Record) {
+		t.Fatalf("original previous key was not retained: %v", err)
+	}
+}
+
+func TestKeySlotKindsFollowTenancy(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"single", "multi"} {
+		t.Run(mode, func(t *testing.T) {
+			st, user, _ := setupE2EEStore(t)
+			ctx := context.Background()
+			if err := st.Settings().SetSetting(ctx, store.TenancySetting, mode); err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range []string{"device", "passkey", "recovery", "keyring", "unrecognized"} {
+				slot := store.E2EEKeySlot{UserID: user.ID, SlotID: kind, Kind: kind, Wrapped: []byte("wrapped")}
+				want := kind == "device" || mode == "multi" && kind == "keyring" ||
+					mode == "single" && (kind == "passkey" || kind == "recovery")
+				for _, write := range []func(context.Context, store.OrgID, store.E2EEKeySlot) error{
+					st.E2EE().CreateAccountKeySlot, st.E2EE().UpsertAccountKeySlot,
+				} {
+					err := write(ctx, store.DefaultOrg, slot)
+					if (err == nil) != want {
+						t.Errorf("%s slot on %s: %v, want success %t", kind, mode, err, want)
+					}
+				}
+			}
+		})
+	}
+}

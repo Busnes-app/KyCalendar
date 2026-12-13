@@ -1,0 +1,250 @@
+package api_test
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+
+	"github.com/Busnes-app/kycalendar/internal/api"
+	"github.com/Busnes-app/kycalendar/internal/auth"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+// A and B are simultaneous sessions for the same account, organization and signer.
+func TestHostedWebProofSessionBinding(t *testing.T) {
+	t.Parallel()
+	srv, st, cfg := newHostedTestServer(t)
+	user := &store.User{ID: "member", Username: "member", Email: "member@example.test", Role: "user", Status: "active", OrgID: "org-a"}
+	if err := st.Users().CreateUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	a := makeE2EESession(t, st, cfg, user)
+	b := makeE2EESession(t, st, cfg, user)
+	const sessionPath = "/api/auth/session"
+	readBinding := func(session e2eeSession) string {
+		t.Helper()
+		w := e2eeReq(t, srv, session, http.MethodGet, sessionPath, nil, nil)
+		var response struct {
+			Binding string `json:"proof_binding"`
+		}
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Binding) != 64 {
+			t.Fatalf("session binding response invalid (status %d)", w.Code)
+		}
+		return response.Binding
+	}
+	binding := readBinding(a)
+	mac := hmac.New(sha256.New, []byte(cfg.Security.SessionSecret))
+	mac.Write([]byte("kycalendar-web-keyring-proof/v1\x00" + a.tokenHash))
+	if binding != hex.EncodeToString(mac.Sum(nil)) {
+		t.Fatal("binding must be derived from the domain and the stored session ID under the server key")
+	}
+	if binding == a.tokenHash || binding == a.token || binding != readBinding(a) || binding == readBinding(b) {
+		t.Fatal("binding must be distinct from credentials, stable within one session and unique across sessions")
+	}
+	me := e2eeReq(t, srv, a, http.MethodGet, "/api/auth/me", nil, nil)
+	if me.Code != 200 || strings.Contains(me.Body.String(), binding) || strings.Contains(me.Body.String(), "proof_binding") {
+		t.Fatal("binding exposed on /me or /me request failed")
+	}
+	const path = "/api/e2ee/v1/accounts/me/slots"
+	for _, credential := range []string{"bearer", "cookie", "device-proof"} {
+		for _, target := range []string{sessionPath, path} {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			switch credential {
+			case "bearer":
+				req.Header.Set("Authorization", "Bearer "+binding)
+			case "device-proof":
+				req.Header.Set(api.HeaderDeviceProof, binding)
+			case "cookie":
+				req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: binding})
+			}
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, req)
+			if w.Code != 401 || strings.Contains(w.Body.String(), binding) || (target == sessionPath && w.Header().Get("Cache-Control") != "no-store") {
+				t.Fatalf("binding presented as authentication to %s: status %d", target, w.Code)
+			}
+		}
+	}
+
+	const device = "browser-1"
+	signer := seedProofDevice(t, st, a, device, contentkey.ClientWebKeyring)
+	proof := func(value string) map[string]string {
+		session := a
+		session.tokenHash = value // the signed field, never an authentication credential
+		return map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, session, device, signer, http.MethodGet, path)}
+	}
+	check := func(session e2eeSession, signed map[string]string, want int) {
+		t.Helper()
+		w := e2eeReq(t, srv, session, http.MethodGet, path, nil, signed)
+		if w.Code != want {
+			t.Fatalf("signed request status %d, want %d", w.Code, want)
+		}
+	}
+	check(a, proof(a.tokenHash), 401)
+	underA := proof(binding)
+	check(b, underA, 401)
+	check(a, underA, 200) // B's rejection did not consume A's nonce.
+	check(b, proof(readBinding(b)), 200)
+	beforeLogout := proof(binding)
+	w := e2eeReq(t, srv, a, http.MethodPost, "/api/auth/logout", nil, nil)
+	if w.Code != 200 {
+		t.Fatalf("logout status %d", w.Code)
+	}
+	check(a, beforeLogout, 401)
+	check(b, beforeLogout, 401)
+	expired := e2eeReq(t, srv, a, http.MethodGet, sessionPath, nil, nil)
+	if expired.Code != http.StatusUnauthorized || !strings.Contains(expired.Body.String(), "session_revoked") ||
+		strings.Contains(expired.Body.String(), binding) || expired.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("signed-out session lookup must return a non-cacheable revocation without a binding")
+	}
+
+	nativeUser := &store.User{ID: "native", Username: "native", Email: "native@example.test", Role: "user", Status: "active", OrgID: "org-a"}
+	if err := st.Users().CreateUser(t.Context(), nativeUser); err != nil {
+		t.Fatal(err)
+	}
+	native := makeE2EESession(t, st, cfg, nativeUser)
+	// Even a device ID that resembles a client kind must use the signed record's kind.
+	nativeKey := seedProofDevice(t, st, native, "web-keyring", "bridge")
+	check(native, map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, native, "web-keyring", nativeKey, http.MethodGet, path)}, 200)
+	wrongFormat := native
+	wrongFormat.tokenHash = readBinding(native)
+	check(native, map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, wrongFormat, "web-keyring", nativeKey, http.MethodGet, path)}, 401)
+
+}
+
+func seedProofDevice(t *testing.T, st store.Store, session e2eeSession, device, kind string) *hybridsig.PrivateKey {
+	t.Helper()
+	user := session.user
+	identity, signer := e2eeHybridKey(t), e2eeHybridKey(t)
+	ref := contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: user.ID, Version: "1"}
+	deviceRecord, raw := e2eeSignRec(t, contentkey.TypeDevice, string(session.org), ref, identity,
+		[]byte(user.ID), []byte("1"), e2eeEmptyList(t), []byte("add"), []byte(device),
+		e2eeKemPub(t, 1), signer.Public().Bytes(), []byte(kind), e2eeEmptyList(t), e2eeEmptyList(t))
+	head := deviceRecord.Hash()
+	_, bundle := e2eeSignRec(t, contentkey.TypeBundle, string(session.org), ref, identity,
+		[]byte(user.ID), []byte(user.Email), []byte("1"), e2eeEmptyList(t),
+		[]byte("1"), identity.Public().Bytes(), []byte("1"), e2eeKemPub(t, 2),
+		[]byte("1"), e2eeKemPub(t, 3), head[:], e2eeSum32([]byte("slot")), e2eeEmptyList(t))
+	for kind, record := range map[string][]byte{"device": raw, "bundle": bundle} {
+		if err := st.E2EE().AppendChainRecord(t.Context(), session.org, store.AppendChainRequest{ChainKind: kind, ScopeID: user.ID, Record: record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return signer
+}
+
+func TestWebKeyringCannotPutPreviousKey(t *testing.T) {
+	t.Parallel()
+	srv, st, cfg := newHostedTestServer(t)
+	u := &store.User{ID: "member", Username: "member", Email: "member@example.test", Role: "user", Status: "active", OrgID: "org-a"}
+	if err := st.Users().CreateUser(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+	session := makeE2EESession(t, st, cfg, u)
+	const devID = "browser"
+	key := seedProofDevice(t, st, session, devID, contentkey.ClientWebKeyring)
+	if err := st.E2EE().CreateAccountKeySlot(t.Context(), session.org, store.E2EEKeySlot{UserID: u.ID, SlotID: "keyring", Kind: "keyring", Wrapped: []byte("sealed")}); err != nil {
+		t.Fatal(err)
+	}
+	initial := store.E2EEPreviousKey{UserID: u.ID, KeyVersion: 1, Record: []byte("previous"), SealedSeed: []byte("seed")}
+	if err := st.E2EE().PutAccountPreviousKey(t.Context(), session.org, initial); err != nil {
+		t.Fatal(err)
+	}
+	w := e2eeReq(t, srv, session, http.MethodGet, "/api/auth/session", nil, nil)
+	var row struct {
+		Binding string `json:"proof_binding"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &row) != nil || row.Binding == "" {
+		t.Fatal("could not read the active session binding")
+	}
+	signed := session
+	signed.tokenHash = row.Binding
+	for _, action := range []struct{ method, suffix, body string }{
+		{"PUT", "previous-keys/1", `{"sealed_seed":"c2VlZA==","record":"bmV3"}`},
+		{"PUT", "slots/keyring", "{}"}, {"POST", "reset", "{}"},
+		{"POST", "chains/device", "{}"}, {"POST", "chains/bundle", "{}"}, {"POST", "chains/slot", "{}"},
+		{"POST", "chains/pins", `{"previous_key":{"key_version":1}}`},
+		{"POST", "chains/pins", `{"slot_upserts":[{"slot_id":"keyring"}]}`},
+		{"POST", "chains/pins", `{"account_key":{"version":2}}`},
+	} {
+		path := "/api/e2ee/v1/accounts/me/" + action.suffix
+		header := map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, signed, devID, key, action.method, path)}
+		w := e2eeReq(t, srv, session, action.method, path, action.body, header)
+		if w.Code != 403 || !strings.Contains(w.Body.String(), "web_keyring_forbidden") {
+			t.Errorf("%s %s with web proof: %d %s", action.method, action.suffix, w.Code, w.Body.String())
+		}
+	}
+	rows, err := st.E2EE().ListAccountPreviousKeys(t.Context(), session.org, u.ID)
+	if err != nil || len(rows) != 1 || string(rows[0].Record) != "previous" || string(rows[0].SealedSeed) != "seed" {
+		t.Fatal("history changed")
+	}
+}
+
+func TestHostedTenantSigningAuthority(t *testing.T) {
+	srv, st, cfg := newHostedTestServer(t)
+	for _, principal := range []string{"member", "org-admin"} {
+		u := &store.User{ID: principal, Username: principal, Email: principal + "@example.test", Role: "user", Status: "active", OrgID: "org-a"}
+		if err := st.Users().CreateUser(t.Context(), u); err != nil {
+			t.Fatal(err)
+		}
+		s := makeE2EESession(t, st, cfg, u)
+		const device = "keyring-browser"
+		signer := seedProofDevice(t, st, s, device, contentkey.ClientWebKeyring)
+		if err := st.E2EE().CreateAccountKeySlot(t.Context(), s.org, store.E2EEKeySlot{UserID: u.ID, SlotID: "keyring", Kind: "keyring", Wrapped: []byte("sealed")}); err != nil {
+			t.Fatal(err)
+		}
+		_, bundle, err := st.E2EE().ChainHead(t.Context(), s.org, "bundle", u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var live struct {
+			Binding string `json:"proof_binding"`
+		}
+		sessionReply := e2eeReq(t, srv, s, "GET", "/api/auth/session", nil, nil)
+		if sessionReply.Code != 200 || json.Unmarshal(sessionReply.Body.Bytes(), &live) != nil || live.Binding == "" {
+			t.Fatal("missing session binding")
+		}
+		proofSession := s
+		proofSession.tokenHash = live.Binding
+		if principal == "org-admin" {
+			api.SetOrgAdminClaimForTest(srv, s.org, u.ID, s.tokenHash)
+			if got := e2eeReq(t, srv, s, "GET", "/api/e2ee/v1/calendars", nil, nil); got.Code != 200 {
+				t.Fatalf("member with Org Admin claim lost calendar access: %d", got.Code)
+			}
+			if got := e2eeReq(t, srv, s, "GET", "/api/admin/users", nil, nil); got.Code != 403 {
+				t.Fatalf("Org Admin reached instance administration: %d", got.Code)
+			}
+		}
+		for _, org := range []string{"org-b", "org-a"} {
+			ref := contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: device}
+			_, record := e2eeSignRec(t, contentkey.TypeOrgRoot, org, ref, signer, []byte("1"), e2eeEmptyList(t), []byte("genesis"), []byte(u.ID), bundle, e2eeEmptyList(t), []byte("admin-signed"), e2eeEmptyList(t), e2eeEmptyList(t))
+			const path = "/api/e2ee/v1/org/root"
+			hdr := makeDeviceProofHeader(t, proofSession, device, signer, "POST", path)
+			got := e2eeReq(t, srv, s, "POST", path, map[string]any{"record": record}, map[string]string{api.HeaderDeviceProof: hdr})
+			want := 403
+			if principal == "org-admin" && org == "org-a" {
+				want = 201
+			}
+			if got.Code != want {
+				t.Fatalf("%s signing for %s: %d %s", principal, org, got.Code, got.Body.String())
+			}
+		}
+		if principal == "org-admin" {
+			const approvals = "/api/e2ee/v1/org/admin-chains"
+			if got := e2eeReq(t, srv, s, "GET", approvals, nil, nil); got.Code != 200 {
+				t.Fatalf("claim and root did not authorize signing data: %d", got.Code)
+			}
+			other := makeE2EESession(t, st, cfg, u)
+			if got := e2eeReq(t, srv, other, "GET", approvals, nil, nil); got.Code != 403 {
+				t.Fatalf("root standing leaked to another session: %d", got.Code)
+			}
+		}
+	}
+}

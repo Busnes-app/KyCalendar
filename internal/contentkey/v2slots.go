@@ -109,7 +109,7 @@ func checkSlot(n *cnode, g *graph, chainID []byte, ids []IdentityEpoch, devices 
 		if devices == nil {
 			return nil, ErrSigner
 		}
-		k, ok := devices.DeviceKey(ref.Version)
+		k, ok := devices.RecordSigningKey(ref.Version, n.r)
 		if !ok {
 			return nil, ErrSigner
 		}

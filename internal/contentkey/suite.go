@@ -27,6 +27,16 @@ const (
 // ErrOpen is every failure to open sealed bytes: a wrong key, a wrong binding or tampering.
 var ErrOpen = errors.New("contentkey: cannot open")
 
+// SealEnrollmentCapability seals Calendar's one-use setup value to a browser's
+// public handoff key using the suite's versioned X-Wing packet.
+func SealEnrollmentCapability(recipient, aad, capability []byte) ([]byte, error) {
+	pk, err := xwing.ParsePublicKey(recipient)
+	if err != nil {
+		return nil, err
+	}
+	return xwing.Seal(pk, append([]byte("kycalendar/initial-setup-cap/v1\x00"), aad...), aad, capability)
+}
+
 // KeyPair is an X-Wing key pair kept as its 32-byte seed.
 type KeyPair struct {
 	priv xwing.PrivateKey

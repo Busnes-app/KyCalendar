@@ -22,6 +22,7 @@ import (
 // its parent, p is platform-wide and off is a business feature off in multi-tenant mode.
 var tableClass = map[string]string{
 	"orgs": "p", "org_usage": "o",
+	"calendar_handoff": "d", "calendar_initial_key_setup": "d", // owned by the session
 	"users": "o", "sessions": "d", "mfa_challenges": "d", "device_pairings": "o",
 	"groups": "o", "group_members": "o", "audit_records": "o", "server_settings": "p",
 	"calendars": "o", "calendar_meta": "p", "calendar_objects": "o", "calendar_changes": "d",

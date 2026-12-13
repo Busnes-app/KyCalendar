@@ -12,6 +12,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -154,6 +155,26 @@ func TestHostedMuxAllowlist(t *testing.T) {
 	}
 }
 
+// Seed the committed bundle and keyring slot for handler tests that start after
+// enrollment. These tests exercise subscription validation.
+func seedHostedEnrollmentMarkers(t *testing.T, st store.Store, user *store.User) {
+	t.Helper()
+	org := store.OrgOf(user)
+	identity := e2eeHybridKey(t)
+	_, bundle := e2eeSignRec(t, contentkey.TypeBundle, string(org),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: user.ID, Version: "1"}, identity,
+		[]byte(user.ID), []byte(user.Email), []byte("1"), e2eeEmptyList(t),
+		[]byte("1"), identity.Public().Bytes(), []byte("1"), e2eeKemPub(t, 1),
+		[]byte("1"), e2eeKemPub(t, 2), e2eeSum32([]byte("device")), e2eeSum32([]byte("slot")), e2eeEmptyList(t))
+	err := st.E2EE().AppendChainRecord(t.Context(), org, store.AppendChainRequest{
+		ChainKind: "bundle", ScopeID: user.ID, Record: bundle,
+		SlotUpserts: []store.E2EEKeySlot{{UserID: user.ID, SlotID: "keyring", Kind: "keyring", Wrapped: []byte("sealed")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // EE1, EE8, EE23, P3: POST /api/itip/inbound and POST /api/itip/respond refuse plaintext iCalendar
 // bodies in hosted mode, and POST /api/subscriptions refuses plaintext name/description.
 func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
@@ -205,6 +226,7 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 
 	// 3. POST /api/subscriptions refuses plaintext name or description in hosted mode (EE1),
 	//    and accepts metadata-free bodies past the name check (reaching URL validation).
+	seedHostedEnrollmentMarkers(t, st, u)
 	tok := "hosted-sub-tok"
 	now := time.Now().UTC()
 	if err := st.Sessions().CreateSession(ctx, &store.Session{
@@ -261,5 +283,53 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 	w = patchSub(`{"url":"not-https"}`)
 	if strings.Contains(w.Body.String(), "plaintext_refused") || w.Code == http.StatusNotFound {
 		t.Fatalf("hosted PATCH /api/subscriptions without metadata should reach URL check, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHostedListCalendarsBeforeEnrollmentIsReadOnly(t *testing.T) {
+	t.Parallel()
+	srv, st, cfg := newHostedTestServer(t)
+	ctx := context.Background()
+	u := &store.User{ID: "member", Username: "member", Email: "member@example.test", Role: "user", Status: "active", OrgID: "org-a",
+		SSOProvider: "kysignon", SSOSubject: "member-sub", SSOIssuer: "kyidentity https://id.example"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	session := makeE2EESession(t, st, cfg, u)
+	w := e2eeReq(t, srv, session, "GET", "/api/calendars", nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/calendars: %d %s", w.Code, w.Body.String())
+	}
+	calendars, err := st.Calendars().ListCalendarsByOwner(ctx, "user", u.ID)
+	if err != nil || len(calendars) != 0 {
+		t.Fatalf("hosted list left %d calendars before enrollment: %v", len(calendars), err)
+	}
+}
+
+// Exercise the registered routes so a newly mounted mutation must pass the same gate.
+func TestHostedPreEnrollmentWritesRequireEnrollmentCap(t *testing.T) {
+	t.Parallel()
+	srv, st, cfg := newHostedTestServer(t)
+	ctx := context.Background()
+	u := &store.User{ID: "member", Username: "member", Email: "member@example.test", Role: "user", Status: "active", OrgID: "org-a",
+		SSOProvider: "kysignon", SSOSubject: "member-sub", SSOIssuer: "kyidentity https://id.example"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	session := makeE2EESession(t, st, cfg, u)
+	expand := strings.NewReplacer("{id}", "calendar", "{name}", "item", "{kind}", "pins", "{version}", "1", "{slotId}", "keyring")
+	for _, route := range api.RoutesForTest(srv) {
+		method, path, ok := strings.Cut(route, " ")
+		if !ok || method == http.MethodGet || path == "/api/e2ee/v1/accounts/me/enroll" {
+			continue
+		}
+		if !strings.HasPrefix(path, "/api/e2ee/v1/") && !strings.HasPrefix(path, "/api/booking-types") &&
+			!strings.HasPrefix(path, "/api/subscriptions") && path != "/api/calendars/{id}/refresh" {
+			continue
+		}
+		w := e2eeReq(t, srv, session, method, expand.Replace(path), map[string]any{}, nil)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"enrollment_required"`) {
+			t.Errorf("%s before enrollment: got %d %s", route, w.Code, w.Body.String())
+		}
 	}
 }
