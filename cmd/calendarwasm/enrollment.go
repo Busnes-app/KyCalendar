@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -157,13 +158,18 @@ func unlockAccount(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	inbox, err := contentkey.OpenInboxKeyV2(org, account, bundle.FieldInt("account key version"), bundle.FieldInt("inbox key version"), opened, snapshot.InboxWrap, ac)
+	inbox, err := contentkey.OpenInboxKeyV2(org, account, bundle.FieldInt("inbox key version"), bundle.FieldInt("account key version"), opened, snapshot.InboxWrap, ac)
 	if err != nil {
 		return nil, err
 	}
+	number, err := contentkey.IdentitySafetyNumber(org, account, bundle.FieldInt("identity key version"), bundle.Field("identity public key"))
+	if err != nil {
+		return nil, err
+	}
+	groups := number.Groups()
 	activeAccount = unlockedAccount{org: org, account: account, accountSeed: opened.Seed(), inboxSeed: inbox.Seed(),
 		signerSeeds: bytes.Clone(in[1][65:129]), directory: contentkey.Directory{account: ac}, accountVersion: bundle.FieldInt("account key version")}
-	return true, nil
+	return strings.Join(groups[:], " "), nil
 }
 
 func personalMetadata(in [][]byte) (any, error) {

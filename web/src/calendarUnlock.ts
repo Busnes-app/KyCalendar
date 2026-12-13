@@ -43,7 +43,7 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
     const key = await loadCachedKek(session.store, scope);
     if (!key) throw new Error('Sign in with your encryption key to unlock Calendar.');
     session.use(key);
-    await openCalendarAccount(account, key, undefined, signal, () => session.guard());
+    session.safetyNumber = await openCalendarAccount(account, key, undefined, signal, () => session.guard());
     return;
   }
   const reply = await secureFetch('/api/auth/sso/keyring-binding', {
@@ -62,7 +62,7 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
         throw new Error('Calendar session changed.');
       }
       session.use(key);
-      await openCalendarAccount(account, key, cap && { capability: cap, pk: binding.keyring_pk, code: binding.code },
+      session.safetyNumber = await openCalendarAccount(account, key, cap && { capability: cap, pk: binding.keyring_pk, code: binding.code },
         signal, () => session.guard());
     });
     return;

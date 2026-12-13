@@ -17,6 +17,7 @@ function epoch() {
 // A single document owns the Wasm instance. Aborting its lifetime also fences
 // pending fetches and late crypto results before another account can use them.
 export class CalendarSession {
+  safetyNumber?: string;
   readonly store = openKeyringStore('calendar');
   readonly lifetime = new AbortController();
   private readonly channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
@@ -55,6 +56,7 @@ export class CalendarSession {
     clearInterval(this.timer);
     this.channel?.close();
     this.cached = undefined;
+    this.safetyNumber = undefined;
     this.session = undefined;
     wipeCalendarAccount();
   }

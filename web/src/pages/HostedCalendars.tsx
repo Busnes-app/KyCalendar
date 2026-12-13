@@ -19,6 +19,7 @@ export function HostedCalendars({ session, signOut }: { session: CalendarSession
     {failed ? <p role="alert">Your calendar collections could not be opened.</p> :
       !collections ? <p role="status">Opening calendars…</p> :
       <ul>{collections.map(c => <li key={c.id}>{c.name}</li>)}</ul>}
+    <details><summary>My safety number</summary><p>{session.safetyNumber}</p></details>
     <LegalFooter />
   </main>;
 }

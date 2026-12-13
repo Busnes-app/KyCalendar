@@ -50,7 +50,13 @@ export async function enrolledBrowserAccount(context, setupPage) {
     await openKeyringStore('calendar').putKek({ kek, scope, key_version: 1, keyring_version: 'fixture' });
   }, { bytes: [...rawKey], scope: [issuer, scope.Org, scope.Subject, 'kycalendar'] });
 
-  const session = { revoked: false };
+  const number = wasm.unlockAccount(new TextEncoder().encode(JSON.stringify({
+    Org: scope.Org, Account: scope.Account, Bundles: [batch.bundle], Devices: [batch.device], Slots: [batch.descriptor],
+    AccountWrap: batch.account_wrap, AccountWrapRecord: batch.account_wrap_record, InboxWrap: batch.inbox_wrap,
+  })), payload);
+  if (typeof number !== 'string' || !/^\d{5}( \d{5}){5}$/.test(number)) throw new Error('Invalid identity safety number.');
+  wasm.wipeAccount();
+  const session = { revoked: false, safetyNumber: number };
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
     ['/api/settings', { sso_required: true, keyring_issuer: issuer }],

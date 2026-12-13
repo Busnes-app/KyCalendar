@@ -102,11 +102,12 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
   const payload = await openEnvelope(kek.kek, ctx, slot.wrapped);
   try {
     await check();
-    await calendarCrypto.unlockAccount({
+    const safetyNumber = await calendarCrypto.unlockAccount({
       Org: account.orgID, Account: account.accountID, Bundles, Devices, Slots,
       AccountWrap: slot.accountWrap, AccountWrapRecord: slot.accountWrapRecord, InboxWrap: slot.inboxWrap,
     }, payload);
     await check();
+    return safetyNumber;
   } catch (error) {
     wipeCalendarAccount();
     throw error;
