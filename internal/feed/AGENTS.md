@@ -22,6 +22,7 @@ storage and the read-only guard in `internal/store`.
 - `Check` records every outcome: success clears `failures`/`error` and schedules `Interval` (15 min) plus up to 2 min jitter; a failure keeps the last events and backs off 15 min, 1 h, then 6 h. 404/410 say the link no longer works. A 304 changes nothing.
 
 ## Verification
+- `TestParseChargesRefusedObjects` runs under `testing/synctest` so CPU work cannot advance the parse deadline: its refusal must come from charging skipped objects to the byte budget, independent of runner speed. Deadline behavior is covered separately by `TestParseStopsAtItsDeadline`.
 - `go test ./internal/feed/` (fixture `testdata/m365.ics` is shaped like an Exchange published calendar); route-level tests in `internal/api/subscriptions_test.go`.
 
 ## Child DOX Index

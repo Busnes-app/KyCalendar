@@ -10,3 +10,7 @@ import "embed"
 var distFS embed.FS
 
 const distDir = "dist"
+
+const hostedAssets = false
+
+const scriptSources = "'self'"

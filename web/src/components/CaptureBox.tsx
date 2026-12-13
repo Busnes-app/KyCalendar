@@ -16,7 +16,7 @@ export function CaptureBox({ onClose }: { onClose: () => void }) {
   const [inboxId, setInboxId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [image, setImage] = useState<{ name: string; url: string } | null>(null);
+  const [image, setImage] = useState<{ name: string; type: string; url: string } | null>(null);
   useEffect(() => {
     void Promise.all([inbox(), listCalendars()]).then(([box, cals]) => {
       setInboxId(box);
@@ -34,7 +34,7 @@ export function CaptureBox({ onClose }: { onClose: () => void }) {
     setError('');
     try {
       if (mode === 'list') await createCalendar({ name: t, components: ['VTODO'] });
-      else if (image) await createTask(inboxId, { title: t, image: { name: image.name, data: image.url.slice(image.url.indexOf(',') + 1) } });
+      else if (image) await createTask(inboxId, { title: t, image: { name: image.name, type: image.type, data: image.url.slice(image.url.indexOf(',') + 1) } });
       else if (mode === 'inbox') await createTask(inboxId, { title: t });
       else await createTask(parsed.list?.id ?? inboxId, { title: parsed.title, due: parsed.due, priority: parsed.priority, tags: parsed.tags.length ? parsed.tags : undefined, rrule: parsed.rrule });
       window.dispatchEvent(new Event(TASKS_CHANGED));
@@ -48,22 +48,29 @@ export function CaptureBox({ onClose }: { onClose: () => void }) {
 
   // A pasted image makes an Inbox item with it attached; it stays in KyCalendar, no OCR.
   function paste(e: React.ClipboardEvent) {
-    const file = [...e.clipboardData.files].find((f) => /^image\/(png|jpeg|webp)$/.test(f.type));
-    if (!file || mode === 'list') return;
+    const files = e.clipboardData.files.length
+      ? [...e.clipboardData.files]
+      : [...(e.clipboardData.items ?? [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter((f): f is File => f !== null);
+    if (files.length === 0 || mode === 'list') return;
     e.preventDefault();
+    const file = files.find((f) => /^image\/(png|jpeg|webp)$/.test(f.type.trim().toLowerCase()));
+    if (!file) { setError('That paste is not a PNG, JPEG or WebP image.'); return; }
     if (file.size > MAX_IMAGE_BYTES) { setError('Images can be up to 512 KiB.'); return; }
-    // The label is the clipboard's word; the bytes decide, as on the server.
+    const declared = file.type.trim().toLowerCase();
+    // Check the file's opening bytes against its declared type, as on the server.
     void file.slice(0, 12).arrayBuffer().then((head) => {
       const type = imageType(new Uint8Array(head));
       if (!type) { setError('That paste is not a PNG, JPEG or WebP image.'); return; }
+      if (type !== declared) { setError('The pasted file does not match its declared image type.'); return; }
       const now = new Date();
       const stamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const reader = new FileReader();
       reader.onload = () => {
-        setImage({ name: `Screenshot ${stamp}.${type.split('/')[1].replace('jpeg', 'jpg')}`, url: String(reader.result) });
-        if (!text.trim()) setText(`Screenshot ${stamp}`);
+        setImage({ name: `Screenshot ${stamp}.${type.split('/')[1].replace('jpeg', 'jpg')}`, type, url: String(reader.result) });
+        setText((cur) => (cur.trim() ? cur : `Screenshot ${stamp}`));
         setError('');
       };
+      reader.onerror = () => setError('The pasted image could not be read.');
       reader.readAsDataURL(file);
     }, () => setError('The pasted image could not be read.'));
   }
