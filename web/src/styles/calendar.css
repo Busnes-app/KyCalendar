@@ -153,7 +153,8 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
 /* One left column: the calendar list lives in the app sidebar (a portal), so the canvas takes
    the full width, with a short foot so the window-high time grid does not scroll the page. On
    phones the same list sits behind a Calendars disclosure in the header. */
-.ky-content:has(> .kc-layout) { max-width: none; padding-bottom: var(--ky-space-4); }
+.ky-content:has(> .kc-layout) { max-width: none; }
+.ky-content:has(> .kc-layout):not(:has(> .ky-legal-footer)) { padding-bottom: var(--ky-space-4); }
 .kc-picker > summary { display: none; }
 
 /* In the app sidebar the list reads as a navigation group: rows align with the navigation's
@@ -275,11 +276,3 @@ dialog.kc-dialog > div > h3.kc-label { margin-top: var(--ky-space-3); }
 .kc-calendar .fc .kc-task { border-width: 1px 1px 1px 3px !important; border-style: solid !important; background: var(--panel) !important; color: var(--ink-strong) !important; box-shadow: none; }
 .kc-calendar .fc .kc-task .fc-event-main, .kc-calendar .fc .kc-task .fc-event-title, .kc-calendar .fc .kc-task .fc-event-time { color: var(--ink-strong) !important; }
 .kc-calendar .fc .kc-task .fc-event-title::before { content: '☐ '; }
-
-/* Legal footer: last child of the main column, at its bottom when content is short (ky-ui 0.19.3 shell.css; drop on the next sync). */
-.ky-content:has(> .ky-legal-footer) { display: flex; flex-direction: column; padding-bottom: 0; }
-.ky-content > .ky-legal-footer { margin-block-start: auto; }
-@media (max-width: 720px) {
-  .ky-app:has(> .ky-content > .ky-legal-footer) { display: flex; flex-direction: column; min-height: 100dvh; }
-  .ky-app > .ky-content:has(> .ky-legal-footer) { flex: 1; }
-}

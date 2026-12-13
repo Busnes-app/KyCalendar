@@ -117,6 +117,7 @@ type taskBody struct {
 
 type imageBody struct {
 	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
 	Data string `json:"data"`
 }
 
@@ -719,7 +720,13 @@ func (s *Server) createTask(ctx context.Context, user *store.User, c *store.Cale
 	if b.Image != nil {
 		data, err := base64.StdEncoding.DecodeString(b.Image.Data)
 		name := strings.TrimSpace(b.Image.Name)
-		if err != nil || !cleanText(name, 255, false) || strings.ContainsAny(name, `"`) || tasks.AddImage(cal, tasks.Image{Name: name, Data: data}) != nil {
+		if err != nil || !cleanText(name, 255, false) || strings.ContainsAny(name, `"`) {
+			return "", &apiError{status: http.StatusBadRequest, msg: "The image must be a PNG, JPEG or WebP of at most 512 KiB", code: "bad_image"}
+		}
+		if err := tasks.AddImage(cal, tasks.Image{Name: name, Type: b.Image.Type, Data: data}); err != nil {
+			if errors.Is(err, tasks.ErrImageTypeMismatch) {
+				return "", &apiError{status: http.StatusBadRequest, msg: "The image bytes do not match its declared type", code: "bad_image"}
+			}
 			return "", &apiError{status: http.StatusBadRequest, msg: "The image must be a PNG, JPEG or WebP of at most 512 KiB", code: "bad_image"}
 		}
 	}

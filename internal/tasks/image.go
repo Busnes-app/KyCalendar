@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"path"
 	"strings"
 
 	"github.com/emersion/go-ical"
@@ -13,7 +14,23 @@ import (
 // calendar.MaxObjectSize once base64 inflates it.
 const MaxImageBytes = 512 << 10
 
-var ErrBadImage = errors.New("tasks: not a PNG, JPEG or WebP image")
+var (
+	ErrBadImage          = errors.New("tasks: not a PNG, JPEG or WebP image")
+	ErrImageTypeMismatch = errors.New("tasks: image bytes do not match declared type")
+)
+
+func extImageType(ext string) string {
+	switch ext {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	default:
+		return ""
+	}
+}
 
 // ImageType is the MIME type data's magic bytes name, or "".
 func ImageType(data []byte) string {
@@ -35,18 +52,26 @@ type Image struct {
 }
 
 // AddImage appends img to the task as ATTACH;ENCODING=BASE64;VALUE=BINARY;FMTTYPE;FILENAME.
+// When img.Type or a filename extension in img.Name is given, it must match the bytes.
 func AddImage(cal *ical.Calendar, img Image) error {
 	m, err := Master(cal)
 	if err != nil {
 		return err
 	}
-	if len(img.Data) == 0 || len(img.Data) > MaxImageBytes || ImageType(img.Data) == "" {
+	detected := ImageType(img.Data)
+	if len(img.Data) == 0 || len(img.Data) > MaxImageBytes || detected == "" {
 		return ErrBadImage
+	}
+	if img.Type != "" && !strings.EqualFold(strings.TrimSpace(img.Type), detected) {
+		return ErrImageTypeMismatch
+	}
+	if ext := strings.ToLower(path.Ext(img.Name)); ext != "" && extImageType(ext) != detected {
+		return ErrImageTypeMismatch
 	}
 	p := ical.NewProp("ATTACH")
 	p.Params.Set("ENCODING", "BASE64")
 	p.Params.Set(ical.ParamValue, "BINARY")
-	p.Params.Set("FMTTYPE", ImageType(img.Data))
+	p.Params.Set("FMTTYPE", detected)
 	if img.Name != "" {
 		p.Params.Set("FILENAME", img.Name)
 	}
