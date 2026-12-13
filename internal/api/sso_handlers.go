@@ -5,15 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 	"github.com/Busnes-app/ky-primitives/ssoroute"
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
@@ -209,6 +212,32 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	web := q.Has("return_to")
 	returnTo := webSSOLanding(q.Get("return_to"))
 	stepUp := q.Get("step_up") == "1"
+	retry := q.Get("retry") == "1"
+	var keyringPK string
+	keyedStart := s.hosted() && r.Method == http.MethodPost
+	if s.hosted() && q.Has(keyringhandoff.Param) {
+		s.writeError(w, http.StatusBadRequest, "Use the sign-in form to start a keyring handoff")
+		return
+	}
+	if keyedStart {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		var start struct {
+			ReturnTo  string `json:"return_to"`
+			PublicKey string `json:"keyring_pk"`
+			Auto      bool   `json:"auto"`
+			StepUp    bool   `json:"step_up"`
+		}
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if err != nil || media != "application/json" || r.URL.RawQuery != "" || dec.Decode(&start) != nil || dec.Decode(new(any)) != io.EOF ||
+			keyringhandoff.ValidatePublicKey(start.PublicKey) != nil || start.ReturnTo == "" || strings.Contains(start.ReturnTo, "#") || webSSOLanding(start.ReturnTo) != start.ReturnTo {
+			s.writeError(w, http.StatusBadRequest, "Invalid keyring sign-in request")
+			return
+		}
+		web, returnTo, keyringPK, stepUp, retry = true, start.ReturnTo, start.PublicKey, start.StepUp, !start.Auto
+	}
 	if web {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -220,7 +249,11 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 				marker = "invalid"
 			}
 		}
-		if q.Get("retry") != "1" && !ssoroute.ShouldAutoRedirect(key, marker, now, false) {
+		if !retry && !ssoroute.ShouldAutoRedirect(key, marker, now, false) {
+			if keyedStart {
+				s.writeError(w, http.StatusConflict, "Sign in again to continue")
+				return
+			}
 			webSSOError(w, r, returnTo, stepUp)
 			return
 		}
@@ -228,6 +261,10 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 		writeWebSSOLoopCookie(w, marker, int(ssoroute.LoopWindow/time.Second))
 	}
 	p := s.signin.Load()
+	if keyedStart && (p == nil || p.CalendarKeyringIssuer() == "") {
+		s.writeError(w, http.StatusServiceUnavailable, "Calendar keyring sign-in is unavailable")
+		return
+	}
 	if p == nil {
 		if web {
 			webSSOError(w, r, returnTo, stepUp)
@@ -253,12 +290,20 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	authURL, err := p.AuthURL(r.Context(), redirectURI, state, verifier, nonce, stepUp, loginHint)
 	if err != nil {
 		log.Printf("sso: %s authorization URL failed: %v", p.Kind, err)
-		if web {
+		if web && !keyedStart {
 			webSSOError(w, r, returnTo, stepUp)
 			return
 		}
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
+	}
+
+	if keyedStart {
+		authURL, err = keyringhandoff.WithKeyringPK(authURL, keyringPK)
+		if err != nil || !sameOrigin(authURL, p.CalendarKeyringIssuer()) {
+			s.writeError(w, http.StatusBadGateway, "Invalid keyring authorization endpoint")
+			return
+		}
 	}
 
 	// Store verifier in short-lived cookie
@@ -280,6 +325,9 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if web {
 		value += "~" + base64.RawURLEncoding.EncodeToString([]byte(returnTo))
+		if keyedStart {
+			value += "~" + keyringPK
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "ky_nonce_" + state,
@@ -291,6 +339,10 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
+	if keyedStart {
+		s.writeJSON(w, http.StatusOK, map[string]string{"authorizeUrl": authURL})
+		return
+	}
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -330,6 +382,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	p := s.signin.Load()
 	value, encodedReturn, web := strings.Cut(value, "~")
 	if web {
+		encodedReturn, _, _ = strings.Cut(encodedReturn, "~") // a keyed start also binds its public key in this signed cookie
 		decoded, err := base64.RawURLEncoding.DecodeString(encodedReturn)
 		if err == nil {
 			returnTo = webSSOLanding(string(decoded))

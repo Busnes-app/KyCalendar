@@ -44,6 +44,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	// The login screen shows SSO only for a live provider with SSO enabled.
 	if p := s.signin.Load(); p != nil && s.config.SSO.Enabled {
 		out["signin_name"] = p.DisplayName
+		if issuer := p.CalendarKeyringIssuer(); ten.Multi && issuer != "" {
+			out["keyring_issuer"] = issuer
+		}
 		if !ten.Multi && err != nil {
 			w.Header().Set("Cache-Control", "no-store")
 			if len(p.EmailDomains(r.Context())) == 0 {

@@ -704,7 +704,7 @@ func (s *Server) requireSSO(next http.HandlerFunc) http.HandlerFunc {
 // credential to forge with; the signed directory webhook is server-to-server.
 func (s *Server) csrfValid(r *http.Request) bool {
 	switch {
-	case credentialRoute(r.URL.Path):
+	case credentialRoute(r.URL.Path) || (s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost):
 		return !browserRequest(r) || s.sessions.ValidatePreSessionCSRF(r)
 	case publicBookingRoute(r.URL.Path):
 		return s.sessions.ValidatePreSessionCSRF(r) // every client: the page's GET hands out the token
