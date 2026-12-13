@@ -50,18 +50,20 @@ export async function enrolledBrowserAccount(context, setupPage) {
     await openKeyringStore('calendar').putKek({ kek, scope, key_version: 1, keyring_version: 'fixture' });
   }, { bytes: [...rawKey], scope: [issuer, scope.Org, scope.Subject, 'kycalendar'] });
 
-  const number = wasm.unlockAccount(new TextEncoder().encode(JSON.stringify({
+  const identity = wasm.unlockAccount(new TextEncoder().encode(JSON.stringify({
     Org: scope.Org, Account: scope.Account, Bundles: [batch.bundle], Devices: [batch.device], Slots: [batch.descriptor],
+    Pins: [{ record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }],
     AccountWrap: batch.account_wrap, AccountWrapRecord: batch.account_wrap_record, InboxWrap: batch.inbox_wrap,
   })), payload);
-  if (typeof number !== 'string' || !/^\d{5}( \d{5}){5}$/.test(number)) throw new Error('Invalid identity safety number.');
+  if (!/^\d{5}( \d{5}){5}$/.test(identity.safetyNumber) || identity.defaultCalendarID !== 'personal') throw new Error('Invalid identity safety number.');
   wasm.wipeAccount();
-  const session = { revoked: false, safetyNumber: number };
+  const session = { revoked: false, safetyNumber: identity.safetyNumber };
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
     ['/api/settings', { sso_required: true, keyring_issuer: issuer }],
     ['/api/auth/me', { authenticated: true, user: { id: scope.Account, email: scope.Email, role: 'user' } }],
     ['/api/auth/session', { org_id: scope.Org, account_id: scope.Account, subject: scope.Subject, proof_binding: 'a'.repeat(64) }],
+    [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
     [account + '/slots', { slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: batch.wrapped, account_wrap: batch.account_wrap,
       account_wrap_record: batch.account_wrap_record, params: Buffer.from(batch.inbox_wrap, 'base64').toString('base64url') }] }],
     ['/api/e2ee/v1/calendars', { calendars: Object.entries(collections).map(([id, c]) => ({

@@ -74,7 +74,56 @@ func enrollmentRequest(in [][]byte) (any, error) {
 type accountSnapshot struct {
 	Org, Account                              string
 	Bundles, Devices, Slots                   [][]byte
+	Pins                                      []pinSnapshot
 	AccountWrapRecord, AccountWrap, InboxWrap []byte
+}
+
+type pinSnapshot struct {
+	Record, Sealed    []byte
+	AccountKeyVersion uint64 `json:"account_key_version"`
+}
+
+// Resolve the personal default only from the signed and decrypted account pin chain.
+// External contact and org evidence needs its own verified directory before use.
+func pinnedDefault(org, account string, owner *contentkey.Account, key *contentkey.KeyPair, version uint64, rows []pinSnapshot) (string, error) {
+	if len(rows) == 0 {
+		return "", errInput
+	}
+	records := make([]contentkey.Record, 0, len(rows))
+	sealed := make(map[[32]byte][]byte, len(rows))
+	parents := make(map[[32]byte]bool)
+	for _, row := range rows {
+		r, err := contentkey.DecodeRecord(row.Record)
+		if err != nil || r.Type != contentkey.TypePins || row.AccountKeyVersion != version {
+			return "", errInput
+		}
+		h := r.Hash()
+		if _, exists := sealed[h]; exists {
+			return "", errInput
+		}
+		records = append(records, r)
+		sealed[h] = row.Sealed
+		for _, previous := range r.PreviousHashes() {
+			parents[previous] = true
+		}
+	}
+	states, refused := contentkey.VerifyPinChain(org, account, owner, records, func(r contentkey.Record) (*contentkey.PinPayload, error) {
+		return contentkey.OpenPins(r, key, version, sealed[r.Hash()])
+	}, nil)
+	if len(refused) != 0 || len(states) != len(records) {
+		return "", errInput
+	}
+	var heads []*contentkey.PinState
+	for hash, state := range states {
+		if !parents[hash] {
+			heads = append(heads, state)
+		}
+	}
+	if len(heads) == 0 {
+		return "", errInput
+	}
+	id, _ := contentkey.JoinPins(nil, heads...).DefaultCalendar(account)
+	return id, nil
 }
 
 // Only the seeds needed after unlock survive the Wasm call. Wiping the session
@@ -166,10 +215,14 @@ func unlockAccount(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defaultID, err := pinnedDefault(org, account, ac, opened, bundle.FieldInt("account key version"), snapshot.Pins)
+	if err != nil {
+		return nil, err
+	}
 	groups := number.Groups()
 	activeAccount = unlockedAccount{org: org, account: account, accountSeed: opened.Seed(), inboxSeed: inbox.Seed(),
 		signerSeeds: bytes.Clone(in[1][65:129]), directory: contentkey.Directory{account: ac}, accountVersion: bundle.FieldInt("account key version")}
-	return strings.Join(groups[:], " "), nil
+	return map[string]any{"safetyNumber": strings.Join(groups[:], " "), "defaultCalendarID": defaultID}, nil
 }
 
 func personalMetadata(in [][]byte) (any, error) {

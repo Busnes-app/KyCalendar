@@ -271,7 +271,7 @@ for (const reason of ['sign-out', 'revoked session']) {
     const other = await context.newPage();
     for (const tab of [page, other]) {
       await tab.goto('/');
-      await expect(tab.getByRole('listitem')).toHaveText(['Calendar', 'Tasks']);
+      await expect(tab.getByRole('listitem')).toHaveText(['Calendar (default)', 'Tasks']);
       await tab.getByText('My safety number').click();
       await expect(tab.locator('details p')).toHaveText(session.safetyNumber);
     }

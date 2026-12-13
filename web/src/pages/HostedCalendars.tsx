@@ -18,8 +18,8 @@ export function HostedCalendars({ session, signOut }: { session: CalendarSession
     <header><h1>My calendars</h1><button type="button" onClick={() => void signOut()}>Sign out</button></header>
     {failed ? <p role="alert">Your calendar collections could not be opened.</p> :
       !collections ? <p role="status">Opening calendars…</p> :
-      <ul>{collections.map(c => <li key={c.id}>{c.name}</li>)}</ul>}
-    <details><summary>My safety number</summary><p>{session.safetyNumber}</p></details>
+      <ul>{collections.map(c => <li key={c.id}>{c.name}{c.id === session.identity?.defaultCalendarID && <small> (default)</small>}</li>)}</ul>}
+    <details><summary>My safety number</summary><p>{session.identity?.safetyNumber}</p></details>
     <LegalFooter />
   </main>;
 }

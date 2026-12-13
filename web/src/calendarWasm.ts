@@ -15,7 +15,7 @@ export interface CalendarObjectScope {
 interface Exports {
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
-  unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<string>;
+  unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
   wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
   open(seed: Uint8Array, info: Uint8Array, aad: Uint8Array, packet: Uint8Array): Result<Uint8Array>;

@@ -24,6 +24,7 @@ it.each(['dropped', 'conflict', 'created'])('opens the committed slot after a %s
     if (path.endsWith('/slots')) return Response.json({ slots: committed ? [{
       kind: 'keyring', slot_id: 'keyring', wrapped: 'AQ==', account_wrap: 'Aw==', account_wrap_record: 'BA==', params: 'BQ',
     }] : [] });
+    if (path.includes('/chains/pins?')) return Response.json({ records: [{ seq: 1, record: 'Ag==', sealed: 'Aw==', account_key_version: 1 }] });
     if (path.includes('/chains/')) return Response.json({ records: [{ seq: 1, record: 'Ag==' }] });
     if (!path.endsWith('/enroll')) throw new Error('unexpected route');
     writes++;

@@ -99,7 +99,7 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if _, err := batch.Verify("org-a", "local-member", "member@example.test"); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := accountSnapshot{Org: "org-a", Account: "local-member", Bundles: [][]byte{batch.Bundle}, Devices: [][]byte{batch.Device}, Slots: [][]byte{batch.Descriptor}, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, InboxWrap: batch.InboxWrap}
+	snapshot := accountSnapshot{Org: "org-a", Account: "local-member", Bundles: [][]byte{batch.Bundle}, Devices: [][]byte{batch.Device}, Slots: [][]byte{batch.Descriptor}, Pins: []pinSnapshot{{Record: batch.Pins, Sealed: batch.PinsSealed, AccountKeyVersion: 1}}, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, InboxWrap: batch.InboxWrap}
 	open := func(p []byte) error {
 		body, err := json.Marshal(snapshot)
 		if err != nil {
@@ -142,6 +142,11 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if open(wrong) == nil {
 		t.Fatal("accepted different device signer")
 	}
+	snapshot.Pins[0].Sealed[0] ^= 1
+	if open(payload) == nil || activeAccount.account != "" {
+		t.Fatal("unlocked with damaged pin payload")
+	}
+	snapshot.Pins[0].Sealed[0] ^= 1
 	snapshot.AccountWrap[0] ^= 1
 	if open(payload) == nil {
 		t.Fatal("accepted changed account wrap")

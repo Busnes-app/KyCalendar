@@ -38,8 +38,8 @@ async function readSlot(signal: AbortSignal) {
   };
 }
 
-async function readChain(path: string, signal: AbortSignal) {
-  const records: string[] = [];
+async function readChainRows<T>(path: string, signal: AbortSignal, decode: (row: Record<string, unknown> & { record: string }) => T) {
+  const records: T[] = [];
   let after = 0;
   for (;;) {
     const body = await get(path + '?limit=64&after=' + after, signal);
@@ -47,11 +47,25 @@ async function readChain(path: string, signal: AbortSignal) {
     for (const record of body.records) {
       if (!row(record) || !base64(record.record) || typeof record.seq !== 'number' ||
           !Number.isSafeInteger(record.seq) || record.seq <= after) throw new Error('Invalid Calendar record.');
-      records.push(record.record);
+      records.push(decode({ ...record, record: record.record }));
       after = record.seq;
     }
     if (body.records.length < 64) return records;
   }
+}
+
+function readChain(path: string, signal: AbortSignal) {
+  return readChainRows(path, signal, row => row.record);
+}
+
+function readPins(signal: AbortSignal) {
+  return readChainRows(api + '/chains/pins', signal, row => {
+    if (!base64(row.sealed) || typeof row.account_key_version !== 'number' ||
+        !Number.isSafeInteger(row.account_key_version) || row.account_key_version < 1) {
+      throw new Error('Invalid Calendar pin record.');
+    }
+    return { record: row.record, sealed: row.sealed, account_key_version: row.account_key_version };
+  });
 }
 
 /** Read enrollment state before any write. A dropped response and a conflict both
@@ -97,17 +111,20 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
     slot = await readSlot(signal);
     if (!slot) throw new Error('Calendar setup was interrupted. Sign in again.');
   }
-  const [Bundles, Devices, Slots] = await Promise.all(['bundle', 'device', 'slot'].map(kind => readChain(api + '/chains/' + kind, signal)));
+  const [[Bundles, Devices, Slots], Pins] = await Promise.all([
+    Promise.all(['bundle', 'device', 'slot'].map(kind => readChain(api + '/chains/' + kind, signal))),
+    readPins(signal),
+  ]);
   await check();
   const payload = await openEnvelope(kek.kek, ctx, slot.wrapped);
   try {
     await check();
-    const safetyNumber = await calendarCrypto.unlockAccount({
-      Org: account.orgID, Account: account.accountID, Bundles, Devices, Slots,
+    const identity = await calendarCrypto.unlockAccount({
+      Org: account.orgID, Account: account.accountID, Bundles, Devices, Slots, Pins,
       AccountWrap: slot.accountWrap, AccountWrapRecord: slot.accountWrapRecord, InboxWrap: slot.inboxWrap,
     }, payload);
     await check();
-    return safetyNumber;
+    return identity;
   } catch (error) {
     wipeCalendarAccount();
     throw error;
