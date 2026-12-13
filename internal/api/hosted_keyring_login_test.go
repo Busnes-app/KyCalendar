@@ -81,7 +81,7 @@ func TestHostedCalendarHandoffPrincipals(t *testing.T) {
 		delivered, expected           bool
 	}{
 		{"member", "org-a", "", "user", true, true}, {"member-skip", "org-a", "", "user", false, true},
-		{"tenant-admin", "org-a", "kycalendar.admin", "signing_admin", true, true},
+		{"legacy-app-grant", "org-a", "kycalendar.admin", "user", true, true},
 		{"wrong-grant", "org-a", "other.admin", "user", true, true}, {"staff", "org-staff", "kycalendar.admin", "admin", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,11 +137,9 @@ func TestHostedCalendarHandoffPrincipals(t *testing.T) {
 				s.ServeHTTP(w, r)
 				return w
 			}
-			if tc.localRole == "signing_admin" {
-				for _, path := range []string{"/api/calendars", "/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/pending-shares", "/api/booking-types", "/api/admin/users"} {
-					if w := request("GET", path, ""); w.Code != 403 {
-						t.Errorf("%s: %d", path, w.Code)
-					}
+			if tc.name == "legacy-app-grant" {
+				if got := request("GET", "/api/calendars", ""); got.Code != 200 {
+					t.Fatalf("customer member cannot read calendars: %d", got.Code)
 				}
 			}
 			if tc.localRole == "admin" {
@@ -200,10 +198,8 @@ func verifyHostedEnrollment(t *testing.T, s *Server, u *store.User, capability [
 	}
 	org := string(store.OrgOf(u))
 	in := contentkey.WebEnrollmentInput{Org: org, Account: u.ID, Email: u.Email, Device: contentkey.Device{ID: "browser", Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: signing.Public().Bytes()}, SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{7}, 64)...)}
-	if u.Role == "user" {
-		in.CalendarID = "cal-" + u.ID
-		in.TaskListID = "tasks-" + u.ID
-	}
+	in.CalendarID = "cal-" + u.ID
+	in.TaskListID = "tasks-" + u.ID
 	batch, err := contentkey.BuildWebEnrollment(in, idKey)
 	if err != nil {
 		t.Fatal(err)
@@ -233,11 +229,10 @@ func verifyHostedEnrollment(t *testing.T, s *Server, u *store.User, capability [
 	batch.Wrapped[5] ^= 1
 	submit(signed, 403)
 	batch.Wrapped[5] ^= 1
-	if u.Role == store.SigningAdminRole {
-		batch.Tasks = &contentkey.WebEnrollmentCalendar{}
-		submit(sign(), 400)
-		batch.Tasks = nil
-	}
+	tasks := batch.Tasks
+	batch.Tasks = nil
+	submit(sign(), 400)
+	batch.Tasks = tasks
 	saved := batch.Device
 	batch.Device = batch.Bundle
 	submit(sign(), 400)
@@ -248,12 +243,10 @@ func verifyHostedEnrollment(t *testing.T, s *Server, u *store.User, capability [
 	}
 	// A failure creating the second personal collection must roll back even the
 	// consumed setup allowance, so the same signed request may succeed on retry.
-	if u.Role == "user" {
-		limit := s.config.Calendar.MaxCalendarsPerUser
-		s.config.Calendar.MaxCalendarsPerUser = 1
-		submit(signed, 507)
-		s.config.Calendar.MaxCalendarsPerUser = limit
-	}
+	limit := s.config.Calendar.MaxCalendarsPerUser
+	s.config.Calendar.MaxCalendarsPerUser = 1
+	submit(signed, 507)
+	s.config.Calendar.MaxCalendarsPerUser = limit
 	submit(signed, 201)
 	submit(signed, 409)
 	slots, err = s.store.E2EE().ListAccountKeySlots(t.Context(), store.OrgOf(u), u.ID)
@@ -261,10 +254,7 @@ func verifyHostedEnrollment(t *testing.T, s *Server, u *store.User, capability [
 		t.Fatalf("missing committed keyring: %v", err)
 	}
 	cals, err := s.store.Calendars().ListCalendarsByOwner(t.Context(), "user", u.ID)
-	want := 2
-	if u.Role == store.SigningAdminRole {
-		want = 0
-	}
+	const want = 2
 	if err != nil || len(cals) != want {
 		t.Fatalf("committed %d collections, want %d: %v", len(cals), want, err)
 	}

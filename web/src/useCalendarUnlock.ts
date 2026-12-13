@@ -6,7 +6,6 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
   const [state, setState] = useState<'checking' | 'locked' | 'open'>('checking');
   const session = useRef<CalendarSession | null>(null);
   const id = user?.id;
-  const role = user?.role;
   const email = user?.email;
   useEffect(() => {
     if (!__KY_HOSTED_WEB__) return;
@@ -15,14 +14,14 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
     // StrictMode may unmount and remount once before the first paint. Claim the
     // single-use handoff only for the surviving mount.
     queueMicrotask(async () => {
-      if (cancelled || !id || !role) return;
+      if (cancelled || !id) return;
       try {
         const [{ CalendarSession }, { unlockCalendar }] = await Promise.all([import('./calendarSession'), import('./calendarUnlock')]);
         if (cancelled) return;
         const current = new CalendarSession(() => { if (!cancelled) setState('locked'); });
         session.current = current;
         if (!issuer) throw new Error('Calendar keyring is unavailable.');
-        await unlockCalendar(current, { id, role, email: email ?? '' }, issuer);
+        await unlockCalendar(current, { id, email: email ?? '' }, issuer);
         if (!cancelled && !current.lifetime.signal.aborted) setState('open');
       } catch {
         if (!cancelled) setState('locked');
@@ -33,7 +32,7 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
       session.current?.close();
       session.current = null;
     };
-  }, [id, role, email, issuer]);
+  }, [id, email, issuer]);
   return {
     state, session,
     signOut: async () => { await session.current?.revoke(); },

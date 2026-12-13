@@ -96,7 +96,7 @@ type EnrollmentKeys struct {
 
 // Verify checks the entire first set of records against the declared identity key.
 // The enclosing transaction must independently check the live setup capability.
-func (b *WebEnrollment) Verify(org, account, email string, signingAdmin bool) (EnrollmentKeys, error) {
+func (b *WebEnrollment) Verify(org, account, email string) (EnrollmentKeys, error) {
 	var out EnrollmentKeys
 	bundle, err := DecodeRecord(b.Bundle)
 	if err != nil || bundle.Type != TypeBundle {
@@ -146,37 +146,35 @@ func (b *WebEnrollment) Verify(org, account, email string, signingAdmin bool) (E
 	if err != nil || len(b.PinsSealed) == 0 || !bytes.Equal(pins.Field("payload hash"), sum(b.PinsSealed)) {
 		return out, ErrRecord
 	}
-	if (b.Calendar == nil) != signingAdmin || (b.Tasks == nil) != signingAdmin {
+	if b.Calendar == nil || b.Tasks == nil {
 		return out, ErrRecord
 	}
-	if !signingAdmin {
-		bh := bundle.Hash()
-		ids := [2]string{}
-		for i, cal := range []*WebEnrollmentCalendar{b.Calendar, b.Tasks} {
-			create, err := read(cal.Create, TypeChain)
-			if err != nil {
-				return out, err
-			}
-			id := string(create.Field("scope ID"))
-			wrap, err := read(cal.WrapRecord, TypeWrap)
-			if err != nil || id == "" || len(id) > 64 || strings.ContainsAny(id, "/\\\x00") || string(wrap.Field("scope ID")) != id || string(create.Field("reason")) != "create" || string(create.Field("scope")) != "calendar" || string(wrap.Field("scope")) != "calendar" || create.FieldInt("version") != 1 || wrap.FieldInt("version") != 1 || string(wrap.Field("target kind")) != "account" || string(wrap.Field("target ID")) != account || wrap.FieldInt("target key version") != 1 || !bytes.Equal(wrap.Field("target bundle hash"), bh[:]) || len(cal.WrappedSeed) == 0 || !bytes.Equal(wrap.Field("wrap hash"), sum(cal.WrappedSeed)) {
-				return out, ErrRecord
-			}
-			holders := mustList(bindB(s2b("account"), s2b(account), bh[:], s2b("no")))
-			wraps := mustList(bindB(encInt(1), s2b("account"), s2b(account), sum(cal.WrappedSeed)))
-			if !bytes.Equal(create.Field("holder list"), holders) || !bytes.Equal(create.Field("wrap list"), wraps) {
-				return out, ErrRecord
-			}
-			if version, ok := CalendarMetaVersion(cal.Metadata); !ok || version != 1 {
-				return out, ErrRecord
-			}
-			ids[i] = id
+	bh := bundle.Hash()
+	ids := [2]string{}
+	for i, cal := range []*WebEnrollmentCalendar{b.Calendar, b.Tasks} {
+		create, err := read(cal.Create, TypeChain)
+		if err != nil {
+			return out, err
 		}
-		if ids[0] == ids[1] {
+		id := string(create.Field("scope ID"))
+		wrap, err := read(cal.WrapRecord, TypeWrap)
+		if err != nil || id == "" || len(id) > 64 || strings.ContainsAny(id, "/\\\x00") || string(wrap.Field("scope ID")) != id || string(create.Field("reason")) != "create" || string(create.Field("scope")) != "calendar" || string(wrap.Field("scope")) != "calendar" || create.FieldInt("version") != 1 || wrap.FieldInt("version") != 1 || string(wrap.Field("target kind")) != "account" || string(wrap.Field("target ID")) != account || wrap.FieldInt("target key version") != 1 || !bytes.Equal(wrap.Field("target bundle hash"), bh[:]) || len(cal.WrappedSeed) == 0 || !bytes.Equal(wrap.Field("wrap hash"), sum(cal.WrappedSeed)) {
 			return out, ErrRecord
 		}
-		out.CalendarID, out.TaskListID = ids[0], ids[1]
+		holders := mustList(bindB(s2b("account"), s2b(account), bh[:], s2b("no")))
+		wraps := mustList(bindB(encInt(1), s2b("account"), s2b(account), sum(cal.WrappedSeed)))
+		if !bytes.Equal(create.Field("holder list"), holders) || !bytes.Equal(create.Field("wrap list"), wraps) {
+			return out, ErrRecord
+		}
+		if version, ok := CalendarMetaVersion(cal.Metadata); !ok || version != 1 {
+			return out, ErrRecord
+		}
+		ids[i] = id
 	}
+	if ids[0] == ids[1] {
+		return out, ErrRecord
+	}
+	out.CalendarID, out.TaskListID = ids[0], ids[1]
 	out.Account, out.Slot = bundle.Field("account public key"), slotKey
 	return out, nil
 }

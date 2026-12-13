@@ -73,6 +73,9 @@ func TestV2RosterConfirm(t *testing.T) {
 		byAdmin := makeRoster(t, adm, "z1", rosterSpec{seq: 5, parents: p(rm2), action: "add", member: bob})
 		rc := VerifyRoster(tOrg, "G", d, root, []Record{r1, r2, rm1, rm2, byAdmin})
 		accepted(t, rc.Refused, byAdmin)
+		if !rc.OrgAdminSigned[byAdmin.Hash()] || rc.OrgAdminSigned[r1.Hash()] {
+			t.Fatal("roster must distinguish an Org Admin approval from member bootstrap")
+		}
 		if got := members(t, rc); !slices.Equal(got, []string{"bob"}) || rc.Narrowed[byAdmin.Hash()] {
 			t.Fatalf("the admin's reopening add: members %v, narrowed %v", got, rc.Narrowed[byAdmin.Hash()])
 		}

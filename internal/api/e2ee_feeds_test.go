@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -131,7 +132,7 @@ func newP6WorldWith(t *testing.T, edit func(*config.Config)) *p6World {
 		link:   ts.URL + "/cal.ics?token=" + secret,
 		env:    &p4Env{t: t, srv: srv, st: st, cfg: cfg, org: "org-a"},
 		calKey: map[uint64]*contentkey.CalendarKey{}}
-	w.adm = w.env.enroll("u_p6_adm", "adm@example.com", store.SigningAdminRole)
+	w.adm = w.env.enroll("u_p6_adm", "adm@example.com", "user")
 	w.alice = w.env.enroll("u_p6_alice", "alice@example.com", "user")
 	w.bob = w.env.enroll("u_p6_bob", "bob@example.com", "user")
 	w.dir = w.alice.fetchDir(w.adm, w.alice, w.bob)
@@ -540,6 +541,7 @@ func TestE2EEP6FeedRefreshSealedBackoff(t *testing.T) {
 func TestE2EEP6FeedSealsToNewVersionAfterRotate(t *testing.T) {
 	w := newP6World(t)
 	const calID = "cal_p6_rotate"
+	api.SetOrgAdminClaimForTest(w.srv, w.env.org, w.adm.user.ID, crypto.SHA256Hex([]byte(w.adm.sess.token)))
 	gen, err := contentkey.PlanOrgRootGenesis(w.adm.dev, w.dir[w.adm.user.ID].Bundles, "confirm", 0, nil)
 	if err != nil {
 		t.Fatal(err)

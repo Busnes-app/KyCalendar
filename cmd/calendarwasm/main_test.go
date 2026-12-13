@@ -96,7 +96,7 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if !batch.VerifyCommitment(request.EnrollmentCommitment, capability, "org-a", "member", "spent", "recipient") {
 		t.Fatal("server rejected browser commitment")
 	}
-	if _, err := batch.Verify("org-a", "local-member", "member@example.test", false); err != nil {
+	if _, err := batch.Verify("org-a", "local-member", "member@example.test"); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := accountSnapshot{Org: "org-a", Account: "local-member", Bundles: [][]byte{batch.Bundle}, Devices: [][]byte{batch.Device}, Slots: [][]byte{batch.Descriptor}, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, InboxWrap: batch.InboxWrap}

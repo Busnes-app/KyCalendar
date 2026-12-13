@@ -5,13 +5,6 @@ import (
 	"time"
 )
 
-// SigningAdminRole may authorize tenant keyring signatures but cannot administer the instance.
-const SigningAdminRole = "signing_admin"
-
-func (u *User) AdministrativeAccount() bool {
-	return u.Role == "admin" || u.Role == SigningAdminRole
-}
-
 // User represents an identity within the system.
 type User struct {
 	ID           string `json:"id"`

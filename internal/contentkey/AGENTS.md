@@ -81,3 +81,5 @@ Hosted enrollment accepts one identity-signed web device and keyring slot. The f
 `go test ./internal/contentkey` and `GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey`
 (v2 vectors, `KCP1` refusal, and all v2 record, bundle, device, org-root, roster, grant, key-chain,
 wrap, launch-trust, slot-chain, pin-store and device-lifecycle tests), and the repository's `make ci`.
+
+Verified grant and roster results identify when a new link relied on Org Admin standing. This lets Calendar check the verified tenant permission at admission without changing verification of historical records. Every hosted enrollment batch includes signed personal calendar and task-list creates.

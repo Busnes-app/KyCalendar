@@ -94,12 +94,6 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 	}
 	// D7: in multi-tenant mode only the staff org's accounts may be administrators.
 	admin := access.IsAdmin(claims.Roles) && (!ten.Multi || org == ten.Staff)
-	role := "user"
-	if claims.Provider == "kysignon" && admin {
-		role = "admin"
-	} else if ten.Multi && ten.Staff != "" && claims.CalendarKeyringClient && access.IsAdmin(claims.Roles) && org != ten.Staff {
-		role = store.SigningAdminRole
-	}
 	managed, allowed, ownershipErr := s.store.InstallerIdentity(ctx, claims.Issuer, claims.Subject)
 	if ownershipErr != nil {
 		return nil, ownershipErr
@@ -118,13 +112,17 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		if err := sameOrg(user); err != nil {
 			return nil, err
 		}
-		if (user.Role == "admin") != admin || (role == store.SigningAdminRole) != (user.Role == store.SigningAdminRole) {
+		if (user.Role == "admin") != admin {
 			if err = s.store.Users().RevokeSSOUser(ctx, user.ID, true); err != nil {
 				return nil, err
 			}
 			return nil, errNotProvisioned
 		}
 		return user, nil
+	}
+	role := "user"
+	if claims.Provider == "kysignon" && admin {
+		role = "admin"
 	}
 	user, err := s.store.Users().GetUserBySSO(ctx, claims.Provider, claims.Subject)
 	if errors.Is(err, store.ErrNotFound) && claims.Provider == "kysignon" {
@@ -196,7 +194,7 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		return nil, errAccountInactive
 	} else if err != nil {
 		// A demotion fails closed: the role stays, but the administrator's grants do not.
-		if user.AdministrativeAccount() {
+		if user.Role == "admin" {
 			if rerr := s.store.Users().RevokeSSOUser(ctx, user.ID, false); rerr != nil {
 				log.Printf("sso: revoking %s after a failed demotion: %v", user.ID, rerr)
 			}
@@ -512,7 +510,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		expected := claims.OrgID != s.config.Tenancy.StaffOrg && !claims.ExportOnly &&
-			(user.Role == "user" || (user.Role == store.SigningAdminRole && access.IsAdmin(claims.Roles)))
+			user.Role == "user"
 		handoff = &store.CalendarHandoff{Binding: keyringhandoff.Binding{
 			HandoffExpected: expected, Issuer: claims.Issuer, OrgID: claims.OrgID, UserID: claims.Subject, ClientID: "kycalendar",
 			RedirectURI: redirectURI, Code: code, Nonce: nonce, KeyringPK: keyringPK,

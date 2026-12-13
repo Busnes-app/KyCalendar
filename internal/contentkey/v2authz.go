@@ -169,9 +169,12 @@ type endingRec struct {
 
 // AuthChain is a verified org-root, roster or grant chain.
 type AuthChain struct {
-	Type, ID string
-	Accepted map[[32]byte]Record
-	Refused  map[[32]byte]error
+	// OrgAdminSigned marks accepted links whose verified authority came from the org root.
+	// The server checks the current session's tenant claim on admission of such a link.
+	OrgAdminSigned map[[32]byte]bool
+	Type, ID       string
+	Accepted       map[[32]byte]Record
+	Refused        map[[32]byte]error
 	// Narrowed holds accepted links signed by an ended authority outside its kept part: they
 	// contribute only their removals (Chain core item 4, Rule 1), and their cutoffs never apply.
 	Narrowed map[[32]byte]bool
@@ -415,6 +418,15 @@ func (rules authRules) verify(id string, recs []Record, inChain func(Record) boo
 			}
 		}
 		j := js[n.h]
+		for _, route := range j.routes {
+			if fields(route, 3)[0] == "admin" {
+				if c.OrgAdminSigned == nil {
+					c.OrgAdminSigned = make(map[[32]byte]bool)
+				}
+				c.OrgAdminSigned[n.h] = true
+				break
+			}
+		}
 		if j.st != full {
 			c.Narrowed[n.h] = true
 			if rules.added != nil {

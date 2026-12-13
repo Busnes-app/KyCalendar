@@ -9,7 +9,7 @@ vi.mock('./calendarWasm', () => ({
 vi.mock('./ky-ui/keyring', () => ({ openEnvelope: vi.fn(), sealEnvelope: vi.fn() }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
-const account = { accountID: 'local', orgID: 'customer', email: 'person@example.test', signingAdmin: false };
+const account = { accountID: 'local', orgID: 'customer', email: 'person@example.test' };
 const key = { scope: ['https://id.example', 'customer', 'subject', 'kycalendar'], key_version: 1 } as CachedKek;
 const allowance = { capability: new Uint8Array(32), code: 'code', pk: 'recipient' };
 

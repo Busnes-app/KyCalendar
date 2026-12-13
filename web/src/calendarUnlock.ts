@@ -12,7 +12,7 @@ export function captureCalendarHandoff() {
   if (fragment) restoreReturnHash();
 }
 
-export type CalendarAccountUser = { id: string; email: string; role: string };
+export type CalendarAccountUser = { id: string; email: string };
 
 function parseBinding(row: unknown): CalendarBinding {
   if (!row || typeof row !== 'object' || !('handoff_expected' in row) || typeof row.handoff_expected !== 'boolean' ||
@@ -30,7 +30,7 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
   const local = await session.start(user.id);
   const scope = [issuer, local.orgID, local.subject, 'kycalendar'];
   const expected = { issuer, orgId: local.orgID, subject: local.subject, redirectUri: location.origin + '/api/sso/kysignon/callback' };
-  const account = { accountID: user.id, orgID: local.orgID, email: user.email, signingAdmin: user.role === 'signing_admin' };
+  const account = { accountID: user.id, orgID: local.orgID, email: user.email };
   const signal = session.lifetime.signal;
   const existing = await session.store.getKek();
   if (existing && (existing.scope.length !== scope.length || existing.scope.some((part, i) => part !== scope[i]))) {

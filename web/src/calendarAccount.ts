@@ -2,7 +2,7 @@ import { secureFetch } from './api';
 import { calendarCrypto, wipeCalendarAccount } from './calendarWasm';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
 
-type Account = { accountID: string; orgID: string; email: string; signingAdmin: boolean };
+type Account = { accountID: string; orgID: string; email: string };
 type Allowance = { capability: Uint8Array; code: string; pk: string };
 const api = '/api/e2ee/v1/accounts/me';
 
@@ -73,7 +73,7 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
       const scope = {
         Org: account.orgID, Account: account.accountID, Email: account.email, Subject: ctx.userId,
         Code: allowance.code, PK: allowance.pk,
-        CalendarID: account.signingAdmin ? '' : crypto.randomUUID(), TaskListID: account.signingAdmin ? '' : crypto.randomUUID(),
+        CalendarID: crypto.randomUUID(), TaskListID: crypto.randomUUID(),
       };
       await check();
       const request = await calendarCrypto.enrollmentRequest(scope, payload, identity, wrapped, allowance.capability);

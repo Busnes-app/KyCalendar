@@ -128,7 +128,7 @@ export const App: React.FC = () => {
   // The capture box is one key away on every everyday screen: n, outside fields and dialogs.
   const keyringUser = __KY_HOSTED_WEB__ && settings?.sso_required && user && user.role !== 'admin' && !user.must_change_password ? user : null;
   const keyring = useCalendarUnlock(keyringUser, settings?.keyring_issuer);
-  const everyday = !keyringUser && !!user && user.role !== 'admin' && user.role !== 'signing_admin' && !user.must_change_password;
+  const everyday = !keyringUser && !!user && user.role !== 'admin' && !user.must_change_password;
   useEffect(() => {
     if (!everyday) return;
     const onKey = (e: KeyboardEvent) => {
@@ -216,9 +216,9 @@ export const App: React.FC = () => {
     return <ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />;
   }
 
-  if (keyringUser && (user.role === 'signing_admin' || keyring.state !== 'open')) {
-    return <CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout} signingAdmin={user.role === 'signing_admin'}
-      checking={keyring.state === 'checking'} unlocked={keyring.state === 'open'} />;
+  if (keyringUser && keyring.state !== 'open') {
+    return <CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
+      checking={keyring.state === 'checking'} />;
   }
 
   if (keyringUser && keyring.session.current) return <Suspense fallback={<p role="status">Opening calendars…</p>}><HostedCalendars session={keyring.session.current} signOut={handleLogout} /></Suspense>;

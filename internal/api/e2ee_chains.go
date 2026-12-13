@@ -101,14 +101,15 @@ type e2eeAppendChainRequest struct {
 	MarkGroupRotate    bool                 `json:"mark_group_rotate,omitempty"`
 }
 
-func (s *Server) decodeChainAppend(w http.ResponseWriter, r *http.Request, body *e2eeAppendChainRequest) bool {
+func (s *Server) decodeChainAppend(w http.ResponseWriter, r *http.Request, body *e2eeAppendChainRequest, approvalOnly bool) bool {
 	if !decodeE2EEJSON(w, r, body) {
 		return false
 	}
-	if caller := sessionUser(r.Context()); caller.Role == store.SigningAdminRole &&
+	// Org Admin authority alone cannot write content keys.
+	if s.hosted() && approvalOnly &&
 		(body.CalendarKey != nil || body.GroupKey != nil || len(body.CalendarWraps)+len(body.CalendarGroupWraps)+len(body.GroupWraps) > 0 ||
 			body.MarkCalendarRotate || body.MarkGroupRotate || len(body.Sealed) > 0 || body.AccountKeyVersion != 0) {
-		s.forbidWebSigner(w)
+		s.writeError(w, http.StatusForbidden, "Unexpected content in approval")
 		return false
 	}
 	if proofDevice(r.Context()).kind == contentkey.ClientWebKeyring && (body.AccountKey != nil || len(body.SlotUpserts) != 0 || body.PreviousKey != nil) {
@@ -277,7 +278,7 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 		}
 	}
 	var body e2eeAppendChainRequest
-	if !s.decodeChainAppend(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body, false) {
 		return
 	}
 	if len(body.Record) == 0 {
@@ -589,7 +590,7 @@ func (s *Server) handleE2EEPutPreviousKey(w http.ResponseWriter, r *http.Request
 func (s *Server) handleE2EEListWraps(w http.ResponseWriter, r *http.Request) {
 	caller := sessionUser(r.Context())
 	// Admins never receive wraps, private keys, or decryptable content (EE13, EE22).
-	if caller.AdministrativeAccount() {
+	if caller.Role == "admin" {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot read wraps")
 		return
 	}
@@ -652,7 +653,7 @@ func pendingShareViews(in []store.E2EEPendingShare) []e2eePendingShareView {
 
 func (s *Server) handleE2EEListPendingShares(w http.ResponseWriter, r *http.Request) {
 	caller := sessionUser(r.Context())
-	if caller.AdministrativeAccount() {
+	if caller.Role == "admin" {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
 		return
 	}
@@ -693,7 +694,7 @@ func (s *Server) handleE2EEAppendOrgRoot(w http.ResponseWriter, r *http.Request)
 		s.writeUnavailable(w, err)
 		return
 	}
-	// Before an org-root exists, only the designated signing administrator may create genesis
+	// Before an org-root exists, only an authorized Org Admin may create genesis
 	// naming themselves (EE22). Once org-root exists, only verified org-root admins may append.
 	existing, err := s.store.E2EE().ListChainRecords(r.Context(), org, "org-root", string(org), 0, 1)
 	if err != nil {
@@ -704,7 +705,7 @@ func (s *Server) handleE2EEAppendOrgRoot(w http.ResponseWriter, r *http.Request)
 		s.forbidWebSigner(w)
 		return
 	}
-	if len(existing) == 0 && !s.canSignOrgGenesis(caller) {
+	if len(existing) == 0 && (!isAdmin || (!s.hosted() && caller.Role != "admin")) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Administrator role required for org-root genesis", "code": "forbidden"})
 		return
 	}
@@ -713,7 +714,7 @@ func (s *Server) handleE2EEAppendOrgRoot(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body e2eeAppendChainRequest
-	if !s.decodeChainAppend(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body, true) {
 		return
 	}
 	if len(body.Record) == 0 {
@@ -879,12 +880,13 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 	}
 	allowed := false
 	formerOnly := false
+	approvalOnly := false
 	if kind == "calendar" {
 		// Key-version chain writes require everyday write authority (editor/manager/owner),
 		// or EE6 former-group handover standing on a holderless non-personal calendar (never admin).
 		if role.CanWrite() {
 			allowed = true
-		} else if !caller.AdministrativeAccount() {
+		} else if caller.Role != "admin" {
 			former, ferr := s.isFormerHandoverHolder(r.Context(), org, cal, caller.ID)
 			if ferr != nil {
 				s.writeUnavailable(w, ferr)
@@ -901,7 +903,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 		if role.CanWrite() {
 			allowed = true
 		} else {
-			if !caller.AdministrativeAccount() {
+			if caller.Role != "admin" {
 				former, ferr := s.isFormerHandoverHolder(r.Context(), org, cal, caller.ID)
 				if ferr != nil {
 					s.writeUnavailable(w, ferr)
@@ -924,6 +926,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 						return
 					}
 					allowed = !personal
+					approvalOnly = allowed
 				}
 			}
 		}
@@ -937,7 +940,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body e2eeAppendChainRequest
-	if !s.decodeChainAppend(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body, approvalOnly) {
 		return
 	}
 	if len(body.Record) == 0 {
@@ -1047,7 +1050,7 @@ func (s *Server) canReadGroupChain(r *http.Request, org store.OrgID, caller *sto
 	if isAdmin {
 		return true, nil
 	}
-	if !caller.AdministrativeAccount() {
+	if caller.Role != "admin" {
 		former, ferr := s.isFormerHandoverGroupMember(r.Context(), org, groupID, caller.ID)
 		if ferr != nil {
 			return false, ferr
@@ -1140,7 +1143,7 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 		s.writeE2EEStoreError(w, err)
 		return
 	}
-	allowed := member && !caller.AdministrativeAccount()
+	allowed := member
 	if !allowed && kind == "roster" {
 		// Org admins may sign roster records (EE21, EE22), never group key-version records.
 		// Non-member everyday users may never initialize standalone rosters (they must use
@@ -1157,7 +1160,7 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var body e2eeAppendChainRequest
-	if !s.decodeChainAppend(w, r, &body) {
+	if !s.decodeChainAppend(w, r, &body, !member) {
 		return
 	}
 	if len(body.Record) == 0 {

@@ -246,17 +246,17 @@ test('hosted sign-in posts a fresh handoff key and checks it before navigation',
   expect(new URL(page.url()).searchParams.get('keyring_pk')).toBe(starts[1].keyring_pk);
 });
 
-test('a signing administrator opens Calendar approvals even at a content URL', async ({ page }) => {
+test('a hosted member must unlock before a content URL can load collections', async ({ page }) => {
   const content = [];
   page.on('request', request => {
     if (/\/api\/(?:e2ee\/v1\/|calendars|tasks|admin\/)/.test(new URL(request.url()).pathname)) content.push(request.url());
   });
   await page.route('**/api/auth/me', route => route.fulfill({ json: {
-    authenticated: true, user: { id: 'customer-signer', role: 'signing_admin' },
+    authenticated: true, user: { id: 'customer-member', role: 'user' },
   } }));
   await page.route('**/api/settings', route => route.fulfill({ json: { sso_required: true, keyring_issuer: 'https://id.calendar.test' } }));
   await page.goto('/#/tasks');
-  await expect(page.getByRole('heading', { name: 'Calendar approvals' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Unlock with Krotri Account' })).toBeVisible();
   await page.keyboard.press('n');
   await expect(page.getByRole('dialog')).toHaveCount(0);

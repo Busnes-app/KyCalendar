@@ -132,7 +132,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		err = users.RevokeSSOUser(ctx, u.ID, true)
 	default:
 		// The body cannot see app roles: an administrator re-proves the role at the next sign-in.
-		if u.AdministrativeAccount() {
+		if u.Role == "admin" {
 			err = users.RevokeSSOUser(ctx, u.ID, false)
 		}
 		if err == nil && own && !replayed { // a replay never rewrites the profile

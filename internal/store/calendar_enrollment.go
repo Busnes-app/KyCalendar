@@ -51,15 +51,15 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 	if err != nil {
 		return err
 	}
-	var subject, email, role string
-	query := `SELECT u.sso_subject,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id
+	var subject, email string
+	query := `SELECT u.sso_subject,u.email FROM sessions s JOIN users u ON u.id=s.user_id
         WHERE s.token_hash=? AND u.id=? AND u.org_id=? AND u.status='active' AND NOT s.export_only
-        AND u.role IN ('user','signing_admin') AND s.expires_at>? AND s.hard_expires_at>?
+        AND u.role='user' AND s.expires_at>? AND s.hard_expires_at>?
         AND EXISTS(SELECT 1 FROM server_settings WHERE key=? AND value='multi')`
 	if e.store.driver == "postgres" {
 		query += " FOR UPDATE OF u,s"
 	}
-	err = tx.QueryRowContext(ctx, e.q(query), sessionID, userID, org, now, now, TenancySetting).Scan(&subject, &email, &role)
+	err = tx.QueryRowContext(ctx, e.q(query), sessionID, userID, org, now, now, TenancySetting).Scan(&subject, &email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrEnrollmentProof
 	}
@@ -78,7 +78,7 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 		return ErrEnrollmentProof
 	}
 
-	keys, err := batch.Verify(string(org), userID, email, role == SigningAdminRole)
+	keys, err := batch.Verify(string(org), userID, email)
 	if err != nil {
 		return ErrInvalidParts
 	}
@@ -99,17 +99,15 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 			return err
 		}
 	}
-	if role != SigningAdminRole {
-		for _, row := range []struct {
-			id, component string
-			data          *contentkey.WebEnrollmentCalendar
-		}{
-			{keys.CalendarID, "VEVENT", batch.Calendar}, {keys.TaskListID, "VTODO", batch.Tasks},
-		} {
-			cal := Calendar{ID: row.id, Slug: row.id, OwnerKind: "user", OwnerID: userID, OrgID: org, Components: []string{row.component}}
-			if err = e.createSealedCalendarTx(ctx, tx, org, &cal, row.data.Metadata, row.data.Create, row.data.WrapRecord, row.data.WrappedSeed, maxCalendars); err != nil {
-				return err
-			}
+	for _, row := range []struct {
+		id, component string
+		data          *contentkey.WebEnrollmentCalendar
+	}{
+		{keys.CalendarID, "VEVENT", batch.Calendar}, {keys.TaskListID, "VTODO", batch.Tasks},
+	} {
+		cal := Calendar{ID: row.id, Slug: row.id, OwnerKind: "user", OwnerID: userID, OrgID: org, Components: []string{row.component}}
+		if err = e.createSealedCalendarTx(ctx, tx, org, &cal, row.data.Metadata, row.data.Create, row.data.WrapRecord, row.data.WrappedSeed, maxCalendars); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
