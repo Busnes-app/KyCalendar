@@ -236,3 +236,16 @@ func SetKyMessagesForTest(s *Server, url string, secret []byte, c *http.Client) 
 	s.kymessages.HTTP = c
 	s.kymessages.Set(&kymessages.Peer{URL: url, Secret: secret, Source: kymessages.SourceEnvironment})
 }
+
+// This source models the result of claim verification for one live session.
+type testOrgAdminGrant struct {
+	org               store.OrgID
+	userID, sessionID string
+}
+
+func (g testOrgAdminGrant) HasOrgAdminClaim(_ context.Context, org store.OrgID, userID, sessionID string) (bool, error) {
+	return g.org == org && g.userID == userID && g.sessionID == sessionID, nil
+}
+func SetOrgAdminClaimForTest(s *Server, org store.OrgID, userID, sessionID string) {
+	s.orgSigning = testOrgAdminGrant{org, userID, sessionID}
+}

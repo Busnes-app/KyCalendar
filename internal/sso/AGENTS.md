@@ -31,6 +31,10 @@ Owns the application adapters around OAuth/OIDC login, KySignOn HMAC-SHA256 sign
 
 - Verified claims retain the ID token issuer. An installer-built `Provider` rereads its protected client credential for authorization, exchange and logout verification while keeping the provider ID stable; the flow it makes for the reread secret (`withSecret`) shares the provider's one `discovery`, so no request repeats discovery or the key fetch; unavailable credentials close sign-in. Installer fields report source `installer`; ordinary saved/environment provider behavior remains unchanged.
 
+- The web keyring uses the issuer of a KyIdentity provider with client ID `kycalendar`. Other providers have no Calendar keyring issuer.
+
+- Only a verified KyIdentity token for the configured kycalendar relying party supplies the keyring delivery claim. The signed handoff organization must match the token organization.
+
 ## Verification
 - `go test -v ./internal/sso/...` (`TestVerifyLogoutToken` holds one rejection case per logout-token rule; `TestGuardedClientNegotiatesHybridPQTLS` proves `NewGuardedClient` negotiates `X25519MLKEM768` via `pqtls.RequireHybrid`)
 - Repeat with `GODEBUG=fips140=on`; real signed-token casing/key-size regressions

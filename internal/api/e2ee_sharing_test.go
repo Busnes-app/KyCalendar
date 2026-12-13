@@ -98,6 +98,11 @@ func (e *p4Env) enroll(id, email, role string) *p4Client {
 	u := &store.User{
 		ID: id, Username: id, Email: email, Role: role, Status: "active", OrgID: e.org,
 	}
+	if e.cfg.Tenancy.Multi {
+		u.SSOProvider = "kysignon"
+		u.SSOSubject = "sub-" + id
+		u.SSOIssuer = "kyidentity https://id.example"
+	}
 	if err := e.st.Users().CreateUser(ctx, u); err != nil {
 		e.t.Fatalf("CreateUser(%s): %v", id, err)
 	}
@@ -107,6 +112,9 @@ func (e *p4Env) enroll(id, email, role string) *p4Client {
 // enrollUser enrolls an existing account's first verified device through the API.
 func (e *p4Env) enrollUser(u *store.User) *p4Client {
 	e.t.Helper()
+	if e.cfg.Tenancy.Multi {
+		return e.enrollHosted(u)
+	}
 	id, email, role := u.ID, u.Email, u.Role
 	sess := makeE2EESession(e.t, e.st, e.cfg, u)
 	in := contentkey.VerifiedEnrollIn{

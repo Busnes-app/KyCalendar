@@ -37,6 +37,14 @@ func NewProvider(kind, displayName, issuer, clientID, secret string, client *htt
 	}
 }
 
+// CalendarKeyringIssuer identifies the configured hosted Calendar relying party.
+func (p *Provider) CalendarKeyringIssuer() string {
+	if p.Kind == KindKyIdentity && p.flow.clientID == "kycalendar" {
+		return p.flow.issuer
+	}
+	return ""
+}
+
 // AuthURL is the authorization request with PKCE S256 and the nonce. fresh asks the provider to
 // check the user's credentials again (max_age=0, prompt=login), for a step-up.
 func (p *Provider) AuthURL(ctx context.Context, redirectURI, state, verifier, nonce string, fresh bool, loginHint string) (string, error) {
@@ -78,6 +86,7 @@ func (p *Provider) stamp(c *IdentityClaims) *IdentityClaims {
 	c.Provider = p.accountProvider()
 	if p.Kind != KindKyIdentity {
 		c.Roles = nil
+		c.Handoff = nil
 		if !c.EmailVerified {
 			c.Email = ""
 		}

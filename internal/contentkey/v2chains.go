@@ -457,7 +457,7 @@ func checkDevice(n *cnode, g *graph, ids []IdentityEpoch, acc map[[32]byte]bool,
 		if action == "re-anchor" {
 			d, ok = Device{}, false // judged against the dominator's state below
 		}
-		if ok {
+		if ok && d.Kind != ClientWebKeyring {
 			key, _ = hybridsig.ParsePublicKey(d.Signing)
 		}
 	case SignerIdentity:
@@ -485,7 +485,7 @@ func checkDevice(n *cnode, g *graph, ids []IdentityEpoch, acc map[[32]byte]bool,
 			return nil, err
 		}
 		if ref.Kind == SignerDevice {
-			if d, ok := want[ref.Version]; ok {
+			if d, ok := want[ref.Version]; ok && d.Kind != ClientWebKeyring {
 				key, _ = hybridsig.ParsePublicKey(d.Signing)
 			}
 		}
@@ -631,6 +631,25 @@ func (dc *DeviceChain) DeviceKey(id string) (*hybridsig.PublicKey, bool) {
 	return k, err == nil
 }
 
+// RecordSigningKey applies the signed client kind to the record being verified.
+func (dc *DeviceChain) RecordSigningKey(id string, r Record) (*hybridsig.PublicKey, bool) {
+	if dc.Known[id].Kind == ClientWebKeyring {
+		switch r.Type {
+		case TypeBundle, TypeDevice, TypeSlot, TypePreviousKey:
+			return nil, false
+		case TypeOrgRoot:
+			if string(r.Field("action")) != "genesis" {
+				return nil, false
+			}
+		case TypeEnvelope:
+			if len(r.Field("completes")) > 0 {
+				return nil, false
+			}
+		}
+	}
+	return dc.DeviceKey(id)
+}
+
 // VerifyLive checks a live record (an envelope, reply or wrap) signed by one of the account's
 // devices. Nothing relies on a forked chain. The signer must be listed at the head, or be a
 // device the chain once listed and then ended (revoked, or dropped by a re-anchor) whose record
@@ -640,7 +659,7 @@ func (dc *DeviceChain) VerifyLive(r Record, receivedAfterEnding bool) error {
 		return ErrSigner
 	}
 	id := r.Sigs[0].Signer.Version
-	key, ok := dc.DeviceKey(id)
+	key, ok := dc.RecordSigningKey(id, r)
 	if _, live := dc.Devices[id]; !ok || (!live && receivedAfterEnding) {
 		return ErrSigner
 	}

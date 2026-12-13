@@ -20,6 +20,8 @@ Owns session issuance and verification and client-side PoW verification. There i
 
 - Cookie/Bearer authentication rechecks installer-owned identity authority on each request. `TrustedPeer` exposes the same peer allowlist decision used by `ClientIP` for the installer's public network self-check.
 
+- A hosted keyed SSO callback commits its one-use handoff in the session transaction before issuing cookies. Deleting a session deletes its handoff and initial setup grant.
+
 ## Verification
 - `go test -v ./internal/auth/...`
 

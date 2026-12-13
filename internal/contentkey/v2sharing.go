@@ -111,7 +111,7 @@ func nextChainSeq(heads [][32]byte, accepted map[[32]byte]Record) uint64 {
 // PlanOrgRootGenesis signs the first org-root record (seq 1). Moving to admin-signed is refused
 // while personalGroupGrantsCount > 0 (EE22, round 14 Opus N5).
 func PlanOrgRootGenesis(dev *VerifiedDevice, devBundles *BundleChain, policy string, personalGroupGrantsCount int, cutoffs []Cutoff) (Record, error) {
-	if !dev.valid() || !slices.Contains(enumPolicy, policy) {
+	if !dev.canSignSharedRecords() || !slices.Contains(enumPolicy, policy) {
 		return Record{}, ErrLifecycle
 	}
 	if policy == "admin-signed" && personalGroupGrantsCount > 0 {
@@ -337,7 +337,7 @@ type RosterAddIn struct {
 // emptied roster reopens only by an admin under every policy). Setting compared=yes requires an
 // exact match against the member's identity safety number; batch approval sets compared=no.
 func PlanRosterAdd(in RosterAddIn) (Record, error) {
-	if !in.Dev.valid() || in.GroupID == "" || in.MemberAccount == "" {
+	if !in.Dev.canSignSharedRecords() || in.GroupID == "" || in.MemberAccount == "" {
 		return Record{}, ErrLifecycle
 	}
 	if in.Pause.Paused {
@@ -451,7 +451,7 @@ type RosterRemoveIn struct {
 
 // PlanRosterRemove builds and signs a roster remove record with cutoffs (EE6, EE21).
 func PlanRosterRemove(in RosterRemoveIn) (Record, error) {
-	if !in.Dev.valid() || in.GroupID == "" || in.Roster == nil || in.MemberAccount == "" || len(in.Cutoffs) == 0 {
+	if !in.Dev.canSignSharedRecords() || in.GroupID == "" || in.Roster == nil || in.MemberAccount == "" || len(in.Cutoffs) == 0 {
 		return Record{}, ErrLifecycle
 	}
 	if in.Pause.Paused {
@@ -652,7 +652,7 @@ func checkGrantAuthority(dev *VerifiedDevice, owner string, grants *AuthChain, r
 // refuses empty group roster heads under every policy (round 16 Neon F2), requires bootstrap
 // confirmation for group targets, and honors org-root admin-signed pause (round 14 Opus N5).
 func PlanGrant(in GrantIn) (Record, error) {
-	if !in.Dev.valid() || in.CalendarID == "" || !slices.Contains(enumTargetKind, in.TargetKind) || in.TargetID == "" || !slices.Contains(enumRole, in.Role) {
+	if !in.Dev.canSignSharedRecords() || in.CalendarID == "" || !slices.Contains(enumTargetKind, in.TargetKind) || in.TargetID == "" || !slices.Contains(enumRole, in.Role) {
 		return Record{}, ErrLifecycle
 	}
 	// Personal account grants are owner-controlled; org-root-dependent grants pause under Pause.
@@ -750,7 +750,7 @@ type GrantRevokeIn struct {
 // calendar's owner is ALWAYS allowed to revoke its own grant even while Pause.Paused is true
 // (round 14 Opus N5 / round 15 Neon M2), so revoking the personal group grant clears the pause.
 func PlanGrantRevoke(in GrantRevokeIn) (Record, error) {
-	if !in.Dev.valid() || in.CalendarID == "" || in.Grants == nil || !slices.Contains(enumTargetKind, in.TargetKind) || in.TargetID == "" || len(in.Cutoffs) == 0 {
+	if !in.Dev.canSignSharedRecords() || in.CalendarID == "" || in.Grants == nil || !slices.Contains(enumTargetKind, in.TargetKind) || in.TargetID == "" || len(in.Cutoffs) == 0 {
 		return Record{}, ErrLifecycle
 	}
 	// Personal owner's own revoke is NEVER paused (EE22, round 14 Opus N5, round 15 Neon M2).
@@ -1309,7 +1309,7 @@ func resolveCalendarTargets(selfAccount, owner string, grants *AuthChain, roster
 // PlanGroupCreate generates group key v1 and builds record #1 (create) wrapping to every
 // resolvable member in roster (listing blocked/unenrolled members pending, EE6, EE17).
 func PlanGroupCreate(dev *VerifiedDevice, groupID string, roster *AuthChain, root *OrgRoot, dir Directory, pins *PinState) (*ChainPlan, error) {
-	if !dev.valid() || groupID == "" || roster == nil {
+	if !dev.canSignSharedRecords() || groupID == "" || roster == nil {
 		return nil, ErrLifecycle
 	}
 	if len(roster.Heads) > 1 {
@@ -1351,7 +1351,7 @@ type GroupShareIn struct {
 // PlanGroupShare wraps every group key version in HeldKeys that each covered target lacks,
 // refusing if the group chain is forked or due for rotation (EE6, EE9(2), Sharing step 3).
 func PlanGroupShare(in GroupShareIn) (*ChainPlan, error) {
-	if !in.Dev.valid() || in.GroupID == "" || in.Chain == nil || in.Roster == nil {
+	if !in.Dev.canSignSharedRecords() || in.GroupID == "" || in.Chain == nil || in.Roster == nil {
 		return nil, ErrLifecycle
 	}
 	if len(in.Chain.Heads) > 1 || len(in.Roster.Heads) > 1 {
@@ -1464,7 +1464,7 @@ func PlanGroupResolve(dev *VerifiedDevice, groupID string, chain *KeyChain, rost
 }
 
 func planGroupNewVersion(dev *VerifiedDevice, groupID string, chain *KeyChain, roster *AuthChain, root *OrgRoot, dir Directory, pins *PinState, reason string) (*ChainPlan, error) {
-	if !dev.valid() || groupID == "" || chain == nil || roster == nil {
+	if !dev.canSignSharedRecords() || (dev.ClientKind == ClientWebKeyring && reason != "rotate") || groupID == "" || chain == nil || roster == nil {
 		return nil, ErrLifecycle
 	}
 	if len(roster.Heads) > 1 {
@@ -1589,7 +1589,7 @@ type CalendarChainIn struct {
 
 // PlanCalendarCreate creates calendar key v1 and builds record #1 (create) (EE17).
 func PlanCalendarCreate(in CalendarChainIn) (*ChainPlan, error) {
-	if !in.Dev.valid() || in.CalendarID == "" {
+	if !in.Dev.canSignSharedRecords() || in.CalendarID == "" {
 		return nil, ErrLifecycle
 	}
 	if !calendarCanExtend(in.Dev.Account, in.Owner, in.Grants, in.Rosters, roleRank["reader"]) {
@@ -1639,7 +1639,7 @@ type CalendarShareIn struct {
 // (ErrRotationRequired); skips blocked accounts, due groups, and pending/unbootstrapped/reopened
 // groups (round 16 Neon F2, round 17 Opus M-3).
 func PlanCalendarShare(in CalendarShareIn) (*ChainPlan, error) {
-	if !in.Dev.valid() || in.CalendarID == "" || in.Chain == nil {
+	if !in.Dev.canSignSharedRecords() || in.CalendarID == "" || in.Chain == nil {
 		return nil, ErrLifecycle
 	}
 	if len(in.Chain.Heads) > 1 || (in.Grants != nil && len(in.Grants.Heads) > 1) {
@@ -1765,7 +1765,7 @@ func PlanCalendarResolve(in CalendarChainIn) (*ChainPlan, error) {
 }
 
 func planCalendarNewVersion(in CalendarChainIn, reason string) (*ChainPlan, error) {
-	if !in.Dev.valid() || in.CalendarID == "" || in.Chain == nil {
+	if !in.Dev.canSignSharedRecords() || (in.Dev.ClientKind == ClientWebKeyring && reason != "rotate") || in.CalendarID == "" || in.Chain == nil {
 		return nil, ErrLifecycle
 	}
 	if in.Grants != nil && len(in.Grants.Heads) > 1 {

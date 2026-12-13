@@ -321,8 +321,10 @@ func (s *Scheduler) deliver(ctx context.Context, m *store.OutboxMessage) error {
 // writable is every calendar of u that can hold events and that u may edit: personal calendars
 // that are not subscriptions, and group calendars an editor role reaches.
 func (s *Scheduler) writable(ctx context.Context, u *store.User) ([]*store.Calendar, error) {
-	if err := EnsureDefault(ctx, s.Store, u.ID, 0); err != nil {
-		return nil, err
+	if !s.Hosted {
+		if err := EnsureDefault(ctx, s.Store, u.ID, 0); err != nil {
+			return nil, err
+		}
 	}
 	own, err := s.Store.Calendars().ListCalendarsByOwner(ctx, ownerUser, u.ID)
 	if err != nil {
@@ -577,6 +579,9 @@ func (s *Scheduler) inviteCalendar(ctx context.Context, u *store.User) (*store.C
 		if c.OwnerKind == ownerUser {
 			return c, nil
 		}
+	}
+	if s.Hosted {
+		return nil, store.ErrNotFound
 	}
 	id := uuid.NewString()
 	slug := defaultSlug

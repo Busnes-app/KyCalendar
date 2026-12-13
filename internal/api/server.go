@@ -37,11 +37,12 @@ type recoveryClient interface {
 }
 
 type Server struct {
-	config   *config.Config
-	store    store.Store
-	sessions *auth.SessionManager
-	kysignon *sso.KySignOnClient
-	saml     *sso.SAMLServiceProvider
+	orgSigning orgSigningAuthority
+	config     *config.Config
+	store      store.Store
+	sessions   *auth.SessionManager
+	kysignon   *sso.KySignOnClient
+	saml       *sso.SAMLServiceProvider
 	// signin is the live sign-in provider, nil until LoadSignIn binds accounts to one; saving
 	// sign-in settings swaps it.
 	signin atomic.Pointer[sso.Provider]
@@ -529,6 +530,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 	case errors.Is(err, auth.ErrExportOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only download your calendars", "code": "export_only"})
 	case auth.SignedOut(err):
+		if s.hosted() && hasSessionCookie(r) {
+			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
+			break
+		}
 		s.writeError(w, http.StatusUnauthorized, "Authentication required")
 	default:
 		s.writeUnavailable(w, err)
@@ -700,7 +705,9 @@ func (s *Server) requireSSO(next http.HandlerFunc) http.HandlerFunc {
 // credential to forge with; the signed directory webhook is server-to-server.
 func (s *Server) csrfValid(r *http.Request) bool {
 	switch {
-	case credentialRoute(r.URL.Path):
+	case s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost && hasSessionCookie(r):
+		return s.sessions.ValidateCSRF(r)
+	case credentialRoute(r.URL.Path) || (s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost):
 		return !browserRequest(r) || s.sessions.ValidatePreSessionCSRF(r)
 	case publicBookingRoute(r.URL.Path):
 		return s.sessions.ValidatePreSessionCSRF(r) // every client: the page's GET hands out the token

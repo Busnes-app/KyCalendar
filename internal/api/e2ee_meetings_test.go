@@ -112,9 +112,9 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 	if o := w.objects(calID)["meet-1.ics"]; strings.Contains(string(o.Data), "X-KY-ROOM") {
 		t.Fatal("a link was written into a calendar awaiting rotation")
 	}
-	// Keep the failing stage visible without recording the request path or a raw error.
-	if got := logs.String(); !strings.Contains(got, "sealed event failed: write") || strings.Contains(got, "meet-1.ics") {
-		t.Fatalf("want a write-stage diagnostic without the object name, got %q", got)
+	// The failure is diagnosable from the operation alone.
+	if strings.Contains(logs.String(), "meet-1.ics") || !strings.Contains(logs.String(), "[KYMESSAGES] sealed meeting link failed at write\n") {
+		t.Fatal("expected a stage-only sealed meeting failure log")
 	}
 	var lastErr string
 	var due bool

@@ -27,7 +27,7 @@ const roomProp = "X-KY-ROOM"
 // nothing. A link it could not write is an error, so the sync stays due and tries again.
 func (s *Server) writeSealedMeetingLink(ctx context.Context, owner *store.User, c *store.Calendar, o *store.CalendarObject, cal *ical.Calendar, url string) error {
 	fail := func(what string, err error) error {
-		log.Printf("[KYMESSAGES] writing the link into a sealed event failed: %s", what)
+		log.Printf("[KYMESSAGES] sealed meeting link failed at %s", what)
 		if err == nil {
 			err = errors.New(what)
 		}

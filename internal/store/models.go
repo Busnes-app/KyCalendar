@@ -48,10 +48,11 @@ func (u *User) Credentials() Credentials {
 
 // Session represents an active authenticated user session.
 type Session struct {
-	TokenHash string `json:"token_hash"`
-	UserID    string `json:"user_id"`
-	UserAgent string `json:"user_agent"`
-	IPAddress string `json:"ip_address"`
+	Handoff   *CalendarHandoff `json:"-"` // callback input only, omitted from session reads
+	TokenHash string           `json:"token_hash"`
+	UserID    string           `json:"user_id"`
+	UserAgent string           `json:"user_agent"`
+	IPAddress string           `json:"ip_address"`
 	// CreatedAt is when the credentials behind this session were verified; a session derived
 	// by pairing carries its parent's time, never a fresh one.
 	CreatedAt time.Time `json:"created_at"`
