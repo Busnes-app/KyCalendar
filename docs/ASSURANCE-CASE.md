@@ -56,12 +56,14 @@ key (they are the server), and a malicious administrator.
    capabilities dropped (`TestComposeAndImageAreHardenedByDefault`).
 2. **KyCalendar → outbound hosts.** Every outbound fetch uses one guarded client
    (`NewGuardedClientLimit` in `internal/sso/discovery.go`): HTTPS only, the policy applied to the
-   address actually dialled after DNS. Identity providers an admin enters are refused loopback,
-   link-local (including 169.254.169.254) and other cloud-metadata addresses (`RefuseLocal`).
-   Subscription links come from everyday users, so the LAN and CGNAT ranges are refused as well
-   (`RefusePrivate` in `internal/feed/feed.go`); the KyPost connection uses the same policy unless
-   the operator allows private addresses, whether its address came from the environment or from
-   KyIdentity.
+   address actually dialled after DNS. IPv4-mapped literals are checked before Go converts
+   them to IPv4. Identity providers an admin enters are refused loopback,
+   link-local (including 169.254.169.254), other cloud-metadata addresses, `0.0.0.0/8`, and
+   IPv4-mapped, ISATAP and IPv4-translating IPv6 addresses (`RefuseLocal`). Subscription links
+   come from everyday users, so LAN, CGNAT, IANA special-purpose and zoned addresses are
+   refused as well (`RefusePrivate`
+   in `internal/feed/feed.go`); the KyPost connection uses the same policy unless the operator
+   allows private addresses, whether its address came from the environment or from KyIdentity.
 3. **CalDAV clients → KyCalendar.** App passwords, never the account password. A path that is not
    canonical, or whose first segment is not the caller's user ID, is refused before the backend
    runs (`TestCalDAVEncodedTraversal`).
@@ -120,11 +122,12 @@ key (they are the server), and a malicious administrator.
 | App-password theft | 256 random bits, stored as SHA-256, compared in constant time; shown once | `internal/apppass/apppass.go` |
 | Broken access control | Per-route authorization matrix; CalDAV path ownership check; per-calendar grants checked in the store | `internal/api/authz_matrix_test.go`, `internal/api/dav.go`, `internal/access` |
 | Server-side request forgery | One guarded client, address policy applied at dial time, HTTPS only, bodies capped, redirects refused (feeds: a bounded number) | `internal/sso/discovery.go`, `internal/feed/feed.go` |
-| Cross-site scripting | React escaping (no `dangerouslySetInnerHTML` in `web/src`); CSP with `script-src 'self'`, `frame-ancestors 'none'` | `internal/api/server.go` |
+| Cross-site scripting | React escaping (no `dangerouslySetInnerHTML` in `web/src`); CSP restricts scripts to the same origin and sets `frame-ancestors 'none'`. The hosted Calendar build additionally permits Wasm compilation | `internal/api/server.go` |
 | SQL injection | `database/sql` with `?` parameters, rebound per database driver | `internal/store` |
 | Secrets at rest | AES-256-GCM with a random nonce and per-purpose keys derived by HMAC-SHA256 from the deployment key; used for OIDC client secrets, the KyRecovery token and subscription links | `internal/crypto/crypto.go`, `internal/sso/settings.go`, `internal/feed/feed.go` |
 | Hostile iCalendar input | Object size limits, and a Go fuzz target for inbound iTIP | `internal/itip/fuzz_test.go`, `internal/calendar` |
 | Vulnerable dependencies | Dependabot for Go, npm, Actions and base images; `govulncheck` and `npm audit --audit-level=high` in CI | `.github/dependabot.yml`, `.github/workflows/ci.yml` |
+| Hosted web assets | SRI covers the entry and styles. The entry verifies the Wasm bytes before instantiation. Legacy service workers are removed before key handling. The server supplies the entry document and can change its pins. | `web/integrity_test.go`, `web/browser/keyring-integrity.spec.mjs` |
 | Supply-chain tampering | Actions pinned by commit; base images pinned by digest; release images attested and built only from a commit that passed CI; the binary rebuilds to the same bytes | [VERIFYING-RELEASES.md](VERIFYING-RELEASES.md) |
 
 ## Hosted calendars and client-side encryption

@@ -236,6 +236,30 @@ type DatabaseConfig struct {
 	ConnMaxLifetime time.Duration `json:"conn_max_lifetime"`
 }
 
+// Session lifetime defaults and hosted multi-tenant ceilings (2026-12-11 owner ceiling).
+// Single-tenant/self-hosted keeps DefaultSessionTTL (7 d fixed, no idle timeout).
+// Hosted multi-tenant mode caps web sessions at 24 h absolute / 8 h sliding idle.
+const (
+	DefaultSessionTTL    = 7 * 24 * time.Hour
+	HostedSessionTTL     = 24 * time.Hour
+	HostedSessionIdleTTL = 8 * time.Hour
+)
+
+// ApplyHostedSessionCeiling clamps sec to the hosted multi-tenant session ceiling
+// (24 h absolute, 8 h sliding idle), preserving any stricter positive limit.
+func ApplyHostedSessionCeiling(sec SecurityConfig) SecurityConfig {
+	if sec.SessionTTL <= 0 || sec.SessionTTL > HostedSessionTTL {
+		sec.SessionTTL = HostedSessionTTL
+	}
+	if sec.SessionIdleTTL <= 0 || sec.SessionIdleTTL > HostedSessionIdleTTL {
+		sec.SessionIdleTTL = HostedSessionIdleTTL
+	}
+	if sec.SessionIdleTTL > sec.SessionTTL {
+		sec.SessionIdleTTL = sec.SessionTTL
+	}
+	return sec
+}
+
 // SecurityConfig holds encryption keys, cookie secrets, and session settings.
 type SecurityConfig struct {
 	SessionSecret string `json:"session_secret"`
@@ -243,6 +267,8 @@ type SecurityConfig struct {
 	CookieSecure  bool   `json:"cookie_secure"`
 	CookieDomain  string `json:"cookie_domain"`
 	SessionTTL    time.Duration
+	// SessionIdleTTL is the sliding inactivity timeout (zero disables idle expiry).
+	SessionIdleTTL time.Duration
 	// TrustedProxies is the parsed KY_TRUSTED_PROXIES allowlist. Only a request whose peer
 	// address falls inside it may speak for a client other than itself.
 	TrustedProxies []netip.Prefix `json:"-"`
@@ -538,6 +564,13 @@ func LoadFromEnv() (*Config, error) {
 		return nil, fmt.Errorf("KY_SCIM_TOKEN must be at least %d characters", MinSCIMTokenLength)
 	}
 
+	sessionTTL := DefaultSessionTTL
+	var sessionIdleTTL time.Duration
+	if ten.Multi {
+		sessionTTL = HostedSessionTTL
+		sessionIdleTTL = HostedSessionIdleTTL
+	}
+
 	cfg := &Config{
 		Server: ServerConfig{
 			Host:         host,
@@ -563,7 +596,8 @@ func LoadFromEnv() (*Config, error) {
 			EncryptionKey:           encryptionKey,
 			CookieSecure:            getEnvBool("KY_COOKIE_SECURE", env == "production" || strings.HasPrefix(strings.ToLower(appURL), "https://")),
 			CookieDomain:            getEnv("KY_COOKIE_DOMAIN", ""),
-			SessionTTL:              7 * 24 * time.Hour,
+			SessionTTL:              sessionTTL,
+			SessionIdleTTL:          sessionIdleTTL,
 			TrustedProxies:          trustedProxies,
 			RateLimitExemptNetworks: exemptNetworks.String(),
 		},

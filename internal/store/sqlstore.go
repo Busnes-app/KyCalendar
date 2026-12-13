@@ -617,6 +617,9 @@ func (u *userStore) deleteUser(ctx context.Context, id, clause string, args ...a
 	if err := u.transferCalendars(ctx, tx, id); err != nil {
 		return err
 	}
+	if err := u.store.calendars.closeMeetings(ctx, tx, `calendar_id IN (SELECT id FROM calendars WHERE owner_kind = 'user' AND owner_id = ?)`, id); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, u.store.rebind("DELETE FROM calendars WHERE owner_kind = 'user' AND owner_id = ?"), id); err != nil {
 		return err
 	}
@@ -805,8 +808,18 @@ func (s *SQLStore) withLockedUser(ctx context.Context, where string, args []any,
 // older: an SSO session is dated from when the provider last checked the credentials). A session of an SSO login
 // whose sid, or whose subject's earlier logins, are fenced is deleted again: ErrSSOSessionEnded.
 func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expected Credentials) error {
+	hardExpires := sess.HardExpiresAt.UTC()
+	if sess.HardExpiresAt.IsZero() {
+		hardExpires = sess.ExpiresAt.UTC()
+	}
+	expiresAt := sess.ExpiresAt.UTC()
+	if expiresAt.After(hardExpires) {
+		expiresAt = hardExpires
+	}
+	sess.ExpiresAt = expiresAt
+	sess.HardExpiresAt = hardExpires
 	err := s.store.withCredentials(ctx, sess.UserID, expected, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, sess.UserAgent, sess.IPAddress, sess.CreatedAt, sess.ExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE users SET last_login_at = ? WHERE id = ?`), time.Now().UTC(), sess.UserID)
@@ -884,7 +897,7 @@ func (u *userStore) CompletePasswordChange(ctx context.Context, userID, oldHash,
 		if n != 1 {
 			return ErrNotFound
 		}
-		return u.revokePasswordGrants(ctx, tx, userID, "password changed; sessions revoked", ip, now)
+		return u.revokePasswordGrants(ctx, tx, userID, "password changed; sessions revoked", "", now)
 	})
 }
 
@@ -924,7 +937,7 @@ func (u *userStore) RenameUser(ctx context.Context, actor, userID, newName strin
 		}
 		return err
 	}
-	if err := u.store.insertAudit(ctx, tx, AuditRecord{UserID: actor, Action: "user.renamed", Resource: userID, Details: "from=" + from + " to=" + newName, CreatedAt: now}); err != nil {
+	if err := u.store.insertAudit(ctx, tx, AuditRecord{UserID: actor, Action: "user.renamed", Resource: userID, CreatedAt: now}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1039,6 +1052,9 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 			if _, err := tx.ExecContext(ctx, u.store.rebind("DELETE FROM "+table+" WHERE user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN ("+in+"))"), args...); err != nil {
 				return 0, err
 			}
+		}
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN (`+in+`))`, args...); err != nil {
+			return 0, err
 		}
 	}
 	now := time.Now().UTC()
@@ -1183,6 +1199,11 @@ func (u *userStore) SetSSORole(ctx context.Context, userID, role, binding string
 	if err := u.revokeGrants(ctx, tx, userID); err != nil {
 		return err
 	}
+	if role != "user" {
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, userID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1210,7 +1231,13 @@ func (u *userStore) setSSOAccess(ctx context.Context, tx *sql.Tx, id, oldRole, o
 	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET role = ?, status = ? WHERE id = ?`), role, status, id); err != nil {
 		return err
 	}
-	return u.revokeGrants(ctx, tx, id)
+	if err := u.revokeGrants(ctx, tx, id); err != nil {
+		return err
+	}
+	if status != "active" || role != "user" {
+		return u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, id)
+	}
+	return nil
 }
 
 // betweenSCIMWrites runs between UpdateSCIMUser's removal and grant transactions; a test seam.
@@ -1293,6 +1320,30 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 	return tx.Commit()
 }
 
+func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id string) error {
+	tx, err := u.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	role, status, err := u.lockSSOAccess(ctx, tx, scope, id, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := u.setSSOAccess(ctx, tx, id, role, status, role, "inactive"); err != nil {
+		return err
+	}
+	if status != "active" {
+		if err := u.revokeGrants(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
@@ -1315,6 +1366,11 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	}
 	if err := u.revokeGrants(ctx, tx, userID); err != nil {
 		return err
+	}
+	if deactivate {
+		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id = ?`, userID); err != nil {
+			return err
+		}
 	}
 	var managed int
 	if err = tx.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(*) FROM server_settings z WHERE z.key LIKE 'installer.user.%' AND 'usr_' || substr(z.key,16,24) = ?"), userID).Scan(&managed); err != nil {
@@ -1390,12 +1446,13 @@ func (u *userStore) checkActor(ctx context.Context, tx *sql.Tx, actor Actor) err
 	if actor.system {
 		return nil
 	}
+	now := time.Now().UTC()
 	for _, q := range []struct {
 		sql  string
 		args []any
 	}{
 		{`UPDATE users SET id = id WHERE id = ? AND role = 'admin' AND status = 'active'`, []any{actor.userID}},
-		{`UPDATE sessions SET token_hash = token_hash WHERE token_hash = ? AND user_id = ? AND expires_at > ?`, []any{actor.sessionHash, actor.userID, time.Now().UTC()}},
+		{`UPDATE sessions SET token_hash = token_hash WHERE token_hash = ? AND user_id = ? AND expires_at > ? AND (hard_expires_at IS NULL OR hard_expires_at > ?)`, []any{actor.sessionHash, actor.userID, now, now}},
 	} {
 		res, err := tx.ExecContext(ctx, u.store.rebind(q.sql), q.args...)
 		if err != nil {
@@ -1455,15 +1512,16 @@ func (u *userStore) changeAccess(ctx context.Context, actor Actor, userID string
 	return tx.Commit()
 }
 
-func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Session, error) {
+func (s *sessionStore) readSession(ctx context.Context, tokenHash string) (*Session, error) {
 	q := s.store.rebind(`
-SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, unproven, export_only
+SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, unproven, export_only
 FROM sessions WHERE token_hash = ?
 `)
 	var sess Session
+	var hardExpires sql.NullTime
 	err := s.store.db.QueryRowContext(ctx, q, tokenHash).Scan(
 		&sess.TokenHash, &sess.UserID, &sess.UserAgent, &sess.IPAddress,
-		&sess.CreatedAt, &sess.ExpiresAt, &sess.Unproven, &sess.ExportOnly,
+		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly,
 	)
 	if err != nil {
 		if errorsIs(err, sql.ErrNoRows) {
@@ -1471,11 +1529,67 @@ FROM sessions WHERE token_hash = ?
 		}
 		return nil, err
 	}
-	if time.Now().UTC().After(sess.ExpiresAt) {
-		_ = s.DeleteSession(ctx, tokenHash)
-		return nil, ErrSessionExpired
+	if hardExpires.Valid {
+		sess.HardExpiresAt = hardExpires.Time
+	} else {
+		sess.HardExpiresAt = sess.ExpiresAt
 	}
 	return &sess, nil
+}
+
+func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Session, error) {
+	sess, err := s.readSession(ctx, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
+		deleted, delErr := s.DeleteExpiredSession(ctx, tokenHash, now)
+		if delErr != nil {
+			return nil, delErr
+		}
+		if deleted {
+			return nil, ErrSessionExpired
+		}
+		// Another request may have extended expires_at concurrently; reload once.
+		sess, err = s.readSession(ctx, tokenHash)
+		if err != nil {
+			return nil, err
+		}
+		now = time.Now().UTC()
+		if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
+			return nil, ErrSessionExpired
+		}
+	}
+	return sess, nil
+}
+
+func (s *sessionStore) DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
+	nowUTC := now.UTC()
+	q := s.store.rebind(`DELETE FROM sessions WHERE token_hash = ? AND (expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?))`)
+	res, err := s.store.db.ExecContext(ctx, q, tokenHash, nowUTC, nowUTC)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *sessionStore) TouchSession(ctx context.Context, tokenHash string, now, newExpires time.Time) error {
+	nowUTC := now.UTC()
+	expUTC := newExpires.UTC()
+	q := s.store.rebind(`
+UPDATE sessions
+SET expires_at = ?
+WHERE token_hash = ?
+  AND expires_at > ?
+  AND expires_at < ?
+  AND hard_expires_at IS NOT NULL
+  AND ? <= hard_expires_at
+  AND hard_expires_at > ?
+`)
+	_, err := s.store.db.ExecContext(ctx, q, expUTC, tokenHash, nowUTC, expUTC, expUTC, nowUTC)
+	return err
 }
 
 func (s *sessionStore) DeleteSession(ctx context.Context, tokenHash string) error {
@@ -1491,8 +1605,9 @@ func (s *sessionStore) DeleteUserSessions(ctx context.Context, userID string) er
 }
 
 func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
-	q := s.store.rebind("DELETE FROM sessions WHERE expires_at < ?")
-	_, err := s.store.db.ExecContext(ctx, q, time.Now().UTC())
+	now := time.Now().UTC()
+	q := s.store.rebind("DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)")
+	_, err := s.store.db.ExecContext(ctx, q, now, now)
 	return err
 }
 

@@ -27,7 +27,7 @@ var fixture = []struct {
 	{`INSERT INTO users (id, username, email, created_at, updated_at, last_login_at, must_change_password, totp_enabled, sso_issuer)
 	  VALUES ('u1', 'alice', 'alice@example.test', ?, ?, ?, TRUE, TRUE, 'kyidentity https://id.example')`, []any{fixtureTime, fixtureTime, fixtureTime}},
 	{`INSERT INTO users (id, username, created_at, updated_at) VALUES ('u2', 'bob', ?, ?)`, []any{fixtureTime, fixtureTime}},
-	{`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, unproven, sso_sid) VALUES ('s1', 'u1', ?, ?, TRUE, 'sid')`, []any{fixtureTime, fixtureTime.Add(time.Hour)}},
+	{`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, unproven, sso_sid) VALUES ('s1', 'u1', ?, ?, ?, TRUE, 'sid')`, []any{fixtureTime, fixtureTime.Add(time.Hour), fixtureTime.Add(2 * time.Hour)}},
 	{`INSERT INTO mfa_challenges (token_hash, user_id, expires_at) VALUES ('m1', 'u1', ?)`, []any{fixtureTime}},
 	{`INSERT INTO device_pairings (secret, user_id, created_at, expires_at, authenticated_at) VALUES ('d1', 'u1', ?, ?, ?)`, []any{fixtureTime, fixtureTime, fixtureTime}},
 	{`INSERT INTO groups (id, display_name, created_at, updated_at, source) VALUES ('g1', 'Équipe', ?, ?, 'suite')`, []any{fixtureTime, fixtureTime}},

@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	// ErrAddressRefused is a dial to a loopback, link-local, unspecified or multicast address.
+	// ErrAddressRefused reports a destination excluded by the address policy.
 	ErrAddressRefused = errors.New("address refused")
 	errRedirect       = errors.New("redirect refused")
 	errNotHTTPS       = errors.New("not an https URL")
@@ -32,12 +32,44 @@ type AddrPolicy func(netip.Addr) error
 // and Alibaba's.
 var metadataAddrs = []netip.Addr{netip.MustParseAddr("fd00:ec2::254"), netip.MustParseAddr("100.100.100.200")}
 
+// localRefusedPrefixes are "this network" (0.0.0.0/8) and IPv4-translating or embedding IPv6
+// prefixes that are not direct LAN addresses and could carry loopback, link-local or metadata
+// destinations.
+var localRefusedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this network" (RFC 1122)
+	netip.MustParsePrefix("::/96"),           // deprecated IPv4-compatible IPv6 (RFC 4291)
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated / SIIT (RFC 2765)
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known prefix (RFC 6052)
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix (RFC 8215)
+	netip.MustParsePrefix("2001::/32"),       // Teredo (RFC 4380)
+	netip.MustParsePrefix("2002::/16"),       // 6to4 (RFC 3056)
+}
+
+// ISATAP uses 0000:5efe or 0200:5efe at the start of the interface ID
+// under any IPv6 subnet prefix (RFC 5214, section 6.1).
+func isISATAP(a netip.Addr) bool {
+	if !a.Is6() {
+		return false
+	}
+	b := a.As16()
+	return (b[8] == 0 || b[8] == 2) && b[9] == 0 && b[10] == 0x5e && b[11] == 0xfe
+}
+
 // RefuseLocal admits public and private LAN addresses and refuses loopback, link-local (cloud
-// metadata answers at 169.254.169.254), unspecified and multicast ones, and metadataAddrs.
+// metadata answers at 169.254.169.254), unspecified, multicast, metadataAddrs, and
+// IPv4-mapped, ISATAP and localRefusedPrefixes destinations.
 func RefuseLocal(a netip.Addr) error {
-	a = a.Unmap()
+	if !a.IsValid() || a.Is4In6() || isISATAP(a) {
+		return ErrAddressRefused
+	}
+	a = a.WithZone("")
 	if slices.Contains(metadataAddrs, a) || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsInterfaceLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
 		return fmt.Errorf("%w: %s", ErrAddressRefused, a)
+	}
+	for _, p := range localRefusedPrefixes {
+		if p.Contains(a) {
+			return fmt.Errorf("%w: %s", ErrAddressRefused, a)
+		}
 	}
 	return nil
 }
@@ -53,18 +85,23 @@ func NewGuardedClient(policy AddrPolicy, roots *x509.CertPool) *http.Client {
 // NewGuardedClientLimit is NewGuardedClient with bodies capped at maxBody bytes.
 func NewGuardedClientLimit(policy AddrPolicy, roots *x509.CertPool, maxBody int64) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
+		ap, err := netip.ParseAddrPort(address)
 		if err != nil {
 			return err
 		}
-		a, err := netip.ParseAddr(host)
-		if err != nil {
-			return err
-		}
-		return policy(a.Unmap())
+		return policy(ap.Addr())
 	}}
 	transport := &http.Transport{
-		DialContext:            dialer.DialContext,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// net.Dialer renders mapped literals as plain IPv4 before Control.
+			// Check their original form here and retain Control for every dial.
+			if ap, err := netip.ParseAddrPort(address); err == nil && ap.Addr().Is4In6() {
+				if err := policy(ap.Addr()); err != nil {
+					return nil, err
+				}
+			}
+			return dialer.DialContext(ctx, network, address)
+		},
 		TLSClientConfig:        &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:    10 * time.Second,
 		IdleConnTimeout:        90 * time.Second,

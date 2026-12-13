@@ -24,7 +24,9 @@ and show the feature as unavailable.
 - Unpaired receiver: 404 `<peer>_off` (e.g. `kycalendar_off`).
 - Bodies name the user by `"sub"` and `"issuer"`. The receiver resolves an active everyday
   account linked to that subject and issuer, else 404 `no_user`. Dedicated administrator
-  identities cannot use these workflows.
+  identities cannot use these workflows. Exception: `DELETE /api/meetings/{id}` authorizes by
+  the paired-service signature and stored meeting ownership (plus `"org_id"` in multi-tenant
+  installs) without requiring an active organizer.
 - Multi-tenant installs only: every body also carries `"org_id"`, the account's org. The
   receiver requires it to equal the resolved account's org; a wrong or absent one answers 404
   `no_user`, exactly as an unknown subject. A KyMessages answering for subjects (member subs,
@@ -83,8 +85,17 @@ Pairing is the suite pair `kycalendar`↔`kymessage`.
 
 ### DELETE
 
-Closes the room as the console's Close does (blocked, members out, history kept). 200
-`{"outcome":"closed"}`; an unknown or already closed ID is also 200.
+```json
+{"id":"<meeting_id>"}
+```
+
+(Multi-tenant installs also carry `"org_id"`.) Authorized by the paired-service signature
+(`kycalendar.meeting.close`), signed `id`, and stored meeting ownership rather than an active
+organizer account — `"sub"` and `"issuer"` are omitted and `no_user` does not apply, so closing
+a room succeeds even after the organizer has been deactivated or erased in KyMessages. Closes
+the room as the console's Close does (blocked, members out, guest links revoked, history kept).
+200 `{"outcome":"closed"}` (or `{"closed":true}` on KyMessages-Native); an unknown or already
+closed ID is also 200.
 
 ### KyCalendar side
 
@@ -106,8 +117,11 @@ Closes the room as the console's Close does (blocked, members out, history kept)
 - **Issuer.** `issuer` is the KyIdentity issuer URL the organizer signed in with: the account's
   `sso_issuer` binding (`kyidentity <issuer URL>`) without its kind, so KyMessages can match it
   against its own issuer.
-- **DELETE body.** The contract names none; KyCalendar signs `{"id","sub","issuer"}` of the
-  organizer, like every other body.
+- **DELETE body.** KyCalendar signs `{"id"}` (single-tenant) or `{"id","org_id"}` (multi-tenant),
+  omitting organizer `"sub"` and `"issuer"`. Account erasure and org purge (scheduled `org-purge`
+  and CLI `purge-org`) durably mark open meetings `closing`, send `DELETE` for every unclosed
+  meeting with persisted retry/backoff, and hold deletion/purge until every `DELETE` returns `2xx`
+  or `409 closed`.
 - **`id` in both bodies.** The signature does not cover the URL, so both bodies also carry the
   path's meeting ID as `"id"`; KyMessages answers 400 `bad_body` when they differ (its
   `docs/KYCALENDAR.md`). A KyMessages that predates the check ignores the field.
@@ -116,7 +130,9 @@ Closes the room as the console's Close does (blocked, members out, history kept)
   on the receiver, so this is safe.
 - **`kycalendar_off`** is retried with backoff (a pairing settling on KyMessages' side), as are
   429, 5xx, the network and, on a KyIdentity peer, 401 (after a fresh lookup of the secret).
-  Any other refusal is kept as the meeting's error and not retried until the event changes;
+  Any other PUT refusal is kept as the meeting's error and not retried until the event changes;
+  any non-`closed` DELETE failure backs off and retries with `RetryMeeting` (and `DueMeetings`
+  processes `closing` rows regardless of org serving state) so closing rooms are never abandoned;
   `closed` ends the meeting.
 - **`member_url`** must be absolute `https`, without credentials, at most 2048 bytes; anything
   else is treated as a refusal (`bad_reply`) and never written into an event.

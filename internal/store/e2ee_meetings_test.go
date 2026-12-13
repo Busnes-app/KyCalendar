@@ -54,3 +54,23 @@ func TestE2EEWorkerKeyStoredOnlyForItsParts(t *testing.T) {
 		t.Fatalf("a worker key off the newest version: %v, want ErrRotateRequired", err)
 	}
 }
+
+// export-org reads a leaving org's sealed data (it is how the org gets it), which the serving
+// gate of E2EE() refuses; an org that does not exist stays refused either way.
+func TestE2EEExportViewReadsAnOrgThatIsLeaving(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	ctx := context.Background()
+	if err := st.ApplyOrgs(ctx, "", []store.MirroredOrg{{ID: "org-leaving", Status: "deletion_scheduled", Revision: 1, Quotas: `{}`}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.E2EE().ListOrgGroups(ctx, "org-leaving"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the serving view read a leaving org: %v", err)
+	}
+	if _, err := st.E2EEExport().ListOrgGroups(ctx, "org-leaving"); err != nil {
+		t.Fatalf("the export view refused a leaving org: %v", err)
+	}
+	if _, err := st.E2EEExport().ListOrgGroups(ctx, "org-nobody"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the export view read an org that does not exist: %v", err)
+	}
+}
