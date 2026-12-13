@@ -204,6 +204,8 @@ Owns HTTP routing, request parsing, session cookie validation, CORS headers, and
 
 - D7 reserves instance administration for the staff organization. In a customer organization only the verified KyIdentity kycalendar client’s exact `kycalendar.admin` claim assigns `signing_admin`. This role may enroll, unlock, verify chains and sign its own org genesis, grants and roster approvals. Ordinary content and instance-management routes refuse it. Staff cannot sign. Directory changes revoke signing sessions pending fresh proof.
 
+Hosted `POST /api/e2ee/v1/accounts/me/enroll` accepts a typed batch and its handoff-bound proof and signature. A verified member batch creates a personal calendar and task list. A signing administrator supplies neither. The KyPost enrollment notification runs after the member transaction commits. Hosted out-of-office requests require enrollment before recording a revision.
+
 ## Verification
 - `go test -v ./internal/api/...` (`authz_matrix_test.go` is the route-complete authorization matrix; `authz_test.go` pins the per-role exposure of every privileged route; `backup_test.go` the backup routes; `replicas_test.go`, `overlap_test.go` and the `*_replica_internal_test.go` files the replica behaviour, the PostgreSQL parts under `KY_TEST_POSTGRES_DSN`)
 - `scripts/smoke-test.sh` asserts the same boundaries against a running binary

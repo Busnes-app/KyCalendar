@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -8,9 +9,13 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/ky-primitives/xwing"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sso"
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 func TestHostedKeyringLoginStart(t *testing.T) {
@@ -106,7 +111,7 @@ func TestHostedCalendarHandoffPrincipals(t *testing.T) {
 			if tc.appRole != "" {
 				idp.roles = []string{tc.appRole}
 			}
-			idp.extra = map[string]any{"aud": "kycalendar", "org_id": tc.org, "keyring_handoff": map[string]any{"org_id": tc.org, "delivered": tc.delivered, "key_version": 1}}
+			idp.extra = map[string]any{"aud": "kycalendar", "email": tc.name + "@example.test", "auth_time": time.Now().Unix(), "org_id": tc.org, "keyring_handoff": map[string]any{"org_id": tc.org, "delivered": tc.delivered, "key_version": 1}}
 			cb := httptest.NewRequest("GET", "/api/sso/kysignon/callback?code=spent&state="+target.Query().Get("state"), nil)
 			for _, c := range login.Result().Cookies() {
 				cb.AddCookie(c)
@@ -165,11 +170,102 @@ func TestHostedCalendarHandoffPrincipals(t *testing.T) {
 				if err != nil || len(secret) != 32 {
 					t.Fatal("recipient could not open its enrollment capability")
 				}
+				verifyHostedEnrollment(t, s, u, secret, pk, request)
 				clear(secret)
 			}
 			if again := request("POST", path, ""); again.Code != 404 {
 				t.Fatalf("second claim: %d", again.Code)
 			}
 		})
+	}
+}
+
+func verifyHostedEnrollment(t *testing.T, s *Server, u *store.User, capability []byte, pk string, request func(string, string, string) *httptest.ResponseRecorder) {
+	t.Helper()
+	slot, err := contentkey.NewKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := contentkey.NewKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idKey, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	org := string(store.OrgOf(u))
+	in := contentkey.WebEnrollmentInput{Org: org, Account: u.ID, Email: u.Email, Device: contentkey.Device{ID: "browser", Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: signing.Public().Bytes()}, SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{7}, 64)...)}
+	if u.Role == "user" {
+		in.CalendarID = "cal-" + u.ID
+		in.TaskListID = "tasks-" + u.ID
+	}
+	batch, err := contentkey.BuildWebEnrollment(in, idKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/e2ee/v1/accounts/me/enroll"
+	submit := func(c contentkey.EnrollmentCommitment, want int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"batch": batch, "enrollment_proof": c.Proof, "enrollment_commit_sig": c.Signature})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := request("POST", path, string(body))
+		if w.Code != want {
+			t.Fatalf("enroll: got %d %s, want %d", w.Code, w.Body.String(), want)
+		}
+	}
+	sign := func() contentkey.EnrollmentCommitment {
+		t.Helper()
+		c, err := batch.SignCommitment(idKey, capability, org, u.SSOSubject, "spent", pk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	signed := sign()
+	submit(contentkey.EnrollmentCommitment{}, 403)
+	batch.Wrapped[5] ^= 1
+	submit(signed, 403)
+	batch.Wrapped[5] ^= 1
+	if u.Role == store.SigningAdminRole {
+		batch.Tasks = &contentkey.WebEnrollmentCalendar{}
+		submit(sign(), 400)
+		batch.Tasks = nil
+	}
+	saved := batch.Device
+	batch.Device = batch.Bundle
+	submit(sign(), 400)
+	batch.Device = saved
+	slots, err := s.store.E2EE().ListAccountKeySlots(t.Context(), store.OrgOf(u), u.ID)
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("refused setup wrote a slot: %v", err)
+	}
+	// A failure creating the second personal collection must roll back even the
+	// consumed setup allowance, so the same signed request may succeed on retry.
+	if u.Role == "user" {
+		limit := s.config.Calendar.MaxCalendarsPerUser
+		s.config.Calendar.MaxCalendarsPerUser = 1
+		submit(signed, 507)
+		s.config.Calendar.MaxCalendarsPerUser = limit
+	}
+	submit(signed, 201)
+	submit(signed, 409)
+	slots, err = s.store.E2EE().ListAccountKeySlots(t.Context(), store.OrgOf(u), u.ID)
+	if err != nil || len(slots) != 1 || slots[0].SlotID != "keyring" || !bytes.Equal(slots[0].Wrapped, batch.Wrapped) {
+		t.Fatalf("missing committed keyring: %v", err)
+	}
+	cals, err := s.store.Calendars().ListCalendarsByOwner(t.Context(), "user", u.ID)
+	want := 2
+	if u.Role == store.SigningAdminRole {
+		want = 0
+	}
+	if err != nil || len(cals) != want {
+		t.Fatalf("committed %d collections, want %d: %v", len(cals), want, err)
 	}
 }

@@ -120,7 +120,7 @@ func VerifyAccountWrap(aw Record, wrap []byte, slotKind string, descriptorSigned
 	}
 	switch {
 	case len(aw.Sigs) == 0:
-		if slotKind == "device" || descriptorSigned {
+		if slotKind == "device" || slotKind == string(SlotKeyring) || descriptorSigned {
 			return fmt.Errorf("%w: an unsigned account wrap on a device or signed slot", ErrSignature)
 		}
 	default:
@@ -131,7 +131,7 @@ func VerifyAccountWrap(aw Record, wrap []byte, slotKind string, descriptorSigned
 			if acct.Devices == nil || ref.ID != acct.Devices.Account {
 				return ErrSigner
 			}
-			k, ok := acct.Devices.DeviceKey(ref.Version)
+			k, ok := acct.Devices.RecordSigningKey(ref.Version, aw)
 			if !ok {
 				return ErrSigner
 			}

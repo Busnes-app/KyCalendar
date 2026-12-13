@@ -73,6 +73,10 @@ func (s *Server) handleKyPostOutOfOffice(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if s.hosted() {
+		if !s.checkHostedEnrollment(w, r, u) {
+			s.retryKyPost(r)
+			return
+		}
 		// Hosted answers carry no server-written comment (EE8): nothing reads the text, so keep none.
 		o.CommentLocal, o.CommentRemote = "", ""
 	}

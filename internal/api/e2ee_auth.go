@@ -169,7 +169,7 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeError(w, http.StatusForbidden, "Organization is not served here")
 			return
 		}
-		if s.hosted() && isUnsafeMethod(r.Method) && !s.checkHostedEnrollment(w, r, user) {
+		if s.hosted() && isUnsafeMethod(r.Method) && r.Pattern != enrollWebPattern && !s.checkHostedEnrollment(w, r, user) {
 			return
 		}
 		r = withSessionUser(r, user, sess)

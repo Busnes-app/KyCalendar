@@ -1,0 +1,116 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+)
+
+var ErrEnrollmentProof = errors.New("store: Calendar enrollment proof required")
+
+// EnrollWebAccount consumes the setup allowance and installs all signed artifacts
+// in one transaction. Owner, role and session are read again under the write lock.
+func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, sessionID, serverSecret string, batch *contentkey.WebEnrollment, commitment contentkey.EnrollmentCommitment, maxCalendars int) error {
+	if serverSecret == "" {
+		return ErrEnrollmentProof
+	}
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	if err = e.checkOrgActive(ctx, tx, org); err != nil {
+		return err
+	}
+	var occupied bool
+	err = tx.QueryRowContext(ctx, e.q(`SELECT EXISTS (SELECT 1 FROM key_slots WHERE user_id=?
+        UNION ALL SELECT 1 FROM account_chain_records WHERE user_id=?
+        UNION ALL SELECT 1 FROM account_keys WHERE user_id=?
+        UNION ALL SELECT 1 FROM calendars WHERE owner_kind='user' AND owner_id=?)`), userID, userID, userID, userID).Scan(&occupied)
+	if err != nil {
+		return err
+	}
+	if occupied {
+		return ErrChainConflict
+	}
+
+	var nonce, pk, code string
+	now := time.Now().UTC()
+	err = tx.QueryRowContext(ctx, e.q(`DELETE FROM calendar_initial_key_setup WHERE session_id=? AND expires_ms>?
+        RETURNING cap_nonce,public_key,code`), sessionID, now.UnixMilli()).Scan(&nonce, &pk, &code)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrEnrollmentProof
+	}
+	if err != nil {
+		return err
+	}
+	var subject, email, role string
+	query := `SELECT u.sso_subject,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id
+        WHERE s.token_hash=? AND u.id=? AND u.org_id=? AND u.status='active' AND NOT s.export_only
+        AND u.role IN ('user','signing_admin') AND s.expires_at>? AND s.hard_expires_at>?
+        AND EXISTS(SELECT 1 FROM server_settings WHERE key=? AND value='multi')`
+	if e.store.driver == "postgres" {
+		query += " FOR UPDATE OF u,s"
+	}
+	err = tx.QueryRowContext(ctx, e.q(query), sessionID, userID, org, now, now, TenancySetting).Scan(&subject, &email, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrEnrollmentProof
+	}
+	if err != nil {
+		return err
+	}
+	capability, err := EnrollmentCapability(serverSecret, nonce, string(org), subject, sessionID, pk, code)
+	if err != nil {
+		return err
+	}
+	defer clear(capability)
+	if len(commitment.Proof) == 0 || len(commitment.Signature) == 0 {
+		return ErrEnrollmentProof
+	}
+	if !batch.VerifyCommitment(commitment, capability, string(org), subject, code, pk) {
+		return ErrEnrollmentProof
+	}
+
+	keys, err := batch.Verify(string(org), userID, email, role == SigningAdminRole)
+	if err != nil {
+		return ErrInvalidParts
+	}
+	slot := E2EEKeySlot{UserID: userID, SlotID: "keyring", Kind: "keyring", Wrapped: batch.Wrapped, Params: base64.RawURLEncoding.EncodeToString(batch.InboxWrap), PublicKey: keys.Slot, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, AccountKeyVersion: 1}
+	if err = e.upsertSlotTx(ctx, tx, org, slot, now); err != nil {
+		return err
+	}
+	if err = e.upsertAccountKeyTx(ctx, tx, org, &E2EEKeyVersion{ScopeID: userID, Version: 1, PublicKey: keys.Account}, now); err != nil {
+		return err
+	}
+	for _, row := range []struct {
+		kind           string
+		record, sealed []byte
+	}{
+		{"device", batch.Device, nil}, {"slot", batch.Descriptor, nil}, {"bundle", batch.Bundle, nil}, {"pins", batch.Pins, batch.PinsSealed},
+	} {
+		if _, err = e.insertChainRecordTx(ctx, tx, org, row.kind, userID, row.record, row.sealed, 1, now); err != nil {
+			return err
+		}
+	}
+	if role != SigningAdminRole {
+		for _, row := range []struct {
+			id, component string
+			data          *contentkey.WebEnrollmentCalendar
+		}{
+			{keys.CalendarID, "VEVENT", batch.Calendar}, {keys.TaskListID, "VTODO", batch.Tasks},
+		} {
+			cal := Calendar{ID: row.id, Slug: row.id, OwnerKind: "user", OwnerID: userID, OrgID: org, Components: []string{row.component}}
+			if err = e.createSealedCalendarTx(ctx, tx, org, &cal, row.data.Metadata, row.data.Create, row.data.WrapRecord, row.data.WrappedSeed, maxCalendars); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}

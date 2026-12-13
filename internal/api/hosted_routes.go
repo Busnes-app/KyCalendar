@@ -12,6 +12,7 @@ import (
 // CSV import, POST/PATCH /api/calendars, /api/app-passwords, /api/encryption/*, /mcp and all
 // single-tenant-only routes are absent and never registered on the hosted mux.
 var hostedRouteAllowlist = map[string]bool{
+	enrollWebPattern:                                         true,
 	"GET /healthz":                                           true,
 	"GET /livez":                                             true,
 	"GET /readyz":                                            true,
@@ -189,6 +190,7 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("PATCH /api/subscriptions/{id}", s.requireEnrolledEveryday(s.handlePatchSubscription))
 	s.handleHosted("POST /api/calendars/{id}/refresh", s.requireEnrolledEveryday(s.handleRefreshSubscription))
 
+	s.handleHosted(enrollWebPattern, s.requireE2EE(false, s.handleEnrollWebAccount))
 	s.registerE2EERoutes(s.handleHosted)
 
 	s.handleHosted("/api/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

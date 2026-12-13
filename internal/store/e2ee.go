@@ -212,6 +212,7 @@ type IdentityResetRequest struct {
 
 // E2EEStore provides org-scoped, cell-checked persistence for format v2 sync, chains and keys.
 type E2EEStore interface {
+	EnrollWebAccount(ctx context.Context, org OrgID, userID, sessionID, serverSecret string, batch *contentkey.WebEnrollment, commitment contentkey.EnrollmentCommitment, maxCalendars int) error
 	HasKeyringEnrollment(ctx context.Context, org OrgID, userID string) (bool, error)
 	CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error
 	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error
@@ -609,6 +610,24 @@ func clampLimit(limit int) int {
 // sealed_metadata (EE3), initial calendar key-version chain record #1, calendar_keys v1 and the
 // owner's wrap (EE1, EE13, EE17).
 func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error {
+	tx, err := e.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := e.checkOrgActive(ctx, tx, org); err != nil {
+		return err
+	}
+	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	if err := e.createSealedCalendarTx(ctx, tx, org, cal, sealedMetadata, chainRec, wrapRec, wrappedSeed, maxPerOwner); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (e *e2eeStore) createSealedCalendarTx(ctx context.Context, tx *sql.Tx, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error {
 	if cal.Name != "" || cal.Description != "" {
 		return ErrPlaintextRefused
 	}
@@ -635,17 +654,6 @@ func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Ca
 	cal.CreatedAt = time.Now().UTC()
 	if len(cal.Components) == 0 {
 		cal.Components = []string{"VEVENT"}
-	}
-	tx, err := e.store.beginTx(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := e.checkOrgActive(ctx, tx, org); err != nil {
-		return err
-	}
-	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
-		return err
 	}
 	if cal.OwnerKind == "user" {
 		if err := e.checkUserOrg(ctx, tx, org, cal.OwnerID); err != nil {
@@ -709,7 +717,7 @@ VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID,
 	} else {
 		return ErrInvalidParts
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error {

@@ -1,29 +1,20 @@
 package api
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/keyringhandoff"
-	"github.com/Busnes-app/ky-primitives/xwing"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 const calendarCapLabel = "kycalendar/initial-setup-cap/v1"
-
-func enrollmentCapability(secret, nonce, org, subject, session, pk, code string) ([]byte, error) {
-	input, err := keyringhandoff.MarshalTranscript(calendarCapLabel, nonce, org, subject, session, pk, code)
-	if err != nil {
-		return nil, err
-	}
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(input)
-	return mac.Sum(nil), nil
-}
 
 func (s *Server) handleClaimCalendarHandoff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -68,18 +59,49 @@ func (s *Server) sealEnrollmentCapability(b *store.CalendarHandoff, sessionID, n
 	if err != nil {
 		return nil, err
 	}
-	pk, err := xwing.ParsePublicKey(raw)
-	if err != nil {
-		return nil, err
-	}
 	aad, err := keyringhandoff.MarshalTranscript(calendarCapLabel, b.OrgID, b.UserID, b.Code, b.KeyringPK)
 	if err != nil {
 		return nil, err
 	}
-	cap, err := enrollmentCapability(s.config.Security.SessionSecret, nonce, b.OrgID, b.UserID, sessionID, b.KeyringPK, b.Code)
+	cap, err := store.EnrollmentCapability(s.config.Security.SessionSecret, nonce, b.OrgID, b.UserID, sessionID, b.KeyringPK, b.Code)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(cap)
-	return xwing.Seal(pk, append([]byte(calendarCapLabel+"\x00"), aad...), aad, cap)
+	return contentkey.SealEnrollmentCapability(raw, aad, cap)
+}
+
+const enrollWebPattern = "POST /api/e2ee/v1/accounts/me/enroll"
+
+func (s *Server) handleEnrollWebAccount(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !hasSessionCookie(r) || r.Header.Get("Authorization") != "" {
+		s.writeError(w, http.StatusForbidden, "Browser session required")
+		return
+	}
+	var request struct {
+		Batch contentkey.WebEnrollment `json:"batch"`
+		contentkey.EnrollmentCommitment
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, e2eeMaxBody))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		s.writeError(w, http.StatusBadRequest, "Invalid enrollment batch")
+		return
+	}
+	user := sessionUser(r.Context())
+	err := s.store.E2EE().EnrollWebAccount(r.Context(), store.OrgOf(user), user.ID, sessionOf(r.Context()).TokenHash, s.config.Security.SessionSecret, &request.Batch, request.EnrollmentCommitment, s.config.Calendar.MaxCalendarsPerUser)
+	if errors.Is(err, store.ErrEnrollmentProof) {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar setup authorization required", "code": "enrollment_proof_required"})
+		return
+	}
+	if err != nil {
+		s.writeE2EEStoreError(w, err)
+		return
+	}
+	if user.Role == "user" {
+		h := sha256.Sum256(request.Batch.Bundle)
+		s.notifyEnrolled(user, h[:])
+	}
+	s.writeJSON(w, http.StatusCreated, map[string]string{"status": "enrolled"})
 }

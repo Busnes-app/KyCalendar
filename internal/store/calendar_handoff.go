@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"time"
@@ -69,4 +71,15 @@ AND NOT EXISTS (SELECT 1 FROM calendars WHERE owner_kind='user' AND owner_id=?)`
 		return nil, "", err
 	}
 	return &b, capNonce, nil
+}
+
+// EnrollmentCapability derives the one-time capability from a session-bound allowance.
+func EnrollmentCapability(secret, nonce, org, subject, session, pk, code string) ([]byte, error) {
+	input, err := keyringhandoff.MarshalTranscript("kycalendar/initial-setup-cap/v1", nonce, org, subject, session, pk, code)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(input)
+	return mac.Sum(nil), nil
 }
