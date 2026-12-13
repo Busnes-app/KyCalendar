@@ -67,7 +67,7 @@ export async function enrolledBrowserAccount(context, setupPage) {
     [account + '/slots', { slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: batch.wrapped, account_wrap: batch.account_wrap,
       account_wrap_record: batch.account_wrap_record, params: Buffer.from(batch.inbox_wrap, 'base64').toString('base64url') }] }],
     ['/api/e2ee/v1/calendars', { calendars: Object.entries(collections).map(([id, c]) => ({
-      id, role: 'owner', kind: 'personal', sealed_metadata: c.metadata,
+      id, components: [id === 'tasks' ? 'VTODO' : 'VEVENT'], role: 'owner', kind: 'personal', sealed_metadata: c.metadata,
     })) }],
     [account + '/wraps', { calendar_wraps: Object.entries(collections).map(([calendar_id, c]) => ({
       calendar_id, version: 1, wrapped_seed: c.wrapped_seed, wrap_record: c.wrap_record,

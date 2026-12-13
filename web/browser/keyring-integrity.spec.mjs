@@ -277,6 +277,7 @@ for (const reason of ['sign-out', 'revoked session']) {
       await tab.getByText('My safety number').click();
       await expect(tab.locator('details p')).toHaveText(session.safetyNumber);
     }
+    await other.route('**/api/**', route => route.abort());
     if (reason === 'sign-out') {
       await page.getByRole('button', { name: 'Sign out' }).click();
     } else {
@@ -288,6 +289,7 @@ for (const reason of ['sign-out', 'revoked session']) {
     await expect(other.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
     await expect(other.getByRole('listitem')).toHaveCount(0);
     // Even a later valid session cannot use the deleted IndexedDB key after reload.
+    await other.unroute('**/api/**');
     session.revoked = false;
     const reads = [];
     other.on('request', req => {
@@ -298,3 +300,105 @@ for (const reason of ['sign-out', 'revoked session']) {
     expect(reads).toEqual([]);
   });
 }
+
+for (const [collection, kind] of [['Calendar', 'event'], ['Tasks', 'task']]) {
+  test(`personal ${kind} stays sealed across save, reload and edit`, async ({ page, context }) => {
+    await enrolledBrowserAccount(context, page);
+    const objects = new Map();
+    const id = kind === 'task' ? 'tasks' : 'personal';
+    const root = '**/api/e2ee/v1/calendars/' + id;
+    const title = 'Private title, with punctuation';
+    const notes = 'Private notes\nSecond line';
+    await page.route(root + '/objects?*', route => route.fulfill({ json: {
+      names: [...objects.keys()], has_more: false,
+    } }));
+    await page.route(root + '/objects/*', route => {
+      const request = route.request();
+      const name = new URL(request.url()).pathname.split('/').pop();
+      if (request.method() === 'GET') return route.fulfill({ json: objects.get(name) });
+      expect(request.method()).toBe('PUT');
+      const body = request.postDataJSON();
+      expect(request.postData()).not.toContain('Private');
+      expect(Buffer.from(body.sealed, 'base64').subarray(0, 4).toString()).toBe('KCP2');
+      expect(Buffer.from(body.sealed, 'base64').includes(Buffer.from('Private'))).toBe(false);
+      const old = objects.get(name);
+      if (old) {
+        expect(request.headers()['if-match']).toBe(old.etag);
+        expect(body.expect_parts_version).toBe(old.parts_version);
+      } else {
+        expect(request.headers()['if-none-match']).toBe('*');
+      }
+      const version = (old?.parts_version ?? 0) + 1;
+      objects.set(name, { ...body, name, uid: name.slice(0, -4), component: kind === 'task' ? 'VTODO' : 'VEVENT',
+        etag: '"' + version + '"', parts_version: version });
+      return route.fulfill({ status: old ? 200 : 201, json: {} });
+    });
+    await page.goto('/');
+    const select = page.getByRole('button', { name: collection, exact: true });
+    await select.click();
+    await page.getByRole('button', { name: 'New ' + kind, exact: true }).click();
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByLabel('Notes').fill(notes);
+    if (kind === 'event') {
+      await page.getByLabel('Starts').fill('2026-12-20T10:00');
+      await page.getByLabel('Ends').fill('2026-12-20T10:30');
+    } else await page.getByLabel('Due date').fill('2026-12-20');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('heading', { name: title })).toBeVisible();
+    await page.reload();
+    await select.click();
+    await expect(page.getByText(notes)).toBeVisible();
+    await page.getByRole('button', { name: 'Edit ' + title }).click();
+    await page.getByLabel('Title', { exact: true }).fill('Private edited title');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('heading', { name: 'Private edited title' })).toBeVisible();
+    expect(objects.size).toBe(1);
+  });
+}
+
+test('an unlocked tab that missed both wipe events checks the epoch before opening a collection', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  // This tab misses both notifications as a suspended tab might.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'BroadcastChannel', { value: undefined });
+    window.addEventListener('storage', e => e.stopImmediatePropagation(), true);
+  });
+  await page.goto('/');
+  const select = page.getByRole('button', { name: 'Calendar', exact: true });
+  await expect(select).toBeVisible();
+  await page.evaluate(() => {
+    const key = 'ky-calendar-revocation-epoch';
+    localStorage.setItem(key, String(Number(localStorage.getItem(key)) + 1));
+  });
+  const requests = [];
+  page.on('request', request => { if (request.url().includes('/objects?')) requests.push(request.url()); });
+  await select.click();
+  await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
+test('an unlocked member creates a named collection using a session-bound device proof', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  const name = 'Private project milestones';
+  let created;
+  await page.route('**/api/e2ee/v1/calendars', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const request = route.request();
+    created = request.postDataJSON();
+    expect(created.components).toEqual(['VTODO']);
+    expect(created.id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(request.postData()).not.toContain(name);
+    expect(created.sealed_metadata).toBeTruthy();
+    expect(created.wrapped_seed).toBeTruthy();
+    const proof = JSON.parse(Buffer.from(request.headers()['x-ky-device-proof'], 'base64url'));
+    expect(proof.device_id).toBe('web-keyring');
+    expect(proof.sig).toBeTruthy();
+    await route.fulfill({ status: 201, json: { id: created.id } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New task list' }).click();
+  await page.getByLabel('Name', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'New task list' })).toBeVisible();
+  expect(created).toBeDefined();
+});

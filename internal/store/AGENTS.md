@@ -126,6 +126,8 @@ Owns data models, store interfaces (`UserStore`, `SessionStore`, `DeviceStore`, 
 
 Hosted setup locks the organization, checks the live account and session, and consumes its single-use allowance in the transaction that writes the first bundle, device, descriptor, keyring slot, account key, pins and member collections. Any failure restores the allowance until expiry. The keyring slot stores the encrypted inbox wrap as raw base64url in `params`.
 
+- Sealed cold sync pages current object names by calendar, org and exclusive name cursor, independent of the retention period for change records.
+
 ## Verification
 - `go test -v ./internal/store/...`
 

@@ -46,6 +46,8 @@ This directory owns test setup, disposable server launch and UI assertions. The 
 
 Prefer browser-native behavior and assertions over screenshot-only checks. A passing suite covers these workflows, not every page or a complete accessibility audit.
 
+- The hosted keyring fixture creates signed enrollment data with the compiled Wasm module. The personal event and task tests inspect storage requests for sealed content and write preconditions, reload the page, and edit the opened item. The tab tests cover offline notification and missed-notification epoch checks.
+
 ## Verification
 
 Run `npm run test:browser` from `web/` after rebuilding the embedded frontend and server as documented in the parent.

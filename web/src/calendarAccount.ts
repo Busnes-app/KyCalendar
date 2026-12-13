@@ -1,3 +1,4 @@
+import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, wipeCalendarAccount } from './calendarWasm';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
@@ -133,6 +134,12 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
   }
 }
 
+export type ItemKind = 'VEVENT' | 'VTODO';
+export type PersonalCalendar = {
+  id: string; name: string; components: ItemKind[]; readOnly: boolean;
+  snapshot: { ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Metadata: string };
+};
+
 export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>) {
   await guard();
   const [calendars, wraps] = await Promise.all([
@@ -141,21 +148,33 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   if (!row(calendars) || !Array.isArray(calendars.calendars) || !row(wraps) || !Array.isArray(wraps.calendar_wraps)) {
     throw new Error('Invalid Calendar collections.');
   }
-  const result: { id: string; name: string }[] = [];
+  const result: PersonalCalendar[] = [];
   for (const calendar of calendars.calendars) {
     if (!row(calendar) || calendar.role !== 'owner' || calendar.kind !== 'personal' || calendar.archived) continue;
     const id = calendar.id;
-    if (typeof id !== 'string' || !id || !base64(calendar.sealed_metadata)) throw new Error('Invalid Calendar collection.');
+    if (typeof id !== 'string' || !id || id === '.' || id === '..' || !Array.isArray(calendar.components) || !base64(calendar.sealed_metadata)) throw new Error('Invalid Calendar collection.');
     const candidates = wraps.calendar_wraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
     const newest = candidates.sort((a, b) => b.version - a.version)[0];
     if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
     const chain = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal);
     await guard();
-    const name = await calendarCrypto.personalMetadata({
+    const snapshot = {
       ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
-    });
-    result.push({ id, name });
+    };
+    const name = await calendarCrypto.personalMetadata(snapshot);
+    result.push({ id, name, snapshot, readOnly: calendar.rotate_required === true || calendar.subscribed === true,
+      components: calendar.components.filter((kind): kind is ItemKind => kind === 'VEVENT' || kind === 'VTODO') });
   }
   await guard();
   return result;
+}
+
+export async function createCollection(session: CalendarSession, id: string, name: string, kind: ItemKind) {
+  const { body, proof } = await session.personalCollectionRequest(id, name, kind);
+  await session.guard();
+  const response = await secureFetch('/api/e2ee/v1/calendars', {
+    method: 'POST', signal: session.lifetime.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body,
+  });
+  if (!response.ok) throw new Error('Calendar could not confirm creation.');
 }

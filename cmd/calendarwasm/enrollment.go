@@ -225,13 +225,14 @@ func unlockAccount(in [][]byte) (any, error) {
 	return map[string]any{"safetyNumber": strings.Join(groups[:], " "), "defaultCalendarID": defaultID}, nil
 }
 
-func personalMetadata(in [][]byte) (any, error) {
-	var row struct {
-		ID                                string
-		Chain                             [][]byte
-		WrapRecord, WrappedSeed, Metadata []byte
-	}
-	if activeAccount.account == "" || json.Unmarshal(in[0], &row) != nil || row.ID == "" {
+type personalSnapshot struct {
+	ID                                string
+	Chain                             [][]byte
+	WrapRecord, WrappedSeed, Metadata []byte
+}
+
+func (row personalSnapshot) key() (*contentkey.CalendarKey, error) {
+	if activeAccount.account == "" || row.ID == "" {
 		return nil, errInput
 	}
 	records, err := decodeChain(row.Chain, contentkey.TypeChain)
@@ -253,9 +254,21 @@ func personalMetadata(in [][]byte) (any, error) {
 		return nil, err
 	}
 	calendar, untrusted, err := contentkey.OpenCalendarKeyDirectV2(org, row.ID, chain, dir, map[uint64]*contentkey.KeyPair{activeAccount.accountVersion: account}, wrap, row.WrappedSeed)
-	if err != nil || untrusted {
+	if err != nil || untrusted || chain.Due || chain.Accepted[chain.Heads[0]].FieldInt("version") != uint64(calendar.Version()) {
 		return nil, errInput
 	}
-	name, _, err := calendar.OpenCalendarMeta(org, row.Metadata)
+	return calendar, nil
+}
+
+func personalMetadata(in [][]byte) (any, error) {
+	var row personalSnapshot
+	if json.Unmarshal(in[0], &row) != nil {
+		return nil, errInput
+	}
+	key, err := row.key()
+	if err != nil {
+		return nil, err
+	}
+	name, _, err := key.OpenCalendarMeta(activeAccount.org, row.Metadata)
 	return name, err
 }

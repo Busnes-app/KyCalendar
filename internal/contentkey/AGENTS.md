@@ -77,6 +77,8 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
 
 Hosted enrollment accepts one identity-signed web device and keyring slot. The first bundle binds both heads. Initial self-wraps and pins bind their sealed bytes. Both sides digest the typed `WebEnrollment` as compact JSON in declared field order, using padded base64 for byte fields and null for absent collections. A web signer can never receive an identity-key wrap.
 
+- `DeviceProofMessage` and `DeviceProofLabel` define the EE13 transcript shared by the server verifier and browser collection signer.
+
 ## Verification
 `go test ./internal/contentkey` and `GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey`
 (v2 vectors, `KCP1` refusal, and all v2 record, bundle, device, org-root, roster, grant, key-chain,

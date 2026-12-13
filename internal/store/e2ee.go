@@ -219,6 +219,7 @@ type E2EEStore interface {
 	SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error
 	SetGroupRotateRequired(ctx context.Context, org OrgID, groupID string, required bool) error
 
+	ListSealedObjectNames(ctx context.Context, org OrgID, calendarID, after string, limit int) ([]string, bool, error)
 	ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) (changes []CalendarChange, currentSeq int64, hasMore bool, err error)
 	GetSealedObject(ctx context.Context, org OrgID, calendarID, name string) (*CalendarObject, error)
 	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
@@ -756,6 +757,31 @@ func (e *e2eeStore) SetGroupRotateRequired(ctx context.Context, org OrgID, group
 	}
 	_, err := e.store.db.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = ? WHERE id = ? AND org_id = ?`), required, groupID, org)
 	return err
+}
+
+// ListSealedObjectNames enumerates current objects independently of the retained change log.
+func (e *e2eeStore) ListSealedObjectNames(ctx context.Context, org OrgID, calendarID, after string, limit int) ([]string, bool, error) {
+	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
+		return nil, false, err
+	}
+	limit = clampLimit(limit)
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT name FROM calendar_objects WHERE org_id=? AND calendar_id=? AND name>? ORDER BY name LIMIT ?`), org, calendarID, after, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	names := make([]string, 0, limit)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, false, err
+		}
+		if len(names) == limit {
+			return names, true, nil
+		}
+		names = append(names, name)
+	}
+	return names, false, rows.Err()
 }
 
 func (e *e2eeStore) ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) ([]CalendarChange, int64, bool, error) {

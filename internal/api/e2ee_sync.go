@@ -31,6 +31,9 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	handle("POST /api/e2ee/v1/calendars", s.requireE2EE(false, s.handleE2EECreateCalendar))
 	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(false, s.handleE2EEUpdateCalendarMetadata))
 	handle("GET /api/e2ee/v1/calendars/{id}/changes", s.requireE2EE(false, s.handleE2EECalendarChanges))
+	if s.hosted() {
+		handle("GET /api/e2ee/v1/calendars/{id}/objects", s.requireE2EE(false, s.handleE2EEListObjects))
+	}
 	handle("GET /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEGetObject))
 	handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEPutObject))
 	handle("DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEDeleteObject))
@@ -452,24 +455,45 @@ func (s *Server) workerKeyViews(ctx context.Context, calendarID string, sealed [
 	return out, nil
 }
 
-func (s *Server) handleE2EEGetObject(w http.ResponseWriter, r *http.Request) {
+func (s *Server) readableSealedCalendar(w http.ResponseWriter, r *http.Request) (store.OrgID, *store.Calendar) {
 	user := sessionUser(r.Context())
 	if user.Role == "admin" {
 		s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
-		return
+		return "", nil
 	}
 	org := store.OrgOf(user)
 	calID := r.PathValue("id")
-	name := r.PathValue("name")
 	cal, role, err := s.resolveE2EECalendarRole(r.Context(), org, user, calID)
+	if err != nil {
+		s.writeE2EEStoreError(w, err)
+		return "", nil
+	}
+	if !role.CanRead() {
+		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
+		return "", nil
+	}
+	return org, cal
+}
+
+func (s *Server) handleE2EEListObjects(w http.ResponseWriter, r *http.Request) {
+	org, cal := s.readableSealedCalendar(w, r)
+	if cal == nil {
+		return
+	}
+	names, more, err := s.store.E2EE().ListSealedObjectNames(r.Context(), org, cal.ID, r.URL.Query().Get("after"), parsePageLimit(r))
 	if err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}
-	if !role.CanRead() {
-		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
+	s.writeJSON(w, http.StatusOK, map[string]any{"names": names, "has_more": more})
+}
+
+func (s *Server) handleE2EEGetObject(w http.ResponseWriter, r *http.Request) {
+	org, cal := s.readableSealedCalendar(w, r)
+	if cal == nil {
 		return
 	}
+	name := r.PathValue("name")
 	obj, err := s.store.E2EE().GetSealedObject(r.Context(), org, cal.ID, name)
 	if err != nil {
 		s.writeE2EEStoreError(w, err)

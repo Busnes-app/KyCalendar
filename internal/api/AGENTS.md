@@ -209,6 +209,10 @@ Hosted E2EE mutations and device-signed reads reject mixed bearer and session-co
 
 Hosted `POST /api/e2ee/v1/accounts/me/enroll` accepts a typed batch and its handoff-bound proof and signature. A verified member batch creates a personal calendar and task list. The KyPost enrollment notification runs after the member transaction commits. Hosted out-of-office requests require enrollment before recording a revision.
 
+- The device proof uses the canonical EE13 message in `internal/contentkey` for both native and hosted signatures. Hosted proofs use the current session’s derived binding.
+
+- Hosted `GET /api/e2ee/v1/calendars/{id}/objects` lists current object names under the same read permission as a single sealed object. Continue a page with its last name in `after` while `has_more` is true.
+
 ## Verification
 - `go test -v ./internal/api/...` (`authz_matrix_test.go` is the route-complete authorization matrix; `authz_test.go` pins the per-role exposure of every privileged route; `backup_test.go` the backup routes; `replicas_test.go`, `overlap_test.go` and the `*_replica_internal_test.go` files the replica behaviour, the PostgreSQL parts under `KY_TEST_POSTGRES_DSN`)
 - `scripts/smoke-test.sh` asserts the same boundaries against a running binary

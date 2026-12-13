@@ -1,5 +1,5 @@
 import { liveCalendarSession } from './calendarHandoff';
-import { wipeCalendarAccount } from './calendarWasm';
+import { calendarCrypto, wipeCalendarAccount } from './calendarWasm';
 import { openKeyringStore, KeyringError, loadCachedKek, type CachedKek } from './ky-ui/keyring';
 
 const epochKey = 'ky-calendar-revocation-epoch';
@@ -134,6 +134,12 @@ export class CalendarSession {
       if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
       throw error;
     }
+  }
+
+  async personalCollectionRequest(id: string, name: string, component: string) {
+    await this.guard(true);
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.createPersonalCalendar({ id, name, component, binding: this.session.proofBinding });
   }
 
   async guard(force = false) {

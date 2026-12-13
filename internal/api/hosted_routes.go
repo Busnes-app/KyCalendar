@@ -72,6 +72,7 @@ var hostedRouteAllowlist = map[string]bool{
 	"POST /api/e2ee/v1/calendars":                            true,
 	"PUT /api/e2ee/v1/calendars/{id}/metadata":               true,
 	"GET /api/e2ee/v1/calendars/{id}/changes":                true,
+	"GET /api/e2ee/v1/calendars/{id}/objects":                true,
 	"GET /api/e2ee/v1/calendars/{id}/objects/{name}":         true,
 	"PUT /api/e2ee/v1/calendars/{id}/objects/{name}":         true,
 	"DELETE /api/e2ee/v1/calendars/{id}/objects/{name}":      true,

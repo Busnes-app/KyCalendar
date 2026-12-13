@@ -1,3 +1,4 @@
+import { names } from '../brand';
 import { useEffect, useRef, useState } from 'react';
 import { LegalFooter } from '../components/LegalFooter';
 
@@ -38,7 +39,7 @@ export function CalendarKeyScreen({ issuer, signOut, checking }: {
           {!checking && keyringSettings && <a href={keyringSettings} referrerPolicy="no-referrer">Suite keyring settings</a>}
           {failed && <p role="alert">Sign-in could not start. Try again.</p>}
           {!checking && <button className="ky-auth-submit" type="button" aria-disabled={busy} onClick={() => void unlock()}>
-            {busy ? 'Starting sign-in…' : 'Unlock with Krotri Account'}
+            {busy ? 'Starting sign-in…' : 'Unlock with ' + names.account}
           </button>}
           <button className="ky-auth-link" type="button" onClick={() => {
             attempt.current?.abort();

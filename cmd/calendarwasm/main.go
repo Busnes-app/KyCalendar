@@ -101,18 +101,21 @@ func safetyNumber(in [][]byte) (any, error) {
 
 func main() {
 	js.Global().Set("calendarWasm", map[string]any{
-		"enrollmentRequest":    operation(5, enrollmentRequest),
-		"personalMetadata":     operation(1, personalMetadata),
-		"unlockAccount":        operation(2, unlockAccount),
-		"wipeAccount":          operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),
-		"generate":             operation(0, generate),
-		"open":                 operation(4, openHandoff),
-		"sealBase":             operation(3, sealBase),
-		"openBase":             operation(3, openBase),
-		"identitySafetyNumber": operation(4, safetyNumber),
-		"splitObject":          operation(1, splitObject),
-		"newMessageID":         operation(0, func(_ [][]byte) (any, error) { return clientitip.NewMessageID() }),
-		"bookingAccessHash":    operation(1, func(in [][]byte) (any, error) { return clientbooking.AccessHash(string(in[0])), nil }),
+		"enrollmentRequest":      operation(5, enrollmentRequest),
+		"createPersonalCalendar": operation(1, createPersonalCalendar),
+		"readPersonalItem":       operation(2, readPersonalItem),
+		"writePersonalItem":      operation(3, writePersonalItem),
+		"personalMetadata":       operation(1, personalMetadata),
+		"unlockAccount":          operation(2, unlockAccount),
+		"wipeAccount":            operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),
+		"generate":               operation(0, generate),
+		"open":                   operation(4, openHandoff),
+		"sealBase":               operation(3, sealBase),
+		"openBase":               operation(3, openBase),
+		"identitySafetyNumber":   operation(4, safetyNumber),
+		"splitObject":            operation(1, splitObject),
+		"newMessageID":           operation(0, func(_ [][]byte) (any, error) { return clientitip.NewMessageID() }),
+		"bookingAccessHash":      operation(1, func(in [][]byte) (any, error) { return clientbooking.AccessHash(string(in[0])), nil }),
 	})
 	select {}
 }
