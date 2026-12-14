@@ -97,6 +97,10 @@ Default section order:
 - Merge gate `Go build, vet & tests (SQLite)` requires every application CI job in `.github/workflows/ci.yml` to succeed on pull requests and merge-queue candidates.
 
 
+## KyCalendar
+
+- Purpose: the suite calendar, a separate product serving personal and group calendars to the web UI and E2EE sync clients (Option 2: single strictly-E2EE binary everywhere; `v0.6.x` frozen as the legacy CalDAV line).
+
 ## Child DOX Index
 
 - `docs/agents/kycalendar.md#kyrecovery-integration` — covers KyRecovery integration; read before editing the related project area.
