@@ -354,34 +354,34 @@ Spec `docs/superpowers/specs/2026-11-15-tasks-design.md` (mapping table, routes,
 
 #### Server child DOX index
 
-- [cmd/calendarwasm/AGENTS.md](cmd/calendarwasm/AGENTS.md) owns the client-only Go Wasm bindings for hosted Calendar.
+- [cmd/calendarwasm/AGENTS.md](../../cmd/calendarwasm/AGENTS.md) owns the client-only Go Wasm bindings for hosted Calendar.
 
-- [internal/config/AGENTS.md](internal/config/AGENTS.md): Configuration management and environment loader.
-- [internal/store/AGENTS.md](internal/store/AGENTS.md): Pluggable database abstraction layer (SQLite & PostgreSQL).
-- [internal/crypto/AGENTS.md](internal/crypto/AGENTS.md): Cryptographic primitives (AES-256-GCM, HMAC, SHA-256, randomness, PKCE).
-- [internal/auth/AGENTS.md](internal/auth/AGENTS.md): Authentication, password policy, sessions, and CAPTCHA (no local MFA: a second factor is KyIdentity's).
-- [internal/sso/AGENTS.md](internal/sso/AGENTS.md): Single Sign-On federation (KySignOn, OIDC, SAML 2.0).
-- [internal/scim/AGENTS.md](internal/scim/AGENTS.md): SCIM 2.0 user and group provisioning engine.
-- [internal/backup/AGENTS.md](internal/backup/AGENTS.md): Product-side adapters over `ky-primitives/recoveryclient`: payload collection, drill checks, settings and sealer glue.
-- [internal/testdb/AGENTS.md](internal/testdb/AGENTS.md): Test-only isolated database provisioning (SQLite or PostgreSQL).
-- [internal/worker/AGENTS.md](internal/worker/AGENTS.md): The elected runner of scheduled background jobs.
-- [internal/access/AGENTS.md](internal/access/AGENTS.md): Pure calendar authorization: the admin app role and the role resolver.
-- [internal/api/AGENTS.md](internal/api/AGENTS.md): HTTP REST API endpoints, routing, and middleware.
-- [internal/calendar/AGENTS.md](internal/calendar/AGENTS.md): Pure iCalendar validation, indexing bounds and sync tokens.
-- [internal/scheduling/AGENTS.md](internal/scheduling/AGENTS.md): Server-side write orchestration, iTIP scheduling, free/busy, out-of-office and meeting presence (zero `go-webdav` imports).
-- [internal/itip/AGENTS.md](internal/itip/AGENTS.md): Pure iTIP rules for server-side scheduling: messages, inbound checks, reply merging.
-- [internal/kypost/AGENTS.md](internal/kypost/AGENTS.md): The signed KyCalendar and KyPost invitation messages, and KyCalendar's client.
-- [internal/kymessages/AGENTS.md](internal/kymessages/AGENTS.md): The signed video meeting requests to KyMessages, and KyCalendar's client.
-- [internal/feed/AGENTS.md](internal/feed/AGENTS.md): Published ICS links mirrored into read-only subscribed calendars.
-- [internal/clientbooking/AGENTS.md](internal/clientbooking/AGENTS.md): Hosted booking pages' browser half (P6, EE14): seals the hold, event, booker copy and booker mail; the copy key and manage link stay in the browser (WASM-clean; never imported by server packages).
-- [internal/clientitip/AGENTS.md](internal/clientitip/AGENTS.md): Client-side E2EE scheduling (P5): recipient classification, the planner, envelopes, completions, replies and fold targets (WASM-clean; never imported by server packages).
-- [internal/contentkey/AGENTS.md](internal/contentkey/AGENTS.md): Client-side E2EE format v2 (`KCP2`) keys, signed records, chains, pin store, device lifecycle planners and part formats (WASM-clean; legacy v1 `KCP1` removed).
-- [internal/skeleton/AGENTS.md](internal/skeleton/AGENTS.md): Client-side E2EE format v2 readable skeleton allowlist (`ValidateV2`), base container, merge, and `BoundV2` size bound (WASM-clean; legacy v1 removed).
-- [internal/csvimport/AGENTS.md](internal/csvimport/AGENTS.md): Outlook and Google Calendar CSV files read into event rows for a one-time import.
-- [internal/resource/AGENTS.md](internal/resource/AGENTS.md): Pure rules for rooms and equipment: the definition, its bounds and the resource address.
-- [internal/tasks/AGENTS.md](internal/tasks/AGENTS.md): Pure VTODO reading and in-place editing for the Tasks screens and MCP task tools.
-- [internal/booking/AGENTS.md](internal/booking/AGENTS.md): Booking pages' pure rules: slot grid, busy scans, visitor text, hold and booked objects.
-- [web/AGENTS.md](web/AGENTS.md): React 19 + TypeScript + Vite PWA frontend and KySecurity design system.
+- [internal/config/AGENTS.md](../../internal/config/AGENTS.md): Configuration management and environment loader.
+- [internal/store/AGENTS.md](../../internal/store/AGENTS.md): Pluggable database abstraction layer (SQLite & PostgreSQL).
+- [internal/crypto/AGENTS.md](../../internal/crypto/AGENTS.md): Cryptographic primitives (AES-256-GCM, HMAC, SHA-256, randomness, PKCE).
+- [internal/auth/AGENTS.md](../../internal/auth/AGENTS.md): Authentication, password policy, sessions, and CAPTCHA (no local MFA: a second factor is KyIdentity's).
+- [internal/sso/AGENTS.md](../../internal/sso/AGENTS.md): Single Sign-On federation (KySignOn, OIDC, SAML 2.0).
+- [internal/scim/AGENTS.md](../../internal/scim/AGENTS.md): SCIM 2.0 user and group provisioning engine.
+- [internal/backup/AGENTS.md](../../internal/backup/AGENTS.md): Product-side adapters over `ky-primitives/recoveryclient`: payload collection, drill checks, settings and sealer glue.
+- [internal/testdb/AGENTS.md](../../internal/testdb/AGENTS.md): Test-only isolated database provisioning (SQLite or PostgreSQL).
+- [internal/worker/AGENTS.md](../../internal/worker/AGENTS.md): The elected runner of scheduled background jobs.
+- [internal/access/AGENTS.md](../../internal/access/AGENTS.md): Pure calendar authorization: the admin app role and the role resolver.
+- [internal/api/AGENTS.md](../../internal/api/AGENTS.md): HTTP REST API endpoints, routing, and middleware.
+- [internal/calendar/AGENTS.md](../../internal/calendar/AGENTS.md): Pure iCalendar validation, indexing bounds and sync tokens.
+- [internal/scheduling/AGENTS.md](../../internal/scheduling/AGENTS.md): Server-side write orchestration, iTIP scheduling, free/busy, out-of-office and meeting presence (zero `go-webdav` imports).
+- [internal/itip/AGENTS.md](../../internal/itip/AGENTS.md): Pure iTIP rules for server-side scheduling: messages, inbound checks, reply merging.
+- [internal/kypost/AGENTS.md](../../internal/kypost/AGENTS.md): The signed KyCalendar and KyPost invitation messages, and KyCalendar's client.
+- [internal/kymessages/AGENTS.md](../../internal/kymessages/AGENTS.md): The signed video meeting requests to KyMessages, and KyCalendar's client.
+- [internal/feed/AGENTS.md](../../internal/feed/AGENTS.md): Published ICS links mirrored into read-only subscribed calendars.
+- [internal/clientbooking/AGENTS.md](../../internal/clientbooking/AGENTS.md): Hosted booking pages' browser half (P6, EE14): seals the hold, event, booker copy and booker mail; the copy key and manage link stay in the browser (WASM-clean; never imported by server packages).
+- [internal/clientitip/AGENTS.md](../../internal/clientitip/AGENTS.md): Client-side E2EE scheduling (P5): recipient classification, the planner, envelopes, completions, replies and fold targets (WASM-clean; never imported by server packages).
+- [internal/contentkey/AGENTS.md](../../internal/contentkey/AGENTS.md): Client-side E2EE format v2 (`KCP2`) keys, signed records, chains, pin store, device lifecycle planners and part formats (WASM-clean; legacy v1 `KCP1` removed).
+- [internal/skeleton/AGENTS.md](../../internal/skeleton/AGENTS.md): Client-side E2EE format v2 readable skeleton allowlist (`ValidateV2`), base container, merge, and `BoundV2` size bound (WASM-clean; legacy v1 removed).
+- [internal/csvimport/AGENTS.md](../../internal/csvimport/AGENTS.md): Outlook and Google Calendar CSV files read into event rows for a one-time import.
+- [internal/resource/AGENTS.md](../../internal/resource/AGENTS.md): Pure rules for rooms and equipment: the definition, its bounds and the resource address.
+- [internal/tasks/AGENTS.md](../../internal/tasks/AGENTS.md): Pure VTODO reading and in-place editing for the Tasks screens and MCP task tools.
+- [internal/booking/AGENTS.md](../../internal/booking/AGENTS.md): Booking pages' pure rules: slot grid, busy scans, visitor text, hold and booked objects.
+- [web/AGENTS.md](../../web/AGENTS.md): React 19 + TypeScript + Vite PWA frontend and KySecurity design system.
 
 `cmd/server` owns startup, shutdown and the scheduled jobs.
 
