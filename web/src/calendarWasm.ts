@@ -21,6 +21,8 @@ interface Exports {
   identitySafetyNumber(org: Uint8Array, account: Uint8Array, version: Uint8Array, publicKey: Uint8Array): Result<Uint8Array>;
   newMessageID(): Result<string>;
   bookingAccessHash(token: Uint8Array): Result<string>;
+  bookingPrepare(request: Uint8Array): Result<{ hold: string; link: string } | { unavailable: true }>;
+  bookingRemail(request: Uint8Array): Result<{ mail: string; mail_key_version: number } | { unavailable: true }>;
 }
 
 type GoRuntime = { importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void> };
@@ -95,4 +97,11 @@ export const calendarCrypto = {
   },
   newMessageID: () => invoke(wasm => wasm.newMessageID()),
   bookingAccessHash: (token: string) => invoke(wasm => wasm.bookingAccessHash(utf8.encode(token))),
+};
+
+/** The hosted booking page's sealing (EE14). `unavailable` means this release pins no KyPost key
+ * for the cell, so nothing can be sealed or sent. */
+export const bookingCrypto = {
+  prepare: (request: object) => invoke(wasm => wasm.bookingPrepare(utf8.encode(JSON.stringify(request)))),
+  remail: (request: object) => invoke(wasm => wasm.bookingRemail(utf8.encode(JSON.stringify(request)))),
 };

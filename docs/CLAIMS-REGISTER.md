@@ -87,7 +87,7 @@ Each claim says what it covers, what it does not, and where it is tested.
    otherwise.
 7. **Booking pages protect from data theft only.** A visitor's name and note are sealed in the
    visitor's browser against a stolen database or backup. A malicious running server could serve a
-   modified page. The page does not claim otherwise.
+   modified page. The page says exactly this under the booking form (`web/src/pages/BookingPublic.tsx`).
 8. **Outside calendars are seen by the server.** It fetches subscription feeds, so it sees the link
    (including a private token) and the content, and seals it on arrival. A stolen database opens a
    stored link together with `KY_ENCRYPTION_KEY`.

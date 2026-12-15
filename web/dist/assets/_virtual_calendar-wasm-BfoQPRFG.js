@@ -1,0 +1,1 @@
+var e=``,t=``;export{t as pin,e as url};

@@ -15,6 +15,8 @@ interface Page {
   title: string;
   duration_min: number;
   slots: Slot[];
+  // Hosted only: what the browser seals the visitor's details to (EE14).
+  seal?: unknown;
 }
 
 interface Booking {
@@ -24,6 +26,10 @@ interface Booking {
   start: string;
   end: string;
   slots?: Slot[];
+  // Hosted manage only: the booker copy and where to re-seal its mail.
+  org_id?: string;
+  cell?: string;
+  copy?: string;
 }
 
 const visitorZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -37,11 +43,15 @@ const post = async (path: string, body: unknown) => {
   return send(path, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
 };
 
-/** The link's ID and token, from its fragment: the server never sees them in a URL. */
-export function linkFromHash(hash: string): { id: string; token: string } | null {
-  const m = /^#([0-9a-f-]{36})\.([0-9a-f]{64})$/.exec(hash);
-  return m ? { id: m[1], token: m[2] } : null;
+/** The link's ID and token, from its fragment: the server never sees them in a URL. A hosted
+ * manage link adds the copy key, which never leaves the browser. */
+export function linkFromHash(hash: string): { id: string; token: string; copyKey?: string } | null {
+  const m = /^#([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})\.([0-9a-f]{64})(?:\.([A-Za-z0-9_-]{43}))?$/.exec(hash);
+  return m ? { id: m[1], token: m[2], ...(m[3] ? { copyKey: m[3] } : {}) } : null;
 }
+
+/** The fields a request may carry: never the copy key. */
+const credentials = (link: { id: string; token: string }) => ({ id: link.id, token: link.token });
 
 /** Slots grouped by the visitor's local day, in order. */
 export function byDay(slots: Slot[]): [string, Slot[]][] {
@@ -120,6 +130,7 @@ function Book({ slug }: { slug: string }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState('');
+  const [manageLink, setManageLink] = useState('');
 
   const load = async () => {
     const res = await send(`/api/book/${encodeURIComponent(slug)}`);
@@ -134,10 +145,27 @@ function Book({ slug }: { slug: string }) {
     if (!slot) return;
     setBusy(true);
     setError('');
-    const res = await post(`/api/book/${encodeURIComponent(slug)}/hold`, { start: slot.start, name, email, note });
+    let body: unknown = { start: slot.start, name, email, note };
+    let link = '';
+    if (page?.seal) {
+      // Hosted: name and note are sealed here; the server gets only ciphertext and the email.
+      try {
+        const { bookingCrypto } = await import('../calendarWasm');
+        const sealed = await bookingCrypto.prepare({ seal: page.seal, start: slot.start, durationMinutes: page.duration_min, email, name, note });
+        if ('unavailable' in sealed) throw new Error('unavailable');
+        body = JSON.parse(sealed.hold);
+        link = sealed.link;
+      } catch (e) {
+        setBusy(false);
+        setError(e instanceof Error && e.message === 'unavailable' ? 'Booking from this page is not available yet.' : 'Your details could not be prepared. Try again.');
+        return;
+      }
+    }
+    const res = await post(`/api/book/${encodeURIComponent(slug)}/hold`, body);
     setBusy(false);
     if (res?.ok) {
       setSent(email);
+      setManageLink(link);
       return;
     }
     const f = await failure(res);
@@ -158,6 +186,7 @@ function Book({ slug }: { slug: string }) {
             <CalendarCheck size={20} aria-hidden="true" />
             <h2>Check your email</h2>
             <p>We sent a link to {sent}. Open it within 15 minutes to confirm {slot && whenLabel(slot)}. Until then the time is held for you.</p>
+            {manageLink && <p>To change or cancel later, keep this link: <a href={manageLink}>manage your booking</a>.</p>}
           </div>
         ) : slot ? (
           <form onSubmit={hold}>
@@ -176,6 +205,7 @@ function Book({ slug }: { slug: string }) {
               <textarea id="book-note" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />
             </div>
             <p className="field-hint">We email you a link to confirm. Nothing is booked until you do.</p>
+            {page.seal !== undefined && <p className="field-hint">Your name and note are encrypted in your browser before they are sent. This protects them if stored data is stolen; it does not protect them from a compromised server.</p>}
             <div className="form-actions">
               <button type="submit" disabled={busy}>Hold this time</button>
               <button type="button" className="btn-secondary" onClick={() => { setSlot(null); setError(''); }}>Back</button>
@@ -199,7 +229,7 @@ function useLinked(route: string) {
   const [error, setError] = useState(link ? '' : 'This link is incomplete. Open it straight from the email.');
   const load = async () => {
     if (!link) return;
-    const res = await post(route, link);
+    const res = await post(route, credentials(link));
     const v = res?.ok ? await res.json().catch(() => null) : null;
     if (v?.status) setB(v);
     else setError((await failure(res)).error ?? 'This link cannot be opened right now.');
@@ -213,7 +243,7 @@ function Confirm() {
   const [busy, setBusy] = useState(false);
   const confirm = async () => {
     setBusy(true);
-    const res = await post('/api/book/confirm', link);
+    const res = await post('/api/book/confirm', link && credentials(link));
     setBusy(false);
     const v = res?.ok ? await res.json().catch(() => null) : null;
     if (v?.status) setB(v);
@@ -246,13 +276,29 @@ function Manage() {
   const [moving, setMoving] = useState(false);
   const [busy, setBusy] = useState(false);
   const act = async (path: string, extra: object = {}) => {
+    if (!link) return;
     setBusy(true);
     setError('');
-    const res = await post(path, { ...link, ...extra });
+    let sealed = {};
+    if (b?.copy !== undefined) {
+      // Hosted: re-seal the booker copy for KyPost here. The copy key stays in the fragment.
+      try {
+        const { bookingCrypto } = await import('../calendarWasm');
+        const r = await bookingCrypto.remail({ org: b.org_id, cell: b.cell, link: location.origin + location.pathname + location.hash, copy: b.copy });
+        if ('unavailable' in r) throw new Error('unavailable');
+        sealed = r;
+      } catch {
+        setBusy(false);
+        setError('This booking cannot be changed from here right now.');
+        return;
+      }
+    }
+    const res = await post(path, { ...credentials(link), ...extra, ...sealed });
     setBusy(false);
     const v = res?.ok ? await res.json().catch(() => null) : null;
     if (v?.status) {
-      setB({ ...v, slots: b?.slots });
+      // A reschedule's reply has no booker copy: keep it for the next change.
+      setB((prev) => ({ ...prev, ...v, slots: prev?.slots }));
       setMoving(false);
     } else setError((await failure(res)).error ?? 'That did not work. Try again.');
   };
