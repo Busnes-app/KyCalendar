@@ -126,6 +126,7 @@ func TestPlanPinContactsTOFUAndKeyChangeBlock(t *testing.T) {
 			"signer":                {Dev: &held, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{bob}},
 			"seq 2 without parents": {Dev: dev, State: state, Seq: 2, Bundles: []Record{bob}},
 			"seq 0":                 {Dev: dev, State: state, Seq: 0, Bundles: []Record{bob}},
+			"seq 0 with parents":    {Dev: dev, State: state, Parents: [][32]byte{recs[0].Hash()}, Seq: 0, Bundles: []Record{bob}},
 			"genesis with parents":  {Dev: dev, State: state, Parents: [][32]byte{recs[0].Hash()}, Seq: 1, Bundles: []Record{bob}},
 			"no state":              {Dev: dev, Parents: [][32]byte{recs[0].Hash()}, Seq: 9, Bundles: []Record{bob}},
 		} {
