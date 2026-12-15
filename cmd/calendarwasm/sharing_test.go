@@ -11,7 +11,6 @@ import (
 	"syscall/js"
 	"testing"
 
-	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
@@ -78,6 +77,15 @@ func (m *member) unlock(t *testing.T) {
 
 type wireStep struct {
 	Path, Body, Proof string
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func share(t *testing.T, req shareRequest) map[string]any {
@@ -177,6 +185,9 @@ func TestShareCalendarWithMember(t *testing.T) {
 		t.Fatal("the wrap to bob opened with another account key")
 	}
 
+	if ids, err := grantTargets([][]byte{mustJSON(t, [][]byte{grantRec})}); err != nil || ids != "bob" {
+		t.Fatalf("grant targets: %v %v", ids, err)
+	}
 	// Committed: the owner still reads it, and a repeat signs nothing.
 	committed := req
 	committed.Calendar.Chain = append(committed.Calendar.Chain, shareRec)
@@ -219,5 +230,4 @@ func TestShareCalendarWithMember(t *testing.T) {
 			}
 		}
 	})
-	_ = hybridsig.Generate
 }

@@ -317,3 +317,24 @@ func decodeOptional(rows [][]byte, kind string) ([]contentkey.Record, error) {
 	}
 	return decodeChain(rows, kind)
 }
+
+// grantTargets lists the accounts a calendar's grant records name. The IDs are unverified:
+// they only choose which public chains to fetch, and shareCalendar verifies everything.
+func grantTargets(in [][]byte) (any, error) {
+	var rows [][]byte
+	if json.Unmarshal(in[0], &rows) != nil {
+		return nil, errInput
+	}
+	recs, err := decodeOptional(rows, contentkey.TypeGrant)
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, r := range recs {
+		if id := string(r.Field("target ID")); string(r.Field("target kind")) == "account" && id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, "\n"), nil
+}

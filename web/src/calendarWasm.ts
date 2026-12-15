@@ -12,12 +12,17 @@ export interface CalendarObjectScope {
   sequence: bigint;
 }
 
+export interface ShareStep { path: string; body: string; proof: string }
+export type ShareResult = { blocked: true; safetyNumber: string } | { blocked?: undefined; safetyNumber: string; steps: ShareStep[] };
+
 interface Exports {
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
   createPersonalCalendar(input: Uint8Array): Result<{body: string; proof: string}>;
   readPersonalItem(snapshot: Uint8Array, item: Uint8Array): Result<{title: string; notes: string; date: string}>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
+  shareCalendar(request: Uint8Array): Result<ShareResult>;
+  grantTargets(grants: Uint8Array): Result<string>;
   unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
   wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
@@ -102,6 +107,9 @@ export const calendarCrypto = {
   writePersonalItem: (snapshot: object, item: object, draft: object) =>
     invoke(wasm => wasm.writePersonalItem(json(snapshot), json(item), json(draft))),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
+  shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
+  grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))
+    .then(ids => ids ? ids.split('\n') : []),
   enrollmentRequest: (scope: object, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array) =>
     invoke(wasm => wasm.enrollmentRequest(utf8.encode(JSON.stringify(scope)), payload, identity, wrapped, cap)),
   unlockAccount: (snapshot: object, payload: Uint8Array) =>

@@ -1,6 +1,7 @@
 import '../styles/hosted-calendars.css';
 import { useEffect, useState } from 'react';
 import { PersonalItems } from './PersonalItems';
+import { ShareCalendar } from './ShareCalendar';
 import { createCollection, personalCalendars, type ItemKind, type PersonalCalendar } from '../calendarAccount';
 import type { CalendarSession } from '../calendarSession';
 import { LegalFooter } from '../components/LegalFooter';
@@ -53,6 +54,7 @@ export function HostedCalendars({ session, signOut }: { session: CalendarSession
       </fieldset>
     </form>}
     {selected && <PersonalItems key={selected.id} calendar={selected} session={session} />}
+    {selected && !selected.readOnly && <ShareCalendar key={'share-' + selected.id} calendar={selected} session={session} />}
     <details><summary>My safety number</summary><p>{session.identity?.safetyNumber}</p></details>
     <LegalFooter />
   </main>;

@@ -14,3 +14,4 @@
 .personal-calendars fieldset { min-width: 0; }
 .personal-calendars article p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .personal-calendars details { margin-block: var(--space-5); }
+.personal-calendars .safety-number { font-family: var(--font-mono, monospace); letter-spacing: 0.05em; }
