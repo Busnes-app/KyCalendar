@@ -84,3 +84,16 @@ func (s *PinState) pinned(key []byte, h [32]byte) bool {
 	hs, err := DecodeHashes(e.value)
 	return err == nil && slices.Contains(hs, h)
 }
+
+// Head decodes a `head` evidence item into its chain ID and head record.
+func (e PinEvidence) Head() ([]byte, Record, bool) {
+	if e.Kind != "head" {
+		return nil, Record{}, false
+	}
+	x, err := unbind(e.Bytes, 2)
+	if err != nil {
+		return nil, Record{}, false
+	}
+	r, err := DecodeRecord(x[1])
+	return x[0], r, err == nil
+}

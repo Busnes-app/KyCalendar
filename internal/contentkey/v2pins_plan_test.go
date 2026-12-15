@@ -120,15 +120,48 @@ func TestPlanPinContactsTOFUAndKeyChangeBlock(t *testing.T) {
 		held := *dev
 		held.IdentitySign, _ = hybridsig.Generate()
 		for name, in := range map[string]PinContactsIn{
-			"self":      {Dev: dev, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{own}},
-			"duplicate": {Dev: dev, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{bob, bob}},
-			"org":       {Dev: dev, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{other}},
-			"signer":    {Dev: &held, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{bob}},
-			"genesis":   {Dev: dev, State: state, Seq: 2, Bundles: []Record{bob}},
+			"self":                  {Dev: dev, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{own}},
+			"duplicate":             {Dev: dev, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{bob, bob}},
+			"org":                   {Dev: dev, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{other}},
+			"signer":                {Dev: &held, State: state, Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: 9, Bundles: []Record{bob}},
+			"seq 2 without parents": {Dev: dev, State: state, Seq: 2, Bundles: []Record{bob}},
+			"seq 0":                 {Dev: dev, State: state, Seq: 0, Bundles: []Record{bob}},
+			"genesis with parents":  {Dev: dev, State: state, Parents: [][32]byte{recs[0].Hash()}, Seq: 1, Bundles: []Record{bob}},
+			"no state":              {Dev: dev, Parents: [][32]byte{recs[0].Hash()}, Seq: 9, Bundles: []Record{bob}},
 		} {
 			if _, err := PlanPinContacts(in); !errors.Is(err, ErrLifecycle) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
 	})
+}
+
+// A pins genesis has no parents, and the planned record names exactly the given parents and
+// sequence. Its head evidence decodes back to the pinned bundle.
+func TestPlanPinContactsGenesisAndEvidence(t *testing.T) {
+	dev, _, _, _ := webSigner(t, "alice")
+	bob := contactBundle(t, "bob")
+	p, err := PlanPinContacts(PinContactsIn{Dev: dev, State: NewPinState(), Seq: 1, Bundles: []Record{bob}})
+	if err != nil || p == nil {
+		t.Fatalf("genesis: %v", err)
+	}
+	if p.Record.FieldInt("pin sequence") != 1 || len(p.Record.PreviousHashes()) != 0 {
+		t.Fatalf("genesis record: seq %d, %d parents", p.Record.FieldInt("pin sequence"), len(p.Record.PreviousHashes()))
+	}
+	parent := p.Record.Hash()
+	next, err := PlanPinContacts(PinContactsIn{Dev: dev, State: NewPinState(), Parents: [][32]byte{parent}, Seq: 2, Bundles: []Record{bob}})
+	if err != nil || next.Record.FieldInt("pin sequence") != 2 || len(next.Record.PreviousHashes()) != 1 || next.Record.PreviousHashes()[0] != parent {
+		t.Fatalf("child record: %v", err)
+	}
+	payload, err := OpenPins(p.Record, dev.AccountKey, 1, p.Sealed)
+	if err != nil || len(payload.Evidence) != 1 {
+		t.Fatalf("open: %v", err)
+	}
+	id, head, ok := payload.Evidence[0].Head()
+	if !ok || string(id) != string(ChainID("bundle", "bob")) || head.Hash() != bob.Hash() {
+		t.Fatal("head evidence does not decode to the pinned bundle")
+	}
+	if _, _, ok := (PinEvidence{Kind: "choice", Bytes: payload.Evidence[0].Bytes}).Head(); ok {
+		t.Fatal("a choice decoded as a head")
+	}
 }
