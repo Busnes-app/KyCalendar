@@ -186,7 +186,7 @@ function Book({ slug }: { slug: string }) {
             <CalendarCheck size={20} aria-hidden="true" />
             <h2>Check your email</h2>
             <p>We sent a link to {sent}. Open it within 15 minutes to confirm {slot && whenLabel(slot)}. Until then the time is held for you.</p>
-            {manageLink && <p>To change or cancel later, keep this link. Only you and your email have it: <a href={manageLink}>manage your booking</a>.</p>}
+            {manageLink && <p>To change or cancel later, keep this link: <a href={manageLink}>manage your booking</a>.</p>}
           </div>
         ) : slot ? (
           <form onSubmit={hold}>
@@ -297,7 +297,8 @@ function Manage() {
     setBusy(false);
     const v = res?.ok ? await res.json().catch(() => null) : null;
     if (v?.status) {
-      setB({ ...v, slots: b?.slots });
+      // A reschedule's reply has no booker copy: keep it for the next change.
+      setB((prev) => ({ ...prev, ...v, slots: prev?.slots }));
       setMoving(false);
     } else setError((await failure(res)).error ?? 'That did not work. Try again.');
   };

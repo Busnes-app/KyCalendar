@@ -6,6 +6,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"slices"
 	"strings"
 	"syscall/js"
 	"testing"
@@ -35,7 +39,7 @@ func TestBookingSealsInTheBrowserAndFailsClosed(t *testing.T) {
 			"email": "visitor@example.net", "name": "MARKER Visitor", "note": "MARKER note"})
 		return b
 	}
-	m := invokeOp(t, bookingPrepare, req(seal))
+	m := invokeExport(t, "bookingPrepare", req(seal))
 	hold, link := m["hold"].(string), m["link"].(string)
 	uid, _, copyKey, ok := clientbooking.ParseLink(link)
 	if !ok || !strings.HasPrefix(link, seal.ManagePrefix) {
@@ -50,38 +54,61 @@ func TestBookingSealsInTheBrowserAndFailsClosed(t *testing.T) {
 	}
 
 	re, _ := json.Marshal(map[string]any{"org": "org-a", "cell": "test-cell", "link": link, "copy": h.Copy})
-	r := invokeOp(t, bookingRemail, re)
+	r := invokeExport(t, "bookingRemail", re)
 	mail, err := base64.StdEncoding.DecodeString(r["mail"].(string))
 	if r["mail_key_version"] != float64(3) || err != nil || len(mail) == 0 || bytes.Contains(mail, []byte("MARKER")) {
 		t.Fatalf("remail: %v %v", r["mail_key_version"], err)
 	}
 
+	// A named zone resolves too. Called directly: under Node a zone lookup inside a JS callback
+	// waits on Node's filesystem, while a browser falls through to the embedded tzdata.
+	london := seal
+	london.Zone = "Europe/London"
+	if out, err := bookingPrepare([][]byte{req(london)}); err != nil || out.(map[string]any)["hold"] == nil {
+		t.Fatalf("Europe/London booking: %v %v", out, err)
+	}
+
 	// No pin for the cell: nothing is sealed and nothing can be sent.
 	seal.Cell = "unpinned"
-	if out := invokeOp(t, bookingPrepare, req(seal)); out["unavailable"] != true {
+	if out := invokeExport(t, "bookingPrepare", req(seal)); out["unavailable"] != true {
 		t.Fatalf("unpinned cell prepared: %v", out)
 	}
 	re, _ = json.Marshal(map[string]any{"org": "org-a", "cell": "unpinned", "link": link, "copy": h.Copy})
-	if out := invokeOp(t, bookingRemail, re); out["unavailable"] != true {
+	if out := invokeExport(t, "bookingRemail", re); out["unavailable"] != true {
 		t.Fatalf("unpinned cell remailed: %v", out)
 	}
 }
 
-// invokeOp calls an export the way the page does, so its result must survive syscall/js.
-func invokeOp(t *testing.T, fn func([][]byte) (any, error), arg []byte) map[string]any {
+// invokeExport calls a registered export by name, the way the page does, so a missing export
+// or a result syscall/js can't convert fails here.
+func invokeExport(t *testing.T, name string, arg []byte) map[string]any {
 	t.Helper()
-	op := operation(1, fn)
-	defer op.Release()
+	fn, ok := exports()[name].(js.Func)
+	if !ok {
+		t.Fatalf("calendarWasm has no %s", name)
+	}
 	v := js.Global().Get("Uint8Array").New(len(arg))
 	js.CopyBytesToJS(v, arg)
 	var out map[string]any
-	if err := json.Unmarshal([]byte(js.Global().Get("JSON").Call("stringify", op.Invoke(v)).String()), &out); err != nil {
+	if err := json.Unmarshal([]byte(js.Global().Get("JSON").Call("stringify", fn.Invoke(v)).String()), &out); err != nil {
 		t.Fatal(err)
 	}
 	if out["error"] != nil {
-		t.Fatalf("operation failed: %v", out["error"])
+		t.Fatalf("%s failed: %v", name, out["error"])
 	}
 	return out
+}
+
+// A browser has no zoneinfo files, so the module must carry its own time zone data: booking
+// pages in named zones fail otherwise (Node's filesystem would hide that in this test).
+func TestWasmEmbedsTimeZoneData(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(f.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"time/tzdata"` }) {
+		t.Fatal("cmd/calendarwasm does not embed time/tzdata")
+	}
 }
 
 // The repository's release pins carry no cell yet, so a real build seals nothing.

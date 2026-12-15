@@ -159,4 +159,28 @@ describe('BookingPublic', () => {
     expect(calls.find((c) => c.key === 'POST /api/book/manage/cancel')?.body).toEqual({ id: uid, token, mail: 'TUFJTA==', mail_key_version: 3 });
     noSecrets(calls);
   });
+
+  it('hosted manage: a reschedule keeps the booker copy, so a later cancel still works', async () => {
+    history.replaceState(null, '', `/book/m#${uid}.${token}.${copyKey}`);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.mocked(bookingCrypto.remail).mockResolvedValue({ mail: 'TUFJTA==', mail_key_version: 3 });
+    const slot = { start: '2026-11-18T09:00:00Z', end: '2026-11-18T09:30:00Z' };
+    const booked = { status: 'confirmed', host: 'Sam', title: 'Intro', start: '2026-11-17T09:00:00Z', end: '2026-11-17T09:30:00Z',
+      org_id: 'org-a', cell: 'c1', copy: 'Q09QWQ==', slots: [slot] };
+    // The reschedule reply, like the server's, carries no booker copy.
+    const moved = { status: 'confirmed', host: 'Sam', title: 'Intro', start: slot.start, end: slot.end };
+    const calls = mockFetch({
+      'GET /api/auth/me': () => json({}),
+      'POST /api/book/manage': () => json(booked),
+      'POST /api/book/manage/reschedule': () => json(moved),
+      'POST /api/book/manage/cancel': () => json({ ...moved, status: 'cancelled' }),
+    });
+    render(<BookingPublic path="/book/m" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose another time' }));
+    fireEvent.click(await screen.findByRole('button', { name: new Date(slot.start).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel booking' }));
+    expect((await screen.findByRole('status')).textContent).toMatch(/cancelled/);
+    expect(vi.mocked(bookingCrypto.remail).mock.calls.map((c) => (c[0] as { copy: string }).copy)).toEqual(['Q09QWQ==', 'Q09QWQ==']);
+    noSecrets(calls);
+  });
 });
