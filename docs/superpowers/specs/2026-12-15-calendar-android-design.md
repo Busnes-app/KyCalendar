@@ -426,6 +426,13 @@ The server checks all of the following at the challenge, and again at commit:
 
 `web-keyring` proofs and proof-less calls stay refused on `/reset` itself.
 
+**What the server can't check.** The server can't see inside `wrapped`, so it can't confirm the new
+blob is seed-only. It doesn't need to: the device-chain `revoke` in the same atomic batch is what
+ends web signing. Every verifier refuses the revoked key's signatures after its cutoffs, and the
+web's per-signature chain check (C-4) refuses to sign. The seed-only form is defence in depth,
+which `v2-reset.json` checks on the client side. Because the blob commits with the batch, a lost
+compare-and-set or a failed commit leaves the old blob and the web signer both unchanged.
+
 ### 4.5 Lost phone: a two-phase reset with pause, contest and arbitration
 
 - **Another verified device survives:** device add by SAS (EE18) and `RevokeDevice`
