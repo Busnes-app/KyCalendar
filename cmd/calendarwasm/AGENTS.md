@@ -24,6 +24,8 @@ Use the existing Go client operations for every encoding and cryptographic opera
 
 - Additional personal collections use the web device to sign their create record, account wrap and a proof for the fixed collection-create route.
 
+- Sharing (`shareCalendar`) verifies every served contact chain, folds the account's pin chain and returns ordered signed writes with one proof each: a first-use contact pin (`PlanPinContacts`), the grant, then the key wrap. A key-change block returns the contact's safety number and no writes. The browser keeps no chain store, so the fold also counts bundle heads carried as evidence by this signer's own pin records; otherwise a server dropping old bundle records could turn a key change into a silent first use. `grantTargets` returns unverified account IDs that only choose which chains to fetch. Collection snapshots of a shared calendar carry its grants and contacts.
+
 ## Verification
 
 Run the CI “Client crypto as WebAssembly” command, including this package. The hosted build and Chromium checks exercise the compiled module.
