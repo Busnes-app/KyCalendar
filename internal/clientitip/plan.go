@@ -72,7 +72,7 @@ type Plan struct {
 	// State is the copy's scheduling state after sending: Sent moves, and every skeleton-only
 	// message is listed as awaiting (it says what is pending and authorises nothing).
 	State skeleton.State
-	// Pending is this device's local completion records (verified devices only).
+	// Pending is this device's local completion records: verified devices only, never web-keyring.
 	Pending []Pending
 	// NotSetUp lists internal recipients who haven't set up encryption.
 	NotSetUp []string
@@ -281,7 +281,7 @@ func (e *Env) PlanEdit(ed Edit) (*Plan, error) {
 				}
 				in.Awaiting = append(in.Awaiting, skeleton.Awaiting{Recipient: who, MessageID: out.MessageID,
 					SkeletonHash: contentkey.SkeletonHash(sk)})
-				if e.Device != nil {
+				if e.completes() {
 					plan.Pending = append(plan.Pending, Pending{DeviceID: e.Device.DeviceID, Recipient: r.Account, RecipientAddress: addr,
 						MessageID: out.MessageID, Method: m.Method, UID: uid, RecurrenceID: rid, Pair: pair, Skeleton: sk,
 						SkeletonHash: contentkey.SkeletonHash(sk), Content: content, Object: slices.Clone(ed.New)})
