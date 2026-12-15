@@ -112,8 +112,12 @@ func TestWebKeyringNeverCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := eb.Receive(inbound(only(t, re, "bob@acme.example")), Copy{Base: v0, State: filed.State})
-	if err != nil || got.Completion || got.Signer != "alice" || !bytes.Contains(got.Content, []byte("MARKER-7f3a")) {
+	sent := only(t, re, "bob@acme.example")
+	if sent.MessageID == msg.MessageID {
+		t.Fatal("the re-send reused the skeleton-only message's ID")
+	}
+	got, err := eb.Receive(inbound(sent), Copy{Base: v0, State: filed.State})
+	if err != nil || got.Completion || got.Outcome != skeleton.Apply || got.Signer != "alice" || !bytes.Contains(got.Content, []byte("MARKER-7f3a")) {
 		t.Fatalf("approved re-send: %+v, %v", got, err)
 	}
 	if len(re.Pending) != 0 {
