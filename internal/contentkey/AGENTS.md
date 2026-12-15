@@ -28,7 +28,9 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
   booker mail payload, and the server's shape check `BookingParts`), `v2kypost.go` (P5: the release pin file `kypost-pins.json`,
   `ParseKyPostPins`/`ReleaseKyPostPins`, `SealKyPostMail` for external iMIP, `OpenKyPostInbound` for mail KyPost sealed at its edge), `v2slots.go` (P2 slot descriptor chains and the slots a new
   account key version may reach), `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the
-  join, trust decisions), `v2lifecycle.go` (P2 device lifecycle planners: verified/web enrollment,
+  join, trust decisions), `v2pins_plan.go` (`PlanPinContacts`: first-use contact pins the
+  web-keyring signer may sign; a changed identity key becomes a second candidate and so a
+  key-change block, never a replacement), `v2lifecycle.go` (P2 device lifecycle planners: verified/web enrollment,
   SAS-gated device add, device revocation, compromise recovery and pending state, atomic identity
   reset / device-less recovery, pin-chain standing, EE9(2) due-ness, traffic alerts, `SecretKEK`,
   and recovery code encoding), `v2sharing.go` (P4 sharing & group key planners: org-root policy

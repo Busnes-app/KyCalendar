@@ -35,7 +35,9 @@ EE23) and `FoldTarget` (EE8). Cryptography is `internal/contentkey`'s; the skele
   record, while the copy's merged object and pair are unchanged and the message is still the
   latest awaiting one. Everything else goes through `Resend`, which needs the user's `Approval`
   of exactly the current object. An unverified web session (`Env.Device` nil) signs nothing,
-  keeps no `Pending`, and completes or re-sends nothing.
+  keeps no `Pending`, and completes or re-sends nothing. The hosted `web-keyring` signer is shared
+  by every browser of the account, so it keeps no `Pending` and never completes; it re-sends after
+  approval, and recipients refuse a completion it signed (spec §2.4, Q9).
 - `Receive` trusts an envelope only with a valid signature by the ORGANIZER's device; anything
   else is shown as untrusted (`Source` "mail") and never changes what a signed message set. A
   completion applies only to the signed skeleton-only message the copy holds at its pair, method

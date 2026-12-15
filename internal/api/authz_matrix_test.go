@@ -91,6 +91,11 @@ func newWorld(t *testing.T) *world {
 		}
 		w.cookies[a] = loginAs(t, srv, st, string(a), role)
 	}
+	if u, err := st.Users().GetUserByUsername(ctx, string(owner)); err != nil {
+		t.Fatal(err)
+	} else if u.Email = "owner@matrix.example"; st.Users().UpdateUser(ctx, u) != nil {
+		t.Fatal("owner email")
+	}
 	w.group = groupCalendar(t, st, "Team")
 	w.doomed = groupCalendar(t, st, "Doomed")
 	w.tasks = &store.Calendar{ID: "cal_matrix_tasks", OwnerKind: "group", OwnerID: "cal_matrix_tasks", Slug: "group", Name: "Team tasks", Components: []string{"VTODO"}}
@@ -355,6 +360,7 @@ func apiRows(w *world) map[string]apiRow {
 		"GET /api/e2ee/v1/accounts/me/inbox":                     {method: "GET", path: "/api/e2ee/v1/accounts/me/inbox", want: everyday},
 		"DELETE /api/e2ee/v1/accounts/me/inbox/{id}":             {method: "DELETE", path: "/api/e2ee/v1/accounts/me/inbox/inb_none", want: everyday404},
 		"POST /api/e2ee/v1/outbox":                               {method: "POST", path: "/api/e2ee/v1/outbox", body: `{}`, want: everyday},
+		"GET /api/e2ee/v1/accounts/lookup":                       {method: "GET", path: "/api/e2ee/v1/accounts/lookup?email=owner@matrix.example", want: anySession},
 		"GET /api/e2ee/v1/accounts/{userId}/chains/{kind}":       {method: "GET", path: "/api/e2ee/v1/accounts/usr_owner/chains/bundle", want: anySession},
 		"POST /api/e2ee/v1/accounts/me/chains/{kind}":            {method: "POST", path: "/api/e2ee/v1/accounts/me/chains/bundle", body: `{}`, want: anySession},
 		"POST /api/e2ee/v1/accounts/me/reset":                    {method: "POST", path: "/api/e2ee/v1/accounts/me/reset", body: `{}`, want: anySession},
