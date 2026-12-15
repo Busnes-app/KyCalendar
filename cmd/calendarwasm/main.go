@@ -106,6 +106,7 @@ func main() {
 		"readPersonalItem":       operation(2, readPersonalItem),
 		"writePersonalItem":      operation(3, writePersonalItem),
 		"personalMetadata":       operation(1, personalMetadata),
+		"shareCalendar":          operation(1, shareCalendar),
 		"unlockAccount":          operation(2, unlockAccount),
 		"wipeAccount":            operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),
 		"generate":               operation(0, generate),

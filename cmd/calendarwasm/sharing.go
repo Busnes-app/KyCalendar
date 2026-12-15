@@ -1,0 +1,319 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+)
+
+// contactChains are another member's public bundle and device chains, as the server served
+// them. They are verified here before anything uses them.
+type contactChains struct{ Bundles, Devices [][]byte }
+
+type shareRequest struct {
+	Binding      string
+	Calendar     personalSnapshot
+	Grants       [][]byte
+	Pins         []pinSnapshot
+	Contacts     map[string]contactChains
+	Target, Role string
+}
+
+// shareStep is one signed write, sent in order. A later step is only valid once the earlier
+// ones are committed.
+type shareStep struct {
+	Path  string `json:"path"`
+	Body  string `json:"body"`
+	Proof string `json:"proof"`
+}
+
+// bundleChains is the reader's verified store of contact bundle records for pin proofs.
+type bundleChains map[string]map[[32]byte]bool
+
+func (b bundleChains) Verified(chainID []byte, r contentkey.Record) bool {
+	return b[string(chainID)][r.Hash()]
+}
+func (bundleChains) IsAncestor([]byte, [32]byte, [32]byte) bool { return false }
+
+// contacts verifies each served contact chain and returns the directory and pin proof store.
+// A contact whose chains don't verify to one head is left out, so nothing seals to it.
+func (a *unlockedAccount) contacts(served map[string]contactChains) (contentkey.Directory, bundleChains) {
+	dir := contentkey.Directory{a.account: a.directory[a.account]}
+	chains := bundleChains{}
+	for id, c := range served {
+		if id == "" || id == a.account {
+			continue
+		}
+		b, err1 := decodeChain(c.Bundles, contentkey.TypeBundle)
+		d, err2 := decodeChain(c.Devices, contentkey.TypeDevice)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		bc := contentkey.VerifyBundles(a.org, id, b)
+		dc := contentkey.VerifyDeviceChain(a.org, id, bc.Identities, d)
+		if len(bc.Heads) != 1 || len(dc.Heads) != 1 {
+			continue
+		}
+		dir[id] = &contentkey.Account{Bundles: bc, Devices: dc}
+		cid := string(contentkey.ChainID("bundle", id))
+		chains[cid] = map[[32]byte]bool{}
+		for h := range bc.Accepted {
+			chains[cid][h] = true
+		}
+	}
+	return dir, chains
+}
+
+// pinStore folds the account's pin chain with contact proofs and returns the joined state,
+// its heads and the next sequence.
+type pinStore struct {
+	records []contentkey.Record
+	sealed  map[[32]byte][]byte
+}
+
+func (p *pinStore) fold(a *unlockedAccount, served bundleChains) (*contentkey.PinState, [][32]byte, uint64, error) {
+	key, err := contentkey.KeyPairFromSeed(a.accountSeed)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	// The browser keeps no chain store of its own, so the server could drop a contact's old
+	// bundle records and make an earlier pin unprovable, turning a key change into a silent
+	// first use. A bundle head this signer pinned was checked when it pinned it: count the
+	// evidence of its own records (VerifyPinChain still checks each record's signature).
+	chains := bundleChains{}
+	for id, hs := range served {
+		chains[id] = maps.Clone(hs)
+	}
+	for _, r := range p.records {
+		if len(r.Sigs) != 1 || r.Sigs[0].Signer.Kind != contentkey.SignerDevice || r.Sigs[0].Signer.ID != a.account || r.Sigs[0].Signer.Version != webDeviceID {
+			continue
+		}
+		payload, err := contentkey.OpenPins(r, key, a.accountVersion, p.sealed[r.Hash()])
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		for _, e := range payload.Evidence {
+			if id, head, ok := e.Head(); ok && head.Type == contentkey.TypeBundle {
+				if chains[string(id)] == nil {
+					chains[string(id)] = map[[32]byte]bool{}
+				}
+				chains[string(id)][head.Hash()] = true
+			}
+		}
+	}
+	states, refused := contentkey.VerifyPinChain(a.org, a.account, a.directory[a.account], p.records, func(r contentkey.Record) (*contentkey.PinPayload, error) {
+		return contentkey.OpenPins(r, key, a.accountVersion, p.sealed[r.Hash()])
+	}, chains)
+	if len(refused) != 0 || len(states) != len(p.records) {
+		return nil, nil, 0, errInput
+	}
+	parents := map[[32]byte]bool{}
+	var seq uint64
+	for _, r := range p.records {
+		for _, h := range r.PreviousHashes() {
+			parents[h] = true
+		}
+		seq = max(seq, r.FieldInt("pin sequence"))
+	}
+	var heads [][32]byte
+	var joined []*contentkey.PinState
+	for _, r := range p.records {
+		if h := r.Hash(); !parents[h] {
+			heads, joined = append(heads, h), append(joined, states[h])
+		}
+	}
+	return contentkey.JoinPins(chains, joined...), heads, seq + 1, nil
+}
+
+func newPinStore(a *unlockedAccount, rows []pinSnapshot) (*pinStore, error) {
+	p := &pinStore{sealed: map[[32]byte][]byte{}}
+	for _, row := range rows {
+		r, err := contentkey.DecodeRecord(row.Record)
+		if err != nil || r.Type != contentkey.TypePins || row.AccountKeyVersion != a.accountVersion {
+			return nil, errInput
+		}
+		p.records = append(p.records, r)
+		p.sealed[r.Hash()] = row.Sealed
+	}
+	if len(p.records) == 0 {
+		return nil, errInput
+	}
+	return p, nil
+}
+
+func (a *unlockedAccount) device() (*contentkey.VerifiedDevice, error) {
+	account, err := contentkey.KeyPairFromSeed(a.accountSeed)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := hybridsig.FromSeeds(a.signerSeeds[:32], a.signerSeeds[32:])
+	if err != nil {
+		return nil, err
+	}
+	return &contentkey.VerifiedDevice{Org: a.org, Account: a.account, AccountVer: a.accountVersion, AccountKey: account,
+		ClientKind: contentkey.ClientWebKeyring, DeviceID: webDeviceID, DeviceSign: signer}, nil
+}
+
+// proof signs one POST for the current session binding.
+func (a *unlockedAccount) proof(dev *contentkey.VerifiedDevice, path, binding string) (string, error) {
+	var n [16]byte
+	if _, err := rand.Read(n[:]); err != nil {
+		return "", err
+	}
+	nonce, ts := base64.RawURLEncoding.EncodeToString(n[:]), time.Now().Unix()
+	sig, err := dev.DeviceSign.Sign(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage(a.org, a.account, webDeviceID, "POST", path, binding, ts, nonce))
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(map[string]any{"device_id": webDeviceID, "ts": ts, "nonce": nonce, "sig": sig})
+	return base64.RawURLEncoding.EncodeToString(raw), err
+}
+
+func (a *unlockedAccount) step(dev *contentkey.VerifiedDevice, path, binding string, body map[string]any) (shareStep, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return shareStep{}, err
+	}
+	proof, err := a.proof(dev, path, binding)
+	return shareStep{Path: path, Body: string(raw), Proof: proof}, err
+}
+
+// shareCalendar signs everything that gives Target the calendar's current key at Role: a
+// first-use pin of Target's bundle, the grant, and the wrap. It refuses a contact under a
+// key-change block (Launch trust) and returns that contact's safety number instead.
+func shareCalendar(in [][]byte) (any, error) {
+	a := &activeAccount
+	var req shareRequest
+	if a.account == "" || json.Unmarshal(in[0], &req) != nil || req.Target == "" || req.Target == a.account ||
+		(req.Role != "reader" && req.Role != "editor") || req.Calendar.ID == "" {
+		return nil, errInput
+	}
+	if b, err := hex.DecodeString(req.Binding); err != nil || len(b) != 32 {
+		return nil, errInput
+	}
+	dir, chains := a.contacts(req.Contacts)
+	target := dir[req.Target]
+	if target == nil {
+		return nil, errInput
+	}
+	head, _ := target.Bundles.Head()
+	number, err := contentkey.IdentitySafetyNumber(a.org, req.Target, head.FieldInt("identity key version"), head.Field("identity public key"))
+	if err != nil {
+		return nil, err
+	}
+	groups := number.Groups()
+	safety := strings.Join(groups[:], " ")
+	dev, err := a.device()
+	if err != nil {
+		return nil, err
+	}
+	pins, err := newPinStore(a, req.Pins)
+	if err != nil {
+		return nil, err
+	}
+	state, parents, seq, err := pins.fold(a, chains)
+	if err != nil {
+		return nil, err
+	}
+	var steps []shareStep
+	pinned, err := contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: dev, State: state, Parents: parents, Seq: seq, Bundles: []contentkey.Record{head}})
+	if err != nil {
+		return nil, err
+	}
+	if pinned != nil {
+		s, err := a.step(dev, "/api/e2ee/v1/accounts/me/chains/pins", req.Binding, map[string]any{
+			"record": pinned.Record.Encode(), "sealed": pinned.Sealed, "account_key_version": a.accountVersion})
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, s)
+		pins.records = append(pins.records, pinned.Record)
+		pins.sealed[pinned.Record.Hash()] = pinned.Sealed
+		if state, _, _, err = pins.fold(a, chains); err != nil {
+			return nil, err
+		}
+	}
+	if _, ok := state.Contact(req.Target).SealTo(); !ok {
+		return map[string]any{"blocked": true, "safetyNumber": safety}, nil
+	}
+
+	id := req.Calendar.ID
+	base := "/api/e2ee/v1/calendars/" + url.PathEscape(id) + "/chains/"
+	grantRecs, err := decodeOptional(req.Grants, contentkey.TypeGrant)
+	if err != nil {
+		return nil, err
+	}
+	grants := contentkey.VerifyGrants(a.org, contentkey.Grants{Calendar: id, Owner: a.account, Dir: dir}, grantRecs)
+	if len(grants.Refused) != 0 {
+		return nil, errInput
+	}
+	if grants.GrantRole("account", req.Target) != req.Role {
+		g, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: dev, CalendarID: id, Owner: a.account, Grants: grants, Pins: state,
+			TargetKind: "account", TargetID: req.Target, Role: req.Role})
+		if err != nil {
+			return nil, err
+		}
+		s, err := a.step(dev, base+"grant", req.Binding, map[string]any{"record": g.Encode()})
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, s)
+		grants = contentkey.VerifyGrants(a.org, contentkey.Grants{Calendar: id, Owner: a.account, Dir: dir}, append(grantRecs, g))
+		if len(grants.Refused) != 0 {
+			return nil, errInput
+		}
+	}
+	key, chain, err := req.Calendar.open(a, dir, grants)
+	if err != nil {
+		return nil, err
+	}
+	shared, err := contentkey.CalendarSharedWith(a.account, grants, chain, nil, nil, state, a.account)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(shared, func(e contentkey.SharedWithEntry) bool {
+		return e.Kind == "account" && e.ID == req.Target && !e.Pending
+	}) {
+		return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+	}
+	version := uint64(key.Version())
+	plan, err := contentkey.PlanCalendarShare(contentkey.CalendarShareIn{Dev: dev, CalendarID: id, Owner: a.account, Chain: chain, Grants: grants,
+		Dir: dir, Pins: state, HeldKeys: map[uint64]*contentkey.CalendarKey{version: key}, AccountTargets: map[string][]uint64{req.Target: {version}}})
+	if err != nil {
+		return nil, err
+	}
+	if plan != nil {
+		wraps := make([]map[string]any, 0, len(plan.Wraps))
+		for _, w := range plan.Wraps {
+			if w.TargetKind != "account" || w.TargetID != req.Target {
+				return nil, errInput
+			}
+			wraps = append(wraps, map[string]any{"calendar_id": id, "version": w.Version, "user_id": w.TargetID,
+				"wrapped_seed": w.Ciphertext, "wrap_record": w.Record.Encode()})
+		}
+		s, err := a.step(dev, base+"calendar", req.Binding, map[string]any{"record": plan.Record.Encode(), "calendar_wraps": wraps})
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, s)
+	}
+	return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+}
+
+func decodeOptional(rows [][]byte, kind string) ([]contentkey.Record, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return decodeChain(rows, kind)
+}

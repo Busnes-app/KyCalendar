@@ -1,0 +1,223 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"syscall/js"
+	"testing"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+)
+
+// member is one hosted account: what the server stores for it and its account key.
+type member struct {
+	id      string
+	batch   *contentkey.WebEnrollment
+	payload []byte
+	account *contentkey.KeyPair
+}
+
+func (m *member) chains() contactChains {
+	return contactChains{Bundles: [][]byte{m.batch.Bundle}, Devices: [][]byte{m.batch.Device}}
+}
+
+// enrollMember builds a hosted enrollment through the browser bridge and opens the account key
+// the way a reload would.
+func enrollMember(t *testing.T, id string) *member {
+	t.Helper()
+	scope, _ := json.Marshal(map[string]string{"org": "org-a", "account": id, "email": id + "@example.test", "subject": id,
+		"code": "spent", "pk": "recipient", "calendarID": "personal-" + id, "taskListID": "tasks-" + id})
+	payload := make([]byte, 129)
+	rand.Read(payload)
+	payload[0] = 1
+	identity, capability := make([]byte, 64), make([]byte, 32)
+	rand.Read(identity)
+	rand.Read(capability)
+	result, err := enrollmentRequest([][]byte{scope, payload, identity, append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{9}, 64)...), capability})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Batch contentkey.WebEnrollment `json:"batch"`
+	}
+	if err := json.Unmarshal(wasmBytes(t, result.(js.Value)), &request); err != nil {
+		t.Fatal(err)
+	}
+	b := &request.Batch
+	slot, _, _, err := browserKeys(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, _ := contentkey.DecodeRecord(b.Bundle)
+	device, _ := contentkey.DecodeRecord(b.Device)
+	aw, _ := contentkey.DecodeRecord(b.AccountWrapRecord)
+	bc := contentkey.VerifyBundles("org-a", id, []contentkey.Record{bundle})
+	ac := &contentkey.Account{Bundles: bc, Devices: contentkey.VerifyDeviceChain("org-a", id, bc.Identities, []contentkey.Record{device})}
+	key, err := contentkey.OpenAccountFromSlotV2("org-a", id, slot, contentkey.SlotKeyring, "keyring", aw, b.AccountWrap, true, ac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &member{id: id, batch: b, payload: payload, account: key}
+}
+
+func (m *member) unlock(t *testing.T) {
+	t.Helper()
+	body, _ := json.Marshal(accountSnapshot{Org: "org-a", Account: m.id, Bundles: [][]byte{m.batch.Bundle}, Devices: [][]byte{m.batch.Device},
+		Slots: [][]byte{m.batch.Descriptor}, Pins: []pinSnapshot{{Record: m.batch.Pins, Sealed: m.batch.PinsSealed, AccountKeyVersion: 1}},
+		AccountWrap: m.batch.AccountWrap, AccountWrapRecord: m.batch.AccountWrapRecord, InboxWrap: m.batch.InboxWrap})
+	if _, err := unlockAccount([][]byte{body, m.payload}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type wireStep struct {
+	Path, Body, Proof string
+}
+
+func share(t *testing.T, req shareRequest) map[string]any {
+	t.Helper()
+	in, _ := json.Marshal(req)
+	out, err := shareCalendar([][]byte{in})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.(map[string]any)
+}
+
+func steps(t *testing.T, out map[string]any) []wireStep {
+	t.Helper()
+	raw, _ := json.Marshal(out["steps"])
+	var s []wireStep
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// The web-keyring signer shares its personal calendar with a member: it pins the member's key
+// on first use, grants the role, and wraps the current calendar key so only that member opens
+// it. Each write carries a proof bound to its own path and session. Once committed, a repeat
+// writes nothing, and a changed identity key blocks sharing and shows the new safety number.
+func TestShareCalendarWithMember(t *testing.T) {
+	defer wipeAccount()
+	alice, bob := enrollMember(t, "alice"), enrollMember(t, "bob")
+	alice.unlock(t)
+	cal := personalSnapshot{ID: "personal-alice", Chain: [][]byte{alice.batch.Calendar.Create},
+		WrapRecord: alice.batch.Calendar.WrapRecord, WrappedSeed: alice.batch.Calendar.WrappedSeed}
+	pins := []pinSnapshot{{Record: alice.batch.Pins, Sealed: alice.batch.PinsSealed, AccountKeyVersion: 1}}
+	binding := strings.Repeat("c", 64)
+	req := shareRequest{Binding: binding, Calendar: cal, Pins: pins, Contacts: map[string]contactChains{"bob": bob.chains()}, Target: "bob", Role: "editor"}
+
+	out := share(t, req)
+	s := steps(t, out)
+	want := []string{"/api/e2ee/v1/accounts/me/chains/pins", "/api/e2ee/v1/calendars/personal-alice/chains/grant", "/api/e2ee/v1/calendars/personal-alice/chains/calendar"}
+	if len(s) != len(want) {
+		t.Fatalf("steps: %+v", s)
+	}
+	pub, _ := activeAccount.directory["alice"].Devices.DeviceKey(webDeviceID)
+	var bodies []map[string]json.RawMessage
+	for i, step := range s {
+		if step.Path != want[i] {
+			t.Fatalf("step %d path %s", i, step.Path)
+		}
+		raw, _ := base64.RawURLEncoding.DecodeString(step.Proof)
+		var p struct {
+			TS    int64
+			Nonce string
+			Sig   []byte
+		}
+		json.Unmarshal(raw, &p)
+		if pub.Verify(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage("org-a", "alice", webDeviceID, "POST", step.Path, binding, p.TS, p.Nonce), p.Sig) != nil ||
+			pub.Verify(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage("org-a", "alice", webDeviceID, "POST", want[(i+1)%3], binding, p.TS, p.Nonce), p.Sig) == nil {
+			t.Fatalf("step %d proof does not bind its path", i)
+		}
+		var body map[string]json.RawMessage
+		json.Unmarshal([]byte(step.Body), &body)
+		bodies = append(bodies, body)
+	}
+	field := func(i int, name string) []byte {
+		var b []byte
+		if err := json.Unmarshal(bodies[i][name], &b); err != nil {
+			t.Fatalf("step %d %s: %v", i, name, err)
+		}
+		return b
+	}
+	pinRec, grantRec, shareRec := field(0, "record"), field(1, "record"), field(2, "record")
+	var wraps []struct {
+		UserID      string `json:"user_id"`
+		WrappedSeed []byte `json:"wrapped_seed"`
+		WrapRecord  []byte `json:"wrap_record"`
+	}
+	json.Unmarshal(bodies[2]["calendar_wraps"], &wraps)
+	if len(wraps) != 1 || wraps[0].UserID != "bob" {
+		t.Fatalf("wraps: %+v", wraps)
+	}
+
+	// Bob opens the shared key from the chain and the wrap; the chain verifies with the grant.
+	dir, _ := activeAccount.contacts(map[string]contactChains{"bob": bob.chains()})
+	g, _ := contentkey.DecodeRecord(grantRec)
+	grants := contentkey.VerifyGrants("org-a", contentkey.Grants{Calendar: cal.ID, Owner: "alice", Dir: dir}, []contentkey.Record{g})
+	create, _ := contentkey.DecodeRecord(alice.batch.Calendar.Create)
+	sr, _ := contentkey.DecodeRecord(shareRec)
+	chain := contentkey.VerifyKeyChain("org-a", contentkey.KeyChainIn{Scope: "calendar", ID: cal.ID, Owner: "alice", Dir: dir, Authority: grants}, []contentkey.Record{create, sr})
+	if len(grants.Refused)+len(chain.Refused) != 0 || len(chain.Heads) != 1 || grants.GrantRole("account", "bob") != "editor" {
+		t.Fatalf("server-side verification: grants %v chain %v", grants.Refused, chain.Refused)
+	}
+	w, _ := contentkey.DecodeRecord(wraps[0].WrapRecord)
+	if _, untrusted, err := contentkey.OpenCalendarKeyDirectV2("org-a", cal.ID, chain, dir, map[uint64]*contentkey.KeyPair{1: bob.account}, w, wraps[0].WrappedSeed); err != nil || untrusted {
+		t.Fatalf("bob cannot open the shared key: %v %v", untrusted, err)
+	}
+	if _, _, err := contentkey.OpenCalendarKeyDirectV2("org-a", cal.ID, chain, dir, map[uint64]*contentkey.KeyPair{1: alice.account}, w, wraps[0].WrappedSeed); err == nil {
+		t.Fatal("the wrap to bob opened with another account key")
+	}
+
+	// Committed: the owner still reads it, and a repeat signs nothing.
+	committed := req
+	committed.Calendar.Chain = append(committed.Calendar.Chain, shareRec)
+	committed.Calendar.Grants = [][]byte{grantRec}
+	committed.Calendar.Contacts = req.Contacts
+	committed.Grants = [][]byte{grantRec}
+	committed.Pins = append(pins, pinSnapshot{Record: pinRec, Sealed: field(0, "sealed"), AccountKeyVersion: 1})
+	if _, err := committed.Calendar.key(); err != nil {
+		t.Fatalf("owner cannot open the shared calendar: %v", err)
+	}
+	if s := steps(t, share(t, committed)); len(s) != 0 {
+		t.Fatalf("a repeat share wrote %+v", s)
+	}
+
+	// Bob's identity is replaced: sharing stops and the new safety number is shown.
+	bob2 := enrollMember(t, "bob")
+	changed := committed
+	changed.Contacts = map[string]contactChains{"bob": bob2.chains()}
+	out = share(t, changed)
+	if out["blocked"] != true || out["steps"] != nil {
+		t.Fatalf("shared to a changed key: %+v", out)
+	}
+	head, _ := contentkey.DecodeRecord(bob2.batch.Bundle)
+	n, _ := contentkey.IdentitySafetyNumber("org-a", "bob", head.FieldInt("identity key version"), head.Field("identity public key"))
+	groups := n.Groups()
+	if out["safetyNumber"] != strings.Join(groups[:], " ") {
+		t.Fatal("blocked share shows another safety number")
+	}
+
+	t.Run("refuses self, unknown roles and unverified contacts", func(t *testing.T) {
+		for name, r := range map[string]shareRequest{
+			"self":    {Binding: binding, Calendar: cal, Pins: pins, Contacts: map[string]contactChains{"alice": alice.chains()}, Target: "alice", Role: "editor"},
+			"role":    {Binding: binding, Calendar: cal, Pins: pins, Contacts: req.Contacts, Target: "bob", Role: "owner"},
+			"missing": {Binding: binding, Calendar: cal, Pins: pins, Target: "bob", Role: "reader"},
+			"forged":  {Binding: binding, Calendar: cal, Pins: pins, Contacts: map[string]contactChains{"bob": {Bundles: [][]byte{alice.batch.Bundle}, Devices: [][]byte{alice.batch.Device}}}, Target: "bob", Role: "reader"},
+		} {
+			in, _ := json.Marshal(r)
+			if _, err := shareCalendar([][]byte{in}); err == nil {
+				t.Errorf("%s: shared", name)
+			}
+		}
+	})
+	_ = hybridsig.Generate
+}
