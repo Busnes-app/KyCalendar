@@ -95,6 +95,23 @@ func TestPersonalItemFieldsStayEditable(t *testing.T) {
 		itemDraft{Title: "t", Notes: over, Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"}); err == nil {
 		t.Fatal("created an item whose notes can never be edited")
 	}
+	// Escaped text counts as the patch stores it: each of these characters takes two bytes.
+	for _, c := range []string{",", ";", "\\", "\n"} {
+		half := skeleton.MaxPatchValue / 2
+		if _, err := writeItem(t, collection, personalItem{UID: "esc-over", Component: ical.CompEvent},
+			itemDraft{Title: "t", Notes: "x" + strings.Repeat(c, half), Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"}); err == nil {
+			t.Fatalf("created notes of %d %q that can never be edited", half, c)
+		}
+		notes := strings.Repeat(c, half)
+		item, err := writeItem(t, collection, personalItem{UID: "esc-at", Component: ical.CompEvent},
+			itemDraft{Title: "t", Notes: notes, Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+		if err != nil {
+			t.Fatalf("create %q at the bound: %v", c, err)
+		}
+		if _, err := writeItem(t, collection, item, itemDraft{Title: "renamed", Notes: notes}); err != nil {
+			t.Fatalf("edit %q at the bound: %v", c, err)
+		}
+	}
 	at := strings.Repeat("日", skeleton.MaxPatchValue/3)
 	item, err := writeItem(t, collection, personalItem{UID: "u3", Component: ical.CompEvent},
 		itemDraft{Title: "t", Notes: at, Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})

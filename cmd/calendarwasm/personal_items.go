@@ -24,6 +24,14 @@ type itemDraft struct {
 	Title, Notes, Start, End string
 }
 
+// escapedLen is a text value's size as an edit patch carries it: iCalendar-escaped, where
+// comma, semicolon, backslash and newline each take two bytes.
+func escapedLen(text string) int {
+	p := ical.NewProp(ical.PropDescription)
+	p.SetText(text)
+	return len(p.Value)
+}
+
 func personalInputs(in [][]byte) (*contentkey.CalendarKey, personalItem, error) {
 	var snapshot personalSnapshot
 	var item personalItem
@@ -184,7 +192,7 @@ func writePersonalItem(in [][]byte) (any, error) {
 	var draft itemDraft
 	if json.Unmarshal(in[2], &draft) != nil || strings.TrimSpace(draft.Title) == "" || strings.ContainsAny(draft.Title+draft.Notes, "\r\x00") ||
 		// An edit travels as a patch, whose values are bounded; refuse at create too so every item stays editable.
-		len(draft.Title) > skeleton.MaxPatchValue || len(draft.Notes) > skeleton.MaxPatchValue {
+		escapedLen(draft.Title) > skeleton.MaxPatchValue || escapedLen(draft.Notes) > skeleton.MaxPatchValue {
 		return nil, errInput
 	}
 	var plain []byte
