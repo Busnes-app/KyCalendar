@@ -3,7 +3,7 @@
 # Base images are pinned by digest; Dependabot (docker ecosystem) proposes the bumps.
 
 # The builder runs on the build host and cross-compiles, so an arm64 image needs no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS backend-builder
 ARG TARGETOS=linux TARGETARCH
 ENV GOOS=$TARGETOS GOARCH=$TARGETARCH
 WORKDIR /app
