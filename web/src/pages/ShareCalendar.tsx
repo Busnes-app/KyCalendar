@@ -25,8 +25,8 @@ export function ShareCalendar({ calendar, session }: { calendar: PersonalCalenda
   return <form onSubmit={e => { e.preventDefault(); void submit(); }}>
     <fieldset className="card stack" disabled={busy}>
       <legend>Share “{calendar.name}”</legend>
-      <label className="field">Member's email<input type="email" required maxLength={255} autoComplete="off" value={email} onChange={e => setEmail(e.target.value)} /></label>
-      <label className="field">Access<select value={role} onChange={e => setRole(e.target.value === 'editor' ? 'editor' : 'reader')}>
+      <label className="field">Member's email<input type="email" required maxLength={255} autoComplete="off" value={email} onChange={e => { setEmail(e.target.value); setOutcome(undefined); setError(undefined); }} /></label>
+      <label className="field">Access<select value={role} onChange={e => { setRole(e.target.value === 'editor' ? 'editor' : 'reader'); setOutcome(undefined); setError(undefined); }}>
         <option value="reader">Can view</option><option value="editor">Can edit</option>
       </select></label>
       <p className="field-hint">You can share with up to 50 people across your calendars.</p>

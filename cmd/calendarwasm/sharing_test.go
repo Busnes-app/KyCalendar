@@ -130,7 +130,7 @@ func TestShareCalendarWithMember(t *testing.T) {
 		WrapRecord: alice.batch.Calendar.WrapRecord, WrappedSeed: alice.batch.Calendar.WrappedSeed}
 	pins := []pinSnapshot{{Record: alice.batch.Pins, Sealed: alice.batch.PinsSealed, AccountKeyVersion: 1}}
 	binding := strings.Repeat("c", 64)
-	req := shareRequest{Binding: binding, Calendar: cal, Pins: pins, Contacts: map[string]contactChains{"bob": bob.chains()}, Target: "bob", Role: "editor"}
+	req := shareRequest{Binding: binding, Calendar: cal, Pins: pins, Contacts: map[string]contactChains{"bob": bob.chains()}, Target: "bob", Role: "editor", Email: "Bob@Example.test"}
 
 	out := share(t, req)
 	s := steps(t, out)
@@ -246,15 +246,16 @@ func TestShareCalendarWithMember(t *testing.T) {
 		t.Fatal("blocked share shows another safety number")
 	}
 
-	t.Run("refuses self, unknown roles and unverified contacts", func(t *testing.T) {
+	t.Run("refuses self, unknown roles, another member's address and unverified contacts", func(t *testing.T) {
 		for name, r := range map[string]shareRequest{
 			"self":    {Binding: binding, Calendar: cal, Pins: pins, Contacts: map[string]contactChains{"alice": alice.chains()}, Target: "alice", Role: "editor"},
 			"role":    {Binding: binding, Calendar: cal, Pins: pins, Contacts: req.Contacts, Target: "bob", Role: "owner"},
 			"missing": {Binding: binding, Calendar: cal, Pins: pins, Target: "bob", Role: "reader"},
+			"email":   {Binding: binding, Calendar: cal, Pins: pins, Contacts: req.Contacts, Target: "bob", Role: "reader", Email: "alice@example.test"},
 			"forged":  {Binding: binding, Calendar: cal, Pins: pins, Contacts: map[string]contactChains{"bob": {Bundles: [][]byte{alice.batch.Bundle}, Devices: [][]byte{alice.batch.Device}}}, Target: "bob", Role: "reader"},
 		} {
 			in, _ := json.Marshal(r)
-			if _, err := shareCalendar([][]byte{in}); err == nil {
+			if out, err := shareCalendar([][]byte{in}); err == nil && out.(map[string]any)["mismatch"] != true {
 				t.Errorf("%s: shared", name)
 			}
 		}
@@ -337,7 +338,7 @@ func (o *owner) share(cal, id, role string, commit int) (map[string]any, []wireS
 
 func (o *owner) request(cal, id, role string) []byte {
 	c := o.cals[cal]
-	return mustJSON(o.t, shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: o.pins, Contacts: o.contacts, Target: id, Role: role})
+	return mustJSON(o.t, shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: o.pins, Contacts: o.contacts, Target: id, Role: role, Email: id + "@example.test"})
 }
 
 func (o *owner) unlocks() bool {
@@ -383,6 +384,8 @@ func TestSharingCapacity(t *testing.T) {
 		t.Fatalf("mixed snapshot: want the pin then the wrap, got %v", s)
 	}
 	o.pins = stale
+	// The server refuses that stale pin append; after a refresh the retry below sends only the
+	// wrap.
 	// Finishing calendar A's share still works at the cap, even with no budget left: the input
 	// fits, but anything that grows the account would be refused.
 	accountInput = len(o.request("personal-alice", "first", "editor")) + 4096

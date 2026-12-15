@@ -13,8 +13,8 @@ export interface CalendarObjectScope {
 }
 
 export interface ShareStep { path: string; body: string; proof: string }
-type NoSteps = { blocked?: true; full?: true; downgrade?: true; safetyNumber: string; steps?: undefined };
-export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; safetyNumber: string; steps: ShareStep[] };
+type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; steps?: undefined };
+export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; mismatch?: undefined; safetyNumber: string; steps: ShareStep[] };
 
 interface Exports {
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;

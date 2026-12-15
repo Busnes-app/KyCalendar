@@ -246,9 +246,10 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
   const result = await session.shareRequest({
     // Grants and contacts travel once, outside the calendar snapshot: the Wasm input is capped.
     Calendar: { ...calendar.snapshot, Chain: chain, Grants: [], Contacts: {} },
-    Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role,
+    Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role, Email: email.trim(),
   });
-  if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber };
+  if (result.mismatch) throw new Error('That address does not match this member\'s encryption identity yet. Nothing was shared.');
+  if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber ?? '' };
   if (result.downgrade) throw new Error('This member can already edit. Lowering access isn\'t available yet. Nothing was changed.');
   if (result.full || !result.steps) throw new Error('You can share with up to 50 people from this browser. Nothing was shared.');
   for (const step of result.steps) {

@@ -28,6 +28,9 @@ type shareRequest struct {
 	Pins         []pinSnapshot
 	Contacts     map[string]contactChains
 	Target, Role string
+	// Email is the address the owner typed. The lookup only names an account; the share goes
+	// ahead only if that account's verified bundle signs the same address.
+	Email string
 }
 
 // bundleChains is the reader's verified store of contact bundle records for pin proofs.
@@ -202,6 +205,9 @@ func shareCalendar(in [][]byte) (any, error) {
 		return nil, errInput
 	}
 	head, _ := target.Bundles.Head()
+	if email := strings.TrimSpace(req.Email); email == "" || !strings.EqualFold(string(head.Field("email")), email) {
+		return map[string]any{"mismatch": true}, nil
+	}
 	number, err := contentkey.IdentitySafetyNumber(a.org, req.Target, head.FieldInt("identity key version"), head.Field("identity public key"))
 	if err != nil {
 		return nil, err

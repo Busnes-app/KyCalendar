@@ -34,7 +34,7 @@ it('sends each signed step in order with its own proof, then shows the safety nu
   const s = session({ steps, safetyNumber: '1 2 3 4 5 6' });
   await expect(shareCalendar(s, calendar, ' bob@example.test ', 'editor')).resolves.toEqual({ shared: true, safetyNumber: '1 2 3 4 5 6' });
   expect(posts).toEqual(steps.map(step => step.path + ' ' + step.proof));
-  expect(vi.mocked(s.shareRequest).mock.calls[0][0]).toMatchObject({ Target: 'usr_bob', Role: 'editor' });
+  expect(vi.mocked(s.shareRequest).mock.calls[0][0]).toMatchObject({ Target: 'usr_bob', Role: 'editor', Email: 'bob@example.test' });
   expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path) === '/api/e2ee/v1/accounts/usr_bob/chains/bundle?limit=64&after=0')).toBe(true);
 });
 
@@ -102,5 +102,11 @@ it('writes nothing when the browser cannot verify another member', async () => {
 it('refuses to lower access without writing', async () => {
   const posts = server();
   await expect(shareCalendar(session({ downgrade: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Lowering access/);
+  expect(posts).toHaveLength(0);
+});
+
+it("writes nothing when the address does not match the member's signed identity", async () => {
+  const posts = server();
+  await expect(shareCalendar(session({ mismatch: true }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/does not match/);
   expect(posts).toHaveLength(0);
 });
