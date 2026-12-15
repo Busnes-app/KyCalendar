@@ -367,9 +367,26 @@ func TestSharingCapacity(t *testing.T) {
 			t.Fatalf("share %d refused as full", i)
 		}
 	}
+	if n := len(o.request("tasks-alice", "over", "reader")); n <= 1<<20 {
+		t.Fatalf("at the cap the share request is only %d bytes; it must exercise inputs past 1 MiB", n)
+	}
 	if out, s := o.share("tasks-alice", "over", "reader", -1); out["full"] != true || len(s) != 0 {
 		t.Fatalf("contact %d: full=%v, %d steps", maxContacts+1, out["full"], len(s))
 	}
+	// Another tab committed the pin and grant, but this tab read the pins before it did: the
+	// grant must not be planned again.
+	stale := o.pins
+	o.pins = o.pins[:1]
+	if out := invokeAccount(t, shareCalendar, o.request("personal-alice", "first", "reader")); out["error"] != nil {
+		t.Fatalf("mixed snapshot: %v", out["error"])
+	} else {
+		for _, st := range steps(t, out) {
+			if strings.HasSuffix(st.Path, "/grant") {
+				t.Fatal("planned a grant the member already holds")
+			}
+		}
+	}
+	o.pins = stale
 	// Finishing calendar A's share still works at the cap, even with no budget left: the input
 	// fits, but anything that grows the account would be refused.
 	accountInput = len(o.request("personal-alice", "first", "editor")) + 4096

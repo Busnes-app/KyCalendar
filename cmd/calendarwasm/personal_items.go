@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"strings"
 	"time"
@@ -31,8 +32,20 @@ func personalInputs(in [][]byte) (*contentkey.CalendarKey, personalItem, error) 
 		(item.Component != ical.CompEvent && item.Component != ical.CompToDo) {
 		return nil, item, errInput
 	}
+	a := &activeAccount
+	h := sha256.Sum256(in[0])
+	if key := a.collectionKeys[h]; key != nil && a.account != "" {
+		return key, item, nil
+	}
 	key, err := snapshot.key()
-	return key, item, err
+	if err != nil {
+		return nil, item, err
+	}
+	if a.collectionKeys == nil || len(a.collectionKeys) >= 32 {
+		a.collectionKeys = map[[32]byte]*contentkey.CalendarKey{}
+	}
+	a.collectionKeys[h] = key
+	return key, item, nil
 }
 
 func master(raw []byte, item personalItem) (*ical.Component, error) {

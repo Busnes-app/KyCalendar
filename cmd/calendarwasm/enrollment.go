@@ -133,6 +133,9 @@ type unlockedAccount struct {
 	accountVersion                      uint64
 	org, account                        string
 	accountSeed, inboxSeed, signerSeeds []byte
+	// collectionKeys caches a verified collection key by the hash of the exact snapshot it was
+	// verified from, so a page of items checks the sharing chains once. Unlock and wipe reset it.
+	collectionKeys map[[32]byte]*contentkey.CalendarKey
 }
 
 var activeAccount unlockedAccount

@@ -262,7 +262,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	// Finishing a share whose pin and grant are already saved is always allowed: only new
 	// pins and grants count against the budget.
 	completing := pinned == nil && held == req.Role
-	if !completing {
+	if held != req.Role {
 		g, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: dev, CalendarID: id, Owner: a.account, Grants: grants, Pins: state,
 			TargetKind: "account", TargetID: req.Target, Role: req.Role})
 		if err != nil {
