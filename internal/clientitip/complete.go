@@ -5,14 +5,15 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 var (
 	// ErrNeedsApproval is a pending skeleton-only message this device may not complete: another
-	// device or a web session sent it, or the copy's content, skeleton or pair moved since. It
-	// goes as a new message only after the user approves the copy's current content and skeleton
-	// in a verified client (EE8, EE23).
+	// device or a web session sent it, this is the shared web-keyring signer, or the copy's
+	// content, skeleton or pair moved since. It goes as a new message only after the user
+	// approves the copy's current content and skeleton (EE8, EE23, Q9).
 	ErrNeedsApproval = errors.New("clientitip: needs the user's approval of the copy's current content")
 	// ErrNotSetUp is a recipient who still has no pinned inbox key.
 	ErrNotSetUp = errors.New("clientitip: the recipient hasn't set up encryption")
@@ -30,7 +31,7 @@ func (e *Env) Complete(p Pending, object []byte, state skeleton.State) (*Message
 	if e.Device == nil {
 		return nil, ErrUnverified
 	}
-	if p.DeviceID != e.Device.DeviceID || !bytes.Equal(object, p.Object) {
+	if !e.completes() || p.DeviceID != e.Device.DeviceID || !bytes.Equal(object, p.Object) {
 		return nil, ErrNeedsApproval
 	}
 	st := state.Clone()
@@ -51,6 +52,12 @@ func (e *Env) Complete(p Pending, object []byte, state skeleton.State) (*Message
 		return nil, ErrNeedsApproval
 	}
 	return e.envelope(r, p.Method, p.UID, p.RecurrenceID, p.Pair, p.Skeleton, p.Content, p.MessageID)
+}
+
+// completes reports whether this client may complete its own skeleton-only messages. Every
+// browser holds the same web-keyring signer, so none of them can be the sending device (Q9).
+func (e *Env) completes() bool {
+	return e.Device != nil && e.Device.ClientKind != contentkey.ClientWebKeyring
 }
 
 // Approval is the user's explicit approval, in a verified client, of the copy's current merged
