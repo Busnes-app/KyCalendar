@@ -180,7 +180,11 @@ describe('BookingPublic', () => {
     fireEvent.click(await screen.findByRole('button', { name: new Date(slot.start).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) }));
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel booking' }));
     expect((await screen.findByRole('status')).textContent).toMatch(/cancelled/);
-    expect(vi.mocked(bookingCrypto.remail).mock.calls.map((c) => (c[0] as { copy: string }).copy)).toEqual(['Q09QWQ==', 'Q09QWQ==']);
+    const sealedFor = { org: 'org-a', cell: 'c1', copy: 'Q09QWQ==' };
+    expect(vi.mocked(bookingCrypto.remail).mock.calls.map(([r]) => {
+      const { org, cell, copy } = r as typeof sealedFor;
+      return { org, cell, copy };
+    })).toEqual([sealedFor, sealedFor]);
     noSecrets(calls);
   });
 });

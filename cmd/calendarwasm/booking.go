@@ -21,7 +21,8 @@ var sendingKeys = func(cell string, now time.Time) []contentkey.KyPostKey {
 var unavailable = map[string]any{"unavailable": true}
 
 // bookingPrepare seals the visitor's name and note in the browser (EE14). It returns the hold
-// body for the server and the manage link, which only the visitor and KyPost's sealed mail see.
+// body for the server and the manage link, which the visitor sees and which travels only inside
+// sealed payloads: KyPost's mail and the host's event.
 func bookingPrepare(in [][]byte) (any, error) {
 	var req struct {
 		Seal              booking.Seal
