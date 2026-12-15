@@ -262,11 +262,15 @@ func TestE2EEP6BookingSealedInBrowser(t *testing.T) {
 		t.Fatalf("manage: %d %s", rec.Code, rec.Body.String())
 	}
 	var mv struct {
+		Cell  string `json:"cell"`
 		OrgID string `json:"org_id"`
 		Copy  []byte `json:"copy"`
 		Slots []struct{ Start string }
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &mv)
+	if mv.Cell == "" || mv.Cell != p.Seal.Cell {
+		t.Fatalf("manage names cell %q, the page sealed for %q", mv.Cell, p.Seal.Cell)
+	}
 	if name, note, err := contentkey.OpenBookingCopy(mv.OrgID, sec.UID, sec.CopyKey, mv.Copy); err != nil || name != p6Name || note != p6Note {
 		t.Fatalf("booker copy: %q %q %v", name, note, err)
 	}

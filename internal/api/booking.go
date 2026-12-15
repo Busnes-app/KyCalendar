@@ -886,6 +886,13 @@ func (s *Server) handleBookingManage(w http.ResponseWriter, r *http.Request) {
 	if s.hosted() {
 		// The booker copy, which only the copy key in the link's fragment opens (EE14).
 		v["org_id"], v["uid"], v["copy"] = h.owner.OrgID, b.UID, b.SealedCopy
+		// The cell picks KyPost's pinned sending key for the re-sealed mail.
+		cell, err := s.store.OrgCell(r.Context(), store.OrgOf(h.owner))
+		if err != nil || cell == "" {
+			s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "This booking can't be changed right now", "code": "unavailable"})
+			return
+		}
+		v["cell"] = cell
 	}
 	slots, err := s.slots(r.Context(), h, time.Now(), b)
 	if err != nil {
