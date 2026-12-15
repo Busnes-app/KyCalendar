@@ -95,6 +95,12 @@ it.each([
 
 it('writes nothing when the browser cannot verify another member', async () => {
   const posts = server();
-  await expect(shareCalendar(session({ full: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Nothing was shared/);
+  await expect(shareCalendar(session({ full: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/up to 50 people/);
+  expect(posts).toHaveLength(0);
+});
+
+it('refuses to lower access without writing', async () => {
+  const posts = server();
+  await expect(shareCalendar(session({ downgrade: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Lowering access/);
   expect(posts).toHaveLength(0);
 });

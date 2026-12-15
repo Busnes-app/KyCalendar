@@ -278,68 +278,118 @@ func invokeAccount(t *testing.T, fn func([][]byte) (any, error), args ...[]byte)
 	return out
 }
 
-// Sharing past the old 1 MiB bridge input keeps working and the owner still unlocks with the
-// pin history it built; a share that would push the next unlock past the input bound is
-// refused before any write, and the committed history still unlocks under that bound.
-func TestSharingStaysUnlockable(t *testing.T) {
+// owner drives one account's shares through the exported binding and keeps what the server
+// would have committed: the account-wide pin history and each calendar's grants and chain.
+type owner struct {
+	t        *testing.T
+	m        *member
+	pins     []pinSnapshot
+	cals     map[string]*sharedCal
+	contacts map[string]contactChains
+}
+
+type sharedCal struct {
+	snap   personalSnapshot
+	grants [][]byte
+}
+
+func newOwner(t *testing.T) *owner {
+	m := enrollMember(t, "alice")
+	m.unlock(t)
+	o := &owner{t: t, m: m, pins: []pinSnapshot{{Record: m.batch.Pins, Sealed: m.batch.PinsSealed, AccountKeyVersion: 1}},
+		cals: map[string]*sharedCal{}, contacts: map[string]contactChains{}}
+	for id, c := range map[string]*contentkey.WebEnrollmentCalendar{"personal-alice": m.batch.Calendar, "tasks-alice": m.batch.Tasks} {
+		o.cals[id] = &sharedCal{snap: personalSnapshot{ID: id, Chain: [][]byte{c.Create}, WrapRecord: c.WrapRecord, WrappedSeed: c.WrappedSeed}}
+	}
+	return o
+}
+
+// share signs a share and commits its first `commit` writes (-1: all).
+func (o *owner) share(cal, id, role string, commit int) (map[string]any, []wireStep) {
+	t := o.t
+	t.Helper()
+	if _, ok := o.contacts[id]; !ok {
+		o.contacts[id] = enrollMember(t, id).chains()
+	}
+	out := invokeAccount(t, shareCalendar, o.request(cal, id, role))
+	if out["error"] != nil {
+		t.Fatalf("share %s to %s: %v", cal, id, out["error"])
+	}
+	c := o.cals[cal]
+	all := steps(t, out)
+	for i, st := range all {
+		if commit >= 0 && i >= commit {
+			break
+		}
+		var body struct{ Record, Sealed []byte }
+		json.Unmarshal([]byte(st.Body), &body)
+		switch {
+		case strings.HasSuffix(st.Path, "/pins"):
+			o.pins = append(o.pins, pinSnapshot{Record: body.Record, Sealed: body.Sealed, AccountKeyVersion: 1})
+		case strings.HasSuffix(st.Path, "/grant"):
+			c.grants = append(c.grants, body.Record)
+		default:
+			c.snap.Chain = append(c.snap.Chain, body.Record)
+		}
+	}
+	return out, all
+}
+
+func (o *owner) request(cal, id, role string) []byte {
+	c := o.cals[cal]
+	return mustJSON(o.t, shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: o.pins, Contacts: o.contacts, Target: id, Role: role})
+}
+
+func (o *owner) unlocks() bool {
+	wipeAccount()
+	body := mustJSON(o.t, accountSnapshot{Org: "org-a", Account: "alice", Bundles: [][]byte{o.m.batch.Bundle}, Devices: [][]byte{o.m.batch.Device},
+		Slots: [][]byte{o.m.batch.Descriptor}, Pins: o.pins, AccountWrap: o.m.batch.AccountWrap,
+		AccountWrapRecord: o.m.batch.AccountWrapRecord, InboxWrap: o.m.batch.InboxWrap})
+	return invokeAccount(o.t, unlockAccount, body, o.m.payload)["error"] == nil
+}
+
+// Option A capacity rules (owner, 15 Dec): at most maxContacts pinned members per account,
+// shown to the user as full; a share whose pin and grant are saved can always be finished,
+// however the account grew since; a promotion counts against the budget; a downgrade is
+// refused. The account still unlocks at the cap, past the old 1 MiB bridge input.
+func TestSharingCapacity(t *testing.T) {
 	defer func(n int) { accountInput = n }(accountInput)
 	defer wipeAccount()
-	alice := enrollMember(t, "alice")
-	alice.unlock(t)
-	binding := strings.Repeat("d", 64)
-	pins := []pinSnapshot{{Record: alice.batch.Pins, Sealed: alice.batch.PinsSealed, AccountKeyVersion: 1}}
-	chain := [][]byte{alice.batch.Calendar.Create}
-	var grants [][]byte
-	contacts := map[string]contactChains{}
-	snapshot := func() []byte {
-		return mustJSON(t, accountSnapshot{Org: "org-a", Account: "alice", Bundles: [][]byte{alice.batch.Bundle}, Devices: [][]byte{alice.batch.Device},
-			Slots: [][]byte{alice.batch.Descriptor}, Pins: pins, AccountWrap: alice.batch.AccountWrap,
-			AccountWrapRecord: alice.batch.AccountWrapRecord, InboxWrap: alice.batch.InboxWrap})
+	o := newOwner(t)
+
+	// Calendar A: the pin and grant to "first" commit, the wrap response is lost.
+	if _, s := o.share("personal-alice", "first", "reader", 2); len(s) != 3 {
+		t.Fatalf("first share: %d steps", len(s))
 	}
-	shareTo := func(id string) map[string]any {
-		contacts[id] = enrollMember(t, id).chains()
-		req := shareRequest{Binding: binding, Calendar: personalSnapshot{ID: "personal-alice", Chain: chain,
-			WrapRecord: alice.batch.Calendar.WrapRecord, WrappedSeed: alice.batch.Calendar.WrappedSeed},
-			Grants: grants, Pins: pins, Contacts: contacts, Target: id, Role: "reader"}
-		out := invokeAccount(t, shareCalendar, mustJSON(t, req))
-		if out["error"] != nil {
-			t.Fatalf("share %s: %v", id, out["error"])
-		}
-		for _, s := range steps(t, out) {
-			var body struct {
-				Record, Sealed []byte
-			}
-			json.Unmarshal([]byte(s.Body), &body)
-			switch {
-			case strings.HasSuffix(s.Path, "/pins"):
-				pins = append(pins, pinSnapshot{Record: body.Record, Sealed: body.Sealed, AccountKeyVersion: 1})
-			case strings.HasSuffix(s.Path, "/grant"):
-				grants = append(grants, body.Record)
-			default:
-				chain = append(chain, body.Record)
-			}
-		}
-		return out
-	}
-	unlocks := func() bool {
-		wipeAccount()
-		return invokeAccount(t, unlockAccount, snapshot(), alice.payload)["error"] == nil
-	}
-	for i := range 60 {
-		if out := shareTo(fmt.Sprintf("m%02d", i)); out["full"] != nil {
+	// Calendar B grows the account to the cap.
+	for i := range maxContacts - 1 {
+		if out, _ := o.share("tasks-alice", fmt.Sprintf("m%02d", i), "reader", -1); out["full"] != nil {
 			t.Fatalf("share %d refused as full", i)
 		}
 	}
-	if n := len(snapshot()); n <= 1<<20 || !unlocks() {
-		t.Fatalf("unlock after 60 shares (%d bytes) failed", n)
+	if out, s := o.share("tasks-alice", "over", "reader", -1); out["full"] != true || len(s) != 0 {
+		t.Fatalf("contact %d: full=%v, %d steps", maxContacts+1, out["full"], len(s))
 	}
-
-	// Lower the bound to just above the current history: the next share must be refused.
-	accountInput = 2 * (len(mustJSON(t, contacts)) + len(snapshot()))
-	if out := shareTo("last"); out["full"] != true || out["steps"] != nil {
-		t.Fatalf("share past the budget: %v", out["full"])
+	// Finishing calendar A's share still works at the cap, even with no budget left: the input
+	// fits, but anything that grows the account would be refused.
+	accountInput = len(o.request("personal-alice", "first", "editor")) + 4096
+	if out, s := o.share("personal-alice", "first", "reader", -1); out["full"] != nil || len(s) != 1 || !strings.HasSuffix(s[0].Path, "/chains/calendar") {
+		t.Fatalf("completing a saved share: full=%v steps=%v", out["full"], s)
 	}
-	if !unlocks() {
-		t.Fatal("history no longer unlocks under the bound")
+	// A promotion is a new grant: it counts against the budget.
+	accountInput = len(o.request("personal-alice", "first", "editor")) + 4096
+	if out, s := o.share("personal-alice", "first", "editor", 0); out["full"] != true || len(s) != 0 {
+		t.Fatalf("promotion past the budget: full=%v, %d steps", out["full"], len(s))
+	}
+	accountInput = 32 << 20
+	if out, s := o.share("personal-alice", "first", "editor", -1); out["full"] != nil || len(s) != 1 || !strings.HasSuffix(s[0].Path, "/chains/grant") {
+		t.Fatalf("promotion: %v", s)
+	}
+	// Lowering access is refused rather than failing.
+	if out, s := o.share("personal-alice", "first", "reader", 0); out["downgrade"] != true || len(s) != 0 {
+		t.Fatalf("downgrade: %v", out)
+	}
+	if !o.unlocks() {
+		t.Fatal("the account no longer unlocks at the contact cap")
 	}
 }

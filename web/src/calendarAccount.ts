@@ -249,7 +249,8 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
     Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role,
   });
   if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber };
-  if (result.full) throw new Error('This account has shared with as many members as the browser can verify. Nothing was shared.');
+  if (result.downgrade) throw new Error('This member can already edit. Lowering access isn\'t available yet. Nothing was changed.');
+  if (result.full || !result.steps) throw new Error('You can share with up to 50 people from this browser. Nothing was shared.');
   for (const step of result.steps) {
     await session.guard();
     const response = await secureFetch(step.path, {

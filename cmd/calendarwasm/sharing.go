@@ -241,6 +241,9 @@ func shareCalendar(in [][]byte) (any, error) {
 	if _, ok := state.Contact(req.Target).SealTo(); !ok {
 		return map[string]any{"blocked": true, "safetyNumber": safety}, nil
 	}
+	if pinned != nil && len(state.ContactBundles()) > maxContacts {
+		return map[string]any{"full": true, "safetyNumber": safety}, nil
+	}
 
 	id := req.Calendar.ID
 	base := "/api/e2ee/v1/calendars/" + url.PathEscape(id) + "/chains/"
@@ -252,7 +255,14 @@ func shareCalendar(in [][]byte) (any, error) {
 	if len(grants.Refused) != 0 {
 		return nil, errInput
 	}
-	if grants.GrantRole("account", req.Target) != req.Role {
+	held := grants.GrantRole("account", req.Target)
+	if held == "editor" && req.Role == "reader" {
+		return map[string]any{"downgrade": true, "safetyNumber": safety}, nil
+	}
+	// Finishing a share whose pin and grant are already saved is always allowed: only new
+	// pins and grants count against the budget.
+	completing := pinned == nil && held == req.Role
+	if !completing {
 		g, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: dev, CalendarID: id, Owner: a.account, Grants: grants, Pins: state,
 			TargetKind: "account", TargetID: req.Target, Role: req.Role})
 		if err != nil {
@@ -276,10 +286,17 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every result that carries writes passes the same budget.
+	done := func() (any, error) {
+		if !completing && !withinBudget(len(in[0]), steps) {
+			return map[string]any{"full": true, "safetyNumber": safety}, nil
+		}
+		return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+	}
 	if slices.ContainsFunc(shared, func(e contentkey.SharedWithEntry) bool {
 		return e.Kind == "account" && e.ID == req.Target && !e.Pending
 	}) {
-		return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+		return done()
 	}
 	version := uint64(key.Version())
 	plan, err := contentkey.PlanCalendarShare(contentkey.CalendarShareIn{Dev: dev, CalendarID: id, Owner: a.account, Chain: chain, Grants: grants,
@@ -302,16 +319,20 @@ func shareCalendar(in [][]byte) (any, error) {
 		}
 		steps = append(steps, s)
 	}
-	if !withinBudget(len(in[0]), steps) {
-		return map[string]any{"full": true, "safetyNumber": safety}, nil
-	}
-	return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+	return done()
 }
+
+// maxContacts bounds the members one account pins. Every operation folds the whole pin
+// history in the browser, so its cost grows with each contact (checkpoints lift this later).
+const maxContacts = 50
 
 // withinBudget keeps a share from growing the next unlock or share past accountInput: the
 // committed writes join the pin history and grant chain the browser sends back. Half the
 // input is left for the calendars' own chains.
 func withinBudget(request int, steps []any) bool {
+	if len(steps) == 0 {
+		return true // a repeat writes nothing
+	}
 	grow := 0
 	for _, s := range steps {
 		grow += len(s.(map[string]any)["body"].(string))

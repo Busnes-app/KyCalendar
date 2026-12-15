@@ -29,6 +29,7 @@ export function ShareCalendar({ calendar, session }: { calendar: PersonalCalenda
       <label className="field">Access<select value={role} onChange={e => setRole(e.target.value === 'editor' ? 'editor' : 'reader')}>
         <option value="reader">Can view</option><option value="editor">Can edit</option>
       </select></label>
+      <p className="field-hint">You can share with up to 50 people across your calendars.</p>
       <button type="submit">Share</button>
       {outcome?.shared && <div role="status"><p>Shared. To check you shared with the right person, compare this safety number with theirs:</p><p className="safety-number">{outcome.safetyNumber}</p></div>}
       {outcome && !outcome.shared && <div role="alert"><p>This member's encryption key changed since you last shared with them, so nothing was shared. Their new safety number:</p><p className="safety-number">{outcome.safetyNumber}</p><p>Ask them in person or by phone whether they reset their account before you trust it.</p></div>}
