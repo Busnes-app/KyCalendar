@@ -4,9 +4,11 @@
 package main
 
 import (
+	// Booking pages turn named zones into times in the browser, which has no zoneinfo files.
 	"encoding/binary"
 	"errors"
 	"syscall/js"
+	_ "time/tzdata"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
@@ -99,8 +101,9 @@ func safetyNumber(in [][]byte) (any, error) {
 	return copyOut(number[:]), nil
 }
 
-func main() {
-	js.Global().Set("calendarWasm", map[string]any{
+// exports is what the page sees as calendarWasm.
+func exports() map[string]any {
+	return map[string]any{
 		"enrollmentIdentity":     operation(1, enrollmentIdentity),
 		"enrollmentRequest":      operation(5, enrollmentRequest),
 		"createPersonalCalendar": operation(1, createPersonalCalendar),
@@ -116,7 +119,13 @@ func main() {
 		"identitySafetyNumber":   operation(4, safetyNumber),
 		"splitObject":            operation(1, splitObject),
 		"newMessageID":           operation(0, func(_ [][]byte) (any, error) { return clientitip.NewMessageID() }),
+		"bookingPrepare":         operation(1, bookingPrepare),
+		"bookingRemail":          operation(1, bookingRemail),
 		"bookingAccessHash":      operation(1, func(in [][]byte) (any, error) { return clientbooking.AccessHash(string(in[0])), nil }),
-	})
+	}
+}
+
+func main() {
+	js.Global().Set("calendarWasm", exports())
 	select {}
 }
