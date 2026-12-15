@@ -1,0 +1,168 @@
+import { liveCalendarSession } from './calendarHandoff';
+import { calendarCrypto, wipeCalendarAccount } from './calendarWasm';
+import { openKeyringStore, KeyringError, loadCachedKek, type CachedKek } from './ky-ui/keyring';
+
+const epochKey = 'ky-calendar-revocation-epoch';
+const channelName = 'ky-calendar-session';
+const maxAge = 60_000;
+type Session = Awaited<ReturnType<typeof liveCalendarSession>>;
+
+function epoch() {
+  const value = localStorage.getItem(epochKey);
+  if (value === null) return null;
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error('Calendar storage unavailable.');
+  return Number(value);
+}
+
+// A single document owns the Wasm instance. Aborting its lifetime also fences
+// pending fetches and late crypto results before another account can use them.
+export class CalendarSession {
+  identity?: { safetyNumber: string; defaultCalendarID: string };
+  readonly store = openKeyringStore('calendar');
+  readonly lifetime = new AbortController();
+  private readonly channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
+  private readonly initialEpoch: number;
+  private checkedAt = 0;
+  private session?: Session;
+  private cached?: CachedKek;
+  private pending?: Promise<void>;
+  private readonly timer: ReturnType<typeof setInterval>;
+
+  constructor(private readonly locked: () => void) {
+    const current = epoch();
+    this.initialEpoch = current ?? 0;
+    if (current === null) localStorage.setItem(epochKey, '0');
+    const options = { signal: this.lifetime.signal };
+    this.channel?.addEventListener('message', e => {
+      if (e.data?.type === 'wipe') this.lock();
+    }, options);
+    window.addEventListener('storage', e => {
+      if (e.storageArea === localStorage && (e.key === null || e.key === epochKey)) this.lock();
+    }, options);
+    window.addEventListener('focus', this.wake, options);
+    document.addEventListener('visibilitychange', this.wake, options);
+    window.addEventListener('pagehide', () => this.lock(), options);
+    window.addEventListener('ky-calendar-session-revoked', () => { void this.revoke(); }, options);
+    this.timer = setInterval(this.wake, maxAge);
+  }
+
+  private wake = () => {
+    if (!document.hidden && this.session) void this.guard(true).catch(() => {});
+  };
+
+  close() {
+    if (this.lifetime.signal.aborted) return;
+    this.lifetime.abort();
+    clearInterval(this.timer);
+    this.channel?.close();
+    this.cached = undefined;
+    this.identity = undefined;
+    this.session = undefined;
+    wipeCalendarAccount();
+  }
+
+  private lock() {
+    if (this.lifetime.signal.aborted) return;
+    this.close();
+    this.locked();
+  }
+
+  // Sign-out must clear the shared key even from a tab that already locked itself.
+  async revoke() {
+    let next = this.initialEpoch + 1;
+    try {
+      next = Math.max(next, (epoch() ?? 0) + 1);
+      localStorage.setItem(epochKey, String(next));
+    } catch { /* The broadcast and local wipe still run if storage is unavailable. */ }
+    try { this.channel?.postMessage({ type: 'wipe', epoch: next }); } catch { /* Storage events also deliver the epoch. */ }
+    this.lock();
+    await Promise.allSettled([this.store.deleteKek(), this.store.purgeSeeds(Number.MAX_SAFE_INTEGER)]);
+  }
+
+  // Recheck on both sides of the IndexedDB transaction: a concurrent sign-out
+  // can overtake a handoff while WebCrypto is importing its KEK.
+  handoffStore() {
+    return { ...this.store, putKek: async (key: CachedKek) => {
+      this.checkEpoch();
+      await this.store.putKek(key);
+      try { this.checkEpoch(); } catch (error) {
+        await this.store.deleteKek();
+        throw error;
+      }
+    } };
+  }
+
+  private checkEpoch() {
+    this.lifetime.signal.throwIfAborted();
+    try {
+      if (epoch() === this.initialEpoch) return;
+    } catch { /* An unreadable epoch cannot authorize a key operation. */ }
+    this.lock();
+    throw new Error('Calendar locked.');
+  }
+
+  async start(accountID: string) {
+    this.checkEpoch();
+    const session = await liveCalendarSession().catch(async error => {
+      if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
+      throw error;
+    });
+    this.checkEpoch();
+    if (session.accountID !== accountID) {
+      await this.revoke();
+      throw new Error('Calendar account changed.');
+    }
+    this.session = session;
+    this.checkedAt = Date.now();
+    return session;
+  }
+
+  use(kek: CachedKek) { this.checkEpoch(); this.cached = kek; }
+
+  private async refresh() {
+    this.checkedAt = 0;
+    try {
+      const now = await liveCalendarSession();
+      this.checkEpoch();
+      if (now.accountID !== this.session?.accountID || now.orgID !== this.session.orgID || now.subject !== this.session.subject) {
+        await this.revoke();
+        throw new Error('Calendar session changed.');
+      }
+      // The same person signed in again, maybe in another tab: lock only this stale tab.
+      // A global revoke here would wipe the key that fresh tab just stored.
+      if (now.proofBinding !== this.session.proofBinding) {
+        this.lock();
+        throw new Error('Calendar session changed.');
+      }
+      this.checkedAt = Date.now();
+    } catch (error) {
+      if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
+      throw error;
+    }
+  }
+
+  async personalCollectionRequest(id: string, name: string, component: string) {
+    await this.guard(true);
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.createPersonalCalendar({ id, name, component, binding: this.session.proofBinding });
+  }
+
+  async guard(force = false) {
+    this.checkEpoch();
+    if (!this.session || !this.cached) throw new Error('Calendar locked.');
+    let stored;
+    try { stored = await loadCachedKek(this.store, this.cached.scope); }
+    catch { await this.revoke(); throw new Error('Calendar storage unavailable.'); }
+    this.checkEpoch();
+    if (!stored || stored.keyring_version !== this.cached.keyring_version || stored.key_version !== this.cached.key_version) {
+      await this.revoke();
+      throw new Error('Calendar key changed.');
+    }
+    const age = Date.now() - this.checkedAt;
+    if (this.pending || force || age < 0 || age >= maxAge) {
+      this.pending ??= this.refresh().finally(() => { this.pending = undefined; });
+      await this.pending;
+    }
+    this.checkEpoch();
+  }
+}

@@ -720,6 +720,20 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 	if err != nil || len(page2) != 1 || hasMore2 {
 		t.Fatalf("page2: len=%d hasMore=%v err=%v", len(page2), hasMore2, err)
 	}
+	if err := st.Calendars().PruneChanges(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	first, more, err := st.E2EE().ListSealedObjectNames(ctx, store.DefaultOrg, cal.ID, "", 2)
+	if err != nil || !more || len(first) != 2 || first[0] != "o1.ics" || first[1] != "o2.ics" {
+		t.Fatalf("first current object page: %v %v %v", first, more, err)
+	}
+	last, more, err := st.E2EE().ListSealedObjectNames(ctx, store.DefaultOrg, cal.ID, first[1], 2)
+	if err != nil || more || len(last) != 1 || last[0] != "o3.ics" {
+		t.Fatalf("last current object page: %v %v %v", last, more, err)
+	}
+	if names, _, err := st.E2EE().ListSealedObjectNames(ctx, "org-other", cal.ID, "", 2); !errors.Is(err, store.ErrNotFound) || len(names) != 0 {
+		t.Fatalf("cross-org listing: %v %v", names, err)
+	}
 	wrongPV := obj1.PartsVersion + 5
 	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &wrongPV); !errors.Is(err, store.ErrPreconditionFailed) {
 		t.Fatalf("delete wrong pv: got %v, want ErrPreconditionFailed", err)

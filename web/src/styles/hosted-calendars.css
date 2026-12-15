@@ -1,0 +1,16 @@
+.personal-calendars {
+  width: min(100% - 2rem, 56rem);
+  margin: var(--space-6) auto;
+}
+.personal-calendars > header, .personal-calendars nav ul, .personal-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.personal-calendars > header { justify-content: space-between; }
+.personal-calendars nav ul { list-style: none; padding: 0; }
+.personal-calendars nav button[aria-pressed="true"] { font-weight: 700; }
+.personal-calendars fieldset { min-width: 0; }
+.personal-calendars article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.personal-calendars details { margin-block: var(--space-5); }

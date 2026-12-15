@@ -13,6 +13,14 @@ export interface CalendarObjectScope {
 }
 
 interface Exports {
+  enrollmentIdentity(identity: Uint8Array): Result<Uint8Array>;
+  enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
+  createPersonalCalendar(input: Uint8Array): Result<{body: string; proof: string}>;
+  readPersonalItem(snapshot: Uint8Array, item: Uint8Array): Result<{title: string; notes: string; date: string}>;
+  writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
+  personalMetadata(snapshot: Uint8Array): Result<string>;
+  unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
+  wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
   open(seed: Uint8Array, info: Uint8Array, aad: Uint8Array, packet: Uint8Array): Result<Uint8Array>;
   splitObject(ical: Uint8Array): Result<{ skeleton: Uint8Array; base: Uint8Array }>;
@@ -44,10 +52,17 @@ async function start() {
   const bindings = runtime.calendarWasm;
   delete runtime.calendarWasm;
   if (!bindings) throw new Error('Calendar encryption did not start.');
+  started = bindings;
   return bindings;
 }
 
 let loading: Promise<Exports> | undefined;
+let started: Exports | undefined;
+
+// Sign-out calls this synchronously, even if storage or the network is unavailable.
+export function wipeCalendarAccount() {
+  started?.wipeAccount();
+}
 async function bindings() {
   await assertWorkerFree();
   loading ??= start().catch(error => { loading = undefined; throw error; });
@@ -73,6 +88,7 @@ function isFailure(value: unknown): value is Failure {
 }
 
 const utf8 = new TextEncoder();
+const json = (value: object) => utf8.encode(JSON.stringify(value));
 function scopeBytes(scope: CalendarObjectScope): Uint8Array {
   return utf8.encode(JSON.stringify({ ...scope, sequence: scope.sequence.toString() }));
 }
@@ -84,6 +100,16 @@ export const calendarXWing = {
 };
 
 export const calendarCrypto = {
+  createPersonalCalendar: (input: object) => invoke(wasm => wasm.createPersonalCalendar(json(input))),
+  readPersonalItem: (snapshot: object, item: object) => invoke(wasm => wasm.readPersonalItem(json(snapshot), json(item))),
+  writePersonalItem: (snapshot: object, item: object, draft: object) =>
+    invoke(wasm => wasm.writePersonalItem(json(snapshot), json(item), json(draft))),
+  personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
+  enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),
+  enrollmentRequest: (scope: object, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array) =>
+    invoke(wasm => wasm.enrollmentRequest(utf8.encode(JSON.stringify(scope)), payload, identity, wrapped, cap)),
+  unlockAccount: (snapshot: object, payload: Uint8Array) =>
+    invoke(wasm => wasm.unlockAccount(utf8.encode(JSON.stringify(snapshot)), payload)),
   splitObject: (ical: Uint8Array) => invoke(wasm => wasm.splitObject(ical)),
   sealBase: (seed: Uint8Array, scope: CalendarObjectScope, base: Uint8Array) =>
     invoke(wasm => wasm.sealBase(seed, scopeBytes(scope), base)),

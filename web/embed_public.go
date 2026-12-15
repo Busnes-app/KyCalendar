@@ -13,4 +13,4 @@ const distDir = "dist"
 
 const hostedAssets = false
 
-const scriptSources = "'self'"
+const scriptAndWorkerPolicy = "script-src 'self'"

@@ -4,10 +4,18 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
 	"syscall/js"
 	"testing"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/emersion/go-ical"
 )
 
 func wasmBytes(t *testing.T, value js.Value) []byte {
@@ -64,5 +72,173 @@ func TestPersonalBaseBridge(t *testing.T) {
 	}
 	if _, err := openBase([][]byte{seed, bytes.Replace(scope, []byte("object-1"), []byte("object-2"), 1), wire}); err == nil {
 		t.Fatal("opened base of another object")
+	}
+}
+
+func TestKeyringEnrollmentAndReload(t *testing.T) {
+	scope := []byte(`{"org":"org-a","account":"local-member","email":"member@example.test","subject":"member","code":"spent","pk":"recipient","calendarID":"personal","taskListID":"tasks"}`)
+	identity := make([]byte, 64)
+	rand.Read(identity)
+	payload := keyringPayload(t, identity)
+	capability := make([]byte, 32)
+	rand.Read(capability)
+	wrapped := append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{9}, 64)...)
+	result, err := enrollmentRequest([][]byte{scope, payload, identity, wrapped, capability})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Batch contentkey.WebEnrollment `json:"batch"`
+		contentkey.EnrollmentCommitment
+	}
+	if err := json.Unmarshal(wasmBytes(t, result.(js.Value)), &request); err != nil {
+		t.Fatal(err)
+	}
+	clear(identity)
+	batch := &request.Batch
+	if !batch.VerifyCommitment(request.EnrollmentCommitment, capability, "org-a", "member", "spent", "recipient") {
+		t.Fatal("server rejected browser commitment")
+	}
+	if _, err := batch.Verify("org-a", "local-member", "member@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := accountSnapshot{Org: "org-a", Account: "local-member", Bundles: [][]byte{batch.Bundle}, Devices: [][]byte{batch.Device}, Slots: [][]byte{batch.Descriptor}, Pins: []pinSnapshot{{Record: batch.Pins, Sealed: batch.PinsSealed, AccountKeyVersion: 1}}, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, InboxWrap: batch.InboxWrap}
+	open := func(p []byte) error {
+		body, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = unlockAccount([][]byte{body, p})
+		return err
+	}
+	if err := open(payload); err != nil {
+		t.Fatal(err)
+	}
+	metadata := func(id string, c *contentkey.WebEnrollmentCalendar) (any, error) {
+		t.Helper()
+		wire, err := json.Marshal(map[string]any{"id": id, "chain": [][]byte{c.Create}, "wrapRecord": c.WrapRecord, "wrappedSeed": c.WrappedSeed, "metadata": c.Metadata})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return personalMetadata([][]byte{wire})
+	}
+	for id, c := range map[string]*contentkey.WebEnrollmentCalendar{"personal": batch.Calendar, "tasks": batch.Tasks} {
+		name, err := metadata(id, c)
+		if err != nil || (name != "Calendar" && name != "Tasks") {
+			t.Fatalf("open collection %s: %v", id, err)
+		}
+	}
+	if _, err := metadata("tasks", batch.Calendar); err == nil {
+		t.Fatal("accepted another collection's metadata")
+	}
+	for id, c := range map[string]*contentkey.WebEnrollmentCalendar{"personal": batch.Calendar, "tasks": batch.Tasks} {
+		collection, _ := json.Marshal(personalSnapshot{ID: id, Chain: [][]byte{c.Create}, WrapRecord: c.WrapRecord, WrappedSeed: c.WrappedSeed})
+		kind, draft := ical.CompEvent, itemDraft{Title: "Private title", Notes: "Private note", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T12:45:00Z"}
+		if id == "tasks" {
+			kind, draft.Start = ical.CompToDo, "2026-12-20"
+		}
+		item := personalItem{UID: "item-1", Component: kind}
+		i, _ := json.Marshal(item)
+		d, _ := json.Marshal(draft)
+		body, err := writePersonalItem([][]byte{collection, i, d})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := body.(map[string]any)
+		item.Skeleton = wire["skeleton"].(string)
+		item.Sealed = wasmBytes(t, wire["sealed"].(js.Value))
+		raw := []byte(item.Skeleton)
+		cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		component, uid, err := calendar.ValidateObject(cal)
+		if err != nil || component != kind || uid != item.UID || skeleton.ValidateV2(raw) != nil || bytes.Contains(raw, []byte("Private")) || bytes.Contains(item.Sealed, []byte("Private")) {
+			t.Fatal("invalid personal item wire")
+		}
+		i, _ = json.Marshal(item)
+		v, err := readPersonalItem([][]byte{collection, i})
+		if err != nil || v.(map[string]any)["title"] != draft.Title {
+			t.Fatal("failed to open own item", err)
+		}
+		item.UID = "other-uid"
+		i, _ = json.Marshal(item)
+		if _, err := readPersonalItem([][]byte{collection, i}); err == nil {
+			t.Fatal("opened item under another UID")
+		}
+		item.UID = uid
+		item.Sealed[len(item.Sealed)-1] ^= 1
+		i, _ = json.Marshal(item)
+		if _, err := writePersonalItem([][]byte{collection, i, d}); err == nil {
+			t.Fatal("overwrote an unauthenticated item")
+		}
+	}
+	binding := strings.Repeat("a", 64)
+	createInput, _ := json.Marshal(map[string]string{"id": "additional", "name": "Private collection", "component": "VTODO", "binding": binding})
+	raw, err := createPersonalCalendar([][]byte{createInput})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestFields := raw.(map[string]any)
+	var collection struct {
+		Chain    []byte `json:"chain_record"`
+		Wrap     []byte `json:"wrap_record"`
+		Seed     []byte `json:"wrapped_seed"`
+		Metadata []byte `json:"sealed_metadata"`
+	}
+	body := requestFields["body"].(string)
+	if strings.Contains(body, "Private collection") || json.Unmarshal([]byte(body), &collection) != nil {
+		t.Fatal("invalid sealed collection")
+	}
+	name, err := metadata("additional", &contentkey.WebEnrollmentCalendar{Create: collection.Chain, WrapRecord: collection.Wrap, WrappedSeed: collection.Seed, Metadata: collection.Metadata})
+	if err != nil || name != "Private collection" {
+		t.Fatal("could not open created collection", err)
+	}
+	proofJSON, err := base64.RawURLEncoding.DecodeString(requestFields["proof"].(string))
+	var proof struct {
+		Device string `json:"device_id"`
+		TS     int64
+		Nonce  string
+		Sig    []byte
+	}
+	if err != nil || json.Unmarshal(proofJSON, &proof) != nil || proof.Device != webDeviceID {
+		t.Fatal("invalid create proof")
+	}
+	pub, ok := activeAccount.directory["local-member"].Devices.DeviceKey(proof.Device)
+	if !ok {
+		t.Fatal("no signer")
+	}
+	check := func(binding string) error {
+		msg := contentkey.DeviceProofMessage("org-a", "local-member", proof.Device, "POST", "/api/e2ee/v1/calendars", binding, proof.TS, proof.Nonce)
+		return pub.Verify(contentkey.DeviceProofLabel, msg, proof.Sig)
+	}
+	if check(binding) != nil || check(strings.Repeat("b", 64)) == nil {
+		t.Fatal("collection create proof did not bind its session")
+	}
+	accountSeed := activeAccount.accountSeed
+	if len(accountSeed) != 32 || bytes.Equal(accountSeed, payload[1:33]) {
+		t.Fatal("account and slot seeds must be independent")
+	}
+	wipeAccount()
+	if !bytes.Equal(accountSeed, make([]byte, 32)) || activeAccount.accountSeed != nil {
+		t.Fatal("account survived wipe")
+	}
+	// Neither a different device nor a substituted account wrap unlocks the snapshot.
+	wrong := bytes.Clone(payload)
+	wrong[65] ^= 1
+	if open(wrong) == nil {
+		t.Fatal("accepted different device signer")
+	}
+	snapshot.Pins[0].Sealed[0] ^= 1
+	if open(payload) == nil || activeAccount.account != "" {
+		t.Fatal("unlocked with damaged pin payload")
+	}
+	snapshot.Pins[0].Sealed[0] ^= 1
+	snapshot.AccountWrap[0] ^= 1
+	if open(payload) == nil {
+		t.Fatal("accepted changed account wrap")
+	}
+	if activeAccount.org != "" {
+		t.Fatal("failed unlock retained keys")
 	}
 }

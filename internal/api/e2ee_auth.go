@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,7 +32,7 @@ const (
 	// device's hybridsig key (EE13).
 	HeaderDeviceProof = "X-Ky-Device-Proof"
 
-	dpopLabel     = "kycalendar/e2ee/v2/dpop"
+	dpopLabel     = contentkey.DeviceProofLabel
 	dpopSkew      = 60 * time.Second
 	dpopMaxHeader = 16 << 10 // hybridsig ML-DSA-65 + Ed25519 signature is ~3.4 KiB raw, ~5 KiB base64
 	e2eeMaxBody   = 2 << 20  // 2 MiB JSON cap (1 MiB sealed object base64-encoded fits cleanly)
@@ -63,24 +62,10 @@ type DeviceProof struct {
 	Sig      []byte `json:"sig"`
 }
 
-func bindProofFields(fs ...[]byte) []byte {
-	var out []byte
-	for _, f := range fs {
-		n := uint32(len(f))
-		out = binary.BigEndian.AppendUint32(out, n)
-		out = append(out, f...)
-	}
-	return out
-}
-
 // DeviceProofMessage is the canonical bytes signed by a verified device's hybridsig key under
 // label "kycalendar/e2ee/v2/dpop" for X-Ky-Device-Proof (EE13).
 func DeviceProofMessage(orgID, userID, deviceID, method, path, sessionBinding string, ts int64, nonce string) []byte {
-	return bindProofFields(
-		[]byte(orgID), []byte(userID), []byte(deviceID),
-		[]byte(method), []byte(path), []byte(sessionBinding),
-		[]byte(strconv.FormatInt(ts, 10)), []byte(nonce),
-	)
+	return contentkey.DeviceProofMessage(orgID, userID, deviceID, method, path, sessionBinding, ts, nonce)
 }
 
 // webProofBinding uses the authenticated session row's primary key, which is the

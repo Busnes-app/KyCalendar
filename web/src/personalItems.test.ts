@@ -1,0 +1,37 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { savePersonalItem } from './personalItems';
+import type { CalendarSession } from './calendarSession';
+import type { PersonalCalendar } from './calendarAccount';
+import { calendarCrypto } from './calendarWasm';
+
+vi.mock('./calendarWasm', () => ({ calendarCrypto: { writePersonalItem: vi.fn() } }));
+const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', components: ['VEVENT'], readOnly: false,
+  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '' } };
+const draft = { title: 'Private title', notes: '', start: '', end: '' };
+afterEach(() => { vi.resetAllMocks(); vi.unstubAllGlobals(); });
+
+it('stops before upload when the session changes during sealing', async () => {
+  const guard = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Calendar locked.'));
+  const session = { guard } as unknown as CalendarSession;
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  vi.mocked(calendarCrypto.writePersonalItem).mockResolvedValue({ skeleton: 'skeleton', sealed: new Uint8Array([1]) });
+  await expect(savePersonalItem(calendar, session, new AbortController().signal, 'VEVENT', 'id-1', draft)).rejects.toThrow('locked');
+  expect(calendarCrypto.writePersonalItem).toHaveBeenCalledOnce();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('retries a lost create response with the same target and create-only precondition', async () => {
+  const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
+  vi.mocked(calendarCrypto.writePersonalItem).mockResolvedValue({ skeleton: 'skeleton', sealed: new Uint8Array([1]) });
+  const fetch = vi.fn().mockRejectedValueOnce(new TypeError('connection lost')).mockResolvedValueOnce(new Response(null, { status: 412 }));
+  vi.stubGlobal('fetch', fetch);
+  const save = () => savePersonalItem(calendar, session, new AbortController().signal, 'VEVENT', 'id-1', draft);
+  await expect(save()).rejects.toThrow();
+  await expect(save()).rejects.toThrow('changed');
+  for (const [path, init] of fetch.mock.calls) {
+    expect(path).toBe('/api/e2ee/v1/calendars/personal/objects/id-1.ics');
+    expect(init.headers.get('If-None-Match')).toBe('*');
+    expect(init.body).not.toContain(draft.title);
+  }
+});

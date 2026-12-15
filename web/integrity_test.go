@@ -33,7 +33,8 @@ func TestEmbeddedAssetIntegrity(t *testing.T) {
 	for _, path := range []string{"/", "/book/fixture"} {
 		h := get(path).Header()
 		if (h.Get("Integrity-Policy") == "blocked-destinations=(script)") != hostedAssets ||
-			strings.Contains(h.Get("Content-Security-Policy"), "'wasm-unsafe-eval'") != hostedAssets {
+			strings.Contains(h.Get("Content-Security-Policy"), "'wasm-unsafe-eval'") != hostedAssets ||
+			strings.Contains(h.Get("Content-Security-Policy"), "worker-src 'none'") != hostedAssets {
 			t.Fatalf("wrong build policy at %s", path)
 		}
 	}

@@ -1,0 +1,244 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/emersion/go-ical"
+)
+
+// The browser passes only signed collection records and encrypted object state.
+// Resolve the key against the live account for every operation.
+type personalItem struct {
+	UID, Component, Skeleton string
+	Sealed                   []byte
+}
+
+type itemDraft struct {
+	Title, Notes, Start, End string
+}
+
+// escapedLen is a text value's size as an edit patch carries it: iCalendar-escaped, where
+// comma, semicolon, backslash and newline each take two bytes.
+func escapedLen(text string) int {
+	p := ical.NewProp(ical.PropDescription)
+	p.SetText(text)
+	return len(p.Value)
+}
+
+func personalInputs(in [][]byte) (*contentkey.CalendarKey, personalItem, error) {
+	var snapshot personalSnapshot
+	var item personalItem
+	if json.Unmarshal(in[0], &snapshot) != nil || json.Unmarshal(in[1], &item) != nil || item.UID == "" ||
+		(item.Component != ical.CompEvent && item.Component != ical.CompToDo) {
+		return nil, item, errInput
+	}
+	key, err := snapshot.key()
+	return key, item, err
+}
+
+func master(raw []byte, item personalItem) (*ical.Component, error) {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cal.Children {
+		id, _ := c.Props.Text(ical.PropUID)
+		if c.Name == item.Component && id == item.UID && c.Props.Get(ical.PropRecurrenceID) == nil {
+			return c, nil
+		}
+	}
+	return nil, errInput
+}
+
+type openedItem struct {
+	layers  []skeleton.LayerV2
+	master  *ical.Component
+	lastSeq uint64
+}
+
+func (o *openedItem) clear() {
+	for _, layer := range o.layers {
+		clear(layer.Plaintext)
+	}
+}
+
+func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedItem, error) {
+	parts, err := contentkey.DecodePartsV2(item.Sealed)
+	if err != nil || len(parts) == 0 {
+		return nil, errInput
+	}
+	o := &openedItem{}
+	seen := make(map[uint64]bool, len(parts))
+	ok := false
+	defer func() {
+		if !ok {
+			o.clear()
+		}
+	}()
+	for _, p := range parts {
+		if p.Ref != contentkey.RefCalendar || p.Provenance != "client" || p.Seq == 0 || seen[p.Seq] {
+			return nil, errInput
+		}
+		seen[p.Seq] = true
+		o.lastSeq = max(o.lastSeq, p.Seq)
+		plain, err := key.OpenV2(activeAccount.org, p, item.UID, nil)
+		if err != nil {
+			return nil, err
+		}
+		layer := skeleton.LayerV2{Layer: skeleton.Layer{Base: p.Kind == contentkey.PartBase, KeepAlarms: p.KeepAlarms, Seq: p.Seq, Plaintext: plain}}
+		if p.Kind == contentkey.PartPatch {
+			layer.Source = skeleton.Holder
+			ops, err := skeleton.DecodePatchV2(plain)
+			if err != nil || skeleton.Label(ops) != p.Label {
+				clear(plain)
+				return nil, errInput
+			}
+		}
+		o.layers = append(o.layers, layer)
+	}
+	m, err := skeleton.MergeV2([]byte(item.Skeleton), o.layers, nil)
+	if err != nil || len(m.Flags) != 0 {
+		return nil, errInput
+	}
+	defer clear(m.ICal)
+	o.master, err = master(m.ICal, item)
+	if err != nil {
+		return nil, err
+	}
+	ok = true
+	return o, nil
+}
+
+func readPersonalItem(in [][]byte) (any, error) {
+	key, item, err := personalInputs(in)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := openPersonalItem(key, item)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.clear()
+	c := opened.master
+	title, _ := c.Props.Text(ical.PropSummary)
+	notes, _ := c.Props.Text(ical.PropDescription)
+	date := ""
+	prop := ical.PropDateTimeStart
+	if item.Component == ical.CompToDo {
+		prop = ical.PropDue
+	}
+	if p := c.Props.Get(prop); p != nil {
+		date = p.Value
+		if t, err := p.DateTime(time.UTC); err == nil {
+			if len(p.Value) == 8 {
+				date = t.Format(time.DateOnly)
+			} else if strings.HasSuffix(p.Value, "Z") {
+				date = t.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	return map[string]any{"title": title, "notes": notes, "date": date}, nil
+}
+
+func newPersonalItem(item personalItem, draft itemDraft) (string, []byte, error) {
+	cal := ical.NewCalendar()
+	cal.Props.SetText(ical.PropVersion, "2.0")
+	cal.Props.SetText(ical.PropProductID, "-//KyCalendar//Calendar//EN")
+	c := ical.NewComponent(item.Component)
+	c.Props.SetText(ical.PropUID, item.UID)
+	c.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+	c.Props.SetText(ical.PropSummary, draft.Title)
+	c.Props.SetText(ical.PropDescription, draft.Notes)
+	if item.Component == ical.CompEvent {
+		start, err := time.Parse(time.RFC3339, draft.Start)
+		end, endErr := time.Parse(time.RFC3339, draft.End)
+		if err != nil || endErr != nil || !end.After(start) {
+			return "", nil, errInput
+		}
+		c.Props.SetDateTime(ical.PropDateTimeStart, start.UTC())
+		c.Props.SetDateTime(ical.PropDateTimeEnd, end.UTC())
+	} else if draft.Start != "" {
+		due, err := time.Parse(time.DateOnly, draft.Start)
+		if err != nil {
+			return "", nil, err
+		}
+		c.Props.SetDate(ical.PropDue, due)
+	}
+	cal.Children = append(cal.Children, c)
+	var b bytes.Buffer
+	if err := ical.NewEncoder(&b).Encode(cal); err != nil {
+		return "", nil, err
+	}
+	sk, base, err := skeleton.SplitV2(b.Bytes(), skeleton.Holder)
+	if err != nil {
+		return "", nil, err
+	}
+	plain, err := skeleton.EncodeBase(base, 0)
+	return string(sk), plain, err
+}
+
+func writePersonalItem(in [][]byte) (any, error) {
+	key, item, err := personalInputs(in)
+	if err != nil {
+		return nil, err
+	}
+	var draft itemDraft
+	if json.Unmarshal(in[2], &draft) != nil || strings.TrimSpace(draft.Title) == "" || strings.ContainsAny(draft.Title+draft.Notes, "\r\x00") ||
+		// An edit travels as a patch, whose values are bounded; refuse at create too so every item stays editable.
+		escapedLen(draft.Title) > skeleton.MaxPatchValue || escapedLen(draft.Notes) > skeleton.MaxPatchValue {
+		return nil, errInput
+	}
+	var plain []byte
+	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}
+	if len(item.Sealed) == 0 && item.Skeleton == "" {
+		item.Skeleton, plain, err = newPersonalItem(item, draft)
+	} else {
+		opened, err := openPersonalItem(key, item)
+		if err != nil {
+			return nil, err
+		}
+		defer opened.clear()
+		var ops []skeleton.Op
+		for _, v := range []struct{ name, text string }{{ical.PropSummary, draft.Title}, {ical.PropDescription, draft.Notes}} {
+			prop := ical.NewProp(v.name)
+			prop.SetText(v.text)
+			ops = append(ops, skeleton.Op{Op: "set", Component: item.Component, Property: v.name, Values: []skeleton.PropValue{{Value: prop.Value}}})
+		}
+		part.Seq = opened.lastSeq + 1
+		if part.Seq == 0 {
+			return nil, errInput
+		}
+		patch, err := skeleton.EncodePatchV2(ops)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(patch)
+		layers := append(opened.layers, skeleton.LayerV2{Layer: skeleton.Layer{Seq: part.Seq, Plaintext: patch}, Source: skeleton.Holder})
+		sk, folded, merged, err := skeleton.FoldV2([]byte(item.Skeleton), layers, nil, 0)
+		if err != nil || len(merged.Flags) != 0 {
+			return nil, errInput
+		}
+		clear(merged.ICal)
+		item.Skeleton, plain = string(sk), folded
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	part, err = key.SealV2(activeAccount.org, part, item.UID, plain)
+	if err != nil {
+		return nil, err
+	}
+	wire, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"skeleton": item.Skeleton, "sealed": copyOut(wire)}, nil
+}

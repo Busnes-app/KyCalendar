@@ -7,7 +7,7 @@ import (
 )
 
 // ContentSecurityPolicy is shared by the API and the embedded entry document.
-const ContentSecurityPolicy = "default-src 'self'; script-src " + scriptSources + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+const ContentSecurityPolicy = "default-src 'self'; " + scriptAndWorkerPolicy + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
 // Handler returns an http.Handler that serves the embedded React PWA frontend with SPA fallback.
 func Handler() http.Handler {
