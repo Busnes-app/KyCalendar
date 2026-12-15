@@ -235,6 +235,32 @@ func (s *Server) handleE2EEGetAccountChain(w http.ResponseWriter, r *http.Reques
 	s.writeJSON(w, http.StatusOK, map[string]any{"records": chainRecordViews(recs)})
 }
 
+// handleE2EEAccountLookup resolves one address to the account a sharer fetches bundles for.
+// It names only an active member of the caller's org; the client still checks the bundle's
+// signed email and the contact's safety number before sealing anything to it.
+func (s *Server) handleE2EEAccountLookup(w http.ResponseWriter, r *http.Request) {
+	caller := sessionUser(r.Context())
+	email := r.URL.Query().Get("email")
+	if email == "" || validEmail(email) != nil {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid email", "code": "bad_query"})
+		return
+	}
+	if !s.allowAccountAttempt(r.Context(), "e2ee-lookup:"+caller.ID, 60, time.Minute) {
+		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many lookups; wait a minute", "code": "rate_limited"})
+		return
+	}
+	org := store.OrgOf(caller)
+	u, err := s.store.Users().CalendarUser(r.Context(), org, email)
+	if err == nil && store.OrgOf(u) != org {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		s.writeE2EEStoreError(w, err)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]string{"user_id": u.ID})
+}
+
 func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Request) {
 	caller := sessionUser(r.Context())
 	org := store.OrgOf(caller)
