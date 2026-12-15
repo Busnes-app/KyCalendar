@@ -302,7 +302,21 @@ func shareCalendar(in [][]byte) (any, error) {
 		}
 		steps = append(steps, s)
 	}
+	if !withinBudget(len(in[0]), steps) {
+		return map[string]any{"full": true, "safetyNumber": safety}, nil
+	}
 	return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+}
+
+// withinBudget keeps a share from growing the next unlock or share past accountInput: the
+// committed writes join the pin history and grant chain the browser sends back. Half the
+// input is left for the calendars' own chains.
+func withinBudget(request int, steps []any) bool {
+	grow := 0
+	for _, s := range steps {
+		grow += len(s.(map[string]any)["body"].(string))
+	}
+	return request+2*grow <= accountInput/2
 }
 
 func decodeOptional(rows [][]byte, kind string) ([]contentkey.Record, error) {

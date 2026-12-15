@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"syscall/js"
@@ -258,4 +259,87 @@ func TestShareCalendarWithMember(t *testing.T) {
 			}
 		}
 	})
+}
+
+func invokeAccount(t *testing.T, fn func([][]byte) (any, error), args ...[]byte) map[string]any {
+	t.Helper()
+	op := accountOperation(len(args), fn)
+	defer op.Release()
+	in := make([]any, len(args))
+	for i, a := range args {
+		v := js.Global().Get("Uint8Array").New(len(a))
+		js.CopyBytesToJS(v, a)
+		in[i] = v
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(js.Global().Get("JSON").Call("stringify", op.Invoke(in...)).String()), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Sharing past the old 1 MiB bridge input keeps working and the owner still unlocks with the
+// pin history it built; a share that would push the next unlock past the input bound is
+// refused before any write, and the committed history still unlocks under that bound.
+func TestSharingStaysUnlockable(t *testing.T) {
+	defer func(n int) { accountInput = n }(accountInput)
+	defer wipeAccount()
+	alice := enrollMember(t, "alice")
+	alice.unlock(t)
+	binding := strings.Repeat("d", 64)
+	pins := []pinSnapshot{{Record: alice.batch.Pins, Sealed: alice.batch.PinsSealed, AccountKeyVersion: 1}}
+	chain := [][]byte{alice.batch.Calendar.Create}
+	var grants [][]byte
+	contacts := map[string]contactChains{}
+	snapshot := func() []byte {
+		return mustJSON(t, accountSnapshot{Org: "org-a", Account: "alice", Bundles: [][]byte{alice.batch.Bundle}, Devices: [][]byte{alice.batch.Device},
+			Slots: [][]byte{alice.batch.Descriptor}, Pins: pins, AccountWrap: alice.batch.AccountWrap,
+			AccountWrapRecord: alice.batch.AccountWrapRecord, InboxWrap: alice.batch.InboxWrap})
+	}
+	shareTo := func(id string) map[string]any {
+		contacts[id] = enrollMember(t, id).chains()
+		req := shareRequest{Binding: binding, Calendar: personalSnapshot{ID: "personal-alice", Chain: chain,
+			WrapRecord: alice.batch.Calendar.WrapRecord, WrappedSeed: alice.batch.Calendar.WrappedSeed},
+			Grants: grants, Pins: pins, Contacts: contacts, Target: id, Role: "reader"}
+		out := invokeAccount(t, shareCalendar, mustJSON(t, req))
+		if out["error"] != nil {
+			t.Fatalf("share %s: %v", id, out["error"])
+		}
+		for _, s := range steps(t, out) {
+			var body struct {
+				Record, Sealed []byte
+			}
+			json.Unmarshal([]byte(s.Body), &body)
+			switch {
+			case strings.HasSuffix(s.Path, "/pins"):
+				pins = append(pins, pinSnapshot{Record: body.Record, Sealed: body.Sealed, AccountKeyVersion: 1})
+			case strings.HasSuffix(s.Path, "/grant"):
+				grants = append(grants, body.Record)
+			default:
+				chain = append(chain, body.Record)
+			}
+		}
+		return out
+	}
+	unlocks := func() bool {
+		wipeAccount()
+		return invokeAccount(t, unlockAccount, snapshot(), alice.payload)["error"] == nil
+	}
+	for i := range 60 {
+		if out := shareTo(fmt.Sprintf("m%02d", i)); out["full"] != nil {
+			t.Fatalf("share %d refused as full", i)
+		}
+	}
+	if n := len(snapshot()); n <= 1<<20 || !unlocks() {
+		t.Fatalf("unlock after 60 shares (%d bytes) failed", n)
+	}
+
+	// Lower the bound to just above the current history: the next share must be refused.
+	accountInput = 2 * (len(mustJSON(t, contacts)) + len(snapshot()))
+	if out := shareTo("last"); out["full"] != true || out["steps"] != nil {
+		t.Fatalf("share past the budget: %v", out["full"])
+	}
+	if !unlocks() {
+		t.Fatal("history no longer unlocks under the bound")
+	}
 }

@@ -213,12 +213,19 @@ export type ShareOutcome = { shared: true; safetyNumber: string } | { shared: fa
 export async function shareCalendar(session: CalendarSession, calendar: PersonalCalendar, email: string, role: 'reader' | 'editor'): Promise<ShareOutcome> {
   const signal = session.lifetime.signal;
   await session.guard();
-  const lookup = await secureFetch('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(email.trim()),
-    { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
-  if (lookup.status === 404 || lookup.status === 400) throw new Error('No Calendar member uses that address.');
-  if (!lookup.ok) throw new Error('Calendar could not look up that address. Try again.');
-  const found: unknown = await lookup.json();
-  if (!row(found) || typeof found.user_id !== 'string' || !accountID.test(found.user_id)) throw new Error('Calendar could not look up that address. Try again.');
+  const retry = 'Calendar could not look up that address. Try again.';
+  let found: unknown;
+  try {
+    const lookup = await secureFetch('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(email.trim()),
+      { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
+    if (lookup.status === 404 || lookup.status === 400) throw new Error('No Calendar member uses that address.');
+    if (!lookup.ok) throw new Error(retry);
+    found = await lookup.json();
+  } catch (error) {
+    if (signal.aborted || (error instanceof Error && error.message.startsWith('No Calendar member'))) throw error;
+    throw new Error(retry);
+  }
+  if (!row(found) || typeof found.user_id !== 'string' || !accountID.test(found.user_id)) throw new Error(retry);
   const target = found.user_id;
   const [sharing, pins, chain] = await Promise.all([
     readSharing(calendar.id, signal, [target]), readPins(signal),
@@ -231,6 +238,7 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
     Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role,
   });
   if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber };
+  if (result.full) throw new Error('This account has shared with as many members as the browser can verify. Nothing was shared.');
   for (const step of result.steps) {
     await session.guard();
     const response = await secureFetch(step.path, {

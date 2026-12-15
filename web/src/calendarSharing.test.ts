@@ -84,3 +84,17 @@ it('a retry after a partial share posts only the writes Wasm still returns', asy
   await shareCalendar(session({ steps: steps.slice(1), safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader');
   expect(retry).toEqual(steps.slice(1).map(step => step.path + ' ' + step.proof));
 });
+
+it.each([
+  ['a rejected fetch', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['malformed JSON', async () => new Response('not json', { status: 200 })],
+])('reports %s during lookup as retryable', async (_name, reply) => {
+  vi.stubGlobal('fetch', vi.fn(reply));
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Try again/);
+});
+
+it('writes nothing when the browser cannot verify another member', async () => {
+  const posts = server();
+  await expect(shareCalendar(session({ full: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Nothing was shared/);
+  expect(posts).toHaveLength(0);
+});

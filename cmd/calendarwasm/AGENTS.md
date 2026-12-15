@@ -11,7 +11,7 @@ This command owns the JavaScript byte-array bindings. The Go client libraries ow
 ## Local Contracts
 
 - Build for `js/wasm` with the exact Go version in the root module. The server must never import this command.
-- Copy bounded inputs from JavaScript and clear Go input buffers after each operation. Return generic failures across the boundary.
+- Copy bounded inputs from JavaScript and clear Go input buffers after each operation. Return generic failures across the boundary. Object operations take at most `calendar.MaxObjectSize` per argument; account operations (unlock, personal items, sharing, `grantTargets`), which carry the pin history and contacts' public chains, take at most `accountInput` (32 MiB). Results are plain maps, slices of `any` and strings so `syscall/js` can convert them; tests call the exported binding.
 - The holder-base operations accept one Calendar-key base. Shared history, inbox and worker-key resolution require the corresponding client verification.
 
 - The hosted enrollment request signs the complete batch using a transient enrollment identity. The version-1 keyring payload contains a one-byte version and four independent 32-byte seeds for the slot, device X-Wing, device ML-DSA and device Ed25519 keys. On reload verify the bundle, device and slot chains before opening account and inbox wraps. Unlock verifies and opens the pin chain before returning the personal default-calendar ID and the six safety-number groups from the verified bundle identity. A page wipe clears retained seed buffers.
@@ -24,7 +24,7 @@ Use the existing Go client operations for every encoding and cryptographic opera
 
 - Additional personal collections use the web device to sign their create record, account wrap and a proof for the fixed collection-create route.
 
-- Sharing (`shareCalendar`) verifies every served contact chain, folds the account's pin chain and returns ordered signed writes with one proof each: a first-use contact pin (`PlanPinContacts`), the grant, then the key wrap. A key-change block returns the contact's safety number and no writes. The browser keeps no chain store, so the fold also counts bundle heads carried as evidence by this signer's own pin records; otherwise a server dropping old bundle records could turn a key change into a silent first use. `grantTargets` returns unverified account IDs that only choose which chains to fetch. Collection snapshots of a shared calendar carry its grants and contacts.
+- Sharing (`shareCalendar`) verifies every served contact chain, folds the account's pin chain and returns ordered signed writes with one proof each: a first-use contact pin (`PlanPinContacts`), the grant, then the key wrap. A key-change block returns the contact's safety number and no writes. The browser keeps no chain store, so the fold also counts bundle heads carried as evidence by this signer's own pin records; otherwise a server dropping old bundle records could turn a key change into a silent first use. A share whose writes would push the next request past half of `accountInput` returns `full` and no writes, so sharing never makes the account impossible to unlock (`TestSharingStaysUnlockable`). `grantTargets` returns unverified account IDs that only choose which chains to fetch. Collection snapshots of a shared calendar carry its grants and contacts.
 
 ## Verification
 
