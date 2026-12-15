@@ -30,14 +30,6 @@ type shareRequest struct {
 	Target, Role string
 }
 
-// shareStep is one signed write, sent in order. A later step is only valid once the earlier
-// ones are committed.
-type shareStep struct {
-	Path  string `json:"path"`
-	Body  string `json:"body"`
-	Proof string `json:"proof"`
-}
-
 // bundleChains is the reader's verified store of contact bundle records for pin proofs.
 type bundleChains map[string]map[[32]byte]bool
 
@@ -180,13 +172,15 @@ func (a *unlockedAccount) proof(dev *contentkey.VerifiedDevice, path, binding st
 	return base64.RawURLEncoding.EncodeToString(raw), err
 }
 
-func (a *unlockedAccount) step(dev *contentkey.VerifiedDevice, path, binding string, body map[string]any) (shareStep, error) {
+// step is one signed write, sent in order: a later step is only valid once the earlier ones
+// are committed. It is a plain map so syscall/js can pass it to the page.
+func (a *unlockedAccount) step(dev *contentkey.VerifiedDevice, path, binding string, body map[string]any) (any, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return shareStep{}, err
+		return nil, err
 	}
 	proof, err := a.proof(dev, path, binding)
-	return shareStep{Path: path, Body: string(raw), Proof: proof}, err
+	return map[string]any{"path": path, "body": string(raw), "proof": proof}, err
 }
 
 // shareCalendar signs everything that gives Target the calendar's current key at Role: a
@@ -226,7 +220,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var steps []shareStep
+	steps := []any{}
 	pinned, err := contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: dev, State: state, Parents: parents, Seq: seq, Bundles: []contentkey.Record{head}})
 	if err != nil {
 		return nil, err

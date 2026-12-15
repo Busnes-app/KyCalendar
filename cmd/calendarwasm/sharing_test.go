@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"syscall/js"
 	"testing"
@@ -88,14 +89,22 @@ func mustJSON(t *testing.T, v any) []byte {
 	return b
 }
 
+// share calls the exported binding, as the page does, so the result must survive syscall/js.
 func share(t *testing.T, req shareRequest) map[string]any {
 	t.Helper()
 	in, _ := json.Marshal(req)
-	out, err := shareCalendar([][]byte{in})
-	if err != nil {
+	arg := js.Global().Get("Uint8Array").New(len(in))
+	js.CopyBytesToJS(arg, in)
+	fn := operation(1, shareCalendar)
+	defer fn.Release()
+	var out map[string]any
+	if err := json.Unmarshal([]byte(js.Global().Get("JSON").Call("stringify", fn.Invoke(arg)).String()), &out); err != nil {
 		t.Fatal(err)
 	}
-	return out.(map[string]any)
+	if out["error"] != nil {
+		t.Fatalf("share: %v", out["error"])
+	}
+	return out
 }
 
 func steps(t *testing.T, out map[string]any) []wireStep {
@@ -188,6 +197,25 @@ func TestShareCalendarWithMember(t *testing.T) {
 	if ids, err := grantTargets([][]byte{mustJSON(t, [][]byte{grantRec})}); err != nil || ids != "bob" {
 		t.Fatalf("grant targets: %v %v", ids, err)
 	}
+	// A retry after a partial commit signs only what is missing.
+	paths := func(r shareRequest) []string {
+		var p []string
+		for _, step := range steps(t, share(t, r)) {
+			p = append(p, step.Path)
+		}
+		return p
+	}
+	pinned := req
+	pinned.Pins = append(slices.Clone(pins), pinSnapshot{Record: pinRec, Sealed: field(0, "sealed"), AccountKeyVersion: 1})
+	if got := paths(pinned); !slices.Equal(got, want[1:]) {
+		t.Fatalf("after the pin committed: %v", got)
+	}
+	granted := pinned
+	granted.Grants = [][]byte{grantRec}
+	if got := paths(granted); !slices.Equal(got, want[2:]) {
+		t.Fatalf("after the grant committed: %v", got)
+	}
+
 	// Committed: the owner still reads it, and a repeat signs nothing.
 	committed := req
 	committed.Calendar.Chain = append(committed.Calendar.Chain, shareRec)
@@ -198,7 +226,7 @@ func TestShareCalendarWithMember(t *testing.T) {
 	if _, err := committed.Calendar.key(); err != nil {
 		t.Fatalf("owner cannot open the shared calendar: %v", err)
 	}
-	if s := steps(t, share(t, committed)); len(s) != 0 {
+	if s := steps(t, share(t, committed)); s == nil || len(s) != 0 {
 		t.Fatalf("a repeat share wrote %+v", s)
 	}
 

@@ -57,3 +57,30 @@ it('refuses an unknown address without signing', async () => {
   await expect(shareCalendar(s, calendar, 'nobody@example.test', 'reader')).rejects.toThrow(/No Calendar member/);
   expect(s.shareRequest).not.toHaveBeenCalled();
 });
+
+it('reports a lookup outage as retryable, not as a missing member', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+  const s = session({ steps, safetyNumber: 'x' });
+  await expect(shareCalendar(s, calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Try again/);
+  expect(s.shareRequest).not.toHaveBeenCalled();
+});
+
+it('sends grants and contacts once, outside the calendar snapshot', async () => {
+  server();
+  const s = session({ steps: [], safetyNumber: 'x' });
+  await shareCalendar(s, calendar, 'bob@example.test', 'reader');
+  const request = vi.mocked(s.shareRequest).mock.calls[0][0] as { Calendar: { Grants: unknown[]; Contacts: object }; Contacts: object };
+  expect(request.Calendar.Grants).toEqual([]);
+  expect(request.Calendar.Contacts).toEqual({});
+  expect(Object.keys(request.Contacts)).toEqual(['usr_bob']);
+});
+
+it('a retry after a partial share posts only the writes Wasm still returns', async () => {
+  const posts = server(steps[1].path);
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/stopped/);
+  posts.length = 0;
+  server();
+  const retry = server();
+  await shareCalendar(session({ steps: steps.slice(1), safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader');
+  expect(retry).toEqual(steps.slice(1).map(step => step.path + ' ' + step.proof));
+});

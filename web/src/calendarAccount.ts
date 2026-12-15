@@ -213,9 +213,12 @@ export type ShareOutcome = { shared: true; safetyNumber: string } | { shared: fa
 export async function shareCalendar(session: CalendarSession, calendar: PersonalCalendar, email: string, role: 'reader' | 'editor'): Promise<ShareOutcome> {
   const signal = session.lifetime.signal;
   await session.guard();
-  const found = await get('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(email.trim()), signal)
-    .catch(() => { throw new Error('No Calendar member uses that address.'); });
-  if (!row(found) || typeof found.user_id !== 'string' || !accountID.test(found.user_id)) throw new Error('No Calendar member uses that address.');
+  const lookup = await secureFetch('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(email.trim()),
+    { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
+  if (lookup.status === 404 || lookup.status === 400) throw new Error('No Calendar member uses that address.');
+  if (!lookup.ok) throw new Error('Calendar could not look up that address. Try again.');
+  const found: unknown = await lookup.json();
+  if (!row(found) || typeof found.user_id !== 'string' || !accountID.test(found.user_id)) throw new Error('Calendar could not look up that address. Try again.');
   const target = found.user_id;
   const [sharing, pins, chain] = await Promise.all([
     readSharing(calendar.id, signal, [target]), readPins(signal),
@@ -223,7 +226,8 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
   ]);
   await session.guard();
   const result = await session.shareRequest({
-    Calendar: { ...calendar.snapshot, Chain: chain, Grants: sharing.grants, Contacts: sharing.contacts },
+    // Grants and contacts travel once, outside the calendar snapshot: the Wasm input is capped.
+    Calendar: { ...calendar.snapshot, Chain: chain, Grants: [], Contacts: {} },
     Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role,
   });
   if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber };
