@@ -24,14 +24,15 @@ func TestE2EEAccountLookup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lookup := func(email string) (int, string) {
-		w := e2eeReq(t, e.srv, alice.sess, "GET", "/api/e2ee/v1/accounts/lookup?email="+email, nil, nil)
+	lookupAs := func(c *p4Client, email string) (int, string) {
+		w := e2eeReq(t, e.srv, c.sess, "GET", "/api/e2ee/v1/accounts/lookup?email="+email, nil, nil)
 		var body struct {
 			UserID string `json:"user_id"`
 		}
 		_ = json.Unmarshal(w.Body.Bytes(), &body)
 		return w.Code, body.UserID
 	}
+	lookup := func(email string) (int, string) { return lookupAs(alice, email) }
 	if code, id := lookup("Bob@Acme.example"); code != http.StatusOK || id != "usr_bob" {
 		t.Fatalf("member lookup: %d %q", code, id)
 	}
@@ -43,14 +44,17 @@ func TestE2EEAccountLookup(t *testing.T) {
 	if code, _ := lookup("not-an-address"); code != http.StatusBadRequest {
 		t.Fatalf("bad address: %d", code)
 	}
-	limited := false
-	for range 60 {
-		if code, _ := lookup("bob@acme.example"); code == http.StatusTooManyRequests {
-			limited = true
-			break
+	// Exactly 60 lookups a minute per account; another account keeps its own allowance.
+	carol, dave := e.enroll("usr_carol", "carol@acme.example", "user"), e.enroll("usr_dave", "dave@acme.example", "user")
+	for i := range 60 {
+		if code, _ := lookupAs(carol, "bob@acme.example"); code != http.StatusOK {
+			t.Fatalf("lookup %d of 60: %d", i+1, code)
 		}
 	}
-	if !limited {
-		t.Fatal("lookups are not rate limited")
+	if code, _ := lookupAs(carol, "bob@acme.example"); code != http.StatusTooManyRequests {
+		t.Fatalf("lookup 61: %d", code)
+	}
+	if code, _ := lookupAs(dave, "bob@acme.example"); code != http.StatusOK {
+		t.Fatalf("another account was limited: %d", code)
 	}
 }
