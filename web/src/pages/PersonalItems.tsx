@@ -5,6 +5,12 @@ import { listPersonalItems, savePersonalItem, type PersonalItem, type ItemDraft 
 
 const emptyDraft = { title: '', notes: '', start: '', end: '' };
 const maxFieldBytes = 2048;
+
+/** A field's size as an edit patch stores it (skeleton.MaxPatchValue): UTF-8 after iCalendar
+ * escaping, where comma, semicolon, backslash and newline each take two bytes. */
+export function patchBytes(text: string) {
+  return new TextEncoder().encode(text).length + (text.match(/[,;\\\n]/g)?.length ?? 0);
+}
 type Editor = { uid: string; kind: ItemKind; prior?: PersonalItem; draft: ItemDraft };
 
 export function PersonalItems({ calendar, session }: { calendar: PersonalCalendar; session: CalendarSession }) {
@@ -41,9 +47,7 @@ export function PersonalItems({ calendar, session }: { calendar: PersonalCalenda
     setMessage('');
     try {
       const draft = { ...editor.draft };
-      // Edits are sealed as patches capped at 2,048 bytes per field (skeleton.MaxPatchValue).
-      const bytes = (text: string) => new TextEncoder().encode(text).length;
-      if (bytes(draft.title) > maxFieldBytes || bytes(draft.notes) > maxFieldBytes) throw new Error('This text is too long to save. Shorten it and try again.');
+      if (patchBytes(draft.title) > maxFieldBytes || patchBytes(draft.notes) > maxFieldBytes) throw new Error('This text is too long to save. Shorten it and try again.');
       if (!editor.prior && editor.kind === 'VEVENT') {
         draft.start = new Date(draft.start).toISOString();
         draft.end = new Date(draft.end).toISOString();
