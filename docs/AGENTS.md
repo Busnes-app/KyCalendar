@@ -20,6 +20,7 @@ Own the product's user manual and documentation workflow.
 - Verify with `mdbook build docs` and `python3 docs/check-links.py` from the repository root. The checker validates generated local links/anchors, not external URLs.
 
 - The client E2EE spec records the hosted slot and signer contract. The hosted web design owns its wire protocol, capability matrix and staging gates. Keep operator-facing claims tied to shipped behavior.
+- The Android design (`superpowers/specs/2026-12-15-calendar-android-design.md`, draft) owns the verified-client reset that the hosted web design's CW6 defers. No verified non-web client ships before that design is councilled and built.
 
 ## Work Guidance
 
