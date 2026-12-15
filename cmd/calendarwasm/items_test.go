@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"strings"
 	"syscall/js"
@@ -138,13 +139,20 @@ func TestPersonalItemCollectionCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 3 {
+	if _, err := readItem(t, collection, item); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(activeAccount.collectionKeys); n != 1 {
+		t.Fatalf("%d cached keys for one snapshot", n)
+	}
+	first := activeAccount.collectionKeys[sha256.Sum256(collection)]
+	for range 2 {
 		if _, err := readItem(t, collection, item); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n := len(activeAccount.collectionKeys); n != 1 {
-		t.Fatalf("%d cached keys for one snapshot", n)
+	if activeAccount.collectionKeys[sha256.Sum256(collection)] != first {
+		t.Fatal("a repeat read verified the snapshot again instead of reusing its key")
 	}
 	var snap personalSnapshot
 	json.Unmarshal(collection, &snap)

@@ -379,12 +379,8 @@ func TestSharingCapacity(t *testing.T) {
 	o.pins = o.pins[:1]
 	if out := invokeAccount(t, shareCalendar, o.request("personal-alice", "first", "reader")); out["error"] != nil {
 		t.Fatalf("mixed snapshot: %v", out["error"])
-	} else {
-		for _, st := range steps(t, out) {
-			if strings.HasSuffix(st.Path, "/grant") {
-				t.Fatal("planned a grant the member already holds")
-			}
-		}
+	} else if s := steps(t, out); len(s) != 2 || !strings.HasSuffix(s[0].Path, "/chains/pins") || !strings.HasSuffix(s[1].Path, "/chains/calendar") {
+		t.Fatalf("mixed snapshot: want the pin then the wrap, got %v", s)
 	}
 	o.pins = stale
 	// Finishing calendar A's share still works at the cap, even with no budget left: the input
