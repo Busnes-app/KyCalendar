@@ -4,11 +4,12 @@ import { calendarCrypto } from './calendarWasm';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
 
 vi.mock('./calendarWasm', () => ({
-  calendarCrypto: { enrollmentRequest: vi.fn(), unlockAccount: vi.fn() }, wipeCalendarAccount: vi.fn(),
+  calendarCrypto: { enrollmentIdentity: vi.fn(async () => new Uint8Array(32).fill(7)), enrollmentRequest: vi.fn(), unlockAccount: vi.fn() },
+  wipeCalendarAccount: vi.fn(),
 }));
 vi.mock('./ky-ui/keyring', () => ({ openEnvelope: vi.fn(), sealEnvelope: vi.fn() }));
 
-afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const account = { accountID: 'local', orgID: 'customer', email: 'person@example.test' };
 const key = { scope: ['https://id.example', 'customer', 'subject', 'kycalendar'], key_version: 1 } as CachedKek;
 const allowance = { capability: new Uint8Array(32), code: 'code', pk: 'recipient' };

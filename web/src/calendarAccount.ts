@@ -80,9 +80,12 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
   if (!slot) {
     if (!allowance) throw new Error('Sign in with your encryption key to set up Calendar.');
     const identity = crypto.getRandomValues(new Uint8Array(64));
-    const payload = crypto.getRandomValues(new Uint8Array(129));
-    payload[0] = 1;
+    // Version 2: four seeds, then the enrollment identity's fingerprint, which unlock requires.
+    const payload = new Uint8Array(161);
+    payload[0] = 2;
+    crypto.getRandomValues(payload.subarray(1, 129));
     try {
+      payload.set(await calendarCrypto.enrollmentIdentity(identity), 129);
       await check();
       const wrapped = await sealEnvelope(kek.kek, ctx, payload);
       const scope = {

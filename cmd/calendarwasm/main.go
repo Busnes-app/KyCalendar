@@ -101,6 +101,7 @@ func safetyNumber(in [][]byte) (any, error) {
 
 func main() {
 	js.Global().Set("calendarWasm", map[string]any{
+		"enrollmentIdentity":     operation(1, enrollmentIdentity),
 		"enrollmentRequest":      operation(5, enrollmentRequest),
 		"createPersonalCalendar": operation(1, createPersonalCalendar),
 		"readPersonalItem":       operation(2, readPersonalItem),

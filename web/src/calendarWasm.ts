@@ -13,6 +13,7 @@ export interface CalendarObjectScope {
 }
 
 interface Exports {
+  enrollmentIdentity(identity: Uint8Array): Result<Uint8Array>;
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
   createPersonalCalendar(input: Uint8Array): Result<{body: string; proof: string}>;
   readPersonalItem(snapshot: Uint8Array, item: Uint8Array): Result<{title: string; notes: string; date: string}>;
@@ -102,6 +103,7 @@ export const calendarCrypto = {
   writePersonalItem: (snapshot: object, item: object, draft: object) =>
     invoke(wasm => wasm.writePersonalItem(json(snapshot), json(item), json(draft))),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
+  enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),
   enrollmentRequest: (scope: object, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array) =>
     invoke(wasm => wasm.enrollmentRequest(utf8.encode(JSON.stringify(scope)), payload, identity, wrapped, cap)),
   unlockAccount: (snapshot: object, payload: Uint8Array) =>

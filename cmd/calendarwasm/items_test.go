@@ -17,11 +17,9 @@ import (
 func itemSetup(t *testing.T) []byte {
 	t.Helper()
 	scope := []byte(`{"org":"org-a","account":"local-member","email":"member@example.test","subject":"member","code":"spent","pk":"recipient","calendarID":"personal","taskListID":"tasks"}`)
-	payload := make([]byte, 129)
-	rand.Read(payload)
-	payload[0] = 1
 	identity := make([]byte, 64)
 	rand.Read(identity)
+	payload := keyringPayload(t, identity)
 	capability := make([]byte, 32)
 	rand.Read(capability)
 	wrapped := append([]byte{1, 0, 0, 0, 1}, make([]byte, 64)...)
