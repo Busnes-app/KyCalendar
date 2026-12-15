@@ -4,6 +4,7 @@ import type { CalendarSession } from '../calendarSession';
 import { listPersonalItems, savePersonalItem, type PersonalItem, type ItemDraft } from '../personalItems';
 
 const emptyDraft = { title: '', notes: '', start: '', end: '' };
+const maxFieldBytes = 2048;
 type Editor = { uid: string; kind: ItemKind; prior?: PersonalItem; draft: ItemDraft };
 
 export function PersonalItems({ calendar, session }: { calendar: PersonalCalendar; session: CalendarSession }) {
@@ -40,6 +41,9 @@ export function PersonalItems({ calendar, session }: { calendar: PersonalCalenda
     setMessage('');
     try {
       const draft = { ...editor.draft };
+      // Edits are sealed as patches capped at 2,048 bytes per field (skeleton.MaxPatchValue).
+      const bytes = (text: string) => new TextEncoder().encode(text).length;
+      if (bytes(draft.title) > maxFieldBytes || bytes(draft.notes) > maxFieldBytes) throw new Error('This text is too long to save. Shorten it and try again.');
       if (!editor.prior && editor.kind === 'VEVENT') {
         draft.start = new Date(draft.start).toISOString();
         draft.end = new Date(draft.end).toISOString();
@@ -75,7 +79,8 @@ export function PersonalItems({ calendar, session }: { calendar: PersonalCalenda
         <div className="personal-actions"><button type="submit">Save</button><button type="button" onClick={() => setEditor(undefined)}>Cancel</button></div>
       </fieldset>
     </form>}
-    {items?.map(item => <article className="card" key={item.name}><h3>{item.title}</h3>{item.date && <p><time dateTime={item.date}>{item.date.endsWith('Z') ? new Date(item.date).toLocaleString() : item.date}</time></p>}
+    {items?.map(item => item.unreadable ? <article className="card" key={item.name}><p>This item can't be opened here. It may have been added by another app; it stays as it is.</p></article> :
+      <article className="card" key={item.name}><h3>{item.title}</h3>{item.date && <p><time dateTime={item.date}>{item.date.endsWith('Z') ? new Date(item.date).toLocaleString() : item.date}</time></p>}
       {item.notes && <p>{item.notes}</p>}{!calendar.readOnly && !editor &&
         <button type="button" aria-label={'Edit ' + item.title} onClick={() => edit(item.wire.component, item)}>Edit</button>}
     </article>)}

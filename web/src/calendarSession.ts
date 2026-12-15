@@ -124,9 +124,14 @@ export class CalendarSession {
     try {
       const now = await liveCalendarSession();
       this.checkEpoch();
-      if (now.proofBinding !== this.session?.proofBinding || now.accountID !== this.session.accountID ||
-          now.orgID !== this.session.orgID || now.subject !== this.session.subject) {
+      if (now.accountID !== this.session?.accountID || now.orgID !== this.session.orgID || now.subject !== this.session.subject) {
         await this.revoke();
+        throw new Error('Calendar session changed.');
+      }
+      // The same person signed in again, maybe in another tab: lock only this stale tab.
+      // A global revoke here would wipe the key that fresh tab just stored.
+      if (now.proofBinding !== this.session.proofBinding) {
+        this.lock();
         throw new Error('Calendar session changed.');
       }
       this.checkedAt = Date.now();

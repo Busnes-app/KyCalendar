@@ -20,7 +20,7 @@ This command owns the JavaScript byte-array bindings. The Go client libraries ow
 
 Use the existing Go client operations for every encoding and cryptographic operation.
 
-- Personal object reads and edits resolve the signed collection chain and wrap for the live account. A holder edit folds the existing layers with the title and notes change, preserving the trust map, scheduling state and alarms. Only the skeleton and KCP2 base cross the network.
+- Personal object reads and edits resolve the signed collection chain and wrap for the live account. Reads open only client calendar-key parts; worker-key parts are refused (the page shows a placeholder). Title and notes over `skeleton.MaxPatchValue` bytes are refused at create as well as edit (`items_test.go`). A holder edit folds the existing layers with the title and notes change, preserving the trust map, scheduling state and alarms. Only the skeleton and KCP2 base cross the network.
 
 - Additional personal collections use the web device to sign their create record, account wrap and a proof for the fixed collection-create route.
 
