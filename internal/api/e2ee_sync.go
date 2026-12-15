@@ -44,6 +44,7 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	handle("POST /api/e2ee/v1/outbox", s.requireE2EE(false, s.handleE2EESubmitOutbox))
 
 	// Account chains, identity reset, slots, previous keys, wraps, pending shares.
+	handle("GET /api/e2ee/v1/accounts/lookup", s.requireE2EE(false, s.handleE2EEAccountLookup))
 	handle("GET /api/e2ee/v1/accounts/{userId}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetAccountChain))
 	handle("POST /api/e2ee/v1/accounts/me/chains/{kind}", s.requireE2EE(false, s.handleE2EEAppendAccountChain))
 	handle("POST /api/e2ee/v1/accounts/me/reset", s.requireE2EE(false, s.handleE2EEIdentityReset))
