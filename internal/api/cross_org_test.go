@@ -140,7 +140,7 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 	for _, g := range []*store.Group{{ID: "grp_a", DisplayName: "A"}, {ID: "grp_b", DisplayName: "B", OrgID: b}} {
 		must(st.Groups().CreateGroup(ctx, g))
 	}
-	must(st.Users().CreateUser(ctx, &store.User{ID: "usr_b", Username: "b", Role: "user", Status: "active", SSOProvider: "local", OrgID: b}))
+	must(st.Users().CreateUser(ctx, &store.User{ID: "usr_b", Username: "b", Email: "b@b.example", Role: "user", Status: "active", SSOProvider: "local", OrgID: b}))
 	cs := st.Calendars()
 	must(cs.CreateCalendar(ctx, &store.Calendar{ID: "cal_g", OwnerKind: "group", OwnerID: "cal_g", Slug: "g", Name: "G"}, 0))
 	must(cs.CreateCalendar(ctx, &store.Calendar{ID: "cal_b", OwnerKind: "user", OwnerID: "usr_b", Slug: "default", Name: "B"}, 0))
@@ -207,6 +207,7 @@ func crossOrgWorld(t *testing.T) (*api.Server, store.Store, []crossOrgCase) {
 		{route: "PUT /api/e2ee/v1/calendars/{id}/objects/{name}", other: "/api/e2ee/v1/calendars/cal_b/objects/ev.ics", missing: "/api/e2ee/v1/calendars/cal_none/objects/ev.ics", body: `{}`, as: manager},
 		{route: "DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", other: "/api/e2ee/v1/calendars/cal_b/objects/ev.ics", missing: "/api/e2ee/v1/calendars/cal_none/objects/ev.ics", as: manager},
 		{route: "DELETE /api/e2ee/v1/accounts/me/inbox/{id}", other: "/api/e2ee/v1/accounts/me/inbox/inb_b", missing: "/api/e2ee/v1/accounts/me/inbox/inb_none", as: manager},
+		{route: "GET /api/e2ee/v1/accounts/lookup", other: "/api/e2ee/v1/accounts/lookup?email=b@b.example", missing: "/api/e2ee/v1/accounts/lookup?email=none@b.example", as: manager},
 		{route: "GET /api/e2ee/v1/accounts/{userId}/chains/{kind}", other: "/api/e2ee/v1/accounts/usr_b/chains/bundle", missing: "/api/e2ee/v1/accounts/usr_none/chains/bundle", as: manager},
 		{route: "GET /api/e2ee/v1/calendars/{id}/chains/{kind}", other: "/api/e2ee/v1/calendars/cal_b/chains/grant", missing: "/api/e2ee/v1/calendars/cal_none/chains/grant", as: manager},
 		{route: "POST /api/e2ee/v1/calendars/{id}/chains/{kind}", other: "/api/e2ee/v1/calendars/cal_b/chains/grant", missing: "/api/e2ee/v1/calendars/cal_none/chains/grant", body: `{}`, as: manager, want: http.StatusForbidden},
