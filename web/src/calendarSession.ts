@@ -67,8 +67,8 @@ export class CalendarSession {
     this.locked();
   }
 
+  // Sign-out must clear the shared key even from a tab that already locked itself.
   async revoke() {
-    if (this.lifetime.signal.aborted) return;
     let next = this.initialEpoch + 1;
     try {
       next = Math.max(next, (epoch() ?? 0) + 1);

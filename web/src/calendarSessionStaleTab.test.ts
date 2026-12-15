@@ -43,3 +43,13 @@ it.each([['account', { accountID: 'other' }], ['org', { orgID: 'other' }], ['sub
     expect(localStorage.getItem(epochKey)).not.toBe(before);
     expect(store.deleteKek).toHaveBeenCalledOnce();
   });
+
+it('signing out from a tab that already locked itself still clears the shared key', async () => {
+  vi.mocked(liveCalendarSession).mockResolvedValue({ ...old, proofBinding: 'b'.repeat(64) });
+  await expect(stale.guard(true)).rejects.toThrow('Calendar session changed.');
+  const before = localStorage.getItem(epochKey);
+  await stale.revoke();
+  expect(localStorage.getItem(epochKey)).not.toBe(before);
+  expect(store.deleteKek).toHaveBeenCalledOnce();
+  expect(store.purgeSeeds).toHaveBeenCalledOnce();
+});
