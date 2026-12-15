@@ -162,7 +162,15 @@ func TestPlanPinContactsGenesisAndEvidence(t *testing.T) {
 	if !ok || string(id) != string(ChainID("bundle", "bob")) || head.Hash() != bob.Hash() {
 		t.Fatal("head evidence does not decode to the pinned bundle")
 	}
-	if _, _, ok := (PinEvidence{Kind: "choice", Bytes: payload.Evidence[0].Bytes}).Head(); ok {
-		t.Fatal("a choice decoded as a head")
+	record := bob.Encode()
+	for name, e := range map[string]PinEvidence{
+		"choice kind":    {Kind: "choice", Bytes: payload.Evidence[0].Bytes},
+		"bad chain ID":   {Kind: "head", Bytes: bindB([]byte("not a chain id"), record)},
+		"truncated":      {Kind: "head", Bytes: payload.Evidence[0].Bytes[:len(payload.Evidence[0].Bytes)-1]},
+		"invalid record": {Kind: "head", Bytes: bindB(ChainID("bundle", "bob"), []byte("not a record"))},
+	} {
+		if _, _, ok := e.Head(); ok {
+			t.Errorf("%s decoded as a head", name)
+		}
 	}
 }
