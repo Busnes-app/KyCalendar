@@ -52,7 +52,8 @@ export function HostedCalendars({ session, signOut }: { session: CalendarSession
         <div className="personal-actions"><button type="submit">Create</button><button type="button" onClick={() => setDraft(undefined)}>Cancel</button></div>
       </fieldset>
     </form>}
-    {selected && <PersonalItems key={selected.id} calendar={selected} session={session} />}
+    {selected && (selected.unreadable ? <p role="status">This calendar can't be opened here right now. Nothing in it was changed.</p> :
+      <PersonalItems key={selected.id} calendar={selected} session={session} />)}
     <details><summary>My safety number</summary><p>{session.identity?.safetyNumber}</p></details>
     <LegalFooter />
   </main>;

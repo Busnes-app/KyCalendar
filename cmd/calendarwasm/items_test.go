@@ -1,0 +1,130 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"strings"
+	"syscall/js"
+	"testing"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/emersion/go-ical"
+)
+
+func itemSetup(t *testing.T) []byte {
+	t.Helper()
+	scope := []byte(`{"org":"org-a","account":"local-member","email":"member@example.test","subject":"member","code":"spent","pk":"recipient","calendarID":"personal","taskListID":"tasks"}`)
+	payload := make([]byte, 129)
+	rand.Read(payload)
+	payload[0] = 1
+	identity := make([]byte, 64)
+	rand.Read(identity)
+	capability := make([]byte, 32)
+	rand.Read(capability)
+	wrapped := append([]byte{1, 0, 0, 0, 1}, make([]byte, 64)...)
+	result, err := enrollmentRequest([][]byte{scope, payload, identity, wrapped, capability})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Batch contentkey.WebEnrollment `json:"batch"`
+		contentkey.EnrollmentCommitment
+	}
+	if err := json.Unmarshal(wasmBytes(t, result.(js.Value)), &request); err != nil {
+		t.Fatal(err)
+	}
+	b := &request.Batch
+	snap := accountSnapshot{Org: "org-a", Account: "local-member", Bundles: [][]byte{b.Bundle}, Devices: [][]byte{b.Device}, Slots: [][]byte{b.Descriptor}, Pins: []pinSnapshot{{Record: b.Pins, Sealed: b.PinsSealed, AccountKeyVersion: 1}}, AccountWrap: b.AccountWrap, AccountWrapRecord: b.AccountWrapRecord, InboxWrap: b.InboxWrap}
+	body, _ := json.Marshal(snap)
+	if _, err := unlockAccount([][]byte{body, payload}); err != nil {
+		t.Fatal(err)
+	}
+	c := b.Calendar
+	collection, _ := json.Marshal(personalSnapshot{ID: "personal", Chain: [][]byte{c.Create}, WrapRecord: c.WrapRecord, WrappedSeed: c.WrappedSeed})
+	return collection
+}
+
+func writeItem(t *testing.T, collection []byte, item personalItem, draft itemDraft) (personalItem, error) {
+	i, _ := json.Marshal(item)
+	d, _ := json.Marshal(draft)
+	out, err := writePersonalItem([][]byte{collection, i, d})
+	if err != nil {
+		return item, err
+	}
+	w := out.(map[string]any)
+	item.Skeleton = w["skeleton"].(string)
+	item.Sealed = wasmBytes(t, w["sealed"].(js.Value))
+	return item, nil
+}
+
+func readItem(t *testing.T, collection []byte, item personalItem) (map[string]any, error) {
+	i, _ := json.Marshal(item)
+	v, err := readPersonalItem([][]byte{collection, i})
+	if err != nil {
+		return nil, err
+	}
+	return v.(map[string]any), nil
+}
+
+// Edits fold into the sealed item and read back, twice in a row.
+func TestPersonalItemEditRoundTrip(t *testing.T) {
+	collection := itemSetup(t)
+	item, err := writeItem(t, collection, personalItem{UID: "u1", Component: ical.CompEvent}, itemDraft{Title: "one", Notes: "n", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"two", "three"} {
+		if item, err = writeItem(t, collection, item, itemDraft{Title: title, Notes: "n"}); err != nil {
+			t.Fatal("edit", err)
+		}
+		if v, err := readItem(t, collection, item); err != nil || v["title"] != title || v["date"] != "2026-12-20T12:00:00Z" {
+			t.Fatalf("edit not applied: %v %v", v, err)
+		}
+	}
+}
+
+// Every field an item can be created with stays editable: text beyond the patch bound is
+// refused at create, and text at the bound edits.
+func TestPersonalItemFieldsStayEditable(t *testing.T) {
+	collection := itemSetup(t)
+	over := strings.Repeat("日", skeleton.MaxPatchValue/3+1)
+	if _, err := writeItem(t, collection, personalItem{UID: "u2", Component: ical.CompEvent},
+		itemDraft{Title: "t", Notes: over, Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"}); err == nil {
+		t.Fatal("created an item whose notes can never be edited")
+	}
+	at := strings.Repeat("日", skeleton.MaxPatchValue/3)
+	item, err := writeItem(t, collection, personalItem{UID: "u3", Component: ical.CompEvent},
+		itemDraft{Title: "t", Notes: at, Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	if err != nil {
+		t.Fatal("create", err)
+	}
+	if _, err := writeItem(t, collection, item, itemDraft{Title: "renamed", Notes: at}); err != nil {
+		t.Fatal("edit at the bound", err)
+	}
+}
+
+// W3 opens only client calendar-key parts. A server-added meeting patch (worker key) is
+// refused here, and the page shows the item as a placeholder instead of failing the view.
+func TestPersonalItemRefusesWorkerParts(t *testing.T) {
+	collection := itemSetup(t)
+	item, err := writeItem(t, collection, personalItem{UID: "u4", Component: ical.CompEvent},
+		itemDraft{Title: "t", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, _ := contentkey.DecodePartsV2(item.Sealed)
+	ops := []skeleton.Op{{Op: "conference", URL: "https://meet.example/x"}}
+	patch, _ := skeleton.EncodePatchV2(ops)
+	wk, _ := contentkey.NewWorkerKey()
+	p, err := wk.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartPatch, Seq: 2, Provenance: "meeting", Label: skeleton.Label(ops)}, "personal", 1, "u4", patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Sealed, _ = contentkey.EncodePartsV2(append(parts, p))
+	if _, err := readItem(t, collection, item); err == nil {
+		t.Fatal("opened a part this browser does not verify")
+	}
+}

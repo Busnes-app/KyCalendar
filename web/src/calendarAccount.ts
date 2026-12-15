@@ -137,6 +137,8 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
 export type ItemKind = 'VEVENT' | 'VTODO';
 export type PersonalCalendar = {
   id: string; name: string; components: ItemKind[]; readOnly: boolean;
+  // Set when this browser cannot open the collection's key or name; shown, never opened.
+  unreadable?: true;
   snapshot: { ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Metadata: string };
 };
 
@@ -153,17 +155,26 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     if (!row(calendar) || calendar.role !== 'owner' || calendar.kind !== 'personal' || calendar.archived) continue;
     const id = calendar.id;
     if (typeof id !== 'string' || !id || id === '.' || id === '..' || !Array.isArray(calendar.components) || !base64(calendar.sealed_metadata)) throw new Error('Invalid Calendar collection.');
-    const candidates = wraps.calendar_wraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
-    const newest = candidates.sort((a, b) => b.version - a.version)[0];
-    if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
-    const chain = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal);
-    await guard();
-    const snapshot = {
-      ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
-    };
-    const name = await calendarCrypto.personalMetadata(snapshot);
-    result.push({ id, name, snapshot, readOnly: calendar.rotate_required === true || calendar.subscribed === true,
-      components: calendar.components.filter((kind): kind is ItemKind => kind === 'VEVENT' || kind === 'VTODO') });
+    const components = calendar.components.filter((kind): kind is ItemKind => kind === 'VEVENT' || kind === 'VTODO');
+    try {
+      const candidates = wraps.calendar_wraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
+      const newest = candidates.sort((a, b) => b.version - a.version)[0];
+      if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
+      const chain = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal);
+      await guard();
+      const snapshot = {
+        ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
+      };
+      const name = await calendarCrypto.personalMetadata(snapshot);
+      result.push({ id, name, snapshot, readOnly: calendar.rotate_required === true || calendar.subscribed === true,
+        components });
+    } catch (error) {
+      // One collection this browser can't open (a rotation in progress, a damaged record)
+      // must not hide the others.
+      if (signal.aborted) throw error;
+      result.push({ id, name: "Calendar that can't be opened here", components, readOnly: true, unreadable: true,
+        snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '' } });
+    }
   }
   await guard();
   return result;

@@ -7,6 +7,9 @@ type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: st
 export type PersonalItem = {
   name: string; etag: string; partsVersion: number; wire: ItemWire;
   title: string; notes: string; date: string;
+  // Set when this browser cannot open the item (a server-added part, an older key, or a
+  // damaged record). It is shown as a placeholder and never edited here.
+  unreadable?: true;
 };
 export type ItemDraft = { title: string; notes: string; start: string; end: string };
 
@@ -48,14 +51,21 @@ export async function listPersonalItems(calendar: PersonalCalendar, session: Cal
   for (const name of names) {
     await session.guard();
     const obj = await get(path + '/objects/' + segment(name), signal);
-    if (obj.name !== name || !calendar.components.includes(obj.component) || typeof obj.etag !== 'string' || !obj.etag ||
-        !Number.isSafeInteger(obj.parts_version) || obj.parts_version < 0 || typeof obj.uid !== 'string' || !obj.uid ||
-        typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed) throw new Error('Invalid sealed item.');
-    const wire: ItemWire = { uid: obj.uid, component: obj.component, skeleton: obj.skeleton, sealed: obj.sealed };
     await session.guard();
     signal.throwIfAborted();
-    const view = await calendarCrypto.readPersonalItem(calendar.snapshot, wire);
-    items.push({ ...view, name, wire, etag: obj.etag, partsVersion: obj.parts_version });
+    try {
+      if (obj.name !== name || !calendar.components.includes(obj.component) || typeof obj.etag !== 'string' || !obj.etag ||
+          !Number.isSafeInteger(obj.parts_version) || obj.parts_version < 0 || typeof obj.uid !== 'string' || !obj.uid ||
+          typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed) throw new Error('Invalid sealed item.');
+      const wire: ItemWire = { uid: obj.uid, component: obj.component, skeleton: obj.skeleton, sealed: obj.sealed };
+      const view = await calendarCrypto.readPersonalItem(calendar.snapshot, wire);
+      items.push({ ...view, name, wire, etag: obj.etag, partsVersion: obj.parts_version });
+    } catch (error) {
+      // One item this browser can't open must not hide the rest.
+      if (signal.aborted) throw error;
+      items.push({ name, unreadable: true, etag: '', partsVersion: 0, title: '', notes: '', date: '',
+        wire: { uid: '', component: calendar.components[0], skeleton: '', sealed: '' } });
+    }
   }
   await session.guard();
   signal.throwIfAborted();
@@ -70,7 +80,7 @@ function encode(bytes: Uint8Array) {
 
 export async function savePersonalItem(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal,
     kind: ItemKind, uid: string, draft: ItemDraft, prior?: PersonalItem) {
-  if (calendar.readOnly || !calendar.components.includes(kind)) throw new Error('Calendar is read-only.');
+  if (calendar.readOnly || calendar.unreadable || prior?.unreadable || !calendar.components.includes(kind)) throw new Error('Calendar is read-only.');
   await session.guard();
   signal.throwIfAborted();
   const wire = prior?.wire ?? { uid, component: kind };
