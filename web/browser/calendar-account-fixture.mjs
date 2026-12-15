@@ -29,12 +29,18 @@ async function enrollmentBindings() {
 export async function enrolledBrowserAccount(context, setupPage) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
-  const payload = crypto.getRandomValues(new Uint8Array(129));
-  payload[0] = 1;
-  const wrapped = await sealEnvelope(key, { app: 'kycalendar', orgId: scope.Org, userId: scope.Subject, purpose: 'slot-seed', keyVersion: 1 }, payload);
   const wasm = await enrollmentBindings();
+  // Version 2: four seeds, then the enrollment identity's fingerprint.
+  const identitySeeds = crypto.getRandomValues(new Uint8Array(64));
+  const fingerprint = wasm.enrollmentIdentity(identitySeeds);
+  if (fingerprint.error) throw new Error(fingerprint.error);
+  const payload = new Uint8Array(161);
+  payload.set(crypto.getRandomValues(new Uint8Array(128)), 1);
+  payload[0] = 2;
+  payload.set(fingerprint, 129);
+  const wrapped = await sealEnvelope(key, { app: 'kycalendar', orgId: scope.Org, userId: scope.Subject, purpose: 'slot-seed', keyVersion: 1 }, payload);
   const request = wasm.enrollmentRequest(new TextEncoder().encode(JSON.stringify(scope)), payload,
-    crypto.getRandomValues(new Uint8Array(64)), wrapped, crypto.getRandomValues(new Uint8Array(32)));
+    identitySeeds, wrapped, crypto.getRandomValues(new Uint8Array(32)));
   if (request.error) throw new Error(request.error);
   const { batch } = JSON.parse(new TextDecoder().decode(request));
   const collections = { personal: batch.calendar, tasks: batch.tasks };
