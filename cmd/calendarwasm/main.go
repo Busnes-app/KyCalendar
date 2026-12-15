@@ -108,6 +108,8 @@ func main() {
 		"identitySafetyNumber": operation(4, safetyNumber),
 		"splitObject":          operation(1, splitObject),
 		"newMessageID":         operation(0, func(_ [][]byte) (any, error) { return clientitip.NewMessageID() }),
+		"bookingPrepare":       operation(1, bookingPrepare),
+		"bookingRemail":        operation(1, bookingRemail),
 		"bookingAccessHash":    operation(1, func(in [][]byte) (any, error) { return clientbooking.AccessHash(string(in[0])), nil }),
 	})
 	select {}
