@@ -34,12 +34,10 @@ func enrollMember(t *testing.T, id string) *member {
 	t.Helper()
 	scope, _ := json.Marshal(map[string]string{"org": "org-a", "account": id, "email": id + "@example.test", "subject": id,
 		"code": "spent", "pk": "recipient", "calendarID": "personal-" + id, "taskListID": "tasks-" + id})
-	payload := make([]byte, 129)
-	rand.Read(payload)
-	payload[0] = 1
 	identity, capability := make([]byte, 64), make([]byte, 32)
 	rand.Read(identity)
 	rand.Read(capability)
+	payload := keyringPayload(t, identity)
 	result, err := enrollmentRequest([][]byte{scope, payload, identity, append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{9}, 64)...), capability})
 	if err != nil {
 		t.Fatal(err)

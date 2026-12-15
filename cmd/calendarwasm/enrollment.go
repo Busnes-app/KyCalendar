@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"strings"
 
@@ -18,10 +19,14 @@ type enrollmentContext struct {
 	CalendarID, TaskListID                 string
 }
 
-// The keyring/1 plaintext is version 1 followed by four independent 32-byte
-// seeds: slot X-Wing, device X-Wing, device ML-DSA and device Ed25519.
+// The keyring/1 plaintext is version 2, four independent 32-byte seeds (slot X-Wing, device
+// X-Wing, device ML-DSA, device Ed25519) and the 32-byte fingerprint of the enrollment identity.
+// The suite keyring authenticates all of it, so the server can't swap the account's identity:
+// unlock opens nothing unless the verified bundle head has this identity.
+const payloadLen = 1 + 4*32 + 32
+
 func browserKeys(payload []byte) (*contentkey.KeyPair, *contentkey.KeyPair, *hybridsig.PrivateKey, error) {
-	if len(payload) != 129 || payload[0] != 1 {
+	if len(payload) != payloadLen || payload[0] != 2 {
 		return nil, nil, nil, errInput
 	}
 	slot, err := contentkey.KeyPairFromSeed(payload[1:33])
@@ -36,6 +41,27 @@ func browserKeys(payload []byte) (*contentkey.KeyPair, *contentkey.KeyPair, *hyb
 	return slot, dev, signer, err
 }
 
+func pinnedIdentity(payload []byte) []byte { return payload[129:payloadLen] }
+
+// identityFingerprint binds an identity key to its version.
+func identityFingerprint(version uint64, public []byte) []byte {
+	h := sha256.Sum256(contentkey.IdentityTuple(version, public))
+	return h[:]
+}
+
+// enrollmentIdentity is the fingerprint of the enrollment identity (always version 1), which the
+// page puts into the keyring payload before sealing it.
+func enrollmentIdentity(in [][]byte) (any, error) {
+	if len(in[0]) != 64 {
+		return nil, errInput
+	}
+	identity, err := hybridsig.FromSeeds(in[0][:32], in[0][32:])
+	if err != nil {
+		return nil, err
+	}
+	return copyOut(identityFingerprint(1, identity.Public().Bytes())), nil
+}
+
 func enrollmentRequest(in [][]byte) (any, error) {
 	var ctx enrollmentContext
 	if json.Unmarshal(in[0], &ctx) != nil || len(in[2]) != 64 {
@@ -48,6 +74,9 @@ func enrollmentRequest(in [][]byte) (any, error) {
 	identity, err := hybridsig.FromSeeds(in[2][:32], in[2][32:])
 	if err != nil {
 		return nil, err
+	}
+	if !bytes.Equal(pinnedIdentity(in[1]), identityFingerprint(1, identity.Public().Bytes())) {
+		return nil, errInput
 	}
 	batch, err := contentkey.BuildWebEnrollment(contentkey.WebEnrollmentInput{
 		Org: ctx.Org, Account: ctx.Account, Email: ctx.Email, CalendarID: ctx.CalendarID, TaskListID: ctx.TaskListID,
@@ -198,7 +227,8 @@ func unlockAccount(in [][]byte) (any, error) {
 	web := devices.Devices[webDeviceID]
 	if descriptor.Kind != "keyring" || !bytes.Equal(descriptor.PublicKey, slot.PublicKey()) ||
 		web.Kind != contentkey.ClientWebKeyring || !bytes.Equal(web.XWing, device.PublicKey()) || !bytes.Equal(web.Signing, signer.Public().Bytes()) ||
-		!bytes.Equal(dh[:], bundle.Field("device chain head hash")) || !bytes.Equal(sh[:], bundle.Field("slot chain head hash")) {
+		!bytes.Equal(dh[:], bundle.Field("device chain head hash")) || !bytes.Equal(sh[:], bundle.Field("slot chain head hash")) ||
+		!bytes.Equal(pinnedIdentity(in[1]), identityFingerprint(bundle.FieldInt("identity key version"), bundle.Field("identity public key"))) {
 		return nil, errInput
 	}
 	aw, err := contentkey.DecodeRecord(snapshot.AccountWrapRecord)

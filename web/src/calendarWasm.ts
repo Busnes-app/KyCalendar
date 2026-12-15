@@ -17,6 +17,7 @@ type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true;
 export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; mismatch?: undefined; safetyNumber: string; steps: ShareStep[] };
 
 interface Exports {
+  enrollmentIdentity(identity: Uint8Array): Result<Uint8Array>;
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
   createPersonalCalendar(input: Uint8Array): Result<{body: string; proof: string}>;
   readPersonalItem(snapshot: Uint8Array, item: Uint8Array): Result<{title: string; notes: string; date: string}>;
@@ -111,6 +112,7 @@ export const calendarCrypto = {
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
   grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))
     .then(ids => ids ? ids.split('\n') : []),
+  enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),
   enrollmentRequest: (scope: object, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array) =>
     invoke(wasm => wasm.enrollmentRequest(utf8.encode(JSON.stringify(scope)), payload, identity, wrapped, cap)),
   unlockAccount: (snapshot: object, payload: Uint8Array) =>
