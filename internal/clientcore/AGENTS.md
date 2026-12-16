@@ -22,8 +22,8 @@ the formats and their checks.
   milliseconds for timed ones, viewer-local dates (end exclusive) for all-day ones. At most
   `MaxInstances`; a runaway rule comes back as its first occurrence flagged `partial`. Bytes from outside are decoded through `decodeCalendar`, which refuses
   `calendar.LongParams` input first. It needs a
-  zone database, which only the `mobile` adapter embeds (`time/tzdata`), so the browser module
-  stays small; the tests embed one for the js/wasm run.
+  zone database: both adapters embed one (`time/tzdata`), `mobile` and the browser module
+  `cmd/calendarwasm` (`TestWasmEmbedsTimeZoneData`); the tests embed one for the js/wasm run.
 - An operation used by both adapters lives here, not in either adapter. Move the web's operations
   here as the Android app needs them.
 

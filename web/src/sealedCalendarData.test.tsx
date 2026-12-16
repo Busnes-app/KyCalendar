@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { sealedCalendarData, savedColors, UNREADABLE_TITLE } from './sealedCalendarData';
+import { sealedCalendarData, sealedCalendarDataFor, savedColors, UNREADABLE_TITLE } from './sealedCalendarData';
 import { personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { syncPersonalItems, type PersonalItem } from './personalItems';
 import { calendarCrypto } from './calendarWasm';
@@ -105,4 +105,19 @@ it('offers sharing on an owned collection and the key-change review on a closed 
   expect(screen.getByRole('status').textContent).toContain("confirm a member's new key");
   fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
   expect(screen.getByText('11111 22222')).toBeTruthy();
+});
+
+it('says so when no event lays out, rather than showing an empty calendar', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')]]) });
+  vi.mocked(calendarCrypto.expandSkeleton).mockRejectedValue(new Error('unknown time zone'));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await expect(data.listEvents(new Date(0), new Date(1), 'Mars/Olympus', ['work'])).rejects.toMatchObject({ code: 'layout_failed' });
+});
+
+it('keeps one source, and its cache, for the session', () => {
+  const s = session();
+  expect(sealedCalendarDataFor(s)).toBe(sealedCalendarDataFor(s));
+  expect(sealedCalendarDataFor(session())).not.toBe(sealedCalendarDataFor(s));
 });
