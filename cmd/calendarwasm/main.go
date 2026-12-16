@@ -4,11 +4,9 @@
 package main
 
 import (
-	// Booking pages turn named zones into times in the browser, which has no zoneinfo files.
 	"encoding/binary"
 	"errors"
 	"syscall/js"
-	_ "time/tzdata"
 
 	"github.com/Busnes-app/kycalendar/internal/clientbooking"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
