@@ -146,22 +146,33 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     return active ? base : null;
   }, [view, views, filter, q, sort, board]);
 
+  // Every load reads the current view's filter and only the newest one lands: a load started
+  // for the view before (a completion's reload, say) never replaces the list of the one shown.
+  const filterRef = useRef(serverFilter);
+  filterRef.current = serverFilter;
+  const loads = useRef(0);
   const load = useCallback(async () => {
+    const n = ++loads.current;
     setError('');
     try {
-      setOpen(await data.listTasks({}));
-      setShown(serverFilter ? await data.listTasks(serverFilter) : null);
+      const all = await data.listTasks({});
+      const filter = filterRef.current;
+      const some = filter ? await data.listTasks(filter) : null;
+      if (n !== loads.current) return;
+      setOpen(all);
+      setShown(some);
       setDayKey((k) => k + 1);
     } catch (e) {
+      if (n !== loads.current) return;
       setError(e instanceof ApiError && e.code === 'rate_limited' ? 'Too many searches; wait a minute.' : e instanceof Error ? e.message : 'Tasks could not be loaded.');
     }
-  }, [serverFilter, data]);
+  }, [data]);
 
   useEffect(() => { void loadMeta(); }, [loadMeta]);
   useEffect(() => {
     const t = setTimeout(() => void load(), q ? 300 : 0);
     return () => clearTimeout(t);
-  }, [load, q]);
+  }, [load, q, serverFilter]);
   useEffect(() => {
     const changed = () => { void load(); void loadMeta(); };
     window.addEventListener(TASKS_CHANGED, changed);
