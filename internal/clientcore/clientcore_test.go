@@ -213,6 +213,8 @@ func TestEventInputIsCheckedAtTheBoundary(t *testing.T) {
 		"custom on create":  `{"title":"T","start":"2026-12-21T09:00:00Z","end":"2026-12-21T10:00:00Z","zone":"UTC","repeat":{"freq":"custom"}}`,
 		"unknown field":     `{"title":"T","start":"2026-12-21T09:00:00Z","end":"2026-12-21T10:00:00Z","zone":"UTC","x":1}`,
 		"trailing data":     good + `{}`,
+		"trailing brace":    good + `}`,
+		"trailing bracket":  good + ` ]`,
 		"title too long":    `{"title":"` + strings.Repeat("a", calendar.MaxEventTitleBytes+1) + `","start":"2026-12-21T09:00:00Z","end":"2026-12-21T10:00:00Z","zone":"UTC"}`,
 	} {
 		if out, err := NewEvent([]byte(fields), now); err == nil {
