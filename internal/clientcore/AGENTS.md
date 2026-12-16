@@ -29,11 +29,6 @@ the formats and their checks.
   `calendar.LongParams` input first. It needs a
   zone database: both adapters embed one (`time/tzdata`), `mobile` and the browser module
   `cmd/calendarwasm` (`TestWasmEmbedsTimeZoneData`); the tests embed one for the js/wasm run.
-- `NewEvent(fields)`, `EditEvent(object, edit)` and `DeleteOccurrence(object, recurrenceID)` run the
-  server's own edit engine (`calendar.NewEvent`/`EditAll`/`EditOne`/`DeleteOne`) on a client's
-  JSON, decoded strictly (no unknown fields, nothing trailing) and checked by
-  `calendar.ParseEventInput`; an object with `calendar.LongParams` input is refused before decoding. They return plaintext iCalendar for the caller to split and seal;
-  `ErrDeleteWhole` means the object's only occurrence went, so the object is deleted instead.
 - An operation used by both adapters lives here, not in either adapter. Move the web's operations
   here as the Android app needs them.
 

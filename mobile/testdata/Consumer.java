@@ -24,8 +24,5 @@ final class Consumer {
         Split edited = Mobile.editEvent(new byte[0], new byte[0], 0L);
         Split less = Mobile.deleteOccurrence(new byte[0], "rid", 0L);
         byte[] occurrences = Mobile.expandSkeleton(skeleton, 0L, 1L, "Europe/London");
-        Split created = Mobile.newEvent(new byte[0], 0L);
-        Split edited = Mobile.editEvent(new byte[0], new byte[0], 0L);
-        Split less = Mobile.deleteOccurrence(new byte[0], "rid", 0L);
     }
 }
