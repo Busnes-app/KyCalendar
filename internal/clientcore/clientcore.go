@@ -99,6 +99,10 @@ func EditEvent(raw, edit []byte, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Refused before decoding: go-ical decodes a parameter value in time quadratic in its length.
+	if calendar.LongParams(raw) {
+		return nil, errors.New("clientcore: parameter value too long")
+	}
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil, err
@@ -123,6 +127,10 @@ var ErrDeleteWhole = calendar.ErrLastOccurrence
 // DeleteOccurrence removes one occurrence of a recurring event object and returns the edited
 // object, or ErrDeleteWhole when no other occurrence remains.
 func DeleteOccurrence(raw []byte, recurrenceID string, now time.Time) ([]byte, error) {
+	// Refused before decoding: go-ical decodes a parameter value in time quadratic in its length.
+	if calendar.LongParams(raw) {
+		return nil, errors.New("clientcore: parameter value too long")
+	}
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil, err
