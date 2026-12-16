@@ -224,7 +224,7 @@ type E2EEStore interface {
 	SetGroupRotateRequired(ctx context.Context, org OrgID, groupID string, required bool) error
 
 	ListSealedObjectNames(ctx context.Context, org OrgID, calendarID, after string, limit int) ([]string, bool, error)
-	ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) (changes []CalendarChange, currentSeq int64, hasMore bool, err error)
+	ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) (changes []CalendarChange, nextSeq int64, hasMore bool, err error)
 	GetSealedObject(ctx context.Context, org OrgID, calendarID, name string) (*CalendarObject, error)
 	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
 	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error
@@ -822,9 +822,12 @@ func (e *e2eeStore) ChangesSincePaged(ctx context.Context, org OrgID, calendarID
 	}
 	hasMore := len(out) > limit
 	if hasMore {
+		// The next page starts after the last change delivered, never at the calendar's head:
+		// a token at curSeq would skip every change past this page.
 		out = out[:limit]
+		return out, out[limit-1].Seq, true, nil
 	}
-	return out, curSeq, hasMore, nil
+	return out, curSeq, false, nil
 }
 
 // GetSealedObject returns the raw skeleton, raw sealed KCP2 parts, ETag and parts_version without

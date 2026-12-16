@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -738,13 +739,31 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 			obj1 = o
 		}
 	}
-	page1, curSeq, hasMore, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, 0, 2)
-	if err != nil || len(page1) != 2 || !hasMore || curSeq < 3 {
-		t.Fatalf("page1: len=%d curSeq=%d hasMore=%v err=%v", len(page1), curSeq, hasMore, err)
+	// Following the returned sequence delivers every change exactly once: a page that has more
+	// continues after its last change, not at the calendar's head.
+	var seen []string
+	next := int64(0)
+	for pages := 0; ; pages++ {
+		if pages > 3 {
+			t.Fatal("paging did not finish")
+		}
+		page, seq, more, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, next, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range page {
+			seen = append(seen, ch.Name)
+		}
+		if more && seq != page[len(page)-1].Seq {
+			t.Fatalf("page %d continues at %d, after its last change %d", pages, seq, page[len(page)-1].Seq)
+		}
+		next = seq
+		if !more {
+			break
+		}
 	}
-	page2, _, hasMore2, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, page1[1].Seq, 2)
-	if err != nil || len(page2) != 1 || hasMore2 {
-		t.Fatalf("page2: len=%d hasMore=%v err=%v", len(page2), hasMore2, err)
+	if want := []string{"o1.ics", "o2.ics", "o3.ics"}; !slices.Equal(seen, want) {
+		t.Fatalf("paged changes %v, want %v", seen, want)
 	}
 	if err := st.Calendars().PruneChanges(ctx, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
