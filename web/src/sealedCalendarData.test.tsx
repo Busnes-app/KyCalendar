@@ -402,6 +402,28 @@ it('counts each way an imported row can fail, and stops only where the server ca
   expect(putPersonalObject).toHaveBeenCalledTimes(5);
 });
 
+it('skips a row the module refuses, and stops when sealing itself fails', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const rows = [1, 2, 3].map((row) => ({ row, uid: 'u' + row, name: 'u' + row + '.ics', component: 'VEVENT' as const, fields: {} }));
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows, skipped: [] });
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const refused = new Error('Calendar operation failed');
+  // One row refused: skipped, the rest imported.
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValueOnce(sealedOut).mockRejectedValueOnce(refused).mockResolvedValueOnce(sealedOut);
+  let out = await data.importCSV!('work', new Blob(['a']), 'UTC', 'mdy');
+  expect([out.imported, out.skipped.map((s) => s.row), out.stopped]).toEqual([2, [2], undefined]);
+  // The module itself failing (here its service-worker check) stops at once.
+  vi.mocked(calendarCrypto.newPersonalEvent).mockReset().mockRejectedValue(new Error('Clear site data and reload to unlock.'));
+  out = await data.importCSV!('work', new Blob(['b']), 'UTC', 'mdy');
+  expect([out.imported, out.skipped, out.stopped]).toEqual([0, [], 'Stopped at row 1: this browser could not seal it. Reload the page and import the file again']);
+  // Every row refused is the browser's failure, not the file's.
+  vi.mocked(calendarCrypto.newPersonalEvent).mockReset().mockRejectedValue(refused);
+  out = await data.importCSV!('work', new Blob(['c']), 'UTC', 'mdy');
+  expect([out.imported, out.skipped_count, out.stopped]).toEqual([0, 3, 'Nothing could be sealed in this browser. Reload the page and import the file again']);
+});
+
 it('does not reuse an empty calendar that the server has since made a subscription', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   vi.mocked(createCollection).mockResolvedValue(undefined);

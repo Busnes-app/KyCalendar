@@ -19,6 +19,8 @@ import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
 
 // The same cap the calendar routes answer with, so one range never lays out without bound.
 const MAX_INSTANCES = 5000;
+// What the Wasm module answers when it refuses an input (cmd/calendarwasm bounded).
+const WASM_REFUSAL = 'Calendar operation failed';
 const EXPAND_BATCH = 32;
 const COLORS_KEY = 'kycalendar.calendarColors';
 export const UNREADABLE_TITLE = "Can't be opened here";
@@ -334,7 +336,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
 
   // One item of an import: added, already there (the same UID), or skipped with a reason. A
   // full store or a failed save stops the import, and what was added stays.
-  async function importRow(c: PersonalCalendar, row: ImportRow, out: ImportResult, skips: { row: number; reason: string }[]) {
+  async function importRow(c: PersonalCalendar, row: ImportRow, out: ImportResult, skips: { row: number; reason: string }[], seals: { ok: number; refused: number }) {
     if (!c.components.includes(row.component)) {
       skips.push({ row: row.row, reason: row.component === 'VTODO' ? 'it is a task; this calendar holds events' : 'this calendar holds tasks' });
       return '';
@@ -344,11 +346,17 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const item = { uid: row.uid, component: row.component };
       sealedRow = row.fields ? await calendarCrypto.newPersonalEvent(c.snapshot, item, row.fields)
         : await calendarCrypto.sealImportedObject(c.snapshot, item, row.ics ?? '');
-    } catch {
+    } catch (error) {
+      // The module refuses one row with its opaque answer; anything else (the module, the
+      // session, an abort) is not this row's fault and stops the import.
+      if (signal.aborted) throw error;
+      if (!(error instanceof Error) || error.message !== WASM_REFUSAL) return 'this browser could not seal it. Reload the page and import the file again';
+      seals.refused++;
       skips.push({ row: row.row, reason: 'it could not be read as an event' });
       return '';
     }
     if (sealedRow.delete) return 'the item could not be sealed';
+    seals.ok++;
     try {
       await putPersonalObject(c, session, signal, row.name, sealedRow);
       out.imported++;
@@ -491,13 +499,18 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const { rows, skipped } = await parsed(file, zone, order);
       const out: ImportResult = { imported: 0, duplicates: 0, skipped: [], skipped_count: 0 };
       const skips = [...skipped];
+      const seals = { ok: 0, refused: 0 };
       await session.guard(true);
       for (const row of rows) {
-        const stop = await importRow(c, row, out, skips);
+        const stop = await importRow(c, row, out, skips, seals);
         if (stop) {
           out.stopped = `Stopped at row ${row.row}: ${stop}`;
           break;
         }
+      }
+      // Every row refused is this browser's failure (a locked key), not the file's.
+      if (!out.stopped && seals.ok === 0 && seals.refused > 0) {
+        out.stopped = 'Nothing could be sealed in this browser. Reload the page and import the file again';
       }
       skips.sort((a, b) => a.row - b.row);
       out.skipped_count = skips.length;

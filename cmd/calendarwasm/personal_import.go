@@ -53,8 +53,8 @@ func parseImport(in [][]byte) (any, error) {
 	}
 	var rows []importRow
 	var skips []importSkip
-	if looksLikeICS(data) {
-		rows, skips, err = parseICS(data)
+	if ics, ok := icsBody(data); ok {
+		rows, skips, err = parseICS(ics)
 	} else {
 		rows, skips, err = parseCSV(data, zone, string(in[2]) == "dmy")
 	}
@@ -71,9 +71,11 @@ func parseImport(in [][]byte) (any, error) {
 	return string(b), err
 }
 
-func looksLikeICS(data []byte) bool {
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	return bytes.HasPrefix(bytes.ToUpper(bytes.TrimLeft(data, " \t\r\n")), []byte("BEGIN:VCALENDAR"))
+// icsBody is data without a leading byte-order mark or blank space when it is an .ics file,
+// as Windows exports often start; the parser reads the same bytes the check saw.
+func icsBody(data []byte) ([]byte, bool) {
+	data = bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), " \t\r\n")
+	return data, bytes.HasPrefix(bytes.ToUpper(data), []byte("BEGIN:VCALENDAR"))
 }
 
 // parseCSV is the self-hosted import's reading of a CSV (internal/api handleImportCSV).

@@ -101,6 +101,10 @@ func TestImportICS(t *testing.T) {
 	if refused != "" || len(rows) != 2 || len(skips) != 1 || skips[0].Row != 2 {
 		t.Fatalf("rows %d skips %+v refused %q", len(rows), skips, refused)
 	}
+	// A Windows export's byte-order mark and blank lines read the same.
+	if bomRows, _, bomRefused := importRows(t, "\xef\xbb\xbf\r\n"+ics, "UTC", ""); bomRefused != "" || len(bomRows) != 2 || bomRows[0].ICS != rows[0].ICS {
+		t.Fatalf("with a byte-order mark: %d rows, refused %q", len(bomRows), bomRefused)
+	}
 	ev := rows[0]
 	if ev.UID != "weekly@x" || ev.Component != ical.CompEvent || ev.Row != 1 || !strings.HasSuffix(ev.Name, ".ics") || strings.Contains(ev.Name, "@") ||
 		strings.Count(ev.ICS, "BEGIN:VEVENT") != 2 || !strings.Contains(ev.ICS, "TZID:Test/Zone") || strings.Contains(ev.ICS, "Unused/Zone") ||
