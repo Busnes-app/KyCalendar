@@ -655,6 +655,9 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 54, Name: "session_hard_expires", SQLite: sessionHardExpiresSQLite, Postgres: sessionHardExpiresPostgres},
 	{Version: 55, Name: "hosted_keyring_slot", SQLite: keyringSlotSQLite, Postgres: keyringSlotPostgres},
 	{Version: 56, Name: "calendar_handoff", SQLite: calendarHandoff, Postgres: calendarHandoff},
+	{Version: 57, Name: "native_signin", SQLite: nativeSigninSQLite, Postgres: nativeSigninPostgres},
+	{Version: 58, Name: "native_session_device", SQLite: nativeSessionDevice, Postgres: nativeSessionDevice},
+	{Version: 59, Name: "security_windows_no_raw_ip", SQLite: securityWindowsNoRawIP, Postgres: securityWindowsNoRawIP},
 }
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;
@@ -1656,3 +1659,82 @@ CREATE TABLE calendar_initial_key_setup (
  public_key TEXT NOT NULL, code TEXT NOT NULL, cap_nonce TEXT NOT NULL, expires_ms BIGINT NOT NULL
 );
 CREATE INDEX calendar_initial_key_setup_expiry ON calendar_initial_key_setup(expires_ms);`
+
+// Native Android sign-in (Calendar Android design C-1): pending native flows (hashes only; the
+// per-address quotas live in each replica's memory, never here), native bearer sessions with their own ceiling (30 days hard, 14 days idle), the time
+// the session's sign-in met the MFA contract, and tombstones so a revoked native token answers
+// session_revoked rather than session_expired. The tombstone trigger fires on every delete of
+// a native session row, whatever the path, and records a revocation; only the expiry paths
+// (DeleteExpiredSession, CleanExpiredSessions) clear revoked on the rows they delete.
+const nativeSigninSQLite = `ALTER TABLE sessions ADD COLUMN native BOOLEAN NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN mfa_at DATETIME;
+CREATE TABLE native_signin_flows (
+ state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_challenge TEXT NOT NULL,
+ keyring_pk_hash TEXT NOT NULL, fresh BOOLEAN NOT NULL,
+ created_ms BIGINT NOT NULL, expires_ms BIGINT NOT NULL
+);
+CREATE INDEX native_signin_flows_expiry ON native_signin_flows(expires_ms);
+CREATE INDEX native_signin_flows_created ON native_signin_flows(created_ms);
+CREATE TABLE native_session_tombstones (
+ token_hash TEXT PRIMARY KEY, expires_at DATETIME NOT NULL, hard_expires_at DATETIME NOT NULL,
+ revoked BOOLEAN NOT NULL DEFAULT 1
+);
+CREATE INDEX native_session_tombstones_hard ON native_session_tombstones(hard_expires_at);
+CREATE TRIGGER native_session_tombstone AFTER DELETE ON sessions WHEN OLD.native
+BEGIN
+ INSERT OR REPLACE INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked)
+ VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), 1);
+END;`
+
+const nativeSigninPostgres = `ALTER TABLE sessions ADD COLUMN native BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE sessions ADD COLUMN mfa_at TIMESTAMPTZ;
+CREATE TABLE native_signin_flows (
+ state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_challenge TEXT NOT NULL,
+ keyring_pk_hash TEXT NOT NULL, fresh BOOLEAN NOT NULL,
+ created_ms BIGINT NOT NULL, expires_ms BIGINT NOT NULL
+);
+CREATE INDEX native_signin_flows_expiry ON native_signin_flows(expires_ms);
+CREATE INDEX native_signin_flows_created ON native_signin_flows(created_ms);
+CREATE TABLE native_session_tombstones (
+ token_hash VARCHAR(64) PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL, hard_expires_at TIMESTAMPTZ NOT NULL,
+ revoked BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE INDEX native_session_tombstones_hard ON native_session_tombstones(hard_expires_at);
+CREATE FUNCTION native_session_tombstone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.native THEN
+        INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked)
+        VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), TRUE)
+        ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at, revoked = TRUE;
+    END IF;
+    RETURN OLD;
+END $$;
+CREATE TRIGGER native_session_tombstone AFTER DELETE ON sessions
+FOR EACH ROW EXECUTE FUNCTION native_session_tombstone();
+CREATE OR REPLACE FUNCTION sessions_hosted_ceiling() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM server_settings WHERE key = 'tenancy_mode' AND value = 'multi') THEN
+        IF NEW.export_only THEN
+            NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '1 hour');
+            NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at);
+        ELSIF NEW.native THEN
+            -- Fixed hours, as Go counts them: a calendar 'days' interval moves across DST.
+            NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '720 hours');
+            NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at, NOW() + INTERVAL '336 hours');
+        ELSE
+            NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '24 hours');
+            NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at, NOW() + INTERVAL '8 hours');
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;`
+
+// A native session bound to the device the phone enrolled (Calendar Android C-1b): its proofs
+// must come from that device, and every request fails once that device is revoked.
+const nativeSessionDevice = `ALTER TABLE sessions ADD COLUMN device_id TEXT NOT NULL DEFAULT '';`
+
+// securityWindowsNoRawIP drops the rate windows that were keyed on a raw client address: every
+// per-IP window ("ip:") and the per-account login windows ("acct:login:<user>@<address>").
+// Windows now key on an ephemeral keyed token (issue #344); the dropped ones held at most 15
+// minutes of counts, so the only effect is that those clients start fresh windows.
+const securityWindowsNoRawIP = `DELETE FROM security_windows WHERE key LIKE 'ip:%' OR key LIKE 'acct:login:%';`

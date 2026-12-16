@@ -132,6 +132,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		s.writeUnavailable(w, err)
 		return
 	}
+	if errors.Is(err, auth.ErrDeviceRevoked) {
+		// The app must tell a revoked phone (Tier 1R: wipe it) from a lapsed sign-in.
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
+		return
+	}
 	if err != nil {
 		// The sign-in form that follows needs a CSRF token bound to this browser.
 		s.sessions.IssuePreSession(w)

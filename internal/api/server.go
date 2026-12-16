@@ -95,6 +95,7 @@ type Server struct {
 	recovery         recoveryClient
 	mux              *http.ServeMux
 	patterns         []string // every registered route, for the authorization matrix
+	nativeQuota      nativeQuota
 	attemptsMu       sync.Mutex
 	attempts         map[string]attemptWindow
 	accounts         map[string]attemptWindow // per-account windows, apart from the evictable per-IP map
@@ -323,10 +324,22 @@ func (s *Server) hashIP(r *http.Request) string {
 	return s.ipHasher.Hash(s.requestIP(r))
 }
 
-// limitIP is requestIP with IPv6 cut to its /64: one host is routinely given a whole /64, so
-// per-address keys would hand it endless fresh windows.
+// limitIP keys a rate window on the client, with IPv6 cut to its /64: one host is routinely
+// given a whole /64, so per-address keys would hand it endless fresh windows. A hosted (multi-
+// tenant) server keys on the ky-primitives iphash token instead (HashBucket: the same /64 rule,
+// under a memory-only 24-hour rotating key), so a raw client address is never stored in a
+// rate window (hosted privacy rule, issue #344). Each hosted replica holds its own key, so it
+// counts a client in its own window; hosted serves no password sign-in, and its per-IP windows
+// (sign-in route, booking pages) guard nothing a per-replica count weakens. A single-tenant
+// server keeps the exact address, so its login and per-account windows stay shared.
 func (s *Server) limitIP(r *http.Request) string {
 	ip := s.requestIP(r)
+	if s.hosted() {
+		if t := s.ipHasher.HashBucket(ip); t != "" {
+			return t
+		}
+		return "noaddr" // unparseable or hasher closed: one shared window, never the raw value
+	}
 	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() {
 		if p, err := a.Prefix(64); err == nil {
 			return p.String()
@@ -527,8 +540,16 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 	switch {
 	case errors.Is(err, auth.ErrPasswordChangeRequired):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Change your password before continuing", "code": "password_change_required"})
+	case errors.Is(err, auth.ErrDeviceRevoked):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
+	case errors.Is(err, auth.ErrNativeWriteRefused):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 	case errors.Is(err, auth.ErrExportOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only download your calendars", "code": "export_only"})
+	case errors.Is(err, auth.ErrSessionRevoked):
+		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
+	case errors.Is(err, store.ErrSessionExpired) && bearerRequest(r):
+		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_expired"})
 	case auth.SignedOut(err):
 		if s.hosted() && hasSessionCookie(r) {
 			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
@@ -721,6 +742,11 @@ func (s *Server) csrfValid(r *http.Request) bool {
 // publicBookingRoute is a booking page's form, posted by visitors with no session.
 func publicBookingRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/book/")
+}
+
+// bearerRequest reports a request that authenticates with an Authorization bearer token.
+func bearerRequest(r *http.Request) bool {
+	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
 // credentialRoute is the pre-session sign-in step.

@@ -70,7 +70,8 @@ var replicaFields = map[string]replicaField{
 	"Server.WriteTimeout": perHost("write timeout"),
 	"Server.Environment":  {"KY_ENV", func(c *Config) string { return c.Server.Environment }},
 	// Every replica shows the same brand line.
-	"Server.OperatedByBusnes": {"KY_OPERATED_BY_BUSNES", func(c *Config) string { return strconv.FormatBool(c.Server.OperatedByBusnes) }},
+	"Server.OperatedByBusnes":  {"KY_OPERATED_BY_BUSNES", func(c *Config) string { return strconv.FormatBool(c.Server.OperatedByBusnes) }},
+	"Server.AndroidAssetLinks": {"KY_ANDROID_ASSETLINKS_JSON", func(c *Config) string { return c.Server.AndroidAssetLinks }},
 
 	"Database.Driver":          perHost("KY_DB_DRIVER"),
 	"Database.DSN":             perHost("KY_DB_DSN"),

@@ -22,7 +22,8 @@ import (
 // rows land last. TestMigrationTablesCoverTheSchema fails when a table is missing.
 var migrationTables = []string{
 	"orgs", // first: every org-owned row names one
-	"users", "sessions", "calendar_handoff", "calendar_initial_key_setup", "mfa_challenges", "device_pairings",
+	"users", "sessions", "calendar_handoff", "calendar_initial_key_setup", "native_session_tombstones",
+	"mfa_challenges", "device_pairings",
 	"groups", "group_members", "audit_records", "server_settings",
 	"calendars", "calendar_meta", "calendar_objects", "org_usage", "calendar_changes",
 	"calendar_grants", "calendar_account_grants", "calendar_subscriptions",
@@ -43,7 +44,9 @@ var migrationTables = []string{
 
 // notData are tables that exist but are never copied: the migration record (the target is
 // migrated to the same version instead) and SQLite's own bookkeeping and FTS5 shadow tables.
-var notData = []string{"schema_migrations", "sqlite_sequence",
+// native_signin_flows are pending sign-ins of at most 18 minutes: a snapshot or cutover leaves
+// them behind, and a sign-in in progress across one starts again.
+var notData = []string{"schema_migrations", "sqlite_sequence", "native_signin_flows",
 	"task_search_config", "task_search_content", "task_search_data", "task_search_docsize", "task_search_idx"}
 
 // ErrCopyMismatch is a copy whose target does not match its source.
