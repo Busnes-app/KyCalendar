@@ -90,7 +90,9 @@ export async function listPersonalItems(calendar: PersonalCalendar, session: Cal
 }
 
 /** A collection's opened items with the sync token they are current to. */
-export type ItemSnapshot = { token: string; items: Map<string, PersonalItem> };
+/** A collection's opened items with the sync token they are current to, and the collection's key
+ * records (`keys`) they were opened with. */
+export type ItemSnapshot = { token: string; items: Map<string, PersonalItem>; keys?: string };
 
 async function changes(calendar: PersonalCalendar, session: CalendarSession, token: string, signal: AbortSignal) {
   await session.guard();
@@ -113,6 +115,7 @@ async function changes(calendar: PersonalCalendar, session: CalendarSession, tok
 /** Bring a collection's items up to date: only what changed since `prior` is fetched again. A full
  * read takes its token first, so a write landing during the read shows up at the next sync. */
 export async function syncPersonalItems(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal, prior?: ItemSnapshot): Promise<ItemSnapshot> {
+  const keys = JSON.stringify(calendar.snapshot);
   const delta = prior && await changes(calendar, session, prior.token, signal);
   if (prior && delta && !delta.more) {
     const items = new Map(prior.items);
@@ -121,8 +124,13 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
       if (deleted) items.delete(name);
       else fetch.push(name);
     }
+    // A placeholder may open once the collection's keys change (a new key version, a confirmed
+    // member key, a finished rotation): read those again then.
+    if (prior.keys !== keys) {
+      for (const [name, item] of items) if (item.unreadable && !delta.changed.has(name)) fetch.push(name);
+    }
     for (const item of await readObjects(calendar, session, fetch, signal)) items.set(item.name, item);
-    return { token: delta.token, items };
+    return { token: delta.token, items, keys };
   }
   // A delta over one page reads everything again; the head token is the end of every page.
   let token = '';
@@ -133,7 +141,7 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
     if (!page.more) break;
   }
   const items = await listPersonalItems(calendar, session, signal);
-  return { token, items: new Map(items.map(item => [item.name, item])) };
+  return { token, items: new Map(items.map(item => [item.name, item])), keys };
 }
 
 /** A field's size as an edit patch stores it (skeleton.MaxPatchValue): UTF-8 after iCalendar

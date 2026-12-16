@@ -71,3 +71,26 @@ it('an item that will not open keeps its skeleton as a placeholder', async () =>
   const a = items.get('a.ics')!;
   expect([a.unreadable, a.title, a.wire.skeleton, a.etag]).toEqual([true, '', 'S a.ics', '']);
 });
+
+it('reads placeholders again once the collection\'s keys change, and only then', async () => {
+  let readable = false;
+  vi.mocked(calendarCrypto.readPersonalItem).mockImplementation(async (_s, item) => {
+    if ((item as { uid: string }).uid === 'p.ics' && !readable) throw new Error('Calendar operation failed');
+    return { title: 'T', notes: '', date: '' };
+  });
+  server(() => Response.json({ changes: [], sync_token: 'head', has_more: false }), ['a.ics', 'p.ics']);
+  const first = await syncPersonalItems(calendar, session, new AbortController().signal);
+  expect(first.items.get('p.ics')?.unreadable).toBe(true);
+  readable = true;
+  // Same keys: the placeholder is not fetched again.
+  let calls = server(() => Response.json({ changes: [], sync_token: 'head', has_more: false }), []);
+  const same = await syncPersonalItems(calendar, session, new AbortController().signal, first);
+  expect(calls.filter((c) => c.includes('/objects/'))).toEqual([]);
+  expect(same.items.get('p.ics')?.unreadable).toBe(true);
+  // A new key record: only the placeholder is read again, and now opens.
+  const rotated = { ...calendar, snapshot: { ...calendar.snapshot, WrapRecord: 'v2' } };
+  calls = server(() => Response.json({ changes: [], sync_token: 'head', has_more: false }), []);
+  const next = await syncPersonalItems(rotated, session, new AbortController().signal, same);
+  expect(calls.filter((c) => c.includes('/objects/'))).toEqual(['/api/e2ee/v1/calendars/personal/objects/p.ics']);
+  expect(next.items.get('p.ics')?.unreadable).toBeUndefined();
+});
