@@ -10,6 +10,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
@@ -132,6 +133,11 @@ func TestExpandSkeletonRefusesBadInput(t *testing.T) {
 		"empty zone":     func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "") },
 		"local zone":     func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "Local") },
 		"not a calendar": func() ([]byte, error) { return ExpandSkeleton([]byte("nope"), from, from.Add(time.Hour), "UTC") },
+		// Under MaxInput, but one parameter over calendar.MaxParamValue: refused before decoding.
+		"long parameter": func() ([]byte, error) {
+			long := strings.Replace(skeletonCal, "DTSTART;TZID=Europe/London:20261201T100000", "DTSTART;TZID="+strings.Repeat("A", calendar.MaxParamValue+1)+":20261201T100000", 1)
+			return ExpandSkeleton([]byte(long), from, from.Add(time.Hour), "UTC")
+		},
 	} {
 		if out, err := call(); err == nil {
 			t.Errorf("%s: expanded %s", name, out)

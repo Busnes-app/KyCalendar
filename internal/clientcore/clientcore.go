@@ -100,7 +100,7 @@ func ExpandSkeleton(skel []byte, from, to time.Time, zone string) ([]byte, error
 	if err != nil || zone == "" || zone == "Local" {
 		return nil, errors.New("clientcore: unknown zone")
 	}
-	cal, err := ical.NewDecoder(bytes.NewReader(skel)).Decode()
+	cal, err := decodeCalendar(skel)
 	if err != nil {
 		return nil, err
 	}
@@ -123,4 +123,14 @@ func ExpandSkeleton(skel []byte, from, to time.Time, zone string) ([]byte, error
 		out = append(out, o)
 	}
 	return json.Marshal(out)
+}
+
+// decodeCalendar decodes iCalendar bytes from outside. A parameter value over
+// calendar.MaxParamValue is refused first: go-ical builds parameter values a byte at a time, so
+// decoding one is quadratic in its length.
+func decodeCalendar(raw []byte) (*ical.Calendar, error) {
+	if calendar.LongParams(raw) {
+		return nil, errors.New("clientcore: parameter value too long")
+	}
+	return ical.NewDecoder(bytes.NewReader(raw)).Decode()
 }
