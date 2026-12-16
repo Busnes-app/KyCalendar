@@ -15,6 +15,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/Busnes-app/kycalendar/internal/tasks"
 	"github.com/emersion/go-ical"
 	"github.com/google/uuid"
 )
@@ -228,4 +229,51 @@ func encode(cal *ical.Calendar) ([]byte, error) {
 		return nil, errors.New("clientcore: object too large")
 	}
 	return buf.Bytes(), nil
+}
+
+// NewTask builds a new task object from a client's fields (validated by tasks.ParsePatch, the
+// REST API's own rule) under a fresh UID, and returns its iCalendar bytes. A parent is checked
+// against the task list by the server, which holds it.
+func NewTask(fields []byte, now time.Time) ([]byte, error) {
+	var f tasks.Fields
+	if err := strictJSON(fields, &f); err != nil {
+		return nil, err
+	}
+	p, err := tasks.ParsePatch(f)
+	if err != nil {
+		return nil, err
+	}
+	cal, err := tasks.New(uuid.NewString(), p, "", "", now)
+	if err != nil {
+		return nil, err
+	}
+	return encode(cal)
+}
+
+// EditTask applies a client's fields to a task object (the holder's plaintext iCalendar) for a
+// viewer in zone (an IANA name; dates without one are read there) and returns the edited object.
+func EditTask(raw, fields []byte, zone string, now time.Time) ([]byte, error) {
+	var f tasks.Fields
+	if err := strictJSON(fields, &f); err != nil {
+		return nil, err
+	}
+	p, err := tasks.ParsePatch(f)
+	if err != nil {
+		return nil, err
+	}
+	viewer, ok := tasks.ZoneNamed(zone)
+	if !ok || zone == "" {
+		return nil, errors.New("clientcore: unknown zone")
+	}
+	if p.Zone == nil {
+		p.Zone = viewer
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tasks.Apply(cal, p, now, viewer); err != nil {
+		return nil, err
+	}
+	return encode(cal)
 }

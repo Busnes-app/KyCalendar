@@ -347,3 +347,27 @@ func TestEventEditsComeBackSplitForSealing(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskEditsComeBackSplitForSealing(t *testing.T) {
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC).UnixMilli()
+	sp, err := NewTask([]byte(`{"title":"MARKER chores","due":"2026-12-21"}`), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(sp.Skeleton()), "MARKER") || len(sp.Base()) == 0 {
+		t.Fatalf("new task: skeleton %q", sp.Skeleton())
+	}
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VTODO\r\nUID:t1\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:x\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+	if done, err := EditTask([]byte(ics), []byte(`{"status":"COMPLETED"}`), "UTC", now); err != nil || done == nil {
+		t.Fatalf("complete: %v", err)
+	}
+	cases := map[string]error{}
+	_, cases["bad fields"] = NewTask([]byte(`{"title":""}`), now)
+	_, cases["bad zone"] = EditTask([]byte(ics), []byte(`{}`), "Local", now)
+	_, cases["bad object"] = EditTask([]byte("nope"), []byte(`{}`), "UTC", now)
+	for name, err := range cases {
+		if err != errFailed {
+			t.Errorf("%s: got %v, want the generic error", name, err)
+		}
+	}
+}
