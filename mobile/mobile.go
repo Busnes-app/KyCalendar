@@ -227,3 +227,48 @@ func ExpandSkeleton(skeleton []byte, fromMillis, toMillis int64, zone string) ([
 		return clientcore.ExpandSkeleton(bytes.Clone(skeleton), time.UnixMilli(fromMillis), time.UnixMilli(toMillis), zone)
 	})
 }
+
+// splitAndClear splits a freshly built plaintext object into a Split handle and clears the
+// object: only the handle keeps the content to seal.
+func splitAndClear(ics []byte, err error) (*Split, error) {
+	defer clear(ics)
+	if err != nil {
+		return nil, err
+	}
+	skel, base, err := clientcore.SplitObject(ics)
+	if err != nil {
+		return nil, err
+	}
+	sp := &Split{skeleton: skel, base: base}
+	clearOnCollect(sp, base)
+	return sp, nil
+}
+
+// NewEvent builds a new event from the editor's fields (JSON, calendar.EventFields) and returns
+// it split for sealing (EE3).
+func NewEvent(fields []byte, nowMillis int64) (*Split, error) {
+	return run([][]byte{fields}, func() (*Split, error) {
+		return splitAndClear(clientcore.NewEvent(bytes.Clone(fields), time.UnixMilli(nowMillis)))
+	})
+}
+
+// EditEvent applies the editor's edit (JSON, clientcore.EventEdit) to an opened event object and
+// returns the result split for sealing.
+func EditEvent(ics, edit []byte, nowMillis int64) (*Split, error) {
+	return run([][]byte{ics, edit}, func() (*Split, error) {
+		return splitAndClear(clientcore.EditEvent(bytes.Clone(ics), bytes.Clone(edit), time.UnixMilli(nowMillis)))
+	})
+}
+
+// DeleteOccurrence removes one occurrence of an opened recurring event and returns the result
+// split for sealing. A nil Split with no error means it was the last occurrence: delete the
+// whole object instead.
+func DeleteOccurrence(ics []byte, recurrenceID string, nowMillis int64) (*Split, error) {
+	return run([][]byte{ics, []byte(recurrenceID)}, func() (*Split, error) {
+		out, err := clientcore.DeleteOccurrence(bytes.Clone(ics), recurrenceID, time.UnixMilli(nowMillis))
+		if errors.Is(err, clientcore.ErrDeleteWhole) {
+			return nil, nil
+		}
+		return splitAndClear(out, err)
+	})
+}
