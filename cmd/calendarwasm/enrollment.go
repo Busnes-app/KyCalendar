@@ -168,6 +168,9 @@ type unlockedAccount struct {
 	// pins is the account's folded pin store: the identities it confirmed for its contacts.
 	// A served contact chain counts only if it matches (confirmContacts).
 	pins *contentkey.PinState
+	// seenPins are the pin records verified this session. A later history must contain them all:
+	// the server can't roll the store back to before a member was confirmed.
+	seenPins map[[32]byte]bool
 }
 
 var activeAccount unlockedAccount

@@ -145,7 +145,22 @@ func newPinStore(a *unlockedAccount, rows []pinSnapshot) (*pinStore, error) {
 	if len(p.records) == 0 {
 		return nil, errInput
 	}
+	for h := range a.seenPins {
+		if _, ok := p.sealed[h]; !ok {
+			return nil, errInput // an older history than this session has seen
+		}
+	}
 	return p, nil
+}
+
+// remember marks a verified history as seen.
+func (p *pinStore) remember(a *unlockedAccount) {
+	if a.seenPins == nil {
+		a.seenPins = map[[32]byte]bool{}
+	}
+	for h := range p.sealed {
+		a.seenPins[h] = true
+	}
 }
 
 func (a *unlockedAccount) device() (*contentkey.VerifiedDevice, error) {
@@ -227,6 +242,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	pins.remember(a)
 	// Every other served member must be the identity this account confirmed for it, and the
 	// typed address must not already belong to another pinned member.
 	if err := confirmContacts(dir, state, a.account, req.Target); err != nil {
@@ -396,6 +412,7 @@ func (a *unlockedAccount) loadPins(rows []pinSnapshot) error {
 	if err != nil {
 		return err
 	}
+	store.remember(a)
 	a.pins, a.collectionKeys = state, nil
 	return nil
 }

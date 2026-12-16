@@ -394,6 +394,9 @@ func TestSharingCapacity(t *testing.T) {
 	// grant must not be planned again.
 	stale := o.pins
 	o.pins = o.pins[:1]
+	// This tab never saw the newer pins (TestPinHistoryCannotRollBack covers a tab that did).
+	genesis, _ := contentkey.DecodeRecord(o.pins[0].Record)
+	activeAccount.seenPins = map[[32]byte]bool{genesis.Hash(): true}
 	if out := invokeAccount(t, shareCalendar, o.request("personal-alice", "first", "reader")); out["error"] != nil {
 		t.Fatalf("mixed snapshot: %v", out["error"])
 	} else if s := steps(t, out); len(s) != 2 || !strings.HasSuffix(s[0].Path, "/chains/pins") || !strings.HasSuffix(s[1].Path, "/chains/calendar") {
@@ -476,5 +479,58 @@ func TestCollectionRefusesUnconfirmedMembers(t *testing.T) {
 	swapped.Contacts = map[string]contactChains{"bob": enrollMember(t, "bob").chains()}
 	if write(swapped) == nil {
 		t.Fatal("a member swapped for a new identity was accepted")
+	}
+}
+
+// rolledBack is an owner whose session has seen bob confirmed, and the pin history from before.
+func rolledBack(t *testing.T) (*owner, []pinSnapshot) {
+	t.Helper()
+	o := newOwner(t)
+	o.share("personal-alice", "bob", "reader", -1)
+	if err := activeAccount.loadPins(o.pins); err != nil {
+		t.Fatal(err)
+	}
+	return o, o.pins[:1]
+}
+
+func keepsBob(t *testing.T, retained *contentkey.PinState) {
+	t.Helper()
+	if activeAccount.pins != retained {
+		t.Fatal("a refused history changed the retained pins")
+	}
+	if _, ok := activeAccount.pins.Contact("bob").SealTo(); !ok {
+		t.Fatal("lost the confirmed member")
+	}
+}
+
+// Signatures prove a pin history authentic, not fresh: once this session has seen a member
+// confirmed, a share sent with an older history writes nothing and keeps the retained pins.
+func TestShareRefusesRolledBackPins(t *testing.T) {
+	defer wipeAccount()
+	o, old := rolledBack(t)
+	retained := activeAccount.pins
+	// On a calendar bob doesn't hold, a share to "bob" with a substituted identity and the old
+	// history would pin the impostor on first use.
+	impostor := enrollMember(t, "bob").chains()
+	c := o.cals["tasks-alice"]
+	req := shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: old,
+		Contacts: map[string]contactChains{"bob": impostor}, Target: "bob", Role: "reader", Email: "bob@example.test"}
+	if out := invokeAccount(t, shareCalendar, mustJSON(t, req)); out["error"] == nil {
+		t.Fatalf("shared to a substituted identity from a rolled-back pin history: %v", out)
+	}
+	keepsBob(t, retained)
+}
+
+// Loading an older pin history is refused the same way; the current one still loads.
+func TestLoadPinsRefusesRollBack(t *testing.T) {
+	defer wipeAccount()
+	o, old := rolledBack(t)
+	retained := activeAccount.pins
+	if activeAccount.loadPins(old) == nil {
+		t.Fatal("loaded a rolled-back pin history")
+	}
+	keepsBob(t, retained)
+	if err := activeAccount.loadPins(o.pins); err != nil {
+		t.Fatalf("current history refused: %v", err)
 	}
 }
