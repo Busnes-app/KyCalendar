@@ -158,6 +158,12 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeError(w, http.StatusForbidden, "Organization is not served here")
 			return
 		}
+		// A native session writes only with a device proof (Android design §5.1, C-1): a stolen
+		// bearer token alone can't write. Proof-less writes stay a cookie session's.
+		if sess.Native && isUnsafeMethod(r.Method) && strings.TrimSpace(r.Header.Get(HeaderDeviceProof)) == "" {
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
+			return
+		}
 		if s.hosted() && isUnsafeMethod(r.Method) && r.Pattern != enrollWebPattern && !s.checkHostedEnrollment(w, r, user) {
 			return
 		}

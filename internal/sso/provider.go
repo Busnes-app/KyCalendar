@@ -55,6 +55,16 @@ func (p *Provider) AuthURL(ctx context.Context, redirectURI, state, verifier, no
 	return flow.authCodeURL(ctx, redirectURI, state, verifier, nonce, fresh, loginHint)
 }
 
+// NativeAuthURL is AuthURL for a native app that holds its own PKCE verifier and sends only the
+// S256 challenge (see oauthFlow.nativeAuthCodeURL).
+func (p *Provider) NativeAuthURL(ctx context.Context, redirectURI, state, challenge, nonce string, fresh bool) (string, error) {
+	flow, err := p.currentFlow()
+	if err != nil {
+		return "", err
+	}
+	return flow.nativeAuthCodeURL(ctx, redirectURI, state, challenge, nonce, fresh)
+}
+
 // Exchange redeems the code and returns the verified claims, labelled with the account provider.
 func (p *Provider) Exchange(ctx context.Context, code, verifier, redirectURI, nonce string) (*IdentityClaims, error) {
 	flow, err := p.currentFlow()

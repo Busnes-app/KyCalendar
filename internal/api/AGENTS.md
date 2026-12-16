@@ -210,6 +210,12 @@ Hosted E2EE mutations and device-signed reads reject mixed bearer and session-co
 
 Hosted `POST /api/e2ee/v1/accounts/me/enroll` accepts a typed batch and its handoff-bound proof and signature. A verified member batch creates a personal calendar and task list. The KyPost enrollment notification runs after the member transaction commits. Hosted out-of-office requests require enrollment before recording a revision.
 
+- Native Android sign-in (`sso_native.go`, Calendar Android design §3.2, C-1), hosted only and for the app only (no `Origin`, `Sec-Fetch-Site` or session cookie):
+  - `POST /api/sso/kysignon/native/start` `{keyring_pk, code_challenge, code_challenge_method: "S256", fresh}` stores a flow (SHA-256 of state and keyring key, 18-minute expiry, per-prefix quotas with fair eviction) and returns `{authorize_url, state}` for redirect `<AppURL>/auth/android/callback`. `fresh` asks for `prompt=login`, `max_age=0` and `acr_values=urn:kysignon:acr:mfa`.
+  - `POST /api/sso/kysignon/native/exchange` `{code, state, code_verifier, keyring_pk}` spends the flow once, checks S256 and the keyring key hash in constant time, redeems the code, provisions the account as the browser callback does, and returns `{token, user_id, org_id, subject, handoff_expected, fresh_mfa, proof_binding}`. `fresh_mfa` (and the session's `MFAAt`) is set only for a fresh flow whose verified claims pass `sso.IdentityClaims.FreshMFA` with `auth_time` after the flow started.
+  - A native session's unsafe E2EE requests need `X-Ky-Device-Proof` (`403 verified_device_required` otherwise), checked before enrollment; proof-less object writes stay a cookie session's. Binding the session to its own device, and refusing reads once that device is revoked, follow with device enrollment.
+  - `POST /api/auth/sso/keyring-binding` takes a native session's bearer token (and no cookie); a browser session still needs its cookie and no `Authorization`.
+  - `GET /auth/android/callback` is a fail-closed page (no code read, no session, strict CSP, `#kh=` cleared). `GET /.well-known/assetlinks.json` serves `KY_ANDROID_ASSETLINKS_JSON` or 404.
 - The device proof uses the canonical EE13 message in `internal/contentkey` for both native and hosted signatures. Hosted proofs use the current session’s derived binding.
 
 - Hosted `GET /api/e2ee/v1/calendars/{id}/objects` lists current object names under the same read permission as a single sealed object. Continue a page with its last name in `after` while `has_more` is true.

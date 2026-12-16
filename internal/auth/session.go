@@ -60,7 +60,56 @@ func exportOnlyRoute(r *http.Request) bool {
 // SignedOut reports whether an AuthenticateRequest error means no valid session. Any other
 // error is the store failing to answer, which must never read as signed out.
 func SignedOut(err error) bool {
-	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired)
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked)
+}
+
+// ErrSessionRevoked: a native bearer token whose session was deleted while still live. The app
+// keeps its device and signs in again (Android design §3.3 Tier 2).
+var ErrSessionRevoked = errors.New("session revoked")
+
+// IssueNativeSession mints a bearer session for the native Android exchange (C-1). It sets no
+// cookie: the raw token goes to the app in the exchange response. The session has the native
+// caps (store.NativeSessionTTL hard, store.NativeSessionIdleTTL idle), is dated from
+// authenticatedAt, and records mfaAt when the sign-in met the fresh-MFA contract.
+func (sm *SessionManager) IssueNativeSession(ctx context.Context, user *store.User, binding, sid string, authenticatedAt time.Time, mfaAt *time.Time, handoff *store.CalendarHandoff) (*store.Session, string, error) {
+	now := sm.now().UTC()
+	rawToken := crypto.RandomHex(32)
+	sess := &store.Session{
+		TokenHash:     crypto.SHA256Hex([]byte(rawToken)),
+		Handoff:       handoff,
+		UserID:        user.ID,
+		CreatedAt:     authenticatedAt.UTC(),
+		ExpiresAt:     now.Add(store.NativeSessionIdleTTL),
+		HardExpiresAt: now.Add(store.NativeSessionTTL),
+		SSOSID:        sid,
+		Native:        true,
+		MFAAt:         mfaAt,
+	}
+	creds := user.Credentials()
+	creds.Binding = binding
+	if err := sm.store.Sessions().CreateSession(ctx, sess, creds); err != nil {
+		return nil, "", err
+	}
+	return sess, rawToken, nil
+}
+
+// lookupSession reads the session for tokenHash. For a bearer token with no session, the
+// native tombstone says whether it was revoked or expired.
+func (sm *SessionManager) lookupSession(ctx context.Context, tokenHash string, bearer bool) (*store.Session, error) {
+	sess, err := sm.store.Sessions().GetSession(ctx, tokenHash)
+	if !bearer || !errors.Is(err, store.ErrNotFound) {
+		return sess, err
+	}
+	end, endErr := sm.store.Sessions().NativeSessionEnded(ctx, tokenHash, sm.now().UTC())
+	switch {
+	case endErr != nil:
+		return nil, endErr
+	case end == store.NativeSessionRevoked:
+		return nil, ErrSessionRevoked
+	case end == store.NativeSessionExpired:
+		return nil, store.ErrSessionExpired
+	}
+	return nil, err
 }
 
 type SessionManager struct {
@@ -298,7 +347,8 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	}
 
 	tokenHash := crypto.SHA256Hex([]byte(rawToken))
-	sess, err := sm.store.Sessions().GetSession(r.Context(), tokenHash)
+	bearer := strings.HasPrefix(authHeader, "Bearer ") && rawToken == strings.TrimPrefix(authHeader, "Bearer ")
+	sess, err := sm.lookupSession(r.Context(), tokenHash, bearer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -348,12 +398,15 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	}
 	if !allowed || user.Status != "active" || !orgOK {
 		_ = sm.store.Sessions().DeleteSession(r.Context(), tokenHash)
+		if sess.Native {
+			return nil, nil, ErrSessionRevoked
+		}
 		return nil, nil, store.ErrNotFound
 	}
 
 	// The password transaction may revoke the session between the two reads.
 	// Recheck after loading the user so an old session cannot inherit a cleared flag.
-	if _, err := sm.store.Sessions().GetSession(r.Context(), tokenHash); err != nil {
+	if _, err := sm.lookupSession(r.Context(), tokenHash, bearer); err != nil {
 		return nil, nil, err
 	}
 
@@ -364,13 +417,17 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	if user.MustChangePassword && !((r.Method == http.MethodGet && r.URL.Path == "/api/auth/me") || (r.Method == http.MethodPost && (r.URL.Path == "/api/auth/change-password" || r.URL.Path == "/api/auth/logout"))) {
 		return nil, nil, ErrPasswordChangeRequired
 	}
-	if !sess.ExportOnly && sm.config.SessionIdleTTL > 0 {
-		rawNewExpires := now.Add(sm.config.SessionIdleTTL)
+	idleTTL := sm.config.SessionIdleTTL
+	if sess.Native {
+		idleTTL = store.NativeSessionIdleTTL
+	}
+	if !sess.ExportOnly && idleTTL > 0 {
+		rawNewExpires := now.Add(idleTTL)
 		newExpires := rawNewExpires
 		if newExpires.After(hardExp) {
 			newExpires = hardExp
 		}
-		if newExpires.After(sess.ExpiresAt) && rawNewExpires.Sub(sess.ExpiresAt) >= touchInterval(sm.config.SessionIdleTTL) {
+		if newExpires.After(sess.ExpiresAt) && rawNewExpires.Sub(sess.ExpiresAt) >= touchInterval(idleTTL) {
 			if err := sm.store.Sessions().TouchSession(r.Context(), tokenHash, now, newExpires); err == nil {
 				sess.ExpiresAt = newExpires
 			}

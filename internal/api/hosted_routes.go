@@ -26,6 +26,10 @@ var hostedRouteAllowlist = map[string]bool{
 	"/api/sso/kysignon/callback":                             true,
 	"/api/sso/kysignon/sync":                                 true,
 	"POST /api/sso/kysignon/backchannel-logout":              true,
+	nativeStartPattern:                                       true,
+	nativeExchangePattern:                                    true,
+	"GET " + androidCallbackPath:                             true,
+	"GET " + androidAssetLinksPath:                           true,
 	"/api/settings":                                          true,
 	"/api/settings/theme":                                    true,
 	"GET /api/settings/rate-limit-networks":                  true,
@@ -143,6 +147,10 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("/api/sso/kysignon/callback", s.requireSSO(s.handleKySignOnCallback))
 	s.handleHosted("/api/sso/kysignon/sync", s.requireSSO(s.handleKySignOnSyncWebhook))
 	s.handleHosted("POST /api/sso/kysignon/backchannel-logout", s.requireSSO(s.handleBackchannelLogout))
+	s.handleHosted(nativeStartPattern, s.requireSSO(s.handleNativeStart))
+	s.handleHosted(nativeExchangePattern, s.requireSSO(s.handleNativeExchange))
+	s.handleHosted("GET "+androidCallbackPath, http.HandlerFunc(s.handleAndroidCallbackFallback))
+	s.handleHosted("GET "+androidAssetLinksPath, http.HandlerFunc(s.handleAndroidAssetLinks))
 
 	s.handleHosted("/api/settings", http.HandlerFunc(s.handleGetSettings))
 	s.handleHosted("/api/settings/theme", s.requireAdmin(s.handleSetTheme))

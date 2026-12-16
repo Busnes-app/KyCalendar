@@ -126,6 +126,8 @@ Owns data models, store interfaces (`UserStore`, `SessionStore`, `DeviceStore`, 
 
 Hosted setup locks the organization, checks the live account and session, and consumes its single-use allowance in the transaction that writes the first bundle, device, descriptor, keyring slot, account key, pins and member collections. Any failure restores the allowance until expiry. The keyring slot stores the encrypted inbox wrap as raw base64url in `params`.
 
+- Migration 57 (native sign-in, Calendar Android C-1): `native_signin_flows` (hashes only, millisecond expiry, prefix quotas: 100 per address, 400/1000 per IPv6 /56 and /48, 500 per IPv4 /24, fair eviction at 10 000 pending) and `sessions.native` and `sessions.mfa_at`. An `AFTER DELETE` trigger writes `native_session_tombstones` for every deleted native session, whatever the path; the session sweeper drops flows past expiry and tombstones 100 days past their hard cap. On PostgreSQL, `sessions_hosted_ceiling` gives native sessions 30 days hard and 14 days idle instead of 24 hours and 8 hours. Both tables are platform-wide (`p`) and copied by snapshots.
+
 - Sealed cold sync pages current object names by calendar, org and exclusive name cursor, independent of the retention period for change records.
 
 ## Verification

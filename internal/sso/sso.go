@@ -43,6 +43,36 @@ type IdentityClaims struct {
 	// only export (tenancy spec, Export).
 	ExportOnly bool          `json:"-"`
 	Handoff    *HandoffClaim `json:"-"`
+	// ACR and AMR are the ID token's acr and amr: how the provider authenticated this login.
+	ACR string   `json:"-"`
+	AMR []string `json:"-"`
+	// SignOnMethod is KyIdentity's signon_method ("device" for a paired-device sign-on).
+	SignOnMethod string `json:"-"`
+}
+
+// MFAACR is KyIdentity's ordinary-MFA authentication context.
+const MFAACR = "urn:kysignon:acr:mfa"
+
+// FreshMFA reports whether these claims meet KyIdentity's native reset assurance contract
+// (K-0): acr urn:kysignon:acr:mfa, an amr that names a TOTP, push or passkey factor and "mfa",
+// no recovery code, an interactive sign-in (never a paired-device sign-on) and an auth_time.
+// Whether auth_time is recent enough is the caller's check.
+func (c *IdentityClaims) FreshMFA() bool {
+	if c.ACR != MFAACR || c.SignOnMethod != "" || c.AuthTime.IsZero() {
+		return false
+	}
+	var factor, mfa bool
+	for _, m := range c.AMR {
+		switch m {
+		case "otp", "urn:kysignon:amr:push", "urn:kysignon:amr:webauthn":
+			factor = true
+		case "mfa":
+			mfa = true
+		case "urn:kysignon:amr:recovery":
+			return false
+		}
+	}
+	return factor && mfa
 }
 
 // SSOState represents ephemeral state held during OAuth/OIDC authorization flow.

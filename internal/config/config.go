@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -224,6 +225,10 @@ type ServerConfig struct {
 	// OperatedByBusnes (KY_OPERATED_BY_BUSNES, default off) shows "Operated by busnes.app LLC"
 	// on sign-in and About; a self-hosted install shows only "Built on Ky Technologies.".
 	OperatedByBusnes bool `json:"operated_by_busnes"`
+	// AndroidAssetLinks (KY_ANDROID_ASSETLINKS_JSON) is served at /.well-known/assetlinks.json
+	// on a hosted cell so Android verifies the app's /auth/android/callback App Link. Empty
+	// serves 404. It must be a JSON array.
+	AndroidAssetLinks string `json:"-"`
 }
 
 // DatabaseConfig holds connection settings for pluggable storage (SQLite, PostgreSQL, MySQL).
@@ -564,6 +569,14 @@ func LoadFromEnv() (*Config, error) {
 		return nil, fmt.Errorf("KY_SCIM_TOKEN must be at least %d characters", MinSCIMTokenLength)
 	}
 
+	assetLinks := strings.TrimSpace(getEnv("KY_ANDROID_ASSETLINKS_JSON", ""))
+	if assetLinks != "" {
+		var statements []map[string]any
+		if err := json.Unmarshal([]byte(assetLinks), &statements); err != nil || len(statements) == 0 {
+			return nil, fmt.Errorf("KY_ANDROID_ASSETLINKS_JSON must be a non-empty JSON array of Digital Asset Links statements")
+		}
+	}
+
 	sessionTTL := DefaultSessionTTL
 	var sessionIdleTTL time.Duration
 	if ten.Multi {
@@ -581,7 +594,8 @@ func LoadFromEnv() (*Config, error) {
 			WriteTimeout: 15 * time.Second,
 			Environment:  env,
 			// The brand line names busnes.app LLC only where it runs the install.
-			OperatedByBusnes: getEnvBool("KY_OPERATED_BY_BUSNES", false),
+			OperatedByBusnes:  getEnvBool("KY_OPERATED_BY_BUSNES", false),
+			AndroidAssetLinks: assetLinks,
 		},
 		Database: DatabaseConfig{
 			Driver:          driver,

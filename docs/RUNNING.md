@@ -72,6 +72,10 @@ run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds
 - With `KY_ENV=production` the server refuses to start unless `KY_APP_URL` is `https://`.
   `KY_ALLOW_INSECURE_HTTP=true` accepts plain HTTP anyway; sessions and app passwords then
   cross the network in the clear.
+- `KY_ANDROID_ASSETLINKS_JSON` (hosted only) is the Digital Asset Links JSON array served at
+  `/.well-known/assetlinks.json`, so Android verifies the Calendar app's
+  `/auth/android/callback` App Link. Startup refuses anything but a non-empty JSON array. Unset,
+  the route answers 404.
 - `KY_OPERATED_BY_BUSNES=true` is for installs busnes.app LLC runs: sign-in and About then say
   "Krotri, built on Ky Technologies." Unset (the default), they say
   "Built on Ky Technologies."
