@@ -147,6 +147,12 @@ export class CalendarSession {
     return calendarCrypto.createPersonalCalendar({ id, name, component, binding: this.session.proofBinding });
   }
 
+  async confirmRequest(request: object) {
+    await this.guard(true);
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.confirmContact({ ...request, Binding: this.session.proofBinding });
+  }
+
   async shareRequest(request: object) {
     await this.guard(true);
     if (!this.session) throw new Error('Calendar locked.');

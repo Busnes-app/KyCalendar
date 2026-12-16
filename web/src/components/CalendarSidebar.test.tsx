@@ -31,7 +31,7 @@ describe('CalendarSidebar', () => {
     const dialog = screen.getByRole('dialog', { name: 'New calendar' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(plus));
+    expect(document.activeElement).toBe(plus);
   });
 
   it('shows calendars stored without a colour in distinct colours, and gives a new one an unused colour', async () => {
@@ -211,7 +211,7 @@ describe('CalendarSidebar', () => {
     expect(calls[0].init?.body).toBe(file);
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    await waitFor(() => expect(document.activeElement).toBe(plus));
+    expect(document.activeElement).toBe(plus);
   });
 
   it('renders server text in the result as text, and the stop as an alert', async () => {
