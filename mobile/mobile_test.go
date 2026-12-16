@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/ky-primitives/xwing"
@@ -96,11 +97,69 @@ func TestErrorsAreGenericAndInputsBounded(t *testing.T) {
 	_, cases["bad seed"] = NewKeyHandle([]byte{1, 2, 3})
 	_, cases["bad object"] = SplitObject([]byte("not a calendar"))
 	_, cases["bad identity"] = IdentitySafetyNumber("org", "acct", 1, []byte("short"))
-	_, cases["version 0"] = IdentitySafetyNumber("org", "acct", 0, nil)
+	idSeed := bytes.Repeat([]byte{9}, 64)
+	id, _ := hybridsig.FromSeeds(idSeed[:32], idSeed[32:])
+	if _, err := IdentitySafetyNumber("org", "acct", 1, id.Public().Bytes()); err != nil {
+		t.Fatalf("valid identity refused: %v", err)
+	}
+	_, cases["version 0"] = IdentitySafetyNumber("org", "acct", 0, id.Public().Bytes())
+	_, cases["negative version"] = IdentitySafetyNumber("org", "acct", -1, id.Public().Bytes())
 	for name, err := range cases {
 		if err != errFailed {
 			t.Errorf("%s: got %v, want the generic error", name, err)
 		}
+	}
+}
+
+func TestClosingAnUntakenKeyClearsTheSeed(t *testing.T) {
+	g, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := g.seed
+	g.Close()
+	if !bytes.Equal(inner, make([]byte, len(inner))) {
+		t.Fatal("Close left an untaken seed in Go's buffer")
+	}
+	if _, err := g.TakeSeed(); err != errFailed {
+		t.Fatalf("took a seed after Close: %v", err)
+	}
+}
+
+// Close must wait for an operation that holds the handle, and that operation must finish with
+// the seed it started with.
+func TestCloseWaitsForARunningOperation(t *testing.T) {
+	g, _ := GenerateKey()
+	seed, _ := g.TakeSeed()
+	h, err := NewKeyHandle(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := sealTo(t, g.PublicKey(), []byte("info"), []byte("aad"), []byte("x"))
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer func(f func()) { lockedHook = f }(lockedHook)
+	lockedHook = func() { close(entered); <-release }
+	opened := make(chan []byte, 1)
+	go func() {
+		got, _ := h.OpenHandoff([]byte("info"), []byte("aad"), ct)
+		opened <- got
+	}()
+	<-entered
+	lockedHook = func() {}
+	closed := make(chan struct{})
+	go func() { h.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while an operation held the handle")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if got := <-opened; string(got) != "x" {
+		t.Fatalf("the running operation lost its seed: %q", got)
+	}
+	<-closed
+	if _, err := h.OpenHandoff([]byte("info"), []byte("aad"), ct); err != errFailed {
+		t.Fatal("opened after Close")
 	}
 }
 

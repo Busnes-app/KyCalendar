@@ -19,6 +19,11 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 - Secrets and plaintext live in handles (`GeneratedKey`, `KeyHandle`, `Split`) whose `Close`
   clears Go's buffer. `GeneratedKey.TakeSeed` returns the seed once. Heap copies made by the
   runtime or gomobile marshalling are outside that guarantee (Wave 3 §3.2).
+- After `Close`: every `KeyHandle` operation fails; `GeneratedKey.TakeSeed` fails; `Split.Base`
+  returns nil. `GeneratedKey.PublicKey` and `Split.Skeleton` stay readable (they are public).
+- Handles hold only unexported fields, so the generated Java `equals` treats any two handles of a
+  class as equal. Kotlin compares handles by reference (`===`) only and never keys a collection
+  on them.
 - No server package imports it (`cmd/server` `forbiddenImportPrefixes`).
 - `gomobile` and `gobind` are pinned as `tool` entries in `go.mod`; builds use `GOTOOLCHAIN=local`
   so F-Droid can build from source without a download.
@@ -38,7 +43,8 @@ PATH=/tmp/gomobile-bin:$PATH GOTOOLCHAIN=local gomobile bind -target=android/arm
 
 - `go test ./mobile/` (host tests).
 - CI job "Android binding (gomobile)" builds both AARs, checks both ABIs and every class, compiles
-  `testdata/Consumer.java` against the generated JAR, and fails if the `arm64-v8a` AAR is 20 MB
+  `testdata/Consumer.java` against the generated JAR (this catches a removed or retyped method the
+  app calls, not every signature change), and fails if the `arm64-v8a` AAR is 20 MB
   or more. Change `Consumer.java` with any change to the Java-visible API.
 
 ## Child DOX Index

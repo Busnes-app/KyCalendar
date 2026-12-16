@@ -22,6 +22,10 @@ import (
 // into logs or crash reports.
 var errFailed = errors.New("calendar operation failed")
 
+// lockedHook runs inside KeyHandle.OpenHandoff while the handle's lock is held. Tests replace it
+// to hold an operation open; it does nothing in production.
+var lockedHook = func() {}
+
 func run[T any](in [][]byte, op func() (T, error)) (T, error) {
 	var zero T
 	if !clientcore.Bounded(in...) {
@@ -119,6 +123,7 @@ func (h *KeyHandle) OpenHandoff(info, aad, sealed []byte) ([]byte, error) {
 	return run([][]byte{info, aad, sealed}, func() ([]byte, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		lockedHook()
 		if h.seed == nil {
 			return nil, errFailed
 		}
