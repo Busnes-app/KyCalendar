@@ -223,4 +223,12 @@ func TestEventInputIsCheckedAtTheBoundary(t *testing.T) {
 	if _, err := EditEvent(raw, []byte(`{"fields":`+good+`,"scope":"some"}`), now); err == nil {
 		t.Error("an unknown scope was applied")
 	}
+	// An object with a parameter over calendar.MaxParamValue is refused before decoding.
+	long := []byte(strings.Replace(string(raw), "BEGIN:VEVENT", "BEGIN:VEVENT\r\nX-LONG;X-P="+strings.Repeat("A", calendar.MaxParamValue+1)+":v", 1))
+	if _, err := EditEvent(long, []byte(`{"fields":`+good+`}`), now); err == nil {
+		t.Error("an object with an over-long parameter was edited")
+	}
+	if _, err := DeleteOccurrence(long, "20261221T090000Z", now); err == nil || strings.Contains(err.Error(), "no such") {
+		t.Errorf("an object with an over-long parameter was decoded: %v", err)
+	}
 }

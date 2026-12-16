@@ -20,7 +20,7 @@ the formats and their checks.
 - `NewEvent(fields)`, `EditEvent(object, edit)` and `DeleteOccurrence(object, recurrenceID)` run the
   server's own edit engine (`calendar.NewEvent`/`EditAll`/`EditOne`/`DeleteOne`) on a client's
   JSON, decoded strictly (no unknown fields, nothing trailing) and checked by
-  `calendar.ParseEventInput`. They return plaintext iCalendar for the caller to split and seal;
+  `calendar.ParseEventInput`; an object with `calendar.LongParams` input is refused before decoding. They return plaintext iCalendar for the caller to split and seal;
   `ErrDeleteWhole` means the object's only occurrence went, so the object is deleted instead.
 - `ExpandSkeleton` expands a readable skeleton (EE3) over a window of at most `MaxWindow` for a
   viewer's IANA zone, through `calendar.Expand`, and returns JSON `Occurrence`s: absolute Unix
