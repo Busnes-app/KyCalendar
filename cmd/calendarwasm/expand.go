@@ -5,6 +5,9 @@ package main
 import (
 	"encoding/json"
 	"time"
+	// The browser has no zoneinfo files: the calendar views and booking pages read named zones
+	// from this embedded copy (TestWasmEmbedsTimeZoneData, and a Chromium test in Adelaide).
+	_ "time/tzdata"
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 )
