@@ -1,0 +1,181 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// Native Android sign-in (Calendar Android design C-1, the Wave 3 Chat pattern).
+
+// maxNativeFlows caps pending flows across the cell. Tests lower it with SetMaxNativeFlowsForTest.
+var maxNativeFlows = 10000
+
+// SetMaxNativeFlowsForTest sets the cap and returns a function restoring it.
+func SetMaxNativeFlowsForTest(n int) (restore func()) {
+	old := maxNativeFlows
+	maxNativeFlows = n
+	return func() { maxNativeFlows = old }
+}
+
+// ErrNativeFlowQuota refuses a native flow over a pending-flow limit.
+var ErrNativeFlowQuota = errors.New("native sign-in quota exceeded")
+
+const (
+	// NativeFlowTTL covers KyIdentity's 5-minute login, its 10-minute keyring handoff, the
+	// 60 s code and binding and a margin.
+	NativeFlowTTL = 18 * time.Minute
+	// NativeSessionTTL and NativeSessionIdleTTL are a native session's hard and idle caps.
+	NativeSessionTTL     = 30 * 24 * time.Hour
+	NativeSessionIdleTTL = 14 * 24 * time.Hour
+	// NativeTombstoneTTL keeps a native session's tombstone past its hard cap, so the app can
+	// tell a revoked session from an expired one.
+	NativeTombstoneTTL = 100 * 24 * time.Hour
+
+	// NativeFlowMinEvictAge protects a flow from eviction while its sign-in is likely live.
+	NativeFlowMinEvictAge = 60 * time.Second
+	nativeFlowColumns     = "state_hash, nonce, code_challenge, keyring_pk_hash, fresh, created_ms, expires_ms"
+)
+
+// NativeFlow is one pending native authorization. StateHash is SHA-256 of the state the app
+// holds; KeyringPKHash is SHA-256 of its ephemeral keyring public key. Nothing about the
+// caller's address is stored: per-address quotas live in each replica's memory (hosted IP
+// privacy), so this table enforces only the cell-wide cap.
+type NativeFlow struct {
+	StateHash, Nonce, CodeChallenge, KeyringPKHash string
+	// Fresh flows asked KyIdentity for prompt=login, max_age=0 and MFA.
+	Fresh                bool
+	CreatedAt, ExpiresAt time.Time
+}
+
+// CreateNativeFlow stores f. At the cell-wide cap, and only then, it asks prefer for candidates
+// (the caller's over-represented flows, most crowded first) and evicts the first that still exists and is at least
+// NativeFlowMinEvictAge old, and returns its hash. With none to evict, a caller still within its
+// fair share (underFair) is admitted above the cap, up to twice it; anyone else is refused with
+// ErrNativeFlowQuota. A flow no caller names is never evicted, so a flood can't push out a
+// sign-in waiting on MFA.
+func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error) {
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// One admission at a time across the cell, so concurrent starts can't both take the last
+	// place or both pick one victim. SQLite already serializes writers.
+	if s.store.driver == "postgres" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(3, hashtext(current_schema() || ':native-signin-flows'))`); err != nil {
+			return "", err
+		}
+	}
+	nowMs := now.UTC().UnixMilli()
+	if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE expires_ms <= ?`), nowMs); err != nil {
+		return "", err
+	}
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM native_signin_flows`).Scan(&total); err != nil {
+		return "", err
+	}
+	if total >= maxNativeFlows {
+		oldEnough := now.Add(-NativeFlowMinEvictAge).UTC().UnixMilli()
+		var candidates []string
+		if prefer != nil {
+			candidates = prefer()
+		}
+		for _, hash := range candidates {
+			res, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE state_hash = ? AND created_ms <= ?`), hash, oldEnough)
+			if err != nil {
+				return "", err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return "", err
+			} else if n == 1 {
+				evicted = hash
+				break
+			}
+		}
+		if evicted == "" && (!underFair || total >= 2*maxNativeFlows) {
+			return "", ErrNativeFlowQuota
+		}
+	}
+	if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO native_signin_flows (`+nativeFlowColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+		f.StateHash, f.Nonce, f.CodeChallenge, f.KeyringPKHash, f.Fresh, f.CreatedAt.UTC().UnixMilli(), f.ExpiresAt.UTC().UnixMilli()); err != nil {
+		return "", err
+	}
+	return evicted, tx.Commit()
+}
+
+// ConsumeNativeFlow deletes and returns the live flow for stateHash: it is single-use.
+func (s *sessionStore) ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error) {
+	var f NativeFlow
+	var created, expires int64
+	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE state_hash = ? AND expires_ms > ?
+RETURNING `+nativeFlowColumns), stateHash, now.UTC().UnixMilli()).Scan(
+		&f.StateHash, &f.Nonce, &f.CodeChallenge, &f.KeyringPKHash, &f.Fresh, &created, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.CreatedAt, f.ExpiresAt = time.UnixMilli(created).UTC(), time.UnixMilli(expires).UTC()
+	return &f, nil
+}
+
+// NativeSessionEnd says why a native token no longer finds a session.
+type NativeSessionEnd int
+
+const (
+	// NativeSessionUnknown: no tombstone; the token never named a native session, or its
+	// tombstone aged out.
+	NativeSessionUnknown NativeSessionEnd = iota
+	// NativeSessionRevoked: the session was deleted while still live (sign-out, back-channel
+	// logout, deactivation, an administrator).
+	NativeSessionRevoked
+	// NativeSessionExpired: the session reached its idle or hard cap.
+	NativeSessionExpired
+)
+
+// NativeSessionEnded reads the tombstone the delete trigger left for tokenHash: revoked unless
+// an expiry path deleted the session, and it stays so after the old deadline passes.
+func (s *sessionStore) NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error) {
+	var revoked bool
+	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT revoked FROM native_session_tombstones WHERE token_hash = ?`), tokenHash).Scan(&revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return NativeSessionUnknown, nil
+	}
+	if err != nil {
+		return NativeSessionUnknown, err
+	}
+	if !revoked {
+		return NativeSessionExpired, nil
+	}
+	return NativeSessionRevoked, nil
+}
+
+// markExpired records that tokens' sessions ended by expiry, not revocation.
+func (s *sessionStore) markExpired(ctx context.Context, ex interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, tokens []string) error {
+	for _, t := range tokens {
+		if _, err := ex.ExecContext(ctx, s.store.rebind(`UPDATE native_session_tombstones SET revoked = FALSE WHERE token_hash = ?`), t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *sessionStore) cleanNativeSignin(ctx context.Context, now time.Time) error {
+	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE expires_ms <= ?`), now.UnixMilli()); err != nil {
+		return err
+	}
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM native_session_tombstones WHERE hard_expires_at <= ?`), now.Add(-NativeTombstoneTTL))
+	return err
+}
+
+func nullTime(t *time.Time) sql.NullTime {
+	if t == nil {
+		return sql.NullTime{}
+	}
+	return sql.NullTime{Time: t.UTC(), Valid: true}
+}

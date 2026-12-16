@@ -95,6 +95,7 @@ type Server struct {
 	recovery         recoveryClient
 	mux              *http.ServeMux
 	patterns         []string // every registered route, for the authorization matrix
+	nativeQuota      nativeQuota
 	attemptsMu       sync.Mutex
 	attempts         map[string]attemptWindow
 	accounts         map[string]attemptWindow // per-account windows, apart from the evictable per-IP map
@@ -527,8 +528,14 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 	switch {
 	case errors.Is(err, auth.ErrPasswordChangeRequired):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Change your password before continuing", "code": "password_change_required"})
+	case errors.Is(err, auth.ErrNativeWriteRefused):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 	case errors.Is(err, auth.ErrExportOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only download your calendars", "code": "export_only"})
+	case errors.Is(err, auth.ErrSessionRevoked):
+		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
+	case errors.Is(err, store.ErrSessionExpired) && bearerRequest(r):
+		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_expired"})
 	case auth.SignedOut(err):
 		if s.hosted() && hasSessionCookie(r) {
 			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
@@ -721,6 +728,11 @@ func (s *Server) csrfValid(r *http.Request) bool {
 // publicBookingRoute is a booking page's form, posted by visitors with no session.
 func publicBookingRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/book/")
+}
+
+// bearerRequest reports a request that authenticates with an Authorization bearer token.
+func bearerRequest(r *http.Request) bool {
+	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
 // credentialRoute is the pre-session sign-in step.

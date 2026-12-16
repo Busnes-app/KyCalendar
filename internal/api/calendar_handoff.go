@@ -22,7 +22,13 @@ func (s *Server) handleClaimCalendarHandoff(w http.ResponseWriter, r *http.Reque
 	if user == nil {
 		return
 	}
-	if !hasSessionCookie(r) || r.Header.Get("Authorization") != "" {
+	// A browser session claims with its cookie; a native session (C-1) with its bearer token.
+	if session.Native {
+		if hasSessionCookie(r) || !bearerRequest(r) {
+			s.writeError(w, http.StatusForbidden, "Native session required")
+			return
+		}
+	} else if !hasSessionCookie(r) || r.Header.Get("Authorization") != "" {
 		s.writeError(w, http.StatusForbidden, "Browser session required")
 		return
 	}

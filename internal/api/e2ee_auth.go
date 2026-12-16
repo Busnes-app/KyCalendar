@@ -158,6 +158,12 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeError(w, http.StatusForbidden, "Organization is not served here")
 			return
 		}
+		// A native session writes only with a device proof (Android design §5.1, C-1): a stolen
+		// bearer token alone can't write. Proof-less writes stay a cookie session's.
+		if sess.Native && isUnsafeMethod(r.Method) && strings.TrimSpace(r.Header.Get(HeaderDeviceProof)) == "" {
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
+			return
+		}
 		if s.hosted() && isUnsafeMethod(r.Method) && r.Pattern != enrollWebPattern && !s.checkHostedEnrollment(w, r, user) {
 			return
 		}
@@ -172,7 +178,7 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			h(w, r)
 			return
 		}
-		device, status, code, msg := s.verifyDeviceProof(r.Context(), org, user.ID, sess.TokenHash, r.Method, r.URL.Path, hdr)
+		device, status, code, msg := s.verifyDeviceProof(r.Context(), org, user.ID, sess.TokenHash, sess.Native, r.Method, r.URL.Path, hdr)
 		if status != 0 {
 			s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
 			return
@@ -203,7 +209,7 @@ func (s *Server) forbidWebSigner(w http.ResponseWriter) {
 	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This action requires a verified client", "code": "web_keyring_forbidden"})
 }
 
-func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID, sessHash, method, path, hdr string) (device verifiedProofDevice, status int, code, msg string) {
+func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID, sessHash string, native bool, method, path, hdr string) (device verifiedProofDevice, status int, code, msg string) {
 	if len(hdr) > dpopMaxHeader {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Device proof too large"
 	}
@@ -235,11 +241,15 @@ func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID,
 	if acct == nil || acct.pubKeys[proof.DeviceID] == nil {
 		return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device is not active"
 	}
+	// A web-keyring device and any device on a native session sign over the derived binding
+	// that the session or the native exchange handed out (webProofBinding); other sessions sign
+	// over the raw session hash.
 	binding := sessHash
-	if acct.devices.Devices[proof.DeviceID].Kind == contentkey.ClientWebKeyring {
-		if !s.hosted() || string(org) == s.config.Tenancy.StaffOrg {
-			return verifiedProofDevice{}, http.StatusForbidden, "web_keyring_forbidden", "Calendar keyring unavailable"
-		}
+	webKeyring := acct.devices.Devices[proof.DeviceID].Kind == contentkey.ClientWebKeyring
+	if webKeyring && (!s.hosted() || string(org) == s.config.Tenancy.StaffOrg) {
+		return verifiedProofDevice{}, http.StatusForbidden, "web_keyring_forbidden", "Calendar keyring unavailable"
+	}
+	if webKeyring || native {
 		binding, err = s.webProofBinding(sessHash)
 		if err != nil {
 			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
