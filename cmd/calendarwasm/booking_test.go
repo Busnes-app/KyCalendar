@@ -100,9 +100,10 @@ func invokeExport(t *testing.T, name string, arg []byte) map[string]any {
 }
 
 // A browser has no zoneinfo files, so the module must carry its own time zone data: booking
-// pages in named zones fail otherwise (Node's filesystem would hide that in this test).
+// pages and the calendar views in named zones fail otherwise (Node's filesystem would hide that
+// in this test).
 func TestWasmEmbedsTimeZoneData(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, parser.ImportsOnly)
+	f, err := parser.ParseFile(token.NewFileSet(), "expand.go", nil, parser.ImportsOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
