@@ -171,6 +171,9 @@ type unlockedAccount struct {
 	// seenPins are the pin records verified this session. A later history must contain them all:
 	// the server can't roll the store back to before a member was confirmed.
 	seenPins map[[32]byte]bool
+	// pendingPins are pin records this session signed for a share. Their trust holds at once; a
+	// history the server serves without them gets them folded back in, and a share re-sends them.
+	pendingPins map[[32]byte]pinSnapshot
 }
 
 var activeAccount unlockedAccount

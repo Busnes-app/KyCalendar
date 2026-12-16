@@ -396,6 +396,7 @@ func TestSharingCapacity(t *testing.T) {
 	o.pins = o.pins[:1]
 	// This tab never saw the newer pins (TestPinHistoryCannotRollBack covers a tab that did).
 	genesis, _ := contentkey.DecodeRecord(o.pins[0].Record)
+	seen, pending := activeAccount.seenPins, activeAccount.pendingPins
 	activeAccount.seenPins = map[[32]byte]bool{genesis.Hash(): true}
 	if out := invokeAccount(t, shareCalendar, o.request("personal-alice", "first", "reader")); out["error"] != nil {
 		t.Fatalf("mixed snapshot: %v", out["error"])
@@ -403,6 +404,8 @@ func TestSharingCapacity(t *testing.T) {
 		t.Fatalf("mixed snapshot: want the pin then the wrap, got %v", s)
 	}
 	o.pins = stale
+	// Back to this tab's own session; the other tab's unsent pin isn't ours.
+	activeAccount.seenPins, activeAccount.pendingPins = seen, pending
 	// The server refuses that stale pin append; after a refresh the retry below sends only the
 	// wrap.
 	// Finishing calendar A's share still works at the cap, even with no budget left: the input
@@ -487,6 +490,9 @@ func rolledBack(t *testing.T) (*owner, []pinSnapshot) {
 	t.Helper()
 	o := newOwner(t)
 	o.share("personal-alice", "bob", "reader", -1)
+	// The pin came from the server, as in a later session or from another tab: this session
+	// holds no pending copy of it (TestLostPinWriteIsResent covers that case).
+	activeAccount.pendingPins = nil
 	if err := activeAccount.loadPins(o.pins); err != nil {
 		t.Fatal(err)
 	}
@@ -532,5 +538,53 @@ func TestLoadPinsRefusesRollBack(t *testing.T) {
 	keepsBob(t, retained)
 	if err := activeAccount.loadPins(o.pins); err != nil {
 		t.Fatalf("current history refused: %v", err)
+	}
+}
+
+// A completed first-use share protects the new contact at once, before any loadPins: a share to
+// a substituted identity sent with a history from before the pin writes nothing.
+func TestNewContactTrustHoldsBeforeReload(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	before := o.pins[:1]
+	if _, s := o.share("personal-alice", "bob", "reader", -1); len(s) != 3 {
+		t.Fatalf("first share: %d steps", len(s))
+	}
+	if _, ok := activeAccount.pins.Contact("bob").SealTo(); !ok {
+		t.Fatal("the new contact isn't in the retained pins")
+	}
+	c := o.cals["tasks-alice"]
+	req := shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: before,
+		Contacts: map[string]contactChains{"bob": enrollMember(t, "bob").chains()}, Target: "bob", Role: "reader", Email: "bob@example.test"}
+	out := invokeAccount(t, shareCalendar, mustJSON(t, req))
+	if s := steps(t, out); out["error"] == nil && len(s) != 0 {
+		t.Fatalf("shared to a substituted identity before the pin was fetched again: %v", out)
+	}
+}
+
+// A lost pin write doesn't lose the trust: a retry against the old history re-sends the same
+// signed pin first, and loading that history keeps the contact.
+func TestLostPinWriteIsResent(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	_, first := o.share("personal-alice", "bob", "reader", 0) // nothing reached the server
+	if len(first) != 3 || !strings.HasSuffix(first[0].Path, "/chains/pins") {
+		t.Fatalf("first share: %v", first)
+	}
+	_, retry := o.share("personal-alice", "bob", "reader", 0)
+	if len(retry) != 3 || !strings.HasSuffix(retry[0].Path, "/chains/pins") {
+		t.Fatalf("retry: %v", retry)
+	}
+	var a, b struct{ Record, Sealed []byte }
+	json.Unmarshal([]byte(first[0].Body), &a)
+	json.Unmarshal([]byte(retry[0].Body), &b)
+	if !bytes.Equal(a.Record, b.Record) || !bytes.Equal(a.Sealed, b.Sealed) {
+		t.Fatal("the retry signed a different pin instead of re-sending the first")
+	}
+	if err := activeAccount.loadPins(o.pins); err != nil {
+		t.Fatalf("history without the pending pin: %v", err)
+	}
+	if _, ok := activeAccount.pins.Contact("bob").SealTo(); !ok {
+		t.Fatal("loading the old history dropped the pending contact")
 	}
 }

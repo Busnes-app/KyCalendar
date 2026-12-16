@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -76,6 +77,7 @@ func (a *unlockedAccount) contacts(served map[string]contactChains) (contentkey.
 type pinStore struct {
 	records []contentkey.Record
 	sealed  map[[32]byte][]byte
+	resend  []pinSnapshot // this session's signed pins the served history lacks, in sequence order
 }
 
 func (p *pinStore) fold(a *unlockedAccount, served bundleChains) (*contentkey.PinState, [][32]byte, uint64, error) {
@@ -146,10 +148,28 @@ func newPinStore(a *unlockedAccount, rows []pinSnapshot) (*pinStore, error) {
 		return nil, errInput
 	}
 	for h := range a.seenPins {
-		if _, ok := p.sealed[h]; !ok {
+		if _, ok := p.sealed[h]; ok {
+			continue
+		}
+		row, ok := a.pendingPins[h]
+		if !ok {
 			return nil, errInput // an older history than this session has seen
 		}
+		// Our own signed pin the server doesn't serve (a lost write, or a rollback): keep its
+		// trust, and let a share re-send it.
+		r, err := contentkey.DecodeRecord(row.Record)
+		if err != nil {
+			return nil, errInput
+		}
+		p.records = append(p.records, r)
+		p.sealed[h] = row.Sealed
+		p.resend = append(p.resend, row)
 	}
+	slices.SortFunc(p.resend, func(x, y pinSnapshot) int {
+		rx, _ := contentkey.DecodeRecord(x.Record)
+		ry, _ := contentkey.DecodeRecord(y.Record)
+		return cmp.Compare(rx.FieldInt("pin sequence"), ry.FieldInt("pin sequence"))
+	})
 	return p, nil
 }
 
@@ -256,6 +276,14 @@ func shareCalendar(in [][]byte) (any, error) {
 		}
 	}
 	steps := []any{}
+	for _, row := range pins.resend {
+		s, err := a.step(dev, "/api/e2ee/v1/accounts/me/chains/pins", req.Binding, map[string]any{
+			"record": row.Record, "sealed": row.Sealed, "account_key_version": row.AccountKeyVersion})
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, s)
+	}
 	pinned, err := contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: dev, State: state, Parents: parents, Seq: seq, Bundles: []contentkey.Record{head}})
 	if err != nil {
 		return nil, err
@@ -325,6 +353,16 @@ func shareCalendar(in [][]byte) (any, error) {
 	done := func() (any, error) {
 		if !completing && !withinBudget(len(in[0]), steps) {
 			return map[string]any{"full": true, "safetyNumber": safety}, nil
+		}
+		if pinned != nil {
+			// The new contact's trust holds from now on, before the server has the pin.
+			h := pinned.Record.Hash()
+			if a.pendingPins == nil {
+				a.pendingPins = map[[32]byte]pinSnapshot{}
+			}
+			a.pendingPins[h] = pinSnapshot{Record: pinned.Record.Encode(), Sealed: pinned.Sealed, AccountKeyVersion: a.accountVersion}
+			a.seenPins[h] = true
+			a.pins, a.collectionKeys = state, nil
 		}
 		return map[string]any{"steps": steps, "safetyNumber": safety}, nil
 	}
