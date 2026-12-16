@@ -140,9 +140,9 @@ operator or a compromised server can and cannot do, what the server can read, an
 owner has accepted are in the [claims register](CLAIMS-REGISTER.md), which a test keeps equal to
 the server's skeleton check (`TestClaimsRegisterListsTheWholeReadableSet`).
 
-**This section describes a design the server side of which is built; it does not describe a
-running hosted service.** The hosted build refuses to start until the hosted web client exists and
-has passed review (`sealedModeComplete`, owner decision D2), and that client is in progress. A
+**The hosted build runs this design** since the hosted web client passed review
+(`sealedModeComplete`, owner decision D2, opened 15 Dec 2026); the browser parts it doesn't cover
+yet are listed in the claims register's Status. A
 single-tenant install keeps encryption at rest, which is a different and weaker claim: the server
 holds the key.
 
