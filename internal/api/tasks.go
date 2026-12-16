@@ -19,7 +19,6 @@ import (
 
 	"github.com/emersion/go-ical"
 	"github.com/google/uuid"
-	"github.com/teambition/rrule-go"
 
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
@@ -33,12 +32,9 @@ import (
 // Task bounds, checked at the API boundary (design: docs/superpowers/specs/2026-11-15-tasks-design.md).
 const (
 	maxTasks       = 5000
-	maxTags        = 20
-	maxTagBytes    = 64
+	maxTags        = tasks.MaxTags
+	maxTagBytes    = tasks.MaxTagBytes
 	maxTaskDepth   = 3 // a task, its subtask and that subtask's subtask
-	maxReminders   = 10
-	maxRRuleBytes  = 200
-	maxLengthMin   = 24 * 60
 	maxAreas       = 20
 	maxAreaLists   = 50
 	maxViews       = 50
@@ -88,29 +84,13 @@ type imageView struct {
 }
 
 // reminder is a VALARM: before_min minutes before the due time (start without one), or at.
-type reminder struct {
-	BeforeMin *int   `json:"before_min,omitempty"`
-	At        string `json:"at,omitempty"`
-}
+type reminder = tasks.BodyReminder
 
-// taskBody is a create or patch; an absent field keeps the stored value, an empty one removes it.
+// taskBody is a create or patch: the task fields (tasks.Body, shared with the hosted browser)
+// plus what only the server keeps, file links and a pasted image.
 type taskBody struct {
-	Title          *string     `json:"title"`
-	Notes          *string     `json:"notes"`
-	Status         *string     `json:"status"`
-	Priority       *int        `json:"priority"`
-	Due            *string     `json:"due"`
-	Start          *string     `json:"start"`
-	Zone           *string     `json:"zone"`
-	DurationMin    *int        `json:"duration_min"`
-	EstimateMin    *int        `json:"estimate_min"`
-	Tags           *[]string   `json:"tags"`
-	Parent         *string     `json:"parent"`
-	RRule          *string     `json:"rrule"`
-	FromCompletion *bool       `json:"repeat_from_completion"`
-	Habit          *bool       `json:"habit"`
-	Reminders      *[]reminder `json:"reminders"`
-	Files          *[]fileView `json:"files"`
+	tasks.Body
+	Files *[]fileView `json:"files"`
 	// Image is a pasted image (create only): base64 of a PNG, JPEG or WebP of at most 512 KiB.
 	Image *imageBody `json:"image"`
 }
@@ -131,136 +111,11 @@ func cleanText(s string, max int, lines bool) bool {
 	})
 }
 
-// moment reads "YYYY-MM-DD" (a day) or RFC 3339; "" is the zero Moment, which removes.
-func taskMoment(s string) (tasks.Moment, bool) {
-	if s == "" {
-		return tasks.Moment{}, true
-	}
-	if d, err := time.Parse(time.DateOnly, s); err == nil {
-		return tasks.Moment{T: d, AllDay: true}, yearsInRange(d)
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	return tasks.Moment{T: t}, err == nil && yearsInRange(t)
-}
-
 // patch validates b at the boundary into a tasks.Patch; files are checked separately.
 func (b taskBody) patch() (tasks.Patch, *apiError) {
-	var p tasks.Patch
-	if b.Title != nil {
-		title := strings.TrimSpace(*b.Title)
-		if title == "" || !cleanText(title, maxTitleBytes, false) {
-			return p, badTask(fmt.Sprintf("A title is 1 to %d bytes without control characters", maxTitleBytes))
-		}
-		p.Title = &title
-	}
-	if b.Notes != nil {
-		if !cleanText(*b.Notes, maxDescriptionBytes, true) {
-			return p, badTask(fmt.Sprintf("Notes are at most %d bytes without control characters", maxDescriptionBytes))
-		}
-		p.Notes = b.Notes
-	}
-	if b.Status != nil {
-		switch *b.Status {
-		case tasks.NeedsAction, tasks.InProcess, tasks.Completed, tasks.Cancelled:
-			p.Status = b.Status
-		default:
-			return p, badTask("status must be NEEDS-ACTION, IN-PROCESS, COMPLETED or CANCELLED")
-		}
-	}
-	if b.Priority != nil {
-		if *b.Priority < 0 || *b.Priority > 9 {
-			return p, badTask("priority must be 0 to 9")
-		}
-		p.Priority = b.Priority
-	}
-	for _, m := range []struct {
-		in  *string
-		out **tasks.Moment
-	}{{b.Due, &p.Due}, {b.Start, &p.Start}} {
-		if m.in == nil {
-			continue
-		}
-		mo, ok := taskMoment(*m.in)
-		if !ok {
-			return p, badTask("Dates are YYYY-MM-DD or RFC 3339, years 1900 to 9000")
-		}
-		*m.out = &mo
-	}
-	if b.Zone != nil && *b.Zone != "" {
-		loc, ok := zoneNamed(*b.Zone)
-		if !ok {
-			return p, badTask("zone must be an IANA time zone")
-		}
-		p.Zone = loc
-	}
-	for _, d := range []struct {
-		in  *int
-		out **time.Duration
-	}{{b.DurationMin, &p.Duration}, {b.EstimateMin, &p.Estimate}} {
-		if d.in == nil {
-			continue
-		}
-		if *d.in < 0 || *d.in > maxLengthMin {
-			return p, badTask("Lengths are 0 to 1440 minutes")
-		}
-		v := time.Duration(*d.in) * time.Minute
-		*d.out = &v
-	}
-	if b.Tags != nil {
-		if len(*b.Tags) > maxTags {
-			return p, badTask(fmt.Sprintf("A task has at most %d tags", maxTags))
-		}
-		var tags []string
-		for _, tag := range *b.Tags {
-			tag = strings.TrimSpace(tag)
-			if tag == "" || strings.Contains(tag, ",") || !cleanText(tag, maxTagBytes, false) {
-				return p, badTask(fmt.Sprintf("A tag is 1 to %d bytes without commas or control characters", maxTagBytes))
-			}
-			if !slices.Contains(tags, tag) {
-				tags = append(tags, tag)
-			}
-		}
-		p.Tags = &tags
-	}
-	if b.Parent != nil {
-		if len(*b.Parent) > 255 || !cleanText(*b.Parent, 255, false) {
-			return p, badTask("parent must be a task's UID")
-		}
-		p.Parent = b.Parent
-	}
-	if b.RRule != nil {
-		if r := *b.RRule; r != "" {
-			if len(r) > maxRRuleBytes || !cleanText(r, maxRRuleBytes, false) {
-				return p, badTask("The repeat rule is too long")
-			}
-			opt, err := rrule.StrToROption(r)
-			if err != nil || opt.Freq > rrule.DAILY {
-				return p, badTask("The repeat rule must be an RFC 5545 RRULE, daily to yearly")
-			}
-		}
-		p.RRule = b.RRule
-	}
-	p.FromCompletion, p.Habit = b.FromCompletion, b.Habit
-	if b.Reminders != nil {
-		if len(*b.Reminders) > maxReminders {
-			return p, badTask(fmt.Sprintf("A task has at most %d reminders", maxReminders))
-		}
-		rs := []tasks.Reminder{}
-		for _, r := range *b.Reminders {
-			switch {
-			case r.BeforeMin != nil && r.At == "" && *r.BeforeMin >= -maxLengthMin*31 && *r.BeforeMin <= maxLengthMin*31:
-				rs = append(rs, tasks.Reminder{Before: time.Duration(*r.BeforeMin) * time.Minute})
-			case r.BeforeMin == nil && r.At != "":
-				at, err := time.Parse(time.RFC3339, r.At)
-				if err != nil || !yearsInRange(at) {
-					return p, badTask("A reminder's at is RFC 3339")
-				}
-				rs = append(rs, tasks.Reminder{At: at})
-			default:
-				return p, badTask("A reminder is before_min (within 31 days) or at")
-			}
-		}
-		p.Reminders = &rs
+	p, err := b.Body.Patch()
+	if err != nil {
+		return p, badTask(tasks.Message(err))
 	}
 	return p, nil
 }

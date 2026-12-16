@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, Check, ChevronLeft, ChevronRight, Lightbulb, Plus } from 'lucide-react';
-import { browserZone, listCalendars, listEvents, type CalendarInfo, type EventInfo } from '../calendarApi';
-import { listTasks, patchTask, type Status, type Task } from '../tasksApi';
+import { browserZone, type CalendarInfo, type EventInfo } from '../calendarApi';
+import { useCalendarData } from '../calendarData';
+import { useTasksData, type TasksData } from '../tasksData';
+import type { Status, Task } from '../tasksApi';
 import { dateOnly, localRFC3339 } from '../taskParse';
 import { clockOf, dueLabel, hourOf, priorityName, rangeOf } from '../taskRepeat';
 import { fit, gaps, hm, suggestions, SNAP, type Block } from '../dayPlan';
@@ -32,6 +34,8 @@ interface DayData {
 
 // useDay loads one local day: events from every visible calendar, open tasks, today's completions.
 export function useDay(reloadKey: number) {
+  const calendar = useCalendarData();
+  const tasks = useTasksData();
   const [data, setData] = useState<DayData | null>(null);
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
@@ -41,11 +45,11 @@ export function useDay(reloadKey: number) {
       const d = new Date();
       const start = new Date(d.getFullYear(), d.getMonth(), d.getDate());
       const end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
-      const cals = await listCalendars();
+      const cals = await calendar.listCalendars();
       const evCals = cals.filter((c) => c.components.includes('VEVENT')).map((c) => c.id);
       const [events, open, done] = await Promise.all([
-        evCals.length ? listEvents(start, end, browserZone(), evCals) : Promise.resolve([] as EventInfo[]),
-        listTasks({}), listTasks({ status: ['completed'], sort: 'created' }),
+        evCals.length ? calendar.listEvents(start, end, browserZone(), evCals) : Promise.resolve([] as EventInfo[]),
+        tasks.listTasks({}), tasks.listTasks({ status: ['completed'], sort: 'created' }),
       ]);
       const today = dateOnly(start);
       setData({
@@ -56,7 +60,7 @@ export function useDay(reloadKey: number) {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The day could not be loaded.');
     }
-  }, []);
+  }, [calendar, tasks]);
   useEffect(() => { void load(); }, [load, reloadKey]);
   return { data, error, now, reload: load };
 }
@@ -97,8 +101,8 @@ export function useModel(data: DayData | null, now: number) {
 export type Model = NonNullable<ReturnType<typeof useModel>>;
 export const key = (t: Task) => `${t.calendar_id}/${t.uid}`;
 
-export async function place(t: Task, start: number, minutes = lengthOf(t)) {
-  return patchTask(t, { start: localRFC3339(new Date(start)), duration_min: minutes });
+export async function place(data: TasksData, t: Task, start: number, minutes = lengthOf(t)) {
+  return data.patchTask(t, { start: localRFC3339(new Date(start)), duration_min: minutes });
 }
 
 function useSuggestion(m: Model, now: number) {
@@ -110,13 +114,14 @@ function useSuggestion(m: Model, now: number) {
 }
 
 function SuggestionLine({ m, now, onDone, setError }: { m: Model; now: number; onDone: () => void; setError: (e: string) => void }) {
+  const data = useTasksData();
   const { list, i, setI, s, task } = useSuggestion(m, now);
   if (!s || !task) return null;
   return (
     <div className="td-suggest" role="status">
       <Lightbulb aria-hidden="true" />
       <span>{hm(s.gap)} free at {clock(s.start)} fits <strong>{task.title}</strong> <span className="nowrap">({estimateText(lengthOf(task))})</span></span>
-      <button type="button" className="btn-ghost btn-sm" onClick={() => void place(task, s.start).then(onDone, (e) => setError(e.message))}>Place it</button>
+      <button type="button" className="btn-ghost btn-sm" onClick={() => void place(data, task, s.start).then(onDone, (e) => setError(e.message))}>Place it</button>
       {list.length > 1 && (
         <span className="td-stepper">
           <button type="button" className="btn-ghost kc-icon" aria-label="Previous suggestion" disabled={i === 0} onClick={() => setI(i - 1)}><ChevronLeft size={14} aria-hidden="true" /></button>
@@ -141,13 +146,14 @@ function DoneBox({ t, onChange }: { t: Task; onChange: (s: Status) => void }) {
 export function TodayView({ m, now, listName, onOpen, onPlan, reload }: {
   m: Model; now: number; listName: (id: string) => string; onOpen: (t: Task) => void; onPlan: () => void; reload: () => void;
 }) {
+  const data = useTasksData();
   const [error, setError] = useState('');
   const run = (p: Promise<unknown>) => void p.then(reload, (e) => setError(e instanceof Error ? e.message : 'Could not save'));
   const next = m.placed.find((x) => x.t.status !== 'COMPLETED' && x.end > now);
   const pushLater = (x: { t: Task; start: number; end: number }) => {
     const others = [...m.eventBlocks, ...m.placed.filter((p) => p !== x).map((p) => ({ start: p.start, end: p.end }))];
     const s = fit(gaps(m.from, m.to, others), lengthOf(x.t), Math.max(now, x.end));
-    if (s === null) setError('No later gap fits it today.'); else run(place(x.t, s));
+    if (s === null) setError('No later gap fits it today.'); else run(place(data, x.t, s));
   };
   type Row = { at: number; kind: 'event'; e: EventInfo; end: number } | { at: number; kind: 'task'; t: Task; end: number };
   // The Next task shows only in its card; tasks done before now fold into one line.
@@ -181,7 +187,7 @@ export function TodayView({ m, now, listName, onOpen, onPlan, reload }: {
           </div>
           <div className="td-next-actions">
             <button type="button" className="btn-ghost" onClick={() => pushLater(next)} disabled={!next.t.editable}>Push to later</button>
-            <button type="button" onClick={() => run(patchTask(next.t, { status: 'COMPLETED' }))} disabled={!next.t.editable}><Check size={16} aria-hidden="true" /> Mark done</button>
+            <button type="button" onClick={() => run(data.patchTask(next.t, { status: 'COMPLETED' }))} disabled={!next.t.editable}><Check size={16} aria-hidden="true" /> Mark done</button>
           </div>
         </section>
       )}
@@ -196,7 +202,7 @@ export function TodayView({ m, now, listName, onOpen, onPlan, reload }: {
                   <li key={key(x.t)} className="td-task" data-done>
                     <span className="td-time">{clock(x.start)} · {hm(lengthOf(x.t))}</span>
                     <span className="td-task-line">
-                      <DoneBox t={x.t} onChange={(st) => run(patchTask(x.t, { status: st }))} />
+                      <DoneBox t={x.t} onChange={(st) => run(data.patchTask(x.t, { status: st }))} />
                       <button type="button" className="td-task-title" onClick={() => onOpen(x.t)}>{x.t.title}</button>
                     </span>
                   </li>
@@ -220,7 +226,7 @@ export function TodayView({ m, now, listName, onOpen, onPlan, reload }: {
             <li key={`t-${key(r.t)}`} className="td-task" data-done={r.t.status === 'COMPLETED' || undefined}>
               <span className="td-time">{clock(r.at)} · {hm(lengthOf(r.t))}</span>
               <span className="td-task-line">
-                <DoneBox t={r.t} onChange={(s) => run(patchTask(r.t, { status: s }))} />
+                <DoneBox t={r.t} onChange={(s) => run(data.patchTask(r.t, { status: s }))} />
                 <button type="button" className="td-task-title" onClick={() => onOpen(r.t)}>
                   {r.t.title}
                   {prio === 'High' && <span className="td-prio">High</span>}
@@ -242,7 +248,7 @@ export function TodayView({ m, now, listName, onOpen, onPlan, reload }: {
                 <li key={key(t)} className="td-task">
                   <span className={d?.overdue ? 'td-time tk-late' : 'td-time'}>{d?.overdue ? 'Overdue' : 'Today'}</span>
                   <span className="td-task-line">
-                    <DoneBox t={t} onChange={(s) => run(patchTask(t, { status: s }))} />
+                    <DoneBox t={t} onChange={(s) => run(data.patchTask(t, { status: s }))} />
                     <button type="button" className="td-task-title" onClick={() => onOpen(t)}>{t.title}{priorityName(t.priority) === 'High' && <span className="td-prio">High</span>}</button>
                   </span>
                 </li>
@@ -259,6 +265,7 @@ export function TodayView({ m, now, listName, onOpen, onPlan, reload }: {
 export function PlanView({ m, now, listName, isNarrow, onOpen, onDone, reload }: {
   m: Model; now: number; listName: (id: string) => string; isNarrow: boolean; onOpen: (t: Task) => void; onDone: () => void; reload: () => void;
 }) {
+  const data = useTasksData();
   const [error, setError] = useState('');
   const [tab, setTab] = useState<'plan' | 'candidates'>('plan');
   const [more, setMore] = useState(false);
@@ -275,7 +282,7 @@ export function PlanView({ m, now, listName, isNarrow, onOpen, onDone, reload }:
   for (let t = m.from; t <= m.to; t += 3600000) hours.push(t);
   const addFirst = (t: Task) => {
     const s = fit(m.free, lengthOf(t), now > m.from ? now : m.from);
-    if (s === null) setError(`No free gap fits ${estimateText(lengthOf(t))} today.`); else run(place(t, s));
+    if (s === null) setError(`No free gap fits ${estimateText(lengthOf(t))} today.`); else run(place(data, t, s));
   };
 
   // Moving and resizing a placed task by pointer; arrows do the same from the keyboard.
@@ -295,7 +302,7 @@ export function PlanView({ m, now, listName, isNarrow, onOpen, onDone, reload }:
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       setDrag(null);
-      if (cur.start !== s0 || cur.minutes !== len0) run(place(x.t, cur.start, cur.minutes));
+      if (cur.start !== s0 || cur.minutes !== len0) run(place(data, x.t, cur.start, cur.minutes));
     };
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up);
@@ -304,8 +311,8 @@ export function PlanView({ m, now, listName, isNarrow, onOpen, onDone, reload }:
     if (!x.t.editable || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
     const d = (e.key === 'ArrowUp' ? -SNAP : SNAP);
-    if (e.shiftKey) run(place(x.t, x.start, Math.max(SNAP, lengthOf(x.t) + d)));
-    else run(place(x.t, Math.max(m.from, x.start + d * MIN)));
+    if (e.shiftKey) run(place(data, x.t, x.start, Math.max(SNAP, lengthOf(x.t) + d)));
+    else run(place(data, x.t, Math.max(m.from, x.start + d * MIN)));
   };
 
   const shown = more ? m.candidates : m.candidates.slice(0, 6);
@@ -342,7 +349,7 @@ export function PlanView({ m, now, listName, isNarrow, onOpen, onDone, reload }:
         onDrop={(e) => {
           const k = e.dataTransfer.getData('text/x-task');
           const t = m.candidates.find((c) => key(c) === k);
-          if (t) { e.preventDefault(); run(place(t, timeAt(e.clientY))); }
+          if (t) { e.preventDefault(); run(place(data, t, timeAt(e.clientY))); }
         }}>
         {hours.map((h) => <div key={h} className="tp-hour" style={{ top: y(h) }}><span>{hourLabel(h)}</span></div>)}
         {m.free.map((g) => (

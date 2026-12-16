@@ -20,7 +20,7 @@ Calendar UI self-hosted users have. The self-hosted pages read and write the pla
 | --- | --- | --- |
 | `listCalendars` | `GET /api/calendars` | `personalCalendars` (signed chains, wraps, sealed names opened in Wasm) |
 | `listEvents(start, end, tz, ids)` | `GET /api/events` | per collection: sync opened items, lay each skeleton out with Wasm `expandSkeleton` |
-| `listTasks` | `GET /api/tasks` | (c) |
+| `listTasks` | `GET /api/tasks` | sealed task lists, filtered and sorted in the browser by the server's rules (`taskFilter.ts`) |
 | `createCalendar`, `patchCalendar` | calendar routes | owner-signed create (one kind: events or tasks); a rename seals the name (`PUT …/metadata`); colour stays in the browser |
 | `createEvent`, `updateEvent`, `deleteEvent` | event routes | Wasm editor (`clientcore` `NewEvent`/`EditEvent`/`DeleteOccurrence`) on the opened object, sealed `PUT`/`DELETE` with `If-Match` and the parts version |
 | `subscribeCalendar`, `refreshSubscription`, `updateSubscriptionLink` | subscription routes | (d): hosted P6 shapes |
@@ -70,9 +70,23 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
 - People, video meetings, rooms and files need a server that reads the event, so the hosted
   dialog offers none and the source refuses them.
 
+## Tasks (PR c)
+
+- The Tasks page reads `TasksData` (`web/src/tasksData.ts`), the same seam as the calendar's. The
+  hosted source shares the calendar's item cache: a task is the opened VTODO read by
+  `tasks.Read`, the Tasks API's own reader, in Wasm.
+- The server's task body check moved to `internal/tasks` (`Body.Patch`), so the API and the
+  browser refuse the same input with the same words; the API's behaviour is unchanged.
+- Filters, search and sorts run in the browser on decrypted tasks (`taskFilter.ts`, the rules of
+  `GET /api/tasks`): the server cannot read them.
+- Hosted lists offer what needs no server reading: lists, quick add, the form, board, Today and
+  Plan, completion (a repeating task moves to its next date as on the server). Inbox, areas,
+  saved views, flagged mail, Progress (habits, goals, insights), subtasks, images, file links and
+  list delete stay self-hosted.
+
 ## Gaps
 
-- Tasks are (c); subscriptions and import are (d).
+- Subscriptions and import are (d).
 - There is no calendar delete for sealed collections (no route).
 - An override's own title is not shown: every occurrence takes the series title.
 - A skeleton that does not lay out (a damaged record) is left out of the views rather than
@@ -90,8 +104,10 @@ collections, instance cap, sync from the last snapshot, row tools), `personalSyn
 never ends, placeholders keep their skeleton), `CalendarSidebar.test.tsx` (controls follow the
 source), Wasm `TestExpandSkeletonExport`, `TestPersonalEventEditing`,
 `TestPersonalEventEditsOnlyHolderObjects`; editing in `sealedCalendarData.test.tsx` and
-`personalItems.test.ts`. Chromium (`KY_BROWSER_BRAND=krotri`): a sealed event in
+`personalItems.test.ts`; tasks in `TestBodyPatch`, `TestPersonalTaskEditing`,
+`taskFilter.test.ts`, `TasksPage.test.tsx` and `sealedCalendarData.test.tsx`. Chromium (`KY_BROWSER_BRAND=krotri`): a sealed event in
 week, month, day and list with no non-GET request and no content in any URL; lock, revoke, epoch
 and pagehide checks on the new UI; create, series edit, occurrence and series delete, and a drag
 (desktop) against the fixture store, every write sealed with its preconditions; calendar create
-and rename with the colour kept in the browser.
+and rename with the colour kept in the browser; a task added, completed, reopened, edited and
+deleted, and a new task list, every write sealed.

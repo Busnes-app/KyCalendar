@@ -1,10 +1,10 @@
 # Tasks
 
 ## Purpose
-Reads a VTODO's master component into a `Task` and edits it in place (`Patch`, `Apply`, `New`) for the web Tasks API. `Gaps` splits a day into busy blocks (`[]Span`) and free gaps.
+Reads a VTODO's master component into a `Task` and edits it in place (`Patch`, `Apply`, `New`) for the web Tasks API and the hosted browser (`cmd/calendarwasm`). `Body` is a client's task change and `Body.Patch` its one validation, shared by both (`ErrBadBody`; `Message` is the user's text). `Gaps` splits a day into busy blocks (`[]Span`) and free gaps.
 
 ## Ownership
-Owns the VTODO property mapping and the repeating-completion maths. Validation of request bounds, authorization and storage are `internal/api`'s; the write path is `internal/scheduling`'s.
+Owns the VTODO property mapping and the repeating-completion maths. Validation of a task body's bounds is `Body.Patch`'s; filters, authorization and storage are `internal/api`'s; the write path is `internal/scheduling`'s.
 
 ## Local Contracts
 - An edit changes only the properties its `Patch` names; every other property, parameter, VALARM and VTIMEZONE stays. Parameter order is the encoder's.
@@ -16,7 +16,7 @@ Owns the VTODO property mapping and the repeating-completion maths. Validation o
 - No I/O, no logging.
 
 ## Verification
-- `go test ./internal/tasks/` (DST, repeat-from-completion, nth and last weekday, interop fixtures)
+- `go test ./internal/tasks/` (DST, repeat-from-completion, nth and last weekday, interop fixtures, `TestBodyPatch`)
 
 ## Child DOX Index
 None.

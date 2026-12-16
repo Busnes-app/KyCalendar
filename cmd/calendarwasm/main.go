@@ -114,6 +114,8 @@ func exports() map[string]any {
 		"newPersonalEvent":         accountOperation(3, newPersonalEvent),
 		"editPersonalEvent":        accountOperation(3, editPersonalEvent),
 		"deletePersonalOccurrence": accountOperation(3, deletePersonalOccurrence),
+		"newPersonalTask":          accountOperation(3, newPersonalTask),
+		"editPersonalTask":         accountOperation(3, editPersonalTask),
 		"sealPersonalMetadata":     accountOperation(2, sealPersonalMetadata),
 		"personalMetadata":         accountOperation(1, personalMetadata),
 		"shareCalendar":            accountOperation(1, shareCalendar),

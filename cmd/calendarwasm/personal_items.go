@@ -173,6 +173,11 @@ func readPersonalItem(in [][]byte) (any, error) {
 		}
 	}
 	view := map[string]any{"title": title, "notes": notes, "date": date}
+	if item.Component == ical.CompToDo {
+		// What the Tasks page needs, read by the Tasks API's own rules.
+		view["task"] = taskView(opened.merged.ICal)
+		view["editable"] = opened.holderOnly()
+	}
 	if item.Component == ical.CompEvent {
 		// What the event form needs: the series' own times, rule and zone.
 		view["location"], _ = c.Props.Text(ical.PropLocation)

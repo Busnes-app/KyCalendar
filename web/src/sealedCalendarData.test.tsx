@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { sealedCalendarData, sealedCalendarDataFor, savedColors, UNREADABLE_TITLE } from './sealedCalendarData';
+import { sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
@@ -15,7 +15,7 @@ vi.mock('./personalItems', () => ({
 }));
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ calendarCrypto: {
-  expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
+  expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
 } }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); localStorage.clear(); });
 
@@ -232,4 +232,61 @@ it('keeps one source, and its cache, for the session', () => {
   const s = session();
   expect(sealedCalendarDataFor(s)).toBe(sealedCalendarDataFor(s));
   expect(sealedCalendarDataFor(session())).not.toBe(sealedCalendarDataFor(s));
+});
+
+// Tasks: one list with an open task the holder wrote and a placeholder.
+const taskWire = { status: 'NEEDS-ACTION', completed_at: '', percent: 0, priority: 1, due: '2026-12-20', start: '', duration_min: 0,
+  estimate_min: 30, tags: ['home'], parent: '', rrule: '', repeat_from_completion: false, habit: false, reminders: [], created: '', modified: '' };
+async function taskData() {
+  vi.mocked(personalCalendars).mockResolvedValue([work, lists]);
+  const open = item('t.ics', { editable: true, task: taskWire, wire: { uid: 'uid-t', component: 'VTODO', skeleton: 'S', sealed: 'AQ==' } });
+  const closed = item('u.ics', { unreadable: true, etag: '', wire: { uid: 'uid-u', component: 'VTODO', sealed: '',
+    skeleton: 'BEGIN:VTODO\r\nUID:uid-u\r\nSTATUS:COMPLETED\r\nDUE;VALUE=DATE:20261224\r\nEND:VTODO' } });
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['t.ics', open], ['u.ics', closed]]) });
+  const s = session();
+  const data = sealedCalendarData(s);
+  await data.tasks.listLists();
+  return { data, s };
+}
+
+it('lists sealed tasks by the Tasks API rules, with placeholders that keep no content', async () => {
+  const { data } = await taskData();
+  const open = await data.tasks.listTasks({});
+  expect(open.map((t) => [t.uid, t.title, t.due, t.priority, t.estimate_min, t.tags, t.editable])).toEqual([['uid-t', 'Title t.ics', '2026-12-20', 1, 30, ['home'], true]]);
+  // The placeholder shows what its skeleton says, completed on its date, and nothing else.
+  const [done] = await data.tasks.listTasks({ status: ['completed'] });
+  expect([done.uid, done.title, done.status, done.due, done.editable]).toEqual(['uid-u', UNREADABLE_TITLE, 'COMPLETED', '2026-12-24', false]);
+  expect(JSON.stringify(done)).not.toMatch(/Title u|Notes u/);
+  // Only the task list is read, and the calendar view's "Task:" items come from the same rules.
+  expect(vi.mocked(syncPersonalItems).mock.calls.every((c) => c[0].id === 'tasks')).toBe(true);
+  expect((await data.listTasks(['tasks'])).map((t) => t.uid)).toEqual(['uid-t']);
+  expect(data.tasksPage).toBe(true);
+  expect(toTask('tasks', item('x', { editable: true, task: taskWire }), false).editable).toBe(false); // a read-only list
+});
+
+it('creates, changes and deletes sealed tasks with their preconditions', async () => {
+  const { data, s } = await taskData();
+  const [t] = await data.tasks.listTasks({});
+  vi.mocked(calendarCrypto.newPersonalTask).mockResolvedValue(sealedOut);
+  vi.mocked(calendarCrypto.editPersonalTask).mockResolvedValue(sealedOut);
+  const uid = await data.tasks.createTask('tasks', { title: 'New', due: '2026-12-21', files: [] });
+  expect(vi.mocked(calendarCrypto.newPersonalTask).mock.calls[0].slice(1)).toEqual([{ uid, component: 'VTODO' }, { title: 'New', due: '2026-12-21' }]);
+  expect(vi.mocked(putPersonalObject).mock.calls[0][3]).toBe(uid + '.ics');
+  await data.tasks.patchTask(t, { status: 'COMPLETED' });
+  const [, wire, edit] = vi.mocked(calendarCrypto.editPersonalTask).mock.calls[0];
+  expect(wire).toMatchObject({ uid: 'uid-t', component: 'VTODO' });
+  expect(edit).toEqual({ body: { status: 'COMPLETED' }, zone: expect.any(String) });
+  expect(vi.mocked(putPersonalObject).mock.calls[1][5]?.etag).toBe('e-t.ics');
+  expect(s.guard).toHaveBeenCalledWith(true);
+  await data.tasks.deleteTask(t);
+  expect(vi.mocked(deletePersonalObject).mock.calls[0][3].name).toBe('t.ics');
+  // A stale view, a subtask, a file or an image are refused before anything is sealed.
+  await expect(data.tasks.patchTask({ ...t, etag: 'old' }, { title: 'x' })).rejects.toMatchObject({ status: 412 });
+  await expect(data.tasks.createTask('tasks', { title: 'Sub', parent: 'uid-t' })).rejects.toMatchObject({ code: 'hosted_fields' });
+  await expect(data.tasks.patchTask(t, { files: [{ name: 'f', url: 'https://x' }] })).rejects.toMatchObject({ code: 'hosted_fields' });
+  await expect(data.tasks.createTask('tasks', { title: 'Img', image: { name: 'i', data: '' } })).rejects.toMatchObject({ code: 'hosted_fields' });
+  await expect(data.tasks.createTask('work', { title: 'Not a list' })).rejects.toMatchObject({ status: 403 });
+  expect(calendarCrypto.newPersonalTask).toHaveBeenCalledOnce();
+  expect(calendarCrypto.editPersonalTask).toHaveBeenCalledOnce();
+  expect([data.tasks.flagged, data.tasks.review, data.tasks.extras, !!data.tasks.areas, !!data.tasks.views, !!data.tasks.deleteList]).toEqual([false, false, false, false, false, false]);
 });

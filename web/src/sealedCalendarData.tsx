@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { KeyRound, Users } from 'lucide-react';
-import { ApiError, type CalendarInfo, type Component, type EventBody, type EventInfo, type Freq } from './calendarApi';
+import { ApiError, browserZone, type CalendarInfo, type Component, type EventBody, type EventInfo, type Freq } from './calendarApi';
+import type { TasksData } from './tasksData';
+import type { Status, Task, TaskBody } from './tasksApi';
+import { filterTasks } from './taskFilter';
 import type { CalendarData } from './calendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
@@ -78,13 +81,49 @@ export function eventFields(b: EventBody) {
   };
 }
 
+/** One task as the Tasks page shows it. A placeholder keeps what its readable skeleton says
+ * (status and due date) and none of its content. */
+export function toTask(calendarID: string, item: PersonalItem, writable = false): Task {
+  const t = item.task;
+  const uid = item.wire.uid || item.name;
+  if (item.unreadable || !t) {
+    const status = /^STATUS:(.*)$/m.exec(item.wire.skeleton)?.[1]?.trim() as Status | undefined;
+    const due = /^DUE;VALUE=DATE:(\d{4})(\d{2})(\d{2})\r?$/m.exec(item.wire.skeleton);
+    return { calendar_id: calendarID, uid, etag: item.etag, title: UNREADABLE_TITLE, editable: false,
+      status: status && ['NEEDS-ACTION', 'IN-PROCESS', 'COMPLETED', 'CANCELLED'].includes(status) ? status : 'NEEDS-ACTION',
+      due: due ? `${due[1]}-${due[2]}-${due[3]}` : undefined };
+  }
+  const opt = (v: string) => v || undefined;
+  return {
+    calendar_id: calendarID, uid, etag: item.etag, title: item.title, notes: item.notes, status: t.status as Status,
+    completed_at: opt(t.completed_at), percent: t.percent || undefined, priority: t.priority || undefined, due: opt(t.due), start: opt(t.start),
+    duration_min: t.duration_min || undefined, estimate_min: t.estimate_min || undefined, tags: t.tags.length ? t.tags : undefined,
+    parent: opt(t.parent), rrule: opt(t.rrule), repeat_from_completion: t.repeat_from_completion || undefined, habit: t.habit || undefined,
+    reminders: t.reminders.length ? t.reminders : undefined, created: opt(t.created), modified: opt(t.modified),
+    editable: writable && item.editable === true,
+  };
+}
+
+/** A task change as the client core takes it: nothing a hosted list cannot keep (file links and
+ * images live on the server; subtasks need the server's checks across a list). */
+export function taskBody(b: TaskBody) {
+  const { files, image, parent, ...rest } = b;
+  if ((files && files.length) || image || parent !== undefined) {
+    throw new ApiError(422, 'hosted_fields', 'Subtasks, files and images are not available in this list.');
+  }
+  return rest;
+}
+
 const conflict = () => new ApiError(412, 'conflict', 'This event changed elsewhere. Close and reopen it to see the latest version.');
 
+/** The hosted calendar and its tasks, over one item cache. */
+export type SealedData = CalendarData & { tasks: TasksData };
+
 // One source per session, so the cache outlives the page's remounts (another tab, Settings).
-const sources = new WeakMap<CalendarSession, CalendarData>();
+const sources = new WeakMap<CalendarSession, SealedData>();
 
 /** The session's hosted calendar source, made once. */
-export function sealedCalendarDataFor(session: CalendarSession): CalendarData {
+export function sealedCalendarDataFor(session: CalendarSession): SealedData {
   let data = sources.get(session);
   if (!data) sources.set(session, (data = sealedCalendarData(session)));
   return data;
@@ -93,7 +132,7 @@ export function sealedCalendarDataFor(session: CalendarSession): CalendarData {
 /** The hosted calendar: sealed personal collections opened in this browser. Items are cached per
  * collection and brought up to date through its change list, so paging a view fetches only what
  * changed; the cache dies with the session. */
-export function sealedCalendarData(session: CalendarSession): CalendarData {
+export function sealedCalendarData(session: CalendarSession): SealedData {
   const signal = session.lifetime.signal;
   let collections: PersonalCalendar[] = [];
   const snapshots = new Map<string, Promise<ItemSnapshot>>();
@@ -179,13 +218,31 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
   // event twice: the object already there answers "exists", which is the save having landed.
   let pendingCreate: { key: string; uid: string } | undefined;
 
+  // Creates an object under a fresh UID, or the retried one; a retry's "exists" is success.
+  async function create(c: PersonalCalendar, kind: Component, fields: object, seal: (uid: string) => Promise<SealedWrite>) {
+    const key = JSON.stringify([c.id, kind, fields]);
+    const retry = pendingCreate?.key === key;
+    const uid = retry ? pendingCreate!.uid : crypto.randomUUID();
+    await session.guard(true);
+    const out = await seal(uid);
+    pendingCreate = { key, uid };
+    try {
+      await write(c, uid + '.ics', out);
+    } catch (error) {
+      const landed = retry && error instanceof ApiError && error.status === 412;
+      if (!landed) throw error;
+    }
+    pendingCreate = undefined;
+    return uid;
+  }
+
   async function writable(id: string, kind: Component) {
     const c = find(id);
     if (!c || c.readOnly || c.unreadable || !c.components.includes(kind)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
     return c;
   }
 
-  return {
+  const calendar: CalendarData = {
     async listCalendars() {
       // The default calendar lists first, so it shows the accent like a self-hosted default.
       const rows = await personalCalendars(signal, () => session.guard());
@@ -218,19 +275,7 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
     async createEvent(calendarID, body) {
       const c = await writable(calendarID, 'VEVENT');
       const fields = eventFields(body);
-      const key = JSON.stringify([calendarID, fields]);
-      const retry = pendingCreate?.key === key;
-      const uid = retry ? pendingCreate!.uid : crypto.randomUUID();
-      await session.guard(true);
-      const out = await calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields);
-      pendingCreate = { key, uid };
-      try {
-        await write(c, uid + '.ics', out);
-      } catch (error) {
-        const landed = retry && error instanceof ApiError && error.status === 412;
-        if (!landed) throw error;
-      }
-      pendingCreate = undefined;
+      const uid = await create(c, 'VEVENT', fields, (uid) => calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields));
       return { uid, etag: '' };
     },
     async updateEvent(ev, body) {
@@ -273,13 +318,50 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
       saveColor(id, b.color);
       return toCalendarInfo({ ...c, name: b.name ?? c.name }, savedColors());
     },
-    // Tasks on sealed lists come with the Tasks page.
-    listTasks: async () => [],
-    tasksPage: false,
+    // Tasks with a time show on the calendar, as self-hosted.
+    listTasks: (lists) => tasks.listTasks({ lists }),
+    tasksPage: true,
     // A sealed collection holds one kind, and rooms are booked by a server that reads the event.
     holds: ['events', 'tasks'],
     rooms: false,
     RowActions,
     RowNote,
   };
+
+  const tasks: TasksData = {
+    listLists: () => calendar.listCalendars(),
+    async listTasks(f) {
+      const all: Task[] = [];
+      for (const c of collections) {
+        if (c.unreadable || !c.components.includes('VTODO') || (f.lists?.length && !f.lists.includes(c.id))) continue;
+        const { items } = await sync(c);
+        for (const item of items.values()) if (item.wire.component === 'VTODO') all.push(toTask(c.id, item, !c.readOnly));
+      }
+      await session.guard();
+      return filterTasks(all, f);
+    },
+    async createTask(calendarID, b) {
+      const c = await writable(calendarID, 'VTODO');
+      const body = taskBody(b);
+      return create(c, 'VTODO', body, (uid) => calendarCrypto.newPersonalTask(c.snapshot, { uid, component: 'VTODO' }, body));
+    },
+    async patchTask(t, b) {
+      const { c, item } = await itemOf(t);
+      const edit = { body: taskBody(b), zone: browserZone() };
+      await session.guard(true);
+      await write(c, item.name, await calendarCrypto.editPersonalTask(c.snapshot, item.wire, edit), item);
+    },
+    async deleteTask(t) {
+      const { c, item } = await itemOf(t);
+      await session.guard(true);
+      await write(c, item.name, { delete: true }, item);
+    },
+    createList: (name) => calendar.createCalendar!({ name, components: ['VTODO'] }),
+    renameList: (id, name) => calendar.patchCalendar!(id, { name }),
+    flagged: false,
+    review: false,
+    extras: false,
+  };
+
+  return Object.assign(calendar, { tasks });
 }

@@ -474,6 +474,63 @@ test('a hosted member creates and renames a sealed calendar; its colour stays in
   await expect(swatch).toHaveCSS('background-color', 'rgb(51, 102, 153)');
 });
 
+test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {
+  const store = await enrolledBrowserAccount(context, page);
+  const items = store.objects.get('tasks');
+  const only = () => [...items.values()][0];
+  await page.goto('/#/tasks');
+  if (testInfo.project.use.viewport.width <= 720) await page.locator('.kc-picker summary', { hasText: 'Lists' }).click();
+  await page.getByRole('button', { name: /^All tasks/ }).click();
+  await expect(page.getByRole('button', { name: 'Progress' })).toHaveCount(0);
+  await page.getByLabel('Quick add a task').fill('Private buy milk tomorrow !high');
+  await page.getByRole('button', { name: 'Add task' }).click();
+  const row = page.locator('.tk-row', { hasText: 'Private buy milk' });
+  await expect(row).toBeVisible();
+  expect(items.size).toBe(1);
+  expect(store.writes[0].headers['if-none-match']).toBe('*');
+  expect(only().skeleton).toMatch(/^DUE/m);
+
+  // Complete it, then reopen it from Completed.
+  await row.getByRole('checkbox').click();
+  await expect(row).toHaveCount(0);
+  expect(store.writes[1].headers['if-match']).toBe('"1"');
+  expect(only().skeleton).toContain('STATUS:COMPLETED');
+  await page.getByRole('button', { name: 'Completed' }).click();
+  await page.locator('.tk-row', { hasText: 'Private buy milk' }).getByRole('checkbox').click();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(row).toBeVisible();
+
+  // Edit in the form: no subtasks or habit here.
+  await row.locator('.tk-open').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Subtasks')).toHaveCount(0);
+  await dialog.getByLabel('Title').fill('Private buy oat milk');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('.tk-row', { hasText: 'Private buy oat milk' })).toBeVisible();
+  expect(only().parts_version).toBe(4);
+
+  // Delete it.
+  page.on('dialog', d => d.accept());
+  await page.locator('.tk-row', { hasText: 'Private buy oat milk' }).locator('.tk-open').click();
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('.tk-row', { hasText: 'Private' })).toHaveCount(0);
+  expect(items.size).toBe(0);
+  for (const write of store.writes) expectSealed(write, write.method === 'PUT' ? 'object' : 'other');
+
+  // A new list is a sealed task collection.
+  if (testInfo.project.use.viewport.width <= 720) await page.locator('.kc-picker summary', { hasText: 'Lists' }).click();
+  await page.getByRole('button', { name: 'Add a list or area' }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['New list']);
+  await page.getByRole('menuitem', { name: 'New list' }).click();
+  await page.getByLabel('List name').fill('Private errands');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('heading', { name: 'Private errands' })).toBeVisible();
+  const created = store.writes.at(-1);
+  expect(created.method).toBe('POST');
+  expect(JSON.parse(created.body).components).toEqual(['VTODO']);
+  expectSealed(created, 'other');
+});
+
 test('an unlocked tab that missed both wipe events checks the epoch before reading a collection', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
   // This tab misses both notifications as a suspended tab might.

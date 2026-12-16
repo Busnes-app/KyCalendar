@@ -23,7 +23,7 @@ interface AppHeaderProps {
   approver?: boolean;
   /** Opens the capture box (everyday users); the visible twin of the n key. */
   onCapture?: () => void;
-  /** A hosted member on sealed collections: no Tasks row and only the Settings sections it serves. */
+  /** A hosted member on sealed collections: only the Settings sections it serves. */
   hosted?: boolean;
 }
 
@@ -69,7 +69,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false,
         { id: 'backup', label: 'Backups', icon: Archive },
         { id: 'server-settings', label: 'Server settings', icon: Server },
       ]
-    : [{ id: 'calendar', label: 'Calendar', icon: CalendarDays }, ...(hosted ? [] : [{ id: 'tasks', label: 'Tasks', icon: ListChecks }]), ...(approver ? [{ id: 'room-requests', label: 'Requests', icon: DoorOpen }] : [])];
+    : [{ id: 'calendar', label: 'Calendar', icon: CalendarDays }, { id: 'tasks', label: 'Tasks', icon: ListChecks }, ...(approver ? [{ id: 'room-requests', label: 'Requests', icon: DoorOpen }] : [])];
   const role = user?.role === 'admin' ? 'Administrator' : profile === 'krotri' ? null : 'Everyday account';
   // Name over role, never the same word twice: a display name equal to the role yields to the username.
   const name = user?.display_name && user.display_name !== role ? user.display_name : user?.username;

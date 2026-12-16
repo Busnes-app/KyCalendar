@@ -3,7 +3,8 @@ import { ExternalLink, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { Modal } from './ui';
 import { pickFromDrive } from '../drivePicker';
 import type { CalendarInfo } from '../calendarApi';
-import { createTask, deleteTask, imageURL, patchTask, type FileLink, type Reminder, type Status, type Task, type TaskBody } from '../tasksApi';
+import { useTasksData } from '../tasksData';
+import { imageURL, type FileLink, type Reminder, type Status, type Task, type TaskBody } from '../tasksApi';
 import { dateOnly, localRFC3339 } from '../taskParse';
 import { buildRule, presetLabel, readRule, type Preset, type Rule } from '../taskRepeat';
 import { linkify } from '../linkify';
@@ -55,6 +56,7 @@ interface Props {
 // TaskDialog shows and edits every field of a task, in the shared Modal. Save sends only what
 // changed, so properties the user did not touch stay exactly as the task's app wrote them.
 export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', initial = {}, color, onClose, onChanged }: Props) {
+  const data = useTasksData();
   const readOnly = task ? !task.editable : false;
   const start: TaskBody = task ?? initial;
   const [list, setList] = useState(task?.calendar_id ?? defaultList);
@@ -118,14 +120,14 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) { setError('A task needs a title.'); return; }
-    const ok = await act(() => (task ? (Object.keys(body).length ? patchTask(task, body) : Promise.resolve()) : createTask(list, { ...initial, ...body, title: title.trim() })));
+    const ok = await act(() => (task ? (Object.keys(body).length ? data.patchTask(task, body) : Promise.resolve()) : data.createTask(list, { ...initial, ...body, title: title.trim() })));
     if (ok) onClose();
   }
 
   async function addSubtask(e: React.FormEvent) {
     e.preventDefault();
     if (!task || !newSub.trim()) return;
-    if (await act(() => createTask(task.calendar_id, { title: newSub.trim(), parent: task.uid }))) setNewSub('');
+    if (await act(() => data.createTask(task.calendar_id, { title: newSub.trim(), parent: task.uid }))) setNewSub('');
   }
 
   const repeatOn = rule.preset !== 'none';
@@ -228,10 +230,10 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
         {repeatOn && (
           <label className="kc-check"><input type="checkbox" checked={fromDone} disabled={readOnly} onChange={(e) => setFromDone(e.target.checked)} /> Repeat from the completion date</label>
         )}
-        {repeatOn && ['daily', 'weekdays', 'weekly'].includes(rule.preset) && (
+        {data.extras && repeatOn && ['daily', 'weekdays', 'weekly'].includes(rule.preset) && (
           <label className="kc-check"><input type="checkbox" checked={isHabit} disabled={readOnly} onChange={(e) => setIsHabit(e.target.checked)} /> Track as a habit</label>
         )}
-        {task?.habit && <HabitPanel task={task} color={color} />}
+        {data.extras && task?.habit && <HabitPanel task={task} color={color} />}
         <fieldset className="tk-reminders" disabled={readOnly}>
           <legend>Reminders</legend>
           {reminders.map((r, i) => (
@@ -275,7 +277,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
             )}
           </fieldset>
         )}
-        {task && (
+        {task && data.extras && (
           <fieldset className="tk-subtasks">
             <legend>Subtasks{subtasks.length > 0 && ` · ${subtasks.filter((s) => s.status === 'COMPLETED').length} of ${subtasks.length} done`}</legend>
             <ul>
@@ -283,7 +285,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
                 <li key={s.uid}>
                   <label className="kc-check">
                     <input type="checkbox" checked={s.status === 'COMPLETED'} disabled={!s.editable || busy}
-                      onChange={(e) => void act(() => patchTask(s, { status: e.target.checked ? 'COMPLETED' : 'NEEDS-ACTION' }))} />
+                      onChange={(e) => void act(() => data.patchTask(s, { status: e.target.checked ? 'COMPLETED' : 'NEEDS-ACTION' }))} />
                     {s.title}
                   </label>
                 </li>
@@ -302,7 +304,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
         <div className="modal-actions tk-sticky-actions">
           {task && !readOnly && (
             <button type="button" className="btn-danger push-start" disabled={busy}
-              onClick={() => window.confirm(`Delete “${task.title}”?${subtasks.length ? ' Its subtasks stay.' : ''}`) && void act(() => deleteTask(task)).then((ok) => ok && onClose())}>
+              onClick={() => window.confirm(`Delete “${task.title}”?${subtasks.length ? ' Its subtasks stay.' : ''}`) && void act(() => data.deleteTask(task)).then((ok) => ok && onClose())}>
               <Trash2 size={14} aria-hidden="true" /> Delete
             </button>
           )}

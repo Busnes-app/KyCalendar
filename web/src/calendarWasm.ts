@@ -26,6 +26,13 @@ export interface PersonalItemView {
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
+  /** A task's fields as the Tasks API answers them (times UTC); absent when it does not read. */
+  task?: {
+    status: string; completed_at: string; percent: number; priority: number; due: string; start: string;
+    duration_min: number; estimate_min: number; tags: string[]; parent: string; rrule: string;
+    repeat_from_completion: boolean; habit: boolean; reminders: { before_min?: number; at?: string }[];
+    created: string; modified: string;
+  } | null;
 }
 /** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */
 export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undefined } | { delete: true };
@@ -44,6 +51,8 @@ interface Exports {
   editPersonalEvent(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   deletePersonalOccurrence(snapshot: Uint8Array, item: Uint8Array, recurrenceID: Uint8Array): Result<SealedWrite>;
   sealPersonalMetadata(snapshot: Uint8Array, name: Uint8Array): Result<Uint8Array>;
+  newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
+  editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
@@ -143,6 +152,10 @@ export const calendarCrypto = {
     invoke(wasm => wasm.editPersonalEvent(json(snapshot), json(item), json(edit))),
   deletePersonalOccurrence: (snapshot: object, item: object, recurrenceID: string) =>
     invoke(wasm => wasm.deletePersonalOccurrence(json(snapshot), json(item), utf8.encode(recurrenceID))),
+  newPersonalTask: (snapshot: object, item: object, body: object) =>
+    invoke(wasm => wasm.newPersonalTask(json(snapshot), json(item), json(body))),
+  editPersonalTask: (snapshot: object, item: object, edit: object) =>
+    invoke(wasm => wasm.editPersonalTask(json(snapshot), json(item), json(edit))),
   sealPersonalMetadata: (snapshot: object, name: string) => invoke(wasm => wasm.sealPersonalMetadata(json(snapshot), utf8.encode(name))),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
