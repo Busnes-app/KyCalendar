@@ -657,6 +657,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 56, Name: "calendar_handoff", SQLite: calendarHandoff, Postgres: calendarHandoff},
 	{Version: 57, Name: "native_signin", SQLite: nativeSigninSQLite, Postgres: nativeSigninPostgres},
 	{Version: 58, Name: "native_session_device", SQLite: nativeSessionDevice, Postgres: nativeSessionDevice},
+	{Version: 59, Name: "security_windows_no_raw_ip", SQLite: securityWindowsNoRawIP, Postgres: securityWindowsNoRawIP},
 }
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;
@@ -1731,3 +1732,9 @@ END $$;`
 // A native session bound to the device the phone enrolled (Calendar Android C-1b): its proofs
 // must come from that device, and every request fails once that device is revoked.
 const nativeSessionDevice = `ALTER TABLE sessions ADD COLUMN device_id TEXT NOT NULL DEFAULT '';`
+
+// securityWindowsNoRawIP drops the rate windows that were keyed on a raw client address: every
+// per-IP window ("ip:") and the per-account login windows ("acct:login:<user>@<address>").
+// Windows now key on an ephemeral keyed token (issue #344); the dropped ones held at most 15
+// minutes of counts, so the only effect is that those clients start fresh windows.
+const securityWindowsNoRawIP = `DELETE FROM security_windows WHERE key LIKE 'ip:%' OR key LIKE 'acct:login:%';`
