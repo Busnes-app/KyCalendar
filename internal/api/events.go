@@ -25,6 +25,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/resource"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/tasks"
 )
 
 const (
@@ -115,17 +116,8 @@ func viewerZone(r *http.Request) (*time.Location, bool) {
 	return zoneNamed(r.URL.Query().Get("tz"))
 }
 
-// zoneNamed is the IANA zone name, default UTC; "Local" is refused.
-func zoneNamed(name string) (*time.Location, bool) {
-	if name == "" {
-		return time.UTC, true
-	}
-	if name == "Local" {
-		return nil, false
-	}
-	loc, err := time.LoadLocation(name)
-	return loc, err == nil
-}
+// zoneNamed is the IANA zone name, default UTC; "Local" is refused (tasks.ZoneNamed).
+var zoneNamed = tasks.ZoneNamed
 
 // seriesTimes are the master's first start and end, formatted like an instance's.
 type seriesTimes struct{ start, end string }
