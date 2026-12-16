@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -232,4 +233,64 @@ func TestHandlesSurviveConcurrentClose(t *testing.T) {
 	go func() { defer wg.Done(); s.Close(); k.Close() }()
 	go func() { defer wg.Done(); _ = s.Base(); _, _ = k.TakeSeed() }()
 	wg.Wait()
+}
+
+// eventuallyCleared runs the garbage collector until buf is all zero or a second passes.
+func eventuallyCleared(buf []byte) bool {
+	for range 100 {
+		runtime.GC()
+		if bytes.Equal(buf, make([]byte, len(buf))) {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+// A handle Kotlin never closes still has its secret cleared once it is collected.
+func TestForgottenHandlesAreClearedOnCollect(t *testing.T) {
+	var keySeed, handleSeed, base []byte
+	func() {
+		g, _ := GenerateKey()
+		keySeed = g.seed
+		seed := bytes.Clone(g.seed)
+		h, err := NewKeyHandle(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handleSeed = h.seed
+		sp, err := SplitObject([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20261215T090000Z\r\nDTSTART:20261216T100000Z\r\nSUMMARY:MARKER\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = sp.base
+	}()
+	for name, buf := range map[string][]byte{"GeneratedKey": keySeed, "KeyHandle": handleSeed, "Split": base} {
+		if !eventuallyCleared(buf) {
+			t.Errorf("%s left its secret after collection", name)
+		}
+	}
+}
+
+func TestSafetyNumberCapsNames(t *testing.T) {
+	seed := bytes.Repeat([]byte{9}, 64)
+	id, _ := hybridsig.FromSeeds(seed[:32], seed[32:])
+	ok := strings.Repeat("o", maxName)
+	if _, err := IdentitySafetyNumber(ok, ok, 1, id.Public().Bytes()); err != nil {
+		t.Fatalf("names at the cap refused: %v", err)
+	}
+	long := ok + "x"
+	for _, names := range [][2]string{{long, "acct"}, {"org", long}} {
+		if _, err := IdentitySafetyNumber(names[0], names[1], 1, id.Public().Bytes()); err != errFailed {
+			t.Errorf("a %d-byte name passed", len(long))
+		}
+	}
+}
+
+// A panic inside an operation reaches Kotlin as the generic error, never a crashed process.
+func TestPanicBecomesTheGenericError(t *testing.T) {
+	out, err := run(nil, func() ([]byte, error) { panic("boom") })
+	if err != errFailed || out != nil {
+		t.Fatalf("panic returned %v, %v", out, err)
+	}
 }

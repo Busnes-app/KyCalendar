@@ -11,6 +11,7 @@ package mobile
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -26,16 +27,33 @@ var errFailed = errors.New("calendar operation failed")
 // to hold an operation open; it does nothing in production.
 var lockedHook = func() {}
 
-func run[T any](in [][]byte, op func() (T, error)) (T, error) {
+// maxName bounds the org and account strings Kotlin passes in.
+const maxName = 1 << 10
+
+// run bounds the inputs, maps every failure to errFailed and turns a panic into errFailed, so
+// nothing crashes the app process or carries detail across the boundary.
+func run[T any](in [][]byte, op func() (T, error)) (out T, err error) {
+	defer func() {
+		if recover() != nil {
+			var zero T
+			out, err = zero, errFailed
+		}
+	}()
 	var zero T
 	if !clientcore.Bounded(in...) {
 		return zero, errFailed
 	}
-	out, err := op()
+	out, err = op()
 	if err != nil {
 		return zero, errFailed
 	}
 	return out, nil
+}
+
+// clearOnCollect is the backstop for a handle Kotlin forgets to Close: once the handle is
+// unreachable, the garbage collector's cleanup clears its secret buffer.
+func clearOnCollect[T any](owner *T, buf []byte) {
+	runtime.AddCleanup(owner, func(b []byte) { clear(b) }, buf)
 }
 
 // GeneratedKey is a fresh X-Wing key pair. Kotlin takes the seed once, wraps it under Android
@@ -52,7 +70,9 @@ func GenerateKey() (*GeneratedKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &GeneratedKey{seed: seed, public: public}, nil
+		g := &GeneratedKey{seed: seed, public: public}
+		clearOnCollect(g, seed)
+		return g, nil
 	})
 }
 
@@ -80,8 +100,10 @@ func (g *GeneratedKey) Close() {
 	g.seed = nil
 }
 
-// KeyHandle holds one X-Wing seed for as long as Kotlin keeps it open. Each operation derives
-// the key from the seed and drops it, so Close leaves no seed in Go's buffer. Kotlin may call it
+// KeyHandle holds one X-Wing seed for as long as Kotlin keeps it open, and Close clears that
+// buffer. Each operation derives an X-Wing key from the seed. The derived key (a copy of the
+// seed and its expanded form inside ky-primitives and crypto/hpke) can't be cleared from here:
+// it is left to the garbage collector, within Wave 3 §3.2's limits. Kotlin may call a handle
 // from several threads: Close waits for a running operation and every later one fails.
 type KeyHandle struct {
 	mu   sync.Mutex
@@ -92,6 +114,7 @@ type KeyHandle struct {
 func NewKeyHandle(seed []byte) (*KeyHandle, error) {
 	return run([][]byte{seed}, func() (*KeyHandle, error) {
 		h := &KeyHandle{seed: bytes.Clone(seed)}
+		clearOnCollect(h, h.seed)
 		if _, err := h.publicKey(); err != nil {
 			h.Close()
 			return nil, err
@@ -152,7 +175,9 @@ func SplitObject(ics []byte) (*Split, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &Split{skeleton: skel, base: base}, nil
+		sp := &Split{skeleton: skel, base: base}
+		clearOnCollect(sp, base)
+		return sp, nil
 	})
 }
 
@@ -178,7 +203,7 @@ func (s *Split) Close() {
 // groups separated by spaces.
 func IdentitySafetyNumber(org, account string, version int64, identityKey []byte) (string, error) {
 	return run([][]byte{identityKey}, func() (string, error) {
-		if version < 1 {
+		if version < 1 || len(org) > maxName || len(account) > maxName {
 			return "", errFailed
 		}
 		n, err := contentkey.IdentitySafetyNumber(org, account, uint64(version), identityKey)

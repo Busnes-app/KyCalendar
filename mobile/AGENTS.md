@@ -17,8 +17,20 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 - Every byte argument is bounded by `clientcore.MaxInput`. Every failure crosses as the one generic
   `errFailed`.
 - Secrets and plaintext live in handles (`GeneratedKey`, `KeyHandle`, `Split`) whose `Close`
-  clears Go's buffer. `GeneratedKey.TakeSeed` returns the seed once. Heap copies made by the
-  runtime or gomobile marshalling are outside that guarantee (Wave 3 §3.2).
+  clears the handle's own buffer. `GeneratedKey.TakeSeed` returns the seed once. A
+  `runtime.AddCleanup` backstop clears that buffer when a handle Kotlin forgot to close is
+  collected.
+- Residual copies that nothing clears (Wave 3 §3.2):
+  - the X-Wing key each operation derives (`xwing.PrivateKey` keeps a seed copy and the expanded
+    `crypto/hpke` key), and the key pair `clientcore.GenerateKeyPair` makes;
+  - the Go copies `TakeSeed`, `OpenHandoff` and `Split.Base` return, which gomobile copies into
+    Java arrays and then leaves to the garbage collector;
+  - copies the Go runtime makes while growing or moving memory.
+- `run` bounds inputs (`clientcore.MaxInput`; org and account names at 1 KiB), recovers panics
+  and maps every failure to `errFailed`.
+- gobind also generates empty Java constructors for the handle classes. An empty handle holds
+  no secret and every operation on it fails, so they are harmless; Kotlin uses only the
+  `Mobile.*` factories.
 - After `Close`: every `KeyHandle` operation fails; `GeneratedKey.TakeSeed` fails; `Split.Base`
   returns nil. `GeneratedKey.PublicKey` and `Split.Skeleton` stay readable (they are public).
 - Handles hold only unexported fields, so the generated Java `equals` treats any two handles of a

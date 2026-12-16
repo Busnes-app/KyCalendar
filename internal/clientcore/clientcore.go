@@ -5,8 +5,6 @@
 package clientcore
 
 import (
-	"errors"
-
 	"github.com/Busnes-app/ky-primitives/xwing"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -15,9 +13,6 @@ import (
 
 // MaxInput bounds every byte argument an adapter passes in.
 const MaxInput = calendar.MaxObjectSize
-
-// ErrInput is a refused argument.
-var ErrInput = errors.New("clientcore: invalid input")
 
 // Bounded reports whether every argument fits MaxInput.
 func Bounded(in ...[]byte) bool {
@@ -30,7 +25,9 @@ func Bounded(in ...[]byte) bool {
 }
 
 // GenerateKeyPair makes a fresh Calendar X-Wing key pair and returns its seed and public key.
-// The caller owns the seed and must clear it once it is wrapped.
+// The caller owns the seed and must clear it once it is wrapped. The key pair made here keeps
+// its own copy of the seed and expanded key inside ky-primitives, which the garbage collector
+// frees without clearing.
 func GenerateKeyPair() (seed, public []byte, err error) {
 	key, err := contentkey.NewKeyPair()
 	if err != nil {
