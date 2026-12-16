@@ -227,8 +227,12 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
   }
 
   // Closing any create dialog returns focus to the + that opened its menu, after the native
-  // dialog's own close has restored focus to the (now hidden) menu item.
-  const refocus = () => requestAnimationFrame(() => addTrigger.current?.focus());
+  // dialog's own close has restored focus to the (now hidden) menu item. The Modal closes in its
+  // effect cleanup, which React runs before this effect in the same commit, so focus is back
+  // before the next key press; waiting a frame let an early Escape miss the phone list.
+  const [refocusing, setRefocusing] = useState(0);
+  const refocus = () => setRefocusing((n) => n + 1);
+  useEffect(() => { if (refocusing) addTrigger.current?.focus(); }, [refocusing]);
   const closeAdd = () => { setAdding(false); setName(''); refocus(); };
   const closeSubscribe = () => { setSubscribing(false); refocus(); };
   const closeImport = () => { setImporting(false); refocus(); };

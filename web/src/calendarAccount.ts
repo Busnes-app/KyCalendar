@@ -1,6 +1,6 @@
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
-import { calendarCrypto, wipeCalendarAccount } from './calendarWasm';
+import { calendarCrypto, wipeCalendarAccount, type ChangedMember } from './calendarWasm';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
 
 type Account = { accountID: string; orgID: string; email: string };
@@ -142,6 +142,8 @@ export type PersonalCalendar = {
   id: string; name: string; components: ItemKind[]; readOnly: boolean;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
   unreadable?: true;
+  // Members of an unreadable collection whose key changed and isn't confirmed yet.
+  changedMembers?: ChangedMember[];
   snapshot: {
     ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Metadata: string;
     Grants: string[]; Contacts: Contacts;
@@ -200,6 +202,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     const id = calendar.id;
     if (typeof id !== 'string' || !id || id === '.' || id === '..' || !Array.isArray(calendar.components) || !base64(calendar.sealed_metadata)) throw new Error('Invalid Calendar collection.');
     const components = calendar.components.filter((kind): kind is ItemKind => kind === 'VEVENT' || kind === 'VTODO');
+    let members: Contacts = {};
     try {
       const candidates = wraps.calendar_wraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
       const newest = candidates.sort((a, b) => b.version - a.version)[0];
@@ -207,6 +210,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const [chain, sharing] = await Promise.all([
         readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal), readSharing(id, signal, [], contacts),
       ]);
+      members = sharing.contacts;
       if (Object.keys(sharing.contacts).length > 0) {
         pinsLoaded ??= readPins(signal).then(pins => calendarCrypto.loadPins(pins));
         await pinsLoaded;
@@ -223,7 +227,9 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       // One collection this browser can't open (a rotation in progress, a damaged record)
       // must not hide the others.
       if (signal.aborted) throw error;
-      result.push({ id, name: "Calendar that can't be opened here", components, readOnly: true, unreadable: true,
+      // A member's unconfirmed key change keeps it closed: say who, so the owner can confirm.
+      const changedMembers = Object.keys(members).length > 0 ? await calendarCrypto.contactStatus(members).catch(() => []) : [];
+      result.push({ id, name: "Calendar that can't be opened here", components, readOnly: true, unreadable: true, changedMembers,
         snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } });
     }
   }
@@ -241,7 +247,27 @@ export async function createCollection(session: CalendarSession, id: string, nam
   if (!response.ok) throw new Error('Calendar could not confirm creation.');
 }
 
-export type ShareOutcome = { shared: true; safetyNumber: string } | { shared: false; blocked: true; safetyNumber: string };
+export type ShareOutcome = { shared: true; safetyNumber: string } | { shared: false; blocked: true; safetyNumber: string; member: string; head: string };
+
+/** Confirm a member's changed key after the owner compared the new safety number with them. The
+ * browser signs the pin and the choice, and posts them in order. */
+export async function confirmMember(session: CalendarSession, account: string, head: string) {
+  const signal = session.lifetime.signal;
+  await session.guard();
+  const [contacts, pins] = await Promise.all([readContacts([account], signal), readPins(signal)]);
+  await session.guard();
+  // Wasm pins only the head whose number was shown; a different key served now is refused.
+  const { steps } = await session.confirmRequest({ Pins: pins, Account: account, Contact: contacts[account], Head: head })
+    .catch(() => { throw new Error("This member's key changed again. Reload, compare the new number, then confirm."); });
+  for (const step of steps) {
+    await session.guard();
+    const response = await secureFetch(step.path, {
+      method: 'POST', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
+    });
+    if (!response.ok) throw new Error('The confirmation stopped before it finished. Try again.');
+  }
+}
 
 /** Share one of the owner's calendars with a member. The browser signs each write in order:
  * the first-use pin of the member's key, the grant, then the key wrap. A key change stops it. */
@@ -273,7 +299,7 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
     Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role, Email: email.trim(),
   });
   if (result.mismatch) throw new Error('That address does not match this member\'s encryption identity yet. Nothing was shared.');
-  if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber ?? '' };
+  if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber ?? '', member: target, head: result.head ?? '' };
   if (result.downgrade) throw new Error('This member can already edit. Lowering access isn\'t available yet. Nothing was changed.');
   if (result.full || !result.steps) throw new Error('You can share with up to 50 people from this browser. Nothing was shared.');
   for (const step of result.steps) {

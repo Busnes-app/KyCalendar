@@ -1,7 +1,9 @@
 package contentkey
 
 import (
+	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
@@ -171,6 +173,132 @@ func TestPlanPinContactsGenesisAndEvidence(t *testing.T) {
 	} {
 		if _, _, ok := e.Head(); ok {
 			t.Errorf("%s decoded as a head", name)
+		}
+	}
+}
+
+// After a key change blocks a contact, the user's confirmation of the new identity resolves the
+// block: the contact seals to that identity again. Confirming it twice writes nothing; an
+// identity that was never pinned, or the account itself, is refused.
+func TestPlanPinChoiceResolvesAKeyChange(t *testing.T) {
+	dev, acct, genesis, genesisSealed := webSigner(t, "alice")
+	chains := newMemPinChains()
+	sealed := map[[32]byte][]byte{genesis.Hash(): genesisSealed}
+	recs := []Record{genesis}
+	fold := func() *PinState {
+		t.Helper()
+		states, refused := VerifyPinChain(tOrg, "alice", acct, recs, func(r Record) (*PinPayload, error) {
+			return OpenPins(r, dev.AccountKey, 1, sealed[r.Hash()])
+		}, chains)
+		if len(refused) != 0 {
+			t.Fatalf("pins refused: %v", refused)
+		}
+		return states[recs[len(recs)-1].Hash()]
+	}
+	add := func(p *PinContactsPlan, err error) {
+		t.Helper()
+		if err != nil || p == nil {
+			t.Fatalf("plan: %v", err)
+		}
+		recs = append(recs, p.Record)
+		sealed[p.Record.Hash()] = p.Sealed
+	}
+	next := func() ([][32]byte, uint64) { return [][32]byte{recs[len(recs)-1].Hash()}, uint64(len(recs) + 1) }
+
+	bob, bob2 := contactBundle(t, "bob"), contactBundle(t, "bob")
+	chains.add(ChainID("bundle", "bob"), bob, bob2)
+	parents, seq := next()
+	add(PlanPinContacts(PinContactsIn{Dev: dev, State: fold(), Parents: parents, Seq: seq, Bundles: []Record{bob}}))
+	parents, seq = next()
+	add(PlanPinContacts(PinContactsIn{Dev: dev, State: fold(), Parents: parents, Seq: seq, Bundles: []Record{bob2}}))
+	if c := fold().Contact("bob"); !c.Blocked {
+		t.Fatalf("no key-change block: %+v", c)
+	}
+
+	ver, key := bob2.FieldInt("identity key version"), bob2.Field("identity public key")
+	parents, seq = next()
+	choice := PinChoiceIn{Dev: dev, State: fold(), Parents: parents, Seq: seq, Account: "bob", Version: ver, Key: key}
+	planned, err := PlanPinChoice(choice)
+	add(planned, err)
+	// The displayed value is the chosen identity's safety number, whatever the caller showed.
+	payload, err := OpenPins(planned.Record, dev.AccountKey, 1, planned.Sealed)
+	if err != nil || len(payload.Evidence) != 1 || payload.Evidence[0].Kind != "choice" {
+		t.Fatalf("choice payload: %v", err)
+	}
+	x, _ := unbind(payload.Evidence[0].Bytes, 3)
+	if number, _ := IdentitySafetyNumber(tOrg, "bob", ver, key); !bytes.Equal(x[1], number[:]) {
+		t.Fatal("the choice doesn't carry the chosen identity's safety number")
+	}
+	state := fold()
+	if a, ok := state.Contact("bob").SealTo(); !ok || a.Version != ver || !bytes.Equal(a.Key, key) {
+		t.Fatalf("the confirmed identity isn't sealable: %+v", state.Contact("bob"))
+	}
+	parents, seq = next()
+	if p, err := PlanPinChoice(PinChoiceIn{Dev: dev, State: state, Parents: parents, Seq: seq, Account: "bob", Version: ver, Key: key}); err != nil || p != nil {
+		t.Fatalf("a repeat confirmation: %v %v", p, err)
+	}
+	other := contactBundle(t, "bob")
+	for name, in := range map[string]PinChoiceIn{
+		"unpinned identity": {Dev: dev, State: state, Parents: parents, Seq: seq, Account: "bob", Version: other.FieldInt("identity key version"), Key: other.Field("identity public key")},
+		"self":              {Dev: dev, State: state, Parents: parents, Seq: seq, Account: "alice", Version: ver, Key: key},
+	} {
+		if _, err := PlanPinChoice(in); !errors.Is(err, ErrLifecycle) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A reader ignores a malformed choice: one with two choice evidence items, or bound to another
+// observed root. The contact stays blocked.
+func TestVerifyPinChainIgnoresMalformedChoices(t *testing.T) {
+	dev, acct, genesis, genesisSealed := webSigner(t, "alice")
+	chains := newMemPinChains()
+	bob, bob2 := contactBundle(t, "bob"), contactBundle(t, "bob")
+	chains.add(ChainID("bundle", "bob"), bob, bob2)
+	sealed := map[[32]byte][]byte{genesis.Hash(): genesisSealed}
+	recs := []Record{genesis}
+	fold := func(rs []Record) *PinState {
+		t.Helper()
+		states, _ := VerifyPinChain(tOrg, "alice", acct, rs, func(r Record) (*PinPayload, error) {
+			return OpenPins(r, dev.AccountKey, 1, sealed[r.Hash()])
+		}, chains)
+		return states[rs[len(rs)-1].Hash()]
+	}
+	for _, b := range []Record{bob, bob2} {
+		p, err := PlanPinContacts(PinContactsIn{Dev: dev, State: fold(recs), Parents: [][32]byte{recs[len(recs)-1].Hash()}, Seq: uint64(len(recs) + 1), Bundles: []Record{b}})
+		if err != nil || p == nil {
+			t.Fatal(err)
+		}
+		recs, sealed[p.Record.Hash()] = append(recs, p.Record), p.Sealed
+	}
+	state := fold(recs)
+	trust := state.Contact("bob")
+	if !trust.Blocked {
+		t.Fatal("setup: no key-change block")
+	}
+	ver, key := bob2.FieldInt("identity key version"), bob2.Field("identity public key")
+	entry := PinKey(PinContactChoice, []byte("bob"), trust.Root[:], encInt(ver), key)
+	parents := [][32]byte{recs[len(recs)-1].Hash()}
+	observed := state.observedRoot("alice", parents)
+	for name, ev := range map[string][]PinEvidence{
+		"two choice evidences": {ChoiceEvidence(entry, []byte("a"), observed), ChoiceEvidence(entry, []byte("b"), observed)},
+		"wrong observed root":  {ChoiceEvidence(entry, []byte("a"), [32]byte{1})},
+	} {
+		refs := make([][32]byte, len(ev))
+		for i, e := range ev {
+			refs[i] = e.Hash()
+		}
+		p, err := signPins(dev, parents, uint64(len(recs)+1), PinPayload{Changes: []PinChange{{Key: entry, Op: "set", Evidence: refs}}, Evidence: ev})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		sealed[p.Record.Hash()] = p.Sealed
+		got := fold(append(slices.Clone(recs), p.Record))
+		if got == nil {
+			continue // refused outright
+		}
+		if c := got.Contact("bob"); !c.Blocked {
+			t.Errorf("%s: a malformed choice resolved the block", name)
 		}
 	}
 }

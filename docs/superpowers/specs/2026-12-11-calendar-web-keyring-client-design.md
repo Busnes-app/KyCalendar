@@ -1071,6 +1071,12 @@ All ten owner questions (Q1–Q10) were answered by the owner on 11 Dec 2026 (bo
   other apps' origins (independent subkeys).
 - **Lost kit and every trusted browser:** permanent loss of Calendar data (§1.5, owner 9 Dec).
 - **No compromise recovery from the web at launch** (§1.2); rotation is off.
+- **Pin-store freshness holds within a browser session only (launch limitation, 15 Dec 2026).**
+  The browser refuses a pin history older than the one it saw in the same session, and keeps its
+  own unsent pins. A new session has no durable high-water mark, so it trusts the newest history
+  the server serves, and an older but authentic history (for example one from before a confirmed
+  key change) is not detected across sessions. A durable, account-sealed high-water mark is the
+  planned fix, before verified clients ship.
 - **Calendar scheduling replay (carried, owner 5 Dec 2026):** a malicious server may replay, roll
   back, withhold or reorder signed scheduling messages (E2EE spec, Residual risks); accepted.
 - **Under Q1 = W (accepted 11 Dec):** the signing exposure of §2.4. All browsers share one web
