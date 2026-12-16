@@ -1,0 +1,139 @@
+package mobile
+
+import (
+	"bytes"
+	"crypto/rand"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/ky-primitives/xwing"
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+)
+
+func sealTo(t *testing.T, public, info, aad, msg []byte) []byte {
+	t.Helper()
+	pub, err := xwing.ParsePublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, err := xwing.Seal(pub, info, aad, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ct
+}
+
+func TestGeneratedSeedIsTakenOnce(t *testing.T) {
+	g, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := g.seed
+	seed, err := g.TakeSeed()
+	if err != nil || len(seed) != 32 {
+		t.Fatalf("seed %d %v", len(seed), err)
+	}
+	if !bytes.Equal(inner, make([]byte, len(inner))) {
+		t.Fatal("Go kept the seed after it was taken")
+	}
+	if _, err := g.TakeSeed(); err == nil {
+		t.Fatal("seed taken twice")
+	}
+	h, err := NewKeyHandle(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	pk, err := h.PublicKey()
+	if err != nil || !bytes.Equal(pk, g.PublicKey()) {
+		t.Fatal("handle public key differs from the generated one")
+	}
+}
+
+func TestKeyHandleOpensAndCloses(t *testing.T) {
+	g, _ := GenerateKey()
+	seed, _ := g.TakeSeed()
+	h, err := NewKeyHandle(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(seed) // Kotlin zeroes its copy; the handle must own its own.
+	info, aad, secret := []byte("handoff info"), []byte("bound"), []byte("fixture")
+	ct := sealTo(t, g.PublicKey(), info, aad, secret)
+	got, err := h.OpenHandoff(info, aad, ct)
+	if err != nil || !bytes.Equal(got, secret) {
+		t.Fatalf("open %q %v", got, err)
+	}
+	inner := h.seed
+	h.Close()
+	if !bytes.Equal(inner, make([]byte, len(inner))) {
+		t.Fatal("Close left the seed in Go's buffer")
+	}
+	if _, err := h.OpenHandoff(info, aad, ct); err == nil {
+		t.Fatal("a closed handle still opens")
+	}
+	if _, err := h.PublicKey(); err == nil {
+		t.Fatal("a closed handle still has a key")
+	}
+}
+
+// Kotlin sees one generic error, whatever failed, so nothing about keys or inputs reaches logs.
+func TestErrorsAreGenericAndInputsBounded(t *testing.T) {
+	g, _ := GenerateKey()
+	seed, _ := g.TakeSeed()
+	h, _ := NewKeyHandle(seed)
+	defer h.Close()
+	ct := sealTo(t, g.PublicKey(), []byte("info"), []byte("aad"), []byte("x"))
+	cases := map[string]error{}
+	_, cases["wrong aad"] = h.OpenHandoff([]byte("info"), []byte("other"), ct)
+	// Would open without the bound: the oversized aad is the one it was sealed with.
+	big := make([]byte, clientcore.MaxInput+1)
+	_, cases["oversized"] = h.OpenHandoff([]byte("info"), big, sealTo(t, g.PublicKey(), []byte("info"), big, []byte("x")))
+	_, cases["bad seed"] = NewKeyHandle([]byte{1, 2, 3})
+	_, cases["bad object"] = SplitObject([]byte("not a calendar"))
+	_, cases["bad identity"] = IdentitySafetyNumber("org", "acct", 1, []byte("short"))
+	_, cases["version 0"] = IdentitySafetyNumber("org", "acct", 0, nil)
+	for name, err := range cases {
+		if err != errFailed {
+			t.Errorf("%s: got %v, want the generic error", name, err)
+		}
+	}
+}
+
+func TestSplitObjectAndClose(t *testing.T) {
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:obj-1\r\nDTSTAMP:20261215T090000Z\r\nDTSTART:20261216T100000Z\r\nSUMMARY:MARKER\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	s, err := SplitObject([]byte(ics))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(s.Skeleton(), []byte("MARKER")) || !bytes.Contains(s.Base(), []byte("MARKER")) {
+		t.Fatal("content in the skeleton, or missing from the base")
+	}
+	inner := s.base
+	s.Close()
+	if !bytes.Equal(inner, make([]byte, len(inner))) || s.Base() != nil {
+		t.Fatal("Close left the plaintext base")
+	}
+}
+
+func TestSafetyNumberMatchesTheCore(t *testing.T) {
+	seed := make([]byte, 64)
+	rand.Read(seed)
+	id, err := hybridsig.FromSeeds(seed[:32], seed[32:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := id.Public().Bytes()
+	got, err := IdentitySafetyNumber("org-a", "member", 2, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := contentkey.IdentitySafetyNumber("org-a", "member", 2, pub)
+	g := n.Groups()
+	if got != strings.Join(g[:], " ") || !regexp.MustCompile(`^(\d{5} ){5}\d{5}$`).MatchString(got) {
+		t.Fatalf("safety number %q", got)
+	}
+}

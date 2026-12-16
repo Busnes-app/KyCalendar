@@ -156,9 +156,54 @@ jobs:
           GODEBUG: fips140=on
         run: go test -timeout 20m -count=1 ./...
 
+  # Android design §3.1: the app ships internal/clientcore and the client packages as a gomobile AAR.
+  # It must build from source with the module's own Go (no download) and a pinned NDK.
+  gomobile:
+    name: Android binding (gomobile)
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+      NDK_VERSION: 27.3.13750724
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: install the pinned NDK
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: host tests for the binding
+        run: go test -count=1 ./mobile/ ./internal/clientcore/
+      - name: gomobile bind
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+          PATH="$RUNNER_TEMP/bin:$PATH" gomobile bind -target=android/arm64,android/amd64 -androidapi 31 \
+            -javapkg org.kysecurity.calendar.gocore -trimpath -ldflags="-s -w" \
+            -o "$RUNNER_TEMP/calendarcore.aar" ./mobile
+      - name: AAR contents and size
+        run: |
+          set -euo pipefail
+          aar="$RUNNER_TEMP/calendarcore.aar"
+          unzip -l "$aar" | tee -a "$GITHUB_STEP_SUMMARY"
+          unzip -l "$aar" | grep -q 'jni/arm64-v8a/libgojni.so'
+          unzip -p "$aar" classes.jar > "$RUNNER_TEMP/classes.jar"
+          unzip -l "$RUNNER_TEMP/classes.jar" | grep -q 'org/kysecurity/calendar/gocore/mobile/KeyHandle.class'
+          # Phase 0 bound: the arm64-v8a library under 20 MB compressed.
+          size=$(unzip -p "$aar" jni/arm64-v8a/libgojni.so | gzip -9 | wc -c)
+          echo "arm64-v8a libgojni.so, gzip -9: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$size" -lt 20000000
+
   go:
     name: Go build, vet & tests (SQLite)
-    needs: [sqlite, sqlite-fips, postgres, web, browser, security, smoke, docker]
+    needs: [sqlite, sqlite-fips, gomobile, postgres, web, browser, security, smoke, docker]
     if: (always()) && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -10,12 +10,10 @@ import (
 	"syscall/js"
 	_ "time/tzdata"
 
-	"github.com/Busnes-app/ky-primitives/xwing"
-	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/clientbooking"
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/clientitip"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
-	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 var errInput = errors.New("invalid Calendar operation input")
@@ -34,7 +32,7 @@ func operation(arity int, apply func([][]byte) (any, error)) js.Func {
 			}
 		}()
 		for i, arg := range args {
-			if arg.Type() != js.TypeObject || !arg.InstanceOf(js.Global().Get("Uint8Array")) || arg.Length() > calendar.MaxObjectSize {
+			if arg.Type() != js.TypeObject || !arg.InstanceOf(js.Global().Get("Uint8Array")) || arg.Length() > clientcore.MaxInput {
 				return map[string]any{"error": errInput.Error()}
 			}
 			in[i] = make([]byte, arg.Length())
@@ -55,21 +53,16 @@ func copyOut(b []byte) js.Value {
 }
 
 func generate(_ [][]byte) (any, error) {
-	key, err := contentkey.NewKeyPair()
+	seed, public, err := clientcore.GenerateKeyPair()
 	if err != nil {
 		return nil, err
 	}
-	seed := key.Seed()
 	defer clear(seed)
-	return map[string]any{"seed": copyOut(seed), "publicKey": copyOut(key.PublicKey())}, nil
+	return map[string]any{"seed": copyOut(seed), "publicKey": copyOut(public)}, nil
 }
 
 func openHandoff(in [][]byte) (any, error) {
-	key, err := xwing.FromSeed(in[0])
-	if err != nil {
-		return nil, err
-	}
-	plain, err := xwing.Open(key, in[1], in[2], in[3])
+	plain, err := clientcore.OpenHandoff(in[0], in[1], in[2], in[3])
 	if err != nil {
 		return nil, err
 	}
@@ -78,11 +71,7 @@ func openHandoff(in [][]byte) (any, error) {
 }
 
 func splitObject(in [][]byte) (any, error) {
-	skel, base, err := skeleton.SplitV2(in[0], skeleton.Holder)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := skeleton.EncodeBase(base, calendar.MaxObjectSize)
+	skel, plain, err := clientcore.SplitObject(in[0])
 	if err != nil {
 		return nil, err
 	}
