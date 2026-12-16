@@ -158,7 +158,7 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 		StateHash: stateHash, Nonce: nonce, CodeChallenge: req.CodeChallenge,
 		KeyringPKHash: crypto.SHA256Hex([]byte(req.KeyringPK)), Fresh: req.Fresh,
 		CreatedAt: now, ExpiresAt: now.Add(store.NativeFlowTTL),
-	}, now, s.nativeQuota.victims(now, store.NativeFlowMinEvictAge), underFair)
+	}, now, func() []string { return s.nativeQuota.victims(now, store.NativeFlowMinEvictAge) }, underFair)
 	if evicted != "" {
 		s.nativeQuota.evicted(evicted)
 	}

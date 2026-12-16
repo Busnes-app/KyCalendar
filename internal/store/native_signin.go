@@ -49,13 +49,13 @@ type NativeFlow struct {
 	CreatedAt, ExpiresAt time.Time
 }
 
-// CreateNativeFlow stores f. At the cell-wide cap it evicts the first of prefer (the caller's
-// over-represented flows, most crowded first) that still exists and is at least
+// CreateNativeFlow stores f. At the cell-wide cap, and only then, it asks prefer for candidates
+// (the caller's over-represented flows, most crowded first) and evicts the first that still exists and is at least
 // NativeFlowMinEvictAge old, and returns its hash. With none to evict, a caller still within its
 // fair share (underFair) is admitted above the cap, up to twice it; anyone else is refused with
 // ErrNativeFlowQuota. A flow no caller names is never evicted, so a flood can't push out a
 // sign-in waiting on MFA.
-func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer []string, underFair bool) (evicted string, err error) {
+func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error) {
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -78,7 +78,11 @@ func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now 
 	}
 	if total >= maxNativeFlows {
 		oldEnough := now.Add(-NativeFlowMinEvictAge).UTC().UnixMilli()
-		for _, hash := range prefer {
+		var candidates []string
+		if prefer != nil {
+			candidates = prefer()
+		}
+		for _, hash := range candidates {
 			res, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE state_hash = ? AND created_ms <= ?`), hash, oldEnough)
 			if err != nil {
 				return "", err

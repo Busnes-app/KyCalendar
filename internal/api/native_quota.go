@@ -141,6 +141,9 @@ func (q *nativeQuota) admit(hash string, keys [3]string, limits [3]int, v6 bool,
 	for len(q.flows) >= nativeQuotaFlows {
 		q.shed()
 	}
+	if len(q.order) > 2*nativeQuotaFlows {
+		q.compact()
+	}
 	q.flows[hash] = &quotaFlow{keys: keys, v6: v6, created: now, expires: expires}
 	q.order = append(q.order, hash)
 	for _, k := range keys {
@@ -168,11 +171,26 @@ func (q *nativeQuota) shed() {
 			continue
 		}
 		if crowded == "" || f.keys[0] == crowded || f.keys[1] == crowded || f.keys[2] == crowded {
+			// Forgotten from the map only: expire skips hashes no longer in it, so the order
+			// list isn't copied on every admission while the tracker is full.
 			q.remove(hash)
-			q.order = append(q.order[:i:i], q.order[i+1:]...)
+			if i == 0 {
+				q.order = q.order[1:]
+			}
 			return
 		}
 	}
+}
+
+// compact drops forgotten hashes from the order list, at most once per nativeQuotaFlows shed.
+func (q *nativeQuota) compact() {
+	live := q.order[:0]
+	for _, hash := range q.order {
+		if q.flows[hash] != nil {
+			live = append(live, hash)
+		}
+	}
+	q.order = live
 }
 
 // victims are this replica's flows to evict first at the cell-wide cap: at least

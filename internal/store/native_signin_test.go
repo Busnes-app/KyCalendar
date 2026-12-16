@@ -64,12 +64,12 @@ func TestNativeFlowCapAndEviction(t *testing.T) {
 		t.Fatalf("an over-share caller was admitted at the cap: %v", err)
 	}
 	// Victims named in order: a missing one is skipped, the first existing old one goes.
-	evicted, err := st.CreateNativeFlow(ctx, nativeFlow("x2", now), now, []string{"gone", "flood-b", "flood-a"}, false)
+	evicted, err := st.CreateNativeFlow(ctx, nativeFlow("x2", now), now, func() []string { return []string{"gone", "flood-b", "flood-a"} }, false)
 	if err != nil || evicted != "flood-b" {
 		t.Fatalf("evicted %q: %v", evicted, err)
 	}
 	// A named flow younger than a minute is not evicted.
-	if _, err := st.CreateNativeFlow(ctx, nativeFlow("x3", now), now, []string{"x2"}, false); !errors.Is(err, store.ErrNativeFlowQuota) {
+	if _, err := st.CreateNativeFlow(ctx, nativeFlow("x3", now), now, func() []string { return []string{"x2"} }, false); !errors.Is(err, store.ErrNativeFlowQuota) {
 		t.Fatalf("a fresh flow was evicted: %v", err)
 	}
 	// A caller within its fair share gets in above the cap, up to twice it.
@@ -200,5 +200,26 @@ func TestNativeFlowCapUnderConcurrency(t *testing.T) {
 	}
 	if admitted != 5 || live != 5 {
 		t.Fatalf("admitted %d, stored %d, cap 5", admitted, live)
+	}
+}
+
+// Eviction candidates cost a scan of the replica's tracker, so they're asked for only at the cap.
+func TestNativeFlowAsksForVictimsOnlyAtTheCap(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t).Sessions()
+	defer store.SetMaxNativeFlowsForTest(2)()
+	now := time.Now().UTC()
+	asked := 0
+	prefer := func() []string { asked++; return nil }
+	for i := range 2 {
+		if _, err := st.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("u%d", i), now), now, prefer, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if asked != 0 {
+		t.Fatalf("asked for victims %d times below the cap", asked)
+	}
+	if _, err := st.CreateNativeFlow(ctx, nativeFlow("at-cap", now), now, prefer, true); err != nil || asked != 1 {
+		t.Fatalf("at the cap: asked %d, %v", asked, err)
 	}
 }
