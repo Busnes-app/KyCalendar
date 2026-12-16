@@ -35,6 +35,12 @@ func (s *Server) allowAttempt(ctx context.Context, key string, limit int, window
 		_, ok := s.takeShared(ctx, "ip:"+key, limit, window)
 		return ok
 	}
+	return s.allowLocalAttempt(key, limit, window)
+}
+
+// allowLocalAttempt counts key in this process's memory only, on every backend: for limits
+// whose keys must never reach the database (hosted IP privacy). Each replica counts its own.
+func (s *Server) allowLocalAttempt(key string, limit int, window time.Duration) bool {
 	now := time.Now()
 	s.attemptsMu.Lock()
 	defer s.attemptsMu.Unlock()

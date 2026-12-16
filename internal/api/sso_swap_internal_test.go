@@ -35,6 +35,7 @@ type signingIdP struct {
 	roles           []string
 	discoveries     atomic.Int32
 	suite           http.HandlerFunc // KyIdentity's /api/suite/ answers; nil: 404
+	tokenError      string           // the token endpoint's OAuth error; "": issue a token
 }
 
 func newSigningIdP(t *testing.T) *signingIdP { return signingIdPFixture(t, true) }
@@ -68,6 +69,13 @@ func signingIdPFixture(t *testing.T, tls bool) *signingIdP {
 		case "/token":
 			if idp.onToken != nil {
 				idp.onToken()
+			}
+			if idp.tokenError != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				// Providers quote request details in error_description; it must stay out of logs.
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": idp.tokenError, "error_description": "for MARKER-PII alice@example.test"})
+				return
 			}
 			iat := idp.iat
 			if iat.IsZero() {

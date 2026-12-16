@@ -665,3 +665,33 @@ func (dc *DeviceChain) VerifyLive(r Record, receivedAfterEnding bool) error {
 	}
 	return r.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return key, nil })
 }
+
+// DroppedDevices lists, sorted, the devices live on before that are not active on after: a
+// revoke, a re-anchor that leaves a device out, or a reset. While before is forked, every device
+// an accepted record added and none revoked counts as live. A forked or empty after settles no
+// device's fate and lists nothing. before and after may be nil.
+func DroppedDevices(before, after *DeviceChain) []string {
+	if before == nil || after == nil || len(after.Heads) != 1 {
+		return nil
+	}
+	live := map[string]bool{}
+	if len(before.Heads) == 1 {
+		for id := range before.Devices {
+			live[id] = true
+		}
+	} else {
+		for id := range before.Known {
+			if !before.Revoked[id] {
+				live[id] = true
+			}
+		}
+	}
+	var out []string
+	for id := range live {
+		if _, kept := after.Devices[id]; !kept {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}

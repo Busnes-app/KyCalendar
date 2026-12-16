@@ -308,6 +308,15 @@ type SessionStore interface {
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
+	// CreateNativeFlow stores a pending native sign-in under per-prefix quotas
+	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
+	CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error)
+	ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error)
+	// NativeSessionEnded says whether a native token's session was revoked or expired.
+	NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error)
+	// BindNativeSessionDevice binds a native session to deviceID, once: ErrNotFound when the
+	// session isn't native, or is already bound.
+	BindNativeSessionDevice(ctx context.Context, tokenHash, deviceID string) error
 }
 
 // DeviceStore handles 90s ephemeral QR pairing sessions and paired push clients.

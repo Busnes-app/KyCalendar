@@ -67,6 +67,15 @@ type Session struct {
 	Unproven bool `json:"-"`
 	// ExportOnly: a session from a KyIdentity export_only token, held to the export routes.
 	ExportOnly bool `json:"-"`
+	// Native: a bearer session minted by the native Android exchange (C-1), with its own caps
+	// (NativeSessionTTL, NativeSessionIdleTTL) and a tombstone when it is deleted.
+	Native bool `json:"-"`
+	// MFAAt is when the sign-in behind a native session met KyIdentity's fresh-MFA contract
+	// (sso.IdentityClaims.FreshMFA); nil when it did not.
+	MFAAt *time.Time `json:"-"`
+	// DeviceID is the verified device a native session is bound to (BindNativeSessionDevice);
+	// "" until the phone enrolls.
+	DeviceID string `json:"-"`
 }
 
 // DevicePairing represents a 90-second ephemeral session to link mobile/PWA wrappers.
