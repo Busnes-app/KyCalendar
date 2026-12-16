@@ -21,6 +21,11 @@ const (
 	// nativeQuotaEntries bounds the tracker's memory; past it new flows are refused until
 	// pending ones expire.
 	nativeQuotaEntries = 50000
+	// nativeIPPerMinute caps start and exchange calls per address (IPv4) or /64 (IPv6) per
+	// replica. Mobile carriers put many phones behind one IPv4 (CGNAT), so it is three times
+	// KyMessages' 20: one person on a shared address can't lock the others out of sign-in, and
+	// the pending-flow quota above still bounds what one address holds.
+	nativeIPPerMinute = 60
 )
 
 type nativeQuota struct {

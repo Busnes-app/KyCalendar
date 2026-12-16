@@ -50,6 +50,10 @@ type IdentityClaims struct {
 	SignOnMethod string `json:"-"`
 }
 
+// ErrCodeExpired is the provider refusing the authorization code (invalid_grant): spent,
+// expired or never issued. The native app starts again.
+var ErrCodeExpired = errors.New("authorization code expired")
+
 // MFAACR is KyIdentity's ordinary-MFA authentication context.
 const MFAACR = "urn:kysignon:acr:mfa"
 

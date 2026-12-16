@@ -118,7 +118,7 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 	if !s.nativeRequest(w, r) {
 		return
 	}
-	if !s.allowNativeIP(r, "sso-native-start", 20, time.Minute) {
+	if !s.allowNativeIP(r, "sso-native-start", nativeIPPerMinute, time.Minute) {
 		s.limited(w)
 		return
 	}
@@ -167,6 +167,13 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]string{"authorize_url": authURL, "state": state})
 }
 
+// nativeMember is who may hold a native session: an ordinary member outside the staff org.
+// Hosted sign-in already derives the role from the token, so an administrator outside the
+// staff org shouldn't occur; this holds the rule wherever the role came from.
+func nativeMember(u *store.User, org, staffOrg string) bool {
+	return u.Role == "user" && org != staffOrg && string(store.OrgOf(u)) != staffOrg
+}
+
 // nativeRefusal maps an account refusal from upsertSSOUser to the answer the app shows.
 func nativeRefusal(err error) (int, string) {
 	switch {
@@ -203,7 +210,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	if !s.nativeRequest(w, r) {
 		return
 	}
-	if !s.allowNativeIP(r, "sso-native-exchange", 20, time.Minute) {
+	if !s.allowNativeIP(r, "sso-native-exchange", nativeIPPerMinute, time.Minute) {
 		s.limited(w)
 		return
 	}
@@ -234,14 +241,25 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	redirectURI := s.config.Server.AppURL + androidCallbackPath
 	claims, err := p.Exchange(r.Context(), req.Code, req.CodeVerifier, redirectURI, flow.Nonce)
+	if errors.Is(err, sso.ErrCodeExpired) {
+		// KyMessages' answer, so the app's copied keyring code branches alike.
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Authorization code expired; try again", "code": "code_expired"})
+		return
+	}
 	if err != nil {
 		log.Printf("sso: native code exchange failed: %v", err)
-		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign-in failed; try again", "code": "exchange_failed"})
+		s.writeError(w, http.StatusUnauthorized, "Suite sign-in failed; try again")
 		return
 	}
 	if claims.ExportOnly || claims.Issuer == "" || claims.Issuer != p.CalendarKeyringIssuer() ||
 		(claims.Handoff != nil && claims.Handoff.OrgID != claims.OrgID) {
 		s.writeError(w, http.StatusUnauthorized, "Invalid Calendar sign-in")
+		return
+	}
+	// The app is for members: platform staff and administrators sign in on the web, with its
+	// shorter session ceiling.
+	if claims.OrgID == s.config.Tenancy.StaffOrg {
+		s.writeError(w, http.StatusForbidden, "This account signs in on the web")
 		return
 	}
 
@@ -263,9 +281,13 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status, msg := nativeRefusal(err)
 		if status == http.StatusInternalServerError {
-			log.Printf("sso: native provisioning of subject %s failed: %v", claims.Subject, err)
+			log.Printf("sso: native provisioning failed: %v", err)
 		}
 		s.writeError(w, status, msg)
+		return
+	}
+	if !nativeMember(user, claims.OrgID, s.config.Tenancy.StaffOrg) {
+		s.writeError(w, http.StatusForbidden, "This account signs in on the web")
 		return
 	}
 	verified := claims.IssuedAt
@@ -279,7 +301,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		t := claims.AuthTime.UTC()
 		mfaAt = &t
 	}
-	expected := claims.OrgID != s.config.Tenancy.StaffOrg && user.Role == "user"
+	expected := true // a member outside the staff org, as checked above
 	handoff := &store.CalendarHandoff{Binding: keyringhandoff.Binding{
 		HandoffExpected: expected, Issuer: claims.Issuer, OrgID: claims.OrgID, UserID: claims.Subject, ClientID: "kycalendar",
 		RedirectURI: redirectURI, Code: req.Code, Nonce: flow.Nonce, KeyringPK: req.KeyringPK,
@@ -300,6 +322,10 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.writeError(w, http.StatusInternalServerError, "Session creation failed")
 		return
+	}
+	if err := s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: user.ID, Action: "sso.native_login", Resource: "session",
+		IPAddress: s.hashIP(r)}); err != nil {
+		log.Printf("sso: auditing a native sign-in: %v", err)
 	}
 	proofBinding, err := s.webProofBinding(sess.TokenHash)
 	if err != nil {

@@ -117,22 +117,33 @@ const (
 	NativeSessionExpired
 )
 
-// NativeSessionEnded reads the tombstone the delete trigger left for tokenHash. A session
-// deleted before its deadline was revoked; one past it expired. A revoke shortly before a
-// deadline reads as expired once that deadline passes.
+// NativeSessionEnded reads the tombstone the delete trigger left for tokenHash: revoked unless
+// an expiry path deleted the session, and it stays so after the old deadline passes.
 func (s *sessionStore) NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error) {
-	var expires, hard time.Time
-	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tokenHash).Scan(&expires, &hard)
+	var revoked bool
+	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT revoked FROM native_session_tombstones WHERE token_hash = ?`), tokenHash).Scan(&revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return NativeSessionUnknown, nil
 	}
 	if err != nil {
 		return NativeSessionUnknown, err
 	}
-	if !now.Before(expires) || !now.Before(hard) {
+	if !revoked {
 		return NativeSessionExpired, nil
 	}
 	return NativeSessionRevoked, nil
+}
+
+// markExpired records that tokens' sessions ended by expiry, not revocation.
+func (s *sessionStore) markExpired(ctx context.Context, ex interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, tokens []string) error {
+	for _, t := range tokens {
+		if _, err := ex.ExecContext(ctx, s.store.rebind(`UPDATE native_session_tombstones SET revoked = FALSE WHERE token_hash = ?`), t); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *sessionStore) cleanNativeSignin(ctx context.Context, now time.Time) error {

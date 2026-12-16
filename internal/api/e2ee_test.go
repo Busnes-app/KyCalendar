@@ -1496,3 +1496,45 @@ func TestLegacyEditRefusesSealedObject(t *testing.T) {
 			taskAfter.Sealed, taskAfter.PartsVersion, taskKCP2, taskBefore.PartsVersion)
 	}
 }
+
+// A native session's device proof signs over the binding the native exchange returns
+// (webProofBinding of the session hash), whatever the device's kind; the raw hash a cookie
+// session's native client signs over is refused on a native session.
+func TestNativeSessionDeviceProofBinding(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+	u := &store.User{ID: "usr_native", Username: "native", Email: "native@example.com", Role: "user", Status: "active"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	acct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, u), "dev-phone")
+
+	var rb [16]byte
+	_, _ = rand.Read(rb[:])
+	token := base64.RawURLEncoding.EncodeToString(rb[:])
+	hash := crypto.SHA256Hex([]byte(token))
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: hash, UserID: u.ID, CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour), Native: true}, store.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	native := e2eeSession{user: u, org: store.OrgOf(u), token: token, tokenHash: hash}
+	get := func(binding string) *httptest.ResponseRecorder {
+		t.Helper()
+		signer := native
+		signer.tokenHash = binding
+		req := httptest.NewRequest("GET", "/api/e2ee/v1/calendars", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(api.HeaderDeviceProof, makeDeviceProofHeader(t, signer, acct.devID, acct.devKey, "GET", "/api/e2ee/v1/calendars"))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		return w
+	}
+	derived := crypto.ComputeHMACSHA256([]byte("kycalendar-web-keyring-proof/v1\x00"+hash), cfg.Security.SessionSecret)
+	if w := get(derived); w.Code != http.StatusOK {
+		t.Fatalf("a valid proof over the exchange's binding: %d %s", w.Code, w.Body.String())
+	}
+	if w := get(hash); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "bad_device_proof") {
+		t.Fatalf("a proof over the raw session hash: %d %s", w.Code, w.Body.String())
+	}
+}

@@ -528,6 +528,8 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 	switch {
 	case errors.Is(err, auth.ErrPasswordChangeRequired):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Change your password before continuing", "code": "password_change_required"})
+	case errors.Is(err, auth.ErrNativeWriteRefused):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 	case errors.Is(err, auth.ErrExportOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only download your calendars", "code": "export_only"})
 	case errors.Is(err, auth.ErrSessionRevoked):

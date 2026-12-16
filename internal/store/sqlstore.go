@@ -1575,13 +1575,24 @@ func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Sessi
 
 func (s *sessionStore) DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
 	nowUTC := now.UTC()
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	q := s.store.rebind(`DELETE FROM sessions WHERE token_hash = ? AND (expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?))`)
-	res, err := s.store.db.ExecContext(ctx, q, tokenHash, nowUTC, nowUTC)
+	res, err := tx.ExecContext(ctx, q, tokenHash, nowUTC, nowUTC)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if err := s.markExpired(ctx, tx, []string{tokenHash}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *sessionStore) TouchSession(ctx context.Context, tokenHash string, now, newExpires time.Time) error {
@@ -1620,8 +1631,37 @@ func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 			return err
 		}
 	}
-	q := s.store.rebind("DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)")
-	if _, err := s.store.db.ExecContext(ctx, q, now, now); err != nil {
+	// Expired native sessions keep their tombstone, marked expired rather than revoked.
+	expired := `FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)`
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, s.store.rebind(`SELECT token_hash `+expired+` AND native`), now, now)
+	if err != nil {
+		return err
+	}
+	var native []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			rows.Close()
+			return err
+		}
+		native = append(native, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE `+expired), now, now); err != nil {
+		return err
+	}
+	if err := s.markExpired(ctx, tx, native); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	return s.cleanNativeSignin(ctx, now)

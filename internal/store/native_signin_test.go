@@ -119,11 +119,9 @@ func TestNativeSessionTombstones(t *testing.T) {
 		t.Fatal("a browser session left a tombstone")
 	}
 	for _, tok := range []string{"signout", "all-1"} {
-		if end(tok, now) != store.NativeSessionRevoked {
+		// A revoke stays a revoke, even once the session's old deadline has passed.
+		if end(tok, now) != store.NativeSessionRevoked || end(tok, now.Add(3*time.Hour)) != store.NativeSessionRevoked {
 			t.Fatalf("%s: not revoked", tok)
-		}
-		if end(tok, now.Add(time.Hour)) != store.NativeSessionExpired {
-			t.Fatalf("%s: not expired after its idle deadline", tok)
 		}
 	}
 	if end("never", now) != store.NativeSessionUnknown {
@@ -135,6 +133,17 @@ func TestNativeSessionTombstones(t *testing.T) {
 	}
 	if end("expires", now.Add(time.Hour)) != store.NativeSessionExpired {
 		t.Fatal("an expired session reads as revoked")
+	}
+	// The sweeper's expiry, too.
+	if err := st.CreateSession(ctx, &store.Session{TokenHash: "swept", UserID: u.ID, CreatedAt: now.Add(-3 * time.Hour),
+		ExpiresAt: now.Add(-time.Hour), HardExpiresAt: now.Add(-time.Minute), Native: true}, u.Credentials()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CleanExpiredSessions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if end("swept", now) != store.NativeSessionExpired {
+		t.Fatal("a swept session reads as revoked")
 	}
 	create("cascade", true)
 	if err := full.Users().DeleteUser(ctx, u.ID); err != nil {

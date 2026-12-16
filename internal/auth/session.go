@@ -60,7 +60,20 @@ func exportOnlyRoute(r *http.Request) bool {
 // SignedOut reports whether an AuthenticateRequest error means no valid session. Any other
 // error is the store failing to answer, which must never read as signed out.
 func SignedOut(err error) bool {
-	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked)
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked) ||
+		errors.Is(err, ErrNativeWriteRefused) // no session for this request; authenticate answers it as 403
+}
+
+// ErrNativeWriteRefused: an unsafe request from a native session outside nativeWriteRoute. A
+// native bearer token alone never writes (Android design §5.1): its writes go through the E2EE
+// sync API, which demands the device's proof.
+var ErrNativeWriteRefused = errors.New("native session write needs a device proof")
+
+// nativeWriteRoute is an unsafe route a native session may reach: sign-out, the keyring-binding
+// claim, and the E2EE sync API, where requireE2EE refuses any native write without a proof.
+func nativeWriteRoute(r *http.Request) bool {
+	p := r.URL.Path
+	return p == "/api/auth/logout" || p == "/api/auth/sso/keyring-binding" || strings.HasPrefix(p, "/api/e2ee/v1/")
 }
 
 // ErrSessionRevoked: a native bearer token whose session was deleted while still live. The app
@@ -412,6 +425,9 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 
 	if sess.ExportOnly && !exportOnlyRoute(r) {
 		return nil, nil, ErrExportOnly
+	}
+	if sess.Native && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !nativeWriteRoute(r) {
+		return nil, nil, ErrNativeWriteRefused
 	}
 	// A restricted session never authorizes product operations or private settings.
 	if user.MustChangePassword && !((r.Method == http.MethodGet && r.URL.Path == "/api/auth/me") || (r.Method == http.MethodPost && (r.URL.Path == "/api/auth/change-password" || r.URL.Path == "/api/auth/logout"))) {

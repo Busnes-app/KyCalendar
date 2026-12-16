@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/fips140"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sync"
@@ -205,6 +206,10 @@ func (f *oauthFlow) exchange(ctx context.Context, code, verifier, redirectURI, e
 	}
 	token, err := config.Exchange(f.withClient(ctx), code, oauth2.VerifierOption(verifier))
 	if err != nil {
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" {
+			return nil, fmt.Errorf("%w: %v", ErrCodeExpired, err)
+		}
 		return nil, err
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)

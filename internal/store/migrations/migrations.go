@@ -1662,7 +1662,8 @@ CREATE INDEX calendar_initial_key_setup_expiry ON calendar_initial_key_setup(exp
 // per-address quotas live in each replica's memory, never here), native bearer sessions with their own ceiling (30 days hard, 14 days idle), the time
 // the session's sign-in met the MFA contract, and tombstones so a revoked native token answers
 // session_revoked rather than session_expired. The tombstone trigger fires on every delete of
-// a native session row, whatever the path.
+// a native session row, whatever the path, and records a revocation; only the expiry paths
+// (DeleteExpiredSession, CleanExpiredSessions) clear revoked on the rows they delete.
 const nativeSigninSQLite = `ALTER TABLE sessions ADD COLUMN native BOOLEAN NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN mfa_at DATETIME;
 CREATE TABLE native_signin_flows (
@@ -1673,13 +1674,14 @@ CREATE TABLE native_signin_flows (
 CREATE INDEX native_signin_flows_expiry ON native_signin_flows(expires_ms);
 CREATE INDEX native_signin_flows_created ON native_signin_flows(created_ms);
 CREATE TABLE native_session_tombstones (
- token_hash TEXT PRIMARY KEY, expires_at DATETIME NOT NULL, hard_expires_at DATETIME NOT NULL
+ token_hash TEXT PRIMARY KEY, expires_at DATETIME NOT NULL, hard_expires_at DATETIME NOT NULL,
+ revoked BOOLEAN NOT NULL DEFAULT 1
 );
 CREATE INDEX native_session_tombstones_hard ON native_session_tombstones(hard_expires_at);
 CREATE TRIGGER native_session_tombstone AFTER DELETE ON sessions WHEN OLD.native
 BEGIN
- INSERT OR REPLACE INTO native_session_tombstones (token_hash, expires_at, hard_expires_at)
- VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at));
+ INSERT OR REPLACE INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked)
+ VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), 1);
 END;`
 
 const nativeSigninPostgres = `ALTER TABLE sessions ADD COLUMN native BOOLEAN NOT NULL DEFAULT FALSE;
@@ -1692,15 +1694,16 @@ CREATE TABLE native_signin_flows (
 CREATE INDEX native_signin_flows_expiry ON native_signin_flows(expires_ms);
 CREATE INDEX native_signin_flows_created ON native_signin_flows(created_ms);
 CREATE TABLE native_session_tombstones (
- token_hash VARCHAR(64) PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL, hard_expires_at TIMESTAMPTZ NOT NULL
+ token_hash VARCHAR(64) PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL, hard_expires_at TIMESTAMPTZ NOT NULL,
+ revoked BOOLEAN NOT NULL DEFAULT TRUE
 );
 CREATE INDEX native_session_tombstones_hard ON native_session_tombstones(hard_expires_at);
 CREATE FUNCTION native_session_tombstone() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF OLD.native THEN
-        INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at)
-        VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at))
-        ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at;
+        INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked)
+        VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), TRUE)
+        ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at, revoked = TRUE;
     END IF;
     RETURN OLD;
 END $$;

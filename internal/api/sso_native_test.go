@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +189,9 @@ func TestNativeExchange(t *testing.T) {
 	got := decodeNative(t, h.exchange(st, st.verifier, st.pk))
 	if !got.FreshMFA || !got.Expected || got.ProofBinding == "" {
 		t.Fatalf("fresh MFA sign-in: %+v", got)
+	}
+	if a := auditDetails(t, h.s, "sso.native_login"); len(a) != 1 {
+		t.Fatalf("native sign-in audits: %v", a)
 	}
 	sess, err := h.st.Sessions().GetSession(t.Context(), crypto.SHA256Hex([]byte(got.Token)))
 	if err != nil || !sess.Native || sess.MFAAt == nil || sess.MFAAt.Unix() != now.Unix() {
@@ -430,5 +435,103 @@ func TestNativeQuota(t *testing.T) {
 	}
 	if k, l := s.nativeQuotaKeys("2001:db8:0:ff::2"); q.admit(k, l, now, exp) {
 		t.Fatal("the 401st flow in one /56 was admitted")
+	}
+}
+
+// A native bearer token alone writes nothing: every unsafe route outside sign-out, the
+// keyring-binding claim and the proof-checked E2EE API refuses it (Android design §5.1).
+func TestNativeTokenWritesNothingWithoutAProof(t *testing.T) {
+	h := newNativeHarness(t)
+	st := h.start(false)
+	h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, time.Now())
+	token := decodeNative(t, h.exchange(st, st.verifier, st.pk)).Token
+	allowed := map[string]bool{"/api/auth/logout": true, "/api/auth/sso/keyring-binding": true,
+		// Method-less read-only routes: the public settings and the app shell answer any method
+		// with what a GET returns, writing nothing.
+		"/api/settings": true, "/": true, "/api/auth/me": true}
+	for _, pattern := range h.s.patterns {
+		method, path, found := strings.Cut(pattern, " ")
+		if !found {
+			method, path = "POST", pattern
+		}
+		if !isUnsafeMethod(method) || allowed[path] {
+			continue
+		}
+		path = regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(path, "x")
+		if w := h.do(method, path, map[string]any{}, bearer(token)); w.Code >= 200 && w.Code < 300 {
+			t.Errorf("%s %s accepted a native token without a proof: %d", method, path, w.Code)
+		}
+	}
+	// The routes a stolen token would want, refused as such rather than by validation.
+	for _, route := range []string{"POST /api/booking-types", "PUT /api/booking-types/x", "DELETE /api/booking-types/x",
+		"POST /api/booking-types/x/rotate", "PUT /api/presence/me", "POST /api/suite/chat", "POST /api/presence",
+		"PUT /api/e2ee/v1/calendars/c1/objects/o1"} {
+		method, path, _ := strings.Cut(route, " ")
+		if w := h.do(method, path, map[string]any{}, bearer(token)); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "verified_device_required") {
+			t.Errorf("%s: %d %s", route, w.Code, w.Body.String())
+		}
+	}
+	if w := h.do("POST", "/api/auth/logout", nil, bearer(token)); w.Code >= 400 {
+		t.Fatalf("sign-out refused: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The app is for members: the staff org and administrators get no native session.
+func TestNativeExchangeRefusesStaffAndAdmins(t *testing.T) {
+	h := newNativeHarness(t)
+	refused := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 || strings.Contains(w.Body.String(), `"token"`) {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	// A staff-org account with no admin role: the org alone refuses it.
+	st := h.start(false)
+	h.signIn(st, "staffer", []string{"pwd", "otp", "mfa"}, time.Now())
+	h.idp.extra["org_id"] = "org-staff"
+	h.idp.extra["keyring_handoff"] = map[string]any{"org_id": "org-staff", "delivered": false, "key_version": 1}
+	refused("staff org", h.exchange(st, st.verifier, st.pk))
+	// Refused before any account write.
+	if _, err := h.st.Users().GetUserBySSO(t.Context(), "kysignon", "staffer"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the refused staff sign-in provisioned an account: %v", err)
+	}
+}
+
+func TestNativeMember(t *testing.T) {
+	member := &store.User{Role: "user", OrgID: "org-a"}
+	if !nativeMember(member, "org-a", "org-staff") {
+		t.Fatal("a member was refused")
+	}
+	for name, tc := range map[string]struct {
+		u   *store.User
+		org string
+	}{
+		"administrator": {&store.User{Role: "admin", OrgID: "org-a"}, "org-a"},
+		"staff token":   {member, "org-staff"},
+		"staff account": {&store.User{Role: "user", OrgID: "org-staff"}, "org-a"},
+	} {
+		if nativeMember(tc.u, tc.org, "org-staff") {
+			t.Errorf("%s admitted", name)
+		}
+	}
+}
+
+// A refused code answers like KyMessages (400 code_expired) so the app's copied code restarts;
+// any other exchange failure is a plain 401.
+func TestNativeExchangeCodeExpired(t *testing.T) {
+	h := newNativeHarness(t)
+	for _, tc := range []struct {
+		oauthErr string
+		status   int
+		expired  bool
+	}{{"invalid_grant", http.StatusBadRequest, true}, {"server_error", http.StatusUnauthorized, false}} {
+		st := h.start(false)
+		h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, time.Now())
+		h.idp.tokenError = tc.oauthErr
+		w := h.exchange(st, st.verifier, st.pk)
+		h.idp.tokenError = ""
+		if w.Code != tc.status || strings.Contains(w.Body.String(), `"code_expired"`) != tc.expired {
+			t.Fatalf("%s: %d %s", tc.oauthErr, w.Code, w.Body.String())
+		}
 	}
 }
