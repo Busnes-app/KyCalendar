@@ -145,18 +145,23 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
-	keys, limits := s.nativeQuotaKeys(s.requestIP(r))
-	refund, ok := s.nativeQuota.admit(keys, limits, now, now.Add(store.NativeFlowTTL))
+	keys, limits, v6 := s.nativeQuotaKeys(s.requestIP(r))
+	stateHash := crypto.SHA256Hex([]byte(state))
+	underFair := s.nativeQuota.underFair(keys, v6)
+	refund, ok := s.nativeQuota.admit(stateHash, keys, limits, v6, now, now.Add(store.NativeFlowTTL))
 	if !ok {
 		w.Header().Set("Retry-After", "60")
 		s.limited(w)
 		return
 	}
-	err = s.store.Sessions().CreateNativeFlow(r.Context(), &store.NativeFlow{
-		StateHash: crypto.SHA256Hex([]byte(state)), Nonce: nonce, CodeChallenge: req.CodeChallenge,
+	evicted, err := s.store.Sessions().CreateNativeFlow(r.Context(), &store.NativeFlow{
+		StateHash: stateHash, Nonce: nonce, CodeChallenge: req.CodeChallenge,
 		KeyringPKHash: crypto.SHA256Hex([]byte(req.KeyringPK)), Fresh: req.Fresh,
 		CreatedAt: now, ExpiresAt: now.Add(store.NativeFlowTTL),
-	}, now)
+	}, now, s.nativeQuota.victims(now, store.NativeFlowMinEvictAge), underFair)
+	if evicted != "" {
+		s.nativeQuota.evicted(evicted)
+	}
 	if err != nil {
 		refund() // no flow was stored, so the start doesn't count
 	}

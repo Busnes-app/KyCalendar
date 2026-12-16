@@ -22,7 +22,7 @@ func TestNativeFlowSingleUse(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t).Sessions()
 	now := time.Now().UTC()
-	if err := st.CreateNativeFlow(ctx, nativeFlow("s1", now), now); err != nil {
+	if err := create(st, nativeFlow("s1", now), now); err != nil {
 		t.Fatal(err)
 	}
 	if f, err := st.ConsumeNativeFlow(ctx, "s1", now); err != nil || f.Nonce != "n" || !f.CreatedAt.Equal(now.Truncate(time.Millisecond)) {
@@ -31,7 +31,7 @@ func TestNativeFlowSingleUse(t *testing.T) {
 	if _, err := st.ConsumeNativeFlow(ctx, "s1", now); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("consumed twice: %v", err)
 	}
-	if err := st.CreateNativeFlow(ctx, nativeFlow("s2", now), now); err != nil {
+	if err := create(st, nativeFlow("s2", now), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.ConsumeNativeFlow(ctx, "s2", now.Add(store.NativeFlowTTL)); !errors.Is(err, store.ErrNotFound) {
@@ -39,39 +39,49 @@ func TestNativeFlowSingleUse(t *testing.T) {
 	}
 }
 
-// At the cell-wide cap the oldest flow at least a minute old is evicted, oldest first whatever
-// the state order; with every flow younger, a new flow is refused and none is evicted.
+func create(st store.SessionStore, f *store.NativeFlow, now time.Time) error {
+	_, err := st.CreateNativeFlow(context.Background(), f, now, nil, false)
+	return err
+}
+
+// At the cell-wide cap only a flow the caller names (an over-represented prefix's, most crowded
+// first) that is at least a minute old is evicted; any other flow, such as a sign-in waiting on
+// MFA, stays. With nothing to evict, a caller within its fair share is admitted above the cap,
+// up to twice it; anyone else is refused.
 func TestNativeFlowCapAndEviction(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t).Sessions()
 	defer store.SetMaxNativeFlowsForTest(3)()
 	now := time.Now().UTC()
-	// State order runs against age: "a" is the youngest of the old flows, "c" the oldest.
-	for _, f := range []struct {
-		state string
-		age   time.Duration
-	}{{"a", 2 * time.Minute}, {"b", 3 * time.Minute}, {"c", 4 * time.Minute}} {
-		if err := st.CreateNativeFlow(ctx, nativeFlow(f.state, now.Add(-f.age)), now.Add(-f.age)); err != nil {
+	old := now.Add(-5 * time.Minute)
+	for _, state := range []string{"genuine", "flood-a", "flood-b"} {
+		if err := create(st, nativeFlow(state, old), old); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i, want := range []string{"c", "b"} {
-		state := fmt.Sprintf("new%d", i)
-		if err := st.CreateNativeFlow(ctx, nativeFlow(state, now), now); err != nil {
-			t.Fatalf("newcomer %d at the cap: %v", i, err)
+	// A caller over its fair share naming nothing: refused, and nothing evicted.
+	if _, err := st.CreateNativeFlow(ctx, nativeFlow("x1", now), now, nil, false); !errors.Is(err, store.ErrNativeFlowQuota) {
+		t.Fatalf("an over-share caller was admitted at the cap: %v", err)
+	}
+	// Victims named in order: a missing one is skipped, the first existing old one goes.
+	evicted, err := st.CreateNativeFlow(ctx, nativeFlow("x2", now), now, []string{"gone", "flood-b", "flood-a"}, false)
+	if err != nil || evicted != "flood-b" {
+		t.Fatalf("evicted %q: %v", evicted, err)
+	}
+	// A named flow younger than a minute is not evicted.
+	if _, err := st.CreateNativeFlow(ctx, nativeFlow("x3", now), now, []string{"x2"}, false); !errors.Is(err, store.ErrNativeFlowQuota) {
+		t.Fatalf("a fresh flow was evicted: %v", err)
+	}
+	// A caller within its fair share gets in above the cap, up to twice it.
+	for i := range 3 {
+		if _, err := st.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("fair%d", i), now), now, nil, true); err != nil {
+			t.Fatalf("fair caller %d: %v", i, err)
 		}
-		if _, err := st.ConsumeNativeFlow(ctx, want, now); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("eviction %d spared the oldest flow %s: %v", i, want, err)
-		}
 	}
-	// Left: a (2 minutes old), new0 and new1 (fresh). One more evicts a, then nothing is old.
-	if err := st.CreateNativeFlow(ctx, nativeFlow("new2", now), now); err != nil {
-		t.Fatal(err)
+	if _, err := st.CreateNativeFlow(ctx, nativeFlow("fair3", now), now, nil, true); !errors.Is(err, store.ErrNativeFlowQuota) {
+		t.Fatalf("admitted past twice the cap: %v", err)
 	}
-	if err := st.CreateNativeFlow(ctx, nativeFlow("new3", now), now); !errors.Is(err, store.ErrNativeFlowQuota) {
-		t.Fatalf("a flow under a minute old was evicted: %v", err)
-	}
-	for _, state := range []string{"new0", "new1", "new2"} {
+	for _, state := range []string{"genuine", "flood-a", "x2"} {
 		if _, err := st.ConsumeNativeFlow(ctx, state, now); err != nil {
 			t.Fatalf("%s was evicted: %v", state, err)
 		}
@@ -168,7 +178,7 @@ func TestNativeFlowCapUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- st.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("c%d", i), now), now)
+			errs <- create(st, nativeFlow(fmt.Sprintf("c%d", i), now), now)
 		}()
 	}
 	wg.Wait()

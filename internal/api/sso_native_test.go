@@ -400,16 +400,16 @@ func TestNativeRoutesStoreNoAddress(t *testing.T) {
 	}
 }
 
-// The per-address quota counts in memory under rotating iphash tokens: 100 pending flows per
-// address (or IPv6 /64), 500 per IPv4 /24, 400 per IPv6 /56 and 1000 per /48; expired flows free
-// their places, and no key names the address.
+// The per-address quota counts in memory under rotating iphash tokens: 100 starts per address
+// (or IPv6 /64), 500 per IPv4 /24, 400 per IPv6 /56 and 1000 per /48; expired starts free their
+// places, a refunded start doesn't count, and no key names the address.
 func TestNativeQuota(t *testing.T) {
 	h := newNativeHarness(t)
 	s := h.s
 	now := time.Now()
 	exp := now.Add(store.NativeFlowTTL)
-	keys, limits := s.nativeQuotaKeys("192.0.2.7")
-	if limits != [3]int{100, 500, 500} {
+	keys, limits, v6 := s.nativeQuotaKeys("192.0.2.7")
+	if limits != [3]int{100, 500, 500} || v6 {
 		t.Fatalf("IPv4 limits %v", limits)
 	}
 	for _, k := range keys {
@@ -417,53 +417,113 @@ func TestNativeQuota(t *testing.T) {
 			t.Fatalf("quota key %q", k)
 		}
 	}
-	if _, l6 := s.nativeQuotaKeys("2001:db8::1"); l6 != [3]int{100, 400, 1000} {
+	if _, l6, is6 := s.nativeQuotaKeys("2001:db8::1"); l6 != [3]int{100, 400, 1000} || !is6 {
 		t.Fatalf("IPv6 limits %v", l6)
+	}
+	n := 0
+	start := func(q *nativeQuota, ip string, at time.Time) (func(), bool) {
+		n++
+		k, l, six := s.nativeQuotaKeys(ip)
+		return q.admit(fmt.Sprintf("h%d", n), k, l, six, at, at.Add(store.NativeFlowTTL))
 	}
 	q := &nativeQuota{}
 	var last func()
 	for i := range 100 {
-		release, ok := q.admit(keys, limits, now, exp)
+		release, ok := start(q, "192.0.2.7", now)
 		if !ok {
 			t.Fatalf("flow %d refused", i)
 		}
 		last = release
 	}
-	if _, ok := q.admit(keys, limits, now, exp); ok {
+	if _, ok := start(q, "192.0.2.7", now); ok {
 		t.Fatal("the 101st flow from one address was admitted")
 	}
-	// A start whose flow was never stored is refunded.
 	last()
-	if _, ok := q.admit(keys, limits, now, exp); !ok {
+	if _, ok := start(q, "192.0.2.7", now); !ok {
 		t.Fatal("a refunded start still counted")
 	}
-	if _, ok := q.admit(keys, limits, exp.Add(time.Second), exp.Add(time.Hour)); !ok {
+	if _, ok := start(q, "192.0.2.7", exp.Add(time.Second)); !ok {
 		t.Fatal("expired flows did not free their places")
 	}
-	// The /24 aggregate: 500 flows from 100 addresses fill it.
 	q = &nativeQuota{}
 	for i := range 500 {
-		k, l := s.nativeQuotaKeys(fmt.Sprintf("198.51.100.%d", i%100+1))
-		if _, ok := q.admit(k, l, now, exp); !ok {
+		if _, ok := start(q, fmt.Sprintf("198.51.100.%d", i%100+1), now); !ok {
 			t.Fatalf("aggregate flow %d refused", i)
 		}
 	}
-	if k, l := s.nativeQuotaKeys("198.51.100.200"); admitted(q, k, l, now, exp) {
+	if _, ok := start(q, "198.51.100.200", now); ok {
 		t.Fatal("the 501st flow in one /24 was admitted")
 	}
-	if k, l := s.nativeQuotaKeys("203.0.113.9"); !admitted(q, k, l, now, exp) {
+	if _, ok := start(q, "203.0.113.9", now); !ok {
 		t.Fatal("another /24 was refused")
 	}
-	// IPv6: the /56 holds 400 across /64s.
 	q = &nativeQuota{}
 	for i := range 400 {
-		k, l := s.nativeQuotaKeys(fmt.Sprintf("2001:db8:0:%x::1", i%200))
-		if !admitted(q, k, l, now, exp) {
+		if _, ok := start(q, fmt.Sprintf("2001:db8:0:%x::1", i%200), now); !ok {
 			t.Fatalf("IPv6 flow %d refused", i)
 		}
 	}
-	if k, l := s.nativeQuotaKeys("2001:db8:0:ff::2"); admitted(q, k, l, now, exp) {
+	if _, ok := start(q, "2001:db8:0:ff::2", now); ok {
 		t.Fatal("the 401st flow in one /56 was admitted")
+	}
+}
+
+// At the cell cap, the flows offered for eviction are only those of prefixes over their fair
+// share and at least a minute old, most crowded first and oldest first: a lone sign-in waiting
+// on MFA is never offered.
+func TestNativeQuotaVictims(t *testing.T) {
+	h := newNativeHarness(t)
+	now := time.Now()
+	old := now.Add(-5 * time.Minute)
+	q := &nativeQuota{}
+	add := func(hash, ip string, at time.Time) {
+		k, l, v6 := h.s.nativeQuotaKeys(ip)
+		if _, ok := q.admit(hash, k, l, v6, at, at.Add(store.NativeFlowTTL)); !ok {
+			t.Fatalf("%s refused", hash)
+		}
+	}
+	add("genuine", "203.0.113.5", old) // one person, signing in
+	add("flood-3", "192.0.2.9", old.Add(2*time.Second))
+	add("flood-1", "192.0.2.9", old)
+	add("flood-2", "192.0.2.9", old.Add(time.Second))
+	add("flood-new", "192.0.2.9", now) // too young to evict
+	k, _, v6 := h.s.nativeQuotaKeys("198.51.100.1")
+	if !q.underFair(k, v6) {
+		t.Fatal("a new address isn't under its fair share")
+	}
+	if k, _, v6 := h.s.nativeQuotaKeys("192.0.2.9"); q.underFair(k, v6) {
+		t.Fatal("the flooding address is under its fair share")
+	}
+	got := q.victims(now, store.NativeFlowMinEvictAge)
+	if strings.Join(got, ",") != "flood-1,flood-2,flood-3" {
+		t.Fatalf("victims %v", got)
+	}
+	q.evicted("flood-1")
+	if got := q.victims(now, store.NativeFlowMinEvictAge); strings.Join(got, ",") != "flood-2,flood-3" {
+		t.Fatalf("an evicted flow was offered again: %v", got)
+	}
+}
+
+// A full tracker forgets the oldest flow of its most crowded prefix rather than refusing every
+// start on the replica.
+func TestNativeQuotaShedsInsteadOfBlocking(t *testing.T) {
+	h := newNativeHarness(t)
+	defer func(n int) { nativeQuotaFlows = n }(nativeQuotaFlows)
+	nativeQuotaFlows = 10
+	now := time.Now()
+	q := &nativeQuota{}
+	for i := range 10 {
+		k, l, v6 := h.s.nativeQuotaKeys("192.0.2.9")
+		if _, ok := q.admit(fmt.Sprintf("flood-%d", i), k, l, v6, now, now.Add(store.NativeFlowTTL)); !ok {
+			t.Fatalf("flood %d refused", i)
+		}
+	}
+	k, l, v6 := h.s.nativeQuotaKeys("203.0.113.5")
+	if _, ok := q.admit("genuine", k, l, v6, now, now.Add(store.NativeFlowTTL)); !ok {
+		t.Fatal("a full tracker refused a new address")
+	}
+	if len(q.flows) != 10 || q.flows["flood-0"] != nil || q.flows["genuine"] == nil {
+		t.Fatalf("shed the wrong flow: %d flows, flood-0 kept %v", len(q.flows), q.flows["flood-0"] != nil)
 	}
 }
 
@@ -574,11 +634,6 @@ func TestNativeExchangeCodeExpired(t *testing.T) {
 	}
 }
 
-func admitted(q *nativeQuota, k [3]string, l [3]int, now, exp time.Time) bool {
-	_, ok := q.admit(k, l, now, exp)
-	return ok
-}
-
 // A provider's error text (which can quote personal data) never reaches the logs.
 func TestNativeExchangeLogsNoProviderText(t *testing.T) {
 	h := newNativeHarness(t)
@@ -608,9 +663,9 @@ func TestNativeStartRefundsAnUnstoredFlow(t *testing.T) {
 		t.Fatalf("start at a full cap: %d %s", w.Code, w.Body.String())
 	}
 	h.s.nativeQuota.mu.Lock()
-	entries := h.s.nativeQuota.entries
+	flows := len(h.s.nativeQuota.flows)
 	h.s.nativeQuota.mu.Unlock()
-	if entries != 0 {
-		t.Fatalf("an unstored start still counts: %d entries", entries)
+	if flows != 0 {
+		t.Fatalf("an unstored start still counts: %d flows", flows)
 	}
 }

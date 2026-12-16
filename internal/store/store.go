@@ -310,7 +310,7 @@ type SessionStore interface {
 	CleanExpiredSessions(ctx context.Context) error
 	// CreateNativeFlow stores a pending native sign-in under per-prefix quotas
 	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
-	CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time) error
+	CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer []string, underFair bool) (evicted string, err error)
 	ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error)
 	// NativeSessionEnded says whether a native token's session was revoked or expired.
 	NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error)

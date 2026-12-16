@@ -49,48 +49,56 @@ type NativeFlow struct {
 	CreatedAt, ExpiresAt time.Time
 }
 
-// CreateNativeFlow stores f. At the cell-wide cap it evicts the oldest flow at least
-// NativeFlowMinEvictAge old, and refuses (ErrNativeFlowQuota) when every pending flow is younger.
-func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time) error {
+// CreateNativeFlow stores f. At the cell-wide cap it evicts the first of prefer (the caller's
+// over-represented flows, most crowded first) that still exists and is at least
+// NativeFlowMinEvictAge old, and returns its hash. With none to evict, a caller still within its
+// fair share (underFair) is admitted above the cap, up to twice it; anyone else is refused with
+// ErrNativeFlowQuota. A flow no caller names is never evicted, so a flood can't push out a
+// sign-in waiting on MFA.
+func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer []string, underFair bool) (evicted string, err error) {
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 	// One admission at a time across the cell, so concurrent starts can't both take the last
 	// place or both pick one victim. SQLite already serializes writers.
 	if s.store.driver == "postgres" {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(3, hashtext(current_schema() || ':native-signin-flows'))`); err != nil {
-			return err
+			return "", err
 		}
 	}
 	nowMs := now.UTC().UnixMilli()
 	if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE expires_ms <= ?`), nowMs); err != nil {
-		return err
+		return "", err
 	}
 	var total int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM native_signin_flows`).Scan(&total); err != nil {
-		return err
+		return "", err
 	}
 	if total >= maxNativeFlows {
-		var victim string
-		err := tx.QueryRowContext(ctx, s.store.rebind(`SELECT state_hash FROM native_signin_flows WHERE created_ms <= ?
-ORDER BY created_ms ASC, state_hash ASC LIMIT 1`), now.Add(-NativeFlowMinEvictAge).UTC().UnixMilli()).Scan(&victim)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNativeFlowQuota
+		oldEnough := now.Add(-NativeFlowMinEvictAge).UTC().UnixMilli()
+		for _, hash := range prefer {
+			res, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE state_hash = ? AND created_ms <= ?`), hash, oldEnough)
+			if err != nil {
+				return "", err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return "", err
+			} else if n == 1 {
+				evicted = hash
+				break
+			}
 		}
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE state_hash = ?`), victim); err != nil {
-			return err
+		if evicted == "" && (!underFair || total >= 2*maxNativeFlows) {
+			return "", ErrNativeFlowQuota
 		}
 	}
 	if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO native_signin_flows (`+nativeFlowColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`),
 		f.StateHash, f.Nonce, f.CodeChallenge, f.KeyringPKHash, f.Fresh, f.CreatedAt.UTC().UnixMilli(), f.ExpiresAt.UTC().UnixMilli()); err != nil {
-		return err
+		return "", err
 	}
-	return tx.Commit()
+	return evicted, tx.Commit()
 }
 
 // ConsumeNativeFlow deletes and returns the live flow for stateHash: it is single-use.
