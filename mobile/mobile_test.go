@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
@@ -136,4 +137,40 @@ func TestSafetyNumberMatchesTheCore(t *testing.T) {
 	if got != strings.Join(g[:], " ") || !regexp.MustCompile(`^(\d{5} ){5}\d{5}$`).MatchString(got) {
 		t.Fatalf("safety number %q", got)
 	}
+}
+
+// Kotlin may close a handle on one thread while another still uses it. Run under -race: Close
+// must wait for the operation, and nothing may read the seed while it is cleared.
+func TestHandlesSurviveConcurrentClose(t *testing.T) {
+	g, _ := GenerateKey()
+	seed, _ := g.TakeSeed()
+	h, err := NewKeyHandle(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := sealTo(t, g.PublicKey(), []byte("info"), []byte("aad"), []byte("x"))
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				if got, err := h.OpenHandoff([]byte("info"), []byte("aad"), ct); err == nil && string(got) != "x" {
+					t.Error("opened to the wrong plaintext")
+				}
+				_, _ = h.PublicKey()
+			}
+		}()
+	}
+	h.Close()
+	wg.Wait()
+	if _, err := h.OpenHandoff([]byte("info"), []byte("aad"), ct); err == nil {
+		t.Fatal("opened after Close")
+	}
+	s, _ := SplitObject([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20261215T090000Z\r\nDTSTART:20261216T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+	k, _ := GenerateKey()
+	wg.Add(2)
+	go func() { defer wg.Done(); s.Close(); k.Close() }()
+	go func() { defer wg.Done(); _ = s.Base(); _, _ = k.TakeSeed() }()
+	wg.Wait()
 }

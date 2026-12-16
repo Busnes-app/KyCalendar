@@ -37,8 +37,9 @@ PATH=/tmp/gomobile-bin:$PATH GOTOOLCHAIN=local gomobile bind -target=android/arm
 ## Verification
 
 - `go test ./mobile/` (host tests).
-- CI job "Android binding (gomobile)" builds the AAR and fails if the `arm64-v8a` library
-  exceeds 20 MB compressed.
+- CI job "Android binding (gomobile)" builds both AARs, checks both ABIs and every class, compiles
+  `testdata/Consumer.java` against the generated JAR, and fails if the `arm64-v8a` AAR is 20 MB
+  or more. Change `Consumer.java` with any change to the Java-visible API.
 
 ## Child DOX Index
 

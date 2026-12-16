@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -36,6 +37,7 @@ func run[T any](in [][]byte, op func() (T, error)) (T, error) {
 // GeneratedKey is a fresh X-Wing key pair. Kotlin takes the seed once, wraps it under Android
 // Keystore and zeroes its own copy.
 type GeneratedKey struct {
+	mu           sync.Mutex
 	seed, public []byte
 }
 
@@ -55,6 +57,8 @@ func (g *GeneratedKey) PublicKey() []byte { return bytes.Clone(g.public) }
 
 // TakeSeed returns the seed and clears Go's copy; a second call fails.
 func (g *GeneratedKey) TakeSeed() ([]byte, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.seed == nil {
 		return nil, errFailed
 	}
@@ -66,13 +70,17 @@ func (g *GeneratedKey) TakeSeed() ([]byte, error) {
 
 // Close clears the seed if it was never taken.
 func (g *GeneratedKey) Close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	clear(g.seed)
 	g.seed = nil
 }
 
 // KeyHandle holds one X-Wing seed for as long as Kotlin keeps it open. Each operation derives
-// the key from the seed and drops it, so Close leaves no seed in Go's buffer.
+// the key from the seed and drops it, so Close leaves no seed in Go's buffer. Kotlin may call it
+// from several threads: Close waits for a running operation and every later one fails.
 type KeyHandle struct {
+	mu   sync.Mutex
 	seed []byte
 }
 
@@ -89,6 +97,8 @@ func NewKeyHandle(seed []byte) (*KeyHandle, error) {
 }
 
 func (h *KeyHandle) publicKey() ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.seed == nil {
 		return nil, errFailed
 	}
@@ -107,6 +117,8 @@ func (h *KeyHandle) PublicKey() ([]byte, error) {
 // OpenHandoff opens an X-Wing sealed handoff addressed to this handle's key.
 func (h *KeyHandle) OpenHandoff(info, aad, sealed []byte) ([]byte, error) {
 	return run([][]byte{info, aad, sealed}, func() ([]byte, error) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		if h.seed == nil {
 			return nil, errFailed
 		}
@@ -116,12 +128,15 @@ func (h *KeyHandle) OpenHandoff(info, aad, sealed []byte) ([]byte, error) {
 
 // Close clears the seed. Every later operation on the handle fails.
 func (h *KeyHandle) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	clear(h.seed)
 	h.seed = nil
 }
 
 // Split is a holder's object split into its readable skeleton and its plaintext base.
 type Split struct {
+	mu             sync.Mutex
 	skeleton, base []byte
 }
 
@@ -140,10 +155,16 @@ func SplitObject(ics []byte) (*Split, error) {
 func (s *Split) Skeleton() []byte { return bytes.Clone(s.skeleton) }
 
 // Base is the plaintext content to seal.
-func (s *Split) Base() []byte { return bytes.Clone(s.base) }
+func (s *Split) Base() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bytes.Clone(s.base)
+}
 
 // Close clears the plaintext base.
 func (s *Split) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	clear(s.base)
 	s.base = nil
 }

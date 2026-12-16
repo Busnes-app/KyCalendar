@@ -125,7 +125,7 @@ jobs:
           GOOS: js
           GOARCH: wasm
           GOMAXPROCS: 1
-        run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/ ./internal/clientitip/ ./internal/clientbooking/ ./cmd/calendarwasm/
+        run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/ ./internal/clientitip/ ./internal/clientbooking/ ./internal/clientcore/ ./cmd/calendarwasm/
 
       - name: Tests with race detector and coverage
         run: go test -race -timeout 20m -covermode=atomic -coverprofile=coverage.out ./...
@@ -177,7 +177,9 @@ jobs:
       - name: install the pinned NDK
         run: |
           set -euo pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          # Feed licence answers without a pipe: `yes |` dies of SIGPIPE under pipefail.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" < <(yes) > /dev/null
+          test -x "$ANDROID_HOME/ndk/$NDK_VERSION/ndk-build"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: host tests for the binding
         run: go test -count=1 ./mobile/ ./internal/clientcore/
@@ -185,20 +187,31 @@ jobs:
         run: |
           set -euo pipefail
           GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
-          PATH="$RUNNER_TEMP/bin:$PATH" gomobile bind -target=android/arm64,android/amd64 -androidapi 31 \
-            -javapkg org.kysecurity.calendar.gocore -trimpath -ldflags="-s -w" \
-            -o "$RUNNER_TEMP/calendarcore.aar" ./mobile
-      - name: AAR contents and size
+          bind() {
+            PATH="$RUNNER_TEMP/bin:$PATH" gomobile bind -target="$1" -androidapi 31 \
+              -javapkg org.kysecurity.calendar.gocore -trimpath -ldflags="-s -w" -o "$2" ./mobile
+          }
+          # The app's debug and CI builds (emulator ABI included), and the release build alone.
+          bind android/arm64,android/amd64 "$RUNNER_TEMP/calendarcore.aar"
+          bind android/arm64 "$RUNNER_TEMP/calendarcore-arm64.aar"
+      - name: AAR contents, Java API and size
         run: |
           set -euo pipefail
           aar="$RUNNER_TEMP/calendarcore.aar"
           unzip -l "$aar" | tee -a "$GITHUB_STEP_SUMMARY"
-          unzip -l "$aar" | grep -q 'jni/arm64-v8a/libgojni.so'
+          for abi in arm64-v8a x86_64; do
+            unzip -l "$aar" | grep -q "jni/$abi/libgojni.so" || { echo "no $abi library" >&2; exit 1; }
+          done
           unzip -p "$aar" classes.jar > "$RUNNER_TEMP/classes.jar"
-          unzip -l "$RUNNER_TEMP/classes.jar" | grep -q 'org/kysecurity/calendar/gocore/mobile/KeyHandle.class'
-          # Phase 0 bound: the arm64-v8a library under 20 MB compressed.
-          size=$(unzip -p "$aar" jni/arm64-v8a/libgojni.so | gzip -9 | wc -c)
-          echo "arm64-v8a libgojni.so, gzip -9: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          for class in Mobile GeneratedKey KeyHandle Split; do
+            unzip -l "$RUNNER_TEMP/classes.jar" | grep -q "org/kysecurity/calendar/gocore/mobile/$class.class" || { echo "no $class" >&2; exit 1; }
+          done
+          # Compiling a consumer checks every method the app calls, with its Java signature.
+          mkdir -p "$RUNNER_TEMP/consumer"
+          javac -Werror -cp "$RUNNER_TEMP/classes.jar" -d "$RUNNER_TEMP/consumer" mobile/testdata/Consumer.java
+          # Phase 0 bound (Android design §3.1): the arm64-v8a AAR the release ships under 20 MB.
+          size=$(stat -c %s "$RUNNER_TEMP/calendarcore-arm64.aar")
+          echo "arm64-v8a AAR: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$size" -lt 20000000
 
   go:
