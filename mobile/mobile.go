@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 	// Zone rules ship inside the AAR, so ExpandSkeleton never depends on the phone's own copy.
-	// Not in clientcore: the browser module shares that package and has no use for them.
+	// Each adapter embeds its own (cmd/calendarwasm too), so clientcore stays free of them.
 	_ "time/tzdata"
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
@@ -270,5 +270,21 @@ func DeleteOccurrence(ics []byte, recurrenceID string, nowMillis int64) (*Split,
 			return nil, nil
 		}
 		return splitAndClear(out, err)
+	})
+}
+
+// NewTask builds a new task from the editor's fields (JSON, tasks.Fields) and returns it split
+// for sealing (EE3).
+func NewTask(fields []byte, nowMillis int64) (*Split, error) {
+	return run([][]byte{fields}, func() (*Split, error) {
+		return splitAndClear(clientcore.NewTask(bytes.Clone(fields), time.UnixMilli(nowMillis)))
+	})
+}
+
+// EditTask applies the editor's fields (JSON, tasks.Fields) to an opened task object for a viewer
+// in zone and returns the result split for sealing.
+func EditTask(ics, fields []byte, zone string, nowMillis int64) (*Split, error) {
+	return run([][]byte{ics, fields, []byte(zone)}, func() (*Split, error) {
+		return splitAndClear(clientcore.EditTask(bytes.Clone(ics), bytes.Clone(fields), zone, time.UnixMilli(nowMillis)))
 	})
 }

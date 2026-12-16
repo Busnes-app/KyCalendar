@@ -29,6 +29,9 @@ the formats and their checks.
   `calendar.LongParams` input first. It needs a
   zone database: both adapters embed one (`time/tzdata`), `mobile` and the browser module
   `cmd/calendarwasm` (`TestWasmEmbedsTimeZoneData`); the tests embed one for the js/wasm run.
+- `NewTask(fields)` and `EditTask(object, fields, zone)` run the server's own task engine
+  (`tasks.New`, `tasks.Apply`) on a client's strictly decoded `tasks.Fields`, checked by
+  `tasks.ParsePatch`; a parent's existence and depth are checked by the server, which holds the list.
 - An operation used by both adapters lives here, not in either adapter. Move the web's operations
   here as the Android app needs them.
 

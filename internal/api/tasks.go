@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/emersion/go-ical"
 	"github.com/google/uuid"
@@ -35,6 +33,9 @@ const (
 	maxTags        = tasks.MaxTags
 	maxTagBytes    = tasks.MaxTagBytes
 	maxTaskDepth   = 3 // a task, its subtask and that subtask's subtask
+	maxReminders   = tasks.MaxReminders
+	maxRRuleBytes  = tasks.MaxRRuleBytes
+	maxLengthMin   = tasks.MaxLengthMin
 	maxAreas       = 20
 	maxAreaLists   = 50
 	maxViews       = 50
@@ -84,13 +85,26 @@ type imageView struct {
 }
 
 // reminder is a VALARM: before_min minutes before the due time (start without one), or at.
-type reminder = tasks.BodyReminder
+type reminder = tasks.ReminderFields
 
-// taskBody is a create or patch: the task fields (tasks.Body, shared with the hosted browser)
-// plus what only the server keeps, file links and a pasted image.
+// taskBody is a create or patch; an absent field keeps the stored value, an empty one removes it.
 type taskBody struct {
-	tasks.Body
-	Files *[]fileView `json:"files"`
+	Title          *string     `json:"title"`
+	Notes          *string     `json:"notes"`
+	Status         *string     `json:"status"`
+	Priority       *int        `json:"priority"`
+	Due            *string     `json:"due"`
+	Start          *string     `json:"start"`
+	Zone           *string     `json:"zone"`
+	DurationMin    *int        `json:"duration_min"`
+	EstimateMin    *int        `json:"estimate_min"`
+	Tags           *[]string   `json:"tags"`
+	Parent         *string     `json:"parent"`
+	RRule          *string     `json:"rrule"`
+	FromCompletion *bool       `json:"repeat_from_completion"`
+	Habit          *bool       `json:"habit"`
+	Reminders      *[]reminder `json:"reminders"`
+	Files          *[]fileView `json:"files"`
 	// Image is a pasted image (create only): base64 of a PNG, JPEG or WebP of at most 512 KiB.
 	Image *imageBody `json:"image"`
 }
@@ -105,17 +119,21 @@ func badTask(msg string) *apiError {
 	return &apiError{status: http.StatusBadRequest, msg: msg, code: "bad_task"}
 }
 
-func cleanText(s string, max int, lines bool) bool {
-	return len(s) <= max && utf8.ValidString(s) && !strings.ContainsFunc(s, func(c rune) bool {
-		return unicode.IsControl(c) && !(lines && (c == '\n' || c == '\t'))
-	})
-}
+// The task boundary rules live in internal/tasks, shared with the Android client core.
+var (
+	cleanText  = tasks.CleanText
+	taskMoment = tasks.ParseMoment
+)
 
 // patch validates b at the boundary into a tasks.Patch; files are checked separately.
 func (b taskBody) patch() (tasks.Patch, *apiError) {
-	p, err := b.Body.Patch()
+	p, err := tasks.ParsePatch(tasks.Fields{
+		Title: b.Title, Notes: b.Notes, Status: b.Status, Priority: b.Priority, Due: b.Due, Start: b.Start,
+		Zone: b.Zone, DurationMin: b.DurationMin, EstimateMin: b.EstimateMin, Tags: b.Tags, Parent: b.Parent,
+		RRule: b.RRule, FromCompletion: b.FromCompletion, Habit: b.Habit, Reminders: b.Reminders,
+	})
 	if err != nil {
-		return p, badTask(tasks.Message(err))
+		return p, badTask(err.Error())
 	}
 	return p, nil
 }
