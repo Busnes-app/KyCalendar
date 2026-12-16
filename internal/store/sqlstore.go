@@ -1631,31 +1631,32 @@ func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 			return err
 		}
 	}
-	// Expired native sessions keep their tombstone, marked expired rather than revoked.
-	expired := `FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)`
+	// Expired native sessions keep their tombstone, marked expired rather than revoked. Only rows
+	// this statement deleted are marked: one a concurrent revoke deleted first stays revoked.
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, s.store.rebind(`SELECT token_hash `+expired+` AND native`), now, now)
+	rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)
+RETURNING token_hash, native`), now, now)
 	if err != nil {
 		return err
 	}
 	var native []string
 	for rows.Next() {
 		var t string
-		if err := rows.Scan(&t); err != nil {
+		var isNative bool
+		if err := rows.Scan(&t, &isNative); err != nil {
 			rows.Close()
 			return err
 		}
-		native = append(native, t)
+		if isNative {
+			native = append(native, t)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE `+expired), now, now); err != nil {
 		return err
 	}
 	if err := s.markExpired(ctx, tx, native); err != nil {

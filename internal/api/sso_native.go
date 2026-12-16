@@ -140,12 +140,14 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 		authURL, err = keyringhandoff.WithKeyringPK(authURL, req.KeyringPK)
 	}
 	if err != nil || !sameOrigin(authURL, p.CalendarKeyringIssuer()) {
-		log.Printf("sso: native authorization URL unavailable: %v", err)
+		// Provider errors can quote its response; logs carry only the category.
+		log.Printf("sso: native authorization URL unavailable")
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
 	keys, limits := s.nativeQuotaKeys(s.requestIP(r))
-	if !s.nativeQuota.admit(keys, limits, now, now.Add(store.NativeFlowTTL)) {
+	refund, ok := s.nativeQuota.admit(keys, limits, now, now.Add(store.NativeFlowTTL))
+	if !ok {
 		w.Header().Set("Retry-After", "60")
 		s.limited(w)
 		return
@@ -155,6 +157,9 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 		KeyringPKHash: crypto.SHA256Hex([]byte(req.KeyringPK)), Fresh: req.Fresh,
 		CreatedAt: now, ExpiresAt: now.Add(store.NativeFlowTTL),
 	}, now)
+	if err != nil {
+		refund() // no flow was stored, so the start doesn't count
+	}
 	if errors.Is(err, store.ErrNativeFlowQuota) {
 		w.Header().Set("Retry-After", "60")
 		s.limited(w)
@@ -247,7 +252,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("sso: native code exchange failed: %v", err)
+		log.Printf("sso: native code exchange failed") // the provider's error text stays out of logs
 		s.writeError(w, http.StatusUnauthorized, "Suite sign-in failed; try again")
 		return
 	}
@@ -277,11 +282,12 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
 	}
-	user, err := s.upsertSSOUser(withAuditIPHash(r.Context(), s.hashIP(r)), claims, p.Binding)
+	// Refusal audits carry no address hash on this route (hosted IP privacy).
+	user, err := s.upsertSSOUser(r.Context(), claims, p.Binding)
 	if err != nil {
 		status, msg := nativeRefusal(err)
 		if status == http.StatusInternalServerError {
-			log.Printf("sso: native provisioning failed: %v", err)
+			log.Printf("sso: native provisioning failed")
 		}
 		s.writeError(w, status, msg)
 		return
@@ -323,8 +329,8 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "Session creation failed")
 		return
 	}
-	if err := s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: user.ID, Action: "sso.native_login", Resource: "session",
-		IPAddress: s.hashIP(r)}); err != nil {
+	// No address: a success audit names the account only (hosted IP privacy).
+	if err := s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: user.ID, Action: "sso.native_login", Resource: "session"}); err != nil {
 		log.Printf("sso: auditing a native sign-in: %v", err)
 	}
 	proofBinding, err := s.webProofBinding(sess.TokenHash)

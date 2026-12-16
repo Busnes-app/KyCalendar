@@ -799,6 +799,11 @@ func validAssetLinks(raw string) error {
 		if shape[i] == nil || len(st.Relation) == 0 || len(st.Target) == 0 {
 			return bad
 		}
+		for _, rel := range st.Relation {
+			if strings.TrimSpace(rel) == "" {
+				return bad
+			}
+		}
 	}
 	return nil
 }

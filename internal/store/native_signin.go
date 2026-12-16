@@ -57,6 +57,13 @@ func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// One admission at a time across the cell, so concurrent starts can't both take the last
+	// place or both pick one victim. SQLite already serializes writers.
+	if s.store.driver == "postgres" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(3, hashtext(current_schema() || ':native-signin-flows'))`); err != nil {
+			return err
+		}
+	}
 	nowMs := now.UTC().UnixMilli()
 	if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE expires_ms <= ?`), nowMs); err != nil {
 		return err

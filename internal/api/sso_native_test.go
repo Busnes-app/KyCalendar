@@ -1,14 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -377,6 +380,24 @@ func TestNativeRoutesStoreNoAddress(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM security_windows WHERE key LIKE '%sso-native%' OR key LIKE '%192.0.2%'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("native rate limits reached the shared windows: %d %v", n, err)
 	}
+	// A refused sign-in (no organisation) is audited, without an address either.
+	st = h.start(false)
+	h.signIn(st, "orgless", []string{"pwd", "otp", "mfa"}, time.Now())
+	delete(h.idp.extra, "org_id")
+	delete(h.idp.extra, "keyring_handoff")
+	if w := h.exchange(st, st.verifier, st.pk); w.Code != http.StatusForbidden {
+		t.Fatalf("orgless sign-in: %d %s", w.Code, w.Body.String())
+	}
+	var audits int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_records WHERE action IN ('sso.native_login', 'auth.sso_refused')`).Scan(&audits); err != nil || audits < 2 {
+		t.Fatalf("native audits: %d %v", audits, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_records WHERE action IN ('sso.native_login', 'auth.sso_refused') AND ip_address <> ''`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("native audits hold an address hash: %d %v", n, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE native AND (ip_address <> '' OR user_agent <> '')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("native sessions hold an address: %d %v", n, err)
+	}
 }
 
 // The per-address quota counts in memory under rotating iphash tokens: 100 pending flows per
@@ -400,40 +421,48 @@ func TestNativeQuota(t *testing.T) {
 		t.Fatalf("IPv6 limits %v", l6)
 	}
 	q := &nativeQuota{}
+	var last func()
 	for i := range 100 {
-		if !q.admit(keys, limits, now, exp) {
+		release, ok := q.admit(keys, limits, now, exp)
+		if !ok {
 			t.Fatalf("flow %d refused", i)
 		}
+		last = release
 	}
-	if q.admit(keys, limits, now, exp) {
+	if _, ok := q.admit(keys, limits, now, exp); ok {
 		t.Fatal("the 101st flow from one address was admitted")
 	}
-	if !q.admit(keys, limits, exp.Add(time.Second), exp.Add(time.Hour)) {
+	// A start whose flow was never stored is refunded.
+	last()
+	if _, ok := q.admit(keys, limits, now, exp); !ok {
+		t.Fatal("a refunded start still counted")
+	}
+	if _, ok := q.admit(keys, limits, exp.Add(time.Second), exp.Add(time.Hour)); !ok {
 		t.Fatal("expired flows did not free their places")
 	}
 	// The /24 aggregate: 500 flows from 100 addresses fill it.
 	q = &nativeQuota{}
 	for i := range 500 {
 		k, l := s.nativeQuotaKeys(fmt.Sprintf("198.51.100.%d", i%100+1))
-		if !q.admit(k, l, now, exp) {
+		if _, ok := q.admit(k, l, now, exp); !ok {
 			t.Fatalf("aggregate flow %d refused", i)
 		}
 	}
-	if k, l := s.nativeQuotaKeys("198.51.100.200"); q.admit(k, l, now, exp) {
+	if k, l := s.nativeQuotaKeys("198.51.100.200"); admitted(q, k, l, now, exp) {
 		t.Fatal("the 501st flow in one /24 was admitted")
 	}
-	if k, l := s.nativeQuotaKeys("203.0.113.9"); !q.admit(k, l, now, exp) {
+	if k, l := s.nativeQuotaKeys("203.0.113.9"); !admitted(q, k, l, now, exp) {
 		t.Fatal("another /24 was refused")
 	}
 	// IPv6: the /56 holds 400 across /64s.
 	q = &nativeQuota{}
 	for i := range 400 {
 		k, l := s.nativeQuotaKeys(fmt.Sprintf("2001:db8:0:%x::1", i%200))
-		if !q.admit(k, l, now, exp) {
+		if !admitted(q, k, l, now, exp) {
 			t.Fatalf("IPv6 flow %d refused", i)
 		}
 	}
-	if k, l := s.nativeQuotaKeys("2001:db8:0:ff::2"); q.admit(k, l, now, exp) {
+	if k, l := s.nativeQuotaKeys("2001:db8:0:ff::2"); admitted(q, k, l, now, exp) {
 		t.Fatal("the 401st flow in one /56 was admitted")
 	}
 }
@@ -458,8 +487,16 @@ func TestNativeTokenWritesNothingWithoutAProof(t *testing.T) {
 			continue
 		}
 		path = regexp.MustCompile(`\{[^}]+\}`).ReplaceAllString(path, "x")
-		if w := h.do(method, path, map[string]any{}, bearer(token)); w.Code >= 200 && w.Code < 300 {
+		w := h.do(method, path, map[string]any{}, bearer(token))
+		if w.Code >= 200 && w.Code < 300 {
 			t.Errorf("%s %s accepted a native token without a proof: %d", method, path, w.Code)
+			continue
+		}
+		// A route that wants a session answers the native token with the refusal itself, not
+		// with some later validation error; a public route answers it as it answers anyone.
+		anon := h.do(method, path, map[string]any{}, nil)
+		if anon.Code == http.StatusUnauthorized && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "verified_device_required")) {
+			t.Errorf("%s %s: %d %s, want 403 verified_device_required", method, path, w.Code, w.Body.String())
 		}
 	}
 	// The routes a stolen token would want, refused as such rather than by validation.
@@ -476,8 +513,9 @@ func TestNativeTokenWritesNothingWithoutAProof(t *testing.T) {
 	}
 }
 
-// The app is for members: the staff org and administrators get no native session.
-func TestNativeExchangeRefusesStaffAndAdmins(t *testing.T) {
+// The staff org gets no native session, and no account is written for it. (Administrators
+// outside the staff org can't arise through hosted sign-in; TestNativeMember holds that rule.)
+func TestNativeExchangeRefusesStaffOrg(t *testing.T) {
 	h := newNativeHarness(t)
 	refused := func(name string, w *httptest.ResponseRecorder) {
 		t.Helper()
@@ -533,5 +571,46 @@ func TestNativeExchangeCodeExpired(t *testing.T) {
 		if w.Code != tc.status || strings.Contains(w.Body.String(), `"code_expired"`) != tc.expired {
 			t.Fatalf("%s: %d %s", tc.oauthErr, w.Code, w.Body.String())
 		}
+	}
+}
+
+func admitted(q *nativeQuota, k [3]string, l [3]int, now, exp time.Time) bool {
+	_, ok := q.admit(k, l, now, exp)
+	return ok
+}
+
+// A provider's error text (which can quote personal data) never reaches the logs.
+func TestNativeExchangeLogsNoProviderText(t *testing.T) {
+	h := newNativeHarness(t)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	for _, oauthErr := range []string{"server_error", "invalid_grant"} {
+		st := h.start(false)
+		h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, time.Now())
+		h.idp.tokenError = oauthErr
+		h.exchange(st, st.verifier, st.pk)
+		h.idp.tokenError = ""
+	}
+	if strings.Contains(buf.String(), "MARKER-PII") || strings.Contains(buf.String(), "alice@example.test") {
+		t.Fatalf("provider text logged: %s", buf.String())
+	}
+}
+
+// A start whose flow can't be stored (here, the cell-wide cap with nothing old enough to evict)
+// is refunded: it doesn't count against the address.
+func TestNativeStartRefundsAnUnstoredFlow(t *testing.T) {
+	h := newNativeHarness(t)
+	defer store.SetMaxNativeFlowsForTest(0)()
+	w := h.do("POST", "/api/sso/kysignon/native/start", map[string]any{
+		"keyring_pk": keyringKey(t), "code_challenge": s256Challenge(strings.Repeat("v", 43)), "code_challenge_method": "S256"}, nil)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("start at a full cap: %d %s", w.Code, w.Body.String())
+	}
+	h.s.nativeQuota.mu.Lock()
+	entries := h.s.nativeQuota.entries
+	h.s.nativeQuota.mu.Unlock()
+	if entries != 0 {
+		t.Fatalf("an unstored start still counts: %d entries", entries)
 	}
 }

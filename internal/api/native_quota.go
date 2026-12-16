@@ -8,11 +8,13 @@ import (
 	"time"
 )
 
-// Per-address quotas for pending native sign-ins (Calendar Android C-1; KyMessages-Native's
+// Per-address quotas on native sign-in starts (Calendar Android C-1; KyMessages-Native's
 // numbers). They live in this process's memory only, keyed by the server's rotating iphash
 // tokens, so no address or address-derived value reaches the database (hosted IP privacy).
-// Each replica counts the flows it started; a key rotation or a restart starts counting afresh,
-// which the 18-minute flow lifetime keeps short.
+// They are rolling start quotas: each start counts for the 18-minute flow lifetime whether or
+// not its sign-in finishes, so an address holds at most this many starts in any 18 minutes. A
+// start whose flow couldn't be stored is refunded. Each replica counts its own starts; a key
+// rotation or a restart starts counting afresh.
 const (
 	nativeLeafQuota  = 100  // one IPv4 address or IPv6 /64
 	nativeV6MidQuota = 400  // IPv6 /56
@@ -54,8 +56,9 @@ func (s *Server) nativeQuotaKeys(ip string) (keys [3]string, limits [3]int) {
 	return keys, limits
 }
 
-// admit records a flow expiring at expires against each key, unless a key is at its limit.
-func (q *nativeQuota) admit(keys [3]string, limits [3]int, now, expires time.Time) bool {
+// admit records a start expiring at expires against each key, unless a key is at its limit.
+// release takes the start back, for a flow that was never stored.
+func (q *nativeQuota) admit(keys [3]string, limits [3]int, now, expires time.Time) (release func(), ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.pending == nil {
@@ -75,20 +78,38 @@ func (q *nativeQuota) admit(keys [3]string, limits [3]int, now, expires time.Tim
 			q.pending[k] = live
 		}
 		if len(live) >= limits[i] {
-			return false
+			return nil, false
 		}
 	}
 	if q.entries+len(keys) > nativeQuotaEntries {
 		q.sweep(now)
 		if q.entries+len(keys) > nativeQuotaEntries {
-			return false
+			return nil, false
 		}
 	}
 	for _, k := range keys {
 		q.pending[k] = append(q.pending[k], expires)
 		q.entries++
 	}
-	return true
+	return func() { q.release(keys, expires) }, true
+}
+
+func (q *nativeQuota) release(keys [3]string, expires time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, k := range keys {
+		list := q.pending[k]
+		for i := len(list) - 1; i >= 0; i-- {
+			if list[i].Equal(expires) {
+				q.pending[k] = append(list[:i], list[i+1:]...)
+				q.entries--
+				break
+			}
+		}
+		if len(q.pending[k]) == 0 {
+			delete(q.pending, k)
+		}
+	}
 }
 
 func (q *nativeQuota) sweep(now time.Time) {

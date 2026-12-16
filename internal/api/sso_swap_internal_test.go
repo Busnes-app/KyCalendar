@@ -73,7 +73,8 @@ func signingIdPFixture(t *testing.T, tls bool) *signingIdP {
 			if idp.tokenError != "" {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": idp.tokenError})
+				// Providers quote request details in error_description; it must stay out of logs.
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": idp.tokenError, "error_description": "for MARKER-PII alice@example.test"})
 				return
 			}
 			iat := idp.iat

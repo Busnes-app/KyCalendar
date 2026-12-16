@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,5 +152,43 @@ func TestNativeSessionTombstones(t *testing.T) {
 	}
 	if end("cascade", now) != store.NativeSessionRevoked {
 		t.Fatal("deleting the account left no tombstone")
+	}
+}
+
+// Concurrent starts at the cap never overfill it: admission is serialized across the cell.
+func TestNativeFlowCapUnderConcurrency(t *testing.T) {
+	ctx := context.Background()
+	full := newTestStore(t)
+	st := full.Sessions()
+	defer store.SetMaxNativeFlowsForTest(5)()
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- st.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("c%d", i), now), now)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	admitted := 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			admitted++
+		case !errors.Is(err, store.ErrNativeFlowQuota):
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	live := 0
+	for i := range 20 {
+		if _, err := st.ConsumeNativeFlow(ctx, fmt.Sprintf("c%d", i), now); err == nil {
+			live++
+		}
+	}
+	if admitted != 5 || live != 5 {
+		t.Fatalf("admitted %d, stored %d, cap 5", admitted, live)
 	}
 }
