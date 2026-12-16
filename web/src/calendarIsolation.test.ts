@@ -55,3 +55,23 @@ it('one collection the browser cannot open is listed as read-only; the others st
   expect(rows.map(r => [r.id, r.unreadable ?? false, r.readOnly])).toEqual([['bad', true, true], ['good', false, false]]);
   expect(rows[1].name).toBe('Work');
 });
+
+it('fetches a member shared on several calendars once per load', async () => {
+  vi.mocked(calendarCrypto.grantTargets).mockResolvedValue(['usr_bob', 'usr_carol']);
+  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValue('Shared');
+  const fetches = vi.fn(async (path: string) => {
+    if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars: ['a', 'b', 'c'].map(id =>
+      ({ id, role: 'owner', kind: 'personal', components: ['VEVENT'], sealed_metadata: 'AQ==' })) });
+    if (path.endsWith('/wraps')) return Response.json({ calendar_wraps: ['a', 'b', 'c'].map(id =>
+      ({ calendar_id: id, version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' })) });
+    return Response.json({ records: [{ seq: 1, record: 'AQ==' }] });
+  });
+  vi.stubGlobal('fetch', fetches);
+  const rows = await personalCalendars(new AbortController().signal, async () => {});
+  expect(rows.every(r => !r.unreadable && Object.keys(r.snapshot.Contacts).sort().join() === 'usr_bob,usr_carol')).toBe(true);
+  const member = fetches.mock.calls.map(([p]) => String(p)).filter(p => p.startsWith('/api/e2ee/v1/accounts/usr_'));
+  expect(member.sort()).toEqual([
+    '/api/e2ee/v1/accounts/usr_bob/chains/bundle?limit=64&after=0', '/api/e2ee/v1/accounts/usr_bob/chains/device?limit=64&after=0',
+    '/api/e2ee/v1/accounts/usr_carol/chains/bundle?limit=64&after=0', '/api/e2ee/v1/accounts/usr_carol/chains/device?limit=64&after=0',
+  ]);
+});

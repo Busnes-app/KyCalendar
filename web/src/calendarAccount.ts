@@ -152,21 +152,34 @@ type Contacts = Record<string, { Bundles: string[]; Devices: string[] }>;
 const accountID = /^[A-Za-z0-9_.:@-]{1,128}$/;
 
 /** Fetch members' public chains. The browser verifies them before sealing or pinning. */
-async function readContacts(ids: string[], signal: AbortSignal): Promise<Contacts> {
+type Chains = { Bundles: string[]; Devices: string[] };
+// One load shares this cache: a member granted several calendars is fetched once.
+type ContactCache = Map<string, Promise<Chains>>;
+const contactFetches = 6;
+
+async function readContacts(ids: string[], signal: AbortSignal, cache: ContactCache = new Map()): Promise<Contacts> {
+  for (const id of ids) if (!accountID.test(id)) throw new Error('Invalid Calendar member.');
   const contacts: Contacts = {};
-  for (const id of ids) {
-    if (!accountID.test(id)) throw new Error('Invalid Calendar member.');
-    const base = '/api/e2ee/v1/accounts/' + encodeURIComponent(id) + '/chains/';
-    const [Bundles, Devices] = await Promise.all([readChain(base + 'bundle', signal), readChain(base + 'device', signal)]);
-    contacts[id] = { Bundles, Devices };
+  // A few at a time: parallel, without one request per member at once.
+  for (let i = 0; i < ids.length; i += contactFetches) {
+    await Promise.all(ids.slice(i, i + contactFetches).map(async id => {
+      let chains = cache.get(id);
+      if (!chains) {
+        const base = '/api/e2ee/v1/accounts/' + encodeURIComponent(id) + '/chains/';
+        chains = Promise.all([readChain(base + 'bundle', signal), readChain(base + 'device', signal)])
+          .then(([Bundles, Devices]) => ({ Bundles, Devices }));
+        cache.set(id, chains);
+      }
+      contacts[id] = await chains;
+    }));
   }
   return contacts;
 }
 
-async function readSharing(id: string, signal: AbortSignal, extra: string[] = []) {
+async function readSharing(id: string, signal: AbortSignal, extra: string[] = [], cache?: ContactCache) {
   const grants = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/grant', signal);
   const ids = [...new Set([...await calendarCrypto.grantTargets(grants), ...extra])];
-  return { grants, contacts: await readContacts(ids, signal) };
+  return { grants, contacts: await readContacts(ids, signal, cache) };
 }
 
 export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>) {
@@ -178,6 +191,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     throw new Error('Invalid Calendar collections.');
   }
   const result: PersonalCalendar[] = [];
+  const contacts: ContactCache = new Map();
   for (const calendar of calendars.calendars) {
     if (!row(calendar) || calendar.role !== 'owner' || calendar.kind !== 'personal' || calendar.archived) continue;
     const id = calendar.id;
@@ -188,7 +202,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const newest = candidates.sort((a, b) => b.version - a.version)[0];
       if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
       const [chain, sharing] = await Promise.all([
-        readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal), readSharing(id, signal),
+        readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal), readSharing(id, signal, [], contacts),
       ]);
       await guard();
       const snapshot = {
