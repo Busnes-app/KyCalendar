@@ -96,14 +96,21 @@ export function sealedCalendarDataFor(session: CalendarSession): CalendarData {
 export function sealedCalendarData(session: CalendarSession): CalendarData {
   const signal = session.lifetime.signal;
   let collections: PersonalCalendar[] = [];
-  const snapshots = new Map<string, Promise<ItemSnapshot>>();
+  // The newest sync per collection (queued one after another) and the last one that succeeded.
+  const syncs = new Map<string, Promise<unknown>>();
+  const good = new Map<string, ItemSnapshot>();
   const find = (id: string) => collections.find((c) => c.id === id);
 
-  // One sync per collection at a time, each from the last good snapshot.
-  function sync(calendar: PersonalCalendar) {
-    const prior = snapshots.get(calendar.id)?.catch(() => undefined) ?? Promise.resolve(undefined);
-    const next = prior.then((p) => syncPersonalItems(calendar, session, signal, p));
-    snapshots.set(calendar.id, next);
+  // One sync per collection at a time, each from the last good snapshot, so a failed sync costs
+  // only itself: the next one still applies a delta.
+  function sync(calendar: PersonalCalendar): Promise<ItemSnapshot> {
+    const queued = syncs.get(calendar.id)?.catch(() => undefined) ?? Promise.resolve();
+    const next = queued.then(async () => {
+      const snapshot = await syncPersonalItems(calendar, session, signal, good.get(calendar.id));
+      good.set(calendar.id, snapshot);
+      return snapshot;
+    });
+    syncs.set(calendar.id, next);
     return next;
   }
 
@@ -159,7 +166,8 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
   // The item an event view came from, as last read; a view older than it is a conflict.
   async function itemOf(ev: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>) {
     const c = find(ev.calendar_id);
-    const snapshot = c && await snapshots.get(c.id)?.catch(() => undefined);
+    if (c) await syncs.get(c.id)?.catch(() => undefined);
+    const snapshot = c && good.get(c.id);
     const item = snapshot && [...snapshot.items.values()].find((i) => (i.wire.uid || i.name) === ev.uid);
     if (!c || !item) throw new ApiError(404, 'not_found', 'This event is no longer here.');
     if (item.etag !== ev.etag || item.unreadable || item.editable !== true || c.readOnly || c.unreadable) throw conflict();
