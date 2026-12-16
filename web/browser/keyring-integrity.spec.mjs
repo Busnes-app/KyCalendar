@@ -346,6 +346,20 @@ test('a sealed event shows in the calendar views and its content never leaves th
   for (const r of requests) expect(decodeURIComponent(r.url())).not.toContain('Private');
 });
 
+test.describe('in a named time zone', () => {
+  // A browser has no zoneinfo files: only the module's embedded zone data lays this out.
+  test.use({ timezoneId: 'Australia/Adelaide' });
+  test('a sealed event lays out', async ({ page, context }) => {
+    const start = new Date();
+    start.setMinutes(0, 0, 0);
+    await enrolledBrowserAccount(context, page, { events: [{ Title: 'Zoned sealed event', Notes: '',
+      Start: start.toISOString(), End: new Date(start.getTime() + 30 * 60000).toISOString() }] });
+    await page.goto('/');
+    expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('Australia/Adelaide');
+    await expect(page.locator('.fc-event, .fc-list-event', { hasText: 'Zoned sealed event' }).first()).toBeVisible();
+  });
+});
+
 test('an unlocked tab that missed both wipe events checks the epoch before reading a collection', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
   // This tab misses both notifications as a suspended tab might.
