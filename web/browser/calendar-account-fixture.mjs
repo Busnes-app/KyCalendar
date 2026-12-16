@@ -84,6 +84,8 @@ export async function enrolledBrowserAccount(context, setupPage) {
   }
   for (const [id, c] of Object.entries(collections)) {
     responses.set('/api/e2ee/v1/calendars/' + id + '/chains/calendar', { records: [{ seq: 1, record: c.create }] });
+    // A new personal collection has no grants: the real server answers an empty grant chain.
+    responses.set('/api/e2ee/v1/calendars/' + id + '/chains/grant', { records: [] });
   }
   await context.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;

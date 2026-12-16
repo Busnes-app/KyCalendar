@@ -59,7 +59,7 @@ function readChain(path: string, signal: AbortSignal) {
   return readChainRows(path, signal, row => row.record);
 }
 
-function readPins(signal: AbortSignal) {
+export function readPins(signal: AbortSignal) {
   return readChainRows(api + '/chains/pins', signal, row => {
     if (!base64(row.sealed) || typeof row.account_key_version !== 'number' ||
         !Number.isSafeInteger(row.account_key_version) || row.account_key_version < 1) {
@@ -142,8 +142,45 @@ export type PersonalCalendar = {
   id: string; name: string; components: ItemKind[]; readOnly: boolean;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
   unreadable?: true;
-  snapshot: { ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Metadata: string };
+  snapshot: {
+    ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Metadata: string;
+    Grants: string[]; Contacts: Contacts;
+  };
 };
+type Contacts = Record<string, { Bundles: string[]; Devices: string[] }>;
+
+const accountID = /^[A-Za-z0-9_.:@-]{1,128}$/;
+
+/** Fetch members' public chains. The browser verifies them before sealing or pinning. */
+type Chains = { Bundles: string[]; Devices: string[] };
+// One load shares this cache: a member granted several calendars is fetched once.
+type ContactCache = Map<string, Promise<Chains>>;
+const contactFetches = 6;
+
+async function readContacts(ids: string[], signal: AbortSignal, cache: ContactCache = new Map()): Promise<Contacts> {
+  for (const id of ids) if (!accountID.test(id)) throw new Error('Invalid Calendar member.');
+  const contacts: Contacts = {};
+  // A few at a time: parallel, without one request per member at once.
+  for (let i = 0; i < ids.length; i += contactFetches) {
+    await Promise.all(ids.slice(i, i + contactFetches).map(async id => {
+      let chains = cache.get(id);
+      if (!chains) {
+        const base = '/api/e2ee/v1/accounts/' + encodeURIComponent(id) + '/chains/';
+        chains = Promise.all([readChain(base + 'bundle', signal), readChain(base + 'device', signal)])
+          .then(([Bundles, Devices]) => ({ Bundles, Devices }));
+        cache.set(id, chains);
+      }
+      contacts[id] = await chains;
+    }));
+  }
+  return contacts;
+}
+
+async function readSharing(id: string, signal: AbortSignal, extra: string[] = [], cache?: ContactCache) {
+  const grants = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/grant', signal);
+  const ids = [...new Set([...await calendarCrypto.grantTargets(grants), ...extra])];
+  return { grants, contacts: await readContacts(ids, signal, cache) };
+}
 
 export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>) {
   await guard();
@@ -154,6 +191,10 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     throw new Error('Invalid Calendar collections.');
   }
   const result: PersonalCalendar[] = [];
+  const contacts: ContactCache = new Map();
+  // Shared collections are opened only with members matching the account's pins, so load the
+  // current pins once, the first time a collection has members.
+  let pinsLoaded: Promise<unknown> | undefined;
   for (const calendar of calendars.calendars) {
     if (!row(calendar) || calendar.role !== 'owner' || calendar.kind !== 'personal' || calendar.archived) continue;
     const id = calendar.id;
@@ -163,10 +204,17 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const candidates = wraps.calendar_wraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
       const newest = candidates.sort((a, b) => b.version - a.version)[0];
       if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
-      const chain = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal);
+      const [chain, sharing] = await Promise.all([
+        readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal), readSharing(id, signal, [], contacts),
+      ]);
+      if (Object.keys(sharing.contacts).length > 0) {
+        pinsLoaded ??= readPins(signal).then(pins => calendarCrypto.loadPins(pins));
+        await pinsLoaded;
+      }
       await guard();
       const snapshot = {
         ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
+        Grants: sharing.grants, Contacts: sharing.contacts,
       };
       const name = await calendarCrypto.personalMetadata(snapshot);
       result.push({ id, name, snapshot, readOnly: calendar.rotate_required === true || calendar.subscribed === true,
@@ -176,7 +224,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       // must not hide the others.
       if (signal.aborted) throw error;
       result.push({ id, name: "Calendar that can't be opened here", components, readOnly: true, unreadable: true,
-        snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '' } });
+        snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } });
     }
   }
   await guard();
@@ -191,4 +239,50 @@ export async function createCollection(session: CalendarSession, id: string, nam
     headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body,
   });
   if (!response.ok) throw new Error('Calendar could not confirm creation.');
+}
+
+export type ShareOutcome = { shared: true; safetyNumber: string } | { shared: false; blocked: true; safetyNumber: string };
+
+/** Share one of the owner's calendars with a member. The browser signs each write in order:
+ * the first-use pin of the member's key, the grant, then the key wrap. A key change stops it. */
+export async function shareCalendar(session: CalendarSession, calendar: PersonalCalendar, email: string, role: 'reader' | 'editor'): Promise<ShareOutcome> {
+  const signal = session.lifetime.signal;
+  await session.guard();
+  const retry = 'Calendar could not look up that address. Try again.';
+  let found: unknown;
+  try {
+    const lookup = await secureFetch('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(email.trim()),
+      { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
+    if (lookup.status === 404 || lookup.status === 400) throw new Error('No Calendar member uses that address.');
+    if (!lookup.ok) throw new Error(retry);
+    found = await lookup.json();
+  } catch (error) {
+    if (signal.aborted || (error instanceof Error && error.message.startsWith('No Calendar member'))) throw error;
+    throw new Error(retry);
+  }
+  if (!row(found) || typeof found.user_id !== 'string' || !accountID.test(found.user_id)) throw new Error(retry);
+  const target = found.user_id;
+  const [sharing, pins, chain] = await Promise.all([
+    readSharing(calendar.id, signal, [target]), readPins(signal),
+    readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(calendar.id) + '/chains/calendar', signal),
+  ]);
+  await session.guard();
+  const result = await session.shareRequest({
+    // Grants and contacts travel once, outside the calendar snapshot: the Wasm input is capped.
+    Calendar: { ...calendar.snapshot, Chain: chain, Grants: [], Contacts: {} },
+    Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role, Email: email.trim(),
+  });
+  if (result.mismatch) throw new Error('That address does not match this member\'s encryption identity yet. Nothing was shared.');
+  if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber ?? '' };
+  if (result.downgrade) throw new Error('This member can already edit. Lowering access isn\'t available yet. Nothing was changed.');
+  if (result.full || !result.steps) throw new Error('You can share with up to 50 people from this browser. Nothing was shared.');
+  for (const step of result.steps) {
+    await session.guard();
+    const response = await secureFetch(step.path, {
+      method: 'POST', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
+    });
+    if (!response.ok) throw new Error('Sharing stopped before it finished. Try again to complete it.');
+  }
+  return { shared: true, safetyNumber: result.safetyNumber };
 }

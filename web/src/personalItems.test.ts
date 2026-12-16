@@ -6,7 +6,7 @@ import { calendarCrypto } from './calendarWasm';
 
 vi.mock('./calendarWasm', () => ({ calendarCrypto: { writePersonalItem: vi.fn() } }));
 const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', components: ['VEVENT'], readOnly: false,
-  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '' } };
+  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } };
 const draft = { title: 'Private title', notes: '', start: '', end: '' };
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllGlobals(); });
 

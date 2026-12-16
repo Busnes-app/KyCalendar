@@ -1,6 +1,7 @@
 import '../styles/hosted-calendars.css';
 import { useEffect, useState } from 'react';
 import { PersonalItems } from './PersonalItems';
+import { ShareCalendar } from './ShareCalendar';
 import { createCollection, personalCalendars, type ItemKind, type PersonalCalendar } from '../calendarAccount';
 import type { CalendarSession } from '../calendarSession';
 import { LegalFooter } from '../components/LegalFooter';
@@ -52,8 +53,10 @@ export function HostedCalendars({ session, signOut }: { session: CalendarSession
         <div className="personal-actions"><button type="submit">Create</button><button type="button" onClick={() => setDraft(undefined)}>Cancel</button></div>
       </fieldset>
     </form>}
-    {selected && (selected.unreadable ? <p role="status">This calendar can't be opened here right now. Nothing in it was changed.</p> :
-      <PersonalItems key={selected.id} calendar={selected} session={session} />)}
+    {selected && (selected.unreadable ? <p role="status">This calendar can't be opened here right now. Nothing in it was changed.</p> : <>
+      <PersonalItems key={selected.id} calendar={selected} session={session} />
+      {!selected.readOnly && <ShareCalendar key={'share-' + selected.id} calendar={selected} session={session} />}
+    </>)}
     <details><summary>My safety number</summary><p>{session.identity?.safetyNumber}</p></details>
     <LegalFooter />
   </main>;

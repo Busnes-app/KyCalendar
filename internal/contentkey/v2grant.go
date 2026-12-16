@@ -15,6 +15,19 @@ func grantRoute(cal, key, val string) string  { return rtuple("grant", cal, key,
 func splitGrantVal(v string) (string, string) { f := fields(v, 2); return f[0], f[1] }
 func splitGrantKey(k string) (string, string) { f := fields(k, 2); return f[0], f[1] }
 
+// GrantRole is the role the single-headed grant chain gives a target, or "".
+func (c *AuthChain) GrantRole(kind, id string) string {
+	if c == nil {
+		return ""
+	}
+	st, ok := c.State()
+	if !ok {
+		return ""
+	}
+	role, _ := splitGrantVal(st[grantKey(kind, id)])
+	return role
+}
+
 // Grants is what a calendar's grant chain check needs besides its records.
 type Grants struct {
 	Calendar string
