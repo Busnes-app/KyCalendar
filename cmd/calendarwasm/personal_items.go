@@ -20,6 +20,32 @@ import (
 type personalItem struct {
 	UID, Component, Skeleton string
 	Sealed                   []byte
+	// Feed is set by the browser only for a subscribed collection: there alone a feed's base,
+	// sealed by the server's refresh under a worker key wrapped to the collection (EE15), is
+	// opened, as read-only content of source "feed". WorkerKeys are the wraps the server served.
+	Feed       bool            `json:"feed"`
+	WorkerKeys []workerKeyWire `json:"worker_keys"`
+}
+
+type workerKeyWire struct {
+	ID         string `json:"id"`
+	KeyVersion uint64 `json:"key_version"`
+	Wrapped    []byte `json:"wrapped"`
+}
+
+// feedSource is the trust of a subscribed calendar's content: never the holder's.
+const feedSource = skeleton.Source("feed")
+
+// workerWrap finds worker key id's wrap for key version v among those served with the item.
+func (item personalItem) workerWrap(v uint64) func(id string) ([]byte, error) {
+	return func(id string) ([]byte, error) {
+		for _, w := range item.WorkerKeys {
+			if w.ID == id && w.KeyVersion == v {
+				return w.Wrapped, nil
+			}
+		}
+		return nil, contentkey.ErrOpen
+	}
 }
 
 type itemDraft struct {
@@ -110,16 +136,21 @@ func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedIt
 		}
 	}()
 	for _, p := range parts {
-		if p.Ref != contentkey.RefCalendar || p.Provenance != "client" || p.Seq == 0 || seen[p.Seq] {
+		// A feed object is exactly one worker-sealed base, and only in a subscribed collection.
+		feed := p.Ref == contentkey.RefWorker && item.Feed && len(parts) == 1 && p.Kind == contentkey.PartBase && p.Provenance == "feed"
+		if (p.Ref != contentkey.RefCalendar || p.Provenance != "client") && !feed || p.Seq == 0 || seen[p.Seq] {
 			return nil, errInput
 		}
 		seen[p.Seq] = true
 		o.lastSeq = max(o.lastSeq, p.Seq)
-		plain, err := key.OpenV2(activeAccount.org, p, item.UID, nil)
+		plain, err := key.OpenV2(activeAccount.org, p, item.UID, item.workerWrap(p.KeyVersion))
 		if err != nil {
 			return nil, err
 		}
 		layer := skeleton.LayerV2{Layer: skeleton.Layer{Base: p.Kind == contentkey.PartBase, KeepAlarms: p.KeepAlarms, Seq: p.Seq, Plaintext: plain}}
+		if feed {
+			layer.Source = feedSource
+		}
 		if p.Kind == contentkey.PartPatch {
 			layer.Source = skeleton.Holder
 			ops, err := skeleton.DecodePatchV2(plain)

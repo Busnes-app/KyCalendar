@@ -117,6 +117,8 @@ func exports() map[string]any {
 		"newPersonalTask":          accountOperation(3, newPersonalTask),
 		"editPersonalTask":         accountOperation(3, editPersonalTask),
 		"sealPersonalMetadata":     accountOperation(2, sealPersonalMetadata),
+		"parseImport":              operation(3, parseImport),
+		"sealImportedObject":       accountOperation(3, sealImportedObject),
 		"personalMetadata":         accountOperation(1, personalMetadata),
 		"shareCalendar":            accountOperation(1, shareCalendar),
 		"grantTargets":             accountOperation(1, grantTargets),

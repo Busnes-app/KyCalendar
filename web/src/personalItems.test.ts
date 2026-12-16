@@ -4,7 +4,7 @@ import type { CalendarSession } from './calendarSession';
 import type { PersonalCalendar } from './calendarAccount';
 import { calendarCrypto } from './calendarWasm';
 
-vi.mock('./calendarWasm', () => ({ calendarCrypto: { writePersonalItem: vi.fn() } }));
+vi.mock('./calendarWasm', () => ({ calendarCrypto: { writePersonalItem: vi.fn(), readPersonalItem: vi.fn() } }));
 const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', components: ['VEVENT'], readOnly: false,
   snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } };
 const draft = { title: 'Private title', notes: '', start: '', end: '' };
@@ -66,4 +66,30 @@ it('updates and deletes only the object as it was read', async () => {
   await expect(deletePersonalObject({ ...calendar, readOnly: true }, session, signal, prior)).rejects.toThrow('read-only');
   await expect(deletePersonalObject(calendar, session, signal, { ...prior, unreadable: true })).rejects.toThrow('read-only');
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('hands the served worker keys to the browser only for a subscribed collection', async () => {
+  const { syncPersonalItems } = await import('./personalItems');
+  const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
+  const obj = { name: 'o.ics', uid: 'u', component: 'VEVENT', etag: '"e"', parts_version: 1, skeleton: 'S', sealed: 'AQ==',
+    worker_keys: [{ id: 'ab', key_version: 1, wrapped: 'Ag==' }] };
+  const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+  const fetch = vi.fn(async (path: string) => path.includes('/changes') ? json({ changes: [], sync_token: 't', has_more: false })
+    : path.includes('/objects?') ? json({ names: ['o.ics'], has_more: false }) : json(obj));
+  vi.stubGlobal('fetch', fetch);
+  vi.mocked(calendarCrypto.readPersonalItem).mockResolvedValue({ title: 'x', notes: '', date: '' });
+  await syncPersonalItems(calendar, session, new AbortController().signal);
+  await syncPersonalItems({ ...calendar, readOnly: true, subscribed: true }, session, new AbortController().signal);
+  const wires = vi.mocked(calendarCrypto.readPersonalItem).mock.calls.map((c) => c[1]);
+  expect(wires[0]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==' });
+  expect(wires[1]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==', feed: true, worker_keys: obj.worker_keys });
+});
+
+it('says which error refused a write', async () => {
+  const { putPersonalObject, ItemWriteFailed } = await import('./personalItems');
+  const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 507 })));
+  const put = putPersonalObject(calendar, session, new AbortController().signal, 'a.ics', { skeleton: 'S', sealed: new Uint8Array([1]) });
+  await expect(put).rejects.toBeInstanceOf(ItemWriteFailed);
+  await expect(put).rejects.toMatchObject({ status: 507 });
 });

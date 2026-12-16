@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { KeyRound, Users } from 'lucide-react';
-import { ApiError, browserZone, type CalendarInfo, type Component, type EventBody, type EventInfo, type Freq } from './calendarApi';
+import { ApiError, browserZone, MAX_IMPORT_BYTES, type CalendarInfo, type Component, type EventBody, type EventInfo, type Freq,
+  type ImportResult, type SubscriptionInfo } from './calendarApi';
 import type { TasksData } from './tasksData';
 import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
@@ -9,8 +10,9 @@ import type { CalendarData } from './calendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
-import { calendarCrypto, type Occurrence, type SealedWrite } from './calendarWasm';
-import { deletePersonalObject, encodeBase64, ItemConflict, putPersonalObject, syncPersonalItems, type ItemSnapshot, type PersonalItem } from './personalItems';
+import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type SealedWrite } from './calendarWasm';
+import { deletePersonalObject, encodeBase64, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type ItemSnapshot,
+  type PersonalItem } from './personalItems';
 import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
@@ -32,11 +34,22 @@ export function savedColors(): Record<string, string> {
   }
 }
 
-export function toCalendarInfo(c: PersonalCalendar, colors: Record<string, string>): CalendarInfo {
+/** A subscribed collection's owner manages it (name, link, refresh); its events stay read-only. */
+export function toCalendarInfo(c: PersonalCalendar, colors: Record<string, string>, subscription?: SubscriptionInfo): CalendarInfo {
   return {
     id: c.id, name: c.name, color: colors[c.id] ?? '', description: '', kind: 'personal',
-    role: c.readOnly ? 'reader' : 'owner', components: c.components,
+    role: c.readOnly && !(c.subscribed && !c.unreadable) ? 'reader' : 'owner', components: c.components,
+    ...(c.subscribed ? { subscription: subscription ?? { host: '', refreshed_at: null, checked_at: null } } : {}),
   };
+}
+
+const MAX_REPORTED_SKIPS = 100;
+
+/** The server's answer to a subscription route as an ApiError, keeping its own words. */
+async function refusal(response: Response, fallback: string) {
+  const body = await response.json().catch(() => undefined);
+  const message = typeof body?.error === 'string' && body.error ? body.error : fallback;
+  return new ApiError(response.status, typeof body?.code === 'string' ? body.code : 'failed', message);
 }
 
 export function saveColor(id: string, color: string | undefined) {
@@ -245,9 +258,111 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   }
 
   async function writable(id: string, kind: Component) {
+    // A calendar made since the list was read (an import's new calendar) is read in first.
+    if (!find(id)) await calendar.listCalendars();
     const c = find(id);
     if (!c || c.readOnly || c.unreadable || !c.components.includes(kind)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
     return c;
+  }
+
+  let pendingSubscribe: { id: string; name: string } | undefined;
+
+  async function subscriptionRoute(path: string, method: string, body?: object) {
+    await session.guard(true);
+    return secureFetch(path, {
+      method, signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    });
+  }
+
+  function subscribedCollection(id: string) {
+    const c = find(id);
+    if (!c || !c.subscribed || c.unreadable) throw new ApiError(404, 'not_found', 'No such subscription');
+    return c;
+  }
+
+  // The server's view carries the link's host and refresh times; the name stays this browser's.
+  function subscribed(id: string, name: string, view: unknown, color?: string): CalendarInfo {
+    const sub = (view as { subscription?: SubscriptionInfo } | null)?.subscription;
+    const colors = savedColors();
+    return {
+      id, name, color: color ?? colors[id] ?? '', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'],
+      subscription: sub && typeof sub.host === 'string' ? sub : { host: '', refreshed_at: null, checked_at: null },
+    };
+  }
+
+  // Each subscribed collection's link host, refresh times and last error, as the server lists them.
+  async function subscriptions() {
+    const out = new Map<string, SubscriptionInfo>();
+    try {
+      await session.guard();
+      const response = await secureFetch('/api/calendars', { signal, mode: 'same-origin', redirect: 'error', cache: 'no-store' });
+      const list: unknown = response.ok ? await response.json() : [];
+      for (const v of Array.isArray(list) ? list : []) {
+        const sub = v?.subscription;
+        if (typeof v?.id === 'string' && sub && typeof sub.host === 'string') out.set(v.id, sub);
+      }
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // The calendars still show; only the link's status is missing.
+    }
+    return out;
+  }
+
+  const parses = new WeakMap<Blob, { key: string; result: Promise<ParsedImport & { refused?: undefined }> }>();
+  function parsed(file: Blob, zone: string, order: string) {
+    const key = zone + ' ' + order;
+    let entry = parses.get(file);
+    if (!entry || entry.key !== key) {
+      entry = { key, result: (async () => {
+        if (file.size > MAX_IMPORT_BYTES) throw new ApiError(413, 'too_large', 'The file is too large; the limit is 1 MiB');
+        const out = await calendarCrypto.parseImport(new Uint8Array(await file.arrayBuffer()), zone, order);
+        if (out.refused === 'too_many_rows') throw new ApiError(422, 'too_many_rows', 'The file has more than 5000 rows');
+        if (out.refused) {
+          throw new ApiError(422, 'not_calendar', 'This is not a calendar file: it needs to be an .ics file, or an Outlook or Google Calendar CSV with Subject and Start Date columns, with at least one event');
+        }
+        return out;
+      })() };
+      parses.set(file, entry);
+      entry.result.catch(() => parses.delete(file));
+    }
+    return entry.result;
+  }
+
+  // One item of an import: added, already there (the same UID), or skipped with a reason. A
+  // full store or a failed save stops the import, and what was added stays.
+  async function importRow(c: PersonalCalendar, row: ImportRow, out: ImportResult, skips: { row: number; reason: string }[]) {
+    if (!c.components.includes(row.component)) {
+      skips.push({ row: row.row, reason: row.component === 'VTODO' ? 'it is a task; this calendar holds events' : 'this calendar holds tasks' });
+      return '';
+    }
+    let sealedRow: SealedWrite;
+    try {
+      const item = { uid: row.uid, component: row.component };
+      sealedRow = row.fields ? await calendarCrypto.newPersonalEvent(c.snapshot, item, row.fields)
+        : await calendarCrypto.sealImportedObject(c.snapshot, item, row.ics ?? '');
+    } catch {
+      skips.push({ row: row.row, reason: 'it could not be read as an event' });
+      return '';
+    }
+    if (sealedRow.delete) return 'the item could not be sealed';
+    try {
+      await putPersonalObject(c, session, signal, row.name, sealedRow);
+      out.imported++;
+    } catch (error) {
+      if (error instanceof ItemConflict) {
+        out.duplicates++;
+        return '';
+      }
+      if (error instanceof ItemWriteFailed && (error.status === 413 || error.status === 422)) {
+        skips.push({ row: row.row, reason: error.status === 413 ? 'it is too large' : 'the calendar refused it' });
+        return '';
+      }
+      if (signal.aborted) throw error;
+      if (error instanceof ItemWriteFailed && error.status === 507) return 'your storage is full. Rows already imported stay';
+      return 'Calendar could not confirm the save. Import the file again to finish; rows already imported are not duplicated';
+    }
+    return '';
   }
 
   const calendar: CalendarData = {
@@ -257,7 +372,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const first = session.identity?.defaultCalendarID;
       collections = [...rows.filter((c) => c.id === first), ...rows.filter((c) => c.id !== first)];
       const colors = savedColors();
-      return collections.map((c) => toCalendarInfo(c, colors));
+      const subs = collections.some((c) => c.subscribed) ? await subscriptions() : new Map<string, SubscriptionInfo>();
+      return collections.map((c) => toCalendarInfo(c, colors, subs.get(c.id)));
     },
     async listEvents(start, end, tz, ids) {
       const out: EventInfo[] = [];
@@ -313,7 +429,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const c = find(id);
       if (!c || c.unreadable) throw new ApiError(404, 'not_found', 'This calendar is no longer here.');
       if (b.name !== undefined && b.name !== c.name) {
-        if (c.readOnly) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
+        if (c.readOnly && !c.subscribed) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
         await session.guard(true);
         const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
         await session.guard();
@@ -326,6 +442,61 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       saveColor(id, b.color);
       return toCalendarInfo({ ...c, name: b.name ?? c.name }, savedColors());
     },
+    // An outside calendar is an owner-signed collection with a sealed name; the server is then
+    // given only its ID and the link (hosted P6). A link that fails to load leaves the new
+    // calendar empty: trying again with the same name reuses it.
+    async subscribeCalendar(url, name, color) {
+      let id = pendingSubscribe?.name === name && find(pendingSubscribe.id) === undefined ? pendingSubscribe.id : undefined;
+      if (!id) {
+        id = (await calendar.createCalendar!({ name, color, components: ['VEVENT'] })).id;
+        pendingSubscribe = { id, name };
+      }
+      saveColor(id, color);
+      const response = await subscriptionRoute('/api/subscriptions', 'POST', { calendar_id: id, url });
+      if (!response.ok) {
+        const error = await refusal(response, 'Could not load the link');
+        throw new ApiError(error.status, error.code, `${error.message.replace(/\.$/, '')}. The calendar “${name}” was created and stays empty until a link loads.`);
+      }
+      pendingSubscribe = undefined;
+      return subscribed(id, name, await response.json(), color);
+    },
+    async updateSubscriptionLink(id, url) {
+      const c = subscribedCollection(id);
+      const response = await subscriptionRoute('/api/subscriptions/' + encodeURIComponent(id), 'PATCH', { url });
+      if (!response.ok) throw await refusal(response, 'Could not load the link');
+      return subscribed(id, c.name, await response.json());
+    },
+    async refreshSubscription(id) {
+      const c = subscribedCollection(id);
+      const response = await subscriptionRoute('/api/calendars/' + encodeURIComponent(id) + '/refresh', 'POST');
+      if (!response.ok) throw await refusal(response, 'Could not refresh the calendar');
+      return subscribed(id, c.name, await response.json());
+    },
+    // The file is read here and each item created through the sealed path: nothing in it reaches
+    // the server unsealed. checkImport reads it before a new calendar is made for it.
+    async checkImport(file, zone, order) {
+      await parsed(file, zone, order);
+    },
+    async importCSV(id, file, zone, order) {
+      const c = await writable(id, 'VEVENT');
+      const { rows, skipped } = await parsed(file, zone, order);
+      const out: ImportResult = { imported: 0, duplicates: 0, skipped: [], skipped_count: 0 };
+      const skips = [...skipped];
+      await session.guard(true);
+      for (const row of rows) {
+        const stop = await importRow(c, row, out, skips);
+        if (stop) {
+          out.stopped = `Stopped at row ${row.row}: ${stop}`;
+          break;
+        }
+      }
+      skips.sort((a, b) => a.row - b.row);
+      out.skipped_count = skips.length;
+      out.skipped = skips.slice(0, MAX_REPORTED_SKIPS);
+      return out;
+    },
+    importsICS: true,
+    subscriptionHint: 'Anyone with the link can read this calendar. The server fetches the link to refresh it, so it sees the link and its events while it does, and stores each version encrypted for you. Events are read-only here.',
     // Tasks with a time show on the calendar, as self-hosted.
     listTasks: (lists) => tasks.listTasks({ lists }),
     tasksPage: true,

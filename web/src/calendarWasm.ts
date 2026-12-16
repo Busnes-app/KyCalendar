@@ -37,6 +37,11 @@ export interface PersonalItemView {
 /** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */
 export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undefined } | { delete: true };
 
+/** One item of an imported file to create: a CSV row's event fields or an .ics object's text. */
+export interface ImportRow { row: number; uid: string; name: string; component: 'VEVENT' | 'VTODO'; fields?: object; ics?: string }
+export type ParsedImport = { rows: ImportRow[]; skipped: { row: number; reason: string }[]; refused?: undefined } |
+  { refused: 'not_calendar' | 'too_many_rows' };
+
 export interface ChangedMember { account: string; email: string; safetyNumber: string; head: string }
 export interface ShareStep { path: string; body: string; proof: string }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
@@ -51,6 +56,8 @@ interface Exports {
   editPersonalEvent(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   deletePersonalOccurrence(snapshot: Uint8Array, item: Uint8Array, recurrenceID: Uint8Array): Result<SealedWrite>;
   sealPersonalMetadata(snapshot: Uint8Array, name: Uint8Array): Result<Uint8Array>;
+  parseImport(file: Uint8Array, zone: Uint8Array, order: Uint8Array): Result<string>;
+  sealImportedObject(snapshot: Uint8Array, item: Uint8Array, ics: Uint8Array): Result<SealedWrite>;
   newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
@@ -157,6 +164,10 @@ export const calendarCrypto = {
   editPersonalTask: (snapshot: object, item: object, edit: object) =>
     invoke(wasm => wasm.editPersonalTask(json(snapshot), json(item), json(edit))),
   sealPersonalMetadata: (snapshot: object, name: string) => invoke(wasm => wasm.sealPersonalMetadata(json(snapshot), utf8.encode(name))),
+  parseImport: (file: Uint8Array, zone: string, order: string) =>
+    invoke(wasm => wasm.parseImport(file, utf8.encode(zone), utf8.encode(order))).then((out) => JSON.parse(out) as ParsedImport),
+  sealImportedObject: (snapshot: object, item: object, ics: string) =>
+    invoke(wasm => wasm.sealImportedObject(json(snapshot), json(item), utf8.encode(ics))),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),

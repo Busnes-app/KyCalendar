@@ -140,6 +140,8 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
 export type ItemKind = 'VEVENT' | 'VTODO';
 export type PersonalCalendar = {
   id: string; name: string; components: ItemKind[]; readOnly: boolean;
+  // An outside calendar: the server refreshes it from a link and seals each version (EE15).
+  subscribed?: true;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
   unreadable?: true;
   // Members of an unreadable collection whose key changed and isn't confirmed yet.
@@ -222,7 +224,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       };
       const name = await calendarCrypto.personalMetadata(snapshot);
       result.push({ id, name, snapshot, readOnly: calendar.rotate_required === true || calendar.subscribed === true,
-        components });
+        components, ...(calendar.subscribed === true ? { subscribed: true as const } : {}) });
     } catch (error) {
       // One collection this browser can't open (a rotation in progress, a damaged record)
       // must not hide the others.

@@ -1,0 +1,251 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/csvimport"
+	"github.com/emersion/go-ical"
+)
+
+// A hosted import reads the file in the browser and writes each item through the sealed create
+// path, so nothing in the file reaches the server unsealed. A CSV follows the self-hosted
+// import's rules (csvimport, the same UIDs and skip reasons); an .ics is split by UID with the
+// CalDAV write checks. Both stop at csvimport.MaxRows items, as the server's import and feeds do.
+
+var (
+	errNotCalendar = errors.New("not_calendar")
+	errTooMany     = errors.New("too_many_rows")
+)
+
+type importSkip struct {
+	Row    int    `json:"row"`
+	Reason string `json:"reason"`
+}
+
+// importRow is one item to create: a CSV row's event fields, or an .ics object's bytes.
+type importRow struct {
+	Row       int                   `json:"row"`
+	UID       string                `json:"uid"`
+	Name      string                `json:"name"`
+	Component string                `json:"component"`
+	Fields    *calendar.EventFields `json:"fields,omitempty"`
+	ICS       string                `json:"ics,omitempty"`
+}
+
+// parseImport reads in[0], a CSV or an .ics file, in zone in[1]; in[2] is "dmy" or "mdy" (CSV
+// only). It returns JSON {rows, skipped}, or {refused: not_calendar or too_many_rows}.
+func parseImport(in [][]byte) (any, error) {
+	data := in[0]
+	zone, err := time.LoadLocation(string(in[1]))
+	if err != nil || string(in[1]) == "" || string(in[1]) == "Local" {
+		return nil, errInput
+	}
+	var rows []importRow
+	var skips []importSkip
+	if looksLikeICS(data) {
+		rows, skips, err = parseICS(data)
+	} else {
+		rows, skips, err = parseCSV(data, zone, string(in[2]) == "dmy")
+	}
+	var out any
+	switch {
+	case errors.Is(err, errNotCalendar) || errors.Is(err, errTooMany):
+		out = map[string]string{"refused": err.Error()}
+	case err != nil:
+		return nil, err
+	default:
+		out = map[string]any{"rows": append([]importRow{}, rows...), "skipped": append([]importSkip{}, skips...)}
+	}
+	b, err := json.Marshal(out)
+	return string(b), err
+}
+
+func looksLikeICS(data []byte) bool {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	return bytes.HasPrefix(bytes.ToUpper(bytes.TrimLeft(data, " \t\r\n")), []byte("BEGIN:VCALENDAR"))
+}
+
+// parseCSV is the self-hosted import's reading of a CSV (internal/api handleImportCSV).
+func parseCSV(data []byte, zone *time.Location, dayFirst bool) ([]importRow, []importSkip, error) {
+	parsed, skipped, err := csvimport.Parse(data, zone, dayFirst)
+	switch {
+	case errors.Is(err, csvimport.ErrTooManyRows):
+		return nil, nil, errTooMany
+	case err != nil:
+		return nil, nil, errNotCalendar
+	}
+	var skips []importSkip
+	for _, s := range skipped {
+		skips = append(skips, importSkip{Row: s.Line, Reason: s.Reason})
+	}
+	var rows []importRow
+	for _, r := range parsed {
+		if calendar.CheckText(r.Title, r.Location, r.Description) != nil {
+			skips = append(skips, importSkip{Row: r.Line, Reason: "its text is too long or has control characters"})
+			continue
+		}
+		if !calendar.YearsInRange(r.Start, r.End) {
+			skips = append(skips, importSkip{Row: r.Line, Reason: "years must be 1900 to 9000"})
+			continue
+		}
+		f := calendar.EventFields{Title: r.Title, Location: r.Location, Description: r.Description, AllDay: r.AllDay}
+		if r.AllDay {
+			f.Start, f.End = r.Start.Format(time.DateOnly), r.End.Format(time.DateOnly)
+		} else {
+			f.Start, f.End, f.Zone = r.Start.In(zone).Format(time.RFC3339), r.End.In(zone).Format(time.RFC3339), zone.String()
+		}
+		uid := r.UID()
+		rows = append(rows, importRow{Row: r.Line, UID: uid, Name: uid + ".ics", Component: ical.CompEvent, Fields: &f})
+	}
+	return rows, skips, nil
+}
+
+// parseICS splits an .ics file into one object per UID (master and overrides together) with the
+// time zones they name. Attendees and the organizer are dropped: an imported meeting becomes the
+// holder's own copy, which hosted calendars keep without scheduling. An object that fails the
+// CalDAV write checks is skipped; rows count the file's events and tasks in order.
+func parseICS(data []byte) (rows []importRow, skips []importSkip, err error) {
+	defer func() {
+		if recover() != nil { // go-ical panics on some malformed parameters
+			rows, skips, err = nil, nil, errNotCalendar
+		}
+	}()
+	if calendar.LongParams(data) {
+		return nil, nil, errNotCalendar
+	}
+	src, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
+	if err != nil || src.Name != ical.CompCalendar {
+		return nil, nil, errNotCalendar
+	}
+	zones := map[string]*ical.Component{}
+	byUID := map[string][]*ical.Component{}
+	first := map[string]int{}
+	var order []string
+	n := 0
+	for _, comp := range src.Children {
+		switch comp.Name {
+		case ical.CompTimezone:
+			if id, _ := comp.Props.Text(ical.PropTimezoneID); id != "" {
+				zones[id] = comp
+			}
+		case ical.CompEvent, ical.CompToDo:
+			n++
+			uid, _ := comp.Props.Text(ical.PropUID)
+			if uid == "" || len(uid) > 255 || strings.ContainsAny(uid, "\r\n") {
+				skips = append(skips, importSkip{Row: n, Reason: "it has no usable UID"})
+				continue
+			}
+			if _, ok := byUID[uid]; !ok {
+				order = append(order, uid)
+				first[uid] = n
+			}
+			byUID[uid] = append(byUID[uid], comp)
+		}
+	}
+	if len(order) > csvimport.MaxRows {
+		return nil, nil, errTooMany
+	}
+	if len(order) == 0 && len(skips) == 0 {
+		return nil, nil, errNotCalendar
+	}
+	for _, uid := range order {
+		raw, component, reason := icsObject(uid, byUID[uid], zones)
+		if reason != "" {
+			skips = append(skips, importSkip{Row: first[uid], Reason: reason})
+			continue
+		}
+		sum := sha256.Sum256([]byte(uid))
+		rows = append(rows, importRow{Row: first[uid], UID: uid, Name: hex.EncodeToString(sum[:16]) + ".ics", Component: component, ICS: raw})
+	}
+	slices.SortStableFunc(skips, func(a, b importSkip) int { return a.Row - b.Row })
+	return rows, skips, nil
+}
+
+func icsObject(uid string, comps []*ical.Component, zones map[string]*ical.Component) (raw, component, reason string) {
+	cal := ical.NewCalendar()
+	cal.Props.SetText(ical.PropVersion, "2.0")
+	cal.Props.SetText(ical.PropProductID, "-//KyCalendar//Import//EN")
+	named := map[string]bool{}
+	for _, c := range comps {
+		for _, props := range c.Props {
+			for _, p := range props {
+				if id := p.Params.Get(ical.ParamTimezoneID); id != "" {
+					named[id] = true
+				}
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(named)) {
+		if z, ok := zones[id]; ok {
+			cal.Children = append(cal.Children, z)
+		}
+	}
+	for _, c := range comps {
+		props := maps.Clone(c.Props)
+		delete(props, ical.PropOrganizer)
+		delete(props, ical.PropAttendee)
+		cal.Children = append(cal.Children, &ical.Component{Name: c.Name, Props: props, Children: c.Children})
+	}
+	component, _, err := calendar.ValidateObject(cal)
+	if err != nil {
+		return "", "", "it is not a valid calendar item"
+	}
+	if _, err := calendar.Inspect(cal); err != nil {
+		return "", "", "it is not a valid calendar item"
+	}
+	var buf bytes.Buffer
+	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
+		return "", "", "it is not a valid calendar item"
+	}
+	if buf.Len() > calendar.MaxObjectSize {
+		return "", "", "it is too large"
+	}
+	return buf.String(), component, ""
+}
+
+// sealImportedObject seals in[2], an object parseImport returned, as a new holder object: the
+// bytes are checked again here, so only a single-UID event or task under item's UID and kind,
+// within the object size, is sealed.
+func sealImportedObject(in [][]byte) (any, error) {
+	key, item, err := personalInputs(in)
+	if err != nil || len(item.Sealed) != 0 || item.Skeleton != "" || len(in[2]) > calendar.MaxObjectSize || calendar.LongParams(in[2]) {
+		return nil, errInput
+	}
+	cal, err := decodeImported(in[2])
+	if err != nil {
+		return nil, errInput
+	}
+	component, uid, err := calendar.ValidateObject(cal)
+	if err != nil || component != item.Component || uid != item.UID || cal.Props.Get(ical.PropMethod) != nil {
+		return nil, errInput
+	}
+	if _, err := calendar.Inspect(cal); err != nil {
+		return nil, errInput
+	}
+	for _, c := range cal.Children {
+		if c.Props.Get(ical.PropOrganizer) != nil || c.Props.Get(ical.PropAttendee) != nil {
+			return nil, errInput
+		}
+	}
+	return sealEvent(key, item.UID, 1, in[2], nil)
+}
+
+func decodeImported(raw []byte) (cal *ical.Calendar, err error) {
+	defer func() {
+		if recover() != nil {
+			cal, err = nil, errInput
+		}
+	}()
+	return ical.NewDecoder(bytes.NewReader(raw)).Decode()
+}

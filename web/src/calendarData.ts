@@ -25,6 +25,13 @@ export interface CalendarData {
   updateSubscriptionLink?: typeof api.updateSubscriptionLink;
   refreshSubscription?: typeof api.refreshSubscription;
   importCSV?: typeof api.importCSV;
+  /** Reads an import file before a new calendar is made for it (a source that cannot delete a
+   * calendar again checks first). */
+  checkImport?: (file: Blob, zone: string, order: api.DateOrder) => Promise<void>;
+  /** What the subscribe form says about who can read an outside calendar. */
+  subscriptionHint?: string;
+  /** Imports .ics files as well as CSV. */
+  importsICS?: boolean;
   createEvent?: typeof api.createEvent;
   updateEvent?: typeof api.updateEvent;
   deleteEvent?: typeof api.deleteEvent;

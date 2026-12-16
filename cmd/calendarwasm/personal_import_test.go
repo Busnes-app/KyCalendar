@@ -1,0 +1,227 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"syscall/js"
+	"testing"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/emersion/go-ical"
+)
+
+func importRows(t *testing.T, file, zone, order string) (rows []importRow, skips []importSkip, refused string) {
+	t.Helper()
+	out, err := parseImport([][]byte{[]byte(file), []byte(zone), []byte(order)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := []byte(out.(string))
+	var v struct {
+		Rows    []importRow  `json:"rows"`
+		Skipped []importSkip `json:"skipped"`
+		Refused string       `json:"refused"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v.Rows, v.Skipped, v.Refused
+}
+
+// A CSV reads as the self-hosted import reads it (the same UIDs and skip reasons); each row
+// seals as a new event under its UID, with nothing of it in the skeleton.
+func TestImportCSV(t *testing.T) {
+	collection := itemSetup(t)
+	csv := "Subject,Start Date,Start Time,End Date,End Time,All day event,Location,Description\r\n" +
+		"MARKER review,12/14/2026,9:00 AM,12/14/2026,10:00 AM,False,MARKER room,MARKER notes\r\n" +
+		"Holiday,12/24/2026,,12/24/2026,,True,,\r\n" +
+		"Old,12/14/1800,9:00 AM,12/14/1800,10:00 AM,False,,\r\n" +
+		"Bad\x01,12/14/2026,9:00 AM,12/14/2026,10:00 AM,False,,\r\n"
+	rows, skips, refused := importRows(t, csv, "Europe/London", "mdy")
+	if refused != "" || len(rows) != 2 || len(skips) != 2 {
+		t.Fatalf("rows %+v skips %+v refused %q", rows, skips, refused)
+	}
+	if skips[0].Row != 4 || skips[0].Reason != "years must be 1900 to 9000" || skips[1].Row != 5 || skips[1].Reason != "its text is too long or has control characters" {
+		t.Fatalf("skips: %+v", skips)
+	}
+	r := rows[0]
+	if r.Row != 2 || !strings.HasPrefix(r.UID, "csv-") || r.Name != r.UID+".ics" || r.Fields == nil ||
+		r.Fields.Start != "2026-12-14T09:00:00Z" || r.Fields.Zone != "Europe/London" || r.Fields.Title != "MARKER review" {
+		t.Fatalf("row: %+v %+v", r, r.Fields)
+	}
+	if again, _, _ := importRows(t, csv, "Europe/London", "mdy"); again[0].UID != r.UID {
+		t.Fatal("the same row has another UID the second time")
+	}
+	if !rows[1].Fields.AllDay || rows[1].Fields.Start != "2026-12-24" || rows[1].Fields.End != "2026-12-25" {
+		t.Fatalf("all-day: %+v", rows[1].Fields)
+	}
+	fields, _ := json.Marshal(r.Fields)
+	item, _, err := eventWrite(t, newPersonalEvent, collection, personalItem{UID: r.UID, Component: ical.CompEvent}, string(fields))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(item.Skeleton, "MARKER") || !strings.Contains(item.Skeleton, "UID:"+r.UID) {
+		t.Fatalf("skeleton: %s", item.Skeleton)
+	}
+	if v, err := readItem(t, collection, item); err != nil || v["title"] != "MARKER review" || v["location"] != "MARKER room" {
+		t.Fatalf("read back: %v %v", v, err)
+	}
+	if _, _, refused := importRows(t, "just,some\r\ntext,here\r\n", "UTC", "mdy"); refused != "not_calendar" {
+		t.Fatalf("not a calendar: %q", refused)
+	}
+	big := "Subject,Start Date\r\n" + strings.Repeat("x,12/14/2026\r\n", 5001)
+	if _, _, refused := importRows(t, big, "UTC", "mdy"); refused != "too_many_rows" {
+		t.Fatalf("too many rows: %q", refused)
+	}
+	if _, err := parseImport([][]byte{[]byte(csv), []byte("Local"), []byte("mdy")}); err == nil {
+		t.Fatal("Local accepted as a zone")
+	}
+}
+
+// An .ics splits by UID with its overrides and the zones it names; attendees and the organizer
+// are dropped; an object that fails the CalDAV checks is skipped. sealImportedObject seals only
+// a checked object under its own UID and kind.
+func TestImportICS(t *testing.T) {
+	collection := itemSetup(t)
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nMETHOD:PUBLISH\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Test/Zone\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Unused/Zone\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:weekly@x\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Test/Zone:20261214T090000\r\nDTEND;TZID=Test/Zone:20261214T100000\r\n" +
+		"RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:MARKER weekly\r\nORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@example.com\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:broken\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\nEND:VEVENT\r\n" +
+		"BEGIN:VTODO\r\nUID:broken\r\nDTSTAMP:20261201T000000Z\r\nEND:VTODO\r\n" +
+		"BEGIN:VEVENT\r\nUID:weekly@x\r\nRECURRENCE-ID;TZID=Test/Zone:20261221T090000\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Test/Zone:20261221T110000\r\nDTEND;TZID=Test/Zone:20261221T120000\r\nSUMMARY:MARKER moved\r\nEND:VEVENT\r\n" +
+		"BEGIN:VTODO\r\nUID:todo-1\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:MARKER task\r\nEND:VTODO\r\n" +
+		"END:VCALENDAR\r\n"
+	rows, skips, refused := importRows(t, ics, "UTC", "")
+	if refused != "" || len(rows) != 2 || len(skips) != 1 || skips[0].Row != 2 {
+		t.Fatalf("rows %d skips %+v refused %q", len(rows), skips, refused)
+	}
+	ev := rows[0]
+	if ev.UID != "weekly@x" || ev.Component != ical.CompEvent || ev.Row != 1 || !strings.HasSuffix(ev.Name, ".ics") || strings.Contains(ev.Name, "@") ||
+		strings.Count(ev.ICS, "BEGIN:VEVENT") != 2 || !strings.Contains(ev.ICS, "TZID:Test/Zone") || strings.Contains(ev.ICS, "Unused/Zone") ||
+		strings.Contains(ev.ICS, "ATTENDEE") || strings.Contains(ev.ICS, "ORGANIZER") || strings.Contains(ev.ICS, "METHOD") {
+		t.Fatalf("event: %+v", ev)
+	}
+	if rows[1].Component != ical.CompToDo || rows[1].Row != 5 {
+		t.Fatalf("task: %+v", rows[1])
+	}
+	i, _ := json.Marshal(personalItem{UID: ev.UID, Component: ical.CompEvent})
+	out, err := sealImportedObject([][]byte{collection, i, []byte(ev.ICS)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := personalItem{UID: ev.UID, Component: ical.CompEvent}
+	item.Skeleton = out.(map[string]any)["skeleton"].(string)
+	item.Sealed = wasmBytes(t, out.(map[string]any)["sealed"].(js.Value))
+	if strings.Contains(item.Skeleton, "MARKER") {
+		t.Fatalf("skeleton: %s", item.Skeleton)
+	}
+	if v, err := readItem(t, collection, item); err != nil || v["title"] != "MARKER weekly" || v["editable"] != true {
+		t.Fatalf("read back: %v %v", v, err)
+	}
+	refuse := map[string]struct {
+		item personalItem
+		raw  string
+	}{
+		"another UID":   {personalItem{UID: "other", Component: ical.CompEvent}, ev.ICS},
+		"another kind":  {personalItem{UID: ev.UID, Component: ical.CompToDo}, ev.ICS},
+		"attendees":     {personalItem{UID: "m", Component: ical.CompEvent}, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:m\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\nATTENDEE:mailto:a@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
+		"METHOD":        {personalItem{UID: "m", Component: ical.CompEvent}, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:m\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
+		"not iCalendar": {personalItem{UID: "m", Component: ical.CompEvent}, "hello"},
+	}
+	for name, c := range refuse {
+		i, _ := json.Marshal(c.item)
+		if _, err := sealImportedObject([][]byte{collection, i, []byte(c.raw)}); err == nil {
+			t.Errorf("%s: sealed", name)
+		}
+	}
+	var many strings.Builder
+	many.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n")
+	for i := range 5001 {
+		fmt.Fprintf(&many, "BEGIN:VEVENT\r\nUID:%d\r\nDTSTART:20261214T090000Z\r\nEND:VEVENT\r\n", i)
+	}
+	many.WriteString("END:VCALENDAR\r\n")
+	if _, _, refused := importRows(t, many.String(), "UTC", ""); refused != "too_many_rows" {
+		t.Fatalf("too many items: %q", refused)
+	}
+	if _, _, refused := importRows(t, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n", "UTC", ""); refused != "not_calendar" {
+		t.Fatalf("empty calendar: %q", refused)
+	}
+}
+
+// A subscribed collection's objects are one base the server's refresh sealed under a worker key
+// wrapped to the collection (EE15). They open only when the browser marks the item as a feed's,
+// read as the feed's (never editable), and a worker part anywhere else is refused.
+func TestFeedItemsOpenOnlyInSubscribedCollections(t *testing.T) {
+	collection := itemSetup(t)
+	var row personalSnapshot
+	json.Unmarshal(collection, &row)
+	key, err := row.key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:feed-1\r\nDTSTAMP:19700101T000000Z\r\n" +
+		"DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:From the feed\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	// Split claiming the holder's trust, as a hostile server could: the browser's own label decides.
+	sk, b, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := skeleton.EncodeBase(b, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wk, err := contentkey.NewWorkerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := wk.WrapForV2("org-a", row.ID, key.Version(), key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := wk.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "feed"}, row.ID, key.Version(), "feed-1", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _ := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	keys := []workerKeyWire{{ID: wk.ID, KeyVersion: uint64(key.Version()), Wrapped: wrapped}}
+	item := personalItem{UID: "feed-1", Component: ical.CompEvent, Skeleton: string(sk), Sealed: wire, Feed: true, WorkerKeys: keys}
+	v, err := readItem(t, collection, item)
+	if err != nil || v["title"] != "From the feed" || v["editable"] != false {
+		t.Fatalf("feed read: %v %v", v, err)
+	}
+	edit := `{"fields":{"title":"x","location":"","description":"","start":"2026-12-14T09:00:00Z","end":"2026-12-14T10:00:00Z","all_day":false,"zone":"UTC","repeat":{"freq":""}},"scope":"all"}`
+	if _, _, err := eventWrite(t, editPersonalEvent, collection, item, edit); err == nil {
+		t.Fatal("rewrote a feed's event as the holder's")
+	}
+	notFeed := item
+	notFeed.Feed = false
+	if _, err := readItem(t, collection, notFeed); err == nil {
+		t.Fatal("opened a worker part in a collection not marked subscribed")
+	}
+	noKey := item
+	noKey.WorkerKeys = nil
+	if _, err := readItem(t, collection, noKey); err == nil {
+		t.Fatal("opened a worker part without its wrap")
+	}
+	otherVersion := item
+	otherVersion.WorkerKeys = []workerKeyWire{{ID: wk.ID, KeyVersion: uint64(key.Version()) + 1, Wrapped: wrapped}}
+	if _, err := readItem(t, collection, otherVersion); err == nil {
+		t.Fatal("opened a worker part through a wrap for another key version")
+	}
+	mail, err := wk.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "mail"}, row.ID, key.Version(), "feed-1", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailWire, _ := contentkey.EncodePartsV2([]contentkey.PartV2{mail})
+	labelled := item
+	labelled.Sealed = mailWire
+	if _, err := readItem(t, collection, labelled); err == nil {
+		t.Fatal("opened a worker part labelled other than feed")
+	}
+}
