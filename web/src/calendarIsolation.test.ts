@@ -5,7 +5,7 @@ import type { CalendarSession } from './calendarSession';
 import { calendarCrypto } from './calendarWasm';
 
 vi.mock('./calendarWasm', () => ({
-  calendarCrypto: { readPersonalItem: vi.fn(), personalMetadata: vi.fn(), writePersonalItem: vi.fn(), grantTargets: vi.fn(async () => []) },
+  calendarCrypto: { readPersonalItem: vi.fn(), personalMetadata: vi.fn(), writePersonalItem: vi.fn(), grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true) },
   wipeCalendarAccount: vi.fn(),
 }));
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
@@ -64,11 +64,14 @@ it('fetches a member shared on several calendars once per load', async () => {
       ({ id, role: 'owner', kind: 'personal', components: ['VEVENT'], sealed_metadata: 'AQ==' })) });
     if (path.endsWith('/wraps')) return Response.json({ calendar_wraps: ['a', 'b', 'c'].map(id =>
       ({ calendar_id: id, version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' })) });
+    if (path.includes('/accounts/me/chains/pins')) return Response.json({ records: [{ seq: 1, record: 'AQ==', sealed: 'AQ==', account_key_version: 1 }] });
     return Response.json({ records: [{ seq: 1, record: 'AQ==' }] });
   });
   vi.stubGlobal('fetch', fetches);
   const rows = await personalCalendars(new AbortController().signal, async () => {});
   expect(rows.every(r => !r.unreadable && Object.keys(r.snapshot.Contacts).sort().join() === 'usr_bob,usr_carol')).toBe(true);
+  // Pins load once for the whole list, before any shared collection opens.
+  expect(calendarCrypto.loadPins).toHaveBeenCalledOnce();
   const member = fetches.mock.calls.map(([p]) => String(p)).filter(p => p.startsWith('/api/e2ee/v1/accounts/usr_'));
   expect(member.sort()).toEqual([
     '/api/e2ee/v1/accounts/usr_bob/chains/bundle?limit=64&after=0', '/api/e2ee/v1/accounts/usr_bob/chains/device?limit=64&after=0',

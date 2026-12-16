@@ -25,6 +25,7 @@ interface Exports {
   personalMetadata(snapshot: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
   grantTargets(grants: Uint8Array): Result<string>;
+  loadPins(pins: Uint8Array): Result<boolean>;
   unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
   wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
@@ -112,6 +113,7 @@ export const calendarCrypto = {
     invoke(wasm => wasm.writePersonalItem(json(snapshot), json(item), json(draft))),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
+  loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))
     .then(ids => ids ? ids.split('\n') : []),
   enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),

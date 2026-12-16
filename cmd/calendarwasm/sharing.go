@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -226,6 +227,18 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every other served member must be the identity this account confirmed for it, and the
+	// typed address must not already belong to another pinned member.
+	if err := confirmContacts(dir, state, a.account, req.Target); err != nil {
+		return nil, err
+	}
+	for id, bundles := range state.ContactBundles() {
+		if id != req.Target && slices.ContainsFunc(bundles, func(b contentkey.Record) bool {
+			return strings.EqualFold(string(b.Field("email")), strings.TrimSpace(req.Email))
+		}) {
+			return map[string]any{"mismatch": true}, nil
+		}
+	}
 	steps := []any{}
 	pinned, err := contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: dev, State: state, Parents: parents, Seq: seq, Bundles: []contentkey.Record{head}})
 	if err != nil {
@@ -351,6 +364,48 @@ func decodeOptional(rows [][]byte, kind string) ([]contentkey.Record, error) {
 		return nil, nil
 	}
 	return decodeChain(rows, kind)
+}
+
+// confirmContacts refuses a served contact whose verified bundle head isn't the identity the
+// account pinned for it: the server can't swap a member's identity under a collection.
+func confirmContacts(dir contentkey.Directory, pins *contentkey.PinState, account, except string) error {
+	for id, ac := range dir {
+		if id == account || id == except {
+			continue
+		}
+		head, ok := ac.Bundles.Head()
+		if !ok || pins == nil {
+			return errInput
+		}
+		c, ok := pins.Contact(id).SealTo()
+		if !ok || c.Version != head.FieldInt("identity key version") || !bytes.Equal(c.Key, head.Field("identity public key")) {
+			return errInput
+		}
+	}
+	return nil
+}
+
+// loadPins folds the account's pin chain and keeps it for collection loads. Cached keys were
+// checked against the previous pins, so they go.
+func (a *unlockedAccount) loadPins(rows []pinSnapshot) error {
+	store, err := newPinStore(a, rows)
+	if err != nil {
+		return err
+	}
+	state, _, _, err := store.fold(a, bundleChains{})
+	if err != nil {
+		return err
+	}
+	a.pins, a.collectionKeys = state, nil
+	return nil
+}
+
+func loadPins(in [][]byte) (any, error) {
+	var rows []pinSnapshot
+	if activeAccount.account == "" || json.Unmarshal(in[0], &rows) != nil {
+		return nil, errInput
+	}
+	return true, activeAccount.loadPins(rows)
 }
 
 // grantTargets lists the accounts a calendar's grant records name. The IDs are unverified:

@@ -32,7 +32,12 @@ func (m *member) chains() contactChains {
 // the way a reload would.
 func enrollMember(t *testing.T, id string) *member {
 	t.Helper()
-	scope, _ := json.Marshal(map[string]string{"org": "org-a", "account": id, "email": id + "@example.test", "subject": id,
+	return enrollMemberAs(t, id, id+"@example.test")
+}
+
+func enrollMemberAs(t *testing.T, id, email string) *member {
+	t.Helper()
+	scope, _ := json.Marshal(map[string]string{"org": "org-a", "account": id, "email": email, "subject": id,
 		"code": "spent", "pk": "recipient", "calendarID": "personal-" + id, "taskListID": "tasks-" + id})
 	identity, capability := make([]byte, 64), make([]byte, 32)
 	rand.Read(identity)
@@ -222,6 +227,9 @@ func TestShareCalendarWithMember(t *testing.T) {
 	committed.Calendar.Contacts = req.Contacts
 	committed.Grants = [][]byte{grantRec}
 	committed.Pins = append(pins, pinSnapshot{Record: pinRec, Sealed: field(0, "sealed"), AccountKeyVersion: 1})
+	if err := activeAccount.loadPins(committed.Pins); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := committed.Calendar.key(); err != nil {
 		t.Fatalf("owner cannot open the shared calendar: %v", err)
 	}
@@ -288,8 +296,9 @@ type owner struct {
 }
 
 type sharedCal struct {
-	snap   personalSnapshot
-	grants [][]byte
+	snap    personalSnapshot
+	grants  [][]byte
+	members []string // whom the committed grants name
 }
 
 func newOwner(t *testing.T) *owner {
@@ -327,6 +336,9 @@ func (o *owner) share(cal, id, role string, commit int) (map[string]any, []wireS
 			o.pins = append(o.pins, pinSnapshot{Record: body.Record, Sealed: body.Sealed, AccountKeyVersion: 1})
 		case strings.HasSuffix(st.Path, "/grant"):
 			c.grants = append(c.grants, body.Record)
+			if !slices.Contains(c.members, id) {
+				c.members = append(c.members, id)
+			}
 		default:
 			c.snap.Chain = append(c.snap.Chain, body.Record)
 		}
@@ -334,9 +346,15 @@ func (o *owner) share(cal, id, role string, commit int) (map[string]any, []wireS
 	return out, all
 }
 
+// request carries what the page sends: the calendar's grantees and the target, not every member
+// the account knows.
 func (o *owner) request(cal, id, role string) []byte {
 	c := o.cals[cal]
-	return mustJSON(o.t, shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: o.pins, Contacts: o.contacts, Target: id, Role: role, Email: id + "@example.test"})
+	contacts := map[string]contactChains{id: o.contacts[id]}
+	for _, m := range c.members {
+		contacts[m] = o.contacts[m]
+	}
+	return mustJSON(o.t, shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: o.pins, Contacts: contacts, Target: id, Role: role, Email: id + "@example.test"})
 }
 
 func (o *owner) unlocks() bool {
@@ -405,5 +423,58 @@ func TestSharingCapacity(t *testing.T) {
 	}
 	if !o.unlocks() {
 		t.Fatal("the account no longer unlocks at the contact cap")
+	}
+}
+
+// An address this account already pinned to one member can't be moved to another account: the
+// server's lookup naming someone else is refused with no writes, even when the other account's
+// own bundle claims that address.
+func TestShareRefusesAnAddressPinnedToAnotherMember(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	if _, s := o.share("personal-alice", "bob", "reader", -1); len(s) != 3 {
+		t.Fatalf("first share: %d steps", len(s))
+	}
+	o.contacts["mallory"] = enrollMemberAs(t, "mallory", "bob@example.test").chains()
+	c := o.cals["personal-alice"]
+	req := shareRequest{Binding: strings.Repeat("d", 64), Calendar: c.snap, Grants: c.grants, Pins: o.pins, Contacts: o.contacts,
+		Target: "mallory", Role: "reader", Email: "bob@example.test"}
+	out := invokeAccount(t, shareCalendar, mustJSON(t, req))
+	if out["mismatch"] != true || out["steps"] != nil {
+		t.Fatalf("moved a pinned address to another account: %v", out)
+	}
+}
+
+// Opening a shared collection uses only members whose served identity is the one this account
+// pinned: an unpinned extra member, or a member swapped for a new identity, is refused before any
+// key opens or any item is written.
+func TestCollectionRefusesUnconfirmedMembers(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	o.share("personal-alice", "bob", "editor", -1)
+	if !o.unlocks() {
+		t.Fatal("unlock")
+	}
+	c := o.cals["personal-alice"]
+	snap := c.snap
+	snap.Grants, snap.Contacts = c.grants, map[string]contactChains{"bob": o.contacts["bob"]}
+	draft, _ := json.Marshal(itemDraft{Title: "t", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	item, _ := json.Marshal(personalItem{UID: "u1", Component: "VEVENT"})
+	write := func(s personalSnapshot) error {
+		_, err := writePersonalItem([][]byte{mustJSON(t, s), item, draft})
+		return err
+	}
+	if err := write(snap); err != nil {
+		t.Fatalf("the confirmed member: %v", err)
+	}
+	extra := snap
+	extra.Contacts = map[string]contactChains{"bob": o.contacts["bob"], "carol": enrollMember(t, "carol").chains()}
+	if write(extra) == nil {
+		t.Fatal("an unpinned member's chains were accepted")
+	}
+	swapped := snap
+	swapped.Contacts = map[string]contactChains{"bob": enrollMember(t, "bob").chains()}
+	if write(swapped) == nil {
+		t.Fatal("a member swapped for a new identity was accepted")
 	}
 }

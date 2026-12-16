@@ -192,6 +192,9 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   }
   const result: PersonalCalendar[] = [];
   const contacts: ContactCache = new Map();
+  // Shared collections are opened only with members matching the account's pins, so load the
+  // current pins once, the first time a collection has members.
+  let pinsLoaded: Promise<unknown> | undefined;
   for (const calendar of calendars.calendars) {
     if (!row(calendar) || calendar.role !== 'owner' || calendar.kind !== 'personal' || calendar.archived) continue;
     const id = calendar.id;
@@ -204,6 +207,10 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const [chain, sharing] = await Promise.all([
         readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal), readSharing(id, signal, [], contacts),
       ]);
+      if (Object.keys(sharing.contacts).length > 0) {
+        pinsLoaded ??= readPins(signal).then(pins => calendarCrypto.loadPins(pins));
+        await pinsLoaded;
+      }
       await guard();
       const snapshot = {
         ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,

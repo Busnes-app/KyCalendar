@@ -165,6 +165,9 @@ type unlockedAccount struct {
 	// collectionKeys caches a verified collection key by the hash of the exact snapshot it was
 	// verified from, so a page of items checks the sharing chains once. Unlock and wipe reset it.
 	collectionKeys map[[32]byte]*contentkey.CalendarKey
+	// pins is the account's folded pin store: the identities it confirmed for its contacts.
+	// A served contact chain counts only if it matches (confirmContacts).
+	pins *contentkey.PinState
 }
 
 var activeAccount unlockedAccount
@@ -255,6 +258,10 @@ func unlockAccount(in [][]byte) (any, error) {
 	groups := number.Groups()
 	activeAccount = unlockedAccount{org: org, account: account, accountSeed: opened.Seed(), inboxSeed: inbox.Seed(),
 		signerSeeds: bytes.Clone(in[1][65:129]), directory: contentkey.Directory{account: ac}, accountVersion: bundle.FieldInt("account key version")}
+	if err := activeAccount.loadPins(snapshot.Pins); err != nil {
+		wipeAccount()
+		return nil, err
+	}
 	return map[string]any{"safetyNumber": strings.Join(groups[:], " "), "defaultCalendarID": defaultID}, nil
 }
 
@@ -274,6 +281,9 @@ func (row personalSnapshot) key() (*contentkey.CalendarKey, error) {
 		return nil, errInput
 	}
 	dir, _ := a.contacts(row.Contacts)
+	if err := confirmContacts(dir, a.pins, a.account, ""); err != nil {
+		return nil, err
+	}
 	recs, err := decodeOptional(row.Grants, contentkey.TypeGrant)
 	if err != nil {
 		return nil, err
