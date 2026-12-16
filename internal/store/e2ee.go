@@ -195,6 +195,10 @@ type AppendChainRequest struct {
 	// Narrowed is true when a grant or roster record was verified as narrowed (EE6/EE17):
 	// the record is appended for audit/history, but its addition side effects are not applied.
 	Narrowed bool
+	// RevokedDevices (device chain only) are devices this append leaves inactive without naming
+	// them in a revoke, such as ones a re-anchor drops. They are recorded in revoked_devices in
+	// the append's own transaction, so a refused append marks nothing.
+	RevokedDevices []string
 }
 
 // IdentityResetRequest commits an identity-changing bundle with its device and slot records as
@@ -1415,6 +1419,17 @@ ON CONFLICT (group_id, version) DO NOTHING`), req.ScopeID, req.GroupKey.Version,
 			return err
 		}
 	}
+	if req.ChainKind == "device" {
+		for _, devID := range req.RevokedDevices {
+			if devID == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES (?, ?, ?) ON CONFLICT (user_id, device_id) DO NOTHING`),
+				req.ScopeID, devID, now); err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1538,15 +1553,27 @@ func (e *e2eeStore) MarkDeviceRevoked(ctx context.Context, org OrgID, userID, de
 	return err
 }
 
+// IsDeviceRevoked runs on every bound native request, so the org gate, the membership check
+// and the revocation lookup share one round trip with checkUserOrg's semantics.
 func (e *e2eeStore) IsDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) (bool, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	if org == "" {
+		return false, ErrNotFound
+	}
+	gate := e.store.orgServes("?")
+	if e.export {
+		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
+	}
+	var active, member, revoked bool
+	if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT `+gate+`,
+EXISTS (SELECT 1 FROM users WHERE id = ? AND org_id = ?),
+EXISTS (SELECT 1 FROM revoked_devices WHERE user_id = ? AND device_id = ?)`),
+		org, userID, org, userID, deviceID).Scan(&active, &member, &revoked); err != nil {
 		return false, err
 	}
-	var n int
-	if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM revoked_devices WHERE user_id = ? AND device_id = ?`), userID, deviceID).Scan(&n); err != nil {
-		return false, err
+	if !active || !member {
+		return false, ErrNotFound
 	}
-	return n > 0, nil
+	return revoked, nil
 }
 
 // HasKeyringEnrollment checks the two durable markers of a committed hosted bootstrap

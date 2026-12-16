@@ -1519,14 +1519,14 @@ func (u *userStore) changeAccess(ctx context.Context, actor Actor, userID string
 
 func (s *sessionStore) readSession(ctx context.Context, tokenHash string) (*Session, error) {
 	q := s.store.rebind(`
-SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, unproven, export_only, native, mfa_at
+SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, unproven, export_only, native, mfa_at, device_id
 FROM sessions WHERE token_hash = ?
 `)
 	var sess Session
 	var hardExpires, mfaAt sql.NullTime
 	err := s.store.db.QueryRowContext(ctx, q, tokenHash).Scan(
 		&sess.TokenHash, &sess.UserID, &sess.UserAgent, &sess.IPAddress,
-		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly, &sess.Native, &mfaAt,
+		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly, &sess.Native, &mfaAt, &sess.DeviceID,
 	)
 	if err != nil {
 		if errorsIs(err, sql.ErrNoRows) {

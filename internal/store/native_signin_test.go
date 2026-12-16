@@ -223,3 +223,36 @@ func TestNativeFlowAsksForVictimsOnlyAtTheCap(t *testing.T) {
 		t.Fatalf("at the cap: asked %d, %v", asked, err)
 	}
 }
+
+// Only a native session binds to a device, and only once.
+func TestBindNativeSessionDevice(t *testing.T) {
+	ctx := context.Background()
+	full := newTestStore(t)
+	st := full.Sessions()
+	u := &store.User{ID: "usr_b", Username: "b", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "b", SSOIssuer: "idp"}
+	seedUsers(t, full, u)
+	now := time.Now().UTC()
+	for _, s := range []*store.Session{
+		{TokenHash: "native", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Native: true},
+		{TokenHash: "browser", UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+	} {
+		if err := st.CreateSession(ctx, s, u.Credentials()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.BindNativeSessionDevice(ctx, "browser", "d1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a browser session was bound: %v", err)
+	}
+	if err := st.BindNativeSessionDevice(ctx, "native", ""); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("bound to no device: %v", err)
+	}
+	if err := st.BindNativeSessionDevice(ctx, "native", "d1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindNativeSessionDevice(ctx, "native", "d2"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a bound session was rebound: %v", err)
+	}
+	if s, err := st.GetSession(ctx, "native"); err != nil || s.DeviceID != "d1" {
+		t.Fatalf("session: %+v %v", s, err)
+	}
+}

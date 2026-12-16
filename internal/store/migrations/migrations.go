@@ -656,6 +656,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 55, Name: "hosted_keyring_slot", SQLite: keyringSlotSQLite, Postgres: keyringSlotPostgres},
 	{Version: 56, Name: "calendar_handoff", SQLite: calendarHandoff, Postgres: calendarHandoff},
 	{Version: 57, Name: "native_signin", SQLite: nativeSigninSQLite, Postgres: nativeSigninPostgres},
+	{Version: 58, Name: "native_session_device", SQLite: nativeSessionDevice, Postgres: nativeSessionDevice},
 }
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;
@@ -1726,3 +1727,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;`
+
+// A native session bound to the device the phone enrolled (Calendar Android C-1b): its proofs
+// must come from that device, and every request fails once that device is revoked.
+const nativeSessionDevice = `ALTER TABLE sessions ADD COLUMN device_id TEXT NOT NULL DEFAULT '';`

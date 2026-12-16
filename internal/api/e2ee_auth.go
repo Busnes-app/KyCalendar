@@ -178,9 +178,18 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			h(w, r)
 			return
 		}
+		// A native session signs only with its own device (C-1b): none before the phone enrolls.
+		if sess.Native && sess.DeviceID == "" {
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This session has no device yet", "code": "device_binding_required"})
+			return
+		}
 		device, status, code, msg := s.verifyDeviceProof(r.Context(), org, user.ID, sess.TokenHash, sess.Native, r.Method, r.URL.Path, hdr)
 		if status != 0 {
 			s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
+			return
+		}
+		if sess.Native && device.id != sess.DeviceID {
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Proof from another device", "code": "proof_device_mismatch"})
 			return
 		}
 		if device.kind == contentkey.ClientWebKeyring && (protectIdentity ||

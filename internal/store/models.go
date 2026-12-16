@@ -73,6 +73,9 @@ type Session struct {
 	// MFAAt is when the sign-in behind a native session met KyIdentity's fresh-MFA contract
 	// (sso.IdentityClaims.FreshMFA); nil when it did not.
 	MFAAt *time.Time `json:"-"`
+	// DeviceID is the verified device a native session is bound to (BindNativeSessionDevice);
+	// "" until the phone enrolls.
+	DeviceID string `json:"-"`
 }
 
 // DevicePairing represents a 90-second ephemeral session to link mobile/PWA wrappers.
