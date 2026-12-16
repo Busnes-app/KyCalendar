@@ -1538,15 +1538,27 @@ func (e *e2eeStore) MarkDeviceRevoked(ctx context.Context, org OrgID, userID, de
 	return err
 }
 
+// IsDeviceRevoked runs on every bound native request, so the org gate, the membership check
+// and the revocation lookup share one round trip with checkUserOrg's semantics.
 func (e *e2eeStore) IsDeviceRevoked(ctx context.Context, org OrgID, userID, deviceID string) (bool, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	if org == "" {
+		return false, ErrNotFound
+	}
+	gate := e.store.orgServes("?")
+	if e.export {
+		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
+	}
+	var active, member, revoked bool
+	if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT `+gate+`,
+EXISTS (SELECT 1 FROM users WHERE id = ? AND org_id = ?),
+EXISTS (SELECT 1 FROM revoked_devices WHERE user_id = ? AND device_id = ?)`),
+		org, userID, org, userID, deviceID).Scan(&active, &member, &revoked); err != nil {
 		return false, err
 	}
-	var n int
-	if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM revoked_devices WHERE user_id = ? AND device_id = ?`), userID, deviceID).Scan(&n); err != nil {
-		return false, err
+	if !active || !member {
+		return false, ErrNotFound
 	}
-	return n > 0, nil
+	return revoked, nil
 }
 
 // HasKeyringEnrollment checks the two durable markers of a committed hosted bootstrap

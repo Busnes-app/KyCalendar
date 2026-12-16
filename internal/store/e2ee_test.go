@@ -670,6 +670,25 @@ func TestE2EECrossOrgCrossCellAndAdminScope(t *testing.T) {
 	if err := st.E2EE().MarkDeviceRevoked(ctx, "org-offcell", "u_off", "d1"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("off-cell MarkDeviceRevoked: got %v, want ErrNotFound", err)
 	}
+
+	// IsDeviceRevoked answers in one query with the same org gate and membership checks.
+	if err := st.E2EE().MarkDeviceRevoked(ctx, "org-a", "u_a", "d1"); err != nil {
+		t.Fatal(err)
+	}
+	if rev, err := st.E2EE().IsDeviceRevoked(ctx, "org-a", "u_a", "d1"); err != nil || !rev {
+		t.Fatalf("IsDeviceRevoked(d1): %v %v", rev, err)
+	}
+	if rev, err := st.E2EE().IsDeviceRevoked(ctx, "org-a", "u_a", "d2"); err != nil || rev {
+		t.Fatalf("IsDeviceRevoked(d2): %v %v", rev, err)
+	}
+	for _, c := range []struct {
+		org  store.OrgID
+		user string
+	}{{"org-b", "u_a"}, {"org-offcell", "u_off"}, {"", "u_a"}, {"org-a", "u_missing"}} {
+		if _, err := st.E2EE().IsDeviceRevoked(ctx, c.org, c.user, "d1"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("IsDeviceRevoked(%q, %q): got %v, want ErrNotFound", c.org, c.user, err)
+		}
+	}
 }
 
 func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
