@@ -253,3 +253,58 @@ func TestEventInputIsCheckedAtTheBoundary(t *testing.T) {
 		t.Errorf("an object with an over-long parameter was decoded: %v", err)
 	}
 }
+
+func TestNewAndEditTasks(t *testing.T) {
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	fields := `{"title":"MARKER file taxes","notes":"receipts","due":"2026-12-21","priority":1,"tags":["home","money"],"rrule":"FREQ=WEEKLY","reminders":[{"before_min":60}]}`
+	raw, err := NewTask([]byte(fields), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{"BEGIN:VTODO", "SUMMARY:MARKER file taxes", "DUE;VALUE=DATE:20261221", "RRULE:FREQ=WEEKLY", "PRIORITY:1", "BEGIN:VALARM", "UID:"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("new task lacks %q:\n%s", want, s)
+		}
+	}
+	if skel, _, err := SplitObject(raw); err != nil || strings.Contains(string(skel), "MARKER") {
+		t.Fatalf("split: %v; skeleton shows the title: %v", err, strings.Contains(string(skel), "MARKER"))
+	}
+	done, err := EditTask(raw, []byte(`{"status":"COMPLETED"}`), "Europe/London", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A repeating task advances to its next due date when completed (tasks.Apply).
+	if !strings.Contains(string(done), "DUE;VALUE=DATE:20261228") {
+		t.Errorf("completing a weekly task did not advance it:\n%s", done)
+	}
+	renamed, err := EditTask(raw, []byte(`{"title":"Pay"}`), "Europe/London", now)
+	if err != nil || !strings.Contains(string(renamed), "SUMMARY:Pay") || !strings.Contains(string(renamed), "RRULE:FREQ=WEEKLY") {
+		t.Fatalf("rename kept the rest? %v\n%s", err, renamed)
+	}
+}
+
+func TestTaskInputIsCheckedAtTheBoundary(t *testing.T) {
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	for name, fields := range map[string]string{
+		"empty title":    `{"title":"  "}`,
+		"priority 10":    `{"title":"T","priority":10}`,
+		"hourly repeat":  `{"title":"T","rrule":"FREQ=HOURLY"}`,
+		"bad due":        `{"title":"T","due":"tomorrow"}`,
+		"comma tag":      `{"title":"T","tags":["a,b"]}`,
+		"bad reminder":   `{"title":"T","reminders":[{"before_min":5,"at":"2026-12-21T09:00:00Z"}]}`,
+		"unknown status": `{"title":"T","status":"DONE"}`,
+		"unknown field":  `{"title":"T","colour":"red"}`,
+		"trailing brace": `{"title":"T"}}`,
+	} {
+		if out, err := NewTask([]byte(fields), now); err == nil {
+			t.Errorf("%s: built %s", name, out)
+		}
+	}
+	raw, _ := NewTask([]byte(`{"title":"T"}`), now)
+	for _, zone := range []string{"", "Local", "Mars/Olympus"} {
+		if _, err := EditTask(raw, []byte(`{"title":"U"}`), zone, now); err == nil {
+			t.Errorf("zone %q was accepted", zone)
+		}
+	}
+}

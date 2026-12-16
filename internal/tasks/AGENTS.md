@@ -20,3 +20,5 @@ Owns the VTODO property mapping and the repeating-completion maths. Validation o
 
 ## Child DOX Index
 None.
+
+- `ParsePatch` (`input.go`) is the one boundary check for a task edit, shared by the REST API (`api` `taskBody.patch`) and the client core (`clientcore.NewTask`/`EditTask`), with `CleanText`, `ParseMoment`, `ZoneNamed` and the `Max*` limits. A refusal is an `InputError` whose message is shown as is.
