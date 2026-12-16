@@ -17,6 +17,7 @@ import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
 
 // The same cap the calendar routes answer with, so one range never lays out without bound.
 const MAX_INSTANCES = 5000;
+const EXPAND_BATCH = 32;
 const COLORS_KEY = 'kycalendar.calendarColors';
 export const UNREADABLE_TITLE = "Can't be opened here";
 
@@ -268,11 +269,15 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         const c = find(id);
         if (!c || c.unreadable || !c.components.includes('VEVENT')) continue;
         const { items } = await sync(c);
-        for (const item of items.values()) {
-          if (item.wire.component !== 'VEVENT' || !item.wire.skeleton) continue;
+        const events = [...items.values()].filter((item) => item.wire.component === 'VEVENT' && item.wire.skeleton);
+        // Each Wasm call waits on the browser's service-worker check, so a batch overlaps those
+        // waits; results still land in item order.
+        for (let i = 0; i < events.length; i += EXPAND_BATCH) {
+          const batch = events.slice(i, i + EXPAND_BATCH);
           // A skeleton that doesn't lay out (a damaged record) has no time to show it at.
-          const occurrences = await calendarCrypto.expandSkeleton(item.wire.skeleton, start, end, tz).then((o) => { laidOut++; return o; }, () => { failed++; return []; });
-          for (const o of occurrences) out.push(toEventInfo(c.id, item, o, !c.readOnly));
+          const expanded = await Promise.all(batch.map((item) => calendarCrypto.expandSkeleton(item.wire.skeleton, start, end, tz)
+            .then((o) => { laidOut++; return o; }, () => { failed++; return []; })));
+          batch.forEach((item, k) => { for (const o of expanded[k]) out.push(toEventInfo(c.id, item, o, !c.readOnly)); });
           if (out.length > MAX_INSTANCES) throw new ApiError(422, 'too_many_instances', 'Too many events in this range; choose a shorter range');
         }
       }
