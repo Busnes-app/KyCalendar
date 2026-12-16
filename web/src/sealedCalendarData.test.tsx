@@ -102,6 +102,22 @@ it('syncs each collection from its last snapshot', async () => {
   expect(vi.mocked(syncPersonalItems).mock.calls[0][2]).toBe(s.lifetime.signal);
 });
 
+it('keeps syncing from the last good snapshot after a failed sync', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const first = { token: 't1', items: new Map<string, PersonalItem>() };
+  vi.mocked(syncPersonalItems)
+    .mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ token: 't3', items: new Map() });
+  vi.mocked(calendarCrypto.expandSkeleton).mockResolvedValue([]);
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await data.listEvents(new Date(0), new Date(1), 'UTC', ['work']);
+  await expect(data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).rejects.toThrow('offline');
+  await data.listEvents(new Date(0), new Date(1), 'UTC', ['work']);
+  expect(vi.mocked(syncPersonalItems).mock.calls.map((c) => c[3])).toEqual([undefined, first, first]);
+});
+
 it('offers sharing on an owned collection and the key-change review on a closed one', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work, closed]);
   const data = sealedCalendarData(session());
