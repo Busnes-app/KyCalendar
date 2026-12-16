@@ -36,6 +36,9 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 - Handles hold only unexported fields, so the generated Java `equals` treats any two handles of a
   class as equal. Kotlin compares handles by reference (`===`) only and never keys a collection
   on them.
+- `ExpandSkeleton(skeleton, fromMillis, toMillis, zone)` returns the occurrences the Android views
+  lay out (`clientcore.ExpandSkeleton`). The package embeds `time/tzdata`, so expansion never
+  depends on the phone's own zone files.
 - No server package imports it (`cmd/server` `forbiddenImportPrefixes`).
 - `gomobile` and `gobind` are pinned as `tool` entries in `go.mod`; builds use `GOTOOLCHAIN=local`
   so F-Droid can build from source without a download.
