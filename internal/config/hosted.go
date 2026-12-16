@@ -21,21 +21,18 @@ var hostedCommands = []string{"purge-org", "advance-storage-sequence", "export-o
 var errHostedMode = errors.New("this is a hosted build: KYCALENDAR_TENANCY=multi is required")
 
 // sealedModeComplete says client-side E2EE is built (calendar E2EE spec, P8). Owner decision D2
-// (5 Dec 2026): hosted Calendar does not run without it, so P8 sets this true and nothing else
-// can: a const, so no environment, flag or -ldflags -X reaches it.
-const sealedModeComplete = false
+// (5 Dec 2026): hosted Calendar does not run without it. The owner opened it on 15 Dec 2026 once
+// the hosted web client passed review. A const, so no environment, flag or -ldflags -X reaches it.
+const sealedModeComplete = true
 
-// hostedSealedStartup is sealedModeComplete; only tests open it (export_test.go).
-var hostedSealedStartup = sealedModeComplete
-
-var errHostedNoE2EE = errors.New("this is a hosted build: hosted KyCalendar requires client-side E2EE, which is not built yet")
+var errHostedNoE2EE = errors.New("this is a hosted build: hosted KyCalendar requires client-side E2EE")
 
 // hostedStart refuses a hosted start without KYCALENDAR_TENANCY=multi or without sealed mode.
 func hostedStart() error {
 	if os.Getenv("KYCALENDAR_TENANCY") != "multi" {
 		return errHostedMode
 	}
-	if !hostedSealedStartup {
+	if !sealedModeComplete {
 		return errHostedNoE2EE
 	}
 	return nil
@@ -54,7 +51,7 @@ func hostedIssuer(issuer string) error {
 }
 
 // HostedCommand refuses, in a hosted build, every command but the server and hostedCommands,
-// every KYCALENDAR_TENANCY but multi, and everything until sealed mode is built. args are
+// and every KYCALENDAR_TENANCY but multi. args are
 // os.Args[1:]. Elsewhere it allows everything.
 func HostedCommand(args []string) error {
 	if !hostedBuild {

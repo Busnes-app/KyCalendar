@@ -20,10 +20,21 @@ Enter the app password where the client asks for a password. Per-user caps are i
 
 ## Hosted Krotri calendars: what works today
 
-**Nothing yet.** Hosted calendars are end-to-end encrypted, and the clients that hold the keys are
-not all built. The server side is built and tested. The hosted web client is in progress, and the
-hosted server refuses to start until it has passed review (the hosted gate is closed), so no hosted
-calendar is running and no one can sign in to one. Until then:
+Hosted calendars are end-to-end encrypted: your browser seals what you write before it leaves,
+and the server stores only what it needs to schedule. Sign in with your Krotri account; Calendar
+unlocks from your suite keyring, so there is no separate Calendar password or recovery code (keep
+your Krotri Emergency Kit). In the web app you can:
+
+- keep personal calendars and task lists, and create more of them;
+- see your own safety number;
+- share a personal calendar with members of your organization, to view or to edit, with up to 50
+  people per account. A member whose encryption key has changed stays blocked, and calendars
+  shared with them stay closed, until the change is confirmed;
+- take bookings through booking pages, which seal the visitor's details in their browser. Hosted
+  booking stays off until a release pins KyPost's sending key.
+
+Not yet in the browser: the view of calendars others share with you, group calendars, and
+invitations and scheduling. Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
   (`AGENTS.md`, Option 2 Cleanup-2), so the phone, app-password and AI-agent sections of this
@@ -31,8 +42,6 @@ calendar is running and no one can sign in to one. Until then:
   reach calendars through a local bridge on your computer, and Android through its own app. Neither
   is built or released yet, and the iPhone app is not planned for launch (web on iPhone instead).
   The web app is the client that works today on a single-tenant install.
-- A hosted account will unlock with a device, a passkey or a recovery code. A lost recovery code
-  cannot be recovered by anyone, so keep it.
 
 ## Book a room from a phone or desktop app
 
@@ -96,5 +105,5 @@ the active calendar. Pass `-allow-large` to `export-org` and the reported `-max-
 (including optional `-max-member-decoded-bytes` and `-max-memory-bytes`) to `kycalendar-open-export`
 when exporting a larger organization. The tool prints the verified org ID and export timestamp and
 records them in `report.json`; objects that do not open are listed in `report.json`, never left out
-silently. This is the only way to read a sealed export; the hosted web client that will normally
-hold the keys is in progress.
+silently. This is the only way to read a sealed export; the hosted web client holds the keys for
+everyday use.

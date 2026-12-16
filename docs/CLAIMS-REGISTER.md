@@ -9,15 +9,15 @@ page is its published form.
 
 ## Status
 
-**The hosted gate is closed.** A hosted (`kyhosted`) build refuses to start until the hosted web
-client exists and has been verified: owner decision D2, `sealedModeComplete` in
-`internal/config/hosted.go`. The server side of sealing is built and tested: sealed objects, signed
-chains, wraps, sharing, scheduling, booking, feeds, meetings. The clients are
-not all built. The hosted web client is in progress and opens nothing yet; the desktop bridge and
-the Android app are separate work. Until the gate opens, **none of the claims below describes a
-running hosted service.** They describe what the hosted build will promise and what its tests
-already pin. The gate does not open on this page or on the server tests alone: it opens when the
-web client passes its review and staging check.
+**The hosted gate is open.** A hosted (`kyhosted`) build starts now that the hosted web client
+exists and has passed review: owner decision D2, `sealedModeComplete` in
+`internal/config/hosted.go`, opened by the owner on 15 Dec 2026. The server side of sealing is
+built and tested: sealed objects, signed chains, wraps, sharing, scheduling, booking, feeds,
+meetings. The web client covers personal calendars and tasks, sharing with members and sealed
+booking pages; the view of calendars shared with you, group calendars and scheduling in the
+browser, the desktop bridge and the Android app are separate work. Claims below about those parts
+describe what the hosted build promises and what its tests pin, not something a hosted user can
+use yet.
 
 ## The metadata contract (EE3)
 
@@ -126,5 +126,5 @@ Findings in these classes are accepted, not fixed, unless the owner reopens them
 ## What is not claimed
 
 No claim is made about a user's unlocked device, a compromised verified client, KyPost mail in
-transit or at rest after it leaves KyCalendar, or any hosted service that is running today: the
-hosted gate is closed.
+transit or at rest after it leaves KyCalendar, or a hosted feature the web client doesn't offer
+yet (see Status).

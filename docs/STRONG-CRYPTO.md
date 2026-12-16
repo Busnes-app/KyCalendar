@@ -39,8 +39,8 @@ Hosted calendar content is sealed on clients, not by the server (see the
 passphrase: a recovery code carries 128 bits and a passkey output at least 128, and `SecretKEK`
 refuses less. Keys and signatures use `ky-primitives` X-Wing and `hybridsig`; parts are AES-256-GCM
 under per-version calendar keys. `KY_ENCRYPTION_KEY` opens no calendar content in hosted mode; it
-still opens stored subscription links. The hosted web client is not built yet, so the hosted
-build does not start, and this configuration changes nothing for a single-tenant install.
+still opens stored subscription links. This configuration changes nothing for a single-tenant
+install.
 
 Startup refuses an undersized signing secret without rewriting any keyfile or
 database. Changing the session signing secret invalidates outstanding PoW/CSRF

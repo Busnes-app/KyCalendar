@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Hosted Calendar starts: the hosted gate (`sealedModeComplete`, owner decision D2) is open now that
+  the hosted web client has passed review. A hosted build still requires `KYCALENDAR_TENANCY=multi`
+  and the hosted issuer. The claims register, clients page and assurance case describe what the
+  browser covers today.
+
 - ky-ui 0.21.1 (`18235c80`): adds shared `account.js` (`accountName`, `storageMeter`, `formatBytes`), `.ky-storage` styles, even app-rail rows, legal-footer layout rules in `shell.css`, `keyring.js` (with lone-surrogate rejection and optional memory-only handoffs), puts each sentence of the update notice on its own line (`update.js` + `shell.css`), drops the redundant local legal-footer CSS shim, and rebuilds both `web/dist` and `web/hosted/dist`.
 
 - End-to-end encryption P8 (export): `kycalendar export-org -org <id> -out <dir> -signing-key <keyfile>`

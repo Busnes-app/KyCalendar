@@ -7,8 +7,8 @@ import (
 )
 
 // The docs say the hosted gate is closed exactly while sealedModeComplete is false: a client
-// capability is never claimed before the gate opens, and the claim is dropped when it does.
-func TestDocsStateTheHostedGateWhileItIsClosed(t *testing.T) {
+// capability is never claimed before the gate opens, and the closed claim is dropped once it does.
+func TestDocsMatchTheHostedGate(t *testing.T) {
 	for _, f := range []string{"../../docs/CLIENTS.md", "../../docs/CLAIMS-REGISTER.md"} {
 		b, err := os.ReadFile(f)
 		if err != nil {

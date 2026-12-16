@@ -4,8 +4,6 @@ package config_test
 
 import (
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -22,54 +20,18 @@ func hostedVars(t *testing.T) {
 	t.Setenv("KY_KYSIGNON_ISSUER", "https://id.krotri.app")
 }
 
-// hostedEnv is hostedVars with the E2EE gate open, as P8 will open it, so the tests below see
-// what the hosted build checks after it.
-func hostedEnv(t *testing.T) {
-	t.Helper()
+// With client-side E2EE built (sealedModeComplete), a complete hosted environment starts: the
+// server loads a multi-tenant configuration and every hosted command passes the gate.
+func TestHostedBuildStarts(t *testing.T) {
 	hostedVars(t)
-	t.Cleanup(config.OpenHostedE2EEGateForTest())
-}
-
-// Until P8 builds client-side E2EE the hosted build refuses to start (owner decision D2): the
-// server and every command, whatever else is set. Every KY* name the code reads, and a few a
-// bypass might guess, are set to true and 1; none opens it.
-func TestHostedBuildRefusesWithoutE2EE(t *testing.T) {
-	const want = "this is a hosted build: hosted KyCalendar requires client-side E2EE, which is not built yet"
-	names := map[string]bool{"KYCALENDAR_E2EE": true, "KYCALENDAR_SEALED": true, "KY_E2EE": true, "KY_SEALED_MODE": true,
-		"KYCALENDAR_ALLOW_UNSEALED": true, "KY_ALLOW_UNSEALED": true}
-	ident := regexp.MustCompile(`"(KY[A-Z0-9_]*)"`)
-	for _, glob := range []string{"*.go", "../../cmd/server/*.go", "../*/*.go"} {
-		files, _ := filepath.Glob(glob)
-		for _, f := range files {
-			b, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, m := range ident.FindAllSubmatch(b, -1) {
-				names[string(m[1])] = true
-			}
+	cfg, err := config.LoadFromEnv()
+	if err != nil || !cfg.Tenancy.Multi {
+		t.Fatalf("LoadFromEnv: %v, want a multi-tenant configuration", err)
+	}
+	for _, args := range [][]string{nil, {"version"}, {"purge-org"}, {"export-org"}, {"export-signing-key"}, {"advance-storage-sequence"}, {"accept-replica-config"}} {
+		if err := config.HostedCommand(args); err != nil {
+			t.Errorf("%v: %v", args, err)
 		}
-	}
-	if !names["KY_DB_DSN"] || !names["KYCALENDAR_STAFF_ORG_ID"] {
-		t.Fatalf("found only %d names; the source scan is broken", len(names))
-	}
-	for _, v := range []string{"true", "1"} {
-		t.Run(v, func(t *testing.T) {
-			hostedVars(t)
-			for k := range names {
-				if k != "KYCALENDAR_TENANCY" {
-					t.Setenv(k, v)
-				}
-			}
-			if _, err := config.LoadFromEnv(); err == nil || err.Error() != want {
-				t.Errorf("LoadFromEnv: got %v, want %q", err, want)
-			}
-			for _, args := range [][]string{nil, {"version"}, {"purge-org"}, {"export-org"}, {"export-signing-key"}, {"advance-storage-sequence"}, {"accept-replica-config"}} {
-				if err := config.HostedCommand(args); err == nil || err.Error() != want {
-					t.Errorf("%v: got %v, want %q", args, err, want)
-				}
-			}
-		})
 	}
 }
 
@@ -96,7 +58,7 @@ func TestHostedBuildIssuer(t *testing.T) {
 		"://bad":                            false,
 	} {
 		t.Run(issuer, func(t *testing.T) {
-			hostedEnv(t)
+			hostedVars(t)
 			t.Setenv("KY_KYSIGNON_ISSUER", issuer)
 			cfg, err := config.LoadFromEnv()
 			if ok && (err != nil || !cfg.Tenancy.Multi) {
@@ -113,7 +75,7 @@ func TestHostedBuildIssuer(t *testing.T) {
 func TestHostedBuildRefusesZentri(t *testing.T) {
 	for _, issuer := range []string{"https://id.zentri.me", "https://id.zentri.me/", "https://id.staging.zentri.me"} {
 		t.Run(issuer, func(t *testing.T) {
-			hostedEnv(t)
+			hostedVars(t)
 			t.Setenv("KY_KYSIGNON_ISSUER", issuer)
 			if _, err := config.LoadFromEnv(); err == nil || !strings.Contains(err.Error(), "this is a hosted build: the issuer must be") {
 				t.Errorf("got %v, want the hosted issuer refusal", err)
@@ -128,7 +90,7 @@ func TestHostedBuildMode(t *testing.T) {
 	const want = "this is a hosted build: KYCALENDAR_TENANCY=multi is required"
 	for _, mode := range []string{"unset", "", "single", "Multi", "multi "} {
 		t.Run(mode, func(t *testing.T) {
-			hostedEnv(t)
+			hostedVars(t)
 			t.Setenv("KYCALENDAR_TENANCY", mode)
 			if mode == "unset" {
 				os.Unsetenv("KYCALENDAR_TENANCY")
@@ -148,7 +110,7 @@ func TestHostedBuildMode(t *testing.T) {
 // In multi mode the hosted build runs the server and the multi-tenant maintenance commands;
 // every command that acts on a single-tenant install or its local accounts is refused.
 func TestHostedBuildCommands(t *testing.T) {
-	hostedEnv(t)
+	hostedVars(t)
 	for _, args := range [][]string{nil, {"version"}, {"purge-org", "-h"}, {"advance-storage-sequence"}, {"export-org"}, {"export-signing-key"}, {"accept-replica-config"}} {
 		if err := config.HostedCommand(args); err != nil {
 			t.Errorf("%v: %v", args, err)
