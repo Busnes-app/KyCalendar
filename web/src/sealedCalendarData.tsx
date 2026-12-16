@@ -65,14 +65,21 @@ export function sealedCalendarDataFor(session: CalendarSession): CalendarData {
 export function sealedCalendarData(session: CalendarSession): CalendarData {
   const signal = session.lifetime.signal;
   let collections: PersonalCalendar[] = [];
-  const snapshots = new Map<string, Promise<ItemSnapshot>>();
+  // The newest sync per collection (queued one after another) and the last one that succeeded.
+  const syncs = new Map<string, Promise<unknown>>();
+  const good = new Map<string, ItemSnapshot>();
   const find = (id: string) => collections.find((c) => c.id === id);
 
-  // One sync per collection at a time, each from the last good snapshot.
-  function sync(calendar: PersonalCalendar) {
-    const prior = snapshots.get(calendar.id)?.catch(() => undefined) ?? Promise.resolve(undefined);
-    const next = prior.then((p) => syncPersonalItems(calendar, session, signal, p));
-    snapshots.set(calendar.id, next);
+  // One sync per collection at a time, each from the last good snapshot, so a failed sync costs
+  // only itself: the next one still applies a delta.
+  function sync(calendar: PersonalCalendar): Promise<ItemSnapshot> {
+    const queued = syncs.get(calendar.id)?.catch(() => undefined) ?? Promise.resolve();
+    const next = queued.then(async () => {
+      const snapshot = await syncPersonalItems(calendar, session, signal, good.get(calendar.id));
+      good.set(calendar.id, snapshot);
+      return snapshot;
+    });
+    syncs.set(calendar.id, next);
     return next;
   }
 
