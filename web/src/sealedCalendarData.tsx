@@ -80,6 +80,16 @@ export function eventFields(b: EventBody) {
 
 const conflict = () => new ApiError(412, 'conflict', 'This event changed elsewhere. Close and reopen it to see the latest version.');
 
+// One source per session, so the cache outlives the page's remounts (another tab, Settings).
+const sources = new WeakMap<CalendarSession, CalendarData>();
+
+/** The session's hosted calendar source, made once. */
+export function sealedCalendarDataFor(session: CalendarSession): CalendarData {
+  let data = sources.get(session);
+  if (!data) sources.set(session, (data = sealedCalendarData(session)));
+  return data;
+}
+
 /** The hosted calendar: sealed personal collections opened in this browser. Items are cached per
  * collection and brought up to date through its change list, so paging a view fetches only what
  * changed; the cache dies with the session. */
@@ -186,6 +196,7 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
     },
     async listEvents(start, end, tz, ids) {
       const out: EventInfo[] = [];
+      let laidOut = 0, failed = 0;
       for (const id of ids) {
         const c = find(id);
         if (!c || c.unreadable || !c.components.includes('VEVENT')) continue;
@@ -193,11 +204,14 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
         for (const item of items.values()) {
           if (item.wire.component !== 'VEVENT' || !item.wire.skeleton) continue;
           // A skeleton that doesn't lay out (a damaged record) has no time to show it at.
-          const occurrences = await calendarCrypto.expandSkeleton(item.wire.skeleton, start, end, tz).catch(() => []);
+          const occurrences = await calendarCrypto.expandSkeleton(item.wire.skeleton, start, end, tz).then((o) => { laidOut++; return o; }, () => { failed++; return []; });
           for (const o of occurrences) out.push(toEventInfo(c.id, item, o, !c.readOnly));
           if (out.length > MAX_INSTANCES) throw new ApiError(422, 'too_many_instances', 'Too many events in this range; choose a shorter range');
         }
       }
+      // When nothing lays out the fault is not one record's (the zone, the engine): say so rather
+      // than show an empty calendar.
+      if (failed > 0 && laidOut === 0) throw new ApiError(0, 'layout_failed', "Events couldn't be shown in this browser. Reload the page to try again.");
       await session.guard();
       return out;
     },

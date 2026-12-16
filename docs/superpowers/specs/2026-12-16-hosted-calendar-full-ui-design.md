@@ -41,7 +41,8 @@ sealed source. CalDAV stays off in hosted, and there is no two-way Google or Mic
 - Items are cached in memory per collection, keyed by object name, with the collection's sync
   token. A view change asks `GET …/changes?sync_token=` and fetches only changed objects; an
   expired token (410) or a delta over one page reads everything again, taking the head token
-  first. The cache belongs to the session's `sealedCalendarData` and is dropped with it; every
+  first. The cache belongs to the session's `sealedCalendarData` (one per session,
+  `sealedCalendarDataFor`, so it outlives the page's remounts) and is dropped with it; every
   request passes the session guard (revocation epoch, KEK scope, live session) first.
 - Calendar colour is this browser's choice (`localStorage` `kycalendar.calendarColors`), never a
   server field. Show/hide stays `kycalendar.hiddenCalendars`.
@@ -74,8 +75,9 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
 - Tasks are (c); subscriptions and import are (d).
 - There is no calendar delete for sealed collections (no route).
 - An override's own title is not shown: every occurrence takes the series title.
-- A skeleton that does not lay out (damaged, or a runaway rule past the engine's budget) is left
-  out of the views rather than failing them.
+- A skeleton that does not lay out (a damaged record) is left out of the views rather than
+  failing them; when none in the range lays out (a fault that is not one record's, such as the
+  zone), the view shows an error instead of an empty calendar.
 - Only owned personal collections list, as before; calendars shared to the member are not shown
   yet.
 - The change feed paging fix (#348) is not required: a multi-page delta falls back to a full read.

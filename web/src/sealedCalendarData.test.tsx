@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { sealedCalendarData, savedColors, UNREADABLE_TITLE } from './sealedCalendarData';
+import { sealedCalendarData, sealedCalendarDataFor, savedColors, UNREADABLE_TITLE } from './sealedCalendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
@@ -218,3 +218,18 @@ it('renames with a sealed name and never sends the colour', async () => {
   expect(savedColors().work).toBe('#111111');
 });
 
+
+it('says so when no event lays out, rather than showing an empty calendar', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')]]) });
+  vi.mocked(calendarCrypto.expandSkeleton).mockRejectedValue(new Error('unknown time zone'));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await expect(data.listEvents(new Date(0), new Date(1), 'Mars/Olympus', ['work'])).rejects.toMatchObject({ code: 'layout_failed' });
+});
+
+it('keeps one source, and its cache, for the session', () => {
+  const s = session();
+  expect(sealedCalendarDataFor(s)).toBe(sealedCalendarDataFor(s));
+  expect(sealedCalendarDataFor(session())).not.toBe(sealedCalendarDataFor(s));
+});
