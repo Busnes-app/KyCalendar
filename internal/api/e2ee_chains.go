@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -350,6 +352,21 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
+	if kind == "device" && devID != "" {
+		// A re-anchor can leave a device out without naming it in a revoke; record every
+		// device the append drops before the commit, as for a revoke (EE9(1)).
+		dropped, derr := s.devicesDroppedBy(r.Context(), org, caller.ID, nil, [][]byte{body.Record})
+		if derr != nil {
+			s.writeUnavailable(w, derr)
+			return
+		}
+		for _, id := range dropped {
+			if merr := s.store.E2EE().MarkDeviceRevoked(r.Context(), org, caller.ID, id); merr != nil {
+				s.writeE2EEStoreError(w, merr)
+				return
+			}
+		}
+	}
 	req := buildAppendRequest(kind, caller.ID, caller.ID, devID, body)
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
 		s.writeE2EEStoreError(w, err)
@@ -448,11 +465,26 @@ func (s *Server) handleE2EEIdentityReset(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// Every device the reset leaves inactive is recorded in the reset's own transaction, whether
+	// or not the client listed it: an explicit revoke record or one a re-anchor leaves out.
+	dropped, err := s.devicesDroppedBy(r.Context(), org, caller.ID, [][]byte{body.BundleRecord}, body.DeviceRecords)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
+	for _, id := range dropped {
+		revokedByRecords[id] = true
+	}
+	revokedIDs := make([]string, 0, len(revokedByRecords))
+	for id := range revokedByRecords {
+		revokedIDs = append(revokedIDs, id)
+	}
+	slices.Sort(revokedIDs)
 	req := store.IdentityResetRequest{
 		BundleRecord:  body.BundleRecord,
 		DeviceRecords: body.DeviceRecords,
 		SlotRecords:   body.SlotRecords,
-		RevokedIDs:    body.RevokedIDs,
+		RevokedIDs:    revokedIDs,
 	}
 	if body.AccountKey != nil {
 		req.AccountKey = &store.E2EEKeyVersion{ScopeID: caller.ID, Version: body.AccountKey.Version, PublicKey: body.AccountKey.PublicKey}
@@ -1259,4 +1291,43 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.writeJSON(w, http.StatusCreated, map[string]any{"status": "appended"})
+}
+
+// devicesDroppedBy lists the devices that appending the given bundle and device records to
+// userID's verified chains drops (contentkey.DroppedDevices). A bound native session reads until
+// its device is in revoked_devices, so every drop is recorded there, not only explicit revokes
+// (design §3.3, Tier 1R). Unverifiable records are left out by the verification itself.
+func (s *Server) devicesDroppedBy(ctx context.Context, org store.OrgID, userID string, newBundles, newDevices [][]byte) ([]string, error) {
+	bundles, _, err := s.loadChainRecords(ctx, org, "bundle", userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	devs, _, err := s.loadChainRecords(ctx, org, "device", userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	nb, err := decodeRecords(newBundles)
+	if err != nil {
+		return nil, err
+	}
+	nd, err := decodeRecords(newDevices)
+	if err != nil {
+		return nil, err
+	}
+	verify := func(bs, ds []contentkey.Record) *contentkey.DeviceChain {
+		return contentkey.VerifyDeviceChain(string(org), userID, contentkey.VerifyBundles(string(org), userID, bs).Identities, ds)
+	}
+	return contentkey.DroppedDevices(verify(bundles, devs), verify(slices.Concat(bundles, nb), slices.Concat(devs, nd))), nil
+}
+
+func decodeRecords(raws [][]byte) ([]contentkey.Record, error) {
+	out := make([]contentkey.Record, 0, len(raws))
+	for _, raw := range raws {
+		rec, err := contentkey.DecodeRecord(raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, nil
 }

@@ -432,3 +432,40 @@ func TestV2DeviceReanchorDiscardsBranchAdditions(t *testing.T) {
 		t.Fatalf("d2 has %d endings", n)
 	}
 }
+
+// Every device a write leaves inactive is dropped: an explicit revoke, and a device a
+// re-anchor leaves out; a forked result settles nothing.
+func TestDroppedDevices(t *testing.T) {
+	ids := identity1(t)
+	r1 := makeDevice(t, devSpec{seq: 1, action: "add", device: "d1"})
+	r2 := makeDevice(t, devSpec{seq: 2, parents: p(r1), action: "add", device: "d2", signer: "d1"})
+	r3 := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "add", device: "d3", signer: "d2"})
+	r4 := makeDevice(t, devSpec{seq: 4, parents: p(r3), action: "revoke", device: "d1", signer: "d2"})
+	r3b := makeDevice(t, devSpec{seq: 3, parents: p(r2), action: "revoke", device: "d2", signer: "d1"})
+	named := Cutoff{ChainID("roster", "G"), hashOf("r"), true}
+	re := makeDevice(t, devSpec{seq: 5, parents: p(r4, r3b), action: "re-anchor", cutoffs: []Cutoff{named}})
+	chain := func(rs ...Record) *DeviceChain { return VerifyDeviceChain(tOrg, tAccount, ids, rs) }
+
+	if got := DroppedDevices(chain(r1, r2, r3), chain(r1, r2, r3, r4)); !slices.Equal(got, []string{"d1"}) {
+		t.Fatalf("a revoke dropped %v", got)
+	}
+	before := chain(r1, r2, r3, r4, r3b)
+	after := chain(r1, r2, r3, r4, r3b, re)
+	accepted(t, after.Refused, re)
+	if _, kept := after.Devices["d3"]; kept {
+		t.Fatal("fixture: the re-anchor keeps the branch-added d3")
+	}
+	got := DroppedDevices(before, after)
+	if !slices.Contains(got, "d3") {
+		t.Fatalf("the re-anchor dropped %v, want d3 among them", got)
+	}
+	for _, id := range got {
+		if _, kept := after.Devices[id]; kept {
+			t.Fatalf("%s is still active but was dropped", id)
+		}
+	}
+	forked := &DeviceChain{Heads: make([][32]byte, 2)}
+	if DroppedDevices(before, forked) != nil || DroppedDevices(nil, after) != nil || DroppedDevices(before, nil) != nil {
+		t.Fatal("a forked or missing chain dropped devices")
+	}
+}

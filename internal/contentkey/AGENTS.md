@@ -18,7 +18,7 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
 - **Format version 2 (`v2*.go`)** is signed records, chains, wraps, lifecycle planners, and `KCP2`
   parts, pure functions with no store or network: `v2bind.go` (encoding), `v2records.go` (EE20
   record types, action-field table, signatures), `v2graph.go` (Chain core parents, forks,
-  dominator, ending graph), `v2chains.go` (bundle and device chains), `v2authz.go` (authorization
+  dominator, ending graph), `v2chains.go` (bundle and device chains; `DroppedDevices`, the devices a write leaves inactive), `v2authz.go` (authorization
   engine, org root), `v2roster.go`, `v2grant.go`, `v2keychain.go` (key-version chains),
   `v2wraps.go` (signed wraps, account wraps, previous keys), `v2parts.go` (org-bound parts, `KCP2`
   part list encoding `EncodePartsV2`/`DecodePartsV2`/`IsPartsV2`, envelopes, comments;

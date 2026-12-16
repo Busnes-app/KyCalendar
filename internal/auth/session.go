@@ -430,6 +430,10 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	if sess.ExportOnly && !exportOnlyRoute(r) {
 		return nil, nil, ErrExportOnly
 	}
+	// An unbound native session sits outside device revocation: it has no device to revoke. It
+	// can't sign either (requireE2EE answers device_binding_required), so it can't enroll one;
+	// enrollment binds the session in the same commit that adds the device (C-2), and a session
+	// revoke or sign-out everywhere ends an unbound one.
 	if sess.Native && sess.DeviceID != "" && r.URL.Path != "/api/auth/logout" {
 		revoked, err := sm.store.E2EE().IsDeviceRevoked(r.Context(), store.OrgOf(user), user.ID, sess.DeviceID)
 		if err != nil {

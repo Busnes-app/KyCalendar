@@ -1624,15 +1624,81 @@ func TestRevokedDeviceSessionCannotRead(t *testing.T) {
 	if err := st.E2EE().MarkDeviceRevoked(context.Background(), acct.sess.org, acct.sess.user.ID, acct.devID); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/slots", "/api/e2ee/v1/accounts/me/inbox"} {
-		if w := nativeReq(t, srv, token, "GET", path, ""); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "device_revoked") {
-			t.Fatalf("after the revoke, %s: %d %s", path, w.Code, w.Body.String())
-		}
-	}
-	if w := nativeReq(t, srv, token, "GET", "/api/auth/me", ""); !strings.Contains(w.Body.String(), `"authenticated":false`) {
-		t.Fatalf("me after the revoke: %d %s", w.Code, w.Body.String())
-	}
+	assertDeviceRevoked(t, srv, token)
 	if w := nativeReq(t, srv, token, "POST", "/api/auth/logout", ""); w.Code >= 400 {
 		t.Fatalf("sign-out after the revoke: %d %s", w.Code, w.Body.String())
 	}
+}
+
+// assertDeviceRevoked: every route, method and /api/auth/me tell a revoked phone apart from a
+// lapsed sign-in (Tier 1R), and nothing reads.
+func assertDeviceRevoked(t *testing.T, srv *api.Server, token string) {
+	t.Helper()
+	for _, path := range []string{"/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/slots", "/api/e2ee/v1/accounts/me/inbox", "/api/calendars", "/api/auth/me"} {
+		if w := nativeReq(t, srv, token, "GET", path, ""); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "device_revoked") {
+			t.Fatalf("after the revoke, GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	for _, path := range []string{"/api/e2ee/v1/calendars", "/api/calendars"} {
+		if w := nativeReq(t, srv, token, "HEAD", path, ""); w.Code != http.StatusForbidden {
+			t.Fatalf("after the revoke, HEAD %s: %d", path, w.Code)
+		}
+	}
+}
+
+// A revoke through the real chain-append route stops the revoked phone's bound session reading.
+func TestChainRevokeStopsBoundSession(t *testing.T) {
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+	u := &store.User{ID: "usr_crev", Username: "crev", Email: "crev@example.com", Role: "user", Status: "active"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	acct1 := enrollAccount(t, srv, makeE2EESession(t, st, cfg, u), "dev-1")
+	org := string(acct1.sess.org)
+	const chainPath = "/api/e2ee/v1/accounts/me/chains/device"
+	dk2 := e2eeHybridKey(t)
+	dev2Rec, dev2Bytes := e2eeSignRec(t, contentkey.TypeDevice, org,
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev-1"}, acct1.devKey,
+		[]byte(u.ID), []byte("2"), e2eeBindList(acct1.devHash), []byte("add"), []byte("dev-2"),
+		e2eeKemPub(t, 20), dk2.Public().Bytes(), []byte("android"), e2eeEmptyList(t), e2eeEmptyList(t))
+	if w := e2eeReq(t, srv, acct1.sess, "POST", chainPath, map[string]any{"record": dev2Bytes}, acct1.proofHeaders(t, "POST", chainPath)); w.Code != http.StatusCreated {
+		t.Fatalf("add dev-2: %d %s", w.Code, w.Body.String())
+	}
+	token := nativeSessionBoundTo(t, st, u.ID, "dev-2")
+	if w := nativeReq(t, srv, token, "GET", "/api/e2ee/v1/calendars", ""); w.Code != http.StatusOK {
+		t.Fatalf("dev-2 before the revoke: %d %s", w.Code, w.Body.String())
+	}
+	d2h := dev2Rec.Hash()
+	headCutoff, err := contentkey.EncodeCutoffs(contentkey.Cutoff{ChainID: contentkey.ChainID("device", u.ID), Head: d2h, Current: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, revBytes := e2eeSignRec(t, contentkey.TypeDevice, org,
+		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev-1"}, acct1.devKey,
+		[]byte(u.ID), []byte("3"), e2eeBindList(d2h[:]), []byte("revoke"), []byte("dev-2"),
+		nil, nil, nil, headCutoff, e2eeEmptyList(t))
+	if w := e2eeReq(t, srv, acct1.sess, "POST", chainPath, map[string]any{"record": revBytes}, acct1.proofHeaders(t, "POST", chainPath)); w.Code != http.StatusCreated {
+		t.Fatalf("revoke dev-2: %d %s", w.Code, w.Body.String())
+	}
+	assertDeviceRevoked(t, srv, token)
+}
+
+// nativeSessionBoundTo issues a native session for userID already bound to deviceID.
+func nativeSessionBoundTo(t *testing.T, st store.Store, userID, deviceID string) string {
+	t.Helper()
+	ctx := context.Background()
+	var rb [16]byte
+	_, _ = rand.Read(rb[:])
+	token := base64.RawURLEncoding.EncodeToString(rb[:])
+	hash := crypto.SHA256Hex([]byte(token))
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: hash, UserID: userID, CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour), Native: true}, store.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Sessions().BindNativeSessionDevice(ctx, hash, deviceID); err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
