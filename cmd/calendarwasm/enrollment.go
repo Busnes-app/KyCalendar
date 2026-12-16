@@ -162,6 +162,18 @@ type unlockedAccount struct {
 	accountVersion                      uint64
 	org, account                        string
 	accountSeed, inboxSeed, signerSeeds []byte
+	// collectionKeys caches a verified collection key by the hash of the exact snapshot it was
+	// verified from, so a page of items checks the sharing chains once. Unlock and wipe reset it.
+	collectionKeys map[[32]byte]*contentkey.CalendarKey
+	// pins is the account's folded pin store: the identities it confirmed for its contacts.
+	// A served contact chain counts only if it matches (confirmContacts).
+	pins *contentkey.PinState
+	// seenPins are the pin records verified this session. A later history must contain them all:
+	// the server can't roll the store back to before a member was confirmed.
+	seenPins map[[32]byte]bool
+	// pendingPins are pin records this session signed for a share. Their trust holds at once; a
+	// history the server serves without them gets them folded back in, and a share re-sends them.
+	pendingPins map[[32]byte]pinSnapshot
 }
 
 var activeAccount unlockedAccount
@@ -252,6 +264,10 @@ func unlockAccount(in [][]byte) (any, error) {
 	groups := number.Groups()
 	activeAccount = unlockedAccount{org: org, account: account, accountSeed: opened.Seed(), inboxSeed: inbox.Seed(),
 		signerSeeds: bytes.Clone(in[1][65:129]), directory: contentkey.Directory{account: ac}, accountVersion: bundle.FieldInt("account key version")}
+	if err := activeAccount.loadPins(snapshot.Pins); err != nil {
+		wipeAccount()
+		return nil, err
+	}
 	return map[string]any{"safetyNumber": strings.Join(groups[:], " "), "defaultCalendarID": defaultID}, nil
 }
 
@@ -259,35 +275,62 @@ type personalSnapshot struct {
 	ID                                string
 	Chain                             [][]byte
 	WrapRecord, WrappedSeed, Metadata []byte
+	// Grants and Contacts are present once the calendar is shared: the chain's holders and
+	// signers are verified against them.
+	Grants   [][]byte
+	Contacts map[string]contactChains
 }
 
 func (row personalSnapshot) key() (*contentkey.CalendarKey, error) {
-	if activeAccount.account == "" || row.ID == "" {
+	a := &activeAccount
+	if a.account == "" {
 		return nil, errInput
+	}
+	dir, _ := a.contacts(row.Contacts)
+	if err := confirmContacts(dir, a.pins, a.account, ""); err != nil {
+		return nil, err
+	}
+	recs, err := decodeOptional(row.Grants, contentkey.TypeGrant)
+	if err != nil {
+		return nil, err
+	}
+	var grants *contentkey.AuthChain
+	if len(recs) > 0 {
+		if grants = contentkey.VerifyGrants(a.org, contentkey.Grants{Calendar: row.ID, Owner: a.account, Dir: dir}, recs); len(grants.Refused) != 0 {
+			return nil, errInput
+		}
+	}
+	key, _, err := row.open(a, dir, grants)
+	return key, err
+}
+
+// open verifies the owner's calendar chain and opens its newest key from the account wrap.
+func (row personalSnapshot) open(a *unlockedAccount, dir contentkey.Directory, grants *contentkey.AuthChain) (*contentkey.CalendarKey, *contentkey.KeyChain, error) {
+	if a.account == "" || row.ID == "" {
+		return nil, nil, errInput
 	}
 	records, err := decodeChain(row.Chain, contentkey.TypeChain)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	dir := activeAccount.directory
-	owner, org := activeAccount.account, activeAccount.org
-	chain := contentkey.VerifyKeyChain(org, contentkey.KeyChainIn{Scope: "calendar", ID: row.ID, Owner: owner, Dir: dir}, records)
+	owner, org := a.account, a.org
+	chain := contentkey.VerifyKeyChain(org, contentkey.KeyChainIn{Scope: "calendar", ID: row.ID, Owner: owner, Dir: dir, Authority: grants}, records)
 	if len(chain.Heads) != 1 || len(chain.Refused) != 0 {
-		return nil, errInput
+		return nil, nil, errInput
 	}
 	wrap, err := contentkey.DecodeRecord(row.WrapRecord)
 	if err != nil || wrap.Type != contentkey.TypeWrap || string(wrap.Field("target ID")) != owner {
-		return nil, errInput
+		return nil, nil, errInput
 	}
-	account, err := contentkey.KeyPairFromSeed(activeAccount.accountSeed)
+	account, err := contentkey.KeyPairFromSeed(a.accountSeed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	calendar, untrusted, err := contentkey.OpenCalendarKeyDirectV2(org, row.ID, chain, dir, map[uint64]*contentkey.KeyPair{activeAccount.accountVersion: account}, wrap, row.WrappedSeed)
+	calendar, untrusted, err := contentkey.OpenCalendarKeyDirectV2(org, row.ID, chain, dir, map[uint64]*contentkey.KeyPair{a.accountVersion: account}, wrap, row.WrappedSeed)
 	if err != nil || untrusted || chain.Due || chain.Accepted[chain.Heads[0]].FieldInt("version") != uint64(calendar.Version()) {
-		return nil, errInput
+		return nil, nil, errInput
 	}
-	return calendar, nil
+	return calendar, chain, nil
 }
 
 func personalMetadata(in [][]byte) (any, error) {

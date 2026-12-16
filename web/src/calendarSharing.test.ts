@@ -1,0 +1,112 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { shareCalendar, type PersonalCalendar } from './calendarAccount';
+import type { CalendarSession } from './calendarSession';
+
+vi.mock('./calendarWasm', () => ({ calendarCrypto: { grantTargets: vi.fn(async () => []) }, wipeCalendarAccount: vi.fn() }));
+afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
+
+const calendar: PersonalCalendar = { id: 'cal-1', name: 'Work', components: ['VEVENT'], readOnly: false,
+  snapshot: { ID: 'cal-1', Chain: [], WrapRecord: 'AQ==', WrappedSeed: 'AQ==', Metadata: 'AQ==', Grants: [], Contacts: {} } };
+const steps = ['/api/e2ee/v1/accounts/me/chains/pins', '/api/e2ee/v1/calendars/cal-1/chains/grant', '/api/e2ee/v1/calendars/cal-1/chains/calendar']
+  .map(path => ({ path, body: '{}', proof: 'proof-' + path }));
+
+function session(result: object) {
+  return { lifetime: new AbortController(), guard: vi.fn(async () => {}), shareRequest: vi.fn(async () => result) } as unknown as CalendarSession;
+}
+
+function server(fail?: string) {
+  const posts: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith('/api/e2ee/v1/accounts/lookup?email=')) return Response.json({ user_id: 'usr_bob' });
+    if (path.includes('/chains/pins?')) return Response.json({ records: [{ seq: 1, record: 'Ag==', sealed: 'Aw==', account_key_version: 1 }] });
+    if (path.includes('/chains/') && init?.method !== 'POST') return Response.json({ records: [] });
+    if (init?.method === 'POST') {
+      posts.push(path + ' ' + new Headers(init.headers).get('X-Ky-Device-Proof'));
+      return new Response(null, { status: path === fail ? 403 : 201 });
+    }
+    throw new Error('unexpected ' + path);
+  }));
+  return posts;
+}
+
+it('sends each signed step in order with its own proof, then shows the safety number', async () => {
+  const posts = server();
+  const s = session({ steps, safetyNumber: '1 2 3 4 5 6' });
+  await expect(shareCalendar(s, calendar, ' bob@example.test ', 'editor')).resolves.toEqual({ shared: true, safetyNumber: '1 2 3 4 5 6' });
+  expect(posts).toEqual(steps.map(step => step.path + ' ' + step.proof));
+  expect(vi.mocked(s.shareRequest).mock.calls[0][0]).toMatchObject({ Target: 'usr_bob', Role: 'editor', Email: 'bob@example.test' });
+  expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path) === '/api/e2ee/v1/accounts/usr_bob/chains/bundle?limit=64&after=0')).toBe(true);
+});
+
+it('stops at the first refused write', async () => {
+  const posts = server(steps[1].path);
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/stopped/);
+  expect(posts).toHaveLength(2);
+});
+
+it('writes nothing for a member under a key-change block', async () => {
+  const posts = server();
+  await expect(shareCalendar(session({ blocked: true, safetyNumber: '9 9' }), calendar, 'bob@example.test', 'reader'))
+    .resolves.toEqual({ shared: false, blocked: true, safetyNumber: '9 9' });
+  expect(posts).toHaveLength(0);
+});
+
+it('refuses an unknown address without signing', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+  const s = session({ steps, safetyNumber: 'x' });
+  await expect(shareCalendar(s, calendar, 'nobody@example.test', 'reader')).rejects.toThrow(/No Calendar member/);
+  expect(s.shareRequest).not.toHaveBeenCalled();
+});
+
+it('reports a lookup outage as retryable, not as a missing member', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+  const s = session({ steps, safetyNumber: 'x' });
+  await expect(shareCalendar(s, calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Try again/);
+  expect(s.shareRequest).not.toHaveBeenCalled();
+});
+
+it('sends grants and contacts once, outside the calendar snapshot', async () => {
+  server();
+  const s = session({ steps: [], safetyNumber: 'x' });
+  await shareCalendar(s, calendar, 'bob@example.test', 'reader');
+  const request = vi.mocked(s.shareRequest).mock.calls[0][0] as { Calendar: { Grants: unknown[]; Contacts: object }; Contacts: object };
+  expect(request.Calendar.Grants).toEqual([]);
+  expect(request.Calendar.Contacts).toEqual({});
+  expect(Object.keys(request.Contacts)).toEqual(['usr_bob']);
+});
+
+it('a retry after a partial share posts only the writes Wasm still returns', async () => {
+  const posts = server(steps[1].path);
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/stopped/);
+  posts.length = 0;
+  server();
+  const retry = server();
+  await shareCalendar(session({ steps: steps.slice(1), safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader');
+  expect(retry).toEqual(steps.slice(1).map(step => step.path + ' ' + step.proof));
+});
+
+it.each([
+  ['a rejected fetch', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['malformed JSON', async () => new Response('not json', { status: 200 })],
+])('reports %s during lookup as retryable', async (_name, reply) => {
+  vi.stubGlobal('fetch', vi.fn(reply));
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Try again/);
+});
+
+it('writes nothing when the browser cannot verify another member', async () => {
+  const posts = server();
+  await expect(shareCalendar(session({ full: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/up to 50 people/);
+  expect(posts).toHaveLength(0);
+});
+
+it('refuses to lower access without writing', async () => {
+  const posts = server();
+  await expect(shareCalendar(session({ downgrade: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/Lowering access/);
+  expect(posts).toHaveLength(0);
+});
+
+it("writes nothing when the address does not match the member's signed identity", async () => {
+  const posts = server();
+  await expect(shareCalendar(session({ mismatch: true }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/does not match/);
+  expect(posts).toHaveLength(0);
+});

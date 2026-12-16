@@ -18,9 +18,22 @@ import (
 
 var errInput = errors.New("invalid Calendar operation input")
 
+// accountInput bounds operations that carry the account's pin history and its contacts'
+// public chains, which grow with every member shared to. Object operations keep
+// clientcore.MaxInput.
+var accountInput = 32 << 20
+
 // Each operation receives bounded Uint8Arrays. The caller owns the returned JS
 // buffers. Drop the copies in Go once the underlying operation is finished.
 func operation(arity int, apply func([][]byte) (any, error)) js.Func {
+	return bounded(arity, clientcore.MaxInput, apply)
+}
+
+func accountOperation(arity int, apply func([][]byte) (any, error)) js.Func {
+	return bounded(arity, accountInput, apply)
+}
+
+func bounded(arity, limit int, apply func([][]byte) (any, error)) js.Func {
 	return js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) != arity {
 			return map[string]any{"error": errInput.Error()}
@@ -32,7 +45,7 @@ func operation(arity int, apply func([][]byte) (any, error)) js.Func {
 			}
 		}()
 		for i, arg := range args {
-			if arg.Type() != js.TypeObject || !arg.InstanceOf(js.Global().Get("Uint8Array")) || arg.Length() > clientcore.MaxInput {
+			if arg.Type() != js.TypeObject || !arg.InstanceOf(js.Global().Get("Uint8Array")) || arg.Length() > limit {
 				return map[string]any{"error": errInput.Error()}
 			}
 			in[i] = make([]byte, arg.Length())
@@ -96,10 +109,13 @@ func exports() map[string]any {
 		"enrollmentIdentity":     operation(1, enrollmentIdentity),
 		"enrollmentRequest":      operation(5, enrollmentRequest),
 		"createPersonalCalendar": operation(1, createPersonalCalendar),
-		"readPersonalItem":       operation(2, readPersonalItem),
-		"writePersonalItem":      operation(3, writePersonalItem),
-		"personalMetadata":       operation(1, personalMetadata),
-		"unlockAccount":          operation(2, unlockAccount),
+		"readPersonalItem":       accountOperation(2, readPersonalItem),
+		"writePersonalItem":      accountOperation(3, writePersonalItem),
+		"personalMetadata":       accountOperation(1, personalMetadata),
+		"shareCalendar":          accountOperation(1, shareCalendar),
+		"grantTargets":           accountOperation(1, grantTargets),
+		"loadPins":               accountOperation(1, loadPins),
+		"unlockAccount":          accountOperation(2, unlockAccount),
 		"wipeAccount":            operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),
 		"generate":               operation(0, generate),
 		"open":                   operation(4, openHandoff),

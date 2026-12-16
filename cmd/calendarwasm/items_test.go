@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"strings"
 	"syscall/js"
@@ -141,5 +142,43 @@ func TestPersonalItemRefusesWorkerParts(t *testing.T) {
 	item.Sealed, _ = contentkey.EncodePartsV2(append(parts, p))
 	if _, err := readItem(t, collection, item); err == nil {
 		t.Fatal("opened a part this browser does not verify")
+	}
+}
+
+// A page of items verifies its collection once: the key is cached by the exact snapshot bytes,
+// a changed snapshot is verified afresh, and a wipe drops the cache.
+func TestPersonalItemCollectionCache(t *testing.T) {
+	collection := itemSetup(t)
+	item, err := writeItem(t, collection, personalItem{UID: "u5", Component: ical.CompEvent},
+		itemDraft{Title: "t", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readItem(t, collection, item); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(activeAccount.collectionKeys); n != 1 {
+		t.Fatalf("%d cached keys for one snapshot", n)
+	}
+	first := activeAccount.collectionKeys[sha256.Sum256(collection)]
+	for range 2 {
+		if _, err := readItem(t, collection, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if activeAccount.collectionKeys[sha256.Sum256(collection)] != first {
+		t.Fatal("a repeat read verified the snapshot again instead of reusing its key")
+	}
+	var snap personalSnapshot
+	json.Unmarshal(collection, &snap)
+	snap.WrapRecord = append([]byte{}, snap.WrapRecord...)
+	snap.WrapRecord[len(snap.WrapRecord)-1] ^= 1
+	tampered, _ := json.Marshal(snap)
+	if _, err := readItem(t, tampered, item); err == nil {
+		t.Fatal("a changed snapshot reused the cached key")
+	}
+	wipeAccount()
+	if activeAccount.collectionKeys != nil {
+		t.Fatal("wipe kept cached keys")
 	}
 }
