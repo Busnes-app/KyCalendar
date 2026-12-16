@@ -6,7 +6,7 @@ Build the browser-only Go module used by the hosted web client.
 
 ## Ownership
 
-This command owns the JavaScript byte-array bindings. `internal/clientcore` owns the operations shared with the Android binding (`generate`, `open`, `splitObject` call it). The Go client libraries own their wire formats, cryptography and authorization rules. The web build owns the runtime, hash pin and service-worker checks.
+This command owns the JavaScript byte-array bindings. `internal/clientcore` owns the operations shared with the Android binding (`generate`, `open`, `splitObject` and `expandSkeleton` call it). `expandSkeleton` takes a skeleton and `{from_ms, to_ms, zone}` and returns `clientcore.ExpandSkeleton`'s JSON as a string; it reads no key and no sealed part (`TestExpandSkeletonExport`). The Go client libraries own their wire formats, cryptography and authorization rules. The web build owns the runtime, hash pin and service-worker checks.
 
 ## Local Contracts
 

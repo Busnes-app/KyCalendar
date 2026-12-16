@@ -31,8 +31,8 @@ import { secureFetch } from './api';
 import { names, profile } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
-const HostedCalendars = __KY_HOSTED_WEB__
-  ? lazy(() => import('./pages/HostedCalendars').then(m => ({ default: m.HostedCalendars })))
+const HostedCalendarPage = __KY_HOSTED_WEB__
+  ? lazy(() => import('./pages/HostedCalendarPage').then(m => ({ default: m.HostedCalendarPage })))
   : () => null;
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
 const TasksPage = lazy(() => import('./pages/TasksPage').then((m) => ({ default: m.TasksPage })));
@@ -221,10 +221,14 @@ export const App: React.FC = () => {
       checking={keyring.state === 'checking'} />;
   }
 
-  if (keyringUser && keyring.session.current) return <Suspense fallback={<p role="status">Opening calendars…</p>}><HostedCalendars session={keyring.session.current} signOut={handleLogout} /></Suspense>;
+  // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking
+  // pages and status read routes the hosted build does not serve.
+  const sealed = keyringUser ? keyring.session.current : undefined;
+  if (keyringUser && !sealed) return <p role="status">Opening calendars…</p>;
 
   const isAdmin = user.role === 'admin';
-  const tabs = [...(isAdmin ? ADMIN_TABS : ['calendar', 'tasks', ...(settings?.resource_approver === true ? ['room-requests'] : [])]), ...settingsSections(user).map((s) => `settings/${s.id}`)];
+  const everydayTabs = sealed ? ['calendar'] : ['calendar', 'tasks', ...(settings?.resource_approver === true ? ['room-requests'] : [])];
+  const tabs = [...(isAdmin ? ADMIN_TABS : everydayTabs), ...settingsSections(user, !!sealed).map((s) => `settings/${s.id}`)];
   // An unknown address lands on the role's first page, or Settings' first section.
   const fallback = chosenTab?.startsWith('settings/') ? 'settings/account' : tabs[0];
   const activeTab = chosenTab && tabs.includes(chosenTab) ? chosenTab : fallback;
@@ -243,15 +247,17 @@ export const App: React.FC = () => {
         version={settings?.version}
         apps={apps}
         approver={settings?.resource_approver === true}
-        onCapture={isAdmin ? undefined : () => setCapturing(true)}
+        hosted={!!sealed}
+        onCapture={isAdmin || sealed ? undefined : () => setCapturing(true)}
       />
 
       <main className="ky-content">
-        {activeTab === 'calendar' && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
+        {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} /></Suspense>}
+        {activeTab === 'calendar' && !sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'tasks' && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><TasksPage drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {capturing && <Suspense fallback={null}><CaptureBox onClose={() => setCapturing(false)} /></Suspense>}
         {activeTab.startsWith('settings/') && (
-          <PersonalSettings section={activeTab.slice('settings/'.length)} user={user} onPasswordChanged={passwordChanged} />
+          <PersonalSettings section={activeTab.slice('settings/'.length)} user={user} onPasswordChanged={passwordChanged} hosted={!!sealed} safetyNumber={sealed?.identity?.safetyNumber} />
         )}
         {activeTab === 'dashboard' && <Dashboard settings={settings} user={user} onNavigate={go} />}
         {activeTab === 'people' && <People me={user.id} />}

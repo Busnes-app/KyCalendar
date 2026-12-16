@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, browserZone, canAddEvents, chatLink, createEvent, deleteEvent, orgEmails, presenceOf, rsvp, searchPeople, updateEvent, type Answer, type CalendarInfo, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
+import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, type Answer, type CalendarInfo, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
 import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
 import { linkify } from '../linkify';
@@ -9,6 +9,7 @@ import { RoomList, RoomPicker } from './RoomPicker';
 import { timeRange } from '../timeRange';
 import { MOVE_ALL_WARNING } from './ScopeDialog';
 import { names } from '../brand';
+import { useCalendarData } from '../calendarData';
 
 interface Props {
   calendars: CalendarInfo[];
@@ -66,6 +67,7 @@ function message(e: unknown, fallback: string): string {
 }
 
 export function EventDialog({ calendars, event, initial, initialPeople = [], onDone, onClose, scheduling = false, meetings = false, chat: chatOn = false, status: statusOn = false, me = '', drive = '' }: Props) {
+  const data = useCalendarData();
   // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope.
   const choose = !!event?.recurring && !!event.recurrence_id;
   const [scope, setScope] = useState<'this' | 'all'>(choose ? 'this' : 'all');
@@ -184,7 +186,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
     if (canMeet && scope === 'all' && meeting !== !!event?.meeting) body.meeting = meeting;
     if (scope === 'all' && filesChanged) body.files = files;
     if (canRoom && scope === 'all' && roomsChanged) body.resources = rooms.map((r) => r.id);
-    void act(() => (event ? updateEvent(event, body) : createEvent(form.calendarId, body)), 'Could not save the event');
+    void act(() => (event ? data.updateEvent!(event, body) : data.createEvent!(form.calendarId, body)), 'Could not save the event');
   }
 
   function invite() {
@@ -227,7 +229,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   function remove() {
     if (!event) return;
     if (!window.confirm(scope === 'this' ? 'Delete this occurrence?' : event.recurring ? 'Delete every occurrence of this event?' : 'Delete this event?')) return;
-    void act(() => deleteEvent(event, scope), 'Could not delete the event');
+    void act(() => data.deleteEvent!(event, scope), 'Could not delete the event');
   }
 
   // Join for anyone the event carries a room for; the organizer sees the room's state too.

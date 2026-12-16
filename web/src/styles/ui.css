@@ -236,3 +236,4 @@ code.code-field { flex: 1; min-width: 0; padding: .55rem .75rem; border: 1px sol
 .kc-request-done:empty { display: none; }
 .kc-request-done { margin-bottom: var(--space-4); }
 @media (min-width: 561px) { .kc-request-body .facts { grid-template-columns: 4.5rem minmax(0, 1fr); } }
+.safety-number { font-family: var(--font-mono, monospace); letter-spacing: 0.05em; overflow-wrap: anywhere; }

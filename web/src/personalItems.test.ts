@@ -35,3 +35,12 @@ it('retries a lost create response with the same target and create-only precondi
     expect(init.body).not.toContain(draft.title);
   }
 });
+
+it('counts a field as the edit patch stores it', async () => {
+  const { patchBytes } = await import('./personalItems');
+  expect(patchBytes('abc')).toBe(3);
+  expect(patchBytes('日')).toBe(3);
+  expect(patchBytes(',;\\\n')).toBe(8);
+  expect(patchBytes(','.repeat(1024))).toBe(2048);
+  expect(patchBytes(','.repeat(1025))).toBeGreaterThan(2048);
+});
