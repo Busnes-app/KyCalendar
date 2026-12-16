@@ -421,10 +421,12 @@ test('a hosted member creates, edits, moves and deletes a sealed event', async (
   // The event's own start, not its time zone's.
   const startOf = () => /^DTSTART[^:]*:(.*)$/m.exec(only().skeleton.slice(only().skeleton.indexOf('BEGIN:VEVENT')))[1];
   const was = startOf();
+  // The grid scrolls: an evening event starts below the fold until it is brought into view.
+  await moving.scrollIntoViewIfNeeded();
   const box = await moving.boundingBox();
   const slot = await page.locator('.fc-timegrid-slot').first().boundingBox();
-  // Up, so the move stays in the day even late in the evening.
-  const dy = box.y > 4 * slot.height + 40 ? -4 * slot.height : 4 * slot.height;
+  // Two hours up from the afternoon on, down before it, so the move stays in the day.
+  const dy = Number(was.slice(9, 11)) >= 12 ? -4 * slot.height : 4 * slot.height;
   await page.mouse.move(box.x + box.width / 2, box.y + 8);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2, box.y + 8 + dy / 2, { steps: 5 });
