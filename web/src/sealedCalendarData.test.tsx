@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
-import { deletePersonalObject, ItemConflict, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
+import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
 import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
@@ -12,6 +12,7 @@ vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), confirmMember:
 vi.mock('./personalItems', () => ({
   syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
   ItemConflict: class ItemConflict extends Error {},
+  ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number, readonly code = '') { super('failed'); } },
 }));
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ calendarCrypto: {
@@ -206,6 +207,10 @@ it('creates under a fresh UID, and a retry of a lost answer under the same one',
   // A different event after a lost answer is new too, and a first try's "exists" is a failure.
   vi.mocked(putPersonalObject).mockRejectedValueOnce(new ItemConflict());
   await expect(data.createEvent!('work', { ...body, title: 'other' })).rejects.toMatchObject({ status: 412 });
+  // A retry the server refuses for another reason (409) is a failure, not a landed create.
+  vi.mocked(putPersonalObject).mockRejectedValueOnce(new TypeError('connection lost')).mockRejectedValueOnce(new ItemWriteFailed(409, 'rotate_required'));
+  await expect(data.createEvent!('work', { ...body, title: 'third' })).rejects.toThrow('connection lost');
+  await expect(data.createEvent!('work', { ...body, title: 'third' })).rejects.toBeInstanceOf(ItemWriteFailed);
   await expect(data.createEvent!('closed', body)).rejects.toMatchObject({ status: 403 });
 });
 
