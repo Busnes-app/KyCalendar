@@ -1,6 +1,6 @@
 # Krotri Calendar for Android, KyCalendar design
 
-Date: 2026-12-15. **Status: revision 2, draft for review. Nothing here is built, and no app
+Date: 2026-12-15. **Status: revision 3, draft for review. Nothing here is built, and no app
 repository exists yet. Do not build until the coordinator's review passes and the owner answers
 §13.** Author: agent, for the Krotri launch coordinator. No human has reviewed the prose.
 
@@ -10,9 +10,9 @@ deciding. The changes:
 
 - **§4 reset design, rewritten:**
   - the outgoing web signer signs a `signer-handover` record that clients verify;
-  - an account-wide reset freeze stops every write, and the compare-and-set covers every head the cutoffs name;
+  - a reset freeze stops the account's writes, and the compare-and-set covers the cutoff heads (scoped in revision 3);
   - the seed-only `wrapped` blob and a new slot seed commit inside the atomic batch;
-  - the lost-device reset is two-phase, with pause, contest and arbitration;
+  - the lost-device reset is two-phase, with pause (revision 3 replaces contest and arbitration with cancel);
   - the fresh-key web restore has its own route, and the SAS comes first;
   - the section covers Org Admin standing across the reset.
 - **Wipe tiers:** only a signed device revoke wipes keys.
@@ -22,9 +22,33 @@ deciding. The changes:
 - **Sizing** is re-estimated.
 - **Owner questions** are updated.
 
+**Revision 3 (15 Dec), after the coordinator's second review (6/10).**
+
+- **§4.5 lost-phone reset, rebuilt:**
+  - a real `KYR1` kit proof from a key registered when the kit is created (K-1);
+  - Phase 1 also revokes the lost phone's trusted browsers and passkeys;
+  - a device that was active at the start, with the kit proof, **cancels** the reset; the long-term
+    signing freeze is gone;
+  - one pending reset per account, rate-limited after a cancel;
+  - Phase 2 is bound to the requester's Phase 1 keys;
+  - a session-less pending-reset read, and nonces in the pause proofs.
+- **Wipes:** a revoke inside an identity reset never wipes a phone (Tier 1R).
+- **The freeze** has a defined scope for shared chains, with one live challenge, capped.
+- **Org Admin:** reuses the existing replacement `add-admin`.
+- **"Remove this phone"** self-revokes.
+- **Native sessions** are bound to their device.
+- **Re-sized** to about 123 worker-days.
+
 Checked on KyCalendar `origin/main` at `35eca906`, KyIdentity `origin/master`, KyMessages-Native
 `origin/main`, and the `origin/main` of KyNotes-for-Android (`fedeb10`), KyDrive-for-Android
-(`57a3633`) and KyMessages-for-Android (`d1d1bcb`). "Unverified" marks a claim this spec did not
+(`57a3633`) and KyMessages-for-Android (`d1d1bcb`). Since then, KyCalendar `origin/main`
+(`5c50d4f4`) has moved two things:
+
+- `DeviceProofMessage` is now `internal/contentkey/deviceproof.go:8`;
+- in `internal/api/e2ee_auth.go`, `requireE2EE` is at `:133`, `mixedSigningCredentials` at
+  `:115`, `webProofBinding` at `:73` and the hosted reset guard at `:166-188`.
+
+Every other cited line is unchanged on `5c50d4f4`. "Unverified" marks a claim this spec did not
 check in code or on a device.
 
 **Parents and siblings.**
@@ -67,12 +91,13 @@ check in code or on a device.
    to CW6).
    - The outgoing `web-keyring` signer signs a `signer-handover` record naming the phone's new
      identity. Every client verifies it, so the Calendar server can't forge the takeover.
-   - A server-side freeze stops every write on the account until the reset commits.
+   - A server-side freeze stops this account's writes until the reset commits.
    - One atomic batch rotates the keyring slot seed, revokes the web signer with cutoffs and adds
      the phone.
-5. **Lost phones use a two-phase reset.** It waits 72 hours. A live device can pause it, a
-   contested pause escalates to arbitration, and the wake reaches every device even if its
-   sessions were revoked.
+5. **Lost phones use a two-phase reset gated by a real Recovery Kit proof.** It waits 72 hours.
+   A device that was active when it started can pause it, or cancel it with the kit proof. The
+   wake reaches every such device even if its sessions were revoked. A revoke inside a reset
+   never wipes a phone.
 6. **An offline store that stays sealed.** It keeps the server's rows as served, indexes time
    ranges from the readable skeleton (EE3), and opens content in memory only. Sync while the
    phone is locked only reads.
@@ -97,7 +122,7 @@ check in code or on a device.
 | **Outside calendars** | Subscribe to an ICS or `webcal:` link: the client creates the calendar and the server fetches the feed. The app shows the last refresh, the last check and any error, offers a manual refresh at most once a minute, and marks feed content as untrusted (EE4). | sync API, `POST /api/subscriptions` |
 | **Search** | On the device only (EE16), over content opened in memory (§5.3). | — |
 | **Org admin key surfaces** | Approve roster changes under `admin-signed` (EE7, EE22). Carry admin standing across a reset (§4.7). Sign the org-root genesis only once the Org Admin claim contract exists (web design §1.3a). | `v2authz.go` |
-| **Device management** | Add another verified device by six-digit SAS and QR (EE18, `LinkSAS`, `v2trust.go:166`). Revoke a device. Compromise recovery (`CompromiseRecovery`, `v2lifecycle.go:1498`). Approve a fresh-key web signer (§4.6). Pause or contest a pending reset (§4.5). | `v2lifecycle.go` |
+| **Device management** | Add another verified device by six-digit SAS and QR (EE18, `LinkSAS`, `v2trust.go:166`). Revoke a device. Compromise recovery (`CompromiseRecovery`, `v2lifecycle.go:1498`). Approve a fresh-key web signer (§4.6). Read, pause or cancel a pending reset (§4.5); self-revoke on Remove (§4.8). | `v2lifecycle.go` |
 
 ### 1.2 Not v1
 
@@ -253,8 +278,20 @@ after process death mid-flow, no subkey file and no subkey Keystore alias exists
 **Wipe tiers.** This changes Wave 3 §4: only a signed device revoke wipes keys.
 
 - **Tier 1, wipe everything** (device and identity blobs, sealed store, sheet):
-  - the phone verifies a **signed device-chain `revoke` of this device** in its own device chain;
-  - or the user taps **Remove this phone** on the phone itself.
+  - the phone verifies a device-chain `revoke` of itself **signed by a device that was already
+    active** in its chain (`RevokeDevice`, or a self-revoke, §4.8);
+  - or the user taps **Remove this phone** on the phone itself (§4.8).
+- **Tier 1R, keep the keys, read only, and alert:** a `revoke` of this phone that arrives
+  **inside an identity reset**, signed by a new identity key rather than by an already-active
+  device (`ResetIdentity` signs its revokes with the new identity).
+  - The phone keeps its device and identity blobs and its store, stops signing, and shows a
+    security alert: "Your Calendar was reset from another device. If this wasn't you, change your
+    password and contact your Org Admin." The alert names the new identity's safety number.
+  - The user can still read through the keyring web, and can remove the phone with Tier 1 when
+    satisfied.
+  - Why: the 72-hour wait, pause and cancel are enforced by the server. A compromised server could
+    skip them, and a wipe here would destroy the one device able to show the dispute.
+  - Revert test: `RevokeViaResetKeepsKeysTest`.
 - **Tier 2, keep the device** (drop the session and in-memory keys and opened content; keep the
   device and identity blobs and the sealed store):
   - every server-side session end: `session_revoked`, KyIdentity sign-out everywhere, back-channel
@@ -362,22 +399,22 @@ keyring subkey opens. It signs one new record:
      `internal/contentkey/suite.go:32`) to the new device's X-Wing key, valid for 5 minutes and
      single-use. The cap binds `org_id`, account, session, the new device ID and keys, and the
      cutoff set's digest.
-   - **From issue until commit or expiry, the server freezes the whole account.** Every E2EE
-     mutation route refuses with `409 reset_in_progress`, whatever the credential and whether or
-     not it carries a device proof. The freeze therefore covers **every outgoing device** (the
-     `web-keyring` signer here, and every active device in §4.5). It also covers object PUT and
-     DELETE, so no content is written under the old key versions while the rotation plan is built.
-     It covers chain appends, wraps, pins, outbox, inbox sealing and slot writes as well.
-   - The freeze takes effect in the same transaction that records the cutoff set, so no write can
-     land between the snapshot and the freeze.
+   - **From issue until commit or expiry, the server freezes this account's writes,** with the
+     scope in §4.4's table.
+     - Every write by this account's devices or sessions is refused (`409 reset_in_progress`),
+       whatever the credential, proofed or not, objects included. That covers **every outgoing
+       device**: the `web-keyring` signer here, and every active device in §4.5.
+     - Other accounts' writes to shared chains are never frozen.
+   - The freeze takes effect in the same transaction that records the cutoff set, so none of this
+     account's writes can land between the snapshot and the freeze.
    - **Open during the freeze, with nothing else:**
      - this session's `POST /reset` commit;
-     - the §4.5 recovery controls: pause, confirm and arbitration. They write only the
+     - the §4.5 controls: the pending-reset read, pause and cancel. They write only the
        pending-reset state, never a cutoff-set chain.
 
-     A pause that lands during finalization invalidates the cap at commit.
-   - **The freeze ends** at commit, or when the cap expires. The phone retries with a new
-     challenge.
+     A pause or cancel revokes the live cap and lifts the freeze.
+   - **The freeze ends** at commit, when the cap expires, or when a new challenge or a pause
+     revokes the cap. §4.4 limits challenges to one live at a time, capped per hour and per day.
 5. **Build one batch** with the extended `ResetIdentity` (C-3). The batch holds:
    - the `signer-handover` (§4.2);
    - a new bundle naming the previous bundle's hash and cutoffs for the old identity key and the
@@ -391,19 +428,22 @@ keyring subkey opens. It signs one new record:
      seed only, purpose `slot-seed`, CW1 label unchanged), sealed with the subkey;
    - new account and inbox key versions, wrapped to the phone's `device` slot and the new
      `keyring` slot;
-   - the rotation plan for every calendar and group the account holds (EE9(3));
-   - pin records, and for an Org Admin the org-root record of §4.7.
+   - rotations for the chains this account writes alone. Shared chains rotate right after commit
+     (§4.4, "The rotation plan is split");
+   - pin records, and for an Org Admin the replacement `add-admin` of §4.7.
 6. **Commit.**
    - The phone uploads the batch with
      `X-Ky-Reset-Proof = hybridsig(new device key, bind("kycalendar/e2ee/v2/reset-proof", reset_cap, batch_digest))`.
    - `batch_digest` is the compact typed digest of the **whole** request, including `slot_upserts`
      and the `signer-handover`. It has the same shape as `WebEnrollment`'s
      (`internal/contentkey/AGENTS.md`).
-   - The server recomputes the digest and checks the proof. It commits atomically only while
-     **every head in the cutoff set** is unchanged (the compare-and-set covers the whole set, not
-     only the device and slot heads that `ResetIdentity` names today, `v2lifecycle.go:1903,1911`).
-   - The commit also requires the pending reset (§4.5) to have no live pause. Then it lifts the
-     freeze.
+   - The server recomputes the digest and checks the proof. It commits atomically only while every
+     head in the cutoff set passes §4.4's scoped compare-and-set: this account's own chains are
+     unchanged, and shared chains have only descendants signed by other accounts. That covers far
+     more than the device and slot heads `ResetIdentity` names today
+     (`v2lifecycle.go:1903,1911`).
+   - The commit also requires the pending reset (§4.5), if any, to have no live pause. Then it
+     lifts the freeze.
 7. **Afterwards.**
    - The phone zeroes the subkey, both slot seeds and the web signing key.
    - Contacts see a key change, attested by the handover.
@@ -418,25 +458,54 @@ keyring subkey opens. It signs one new record:
 ### 4.4 The server's checks (`verified_client_reset`)
 
 These checks defend against an honest server's other callers. The client-side defence is §4.2.
-The server checks all of the following at the challenge, and again at commit:
+
+**When each check runs:** checks 1–3 run at the challenge, because the batch doesn't exist yet.
+Checks 1–5 all run again at commit.
 
 1. **Fresh MFA:** the session came from a native exchange that meets K-1's contract, with
    `auth_time` no more than 10 minutes old.
 2. **Keyring possession:** the same flow claimed its keyring binding with `delivered = true` no
    more than 10 minutes earlier.
-3. **The device state:** the account's active devices are exactly one `web-keyring` device (the
-   first reset), or the §4.5 finalize conditions hold.
+3. **The device state:** either the account's active devices are exactly one `web-keyring` device
+   (the first reset), or the §4.5 Phase 2 conditions hold.
 4. **Proof of possession bound to the digest:** `X-Ky-Reset-Proof` verifies under the new device's
    key named in the batch's `add`, over the exact `reset_cap` and the server-recomputed
    `batch_digest`. The cap opens only with the new X-Wing key.
 5. **The handover, first reset only:** it verifies under the active `web-keyring` signing key and
-   names this batch's identity, bundle, device and cutoff set. A §4.5 batch that carries a handover
-   is refused.
+   names this batch's identity, bundle, device and cutoff set. A §4.5 batch that carries a
+   handover is refused.
+
+**One live challenge, capped.**
+
+- An account has at most one live challenge. A new challenge revokes the previous cap and its
+  freeze before it creates its own. A §4.5 pause also revokes any live cap and lifts its freeze.
+- Each account gets at most 3 challenges per hour and 10 per day (`429` with `Retry-After`). A
+  freeze therefore covers at most 15 minutes of any hour.
+- Anyone who can pass checks 1 and 2 already holds the user's sign-in and keyring, so the cap
+  limits nuisance, not access.
+
+**The freeze's scope.** The cutoff set mixes chains that only this account writes with chains other
+accounts also write, so the two kinds are handled differently:
+
+| Chains and routes | During the freeze | At commit |
+|---|---|---|
+| **Owned by this account:** its device, slot, bundle and pins chains, its inbox, the key-version chains of calendars it holds alone, its booking types and subscriptions | Every write is refused (`409 reset_in_progress`), whatever the credential and whether or not it carries a proof. That includes object PUT and DELETE in calendars it holds alone, booking-type writes and subscription create or patch. | The head must be exactly the snapshot head. |
+| **Shared with other accounts:** group roster and grant chains, the key-version chains of shared calendars, the org root, and objects in shared calendars | Writes by **this account's** devices or sessions are refused. **Other accounts are never frozen.** | The snapshot head must be an ancestor of, or equal to, the current head. No record after it may be signed by one of this account's outgoing devices; the freeze guarantees that. |
+| **Producer writes that seal to public keys:** booking visitor holds, inbound iTIP, feed refreshes, KyMessages room patches | Not frozen. They seal to the calendar's or inbox's current public key, which the new device can open. | Not checked. |
+
+- **The rotation plan is split.** The batch carries rotations only for chains the account writes
+  alone. Shared chains are due for rotation as soon as the reset commits (EE9(3)). The new device
+  rotates them in ordinary verified writes, retried on conflict, before it makes any further share
+  (`ChainDueV2`, `v2lifecycle.go:2124`). That way a co-member's write can't block the reset, and
+  the reset can't freeze a co-member.
+- **Revert test `TestHostedResetCoMemberWrite`:** during a live challenge, a co-member appends to a
+  shared grant chain and writes an object in a shared calendar. Both succeed, the reset commits, and
+  the shared chain rotates afterwards.
 
 **Shape checks.** The batch must:
 
 - revoke exactly the active `web-keyring` device (or, in §4.5, every active device);
-- add exactly one verified-kind device;
+- add exactly one verified-kind device: for §4.5, the device whose keys Phase 1 recorded;
 - replace the `keyring` slot once and add one `device` slot;
 - add no `recovery` or `passkey` slot (CW2);
 - carry exactly one `slot_upserts` entry, for `keyring`;
@@ -451,56 +520,111 @@ web's per-signature chain check (C-4) refuses to sign. The seed-only form is def
 which `v2-reset.json` checks on the client side. Because the blob commits with the batch, a lost
 compare-and-set or a failed commit leaves the old blob and the web signer both unchanged.
 
-### 4.5 Lost phone: a two-phase reset with pause, contest and arbitration
+### 4.5 Lost phone: a two-phase reset that a live device can cancel
+
+**When it applies:**
 
 - **Another verified device survives:** device add by SAS (EE18) and `RevokeDevice`
   (`v2lifecycle.go:1225`) handle it. No keyring-authorized reset is needed.
-- **Every verified device is lost, but the user has `KYR1` or a trusted browser:** the reset runs
-  in two phases.
-  - **Phase 1, intent.**
-    - The user signs in natively under §4.4 checks 1 and 2.
-    - The server records a pending reset (`started_at`, `finalize_after = started_at + 72 h`, and
-      the requesting device's public keys). It issues no cap yet.
-    - It sends a wake to **every push target of every active verified device**. Targets are bound
-      to the device, not the session (§7.1), so revoking sessions doesn't silence them.
-    - KyIdentity sends the security email.
-  - **Pause.**
-    - Any active verified device may sign a `reset-pause` record with its device key. The pause
-      route accepts a **device proof alone**, with no live session: a new proof variant bound to
-      the pending reset's ID instead of a session, rate-limited, and accepted only on this route.
-    - A pause stops the clock. It does not cancel the reset.
-    - **Who may pause:** only devices that were already active when the pending reset started
-      (`started_at`). A device added later, for example over SAS from a stolen phone, can't pause.
-    - **Confirming a pause** needs fresh MFA from the pausing device's own native sign-in
-      (§4.4 check 1).
-    - **One 24-hour budget per pending reset,** shared by every device. Unconfirmed pause time
-      counts against it, and once 24 hours are used, further unconfirmed pauses are refused. A
-      confirmed pause doesn't draw on the budget: it moves the reset into the contest below.
-    - A thief who knows the screen lock but not the MFA, holding any number of devices, can
-      therefore delay a reset by at most 24 hours in total.
-  - **Contest and arbitration.** A confirmed pause makes the reset **contested**. It then finalizes
-    only if the requester completes **arbitration**:
-    - a KyIdentity step that proves password, MFA and fresh `KYR1` entry in one flow (K-1 adds a
-      `urn:kysignon:amr:kyr1` marker for that flow);
-    - then a **second delay of 7 days**, during which the paused device is warned again.
-    - If the pausing device also completes arbitration in that window, both sides hold everything
-      and the server can't tell them apart. **Signing freezes for the account:** both sides keep
-      reading, no reset finalizes, and the owner's support policy decides (Q2).
-  - **Phase 2, finalize.** After `finalize_after`, plus any second delay, with no live pause:
-    - the requester starts a fresh native flow (§4.4 checks 1 and 2 within 10 minutes);
-    - it gets a `reset_cap` and builds the batch against the **current** cutoff set, with the
-      freeze and full compare-and-set of §4.3;
-    - the batch follows `ResetIdentity`'s no-surviving-device path (recovery deltas, every old
-      device revoked with cutoffs, new account keys).
-- **No handover in this path.**
-  - A §4.5 reset is always **unattested**, even if a restored web signer (§4.6) is active. That
-    signer is one of several active devices, so §4.2's sole-signer rule doesn't apply, and the
-    reset revokes it with the rest.
-  - Verifiers accept an unattested reset only as a key change that every contact must re-confirm
-    (Launch trust), and the user's own surviving web shows the same warning. That is the honest
-    limit when no signer can speak for the account alone.
-- **Keyring lost as well:** the account is locked permanently, as for every suite app (owner, 9 Dec;
-  web design §1.5).
+- **The account has no active verified device:** Phase 1 is refused, and the first reset (§4.3)
+  applies instead. (A last phone that was wiped with "Remove this phone" stays active in the
+  chain, §4.8, so that account still uses §4.5.)
+- **Every verified device is lost, and the user has their `KYR1` kit:** the two phases below run.
+
+**The kit proof (K-1).** KyIdentity never sees `KYR1`: the kit unlocks in the browser (KyIdentity
+`docs/KEYRING.md`). So a trusted browser can't be told apart from a kit entry. K-1 adds a real
+proof:
+
+- **At kit creation,** the browser derives a hybrid signing key from the kit secret
+  (HKDF label `kyidentity/kit-proof/v1`) and registers its public key with KyIdentity. Kits are
+  pre-launch, so every production kit gets one. Staging kits are re-created.
+- **To prove the kit,** KyIdentity issues a one-time challenge. The `id.krotri.app` page re-derives
+  the key from the kit the user types in, signs the challenge, and drops the key. KyIdentity
+  verifies the signature and issues `amr` `urn:kysignon:amr:kit`, with the time.
+- **The challenge binds** the Calendar pending reset's ID and the step name (`start`, `cancel`
+  or `finalize`). A proof made for one step can't be used for another.
+- **A trusted-browser wrapper can't produce it**, because it never holds the kit. Neither can a
+  passkey or Krotri Auth.
+
+**Phase 1, intent.** The requester signs in natively and must pass all of these:
+
+- §4.4 checks 1 and 2 (fresh MFA, keyring delivered);
+- a **kit proof** for step `start`;
+- a fresh new-device key pair, proven by a signature over the pending reset's ID. The server
+  records those public keys as **the requester**. Phase 2 and every later step bind to them.
+
+The server then:
+
+- records the pending reset (`started_at`, `finalize_after = started_at + 72 h`, the requester's
+  keys, and the set of devices active at `started_at`). **Only one pending reset per account** is
+  allowed.
+- asks KyIdentity, in the same step, to **revoke every trusted-browser wrapper and passkey that
+  this flow didn't use**, by default. The user can deselect items they still hold. Revoking a
+  trusted browser signs out every session (Wave 3 §9). That removes the lost phone's browser path
+  to the keyring and its passkey as a factor.
+- sends a **security wake** to every push target of every device active at `started_at`
+  (§7.1). Targets are bound to the device, so revoked sessions don't silence them.
+- has KyIdentity send the security email.
+
+**What a surviving device sees, with no session.**
+
+- **`GET /api/e2ee/v1/accounts/me/pending-reset`** accepts a **device proof alone**. That proof is
+  a new variant whose binding is `pending-reset/v1` with the device ID, a timestamp within ±60 s
+  and a 32-byte nonce. The server keeps each nonce for 5 minutes and refuses a repeat.
+- The route returns the reset's ID, `started_at`, `finalize_after`, the pause budget left, and the
+  requester's key fingerprint.
+- It is rate-limited per device, and it serves only devices that were active at `started_at`.
+
+**Pause.**
+
+- A device that was active at `started_at` may sign a `reset-pause` record with its device key.
+  It sends it with the same session-less proof variant (timestamp and nonce, bound to the reset ID).
+- A pause stops the clock and revokes any live Phase 2 cap.
+- **One 24-hour unconfirmed-pause budget per pending reset,** shared by every device. When it runs
+  out, further unconfirmed pauses are refused.
+- Devices added after `started_at` can't pause, cancel or read the reset.
+
+**Cancel.**
+
+- A device that was active at `started_at` **cancels** the reset by signing `reset-cancel`
+  (session-less proof as above) **together with a kit proof for step `cancel`**. It also needs fresh
+  MFA from its own native sign-in, **unless** KyIdentity reports a password or MFA change on the
+  account since `started_at`. Then the device proof and the kit proof are enough, because the
+  attacker may have changed the user's sign-in (K-1 exposes that fact to Calendar).
+- A cancel ends the pending reset at once. No reset commits and **nothing freezes**.
+- **After a cancel,** Phase 1 is refused for 7 days. After a second cancel within 30 days, it is
+  refused for 30 days. Each refusal sends the security email.
+- **Who wins.** Holding a device that was already active **and** the kit beats holding the kit
+  alone. Someone who holds both the user's phone and the kit is, as far as any system can tell,
+  the user (§14).
+
+**Phase 2, finalize.** It runs after `finalize_after`, while no pause is live and the budget is not
+in use:
+
+- the requester proves the **same** new-device keys that Phase 1 recorded (a signature over the
+  reset ID and a fresh nonce);
+- it passes §4.4 checks 1 and 2 again, within 10 minutes, and a kit proof for step `finalize`;
+- it gets a `reset_cap` sealed to the recorded X-Wing key, and builds the batch against the
+  **current** cutoff set, with §4.4's freeze and scoped compare-and-set;
+- the batch follows `ResetIdentity`'s no-surviving-device path: recovery deltas, every old device
+  revoked with cutoffs, new account keys. Its `add` must name exactly the recorded keys.
+
+**No handover in this path.**
+
+- A §4.5 reset is always **unattested**, even when a restored web signer (§4.6) is active. That
+  signer is one of several active devices, so §4.2's sole-signer rule doesn't apply, and the reset
+  revokes it with the rest.
+- Verifiers accept an unattested reset only as a key change that every contact must re-confirm
+  (Launch trust).
+- A revoke that arrives inside an identity reset never wipes a phone (§3.3 Tier 1R), so a forged
+  reset can't destroy the device able to dispute it.
+
+**What "freeze" means after this revision.** The only freeze left is §4.4's challenge freeze: at
+most 5 minutes, one at a time, capped per hour, scoped as its table says. There is no long-term
+account signing freeze.
+
+**Keyring lost as well:** the account is locked permanently, as for every suite app (owner, 9 Dec;
+web design §1.5).
 
 ### 4.6 Opt-in fresh-key web-signing restore
 
@@ -510,41 +634,72 @@ compare-and-set or a failed commit leaves the old blob and the web signer both u
    nothing yet.
 3. On a match, the phone signs a `web-keyring` device `add` and a new bundle, and uploads them with
    its device proof.
-4. The browser then writes the new `wrapped` bundle (slot seed plus the new device keys) to a new
-   route, **`PUT /api/e2ee/v1/accounts/me/keyring-wrapped`** (C-7). The server accepts it only
-   when all of these hold:
+4. The browser writes the new `wrapped` bundle (slot seed plus the new device keys) to a new route,
+   **`PUT /api/e2ee/v1/accounts/me/keyring-wrapped`** (C-7). The server accepts it only when all
+   of these hold:
    - the cookie session has KyIdentity step-up (K-1's MFA contract) no more than 10 minutes old;
-   - the device chain's head holds an approved `web-keyring` `add`, and no `wrapped` has been
-     written for that `add` yet;
+   - the device chain **contains** the approved `web-keyring` `add`, named by record hash. It must
+     not be revoked, and its single `wrapped` write must not yet be used. Later appends, such as
+     pins, don't matter;
    - **the browser proves it holds the approved key:**
-     `X-Ky-Wrapped-Proof = hybridsig(approved add's signing key, bind("kycalendar/e2ee/v2/keyring-wrapped", org_id, account, add record hash, SHA-256(wrapped), expected wrapped version))`.
-     The server verifies it under the signing public key named in that `add`. Another session
-     with fresh MFA, knowing only the public keys, can't produce it;
+     `X-Ky-Wrapped-Proof = hybridsig(approved add's signing key, bind("kycalendar/e2ee/v2/keyring-wrapped", org_id, account, slot ID "keyring", add record hash, SHA-256(wrapped), expected wrapped version))`,
+     verified under the signing key named in that `add`;
    - the write is a compare-and-set on the expected `wrapped` version. In the same transaction,
      the server marks the `add`'s single write as consumed, so a failed check consumes nothing.
-5. **If the browser never completes step 4** (it is closed or abandoned), the phone shows "Web
-   signer not finished" after 10 minutes and offers to revoke that `add`. No unapproved key is ever
-   in the chain, because the `add` comes only after the SAS.
+5. **If the browser never completes step 4,** the phone shows "Web signer not finished" after 10
+   minutes and offers to revoke that `add`. No unapproved key is ever in the chain, because the
+   `add` comes only after the SAS.
 6. `checkDevice`'s `add` (`internal/contentkey/v2chains.go:468-474`) today refuses only a reused
    device ID. C-3 makes it also refuse an `add` that reuses **any** earlier device's X-Wing or
    signing public key. So the revoked launch signer's keys can never return.
 
+**What a restore gives back.** After a restore, `wrapped` once again holds a signer key. Anyone
+holding the keyring subkey (`KYR1`, a trusted browser, a compromised `id.krotri.app` bundle) can
+sign with it within CW5's matrix, just as before the first reset (§14, Q10). It still can't sign
+device, slot or identity changes, and it can't produce a `signer-handover`, because it is no longer
+the only active device.
+
 ### 4.7 Org Admin standing across the reset
 
-- **When a record is needed.** An Org Admin's standing in the org root (EE22) names an identity key.
-  The reset replaces that key, so an account named in the org root needs one more record in the
-  batch: an org-root **`admin-rekey`** record that names the old and new identity keys.
-- **First reset.** The new identity signs the `admin-rekey`, and the `signer-handover` attests it.
-  Verifiers accept it only with that handover, or with a signature from another admin with
-  current standing.
-- **Lost-device reset (§4.5).** There is never a handover (§4.5), so the `admin-rekey` needs
-  another admin's signature. A **sole** Org
-  Admin who resets after losing every device keeps member access, but loses `admin-signed`
-  approvals until a new genesis follows EE22's re-root rules (Q11).
-- **Unverified:** whether today's verifiers key admin standing to the identity key or to a device.
-  C-3 confirms it in code before build and adjusts the record.
+- **Standing is keyed to (account, bundle hash)** in the org root (`v2records.go:141-146`), so a
+  reset, which makes a new bundle, needs the org root to name the new bundle.
+- **Reuse the existing replacement `add-admin`** (`v2authz.go:676-692`). A replacement `add-admin`,
+  and only a replacement, carries cutoffs, and it ends the old bundle's admin route. This spec adds
+  no new record type for it.
+- **Who may sign the replacement (C-3 adds the rule):**
+  - **another admin** with current standing; or
+  - **the account itself**, but only in the same batch as a valid `signer-handover` (the first
+    reset).
 
-### 4.8 How this answers council round 3 (web design §2.5)
+  An admin can never sign its own replacement after an unattested (§4.5) reset. So a forged
+  lost-phone reset never carries admin standing. Whether today's `signedByAdmin()` would admit a
+  self-replacement is the one open point. C-3 makes the rule explicit either way, and adds
+  `TestV2AdminSelfReplacementNeedsHandover`.
+- **A sole Org Admin after a §4.5 reset** keeps member access, but loses `admin-signed` approvals
+  until a `re-root` under EE22 (Q11).
+
+### 4.8 "Remove this phone"
+
+- **Not the last verified device:** before wiping, the phone (unlocked, online) signs a
+  **self-revoke**. That is a device-chain `revoke` of itself with cutoffs at current heads,
+  together with a `slot` `remove` of its own `device` slot. C-3 adds `SelfRevokeDevice`, because
+  `RevokeDevice` refuses a revoker that is its own target (`v2lifecycle.go:1226-1227`). The other
+  devices then rotate as EE9(1) requires.
+- **The last verified device:** a self-revoke would leave the account with no signer and no path
+  except an unattested reset, so it is refused. The phone says so plainly: "This is your only
+  Calendar signing device. If you remove it, your next phone must use the 72-hour recovery with
+  your Recovery Kit."
+  - If the user goes ahead, the phone wipes locally and leaves its device in the chain. A later
+    §4.5 reset revokes that leftover device, and this phone is not there to pause or cancel.
+- **Both cases:**
+  - the phone first deletes its push targets (`DELETE /api/e2ee/v1/push`) and ends its session, so
+    no wakes target a wiped phone;
+  - it then runs the Tier 1 wipe;
+  - an offline removal deletes the targets at the next contact the server sees from that device.
+    If none comes, the targets expire when the session's 30-day cap ends.
+
+### 4.9 How this answers council round 3 (web design §2.5)
+
 
 | Requirement | Answer |
 |---|---|
@@ -566,11 +721,17 @@ compare-and-set or a failed commit leaves the old blob and the web signer both u
   - **While the phone is locked, sync only reads.** It calls only the GET routes registered with
     `requireE2EE(false, …)` (`e2ee_sync.go:30-63`), with the bearer session and **no device
     proof**. It stores what it gets as unverified until the next unlock verifies it.
-  - **Writes need the device unlocked.** The phone sends **every** write with a device proof:
-    object PUT and DELETE, chain appends, wraps, pins, outbox replay and pause records. Each
-    carries `X-Ky-Device-Proof`. The server's current rule (object routes accept proof-less
-    calls, `requireE2EE(false, …)`) is unchanged for other clients. The §4.3 freeze refuses every
-    mutation either way
+  - **Writes need the device unlocked.** The phone sends **every** session write with a device
+    proof (`X-Ky-Device-Proof`): object PUT and DELETE, chain appends, wraps, pins and outbox
+    replay.
+  - **The pending-reset read, pause and cancel** (§4.5) are different. They use the session-less
+    `pending-reset/v1` proof (timestamp and nonce) and need no session, but they still need the
+    device unlocked to sign.
+  - **Native sessions are bound to their device (C-1).** Once the phone enrolls, its bearer
+    session records the device ID. The server then **requires** a valid proof from that device on
+    every mutation the session makes, object routes included. A stolen bearer token alone can't
+    write. Proof-less object writes stay allowed only for cookie (web) sessions, as today.
+  - The §4.4 freeze refuses this account's mutations either way
     (`DeviceProofMessage`, `e2ee_auth.go:78-86`).
   - The proof's session binding uses the server's derivation (`webProofBinding`,
     `e2ee_auth.go:88-96`), keyed by the bearer session's token hash. The exchange response returns
@@ -712,7 +873,7 @@ compare-and-set or a failed commit leaves the old blob and the web signer both u
   - a change on a held calendar that another device or the server made;
   - a new wrap or pending share;
   - a device-chain change;
-  - a pending reset, a pause or a contest.
+  - a pending reset, a pause or a cancel.
 - **Limits:**
   - each target gets at most one wake per 60 s, except security wakes, which skip the debounce;
   - per-user hourly and per-org ceilings, as in Chat §4.5;
@@ -824,20 +985,29 @@ Each test must fail with its rule reverted, and the PR records the run.
 | Batch shape (recovery or passkey slot, two devices, missing `keyring` replacement, second upsert) | `TestHostedResetBatchShape` |
 | A reset with no handover is refused by verifiers (Go and the AAR) | `TestV2FirstResetRequiresSignerHandover` |
 | `signer-handover` refused unless the sole active signer, naming a verified kind, in the same batch | `TestV2SignerHandoverMatrix` |
-| Every mutation on the account refused while a challenge is live (proofed or not, any device, including an outgoing Android device's chain append and object PUT), the reset then commits; pause, confirm and arbitration stay open | `TestHostedResetFreezesAccount` |
+| Every mutation by this account refused while a challenge is live (proofed or not, any device, including an outgoing Android device's chain append and object PUT), the reset then commits; the pending-reset read, pause and cancel stay open | `TestHostedResetFreezesAccount` |
 | A handover on a §4.5 batch is refused; a first reset without one is refused | `TestV2HandoverOnlyForSoleWebSigner` |
 | Commit refused when any cutoff-set head moved | `TestHostedResetCASCoversCutoffSet` |
 | Keyring slot seed rotated, so the old seed can't open the new account version | `TestV2ResetRotatesKeyringSeed` |
 | Public-key non-reuse in `checkDevice` `add` | `TestV2DeviceAddRefusesKeyReuse` |
 | Pending reset: no finalize before 72 h; finalize needs fresh MFA and `delivered` | `TestHostedPendingResetTwoPhase` |
 | Pause stops the clock; unconfirmed pauses share one 24 h budget across all devices (sequential pauses from two linked devices can't exceed it); devices added after `started_at` can't pause | `TestHostedResetPauseBudget` |
-| Contested reset needs arbitration and a 7-day delay; a double arbitration freezes signing | `TestHostedResetContestArbitration` |
+| A device active at `started_at` with a kit proof (and MFA, unless the credentials changed) cancels; without a kit proof it can't; one pending reset per account; Phase 1 refused for 7 days after a cancel and 30 days after two | `TestHostedResetCancel` |
+| Phase 1, cancel and finalize refuse a missing, self-asserted or wrong-step kit proof | `TestHostedResetKitProof` (+ KyIdentity `TestKitProofChallenge`) |
+| Phase 2 cap and batch `add` bound to the Phase 1 requester keys | `TestHostedResetBindsRequester` |
+| Phase 1 refused when no verified device is active | `TestHostedLostResetNeedsVerifiedDevice` |
+| Session-less pending-reset read and pause: replayed nonce or stale timestamp refused; served only to devices active at `started_at` | `TestHostedPendingResetReadWithoutSession` |
+| One live challenge; a new challenge or a pause revokes the cap and lifts the freeze; 3 per hour and 10 per day | `TestHostedResetChallengeLimits` |
+| A co-member's shared-chain append and shared-calendar object write during a live challenge succeed, and the reset still commits | `TestHostedResetCoMemberWrite` |
+| A revoke inside an identity reset never wipes the phone (Tier 1R) | `RevokeViaResetKeepsKeysTest` (Android) |
+| Self-revoke on "Remove this phone"; refused for the last verified device; push targets deleted | `TestV2SelfRevokeDevice`, `RemovePhoneTest` |
+| A bound native session can't write without its device's proof | `TestNativeSessionRequiresDeviceProof` |
 | Pause route accepts a device proof with no session, and only there | `TestHostedResetPauseWithoutSession` |
 | Push targets survive session revocation; security wakes reach them | `TestPushTargetsBoundToDevice` |
 | Session revocation keeps device blobs (Android) | `WipeTierTest.sessionRevokedKeepsDevice` |
 | `keyring-wrapped` write refused without step-up, without an approved `add`, on a stale version, or without the approved key's signature over the ciphertext digest (another fresh-MFA session with the public keys only can't write) | `TestHostedKeyringWrappedRestore` |
 | Web refuses to sign once its signer is revoked | web `signer-revoked.spec` (real browser) |
-| Org-root `admin-rekey` refused without a handover or another admin's signature | `TestV2AdminRekeyRequiresAttestation` |
+| Replacement `add-admin` for the account itself refused without a same-batch handover; another admin's is accepted | `TestV2AdminSelfReplacementNeedsHandover` |
 | Existing launch refusals on `/reset` | kept |
 
 ### 9.4 Phase 0 measurements
@@ -872,17 +1042,17 @@ Measured on the Usagi phone and recorded in this spec:
 | # | Repo | Item | Days |
 |---|---|---|---|
 | **C-0** | KyCalendar | Phase 0: `internal/clientcore` extraction, `mobile/` adapter, CI `gomobile bind` job, the §9.4 measurements | 5 |
-| **C-1** | KyCalendar | Native OIDC `start`/`exchange` and `keyring-binding` for bearer sessions (the Wave 3 Chat-row pattern: prefix quotas, a 14-day idle and 30-day hard cap, 100-day tombstones, distinct `session_revoked`/`session_expired`); `assetlinks.json` | 3 |
-| **C-2** | KyCalendar | The reset challenge, the cutoff set, the account-wide freeze, `reset_cap`, `X-Ky-Reset-Proof`, shape checks, the compare-and-set over the whole cutoff set, and opening hosted `/reset` to this path only | 5 |
-| **C-3** | KyCalendar | `contentkey`: `ResetIdentity` takes caller-supplied keys; `keyring` allowed as a replaced slot; slot-seed rotation; the seed-only `wrapped` form in `slot_upserts`; the `signer-handover` record and its CW5 exception; the verifier rule requiring it; `admin-rekey`; public-key non-reuse; the `reset-proof` label and `batch_digest`; vectors | 6 |
-| **C-4** | KyCalendar web | The per-signature device-chain check, read-only mode and notice, the restore UI (SAS first) | 4 |
-| **C-5** | KyCalendar | The two-phase pending reset; `reset-pause` record and verifier; the session-less pause proof; the confirm, contest, arbitration and freeze states; security wakes | 6 |
+| **C-1** | KyCalendar | Native OIDC `start`/`exchange` and `keyring-binding` for bearer sessions (the Wave 3 Chat-row pattern: prefix quotas, a 14-day idle and 30-day hard cap, 100-day tombstones, distinct `session_revoked`/`session_expired`); native sessions bound to their device, with a required proof on every mutation; `assetlinks.json` | 4 |
+| **C-2** | KyCalendar | The reset challenge (one live, 3 per hour, 10 per day), the cutoff set, the scoped freeze, `reset_cap`, `X-Ky-Reset-Proof`, shape checks, the scoped compare-and-set, the split rotation plan, and opening hosted `/reset` to this path only | 6 |
+| **C-3** | KyCalendar | `contentkey`: `ResetIdentity` takes caller-supplied keys; `keyring` allowed as a replaced slot; slot-seed rotation; the seed-only `wrapped` form in `slot_upserts`; the `signer-handover` record and its CW5 exception; the verifier rule requiring it; the self-replacement rule for `add-admin`; `SelfRevokeDevice`; public-key non-reuse; the `reset-proof` label and `batch_digest`; vectors | 10 |
+| **C-4** | KyCalendar web | The per-signature device-chain check, read-only mode and notice, the restore UI (SAS first), and the web's pending-reset and security notices | 5 |
+| **C-5** | KyCalendar | The two-phase pending reset bound to the requester; `reset-pause` and `reset-cancel` records and verifiers; the session-less proof variant with nonces; the session-less pending-reset read; the shared pause budget; cancel and rate limits; kit-proof checks; security wakes; refusal when no verified device exists | 9 |
 | **C-6** | KyCalendar | `internal/push`: device-bound targets, the FCM direct sender, the UnifiedPush sender, triggers, limits and security wakes | 4 |
 | **C-7** | KyCalendar | `PUT /api/e2ee/v1/accounts/me/keyring-wrapped` (§4.6) | 2 |
-| **K-1** | KyIdentity | The fixed `acr`/`amr` contract (MFA required; recovery and password-only refused); the `amr:kyr1` arbitration flow; a Calendar security-email trigger; register `calendar{,.staging}.krotri.app/auth/android/callback` (staging first) | 3 |
+| **K-1** | KyIdentity | The fixed `acr`/`amr` contract (MFA required; recovery and password-only refused); the **kit-proof key**, registered at kit creation, with a step-bound challenge and the `amr:kit` claim; revoking a chosen set of trusted browsers and passkeys from Calendar Phase 1; telling Calendar about credential changes since a time; a Calendar security-email trigger; register `calendar{,.staging}.krotri.app/auth/android/callback` (staging first) | 7 |
 | **A-1** | KyCalendar-for-Android | Scaffold from KyNotes: flavours, brand, signing, CI, exported-component checks, demo and review paths, footer | 3 |
 | **A-2** | ″ | The §3.2 copied parts; pending-seed store; lock screen; wipe tiers | 2 |
-| **A-3** | ″ | AAR integration; Keystore seed blobs; first-reset UI with handover; pending-reset, pause and contest UI; SAS device add and revoke; restore approval | 6 |
+| **A-3** | ″ | AAR integration; Keystore seed blobs; first-reset UI with handover; pending-reset read, pause and cancel UI (with the kit-proof hand-off to the browser); Tier 1R alert; self-revoke on Remove; SAS device add and revoke; restore approval | 8 |
 | **A-4** | ″ | Room store, verified flags, read-only locked sync, outbox, conflicts, quarantine | 9 |
 | **A-5** | ″ | Calendar UI: month, week, day and agenda views; the event editor with recurrence and time zones; tasks | 18 |
 | **A-6** | ″ | Sharing, groups, safety numbers, key-change block, admin approvals | 5 |
@@ -893,9 +1063,9 @@ Measured on the Usagi phone and recorded in this spec:
 | **A-11** | ″ | Accessibility pass, screenshot galleries (both brands), store listings, Play declarations | 4 |
 | **A-12** | ″ | Device proofs and two-client staging tests | 5 |
 
-**Total:** 38 server, web and KyIdentity days plus 68 Android days, which is **about 106
-worker-days**. Allow a range of **90–115**. The biggest risks are the event editor (A-5), sync (A-4)
-and the reset state machine (C-5).
+**Total:** 53 server, web and KyIdentity days plus 70 Android days, which is **about 123
+worker-days**. Allow a range of **120–135**. The biggest risks are the event editor (A-5), sync
+(A-4), the reset state machine (C-5) and the kit proof (K-1).
 
 ## 12. Sequencing and what it takes to ship
 
@@ -905,8 +1075,11 @@ and the reset state machine (C-5).
 2. **Lanes:**
    - **Server:** C-0 first (it gates the AAR); then C-3 and K-1; then C-2, C-7 and C-5; then C-4
      and C-6.
-   - **Android:** A-1 and A-2 start at once; A-4 and A-5 after C-0; A-3 after C-2 and C-3.
-3. **Councils:** C-2/C-3 together, C-5, C-7, C-1, C-6 and K-1 are security PRs. Each gets its own
+   - **Android:** A-1 and A-2 start at once; A-4 and A-5 after C-0; A-3 after C-2, C-3 and C-5.
+3. **Work that doesn't depend on §4.5.** C-0, C-1, A-1, A-2, A-4 and A-5 touch neither §4.5 nor
+   its open questions. **With the owner's approval they can start before this spec is final**
+   (Q12). That moves about 41 worker-days off the critical path.
+4. **Councils:** C-2/C-3 together, C-5, C-7, C-1, C-6 and K-1 are security PRs. Each gets its own
    council under the owner's 10 Dec rule, at up to 3 rounds each.
 
 ### 12.2 Release gate
@@ -921,9 +1094,10 @@ The app ships only when all of these hold:
 ### 12.3 Shipping alongside the Wave 3 apps
 
 - **Not in the same release.** Wave 3 is about 14–17 worker-days and well under way. Calendar
-  Android is about 106 worker-days, behind at least six councils.
-- **Time:** with three lanes (server and web, Android core, Android UI) it takes **9–12 weeks**
-  after this spec is approved, including council rounds. It could join a **later** Android release.
+  Android is about 123 worker-days, behind at least six councils.
+- **Time:** with three lanes (server and web, Android core, Android UI) it takes **10–14 weeks**
+  after this spec is approved, including council rounds. That shortens by 2–3 weeks if the
+  §12.1 item 3 work starts early. It could join a **later** Android release.
 - **Cutting scope:** dropping the sharing UI and booking management saves about 8 days, but not
   critical-path time. That path is CW6 (C-2, C-3, C-5, K-1) plus the sync core (Q9).
 
@@ -932,7 +1106,7 @@ The app ships only when all of these hold:
 | # | Question | Recommendation |
 |---|---|---|
 | **Q1** | Show event titles in reminders while locked, using a reminder sheet limited to the next **72 hours** (§6.2), with the notification-history, listener and watch disclosure? | **Yes, on by default, with the toggle and disclosure.** Reminders that say only "Calendar reminder" fail the core job. The sheet is capped at the planner window plus margin. |
-| **Q2** | Approve the lost-device reset of §4.5: 72 hours; a pause by any device active when the reset started, sharing one 24-hour unconfirmed budget; MFA to confirm; a contest resolved by `KYR1` arbitration and a 7-day second delay; and **a signing freeze when both sides pass arbitration**? Who unfreezes a double-arbitration account: support, or nobody? | **Approve.** For the double-arbitration case: **nobody, at launch.** Both sides keep reading, signing stays frozen, and the user starts over with a new account if needed. A support path would make Krotri staff an attack route. |
+| **Q2** | Approve the lost-device reset of §4.5? It has:<br>• a real kit proof (K-1) to start, cancel and finalize;<br>• Phase 1 revoking the lost phone's trusted browsers and passkeys by default;<br>• 72 hours, with one pending reset per account;<br>• pauses from devices active at the start, sharing one 24-hour unconfirmed budget;<br>• **cancel** by such a device with the kit proof (plus MFA unless the sign-in credentials changed);<br>• Phase 1 refused for 7 days after a cancel, and 30 days after two. | **Approve.** Holding an already-active device and the kit beats holding the kit alone, and nothing freezes the account long-term. The residual: someone who holds both the user's phone and kit is the user, as far as any system can tell. |
 | **Q3** | Keep opened content in memory only (§5.2)? | **Yes for v1.** Phase 0 decides whether to revisit. |
 | **Q4** | If F-Droid can't build the Go AAR from source, should `kyFdroid` leave the main repo until it can? | **Yes.** Our own F-Droid repo carries `krotriFdroid` meanwhile. No prebuilt AAR, and no Kotlin port. |
 | **Q5** | Ship the self-hosted `ky` build after the hosted build? | **After.** |
@@ -940,8 +1114,9 @@ The app ships only when all of these hold:
 | **Q7** | `FLAG_SECURE` opt-in, with recents thumbnails always blocked? | **Yes.** |
 | **Q8** | Accept the §7.2 push metadata, including the higher priority of security wakes? | **Yes.** `w` is random per wake. |
 | **Q9** | Full §1.1 scope? | **Full scope.** The cut saves about 8 days, none of them on the critical path. |
-| **Q10** | The first phone revokes the web signer by default (web reads only), with the §4.6 SAS-first restore. Approve, with the freeze, the per-signature chain check and the handover? | **Approve.** It is CW6's default. The freeze (§4.3 step 4) and the web's per-signature check close the race, and the handover makes the switch verifiable. |
-| **Q11** | A **sole** Org Admin who loses every device and resets loses `admin-signed` approvals until a re-root (§4.7). Accept, or require every Business org to name two Org Admins? | **Accept for launch, and nudge Business orgs to add a second Org Admin** in admin settings. Requiring two blocks small orgs. |
+| **Q10** | The first phone revokes the web signer by default (web reads only), with the §4.6 SAS-first restore. Approve, with the scoped freeze (§4.4: this account's writes only, never co-members), the per-signature chain check and the handover? | **Approve.** It is CW6's default. **Caveat:** a restore puts a signer key back in `wrapped`, so keyring holders can again sign within CW5's matrix (§4.6, §14). Users who want signing on verified devices only should skip the restore. |
+| **Q11** | Standing moves across a reset with the existing replacement `add-admin` (§4.7). The account may sign its own replacement only in the same batch as a first-reset handover, never after a lost-phone reset. So a **sole** Org Admin who loses every device loses `admin-signed` approvals until a re-root. Accept, or require every Business org to name two Org Admins? | **Accept for launch, and nudge Business orgs to add a second Org Admin** in admin settings. Requiring two blocks small orgs, and the self-replacement rule keeps a forged reset from carrying admin standing. |
+| **Q12** | May C-0, C-1, A-1, A-2, A-4 and A-5 (about 41 worker-days, none touching §4.5) start before this spec is final (§12.1)? | **Yes.** They are the AAR, native sign-in, app shell, store and calendar UI, which every version of §4.5 needs. Only §4 work waits for the final spec. |
 
 ## 14. Threat model
 
@@ -949,15 +1124,17 @@ The app ships only when all of these hold:
 |---|---|---|
 | **Thief, phone locked, before first unlock since boot** | Nothing. Credential-encrypted storage is sealed. | — |
 | **Thief, phone locked, after first unlock** | Reminder-sheet titles for the next 72 hours (if Q1 is on); the sealed store (opaque). | Device and identity keys need the device unlocked. The opt-in per-use auth toggle adds a prompt. |
-| **Thief who knows the screen lock but not the MFA** | Everything the account can read and sign, until the device is revoked. | The user revokes it from another verified device. With none left, the user runs §4.5: the thief can pause it for at most 24 hours in total, across every device they hold or link, and can't confirm a pause without MFA. |
-| **Thief with the phone, its lock and the MFA** (for example, Krotri Auth on the same phone) | The above, and the thief can confirm a pause. | The user's `KYR1` arbitration wins after 7 days unless the thief also holds `KYR1`. If they do, signing freezes (Q2). |
-| **Attacker with password and MFA who ends every session** | Nothing from the phone. Session ends are Tier 2, so the phone keeps its device keys (§3.3). | Security wakes reach device-bound targets (§7.1), and the phone can pause. |
+| **Thief who knows the screen lock** (with or without the MFA, for example Krotri Auth or a passkey on the same phone) | Everything the account can read and sign, until the device is revoked. The phone's browser is a trusted keyring browser, but it can't produce a kit proof. | The user revokes the phone from another verified device. With none left, the user runs §4.5 with the kit. Phase 1 revokes the phone's trusted browser and passkeys. The thief can pause for at most 24 hours in total, across every device they hold or link, and can't cancel without the kit. |
+| **Thief with the phone and the user's kit** | Everything, including cancelling the user's resets. | Indistinguishable from the user. The cancel limits (7 and 30 days) bound how often it can recur, and the security email reports each time. |
+| **Attacker with password, MFA and the kit, while the user's phone is healthy** | They can start a §4.5 reset. | The phone gets a security wake on its device-bound targets, reads the reset without a session, and cancels with the kit proof. If the attacker changed the sign-in credentials, the device proof and kit proof are enough. Nothing freezes. |
+| **Attacker with password and MFA who ends every session** | Nothing from the phone. Session ends are Tier 2, so the phone keeps its device keys (§3.3). Without the kit they can't start a lost-phone reset. | Security wakes reach device-bound targets (§7.1). |
+| **Stolen bearer token from the phone** | Read-only sync. | Native sessions are bound to their device. Every mutation needs that device's proof (§5.1, C-1). |
 | **Attacker with password, MFA and `KYR1`, before any phone exists** | Everything the web signer has, including signing a `signer-handover` to their own phone. | The same trust as the web signer (CW5). Contacts see an attested key change, and the user's web sees the revocation and the security email. |
 | **Other apps on the phone** | The exported `KeyringCallbackActivity` and the UnifiedPush receiver. | `state` checked in constant time. Wakes carry no data and change nothing. No content provider, no system calendar provider, immutable `PendingIntent`s. Notification-listener apps the user granted see fired reminders (§6.2). |
 | **Root or malware in the app's process** | Keys in use, and opened content. | Out of scope, as for every native client. |
 | **Compromised KyCalendar server** | The skeleton, sizes and timing (EE11). It can withhold or reorder sync and substitute keys at first contact. | Signed chains and pins. The phone verifies before it trusts anything. |
-| **Compromised KyCalendar server forging a first-verified-client reset** | Without the keyring subkey it can't open `wrapped`, so it can't produce the `signer-handover`. | Verifiers reject a first reset without the handover (§4.2), and contacts keep their pins. **Residual:** a server can stage an **unattested** lost-device reset (§4.5); contacts see it as an unconfirmed key change, and must re-compare safety numbers. |
-| **Compromised `id.krotri.app` bundle** | The keyring subkey, as for every suite app. | After the first phone, signing no longer depends on the web, and every later identity change is visible to contacts. |
+| **Compromised KyCalendar server forging a reset** | Without the keyring subkey it can't open `wrapped`, so it can't produce a first-reset `signer-handover`. | Verifiers reject a first reset without the handover (§4.2), and contacts keep their pins. **Residual:** a server can stage an **unattested** lost-device reset, skipping the 72 hours (§4.5). Contacts see it as an unconfirmed key change and must re-compare safety numbers. The user's phone never wipes (Tier 1R): it alerts with the new safety number. The forged reset never carries admin standing (§4.7). |
+| **Compromised `id.krotri.app` bundle** | The keyring subkey, as for every suite app. | After the first phone, device and identity changes need verified devices. Every later identity change is visible to contacts. **Unless the user ran a §4.6 restore,** in which case `wrapped` again holds a CW5-limited signer the bundle could use (Q10). |
 | **FCM or UnifiedPush distributor** | Wake timing, frequency and priority for this device. | Random fixed-size wakes, debounced (§7). Q8. |
 | **Hostile feed or external invitation** | Untrusted parts in the user's view. | `feed`/`mail` provenance shown as untrusted (EE4, EE23). Merge never takes addresses or alarms from where EE4(6) forbids. |
 | **Main F-Droid `kyFdroid`** | — | Not in `assetlinks.json`, so it never runs the keyring flow on hosted Krotri. |
@@ -972,7 +1149,8 @@ The app ships only when all of these hold:
    Cancellations take effect at once.
 4. Heap copies of keys can't be guaranteed erased (Wave 3 §3.2). Kotlin briefly holds seed bytes
    at generation and unlock (§3.1).
-5. Unattested lost-device resets (§4.5), and a signing freeze after double arbitration (Q2).
+5. Unattested lost-device resets (§4.5), and a thief who holds both the phone and the kit (Q2).
+7. The §4.6 restore returns a CW5-limited signer to `wrapped` (Q10).
 6. Rotating the slot seed at reset ends access for anyone holding only the **old** seed or an
    **old** account key version. It does not affect anyone holding the keyring subkey or a
    browser's cached KEK. They open the new `wrapped` by design, which is how the web keeps
