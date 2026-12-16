@@ -314,3 +314,36 @@ func TestExpandSkeletonReturnsOccurrences(t *testing.T) {
 		t.Fatalf("occurrences: %s %v", raw, err)
 	}
 }
+
+func TestEventEditsComeBackSplitForSealing(t *testing.T) {
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC).UnixMilli()
+	fields := `{"title":"MARKER standup","start":"2026-12-21T09:00:00Z","end":"2026-12-21T09:15:00Z","zone":"Europe/London","repeat":{"freq":"daily"}}`
+	sp, err := NewEvent([]byte(fields), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(sp.Skeleton()), "MARKER") || len(sp.Base()) == 0 {
+		t.Fatalf("new event: skeleton %q", sp.Skeleton())
+	}
+	sp.Close()
+	if sp.Base() != nil {
+		t.Fatal("Close kept the plaintext")
+	}
+
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:inv\r\nDTSTAMP:20261201T000000Z\r\nRECURRENCE-ID:20261221T090000Z\r\nDTSTART:20261221T090000Z\r\nDTEND:20261221T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	whole, err := DeleteOccurrence([]byte(ics), "20261221T090000Z", now)
+	if err != nil || whole != nil {
+		t.Fatalf("the last occurrence: %v %v, want no handle and no error", whole, err)
+	}
+
+	cases := map[string]error{}
+	_, cases["bad fields"] = NewEvent([]byte(`{"title":"x"}`), now)
+	_, cases["bad edit"] = EditEvent([]byte(ics), []byte(`{"scope":"some"}`), now)
+	_, cases["bad object"] = EditEvent([]byte("nope"), []byte(`{"fields":`+fields+`}`), now)
+	_, cases["unknown occurrence"] = DeleteOccurrence([]byte(ics), "20300101T000000Z", now)
+	for name, err := range cases {
+		if err != errFailed {
+			t.Errorf("%s: got %v, want the generic error", name, err)
+		}
+	}
+}
