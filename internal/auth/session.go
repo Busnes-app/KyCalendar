@@ -61,7 +61,7 @@ func exportOnlyRoute(r *http.Request) bool {
 // error is the store failing to answer, which must never read as signed out.
 func SignedOut(err error) bool {
 	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked) ||
-		errors.Is(err, ErrNativeWriteRefused) // no session for this request; authenticate answers it as 403
+		errors.Is(err, ErrNativeWriteRefused) || errors.Is(err, ErrDeviceRevoked) // no session for this request; authenticate answers 403
 }
 
 // ErrNativeWriteRefused: an unsafe request from a native session outside nativeWriteRoute. A
@@ -75,6 +75,10 @@ func nativeWriteRoute(r *http.Request) bool {
 	p := r.URL.Path
 	return p == "/api/auth/logout" || p == "/api/auth/sso/keyring-binding" || strings.HasPrefix(p, "/api/e2ee/v1/")
 }
+
+// ErrDeviceRevoked: a native session whose bound device was revoked. Every request but sign-out
+// fails (Android design §5.1, C-1b): a revoked phone's token reads nothing new.
+var ErrDeviceRevoked = errors.New("session device revoked")
 
 // ErrSessionRevoked: a native bearer token whose session was deleted while still live. The app
 // keeps its device and signs in again (Android design §3.3 Tier 2).
@@ -425,6 +429,15 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 
 	if sess.ExportOnly && !exportOnlyRoute(r) {
 		return nil, nil, ErrExportOnly
+	}
+	if sess.Native && sess.DeviceID != "" && r.URL.Path != "/api/auth/logout" {
+		revoked, err := sm.store.E2EE().IsDeviceRevoked(r.Context(), store.OrgOf(user), user.ID, sess.DeviceID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if revoked {
+			return nil, nil, ErrDeviceRevoked
+		}
 	}
 	if sess.Native && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !nativeWriteRoute(r) {
 		return nil, nil, ErrNativeWriteRefused

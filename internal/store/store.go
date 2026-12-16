@@ -314,6 +314,9 @@ type SessionStore interface {
 	ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error)
 	// NativeSessionEnded says whether a native token's session was revoked or expired.
 	NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error)
+	// BindNativeSessionDevice binds a native session to deviceID, once: ErrNotFound when the
+	// session isn't native, or is already bound.
+	BindNativeSessionDevice(ctx context.Context, tokenHash, deviceID string) error
 }
 
 // DeviceStore handles 90s ephemeral QR pairing sessions and paired push clients.

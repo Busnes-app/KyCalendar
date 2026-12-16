@@ -1518,6 +1518,9 @@ func TestNativeSessionDeviceProofBinding(t *testing.T) {
 		ExpiresAt: now.Add(time.Hour), Native: true}, store.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.Sessions().BindNativeSessionDevice(ctx, hash, acct.devID); err != nil {
+		t.Fatal(err)
+	}
 	native := e2eeSession{user: u, org: store.OrgOf(u), token: token, tokenHash: hash}
 	get := func(binding string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -1536,5 +1539,100 @@ func TestNativeSessionDeviceProofBinding(t *testing.T) {
 	}
 	if w := get(hash); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "bad_device_proof") {
 		t.Fatalf("a proof over the raw session hash: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// nativeE2EESession is an enrolled account plus a native bearer session for it, bound to
+// boundTo when that isn't "".
+func nativeE2EESession(t *testing.T, name, boundTo string) (*api.Server, store.Store, enrolledAccount, string, string) {
+	t.Helper()
+	srv, st, cfg := setupTestServer(t)
+	ctx := context.Background()
+	u := &store.User{ID: "usr_" + name, Username: name, Email: name + "@example.com", Role: "user", Status: "active"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	acct := enrollAccount(t, srv, makeE2EESession(t, st, cfg, u), "dev-phone")
+	var rb [16]byte
+	_, _ = rand.Read(rb[:])
+	token := base64.RawURLEncoding.EncodeToString(rb[:])
+	hash := crypto.SHA256Hex([]byte(token))
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: hash, UserID: u.ID, CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour), Native: true}, store.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	if boundTo != "" {
+		if err := st.Sessions().BindNativeSessionDevice(ctx, hash, boundTo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	derived := crypto.ComputeHMACSHA256([]byte("kycalendar-web-keyring-proof/v1\x00"+hash), cfg.Security.SessionSecret)
+	return srv, st, acct, token, derived
+}
+
+func nativeReq(t *testing.T, srv *api.Server, token, method, path string, proof string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	if proof != "" {
+		req.Header.Set(api.HeaderDeviceProof, proof)
+	}
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	return w
+}
+
+// A native session signs only with the device it is bound to (Android design §5.1, C-1b):
+// none before the phone enrolls, never another device of the account, and never without a proof.
+func TestNativeSessionRequiresDeviceProof(t *testing.T) {
+	const path = "/api/e2ee/v1/calendars"
+	for _, tc := range []struct {
+		name, boundTo, code string
+		ok                  bool
+	}{
+		{"unbound", "", "device_binding_required", false},
+		{"bound to another device", "dev-other", "proof_device_mismatch", false},
+		{"bound to the signer", "dev-phone", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, acct, token, derived := nativeE2EESession(t, strings.ReplaceAll(tc.name, " ", ""), tc.boundTo)
+			signer := acct.sess
+			signer.tokenHash = derived
+			w := nativeReq(t, srv, token, "GET", path, makeDeviceProofHeader(t, signer, acct.devID, acct.devKey, "GET", path))
+			if tc.ok != (w.Code == http.StatusOK) || (!tc.ok && !strings.Contains(w.Body.String(), tc.code)) {
+				t.Fatalf("%d %s, want ok=%v code %q", w.Code, w.Body.String(), tc.ok, tc.code)
+			}
+			if w := nativeReq(t, srv, token, "PUT", "/api/e2ee/v1/calendars/c1/objects/o1", ""); w.Code != http.StatusForbidden ||
+				!strings.Contains(w.Body.String(), "verified_device_required") {
+				t.Fatalf("a proof-less write: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+// Once a native session's device is revoked, the session reads nothing (C-1b); it can still
+// sign out.
+func TestRevokedDeviceSessionCannotRead(t *testing.T) {
+	srv, st, acct, token, _ := nativeE2EESession(t, "revoked", "dev-phone")
+	for _, path := range []string{"/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/slots"} {
+		if w := nativeReq(t, srv, token, "GET", path, ""); w.Code != http.StatusOK {
+			t.Fatalf("before the revoke, %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	if err := st.E2EE().MarkDeviceRevoked(context.Background(), acct.sess.org, acct.sess.user.ID, acct.devID); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/slots", "/api/e2ee/v1/accounts/me/inbox"} {
+		if w := nativeReq(t, srv, token, "GET", path, ""); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "device_revoked") {
+			t.Fatalf("after the revoke, %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	if w := nativeReq(t, srv, token, "GET", "/api/auth/me", ""); !strings.Contains(w.Body.String(), `"authenticated":false`) {
+		t.Fatalf("me after the revoke: %d %s", w.Code, w.Body.String())
+	}
+	if w := nativeReq(t, srv, token, "POST", "/api/auth/logout", ""); w.Code >= 400 {
+		t.Fatalf("sign-out after the revoke: %d %s", w.Code, w.Body.String())
 	}
 }

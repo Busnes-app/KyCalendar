@@ -179,3 +179,19 @@ func nullTime(t *time.Time) sql.NullTime {
 	}
 	return sql.NullTime{Time: t.UTC(), Valid: true}
 }
+
+func (s *sessionStore) BindNativeSessionDevice(ctx context.Context, tokenHash, deviceID string) error {
+	if deviceID == "" {
+		return ErrNotFound
+	}
+	res, err := s.store.db.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET device_id = ? WHERE token_hash = ? AND native AND device_id = ''`), deviceID, tokenHash)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
