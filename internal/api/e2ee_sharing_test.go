@@ -90,6 +90,8 @@ type p4Client struct {
 	dev      *contentkey.VerifiedDevice
 	acctKeys map[uint64]*contentkey.KeyPair
 	pins     *contentkey.PinState
+	// omitRevokedIDs leaves revoked_ids out of a reset, as a client may: the server derives them.
+	omitRevokedIDs bool
 }
 
 func (e *p4Env) enroll(id, email, role string) *p4Client {
@@ -291,7 +293,7 @@ func (c *p4Client) resetIdentity(dir contentkey.Directory, cutoffs []contentkey.
 	}
 	var revokedIDs []string
 	for _, r := range rs.DeviceRecords {
-		if string(r.Field("action")) == "revoke" {
+		if string(r.Field("action")) == "revoke" && !c.omitRevokedIDs {
 			revokedIDs = append(revokedIDs, string(r.Field("device ID")))
 		}
 	}
@@ -2041,4 +2043,22 @@ func TestE2EEP4RemovedGroupMemberIneligibleForFormerHandover(t *testing.T) {
 	if aw := alice.fetchWraps(true); len(aw.CalendarGroup) != 1 || len(aw.Group) != 1 {
 		t.Fatalf("member-at-deletion Alice missing former wraps after DeleteGroup: %+v", aw)
 	}
+}
+
+// A reset that revokes the phone stops its bound native session reading even when the client
+// lists no revoked_ids (Tier 1R): the server records every device the reset drops.
+func TestResetRevokesBoundSessionWithoutRevokedIDs(t *testing.T) {
+	env := newP4Env(t)
+	alice := env.enroll("usr_rst", "rst@example.com", "user")
+	phone := alice.dev.DeviceID
+	token := nativeSessionBoundTo(t, env.st, alice.user.ID, phone)
+	if w := nativeReq(t, env.srv, token, "GET", "/api/e2ee/v1/calendars", ""); w.Code != http.StatusOK {
+		t.Fatalf("before the reset: %d %s", w.Code, w.Body.String())
+	}
+	alice.omitRevokedIDs = true
+	alice.resetIdentity(alice.fetchDir(alice), nil)
+	if alice.dev.DeviceID == phone {
+		t.Fatal("fixture: the reset kept the phone's device")
+	}
+	assertDeviceRevoked(t, env.srv, token)
 }

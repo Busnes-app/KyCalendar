@@ -126,6 +126,10 @@ Owns data models, store interfaces (`UserStore`, `SessionStore`, `DeviceStore`, 
 
 Hosted setup locks the organization, checks the live account and session, and consumes its single-use allowance in the transaction that writes the first bundle, device, descriptor, keyring slot, account key, pins and member collections. Any failure restores the allowance until expiry. The keyring slot stores the encrypted inbox wrap as raw base64url in `params`.
 
+- Migration 57 (native sign-in, Calendar Android C-1): `native_signin_flows` (state and keyring-key hashes, nonce, challenge and times only: nothing about the caller's address; millisecond expiry; a cell-wide cap of 10 000 pending flows, admitted one at a time (a PostgreSQL advisory transaction lock), where only a flow the caller names (the API's over-represented prefixes, most crowded first) and at least a minute old is evicted, never any other, and with none to evict a caller within its fair share is admitted up to twice the cap while anyone else is refused; per-address quotas are the API's, in memory) and `sessions.native` and `sessions.mfa_at`. An `AFTER DELETE` trigger writes `native_session_tombstones` for every deleted native session, whatever the path; the session sweeper (`DELETE … RETURNING`, marking only the native rows it deleted as expired) drops flows past expiry and tombstones 100 days past their hard cap. On PostgreSQL, `sessions_hosted_ceiling` gives native sessions 720 hours hard and 336 hours idle (fixed hours, as Go counts them, not DST-sensitive days) instead of 24 hours and 8 hours. Both tables are platform-wide (`p`). Snapshots copy the tombstones; pending flows are left out (`notData`), so a sign-in in progress across a cutover starts again.
+
+- Migration 58 adds `sessions.device_id` (default `''`). `BindNativeSessionDevice` sets it once, for a native session only.
+
 - Sealed cold sync pages current object names by calendar, org and exclusive name cursor, independent of the retention period for change records.
 
 ## Verification

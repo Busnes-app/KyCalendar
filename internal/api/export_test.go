@@ -249,3 +249,21 @@ func (g testOrgAdminGrant) HasOrgAdminClaim(_ context.Context, org store.OrgID, 
 func SetOrgAdminClaimForTest(s *Server, org store.OrgID, userID, sessionID string) {
 	s.orgSigning = testOrgAdminGrant{org, userID, sessionID}
 }
+
+// WindowKeysForTest lists every live rate window key, per-IP and per-account, as stored: the
+// database rows on PostgreSQL, the process maps on SQLite. Test-only.
+func WindowKeysForTest(s *Server) []string {
+	if s.shared != nil {
+		return sharedKeysForTest(s, "")
+	}
+	s.attemptsMu.Lock()
+	defer s.attemptsMu.Unlock()
+	var keys []string
+	for k := range s.attempts {
+		keys = append(keys, k)
+	}
+	for k := range s.accounts {
+		keys = append(keys, k)
+	}
+	return keys
+}

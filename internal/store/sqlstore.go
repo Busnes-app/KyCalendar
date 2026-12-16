@@ -819,7 +819,7 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 	sess.ExpiresAt = expiresAt
 	sess.HardExpiresAt = hardExpires
 	err := s.store.withCredentials(ctx, sess.UserID, expected, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly); err != nil {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only, native, mfa_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly, sess.Native, nullTime(sess.MFAAt)); err != nil {
 			return err
 		}
 		if sess.Handoff != nil {
@@ -1519,14 +1519,14 @@ func (u *userStore) changeAccess(ctx context.Context, actor Actor, userID string
 
 func (s *sessionStore) readSession(ctx context.Context, tokenHash string) (*Session, error) {
 	q := s.store.rebind(`
-SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, unproven, export_only
+SELECT token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, unproven, export_only, native, mfa_at, device_id
 FROM sessions WHERE token_hash = ?
 `)
 	var sess Session
-	var hardExpires sql.NullTime
+	var hardExpires, mfaAt sql.NullTime
 	err := s.store.db.QueryRowContext(ctx, q, tokenHash).Scan(
 		&sess.TokenHash, &sess.UserID, &sess.UserAgent, &sess.IPAddress,
-		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly,
+		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly, &sess.Native, &mfaAt, &sess.DeviceID,
 	)
 	if err != nil {
 		if errorsIs(err, sql.ErrNoRows) {
@@ -1538,6 +1538,10 @@ FROM sessions WHERE token_hash = ?
 		sess.HardExpiresAt = hardExpires.Time
 	} else {
 		sess.HardExpiresAt = sess.ExpiresAt
+	}
+	if mfaAt.Valid {
+		t := mfaAt.Time
+		sess.MFAAt = &t
 	}
 	return &sess, nil
 }
@@ -1571,13 +1575,24 @@ func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Sessi
 
 func (s *sessionStore) DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
 	nowUTC := now.UTC()
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	q := s.store.rebind(`DELETE FROM sessions WHERE token_hash = ? AND (expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?))`)
-	res, err := s.store.db.ExecContext(ctx, q, tokenHash, nowUTC, nowUTC)
+	res, err := tx.ExecContext(ctx, q, tokenHash, nowUTC, nowUTC)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if err := s.markExpired(ctx, tx, []string{tokenHash}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *sessionStore) TouchSession(ctx context.Context, tokenHash string, now, newExpires time.Time) error {
@@ -1616,9 +1631,41 @@ func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 			return err
 		}
 	}
-	q := s.store.rebind("DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)")
-	_, err := s.store.db.ExecContext(ctx, q, now, now)
-	return err
+	// Expired native sessions keep their tombstone, marked expired rather than revoked. Only rows
+	// this statement deleted are marked: one a concurrent revoke deleted first stays revoked.
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)
+RETURNING token_hash, native`), now, now)
+	if err != nil {
+		return err
+	}
+	var native []string
+	for rows.Next() {
+		var t string
+		var isNative bool
+		if err := rows.Scan(&t, &isNative); err != nil {
+			rows.Close()
+			return err
+		}
+		if isNative {
+			native = append(native, t)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := s.markExpired(ctx, tx, native); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.cleanNativeSignin(ctx, now)
 }
 
 // ---------------------------------------------------------------------

@@ -166,11 +166,12 @@ func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedIt
 		clear(m.ICal)
 		return nil, errInput
 	}
-	o.merged = m
-	o.master, err = master(m.ICal, item)
+	top, err := master(m.ICal, item)
 	if err != nil {
+		clear(m.ICal)
 		return nil, err
 	}
+	o.merged, o.master = m, top
 	ok = true
 	return o, nil
 }
