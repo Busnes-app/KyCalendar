@@ -123,3 +123,71 @@ func TestNativeSessionTombstones(t *testing.T) {
 		t.Fatal("deleting the account left no tombstone")
 	}
 }
+
+// The IPv4 /24 aggregate holds at most 500 pending flows, whatever the single addresses.
+func TestNativeFlowAggregateQuota(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := newTestStore(t).Sessions()
+	now := time.Now().UTC()
+	for i := range 500 {
+		leaf := fmt.Sprintf("v4:leaf-%d", i)
+		if err := st.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("a%d", i), leaf, "v4:block", "v4:block", now), now); err != nil {
+			t.Fatalf("flow %d: %v", i, err)
+		}
+	}
+	if err := st.CreateNativeFlow(ctx, nativeFlow("over", "v4:leaf-new", "v4:block", "v4:block", now), now); !errors.Is(err, store.ErrNativeFlowQuota) {
+		t.Fatalf("the 501st flow in one /24: %v", err)
+	}
+}
+
+// At the eviction threshold the oldest flow of the most over-represented prefix goes, but only
+// once it is a minute old. With nothing to evict, a caller under its fair share is still
+// admitted (the threshold is soft) and one over it is refused.
+func TestNativeFlowEviction(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t).Sessions()
+	defer store.SetMaxNativeFlowsForTest(6)()
+	now := time.Now().UTC()
+	old := now.Add(-2 * time.Minute)
+	// Five old flows from one /24, three from one address (over its fair share of two), and one
+	// from elsewhere: six, the threshold.
+	for i, leaf := range []string{"v4:x1", "v4:x1", "v4:x1", "v4:x2", "v4:x3"} {
+		if err := st.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("x%d", i), leaf, "v4:xblock", "v4:xblock", old), old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.CreateNativeFlow(ctx, nativeFlow("y0", "v4:y1", "v4:yblock", "v4:yblock", old), old); err != nil {
+		t.Fatal(err)
+	}
+	// A newcomer evicts the oldest flow of the over-represented address (x0 by state order).
+	if err := st.CreateNativeFlow(ctx, nativeFlow("z0", "v4:z1", "v4:zblock", "v4:zblock", now), now); err != nil {
+		t.Fatalf("newcomer at the threshold: %v", err)
+	}
+	if _, err := st.ConsumeNativeFlow(ctx, "x0", now); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the crowded block's oldest flow survived: %v", err)
+	}
+	if _, err := st.ConsumeNativeFlow(ctx, "y0", now); err != nil {
+		t.Fatalf("the lone flow was evicted: %v", err)
+	}
+
+	// Fresh flows can't be evicted: fill to the threshold with flows under a minute old.
+	fresh := newTestStore(t).Sessions()
+	// f0-f2 share an address, so they would be eviction victims if they were old enough.
+	for i, leaf := range []string{"v4:fa", "v4:fa", "v4:fa", "v4:fb", "v4:fc", "v4:fd"} {
+		if err := fresh.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("f%d", i), leaf, "v4:fblock", "v4:fblock", now), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fresh.CreateNativeFlow(ctx, nativeFlow("new", "v4:n1", "v4:nblock", "v4:nblock", now), now); err != nil {
+		t.Fatalf("a caller under its fair share was refused above the soft threshold: %v", err)
+	}
+	for i := range 2 {
+		if err := fresh.CreateNativeFlow(ctx, nativeFlow(fmt.Sprintf("n%d", i), "v4:n1", "v4:nblock", "v4:nblock", now), now); i == 1 && !errors.Is(err, store.ErrNativeFlowQuota) {
+			t.Fatalf("a caller over its fair share was admitted: %v", err)
+		}
+	}
+	if _, err := fresh.ConsumeNativeFlow(ctx, "f0", now); err != nil {
+		t.Fatalf("a fresh flow was evicted: %v", err)
+	}
+}

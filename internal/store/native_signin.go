@@ -11,6 +11,18 @@ import (
 
 // Native Android sign-in (Calendar Android design C-1, the Wave 3 Chat pattern).
 
+// maxNativeFlows is the pending-flow count at which CreateNativeFlow starts evicting. It is a
+// soft ceiling: when no flow is old and over-represented enough to evict, a caller still under
+// its fair share is admitted above it. Tests lower it with SetMaxNativeFlowsForTest.
+var maxNativeFlows = 10000
+
+// SetMaxNativeFlowsForTest sets the eviction threshold and returns a function restoring it.
+func SetMaxNativeFlowsForTest(n int) (restore func()) {
+	old := maxNativeFlows
+	maxNativeFlows = n
+	return func() { maxNativeFlows = old }
+}
+
 // ErrNativeFlowQuota refuses a native flow over its address prefix's pending quota.
 var ErrNativeFlowQuota = errors.New("native sign-in quota exceeded")
 
@@ -25,7 +37,6 @@ const (
 	// tell a revoked session from an expired one.
 	NativeTombstoneTTL = 100 * 24 * time.Hour
 
-	maxNativeFlows       = 10000
 	nativeFlowMinEvict   = 60 * time.Second
 	nativeLeafQuota      = 100
 	nativeV6MidQuota     = 400
@@ -50,7 +61,9 @@ type NativeFlow struct {
 }
 
 // NativePrefixHierarchy maps a client address to its quota prefixes: IPv4 /32, /24, /24 and
-// IPv6 /64, /56, /48.
+// IPv6 /64, /56, /48. Callers store keyed hashes of these, never the prefixes themselves; only
+// the "v4:"/"v6:" family tag before the first colon must survive, because the quotas differ by
+// family.
 func NativePrefixHierarchy(rawIP string) (leaf, mid, agg string) {
 	addr, err := netip.ParseAddr(strings.TrimSpace(rawIP))
 	if err != nil {

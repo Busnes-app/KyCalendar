@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -144,7 +146,7 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
-	leaf, mid, agg := store.NativePrefixHierarchy(s.requestIP(r))
+	leaf, mid, agg := s.nativeQuotaKeys(s.requestIP(r), now)
 	err = s.store.Sessions().CreateNativeFlow(r.Context(), &store.NativeFlow{
 		StateHash: crypto.SHA256Hex([]byte(state)), Nonce: nonce, CodeChallenge: req.CodeChallenge,
 		KeyringPKHash: crypto.SHA256Hex([]byte(req.KeyringPK)), Fresh: req.Fresh,
@@ -160,6 +162,24 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, http.StatusOK, map[string]string{"authorize_url": authURL, "state": state})
+}
+
+// nativeQuotaKeys are the flow's quota groups as stored: the address family in clear (the quotas
+// differ by family) and a keyed hash of each prefix, never an address. The key is derived from
+// the session secret and the UTC day, so every replica groups alike and a day's tokens don't
+// link to the next day's. Someone holding both the database and the session secret could test
+// addresses against a day's tokens; flows live 18 minutes and the sweeper removes them.
+func (s *Server) nativeQuotaKeys(ip string, now time.Time) (leaf, mid, agg string) {
+	key := crypto.DeriveKey([]byte(s.config.Security.SessionSecret), "kycalendar:native-flow-prefix:"+now.UTC().Format(time.DateOnly))
+	defer clear(key)
+	token := func(prefix string) string {
+		family, _, _ := strings.Cut(prefix, ":")
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(prefix))
+		return family + ":" + hex.EncodeToString(mac.Sum(nil)[:16])
+	}
+	l, m, a := store.NativePrefixHierarchy(ip)
+	return token(l), token(m), token(a)
 }
 
 // nativeRefusal maps an account refusal from upsertSSOUser to the answer the app shows.

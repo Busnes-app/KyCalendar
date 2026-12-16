@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -190,11 +191,12 @@ func TestNativeExchange(t *testing.T) {
 	if err != nil || !sess.Native || sess.MFAAt == nil || sess.MFAAt.Unix() != now.Unix() {
 		t.Fatalf("session: %+v %v", sess, err)
 	}
-	// Native caps, not the hosted browser ceiling of 24 hours.
-	if d := time.Until(sess.HardExpiresAt); d < store.NativeSessionTTL-time.Hour || d > store.NativeSessionTTL {
+	// Native caps (design C-1: 30 days hard, 14 days idle), not the hosted browser ceiling.
+	const day = 24 * time.Hour
+	if d := time.Until(sess.HardExpiresAt); d < 30*day-time.Hour || d > 30*day {
 		t.Fatalf("hard expiry in %v", d)
 	}
-	if d := time.Until(sess.ExpiresAt); d < store.NativeSessionIdleTTL-time.Hour || d > store.NativeSessionIdleTTL {
+	if d := time.Until(sess.ExpiresAt); d < 14*day-time.Hour || d > 14*day {
 		t.Fatalf("idle expiry in %v", d)
 	}
 
@@ -241,13 +243,10 @@ func TestNativeSessionLifecycle(t *testing.T) {
 	}
 	claim := h.do("POST", "/api/auth/sso/keyring-binding", nil, bearer(got.Token))
 	var binding struct {
-		KeyringPK string `json:"public_key"`
+		KeyringPK string `json:"keyring_pk"`
 	}
-	if claim.Code != 200 || json.Unmarshal(claim.Body.Bytes(), &binding) != nil {
+	if claim.Code != 200 || json.Unmarshal(claim.Body.Bytes(), &binding) != nil || binding.KeyringPK != st.pk {
 		t.Fatalf("bearer keyring binding: %d %s", claim.Code, claim.Body.String())
-	}
-	if !strings.Contains(claim.Body.String(), st.pk) {
-		t.Fatalf("binding for another key: %s", claim.Body.String())
 	}
 
 	if err := h.st.Sessions().DeleteSession(t.Context(), crypto.SHA256Hex([]byte(got.Token))); err != nil {
@@ -258,14 +257,34 @@ func TestNativeSessionLifecycle(t *testing.T) {
 		t.Fatalf("revoked session: %d %s", w.Code, w.Body.String())
 	}
 
-	st = h.start(false)
-	h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, time.Now())
-	got = decodeNative(t, h.exchange(st, st.verifier, st.pk))
-	h.s.sessions.Now = func() time.Time { return time.Now().Add(store.NativeSessionIdleTTL + time.Hour) }
+	// Idle: use within 14 days slides the window; 14 idle days end the session.
+	const day = 24 * time.Hour
+	start := time.Now()
+	clock := start
+	h.s.sessions.Now = func() time.Time { return clock }
 	defer func() { h.s.sessions.Now = nil }()
+	st = h.start(false)
+	h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, start)
+	got = decodeNative(t, h.exchange(st, st.verifier, st.pk))
+	for _, at := range []time.Duration{13 * day, 26 * day} {
+		clock = start.Add(at)
+		if w := h.do("GET", "/api/auth/session", nil, bearer(got.Token)); w.Code != 200 {
+			t.Fatalf("used after %v: %d %s", at, w.Code, w.Body.String())
+		}
+	}
+	// Hard: still within 14 idle days of the last use, but past 30 days from sign-in.
+	clock = start.Add(30*day + time.Hour)
+	if w := h.do("GET", "/api/auth/session", nil, bearer(got.Token)); w.Code != 401 || !strings.Contains(w.Body.String(), `"session_expired"`) {
+		t.Fatalf("past the hard cap: %d %s", w.Code, w.Body.String())
+	}
+	clock = start
+	st = h.start(false)
+	h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, start)
+	got = decodeNative(t, h.exchange(st, st.verifier, st.pk))
+	clock = start.Add(14*day + time.Hour)
 	w = h.do("GET", "/api/auth/session", nil, bearer(got.Token))
 	if w.Code != 401 || !strings.Contains(w.Body.String(), `"session_expired"`) {
-		t.Fatalf("expired session: %d %s", w.Code, w.Body.String())
+		t.Fatalf("idle 14 days: %d %s", w.Code, w.Body.String())
 	}
 	if w := h.do("GET", "/api/auth/session", nil, bearer(crypto.RandomHex(32))); w.Code != 401 ||
 		strings.Contains(w.Body.String(), "session_revoked") || strings.Contains(w.Body.String(), "session_expired") {
@@ -289,5 +308,33 @@ func TestAndroidCallbackFallbackAndAssetLinks(t *testing.T) {
 	h.s.config.Server.AndroidAssetLinks = ""
 	if w := h.do("GET", androidAssetLinksPath, nil, nil); w.Code != 404 {
 		t.Fatalf("unconfigured assetlinks: %d", w.Code)
+	}
+}
+
+// Pending flows store keyed tokens of the address prefixes, never an address (hosted IP privacy).
+func TestNativeFlowStoresNoAddress(t *testing.T) {
+	h := newNativeHarness(t)
+	h.start(false)
+	driver := "sqlite"
+	if h.s.config.Database.Driver == "postgres" {
+		driver = "pgx"
+	}
+	db, err := sql.Open(driver, h.s.config.Database.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var leaf, mid, agg string
+	if err := db.QueryRow(`SELECT prefix_leaf, prefix_mid, prefix_agg FROM native_signin_flows`).Scan(&leaf, &mid, &agg); err != nil {
+		t.Fatal(err)
+	}
+	// httptest requests come from 192.0.2.1.
+	for _, v := range []string{leaf, mid, agg} {
+		if strings.Contains(v, "192.0.2") || strings.Contains(v, "/") || !strings.HasPrefix(v, "v4:") || len(v) != len("v4:")+32 {
+			t.Fatalf("stored quota key %q", v)
+		}
+	}
+	if leaf == mid {
+		t.Fatal("the address and its /24 share a token")
 	}
 }
