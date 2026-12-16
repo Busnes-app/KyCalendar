@@ -95,6 +95,7 @@ type Server struct {
 	recovery         recoveryClient
 	mux              *http.ServeMux
 	patterns         []string // every registered route, for the authorization matrix
+	nativeQuota      nativeQuota
 	attemptsMu       sync.Mutex
 	attempts         map[string]attemptWindow
 	accounts         map[string]attemptWindow // per-account windows, apart from the evictable per-IP map

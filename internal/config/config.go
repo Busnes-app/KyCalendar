@@ -571,9 +571,8 @@ func LoadFromEnv() (*Config, error) {
 
 	assetLinks := strings.TrimSpace(getEnv("KY_ANDROID_ASSETLINKS_JSON", ""))
 	if assetLinks != "" {
-		var statements []map[string]any
-		if err := json.Unmarshal([]byte(assetLinks), &statements); err != nil || len(statements) == 0 {
-			return nil, fmt.Errorf("KY_ANDROID_ASSETLINKS_JSON must be a non-empty JSON array of Digital Asset Links statements")
+		if err := validAssetLinks(assetLinks); err != nil {
+			return nil, err
 		}
 	}
 
@@ -782,4 +781,24 @@ func peerSecret(env, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: the secret must be at least 32 bytes", env)
 	}
 	return secret, nil
+}
+
+// validAssetLinks accepts a non-empty JSON array of Digital Asset Links statements: each an
+// object with a relation list and a target object.
+func validAssetLinks(raw string) error {
+	bad := fmt.Errorf("KY_ANDROID_ASSETLINKS_JSON must be a non-empty JSON array of Digital Asset Links statements")
+	var statements []struct {
+		Relation []string       `json:"relation"`
+		Target   map[string]any `json:"target"`
+	}
+	var shape []map[string]any
+	if json.Unmarshal([]byte(raw), &shape) != nil || json.Unmarshal([]byte(raw), &statements) != nil || len(statements) == 0 {
+		return bad
+	}
+	for i, st := range statements {
+		if shape[i] == nil || len(st.Relation) == 0 || len(st.Target) == 0 {
+			return bad
+		}
+	}
+	return nil
 }

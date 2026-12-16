@@ -1658,8 +1658,8 @@ CREATE TABLE calendar_initial_key_setup (
 );
 CREATE INDEX calendar_initial_key_setup_expiry ON calendar_initial_key_setup(expires_ms);`
 
-// Native Android sign-in (Calendar Android design C-1): pending native flows with per-prefix
-// quotas, native bearer sessions with their own ceiling (30 days hard, 14 days idle), the time
+// Native Android sign-in (Calendar Android design C-1): pending native flows (hashes only; the
+// per-address quotas live in each replica's memory, never here), native bearer sessions with their own ceiling (30 days hard, 14 days idle), the time
 // the session's sign-in met the MFA contract, and tombstones so a revoked native token answers
 // session_revoked rather than session_expired. The tombstone trigger fires on every delete of
 // a native session row, whatever the path.
@@ -1668,13 +1668,10 @@ ALTER TABLE sessions ADD COLUMN mfa_at DATETIME;
 CREATE TABLE native_signin_flows (
  state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_challenge TEXT NOT NULL,
  keyring_pk_hash TEXT NOT NULL, fresh BOOLEAN NOT NULL,
- prefix_leaf TEXT NOT NULL, prefix_mid TEXT NOT NULL, prefix_agg TEXT NOT NULL,
  created_ms BIGINT NOT NULL, expires_ms BIGINT NOT NULL
 );
 CREATE INDEX native_signin_flows_expiry ON native_signin_flows(expires_ms);
-CREATE INDEX native_signin_flows_leaf ON native_signin_flows(prefix_leaf);
-CREATE INDEX native_signin_flows_mid ON native_signin_flows(prefix_mid);
-CREATE INDEX native_signin_flows_agg ON native_signin_flows(prefix_agg);
+CREATE INDEX native_signin_flows_created ON native_signin_flows(created_ms);
 CREATE TABLE native_session_tombstones (
  token_hash TEXT PRIMARY KEY, expires_at DATETIME NOT NULL, hard_expires_at DATETIME NOT NULL
 );
@@ -1690,13 +1687,10 @@ ALTER TABLE sessions ADD COLUMN mfa_at TIMESTAMPTZ;
 CREATE TABLE native_signin_flows (
  state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, code_challenge TEXT NOT NULL,
  keyring_pk_hash TEXT NOT NULL, fresh BOOLEAN NOT NULL,
- prefix_leaf TEXT NOT NULL, prefix_mid TEXT NOT NULL, prefix_agg TEXT NOT NULL,
  created_ms BIGINT NOT NULL, expires_ms BIGINT NOT NULL
 );
 CREATE INDEX native_signin_flows_expiry ON native_signin_flows(expires_ms);
-CREATE INDEX native_signin_flows_leaf ON native_signin_flows(prefix_leaf);
-CREATE INDEX native_signin_flows_mid ON native_signin_flows(prefix_mid);
-CREATE INDEX native_signin_flows_agg ON native_signin_flows(prefix_agg);
+CREATE INDEX native_signin_flows_created ON native_signin_flows(created_ms);
 CREATE TABLE native_session_tombstones (
  token_hash VARCHAR(64) PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL, hard_expires_at TIMESTAMPTZ NOT NULL
 );
@@ -1719,8 +1713,9 @@ BEGIN
             NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '1 hour');
             NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at);
         ELSIF NEW.native THEN
-            NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '30 days');
-            NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at, NOW() + INTERVAL '14 days');
+            -- Fixed hours, as Go counts them: a calendar 'days' interval moves across DST.
+            NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '720 hours');
+            NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at, NOW() + INTERVAL '336 hours');
         ELSE
             NEW.hard_expires_at := LEAST(COALESCE(NEW.hard_expires_at, NEW.expires_at), NOW() + INTERVAL '24 hours');
             NEW.expires_at := LEAST(NEW.expires_at, NEW.hard_expires_at, NOW() + INTERVAL '8 hours');

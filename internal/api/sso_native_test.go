@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -266,10 +267,20 @@ func TestNativeSessionLifecycle(t *testing.T) {
 	st = h.start(false)
 	h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, start)
 	got = decodeNative(t, h.exchange(st, st.verifier, st.pk))
-	for _, at := range []time.Duration{13 * day, 26 * day} {
+	hash := crypto.SHA256Hex([]byte(got.Token))
+	for _, at := range []time.Duration{13 * day, 26 * day, 30*day - time.Hour} {
 		clock = start.Add(at)
 		if w := h.do("GET", "/api/auth/session", nil, bearer(got.Token)); w.Code != 200 {
 			t.Fatalf("used after %v: %d %s", at, w.Code, w.Body.String())
+		}
+		// Each use slides the idle deadline to 14 days on, never past the 30-day hard cap.
+		sess, err := h.st.Sessions().GetSession(t.Context(), hash)
+		want := clock.Add(14 * day)
+		if hard := start.Add(30 * day); want.After(hard) {
+			want = hard
+		}
+		if err != nil || sess.ExpiresAt.Sub(want).Abs() > time.Minute {
+			t.Fatalf("after %v the idle deadline is %v, want %v (%v)", at, sess.ExpiresAt, want, err)
 		}
 	}
 	// Hard: still within 14 idle days of the last use, but past 30 days from sign-in.
@@ -311,9 +322,14 @@ func TestAndroidCallbackFallbackAndAssetLinks(t *testing.T) {
 	}
 }
 
-// Pending flows store keyed tokens of the address prefixes, never an address (hosted IP privacy).
-func TestNativeFlowStoresNoAddress(t *testing.T) {
+// No address, and nothing derived from one, reaches the database from the native routes: the
+// flow row holds hashes and times only, and the routes' rate limits never use the shared
+// database windows (hosted IP privacy).
+func TestNativeRoutesStoreNoAddress(t *testing.T) {
 	h := newNativeHarness(t)
+	st := h.start(false)
+	h.signIn(st, "member", []string{"pwd", "otp", "mfa"}, time.Now())
+	decodeNative(t, h.exchange(st, st.verifier, st.pk))
 	h.start(false)
 	driver := "sqlite"
 	if h.s.config.Database.Driver == "postgres" {
@@ -324,17 +340,95 @@ func TestNativeFlowStoresNoAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var leaf, mid, agg string
-	if err := db.QueryRow(`SELECT prefix_leaf, prefix_mid, prefix_agg FROM native_signin_flows`).Scan(&leaf, &mid, &agg); err != nil {
+	rows, err := db.Query(`SELECT * FROM native_signin_flows`)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// httptest requests come from 192.0.2.1.
-	for _, v := range []string{leaf, mid, agg} {
-		if strings.Contains(v, "192.0.2") || strings.Contains(v, "/") || !strings.HasPrefix(v, "v4:") || len(v) != len("v4:")+32 {
-			t.Fatalf("stored quota key %q", v)
+	cols, _ := rows.Columns()
+	want := []string{"state_hash", "nonce", "code_challenge", "keyring_pk_hash", "fresh", "created_ms", "expires_ms"}
+	if strings.Join(cols, ",") != strings.Join(want, ",") {
+		t.Fatalf("native_signin_flows columns %v", cols)
+	}
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range vals {
+			if b, ok := v.([]byte); ok {
+				v = string(b)
+			}
+			if str, ok := v.(string); ok && strings.Contains(str, "192.0.2") {
+				t.Fatalf("%s holds an address: %q", cols[i], str)
+			}
 		}
 	}
-	if leaf == mid {
-		t.Fatal("the address and its /24 share a token")
+	rows.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM security_windows WHERE key LIKE '%sso-native%' OR key LIKE '%192.0.2%'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("native rate limits reached the shared windows: %d %v", n, err)
+	}
+}
+
+// The per-address quota counts in memory under rotating iphash tokens: 100 pending flows per
+// address (or IPv6 /64), 500 per IPv4 /24, 400 per IPv6 /56 and 1000 per /48; expired flows free
+// their places, and no key names the address.
+func TestNativeQuota(t *testing.T) {
+	h := newNativeHarness(t)
+	s := h.s
+	now := time.Now()
+	exp := now.Add(store.NativeFlowTTL)
+	keys, limits := s.nativeQuotaKeys("192.0.2.7")
+	if limits != [3]int{100, 500, 500} {
+		t.Fatalf("IPv4 limits %v", limits)
+	}
+	for _, k := range keys {
+		if strings.Contains(k, "192.0.2") || !strings.Contains(k, "iph_") {
+			t.Fatalf("quota key %q", k)
+		}
+	}
+	if _, l6 := s.nativeQuotaKeys("2001:db8::1"); l6 != [3]int{100, 400, 1000} {
+		t.Fatalf("IPv6 limits %v", l6)
+	}
+	q := &nativeQuota{}
+	for i := range 100 {
+		if !q.admit(keys, limits, now, exp) {
+			t.Fatalf("flow %d refused", i)
+		}
+	}
+	if q.admit(keys, limits, now, exp) {
+		t.Fatal("the 101st flow from one address was admitted")
+	}
+	if !q.admit(keys, limits, exp.Add(time.Second), exp.Add(time.Hour)) {
+		t.Fatal("expired flows did not free their places")
+	}
+	// The /24 aggregate: 500 flows from 100 addresses fill it.
+	q = &nativeQuota{}
+	for i := range 500 {
+		k, l := s.nativeQuotaKeys(fmt.Sprintf("198.51.100.%d", i%100+1))
+		if !q.admit(k, l, now, exp) {
+			t.Fatalf("aggregate flow %d refused", i)
+		}
+	}
+	if k, l := s.nativeQuotaKeys("198.51.100.200"); q.admit(k, l, now, exp) {
+		t.Fatal("the 501st flow in one /24 was admitted")
+	}
+	if k, l := s.nativeQuotaKeys("203.0.113.9"); !q.admit(k, l, now, exp) {
+		t.Fatal("another /24 was refused")
+	}
+	// IPv6: the /56 holds 400 across /64s.
+	q = &nativeQuota{}
+	for i := range 400 {
+		k, l := s.nativeQuotaKeys(fmt.Sprintf("2001:db8:0:%x::1", i%200))
+		if !q.admit(k, l, now, exp) {
+			t.Fatalf("IPv6 flow %d refused", i)
+		}
+	}
+	if k, l := s.nativeQuotaKeys("2001:db8:0:ff::2"); q.admit(k, l, now, exp) {
+		t.Fatal("the 401st flow in one /56 was admitted")
 	}
 }
