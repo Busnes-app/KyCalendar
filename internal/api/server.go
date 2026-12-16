@@ -324,10 +324,22 @@ func (s *Server) hashIP(r *http.Request) string {
 	return s.ipHasher.Hash(s.requestIP(r))
 }
 
-// limitIP is requestIP with IPv6 cut to its /64: one host is routinely given a whole /64, so
-// per-address keys would hand it endless fresh windows.
+// limitIP keys a rate window on the client, with IPv6 cut to its /64: one host is routinely
+// given a whole /64, so per-address keys would hand it endless fresh windows. A hosted (multi-
+// tenant) server keys on the ky-primitives iphash token instead (HashBucket: the same /64 rule,
+// under a memory-only 24-hour rotating key), so a raw client address is never stored in a
+// rate window (hosted privacy rule, issue #344). Each hosted replica holds its own key, so it
+// counts a client in its own window; hosted serves no password sign-in, and its per-IP windows
+// (sign-in route, booking pages) guard nothing a per-replica count weakens. A single-tenant
+// server keeps the exact address, so its login and per-account windows stay shared.
 func (s *Server) limitIP(r *http.Request) string {
 	ip := s.requestIP(r)
+	if s.hosted() {
+		if t := s.ipHasher.HashBucket(ip); t != "" {
+			return t
+		}
+		return "noaddr" // unparseable or hasher closed: one shared window, never the raw value
+	}
 	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() {
 		if p, err := a.Prefix(64); err == nil {
 			return p.String()
