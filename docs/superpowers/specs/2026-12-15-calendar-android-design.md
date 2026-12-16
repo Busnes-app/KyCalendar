@@ -1154,7 +1154,8 @@ Measured on the Usagi phone and recorded in this spec:
 | # | Repo | Item | Days |
 |---|---|---|---|
 | **C-0** | KyCalendar | Phase 0: `internal/clientcore` extraction, `mobile/` adapter, CI `gomobile bind` job, the §9.4 measurements | 5 |
-| **C-1** | KyCalendar | Native OIDC `start`/`exchange` and `keyring-binding` for bearer sessions (the Wave 3 Chat-row pattern: prefix quotas, a 14-day idle and 30-day hard cap, 100-day tombstones, distinct `session_revoked`/`session_expired`); native sessions bound to their device, with a required proof on every mutation, and every read refused once that device is revoked; `assetlinks.json` | 4 |
+| **C-1** | KyCalendar | Native OIDC `start`/`exchange` and `keyring-binding` for bearer sessions (the Wave 3 Chat-row pattern: prefix quotas, a 14-day idle and 30-day hard cap, 100-day tombstones, distinct `session_revoked`/`session_expired`); a required device proof on every mutation; `assetlinks.json` | 4 |
+| **C-1b** | KyCalendar | Native sessions bound to their own enrolled device (a proof from any other device refused) and every read refused once that device is revoked (`TestNativeSessionRequiresDeviceProof`, `TestRevokedDeviceSessionCannotRead`). Lands before C-2 and C-3. | 1 |
 | **C-2** | KyCalendar | The reset challenge (one live, 3 per hour, 10 per day), the cutoff set, the scoped freeze, `reset_cap`, `X-Ky-Reset-Proof`, shape checks, the scoped compare-and-set, the split rotation plan, and opening hosted `/reset` to this path only | 6 |
 | **C-3** | KyCalendar | `contentkey`: `ResetIdentity` takes caller-supplied keys; `keyring` allowed as a replaced slot; slot-seed rotation; the seed-only `wrapped` form in `slot_upserts`; the `signer-handover` record and its CW5 exception; the verifier rule requiring it; the self-replacement rule for `add-admin`; `SelfRevokeDevice`; public-key non-reuse; the `reset-proof` label and `batch_digest`; vectors | 10 |
 | **C-4** | KyCalendar web | The per-signature device-chain check, read-only mode and notice, the restore UI (SAS first), and the web's pending-reset and security notices | 5 |
@@ -1186,7 +1187,8 @@ is **about 129 worker-days**. Allow a range of **120–140**. The biggest risks 
 
 1. This spec: the coordinator's review, then the owner's answers to §13.
 2. **Lanes:**
-   - **Server:** C-0 and K-0 first (C-0 gates the AAR, and K-0 gates C-1); then C-3 and K-1; then
+   - **Server:** C-0 and K-0 first (C-0 gates the AAR, and K-0 gates C-1); then C-1 and C-1b, with
+     C-1b before C-2 and C-3; then C-3 and K-1; then
      C-2, C-7 and C-5; then C-4 and C-6.
    - **Android:** A-1 and A-2 start at once; A-4 and A-5 after C-0; A-3 after C-2, C-3 and C-5.
 3. **Work that doesn't depend on §4.5.** C-0, K-0, C-1, A-1, A-2 (without wipe tiers), A-4 and
@@ -1200,7 +1202,7 @@ is **about 129 worker-days**. Allow a range of **120–140**. The biggest risks 
 
 The app ships only when all of these hold:
 
-- C-1 to C-7, K-0 and K-1 are merged with their §9.3 revert proofs;
+- C-1, C-1b, C-2 to C-7, K-0 and K-1 are merged with their §9.3 revert proofs;
 - C-4 is live on the cell;
 - §9.2 device proofs (a)–(g) pass;
 - `assetlinks.json` is verified live on staging, then on production.
