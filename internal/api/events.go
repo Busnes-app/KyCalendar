@@ -383,9 +383,9 @@ func (s *Server) expandEvents(ctx context.Context, user *store.User, cals []*sto
 var errTooSlow = &apiError{status: http.StatusUnprocessableEntity, msg: "This range takes too long to show; choose a shorter range", code: "too_many_instances"}
 
 const (
-	maxTitleBytes       = 1000
-	maxLocationBytes    = 1000
-	maxDescriptionBytes = 65536
+	maxTitleBytes       = calendar.MaxEventTitleBytes
+	maxLocationBytes    = calendar.MaxEventLocationBytes
+	maxDescriptionBytes = calendar.MaxEventDescriptionBytes
 )
 
 type eventBody struct {
@@ -441,87 +441,21 @@ func eventFiles(files *[]fileView) ([]calendar.File, *apiError) {
 	return out, nil
 }
 
-var errBadEvent = errors.New("bad event")
+var errBadEvent = calendar.ErrBadEvent
 
-// checkText bounds an event's text and refuses control characters other than newline and tab.
-func checkText(title, location, description string) error {
-	if len(title) > maxTitleBytes || len(location) > maxLocationBytes || len(description) > maxDescriptionBytes {
-		return fmt.Errorf("%w: text too long", errBadEvent)
-	}
-	for _, text := range []string{title, location, description} {
-		if strings.ContainsFunc(text, func(c rune) bool { return unicode.IsControl(c) && c != '\n' && c != '\t' }) {
-			return fmt.Errorf("%w: text contains control characters", errBadEvent)
-		}
-	}
-	return nil
-}
+// The event boundary rules live in internal/calendar, shared with the Android client core.
+var (
+	checkText    = calendar.CheckText
+	yearsInRange = calendar.YearsInRange
+)
 
 // eventInput validates a body at the boundary. allowCustom is true for edits, where "custom"
 // keeps the stored rule.
 func eventInput(b eventBody, allowCustom bool) (calendar.EventInput, error) {
-	in := calendar.EventInput{Title: b.Title, Location: b.Location, Description: b.Description, AllDay: b.AllDay}
-	if err := checkText(b.Title, b.Location, b.Description); err != nil {
-		return in, err
-	}
-	if b.AllDay {
-		s, err1 := time.Parse(time.DateOnly, b.Start)
-		e, err2 := time.Parse(time.DateOnly, b.End)
-		if err1 != nil || err2 != nil || !e.After(s) {
-			return in, fmt.Errorf("%w: all-day start and end must be dates, end after start", errBadEvent)
-		}
-		if !yearsInRange(s, e) {
-			return in, fmt.Errorf("%w: years must be 1900 to 9000", errBadEvent)
-		}
-		in.Start, in.End = s, e
-	} else {
-		if b.Zone == "" || b.Zone == "Local" {
-			return in, fmt.Errorf("%w: zone must be an IANA time zone", errBadEvent)
-		}
-		loc, err := time.LoadLocation(b.Zone)
-		if err != nil {
-			return in, fmt.Errorf("%w: zone must be an IANA time zone", errBadEvent)
-		}
-		s, err1 := time.Parse(time.RFC3339, b.Start)
-		e, err2 := time.Parse(time.RFC3339, b.End)
-		if err1 != nil || err2 != nil || e.Before(s) {
-			return in, fmt.Errorf("%w: start and end must be RFC 3339, end not before start", errBadEvent)
-		}
-		if !yearsInRange(s, e) {
-			return in, fmt.Errorf("%w: years must be 1900 to 9000", errBadEvent)
-		}
-		in.Start, in.End, in.Zone = s, e, loc
-	}
-	switch b.Repeat.Freq {
-	case "", "daily", "monthly", "yearly":
-		if len(b.Repeat.Weekdays) > 0 {
-			return in, fmt.Errorf("%w: weekdays only apply to weekly", errBadEvent)
-		}
-	case "weekly":
-		for _, code := range b.Repeat.Weekdays {
-			i := slices.Index(weekdayCodes, code)
-			if i < 0 || slices.Contains(in.Repeat.Weekdays, time.Weekday(i)) {
-				return in, fmt.Errorf("%w: weekdays must be distinct MO..SU", errBadEvent)
-			}
-			in.Repeat.Weekdays = append(in.Repeat.Weekdays, time.Weekday(i))
-		}
-	case "custom":
-		if !allowCustom {
-			return in, fmt.Errorf("%w: custom repeat cannot be created here", errBadEvent)
-		}
-	default:
-		return in, fmt.Errorf("%w: unknown repeat", errBadEvent)
-	}
-	in.Repeat.Freq = b.Repeat.Freq
-	return in, nil
-}
-
-func yearsInRange(ts ...time.Time) bool {
-	for _, t := range ts {
-		if y := t.Year(); y < 1900 || y > 9000 {
-			return false
-		}
-	}
-	return true
+	return calendar.ParseEventInput(calendar.EventFields{
+		Title: b.Title, Location: b.Location, Description: b.Description, Start: b.Start, End: b.End,
+		AllDay: b.AllDay, Zone: b.Zone, Repeat: calendar.RepeatFields{Freq: b.Repeat.Freq, Weekdays: b.Repeat.Weekdays},
+	}, allowCustom)
 }
 
 // ifMatch reads exactly one strong entity tag, "<etag>": present reports whether the header was

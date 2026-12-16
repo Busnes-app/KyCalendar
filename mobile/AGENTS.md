@@ -36,6 +36,9 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 - Handles hold only unexported fields, so the generated Java `equals` treats any two handles of a
   class as equal. Kotlin compares handles by reference (`===`) only and never keys a collection
   on them.
+- `NewEvent`, `EditEvent` and `DeleteOccurrence` return a `Split` handle, never plaintext
+  iCalendar: the built object is split and cleared inside Go. `DeleteOccurrence` returns a nil
+  `Split` and no error when the occurrence was the object's last, so Kotlin deletes the object.
 - No server package imports it (`cmd/server` `forbiddenImportPrefixes`).
 - `gomobile` and `gobind` are pinned as `tool` entries in `go.mod`; builds use `GOTOOLCHAIN=local`
   so F-Droid can build from source without a download.
