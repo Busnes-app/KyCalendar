@@ -135,6 +135,8 @@ export function sealedCalendarDataFor(session: CalendarSession): SealedData {
 export function sealedCalendarData(session: CalendarSession): SealedData {
   const signal = session.lifetime.signal;
   let collections: PersonalCalendar[] = [];
+  // Set by the first listing: a page opened straight onto Tasks lists the collections itself.
+  let listed: Promise<unknown> | undefined;
   // The newest sync per collection (queued one after another) and the last one that succeeded.
   const syncs = new Map<string, Promise<unknown>>();
   const good = new Map<string, ItemSnapshot>();
@@ -253,7 +255,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const calendar: CalendarData = {
     async listCalendars() {
       // The default calendar lists first, so it shows the accent like a self-hosted default.
-      const rows = await personalCalendars(signal, () => session.guard());
+      const rows = await (listed = personalCalendars(signal, () => session.guard()));
       const first = session.identity?.defaultCalendarID;
       collections = [...rows.filter((c) => c.id === first), ...rows.filter((c) => c.id !== first)];
       const colors = savedColors();
@@ -340,6 +342,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     listLists: () => calendar.listCalendars(),
     async listTasks(f) {
       const all: Task[] = [];
+      if (!listed) await calendar.listCalendars();
+      else await listed.catch(() => undefined);
       for (const c of collections) {
         if (c.unreadable || !c.components.includes('VTODO') || (f.lists?.length && !f.lists.includes(c.id))) continue;
         const { items } = await sync(c);

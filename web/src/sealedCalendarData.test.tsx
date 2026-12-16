@@ -280,6 +280,17 @@ it('lists sealed tasks by the Tasks API rules, with placeholders that keep no co
   expect(toTask('tasks', item('x', { editable: true, task: taskWire }), false).editable).toBe(false); // a read-only list
 });
 
+it('lists tasks on a page opened straight onto Tasks, before anything listed the lists', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, lists]);
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['t.ics',
+    item('t.ics', { editable: true, task: taskWire, wire: { uid: 'uid-t', component: 'VTODO', skeleton: 'S', sealed: 'AQ==' } })]]) });
+  const data = sealedCalendarData(session());
+  // Both effects start together on mount: the tasks load must not run on an empty list.
+  const [, open] = await Promise.all([data.tasks.listLists(), data.tasks.listTasks({})]);
+  expect(open.map((t) => t.uid)).toEqual(['uid-t']);
+  expect((await sealedCalendarData(session()).tasks.listTasks({})).map((t) => t.uid)).toEqual(['uid-t']);
+});
+
 it('creates, changes and deletes sealed tasks with their preconditions', async () => {
   const { data, s } = await taskData();
   const [t] = await data.tasks.listTasks({});
