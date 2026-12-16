@@ -355,6 +355,8 @@ Spec `docs/superpowers/specs/2026-11-15-tasks-design.md` (mapping table, routes,
 #### Server child DOX index
 
 - [cmd/calendarwasm/AGENTS.md](../../cmd/calendarwasm/AGENTS.md) owns the client-only Go Wasm bindings for hosted Calendar.
+- [internal/clientcore/AGENTS.md](../../internal/clientcore/AGENTS.md) owns the byte-in, byte-out client operations both client adapters call.
+- [mobile/AGENTS.md](../../mobile/AGENTS.md) owns the client-only gomobile binding the Android app ships as an AAR.
 
 - [internal/config/AGENTS.md](../../internal/config/AGENTS.md): Configuration management and environment loader.
 - [internal/store/AGENTS.md](../../internal/store/AGENTS.md): Pluggable database abstraction layer (SQLite & PostgreSQL).

@@ -180,6 +180,9 @@ var forbiddenImportPrefixes = []string{
 	"github.com/Busnes-app/kycalendar/internal/clientbooking",
 	// The export opener opens slots, wraps and parts with a recovery code: kycalendar-open-export only.
 	"github.com/Busnes-app/kycalendar/internal/openexport",
+	// The client core and its Android binding open handoffs and split content: clients only.
+	"github.com/Busnes-app/kycalendar/internal/clientcore",
+	"github.com/Busnes-app/kycalendar/mobile",
 }
 
 func isForbiddenImport(pkg string) bool {
