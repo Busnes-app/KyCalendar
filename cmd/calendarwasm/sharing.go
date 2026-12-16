@@ -302,7 +302,8 @@ func shareCalendar(in [][]byte) (any, error) {
 		}
 	}
 	if _, ok := state.Contact(req.Target).SealTo(); !ok {
-		return map[string]any{"blocked": true, "safetyNumber": safety}, nil
+		h := head.Hash()
+		return map[string]any{"blocked": true, "safetyNumber": safety, "head": hex.EncodeToString(h[:])}, nil
 	}
 	if pinned != nil && len(state.ContactBundles()) > maxContacts {
 		return map[string]any{"full": true, "safetyNumber": safety}, nil

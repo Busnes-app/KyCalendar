@@ -115,6 +115,8 @@ func exports() map[string]any {
 		"shareCalendar":          accountOperation(1, shareCalendar),
 		"grantTargets":           accountOperation(1, grantTargets),
 		"loadPins":               accountOperation(1, loadPins),
+		"contactStatus":          accountOperation(1, contactStatus),
+		"confirmContact":         accountOperation(1, confirmContact),
 		"unlockAccount":          accountOperation(2, unlockAccount),
 		"wipeAccount":            operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),
 		"generate":               operation(0, generate),

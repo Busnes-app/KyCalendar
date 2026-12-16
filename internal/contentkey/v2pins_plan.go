@@ -53,26 +53,73 @@ func PlanPinContacts(in PinContactsIn) (*PinContactsPlan, error) {
 		return nil, nil
 	}
 	slices.SortFunc(p.Changes, func(a, b PinChange) int { return bytes.Compare(a.Key, b.Key) })
+	return signPins(in.Dev, in.Parents, in.Seq, p)
+}
+
+// signPins seals a delta under the account key and signs its pins record.
+func signPins(dev *VerifiedDevice, parents [][32]byte, seq uint64, p PinPayload) (*PinContactsPlan, error) {
 	plain, err := p.Encode()
 	if err != nil {
 		return nil, err
 	}
-	sealed, ph, err := SealPins(in.Dev.AccountKey.PublicKey(), in.Dev.Org, in.Dev.Account, in.Dev.AccountVer, in.Seq, plain)
+	sealed, ph, err := SealPins(dev.AccountKey.PublicKey(), dev.Org, dev.Account, dev.AccountVer, seq, plain)
 	if err != nil {
 		return nil, err
 	}
-	parents, err := EncodeHashes(in.Parents...)
+	prev, err := EncodeHashes(parents...)
 	if err != nil {
 		return nil, err
 	}
-	r, err := NewRecord(TypePins, in.Dev.Org, s2b(in.Dev.Account), encInt(in.Seq), parents, ph[:])
+	r, err := NewRecord(TypePins, dev.Org, s2b(dev.Account), encInt(seq), prev, ph[:])
 	if err != nil {
 		return nil, err
 	}
-	if r, err = in.Dev.signDevice(r); err != nil {
+	if r, err = dev.signDevice(r); err != nil {
 		return nil, err
 	}
 	return &PinContactsPlan{Record: r, Sealed: sealed}, nil
+}
+
+// PinChoiceIn confirms one of a contact's pinned identities after a key change.
+type PinChoiceIn struct {
+	Dev     *VerifiedDevice
+	State   *PinState  // the joined state at Parents
+	Parents [][32]byte // the pin chain's current heads
+	Seq     uint64     // the next pin sequence
+	Account string     // the contact
+	Version uint64     // the chosen identity's version
+	Key     []byte     // the chosen identity's public key
+}
+
+// PlanPinChoice records the user's confirmation that a contact's identity is Version/Key, over
+// the contact's current candidate set (Launch trust key-change block). The identity must already
+// be a pinned candidate; the choice resolves the block in its favour. Nothing to choose (it is
+// already the only live choice or the only candidate) returns nil. The evidence's displayed value
+// is the chosen identity's safety number, computed here, never a caller's: readers treat it as
+// informational (proven checks the entry key and the observed root). The client is what binds
+// the confirmation to the number the user compared, by pinning only that exact head.
+func PlanPinChoice(in PinChoiceIn) (*PinContactsPlan, error) {
+	if !in.Dev.canSignSharedRecords() || in.State == nil || in.Seq == 0 || (in.Seq == 1) != (len(in.Parents) == 0) ||
+		in.Account == "" || in.Account == in.Dev.Account {
+		return nil, ErrLifecycle
+	}
+	trust := in.State.Contact(in.Account)
+	if !slices.ContainsFunc(trust.Candidates, func(c Candidate) bool { return c.Version == in.Version && bytes.Equal(c.Key, in.Key) }) {
+		return nil, ErrLifecycle
+	}
+	if a, ok := trust.SealTo(); ok && a.Version == in.Version && bytes.Equal(a.Key, in.Key) {
+		return nil, nil
+	}
+	number, err := IdentitySafetyNumber(in.Dev.Org, in.Account, in.Version, in.Key)
+	if err != nil {
+		return nil, ErrLifecycle
+	}
+	key := PinKey(PinContactChoice, s2b(in.Account), trust.Root[:], encInt(in.Version), in.Key)
+	ev := ChoiceEvidence(key, number[:], in.State.observedRoot(in.Dev.Account, in.Parents))
+	return signPins(in.Dev, in.Parents, in.Seq, PinPayload{
+		Changes:  []PinChange{{Key: key, Op: "set", Evidence: [][32]byte{ev.Hash()}}},
+		Evidence: []PinEvidence{ev},
+	})
 }
 
 // pinned reports whether key is a contact pin already holding head h.

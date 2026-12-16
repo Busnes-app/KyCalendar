@@ -46,8 +46,8 @@ it('stops at the first refused write', async () => {
 
 it('writes nothing for a member under a key-change block', async () => {
   const posts = server();
-  await expect(shareCalendar(session({ blocked: true, safetyNumber: '9 9' }), calendar, 'bob@example.test', 'reader'))
-    .resolves.toEqual({ shared: false, blocked: true, safetyNumber: '9 9' });
+  await expect(shareCalendar(session({ blocked: true, safetyNumber: '9 9', head: 'ab12' }), calendar, 'bob@example.test', 'reader'))
+    .resolves.toEqual({ shared: false, blocked: true, safetyNumber: '9 9', member: 'usr_bob', head: 'ab12' });
   expect(posts).toHaveLength(0);
 });
 
