@@ -3,16 +3,18 @@ package clientcore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	// The js/wasm CI run has no zone database of its own.
-	"errors"
 	_ "time/tzdata"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/emersion/go-ical"
 )
 
 const event = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:obj-1\r\nDTSTAMP:20261215T090000Z\r\nDTSTART:20261216T100000Z\r\nDTEND:20261216T103000Z\r\nSUMMARY:MARKER title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -176,6 +178,23 @@ func TestNewEditAndDeleteEvents(t *testing.T) {
 	edited, err := EditEvent(raw, []byte(`{"fields":`+strings.Replace(fields, "Standup", "Daily standup", 1)+`,"scope":"all"}`), now)
 	if err != nil || !strings.Contains(string(edited), "SUMMARY:Daily standup") {
 		t.Fatalf("edit all: %v\n%s", err, edited)
+	}
+	// Occurrence keys are what the expansion reports, not a form picked by hand: for a TZID
+	// master that is the UTC instant (Europe/London is UTC+0 in December).
+	cal, err := ical.NewDecoder(bytes.NewReader(edited)).Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	insts, err := calendar.Expand(cal, time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), time.UTC, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, in := range insts {
+		keys = append(keys, in.RecurrenceID)
+	}
+	if want := []string{"20261221T090000Z", "20261223T090000Z"}; !slices.Equal(keys, want) {
+		t.Fatalf("occurrence keys %v, want %v", keys, want)
 	}
 	moved := strings.NewReplacer("2026-12-21T09:00:00Z", "2026-12-23T10:00:00Z", "2026-12-21T09:15:00Z", "2026-12-23T10:15:00Z").Replace(fields)
 	one, err := EditEvent(edited, []byte(`{"fields":`+moved+`,"scope":"this","recurrence_id":"20261223T090000Z"}`), now)
