@@ -65,3 +65,55 @@ it('completes and adds through the source', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
   await waitFor(() => expect(data.createTask).toHaveBeenCalledWith('l1', expect.objectContaining({ title: 'Buy milk' })));
 });
+
+it('shows the view chosen last, even when a reload for the one before finishes after it', async () => {
+  const done = { ...task, status: 'COMPLETED' as const };
+  let current = done;
+  let release = () => {};
+  const data = sealedLike();
+  // The listing answers from the store as it is when asked.
+  data.listTasks = vi.fn(async (f) => (f.status?.includes('completed') ? [current].filter((t) => t.status === 'COMPLETED') : [current].filter((t) => t.status !== 'COMPLETED')));
+  data.patchTask = vi.fn(() => new Promise<void>((resolve) => { release = () => { current = task; resolve(); }; }));
+  renderWith(data);
+  fireEvent.click(await screen.findByRole('button', { name: /^All tasks/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+  // Reopen in Completed, and switch to Open before the save answers.
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Water plants/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+  await waitFor(() => expect(data.listTasks).toHaveBeenCalledWith(expect.not.objectContaining({ status: ['completed'] })));
+  release();
+  expect(await screen.findByRole('button', { name: /Water plants/ })).toBeTruthy();
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getByRole('button', { name: /Water plants/ })).toBeTruthy();
+});
+
+it('drops a listing that answers after a newer one', async () => {
+  let current: Task = { ...task, status: 'COMPLETED' };
+  let hold = false;
+  const held: (() => void)[] = [];
+  let release = () => {};
+  const data = sealedLike();
+  // Each listing answers the store as it was when asked; while held, it answers only later.
+  data.listTasks = vi.fn((f) => {
+    const answer = (f.status?.includes('completed') ? [current].filter((t) => t.status === 'COMPLETED') : [current].filter((t) => t.status !== 'COMPLETED'));
+    return hold ? new Promise<Task[]>((resolve) => held.push(() => resolve(answer))) : Promise.resolve(answer);
+  });
+  data.patchTask = vi.fn(() => new Promise<void>((resolve) => { release = () => { current = task; resolve(); }; }));
+  renderWith(data);
+  fireEvent.click(await screen.findByRole('button', { name: /^All tasks/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Water plants/ }));
+  hold = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+  await waitFor(() => expect(held.length).toBeGreaterThan(0));
+  hold = false;
+  release();
+  expect(await screen.findByRole('button', { name: /Water plants/ })).toBeTruthy();
+  // The listing asked before the save now answers: it must not empty the list.
+  while (held.length) {
+    held.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getByRole('button', { name: /Water plants/ })).toBeTruthy();
+});
