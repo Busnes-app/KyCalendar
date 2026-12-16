@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
@@ -148,7 +149,9 @@ func strictJSON(b []byte, v any) error {
 	if err := d.Decode(v); err != nil {
 		return err
 	}
-	if d.More() {
+	// Anything after the value, even a stray "}" or "]" that More would not report, refuses it.
+	var extra json.RawMessage
+	if err := d.Decode(&extra); err != io.EOF {
 		return errors.New("clientcore: trailing data")
 	}
 	return nil
