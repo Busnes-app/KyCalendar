@@ -20,5 +20,6 @@ final class Consumer {
         byte[] base = s.base();
         s.close();
         String number = Mobile.identitySafetyNumber("org", "account", 1L, pub);
+        byte[] occurrences = Mobile.expandSkeleton(skeleton, 0L, 1L, "Europe/London");
     }
 }

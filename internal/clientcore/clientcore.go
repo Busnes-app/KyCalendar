@@ -5,10 +5,16 @@
 package clientcore
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"time"
+
 	"github.com/Busnes-app/ky-primitives/xwing"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/emersion/go-ical"
 )
 
 // MaxInput bounds every byte argument an adapter passes in.
@@ -57,4 +63,64 @@ func SplitObject(raw []byte) (skel, base []byte, err error) {
 		return nil, nil, err
 	}
 	return skel, base, nil
+}
+
+// MaxInstances bounds the occurrences one ExpandSkeleton call returns; a view asks for a month
+// or a week, never more.
+const MaxInstances = 2000
+
+// MaxWindow bounds the range one ExpandSkeleton call covers.
+const MaxWindow = 400 * 24 * time.Hour
+
+// Occurrence is one expanded instance, as the client views lay it out. A timed one carries
+// absolute Unix milliseconds; an all-day one carries viewer-local dates (YYYY-MM-DD,
+// end exclusive), the same in every zone.
+type Occurrence struct {
+	UID          string `json:"uid"`
+	RecurrenceID string `json:"recurrence_id,omitempty"`
+	StartMillis  int64  `json:"start_ms,omitempty"`
+	EndMillis    int64  `json:"end_ms,omitempty"`
+	AllDay       bool   `json:"all_day"`
+	FirstDate    string `json:"first_date,omitempty"`
+	EndDate      string `json:"end_date,omitempty"`
+	Floating     bool   `json:"floating,omitempty"`
+	UnknownZone  bool   `json:"unknown_zone,omitempty"`
+	Partial      bool   `json:"partial,omitempty"`
+}
+
+// ExpandSkeleton expands a readable skeleton's events over [from, to) for a viewer in zone
+// (an IANA name) and returns them as JSON, sorted by start. It reads only what the skeleton
+// already shows (EE3): times, rules and their exceptions, never content. A range longer than
+// MaxWindow, an unknown zone, or more than MaxInstances occurrences is an error.
+func ExpandSkeleton(skel []byte, from, to time.Time, zone string) ([]byte, error) {
+	if !to.After(from) || to.Sub(from) > MaxWindow {
+		return nil, errors.New("clientcore: bad range")
+	}
+	viewer, err := time.LoadLocation(zone)
+	if err != nil || zone == "" || zone == "Local" {
+		return nil, errors.New("clientcore: unknown zone")
+	}
+	cal, err := ical.NewDecoder(bytes.NewReader(skel)).Decode()
+	if err != nil {
+		return nil, err
+	}
+	insts, err := calendar.Expand(cal, from, to, viewer, MaxInstances)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Occurrence, 0, len(insts))
+	for _, in := range insts {
+		o := Occurrence{
+			UID: in.UID, RecurrenceID: in.RecurrenceID, AllDay: in.AllDay,
+			Floating: in.Floating, UnknownZone: in.UnknownZone, Partial: in.Partial,
+		}
+		if in.AllDay {
+			o.FirstDate = in.Start.In(viewer).Format(time.DateOnly)
+			o.EndDate = in.End.In(viewer).Format(time.DateOnly)
+		} else {
+			o.StartMillis, o.EndMillis = in.Start.UnixMilli(), in.End.UnixMilli()
+		}
+		out = append(out, o)
+	}
+	return json.Marshal(out)
 }
