@@ -1193,8 +1193,8 @@ Measured on the Usagi phone and recorded in this spec:
 |---|---|---|---|
 | **C-0** | KyCalendar | Phase 0: `internal/clientcore` extraction, `mobile/` adapter, CI `gomobile bind` job, the §9.4 measurements | 5 |
 | **C-1** | KyCalendar | Native OIDC `start`/`exchange` and `keyring-binding` for bearer sessions (the Wave 3 Chat-row pattern: prefix quotas, a 14-day idle and 30-day hard cap, 100-day tombstones, distinct `session_revoked`/`session_expired`); a required device proof on every mutation; `assetlinks.json` | 4 |
-| **C-1b** | KyCalendar | Native sessions bound to their own enrolled device (a proof from any other device refused) and every read refused once that device is revoked (`TestNativeSessionRequiresDeviceProof`, `TestRevokedDeviceSessionCannotRead`). Lands before C-2 and C-3. | 1 |
-| **C-2** | KyCalendar | The reset challenge (one live, 3 per hour, 10 per day), the cutoff set, the scoped freeze, `reset_cap`, `X-Ky-Reset-Proof`, shape checks, the scoped compare-and-set, the split rotation plan, and opening hosted `/reset` to this path only | 6 |
+| **C-1b** | KyCalendar | Native sessions bound to their own enrolled device (a proof from any other device refused) and every read refused once that device is revoked, by any write that drops it: a revoke, a re-anchor or a reset, listed or not (`TestNativeSessionRequiresDeviceProof`, `TestRevokedDeviceSessionCannotRead`, `TestChainRevokeStopsBoundSession`, `TestResetRevokesBoundSessionWithoutRevokedIDs`). Enforcement only: nothing binds a session until C-2. Lands before C-2 and C-3. | 1 |
+| **C-2** | KyCalendar | Device enrollment binds the native session (C-1b) in the same commit that adds the device, proven end to end (enroll over the real route, revoke, then a read answers `403 device_revoked`); the reset challenge (one live, 3 per hour, 10 per day), the cutoff set, the scoped freeze, `reset_cap`, `X-Ky-Reset-Proof`, shape checks, the scoped compare-and-set, the split rotation plan, and opening hosted `/reset` to this path only | 6 |
 | **C-3** | KyCalendar | `contentkey`: `ResetIdentity` takes caller-supplied keys; `keyring` allowed as a replaced slot; slot-seed rotation; the seed-only `wrapped` form in `slot_upserts`; the `signer-handover` record and its CW5 exception; the verifier rule requiring it; the admin-lineage rule for every admin action (self-replacement only with a handover); `SelfRevokeDevice`; public-key non-reuse; the `reset-proof` label and `batch_digest`; vectors | 10 |
 | **C-4** | KyCalendar web | The per-signature device-chain check, read-only mode and notice, the restore UI (SAS first), and the web's pending-reset and security notices | 5 |
 | **C-5** | KyCalendar | The reset-ID reservation; the two-phase pending reset bound to the requester; `reset-pause` and `reset-cancel` records and verifiers; the three session-less routes and their proof (database nonce store, pre-verification IP limits); the shared pause budget; cancel, cooldown and the rotation clear; kit-assertion checks; forwarding revocation choices with the assertion; the Phase 2 carve-out from `verified_device_required`; security wakes; refusal when no verified device exists | 10 |
@@ -1240,7 +1240,7 @@ is **about 130 worker-days**. Allow a range of **120–140**. The biggest risks 
 
 The app ships only when all of these hold:
 
-- C-1, C-1b, C-2 to C-7, K-0 and K-1 are merged with their §9.3 revert proofs;
+- C-1, C-1b, C-2 to C-7, K-0 and K-1 are merged with their §9.3 revert proofs (C-1b alone binds no session: the gate needs C-2's enrollment binding and its end-to-end revoke test);
 - C-4 is live on the cell;
 - §9.2 device proofs (a)–(g) pass;
 - `assetlinks.json` is verified live on staging, then on production.
