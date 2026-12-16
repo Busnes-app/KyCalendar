@@ -10,31 +10,38 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/tasks"
 	"github.com/emersion/go-ical"
 )
 
-// Task writes from the web Tasks page run the Tasks API's own rules (tasks.Body, tasks.New,
-// tasks.Apply) on the opened object and seal the result like an event edit. Subtasks need the
-// parent checks the server makes across a list, so a hosted body never names a parent.
+// Task writes from the web Tasks page run the Tasks API's own rules (tasks.ParsePatch, tasks.New,
+// and clientcore.EditTask, which the Android client shares) on the opened object and seal the
+// result like an event edit. Subtasks need the parent checks the server makes across a list, so
+// a hosted change never names a parent.
 
-func taskBody(raw []byte) (tasks.Patch, error) {
-	var b tasks.Body
+func taskFields(raw []byte) (tasks.Fields, error) {
+	var f tasks.Fields
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&b) != nil || d.Decode(&json.RawMessage{}) != io.EOF || b.Parent != nil {
-		return tasks.Patch{}, errInput
+	if d.Decode(&f) != nil || d.Decode(&json.RawMessage{}) != io.EOF || f.Parent != nil {
+		return f, errInput
 	}
-	return b.Patch()
+	return f, nil
 }
 
-// newPersonalTask builds a task under the caller's draft UID: in[2] is a tasks.Body with a title.
+// newPersonalTask builds a task under the caller's draft UID (so a retried create cannot add it
+// twice): in[2] is a tasks.Fields with a title.
 func newPersonalTask(in [][]byte) (any, error) {
 	key, item, err := personalInputs(in)
 	if err != nil || item.Component != ical.CompToDo || len(item.Sealed) != 0 || item.Skeleton != "" || len(item.UID) > 255 || strings.ContainsAny(item.UID, "\r\n") {
 		return nil, errInput
 	}
-	p, err := taskBody(in[2])
+	f, err := taskFields(in[2])
+	if err != nil {
+		return nil, err
+	}
+	p, err := tasks.ParsePatch(f)
 	if err != nil || p.Title == nil {
 		return nil, errInput
 	}
@@ -47,46 +54,27 @@ func newPersonalTask(in [][]byte) (any, error) {
 		return nil, err
 	}
 	defer clear(raw.Bytes())
+	if raw.Len() > calendar.MaxObjectSize {
+		return nil, errInput
+	}
 	return sealEvent(key, item.UID, 1, raw.Bytes(), nil)
 }
 
-// editPersonalTask: in[2] is {"body": tasks.Body, "zone": the viewer's IANA zone}, the zone a
+// editPersonalTask: in[2] is {"body": tasks.Fields, "zone": the viewer's IANA zone}, the zone a
 // repeating task moves on from and that date-times are written in when the body names none.
 func editPersonalTask(in [][]byte) (any, error) {
 	var req struct {
 		Body json.RawMessage `json:"body"`
 		Zone string          `json:"zone"`
 	}
-	if json.Unmarshal(in[2], &req) != nil || req.Zone == "Local" {
+	if json.Unmarshal(in[2], &req) != nil {
 		return nil, errInput
 	}
-	viewer, err := time.LoadLocation(req.Zone)
-	if err != nil {
-		return nil, errInput
-	}
-	p, err := taskBody(req.Body)
-	if err != nil {
-		return nil, errInput
-	}
-	if p.Zone == nil {
-		p.Zone = viewer
+	if _, err := taskFields(req.Body); err != nil {
+		return nil, err
 	}
 	return editOpened(in, ical.CompToDo, func(raw []byte) ([]byte, error) {
-		if calendar.LongParams(raw) {
-			return nil, errInput
-		}
-		cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tasks.Apply(cal, p, time.Now(), viewer); err != nil {
-			return nil, err
-		}
-		var out bytes.Buffer
-		if err := ical.NewEncoder(&out).Encode(cal); err != nil {
-			return nil, err
-		}
-		return out.Bytes(), nil
+		return clientcore.EditTask(raw, req.Body, req.Zone, time.Now())
 	})
 }
 

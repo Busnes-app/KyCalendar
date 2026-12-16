@@ -75,8 +75,10 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
 - The Tasks page reads `TasksData` (`web/src/tasksData.ts`), the same seam as the calendar's. The
   hosted source shares the calendar's item cache: a task is the opened VTODO read by
   `tasks.Read`, the Tasks API's own reader, in Wasm.
-- The server's task body check moved to `internal/tasks` (`Body.Patch`), so the API and the
-  browser refuse the same input with the same words; the API's behaviour is unchanged.
+- The browser checks a task change with `tasks.ParsePatch`, the boundary check the REST API and
+  the Android client core share (`internal/tasks/input.go`, from #356), and edits through
+  `clientcore.EditTask`; a create runs `tasks.New` under the draft UID so a retry cannot add it
+  twice.
 - Filters, search and sorts run in the browser on decrypted tasks (`taskFilter.ts`, the rules of
   `GET /api/tasks`): the server cannot read them.
 - Hosted lists offer what needs no server reading: lists, quick add, the form, board, Today and
@@ -104,7 +106,7 @@ collections, instance cap, sync from the last snapshot, row tools), `personalSyn
 never ends, placeholders keep their skeleton), `CalendarSidebar.test.tsx` (controls follow the
 source), Wasm `TestExpandSkeletonExport`, `TestPersonalEventEditing`,
 `TestPersonalEventEditsOnlyHolderObjects`; editing in `sealedCalendarData.test.tsx` and
-`personalItems.test.ts`; tasks in `TestBodyPatch`, `TestPersonalTaskEditing`,
+`personalItems.test.ts`; tasks in `TestPersonalTaskEditing`,
 `taskFilter.test.ts`, `TasksPage.test.tsx` and `sealedCalendarData.test.tsx`. Chromium (`KY_BROWSER_BRAND=krotri`): a sealed event in
 week, month, day and list with no non-GET request and no content in any URL; lock, revoke, epoch
 and pagehide checks on the new UI; create, series edit, occurrence and series delete, and a drag

@@ -55,6 +55,22 @@ func TestPersonalTaskEditing(t *testing.T) {
 			_, _, err := eventWrite(t, editPersonalTask, collection, item, `{"body":{},"zone":"Local"}`)
 			return err
 		},
+		"no zone": func() error {
+			_, _, err := eventWrite(t, editPersonalTask, collection, item, `{"body":{"title":"y"}}`)
+			return err
+		},
+		"trailing": func() error {
+			_, _, err := eventWrite(t, newPersonalTask, collection, personalItem{UID: "t4", Component: ical.CompToDo}, `{"title":"x"}{}`)
+			return err
+		},
+		"create with files": func() error {
+			_, _, err := eventWrite(t, newPersonalTask, collection, personalItem{UID: "t6", Component: ical.CompToDo}, `{"title":"x","files":[]}`)
+			return err
+		},
+		"create with parent": func() error {
+			_, _, err := eventWrite(t, newPersonalTask, collection, personalItem{UID: "t5", Component: ical.CompToDo}, `{"title":"x","parent":"p"}`)
+			return err
+		},
 		"an event": func() error {
 			_, _, err := eventWrite(t, newPersonalTask, collection, personalItem{UID: "t3", Component: ical.CompEvent}, `{"title":"x"}`)
 			return err

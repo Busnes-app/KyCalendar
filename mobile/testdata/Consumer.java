@@ -23,6 +23,8 @@ final class Consumer {
         Split created = Mobile.newEvent(new byte[0], 0L);
         Split edited = Mobile.editEvent(new byte[0], new byte[0], 0L);
         Split less = Mobile.deleteOccurrence(new byte[0], "rid", 0L);
+        Split task = Mobile.newTask(new byte[0], 0L);
+        Split doneTask = Mobile.editTask(new byte[0], new byte[0], "UTC", 0L);
         byte[] occurrences = Mobile.expandSkeleton(skeleton, 0L, 1L, "Europe/London");
     }
 }
