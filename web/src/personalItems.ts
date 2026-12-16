@@ -187,15 +187,23 @@ export async function putPersonalObject(calendar: PersonalCalendar, session: Cal
     headers: { 'Content-Type': 'application/json', ...(prior ? { 'If-Match': prior.etag } : { 'If-None-Match': '*' }) },
     body: JSON.stringify({ skeleton: sealed.skeleton, sealed: encodeBase64(sealed.sealed), expect_parts_version: prior?.partsVersion }),
   });
-  if (response.status === 409 || response.status === 412) throw new ItemConflict();
-  if (!response.ok) throw new ItemWriteFailed(response.status);
+  // Only 412 means the object is there or changed; a 409 is another refusal (a key rotation, a
+  // UID under another name), never a sign that a lost create landed.
+  if (response.status === 412) throw new ItemConflict();
+  if (!response.ok) throw new ItemWriteFailed(response.status, await errorCode(response));
 }
 
-/** The server answered a write with another error; status says which (413 too large, 507 full). */
+/** The server answered a write with another error; status and code say which. */
 export class ItemWriteFailed extends Error {
-  constructor(readonly status: number) {
-    super('Calendar could not confirm the save. Reopen the calendar to check it.');
+  constructor(readonly status: number, readonly code = '', action = 'save') {
+    super(`Calendar could not confirm the ${action}. Reopen the calendar to check it.`);
   }
+}
+
+async function errorCode(response: Response) {
+  const body: unknown = await response.json().catch(() => undefined);
+  const code = body && typeof body === 'object' && 'code' in body ? body.code : '';
+  return typeof code === 'string' ? code : '';
 }
 
 /** DELETE one object as it was read. */
@@ -206,8 +214,8 @@ export async function deletePersonalObject(calendar: PersonalCalendar, session: 
   const response = await secureFetch(collection(calendar) + '/objects/' + segment(item.name) + '?expect_parts_version=' + item.partsVersion, {
     method: 'DELETE', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error', headers: { 'If-Match': item.etag },
   });
-  if (response.status === 409 || response.status === 412) throw new ItemConflict();
-  if (!response.ok) throw new Error('Calendar could not confirm the delete. Reopen the calendar to check it.');
+  if (response.status === 412) throw new ItemConflict();
+  if (!response.ok) throw new ItemWriteFailed(response.status, await errorCode(response), 'delete');
 }
 
 export async function savePersonalItem(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal,

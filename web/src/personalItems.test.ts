@@ -46,7 +46,7 @@ it('counts a field as the edit patch stores it', async () => {
 });
 
 it('updates and deletes only the object as it was read', async () => {
-  const { putPersonalObject, deletePersonalObject, ItemConflict } = await import('./personalItems');
+  const { putPersonalObject, deletePersonalObject, ItemConflict, ItemWriteFailed } = await import('./personalItems');
   const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
   const fetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
   vi.stubGlobal('fetch', fetch);
@@ -63,9 +63,16 @@ it('updates and deletes only the object as it was read', async () => {
     .toEqual(['/api/e2ee/v1/calendars/personal/objects/a%20b.ics?expect_parts_version=3', 'DELETE', '"e1"']);
   fetch.mockResolvedValue(new Response('{}', { status: 412 }));
   await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toBeInstanceOf(ItemConflict);
+  // A 409 is some other refusal, never "it changed" or "it exists".
+  const rotate = () => new Response(JSON.stringify({ error: 'Calendar key rotation required', code: 'rotate_required' }), { status: 409 });
+  fetch.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(rotate());
+  await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toMatchObject({ status: 409, code: 'rotate_required', message: expect.stringContaining('delete') });
+  const created = putPersonalObject(calendar, session, signal, 'n.ics', { skeleton: 'S', sealed: new Uint8Array([1]) });
+  await expect(created).rejects.toBeInstanceOf(ItemWriteFailed);
+  await expect(created).rejects.toMatchObject({ status: 409, code: 'rotate_required' });
   await expect(deletePersonalObject({ ...calendar, readOnly: true }, session, signal, prior)).rejects.toThrow('read-only');
   await expect(deletePersonalObject(calendar, session, signal, { ...prior, unreadable: true })).rejects.toThrow('read-only');
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(5);
 });
 
 it('hands the served worker keys to the browser only for a subscribed collection', async () => {

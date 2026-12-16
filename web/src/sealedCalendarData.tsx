@@ -352,7 +352,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       await putPersonalObject(c, session, signal, row.name, sealedRow);
       out.imported++;
     } catch (error) {
-      if (error instanceof ItemConflict) {
+      // The same name already there (412), or the same UID under another name (409).
+      if (error instanceof ItemConflict || (error instanceof ItemWriteFailed && error.code === 'uid_conflict')) {
         out.duplicates++;
         return '';
       }

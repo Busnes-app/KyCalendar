@@ -12,7 +12,7 @@ vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), confirmMember:
 vi.mock('./personalItems', () => ({
   syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
   ItemConflict: class ItemConflict extends Error {},
-  ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number) { super('failed'); } },
+  ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number, readonly code = '') { super('failed'); } },
 }));
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ calendarCrypto: {
@@ -208,6 +208,10 @@ it('creates under a fresh UID, and a retry of a lost answer under the same one',
   // A different event after a lost answer is new too, and a first try's "exists" is a failure.
   vi.mocked(putPersonalObject).mockRejectedValueOnce(new ItemConflict());
   await expect(data.createEvent!('work', { ...body, title: 'other' })).rejects.toMatchObject({ status: 412 });
+  // A retry the server refuses for another reason (409) is a failure, not a landed create.
+  vi.mocked(putPersonalObject).mockRejectedValueOnce(new TypeError('connection lost')).mockRejectedValueOnce(new ItemWriteFailed(409, 'rotate_required'));
+  await expect(data.createEvent!('work', { ...body, title: 'third' })).rejects.toThrow('connection lost');
+  await expect(data.createEvent!('work', { ...body, title: 'third' })).rejects.toBeInstanceOf(ItemWriteFailed);
   await expect(data.createEvent!('closed', body)).rejects.toMatchObject({ status: 403 });
 });
 
@@ -359,6 +363,25 @@ it('subscribes a new sealed calendar with only its ID and the link, and reuses i
   expect(made).toMatchObject({ id, name: 'Team', role: 'owner', subscription: { host: 'outlook.example' } });
   expect(savedColors()[id as string]).toBe('#112233');
   expect(s.guard).toHaveBeenCalledWith(true);
+});
+
+it('counts each way an imported row can fail, and stops only where the server cannot take more', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const rows = [1, 2, 3, 4, 5, 6].map((row) => ({ row, uid: 'u' + row, name: 'u' + row + '.ics', component: 'VEVENT' as const, fields: {} }));
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows, skipped: [] });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new ItemConflict())
+    .mockRejectedValueOnce(new ItemWriteFailed(409, 'uid_conflict'))
+    .mockRejectedValueOnce(new ItemWriteFailed(413))
+    .mockRejectedValueOnce(new ItemWriteFailed(409, 'rotate_required'));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const out = await data.importCSV!('work', new Blob(['x']), 'UTC', 'mdy');
+  expect([out.imported, out.duplicates, out.skipped.map((s) => s.row)]).toEqual([1, 2, [4]]);
+  expect(out.stopped).toMatch(/^Stopped at row 5: Calendar could not confirm the save/);
+  expect(putPersonalObject).toHaveBeenCalledTimes(5);
 });
 
 it('does not reuse an empty calendar that the server has since made a subscription', async () => {
