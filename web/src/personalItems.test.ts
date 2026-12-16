@@ -44,3 +44,26 @@ it('counts a field as the edit patch stores it', async () => {
   expect(patchBytes(','.repeat(1024))).toBe(2048);
   expect(patchBytes(','.repeat(1025))).toBeGreaterThan(2048);
 });
+
+it('updates and deletes only the object as it was read', async () => {
+  const { putPersonalObject, deletePersonalObject, ItemConflict } = await import('./personalItems');
+  const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
+  const fetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  const prior = { name: 'a b.ics', etag: '"e1"', partsVersion: 3, title: '', notes: '', date: '',
+    wire: { uid: 'a', component: 'VEVENT' as const, skeleton: '', sealed: '' } };
+  const signal = new AbortController().signal;
+  await putPersonalObject(calendar, session, signal, prior.name, { skeleton: 'S', sealed: new Uint8Array([1, 2]) }, prior);
+  await deletePersonalObject(calendar, session, signal, prior);
+  const [[putPath, put], [delPath, del]] = fetch.mock.calls;
+  expect([putPath, put.method, put.headers.get('If-Match'), put.headers.get('If-None-Match')])
+    .toEqual(['/api/e2ee/v1/calendars/personal/objects/a%20b.ics', 'PUT', '"e1"', null]);
+  expect(JSON.parse(put.body)).toEqual({ skeleton: 'S', sealed: 'AQI=', expect_parts_version: 3 });
+  expect([delPath, del.method, del.headers.get('If-Match')])
+    .toEqual(['/api/e2ee/v1/calendars/personal/objects/a%20b.ics?expect_parts_version=3', 'DELETE', '"e1"']);
+  fetch.mockResolvedValue(new Response('{}', { status: 412 }));
+  await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toBeInstanceOf(ItemConflict);
+  await expect(deletePersonalObject({ ...calendar, readOnly: true }, session, signal, prior)).rejects.toThrow('read-only');
+  await expect(deletePersonalObject(calendar, session, signal, { ...prior, unreadable: true })).rejects.toThrow('read-only');
+  expect(fetch).toHaveBeenCalledTimes(3);
+});

@@ -119,7 +119,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   // Linked files (contract I): kept by the server unless Save sends a changed list.
   const [files, setFiles] = useState<DriveFile[]>(() => event?.files ?? []);
   // Rooms and equipment: the organizer's (or anyone's, before there is one) to change, for the whole series.
-  const canRoom = !readOnly && !invited && (!event?.organizer || sameEmail(event.organizer, me));
+  const canRoom = data.rooms && !readOnly && !invited && (!event?.organizer || sameEmail(event.organizer, me));
   const [rooms, setRooms] = useState(() => event?.resources ?? []);
   // Location filled from a room that was then declined would send people to a room the event does not have.
   const declinedPlace = rooms.find((r) => r.status === 'declined' && form.location.trim() === [r.name, r.location].filter(Boolean).join(', '));

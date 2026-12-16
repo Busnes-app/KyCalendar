@@ -365,7 +365,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
             <div className="field">
               <label htmlFor="kc-new-holds">Holds</label>
               <select id="kc-new-holds" value={holds} onChange={(e) => setHolds(holdsOf(e.target.value))}>
-                {Object.entries(HOLDS).map(([k, h]) => <option key={k} value={k}>{h.label}</option>)}
+                {data.holds.map((k) => <option key={k} value={k}>{HOLDS[k].label}</option>)}
               </select>
             </div>
             <div className="modal-actions">

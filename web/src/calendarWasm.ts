@@ -20,6 +20,16 @@ export interface Occurrence {
   first_date?: string; end_date?: string; floating?: boolean; unknown_zone?: boolean; partial?: boolean;
 }
 
+/** An opened item as the forms read it. Events also carry the series' own times, rule and zone,
+ * and whether this browser may change them (only objects the holder alone wrote). */
+export interface PersonalItemView {
+  title: string; notes: string; date: string;
+  location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
+  series_start?: string; series_end?: string; all_day?: boolean;
+}
+/** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */
+export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undefined } | { delete: true };
+
 export interface ChangedMember { account: string; email: string; safetyNumber: string; head: string }
 export interface ShareStep { path: string; body: string; proof: string }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
@@ -29,7 +39,11 @@ interface Exports {
   enrollmentIdentity(identity: Uint8Array): Result<Uint8Array>;
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
   createPersonalCalendar(input: Uint8Array): Result<{body: string; proof: string}>;
-  readPersonalItem(snapshot: Uint8Array, item: Uint8Array): Result<{title: string; notes: string; date: string}>;
+  readPersonalItem(snapshot: Uint8Array, item: Uint8Array): Result<PersonalItemView>;
+  newPersonalEvent(snapshot: Uint8Array, item: Uint8Array, fields: Uint8Array): Result<SealedWrite>;
+  editPersonalEvent(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
+  deletePersonalOccurrence(snapshot: Uint8Array, item: Uint8Array, recurrenceID: Uint8Array): Result<SealedWrite>;
+  sealPersonalMetadata(snapshot: Uint8Array, name: Uint8Array): Result<Uint8Array>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
@@ -123,6 +137,13 @@ export const calendarCrypto = {
   readPersonalItem: (snapshot: object, item: object) => invoke(wasm => wasm.readPersonalItem(json(snapshot), json(item))),
   writePersonalItem: (snapshot: object, item: object, draft: object) =>
     invoke(wasm => wasm.writePersonalItem(json(snapshot), json(item), json(draft))),
+  newPersonalEvent: (snapshot: object, item: object, fields: object) =>
+    invoke(wasm => wasm.newPersonalEvent(json(snapshot), json(item), json(fields))),
+  editPersonalEvent: (snapshot: object, item: object, edit: object) =>
+    invoke(wasm => wasm.editPersonalEvent(json(snapshot), json(item), json(edit))),
+  deletePersonalOccurrence: (snapshot: object, item: object, recurrenceID: string) =>
+    invoke(wasm => wasm.deletePersonalOccurrence(json(snapshot), json(item), utf8.encode(recurrenceID))),
+  sealPersonalMetadata: (snapshot: object, name: string) => invoke(wasm => wasm.sealPersonalMetadata(json(snapshot), utf8.encode(name))),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),

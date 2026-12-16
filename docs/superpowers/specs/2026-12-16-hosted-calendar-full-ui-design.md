@@ -21,8 +21,8 @@ Calendar UI self-hosted users have. The self-hosted pages read and write the pla
 | `listCalendars` | `GET /api/calendars` | `personalCalendars` (signed chains, wraps, sealed names opened in Wasm) |
 | `listEvents(start, end, tz, ids)` | `GET /api/events` | per collection: sync opened items, lay each skeleton out with Wasm `expandSkeleton` |
 | `listTasks` | `GET /api/tasks` | (c) |
-| `createCalendar`, `patchCalendar` | calendar routes | (b): owner-signed create, sealed name through `PUT …/metadata` |
-| `createEvent`, `updateEvent`, `deleteEvent` | event routes | (b): Wasm edit of the opened object, sealed `PUT`/`DELETE` with `If-Match` |
+| `createCalendar`, `patchCalendar` | calendar routes | owner-signed create (one kind: events or tasks); a rename seals the name (`PUT …/metadata`); colour stays in the browser |
+| `createEvent`, `updateEvent`, `deleteEvent` | event routes | Wasm editor (`clientcore` `NewEvent`/`EditEvent`/`DeleteOccurrence`) on the opened object, sealed `PUT`/`DELETE` with `If-Match` and the parts version |
 | `subscribeCalendar`, `refreshSubscription`, `updateSubscriptionLink` | subscription routes | (d): hosted P6 shapes |
 | `importCSV` | `POST …/import` | (d): parsed in the browser, each row through the sealed create |
 | `RowActions`, `RowNote` | none | Share, and the key-change review for a closed collection |
@@ -55,10 +55,24 @@ An object this browser cannot open still has a readable skeleton, so it shows at
 the sidebar with no events and a line saying so; one kept closed by a member's unconfirmed key
 change offers "Review key change", which shows `ConfirmKeyChange` for each changed member.
 
-## Gaps (read layer, PR a)
+## Editing (PR b)
 
-- Nothing is editable yet; New event is hidden. Editing is (b), tasks (c), subscriptions and
-  import (d).
+- The browser builds each change with the same edit engine as the server and Android
+  (`clientcore`), on the object it opened, and seals the whole result as one new holder base.
+  The skeleton is split again from it, so nothing readable is added.
+- Only an object the holder wrote all of is editable. Content that came from elsewhere (a mailed
+  invitation, a worker part) would be relabelled as the holder's by a new holder base, so such an
+  object stays read-only here.
+- Every write names the version it was made from (`If-Match`, `expect_parts_version`); a stale
+  view is refused (412) and the dialog says to reopen. A new event takes a fresh UID, kept for a
+  retry of the same form after a lost answer, so a retry never adds it twice.
+- People, video meetings, rooms and files need a server that reads the event, so the hosted
+  dialog offers none and the source refuses them.
+
+## Gaps
+
+- Tasks are (c); subscriptions and import are (d).
+- There is no calendar delete for sealed collections (no route).
 - An override's own title is not shown: every occurrence takes the series title.
 - A skeleton that does not lay out (damaged, or a runaway rule past the engine's budget) is left
   out of the views rather than failing them.
@@ -72,6 +86,10 @@ Unit tests: `sealedCalendarData.test.tsx` (layout from skeletons, placeholders, 
 collections, instance cap, sync from the last snapshot, row tools), `personalSync.test.ts`
 (incremental sync, head token before listing, 410 and multi-page fallback, a change list that
 never ends, placeholders keep their skeleton), `CalendarSidebar.test.tsx` (controls follow the
-source), Wasm `TestExpandSkeletonExport`. Chromium (`KY_BROWSER_BRAND=krotri`): a sealed event in
+source), Wasm `TestExpandSkeletonExport`, `TestPersonalEventEditing`,
+`TestPersonalEventEditsOnlyHolderObjects`; editing in `sealedCalendarData.test.tsx` and
+`personalItems.test.ts`. Chromium (`KY_BROWSER_BRAND=krotri`): a sealed event in
 week, month, day and list with no non-GET request and no content in any URL; lock, revoke, epoch
-and pagehide checks on the new UI.
+and pagehide checks on the new UI; create, series edit, occurrence and series delete, and a drag
+(desktop) against the fixture store, every write sealed with its preconditions; calendar create
+and rename with the colour kept in the browser.
