@@ -80,6 +80,24 @@ it('a skeleton that does not lay out is skipped; the others still show', async (
   expect((await data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).map((e) => e.uid)).toEqual(['uid-b']);
 });
 
+it('lays out a collection\'s items in overlapping batches, in item order', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const names = Array.from({ length: 40 }, (_, i) => 'i' + i);
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map(names.map((n) => [n, item(n)])) });
+  let open = 0, most = 0;
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(async (skel) => {
+    most = Math.max(most, ++open);
+    await new Promise((r) => setTimeout(r, 40 - Number(skel.slice('SKELETON i'.length))));
+    open--;
+    return [{ uid: skel, all_day: true, first_date: '2026-12-16', end_date: '2026-12-17' }];
+  });
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const events = await data.listEvents(new Date(0), new Date(1), 'UTC', ['work']);
+  expect(most).toBe(32);
+  expect(events.map((e) => e.title)).toEqual(names.map((n) => 'Title ' + n));
+});
+
 it('refuses a range with more instances than the views lay out', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')], ['c', item('c')]]) });
