@@ -195,6 +195,10 @@ type AppendChainRequest struct {
 	// Narrowed is true when a grant or roster record was verified as narrowed (EE6/EE17):
 	// the record is appended for audit/history, but its addition side effects are not applied.
 	Narrowed bool
+	// RevokedDevices (device chain only) are devices this append leaves inactive without naming
+	// them in a revoke, such as ones a re-anchor drops. They are recorded in revoked_devices in
+	// the append's own transaction, so a refused append marks nothing.
+	RevokedDevices []string
 }
 
 // IdentityResetRequest commits an identity-changing bundle with its device and slot records as
@@ -1413,6 +1417,17 @@ ON CONFLICT (group_id, version) DO NOTHING`), req.ScopeID, req.GroupKey.Version,
 	if req.MarkGroupRotate && (req.ChainKind == "roster" || req.ChainKind == "group") {
 		if _, err := tx.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = TRUE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
 			return err
+		}
+	}
+	if req.ChainKind == "device" {
+		for _, devID := range req.RevokedDevices {
+			if devID == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES (?, ?, ?) ON CONFLICT (user_id, device_id) DO NOTHING`),
+				req.ScopeID, devID, now); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

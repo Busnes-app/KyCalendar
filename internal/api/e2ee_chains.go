@@ -352,22 +352,18 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
+	req := buildAppendRequest(kind, caller.ID, caller.ID, devID, body)
 	if kind == "device" && devID != "" {
-		// A re-anchor can leave a device out without naming it in a revoke; record every
-		// device the append drops before the commit, as for a revoke (EE9(1)).
+		// A re-anchor can leave a device out without naming it in a revoke. Those inferred drops
+		// are recorded with the append, in its transaction: only a named revoke is recorded
+		// before the commit (EE9(1)), so a refused re-anchor revokes nothing.
 		dropped, derr := s.devicesDroppedBy(r.Context(), org, caller.ID, nil, [][]byte{body.Record})
 		if derr != nil {
 			s.writeUnavailable(w, derr)
 			return
 		}
-		for _, id := range dropped {
-			if merr := s.store.E2EE().MarkDeviceRevoked(r.Context(), org, caller.ID, id); merr != nil {
-				s.writeE2EEStoreError(w, merr)
-				return
-			}
-		}
+		req.RevokedDevices = dropped
 	}
-	req := buildAppendRequest(kind, caller.ID, caller.ID, devID, body)
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return

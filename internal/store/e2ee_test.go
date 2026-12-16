@@ -397,7 +397,7 @@ func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
 	}
 	// Duplicate seq #1 fails with ErrChainConflict.
 	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
-		ChainKind: "device", ScopeID: u.ID, Record: dev1Bytes,
+		ChainKind: "device", ScopeID: u.ID, Record: dev1Bytes, RevokedDevices: []string{"ghost-a"},
 	}); !errors.Is(err, store.ErrChainConflict) {
 		t.Fatalf("duplicate seq: got %v, want ErrChainConflict", err)
 	}
@@ -407,7 +407,7 @@ func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
 		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev1"}, dk1,
 		[]byte(u.ID), []byte("2"), hashList(t, dev1Rec.Hash()), []byte("add"), []byte("dev2"), mustKemPub(t, 3), dk2.Public().Bytes(), []byte("android"), emptyV2List(t), emptyV2List(t))
 	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
-		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes,
+		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes, RevokedDevices: []string{"ghost-b"},
 		PinsUpdate: &store.E2EEPinsUpdate{UserID: u.ID, Record: pins1Bytes, Sealed: pins1Sealed, AccountKeyVersion: 1}, // stale seq 1!
 	}); !errors.Is(err, store.ErrChainConflict) {
 		t.Fatalf("conflicting atomic pins: got %v, want ErrChainConflict", err)
@@ -418,9 +418,16 @@ func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
 		t.Fatalf("device chain after rolled-back pins CAS: len=%d err=%v", len(devs), err)
 	}
 	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
-		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes,
+		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes, RevokedDevices: []string{"ghost-c"},
 	}); err != nil {
 		t.Fatalf("device #2: %v", err)
+	}
+	// Devices an append drops are recorded with it: never by a refused append, always by a
+	// committed one.
+	for id, want := range map[string]bool{"ghost-a": false, "ghost-b": false, "ghost-c": true} {
+		if rev, err := st.E2EE().IsDeviceRevoked(ctx, store.DefaultOrg, u.ID, id); err != nil || rev != want {
+			t.Fatalf("%s revoked=%v (%v), want %v", id, rev, err, want)
+		}
 	}
 
 	// Pre-commit revocation: MarkDeviceRevoked persists even if revoke's cutoff CAS fails!
