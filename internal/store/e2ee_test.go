@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -397,7 +398,7 @@ func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
 	}
 	// Duplicate seq #1 fails with ErrChainConflict.
 	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
-		ChainKind: "device", ScopeID: u.ID, Record: dev1Bytes,
+		ChainKind: "device", ScopeID: u.ID, Record: dev1Bytes, RevokedDevices: []string{"ghost-a"},
 	}); !errors.Is(err, store.ErrChainConflict) {
 		t.Fatalf("duplicate seq: got %v, want ErrChainConflict", err)
 	}
@@ -407,7 +408,7 @@ func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
 		contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "dev1"}, dk1,
 		[]byte(u.ID), []byte("2"), hashList(t, dev1Rec.Hash()), []byte("add"), []byte("dev2"), mustKemPub(t, 3), dk2.Public().Bytes(), []byte("android"), emptyV2List(t), emptyV2List(t))
 	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
-		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes,
+		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes, RevokedDevices: []string{"ghost-b"},
 		PinsUpdate: &store.E2EEPinsUpdate{UserID: u.ID, Record: pins1Bytes, Sealed: pins1Sealed, AccountKeyVersion: 1}, // stale seq 1!
 	}); !errors.Is(err, store.ErrChainConflict) {
 		t.Fatalf("conflicting atomic pins: got %v, want ErrChainConflict", err)
@@ -418,9 +419,16 @@ func TestE2EEChainsCASRevocationAndRotateRequired(t *testing.T) {
 		t.Fatalf("device chain after rolled-back pins CAS: len=%d err=%v", len(devs), err)
 	}
 	if err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{
-		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes,
+		ChainKind: "device", ScopeID: u.ID, Record: dev2Bytes, RevokedDevices: []string{"ghost-c"},
 	}); err != nil {
 		t.Fatalf("device #2: %v", err)
+	}
+	// Devices an append drops are recorded with it: never by a refused append, always by a
+	// committed one.
+	for id, want := range map[string]bool{"ghost-a": false, "ghost-b": false, "ghost-c": true} {
+		if rev, err := st.E2EE().IsDeviceRevoked(ctx, store.DefaultOrg, u.ID, id); err != nil || rev != want {
+			t.Fatalf("%s revoked=%v (%v), want %v", id, rev, err, want)
+		}
 	}
 
 	// Pre-commit revocation: MarkDeviceRevoked persists even if revoke's cutoff CAS fails!
@@ -670,6 +678,25 @@ func TestE2EECrossOrgCrossCellAndAdminScope(t *testing.T) {
 	if err := st.E2EE().MarkDeviceRevoked(ctx, "org-offcell", "u_off", "d1"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("off-cell MarkDeviceRevoked: got %v, want ErrNotFound", err)
 	}
+
+	// IsDeviceRevoked answers in one query with the same org gate and membership checks.
+	if err := st.E2EE().MarkDeviceRevoked(ctx, "org-a", "u_a", "d1"); err != nil {
+		t.Fatal(err)
+	}
+	if rev, err := st.E2EE().IsDeviceRevoked(ctx, "org-a", "u_a", "d1"); err != nil || !rev {
+		t.Fatalf("IsDeviceRevoked(d1): %v %v", rev, err)
+	}
+	if rev, err := st.E2EE().IsDeviceRevoked(ctx, "org-a", "u_a", "d2"); err != nil || rev {
+		t.Fatalf("IsDeviceRevoked(d2): %v %v", rev, err)
+	}
+	for _, c := range []struct {
+		org  store.OrgID
+		user string
+	}{{"org-b", "u_a"}, {"org-offcell", "u_off"}, {"", "u_a"}, {"org-a", "u_missing"}} {
+		if _, err := st.E2EE().IsDeviceRevoked(ctx, c.org, c.user, "d1"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("IsDeviceRevoked(%q, %q): got %v, want ErrNotFound", c.org, c.user, err)
+		}
+	}
 }
 
 func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
@@ -712,13 +739,31 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 			obj1 = o
 		}
 	}
-	page1, curSeq, hasMore, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, 0, 2)
-	if err != nil || len(page1) != 2 || !hasMore || curSeq < 3 {
-		t.Fatalf("page1: len=%d curSeq=%d hasMore=%v err=%v", len(page1), curSeq, hasMore, err)
+	// Following the returned sequence delivers every change exactly once: a page that has more
+	// continues after its last change, not at the calendar's head.
+	var seen []string
+	next := int64(0)
+	for pages := 0; ; pages++ {
+		if pages > 3 {
+			t.Fatal("paging did not finish")
+		}
+		page, seq, more, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, next, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range page {
+			seen = append(seen, ch.Name)
+		}
+		if more && seq != page[len(page)-1].Seq {
+			t.Fatalf("page %d continues at %d, after its last change %d", pages, seq, page[len(page)-1].Seq)
+		}
+		next = seq
+		if !more {
+			break
+		}
 	}
-	page2, _, hasMore2, err := st.E2EE().ChangesSincePaged(ctx, store.DefaultOrg, cal.ID, page1[1].Seq, 2)
-	if err != nil || len(page2) != 1 || hasMore2 {
-		t.Fatalf("page2: len=%d hasMore=%v err=%v", len(page2), hasMore2, err)
+	if want := []string{"o1.ics", "o2.ics", "o3.ics"}; !slices.Equal(seen, want) {
+		t.Fatalf("paged changes %v, want %v", seen, want)
 	}
 	if err := st.Calendars().PruneChanges(ctx, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)

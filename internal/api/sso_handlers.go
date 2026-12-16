@@ -69,7 +69,7 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 	org := store.OrgID(claims.OrgID)
 	if ten.Multi {
 		if org == "" {
-			s.auditSSORefusal(ctx, "", "reason=no_org subject="+claims.Subject)
+			s.auditSSORefusal(ctx, "", "reason=no_org") // no subject: audits carry no personal identifier
 			return nil, errNoOrg
 		}
 		ok, err := s.store.OrgServes(ctx, org)
@@ -561,7 +561,7 @@ func (s *Server) exportOnlyUser(ctx context.Context, claims *sso.IdentityClaims,
 	}
 	org := store.OrgID(claims.OrgID)
 	if org == "" {
-		s.auditSSORefusal(ctx, "", "reason=no_org export_only subject="+claims.Subject)
+		s.auditSSORefusal(ctx, "", "reason=no_org export_only")
 		return nil, errNoOrg
 	}
 	ok, err := s.store.OrgExportable(ctx, org)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -224,6 +225,10 @@ type ServerConfig struct {
 	// OperatedByBusnes (KY_OPERATED_BY_BUSNES, default off) shows "Operated by busnes.app LLC"
 	// on sign-in and About; a self-hosted install shows only "Built on Ky Technologies.".
 	OperatedByBusnes bool `json:"operated_by_busnes"`
+	// AndroidAssetLinks (KY_ANDROID_ASSETLINKS_JSON) is served at /.well-known/assetlinks.json
+	// on a hosted cell so Android verifies the app's /auth/android/callback App Link. Empty
+	// serves 404. It must be a JSON array.
+	AndroidAssetLinks string `json:"-"`
 }
 
 // DatabaseConfig holds connection settings for pluggable storage (SQLite, PostgreSQL, MySQL).
@@ -564,6 +569,13 @@ func LoadFromEnv() (*Config, error) {
 		return nil, fmt.Errorf("KY_SCIM_TOKEN must be at least %d characters", MinSCIMTokenLength)
 	}
 
+	assetLinks := strings.TrimSpace(getEnv("KY_ANDROID_ASSETLINKS_JSON", ""))
+	if assetLinks != "" {
+		if err := validAssetLinks(assetLinks); err != nil {
+			return nil, err
+		}
+	}
+
 	sessionTTL := DefaultSessionTTL
 	var sessionIdleTTL time.Duration
 	if ten.Multi {
@@ -581,7 +593,8 @@ func LoadFromEnv() (*Config, error) {
 			WriteTimeout: 15 * time.Second,
 			Environment:  env,
 			// The brand line names busnes.app LLC only where it runs the install.
-			OperatedByBusnes: getEnvBool("KY_OPERATED_BY_BUSNES", false),
+			OperatedByBusnes:  getEnvBool("KY_OPERATED_BY_BUSNES", false),
+			AndroidAssetLinks: assetLinks,
 		},
 		Database: DatabaseConfig{
 			Driver:          driver,
@@ -768,4 +781,29 @@ func peerSecret(env, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: the secret must be at least 32 bytes", env)
 	}
 	return secret, nil
+}
+
+// validAssetLinks accepts a non-empty JSON array of Digital Asset Links statements: each an
+// object with a relation list and a target object.
+func validAssetLinks(raw string) error {
+	bad := fmt.Errorf("KY_ANDROID_ASSETLINKS_JSON must be a non-empty JSON array of Digital Asset Links statements")
+	var statements []struct {
+		Relation []string       `json:"relation"`
+		Target   map[string]any `json:"target"`
+	}
+	var shape []map[string]any
+	if json.Unmarshal([]byte(raw), &shape) != nil || json.Unmarshal([]byte(raw), &statements) != nil || len(statements) == 0 {
+		return bad
+	}
+	for i, st := range statements {
+		if shape[i] == nil || len(st.Relation) == 0 || len(st.Target) == 0 {
+			return bad
+		}
+		for _, rel := range st.Relation {
+			if strings.TrimSpace(rel) == "" {
+				return bad
+			}
+		}
+	}
+	return nil
 }

@@ -6,6 +6,10 @@
   the hosted web client has passed review. A hosted build still requires `KYCALENDAR_TENANCY=multi`
   and the hosted issuer. The claims register, clients page and assurance case describe what the
   browser covers today.
+- Native Android sign-in (Calendar Android design C-1): hosted `POST /api/sso/kysignon/native/start`
+  and `/native/exchange` mint 30-day bearer sessions (14-day idle) for the Calendar app, record a
+  fresh-MFA sign-in, answer `session_revoked` or `session_expired` once a session ends, and serve
+  the App Link fallback page and `KY_ANDROID_ASSETLINKS_JSON`. Migration 57.
 
 - ky-ui 0.21.1 (`18235c80`): adds shared `account.js` (`accountName`, `storageMeter`, `formatBytes`), `.ky-storage` styles, even app-rail rows, legal-footer layout rules in `shell.css`, `keyring.js` (with lone-surrogate rejection and optional memory-only handoffs), puts each sentence of the update notice on its own line (`update.js` + `shell.css`), drops the redundant local legal-footer CSS shim, and rebuilds both `web/dist` and `web/hosted/dist`.
 

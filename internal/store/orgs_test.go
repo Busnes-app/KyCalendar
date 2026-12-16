@@ -30,7 +30,8 @@ var tableClass = map[string]string{
 	"app_passwords": "d", "mcp_events": "d",
 	"scheduling_outbox": "o", "invitation_byte_budget": "o", "cancellation_reservations": "d",
 	"sso_logouts": "p", "sso_subject_logouts": "p",
-	"video_meetings": "d", "meeting_guests": "d", "presence_pushes": "d",
+	"native_session_tombstones": "p", // token hashes only (native_signin_flows is notData, never copied)
+	"video_meetings":            "d", "meeting_guests": "d", "presence_pushes": "d",
 	"booking_types": "d", "bookings": "d",
 	"resources": "off", "resource_groups": "off", "resource_approvers": "off", "resource_bookings": "off", "resource_busy": "off",
 	"kypost_out_of_office": "d", "suite_group_calendars": "o",

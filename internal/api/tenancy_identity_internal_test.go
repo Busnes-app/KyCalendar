@@ -102,7 +102,7 @@ func TestMultiTenantSignInBindsTheTokensOrg(t *testing.T) {
 	if code := loginWithOrg(t, s, idp, "alice", ""); code != http.StatusForbidden {
 		t.Fatalf("no org_id: %d", code)
 	}
-	if got := auditDetails(t, s, "auth.sso_refused"); len(got) != 1 || !strings.Contains(got[0], "reason=no_org subject=alice") {
+	if got := auditDetails(t, s, "auth.sso_refused"); len(got) != 1 || !strings.Contains(got[0], "reason=no_org") || strings.Contains(got[0], "alice") {
 		t.Fatalf("no_org audit: %q", got)
 	}
 	for _, org := range []string{"org-unknown", "org-gone"} {

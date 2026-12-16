@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/fips140"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sync"
@@ -177,6 +178,27 @@ func (f *oauthFlow) authCodeURL(ctx context.Context, redirectURI, state, verifie
 	return authorize, nil
 }
 
+// nativeAuthCodeURL is the authorize URL for a native Android flow (Android design §3.2, C-1):
+// the app holds the PKCE verifier and sends only its S256 challenge. A fresh flow also asks for
+// a new interaction with MFA (prompt=login, max_age=0, acr_values=urn:kysignon:acr:mfa), the
+// shape a reset accepts (KyIdentity's native reset assurance contract, K-0).
+func (f *oauthFlow) nativeAuthCodeURL(ctx context.Context, redirectURI, state, challenge, nonce string, fresh bool) (string, error) {
+	config, _, err := f.config(ctx, redirectURI)
+	if err != nil {
+		return "", err
+	}
+	opts := []oauth2.AuthCodeOption{
+		oauth2.SetAuthURLParam("code_challenge", challenge),
+		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
+		oauth2.SetAuthURLParam("nonce", nonce),
+	}
+	if fresh {
+		opts = append(opts, oauth2.SetAuthURLParam("max_age", "0"), oauth2.SetAuthURLParam("prompt", "login"),
+			oauth2.SetAuthURLParam("acr_values", MFAACR))
+	}
+	return config.AuthCodeURL(state, opts...), nil
+}
+
 func (f *oauthFlow) exchange(ctx context.Context, code, verifier, redirectURI, expectedNonce string) (*IdentityClaims, error) {
 	config, _, err := f.config(ctx, redirectURI)
 	if err != nil {
@@ -184,6 +206,10 @@ func (f *oauthFlow) exchange(ctx context.Context, code, verifier, redirectURI, e
 	}
 	token, err := config.Exchange(f.withClient(ctx), code, oauth2.VerifierOption(verifier))
 	if err != nil {
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" {
+			return nil, fmt.Errorf("%w: %v", ErrCodeExpired, err)
+		}
 		return nil, err
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)
@@ -248,6 +274,9 @@ func claimsFromIDToken(idToken *oidc.IDToken) (*IdentityClaims, error) {
 		OrgID             string        `json:"org_id"`
 		ExportOnly        bool          `json:"export_only"`
 		Handoff           *HandoffClaim `json:"keyring_handoff"`
+		ACR               string        `json:"acr"`
+		AMR               []string      `json:"amr"`
+		SignOnMethod      string        `json:"signon_method"`
 	}
 	if err := idToken.Claims(&raw); err != nil || raw.Sub == "" {
 		return nil, ErrInvalidIDToken
@@ -260,5 +289,5 @@ func claimsFromIDToken(idToken *oidc.IDToken) (*IdentityClaims, error) {
 		username = raw.Sub
 	}
 	// The global `role` claim is deliberately not read: it is never a KyCalendar admin.
-	return &IdentityClaims{Issuer: idToken.Issuer, Subject: raw.Sub, Email: raw.Email, EmailVerified: raw.EmailVerified == true || raw.EmailVerified == "true", Name: raw.Name, PreferredUsername: username, Roles: access.RoleValues(raw.Roles), SessionID: raw.SID, IssuedAt: idToken.IssuedAt, AuthTime: authTime(raw.AuthTime), OrgID: raw.OrgID, ExportOnly: raw.ExportOnly, Handoff: raw.Handoff}, nil
+	return &IdentityClaims{Issuer: idToken.Issuer, Subject: raw.Sub, Email: raw.Email, EmailVerified: raw.EmailVerified == true || raw.EmailVerified == "true", Name: raw.Name, PreferredUsername: username, Roles: access.RoleValues(raw.Roles), SessionID: raw.SID, IssuedAt: idToken.IssuedAt, AuthTime: authTime(raw.AuthTime), OrgID: raw.OrgID, ExportOnly: raw.ExportOnly, Handoff: raw.Handoff, ACR: raw.ACR, AMR: raw.AMR, SignOnMethod: raw.SignOnMethod}, nil
 }
