@@ -68,7 +68,7 @@ it('completes and adds through the source', async () => {
 
 it('shows the view chosen last, even when a reload for the one before finishes after it', async () => {
   const done = { ...task, status: 'COMPLETED' as const };
-  let current = done;
+  let current: Task = done;
   let release = () => {};
   const data = sealedLike();
   // The listing answers from the store as it is when asked.
