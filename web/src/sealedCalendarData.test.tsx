@@ -332,6 +332,10 @@ it('subscribes a new sealed calendar with only its ID and the link, and reuses i
   await data.listCalendars();
   await expect(data.subscribeCalendar!('https://outlook.example/a.ics', 'Team', '#112233')).rejects.toThrow(
     'The link did not answer. The calendar “Team” was created and stays empty until a link loads.');
+  // The sidebar lists the calendars again after the failure: the empty one is still reused.
+  const empty = vi.mocked(createCollection).mock.calls[0][1] as string;
+  vi.mocked(personalCalendars).mockResolvedValue([work, { id: empty, name: 'Team', components: ['VEVENT'], readOnly: false, snapshot }]);
+  await data.listCalendars();
   const made = await data.subscribeCalendar!('https://outlook.example/b.ics', 'Team', '#112233');
   expect(createCollection).toHaveBeenCalledOnce();
   const [id, name, kind] = vi.mocked(createCollection).mock.calls[0].slice(1);
@@ -344,6 +348,23 @@ it('subscribes a new sealed calendar with only its ID and the link, and reuses i
   expect(made).toMatchObject({ id, name: 'Team', role: 'owner', subscription: { host: 'outlook.example' } });
   expect(savedColors()[id as string]).toBe('#112233');
   expect(s.guard).toHaveBeenCalledWith(true);
+});
+
+it('does not reuse an empty calendar that the server has since made a subscription', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(createCollection).mockResolvedValue(undefined);
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(503, { error: 'Try again.' }));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await expect(data.subscribeCalendar!('https://outlook.example/a.ics', 'Team', '#112233')).rejects.toThrow();
+  const first = vi.mocked(createCollection).mock.calls[0][1] as string;
+  vi.mocked(personalCalendars).mockResolvedValue([work, { ...feed, id: first, name: 'Team' }]);
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []));
+  await data.listCalendars();
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(201, { id: 'x', name: '', subscription: { host: 'outlook.example', refreshed_at: null, checked_at: null } }));
+  await data.subscribeCalendar!('https://outlook.example/a.ics', 'Team', '#112233');
+  expect(createCollection).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(createCollection).mock.calls[1][1]).not.toBe(first);
 });
 
 it('changes the link and refreshes with the hosted shapes, and only on a subscribed calendar', async () => {

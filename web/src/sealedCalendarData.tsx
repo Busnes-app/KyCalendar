@@ -446,7 +446,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     // given only its ID and the link (hosted P6). A link that fails to load leaves the new
     // calendar empty: trying again with the same name reuses it.
     async subscribeCalendar(url, name, color) {
-      let id = pendingSubscribe?.name === name && find(pendingSubscribe.id) === undefined ? pendingSubscribe.id : undefined;
+      // Reused whether or not a listing has picked it up since, unless it has become a subscription.
+      let id = pendingSubscribe?.name === name && !find(pendingSubscribe.id)?.subscribed ? pendingSubscribe.id : undefined;
       if (!id) {
         id = (await calendar.createCalendar!({ name, color, components: ['VEVENT'] })).id;
         pendingSubscribe = { id, name };
