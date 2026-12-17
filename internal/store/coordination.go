@@ -279,7 +279,9 @@ func (c *coordinationStore) tryLockPGX(ctx context.Context, name string) (*pgx.C
 	select {
 	case r := <-done:
 		if r.err == nil && !r.won {
-			closePGX(r.conn)
+			if r.conn != nil {
+				closePGX(r.conn)
+			}
 			return nil, false, nil
 		}
 		if r.err != nil {
