@@ -96,7 +96,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
   }
   for (const [id, c] of Object.entries(collections)) {
     const base = '/api/e2ee/v1/calendars/' + id;
-    responses.set(base + '/changes', { changes: [], sync_token: 'fixture', has_more: false });
+    responses.set(base + '/changes', { changes: [], sync_token: 'urn:kycalendar:sync:fixture:' + id + ':0', has_more: false });
     responses.set(base + '/objects', { names: [...objects[id].keys()], has_more: false });
     for (const [name, object] of objects[id]) responses.set(base + '/objects/' + name, object);
     responses.set('/api/e2ee/v1/calendars/' + id + '/chains/calendar', { records: [{ seq: 1, record: c.create }] });
