@@ -169,17 +169,18 @@ func (s *SQLStore) ApplyInstaller(ctx context.Context, b applysetup.Common, chec
 	if err = tx.Commit(); err != nil {
 		return r, err
 	}
+	s.invalidateInstallerConfig()
 	return r, nil
 }
 
 // InstallerIdentity verifies owned exact issuer/subject against active local state.
 func (s *SQLStore) InstallerIdentity(ctx context.Context, issuer, subject string) (bool, bool, error) {
-	raw, err := s.Settings().GetSetting(ctx, InstallerConfigKey)
-	if errors.Is(err, ErrNotFound) {
-		return false, false, nil
-	}
+	raw, set, err := s.getInstallerConfig(ctx)
 	if err != nil {
 		return true, false, err
+	}
+	if !set {
+		return false, false, nil
 	}
 	var cfg applysetup.Common
 	if err = applysetup.DecodeRaw([]byte(raw), &cfg); err != nil {

@@ -263,6 +263,21 @@ type E2EEStore interface {
 	HasPersonalCalendarGrantForGroup(ctx context.Context, org OrgID, ownerID, groupID string) (bool, error)
 	CountPersonalGroupGrants(ctx context.Context, org OrgID) (int, error)
 	ListCalendarSharingAudit(ctx context.Context, org OrgID, calendarID string, limit int) ([]AuditRecord, error)
+	// AccountAuthState loads org-serving gate, user membership, keyring enrollment, pre-commit
+	// device revocation (EE9(1)), and bundle/device chain heads in a single DB query.
+	AccountAuthState(ctx context.Context, org OrgID, userID, deviceID string) (AccountAuthState, error)
+}
+
+// AccountAuthState is the atomic single-query snapshot used by E2EE request authentication.
+type AccountAuthState struct {
+	OrgActive       bool
+	UserInOrg       bool
+	KeyringEnrolled bool
+	DeviceRevoked   bool
+	BundleSeq       uint64
+	BundleHash      []byte
+	DeviceSeq       uint64
+	DeviceHash      []byte
 }
 
 type e2eeStore struct {
@@ -1613,6 +1628,42 @@ SELECT 1 FROM users u JOIN key_slots s ON s.user_id = u.id
 WHERE u.org_id = ? AND u.id = ? AND s.slot_id = 'keyring' AND s.kind = 'keyring'
 AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = u.id AND b.chain = 'bundle'))`), org, userID).Scan(&enrolled)
 	return enrolled, err
+}
+
+// AccountAuthState collapses orgServes, user org membership, HasKeyringEnrollment,
+// IsDeviceRevoked (EE9(1)), and bundle/device ChainHead lookups into one database round-trip.
+func (e *e2eeStore) AccountAuthState(ctx context.Context, org OrgID, userID, deviceID string) (AccountAuthState, error) {
+	if org == "" {
+		return AccountAuthState{}, nil
+	}
+	gate := e.store.orgServes("?")
+	if e.export {
+		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
+	}
+	var st AccountAuthState
+	var bSeq, dSeq int64
+	err := e.store.db.QueryRowContext(ctx, e.q(`SELECT `+gate+`,
+EXISTS (SELECT 1 FROM users WHERE id = ? AND org_id = ?),
+EXISTS (SELECT 1 FROM key_slots s WHERE s.user_id = ? AND s.slot_id = 'keyring' AND s.kind = 'keyring'
+        AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = ? AND b.chain = 'bundle')),
+CASE WHEN ? <> '' THEN EXISTS (SELECT 1 FROM revoked_devices WHERE user_id = ? AND device_id = ?) ELSE FALSE END,
+COALESCE((SELECT seq FROM account_chain_records WHERE user_id = ? AND chain = 'bundle' ORDER BY seq DESC LIMIT 1), 0),
+(SELECT hash FROM account_chain_records WHERE user_id = ? AND chain = 'bundle' ORDER BY seq DESC LIMIT 1),
+COALESCE((SELECT seq FROM account_chain_records WHERE user_id = ? AND chain = 'device' ORDER BY seq DESC LIMIT 1), 0),
+(SELECT hash FROM account_chain_records WHERE user_id = ? AND chain = 'device' ORDER BY seq DESC LIMIT 1)`),
+		org,
+		userID, org,
+		userID, userID,
+		deviceID, userID, deviceID,
+		userID, userID,
+		userID, userID,
+	).Scan(&st.OrgActive, &st.UserInOrg, &st.KeyringEnrolled, &st.DeviceRevoked, &bSeq, &st.BundleHash, &dSeq, &st.DeviceHash)
+	if err != nil {
+		return AccountAuthState{}, err
+	}
+	st.BundleSeq = uint64(bSeq)
+	st.DeviceSeq = uint64(dSeq)
+	return st, nil
 }
 
 func (e *e2eeStore) ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error) {

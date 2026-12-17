@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -221,4 +222,200 @@ func TestCleanExpiredBatchedDeletesExpiredKeepsLive(t *testing.T) {
 			t.Fatalf("remaining kypost_replay rows = %d, want 1", remaining)
 		}
 	})
+}
+
+// TestAccountAuthStateSingleQuery verifies AccountAuthState reports org serving, membership,
+// keyring enrollment, pre-commit device revocation, and bundle/device chain heads accurately.
+func TestAccountAuthStateSingleQuery(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		u := &User{ID: "u_authstate", Username: "authstate", Email: "as@example.com", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-as"}
+		if err := s.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.E2EE().AccountAuthState(ctx, DefaultOrg, u.ID, "dev-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.OrgActive || !st.UserInOrg || st.KeyringEnrolled || st.DeviceRevoked || st.BundleSeq != 0 || st.DeviceSeq != 0 {
+			t.Fatalf("initial state = %+v", st)
+		}
+
+		// Revoke dev-1 and verify EE9(1) revocation is reflected immediately.
+		if err := s.E2EE().MarkDeviceRevoked(ctx, DefaultOrg, u.ID, "dev-1"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = s.E2EE().AccountAuthState(ctx, DefaultOrg, u.ID, "dev-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.DeviceRevoked {
+			t.Fatalf("expected DeviceRevoked=true for dev-1, got %+v", st)
+		}
+		st2, err := s.E2EE().AccountAuthState(ctx, DefaultOrg, u.ID, "dev-2")
+		if err != nil || st2.DeviceRevoked {
+			t.Fatalf("expected DeviceRevoked=false for dev-2, got %+v (%v)", st2, err)
+		}
+	})
+}
+
+// TestGetSessionWithUserAndInstallerConfigCache verifies the single-query session+user join and
+// cached installer.config lookup.
+func TestGetSessionWithUserAndInstallerConfigCache(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		u := &User{ID: "u_sessjoin", Username: "sessjoin", Email: "sj@example.com", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-sj"}
+		if err := s.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		sess := &Session{
+			TokenHash:     "tok-hash-join-1",
+			UserID:        u.ID,
+			CreatedAt:     now,
+			ExpiresAt:     now.Add(time.Hour),
+			HardExpiresAt: now.Add(2 * time.Hour),
+		}
+		if err := s.Sessions().CreateSession(ctx, sess, u.Credentials()); err != nil {
+			t.Fatal(err)
+		}
+		gotSess, gotUser, err := s.GetSessionWithUser(ctx, sess.TokenHash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotSess.TokenHash != sess.TokenHash || gotUser.ID != u.ID || !gotUser.OrgActive {
+			t.Fatalf("GetSessionWithUser mismatch: sess=%+v user=%+v", gotSess, gotUser)
+		}
+		// InstallerUserAllowed caches absence of installer.config without querying server_settings repeatedly.
+		ok, err := s.InstallerUserAllowed(ctx, gotUser)
+		if err != nil || !ok {
+			t.Fatalf("InstallerUserAllowed (1st): ok=%v err=%v", ok, err)
+		}
+		s.installerCfgMu.RLock()
+		loaded, set := s.installerCfgLoaded, s.installerCfgSet
+		s.installerCfgMu.RUnlock()
+		if !loaded || set {
+			t.Fatalf("installer.config cache state: loaded=%v set=%v, want loaded=true set=false", loaded, set)
+		}
+		ok, err = s.InstallerUserAllowed(ctx, gotUser)
+		if err != nil || !ok {
+			t.Fatalf("InstallerUserAllowed (cached): ok=%v err=%v", ok, err)
+		}
+	})
+}
+
+// BenchmarkOwnerUsagePutVTODO measures sustained VTODO updates against owner_usage and sharded
+// org_usage_buckets with OwnerLimits enabled.
+func BenchmarkOwnerUsagePutVTODO(b *testing.B) {
+	ctx := context.Background()
+	st, err := openSQLite(ctx, b.TempDir()+"/bench.db")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+	u := &User{ID: "u_bench", Username: "bench", Email: "bench@example.com", Role: "user", Status: "active", SSOProvider: "local"}
+	if err := st.Users().CreateUser(ctx, u); err != nil {
+		b.Fatal(err)
+	}
+	cal := &Calendar{ID: "cal_bench", OwnerKind: "user", OwnerID: u.ID, Slug: "default", Name: "Tasks", Components: []string{"VEVENT", "VTODO"}}
+	if err := st.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
+		b.Fatal(err)
+	}
+	// Seed 200 existing objects to prove O(1) owner_usage stays fast as object count grows.
+	lim := OwnerLimits{MaxObjects: 10000, MaxBytes: 100 << 20}
+	for i := range 200 {
+		o := &CalendarObject{
+			CalendarID: cal.ID,
+			Name:       fmt.Sprintf("seed-%d.ics", i),
+			Component:  "VTODO",
+			UID:        fmt.Sprintf("seed-uid-%d", i),
+			Data:       []byte("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:seed\r\nSUMMARY:Seed\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"),
+		}
+		if _, err := st.Calendars().PutObject(ctx, o, "", false, lim); err != nil {
+			b.Fatal(err)
+		}
+	}
+	payload := []byte("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:hot-task\r\nSUMMARY:Updated task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")
+	b.ResetTimer()
+	for i := range b.N {
+		o := &CalendarObject{
+			CalendarID: cal.ID,
+			Name:       "hot.ics",
+			Component:  "VTODO",
+			UID:        "hot-task",
+			Data:       payload,
+		}
+		if i%2 == 1 {
+			o.Data = append(payload, ' ')
+		}
+		if _, err := st.Calendars().PutObject(ctx, o, "", false, lim); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// TestMigration60QueryPlansUseIndexes verifies SQLite uses the new Migration 60 indexes and
+// primary key lookups (no full-table scans) on the hot paths.
+func TestMigration60QueryPlansUseIndexes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := openSQLite(ctx, t.TempDir()+"/plan.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := st.(*SQLStore)
+
+	cases := []struct {
+		name, query, wantIndex string
+		args                   []any
+	}{
+		{
+			name:      "owner_usage PK",
+			query:     `SELECT objects, bytes FROM owner_usage WHERE owner_kind = ? AND owner_id = ?`,
+			args:      []any{"user", "u1"},
+			wantIndex: "SEARCH owner_usage USING INDEX sqlite_autoindex_owner_usage_1",
+		},
+		{
+			name:      "pending outbox by sender",
+			query:     `SELECT COALESCE(SUM(LENGTH(body)), 0) FROM scheduling_outbox WHERE status = 'pending' AND sender_id = ?`,
+			args:      []any{"u1"},
+			wantIndex: "idx_scheduling_outbox_pending_sender",
+		},
+		{
+			name:      "pending outbox by org",
+			query:     `SELECT COALESCE(SUM(LENGTH(body)), 0) FROM scheduling_outbox WHERE status = 'pending' AND org_id = ?`,
+			args:      []any{"org-1"},
+			wantIndex: "idx_scheduling_outbox_pending_org",
+		},
+		{
+			name:      "due presence pushes",
+			query:     `SELECT user_id FROM presence_pushes WHERE rev > done_rev AND next_attempt_at <= ?`,
+			args:      []any{time.Now().UTC()},
+			wantIndex: "idx_presence_pushes_due",
+		},
+	}
+	for _, tc := range cases {
+		rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+tc.query, tc.args...)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var plan strings.Builder
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			plan.WriteString(detail)
+			plan.WriteByte('\n')
+		}
+		rows.Close()
+		if !strings.Contains(plan.String(), tc.wantIndex) {
+			t.Errorf("%s: query plan %q does not use %q", tc.name, plan.String(), tc.wantIndex)
+		}
+	}
 }

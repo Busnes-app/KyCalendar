@@ -1,6 +1,7 @@
 package api
 
 import (
+	"container/list"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -126,6 +127,26 @@ func mixedSigningCredentials(r *http.Request) bool {
 	return false
 }
 
+// peekDeviceID extracts DeviceID from hdr on a best-effort basis without rejecting malformed
+// headers so requireE2EE can fold IsDeviceRevoked into its single AccountAuthState query while
+// preserving exact error-code precedence.
+func peekDeviceID(hdr string) string {
+	if hdr == "" || len(hdr) > dpopMaxHeader {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(hdr)
+	if err != nil {
+		return ""
+	}
+	var proof struct {
+		DeviceID string `json:"device_id"`
+	}
+	if json.Unmarshal(raw, &proof) != nil {
+		return ""
+	}
+	return proof.DeviceID
+}
+
 // requireE2EE authenticates the session, checks active org + served KY_CELLS, rejects XML bodies
 // (EE13), and validates X-Ky-Device-Proof when present (refusing revoked devices immediately,
 // EE9(1)). If requireDevice is true, requests without a valid verified-device proof are refused
@@ -149,26 +170,29 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeError(w, http.StatusForbidden, "This account cannot use this Calendar route")
 			return
 		}
-		ok, err := s.store.OrgServes(r.Context(), org)
+		hdr := strings.TrimSpace(r.Header.Get(HeaderDeviceProof))
+		authState, err := s.store.E2EE().AccountAuthState(r.Context(), org, user.ID, peekDeviceID(hdr))
 		if err != nil {
 			s.writeUnavailable(w, err)
 			return
 		}
-		if !ok {
+		if !authState.OrgActive {
 			s.writeError(w, http.StatusForbidden, "Organization is not served here")
 			return
 		}
 		// A native session writes only with a device proof (Android design §5.1, C-1): a stolen
 		// bearer token alone can't write. Proof-less writes stay a cookie session's.
-		if sess.Native && isUnsafeMethod(r.Method) && strings.TrimSpace(r.Header.Get(HeaderDeviceProof)) == "" {
+		if sess.Native && isUnsafeMethod(r.Method) && hdr == "" {
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 			return
 		}
-		if s.hosted() && isUnsafeMethod(r.Method) && r.Pattern != enrollWebPattern && !s.checkHostedEnrollment(w, r, user) {
-			return
+		if s.hosted() && isUnsafeMethod(r.Method) && r.Pattern != enrollWebPattern {
+			if !authState.UserInOrg || !authState.KeyringEnrolled {
+				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar enrollment required", "code": "enrollment_required"})
+				return
+			}
 		}
 		r = withSessionUser(r, user, sess)
-		hdr := strings.TrimSpace(r.Header.Get(HeaderDeviceProof))
 		protectIdentity := s.hosted() && (r.Pattern == "POST /api/e2ee/v1/accounts/me/reset" || r.Pattern == "PUT /api/e2ee/v1/accounts/me/slots/{slotId}")
 		if hdr == "" {
 			if requireDevice || protectIdentity {
@@ -183,7 +207,7 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This session has no device yet", "code": "device_binding_required"})
 			return
 		}
-		device, status, code, msg := s.verifyDeviceProof(r.Context(), org, user.ID, sess.TokenHash, sess.Native, r.Method, r.URL.Path, hdr)
+		device, status, code, msg := s.verifyDeviceProofWithState(r.Context(), org, user.ID, sess.TokenHash, sess.Native, r.Method, r.URL.Path, hdr, &authState)
 		if status != 0 {
 			s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
 			return
@@ -218,7 +242,7 @@ func (s *Server) forbidWebSigner(w http.ResponseWriter) {
 	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This action requires a verified client", "code": "web_keyring_forbidden"})
 }
 
-func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID, sessHash string, native bool, method, path, hdr string) (device verifiedProofDevice, status int, code, msg string) {
+func (s *Server) verifyDeviceProofWithState(ctx context.Context, org store.OrgID, userID, sessHash string, native bool, method, path, hdr string, prefetched *store.AccountAuthState) (device verifiedProofDevice, status int, code, msg string) {
 	if len(hdr) > dpopMaxHeader {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Device proof too large"
 	}
@@ -236,14 +260,25 @@ func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID,
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Expired device proof"
 	}
 	// EE9(1): check pre-commit revoked_devices BEFORE verifying or committing anything else.
-	revoked, err := s.store.E2EE().IsDeviceRevoked(ctx, org, userID, proof.DeviceID)
-	if err != nil {
-		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
+	var acct *cachedAcctChains
+	if prefetched != nil {
+		if !prefetched.OrgActive || !prefetched.UserInOrg {
+			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
+		}
+		if prefetched.DeviceRevoked {
+			return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
+		}
+		acct, err = s.verifiedAccountChainsWithHeads(ctx, org, userID, prefetched.BundleSeq, prefetched.BundleHash, prefetched.DeviceSeq, prefetched.DeviceHash)
+	} else {
+		revoked, rerr := s.store.E2EE().IsDeviceRevoked(ctx, org, userID, proof.DeviceID)
+		if rerr != nil {
+			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
+		}
+		if revoked {
+			return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
+		}
+		acct, err = s.verifiedAccountChains(ctx, org, userID)
 	}
-	if revoked {
-		return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
-	}
-	acct, err := s.verifiedAccountChains(ctx, org, userID)
 	if err != nil {
 		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
@@ -284,7 +319,7 @@ func (s *Server) verifyDeviceProof(ctx context.Context, org store.OrgID, userID,
 // errChainTooLong rather than returning a truncated prefix if the chain exceeds maxChainLoad.
 const (
 	maxChainLoad      = 4096
-	e2eeChainCacheMax = 1024
+	e2eeChainCacheMax = 16384
 )
 
 var errChainTooLong = errors.New("api: e2ee chain exceeds maxChainLoad")
@@ -325,20 +360,45 @@ type cachedOrgRoot struct {
 	admins  map[string]bool
 }
 
+type acctLRUItem struct {
+	key acctChainKey
+	val *cachedAcctChains
+}
+
+type orgRootLRUItem struct {
+	org store.OrgID
+	val *cachedOrgRoot
+}
+
 type e2eeChainCache struct {
-	mu                   sync.RWMutex
-	accounts             map[acctChainKey]*cachedAcctChains
-	orgRoots             map[store.OrgID]*cachedOrgRoot
+	mu                   sync.Mutex
+	maxEntries           int // defaults to e2eeChainCacheMax when <= 0
+	accounts             map[acctChainKey]*list.Element
+	acctOrder            list.List
+	orgRoots             map[store.OrgID]*list.Element
+	orgRootOrder         list.List
 	acctVerifications    atomic.Int64
 	orgRootVerifications atomic.Int64
 }
 
+func (c *e2eeChainCache) capLimit() int {
+	if c.maxEntries > 0 {
+		return c.maxEntries
+	}
+	return e2eeChainCacheMax
+}
+
 func (c *e2eeChainCache) getAccount(k acctChainKey, bHead, dHead e2eeChainHead) *cachedAcctChains {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e := c.accounts[k]
-	if e != nil && e.bundle == bHead && e.device == dHead {
-		return e
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem := c.accounts[k]
+	if elem == nil {
+		return nil
+	}
+	item := elem.Value.(*acctLRUItem)
+	if item.val.bundle == bHead && item.val.device == dHead {
+		c.acctOrder.MoveToFront(elem)
+		return item.val
 	}
 	return nil
 }
@@ -346,18 +406,34 @@ func (c *e2eeChainCache) getAccount(k acctChainKey, bHead, dHead e2eeChainHead) 
 func (c *e2eeChainCache) putAccount(k acctChainKey, e *cachedAcctChains) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.accounts == nil || (len(c.accounts) >= e2eeChainCacheMax && c.accounts[k] == nil) {
-		c.accounts = make(map[acctChainKey]*cachedAcctChains)
+	if c.accounts == nil {
+		c.accounts = make(map[acctChainKey]*list.Element)
 	}
-	c.accounts[k] = e
+	if elem, ok := c.accounts[k]; ok {
+		elem.Value.(*acctLRUItem).val = e
+		c.acctOrder.MoveToFront(elem)
+		return
+	}
+	if len(c.accounts) >= c.capLimit() {
+		if oldest := c.acctOrder.Back(); oldest != nil {
+			c.acctOrder.Remove(oldest)
+			delete(c.accounts, oldest.Value.(*acctLRUItem).key)
+		}
+	}
+	c.accounts[k] = c.acctOrder.PushFront(&acctLRUItem{key: k, val: e})
 }
 
 func (c *e2eeChainCache) getOrgRoot(org store.OrgID, rHead e2eeChainHead) *cachedOrgRoot {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e := c.orgRoots[org]
-	if e != nil && e.root == rHead {
-		return e
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem := c.orgRoots[org]
+	if elem == nil {
+		return nil
+	}
+	item := elem.Value.(*orgRootLRUItem)
+	if item.val.root == rHead {
+		c.orgRootOrder.MoveToFront(elem)
+		return item.val
 	}
 	return nil
 }
@@ -365,17 +441,30 @@ func (c *e2eeChainCache) getOrgRoot(org store.OrgID, rHead e2eeChainHead) *cache
 func (c *e2eeChainCache) putOrgRoot(org store.OrgID, e *cachedOrgRoot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.orgRoots == nil || (len(c.orgRoots) >= e2eeChainCacheMax && c.orgRoots[org] == nil) {
-		c.orgRoots = make(map[store.OrgID]*cachedOrgRoot)
+	if c.orgRoots == nil {
+		c.orgRoots = make(map[store.OrgID]*list.Element)
 	}
-	c.orgRoots[org] = e
+	if elem, ok := c.orgRoots[org]; ok {
+		elem.Value.(*orgRootLRUItem).val = e
+		c.orgRootOrder.MoveToFront(elem)
+		return
+	}
+	if len(c.orgRoots) >= c.capLimit() {
+		if oldest := c.orgRootOrder.Back(); oldest != nil {
+			c.orgRootOrder.Remove(oldest)
+			delete(c.orgRoots, oldest.Value.(*orgRootLRUItem).org)
+		}
+	}
+	c.orgRoots[org] = c.orgRootOrder.PushFront(&orgRootLRUItem{org: org, val: e})
 }
 
 func (c *e2eeChainCache) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.accounts = nil
+	c.acctOrder.Init()
 	c.orgRoots = nil
+	c.orgRootOrder.Init()
 }
 
 func (s *Server) chainLoadCap() int {
@@ -430,20 +519,17 @@ func (s *Server) loadChainRecords(ctx context.Context, org store.OrgID, kind, sc
 // verifiedAccountChains returns the verified bundle and device chains for userID in org,
 // serving from s.e2eeChains when both DB chain heads match the cached head hashes.
 func (s *Server) verifiedAccountChains(ctx context.Context, org store.OrgID, userID string) (*cachedAcctChains, error) {
-	bSeq, bHash, err := s.store.E2EE().ChainHead(ctx, org, "bundle", userID)
+	st, err := s.store.E2EE().AccountAuthState(ctx, org, userID, "")
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	dSeq, dHash, err := s.store.E2EE().ChainHead(ctx, org, "device", userID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil
-		}
-		return nil, err
+	if !st.OrgActive || !st.UserInOrg {
+		return nil, nil
 	}
+	return s.verifiedAccountChainsWithHeads(ctx, org, userID, st.BundleSeq, st.BundleHash, st.DeviceSeq, st.DeviceHash)
+}
+
+func (s *Server) verifiedAccountChainsWithHeads(ctx context.Context, org store.OrgID, userID string, bSeq uint64, bHash []byte, dSeq uint64, dHash []byte) (*cachedAcctChains, error) {
 	if bSeq == 0 && dSeq == 0 {
 		return nil, nil
 	}
@@ -659,6 +745,12 @@ func (s *Server) resolveE2EECalendarRole(ctx context.Context, org store.OrgID, c
 	}
 	if cal.OrgID != org {
 		return nil, access.None, store.ErrNotFound
+	}
+	if caller.Role == "admin" {
+		return cal, access.None, nil
+	}
+	if cal.OwnerKind == "user" && cal.OwnerID == caller.ID {
+		return cal, access.Owner, nil
 	}
 	grants, err := s.store.Calendars().UserGrants(ctx, caller.ID)
 	if err != nil {
