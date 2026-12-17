@@ -102,8 +102,11 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
   still a placeholder. The subscribe form says the server reads the link and its events while
   refreshing.
 - **Import** reads the file in the browser (Wasm `parseImport`, at most 1 MiB, at most 5000
-  items): a CSV by the self-hosted rules (`csvimport`, the same UIDs, so a second import counts
-  duplicates, and the same skip reasons), an .ics split by UID with its overrides and named
+  items): a CSV by the self-hosted rules (`csvimport`, the same skip reasons) but with random
+  UIDs: the self-hosted UID hashes the title with the times, and the server reads UIDs and times,
+  so it could test title guesses. A row already in the calendar is found in the browser instead,
+  by its `key` (title, all-day and UTC series times, as `readPersonalItem` reads an event back),
+  and counts as a duplicate; an event renamed or moved since no longer matches. An .ics split by UID with its overrides and named
   zones, attendees and organizer dropped, each object checked as a CalDAV write. Each item is
   sealed (`newPersonalEvent` for a row, `sealImportedObject`, which checks the bytes again, for
   an .ics object) and created with `If-None-Match: *`; "exists" is a duplicate, 413 and 422 skip

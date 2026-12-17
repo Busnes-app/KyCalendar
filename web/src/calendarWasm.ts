@@ -38,7 +38,8 @@ export interface PersonalItemView {
 export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undefined } | { delete: true };
 
 /** One item of an imported file to create: a CSV row's event fields or an .ics object's text. */
-export interface ImportRow { row: number; uid: string; name: string; component: 'VEVENT' | 'VTODO'; fields?: object; ics?: string }
+/** key (CSV rows) is what the row reads as, to find it already imported; it stays in the browser. */
+export interface ImportRow { row: number; uid: string; name: string; component: 'VEVENT' | 'VTODO'; key?: string; fields?: object; ics?: string }
 export type ParsedImport = { rows: ImportRow[]; skipped: { row: number; reason: string }[]; refused?: undefined } |
   { refused: 'not_calendar' | 'too_many_rows' };
 

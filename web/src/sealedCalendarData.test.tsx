@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
@@ -20,6 +20,7 @@ vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   parseImport: vi.fn(), sealImportedObject: vi.fn(),
 } }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); localStorage.clear(); });
+beforeEach(() => { vi.mocked(syncPersonalItems).mockResolvedValue({ token: '', items: new Map() }); });
 
 const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} };
 const work: PersonalCalendar = { id: 'work', name: 'Work', components: ['VEVENT'], readOnly: false, snapshot };
@@ -400,6 +401,28 @@ it('counts each way an imported row can fail, and stops only where the server ca
   expect([out.imported, out.duplicates, out.skipped.map((s) => s.row)]).toEqual([1, 2, [4]]);
   expect(out.stopped).toMatch(/^Stopped at row 5: Calendar could not confirm the save/);
   expect(putPersonalObject).toHaveBeenCalledTimes(5);
+});
+
+// A CSV row's UID is random, so a row already imported is found by what it reads as, against the
+// events opened in this browser; a repeat inside the file counts the same way.
+it('counts a CSV row that reads as an event already in the calendar as a duplicate', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const there = item('a', { title: 'Standup', all_day: false, series_start: '2026-12-14T09:00:00Z', series_end: '2026-12-14T09:15:00Z' });
+  const other = item('b', { title: 'Standup', all_day: false, series_start: '2026-12-15T09:00:00Z', series_end: '2026-12-15T09:15:00Z' });
+  const placeholder = item('c', { unreadable: true, title: '', all_day: false, series_start: '2026-12-16T09:00:00Z', series_end: '2026-12-16T09:15:00Z' });
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', there], ['b', other], ['c', placeholder]]) });
+  const key = (day: number) => ['Standup', 'false', `2026-12-${day}T09:00:00Z`, `2026-12-${day}T09:15:00Z`].join('\0');
+  const rows = [14, 16, 17, 17].map((day, i) => ({ row: i + 2, uid: 'csv-r' + i, name: 'csv-r' + i + '.ics', component: 'VEVENT' as const, key: key(day), fields: {} }));
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows, skipped: [] });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const out = await data.importCSV!('work', new Blob(['x']), 'UTC', 'mdy');
+  expect([out.imported, out.duplicates]).toEqual([2, 2]);
+  expect(vi.mocked(putPersonalObject).mock.calls.map((c) => c[3])).toEqual(['csv-r1.ics', 'csv-r2.ics']);
+  // The key never leaves the browser: nothing written carries it.
+  expect(JSON.stringify(vi.mocked(putPersonalObject).mock.calls)).not.toContain('Standup');
 });
 
 it('skips a row the module refuses, and stops when sealing itself fails', async () => {

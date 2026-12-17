@@ -8,8 +8,10 @@ import (
 	"strings"
 	"syscall/js"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/csvimport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/emersion/go-ical"
 )
@@ -32,8 +34,9 @@ func importRows(t *testing.T, file, zone, order string) (rows []importRow, skips
 	return v.Rows, v.Skipped, v.Refused
 }
 
-// A CSV reads as the self-hosted import reads it (the same UIDs and skip reasons); each row
-// seals as a new event under its UID, with nothing of it in the skeleton.
+// A CSV reads as the self-hosted import reads it (the same skip reasons); each row gets a random
+// UID, never one derived from what it says, and seals as a new event with nothing of it in the
+// skeleton. Its key is the event as read back, which is how a second import finds it.
 func TestImportCSV(t *testing.T) {
 	collection := itemSetup(t)
 	csv := "Subject,Start Date,Start Time,End Date,End Time,All day event,Location,Description\r\n" +
@@ -53,8 +56,12 @@ func TestImportCSV(t *testing.T) {
 		r.Fields.Start != "2026-12-14T09:00:00Z" || r.Fields.Zone != "Europe/London" || r.Fields.Title != "MARKER review" {
 		t.Fatalf("row: %+v %+v", r, r.Fields)
 	}
-	if again, _, _ := importRows(t, csv, "Europe/London", "mdy"); again[0].UID != r.UID {
-		t.Fatal("the same row has another UID the second time")
+	parsed, _, err := csvimport.Parse([]byte(csv), time.UTC, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _, _ := importRows(t, csv, "Europe/London", "mdy"); again[0].UID == r.UID || again[0].Key != r.Key || r.UID == parsed[0].UID() {
+		t.Fatalf("UIDs %q %q (unkeyed %q), keys %q %q", r.UID, again[0].UID, parsed[0].UID(), r.Key, again[0].Key)
 	}
 	if !rows[1].Fields.AllDay || rows[1].Fields.Start != "2026-12-24" || rows[1].Fields.End != "2026-12-25" {
 		t.Fatalf("all-day: %+v", rows[1].Fields)
@@ -67,8 +74,20 @@ func TestImportCSV(t *testing.T) {
 	if strings.Contains(item.Skeleton, "MARKER") || !strings.Contains(item.Skeleton, "UID:"+r.UID) {
 		t.Fatalf("skeleton: %s", item.Skeleton)
 	}
-	if v, err := readItem(t, collection, item); err != nil || v["title"] != "MARKER review" || v["location"] != "MARKER room" {
+	v, err := readItem(t, collection, item)
+	if err != nil || v["title"] != "MARKER review" || v["location"] != "MARKER room" {
 		t.Fatalf("read back: %v %v", v, err)
+	}
+	if read := fmt.Sprintf("%v\x00%v\x00%v\x00%v", v["title"], v["all_day"], v["series_start"], v["series_end"]); read != r.Key {
+		t.Fatalf("key %q, read back %q", r.Key, read)
+	}
+	fields, _ = json.Marshal(rows[1].Fields)
+	day, _, err := eventWrite(t, newPersonalEvent, collection, personalItem{UID: rows[1].UID, Component: ical.CompEvent}, string(fields))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := readItem(t, collection, day); err != nil || fmt.Sprintf("%v\x00%v\x00%v\x00%v", v["title"], v["all_day"], v["series_start"], v["series_end"]) != rows[1].Key {
+		t.Fatalf("all-day key %q, read back %v %v", rows[1].Key, v, err)
 	}
 	if _, _, refused := importRows(t, "just,some\r\ntext,here\r\n", "UTC", "mdy"); refused != "not_calendar" {
 		t.Fatalf("not a calendar: %q", refused)

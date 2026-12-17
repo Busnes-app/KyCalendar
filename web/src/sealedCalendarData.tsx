@@ -10,7 +10,7 @@ import type { CalendarData } from './calendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
-import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type SealedWrite } from './calendarWasm';
+import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
 import { deletePersonalObject, encodeBase64, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type ItemSnapshot,
   type PersonalItem } from './personalItems';
 import { Modal } from './components/ui';
@@ -95,6 +95,11 @@ export function eventFields(b: EventBody) {
     title: b.title, location: b.location, description: b.description, start: b.start, end: b.end, all_day: b.all_day,
     zone: b.zone ?? '', repeat: { freq: b.repeat.freq, ...(b.repeat.weekdays?.length ? { weekdays: b.repeat.weekdays } : {}) },
   };
+}
+
+/** An event as parseImport keys a CSV row: what it reads as, never sent anywhere. */
+export function importKey(item: PersonalItemView) {
+  return [item.title, String(item.all_day ?? false), item.series_start ?? '', item.series_end ?? ''].join('\0');
 }
 
 /** One task as the Tasks page shows it. A placeholder keeps what its readable skeleton says
@@ -334,9 +339,14 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     return entry.result;
   }
 
-  // One item of an import: added, already there (the same UID), or skipped with a reason. A
-  // full store or a failed save stops the import, and what was added stays.
-  async function importRow(c: PersonalCalendar, row: ImportRow, out: ImportResult, skips: { row: number; reason: string }[], seals: { ok: number; refused: number }) {
+  // One item of an import: added, already there (the same UID, or for a CSV row an event that
+  // reads the same: its key, kept in this browser), or skipped with a reason. A full store or a
+  // failed save stops the import, and what was added stays.
+  async function importRow(c: PersonalCalendar, row: ImportRow, out: ImportResult, skips: { row: number; reason: string }[], seals: { ok: number; refused: number }, have: Set<string>) {
+    if (row.key !== undefined && have.has(row.key)) {
+      out.duplicates++;
+      return '';
+    }
     if (!c.components.includes(row.component)) {
       skips.push({ row: row.row, reason: row.component === 'VTODO' ? 'it is a task; this calendar holds events' : 'this calendar holds tasks' });
       return '';
@@ -360,10 +370,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     try {
       await putPersonalObject(c, session, signal, row.name, sealedRow);
       out.imported++;
+      if (row.key !== undefined) have.add(row.key);
     } catch (error) {
       // The same name already there (412), or the same UID under another name (409).
       if (error instanceof ItemConflict || (error instanceof ItemWriteFailed && error.code === 'uid_conflict')) {
         out.duplicates++;
+        if (row.key !== undefined) have.add(row.key);
         return '';
       }
       if (error instanceof ItemWriteFailed && (error.status === 413 || error.status === 422)) {
@@ -500,9 +512,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const out: ImportResult = { imported: 0, duplicates: 0, skipped: [], skipped_count: 0 };
       const skips = [...skipped];
       const seals = { ok: 0, refused: 0 };
+      const have = new Set<string>();
+      for (const item of (await sync(c)).items.values()) {
+        if (item.wire.component === 'VEVENT' && !item.unreadable && item.series_start) have.add(importKey(item));
+      }
       await session.guard(true);
       for (const row of rows) {
-        const stop = await importRow(c, row, out, skips, seals);
+        const stop = await importRow(c, row, out, skips, seals, have);
         if (stop) {
           out.stopped = `Stopped at row ${row.row}: ${stop}`;
           break;

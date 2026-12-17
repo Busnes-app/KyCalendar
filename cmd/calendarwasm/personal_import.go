@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,8 +22,10 @@ import (
 
 // A hosted import reads the file in the browser and writes each item through the sealed create
 // path, so nothing in the file reaches the server unsealed. A CSV follows the self-hosted
-// import's rules (csvimport, the same UIDs and skip reasons); an .ics is split by UID with the
-// CalDAV write checks. Both stop at csvimport.MaxRows items, as the server's import and feeds do.
+// import's rules (csvimport, the same skip reasons), but each row gets a random UID: one derived
+// from the row would let anyone holding the stored data test guesses at its sealed title against
+// its readable times. Its Key, which stays in the browser, finds rows already in the calendar.
+// An .ics is split by UID with the CalDAV write checks. Both stop at csvimport.MaxRows items, as the server's import and feeds do.
 
 var (
 	errNotCalendar = errors.New("not_calendar")
@@ -39,6 +43,7 @@ type importRow struct {
 	UID       string                `json:"uid"`
 	Name      string                `json:"name"`
 	Component string                `json:"component"`
+	Key       string                `json:"key,omitempty"`
 	Fields    *calendar.EventFields `json:"fields,omitempty"`
 	ICS       string                `json:"ics,omitempty"`
 }
@@ -107,10 +112,20 @@ func parseCSV(data []byte, zone *time.Location, dayFirst bool) ([]importRow, []i
 		} else {
 			f.Start, f.End, f.Zone = r.Start.In(zone).Format(time.RFC3339), r.End.In(zone).Format(time.RFC3339), zone.String()
 		}
-		uid := r.UID()
-		rows = append(rows, importRow{Row: r.Line, UID: uid, Name: uid + ".ics", Component: ical.CompEvent, Fields: &f})
+		uid := "csv-" + rand.Text()
+		rows = append(rows, importRow{Row: r.Line, UID: uid, Name: uid + ".ics", Component: ical.CompEvent, Key: importKey(f, r), Fields: &f})
 	}
 	return rows, skips, nil
+}
+
+// importKey is a row as readPersonalItem reads the event back (title, all_day, series_start and
+// series_end, times in UTC), so a row already imported is found among the opened items.
+func importKey(f calendar.EventFields, r csvimport.Row) string {
+	start, end := f.Start, f.End
+	if !f.AllDay {
+		start, end = r.Start.UTC().Format(time.RFC3339), r.End.UTC().Format(time.RFC3339)
+	}
+	return strings.Join([]string{f.Title, strconv.FormatBool(f.AllDay), start, end}, "\x00")
 }
 
 // parseICS splits an .ics file into one object per UID (master and overrides together) with the
