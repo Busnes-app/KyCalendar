@@ -274,7 +274,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     try {
       await write(c, uid + '.ics', out);
     } catch (error) {
-      if (retry && error instanceof ApiError && error.status === 412 && await landed(c, uid, title)) return uid;
+      if (retry && error instanceof ApiError && error.status === 412) {
+        // Checking can fail too; until it answers, the next try still names this object.
+        pendingCreate = { key, uid };
+        const there = await landed(c, uid, title);
+        pendingCreate = undefined;
+        if (there) return uid;
+      }
       // Only a lost answer may have landed: a retry of the same item names the same object.
       if (!(error instanceof ApiError || error instanceof ItemWriteFailed)) pendingCreate = { key, uid };
       throw error;

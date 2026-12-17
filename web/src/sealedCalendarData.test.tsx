@@ -261,6 +261,16 @@ it('creates under a fresh UID, and a retry of a lost answer under the same one',
     vi.mocked(putPersonalObject).mockResolvedValueOnce(undefined);
     expect((await data.createEvent!('work', body)).uid).not.toBe(pending);
   }
+  // A check that fails keeps the UID: the next try checks the same object again.
+  lost();
+  await expect(data.createEvent!('work', body)).rejects.toThrow('network');
+  const checking = uidOf(vi.mocked(calendarCrypto.newPersonalEvent).mock.calls.length - 1);
+  exists();
+  vi.mocked(syncPersonalItems).mockRejectedValueOnce(new TypeError('sync lost'));
+  await expect(data.createEvent!('work', body)).rejects.toThrow('sync lost');
+  there(checking);
+  exists();
+  expect((await data.createEvent!('work', body)).uid).toBe(checking);
   // A different event after a lost answer is new too, and a first try's "exists" is a failure.
   exists();
   await expect(data.createEvent!('work', { ...body, title: 'other' })).rejects.toMatchObject({ status: 412 });
