@@ -14,10 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/csvimport"
 	"github.com/emersion/go-ical"
+	"golang.org/x/text/encoding/charmap"
 )
 
 // A hosted import reads the file in the browser and writes each item through the sealed create
@@ -86,6 +88,13 @@ func parseImport(in [][]byte) (any, error) {
 	var rows []importRow
 	var skips []importSkip
 	if ics, ok := icsBody(data); ok {
+		if !utf8.Valid(ics) {
+			// Read as Windows-1252, as csvimport reads a CSV. The browser gets each object back
+			// through JSON, which would replace invalid UTF-8, so only UTF-8 is ever checked.
+			if ics, err = charmap.Windows1252.NewDecoder().Bytes(ics); err != nil {
+				return nil, errInput
+			}
+		}
 		rows, skips, err = parseICS(ics)
 	} else {
 		rows, skips, err = parseCSV(data, zone, string(in[2]) == "dmy")

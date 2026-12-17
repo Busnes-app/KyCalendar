@@ -384,3 +384,28 @@ func TestFeedItemsOpenOnlyInSubscribedCollections(t *testing.T) {
 		t.Fatal("opened a worker part labelled other than feed")
 	}
 }
+
+// An .ics file in Windows-1252 reads as that encoding, as a CSV does: the object the browser
+// gets back through JSON is the one the import checked, so it seals and reads back as written.
+func TestImportICSWindows1252(t *testing.T) {
+	collection := itemSetup(t)
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:cafe@x\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261214T090000Z\r\nSUMMARY:Caf\xe9 \x80\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	rows, skips, refused := importRows(t, ics, "UTC", "")
+	if refused != "" || len(rows) != 1 || len(skips) != 0 || !strings.Contains(rows[0].ICS, "SUMMARY:Café €") {
+		t.Fatalf("rows %+v skips %+v refused %q", rows, skips, refused)
+	}
+	ev := rows[0]
+	i, _ := json.Marshal(personalItem{UID: ev.UID, Component: ical.CompEvent})
+	out, err := sealImportedObject([][]byte{collection, i, []byte(ev.ICS)})
+	if err != nil {
+		t.Fatalf("seal after the JSON round trip: %v", err)
+	}
+	item := personalItem{UID: ev.UID, Component: ical.CompEvent}
+	item.Skeleton = out.(map[string]any)["skeleton"].(string)
+	item.Sealed = wasmBytes(t, out.(map[string]any)["sealed"].(js.Value))
+	if v, err := readItem(t, collection, item); err != nil || v["title"] != "Café €" {
+		t.Fatalf("read back: %v %v", v, err)
+	}
+}
