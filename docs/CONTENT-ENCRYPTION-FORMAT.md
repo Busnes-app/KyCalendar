@@ -265,7 +265,10 @@ calendar` at the version it was sealed under, provenance `client`, sealed with t
 and an empty UID, over `bind(name, description)` (at most 255 and 4096 bytes of UTF-8;
 `SealCalendarMeta`/`OpenCalendarMeta`). The server can't open it; it stores it only when it has
 that shape (`CalendarMetaVersion`), at most 8 KiB, under version 1 at creation and under a
-version the calendar has on update, and it refuses a slug other than the calendar's ID.
+version the calendar has on update, and it refuses a slug other than the calendar's ID. A hosted
+browser that creates a collection for a subscription seals the description
+`kycalendar:outside-calendar`, keeps it on renames, and opens `feed` worker parts only in a
+collection that carries it.
 
 **Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per

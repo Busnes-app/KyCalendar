@@ -239,8 +239,9 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   return result;
 }
 
-export async function createCollection(session: CalendarSession, id: string, name: string, kind: ItemKind) {
-  const { body, proof } = await session.personalCollectionRequest(id, name, kind);
+/** Create an owner-signed collection. `feed` seals the marker that lets a subscription's events open in it. */
+export async function createCollection(session: CalendarSession, id: string, name: string, kind: ItemKind, feed = false) {
+  const { body, proof } = await session.personalCollectionRequest(id, name, kind, feed);
   await session.guard();
   const response = await secureFetch('/api/e2ee/v1/calendars', {
     method: 'POST', signal: session.lifetime.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',

@@ -285,6 +285,14 @@ func TestFeedItemsOpenOnlyInSubscribedCollections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The holder made the collection for a subscription: its sealed metadata says so.
+	withMeta := func(name, description string) []byte {
+		row.Metadata, _ = key.SealCalendarMeta("org-a", name, description)
+		b, _ := json.Marshal(row)
+		return b
+	}
+	private := withMeta("Private", "")
+	collection = withMeta("Holidays", feedMarker)
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:feed-1\r\nDTSTAMP:19700101T000000Z\r\n" +
 		"DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:From the feed\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	// Split claiming the holder's trust, as a hostile server could: the browser's own label decides.
@@ -323,6 +331,21 @@ func TestFeedItemsOpenOnlyInSubscribedCollections(t *testing.T) {
 	notFeed.Feed = false
 	if _, err := readItem(t, collection, notFeed); err == nil {
 		t.Fatal("opened a worker part in a collection not marked subscribed")
+	}
+	// The browser's flag (the server's subscribed list) alone opens nothing in a collection its
+	// holder did not make for a subscription.
+	if _, err := readItem(t, private, item); err == nil {
+		t.Fatal("opened a worker part in a collection without the holder's marker")
+	}
+	// A rename keeps the marker.
+	renamed, err := sealPersonalMetadata([][]byte{collection, []byte("Renamed")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Metadata = wasmBytes(t, renamed.(js.Value))
+	again, _ := json.Marshal(row)
+	if v, err := readItem(t, again, item); err != nil || v["title"] != "From the feed" {
+		t.Fatalf("feed read after a rename: %v %v", v, err)
 	}
 	noKey := item
 	noKey.WorkerKeys = nil

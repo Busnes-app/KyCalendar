@@ -97,12 +97,15 @@ func TestPersonalEventEditing(t *testing.T) {
 		t.Fatalf("occurrence of a one-off event: whole=%v %v", whole, err)
 	}
 	// A rename seals a new name that opens with the collection key.
+	var row personalSnapshot
+	json.Unmarshal(collection, &row)
+	key, _ := row.key()
+	row.Metadata, _ = key.SealCalendarMeta("org-a", "Personal", "")
+	collection, _ = json.Marshal(row)
 	meta, err := sealPersonalMetadata([][]byte{collection, []byte("MARKER renamed")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var row personalSnapshot
-	json.Unmarshal(collection, &row)
 	row.Metadata = wasmBytes(t, meta.(js.Value))
 	renamed, _ := json.Marshal(row)
 	if name, err := personalMetadata([][]byte{renamed}); err != nil || name != "MARKER renamed" {

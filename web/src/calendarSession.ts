@@ -141,10 +141,10 @@ export class CalendarSession {
     }
   }
 
-  async personalCollectionRequest(id: string, name: string, component: string) {
+  async personalCollectionRequest(id: string, name: string, component: string, feed = false) {
     await this.guard(true);
     if (!this.session) throw new Error('Calendar locked.');
-    return calendarCrypto.createPersonalCalendar({ id, name, component, binding: this.session.proofBinding });
+    return calendarCrypto.createPersonalCalendar({ id, name, component, binding: this.session.proofBinding, feed });
   }
 
   async confirmRequest(request: object) {

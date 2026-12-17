@@ -410,8 +410,9 @@ it('subscribes a new sealed calendar with only its ID and the link, and reuses i
   await data.listCalendars();
   const made = await data.subscribeCalendar!('https://outlook.example/b.ics', 'Team', '#112233');
   expect(createCollection).toHaveBeenCalledOnce();
-  const [id, name, kind] = vi.mocked(createCollection).mock.calls[0].slice(1);
-  expect([name, kind]).toEqual(['Team', 'VEVENT']);
+  const [id, name, kind, feed] = vi.mocked(createCollection).mock.calls[0].slice(1);
+  // Made for a subscription: the holder's sealed marker lets its feed's events open.
+  expect([name, kind, feed]).toEqual(['Team', 'VEVENT', true]);
   const bodies = vi.mocked(secureFetch).mock.calls.map((c) => [c[0], c[1]?.method, JSON.parse(String(c[1]?.body))]);
   expect(bodies).toEqual([
     ['/api/subscriptions', 'POST', { calendar_id: id, url: 'https://outlook.example/a.ics' }],

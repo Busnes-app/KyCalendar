@@ -96,7 +96,9 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
   owner may rename a subscribed collection (sealed name); its events are read-only.
 - **Reading a feed:** the server's refresh seals each feed object as one base under a worker key
   wrapped to the collection's newest key version (EE15), served with `worker_keys`. The browser
-  opens such a base only for a collection the list marks subscribed, only when the object is
+  opens such a base only for a collection the list marks subscribed and whose sealed description
+  is the holder's marker `kycalendar:outside-calendar` (set when the browser creates the
+  collection for a subscription, kept by renames), only when the object is
   that one base labelled `feed`, and only through a served wrap for the part's key version; it
   reads as source `feed`, never the holder's, so it is never edited. Elsewhere a worker part is
   still a placeholder. The subscribe form says the server reads the link and its events while

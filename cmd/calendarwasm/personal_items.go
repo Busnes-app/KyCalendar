@@ -69,17 +69,19 @@ func personalInputs(in [][]byte) (*contentkey.CalendarKey, personalItem, error) 
 	}
 	a := &activeAccount
 	h := sha256.Sum256(in[0])
-	if key := a.collectionKeys[h]; key != nil && a.account != "" {
-		return key, item, nil
+	key := a.collectionKeys[h]
+	if key == nil || a.account == "" {
+		var err error
+		if key, err = snapshot.key(); err != nil {
+			return nil, item, err
+		}
+		if a.collectionKeys == nil || len(a.collectionKeys) >= 32 {
+			a.collectionKeys = map[[32]byte]*contentkey.CalendarKey{}
+		}
+		a.collectionKeys[h] = key
 	}
-	key, err := snapshot.key()
-	if err != nil {
-		return nil, item, err
-	}
-	if a.collectionKeys == nil || len(a.collectionKeys) >= 32 {
-		a.collectionKeys = map[[32]byte]*contentkey.CalendarKey{}
-	}
-	a.collectionKeys[h] = key
+	// The browser marks a subscribed collection's items; the holder's sealed marker must agree.
+	item.Feed = item.Feed && feedCollection(key, snapshot.Metadata)
 	return key, item, nil
 }
 

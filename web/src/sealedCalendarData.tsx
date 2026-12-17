@@ -494,7 +494,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       // Reused whether or not a listing has picked it up since, unless it has become a subscription.
       let id = pendingSubscribe?.name === name && !find(pendingSubscribe.id)?.subscribed ? pendingSubscribe.id : undefined;
       if (!id) {
-        id = (await calendar.createCalendar!({ name, color, components: ['VEVENT'] })).id;
+        id = crypto.randomUUID();
+        await createCollection(session, id, name, 'VEVENT', true);
         pendingSubscribe = { id, name };
       }
       saveColor(id, color);

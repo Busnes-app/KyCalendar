@@ -194,6 +194,29 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if err != nil || name != "Private collection" {
 		t.Fatal("could not open created collection", err)
 	}
+	// Only a collection made for a subscription carries the sealed feed marker.
+	isFeed := func(id string, feed bool) bool {
+		in, _ := json.Marshal(map[string]any{"id": id, "name": "Holidays", "component": "VEVENT", "binding": binding, "feed": feed})
+		out, err := createPersonalCalendar([][]byte{in})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c struct {
+			Chain    []byte `json:"chain_record"`
+			Wrap     []byte `json:"wrap_record"`
+			Seed     []byte `json:"wrapped_seed"`
+			Metadata []byte `json:"sealed_metadata"`
+		}
+		json.Unmarshal([]byte(out.(map[string]any)["body"].(string)), &c)
+		key, err := personalSnapshot{ID: id, Chain: [][]byte{c.Chain}, WrapRecord: c.Wrap, WrappedSeed: c.Seed}.key()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return feedCollection(key, c.Metadata)
+	}
+	if !isFeed("outside", true) || isFeed("inside", false) {
+		t.Fatal("feed marker")
+	}
 	proofJSON, err := base64.RawURLEncoding.DecodeString(requestFields["proof"].(string))
 	var proof struct {
 		Device string `json:"device_id"`
