@@ -26,6 +26,8 @@ export interface PersonalItemView {
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
+  // A changed occurrence's own text, by occurrence key.
+  overrides?: Record<string, { title: string; notes: string; location: string }>;
 }
 /** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */
 export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undefined } | { delete: true };

@@ -84,7 +84,9 @@ func editOpened(in [][]byte, change func(raw []byte) ([]byte, error)) (any, erro
 	if !opened.holderOnly() || opened.lastSeq == ^uint64(0) {
 		return nil, errInput
 	}
-	out, err := change(bytes.Clone(opened.merged.ICal))
+	raw := bytes.Clone(opened.merged.ICal)
+	defer clear(raw)
+	out, err := change(raw)
 	if errors.Is(err, clientcore.ErrDeleteWhole) {
 		return map[string]any{"delete": true}, nil
 	}

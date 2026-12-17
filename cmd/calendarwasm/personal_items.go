@@ -169,6 +169,26 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 	return skeleton.SameTimesV2([]byte(skel), b.ICal)
 }
 
+func overrideTexts(raw []byte, uid string) map[string]any {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil
+	}
+	out := map[string]any{}
+	for _, c := range cal.Children {
+		id, _ := c.Props.Text(ical.PropUID)
+		key, ok := calendar.OccurrenceKey(cal, c.Props.Get(ical.PropRecurrenceID))
+		if c.Name != ical.CompEvent || id != uid || !ok {
+			continue
+		}
+		title, _ := c.Props.Text(ical.PropSummary)
+		notes, _ := c.Props.Text(ical.PropDescription)
+		location, _ := c.Props.Text(ical.PropLocation)
+		out[key] = map[string]any{"title": title, "notes": notes, "location": location}
+	}
+	return out
+}
+
 func readPersonalItem(in [][]byte) (any, error) {
 	key, item, err := personalInputs(in)
 	if err != nil {
@@ -210,6 +230,11 @@ func readPersonalItem(in [][]byte) (any, error) {
 		view["repeat"] = map[string]any{"freq": repeat.Freq, "weekdays": days}
 		if p := c.Props.Get(ical.PropDateTimeStart); p != nil {
 			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
+		}
+		// Each changed occurrence's own text, by occurrence key (calendar.OccurrenceKey), so the
+		// form shows and keeps it rather than the series' text.
+		if overrides := overrideTexts(opened.merged.ICal, item.UID); len(overrides) > 0 {
+			view["overrides"] = overrides
 		}
 		if start, end, allDay, err := calendar.SeriesTimes(c, time.UTC); err == nil {
 			layout := time.RFC3339

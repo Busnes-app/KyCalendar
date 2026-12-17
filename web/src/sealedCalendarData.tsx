@@ -7,7 +7,7 @@ import { createCollection, personalCalendars, type PersonalCalendar } from './ca
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, type Occurrence, type SealedWrite } from './calendarWasm';
-import { deletePersonalObject, encodeBase64, ItemConflict, putPersonalObject, syncPersonalItems, type ItemSnapshot, type PersonalItem } from './personalItems';
+import { deletePersonalObject, encodeBase64, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type ItemSnapshot, type PersonalItem } from './personalItems';
 import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
@@ -55,11 +55,14 @@ export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrenc
   const start = o.all_day ? o.first_date! : new Date(o.start_ms!).toISOString();
   const end = o.all_day ? o.end_date! : new Date(o.end_ms!).toISOString();
   const freq = (FREQS.includes(item.repeat?.freq ?? '') ? item.repeat?.freq ?? '' : 'custom') as Freq;
+  // A changed occurrence shows, and so an edit of it keeps, its own text.
+  const own = o.recurrence_id && item.overrides ? item.overrides[o.recurrence_id] : undefined;
+  const text = own ?? { title: item.title, notes: item.notes, location: item.location ?? '' };
   return {
     calendar_id: calendarID, uid: item.wire.uid || item.name, recurrence_id: o.recurrence_id, etag: item.etag,
-    title: item.unreadable ? UNREADABLE_TITLE : item.title,
-    description: item.unreadable ? 'This event can\'t be opened in this browser. It may have been added by another app; it stays as it is.' : item.notes,
-    location: item.unreadable ? '' : item.location ?? '',
+    title: item.unreadable ? UNREADABLE_TITLE : text.title,
+    description: item.unreadable ? 'This event can\'t be opened in this browser. It may have been added by another app; it stays as it is.' : text.notes,
+    location: item.unreadable ? '' : text.location,
     start, end, series_start: item.series_start ?? start, series_end: item.series_end ?? end, all_day: o.all_day,
     recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
     floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
@@ -185,8 +188,12 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
   }
 
   // A create whose answer was lost is sent again under the same UID, so a retry never adds the
-  // event twice: the object already there answers "exists", which is the save having landed.
+  // event twice. "Exists" means the save landed only once that object opens here as this event.
   let pendingCreate: { key: string; uid: string } | undefined;
+  async function landed(c: PersonalCalendar, uid: string, title: string) {
+    const item = (await sync(c)).items.get(uid + '.ics');
+    return !!item && !item.unreadable && item.wire.uid === uid && item.title === title;
+  }
 
   async function writable(id: string, kind: Component) {
     const c = find(id);
@@ -236,14 +243,15 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
       const uid = retry ? pendingCreate!.uid : crypto.randomUUID();
       await session.guard(true);
       const out = await calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields);
-      pendingCreate = { key, uid };
+      pendingCreate = undefined;
       try {
         await write(c, uid + '.ics', out);
       } catch (error) {
-        const landed = retry && error instanceof ApiError && error.status === 412;
-        if (!landed) throw error;
+        if (retry && error instanceof ApiError && error.status === 412 && await landed(c, uid, fields.title)) return { uid, etag: '' };
+        // Only a lost answer may have landed: a retry of the same event names the same object.
+        if (!(error instanceof ApiError || error instanceof ItemWriteFailed)) pendingCreate = { key, uid };
+        throw error;
       }
-      pendingCreate = undefined;
       return { uid, etag: '' };
     },
     async updateEvent(ev, body) {
