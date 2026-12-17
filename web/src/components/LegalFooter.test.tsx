@@ -17,6 +17,7 @@ it.each(['ky', 'krotri'])('renders only the %s build footer, with safe external 
   } else {
     expect(line?.textContent).toBe('Krotri, built on Ky Technologies.');
     expect(screen.getByRole('note').textContent).toBe("Code not verified: you're trusting Krotri's server for this page.");
+    expect(screen.getByRole('note').className).toBe('ky-code-notice');
     expect(links.map(link => [link.textContent, link.getAttribute('href')])).toEqual([
       ['EULA', 'https://krotri.com/eula.html'], ['Privacy Policy', 'https://krotri.com/privacy.html'],
     ]);
