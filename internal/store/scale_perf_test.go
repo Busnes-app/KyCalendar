@@ -419,3 +419,44 @@ func TestMigration60QueryPlansUseIndexes(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordReplayAsyncCommitPreservesSessionGUC verifies RecordReplay enforces freshness,
+// duplicate refusal, and expired takeover on both dialects, and on PostgreSQL keeps
+// synchronous_commit=off scoped strictly to the statement without leaking to pooled sessions.
+func TestRecordReplayAsyncCommitPreservesSessionGUC(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		c := s.Coordination()
+
+		fresh, err := c.RecordReplay(ctx, "dpop:async-1", "a1", 50*time.Millisecond)
+		if err != nil || !fresh {
+			t.Fatalf("first RecordReplay: fresh=%v err=%v", fresh, err)
+		}
+		fresh, err = c.RecordReplay(ctx, "dpop:async-1", "a2", time.Minute)
+		if err != nil || fresh {
+			t.Fatalf("duplicate RecordReplay: fresh=%v err=%v, want false, nil", fresh, err)
+		}
+		time.Sleep(80 * time.Millisecond)
+		fresh, err = c.RecordReplay(ctx, "dpop:async-1", "a3", time.Minute)
+		if err != nil || !fresh {
+			t.Fatalf("expired takeover RecordReplay: fresh=%v err=%v, want true, nil", fresh, err)
+		}
+
+		if s.driver == "postgres" {
+			// Verify set_config(..., true) reverted before the connection returned to the pool.
+			for range 8 {
+				if _, err := c.RecordReplay(ctx, "dpop:async-1", "a4", time.Minute); err != nil {
+					t.Fatal(err)
+				}
+				var syncCommit string
+				if err := s.db.QueryRowContext(ctx, `SHOW synchronous_commit`).Scan(&syncCommit); err != nil {
+					t.Fatal(err)
+				}
+				if syncCommit == "off" {
+					t.Fatalf("RecordReplay leaked synchronous_commit=off to pooled session")
+				}
+			}
+		}
+	})
+}
