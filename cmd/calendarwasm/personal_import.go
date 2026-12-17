@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -22,19 +24,29 @@ import (
 // path, so nothing in the file reaches the server unsealed. Every item gets a random UID and
 // object name: the readable skeleton carries the UID, and one derived from the file would say
 // something about its content. A row's Key, which stays in the browser, finds items already in
-// the calendar: a CSV row by everything it holds, an .ics item by its source UID, which is kept
-// only inside the sealed object (importUIDProp). A CSV follows the self-hosted import's rules
-// (csvimport, the same skip reasons); an .ics is split by UID with the CalDAV write checks. Both
-// stop at csvimport.MaxRows items, as the server's import and feeds do.
+// the calendar: a CSV row by everything it holds, an .ics item by a digest of its source form
+// (source UID and content), which is kept only inside the sealed object (importKeyProp). A CSV
+// follows the self-hosted import's rules (csvimport, the same skip reasons); an .ics is split by
+// UID with the CalDAV write checks. Both stop at csvimport.MaxRows items, as the server's import
+// and feeds do.
 
 var (
 	errNotCalendar = errors.New("not_calendar")
 	errTooMany     = errors.New("too_many_rows")
 	errTooLarge    = errors.New("too_large")
+	errTooComplex  = errors.New("too_complex")
 )
 
-// importUIDProp holds an imported .ics item's source UID inside its sealed content.
-const importUIDProp = "X-KYCALENDAR-IMPORT-UID"
+// importKeyProp holds an imported .ics item's import key inside its sealed content.
+const importKeyProp = "X-KYCALENDAR-IMPORT-KEY"
+
+// importWork bounds the recurrence steps one .ics import spends checking its items, kept or not
+// (calendar.InspectWithin), and importDeadline the time it takes: each item has its own bound,
+// but a file holds thousands. Past either the file is refused.
+var (
+	importWork     = 2_000_000
+	importDeadline = 10 * time.Second
+)
 
 // maxImportOutput bounds every byte one .ics import encodes, kept or not: a time zone is copied
 // into each object that names it, so a small file can ask for far more.
@@ -73,7 +85,7 @@ func parseImport(in [][]byte) (any, error) {
 	}
 	var out any
 	switch {
-	case errors.Is(err, errNotCalendar) || errors.Is(err, errTooMany) || errors.Is(err, errTooLarge):
+	case errors.Is(err, errNotCalendar) || errors.Is(err, errTooMany) || errors.Is(err, errTooLarge) || errors.Is(err, errTooComplex):
 		out = map[string]string{"refused": err.Error()}
 	case err != nil:
 		return nil, err
@@ -185,12 +197,15 @@ func parseICS(data []byte) (rows []importRow, skips []importSkip, err error) {
 	if len(order) == 0 && len(skips) == 0 {
 		return nil, nil, errNotCalendar
 	}
-	budget := maxImportOutput
+	budget, work, deadline := maxImportOutput, importWork, time.Now().Add(importDeadline)
 	for _, uid := range order {
 		id := "ics-" + rand.Text()
 		limit := min(budget, calendar.MaxObjectSize)
-		raw, component, reason, tried := icsObject(uid, id, byUID[uid], zones, limit)
+		raw, key, component, reason, tried := icsObject(uid, id, byUID[uid], zones, limit, &work)
 		budget -= min(tried, budget)
+		if work <= 0 || time.Now().After(deadline) {
+			return nil, nil, errTooComplex
+		}
 		if reason == "it is too large" && limit < calendar.MaxObjectSize {
 			return nil, nil, errTooLarge // the import's budget ran out, not just this item's
 		}
@@ -198,18 +213,22 @@ func parseICS(data []byte) (rows []importRow, skips []importSkip, err error) {
 			skips = append(skips, importSkip{Row: first[uid], Reason: reason})
 			continue
 		}
-		rows = append(rows, importRow{Row: first[uid], UID: id, Name: id + ".ics", Component: component, Key: "ics\x00" + uid, ICS: raw})
+		rows = append(rows, importRow{Row: first[uid], UID: id, Name: id + ".ics", Component: component, Key: "ics\x00" + key, ICS: raw})
 	}
 	slices.SortStableFunc(skips, func(a, b importSkip) int { return a.Row - b.Row })
 	return rows, skips, nil
 }
 
-// icsObject is the source item uid as a new object under id, encoding at most limit bytes; tried
-// is how many the encoder offered.
-func icsObject(uid, id string, comps []*ical.Component, zones map[string]*ical.Component, limit int) (raw, component, reason string, tried int) {
-	cal := ical.NewCalendar()
-	cal.Props.SetText(ical.PropVersion, "2.0")
-	cal.Props.SetText(ical.PropProductID, "-//KyCalendar//Import//EN")
+// icsObject is the source item uid as a new object under id, encoding at most limit bytes and
+// spending recurrence steps from work; tried is how many bytes the encoder offered. key is the
+// SHA-256 of the item's source form (its own UID, and one fixed DTSTAMP, which a fresh export
+// changes), so only the same item imported again matches it.
+func icsObject(uid, id string, comps []*ical.Component, zones map[string]*ical.Component, limit int, work *int) (raw, key, component, reason string, tried int) {
+	cal, source := ical.NewCalendar(), ical.NewCalendar()
+	for _, c := range []*ical.Calendar{cal, source} {
+		c.Props.SetText(ical.PropVersion, "2.0")
+		c.Props.SetText(ical.PropProductID, "-//KyCalendar//Import//EN")
+	}
 	named := map[string]bool{}
 	for _, c := range comps {
 		for _, props := range c.Props {
@@ -223,31 +242,52 @@ func icsObject(uid, id string, comps []*ical.Component, zones map[string]*ical.C
 	for _, id := range slices.Sorted(maps.Keys(named)) {
 		if z, ok := zones[id]; ok {
 			cal.Children = append(cal.Children, z)
+			source.Children = append(source.Children, z)
 		}
 	}
 	for _, c := range comps {
 		props := maps.Clone(c.Props)
 		delete(props, ical.PropOrganizer)
 		delete(props, ical.PropAttendee)
+		own := maps.Clone(props)
+		if own.Get(ical.PropDateTimeStamp) != nil {
+			own.SetText(ical.PropDateTimeStamp, "19700101T000000Z")
+		}
+		source.Children = append(source.Children, &ical.Component{Name: c.Name, Props: own, Children: c.Children})
 		props.SetText(ical.PropUID, id)
-		props.SetText(importUIDProp, uid)
 		cal.Children = append(cal.Children, &ical.Component{Name: c.Name, Props: props, Children: c.Children})
 	}
 	component, _, err := calendar.ValidateObject(cal)
 	if err != nil {
-		return "", "", "it is not a valid calendar item", 0
+		return "", "", "", "it is not a valid calendar item", 0
 	}
-	if _, err := calendar.Inspect(cal); err != nil {
-		return "", "", "it is not a valid calendar item", 0
+	if _, err := calendar.InspectWithin(cal, work); err != nil {
+		return "", "", "", "it is not a valid calendar item", 0
 	}
+	// The source form is about the size of the object: it is bounded by the same limit and,
+	// being dropped at once, counts against the item's size only.
 	buf := &capped{max: limit}
+	if err := ical.NewEncoder(buf).Encode(source); err != nil {
+		if errors.Is(err, errTooLarge) {
+			return "", "", "", "it is too large", buf.tried
+		}
+		return "", "", "", "it is not a valid calendar item", buf.tried
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	key = hex.EncodeToString(sum[:])
+	for _, c := range cal.Children {
+		if c.Name != ical.CompTimezone {
+			c.Props.SetText(importKeyProp, key)
+		}
+	}
+	buf = &capped{max: limit}
 	if err := ical.NewEncoder(buf).Encode(cal); err != nil {
 		if errors.Is(err, errTooLarge) {
-			return "", "", "it is too large", buf.tried
+			return "", "", "", "it is too large", buf.tried
 		}
-		return "", "", "it is not a valid calendar item", buf.tried
+		return "", "", "", "it is not a valid calendar item", buf.tried
 	}
-	return buf.String(), component, "", buf.tried
+	return buf.String(), key, component, "", buf.tried
 }
 
 // capped is an encoding buffer that refuses to grow past max and counts every byte offered.

@@ -611,7 +611,7 @@ test('a hosted member imports a CSV and an .ics file in the browser, each event 
   expectSealed(put, 'object');
   expect(put.body).not.toMatch(/Private|ATTENDEE/);
   for (const write of store.writes.slice(before)) expect(decodeURIComponent(write.path) + (write.body ?? '')).not.toMatch(/private-1|example/);
-  // The same file again finds the item by that sealed UID.
+  // The same file again finds the item by its sealed import key.
   await dialog.getByRole('button', { name: 'Done' }).click();
   dialog = await openImport();
   await dialog.getByLabel('File').setInputFiles({ name: 'plan.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
@@ -619,6 +619,14 @@ test('a hosted member imports a CSV and an .ics file in the browser, each event 
   await dialog.getByRole('button', { name: 'Import' }).click();
   await expect(dialog.getByRole('status')).toContainText('Imported 0 events. 1 already there.');
   expect(store.objects.get(created.id).size).toBe(1);
+  // Another file's item under the same UID is another event.
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'other.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics.replace('Private planning', 'Private review')) });
+  await dialog.getByLabel('Add to').selectOption(created.id);
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 1 event.');
+  expect(store.objects.get(created.id).size).toBe(2);
 });
 
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {

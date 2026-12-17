@@ -98,10 +98,17 @@ func wideTimeSet(opt *rrule.ROption) bool {
 
 // Inspect validates a decoded calendar object and computes its index bounds.
 func Inspect(cal *ical.Calendar) (Object, error) {
+	budget := maxIndexOccurrences
+	return InspectWithin(cal, &budget)
+}
+
+// InspectWithin is Inspect spending its recurrence steps from budget, which a caller can share
+// across objects. Running out indexes the object as unbounded, as Inspect's own budget does.
+func InspectWithin(cal *ical.Calendar, budget *int) (Object, error) {
 	var o Object
 	first, last := int64(0), int64(0)
 	unbounded, undated, seen := false, false, false
-	budget, recurring := maxIndexOccurrences, 0
+	recurring := 0
 
 	for _, comp := range cal.Children {
 		switch comp.Name {
@@ -153,14 +160,14 @@ func Inspect(cal *ical.Calendar) (Object, error) {
 				// Too many rules, inexact zone (UNTIL is UTC, expansion is wall-clock), several
 				// rules, or too fine-grained: index unbounded without expanding.
 				unbounded = true
-			} else if lastOcc, ok := ruleLast(comp, start, &budget); !ok {
+			} else if lastOcc, ok := ruleLast(comp, start, budget); !ok {
 				unbounded = true
 			} else if !lastOcc.IsZero() {
 				compLast = lastOcc.Add(end.Sub(start)).Add(slack)
 			}
 		}
 
-		rFirst, rLast, ok := rdateBounds(comp, end.Sub(start), &budget)
+		rFirst, rLast, ok := rdateBounds(comp, end.Sub(start), budget)
 		if !ok {
 			unbounded = true
 		}

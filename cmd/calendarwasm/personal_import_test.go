@@ -140,11 +140,12 @@ func TestImportICS(t *testing.T) {
 	}
 	ev := rows[0]
 	// The file's UIDs stay sealed: each item is a new object under a random UID and name, and
-	// its source UID is the key, in this browser only.
-	if again, _, _ := importRows(t, ics, "UTC", ""); again[0].UID == ev.UID || again[0].Key != ev.Key || ev.Key != "ics\x00weekly@x" {
+	// its key, in this browser only, is a digest of the source item, sealed inside the object.
+	key := strings.TrimPrefix(ev.Key, "ics\x00")
+	if again, _, _ := importRows(t, ics, "UTC", ""); again[0].UID == ev.UID || again[0].Key != ev.Key || len(key) != 64 || strings.Count(ev.ICS, importKeyProp+";VALUE=TEXT:"+key) != 2 {
 		t.Fatalf("UIDs %q %q keys %q %q", ev.UID, again[0].UID, ev.Key, again[0].Key)
 	}
-	if !strings.HasPrefix(ev.UID, "ics-") || ev.Name != ev.UID+".ics" || strings.Count(ev.ICS, "UID:"+ev.UID) != 2 || strings.Contains(ev.ICS, "UID:weekly@x") ||
+	if !strings.HasPrefix(ev.UID, "ics-") || ev.Name != ev.UID+".ics" || strings.Count(ev.ICS, "UID:"+ev.UID) != 2 || strings.Contains(ev.ICS, "weekly@x") ||
 		ev.Component != ical.CompEvent || ev.Row != 1 ||
 		strings.Count(ev.ICS, "BEGIN:VEVENT") != 2 || !strings.Contains(ev.ICS, "TZID:Test/Zone") || strings.Contains(ev.ICS, "Unused/Zone") ||
 		strings.Contains(ev.ICS, "ATTENDEE") || strings.Contains(ev.ICS, "ORGANIZER") || strings.Contains(ev.ICS, "METHOD") {
@@ -164,7 +165,7 @@ func TestImportICS(t *testing.T) {
 	if strings.Contains(item.Skeleton, "MARKER") || strings.Contains(item.Skeleton, "weekly@x") || !strings.Contains(item.Skeleton, "UID:"+ev.UID) {
 		t.Fatalf("skeleton: %s", item.Skeleton)
 	}
-	if v, err := readItem(t, collection, item); err != nil || v["title"] != "MARKER weekly" || v["editable"] != true || v["import_uid"] != "weekly@x" {
+	if v, err := readItem(t, collection, item); err != nil || v["title"] != "MARKER weekly" || v["editable"] != true || v["import_key"] != key {
 		t.Fatalf("read back: %v %v", v, err)
 	}
 	refuse := map[string]struct {
@@ -194,6 +195,56 @@ func TestImportICS(t *testing.T) {
 	}
 	if _, _, refused := importRows(t, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n", "UTC", ""); refused != "not_calendar" {
 		t.Fatalf("empty calendar: %q", refused)
+	}
+}
+
+// An .ics item's key is the item: another item under the same source UID has another key, and
+// the same item exported again (a new DTSTAMP) has the same one.
+func TestImportICSKeyIsTheItem(t *testing.T) {
+	file := func(stamp, summary string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:shared@x\r\nDTSTAMP:" + stamp +
+			"\r\nDTSTART:20261214T090000Z\r\nSUMMARY:" + summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	key := func(f string) string {
+		rows, _, refused := importRows(t, f, "UTC", "")
+		if refused != "" || len(rows) != 1 {
+			t.Fatalf("%d rows, refused %q", len(rows), refused)
+		}
+		return rows[0].Key
+	}
+	one := key(file("20261201T000000Z", "Dentist"))
+	if other := key(file("20261201T000000Z", "Team lunch")); other == one {
+		t.Fatal("two items sharing a source UID have one key")
+	}
+	if again := key(file("20261215T120000Z", "Dentist")); again != one {
+		t.Fatal("the same item exported again has another key")
+	}
+}
+
+// Every item's recurrence is checked, and one import spends a bounded number of steps on it all,
+// kept or not; it also stops at its deadline.
+func TestImportICSRecurrenceWork(t *testing.T) {
+	file := func(n int) string {
+		var f strings.Builder
+		f.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n")
+		for i := range n {
+			fmt.Fprintf(&f, "BEGIN:VEVENT\r\nUID:%d\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20260101T000000Z\r\nRRULE:FREQ=HOURLY;COUNT=100000\r\nEND:VEVENT\r\n", i)
+		}
+		f.WriteString("END:VCALENDAR\r\n")
+		return f.String()
+	}
+	if rows, _, refused := importRows(t, file(19), "UTC", ""); refused != "" || len(rows) != 19 {
+		t.Fatalf("%d rows, refused %q", len(rows), refused)
+	}
+	if f := file(21); len(f) > 1<<20 {
+		t.Fatalf("file %d bytes, over the import limit", len(f))
+	} else if rows, _, refused := importRows(t, f, "UTC", ""); refused != "too_complex" {
+		t.Fatalf("%d rows, refused %q", len(rows), refused)
+	}
+	defer func(d time.Duration) { importDeadline = d }(importDeadline)
+	importDeadline = 0
+	if rows, _, refused := importRows(t, file(1), "UTC", ""); refused != "too_complex" {
+		t.Fatalf("past the deadline: %d rows, refused %q", len(rows), refused)
 	}
 }
 

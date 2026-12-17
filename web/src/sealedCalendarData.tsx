@@ -101,13 +101,13 @@ export function eventFields(b: EventBody) {
 }
 
 /** How parseImport keys an item already in the calendar, never sent anywhere: an event by all it
- * reads as (a CSV row), an imported item by its sealed source UID (an .ics item). */
+ * reads as (a CSV row), an imported item by its sealed import key (an .ics item). */
 export function importKeys(item: PersonalItemView) {
   const keys: string[] = [];
   if (item.series_start) {
     keys.push(['csv', item.title, item.location ?? '', item.notes, String(item.all_day ?? false), item.series_start, item.series_end ?? ''].join('\0'));
   }
-  if (item.import_uid) keys.push('ics\0' + item.import_uid);
+  if (item.import_key) keys.push('ics\0' + item.import_key);
   return keys;
 }
 
@@ -343,6 +343,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         const out = await calendarCrypto.parseImport(new Uint8Array(await file.arrayBuffer()), zone, order);
         if (out.refused === 'too_many_rows') throw new ApiError(422, 'too_many_rows', 'The file has more than 5000 rows');
         if (out.refused === 'too_large') throw new ApiError(413, 'too_large', 'The file makes too many large items to import here');
+        if (out.refused === 'too_complex') throw new ApiError(422, 'too_complex', 'The file has too many repeating events to check here; import it in smaller parts');
         if (out.refused) {
           throw new ApiError(422, 'not_calendar', 'This is not a calendar file: it needs to be an .ics file, or an Outlook or Google Calendar CSV with Subject and Start Date columns, with at least one event');
         }
