@@ -11,7 +11,7 @@ export function LegalFooter() {
         <a href={brand.legal.privacy} target="_blank" rel="noopener noreferrer">Privacy Policy</a>
       </div>}
       <p className="ky-legal-line">{brand.strings.operatorLine}</p>
-      {brand.legal && <p role="note">{`Code not verified: you're trusting ${brand.suite}'s server for this page.`}</p>}
+      {brand.legal && <p className="ky-code-notice" role="note">{`Code not verified: you're trusting ${brand.suite}'s server for this page.`}</p>}
     </footer>
   );
 }
