@@ -26,7 +26,8 @@ async function enrollmentBindings() {
   return binary;
 }
 
-export async function enrolledBrowserAccount(context, setupPage) {
+// `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
+export async function enrolledBrowserAccount(context, setupPage, { events = [] } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
   const wasm = await enrollmentBindings();
@@ -62,6 +63,17 @@ export async function enrolledBrowserAccount(context, setupPage) {
     AccountWrap: batch.account_wrap, AccountWrapRecord: batch.account_wrap_record, InboxWrap: batch.inbox_wrap,
   })), payload);
   if (!/^\d{5}( \d{5}){5}$/.test(identity.safetyNumber) || identity.defaultCalendarID !== 'personal') throw new Error('Invalid identity safety number.');
+  const json = value => new TextEncoder().encode(JSON.stringify(value));
+  const personal = json({ ID: 'personal', Chain: [collections.personal.create], WrapRecord: collections.personal.wrap_record,
+    WrappedSeed: collections.personal.wrapped_seed, Metadata: collections.personal.metadata, Grants: [], Contacts: {} });
+  const objects = { personal: new Map(), tasks: new Map() };
+  for (const [i, event] of events.entries()) {
+    const uid = 'fixture-' + i;
+    const out = wasm.writePersonalItem(personal, json({ UID: uid, Component: 'VEVENT' }), json(event));
+    if (out.error) throw new Error(out.error);
+    objects.personal.set(uid + '.ics', { name: uid + '.ics', uid, component: 'VEVENT', etag: '"1"', parts_version: 1,
+      skeleton: out.skeleton, sealed: Buffer.from(out.sealed).toString('base64') });
+  }
   wasm.wipeAccount();
   const session = { revoked: false, safetyNumber: identity.safetyNumber };
   const account = '/api/e2ee/v1/accounts/me';
@@ -83,6 +95,10 @@ export async function enrolledBrowserAccount(context, setupPage) {
     responses.set(account + '/chains/' + kind, { records: [{ seq: 1, record }] });
   }
   for (const [id, c] of Object.entries(collections)) {
+    const base = '/api/e2ee/v1/calendars/' + id;
+    responses.set(base + '/changes', { changes: [], sync_token: 'urn:kycalendar:sync:fixture:' + id + ':0', has_more: false });
+    responses.set(base + '/objects', { names: [...objects[id].keys()], has_more: false });
+    for (const [name, object] of objects[id]) responses.set(base + '/objects/' + name, object);
     responses.set('/api/e2ee/v1/calendars/' + id + '/chains/calendar', { records: [{ seq: 1, record: c.create }] });
     // A new personal collection has no grants: the real server answers an empty grant chain.
     responses.set('/api/e2ee/v1/calendars/' + id + '/chains/grant', { records: [] });

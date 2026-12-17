@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 	// Zone rules ship inside the AAR, so ExpandSkeleton never depends on the phone's own copy.
-	// Not in clientcore: the browser module shares that package and has no use for them.
+	// Each adapter embeds its own (cmd/calendarwasm too), so clientcore stays free of them.
 	_ "time/tzdata"
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"

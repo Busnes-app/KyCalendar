@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CalendarSidebar, ago } from './CalendarSidebar';
 import { browserDateOrder, browserZone, type CalendarInfo } from '../calendarApi';
 import { PALETTE, calendarColors, nextColor } from '../calendarColors';
+import { CalendarDataContext, type CalendarData } from '../calendarData';
 
 // The colour a new calendar gets: one none of the listed calendars shows.
 const unused = (list: CalendarInfo[]) => nextColor([...calendarColors(list).values()]);
@@ -22,6 +23,21 @@ const cals: CalendarInfo[] = [
 ];
 
 describe('CalendarSidebar', () => {
+  it('offers only what the data source can do, and its own row tools', () => {
+    const readOnly: CalendarData = {
+      listCalendars: vi.fn(), listEvents: vi.fn(), listTasks: vi.fn(), tasksPage: false,
+      RowActions: ({ calendar }) => <button type="button">Share {calendar.name}</button>,
+      RowNote: ({ calendar }) => <p>note {calendar.name}</p>,
+    };
+    render(<CalendarDataContext.Provider value={readOnly}><CalendarSidebar calendars={cals} hidden={new Set()} onToggle={vi.fn()} onChanged={vi.fn()} /></CalendarDataContext.Provider>);
+    expect(screen.queryByRole('button', { name: 'Add a calendar' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Edit|Delete) / })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /^Share / }).map((b) => b.textContent)).toEqual(['Share Mine', 'Share Team', 'Share News']);
+    expect(screen.getByText('note News')).toBeTruthy();
+    // Show and hide still work.
+    expect(screen.getAllByRole('checkbox').length).toBe(3);
+  });
+
   it('adds through one + menu that opens a dialog, and returns focus to the + on cancel', async () => {
     render(<CalendarSidebar calendars={cals} hidden={new Set()} onToggle={vi.fn()} onChanged={vi.fn()} />);
     const plus = screen.getByRole('button', { name: 'Add a calendar' });

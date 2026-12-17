@@ -5,10 +5,10 @@ import { calendarColors, nextColor } from '../calendarColors';
 import { MoreMenu } from './MoreMenu';
 import { Modal } from './ui';
 import {
-  ApiError, HOLDS, MAX_IMPORT_BYTES, browserDateOrder, browserZone, canAddEvents, createCalendar, holdsOf, deleteCalendar, importCSV, patchCalendar, refreshSubscription, subscribeCalendar,
-  updateSubscriptionLink, type CalendarInfo, type Holds, type ImportResult,
+  ApiError, HOLDS, MAX_IMPORT_BYTES, browserDateOrder, browserZone, canAddEvents, holdsOf, type CalendarInfo, type Holds, type ImportResult,
 } from '../calendarApi';
 import { names } from '../brand';
+import { useCalendarData } from '../calendarData';
 
 interface Props {
   calendars: CalendarInfo[];
@@ -30,6 +30,7 @@ export function ago(iso: string, now = Date.now()): string {
 
 // SubscriptionForm subscribes to an ICS link, or replaces the link of `calendar`.
 function SubscriptionForm({ calendar, color, onSaved, onCancel }: { calendar?: CalendarInfo; color: string; onSaved: () => void; onCancel: () => void }) {
+  const data = useCalendarData();
   const [form, setForm] = useState({ url: '', name: '', color });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +47,7 @@ function SubscriptionForm({ calendar, color, onSaved, onCancel }: { calendar?: C
     setError(null);
     setBusy(true);
     try {
-      await (calendar ? updateSubscriptionLink(calendar.id, form.url) : subscribeCalendar(form.url, form.name, form.color));
+      await (calendar ? data.updateSubscriptionLink!(calendar.id, form.url) : data.subscribeCalendar!(form.url, form.name, form.color));
       onSaved();
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : 'Could not load the link');
@@ -90,6 +91,7 @@ const NEW = 'new';
 // ImportForm adds the events of an Outlook or Google Calendar CSV to a calendar the user can add
 // events to, or to a new one. A new calendar whose import fails is deleted again.
 function ImportForm({ calendars, color, onImported, onClose }: { calendars: CalendarInfo[]; color: string; onImported: () => void; onClose: () => void }) {
+  const data = useCalendarData();
   const targets = calendars.filter(canAddEvents);
   const [file, setFile] = useState<File | null>(null);
   const [target, setTarget] = useState(targets[0]?.id ?? NEW);
@@ -109,14 +111,14 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
     setBusy(true);
     let created: CalendarInfo | null = null;
     try {
-      if (target === NEW) created = await createCalendar({ name: form.name, color: form.color, components: HOLDS.events.components });
-      setResult(await importCSV(created?.id ?? target, file, browserZone(), browserDateOrder()));
+      if (target === NEW) created = await data.createCalendar!({ name: form.name, color: form.color, components: HOLDS.events.components });
+      setResult(await data.importCSV!(created?.id ?? target, file, browserZone(), browserDateOrder()));
       onImported();
     } catch (err) {
       // Only a refusal (4xx) imported nothing. With no answer, or a 5xx from a proxy, the server
       // may have imported the file, so the new calendar stays.
       const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
-      if (created && refused) await deleteCalendar(created.id).catch(() => undefined);
+      if (created && refused) await data.deleteCalendar!(created.id).catch(() => undefined);
       if (created && !refused) {
         onImported();
         setError(`The import may have finished. Check the calendar “${created.name}” before importing again.`);
@@ -198,6 +200,8 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
 }
 
 export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Props) {
+  const data = useCalendarData();
+  const { RowActions, RowNote } = data;
   const [name, setName] = useState('');
   const [holds, setHolds] = useState<Holds>('events');
   const [adding, setAdding] = useState(false);
@@ -241,24 +245,24 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
     <aside className="kc-sidebar" aria-label="Calendars">
       <div className="kc-sidebar-head">
         <h2>Calendars</h2>
-        <MoreMenu label="Add a calendar" icon={Plus} triggerRef={addTrigger}>
+        {(data.createCalendar || data.subscribeCalendar) && <MoreMenu label="Add a calendar" icon={Plus} triggerRef={addTrigger}>
           {(close) => (
             <>
-              <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setAdding(true); }}>
+              {data.createCalendar && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setAdding(true); }}>
                 <CalendarPlus size={16} aria-hidden="true" />
                 New calendar
-              </button>
-              <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setSubscribing(true); }}>
+              </button>}
+              {data.subscribeCalendar && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setSubscribing(true); }}>
                 <Rss size={16} aria-hidden="true" />
                 Subscribe to a calendar
-              </button>
-              <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setImporting(true); }}>
+              </button>}
+              {data.importCSV && data.createCalendar && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setImporting(true); }}>
                 <Upload size={16} aria-hidden="true" />
                 Import a CSV file
-              </button>
+              </button>}
             </>
           )}
-        </MoreMenu>
+        </MoreMenu>}
       </div>
       {error && !adding && <p role="alert">{error}</p>}
       <ul>
@@ -271,25 +275,27 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
                 <span title={c.name}>{c.name}</span>
               </label>
               <span className="kc-cal-actions">
-                {canManage(c) && editing !== c.id && (
+                {RowActions && <RowActions calendar={c} onChanged={onChanged} />}
+                {canManage(c) && data.patchCalendar && editing !== c.id && (
                   <button type="button" className="btn-ghost kc-icon" aria-label={`Edit ${c.name}`} title="Edit" onClick={() => { setEditing(c.id); setRelinking(null); setDraft({ name: c.name, color: colorOf(c) }); }}>
                     <Pencil size={14} aria-hidden="true" />
                   </button>
                 )}
-                {c.kind === 'personal' && c.role === 'owner' && (
+                {c.kind === 'personal' && c.role === 'owner' && data.deleteCalendar && (
                   <button
                     type="button"
                     className="btn-ghost btn-danger kc-icon"
                     aria-label={`Delete ${c.name}`}
                     title="Delete"
-                    onClick={() => window.confirm(`Delete ${c.name} and every event in it?`) && void run(() => deleteCalendar(c.id), 'Could not delete the calendar')}
+                    onClick={() => window.confirm(`Delete ${c.name} and every event in it?`) && void run(() => data.deleteCalendar!(c.id), 'Could not delete the calendar')}
                   >
                     <Trash2 size={14} aria-hidden="true" />
                   </button>
                 )}
               </span>
             </div>
-            {!c.components.includes('VEVENT') && <div className="kc-sub"><a href="#/tasks">Tasks · open in Tasks</a></div>}
+            {!c.components.includes('VEVENT') && data.tasksPage && <div className="kc-sub"><a href="#/tasks">Tasks · open in Tasks</a></div>}
+            {RowNote && <RowNote calendar={c} onChanged={onChanged} />}
             {c.subscription?.error && editing !== c.id && <div className="kc-sub"><span role="alert">{c.subscription.error}</span></div>}
             {editing === c.id && (
               <div className="kc-cal-edit">
@@ -304,7 +310,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
                           type="button"
                           className="btn-secondary btn-sm"
                           aria-label={`Refresh ${c.name}`}
-                          onClick={() => void run(() => refreshSubscription(c.id).catch((e) => {
+                          onClick={() => void run(() => data.refreshSubscription!(c.id).catch((e) => {
                             throw e instanceof ApiError && e.status === 429 ? new Error(`${c.name} was refreshed less than a minute ago; try again shortly.`) : e;
                           }), 'Could not refresh the calendar')}
                         >
@@ -324,7 +330,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
                   onSubmit={async (e) => {
                     e.preventDefault();
                     // An unchanged colour is not sent, so a calendar keeps whatever it had stored.
-                    if (await run(() => patchCalendar(c.id, draft.color === colorOf(c) ? { name: draft.name } : draft), 'Could not save the calendar')) setEditing(null);
+                    if (await run(() => data.patchCalendar!(c.id, draft.color === colorOf(c) ? { name: draft.name } : draft), 'Could not save the calendar')) setEditing(null);
                   }}
                 >
                   <label htmlFor={`name-${c.id}`}>Name</label>
@@ -348,7 +354,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
             className="form"
             onSubmit={async (e) => {
               e.preventDefault();
-              if (await run(() => createCalendar({ name, components: HOLDS[holds].components, color: fresh() }), 'Could not create the calendar')) closeAdd();
+              if (await run(() => data.createCalendar!({ name, components: HOLDS[holds].components, color: fresh() }), 'Could not create the calendar')) closeAdd();
             }}
           >
             {error && <p role="alert">{error}</p>}

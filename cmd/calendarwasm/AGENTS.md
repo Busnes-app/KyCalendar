@@ -6,7 +6,7 @@ Build the browser-only Go module used by the hosted web client.
 
 ## Ownership
 
-This command owns the JavaScript byte-array bindings. `internal/clientcore` owns the operations shared with the Android binding (`generate`, `open`, `splitObject` call it). The Go client libraries own their wire formats, cryptography and authorization rules. The web build owns the runtime, hash pin and service-worker checks.
+This command owns the JavaScript byte-array bindings. `internal/clientcore` owns the operations shared with the Android binding (`generate`, `open`, `splitObject` and `expandSkeleton` call it). `expandSkeleton` takes a skeleton and `{from_ms, to_ms, zone}` and returns `clientcore.ExpandSkeleton`'s JSON as a string; it reads no key and no sealed part (`TestExpandSkeletonExport`). The Go client libraries own their wire formats, cryptography and authorization rules. The web build owns the runtime, hash pin and service-worker checks.
 
 ## Local Contracts
 
@@ -21,7 +21,7 @@ This command owns the JavaScript byte-array bindings. `internal/clientcore` owns
 
 Use the existing Go client operations for every encoding and cryptographic operation.
 
-- Personal object reads and edits resolve the signed collection chain and wrap for the live account. A verified collection key is cached by the SHA-256 of the exact snapshot bytes (at most 32, reset by unlock and wipe), so a page of items verifies the sharing chains once (`TestPersonalItemCollectionCache`). Reads open only client calendar-key parts; worker-key parts are refused (the page shows a placeholder). Title and notes whose iCalendar-escaped value exceeds `skeleton.MaxPatchValue` bytes are refused at create as well as edit (`items_test.go`). A holder edit folds the existing layers with the title and notes change, preserving the trust map, scheduling state and alarms. Only the skeleton and KCP2 base cross the network.
+- Personal object reads and edits resolve the signed collection chain and wrap for the live account. A verified collection key is cached by the SHA-256 of the exact snapshot bytes (at most 32, reset by unlock and wipe), so a page of items verifies the sharing chains once (`TestPersonalItemCollectionCache`). Reads open only client calendar-key parts; worker-key parts are refused (the page shows a placeholder). An item opens only when its skeleton's times (events, tasks, overrides, zones) match its newest sealed base (`skeleton.SameTimesV2`, `TestPersonalItemTimesMatchTheBase`); otherwise it is a placeholder. Title and notes whose iCalendar-escaped value exceeds `skeleton.MaxPatchValue` bytes are refused at create as well as edit (`items_test.go`). A holder edit folds the existing layers with the title and notes change, preserving the trust map, scheduling state and alarms. Only the skeleton and KCP2 base cross the network.
 
 - Additional personal collections use the web device to sign their create record, account wrap and a proof for the fixed collection-create route.
 

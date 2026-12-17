@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { listTasks, type Task } from '../tasksApi';
+import type { Task } from '../tasksApi';
+import { useCalendarData } from '../calendarData';
 import { lengthOf } from './TaskDay';
 import FullCalendar from '@fullcalendar/react';
 import { ChevronDown } from 'lucide-react';
@@ -10,7 +11,7 @@ import listPlugin from '@fullcalendar/list';
 import interactionPlugin from '@fullcalendar/interaction';
 import type { DatesSetArg, DateSelectArg, EventClickArg, EventDropArg, EventInput } from '@fullcalendar/core';
 import type { EventResizeDoneArg } from '@fullcalendar/interaction';
-import { ApiError, browserZone, canAddEvents, listCalendars, listEvents, updateEvent, type CalendarInfo, type EventInfo } from '../calendarApi';
+import { ApiError, browserZone, canAddEvents, type CalendarInfo, type EventInfo } from '../calendarApi';
 import { calendarColors, textOn } from '../calendarColors';
 import { CalendarSidebar } from '../components/CalendarSidebar';
 import { EventDialog } from '../components/EventDialog';
@@ -137,6 +138,7 @@ export function zoneAbbr(date: Date): string {
 // meeting (KyMessages paired and in the user's suite apps). sidebarSlot is the
 // app sidebar's slot: the calendar list always renders there, never as a second column.
 export function CalendarPage({ scheduling = false, meetings = false, chat = false, status = false, me = '', drive = '', sidebarSlot = null }: { scheduling?: boolean; meetings?: boolean; chat?: boolean; status?: boolean; me?: string; drive?: string; sidebarSlot?: HTMLElement | null }) {
+  const data = useCalendarData();
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
   const [hidden, setHidden] = useState<Set<string>>(loadHidden);
   const [error, setError] = useState<string | null>(null);
@@ -187,12 +189,12 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
 
   const loadCalendars = useCallback(async () => {
     try {
-      setCalendars(await listCalendars());
+      setCalendars(await data.listCalendars());
       setError(null);
     } catch {
       setError('Could not load your calendars. Reload the page to try again.');
     }
-  }, []);
+  }, [data]);
   useEffect(() => {
     void loadCalendars();
   }, [loadCalendars]);
@@ -219,7 +221,8 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
     });
   }, []);
 
-  const writable = calendars.filter(canAddEvents);
+  // A source that cannot create events offers no calendar to add them to.
+  const writable = data.createEvent ? calendars.filter(canAddEvents) : [];
   // Custom toolbar buttons have no disabled option: set it on the rendered button after each render.
   useEffect(() => {
     const button = newEventButton();
@@ -237,7 +240,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
       const colors = calendarColors(calendars);
       const colorOf = (id: string) => colors.get(id) ?? 'var(--ky-accent)';
       const taskLists = calendars.filter((c) => !hidden.has(c.id) && c.components.includes('VTODO')).map((c) => c.id);
-      Promise.all([listEvents(info.start, info.end, browserZone(), visible), taskLists.length ? listTasks({ lists: taskLists }).catch(() => []) : []])
+      Promise.all([data.listEvents(info.start, info.end, browserZone(), visible), taskLists.length ? data.listTasks(taskLists).catch(() => []) : []])
         .then(([evs, tasks]) => {
           setError(null);
           setEventsFailed(false);
@@ -251,7 +254,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
           restoreEventFocus();
         });
     },
-    [calendars, hidden, restoreEventFocus],
+    [calendars, hidden, restoreEventFocus, data],
   );
 
   function toggle(id: string) {
@@ -358,7 +361,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
       return;
     }
     try {
-      await updateEvent(ev, body);
+      await data.updateEvent!(ev, body);
       const mine = dragError.current;
       dragError.current = null;
       if (mine) setError((cur) => (cur === mine ? null : cur));

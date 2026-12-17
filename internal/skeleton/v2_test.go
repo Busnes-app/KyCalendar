@@ -857,3 +857,32 @@ func TestStateCloneSharesNothing(t *testing.T) {
 		t.Fatal("nil state cloned to non-nil")
 	}
 }
+
+func TestSameTimesV2(t *testing.T) {
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:u1\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261220T120000Z\r\nDTEND:20261220T130000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:secret\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:u1\r\nDTSTAMP:20261201T000000Z\r\nRECURRENCE-ID:20261227T120000Z\r\nDTSTART:20261227T140000Z\r\nDTEND:20261227T150000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, b, err := SplitV2([]byte(raw), Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !SameTimesV2(sk, b.ICal) {
+		t.Fatal("a split's own skeleton differs from its base")
+	}
+	for _, c := range [][2]string{
+		{"DTSTART:20261227T140000Z", "DTSTART:20261227T160000Z"},
+		{"RRULE:FREQ=WEEKLY", "RRULE:FREQ=DAILY"},
+		{"RRULE:FREQ=WEEKLY\r\n", "RRULE:FREQ=WEEKLY\r\nEXDATE:20261227T120000Z\r\n"},
+		{"RECURRENCE-ID:20261227T120000Z", "RECURRENCE-ID:20270103T120000Z"},
+	} {
+		changed := strings.Replace(string(sk), c[0], c[1], 1)
+		if changed == string(sk) {
+			t.Fatalf("%q not in skeleton:\n%s", c[0], sk)
+		}
+		if SameTimesV2([]byte(changed), b.ICal) {
+			t.Errorf("%q -> %q passed", c[0], c[1])
+		}
+	}
+	// A readable property that does not place the item in time may differ.
+	if !SameTimesV2([]byte(strings.Replace(string(sk), "DTSTAMP:20261201T000000Z", "DTSTAMP:20261202T000000Z", 1)), b.ICal) {
+		t.Error("a changed DTSTAMP was refused")
+	}
+}

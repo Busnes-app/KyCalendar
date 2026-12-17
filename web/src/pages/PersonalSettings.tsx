@@ -12,14 +12,17 @@ const SECTIONS = [
   { id: 'appearance', label: 'Appearance' },
 ];
 
-/** The Settings sections this user has, in tab order. */
-export const settingsSections = (user: any) => SECTIONS.filter((s) => !s.everyday || user.role !== 'admin');
+/** The Settings sections this user has, in tab order. A hosted member's booking pages and status
+ * are not served here. */
+export const settingsSections = (user: any, hosted = false) => SECTIONS.filter((s) => !s.everyday || (user.role !== 'admin' && !hosted));
 
 const ROLE: Record<string, string> = { admin: 'Administrator' };
 
 /** Settings: the page head, one tab per section, then the open section. */
-export function PersonalSettings({ section, user, onPasswordChanged }: { section: string; user: any; onPasswordChanged: () => void }) {
-  const sections = settingsSections(user);
+export function PersonalSettings({ section, user, onPasswordChanged, hosted = false, safetyNumber }: {
+  section: string; user: any; onPasswordChanged: () => void; hosted?: boolean; safetyNumber?: string;
+}) {
+  const sections = settingsSections(user, hosted);
   const open = sections.find((s) => s.id === section) ?? sections[0];
   // A local account's password is its own; an SSO account's belongs to its provider.
   const local = user.sso_provider === 'local';
@@ -55,6 +58,13 @@ export function PersonalSettings({ section, user, onPasswordChanged }: { section
                 {role && <><dt>Role</dt><dd>{role}</dd></>}
               </dl>
             </div>
+            {safetyNumber && (
+              <div className="card">
+                <h2 className="section-title">Your safety number</h2>
+                <p className="safety-number">{safetyNumber}</p>
+                <p className="field-hint">People you share calendars with see this number for you. Compare it with them in person or by phone to know a share reached the right person.</p>
+              </div>
+            )}
             {local && (
               <div className="card">
                 <h2 className="section-title">Change password</h2>

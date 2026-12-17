@@ -1,0 +1,50 @@
+import { createContext, useContext, type ComponentType } from 'react';
+import * as api from './calendarApi';
+import type { CalendarInfo, EventInfo } from './calendarApi';
+import { listTasks, type Task } from './tasksApi';
+
+/** What the calendar views read and write. Self-hosted reads the calendar routes; the hosted build
+ * reads sealed collections through the browser's keys (`sealedCalendarData.ts`). An operation left
+ * out hides its control, so a source offers only what it can do. */
+export interface CalendarData {
+  listCalendars(): Promise<CalendarInfo[]>;
+  /** Instances over [start, end) in the viewer's zone, for the given calendars. */
+  listEvents(start: Date, end: Date, tz: string, ids: string[]): Promise<EventInfo[]>;
+  /** Tasks with a time, shown on the calendar as "Task: …" items. */
+  listTasks(lists: string[]): Promise<Task[]>;
+  /** The Tasks page reads this source too, so a task list links to it. */
+  tasksPage: boolean;
+  createCalendar?: typeof api.createCalendar;
+  patchCalendar?: typeof api.patchCalendar;
+  deleteCalendar?: typeof api.deleteCalendar;
+  subscribeCalendar?: typeof api.subscribeCalendar;
+  updateSubscriptionLink?: typeof api.updateSubscriptionLink;
+  refreshSubscription?: typeof api.refreshSubscription;
+  importCSV?: typeof api.importCSV;
+  createEvent?: typeof api.createEvent;
+  updateEvent?: typeof api.updateEvent;
+  deleteEvent?: typeof api.deleteEvent;
+  /** Extra controls on a calendar's row, and a line under it (hosted sharing and key changes). */
+  RowActions?: ComponentType<{ calendar: CalendarInfo; onChanged: () => void }>;
+  RowNote?: ComponentType<{ calendar: CalendarInfo; onChanged: () => void }>;
+}
+
+export const apiCalendarData: CalendarData = {
+  listCalendars: api.listCalendars,
+  listEvents: api.listEvents,
+  listTasks: (lists) => listTasks({ lists }),
+  tasksPage: true,
+  createCalendar: api.createCalendar,
+  patchCalendar: api.patchCalendar,
+  deleteCalendar: api.deleteCalendar,
+  subscribeCalendar: api.subscribeCalendar,
+  updateSubscriptionLink: api.updateSubscriptionLink,
+  refreshSubscription: api.refreshSubscription,
+  importCSV: api.importCSV,
+  createEvent: api.createEvent,
+  updateEvent: api.updateEvent,
+  deleteEvent: api.deleteEvent,
+};
+
+export const CalendarDataContext = createContext<CalendarData>(apiCalendarData);
+export const useCalendarData = () => useContext(CalendarDataContext);

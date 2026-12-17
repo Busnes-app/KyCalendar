@@ -267,19 +267,46 @@ test('a hosted member must unlock before a content URL can load collections', as
 });
 
 
+for (const settings of [{ sso_required: false }, {}]) {
+  test(`a hosted member is not shown the self-hosted calendar for settings ${JSON.stringify(settings)}`, async ({ page }) => {
+    const content = [];
+    page.on('request', request => {
+      if (/\/api\/(?:events|calendars|tasks|e2ee\/v1\/)/.test(new URL(request.url()).pathname)) content.push(request.url());
+    });
+    await page.route('**/api/auth/me', route => route.fulfill({ json: {
+      authenticated: true, user: { id: 'customer-member', role: 'user' },
+    } }));
+    await page.route('**/api/settings', route => route.fulfill({ json: settings }));
+    await page.goto('/#/calendar');
+    await expect(page.getByText(/temporarily unavailable/)).toBeVisible();
+    await expect(page.locator('.kc-sidebar, .fc')).toHaveCount(0);
+    expect(content).toEqual([]);
+  });
+}
+
+// The safety number lives in Settings → Account.
+async function expectSafetyNumber(page, number) {
+  await page.goto('/#/settings/account');
+  await expect(page.locator('.safety-number')).toHaveText(number);
+  await page.goto('/#/calendar');
+}
+
+// The calendar list's show/hide boxes, present (if in a closed disclosure on phones) while unlocked.
+const shown = page => page.locator('.kc-sidebar input[type=checkbox]');
+
 for (const reason of ['sign-out', 'revoked session']) {
   test(`two unlocked tabs discard their calendar on ${reason}`, async ({ page, context }) => {
     const session = await enrolledBrowserAccount(context, page);
     const other = await context.newPage();
     for (const tab of [page, other]) {
       await tab.goto('/');
-      await expect(tab.getByRole('listitem')).toHaveText(['Calendar (default)', 'Tasks']);
-      await tab.getByText('My safety number').click();
-      await expect(tab.locator('details p')).toHaveText(session.safetyNumber);
+      // The default calendar lists first.
+      await expect(tab.locator('.kc-sidebar .kc-cal-name')).toHaveText(['Calendar', 'Tasks']);
+      await expectSafetyNumber(tab, session.safetyNumber);
     }
     await other.route('**/api/**', route => route.abort());
     if (reason === 'sign-out') {
-      await page.getByRole('button', { name: 'Sign out' }).click();
+      await page.getByRole('button', { name: 'Sign out' }).filter({ visible: true }).click();
     } else {
       session.revoked = true;
       await page.bringToFront();
@@ -287,7 +314,7 @@ for (const reason of ['sign-out', 'revoked session']) {
       await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
     }
     await expect(other.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
-    await expect(other.getByRole('listitem')).toHaveCount(0);
+    await expect(shown(other)).toHaveCount(0);
     // Even a later valid session cannot use the deleted IndexedDB key after reload.
     await other.unroute('**/api/**');
     session.revoked = false;
@@ -301,62 +328,56 @@ for (const reason of ['sign-out', 'revoked session']) {
   });
 }
 
-for (const [collection, kind] of [['Calendar', 'event'], ['Tasks', 'task']]) {
-  test(`personal ${kind} stays sealed across save, reload and edit`, async ({ page, context }) => {
-    await enrolledBrowserAccount(context, page);
-    const objects = new Map();
-    const id = kind === 'task' ? 'tasks' : 'personal';
-    const root = '**/api/e2ee/v1/calendars/' + id;
-    const title = 'Private title, with punctuation';
-    const notes = 'Private notes\nSecond line';
-    await page.route(root + '/objects?*', route => route.fulfill({ json: {
-      names: [...objects.keys()], has_more: false,
-    } }));
-    await page.route(root + '/objects/*', route => {
-      const request = route.request();
-      const name = new URL(request.url()).pathname.split('/').pop();
-      if (request.method() === 'GET') return route.fulfill({ json: objects.get(name) });
-      expect(request.method()).toBe('PUT');
-      const body = request.postDataJSON();
-      expect(request.postData()).not.toContain('Private');
-      expect(Buffer.from(body.sealed, 'base64').subarray(0, 4).toString()).toBe('KCP2');
-      expect(Buffer.from(body.sealed, 'base64').includes(Buffer.from('Private'))).toBe(false);
-      const old = objects.get(name);
-      if (old) {
-        expect(request.headers()['if-match']).toBe(old.etag);
-        expect(body.expect_parts_version).toBe(old.parts_version);
-      } else {
-        expect(request.headers()['if-none-match']).toBe('*');
-      }
-      const version = (old?.parts_version ?? 0) + 1;
-      objects.set(name, { ...body, name, uid: name.slice(0, -4), component: kind === 'task' ? 'VTODO' : 'VEVENT',
-        etag: '"' + version + '"', parts_version: version });
-      return route.fulfill({ status: old ? 200 : 201, json: {} });
-    });
-    await page.goto('/');
-    const select = page.getByRole('button', { name: collection, exact: true });
-    await select.click();
-    await page.getByRole('button', { name: 'New ' + kind, exact: true }).click();
-    await page.getByLabel('Title', { exact: true }).fill(title);
-    await page.getByLabel('Notes').fill(notes);
-    if (kind === 'event') {
-      await page.getByLabel('Starts').fill('2026-12-20T10:00');
-      await page.getByLabel('Ends').fill('2026-12-20T10:30');
-    } else await page.getByLabel('Due date').fill('2026-12-20');
-    await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByRole('heading', { name: title })).toBeVisible();
-    await page.reload();
-    await select.click();
-    await expect(page.getByText(notes)).toBeVisible();
-    await page.getByRole('button', { name: 'Edit ' + title }).click();
-    await page.getByLabel('Title', { exact: true }).fill('Private edited title');
-    await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByRole('heading', { name: 'Private edited title' })).toBeVisible();
-    expect(objects.size).toBe(1);
+test('a sealed event shows in the calendar views and its content never leaves the browser', async ({ page, context }) => {
+  // This hour, so it is in the opening week in every zone.
+  const start = new Date();
+  start.setMinutes(0, 0, 0);
+  const title = 'Private sealed title, with punctuation';
+  await enrolledBrowserAccount(context, page, { events: [{ Title: title, Notes: 'Private notes\nSecond line',
+    Start: start.toISOString(), End: new Date(start.getTime() + 30 * 60000).toISOString() }] });
+  const requests = [];
+  page.on('request', request => {
+    if (!new URL(request.url()).pathname.startsWith('/api/')) return;
+    requests.push(request);
   });
-}
+  await page.goto('/');
+  // Week view on desktop, the week's list on phones.
+  const event = page.locator('.fc-event, .fc-list-event', { hasText: title }).first();
+  await expect(event).toBeVisible();
+  // Read-only until editing lands: nothing to drag, and the form shows text with no actions.
+  await event.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: title })).toBeVisible();
+  await expect(dialog.getByText('Second line')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  for (const view of ['timeGridWeek', 'dayGridMonth', 'timeGridDay', 'listWeek']) {
+    await page.locator(`.fc-${view}-button`).click();
+    await expect(page.locator('.fc-event, .fc-list-event', { hasText: title }).first()).toBeVisible();
+    // KY_SHOTS=<dir> saves each view for review.
+    if (process.env.KY_SHOTS) await page.screenshot({ path: `${process.env.KY_SHOTS}/hosted-${view}-${test.info().project.name}.png` });
+  }
+  // Only reads, and nothing the browser sent names the content.
+  expect(requests.filter(r => r.method() !== 'GET').map(r => r.url())).toEqual([]);
+  expect(requests.some(r => r.url().includes('/changes'))).toBe(true);
+  for (const r of requests) expect(decodeURIComponent(r.url())).not.toContain('Private');
+});
 
-test('an unlocked tab that missed both wipe events checks the epoch before opening a collection', async ({ page, context }) => {
+test.describe('in a named time zone', () => {
+  // A browser has no zoneinfo files: only the module's embedded zone data lays this out.
+  test.use({ timezoneId: 'Australia/Adelaide' });
+  test('a sealed event lays out', async ({ page, context }) => {
+    const start = new Date();
+    start.setMinutes(0, 0, 0);
+    await enrolledBrowserAccount(context, page, { events: [{ Title: 'Zoned sealed event', Notes: '',
+      Start: start.toISOString(), End: new Date(start.getTime() + 30 * 60000).toISOString() }] });
+    await page.goto('/');
+    expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('Australia/Adelaide');
+    await expect(page.locator('.fc-event, .fc-list-event', { hasText: 'Zoned sealed event' }).first()).toBeVisible();
+  });
+});
+
+test('an unlocked tab that missed both wipe events checks the epoch before reading a collection', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
   // This tab misses both notifications as a suspended tab might.
   await page.addInitScript(() => {
@@ -364,66 +385,39 @@ test('an unlocked tab that missed both wipe events checks the epoch before openi
     window.addEventListener('storage', e => e.stopImmediatePropagation(), true);
   });
   await page.goto('/');
-  const select = page.getByRole('button', { name: 'Calendar', exact: true });
-  await expect(select).toBeVisible();
+  await expect(shown(page).first()).toBeAttached();
+  await expect(page.locator('.fc-view')).toBeVisible();
   await page.evaluate(() => {
     const key = 'ky-calendar-revocation-epoch';
     localStorage.setItem(key, String(Number(localStorage.getItem(key)) + 1));
   });
   const requests = [];
-  page.on('request', request => { if (request.url().includes('/objects?')) requests.push(request.url()); });
-  await select.click();
+  page.on('request', request => { if (/\/(changes|objects)\b/.test(request.url())) requests.push(request.url()); });
+  // The next view asks for its events; the guard finds the new epoch first.
+  await page.locator('.fc-next-button').click();
   await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
   expect(requests).toEqual([]);
-});
-
-test('an unlocked member creates a named collection using a session-bound device proof', async ({ page, context }) => {
-  await enrolledBrowserAccount(context, page);
-  const name = 'Private project milestones';
-  let created;
-  await page.route('**/api/e2ee/v1/calendars', async route => {
-    if (route.request().method() !== 'POST') return route.fallback();
-    const request = route.request();
-    created = request.postDataJSON();
-    expect(created.components).toEqual(['VTODO']);
-    expect(created.id).toMatch(/^[a-f0-9-]{36}$/);
-    expect(request.postData()).not.toContain(name);
-    expect(created.sealed_metadata).toBeTruthy();
-    expect(created.wrapped_seed).toBeTruthy();
-    const proof = JSON.parse(Buffer.from(request.headers()['x-ky-device-proof'], 'base64url'));
-    expect(proof.device_id).toBe('web-keyring');
-    expect(proof.sig).toBeTruthy();
-    await route.fulfill({ status: 201, json: { id: created.id } });
-  });
-  await page.goto('/');
-  await page.getByRole('button', { name: 'New task list' }).click();
-  await page.getByLabel('Name', { exact: true }).fill(name);
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'New task list' })).toBeVisible();
-  expect(created).toBeDefined();
 });
 
 for (const revoked of [false, true]) {
   test(`restoring an unlocked page checks its ${revoked ? 'revoked' : 'live'} session`, async ({ page, context }) => {
     const session = await enrolledBrowserAccount(context, page);
-    const calendar = page.getByRole('button', { name: 'Calendar', exact: true });
     await page.goto('/');
-    await expect(calendar).toBeVisible();
+    await expect(shown(page).first()).toBeAttached();
     // Chromium's automation flags disable BFCache. Deliver its persisted lifecycle
     // events to the real page and change the session while the tab is away.
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
-    await expect(calendar).toHaveCount(0);
+    await expect(shown(page)).toHaveCount(0);
     session.revoked = revoked;
     const checked = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/session');
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
     expect((await checked).status()).toBe(revoked ? 401 : 200);
     if (revoked) {
       await expect(page.getByRole('button', { name: 'Unlock with Krotri Account' })).toBeVisible();
-      await expect(calendar).toHaveCount(0);
+      await expect(shown(page)).toHaveCount(0);
     } else {
-      await expect(calendar).toBeVisible();
-      await page.getByText('My safety number').click();
-      await expect(page.locator('details p')).toHaveText(session.safetyNumber);
+      await expect(shown(page).first()).toBeAttached();
+      await expectSafetyNumber(page, session.safetyNumber);
     }
   });
 }

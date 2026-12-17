@@ -13,6 +13,13 @@ export interface CalendarObjectScope {
 }
 
 /** A member whose served key isn't the one this account confirmed. */
+/** One occurrence laid out from a readable skeleton: Unix milliseconds when timed, local dates
+ * (end exclusive) when all-day. */
+export interface Occurrence {
+  uid: string; recurrence_id?: string; all_day: boolean; start_ms?: number; end_ms?: number;
+  first_date?: string; end_date?: string; floating?: boolean; unknown_zone?: boolean; partial?: boolean;
+}
+
 export interface ChangedMember { account: string; email: string; safetyNumber: string; head: string }
 export interface ShareStep { path: string; body: string; proof: string }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
@@ -35,6 +42,7 @@ interface Exports {
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
   open(seed: Uint8Array, info: Uint8Array, aad: Uint8Array, packet: Uint8Array): Result<Uint8Array>;
   splitObject(ical: Uint8Array): Result<{ skeleton: Uint8Array; base: Uint8Array }>;
+  expandSkeleton(skeleton: Uint8Array, window: Uint8Array): Result<string>;
   sealBase(seed: Uint8Array, scope: Uint8Array, base: Uint8Array): Result<Uint8Array>;
   openBase(seed: Uint8Array, scope: Uint8Array, sealed: Uint8Array): Result<Uint8Array>;
   identitySafetyNumber(org: Uint8Array, account: Uint8Array, version: Uint8Array, publicKey: Uint8Array): Result<Uint8Array>;
@@ -128,6 +136,9 @@ export const calendarCrypto = {
   unlockAccount: (snapshot: object, payload: Uint8Array) =>
     invoke(wasm => wasm.unlockAccount(utf8.encode(JSON.stringify(snapshot)), payload)),
   splitObject: (ical: Uint8Array) => invoke(wasm => wasm.splitObject(ical)),
+  expandSkeleton: (skeleton: string, from: Date, to: Date, zone: string) =>
+    invoke(wasm => wasm.expandSkeleton(utf8.encode(skeleton), json({ from_ms: from.getTime(), to_ms: to.getTime(), zone })))
+      .then(out => JSON.parse(out) as Occurrence[]),
   sealBase: (seed: Uint8Array, scope: CalendarObjectScope, base: Uint8Array) =>
     invoke(wasm => wasm.sealBase(seed, scopeBytes(scope), base)),
   openBase: (seed: Uint8Array, scope: CalendarObjectScope, sealed: Uint8Array) =>

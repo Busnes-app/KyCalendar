@@ -23,6 +23,8 @@ interface AppHeaderProps {
   approver?: boolean;
   /** Opens the capture box (everyday users); the visible twin of the n key. */
   onCapture?: () => void;
+  /** A hosted member on sealed collections: no Tasks row and only the Settings sections it serves. */
+  hosted?: boolean;
 }
 
 // useScrollCue marks which ends of a scroll box hide content (`data-cue="start end"`), so CSS can
@@ -51,7 +53,7 @@ export function useScrollCue() {
   return setEl;
 }
 
-export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false, activeTab, onTabChange, user, onLogout, sidebarSlot, version, apps = [], approver = false, onCapture }) => {
+export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false, activeTab, onTabChange, user, onLogout, sidebarSlot, version, apps = [], approver = false, onCapture, hosted = false }) => {
   const slotCue = useScrollCue();
   const slotRef = useCallback((el: HTMLDivElement | null) => { sidebarSlot?.(el); slotCue(el); }, [sidebarSlot, slotCue]);
   // Administrators run the instance and never see calendars; everyday users see nothing else.
@@ -67,7 +69,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false,
         { id: 'backup', label: 'Backups', icon: Archive },
         { id: 'server-settings', label: 'Server settings', icon: Server },
       ]
-    : [{ id: 'calendar', label: 'Calendar', icon: CalendarDays }, { id: 'tasks', label: 'Tasks', icon: ListChecks }, ...(approver ? [{ id: 'room-requests', label: 'Requests', icon: DoorOpen }] : [])];
+    : [{ id: 'calendar', label: 'Calendar', icon: CalendarDays }, ...(hosted ? [] : [{ id: 'tasks', label: 'Tasks', icon: ListChecks }]), ...(approver ? [{ id: 'room-requests', label: 'Requests', icon: DoorOpen }] : [])];
   const role = user?.role === 'admin' ? 'Administrator' : profile === 'krotri' ? null : 'Everyday account';
   // Name over role, never the same word twice: a display name equal to the role yields to the username.
   const name = user?.display_name && user.display_name !== role ? user.display_name : user?.username;
@@ -76,7 +78,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({ appName, operated = false,
   const section = activeTab.startsWith('settings/') ? activeTab.slice('settings/'.length) : undefined;
   const actions = (menuId: string) => (
     <>
-      <SettingsMenu id={menuId} user={user} section={section} />
+      <SettingsMenu id={menuId} user={user} section={section} hosted={hosted} />
       <button type="button" className="ky-icon-button" aria-label="Sign out" title="Sign out" onClick={onLogout}>
         <LogOut aria-hidden="true" />
       </button>

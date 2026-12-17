@@ -46,7 +46,7 @@ This directory owns test setup, disposable server launch and UI assertions. The 
 
 Prefer browser-native behavior and assertions over screenshot-only checks. A passing suite covers these workflows, not every page or a complete accessibility audit.
 
-- The hosted keyring fixture creates signed enrollment data with the compiled Wasm module. The personal event and task tests inspect storage requests for sealed content and write preconditions, reload the page, and edit the opened item. The tab tests cover offline notification and missed-notification epoch checks. Persisted history-event tests check fresh session lookup for a live or revoked member.
+- The hosted keyring fixture creates signed enrollment data with the compiled Wasm module and can seal events into the default calendar with it (`events`), answered through the change list and object routes. The sealed-event test finds the event in week (or the phone's list), month, day and list views, opens it read-only and checks no request but GET was made and no URL names the content. A second sealed event lays out with the browser in `Australia/Adelaide`: a browser has no zoneinfo files, so it fails if `cmd/calendarwasm` stops embedding `time/tzdata`. The tab tests cover offline notification and missed-notification epoch checks (the next view's read is refused before any request). Persisted history-event tests check fresh session lookup for a live or revoked member; the safety number is read from Settings → Account.
 
 ## Verification
 

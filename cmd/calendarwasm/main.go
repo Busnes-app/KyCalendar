@@ -4,11 +4,9 @@
 package main
 
 import (
-	// Booking pages turn named zones into times in the browser, which has no zoneinfo files.
 	"encoding/binary"
 	"errors"
 	"syscall/js"
-	_ "time/tzdata"
 
 	"github.com/Busnes-app/kycalendar/internal/clientbooking"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
@@ -125,6 +123,7 @@ func exports() map[string]any {
 		"openBase":               operation(3, openBase),
 		"identitySafetyNumber":   operation(4, safetyNumber),
 		"splitObject":            operation(1, splitObject),
+		"expandSkeleton":         operation(2, expandSkeleton),
 		"newMessageID":           operation(0, func(_ [][]byte) (any, error) { return clientitip.NewMessageID() }),
 		"bookingPrepare":         operation(1, bookingPrepare),
 		"bookingRemail":          operation(1, bookingRemail),
