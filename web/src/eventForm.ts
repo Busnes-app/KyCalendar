@@ -43,15 +43,17 @@ export function emptyForm(start: Date, end: Date, allDay: boolean, calendarId: s
   };
 }
 
-// formFromEvent fills the form for one occurrence ('this') or the whole series ('all').
+// formFromEvent fills the form for one occurrence ('this') or the whole series ('all'), whose
+// text is the series' own, not a changed occurrence's.
 // An object with only overrides has no master, so empty series times fall back to the occurrence.
 export function formFromEvent(ev: EventInfo, scope: 'this' | 'all'): FormState {
   const s = scope === 'all' && ev.series_start ? ev.series_start : ev.start;
   const e = scope === 'all' && ev.series_end ? ev.series_end : ev.end;
   const start = ev.all_day ? parseLocal(s) : new Date(s);
   const end = ev.all_day ? parseLocal(e) : new Date(e);
+  const text = (scope === 'all' && ev.series_text) || ev;
   return {
-    title: ev.title, location: ev.location ?? '', description: ev.description ?? '', allDay: ev.all_day,
+    title: text.title, location: text.location ?? '', description: text.description ?? '', allDay: ev.all_day,
     calendarId: ev.calendar_id, freq: ev.repeat.freq, weekdays: ev.repeat.weekdays ?? [],
     start: ev.all_day ? localDate(start) : localDateTime(start),
     end: ev.all_day ? localDate(addDays(end, -1)) : localDateTime(end),

@@ -19,6 +19,12 @@ describe('eventForm', () => {
     expect(all.weekdays).toEqual(['MO']);
   });
 
+  it('fills a changed occurrence with its own text, and the series with the series text', () => {
+    const own = { ...base, title: 'Own', description: 'own', location: 'B', series_text: { title: 'Standup', description: 'd', location: 'Room 1' } };
+    expect(formFromEvent(own, 'this')).toMatchObject({ title: 'Own', description: 'own', location: 'B' });
+    expect(formFromEvent(own, 'all')).toMatchObject({ title: 'Standup', description: 'd', location: 'Room 1' });
+  });
+
   it('falls back to the occurrence times when there is no series master', () => {
     const f = formFromEvent({ ...base, series_start: '', series_end: '' }, 'all');
     expect(parseLocal(f.start).getTime()).toBe(new Date('2026-10-12T07:00:00Z').getTime());

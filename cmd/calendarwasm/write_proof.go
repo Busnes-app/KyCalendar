@@ -15,7 +15,8 @@ var (
 	metadataPath = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/metadata$`)
 )
 
-// writeProof signs one sealed object or metadata write for the session binding.
+// writeProof signs the method and path of one sealed object or metadata write for the session
+// binding. The request body is not signed.
 func writeProof(in [][]byte) (any, error) {
 	a := &activeAccount
 	var req struct{ Method, Path, Binding string }

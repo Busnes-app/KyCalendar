@@ -201,6 +201,8 @@ it('shows a changed occurrence with its own text, so moving it keeps that text',
   const { data, ev } = await writableData({ location: 'Series room',
     overrides: { '20261214T100000Z': { title: 'Own title', notes: 'Own notes', location: 'Own room' } } });
   expect([ev.title, ev.description, ev.location]).toEqual(['Own title', 'Own notes', 'Own room']);
+  // An All-events edit starts from the series' text.
+  expect(ev.series_text).toEqual({ title: 'Title a.ics', description: 'Notes a.ics', location: 'Series room' });
   // The form or a drag sends the occurrence's fields as shown.
   vi.mocked(calendarCrypto.editPersonalEvent).mockResolvedValue(sealedOut);
   await data.updateEvent!(ev, { ...body, title: ev.title, description: ev.description ?? '', location: ev.location ?? '', scope: 'this', recurrence_id: ev.recurrence_id });
@@ -210,6 +212,7 @@ it('shows a changed occurrence with its own text, so moving it keeps that text',
   // Another occurrence keeps the series' text.
   const other = await writableData({ location: 'Series room', overrides: { '20261215T100000Z': { title: 'x', notes: 'x', location: 'x' } } });
   expect([other.ev.title, other.ev.description, other.ev.location]).toEqual(['Title a.ics', 'Notes a.ics', 'Series room']);
+  expect(other.ev.series_text).toBeUndefined();
 });
 
 it('deletes one occurrence by sealing the series again, and the object when nothing is left', async () => {

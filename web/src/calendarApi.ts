@@ -26,6 +26,8 @@ export interface EventInfo {
   location?: string; description?: string; start: string; end: string; series_start: string; series_end: string;
   all_day: boolean; recurring: boolean; override?: boolean; repeat: RepeatInfo; floating?: boolean;
   unknown_zone?: boolean; partial?: boolean; zone?: string; editable: boolean;
+  // A changed occurrence's series text (hosted): what an All-events edit or drag starts from.
+  series_text?: { title: string; description: string; location: string };
   // Meetings: status is the PARTSTAT; my_status is set only for an invited viewer who is not the organizer.
   organizer?: string; attendees?: Attendee[]; my_status?: string;
   // cancelled: STATUS:CANCELLED, such as a meeting its organizer called off.
