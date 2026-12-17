@@ -48,6 +48,13 @@ var (
 	importDeadline = 10 * time.Second
 )
 
+// importChecked holds the SHA-256 of each object an .ics import accepted, so sealing takes only
+// bytes whose recurrence this module checked within that import's budget, and never checks them
+// again. It keeps at most maxImportChecked; an import that would pass that starts it afresh.
+var importChecked = map[[32]byte]struct{}{}
+
+const maxImportChecked = 4 * csvimport.MaxRows
+
 // maxImportOutput bounds every byte one .ics import encodes, kept or not: a time zone is copied
 // into each object that names it, so a small file can ask for far more.
 const maxImportOutput = 16 << 20
@@ -216,6 +223,12 @@ func parseICS(data []byte) (rows []importRow, skips []importSkip, err error) {
 		rows = append(rows, importRow{Row: first[uid], UID: id, Name: id + ".ics", Component: component, Key: "ics\x00" + key, ICS: raw})
 	}
 	slices.SortStableFunc(skips, func(a, b importSkip) int { return a.Row - b.Row })
+	if len(importChecked)+len(rows) > maxImportChecked {
+		clear(importChecked)
+	}
+	for _, r := range rows {
+		importChecked[sha256.Sum256([]byte(r.ICS))] = struct{}{}
+	}
 	return rows, skips, nil
 }
 
@@ -304,12 +317,15 @@ func (c *capped) Write(p []byte) (int, error) {
 	return c.Buffer.Write(p)
 }
 
-// sealImportedObject seals in[2], an object parseImport returned, as a new holder object: the
-// bytes are checked again here, so only a single-UID event or task under item's UID and kind,
-// within the object size, is sealed.
+// sealImportedObject seals in[2], an object parseImport returned, as a new holder object: only
+// bytes an import here checked (importChecked), and only as a single-UID event or task under
+// item's UID and kind, within the object size.
 func sealImportedObject(in [][]byte) (any, error) {
 	key, item, err := personalInputs(in)
 	if err != nil || len(item.Sealed) != 0 || item.Skeleton != "" || len(in[2]) > calendar.MaxObjectSize || calendar.LongParams(in[2]) {
+		return nil, errInput
+	}
+	if _, ok := importChecked[sha256.Sum256(in[2])]; !ok {
 		return nil, errInput
 	}
 	cal, err := decodeImported(in[2])
@@ -318,9 +334,6 @@ func sealImportedObject(in [][]byte) (any, error) {
 	}
 	component, uid, err := calendar.ValidateObject(cal)
 	if err != nil || component != item.Component || uid != item.UID || cal.Props.Get(ical.PropMethod) != nil {
-		return nil, errInput
-	}
-	if _, err := calendar.Inspect(cal); err != nil {
 		return nil, errInput
 	}
 	for _, c := range cal.Children {

@@ -233,8 +233,24 @@ func TestImportICSRecurrenceWork(t *testing.T) {
 		f.WriteString("END:VCALENDAR\r\n")
 		return f.String()
 	}
-	if rows, _, refused := importRows(t, file(19), "UTC", ""); refused != "" || len(rows) != 19 {
-		t.Fatalf("%d rows, refused %q", len(rows), refused)
+	collection := itemSetup(t)
+	// At the limit, with an item skipped beside them: every accepted item seals as checked, and
+	// sealing takes only bytes an import checked, so it never repeats the work.
+	limit := strings.Replace(file(19), "END:VCALENDAR", "BEGIN:VEVENT\r\nUID:bad\r\nDTSTART:20260101T000000Z\r\nRRULE:FREQ=HOURLY;BYSETPOS=0\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
+	rows, skips, refused := importRows(t, limit, "UTC", "")
+	if refused != "" || len(rows) != 19 || len(skips) != 1 {
+		t.Fatalf("%d rows, skips %+v, refused %q", len(rows), skips, refused)
+	}
+	for _, r := range rows {
+		i, _ := json.Marshal(personalItem{UID: r.UID, Component: r.Component})
+		if _, err := sealImportedObject([][]byte{collection, i, []byte(r.ICS)}); err != nil {
+			t.Fatalf("row %d: %v", r.Row, err)
+		}
+	}
+	unchecked := strings.Replace(rows[0].ICS, "COUNT=100000", "COUNT=99999", 1)
+	i, _ := json.Marshal(personalItem{UID: rows[0].UID, Component: rows[0].Component})
+	if _, err := sealImportedObject([][]byte{collection, i, []byte(unchecked)}); err == nil {
+		t.Fatal("sealed an object no import checked")
 	}
 	if f := file(21); len(f) > 1<<20 {
 		t.Fatalf("file %d bytes, over the import limit", len(f))

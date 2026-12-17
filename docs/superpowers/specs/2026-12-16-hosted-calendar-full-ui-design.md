@@ -116,7 +116,7 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
   fixed DTSTAMP so a fresh export of the same item still matches), which is sealed into the
   object (`X-KYCALENDAR-IMPORT-KEY`) and read back as `import_key`, so two items that share a
   source UID but differ are both kept. An event edited since no longer matches its CSV row. Each item is sealed (`newPersonalEvent` for a row, `sealImportedObject`,
-  which checks the bytes again, for an .ics object) and created with `If-None-Match: *`;
+  which takes only bytes an import in this page checked and does not repeat their recurrence check, for an .ics object) and created with `If-None-Match: *`;
   "exists" is a duplicate, 413 and 422 skip the row, a full store (507) or any other failure
   stops the import and earlier rows stay. A new calendar is made only after the file reads as a
   calendar with at least one item to add (`checkImport`).
