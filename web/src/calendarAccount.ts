@@ -140,6 +140,8 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
 export type ItemKind = 'VEVENT' | 'VTODO';
 export type PersonalCalendar = {
   id: string; name: string; components: ItemKind[]; readOnly: boolean;
+  // An outside calendar: the server refreshes it from a link and seals each version (EE15).
+  subscribed?: true;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
   unreadable?: true;
   // Members of an unreadable collection whose key changed and isn't confirmed yet.
@@ -222,7 +224,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       };
       const name = await calendarCrypto.personalMetadata(snapshot);
       result.push({ id, name, snapshot, readOnly: calendar.rotate_required === true || calendar.subscribed === true,
-        components });
+        components, ...(calendar.subscribed === true ? { subscribed: true as const } : {}) });
     } catch (error) {
       // One collection this browser can't open (a rotation in progress, a damaged record)
       // must not hide the others.
@@ -237,8 +239,9 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   return result;
 }
 
-export async function createCollection(session: CalendarSession, id: string, name: string, kind: ItemKind) {
-  const { body, proof } = await session.personalCollectionRequest(id, name, kind);
+/** Create an owner-signed collection. `feed` seals the marker that lets a subscription's events open in it. */
+export async function createCollection(session: CalendarSession, id: string, name: string, kind: ItemKind, feed = false) {
+  const { body, proof } = await session.personalCollectionRequest(id, name, kind, feed);
   await session.guard();
   const response = await secureFetch('/api/e2ee/v1/calendars', {
     method: 'POST', signal: session.lifetime.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',

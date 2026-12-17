@@ -121,7 +121,12 @@ func sealPersonalMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta, err := key.SealCalendarMeta(activeAccount.org, name, "")
+	// The description stays as it was (a subscription's marker among others).
+	_, description, err := key.OpenCalendarMeta(activeAccount.org, row.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := key.SealCalendarMeta(activeAccount.org, name, description)
 	if err != nil {
 		return nil, err
 	}

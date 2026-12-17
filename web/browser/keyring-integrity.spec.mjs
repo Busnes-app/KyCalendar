@@ -471,7 +471,7 @@ test('a hosted member creates and renames a sealed calendar; its colour stays in
   await page.goto('/');
   if (testInfo.project.use.viewport.width <= 720) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();
   await page.getByRole('button', { name: 'Add a calendar' }).click();
-  await expect(page.getByRole('menuitem')).toHaveText(['New calendar']);
+  await expect(page.getByRole('menuitem')).toHaveText(['New calendar', 'Subscribe to a calendar', 'Import a file']);
   await page.getByRole('menuitem', { name: 'New calendar' }).click();
   await expect(page.getByLabel('Holds').locator('option')).toHaveText(['Events', 'Tasks']);
   await page.getByLabel('Name', { exact: true }).fill('Private project');
@@ -504,6 +504,129 @@ test('a hosted member creates and renames a sealed calendar; its colour stays in
   if (testInfo.project.use.viewport.width <= 720) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();
   const swatch = page.locator('.kc-sidebar li', { hasText: 'Private renamed' }).locator('.kc-swatch');
   await expect(swatch).toHaveCSS('background-color', 'rgb(51, 102, 153)');
+});
+
+test('a hosted member subscribes to an outside calendar with a sealed name, refreshes it and changes its link', async ({ page, context }, testInfo) => {
+  const store = await enrolledBrowserAccount(context, page);
+  await page.goto('/');
+  const sidebar = async () => {
+    if (testInfo.project.use.viewport.width <= 720) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();
+  };
+  await sidebar();
+  await page.getByRole('button', { name: 'Add a calendar' }).click();
+  await page.getByRole('menuitem', { name: 'Subscribe to a calendar' }).click();
+  const form = page.getByRole('form', { name: 'Subscribe to a calendar' });
+  await expect(form).toContainText('The server fetches the link');
+  await form.getByLabel('Link').fill('https://fail.example/team.ics');
+  await form.getByLabel('Name').fill('Private team feed');
+  await form.getByRole('button', { name: 'Subscribe' }).click();
+  await expect(form.getByRole('alert')).toHaveText('The link did not answer. The calendar “Private team feed” was created and stays empty until a link loads.');
+  await form.getByLabel('Link').fill('webcal://feeds.example/team.ics');
+  await form.getByRole('button', { name: 'Subscribe' }).click();
+  await expect(form).toHaveCount(0);
+  const row = page.locator('.kc-sidebar li', { hasText: 'Private team feed' });
+  await expect(row).toHaveCount(1);
+  const subs = store.writes.filter((w) => w.path.includes('/api/subscriptions'));
+  const create = JSON.parse(store.writes.find((w) => w.path.endsWith('/api/e2ee/v1/calendars')).body);
+  expect(subs.map((w) => JSON.parse(w.body))).toEqual([
+    { calendar_id: create.id, url: 'https://fail.example/team.ics' }, { calendar_id: create.id, url: 'webcal://feeds.example/team.ics' },
+  ]);
+  expect(store.writes.filter((w) => w.path.endsWith('/api/e2ee/v1/calendars'))).toHaveLength(1);
+
+  await row.getByRole('button', { name: 'Edit Private team feed' }).click();
+  await expect(row).toContainText('Subscribed · feeds.example');
+  await row.getByRole('button', { name: 'Refresh Private team feed' }).click();
+  await expect(row.getByRole('button', { name: 'Refresh Private team feed' })).toBeVisible();
+  await row.getByRole('button', { name: 'Change link of Private team feed' }).click();
+  await row.getByLabel('Link', { exact: true }).fill('https://other.example/team.ics');
+  await row.getByRole('button', { name: 'Save link' }).click();
+  await expect(row).toContainText('Subscribed · other.example');
+  const patch = store.writes.find((w) => w.method === 'PATCH');
+  expect(new URL(patch.path).pathname).toBe('/api/subscriptions/' + create.id);
+  expect(JSON.parse(patch.body)).toEqual({ url: 'https://other.example/team.ics' });
+  expect(store.writes.some((w) => w.method === 'POST' && w.path.endsWith('/api/calendars/' + create.id + '/refresh'))).toBe(true);
+  for (const write of store.writes) expectSealed(write, 'other');
+  // Its events are read-only: nothing adds to it.
+  await page.getByRole('button', { name: 'Add a calendar' }).click();
+  await page.getByRole('menuitem', { name: 'Import a file' }).click();
+  expect(await page.getByLabel('Add to').locator('option').allTextContents()).not.toContain('Private team feed');
+});
+
+test('a hosted member imports a CSV and an .ics file in the browser, each event sealed', async ({ page, context }, testInfo) => {
+  const store = await enrolledBrowserAccount(context, page);
+  const items = store.objects.get('personal');
+  await page.goto('/');
+  const openImport = async () => {
+    const add = page.getByRole('button', { name: 'Add a calendar' });
+    if (testInfo.project.use.viewport.width <= 720 && !await add.isVisible()) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();
+    await add.click();
+    await page.getByRole('menuitem', { name: 'Import a file' }).click();
+    return page.getByRole('dialog', { name: 'Import a file' });
+  };
+  const csv = 'Subject,Start Date,Start Time,End Date,End Time,All day event,Location\r\n' +
+    'Private review,12/14/2026,9:00 AM,12/14/2026,10:00 AM,False,Private room\r\n' +
+    'Private holiday,12/24/2026,,12/24/2026,,True,\r\n' +
+    'Private old,12/14/1800,9:00 AM,12/14/1800,10:00 AM,False,\r\n';
+  let dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'Private trips.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 2 events. 1 row skipped.');
+  await expect(dialog.getByRole('status')).toContainText('Row 4: years must be 1900 to 9000');
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  expect(items.size).toBe(2);
+  const puts = store.writes.filter((w) => w.method === 'PUT');
+  expect(puts).toHaveLength(2);
+  for (const write of puts) {
+    expectSealed(write, 'object');
+    expect(write.headers['if-none-match']).toBe('*');
+    expect(write.body).not.toContain('Private');
+  }
+  // The same file again adds nothing: each row keeps its UID.
+  dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'Private trips.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 0 events. 2 already there. 1 row skipped.');
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  expect(items.size).toBe(2);
+
+  // An .ics into a new calendar: read first, then the calendar is made and filled.
+  const ics = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nUID:private-1@example\r\nDTSTAMP:20261201T000000Z\r\n' +
+    'DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:Private planning\r\nATTENDEE:mailto:private@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') });
+  await dialog.getByLabel('Add to').selectOption('new');
+  await dialog.getByLabel('Name').fill('Imported');
+  const before = store.writes.length;
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('This is not a calendar file');
+  expect(store.writes.length).toBe(before);
+  await dialog.getByLabel('File').setInputFiles({ name: 'plan.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 1 event.');
+  const created = JSON.parse(store.writes.find((w) => w.method === 'POST' && w.path.endsWith('/api/e2ee/v1/calendars')).body);
+  const [planned] = [...store.objects.get(created.id).values()];
+  // The file's UID stays sealed: a random one names the object, and nothing sent carries it.
+  expect(planned.uid).toMatch(/^ics-/);
+  const put = store.writes.at(-1);
+  expectSealed(put, 'object');
+  expect(put.body).not.toMatch(/Private|ATTENDEE/);
+  for (const write of store.writes.slice(before)) expect(decodeURIComponent(write.path) + (write.body ?? '')).not.toMatch(/private-1|example/);
+  // The same file again finds the item by its sealed import key.
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'plan.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
+  await dialog.getByLabel('Add to').selectOption(created.id);
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 0 events. 1 already there.');
+  expect(store.objects.get(created.id).size).toBe(1);
+  // Another file's item under the same UID is another event.
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'other.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics.replace('Private planning', 'Private review')) });
+  await dialog.getByLabel('Add to').selectOption(created.id);
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 1 event.');
+  expect(store.objects.get(created.id).size).toBe(2);
 });
 
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {

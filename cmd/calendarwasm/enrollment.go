@@ -183,6 +183,7 @@ func wipeAccount() {
 	clear(activeAccount.inboxSeed)
 	clear(activeAccount.signerSeeds)
 	activeAccount = unlockedAccount{}
+	clear(importChecked)
 }
 
 func decodeChain(rows [][]byte, kind string) ([]contentkey.Record, error) {

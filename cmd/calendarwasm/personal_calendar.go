@@ -14,8 +14,21 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
+// feedMarker is the sealed description of a collection its holder made for a subscription. Feed
+// parts open only there: the server's subscribed flag alone does not let them in.
+const feedMarker = "kycalendar:outside-calendar"
+
+// feedCollection reports whether meta, the collection's sealed metadata, carries feedMarker.
+func feedCollection(key *contentkey.CalendarKey, meta []byte) bool {
+	_, description, err := key.OpenCalendarMeta(activeAccount.org, meta)
+	return err == nil && description == feedMarker
+}
+
 func createPersonalCalendar(in [][]byte) (any, error) {
-	var req struct{ ID, Name, Component, Binding string }
+	var req struct {
+		ID, Name, Component, Binding string
+		Feed                         bool
+	}
 	a := &activeAccount
 	if a.account == "" || json.Unmarshal(in[0], &req) != nil || req.ID == "" || len(req.ID) > 64 || strings.TrimSpace(req.Name) == "" ||
 		(req.Component != "VEVENT" && req.Component != "VTODO") {
@@ -37,7 +50,11 @@ func createPersonalCalendar(in [][]byte) (any, error) {
 	if err != nil || len(plan.Wraps) != 1 || plan.Wraps[0].TargetID != a.account || plan.Wraps[0].TargetKind != "account" {
 		return nil, errInput
 	}
-	meta, err := plan.CalendarKey.SealCalendarMeta(a.org, req.Name, "")
+	description := ""
+	if req.Feed {
+		description = feedMarker
+	}
+	meta, err := plan.CalendarKey.SealCalendarMeta(a.org, req.Name, description)
 	if err != nil {
 		return nil, err
 	}

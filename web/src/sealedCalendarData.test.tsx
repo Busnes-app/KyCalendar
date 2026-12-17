@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
@@ -17,8 +17,10 @@ vi.mock('./personalItems', () => ({
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
+  parseImport: vi.fn(), sealImportedObject: vi.fn(),
 } }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); localStorage.clear(); });
+beforeEach(() => { vi.mocked(syncPersonalItems).mockResolvedValue({ token: '', items: new Map() }); });
 
 const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} };
 const work: PersonalCalendar = { id: 'work', name: 'Work', components: ['VEVENT'], readOnly: false, snapshot };
@@ -396,4 +398,229 @@ it('creates, changes and deletes sealed tasks with their preconditions', async (
   expect(calendarCrypto.newPersonalTask).toHaveBeenCalledOnce();
   expect(calendarCrypto.editPersonalTask).toHaveBeenCalledOnce();
   expect([data.tasks.flagged, data.tasks.review, data.tasks.extras, !!data.tasks.areas, !!data.tasks.views, !!data.tasks.deleteList]).toEqual([false, false, false, false, false, false]);
+});
+
+const feed: PersonalCalendar = { id: 'feed', name: 'Team feed', components: ['VEVENT'], readOnly: true, subscribed: true, snapshot };
+const reply = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body }) as Response;
+
+it('shows an outside calendar to its owner with the link status the server lists, its events read-only', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, feed]);
+  vi.mocked(secureFetch).mockResolvedValue(reply(200, [{ id: 'feed', subscription: { host: 'outlook.example', refreshed_at: null, checked_at: null, error: 'gone' } }]));
+  const rows = await sealedCalendarData(session()).listCalendars();
+  expect(rows[0].subscription).toBeUndefined();
+  expect(rows[1]).toMatchObject({ role: 'owner', subscription: { host: 'outlook.example', error: 'gone' } });
+  expect(vi.mocked(secureFetch).mock.calls.map((c) => c[0])).toEqual(['/api/calendars']);
+});
+
+it('subscribes a new sealed calendar with only its ID and the link, and reuses it after a failed link', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(createCollection).mockResolvedValue(undefined);
+  vi.mocked(secureFetch)
+    .mockResolvedValueOnce(reply(422, { error: 'The link did not answer.' }))
+    .mockResolvedValueOnce(reply(201, { id: 'x', name: '', subscription: { host: 'outlook.example', refreshed_at: '2026-12-16T10:00:00Z', checked_at: null } }));
+  const s = session();
+  const data = sealedCalendarData(s);
+  await data.listCalendars();
+  await expect(data.subscribeCalendar!('https://outlook.example/a.ics', 'Team', '#112233')).rejects.toThrow(
+    'The link did not answer. The calendar “Team” was created and stays empty until a link loads.');
+  // The sidebar lists the calendars again after the failure: the empty one is still reused.
+  const empty = vi.mocked(createCollection).mock.calls[0][1] as string;
+  vi.mocked(personalCalendars).mockResolvedValue([work, { id: empty, name: 'Team', components: ['VEVENT'], readOnly: false, snapshot }]);
+  await data.listCalendars();
+  const made = await data.subscribeCalendar!('https://outlook.example/b.ics', 'Team', '#112233');
+  expect(createCollection).toHaveBeenCalledOnce();
+  const [id, name, kind, feed] = vi.mocked(createCollection).mock.calls[0].slice(1);
+  // Made for a subscription: the holder's sealed marker lets its feed's events open.
+  expect([name, kind, feed]).toEqual(['Team', 'VEVENT', true]);
+  const bodies = vi.mocked(secureFetch).mock.calls.map((c) => [c[0], c[1]?.method, JSON.parse(String(c[1]?.body))]);
+  expect(bodies).toEqual([
+    ['/api/subscriptions', 'POST', { calendar_id: id, url: 'https://outlook.example/a.ics' }],
+    ['/api/subscriptions', 'POST', { calendar_id: id, url: 'https://outlook.example/b.ics' }],
+  ]);
+  expect(made).toMatchObject({ id, name: 'Team', role: 'owner', subscription: { host: 'outlook.example' } });
+  expect(savedColors()[id as string]).toBe('#112233');
+  expect(s.guard).toHaveBeenCalledWith(true);
+});
+
+it('counts each way an imported row can fail, and stops only where the server cannot take more', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const rows = [1, 2, 3, 4, 5, 6].map((row) => ({ row, uid: 'u' + row, name: 'u' + row + '.ics', component: 'VEVENT' as const, fields: {} }));
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows, skipped: [] });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new ItemConflict())
+    .mockRejectedValueOnce(new ItemWriteFailed(409, 'uid_conflict'))
+    .mockRejectedValueOnce(new ItemWriteFailed(413))
+    .mockRejectedValueOnce(new ItemWriteFailed(409, 'rotate_required'));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const out = await data.importCSV!('work', new Blob(['x']), 'UTC', 'mdy');
+  expect([out.imported, out.duplicates, out.skipped.map((s) => s.row)]).toEqual([1, 2, [4]]);
+  expect(out.stopped).toMatch(/^Stopped at row 5: Calendar could not confirm the save/);
+  expect(putPersonalObject).toHaveBeenCalledTimes(5);
+});
+
+// A CSV row's UID is random, so a row already imported is found by what it reads as, against the
+// events opened in this browser; a repeat inside the file counts the same way.
+it('counts a CSV row that reads as an event already in the calendar as a duplicate', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const at = (day: number) => ({ all_day: false, series_start: `2026-12-${day}T09:00:00Z`, series_end: `2026-12-${day}T09:15:00Z` });
+  const there = item('a', { title: 'Standup', notes: 'Agenda', location: 'Room A', ...at(14) });
+  const other = item('b', { title: 'Standup', notes: 'Agenda', location: 'Room A', ...at(15) });
+  const placeholder = item('c', { unreadable: true, title: '', notes: '', ...at(16) });
+  const imported = item('d', { title: 'Weekly', import_key: 'k-weekly', ...at(18) });
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', there], ['b', other], ['c', placeholder], ['d', imported]]) });
+  const key = (day: number, location = 'Room A') => ['csv', 'Standup', location, day === 16 ? '' : 'Agenda', 'false', `2026-12-${day}T09:00:00Z`, `2026-12-${day}T09:15:00Z`].join('\0');
+  const csv = (k: string, i: number) => ({ row: i + 2, uid: 'csv-r' + i, name: 'csv-r' + i + '.ics', component: 'VEVENT' as const, key: k, fields: {} });
+  // Already there; at a placeholder's time; twice in the file; the same time and title in
+  // another room (a different event); an .ics item imported before, and one not.
+  const rows = [key(14), key(16), key(17), key(17), key(14, 'Room B'), 'ics\0k-weekly', 'ics\0k-other'].map(csv);
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows, skipped: [] });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const out = await data.importCSV!('work', new Blob(['x']), 'UTC', 'mdy');
+  expect([out.imported, out.duplicates]).toEqual([4, 3]);
+  expect(vi.mocked(putPersonalObject).mock.calls.map((c) => c[3])).toEqual(['csv-r1.ics', 'csv-r2.ics', 'csv-r4.ics', 'csv-r6.ics']);
+  // The key never leaves the browser: nothing written carries it.
+  expect(JSON.stringify(vi.mocked(putPersonalObject).mock.calls)).not.toContain('Standup');
+});
+
+it('skips a row the module refuses, and stops when sealing itself fails', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const rows = [1, 2, 3].map((row) => ({ row, uid: 'u' + row, name: 'u' + row + '.ics', component: 'VEVENT' as const, fields: {} }));
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows, skipped: [] });
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const refused = new Error('Calendar operation failed');
+  // One row refused: skipped, the rest imported.
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValueOnce(sealedOut).mockRejectedValueOnce(refused).mockResolvedValueOnce(sealedOut);
+  let out = await data.importCSV!('work', new Blob(['a']), 'UTC', 'mdy');
+  expect([out.imported, out.skipped.map((s) => s.row), out.stopped]).toEqual([2, [2], undefined]);
+  // The module itself failing (here its service-worker check) stops at once.
+  vi.mocked(calendarCrypto.newPersonalEvent).mockReset().mockRejectedValue(new Error('Clear site data and reload to unlock.'));
+  out = await data.importCSV!('work', new Blob(['b']), 'UTC', 'mdy');
+  expect([out.imported, out.skipped, out.stopped]).toEqual([0, [], 'Stopped at row 1: this browser could not seal it. Reload the page and import the file again']);
+  // Every row refused is the browser's failure, not the file's.
+  vi.mocked(calendarCrypto.newPersonalEvent).mockReset().mockRejectedValue(refused);
+  out = await data.importCSV!('work', new Blob(['c']), 'UTC', 'mdy');
+  expect([out.imported, out.skipped_count, out.stopped]).toEqual([0, 3, 'Nothing could be sealed in this browser. Reload the page and import the file again']);
+});
+
+it('does not reuse an empty calendar that the server has since made a subscription', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(createCollection).mockResolvedValue(undefined);
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(503, { error: 'Try again.' }));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await expect(data.subscribeCalendar!('https://outlook.example/a.ics', 'Team', '#112233')).rejects.toThrow();
+  const first = vi.mocked(createCollection).mock.calls[0][1] as string;
+  vi.mocked(personalCalendars).mockResolvedValue([work, { ...feed, id: first, name: 'Team' }]);
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []));
+  await data.listCalendars();
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(201, { id: 'x', name: '', subscription: { host: 'outlook.example', refreshed_at: null, checked_at: null } }));
+  await data.subscribeCalendar!('https://outlook.example/a.ics', 'Team', '#112233');
+  expect(createCollection).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(createCollection).mock.calls[1][1]).not.toBe(first);
+});
+
+it('changes the link and refreshes with the hosted shapes, and only on a subscribed calendar', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, feed]);
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []))
+    .mockResolvedValueOnce(reply(200, { subscription: { host: 'new.example', refreshed_at: null, checked_at: null } }))
+    .mockResolvedValueOnce(reply(429, { error: 'Refreshed less than a minute ago' }));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  expect(await data.updateSubscriptionLink!('feed', 'https://new.example/c.ics')).toMatchObject({ name: 'Team feed', subscription: { host: 'new.example' } });
+  await expect(data.refreshSubscription!('feed')).rejects.toMatchObject({ status: 429 });
+  await expect(data.refreshSubscription!('work')).rejects.toMatchObject({ status: 404 });
+  const calls = vi.mocked(secureFetch).mock.calls.slice(1).map((c) => [c[0], c[1]?.method, c[1]?.body]);
+  expect(calls).toEqual([
+    ['/api/subscriptions/feed', 'PATCH', JSON.stringify({ url: 'https://new.example/c.ics' })],
+    ['/api/calendars/feed/refresh', 'POST', undefined],
+  ]);
+});
+
+it('imports a file row by row through the sealed create path, reporting duplicates, skips and a stop', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const row = (n: number) => ({ row: n, uid: 'csv-' + n, name: 'csv-' + n + '.ics', component: 'VEVENT' as const, fields: { title: 'Row ' + n } });
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({
+    rows: [row(2), row(3), row(4), { row: 5, uid: 'todo', name: 'todo.ics', component: 'VTODO', ics: 'X' }, row(6), row(7)],
+    skipped: [{ row: 8, reason: 'years must be 1900 to 9000' }],
+  });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue({ skeleton: 'S', sealed: new Uint8Array([1]) });
+  vi.mocked(putPersonalObject)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new ItemConflict())
+    .mockRejectedValueOnce(new ItemWriteFailed(413))
+    .mockRejectedValueOnce(new ItemWriteFailed(507));
+  // The calendar was made after the list was read: the import reads the list again.
+  vi.mocked(personalCalendars).mockResolvedValueOnce([]).mockResolvedValue([work]);
+  const s = session();
+  const data = sealedCalendarData(s);
+  await data.listCalendars();
+  vi.mocked(s.guard).mockImplementation(async (fresh?: boolean) => {
+    if (fresh) expect(putPersonalObject).not.toHaveBeenCalled();
+  });
+  const file = new File(['Subject,Start Date'], 'a.csv');
+  const result = await data.importCSV!('work', file, 'Europe/London', 'dmy');
+  expect(s.guard).toHaveBeenCalledWith(true);
+  expect(personalCalendars).toHaveBeenCalledTimes(2);
+  expect(calendarCrypto.parseImport).toHaveBeenCalledWith(expect.any(Uint8Array), 'Europe/London', 'dmy');
+  expect(vi.mocked(calendarCrypto.newPersonalEvent).mock.calls[0].slice(1)).toEqual([{ uid: 'csv-2', component: 'VEVENT' }, { title: 'Row 2' }]);
+  expect(vi.mocked(putPersonalObject).mock.calls.map((c) => [c[3], c[5]])).toEqual([
+    ['csv-2.ics', undefined], ['csv-3.ics', undefined], ['csv-4.ics', undefined], ['csv-6.ics', undefined],
+  ]);
+  expect(result).toEqual({
+    imported: 1, duplicates: 1, skipped_count: 3, stopped: 'Stopped at row 6: your storage is full. Rows already imported stay',
+    skipped: [{ row: 4, reason: 'it is too large' }, { row: 5, reason: 'it is a task; this calendar holds events' }, { row: 8, reason: 'years must be 1900 to 9000' }],
+  });
+});
+
+it('reads an import file once, before any calendar is made for it, and refuses one that is not a calendar', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, feed]);
+  vi.mocked(secureFetch).mockResolvedValue(reply(200, []));
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValueOnce({ refused: 'not_calendar' })
+    .mockResolvedValueOnce({ rows: [{ row: 1, uid: 'ics-1', name: 'ics-1.ics', component: 'VEVENT', key: 'ics\0a', ics: 'X' }], skipped: [] })
+    .mockResolvedValueOnce({ rows: [], skipped: [{ row: 1, reason: 'it is not a valid calendar item' }] })
+    .mockResolvedValueOnce({ refused: 'too_large' })
+    .mockResolvedValueOnce({ refused: 'too_complex' })
+    .mockResolvedValueOnce({ rows: [{ row: 1, uid: 'ics-2', name: 'ics-2.ics', component: 'VTODO', key: 'ics\0b', ics: 'X' }], skipped: [] });
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const bad = new File(['hello'], 'a.csv');
+  await expect(data.checkImport!(bad, 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'not_calendar' });
+  const good = new File(['BEGIN:VCALENDAR'], 'b.ics');
+  vi.mocked(calendarCrypto.sealImportedObject).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
+  await data.checkImport!(good, 'UTC', 'mdy');
+  await data.importCSV!('work', good, 'UTC', 'mdy');
+  expect(calendarCrypto.parseImport).toHaveBeenCalledTimes(2);
+  const big = new File([new Uint8Array((1 << 20) + 1)], 'c.csv');
+  await expect(data.checkImport!(big, 'UTC', 'mdy')).rejects.toMatchObject({ status: 413 });
+  await expect(data.importCSV!('feed', good, 'UTC', 'mdy')).rejects.toMatchObject({ status: 403 });
+  // A file with nothing to add, or one that makes too much, makes no calendar.
+  await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'd.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'nothing_to_import' });
+  await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'e.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 413, code: 'too_large' });
+  await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'f.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'too_complex' });
+  await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'g.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'nothing_to_import' });
+});
+
+it('seals an .ics item through the import check, and skips one that does not seal', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows: [
+    { row: 1, uid: 'a@x', name: 'h1.ics', component: 'VEVENT', ics: 'ICS A' },
+    { row: 2, uid: 'b@x', name: 'h2.ics', component: 'VEVENT', ics: 'ICS B' },
+  ], skipped: [] });
+  vi.mocked(calendarCrypto.sealImportedObject).mockResolvedValueOnce({ skeleton: 'S', sealed: new Uint8Array([1]) })
+    .mockRejectedValueOnce(new Error('Calendar operation failed'));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const result = await data.importCSV!('work', new File(['BEGIN:VCALENDAR'], 'a.ics'), 'UTC', 'mdy');
+  expect(vi.mocked(calendarCrypto.sealImportedObject).mock.calls[0].slice(1)).toEqual([{ uid: 'a@x', component: 'VEVENT' }, 'ICS A']);
+  expect(vi.mocked(putPersonalObject).mock.calls.map((c) => c[3])).toEqual(['h1.ics']);
+  expect(result).toMatchObject({ imported: 1, skipped: [{ row: 2, reason: 'it could not be read as an event' }] });
 });

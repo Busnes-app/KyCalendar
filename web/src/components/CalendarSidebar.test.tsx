@@ -57,6 +57,38 @@ describe('CalendarSidebar', () => {
     expect(createCalendar.mock.calls[0][0]).toMatchObject({ name: 'Errands', components: ['VTODO'] });
   });
 
+  it('imports .ics too in a source that reads files itself, and checks a file before making a calendar it cannot delete', async () => {
+    const createCalendar = vi.fn(async (b: { name: string }) => ({ ...cals[0], id: 'new', name: b.name }));
+    const checkImport = vi.fn().mockRejectedValueOnce(new Error('This is not a calendar file')).mockResolvedValue(undefined);
+    const importCSV = vi.fn().mockRejectedValue(Object.assign(new Error('Calendar could not confirm the save'), { status: 400 }));
+    const hosted: CalendarData = {
+      listCalendars: vi.fn(), listEvents: vi.fn(), listTasks: vi.fn(), tasksPage: false, holds: ['events'], rooms: false,
+      createCalendar: createCalendar as unknown as CalendarData['createCalendar'], checkImport, importsICS: true,
+      importCSV: importCSV as unknown as CalendarData['importCSV'], subscribeCalendar: vi.fn(), subscriptionHint: 'The server fetches the link.',
+    };
+    render(<CalendarDataContext.Provider value={hosted}><CalendarSidebar calendars={cals} hidden={new Set()} onToggle={vi.fn()} onChanged={vi.fn()} /></CalendarDataContext.Provider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a calendar' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Subscribe to a calendar' }));
+    expect(screen.getByText('The server fetches the link.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add a calendar' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Import a file' }));
+    const dialog = screen.getByRole('dialog', { name: 'Import a file' });
+    expect((within(dialog).getByLabelText('File') as HTMLInputElement).accept).toBe('.csv,text/csv,.ics,text/calendar');
+    const ics = new File(['BEGIN:VCALENDAR'], 'Trips.ics', { type: 'text/calendar' });
+    fireEvent.change(within(dialog).getByLabelText('File'), { target: { files: [ics] } });
+    fireEvent.change(within(dialog).getByLabelText('Add to'), { target: { value: 'new' } });
+    expect((within(dialog).getByLabelText('Name') as HTMLInputElement).value).toBe('Trips');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('This is not a calendar file');
+    expect(createCalendar).not.toHaveBeenCalled();
+    // A refusal after the calendar was made cannot delete it: say it is there.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toMatch(/may have finished.*Trips/));
+    expect(checkImport).toHaveBeenCalledWith(ics, browserZone(), browserDateOrder());
+    expect(createCalendar).toHaveBeenCalledOnce();
+  });
+
   it('adds through one + menu that opens a dialog, and returns focus to the + on cancel', async () => {
     render(<CalendarSidebar calendars={cals} hidden={new Set()} onToggle={vi.fn()} onChanged={vi.fn()} />);
     const plus = screen.getByRole('button', { name: 'Add a calendar' });

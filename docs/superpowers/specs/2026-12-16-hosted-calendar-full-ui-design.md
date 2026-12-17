@@ -23,8 +23,8 @@ Calendar UI self-hosted users have. The self-hosted pages read and write the pla
 | `listTasks` | `GET /api/tasks` | sealed task lists, filtered and sorted in the browser by the server's rules (`taskFilter.ts`) |
 | `createCalendar`, `patchCalendar` | calendar routes | owner-signed create (one kind: events or tasks); a rename seals the name (`PUT …/metadata`); colour stays in the browser |
 | `createEvent`, `updateEvent`, `deleteEvent` | event routes | Wasm editor (`clientcore` `NewEvent`/`EditEvent`/`DeleteOccurrence`) on the opened object, sealed `PUT`/`DELETE` with `If-Match` and the parts version |
-| `subscribeCalendar`, `refreshSubscription`, `updateSubscriptionLink` | subscription routes | (d): hosted P6 shapes |
-| `importCSV` | `POST …/import` | (d): parsed in the browser, each row through the sealed create |
+| `subscribeCalendar`, `refreshSubscription`, `updateSubscriptionLink` | subscription routes | owner-signed create with a sealed name, then the hosted P6 shapes: `POST /api/subscriptions {calendar_id, url}`, `PATCH …/{id} {url}`, `POST /api/calendars/{id}/refresh` |
+| `importCSV`, `checkImport` | `POST …/import` | CSV or .ics read in the browser (Wasm `parseImport`), each item through the sealed create |
 | `RowActions`, `RowNote` | none | Share, and the key-change review for a closed collection |
 
 An operation a source leaves out hides its control. Self-hosted passes every route unchanged, so
@@ -86,9 +86,44 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
   saved views, flagged mail, Progress (habits, goals, insights), subtasks, images, file links and
   list delete stay self-hosted.
 
+## Outside calendars and import (PR d)
+
+- **Subscribing** creates an owner-signed events collection with a sealed name, then hands the
+  server only its ID and the link (`POST /api/subscriptions {calendar_id, url}`). A link that
+  fails to load leaves the new collection empty (there is no sealed calendar delete); trying
+  again with the same name reuses it. Change link (`PATCH {url}`) and Refresh use the hosted
+  shapes; the link's host, refresh time and last error come from `GET /api/calendars`. The
+  owner may rename a subscribed collection (sealed name); its events are read-only.
+- **Reading a feed:** the server's refresh seals each feed object as one base under a worker key
+  wrapped to the collection's newest key version (EE15), served with `worker_keys`. The browser
+  opens such a base only for a collection the list marks subscribed and whose sealed description
+  is the holder's marker `kycalendar:outside-calendar` (set when the browser creates the
+  collection for a subscription, kept by renames), only when the object is
+  that one base labelled `feed`, and only through a served wrap for the part's key version; it
+  reads as source `feed`, never the holder's, so it is never edited. Elsewhere a worker part is
+  still a placeholder. The subscribe form says the server reads the link and its events while
+  refreshing.
+- **Import** reads the file in the browser (Wasm `parseImport`, at most 1 MiB, at most 5000
+  items): a CSV by the self-hosted rules (`csvimport`, the same skip reasons), an .ics split by
+  UID with its overrides and named zones, attendees and organizer dropped, each object checked
+  as a CalDAV write; an .ics whose items would encode to more than 16 MiB in all (a time zone is
+  copied into each item that names it) is refused, and so is one whose items' recurrence checks
+  spend more than 2,000,000 rule steps in all or take over 10 seconds. Every item gets a random UID and object
+  name, since the server reads UIDs and times. An item already in the calendar is found in the
+  browser by its `key`: a CSV row by everything it holds (title, location, notes, all-day and
+  UTC series times, as `readPersonalItem` reads an event back), so rows that differ in anything
+  are all kept; an .ics item by the SHA-256 of its source form (source UID and content, with a
+  fixed DTSTAMP so a fresh export of the same item still matches), which is sealed into the
+  object (`X-KYCALENDAR-IMPORT-KEY`) and read back as `import_key`, so two items that share a
+  source UID but differ are both kept. An event edited since no longer matches its CSV row. Each item is sealed (`newPersonalEvent` for a row, `sealImportedObject`,
+  which takes only bytes an import in this page checked and does not repeat their recurrence check, for an .ics object) and created with `If-None-Match: *`;
+  "exists" is a duplicate, 413 and 422 skip the row, a full store (507) or any other failure
+  stops the import and earlier rows stay. A new calendar is made only after the file reads as a
+  calendar with at least one item to add (`checkImport`).
+
 ## Gaps
 
-- Subscriptions and import are (d).
+- A failed first subscription leaves an empty collection (no sealed calendar delete).
 - There is no calendar delete for sealed collections (no route).
 - A changed occurrence shows its own title, notes and location (Wasm `overrides`), so editing or
   moving it keeps them. An All-events edit or drag from it starts from the series' text
@@ -121,9 +156,15 @@ never ends, placeholders keep their skeleton), `CalendarSidebar.test.tsx` (contr
 source), Wasm `TestExpandSkeletonExport`, `TestPersonalEventEditing`,
 `TestPersonalEventEditsOnlyHolderObjects`; editing in `sealedCalendarData.test.tsx` and
 `personalItems.test.ts`; tasks in `TestPersonalTaskEditing`,
-`taskFilter.test.ts`, `TasksPage.test.tsx` and `sealedCalendarData.test.tsx`. Chromium (`KY_BROWSER_BRAND=krotri`): a sealed event in
+`taskFilter.test.ts`, `TasksPage.test.tsx` and `sealedCalendarData.test.tsx`; outside calendars
+and import in `TestFeedItemsOpenOnlyInSubscribedCollections`, `TestImportCSV`, `TestImportICS`,
+`sealedCalendarData.test.tsx`, `personalItems.test.ts` and `CalendarSidebar.test.tsx`. Chromium (`KY_BROWSER_BRAND=krotri`): a sealed event in
 week, month, day and list with no non-GET request and no content in any URL; lock, revoke, epoch
 and pagehide checks on the new UI; create, series edit, occurrence and series delete, and a drag
 (desktop) against the fixture store, every write sealed with its preconditions; calendar create
 and rename with the colour kept in the browser; a task added, completed, reopened, edited and
-deleted, and a new task list, every write sealed.
+deleted, and a new task list, every write sealed; an outside calendar subscribed (a failed link
+first), refreshed and relinked with only the ID and link sent; a CSV imported twice (duplicates
+counted, a bad row reported) and an .ics into a new calendar, every event sealed. A feed's events
+are not shown in Chromium: the fixture cannot seal under a worker key, and the real server
+fetches public addresses only, so feed decryption is proven by the Wasm test alone.
