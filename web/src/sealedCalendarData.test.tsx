@@ -213,6 +213,15 @@ it('shows a changed occurrence with its own text, so moving it keeps that text',
   expect(other.ev.series_text).toBeUndefined();
 });
 
+it('carries the series\' own all-day status beside its dates', async () => {
+  // A timed occurrence of an all-day series.
+  const { ev } = await writableData({ series_start: '2026-12-01', series_end: '2026-12-02', all_day: true });
+  expect([ev.all_day, ev.series_all_day, ev.series_start]).toEqual([false, true, '2026-12-01']);
+  // Without the series' times, the occurrence stands in for them.
+  const bare = await writableData();
+  expect(bare.ev.series_all_day).toBe(false);
+});
+
 it('deletes one occurrence by sealing the series again, and the object when nothing is left', async () => {
   const { data, ev } = await writableData();
   vi.mocked(calendarCrypto.deletePersonalOccurrence).mockResolvedValueOnce(sealedOut).mockResolvedValueOnce({ delete: true });
