@@ -227,8 +227,10 @@ func (c *coordinationStore) WithLock(ctx context.Context, name string, work func
 	return true, work(owned)
 }
 
-// tryLockPGX dials a dedicated pgx connection outside the pool and tries the session advisory
-// lock, both under ctx. The result is awaited in the background so ctx alone bounds acquisition.
+// tryLockPGX probes lock availability on the warm pool first so standby election retries open
+// zero new PostgreSQL sessions while a leader holds the lock. Only when the lock appears free
+// does it dial a dedicated pgx connection outside the pool to hold the session advisory lock
+// without pinning a pool slot. Both steps are bounded by ctx.
 func (c *coordinationStore) tryLockPGX(ctx context.Context, name string) (*pgx.Conn, bool, error) {
 	type result struct {
 		conn *pgx.Conn
@@ -237,6 +239,23 @@ func (c *coordinationStore) tryLockPGX(ctx context.Context, name string) (*pgx.C
 	}
 	done := make(chan result, 1)
 	go func() {
+		// Fast non-allocating probe on the warm pool: CASE WHEN guarantees left-to-right
+		// evaluation, so a free lock is immediately released in the same statement (zero
+		// lock-leak risk on pooled connections), while a held lock returns false with zero
+		// new TCP/PostgreSQL sessions.
+		var free bool
+		err := c.store.db.QueryRowContext(ctx,
+			`SELECT CASE WHEN pg_try_advisory_lock(`+advisoryKey+`) THEN pg_advisory_unlock(`+advisoryKey+`) ELSE false END`,
+			name).Scan(&free)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		if !free {
+			done <- result{won: false}
+			return
+		}
+
 		conn, err := pgx.Connect(ctx, c.store.dsn)
 		if err != nil {
 			done <- result{err: err}
