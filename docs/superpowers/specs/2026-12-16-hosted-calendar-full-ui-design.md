@@ -117,13 +117,25 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
 
 - A failed first subscription leaves an empty collection (no sealed calendar delete).
 - There is no calendar delete for sealed collections (no route).
-- An override's own title is not shown: every occurrence takes the series title.
+- A changed occurrence shows its own title, notes and location (Wasm `overrides`), so editing or
+  moving it keeps them.
+- An event moves between times, not between calendars: the form picks a calendar only for a new
+  event. Moving one would need a re-seal under the other calendar's key and a conditional
+  delete, which this layer does not do.
+- Renames have no version check: two renames at once, the last one wins.
+- In hosted mode, object `PUT`/`DELETE` and metadata `PUT` need the browser's device proof
+  (`X-Ky-Device-Proof`, the existing proof over method, path and session binding); the proof
+  does not cover the body.
 - A skeleton that does not lay out (a damaged record) is left out of the views rather than
   failing them; when none in the range lays out (a fault that is not one record's, such as the
   zone), the view shows an error instead of an empty calendar.
 - Only owned personal collections list, as before; calendars shared to the member are not shown
   yet.
 - The change feed paging fix (#348) is not required: a multi-page delta falls back to a full read.
+- Within a session the change feed only moves forward, and every item is reopened when its
+  collection's key records change. A new session trusts the served state (design residual risk).
+- An item whose readable times differ from its sealed base shows as a placeholder, at the
+  skeleton's time and with no content.
 
 ## Proof
 

@@ -198,12 +198,17 @@ func (a *unlockedAccount) device() (*contentkey.VerifiedDevice, error) {
 
 // proof signs one POST for the current session binding.
 func (a *unlockedAccount) proof(dev *contentkey.VerifiedDevice, path, binding string) (string, error) {
+	return a.signRequest(dev, "POST", path, binding)
+}
+
+// signRequest signs one request (X-Ky-Device-Proof) for the current session binding.
+func (a *unlockedAccount) signRequest(dev *contentkey.VerifiedDevice, method, path, binding string) (string, error) {
 	var n [16]byte
 	if _, err := rand.Read(n[:]); err != nil {
 		return "", err
 	}
 	nonce, ts := base64.RawURLEncoding.EncodeToString(n[:]), time.Now().Unix()
-	sig, err := dev.DeviceSign.Sign(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage(a.org, a.account, webDeviceID, "POST", path, binding, ts, nonce))
+	sig, err := dev.DeviceSign.Sign(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage(a.org, a.account, webDeviceID, method, path, binding, ts, nonce))
 	if err != nil {
 		return "", err
 	}

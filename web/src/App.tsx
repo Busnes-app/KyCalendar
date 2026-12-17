@@ -88,12 +88,12 @@ export const App: React.FC = () => {
     let down = false;
     try {
       const [authResp, setResp] = await Promise.all([fetch('/api/auth/me'), fetch('/api/settings').catch(() => null)]);
-      if (setResp?.ok) {
-        setSettings(await setResp.json());
-      }
+      const s = setResp?.ok ? await setResp.json() : null;
+      if (s) setSettings(s);
       // The server answers 503 when it cannot reach its database; a proxy may answer 502/504
       // or 429. Anything else (a 401 or 404 from a proxy) is not an outage: sign in.
-      if ((__KY_HOSTED_WEB__ && !setResp?.ok) || authResp.status >= 500 || authResp.status === 429) {
+      // The hosted build only runs on sealed calendars: settings that say otherwise are refused.
+      if ((__KY_HOSTED_WEB__ && s?.sso_required !== true) || authResp.status >= 500 || authResp.status === 429) {
         down = true;
         return;
       }
@@ -129,7 +129,8 @@ export const App: React.FC = () => {
   }, [railUser]);
 
   // The capture box is one key away on every everyday screen: n, outside fields and dialogs.
-  const keyringUser = __KY_HOSTED_WEB__ && settings?.sso_required && user && user.role !== 'admin' && !user.must_change_password ? user : null;
+  // The build, not the server's answer, decides that members read sealed calendars.
+  const keyringUser = __KY_HOSTED_WEB__ && user && user.role !== 'admin' && !user.must_change_password ? user : null;
   const keyring = useCalendarUnlock(keyringUser, settings?.keyring_issuer);
   const everyday = !keyringUser && !!user && user.role !== 'admin' && !user.must_change_password;
   useEffect(() => {
@@ -149,6 +150,7 @@ export const App: React.FC = () => {
     const resp = await fetch('/api/settings');
     if (resp.ok) {
       const s = await resp.json();
+      if (__KY_HOSTED_WEB__ && s?.sso_required !== true) return;
       setSettings(s);
     }
   };
@@ -256,10 +258,10 @@ export const App: React.FC = () => {
 
       <main className="ky-content">
         {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} /></Suspense>}
-        {activeTab === 'calendar' && !sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
+        {activeTab === 'calendar' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'tasks' && sealed && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><HostedTasksPage session={sealed} sidebarSlot={sidebarSlot} /></Suspense>}
-        {activeTab === 'tasks' && !sealed && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><TasksPage drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
-        {capturing && <Suspense fallback={null}><CaptureBox onClose={() => setCapturing(false)} /></Suspense>}
+        {activeTab === 'tasks' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><TasksPage drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
+        {capturing && !__KY_HOSTED_WEB__ && <Suspense fallback={null}><CaptureBox onClose={() => setCapturing(false)} /></Suspense>}
         {activeTab.startsWith('settings/') && (
           <PersonalSettings section={activeTab.slice('settings/'.length)} user={user} onPasswordChanged={passwordChanged} hosted={!!sealed} safetyNumber={sealed?.identity?.safetyNumber} />
         )}

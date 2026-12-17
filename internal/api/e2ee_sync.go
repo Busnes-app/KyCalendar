@@ -29,14 +29,16 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	// Calendars, change feeds, and sealed objects.
 	handle("GET /api/e2ee/v1/calendars", s.requireE2EE(false, s.handleE2EEListCalendars))
 	handle("POST /api/e2ee/v1/calendars", s.requireE2EE(false, s.handleE2EECreateCalendar))
-	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(false, s.handleE2EEUpdateCalendarMetadata))
+	// Hosted object and metadata writes are signed by a verified device: a session alone can't
+	// replace or delete what members sealed.
+	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(s.hosted(), s.handleE2EEUpdateCalendarMetadata))
 	handle("GET /api/e2ee/v1/calendars/{id}/changes", s.requireE2EE(false, s.handleE2EECalendarChanges))
 	if s.hosted() {
 		handle("GET /api/e2ee/v1/calendars/{id}/objects", s.requireE2EE(false, s.handleE2EEListObjects))
 	}
 	handle("GET /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEGetObject))
-	handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEPutObject))
-	handle("DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEDeleteObject))
+	handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(s.hosted(), s.handleE2EEPutObject))
+	handle("DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(s.hosted(), s.handleE2EEDeleteObject))
 
 	// Scheduling inbox and sealed outbox submit (EE8, EE10, EE13, EE23).
 	handle("GET /api/e2ee/v1/accounts/me/inbox", s.requireE2EE(false, s.handleE2EEListInbox))

@@ -91,11 +91,11 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 	own, _ := contentkey.EncodePartsV2([]contentkey.PartV2{p})
 	path := "/api/e2ee/v1/calendars/" + calID + "/objects/meet-1.ics"
 	if rec := e2eeReq(t, w.srv, w.bob.sess, "PUT", "/api/e2ee/v1/calendars/"+calID+"/objects/x.ics",
-		map[string]any{"skeleton": string(skel), "sealed": own, "meeting": true}, map[string]string{"If-None-Match": "*"}); rec.Code == http.StatusCreated {
+		map[string]any{"skeleton": string(skel), "sealed": own, "meeting": true}, withHeader(w.bob.proof("PUT", "/api/e2ee/v1/calendars/"+calID+"/objects/x.ics"), "If-None-Match", "*")); rec.Code == http.StatusCreated {
 		t.Fatal("another account switched a meeting on in alice's calendar")
 	}
 	if rec := e2eeReq(t, w.srv, w.alice.sess, "PUT", path, map[string]any{"skeleton": string(skel), "sealed": own, "meeting": true},
-		map[string]string{"If-None-Match": "*"}); rec.Code != http.StatusCreated {
+		withHeader(w.alice.proof("PUT", path), "If-None-Match", "*")); rec.Code != http.StatusCreated {
 		t.Fatalf("sealed PUT with a meeting: %d %s", rec.Code, rec.Body.String())
 	}
 	// A calendar awaiting rotation refuses the link's write: the meeting stays due and the next
@@ -212,4 +212,9 @@ func must2(b []byte, err error) []byte {
 		panic(err)
 	}
 	return b
+}
+
+func withHeader(h map[string]string, name, value string) map[string]string {
+	h[name] = value
+	return h
 }

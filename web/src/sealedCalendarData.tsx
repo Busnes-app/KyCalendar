@@ -73,11 +73,14 @@ export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrenc
   const start = o.all_day ? o.first_date! : new Date(o.start_ms!).toISOString();
   const end = o.all_day ? o.end_date! : new Date(o.end_ms!).toISOString();
   const freq = (FREQS.includes(item.repeat?.freq ?? '') ? item.repeat?.freq ?? '' : 'custom') as Freq;
+  // A changed occurrence shows, and so an edit of it keeps, its own text.
+  const own = o.recurrence_id && item.overrides ? item.overrides[o.recurrence_id] : undefined;
+  const text = own ?? { title: item.title, notes: item.notes, location: item.location ?? '' };
   return {
     calendar_id: calendarID, uid: item.wire.uid || item.name, recurrence_id: o.recurrence_id, etag: item.etag,
-    title: item.unreadable ? UNREADABLE_TITLE : item.title,
-    description: item.unreadable ? 'This event can\'t be opened in this browser. It may have been added by another app; it stays as it is.' : item.notes,
-    location: item.unreadable ? '' : item.location ?? '',
+    title: item.unreadable ? UNREADABLE_TITLE : text.title,
+    description: item.unreadable ? 'This event can\'t be opened in this browser. It may have been added by another app; it stays as it is.' : text.notes,
+    location: item.unreadable ? '' : text.location,
     start, end, series_start: item.series_start ?? start, series_end: item.series_end ?? end, all_day: o.all_day,
     recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
     floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
@@ -246,24 +249,29 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   }
 
   // A create whose answer was lost is sent again under the same UID, so a retry never adds the
-  // event twice: the object already there answers "exists", which is the save having landed.
+  // event twice. "Exists" means the save landed only once that object opens here as this event.
   let pendingCreate: { key: string; uid: string } | undefined;
+  async function landed(c: PersonalCalendar, uid: string, title: string) {
+    const item = (await sync(c)).items.get(uid + '.ics');
+    return !!item && !item.unreadable && item.wire.uid === uid && item.title === title;
+  }
 
-  // Creates an object under a fresh UID, or the retried one; a retry's "exists" is success.
-  async function create(c: PersonalCalendar, kind: Component, fields: object, seal: (uid: string) => Promise<SealedWrite>) {
+  // Creates an object under a fresh UID, or the retried one after a lost answer.
+  async function create(c: PersonalCalendar, kind: Component, fields: object, title: string, seal: (uid: string) => Promise<SealedWrite>) {
     const key = JSON.stringify([c.id, kind, fields]);
     const retry = pendingCreate?.key === key;
     const uid = retry ? pendingCreate!.uid : crypto.randomUUID();
     await session.guard(true);
     const out = await seal(uid);
-    pendingCreate = { key, uid };
+    pendingCreate = undefined;
     try {
       await write(c, uid + '.ics', out);
     } catch (error) {
-      const landed = retry && error instanceof ApiError && error.status === 412;
-      if (!landed) throw error;
+      if (retry && error instanceof ApiError && error.status === 412 && await landed(c, uid, title)) return uid;
+      // Only a lost answer may have landed: a retry of the same item names the same object.
+      if (!(error instanceof ApiError || error instanceof ItemWriteFailed)) pendingCreate = { key, uid };
+      throw error;
     }
-    pendingCreate = undefined;
     return uid;
   }
 
@@ -427,7 +435,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     async createEvent(calendarID, body) {
       const c = await writable(calendarID, 'VEVENT');
       const fields = eventFields(body);
-      const uid = await create(c, 'VEVENT', fields, (uid) => calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields));
+      const uid = await create(c, 'VEVENT', fields, fields.title, (uid) => calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields));
       return { uid, etag: '' };
     },
     async updateEvent(ev, body) {
@@ -460,10 +468,10 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         if (c.readOnly && !c.subscribed) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
         await session.guard(true);
         const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
-        await session.guard();
+        const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata');
         const response = await secureFetch('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/metadata', {
           method: 'PUT', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
+          headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
         });
         if (!response.ok) throw new ApiError(response.status, 'rename_failed', 'Calendar could not confirm the new name. Reopen the calendar to check it.');
       }
@@ -562,7 +570,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     async createTask(calendarID, b) {
       const c = await writable(calendarID, 'VTODO');
       const body = taskBody(b);
-      return create(c, 'VTODO', body, (uid) => calendarCrypto.newPersonalTask(c.snapshot, { uid, component: 'VTODO' }, body));
+      return create(c, 'VTODO', body, body.title ?? '', (uid) => calendarCrypto.newPersonalTask(c.snapshot, { uid, component: 'VTODO' }, body));
     },
     async patchTask(t, b) {
       const { c, item } = await itemOf(t);
