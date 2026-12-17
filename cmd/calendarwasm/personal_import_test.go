@@ -78,7 +78,7 @@ func TestImportCSV(t *testing.T) {
 	if err != nil || v["title"] != "MARKER review" || v["location"] != "MARKER room" {
 		t.Fatalf("read back: %v %v", v, err)
 	}
-	if read := fmt.Sprintf("%v\x00%v\x00%v\x00%v", v["title"], v["all_day"], v["series_start"], v["series_end"]); read != r.Key {
+	if read := readKey(v); read != r.Key {
 		t.Fatalf("key %q, read back %q", r.Key, read)
 	}
 	fields, _ = json.Marshal(rows[1].Fields)
@@ -86,8 +86,17 @@ func TestImportCSV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, err := readItem(t, collection, day); err != nil || fmt.Sprintf("%v\x00%v\x00%v\x00%v", v["title"], v["all_day"], v["series_start"], v["series_end"]) != rows[1].Key {
+	if v, err := readItem(t, collection, day); err != nil || readKey(v) != rows[1].Key {
 		t.Fatalf("all-day key %q, read back %v %v", rows[1].Key, v, err)
+	}
+	// Rows that differ only in place or notes are different events.
+	twins := "Subject,Start Date,Start Time,End Date,End Time,Location,Description\r\n" +
+		"Review,12/14/2026,9:00 AM,12/14/2026,10:00 AM,Room A,\r\n" +
+		"Review,12/14/2026,9:00 AM,12/14/2026,10:00 AM,Room B,\r\n" +
+		"Review,12/14/2026,9:00 AM,12/14/2026,10:00 AM,Room B,Agenda\r\n" +
+		"Review,12/14/2026,9:00 AM,12/14/2026,10:00 AM,Room B,Agenda\r\n"
+	if tw, _, _ := importRows(t, twins, "UTC", "mdy"); len(tw) != 4 || tw[0].Key == tw[1].Key || tw[1].Key == tw[2].Key || tw[2].Key != tw[3].Key {
+		t.Fatalf("keys of rows differing in place or notes: %q", []string{tw[0].Key, tw[1].Key, tw[2].Key, tw[3].Key})
 	}
 	if _, _, refused := importRows(t, "just,some\r\ntext,here\r\n", "UTC", "mdy"); refused != "not_calendar" {
 		t.Fatalf("not a calendar: %q", refused)
@@ -99,6 +108,11 @@ func TestImportCSV(t *testing.T) {
 	if _, err := parseImport([][]byte{[]byte(csv), []byte("Local"), []byte("mdy")}); err == nil {
 		t.Fatal("Local accepted as a zone")
 	}
+}
+
+// readKey is an opened event's key as the browser builds it (importKey in sealedCalendarData.tsx).
+func readKey(v map[string]any) string {
+	return fmt.Sprintf("csv\x00%v\x00%v\x00%v\x00%v\x00%v\x00%v", v["title"], v["location"], v["notes"], v["all_day"], v["series_start"], v["series_end"])
 }
 
 // An .ics splits by UID with its overrides and the zones it names; attendees and the organizer
@@ -121,11 +135,17 @@ func TestImportICS(t *testing.T) {
 		t.Fatalf("rows %d skips %+v refused %q", len(rows), skips, refused)
 	}
 	// A Windows export's byte-order mark and blank lines read the same.
-	if bomRows, _, bomRefused := importRows(t, "\xef\xbb\xbf\r\n"+ics, "UTC", ""); bomRefused != "" || len(bomRows) != 2 || bomRows[0].ICS != rows[0].ICS {
+	if bomRows, _, bomRefused := importRows(t, "\xef\xbb\xbf\r\n"+ics, "UTC", ""); bomRefused != "" || len(bomRows) != 2 || strings.ReplaceAll(bomRows[0].ICS, bomRows[0].UID, "") != strings.ReplaceAll(rows[0].ICS, rows[0].UID, "") {
 		t.Fatalf("with a byte-order mark: %d rows, refused %q", len(bomRows), bomRefused)
 	}
 	ev := rows[0]
-	if ev.UID != "weekly@x" || ev.Component != ical.CompEvent || ev.Row != 1 || !strings.HasSuffix(ev.Name, ".ics") || strings.Contains(ev.Name, "@") ||
+	// The file's UIDs stay sealed: each item is a new object under a random UID and name, and
+	// its source UID is the key, in this browser only.
+	if again, _, _ := importRows(t, ics, "UTC", ""); again[0].UID == ev.UID || again[0].Key != ev.Key || ev.Key != "ics\x00weekly@x" {
+		t.Fatalf("UIDs %q %q keys %q %q", ev.UID, again[0].UID, ev.Key, again[0].Key)
+	}
+	if !strings.HasPrefix(ev.UID, "ics-") || ev.Name != ev.UID+".ics" || strings.Count(ev.ICS, "UID:"+ev.UID) != 2 || strings.Contains(ev.ICS, "UID:weekly@x") ||
+		ev.Component != ical.CompEvent || ev.Row != 1 ||
 		strings.Count(ev.ICS, "BEGIN:VEVENT") != 2 || !strings.Contains(ev.ICS, "TZID:Test/Zone") || strings.Contains(ev.ICS, "Unused/Zone") ||
 		strings.Contains(ev.ICS, "ATTENDEE") || strings.Contains(ev.ICS, "ORGANIZER") || strings.Contains(ev.ICS, "METHOD") {
 		t.Fatalf("event: %+v", ev)
@@ -141,10 +161,10 @@ func TestImportICS(t *testing.T) {
 	item := personalItem{UID: ev.UID, Component: ical.CompEvent}
 	item.Skeleton = out.(map[string]any)["skeleton"].(string)
 	item.Sealed = wasmBytes(t, out.(map[string]any)["sealed"].(js.Value))
-	if strings.Contains(item.Skeleton, "MARKER") {
+	if strings.Contains(item.Skeleton, "MARKER") || strings.Contains(item.Skeleton, "weekly@x") || !strings.Contains(item.Skeleton, "UID:"+ev.UID) {
 		t.Fatalf("skeleton: %s", item.Skeleton)
 	}
-	if v, err := readItem(t, collection, item); err != nil || v["title"] != "MARKER weekly" || v["editable"] != true {
+	if v, err := readItem(t, collection, item); err != nil || v["title"] != "MARKER weekly" || v["editable"] != true || v["import_uid"] != "weekly@x" {
 		t.Fatalf("read back: %v %v", v, err)
 	}
 	refuse := map[string]struct {
@@ -174,6 +194,32 @@ func TestImportICS(t *testing.T) {
 	}
 	if _, _, refused := importRows(t, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n", "UTC", ""); refused != "not_calendar" {
 		t.Fatalf("empty calendar: %q", refused)
+	}
+}
+
+// One time zone named by many items is copied into each: the import's output, not only each
+// item's, stays bounded.
+func TestImportICSSharedZoneBudget(t *testing.T) {
+	var f strings.Builder
+	f.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VTIMEZONE\r\nTZID:Big/Zone\r\n")
+	for range 1000 {
+		f.WriteString("COMMENT:" + strings.Repeat("z", 60) + "\r\n")
+	}
+	f.WriteString("BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n")
+	for i := range 400 {
+		fmt.Fprintf(&f, "BEGIN:VEVENT\r\nUID:%d\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Big/Zone:20261214T090000\r\nEND:VEVENT\r\n", i)
+	}
+	f.WriteString("END:VCALENDAR\r\n")
+	if f.Len() > 1<<20 {
+		t.Fatalf("file %d bytes, over the import limit", f.Len())
+	}
+	if rows, _, refused := importRows(t, f.String(), "UTC", ""); refused != "too_large" {
+		t.Fatalf("%d rows, refused %q", len(rows), refused)
+	}
+	// The same zone named by a few items is fine.
+	few := f.String()[:strings.Index(f.String(), "BEGIN:VEVENT\r\nUID:10\r\n")] + "END:VCALENDAR\r\n"
+	if rows, _, refused := importRows(t, few, "UTC", ""); refused != "" || len(rows) != 10 {
+		t.Fatalf("%d rows, refused %q", len(rows), refused)
 	}
 }
 

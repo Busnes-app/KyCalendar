@@ -100,9 +100,15 @@ export function eventFields(b: EventBody) {
   };
 }
 
-/** An event as parseImport keys a CSV row: what it reads as, never sent anywhere. */
-export function importKey(item: PersonalItemView) {
-  return [item.title, String(item.all_day ?? false), item.series_start ?? '', item.series_end ?? ''].join('\0');
+/** How parseImport keys an item already in the calendar, never sent anywhere: an event by all it
+ * reads as (a CSV row), an imported item by its sealed source UID (an .ics item). */
+export function importKeys(item: PersonalItemView) {
+  const keys: string[] = [];
+  if (item.series_start) {
+    keys.push(['csv', item.title, item.location ?? '', item.notes, String(item.all_day ?? false), item.series_start, item.series_end ?? ''].join('\0'));
+  }
+  if (item.import_uid) keys.push('ics\0' + item.import_uid);
+  return keys;
 }
 
 /** One task as the Tasks page shows it. A placeholder keeps what its readable skeleton says
@@ -336,6 +342,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         if (file.size > MAX_IMPORT_BYTES) throw new ApiError(413, 'too_large', 'The file is too large; the limit is 1 MiB');
         const out = await calendarCrypto.parseImport(new Uint8Array(await file.arrayBuffer()), zone, order);
         if (out.refused === 'too_many_rows') throw new ApiError(422, 'too_many_rows', 'The file has more than 5000 rows');
+        if (out.refused === 'too_large') throw new ApiError(413, 'too_large', 'The file makes too many large items to import here');
         if (out.refused) {
           throw new ApiError(422, 'not_calendar', 'This is not a calendar file: it needs to be an .ics file, or an Outlook or Google Calendar CSV with Subject and Start Date columns, with at least one event');
         }
@@ -512,7 +519,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     // The file is read here and each item created through the sealed path: nothing in it reaches
     // the server unsealed. checkImport reads it before a new calendar is made for it.
     async checkImport(file, zone, order) {
-      await parsed(file, zone, order);
+      // A file with nothing to add makes no calendar: a hosted calendar can't be deleted here.
+      const { rows } = await parsed(file, zone, order);
+      if (rows.length === 0) throw new ApiError(422, 'nothing_to_import', 'Nothing in this file can be imported; no calendar was made');
     },
     async importCSV(id, file, zone, order) {
       const c = await writable(id, 'VEVENT');
@@ -522,7 +531,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const seals = { ok: 0, refused: 0 };
       const have = new Set<string>();
       for (const item of (await sync(c)).items.values()) {
-        if (item.wire.component === 'VEVENT' && !item.unreadable && item.series_start) have.add(importKey(item));
+        if (!item.unreadable) for (const k of importKeys(item)) have.add(k);
       }
       await session.guard(true);
       for (const row of rows) {

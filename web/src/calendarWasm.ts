@@ -28,6 +28,8 @@ export interface PersonalItemView {
   series_start?: string; series_end?: string; all_day?: boolean;
   // A changed occurrence's own text, by occurrence key.
   overrides?: Record<string, { title: string; notes: string; location: string }>;
+  // An imported item's source UID, kept sealed with it.
+  import_uid?: string;
   /** A task's fields as the Tasks API answers them (times UTC); absent when it does not read. */
   task?: {
     status: string; completed_at: string; percent: number; priority: number; due: string; start: string;
@@ -43,7 +45,7 @@ export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undef
 /** key (CSV rows) is what the row reads as, to find it already imported; it stays in the browser. */
 export interface ImportRow { row: number; uid: string; name: string; component: 'VEVENT' | 'VTODO'; key?: string; fields?: object; ics?: string }
 export type ParsedImport = { rows: ImportRow[]; skipped: { row: number; reason: string }[]; refused?: undefined } |
-  { refused: 'not_calendar' | 'too_many_rows' };
+  { refused: 'not_calendar' | 'too_many_rows' | 'too_large' };
 
 export interface ChangedMember { account: string; email: string; safetyNumber: string; head: string }
 export interface ShareStep { path: string; body: string; proof: string }

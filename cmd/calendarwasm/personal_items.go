@@ -249,6 +249,10 @@ func readPersonalItem(in [][]byte) (any, error) {
 		}
 	}
 	view := map[string]any{"title": title, "notes": notes, "date": date}
+	// An imported item's source UID, sealed with it, finds it again when the same file is imported.
+	if source, _ := c.Props.Text(importUIDProp); source != "" {
+		view["import_uid"] = source
+	}
 	if item.Component == ical.CompToDo {
 		// What the Tasks page needs, read by the Tasks API's own rules.
 		view["task"] = taskView(opened.merged.ICal)

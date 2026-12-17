@@ -605,11 +605,20 @@ test('a hosted member imports a CSV and an .ics file in the browser, each event 
   await expect(dialog.getByRole('status')).toContainText('Imported 1 event.');
   const created = JSON.parse(store.writes.find((w) => w.method === 'POST' && w.path.endsWith('/api/e2ee/v1/calendars')).body);
   const [planned] = [...store.objects.get(created.id).values()];
-  expect(planned.uid).toBe('private-1@example');
+  // The file's UID stays sealed: a random one names the object, and nothing sent carries it.
+  expect(planned.uid).toMatch(/^ics-/);
   const put = store.writes.at(-1);
   expectSealed(put, 'object');
-  expect(put.path).not.toContain('private-1');
-  expect(put.body).not.toMatch(/Private|ATTENDEE|example\.com/);
+  expect(put.body).not.toMatch(/Private|ATTENDEE/);
+  for (const write of store.writes.slice(before)) expect(decodeURIComponent(write.path) + (write.body ?? '')).not.toMatch(/private-1|example/);
+  // The same file again finds the item by that sealed UID.
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'plan.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
+  await dialog.getByLabel('Add to').selectOption(created.id);
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 0 events. 1 already there.');
+  expect(store.objects.get(created.id).size).toBe(1);
 });
 
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {

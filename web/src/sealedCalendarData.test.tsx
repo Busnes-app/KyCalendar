@@ -442,20 +442,25 @@ it('counts each way an imported row can fail, and stops only where the server ca
 // events opened in this browser; a repeat inside the file counts the same way.
 it('counts a CSV row that reads as an event already in the calendar as a duplicate', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
-  const there = item('a', { title: 'Standup', all_day: false, series_start: '2026-12-14T09:00:00Z', series_end: '2026-12-14T09:15:00Z' });
-  const other = item('b', { title: 'Standup', all_day: false, series_start: '2026-12-15T09:00:00Z', series_end: '2026-12-15T09:15:00Z' });
-  const placeholder = item('c', { unreadable: true, title: '', all_day: false, series_start: '2026-12-16T09:00:00Z', series_end: '2026-12-16T09:15:00Z' });
-  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', there], ['b', other], ['c', placeholder]]) });
-  const key = (day: number) => ['Standup', 'false', `2026-12-${day}T09:00:00Z`, `2026-12-${day}T09:15:00Z`].join('\0');
-  const rows = [14, 16, 17, 17].map((day, i) => ({ row: i + 2, uid: 'csv-r' + i, name: 'csv-r' + i + '.ics', component: 'VEVENT' as const, key: key(day), fields: {} }));
+  const at = (day: number) => ({ all_day: false, series_start: `2026-12-${day}T09:00:00Z`, series_end: `2026-12-${day}T09:15:00Z` });
+  const there = item('a', { title: 'Standup', notes: 'Agenda', location: 'Room A', ...at(14) });
+  const other = item('b', { title: 'Standup', notes: 'Agenda', location: 'Room A', ...at(15) });
+  const placeholder = item('c', { unreadable: true, title: '', notes: '', ...at(16) });
+  const imported = item('d', { title: 'Weekly', import_uid: 'weekly@x', ...at(18) });
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', there], ['b', other], ['c', placeholder], ['d', imported]]) });
+  const key = (day: number, location = 'Room A') => ['csv', 'Standup', location, day === 16 ? '' : 'Agenda', 'false', `2026-12-${day}T09:00:00Z`, `2026-12-${day}T09:15:00Z`].join('\0');
+  const csv = (k: string, i: number) => ({ row: i + 2, uid: 'csv-r' + i, name: 'csv-r' + i + '.ics', component: 'VEVENT' as const, key: k, fields: {} });
+  // Already there; at a placeholder's time; twice in the file; the same time and title in
+  // another room (a different event); an .ics item imported before, and one not.
+  const rows = [key(14), key(16), key(17), key(17), key(14, 'Room B'), 'ics\0weekly@x', 'ics\0other@x'].map(csv);
   vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows, skipped: [] });
   vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
   vi.mocked(putPersonalObject).mockResolvedValue(undefined);
   const data = sealedCalendarData(session());
   await data.listCalendars();
   const out = await data.importCSV!('work', new Blob(['x']), 'UTC', 'mdy');
-  expect([out.imported, out.duplicates]).toEqual([2, 2]);
-  expect(vi.mocked(putPersonalObject).mock.calls.map((c) => c[3])).toEqual(['csv-r1.ics', 'csv-r2.ics']);
+  expect([out.imported, out.duplicates]).toEqual([4, 3]);
+  expect(vi.mocked(putPersonalObject).mock.calls.map((c) => c[3])).toEqual(['csv-r1.ics', 'csv-r2.ics', 'csv-r4.ics', 'csv-r6.ics']);
   // The key never leaves the browser: nothing written carries it.
   expect(JSON.stringify(vi.mocked(putPersonalObject).mock.calls)).not.toContain('Standup');
 });
@@ -556,18 +561,25 @@ it('reads an import file once, before any calendar is made for it, and refuses o
   vi.mocked(personalCalendars).mockResolvedValue([work, feed]);
   vi.mocked(secureFetch).mockResolvedValue(reply(200, []));
   vi.mocked(calendarCrypto.parseImport).mockResolvedValueOnce({ refused: 'not_calendar' })
-    .mockResolvedValueOnce({ rows: [], skipped: [] });
+    .mockResolvedValueOnce({ rows: [{ row: 1, uid: 'ics-1', name: 'ics-1.ics', component: 'VEVENT', key: 'ics\0a', ics: 'X' }], skipped: [] })
+    .mockResolvedValueOnce({ rows: [], skipped: [{ row: 1, reason: 'it is not a valid calendar item' }] })
+    .mockResolvedValueOnce({ refused: 'too_large' });
   const data = sealedCalendarData(session());
   await data.listCalendars();
   const bad = new File(['hello'], 'a.csv');
   await expect(data.checkImport!(bad, 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'not_calendar' });
   const good = new File(['BEGIN:VCALENDAR'], 'b.ics');
+  vi.mocked(calendarCrypto.sealImportedObject).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
   await data.checkImport!(good, 'UTC', 'mdy');
   await data.importCSV!('work', good, 'UTC', 'mdy');
   expect(calendarCrypto.parseImport).toHaveBeenCalledTimes(2);
   const big = new File([new Uint8Array((1 << 20) + 1)], 'c.csv');
   await expect(data.checkImport!(big, 'UTC', 'mdy')).rejects.toMatchObject({ status: 413 });
   await expect(data.importCSV!('feed', good, 'UTC', 'mdy')).rejects.toMatchObject({ status: 403 });
+  // A file with nothing to add, or one that makes too much, makes no calendar.
+  await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'd.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'nothing_to_import' });
+  await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'e.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 413, code: 'too_large' });
 });
 
 it('seals an .ics item through the import check, and skips one that does not seal', async () => {
