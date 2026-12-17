@@ -70,6 +70,7 @@ export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrenc
     recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
     floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
     editable: writable && !item.unreadable && item.editable === true,
+    ...(own && !item.unreadable ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };
 }
 

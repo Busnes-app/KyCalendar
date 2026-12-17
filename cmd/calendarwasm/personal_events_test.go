@@ -186,4 +186,27 @@ func TestPersonalEventOverrideText(t *testing.T) {
 	if !strings.Contains(out.(string), `"recurrence_id":"20261215T090000Z"`) {
 		t.Fatalf("expansion keys the override differently: %s", out)
 	}
+
+	// Moving the changed occurrence again, with the text the view shows for it, keeps that text.
+	again := strings.Replace(one, "11:", "12:", 2)
+	if item, _, err = eventWrite(t, editPersonalEvent, collection, item, again); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ = readItem(t, collection, item); v["title"] != "Series" {
+		t.Errorf("series title after moving the occurrence: %v", v["title"])
+	}
+	own, _ = v["overrides"].(map[string]any)["20261215T090000Z"].(map[string]any)
+	if own["title"] != "Own title" || own["notes"] != "own notes" || own["location"] != "Room B" {
+		t.Fatalf("override text after a move: %v", v["overrides"])
+	}
+
+	// Moving the series with the series text, as the views send it, keeps the series text.
+	all := `{"fields":{"title":"Series","location":"Room A","description":"series notes","start":"2026-12-14T10:00:00Z","end":"2026-12-14T10:15:00Z","all_day":false,"zone":"UTC","repeat":{"freq":"daily"}},"scope":"all"}`
+	if item, _, err = eventWrite(t, editPersonalEvent, collection, item, all); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = readItem(t, collection, item)
+	if v["title"] != "Series" || v["notes"] != "series notes" || v["location"] != "Room A" {
+		t.Fatalf("series text after moving the series: %v", v)
+	}
 }

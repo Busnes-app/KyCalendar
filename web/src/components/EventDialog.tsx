@@ -158,8 +158,11 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   function chooseScope(next: 'this' | 'all') {
     setScope(next);
     if (!event) return;
-    const { start, end, allDay, freq, weekdays } = formFromEvent(event, next);
-    setForm({ ...form, start, end, allDay, freq, weekdays });
+    const { start, end, allDay, freq, weekdays, title, location, description } = formFromEvent(event, next);
+    // Text follows the scope too (a changed occurrence's differs from the series'), unless the user typed it.
+    const was = formFromEvent(event, scope);
+    const text = (k: 'title' | 'location' | 'description', v: string) => (form[k] === was[k] ? v : form[k]);
+    setForm({ ...form, start, end, allDay, freq, weekdays, title: text('title', title), location: text('location', location), description: text('description', description) });
   }
 
   async function act(fn: () => Promise<unknown>, fallback: string) {

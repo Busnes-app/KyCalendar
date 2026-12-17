@@ -91,14 +91,16 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
 - Subscriptions and import are (d).
 - There is no calendar delete for sealed collections (no route).
 - A changed occurrence shows its own title, notes and location (Wasm `overrides`), so editing or
-  moving it keeps them.
+  moving it keeps them. An All-events edit or drag from it starts from the series' text
+  (`series_text`); the dialog swaps the text with the scope unless the user typed it.
 - An event moves between times, not between calendars: the form picks a calendar only for a new
   event. Moving one would need a re-seal under the other calendar's key and a conditional
   delete, which this layer does not do.
 - Renames have no version check: two renames at once, the last one wins.
 - In hosted mode, object `PUT`/`DELETE` and metadata `PUT` need the browser's device proof
   (`X-Ky-Device-Proof`, the existing proof over method, path and session binding); the proof
-  does not cover the body.
+  does not sign the body or the precondition, so it does not vouch for the sealed bytes or the
+  name sent with it. Binding the body needs a new proof format (tracked follow-up).
 - A skeleton that does not lay out (a damaged record) is left out of the views rather than
   failing them; when none in the range lays out (a fault that is not one record's, such as the
   zone), the view shows an error instead of an empty calendar.
