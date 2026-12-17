@@ -12,7 +12,7 @@ format: `docs/CONTENT-ENCRYPTION-FORMAT.md`. Legacy format v1 (`skeleton.go`, `m
 ## Ownership
 Owns the format v2 readable allowlist (`readableV2`), `ValidateV2`, `SplitV2`, the `KYB2` base
 container (`EncodeBase`/`DecodeBase`), parameter sidecars, trust maps, `MergeV2`/`FoldV2`,
-v2 patch encoding (`EncodePatchV2`/`DecodePatchV2`/`Label`), scheduling state/auth
+v2 patch encoding (`EncodePatchV2`/`DecodePatchV2`/`Label`), the client time check (`SameTimesV2`: a skeleton's time properties and zones against a base), scheduling state/auth
 (`v2sched.go`, `v2auth.go`), `BoundV2`/`OverridesV2` (`v2bound.go`), and the iCalendar writer.
 It does no cryptography: `internal/contentkey` seals and opens the plaintexts. Both packages build
 and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).

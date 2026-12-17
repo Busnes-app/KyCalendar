@@ -121,12 +121,35 @@ func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedIt
 		return nil, errInput
 	}
 	defer clear(m.ICal)
+	// Times come from the readable skeleton: show them only where the sealed base agrees.
+	if !sameTimes(item.Skeleton, o.layers) {
+		return nil, errInput
+	}
 	o.master, err = master(m.ICal, item)
 	if err != nil {
 		return nil, err
 	}
 	ok = true
 	return o, nil
+}
+
+// sameTimes checks the skeleton against the newest base among layers.
+func sameTimes(skel string, layers []skeleton.LayerV2) bool {
+	var newest *skeleton.LayerV2
+	for i := range layers {
+		if layers[i].Base && (newest == nil || layers[i].Seq > newest.Seq) {
+			newest = &layers[i]
+		}
+	}
+	if newest == nil {
+		return false
+	}
+	b, err := skeleton.DecodeBase(newest.Plaintext)
+	if err != nil {
+		return false
+	}
+	// b.ICal shares the layer's plaintext, which the caller clears.
+	return skeleton.SameTimesV2([]byte(skel), b.ICal)
 }
 
 func readPersonalItem(in [][]byte) (any, error) {
