@@ -627,6 +627,15 @@ test('a hosted member imports a CSV and an .ics file in the browser, each event 
   await dialog.getByRole('button', { name: 'Import' }).click();
   await expect(dialog.getByRole('status')).toContainText('Imported 1 event.');
   expect(store.objects.get(created.id).size).toBe(2);
+  // A Windows-1252 file (é is the byte 0xE9) imports like a UTF-8 one.
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  dialog = await openImport();
+  await dialog.getByLabel('File').setInputFiles({ name: 'legacy.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics.replace('private-1@', 'legacy-1@').replace('Private planning', 'Private café'), 'latin1') });
+  await dialog.getByLabel('Add to').selectOption(created.id);
+  await dialog.getByRole('button', { name: 'Import' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Imported 1 event.');
+  await expect(dialog).not.toContainText('Reload the page');
+  expect(store.objects.get(created.id).size).toBe(3);
 });
 
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {
