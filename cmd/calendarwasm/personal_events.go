@@ -71,9 +71,9 @@ func newPersonalEvent(in [][]byte) (any, error) {
 
 // editOpened applies change to an opened event the holder alone wrote. A deletion of its last
 // occurrence comes back as {"delete": true}: the caller deletes the object.
-func editOpened(in [][]byte, change func(raw []byte) ([]byte, error)) (any, error) {
+func editOpened(in [][]byte, component string, change func(raw []byte) ([]byte, error)) (any, error) {
 	key, item, err := personalInputs(in)
-	if err != nil || item.Component != ical.CompEvent {
+	if err != nil || item.Component != component {
 		return nil, errInput
 	}
 	opened, err := openPersonalItem(key, item)
@@ -102,12 +102,12 @@ func editOpened(in [][]byte, change func(raw []byte) ([]byte, error)) (any, erro
 
 // editPersonalEvent: in[2] is clientcore.EventEdit.
 func editPersonalEvent(in [][]byte) (any, error) {
-	return editOpened(in, func(raw []byte) ([]byte, error) { return clientcore.EditEvent(raw, in[2], time.Now()) })
+	return editOpened(in, ical.CompEvent, func(raw []byte) ([]byte, error) { return clientcore.EditEvent(raw, in[2], time.Now()) })
 }
 
 // deletePersonalOccurrence: in[2] is the occurrence's RECURRENCE-ID key.
 func deletePersonalOccurrence(in [][]byte) (any, error) {
-	return editOpened(in, func(raw []byte) ([]byte, error) { return clientcore.DeleteOccurrence(raw, string(in[2]), time.Now()) })
+	return editOpened(in, ical.CompEvent, func(raw []byte) ([]byte, error) { return clientcore.DeleteOccurrence(raw, string(in[2]), time.Now()) })
 }
 
 // sealPersonalMetadata seals a new name for a collection the account holds the key of.
@@ -121,7 +121,12 @@ func sealPersonalMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta, err := key.SealCalendarMeta(activeAccount.org, name, "")
+	// The description stays as it was (a subscription's marker among others).
+	_, description, err := key.OpenCalendarMeta(activeAccount.org, row.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := key.SealCalendarMeta(activeAccount.org, name, description)
 	if err != nil {
 		return nil, err
 	}

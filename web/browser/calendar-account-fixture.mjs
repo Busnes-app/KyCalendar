@@ -96,7 +96,34 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     responses.set(account + '/chains/' + kind, { records: [{ seq: 1, record }] });
   }
   const calendars = () => ({ calendars: [...collections].map(([id, c]) => ({
-    id, components: [c.component], role: 'owner', kind: 'personal', sealed_metadata: c.metadata })) });
+    id, components: [c.component], role: 'owner', kind: 'personal', sealed_metadata: c.metadata, subscribed: c.sub !== undefined })) });
+  // Outside calendars (hosted P6): the server is given only a collection ID and a link. The
+  // fixture keeps the link's host and refresh time; a host named fail.example does not load.
+  const subscriptions = () => [...collections].filter(([, c]) => c.sub).map(([id, c]) => ({ id, name: '', subscription: c.sub }));
+  function subscription(route, request, path) {
+    const method = request.method();
+    session.writes.push({ method, path: request.url(), body: request.postData() ?? '' });
+    if (path === '/api/calendars' && method === 'GET') return route.fulfill({ json: subscriptions() });
+    const refresh = /^\/api\/calendars\/([^/]+)\/refresh$/.exec(path);
+    const patch = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
+    const body = method === 'GET' || refresh ? {} : request.postDataJSON();
+    const keys = Object.keys(body).sort().join(',');
+    if ((path === '/api/subscriptions' && keys !== 'calendar_id,url') || (patch && keys !== 'url')) {
+      return route.fulfill({ status: 400, json: { error: 'A hosted subscription takes only a calendar ID and a link', code: 'plaintext_refused' } });
+    }
+    const id = decodeURIComponent(refresh?.[1] ?? patch?.[1] ?? body.calendar_id ?? '');
+    const c = collections.get(id);
+    if (!c || (path === '/api/subscriptions') === (c.sub !== undefined)) return route.fulfill({ status: 404, json: { error: 'No such calendar' } });
+    const now = new Date().toISOString();
+    if (body.url) {
+      const host = new URL(body.url.replace(/^webcal:/, 'https:')).host;
+      if (host === 'fail.example') return route.fulfill({ status: 422, json: { error: 'The link did not answer' } });
+      c.sub = { host, refreshed_at: now, checked_at: now };
+    } else {
+      c.sub = { ...c.sub, refreshed_at: now, checked_at: now };
+    }
+    return route.fulfill({ status: path === '/api/subscriptions' ? 201 : 200, json: { id, name: '', subscription: c.sub } });
+  }
   const wraps = () => ({ calendar_wraps: [...collections].map(([calendar_id, c]) => ({
     calendar_id, version: 1, wrapped_seed: c.wrapped_seed, wrap_record: c.wrap_record })) });
 
@@ -156,6 +183,9 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
       return route.fulfill({ status: 201, json: { id: body.id } });
     }
     if (path === '/api/e2ee/v1/calendars') return route.fulfill({ json: calendars() });
+    if (path === '/api/calendars' || path.startsWith('/api/subscriptions') || /^\/api\/calendars\/[^/]+\/refresh$/.test(path)) {
+      return subscription(route, request, path);
+    }
     if (path === account + '/wraps') return route.fulfill({ json: wraps() });
     const m = /^\/api\/e2ee\/v1\/calendars\/([^/]+)(\/.*)$/.exec(path);
     if (m) return collection(route, request, decodeURIComponent(m[1]), m[2]);

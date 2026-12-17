@@ -34,6 +34,9 @@ import { names, profile } from './brand';
 const HostedCalendarPage = __KY_HOSTED_WEB__
   ? lazy(() => import('./pages/HostedCalendarPage').then(m => ({ default: m.HostedCalendarPage })))
   : () => null;
+const HostedTasksPage = __KY_HOSTED_WEB__
+  ? lazy(() => import('./pages/HostedTasksPage').then(m => ({ default: m.HostedTasksPage })))
+  : () => null;
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
 const TasksPage = lazy(() => import('./pages/TasksPage').then((m) => ({ default: m.TasksPage })));
 // The capture box parses and formats with the calendar's formatter: loaded on first use.
@@ -229,7 +232,7 @@ export const App: React.FC = () => {
   if (keyringUser && !sealed) return <p role="status">Opening calendars…</p>;
 
   const isAdmin = user.role === 'admin';
-  const everydayTabs = sealed ? ['calendar'] : ['calendar', 'tasks', ...(settings?.resource_approver === true ? ['room-requests'] : [])];
+  const everydayTabs = sealed ? ['calendar', 'tasks'] : ['calendar', 'tasks', ...(settings?.resource_approver === true ? ['room-requests'] : [])];
   const tabs = [...(isAdmin ? ADMIN_TABS : everydayTabs), ...settingsSections(user, !!sealed).map((s) => `settings/${s.id}`)];
   // An unknown address lands on the role's first page, or Settings' first section.
   const fallback = chosenTab?.startsWith('settings/') ? 'settings/account' : tabs[0];
@@ -256,6 +259,7 @@ export const App: React.FC = () => {
       <main className="ky-content">
         {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'calendar' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
+        {activeTab === 'tasks' && sealed && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><HostedTasksPage session={sealed} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'tasks' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><TasksPage drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {capturing && !__KY_HOSTED_WEB__ && <Suspense fallback={null}><CaptureBox onClose={() => setCapturing(false)} /></Suspense>}
         {activeTab.startsWith('settings/') && (

@@ -3,7 +3,21 @@ import type { ItemKind, PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { calendarCrypto, type PersonalItemView } from './calendarWasm';
 
-type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: string };
+type WorkerKey = { id: string; key_version: number; wrapped: string };
+// feed marks an item of a subscribed collection: only there does the browser open a base the
+// server's refresh sealed under a worker key (worker_keys, as served), as read-only content.
+type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: string; feed?: true; worker_keys?: WorkerKey[] };
+
+function workerKeys(value: unknown): WorkerKey[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 16) throw new Error('Invalid sealed item.');
+  return value.map((w) => {
+    if (typeof w?.id !== 'string' || !Number.isSafeInteger(w.key_version) || w.key_version < 0 || typeof w.wrapped !== 'string') {
+      throw new Error('Invalid sealed item.');
+    }
+    return { id: w.id, key_version: w.key_version, wrapped: w.wrapped };
+  });
+}
 export type PersonalItem = PersonalItemView & {
   name: string; etag: string; partsVersion: number; wire: ItemWire;
   // Set when this browser cannot open the item (a server-added part, an older key, or a
@@ -67,6 +81,7 @@ async function readObject(calendar: PersonalCalendar, session: CalendarSession, 
         !Number.isSafeInteger(obj.parts_version) || obj.parts_version < 0 || typeof obj.uid !== 'string' || !obj.uid ||
         typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed) throw new Error('Invalid sealed item.');
     const wire: ItemWire = { uid: obj.uid, component: obj.component, skeleton: obj.skeleton, sealed: obj.sealed };
+    if (calendar.subscribed) Object.assign(wire, { feed: true, worker_keys: workerKeys(obj.worker_keys) });
     const view = await calendarCrypto.readPersonalItem(calendar.snapshot, wire);
     return { ...view, name, wire, etag: obj.etag, partsVersion: obj.parts_version };
   } catch (error) {

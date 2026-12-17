@@ -11,9 +11,9 @@ import { TaskBoard } from '../components/TaskBoard';
 import { FlaggedMailDialog } from '../components/FlaggedMailDialog';
 import { GoalsView, HabitsView, InsightsView } from '../components/TaskInsights';
 import { calendarColors } from '../calendarColors';
-import { ApiError, createCalendar, deleteCalendar, listCalendars, patchCalendar, type CalendarInfo } from '../calendarApi';
+import { ApiError, type CalendarInfo } from '../calendarApi';
+import { useTasksData } from '../tasksData';
 import {
-  createTask, createView, deleteView, inbox, listAreas, listTasks, listViews, patchTask, saveAreas,
   type Area, type PriorityName, type SavedView, type Task, type TaskBody, type TaskFilter,
 } from '../tasksApi';
 import { dateOnly, parseQuick } from '../taskParse';
@@ -79,12 +79,19 @@ function inView(t: Task, id: Smart, today: string): boolean {
 }
 
 export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HTMLElement | null; drive?: string }) {
+  const data = useTasksData();
   const isNarrow = useNarrow();
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
   const [inboxId, setInboxId] = useState('');
   const [areas, setAreas] = useState<Area[]>([]);
   const [views, setViews] = useState<SavedView[]>([]);
-  const [view, setView] = useState<TaskView>(savedView);
+  // A view this source cannot show (saved by the other build) opens Today instead.
+  const [view, setView] = useState<TaskView>(() => {
+    const v = savedView();
+    const shows = v.kind === 'area' ? !!data.areas : v.kind === 'view' ? !!data.views
+      : v.kind === 'smart' && REVIEW.some((r) => r.id === v.id) ? data.review : v.id !== 'flagged' || data.flagged;
+    return shows ? v : { kind: 'smart', id: 'today' };
+  });
   const [open, setOpen] = useState<Task[]>([]); // every open task, for counts and smart views
   const [shown, setShown] = useState<Task[] | null>(null); // a server-filtered result, when filtering
   const [q, setQ] = useState('');
@@ -114,15 +121,15 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
 
   const loadMeta = useCallback(async () => {
     try {
-      const [cals, box, as, vs] = await Promise.all([listCalendars(), inbox(), listAreas(), listViews()]);
-      setCalendars(cals.some((c) => c.id === box) ? cals : await listCalendars());
+      const [cals, box, as, vs] = await Promise.all([data.listLists(), data.inbox?.() ?? '', data.areas?.list() ?? [], data.views?.list() ?? []]);
+      setCalendars(!box || cals.some((c) => c.id === box) ? cals : await data.listLists());
       setInboxId(box);
       setAreas(as);
       setViews(vs);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Tasks could not be loaded.');
     }
-  }, []);
+  }, [data]);
 
   // The server filter this view and the filter bar ask for; null when the open list answers it.
   const serverFilter = useMemo((): TaskFilter | null => {
@@ -139,22 +146,33 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     return active ? base : null;
   }, [view, views, filter, q, sort, board]);
 
+  // Every load reads the current view's filter and only the newest one lands: a load started
+  // for the view before (a completion's reload, say) never replaces the list of the one shown.
+  const filterRef = useRef(serverFilter);
+  filterRef.current = serverFilter;
+  const loads = useRef(0);
   const load = useCallback(async () => {
+    const n = ++loads.current;
     setError('');
     try {
-      setOpen(await listTasks({}));
-      setShown(serverFilter ? await listTasks(serverFilter) : null);
+      const all = await data.listTasks({});
+      const filter = filterRef.current;
+      const some = filter ? await data.listTasks(filter) : null;
+      if (n !== loads.current) return;
+      setOpen(all);
+      setShown(some);
       setDayKey((k) => k + 1);
     } catch (e) {
+      if (n !== loads.current) return;
       setError(e instanceof ApiError && e.code === 'rate_limited' ? 'Too many searches; wait a minute.' : e instanceof Error ? e.message : 'Tasks could not be loaded.');
     }
-  }, [serverFilter]);
+  }, [data]);
 
   useEffect(() => { void loadMeta(); }, [loadMeta]);
   useEffect(() => {
     const t = setTimeout(() => void load(), q ? 300 : 0);
     return () => clearTimeout(t);
-  }, [load, q]);
+  }, [load, q, serverFilter]);
   useEffect(() => {
     const changed = () => { void load(); void loadMeta(); };
     window.addEventListener(TASKS_CHANGED, changed);
@@ -205,6 +223,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
   const flat = groups.flatMap((g) => g.items);
 
   const row = view.kind === 'smart' ? rowOf(view.id) : undefined;
+  const smart = SMART.filter((s) => s.id !== 'habits' || data.review);
   const title = row ? row.label
     : view.kind === 'list' ? listName(view.id) : view.kind === 'area' ? areas.find((a) => a.id === view.id)?.name ?? 'Area'
       : views.find((v) => v.id === view.id)?.name ?? 'View';
@@ -214,7 +233,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
 
   async function toggle(t: Task) {
     try {
-      await patchTask(t, { status: t.status === 'COMPLETED' ? 'NEEDS-ACTION' : 'COMPLETED' });
+      await data.patchTask(t, { status: t.status === 'COMPLETED' ? 'NEEDS-ACTION' : 'COMPLETED' });
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The task could not be saved.');
@@ -279,19 +298,19 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     <nav className="kc-sidebar tk-sidebar" aria-label="Task lists">
       <div className="kc-sidebar-head">
         <h2>Tasks</h2>
-        <MoreMenu label="Add a list or area" icon={Plus}>
+        {(data.createList || data.areas || data.flagged) && <MoreMenu label="Add a list or area" icon={Plus}>
           {(close) => (
             <>
-              <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setNaming('list'); }}><ListTodo size={16} aria-hidden="true" /> New list</button>
-              <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setManaging(true); }}><Layers size={16} aria-hidden="true" /> Areas…</button>
-              <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setPrefsOpen(true); }}><Mail size={16} aria-hidden="true" /> Flagged from mail…</button>
+              {data.createList && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setNaming('list'); }}><ListTodo size={16} aria-hidden="true" /> New list</button>}
+              {data.areas && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setManaging(true); }}><Layers size={16} aria-hidden="true" /> Areas…</button>}
+              {data.flagged && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setPrefsOpen(true); }}><Mail size={16} aria-hidden="true" /> Flagged from mail…</button>}
             </>
           )}
-        </MoreMenu>
+        </MoreMenu>}
       </div>
       <ul className="tk-navlist">
         {inboxId && navItem({ kind: 'list', id: inboxId }, 'Inbox', Inbox, counts[inboxId])}
-        {SMART.map((s) => navItem({ kind: 'smart', id: s.id }, s.label, s.icon, s.id === 'today' ? counts.today : undefined))}
+        {smart.map((s) => navItem({ kind: 'smart', id: s.id }, s.label, s.icon, s.id === 'today' ? counts.today : undefined))}
       </ul>
       {areas.map((a) => (
         <div key={a.id} className="tk-group">
@@ -334,7 +353,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     if (!text.trim() || !targetList) return;
     const due = parsed.due ?? (view.kind === 'smart' && view.id === 'today' ? today : undefined);
     try {
-      await createTask(parsed.list?.id ?? targetList, { title: parsed.title, due, priority: parsed.priority, tags: parsed.tags.length ? parsed.tags : undefined, rrule: parsed.rrule });
+      await data.createTask(parsed.list?.id ?? targetList, { title: parsed.title, due, priority: parsed.priority, tags: parsed.tags.length ? parsed.tags : undefined, rrule: parsed.rrule });
       setText('');
       await load();
     } catch (err) {
@@ -359,14 +378,14 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
           )}
         </div>
         <div className="tk-head-actions">
-          {(view.kind === 'view' || (currentList && currentList.kind === 'personal' && currentList.id !== inboxId && currentList.role === 'owner')) && (
+          {((view.kind === 'view' && data.views) || (currentList && currentList.kind === 'personal' && currentList.id !== inboxId && currentList.role === 'owner' && (data.renameList || data.deleteList))) && (
             <MoreMenu label={`${title} options`}>
               {(close) => view.kind === 'view' ? (
-                <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); if (window.confirm(`Delete the view “${title}”?`)) void deleteView(view.id).then(() => { go({ kind: 'smart', id: 'today' }); void loadMeta(); }); }}>Delete view</button>
+                <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); if (window.confirm(`Delete the view “${title}”?`)) void data.views!.remove(view.id).then(() => { go({ kind: 'smart', id: 'today' }); void loadMeta(); }); }}>Delete view</button>
               ) : (
                 <>
-                  <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); const n = window.prompt('Rename list', title); if (n?.trim()) void patchCalendar(currentList!.id, { name: n.trim() }).then(loadMeta); }}>Rename list</button>
-                  <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); if (window.confirm(`Delete ${title} and every task in it?`)) void deleteCalendar(currentList!.id).then(() => { go({ kind: 'smart', id: 'today' }); void loadMeta(); }); }}>Delete list</button>
+                  {data.renameList && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); const n = window.prompt('Rename list', title); if (n?.trim()) void data.renameList!(currentList!.id, n.trim()).then(loadMeta, (e) => setError(e instanceof Error ? e.message : 'The list could not be renamed.')); }}>Rename list</button>}
+                  {data.deleteList && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); if (window.confirm(`Delete ${title} and every task in it?`)) void data.deleteList!(currentList!.id).then(() => { go({ kind: 'smart', id: 'today' }); void loadMeta(); }); }}>Delete list</button>}
                 </>
               )}
             </MoreMenu>
@@ -375,7 +394,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
       </header>
       {row?.tabs && (<div className="tk-tabrow">
         <nav className="ky-settings-tabs tk-tabs" aria-label={`${row.label} views`}>
-          {row.tabs.map((t) => (
+          {row.tabs.filter((t) => t.id !== 'flagged' || data.flagged).map((t) => (
             <button key={t.id} type="button" className="ky-nav-item" aria-current={view.kind === 'smart' && view.id === t.id ? 'page' : undefined} onClick={() => go({ kind: 'smart', id: t.id })}>
               {t.label}{t.id === 'overdue' && !!counts.overdue && <span className="tk-count" aria-label={`${counts.overdue} overdue`}>{counts.overdue}</span>}
               {t.id === 'flagged' && !!counts.flagged && <span className="tk-count" aria-label={`${counts.flagged} open`}>{counts.flagged}</span>}
@@ -417,7 +436,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
             </label>
           ))}
         </fieldset>
-        {filtering && view.kind !== 'view' && <button type="button" className="btn-ghost btn-sm" onClick={() => setNaming('view')}><Star size={14} aria-hidden="true" /> Save view</button>}
+        {filtering && view.kind !== 'view' && data.views && <button type="button" className="btn-ghost btn-sm" onClick={() => setNaming('view')}><Star size={14} aria-hidden="true" /> Save view</button>}
       </div>}
       {filtersOpen && (
         <div id="tk-filters" className="tk-filters" role="group" aria-label="Filters">
@@ -464,7 +483,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
           {q ? 'Try fewer words or another view.' : view.kind === 'smart' && view.id === 'flagged' ? `Tasks you flag in ${names.mail} appear here.` : view.kind === 'smart' && view.id === 'completed' ? 'Tasks you complete appear here.' : 'Add one above, or press n anywhere.'}
         </EmptyState>
       )}
-      {board && !review && <TaskBoard tasks={topLevel(shown ?? [])} listName={view.kind === 'list' ? () => '' : listName} onOpen={(t) => setDialog({ task: t })} onMove={(t, st) => void patchTask(t, { status: st }).then(() => load(), (e) => setError(e instanceof Error ? e.message : 'The task could not be saved.'))} />}
+      {board && !review && <TaskBoard tasks={topLevel(shown ?? [])} listName={view.kind === 'list' ? () => '' : listName} onOpen={(t) => setDialog({ task: t })} onMove={(t, st) => void data.patchTask(t, { status: st }).then(() => load(), (e) => setError(e instanceof Error ? e.message : 'The task could not be saved.'))} />}
       {!isToday && !board && !review && flat.length > 0 && <ul className="tk-list" ref={listEl} aria-label={`${title} tasks`}>
         {groups.map((g) => (
           <li key={g.label || 'all'} className="tk-day">
@@ -528,11 +547,11 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
         <NameDialog title={naming === 'list' ? 'New list' : 'Save view'} label={naming === 'list' ? 'List name' : 'View name'} onClose={() => setNaming(null)}
           onSave={async (name) => {
             if (naming === 'list') {
-              const c = await createCalendar({ name, components: ['VTODO'] });
+              const c = await data.createList!(name);
               await loadMeta();
               go({ kind: 'list', id: c.id });
             } else {
-              const v = await createView(name, { ...filter, q: q.trim() || undefined, sort, lists: view.kind === 'list' ? [view.id] : filter.lists, area: view.kind === 'area' ? view.id : undefined });
+              const v = await data.views!.create(name, { ...filter, q: q.trim() || undefined, sort, lists: view.kind === 'list' ? [view.id] : filter.lists, area: view.kind === 'area' ? view.id : undefined });
               await loadMeta();
               go({ kind: 'view', id: v.id });
             }
@@ -565,6 +584,7 @@ function NameDialog({ title, label, onSave, onClose }: { title: string; label: s
 
 // AreasDialog groups lists into areas (KyCalendar-only; apps see plain lists).
 function AreasDialog({ areas, lists, onSaved, onClose }: { areas: Area[]; lists: CalendarInfo[]; onSaved: (a: Area[]) => void; onClose: () => void }) {
+  const data = useTasksData();
   const [draft, setDraft] = useState<Area[]>(areas);
   const [name, setName] = useState('');
   const [error, setError] = useState('');
@@ -572,7 +592,7 @@ function AreasDialog({ areas, lists, onSaved, onClose }: { areas: Area[]; lists:
   const assign = (list: string, area: string) => setDraft(draft.map((a) => ({ ...a, lists: a.id === area ? [...a.lists.filter((x) => x !== list), list] : a.lists.filter((x) => x !== list) })));
   return (
     <Modal title="Areas" description={`Areas group your lists, such as Work, Personal, Health or Learning. Only ${names.calendar} shows them.`} onClose={onClose}>
-      <form className="kc-form" onSubmit={(e) => { e.preventDefault(); void saveAreas(draft).then(onSaved, (err) => setError(err instanceof Error ? err.message : 'Could not save')); }}>
+      <form className="kc-form" onSubmit={(e) => { e.preventDefault(); void data.areas!.save(draft).then(onSaved, (err) => setError(err instanceof Error ? err.message : 'Could not save')); }}>
         <ul className="tk-areas">
           {draft.map((a) => (
             <li key={a.id} className="tk-line">

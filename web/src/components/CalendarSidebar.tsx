@@ -70,7 +70,7 @@ function SubscriptionForm({ calendar, color, onSaved, onCancel }: { calendar?: C
           <input id={`${id}-color`} type="color" value={form.color} onChange={(e) => setForm({ ...form, color: e.target.value })} />
         </>
       )}
-      <p className="kc-hint">Anyone with the link can read this calendar. Events are read-only here, and anything you connect to {names.calendar}, your AI agent included, can see them.</p>
+      <p className="kc-hint">{data.subscriptionHint ?? `Anyone with the link can read this calendar. Events are read-only here, and anything you connect to ${names.calendar}, your AI agent included, can see them.`}</p>
       {calendar ? (
         <div className="kc-actions">
           <button type="submit" className="btn-sm" disabled={busy}>Save link</button>
@@ -111,15 +111,18 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
     setBusy(true);
     let created: CalendarInfo | null = null;
     try {
-      if (target === NEW) created = await data.createCalendar!({ name: form.name, color: form.color, components: HOLDS.events.components });
+      if (target === NEW) {
+        await data.checkImport?.(file, browserZone(), browserDateOrder());
+        created = await data.createCalendar!({ name: form.name, color: form.color, components: HOLDS.events.components });
+      }
       setResult(await data.importCSV!(created?.id ?? target, file, browserZone(), browserDateOrder()));
       onImported();
     } catch (err) {
       // Only a refusal (4xx) imported nothing. With no answer, or a 5xx from a proxy, the server
       // may have imported the file, so the new calendar stays.
       const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
-      if (created && refused) await data.deleteCalendar!(created.id).catch(() => undefined);
-      if (created && !refused) {
+      if (created && refused && data.deleteCalendar) await data.deleteCalendar(created.id).catch(() => undefined);
+      if (created && (!refused || !data.deleteCalendar)) {
         onImported();
         setError(`The import may have finished. Check the calendar “${created.name}” before importing again.`);
       } else {
@@ -163,14 +166,17 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
         <input
           id="kc-import-file"
           type="file"
-          accept=".csv,text/csv"
+          accept={data.importsICS ? '.csv,text/csv,.ics,text/calendar' : '.csv,text/csv'}
           onChange={(e) => {
             const f = e.target.files?.[0] ?? null;
             setFile(f);
-            if (f && !form.name) setForm({ ...form, name: f.name.replace(/\.csv$/i, '').slice(0, 255) });
+            if (f && !form.name) setForm({ ...form, name: f.name.replace(/\.(csv|ics)$/i, '').slice(0, 255) });
           }}
         />
-        <p className="kc-hint">An Outlook export (File → Open &amp; Export → Import/Export → Export to a file → Comma Separated Values) or a CSV in Google Calendar's import format, up to 1 MiB. Times are read in your time zone; rows already imported are skipped.</p>
+        <p className="kc-hint">
+          An Outlook export (File → Open &amp; Export → Import/Export → Export to a file → Comma Separated Values) or a CSV in Google Calendar's import format{data.importsICS && ', or an .ics calendar file'}, up to 1 MiB. Times are read in your time zone; rows already imported are skipped.
+          {data.importsICS && ' The file is read in this browser; each event is encrypted before it is saved.'}
+        </p>
       </div>
       <div className="field">
         <label htmlFor="kc-import-target">Add to</label>
@@ -258,7 +264,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
               </button>}
               {data.importCSV && data.createCalendar && <button type="button" role="menuitem" className="app-menu-item" onClick={() => { close(); setImporting(true); }}>
                 <Upload size={16} aria-hidden="true" />
-                Import a CSV file
+                {data.importsICS ? 'Import a file' : 'Import a CSV file'}
               </button>}
             </>
           )}
@@ -383,7 +389,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
         document.body,
       )}
       {importing && createPortal(
-        <Modal title="Import a CSV file" onClose={closeImport}>
+        <Modal title={data.importsICS ? 'Import a file' : 'Import a CSV file'} onClose={closeImport}>
           <ImportForm calendars={calendars} color={fresh()} onImported={onChanged} onClose={closeImport} />
         </Modal>,
         document.body,
