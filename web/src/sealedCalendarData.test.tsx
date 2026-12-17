@@ -578,7 +578,8 @@ it('reads an import file once, before any calendar is made for it, and refuses o
     .mockResolvedValueOnce({ rows: [{ row: 1, uid: 'ics-1', name: 'ics-1.ics', component: 'VEVENT', key: 'ics\0a', ics: 'X' }], skipped: [] })
     .mockResolvedValueOnce({ rows: [], skipped: [{ row: 1, reason: 'it is not a valid calendar item' }] })
     .mockResolvedValueOnce({ refused: 'too_large' })
-    .mockResolvedValueOnce({ refused: 'too_complex' });
+    .mockResolvedValueOnce({ refused: 'too_complex' })
+    .mockResolvedValueOnce({ rows: [{ row: 1, uid: 'ics-2', name: 'ics-2.ics', component: 'VTODO', key: 'ics\0b', ics: 'X' }], skipped: [] });
   const data = sealedCalendarData(session());
   await data.listCalendars();
   const bad = new File(['hello'], 'a.csv');
@@ -596,6 +597,7 @@ it('reads an import file once, before any calendar is made for it, and refuses o
   await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'd.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'nothing_to_import' });
   await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'e.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 413, code: 'too_large' });
   await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'f.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'too_complex' });
+  await expect(data.checkImport!(new File(['BEGIN:VCALENDAR'], 'g.ics'), 'UTC', 'mdy')).rejects.toMatchObject({ status: 422, code: 'nothing_to_import' });
 });
 
 it('seals an .ics item through the import check, and skips one that does not seal', async () => {

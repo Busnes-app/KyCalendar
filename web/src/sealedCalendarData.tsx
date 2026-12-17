@@ -528,9 +528,10 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     // The file is read here and each item created through the sealed path: nothing in it reaches
     // the server unsealed. checkImport reads it before a new calendar is made for it.
     async checkImport(file, zone, order) {
-      // A file with nothing to add makes no calendar: a hosted calendar can't be deleted here.
+      // A file with nothing to add makes no calendar: a hosted calendar can't be deleted here. The
+      // new calendar holds events, so a file of tasks only has nothing for it either.
       const { rows } = await parsed(file, zone, order);
-      if (rows.length === 0) throw new ApiError(422, 'nothing_to_import', 'Nothing in this file can be imported; no calendar was made');
+      if (!rows.some((r) => r.component === 'VEVENT')) throw new ApiError(422, 'nothing_to_import', 'Nothing in this file can be imported; no calendar was made');
     },
     async importCSV(id, file, zone, order) {
       const c = await writable(id, 'VEVENT');
