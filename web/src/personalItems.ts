@@ -93,6 +93,18 @@ export async function listPersonalItems(calendar: PersonalCalendar, session: Cal
  * records (`keys`) they were opened with. */
 export type ItemSnapshot = { token: string; items: Map<string, PersonalItem>; keys?: string };
 
+const tokenPrefix = 'urn:kycalendar:sync:';
+
+/** A sync token's epoch and sequence (calendar.FormatSyncToken), bound to this calendar. */
+function parseToken(token: string, calendar: PersonalCalendar) {
+  const parts = token.startsWith(tokenPrefix) ? token.slice(tokenPrefix.length).split(':') : [];
+  const seq = Number(parts[2]);
+  if (parts.length !== 3 || !parts[0] || parts[1] !== calendar.id || !/^\d+$/.test(parts[2]) || !Number.isSafeInteger(seq)) {
+    throw new Error('Invalid change listing.');
+  }
+  return { epoch: parts[0], seq };
+}
+
 async function changes(calendar: PersonalCalendar, session: CalendarSession, token: string, signal: AbortSignal) {
   await session.guard();
   const response = await secureFetch(collection(calendar) + '/changes?limit=128' + (token ? '&sync_token=' + encodeURIComponent(token) : ''),
@@ -102,10 +114,21 @@ async function changes(calendar: PersonalCalendar, session: CalendarSession, tok
   const page = await response.json();
   if (!Array.isArray(page?.changes) || page.changes.length > 128 || typeof page.sync_token !== 'string' || !page.sync_token ||
       typeof page.has_more !== 'boolean') throw new Error('Invalid change listing.');
+  // The listing moves forward only: from the token asked about, in sequence order, up to its own.
+  const head = parseToken(page.sync_token, calendar);
+  let last = -1;
+  if (token) {
+    const since = parseToken(token, calendar);
+    if (since.epoch !== head.epoch || head.seq < since.seq) throw new Error('Invalid change listing.');
+    last = since.seq;
+  }
   const changed = new Map<string, boolean>();
   for (const change of page.changes) {
     segment(change?.name);
-    if (typeof change.deleted !== 'boolean') throw new Error('Invalid change listing.');
+    if (typeof change.deleted !== 'boolean' || !Number.isSafeInteger(change.seq) || change.seq <= last || change.seq > head.seq) {
+      throw new Error('Invalid change listing.');
+    }
+    last = change.seq;
     changed.set(change.name, change.deleted);
   }
   return { token: page.sync_token as string, changed, more: page.has_more as boolean };
@@ -123,10 +146,11 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
       if (deleted) items.delete(name);
       else fetch.push(name);
     }
-    // A placeholder may open once the collection's keys change (a new key version, a confirmed
-    // member key, a finished rotation): read those again then.
+    // Once the collection's keys change (a new key version, a confirmed member key, a finished
+    // rotation), every item is opened again under them: a placeholder may now open, and an
+    // opened item must still open.
     if (prior.keys !== keys) {
-      for (const [name, item] of items) if (item.unreadable && !delta.changed.has(name)) fetch.push(name);
+      for (const name of items.keys()) if (!delta.changed.has(name)) fetch.push(name);
     }
     for (const item of await readObjects(calendar, session, fetch, signal)) items.set(item.name, item);
     return { token: delta.token, items, keys };
@@ -138,6 +162,11 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
     if (!page || (page.more && page.token === token)) throw new Error('Could not read Calendar items.');
     token = page.token;
     if (!page.more) break;
+  }
+  // A full read after an expired token still never goes back behind what this session saw.
+  if (prior) {
+    const was = parseToken(prior.token, calendar), now = parseToken(token, calendar);
+    if (was.epoch === now.epoch && now.seq < was.seq) throw new Error('Could not read Calendar items.');
   }
   const items = await listPersonalItems(calendar, session, signal);
   return { token, items: new Map(items.map(item => [item.name, item])), keys };

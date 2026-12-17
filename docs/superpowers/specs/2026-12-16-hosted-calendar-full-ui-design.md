@@ -81,6 +81,10 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
 - Only owned personal collections list, as before; calendars shared to the member are not shown
   yet.
 - The change feed paging fix (#348) is not required: a multi-page delta falls back to a full read.
+- Within a session the change feed only moves forward, and every item is reopened when its
+  collection's key records change. A new session trusts the served state (design residual risk).
+- An item whose readable times differ from its sealed base shows as a placeholder, at the
+  skeleton's time and with no content.
 
 ## Proof
 

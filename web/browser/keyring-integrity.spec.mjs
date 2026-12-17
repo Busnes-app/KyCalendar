@@ -267,6 +267,23 @@ test('a hosted member must unlock before a content URL can load collections', as
 });
 
 
+for (const settings of [{ sso_required: false }, {}]) {
+  test(`a hosted member is not shown the self-hosted calendar for settings ${JSON.stringify(settings)}`, async ({ page }) => {
+    const content = [];
+    page.on('request', request => {
+      if (/\/api\/(?:events|calendars|tasks|e2ee\/v1\/)/.test(new URL(request.url()).pathname)) content.push(request.url());
+    });
+    await page.route('**/api/auth/me', route => route.fulfill({ json: {
+      authenticated: true, user: { id: 'customer-member', role: 'user' },
+    } }));
+    await page.route('**/api/settings', route => route.fulfill({ json: settings }));
+    await page.goto('/#/calendar');
+    await expect(page.getByText(/temporarily unavailable/)).toBeVisible();
+    await expect(page.locator('.kc-sidebar, .fc')).toHaveCount(0);
+    expect(content).toEqual([]);
+  });
+}
+
 // The safety number lives in Settings → Account.
 async function expectSafetyNumber(page, number) {
   await page.goto('/#/settings/account');
