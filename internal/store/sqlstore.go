@@ -203,8 +203,8 @@ func (s *SQLStore) beginTx(ctx context.Context) (*sql.Tx, error) {
 	return tx, nil
 }
 
-// lockKey holds a Postgres advisory lock on key until tx ends. SQLite needs nothing: its single
-// connection already serializes transactions.
+// lockKey holds a Postgres exclusive advisory lock on key until tx ends. SQLite needs nothing:
+// its single connection already serializes transactions.
 func (s *SQLStore) lockKey(ctx context.Context, tx *sql.Tx, key string) error {
 	if s.driver != "postgres" {
 		return nil
@@ -212,6 +212,26 @@ func (s *SQLStore) lockKey(ctx context.Context, tx *sql.Tx, key string) error {
 	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key)
 	return err
 }
+
+// lockKeyShared holds a Postgres shared advisory lock on key until tx ends. Multiple ordinary
+// writers in the same org share it concurrently while exclusive org operations (storage reports,
+// org purge, tight quota enforcement, sponsorship transfers) wait for them and exclude new ones.
+func (s *SQLStore) lockKeyShared(ctx context.Context, tx *sql.Tx, key string) error {
+	if s.driver != "postgres" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, key)
+	return err
+}
+
+// errNeedExclusiveOrgLock signals that a write that started under a shared org lock must roll
+// back and retry from the beginning under an exclusive org lock (avoiding in-tx lock upgrades
+// that could deadlock).
+var errNeedExclusiveOrgLock = errors.New("store: retry under exclusive org lock")
+
+// orgLockHeadroomBytes is the safety margin below max_bytes / pool_ceiling within which object
+// writes switch from a shared org lock to an exclusive org lock for exact concurrent admission.
+var orgLockHeadroomBytes int64 = 16 << 20
 
 // tryLockKey is lockKey without waiting: false if another transaction holds key.
 func (s *SQLStore) tryLockKey(ctx context.Context, tx *sql.Tx, key string) bool {

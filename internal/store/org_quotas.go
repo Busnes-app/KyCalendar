@@ -133,13 +133,48 @@ func (c *calendarStore) senderByteLimit(ctx context.Context, tx *sql.Tx, sender 
 	return fallback, nil
 }
 
+// storageShrinkMinBytes is the minimum freed-byte floor (paired with 25% of the granted
+// headroom) required before a shrinking write marks pool_refresh=TRUE and wakes storage refresh.
+// Variable so tests can adjust it alongside storageFlightBytes.
+var storageShrinkMinBytes int64 = 4 << 20
+
+// needsExclusiveLock reports whether a write starting with an estimated growth of estDelta bytes
+// is close enough to max_bytes or pool_ceiling (or in an active refresh/stale/expired state) that
+// it must acquire the exclusive org lock instead of sharing it.
+func (g *orgGuard) needsExclusiveLock(estDelta int64) bool {
+	if g == nil {
+		return false
+	}
+	if g.pool != nil && (g.refreshing || *g.pool == 0) {
+		return true
+	}
+	add := max(estDelta, 0)
+	if g.max > 0 && g.before+add+orgLockHeadroomBytes > g.max {
+		return true
+	}
+	if g.pool != nil && g.before+add+orgLockHeadroomBytes > *g.pool {
+		return true
+	}
+	return false
+}
+
 func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) error {
+	return g.checkDelta(ctx, c, tx, 0, false)
+}
+
+func (g *orgGuard) checkDelta(ctx context.Context, c *calendarStore, tx *sql.Tx, delta int64, exactDelta bool) error {
 	if g == nil {
 		return nil
 	}
-	after, err := c.orgUsed(ctx, tx, g.org)
-	if err != nil {
-		return err
+	var after int64
+	if exactDelta {
+		after = g.before + delta
+	} else {
+		var err error
+		after, err = c.orgUsed(ctx, tx, g.org)
+		if err != nil {
+			return err
+		}
 	}
 	if after > g.before {
 		if g.max > 0 && after > g.max {
@@ -153,10 +188,13 @@ func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) erro
 			return err
 		}
 	}
-	// Signal after half the granted headroom is consumed, and promptly release shrunk
-	// usage. The flag commits with the successful write, never with a refused one.
+	// Signal after half the granted headroom is consumed, or when freed bytes are material
+	// (at least max(25% of grant, storageShrinkMinBytes)) so tiny edits never cause a refresh storm.
 	grant := max(g.ceiling-g.reported, 0)
-	if g.pool != nil && after != g.before && (after < g.before || after-g.reported >= (grant+1)/2) {
+	shrinkThreshold := max((grant+3)/4, storageShrinkMinBytes)
+	materialShrink := after < g.before && g.reported-after >= shrinkThreshold
+	halfGrantConsumed := after > g.before && after-g.reported >= (grant+1)/2
+	if g.pool != nil && (materialShrink || halfGrantConsumed) {
 		if _, err := tx.ExecContext(ctx, c.q(`UPDATE orgs SET pool_refresh=TRUE WHERE id=?`), g.org); err != nil {
 			return err
 		}

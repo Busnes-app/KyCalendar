@@ -327,7 +327,7 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 		if !hosted && worker == nil && len(o.Sealed) == 0 && exists && cur.etag == o.ETag && cur.sealed == nil {
 			continue
 		}
-		if err := c.bump(ctx, tx, calendarID, o.Name, false); err != nil {
+		if _, err := c.bump(ctx, tx, calendarID, o.Name, false); err != nil {
 			return err
 		}
 		var w sealedWrite
@@ -351,7 +351,7 @@ sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = e
 		}
 	}
 	for name := range current {
-		if err := c.bump(ctx, tx, calendarID, name, true); err != nil {
+		if _, err := c.bump(ctx, tx, calendarID, name, true); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_objects WHERE calendar_id = ? AND name = ?`), calendarID, name); err != nil {

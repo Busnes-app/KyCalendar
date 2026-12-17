@@ -60,26 +60,6 @@ const pendingOutboxBytes = `(SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(
 // returned rows are queued in the same transaction, so a message exists exactly when its write does.
 type Planner func(previous []byte) (data []byte, rows []*OutboxMessage, err error)
 
-func (c *calendarStore) runPlan(ctx context.Context, tx *sql.Tx, o *CalendarObject, exists bool, plan Planner) ([]*OutboxMessage, error) {
-	if plan == nil {
-		return nil, nil
-	}
-	var previous []byte
-	if exists {
-		if err := tx.QueryRowContext(ctx, c.q(`SELECT data FROM calendar_objects WHERE calendar_id = ? AND name = ?`), o.CalendarID, o.Name).Scan(&previous); err != nil {
-			return nil, err
-		}
-	}
-	data, rows, err := plan(previous)
-	if err != nil {
-		return nil, err
-	}
-	if data != nil {
-		o.Data = data
-	}
-	return rows, nil
-}
-
 // queue inserts rows in the write's transaction. Pending bodies count against lim: one sender's
 // against MaxBytes, and every pending body plus every stored object against MaxTotalBytes, so
 // a meeting with many attendees cannot fill the disk or the backup capsule. Over either limit

@@ -31,13 +31,18 @@ func poolGrant(t *testing.T, s *SQLStore, ceiling int64) StorageReport {
 	return r
 }
 
-// smallFlight makes the flight reservation smaller than the test grants, so tests can tell
-// the reported figure from the old ceiling.
+// smallFlight makes the flight reservation and shrink floor smaller than the test grants, so
+// tests using 1000-byte synthetic grants can exercise flight and shrink thresholds.
 func smallFlight(t *testing.T) {
 	t.Helper()
 	old := storageFlightBytes
+	oldShrink := storageShrinkMinBytes
 	storageFlightBytes = 300
-	t.Cleanup(func() { storageFlightBytes = old })
+	storageShrinkMinBytes = 250
+	t.Cleanup(func() {
+		storageFlightBytes = old
+		storageShrinkMinBytes = oldShrink
+	})
 }
 
 func poolSQL(t *testing.T, s *SQLStore, q string, args ...any) {
@@ -428,12 +433,32 @@ func TestStorageHalfGrantAndShrinkRequestEarlyRefresh(t *testing.T) {
 		if err != nil || len(due) != 0 {
 			t.Fatalf("applied request still due: %+v %v", due, err)
 		}
+		// A tiny shrink below the material threshold (max(grant/4, 4 MiB)) must not trigger a refresh storm.
+		if err := w.put(s, "alice", "one", 499); err != nil {
+			t.Fatal(err)
+		}
+		due, err = s.StorageReportOrgs(ctx, true)
+		if err != nil || len(due) != 0 {
+			t.Fatalf("1-byte shrink should not trigger pool_refresh: %+v %v", due, err)
+		}
+		// With the floor lowered for this 1000-byte test grant (reported = r.UsedBytes), shrinking
+		// less than max((grant+3)/4, storageShrinkMinBytes) stays quiet while a material shrink signals refresh.
+		oldShrinkMin := storageShrinkMinBytes
+		storageShrinkMinBytes = r.UsedBytes - 350
+		t.Cleanup(func() { storageShrinkMinBytes = oldShrinkMin })
+		if err := w.put(s, "alice", "one", 400); err != nil {
+			t.Fatal(err)
+		}
+		due, err = s.StorageReportOrgs(ctx, true)
+		if err != nil || len(due) != 0 {
+			t.Fatalf("sub-threshold shrink triggered pool_refresh: %+v %v", due, err)
+		}
 		if err := w.put(s, "alice", "one", 300); err != nil {
 			t.Fatal(err)
 		}
 		due, err = s.StorageReportOrgs(ctx, true)
 		if err != nil || len(due) != 1 {
-			t.Fatalf("shrunk usage not due: %+v %v", due, err)
+			t.Fatalf("material shrink not due: %+v %v", due, err)
 		}
 	})
 }

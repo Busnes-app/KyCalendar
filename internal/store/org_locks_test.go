@@ -52,8 +52,9 @@ func setObjectWriteHook(t testing.TB, f func()) {
 	t.Cleanup(func() { beforeObjectWrite = old })
 }
 
-// C1: a write in one org holds only that org's lock. While an org-0 write is held open inside
-// its transaction, an org-1 write commits, and a second org-0 write waits for the first.
+// C1 + P0-2: ordinary writes by different users in the same org share the org lock when well
+// within quota headroom (no org-wide serialization), while tight-quota writes and exclusive org
+// locks (storage reports, purges) still serialize per org without blocking other orgs.
 func TestOrgWritesDoNotWaitOnOtherOrgs(t *testing.T) {
 	s := orgWorld(t, 2, 2, `{}`)
 	ctx := context.Background()
@@ -76,13 +77,38 @@ func TestOrgWritesDoNotWaitOnOtherOrgs(t *testing.T) {
 	if err := putN(quick, s, "cal_1_0", "other-org", 200); err != nil {
 		t.Fatalf("an org-1 write waited on an org-0 write: %v", err)
 	}
-	short, cancel2 := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel2()
-	if err := putN(short, s, "cal_0_1", "same-org", 200); err == nil {
-		t.Fatal("a second org-0 write did not wait for the first")
+	// With unlimited org quota (well within headroom), a different user in org-0 proceeds concurrently.
+	if err := putN(quick, s, "cal_0_1", "same-org", 200); err != nil {
+		t.Fatalf("a second org-0 user waited on an unrelated user with ample headroom: %v", err)
 	}
 	free()
 	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// When an org has max_bytes within orgLockHeadroomBytes, same-org writes still serialize.
+	if _, err := s.db.ExecContext(ctx, `UPDATE orgs SET quotas_json = '{"max_bytes":10000}' WHERE id = 'org-0'`); err != nil {
+		t.Fatal(err)
+	}
+	held2, release2 := make(chan struct{}), make(chan struct{})
+	free2 := sync.OnceFunc(func() { close(release2) })
+	defer free2()
+	var tightFirst atomic.Bool
+	setObjectWriteHook(t, func() {
+		if tightFirst.CompareAndSwap(false, true) {
+			close(held2)
+			<-release2
+		}
+	})
+	done2 := make(chan error, 1)
+	go func() { done2 <- putN(ctx, s, "cal_0_0", "held-tight", 200) }()
+	<-held2
+	short, cancel2 := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel2()
+	if err := putN(short, s, "cal_0_1", "same-org-tight", 200); err == nil {
+		t.Fatal("a second tight-quota org-0 write did not wait for the first")
+	}
+	free2()
+	if err := <-done2; err != nil {
 		t.Fatal(err)
 	}
 	// The install-wide byte cap still serialises across orgs: a capped write waits for its lock.

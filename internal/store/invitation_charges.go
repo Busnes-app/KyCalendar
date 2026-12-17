@@ -90,18 +90,39 @@ func (c *calendarStore) ownerUsage(ctx context.Context, tx *sql.Tx, kind, id, ex
 	return n, used, nil
 }
 
-// invitationCharge runs after planning, under the org write locks. Client edits inherit the stored
-// sponsorship; only delivery of a pending REQUEST can establish it. Any answer transfers the
+// existingObjectRow holds the fields loaded once per object write so precondition checks,
+// planning, v2 sealing, invitation sponsorship, and delta quota checks share a single PK lookup.
+type existingObjectRow struct {
+	exists              bool
+	etag                string
+	component           string
+	uid                 string
+	data                []byte
+	sealed              []byte
+	partsVersion        int64
+	contentSizes        string
+	countedBytes        int64
+	invitationSender    string
+	invitationAttendee  string
+	invitationRecipient string
+}
+
+// invitationChargeFromRow runs after planning, under the org write locks. Client edits inherit the
+// stored sponsorship; only delivery of a pending REQUEST can establish it. Any answer transfers the
 // whole copy once, including an answer to one occurrence. Erasing an answer cannot charge back.
-func (c *calendarStore) invitationCharge(ctx context.Context, tx *sql.Tx, o *CalendarObject, exists bool) error {
+func (c *calendarStore) invitationChargeFromRow(ctx context.Context, tx *sql.Tx, o *CalendarObject, prev existingObjectRow) error {
 	o.InvitationSender, o.InvitationAttendee, o.InvitationRecipient = "", "", ""
+	exists := prev.exists
 	var previous []byte
 	var previousUID string
 	var previousSealed int64
 	if exists {
-		if err := tx.QueryRowContext(ctx, c.q(`SELECT invitation_sender, invitation_attendee, invitation_recipient, data, uid, COALESCE(LENGTH(sealed), 0) FROM calendar_objects WHERE calendar_id = ? AND name = ?`), o.CalendarID, o.Name).Scan(&o.InvitationSender, &o.InvitationAttendee, &o.InvitationRecipient, &previous, &previousUID, &previousSealed); err != nil {
-			return err
-		}
+		o.InvitationSender = prev.invitationSender
+		o.InvitationAttendee = prev.invitationAttendee
+		o.InvitationRecipient = prev.invitationRecipient
+		previous = prev.data
+		previousUID = prev.uid
+		previousSealed = int64(len(prev.sealed))
 	}
 	if o.DeliveryID != "" {
 		var sender, attendee, method string

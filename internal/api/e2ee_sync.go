@@ -568,17 +568,14 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	skelBytes := []byte(req.Skeleton)
-	if err := skeleton.ValidateV2(skelBytes); err != nil {
+	parsed, overrides, err := skeleton.ParseAndValidateV2(skelBytes)
+	if err != nil {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Skeleton failed EE3 allowlist validation", "code": "plaintext_refused"})
 		return
 	}
-	if _, err := contentkey.DecodePartsV2(req.Sealed); err != nil {
-		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KCP2 part list", "code": "invalid_parts"})
-		return
-	}
-	parsed, err := ical.NewDecoder(bytes.NewReader(skelBytes)).Decode()
+	parts, err := contentkey.DecodePartsV2(req.Sealed)
 	if err != nil {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Invalid iCalendar skeleton", "code": "invalid_skeleton"})
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KCP2 part list", "code": "invalid_parts"})
 		return
 	}
 	obj, err := scheduling.Prepare(cal.ID, name, parsed, skelBytes)
@@ -591,6 +588,7 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	obj.Sealed = req.Sealed
+	obj.PreValidatedV2 = store.NewPreValidatedV2(obj.Data, obj.Sealed, overrides, parts)
 	obj.WriterID = user.ID
 	obj.FoldInboxID = strings.TrimSpace(req.FoldInboxID)
 	if req.Meeting != nil {
@@ -615,7 +613,12 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	}
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
 	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match")) == "*"
-	created, err := s.store.E2EE().PutSealedObject(r.Context(), org, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())
+	var created bool
+	err = store.RetryStorageRefresh(r.Context(), func() error {
+		var perr error
+		created, perr = s.store.E2EE().PutSealedObject(r.Context(), org, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())
+		return perr
+	})
 	if err != nil {
 		s.writeE2EEStoreError(w, err)
 		return

@@ -21,12 +21,13 @@ type cancellationReservation struct {
 // Only the writer's scheduled REQUEST establishes cancellation liability. Subsequent writes
 // of that same organizer/UID recompute it, including replies delivered without a client writer.
 // Legacy/user-supplied organizer fields alone never reserve another person's quota.
-func (c *calendarStore) cancellationReserve(ctx context.Context, tx *sql.Tx, o *CalendarObject, rows []*OutboxMessage) (*cancellationReservation, error) {
+func (c *calendarStore) cancellationReserve(ctx context.Context, tx *sql.Tx, o *CalendarObject, rows []*OutboxMessage) (*cancellationReservation, bool, error) {
 	var sender, previousUID string
 	var previous []byte
 	err := tx.QueryRowContext(ctx, c.q(`SELECT r.sender_id,o.uid,o.data FROM cancellation_reservations r JOIN calendar_objects o ON o.calendar_id=r.calendar_id AND o.name=r.name WHERE r.calendar_id=? AND r.name=?`), o.CalendarID, o.Name).Scan(&sender, &previousUID, &previous)
+	hadPrev := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return nil, false, err
 	}
 	authorized := false
 	for _, m := range rows {
@@ -37,29 +38,29 @@ func (c *calendarStore) cancellationReserve(ctx context.Context, tx *sql.Tx, o *
 		}
 	}
 	if sender == "" {
-		return nil, nil
+		return nil, hadPrev, nil
 	}
 	next, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
 	if err != nil {
-		return nil, err
+		return nil, hadPrev, err
 	}
 	org, ok := itip.Organizer(next)
 	if !ok {
-		return nil, nil
+		return nil, hadPrev, nil
 	}
 	if !authorized {
 		before, err := ical.NewDecoder(bytes.NewReader(previous)).Decode()
 		if err != nil {
-			return nil, err
+			return nil, hadPrev, err
 		}
 		oldOrg, ok := itip.Organizer(before)
 		if !ok || oldOrg != org || previousUID != o.UID {
-			return nil, nil
+			return nil, hadPrev, nil
 		}
 	}
 	cancels, err := itip.Outgoing(org, next, nil, time.Now())
 	if err != nil {
-		return nil, err
+		return nil, hadPrev, err
 	}
 	var size int64
 	for _, m := range cancels {
@@ -68,14 +69,14 @@ func (c *calendarStore) cancellationReserve(ctx context.Context, tx *sql.Tx, o *
 		}
 		var raw bytes.Buffer
 		if err := ical.NewEncoder(&raw).Encode(m.Calendar); err != nil {
-			return nil, err
+			return nil, hadPrev, err
 		}
 		size += int64(raw.Len()) * int64(len(m.Recipients))
 	}
 	if size == 0 {
-		return nil, nil
+		return nil, hadPrev, nil
 	}
-	return &cancellationReservation{sender: sender, bytes: size}, nil
+	return &cancellationReservation{sender: sender, bytes: size}, hadPrev, nil
 }
 
 func (c *calendarStore) writeCancellationReserve(ctx context.Context, tx *sql.Tx, o *CalendarObject, r *cancellationReservation) error {

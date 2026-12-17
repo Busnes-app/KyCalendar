@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // TestOwnerUsageMatchesExactAcrossMutations verifies owner_usage stays exact across inserts,
@@ -109,6 +110,73 @@ func TestOwnerUsageMatchesExactAcrossMutations(t *testing.T) {
 		var remaining int
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM owner_usage`).Scan(&remaining); err != nil || remaining != 0 {
 			t.Fatalf("expected 0 remaining owner_usage rows after deleting all objects, got %d (%v)", remaining, err)
+		}
+	})
+}
+
+// TestVTODOWritesSkipPresenceAndMeetings verifies VTODO puts and deletes do not bump
+// presence_pushes or video_meetings, while VEVENT writes still do.
+func TestVTODOWritesSkipPresenceAndMeetings(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		u := &User{ID: "u_task", Username: "tasker", Email: "tasker@example.com", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-task"}
+		if err := s.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		cal := &Calendar{ID: "cal_task", OwnerKind: "user", OwnerID: u.ID, Slug: "default", Name: "Tasks", Components: []string{"VEVENT", "VTODO"}}
+		if err := s.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Calendars().RefreshPresence(ctx, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		getRev := func() int64 {
+			t.Helper()
+			var rev int64
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT rev FROM presence_pushes WHERE user_id = ?`), u.ID).Scan(&rev); err != nil {
+				t.Fatal(err)
+			}
+			return rev
+		}
+		rev0 := getRev()
+
+		// VTODO create, update, and delete must not bump presence_pushes.rev.
+		todo := &CalendarObject{CalendarID: cal.ID, Name: "t1.ics", Component: "VTODO", UID: "todo-1", Data: []byte("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:todo-1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")}
+		if _, err := s.Calendars().PutObject(ctx, todo, "", false, OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if r := getRev(); r != rev0 {
+			t.Fatalf("VTODO create bumped presence_pushes.rev from %d to %d", rev0, r)
+		}
+		todo.Data = []byte("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:todo-1\r\nSTATUS:COMPLETED\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")
+		if _, err := s.Calendars().PutObject(ctx, todo, "", false, OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		if r := getRev(); r != rev0 {
+			t.Fatalf("VTODO update bumped presence_pushes.rev from %d to %d", rev0, r)
+		}
+		if err := s.Calendars().DeleteObject(ctx, cal.ID, "t1.ics", ""); err != nil {
+			t.Fatal(err)
+		}
+		if r := getRev(); r != rev0 {
+			t.Fatalf("VTODO delete bumped presence_pushes.rev from %d to %d", rev0, r)
+		}
+
+		// VEVENT create and delete MUST still bump presence_pushes.rev.
+		ev := &CalendarObject{CalendarID: cal.ID, Name: "e1.ics", Component: "VEVENT", UID: "ev-1", Data: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:ev-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")}
+		if _, err := s.Calendars().PutObject(ctx, ev, "", false, OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+		rev1 := getRev()
+		if rev1 != rev0+1 {
+			t.Fatalf("VEVENT create rev=%d, want %d", rev1, rev0+1)
+		}
+		if err := s.Calendars().DeleteObject(ctx, cal.ID, "e1.ics", ""); err != nil {
+			t.Fatal(err)
+		}
+		if rev2 := getRev(); rev2 != rev1+1 {
+			t.Fatalf("VEVENT delete rev=%d, want %d", rev2, rev1+1)
 		}
 	})
 }

@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
 )
@@ -377,14 +379,16 @@ func (c *calendarStore) ListObjectsInRange(ctx context.Context, calendarID, comp
 WHERE calendar_id = ? AND component = ? AND first_start < ? AND (last_end IS NULL OR last_end >= ?) ORDER BY name`, calendarID, component, end, start)
 }
 
-// bump advances the calendar sequence and logs one change, inside tx.
-func (c *calendarStore) bump(ctx context.Context, tx *sql.Tx, calendarID, name string, deleted bool) error {
+// bump advances the calendar sequence, logs one change, and returns the post-lock rotate_required
+// flag inside tx.
+func (c *calendarStore) bump(ctx context.Context, tx *sql.Tx, calendarID, name string, deleted bool) (bool, error) {
 	var seq int64
-	if err := tx.QueryRowContext(ctx, c.q(`UPDATE calendars SET seq = seq + 1 WHERE id = ? RETURNING seq`), calendarID).Scan(&seq); err != nil {
+	var rotateRequired bool
+	if err := tx.QueryRowContext(ctx, c.q(`UPDATE calendars SET seq = seq + 1 WHERE id = ? RETURNING seq, rotate_required`), calendarID).Scan(&seq, &rotateRequired); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+			return false, ErrNotFound
 		}
-		return err
+		return false, err
 	}
 	flag := 0
 	if deleted {
@@ -392,16 +396,46 @@ func (c *calendarStore) bump(ctx context.Context, tx *sql.Tx, calendarID, name s
 	}
 	_, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_changes (calendar_id, seq, name, deleted, changed_at) VALUES (?, ?, ?, ?, ?)`),
 		calendarID, seq, name, flag, time.Now().UTC())
-	return err
+	return rotateRequired, err
 }
 
-func (c *calendarStore) currentETag(ctx context.Context, tx *sql.Tx, calendarID, name string) (string, bool, error) {
-	var etag string
-	err := tx.QueryRowContext(ctx, c.q(`SELECT etag FROM calendar_objects WHERE calendar_id = ? AND name = ?`), calendarID, name).Scan(&etag)
+func (c *calendarStore) loadExistingObject(ctx context.Context, tx *sql.Tx, calendarID, name string) (existingObjectRow, error) {
+	var row existingObjectRow
+	err := tx.QueryRowContext(ctx, c.q(`SELECT etag, component, uid, data, sealed, parts_version, content_sizes, `+objBytes+`, invitation_sender, invitation_attendee, invitation_recipient FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
+		calendarID, name).Scan(&row.etag, &row.component, &row.uid, &row.data, &row.sealed, &row.partsVersion, &row.contentSizes, &row.countedBytes, &row.invitationSender, &row.invitationAttendee, &row.invitationRecipient)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return existingObjectRow{}, nil
 	}
-	return etag, err == nil, err
+	if err != nil {
+		return existingObjectRow{}, err
+	}
+	row.exists = true
+	return row, nil
+}
+
+// putOpts configures optional E2EE/org-scoping and lock-mode controls for putObjectPlanned and
+// deleteObjectPlanned.
+type putOpts struct {
+	forceV2            bool
+	expectOrg          OrgID
+	expectPartsVersion *int64
+	exclusiveOrg       bool
+}
+
+// retryObjectWrite runs f, retrying under an exclusive org lock if a shared-lock fast path saw
+// tight quota headroom or sponsorship/scheduling state, and retrying on PostgreSQL deadlock 40P01.
+func retryObjectWrite[T any](f func(exclusiveOrg bool) (T, error)) (T, error) {
+	exclusive := false
+	for {
+		v, err := retryDeadlock(func() (T, error) {
+			return f(exclusive)
+		})
+		if errors.Is(err, errNeedExclusiveOrgLock) && !exclusive {
+			exclusive = true
+			continue
+		}
+		return v, err
+	}
 }
 
 func (c *calendarStore) PutObject(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits) (bool, error) {
@@ -410,16 +444,16 @@ func (c *calendarStore) PutObject(ctx context.Context, o *CalendarObject, ifMatc
 
 func (c *calendarStore) PutObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner) (bool, error) {
 	uid := o.UID
-	return retryDeadlock(func() (bool, error) {
+	return retryObjectWrite(func(exclusiveOrg bool) (bool, error) {
 		o.UID = uid // an attempt may fill it from the row it read
-		return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil, false)
+		return c.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, plan, nil, putOpts{exclusiveOrg: exclusiveOrg})
 	})
 }
 
 // beforeObjectWrite, when set by a test, runs in an object write between its reads and its write.
 var beforeObjectWrite func()
 
-func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx, forceV2 bool) (bool, error) {
+func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject, ifMatch string, ifNoneMatch bool, lim OwnerLimits, plan Planner, tx *sql.Tx, opts putOpts) (bool, error) {
 	if len(o.Name) > sealedexport.MaxObjectNameBytes || len(o.UID) > sealedexport.MaxObjectUIDBytes {
 		return false, ErrObjectTooLarge
 	}
@@ -435,25 +469,66 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 		defer tx.Rollback()
 	}
 
-	// The org's write lock first, so sponsorship transfers and every quota check see one
-	// committed state of the org (and of the install, under its byte cap).
-	if err := c.store.lockCalendarOrg(ctx, tx, lim.MaxTotalBytes > 0, o.CalendarID); err != nil {
-		return false, err
+	var calOrg OrgID
+	var ownerKind, ownerID string
+	var err error
+	if opts.expectOrg != "" {
+		gate := c.store.orgServes("calendars.org_id")
+		if c.store.e2ee.export {
+			gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = calendars.org_id)"
+		}
+		var orgActive bool
+		err = tx.QueryRowContext(ctx, c.q(`SELECT org_id, owner_kind, owner_id, `+gate+` FROM calendars WHERE id = ?`), o.CalendarID).
+			Scan(&calOrg, &ownerKind, &ownerID, &orgActive)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (calOrg != opts.expectOrg || !orgActive)) {
+			return false, ErrNotFound
+		}
+	} else {
+		err = tx.QueryRowContext(ctx, c.q(`SELECT org_id, owner_kind, owner_id FROM calendars WHERE id = ?`), o.CalendarID).
+			Scan(&calOrg, &ownerKind, &ownerID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrNotFound
+		}
 	}
-	installLimits := lim
-	lim, guard, err := c.orgLimits(ctx, tx, o.CalendarID, lim)
 	if err != nil {
 		return false, err
 	}
-	limited := lim.MaxObjects > 0 || lim.MaxBytes > 0
-	var ownerKind, ownerID string
-	if limited {
-		err := tx.QueryRowContext(ctx, c.q(`SELECT owner_kind, owner_id FROM calendars WHERE id = ?`), o.CalendarID).Scan(&ownerKind, &ownerID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, ErrNotFound
-		} else if err != nil {
-			return false, err
+
+	// Acquire org lock first: shared for ordinary writes with ample quota headroom so concurrent
+	// users in the same org never serialize on each other, and exclusive when near max_bytes or
+	// pool_ceiling, under the install-wide cap, or when sponsorship/scheduling/delivery applies.
+	needExcl := !ownTx || opts.exclusiveOrg || lim.MaxTotalBytes > 0 || plan != nil || o.DeliveryID != "" || o.FoldInboxID != "" || o.DeliveryRecipient != ""
+	if ownTx {
+		if lim.MaxTotalBytes > 0 {
+			keys := []string{totalLock, orgLockKey(calOrg)}
+			slices.Sort(keys)
+			for _, k := range slices.Compact(keys) {
+				if err := c.store.lockKey(ctx, tx, k); err != nil {
+					return false, err
+				}
+			}
+		} else if needExcl {
+			if err := c.store.lockKey(ctx, tx, orgLockKey(calOrg)); err != nil {
+				return false, err
+			}
+		} else {
+			if err := c.store.lockKeyShared(ctx, tx, orgLockKey(calOrg)); err != nil {
+				return false, err
+			}
 		}
+	}
+
+	installLimits := lim
+	lim, guard, err := c.orgLimitsForOrg(ctx, tx, calOrg, lim)
+	if err != nil {
+		return false, err
+	}
+	if !needExcl && guard.needsExclusiveLock(int64(len(o.Data)+len(o.Sealed))) {
+		return false, errNeedExclusiveOrgLock
+	}
+
+	limited := lim.MaxObjects > 0 || lim.MaxBytes > 0
+	if limited {
 		// Owner lock before the calendar row lock in bump: one order for every quota-checked writer.
 		if err := c.lockOwner(ctx, tx, ownerKind, ownerID); err != nil {
 			return false, err
@@ -461,40 +536,67 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	}
 
 	// bump first: its row lock serializes writers per calendar, so the checks below are race-free.
-	if err := c.bump(ctx, tx, o.CalendarID, o.Name, false); err != nil {
+	rotReq, err := c.bump(ctx, tx, o.CalendarID, o.Name, false)
+	if err != nil {
 		return false, err
 	}
 	if err := c.refuseReadOnly(ctx, tx, o.CalendarID); err != nil {
 		return false, err
 	}
-	etag, exists, err := c.currentETag(ctx, tx, o.CalendarID, o.Name)
+	prev, err := c.loadExistingObject(ctx, tx, o.CalendarID, o.Name)
 	if err != nil {
 		return false, err
 	}
-	if (ifNoneMatch && exists) || (ifMatch != "" && (!exists || (ifMatch != "*" && etag != ifMatch))) {
+	exists := prev.exists
+	if opts.expectPartsVersion != nil {
+		if !exists {
+			if *opts.expectPartsVersion != 0 {
+				return false, ErrPreconditionFailed
+			}
+		} else if prev.partsVersion != *opts.expectPartsVersion {
+			return false, ErrPreconditionFailed
+		}
+	}
+	if (ifNoneMatch && exists) || (ifMatch != "" && (!exists || (ifMatch != "*" && prev.etag != ifMatch))) {
 		return false, ErrPreconditionFailed
 	}
-	rows, err := c.runPlan(ctx, tx, o, exists, plan)
-	if err != nil {
-		return false, err
+	if opts.forceV2 {
+		if len(o.Sealed) == 0 && !o.SkeletonOnly {
+			return false, ErrPlaintextRefused
+		}
+		if len(o.Sealed) > 0 && !contentkey.IsPartsV2(o.Sealed) {
+			return false, ErrInvalidParts
+		}
+	}
+	var rows []*OutboxMessage
+	if plan != nil {
+		var prevData []byte
+		if exists {
+			prevData = prev.data
+		}
+		data, planned, err := plan(prevData)
+		if err != nil {
+			return false, err
+		}
+		if data != nil {
+			o.Data = data
+		}
+		rows = planned
 	}
 	book, err := c.settleResources(ctx, tx, o, rows)
 	if err != nil {
 		return false, err
 	}
-	existingSealed := false
-	if exists && !(forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0) {
-		var prevSealed []byte
-		err := tx.QueryRowContext(ctx, c.q(`SELECT sealed FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
-			o.CalendarID, o.Name).Scan(&prevSealed)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, err
-		}
-		existingSealed = len(prevSealed) > 0
-	}
+	existingSealed := exists && len(prev.sealed) > 0
 	var stored sealedWrite
-	if forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0 || existingSealed {
-		stored, err = c.sealV2ForWrite(ctx, tx, o)
+	if opts.forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0 || existingSealed {
+		var maxKeyVer int64
+		if rotReq && len(o.Sealed) > 0 {
+			if err := tx.QueryRowContext(ctx, c.q(`SELECT COALESCE(MAX(version), 0) FROM calendar_keys WHERE calendar_id = ?`), o.CalendarID).Scan(&maxKeyVer); err != nil {
+				return false, err
+			}
+		}
+		stored, err = c.sealV2ForWriteFromRow(ctx, tx, o, prev, rotReq, maxKeyVer)
 	} else {
 		stored = sealedWrite{data: o.Data}
 	}
@@ -509,27 +611,38 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if err := c.invitationCharge(ctx, tx, o, exists); err != nil {
+	if err := c.invitationChargeFromRow(ctx, tx, o, prev); err != nil {
 		return false, err
 	}
-	reserve, err := c.cancellationReserve(ctx, tx, o, rows)
-	if err != nil {
-		return false, err
+	var reserve *cancellationReservation
+	var hadPrevReserve bool
+	if o.Component != "VTODO" || (exists && prev.component != "VTODO") || len(rows) > 0 {
+		reserve, hadPrevReserve, err = c.cancellationReserve(ctx, tx, o, rows)
+		if err != nil {
+			return false, err
+		}
+	}
+	hasCrossUserOrSched := o.InvitationSender != "" || o.InvitationRecipient != "" || reserve != nil || len(rows) > 0
+	if !needExcl && hasCrossUserOrSched {
+		return false, errNeedExclusiveOrgLock
 	}
 	// Every user this write charges, from here to the queue, under their org's lock: an
-	// invitation copy is charged to a sender who may sit in another org.
-	charged := []string{o.InvitationSender, o.InvitationRecipient}
-	if ownerKind == "user" {
-		charged = append(charged, ownerID)
-	}
-	if reserve != nil {
-		charged = append(charged, reserve.sender)
-	}
-	for _, m := range rows {
-		charged = append(charged, m.SenderID)
-	}
-	if err := c.store.lockUserOrgs(ctx, tx, charged...); err != nil {
-		return false, err
+	// invitation copy is charged to a sender who may sit in another org. Ordinary personal
+	// calendar writes without invitations or scheduling already hold their owner's org lock.
+	if hasCrossUserOrSched {
+		charged := []string{o.InvitationSender, o.InvitationRecipient}
+		if ownerKind == "user" {
+			charged = append(charged, ownerID)
+		}
+		if reserve != nil {
+			charged = append(charged, reserve.sender)
+		}
+		for _, m := range rows {
+			charged = append(charged, m.SenderID)
+		}
+		if err := c.store.lockUserOrgs(ctx, tx, charged...); err != nil {
+			return false, err
+		}
 	}
 	kind, id := ownerKind, ownerID
 	if o.InvitationRecipient != "" {
@@ -546,9 +659,11 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	ownerMaxBytes := lim.MaxBytes
 	if kind == "user" {
 		senders = append(senders, id)
-		ownerMaxBytes, err = c.senderByteLimit(ctx, tx, id, installLimits.MaxBytes)
-		if err != nil {
-			return false, err
+		if kind != ownerKind || id != ownerID {
+			ownerMaxBytes, err = c.senderByteLimit(ctx, tx, id, installLimits.MaxBytes)
+			if err != nil {
+				return false, err
+			}
 		}
 	}
 	if reserve != nil {
@@ -594,11 +709,10 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	}
 
 	if lim.MaxTotalBytes > 0 {
-		// calendar_usage is kept by triggers in each writing transaction (migration 12). Pending
+		// calendar_usage is kept by triggers in each writing transaction (migration 12/46/60). Pending
 		// outbox bodies share the cap: they sit in the same database and the same capsule.
 		var used int64
-		err := tx.QueryRowContext(ctx, c.q(`SELECT bytes - COALESCE((SELECT `+objBytes+` FROM calendar_objects WHERE calendar_id = ? AND name = ?), 0)
-+ `+pendingOutboxBytes+` FROM calendar_usage WHERE id = 1`), o.CalendarID, o.Name).Scan(&used)
+		err := tx.QueryRowContext(ctx, c.q(`SELECT bytes - ? + `+pendingOutboxBytes+` FROM calendar_usage WHERE id = 1`), prev.countedBytes).Scan(&used)
 		if err != nil {
 			return false, err
 		}
@@ -626,12 +740,12 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	o.ETag = objectETag(stored.data, stored.sealed)
 	o.PartsVersion = stored.version
 
-	_, err = tx.ExecContext(ctx, c.q(`INSERT INTO calendar_objects (`+objectCols+`, sealed, parts_version, plain_size, content_sizes, alarm_bytes, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+calendarOrg+`)
+	_, err = tx.ExecContext(ctx, c.q(`INSERT INTO calendar_objects (`+objectCols+`, sealed, parts_version, plain_size, content_sizes, alarm_bytes, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (calendar_id, name) DO UPDATE SET component = excluded.component, uid = excluded.uid, etag = excluded.etag, data = excluded.data,
 first_start = excluded.first_start, last_end = excluded.last_end, modified_at = excluded.modified_at, invitation_sender = excluded.invitation_sender, invitation_attendee = excluded.invitation_attendee, invitation_recipient = excluded.invitation_recipient,
 sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = excluded.plain_size, content_sizes = excluded.content_sizes, alarm_bytes = excluded.alarm_bytes`),
 		o.CalendarID, o.Name, o.Component, o.UID, o.ETag, stored.data, o.FirstStart, o.LastEnd, o.ModifiedAt, o.InvitationSender, o.InvitationAttendee, o.InvitationRecipient,
-		stored.sealed, stored.version, stored.plainSize, stored.sizesJSON(), 0, o.CalendarID)
+		stored.sealed, stored.version, stored.plainSize, stored.sizesJSON(), 0, calOrg)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return false, ErrUIDConflict
@@ -643,16 +757,21 @@ sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = e
 			return false, err
 		}
 	}
-	if err := c.writeCancellationReserve(ctx, tx, o, reserve); err != nil {
-		return false, err
+	if reserve != nil || hadPrevReserve {
+		if err := c.writeCancellationReserve(ctx, tx, o, reserve); err != nil {
+			return false, err
+		}
 	}
 	if len(rows) > 0 || (o.Component != "VTODO" && (o.InvitationSender != "" || reserve != nil)) {
 		if err := c.queue(ctx, tx, rows, installLimits, senders...); err != nil {
 			return false, err
 		}
 	}
-	if err := c.touchMeeting(ctx, tx, o.CalendarID, o.Name, o.WriterID, o.Meeting, false); err != nil {
-		return false, err
+	touchesEvent := o.Component != "VTODO" || (exists && prev.component != "VTODO") || o.Meeting != nil
+	if touchesEvent {
+		if err := c.touchMeeting(ctx, tx, o.CalendarID, o.Name, o.WriterID, o.Meeting, false); err != nil {
+			return false, err
+		}
 	}
 	if w := o.WorkerKey; w != nil {
 		if len(w.Wrapped) == 0 || !partsUnder(o.Sealed, w.ID, w.Version) {
@@ -672,10 +791,13 @@ sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = e
 			return false, err
 		}
 	}
-	if err := c.touchPresence(ctx, tx, o.CalendarID); err != nil {
-		return false, err
+	if touchesEvent {
+		if err := c.touchPresence(ctx, tx, o.CalendarID); err != nil {
+			return false, err
+		}
 	}
-	if err := guard.check(ctx, c, tx); err != nil {
+	exactDelta := len(rows) == 0 && reserve == nil && !hadPrevReserve && o.FoldInboxID == "" && o.DeliveryID == "" && o.InvitationSender == "" && prev.invitationSender == ""
+	if err := guard.checkDelta(ctx, c, tx, stored.counted()-prev.countedBytes, exactDelta); err != nil {
 		return false, err
 	}
 	if ownTx {
@@ -689,13 +811,13 @@ func (c *calendarStore) DeleteObject(ctx context.Context, calendarID, name, ifMa
 }
 
 func (c *calendarStore) DeleteObjectPlanned(ctx context.Context, calendarID, name, ifMatch string, lim OwnerLimits, plan Planner) error {
-	_, err := retryDeadlock(func() (struct{}, error) {
-		return struct{}{}, c.deleteObjectPlanned(ctx, calendarID, name, ifMatch, lim, plan, nil)
+	_, err := retryObjectWrite(func(exclusiveOrg bool) (struct{}, error) {
+		return struct{}{}, c.deleteObjectPlanned(ctx, calendarID, name, ifMatch, lim, plan, nil, putOpts{exclusiveOrg: exclusiveOrg})
 	})
 	return err
 }
 
-func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, name, ifMatch string, lim OwnerLimits, plan Planner, tx *sql.Tx) error {
+func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, name, ifMatch string, lim OwnerLimits, plan Planner, tx *sql.Tx, opts putOpts) error {
 	ownTx := tx == nil
 	if ownTx {
 		var err error
@@ -705,36 +827,65 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 		}
 		defer tx.Rollback()
 	}
-	if err := c.store.lockCalendarOrg(ctx, tx, false, calendarID); err != nil {
-		return err
+	var calOrg OrgID
+	var err error
+	if opts.expectOrg != "" {
+		gate := c.store.orgServes("calendars.org_id")
+		if c.store.e2ee.export {
+			gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = calendars.org_id)"
+		}
+		var orgActive bool
+		err = tx.QueryRowContext(ctx, c.q(`SELECT org_id, `+gate+` FROM calendars WHERE id = ?`), calendarID).Scan(&calOrg, &orgActive)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (calOrg != opts.expectOrg || !orgActive)) {
+			return ErrNotFound
+		}
+	} else {
+		err = tx.QueryRowContext(ctx, c.q(`SELECT org_id FROM calendars WHERE id = ?`), calendarID).Scan(&calOrg)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 	}
-	_, guard, err := c.orgLimits(ctx, tx, calendarID, lim)
 	if err != nil {
 		return err
 	}
-	if err := c.bump(ctx, tx, calendarID, name, true); err != nil {
+	needExcl := !ownTx || opts.exclusiveOrg || plan != nil
+	if ownTx {
+		if needExcl {
+			if err := c.store.lockKey(ctx, tx, orgLockKey(calOrg)); err != nil {
+				return err
+			}
+		} else {
+			if err := c.store.lockKeyShared(ctx, tx, orgLockKey(calOrg)); err != nil {
+				return err
+			}
+		}
+	}
+	_, guard, err := c.orgLimitsForOrg(ctx, tx, calOrg, lim)
+	if err != nil {
+		return err
+	}
+	if _, err := c.bump(ctx, tx, calendarID, name, true); err != nil {
 		return err
 	}
 	if err := c.refuseReadOnly(ctx, tx, calendarID); err != nil {
 		return err
 	}
-	etag, exists, err := c.currentETag(ctx, tx, calendarID, name)
+	prev, err := c.loadExistingObject(ctx, tx, calendarID, name)
 	if err != nil {
 		return err
 	}
-	if !exists {
+	if !prev.exists {
 		return ErrNotFound
 	}
-	if ifMatch != "" && ifMatch != "*" && etag != ifMatch {
+	if opts.expectPartsVersion != nil && prev.partsVersion != *opts.expectPartsVersion {
+		return ErrPreconditionFailed
+	}
+	if ifMatch != "" && ifMatch != "*" && prev.etag != ifMatch {
 		return ErrPreconditionFailed
 	}
 	var rows []*OutboxMessage
 	if plan != nil {
-		var previous []byte
-		if err := tx.QueryRowContext(ctx, c.q(`SELECT data FROM calendar_objects WHERE calendar_id = ? AND name = ?`), calendarID, name).Scan(&previous); err != nil {
-			return err
-		}
-		if _, rows, err = plan(previous); err != nil {
+		if _, rows, err = plan(prev.data); err != nil {
 			return err
 		}
 		senders := make([]string, 0, len(rows))
@@ -753,13 +904,16 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 			return err
 		}
 	}
-	if err := c.touchMeeting(ctx, tx, calendarID, name, "", nil, true); err != nil {
-		return err
+	if prev.component != "VTODO" {
+		if err := c.touchMeeting(ctx, tx, calendarID, name, "", nil, true); err != nil {
+			return err
+		}
+		if err := c.touchPresence(ctx, tx, calendarID); err != nil {
+			return err
+		}
 	}
-	if err := c.touchPresence(ctx, tx, calendarID); err != nil {
-		return err
-	}
-	if err := guard.check(ctx, c, tx); err != nil {
+	exactDelta := len(rows) == 0 && prev.component == "VTODO" && prev.invitationSender == ""
+	if err := guard.checkDelta(ctx, c, tx, -prev.countedBytes, exactDelta); err != nil {
 		return err
 	}
 	if ownTx {

@@ -552,7 +552,7 @@ func (s *resourceStore) Decide(ctx context.Context, id, approverID string, accep
 	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
 		return err
 	}
-	if err := c.bump(ctx, tx, b.CalendarID, b.ObjectName, false); err != nil {
+	if _, err := c.bump(ctx, tx, b.CalendarID, b.ObjectName, false); err != nil {
 		return err
 	}
 	raw := buf.Bytes()
