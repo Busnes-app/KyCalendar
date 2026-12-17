@@ -436,7 +436,7 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 			t.Errorf("%s: %d %s, want 422", name, rec.Code, rec.Body.String())
 		}
 	}
-	upd := e2eeReq(t, w.srv, w.alice.sess, "PUT", "/api/e2ee/v1/calendars/"+calID+"/metadata", map[string]any{"sealed_metadata": []byte("MARKER-PLAIN")}, nil)
+	upd := e2eeReq(t, w.srv, w.alice.sess, "PUT", "/api/e2ee/v1/calendars/"+calID+"/metadata", map[string]any{"sealed_metadata": []byte("MARKER-PLAIN")}, w.alice.proof("PUT", "/api/e2ee/v1/calendars/"+calID+"/metadata"))
 	if upd.Code != http.StatusUnprocessableEntity {
 		t.Errorf("plaintext metadata update: %d %s, want 422", upd.Code, upd.Body.String())
 	}

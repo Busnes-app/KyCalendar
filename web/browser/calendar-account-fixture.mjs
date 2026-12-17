@@ -115,7 +115,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     }
     if (rest === '/objects') return route.fulfill({ json: { names: [...items.keys()], has_more: false } });
     if (rest === '/metadata' && method === 'PUT') {
-      session.writes.push({ method, path: request.url(), body: request.postData() });
+      session.writes.push({ method, path: request.url(), body: request.postData(), headers: request.headers() });
       c.metadata = request.postDataJSON().sealed_metadata;
       return route.fulfill({ json: { id, sealed_metadata: c.metadata } });
     }

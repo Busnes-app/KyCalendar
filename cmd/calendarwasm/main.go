@@ -115,6 +115,7 @@ func exports() map[string]any {
 		"sealPersonalMetadata":     accountOperation(2, sealPersonalMetadata),
 		"personalMetadata":         accountOperation(1, personalMetadata),
 		"shareCalendar":            accountOperation(1, shareCalendar),
+		"writeProof":               accountOperation(1, writeProof),
 		"grantTargets":             accountOperation(1, grantTargets),
 		"loadPins":                 accountOperation(1, loadPins),
 		"contactStatus":            accountOperation(1, contactStatus),

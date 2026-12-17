@@ -25,7 +25,8 @@ const work: PersonalCalendar = { id: 'work', name: 'Work', components: ['VEVENT'
 const lists: PersonalCalendar = { id: 'tasks', name: 'Tasks', components: ['VTODO'], readOnly: false, snapshot };
 const closed: PersonalCalendar = { id: 'closed', name: "Calendar that can't be opened here", components: ['VEVENT'], readOnly: true, unreadable: true, snapshot,
   changedMembers: [{ account: 'usr_bob', email: 'bob@example.test', safetyNumber: '11111 22222', head: 'ab' }] };
-const session = () => ({ lifetime: new AbortController(), guard: vi.fn(async () => {}) }) as unknown as CalendarSession;
+const session = () => ({ lifetime: new AbortController(), guard: vi.fn(async () => {}),
+  writeProof: vi.fn(async (method: string, path: string) => 'proof ' + method + ' ' + path) }) as unknown as CalendarSession;
 const item = (name: string, extra: Partial<PersonalItem> = {}): PersonalItem => ({
   name, etag: 'e-' + name, partsVersion: 1, title: 'Title ' + name, notes: 'Notes ' + name, date: '',
   wire: { uid: 'uid-' + name, component: 'VEVENT', skeleton: 'SKELETON ' + name, sealed: 'AQ==' }, ...extra,
@@ -251,6 +252,7 @@ it('renames with a sealed name and never sends the colour', async () => {
   expect(vi.mocked(calendarCrypto.sealPersonalMetadata).mock.calls[0][1]).toBe('Job');
   const [url, init] = vi.mocked(secureFetch).mock.calls[0];
   expect([url, init?.method, init?.body]).toEqual(['/api/e2ee/v1/calendars/work/metadata', 'PUT', JSON.stringify({ sealed_metadata: 'TUVUQQ==' })]);
+  expect((init?.headers as Record<string, string>)['X-Ky-Device-Proof']).toBe('proof PUT /api/e2ee/v1/calendars/work/metadata');
   // A colour alone touches only this browser.
   await data.patchCalendar!('work', { name: 'Work', color: '#111111' });
   expect(secureFetch).toHaveBeenCalledOnce();

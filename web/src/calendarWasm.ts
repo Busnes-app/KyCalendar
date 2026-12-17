@@ -47,6 +47,7 @@ interface Exports {
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
+  writeProof(request: Uint8Array): Result<string>;
   grantTargets(grants: Uint8Array): Result<string>;
   loadPins(pins: Uint8Array): Result<boolean>;
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
@@ -147,6 +148,7 @@ export const calendarCrypto = {
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
+  writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
   grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))

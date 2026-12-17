@@ -23,6 +23,13 @@ function collection(calendar: PersonalCalendar) {
   return '/api/e2ee/v1/calendars/' + segment(calendar.id);
 }
 
+/** An object's path as the server reads it (decoded), which a device proof signs. */
+function objectPath(calendar: PersonalCalendar, name: string) {
+  segment(calendar.id);
+  segment(name);
+  return '/api/e2ee/v1/calendars/' + calendar.id + '/objects/' + name;
+}
+
 async function get(url: string, signal: AbortSignal) {
   const r = await secureFetch(url, { signal, mode: 'same-origin', cache: 'no-store', redirect: 'error' });
   if (!r.ok) throw new Error('Could not read Calendar items.');
@@ -194,11 +201,11 @@ export class ItemConflict extends Error {
 /** PUT one sealed object: a new one only where none exists, an existing one only as read. */
 export async function putPersonalObject(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal,
     name: string, sealed: { skeleton: string; sealed: Uint8Array }, prior?: PersonalItem) {
-  await session.guard();
+  const proof = await session.writeProof('PUT', objectPath(calendar, name));
   signal.throwIfAborted();
   const response = await secureFetch(collection(calendar) + '/objects/' + segment(name), {
     method: 'PUT', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
-    headers: { 'Content-Type': 'application/json', ...(prior ? { 'If-Match': prior.etag } : { 'If-None-Match': '*' }) },
+    headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof, ...(prior ? { 'If-Match': prior.etag } : { 'If-None-Match': '*' }) },
     body: JSON.stringify({ skeleton: sealed.skeleton, sealed: encodeBase64(sealed.sealed), expect_parts_version: prior?.partsVersion }),
   });
   // Only 412 means the object is there or changed; a 409 is another refusal (a key rotation, a
@@ -223,10 +230,10 @@ async function errorCode(response: Response) {
 /** DELETE one object as it was read. */
 export async function deletePersonalObject(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal, item: PersonalItem) {
   if (calendar.readOnly || calendar.unreadable || item.unreadable) throw new Error('Calendar is read-only.');
-  await session.guard();
+  const proof = await session.writeProof('DELETE', objectPath(calendar, item.name));
   signal.throwIfAborted();
   const response = await secureFetch(collection(calendar) + '/objects/' + segment(item.name) + '?expect_parts_version=' + item.partsVersion, {
-    method: 'DELETE', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error', headers: { 'If-Match': item.etag },
+    method: 'DELETE', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error', headers: { 'If-Match': item.etag, 'X-Ky-Device-Proof': proof },
   });
   if (response.status === 412) throw new ItemConflict();
   if (!response.ok) throw new ItemWriteFailed(response.status, await errorCode(response), 'delete');

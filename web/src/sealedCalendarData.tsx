@@ -276,10 +276,10 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
         if (c.readOnly) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
         await session.guard(true);
         const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
-        await session.guard();
+        const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata');
         const response = await secureFetch('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/metadata', {
           method: 'PUT', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
+          headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
         });
         if (!response.ok) throw new ApiError(response.status, 'rename_failed', 'Calendar could not confirm the new name. Reopen the calendar to check it.');
       }
