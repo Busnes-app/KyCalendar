@@ -71,6 +71,22 @@ describe('EventDialog', () => {
     expect(new Date((calls[0].body as { start: string }).start).toISOString()).toBe('2026-10-05T07:00:00.000Z');
   });
 
+  it('switches a changed occurrence to the series text for All events, keeping what the user typed', async () => {
+    const calls = capture();
+    const own: EventInfo = { ...recurring, title: 'Own', description: 'own notes', location: 'Own room', series_text: { title: 'Standup', description: 'series notes', location: 'Room 1' } };
+    render(<EventDialog calendars={cals} event={own} initial={formFromEvent(own, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Own');
+    fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: 'Typed room' } });
+    fireEvent.click(screen.getByLabelText('All events'));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Standup');
+    fireEvent.click(screen.getByLabelText('This event'));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Own');
+    fireEvent.click(screen.getByLabelText('All events'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ scope: 'all', title: 'Standup', description: 'series notes', location: 'Typed room' });
+  });
+
   it('deletes one occurrence', async () => {
     const calls = capture();
     vi.spyOn(window, 'confirm').mockReturnValue(true);
