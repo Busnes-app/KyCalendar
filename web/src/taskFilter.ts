@@ -18,6 +18,8 @@ export function matches(t: Task, q: string): boolean {
   return q.trim().split(/\s+/).filter(Boolean).every((w) => body.includes(fold(w)));
 }
 
+// A date-only due is its UTC midnight, as the server's list reads it (internal/tasks moment). The
+// smart sort's overdue block cannot reorder anything: an overdue due is earlier than any other.
 const dueMs = (t: Task) => (t.due ? new Date(t.due.length === 10 ? `${t.due}T00:00:00Z` : t.due).getTime() : NaN);
 // The local day of a due date: a date as written, a time in this browser's zone.
 const dueDay = (t: Task) => {

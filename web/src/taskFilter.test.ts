@@ -41,6 +41,13 @@ it('orders overdue first, then by due date and priority; other sorts as asked', 
   expect(filterTasks(all, { sort: 'priority' }, now).map((t) => t.uid)).toEqual(['soon-high', 'none', 'soon-low', 'late', 'later']);
 });
 
+// A date-only task due today sorts before a timed one later today, as the server's smart sort
+// (internal/api/tasks.go, a date as UTC midnight) orders them.
+it('sorts a date-only task due today as the server does', () => {
+  const all = [task('tomorrow', { due: '2026-12-17' }), task('today', { due: '2026-12-16' }), task('timed', { due: '2026-12-16T15:00:00Z' })];
+  expect(filterTasks(all, {}, now).map((t) => t.uid)).toEqual(['today', 'timed', 'tomorrow']);
+});
+
 it('counts subtasks from every task, whatever is shown', () => {
   const all = [task('p'), task('s1', { parent: 'p' }), task('s2', { parent: 'p', status: 'COMPLETED' })];
   const [p] = filterTasks(all, { q: 'p' }, now).filter((t) => t.uid === 'p');
