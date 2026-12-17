@@ -182,3 +182,33 @@ func TestPersonalItemCollectionCache(t *testing.T) {
 		t.Fatal("wipe kept cached keys")
 	}
 }
+
+// An item opens only where its readable times match its sealed base.
+func TestPersonalItemTimesMatchTheBase(t *testing.T) {
+	collection := itemSetup(t)
+	item, err := writeItem(t, collection, personalItem{UID: "u1", Component: ical.CompEvent}, itemDraft{Title: "one", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readItem(t, collection, item); err != nil {
+		t.Fatal("unchanged item:", err)
+	}
+	for name, change := range map[string]func(string) string{
+		"start": func(s string) string {
+			return strings.Replace(s, "DTSTART:20261220T120000Z", "DTSTART:20261221T120000Z", 1)
+		},
+		"end": func(s string) string {
+			return strings.Replace(s, "DTEND:20261220T130000Z", "DTEND:20261220T150000Z", 1)
+		},
+		"repeat": func(s string) string { return strings.Replace(s, "DTSTART:", "RRULE:FREQ=DAILY\r\nDTSTART:", 1) },
+	} {
+		forged := item
+		forged.Skeleton = change(item.Skeleton)
+		if forged.Skeleton == item.Skeleton {
+			t.Fatalf("%s: skeleton unchanged:\n%s", name, item.Skeleton)
+		}
+		if _, err := readItem(t, collection, forged); err == nil {
+			t.Errorf("%s: an item whose readable times differ from its base opened", name)
+		}
+	}
+}

@@ -135,6 +135,11 @@ func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedIt
 		clear(m.ICal)
 		return nil, errInput
 	}
+	// Times come from the readable skeleton: show them only where the sealed base agrees.
+	if !sameTimes(item.Skeleton, o.layers) {
+		clear(m.ICal)
+		return nil, errInput
+	}
 	top, err := master(m.ICal, item)
 	if err != nil {
 		clear(m.ICal)
@@ -143,6 +148,45 @@ func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedIt
 	o.merged, o.master = m, top
 	ok = true
 	return o, nil
+}
+
+// sameTimes checks the skeleton against the newest base among layers.
+func sameTimes(skel string, layers []skeleton.LayerV2) bool {
+	var newest *skeleton.LayerV2
+	for i := range layers {
+		if layers[i].Base && (newest == nil || layers[i].Seq > newest.Seq) {
+			newest = &layers[i]
+		}
+	}
+	if newest == nil {
+		return false
+	}
+	b, err := skeleton.DecodeBase(newest.Plaintext)
+	if err != nil {
+		return false
+	}
+	// b.ICal shares the layer's plaintext, which the caller clears.
+	return skeleton.SameTimesV2([]byte(skel), b.ICal)
+}
+
+func overrideTexts(raw []byte, uid string) map[string]any {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil
+	}
+	out := map[string]any{}
+	for _, c := range cal.Children {
+		id, _ := c.Props.Text(ical.PropUID)
+		key, ok := calendar.OccurrenceKey(cal, c.Props.Get(ical.PropRecurrenceID))
+		if c.Name != ical.CompEvent || id != uid || !ok {
+			continue
+		}
+		title, _ := c.Props.Text(ical.PropSummary)
+		notes, _ := c.Props.Text(ical.PropDescription)
+		location, _ := c.Props.Text(ical.PropLocation)
+		out[key] = map[string]any{"title": title, "notes": notes, "location": location}
+	}
+	return out
 }
 
 func readPersonalItem(in [][]byte) (any, error) {
@@ -191,6 +235,11 @@ func readPersonalItem(in [][]byte) (any, error) {
 		view["repeat"] = map[string]any{"freq": repeat.Freq, "weekdays": days}
 		if p := c.Props.Get(ical.PropDateTimeStart); p != nil {
 			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
+		}
+		// Each changed occurrence's own text, by occurrence key (calendar.OccurrenceKey), so the
+		// form shows and keeps it rather than the series' text.
+		if overrides := overrideTexts(opened.merged.ICal, item.UID); len(overrides) > 0 {
+			view["overrides"] = overrides
 		}
 		if start, end, allDay, err := calendar.SeriesTimes(c, time.UTC); err == nil {
 			layout := time.RFC3339

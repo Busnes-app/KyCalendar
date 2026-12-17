@@ -267,6 +267,23 @@ test('a hosted member must unlock before a content URL can load collections', as
 });
 
 
+for (const settings of [{ sso_required: false }, {}]) {
+  test(`a hosted member is not shown the self-hosted calendar for settings ${JSON.stringify(settings)}`, async ({ page }) => {
+    const content = [];
+    page.on('request', request => {
+      if (/\/api\/(?:events|calendars|tasks|e2ee\/v1\/)/.test(new URL(request.url()).pathname)) content.push(request.url());
+    });
+    await page.route('**/api/auth/me', route => route.fulfill({ json: {
+      authenticated: true, user: { id: 'customer-member', role: 'user' },
+    } }));
+    await page.route('**/api/settings', route => route.fulfill({ json: settings }));
+    await page.goto('/#/calendar');
+    await expect(page.getByText(/temporarily unavailable/)).toBeVisible();
+    await expect(page.locator('.kc-sidebar, .fc')).toHaveCount(0);
+    expect(content).toEqual([]);
+  });
+}
+
 // The safety number lives in Settings → Account.
 async function expectSafetyNumber(page, number) {
   await page.goto('/#/settings/account');
@@ -345,6 +362,17 @@ test('a sealed event shows in the calendar views and its content never leaves th
   for (const r of requests) expect(decodeURIComponent(r.url())).not.toContain('Private');
 });
 
+// Every write carries its own web-keyring device proof.
+function expectSigned(writes) {
+  const nonces = new Set();
+  for (const write of writes) {
+    const proof = JSON.parse(Buffer.from(write.headers?.['x-ky-device-proof'] ?? '', 'base64url').toString() || '{}');
+    expect(proof.device_id, write.method + ' ' + write.path).toBe('web-keyring');
+    expect(nonces.has(proof.nonce)).toBe(false);
+    nonces.add(proof.nonce);
+  }
+}
+
 // Every write is sealed: no request names the content, the body holds a KCP2 part list, and a
 // change names the version it was made from.
 function expectSealed(write, kind) {
@@ -408,6 +436,7 @@ test('a hosted member creates, edits, moves and deletes a sealed event', async (
   expect(store.writes.at(-1).method).toBe('DELETE');
   expect(store.writes.at(-1).headers['if-match']).toBe('"3"');
   for (const write of store.writes) expectSealed(write, write.method === 'PUT' ? 'object' : 'other');
+  expectSigned(store.writes);
 
   // Dragging moves a one-off event: a mouse in the week grid (phones show the list).
   if (testInfo.project.use.viewport.width <= 720) return;
@@ -469,6 +498,7 @@ test('a hosted member creates and renames a sealed calendar; its colour stays in
     expectSealed(write, 'other');
     expect(write.body).not.toMatch(/336699/i);
   }
+  expectSigned(store.writes);
   // After a reload the sealed name opens again and the colour comes from this browser.
   await page.reload();
   if (testInfo.project.use.viewport.width <= 720) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();

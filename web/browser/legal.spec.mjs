@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { enrolledBrowserAccount } from './calendar-account-fixture.mjs';
 
 const krotri = process.env.KY_BROWSER_BRAND === 'krotri';
 const brand = JSON.parse(await readFile(new URL(`../src/ky-ui/brand-build${krotri ? '-krotri' : ''}.json`, import.meta.url)));
@@ -60,8 +61,13 @@ async function checkFooter(page, auth) {
   expect(metrics.contrast).toBeGreaterThanOrEqual(4.5);
 }
 
-test('selected build footer on real sign-in and calendar pages', async ({ page }, testInfo) => {
+test('selected build footer on real sign-in and calendar pages', async ({ page, context }, testInfo) => {
   await page.setExtraHTTPHeaders({ 'X-Forwarded-For': '203.0.113.54' });
+  // The hosted build runs only where sign-in is single sign-on, onto sealed calendars.
+  if (krotri) await page.route('**/api/settings', async route => {
+    const real = await route.fetch();
+    await route.fulfill({ response: real, json: { ...await real.json(), sso_required: true } });
+  });
   const response = await page.goto('/');
   expect(response.headers()['content-security-policy']).toContain("script-src 'self'");
   await expect(page).toHaveTitle(brand.products.kycalendar.title);
@@ -71,10 +77,17 @@ test('selected build footer on real sign-in and calendar pages', async ({ page }
   await expect(page.locator('html')).toHaveAttribute('data-theme', `${want.theme}-${testInfo.project.use.colorScheme}`);
   await checkFooter(page, true);
   await page.screenshot({ path: testInfo.outputPath('legal-signin.png'), fullPage: true });
-  await page.getByLabel('Username', { exact: true }).fill('walter');
-  await page.getByLabel('Password', { exact: true }).fill('WalterUpdated456!');
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeVisible();
+  if (krotri) {
+    await page.unroute('**/api/settings');
+    await enrolledBrowserAccount(context, page);
+    await page.goto('/');
+    await expect(page.locator('.fc')).toBeVisible();
+  } else {
+    await page.getByLabel('Username', { exact: true }).fill('walter');
+    await page.getByLabel('Password', { exact: true }).fill('WalterUpdated456!');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeVisible();
+  }
   await checkFooter(page, false);
   await page.screenshot({ path: testInfo.outputPath('legal-calendar.png'), fullPage: true });
 });

@@ -109,13 +109,13 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     // A new personal collection has no grants: the real server answers an empty grant chain.
     if (rest === '/chains/grant') return route.fulfill({ json: { records: [] } });
     if (rest === '/changes') {
-      const since = Number(new URL(request.url()).searchParams.get('sync_token') || 0);
+      const since = Number((new URL(request.url()).searchParams.get('sync_token') || '0').split(':').pop());
       const changes = log.filter(e => e.id === id && e.seq > since).map(({ seq, name, deleted }) => ({ seq, name, deleted }));
-      return route.fulfill({ json: { changes, sync_token: String(log.length), has_more: false } });
+      return route.fulfill({ json: { changes, sync_token: 'urn:kycalendar:sync:fixture:' + id + ':' + log.length, has_more: false } });
     }
     if (rest === '/objects') return route.fulfill({ json: { names: [...items.keys()], has_more: false } });
     if (rest === '/metadata' && method === 'PUT') {
-      session.writes.push({ method, path: request.url(), body: request.postData() });
+      session.writes.push({ method, path: request.url(), body: request.postData(), headers: request.headers() });
       c.metadata = request.postDataJSON().sealed_metadata;
       return route.fulfill({ json: { id, sealed_metadata: c.metadata } });
     }

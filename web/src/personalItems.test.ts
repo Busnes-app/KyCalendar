@@ -10,9 +10,13 @@ const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', component
 const draft = { title: 'Private title', notes: '', start: '', end: '' };
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
+// Each write carries a device proof for its method and decoded path; making one checks the session.
+const signing = (guard: (force?: boolean) => Promise<void>) => ({ guard,
+  writeProof: vi.fn(async (method: string, path: string) => { await guard(true); return 'proof ' + method + ' ' + path; }) }) as unknown as CalendarSession;
+
 it('stops before upload when the session changes during sealing', async () => {
   const guard = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Calendar locked.'));
-  const session = { guard } as unknown as CalendarSession;
+  const session = signing(guard);
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
   vi.mocked(calendarCrypto.writePersonalItem).mockResolvedValue({ skeleton: 'skeleton', sealed: new Uint8Array([1]) });
@@ -22,7 +26,7 @@ it('stops before upload when the session changes during sealing', async () => {
 });
 
 it('retries a lost create response with the same target and create-only precondition', async () => {
-  const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
+  const session = signing(vi.fn().mockResolvedValue(undefined));
   vi.mocked(calendarCrypto.writePersonalItem).mockResolvedValue({ skeleton: 'skeleton', sealed: new Uint8Array([1]) });
   const fetch = vi.fn().mockRejectedValueOnce(new TypeError('connection lost')).mockResolvedValueOnce(new Response(null, { status: 412 }));
   vi.stubGlobal('fetch', fetch);
@@ -47,7 +51,7 @@ it('counts a field as the edit patch stores it', async () => {
 
 it('updates and deletes only the object as it was read', async () => {
   const { putPersonalObject, deletePersonalObject, ItemConflict, ItemWriteFailed } = await import('./personalItems');
-  const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
+  const session = signing(vi.fn().mockResolvedValue(undefined));
   const fetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
   vi.stubGlobal('fetch', fetch);
   const prior = { name: 'a b.ics', etag: '"e1"', partsVersion: 3, title: '', notes: '', date: '',
@@ -61,6 +65,9 @@ it('updates and deletes only the object as it was read', async () => {
   expect(JSON.parse(put.body)).toEqual({ skeleton: 'S', sealed: 'AQI=', expect_parts_version: 3 });
   expect([delPath, del.method, del.headers.get('If-Match')])
     .toEqual(['/api/e2ee/v1/calendars/personal/objects/a%20b.ics?expect_parts_version=3', 'DELETE', '"e1"']);
+  // The proofs sign the decoded path the server verifies, one per method.
+  expect([put.headers.get('X-Ky-Device-Proof'), del.headers.get('X-Ky-Device-Proof')])
+    .toEqual(['proof PUT /api/e2ee/v1/calendars/personal/objects/a b.ics', 'proof DELETE /api/e2ee/v1/calendars/personal/objects/a b.ics']);
   fetch.mockResolvedValue(new Response('{}', { status: 412 }));
   await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toBeInstanceOf(ItemConflict);
   // A 409 is some other refusal, never "it changed" or "it exists".

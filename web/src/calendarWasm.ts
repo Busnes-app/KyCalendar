@@ -26,6 +26,8 @@ export interface PersonalItemView {
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
+  // A changed occurrence's own text, by occurrence key.
+  overrides?: Record<string, { title: string; notes: string; location: string }>;
   /** A task's fields as the Tasks API answers them (times UTC); absent when it does not read. */
   task?: {
     status: string; completed_at: string; percent: number; priority: number; due: string; start: string;
@@ -56,6 +58,7 @@ interface Exports {
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
+  writeProof(request: Uint8Array): Result<string>;
   grantTargets(grants: Uint8Array): Result<string>;
   loadPins(pins: Uint8Array): Result<boolean>;
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
@@ -160,6 +163,7 @@ export const calendarCrypto = {
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
+  writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
   grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))

@@ -152,3 +152,38 @@ func TestPersonalEventEditsOnlyHolderObjects(t *testing.T) {
 		t.Fatal("rewrote content from another source as the holder's")
 	}
 }
+
+// A changed occurrence reads back with its own text, under the key the views expand it by.
+func TestPersonalEventOverrideText(t *testing.T) {
+	collection := itemSetup(t)
+	fields := `{"title":"Series","location":"Room A","description":"series notes","start":"2026-12-14T09:00:00Z","end":"2026-12-14T09:15:00Z","all_day":false,"zone":"UTC","repeat":{"freq":"daily"}}`
+	item, _, err := eventWrite(t, newPersonalEvent, collection, personalItem{UID: "ov-1", Component: ical.CompEvent}, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := readItem(t, collection, item); v["overrides"] != nil {
+		t.Fatalf("a plain series has overrides: %v", v["overrides"])
+	}
+	one := `{"fields":{"title":"Own title","location":"Room B","description":"own notes","start":"2026-12-15T11:00:00Z","end":"2026-12-15T11:30:00Z","all_day":false,"zone":"UTC","repeat":{"freq":"daily"}},"scope":"this","recurrence_id":"20261215T090000Z"}`
+	if item, _, err = eventWrite(t, editPersonalEvent, collection, item, one); err != nil {
+		t.Fatal(err)
+	}
+	v, err := readItem(t, collection, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v["title"] != "Series" {
+		t.Errorf("series title: %v", v["title"])
+	}
+	own, _ := v["overrides"].(map[string]any)["20261215T090000Z"].(map[string]any)
+	if own["title"] != "Own title" || own["notes"] != "own notes" || own["location"] != "Room B" {
+		t.Fatalf("override text: %v", v["overrides"])
+	}
+	out, err := expandSkeleton([][]byte{[]byte(item.Skeleton), []byte(`{"from_ms":1797206400000,"to_ms":1797465600000,"zone":"UTC"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.(string), `"recurrence_id":"20261215T090000Z"`) {
+		t.Fatalf("expansion keys the override differently: %s", out)
+	}
+}
