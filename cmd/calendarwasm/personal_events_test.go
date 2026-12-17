@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"syscall/js"
 	"testing"
@@ -211,5 +212,36 @@ func TestPersonalEventOverrideText(t *testing.T) {
 	v, _ = readItem(t, collection, item)
 	if v["title"] != "Series" || v["notes"] != "series notes" || v["location"] != "Room A" {
 		t.Fatalf("series text after moving the series: %v", v)
+	}
+}
+
+// An All-events save of a series whose changed occurrence is another kind (timed in an all-day
+// series, as the form sends it from the series' own dates) keeps the series and that occurrence.
+func TestPersonalEventSeriesKeepsItsKind(t *testing.T) {
+	collection := itemSetup(t)
+	fields := `{"title":"Series","location":"","description":"","start":"2026-12-14","end":"2026-12-15","all_day":true,"zone":"","repeat":{"freq":"daily"}}`
+	item, _, err := eventWrite(t, newPersonalEvent, collection, personalItem{UID: "kind-1", Component: ical.CompEvent}, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := `{"fields":{"title":"Own","location":"","description":"","start":"2026-12-15T11:00:00Z","end":"2026-12-15T12:00:00Z","all_day":false,"zone":"UTC","repeat":{"freq":"daily"}},"scope":"this","recurrence_id":"20261215"}`
+	if item, _, err = eventWrite(t, editPersonalEvent, collection, item, one); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := readItem(t, collection, item)
+	all := fmt.Sprintf(`{"fields":{"title":"Series","location":"","description":"","start":%q,"end":%q,"all_day":true,"zone":"","repeat":{"freq":"daily"}},"scope":"all"}`, v["series_start"], v["series_end"])
+	if item, _, err = eventWrite(t, editPersonalEvent, collection, item, all); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = readItem(t, collection, item)
+	if v["all_day"] != true || v["series_start"] != "2026-12-14" || v["series_end"] != "2026-12-15" {
+		t.Fatalf("series after an All-events save: %v", v)
+	}
+	if own, _ := v["overrides"].(map[string]any)["20261215"].(map[string]any); own["title"] != "Own" {
+		t.Fatalf("changed occurrence after an All-events save: %v", v["overrides"])
+	}
+	out, err := expandSkeleton([][]byte{[]byte(item.Skeleton), []byte(`{"from_ms":1797206400000,"to_ms":1797465600000,"zone":"UTC"}`)})
+	if err != nil || !strings.Contains(out.(string), `"start_ms":1797332400000`) {
+		t.Fatalf("the changed occurrence lost its time: %v %v", out, err)
 	}
 }

@@ -89,6 +89,17 @@ describe('drag', () => {
     expect(puts[0].body).toMatchObject({ scope: 'all', title: 'Series', description: 'series notes', location: 'Series room' });
   });
 
+  it('leaves a series alone when its changed occurrence is another kind than the series', async () => {
+    const puts = setup();
+    render(<CalendarPage />);
+    await waitFor(() => expect(fcProps.length).toBeGreaterThan(0));
+    const own = { ...series, series_start: '2026-10-07', series_end: '2026-10-08', series_all_day: true };
+    const revert = drag(own, 1);
+    fireEvent.click(await screen.findByRole('button', { name: 'All events' }));
+    await waitFor(() => expect(revert).toHaveBeenCalled());
+    expect(puts).toHaveLength(0);
+  });
+
   it('moves one occurrence with scope this', async () => {
     const puts = setup();
     render(<CalendarPage />);
