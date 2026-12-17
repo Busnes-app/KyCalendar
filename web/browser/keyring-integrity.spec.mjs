@@ -653,7 +653,8 @@ test('a hosted member adds, completes, edits and deletes sealed tasks', async ({
   await page.getByRole('button', { name: 'Completed' }).click();
   await page.locator('.tk-row', { hasText: 'Private buy milk' }).getByRole('checkbox').click();
   await page.getByRole('button', { name: 'Open', exact: true }).click();
-  await expect(row).toBeVisible();
+  // The Completed list stays on screen until the Open list loads: wait for the reopened row.
+  await expect(row.getByRole('checkbox')).not.toBeChecked();
 
   // Edit in the form: no subtasks or habit here.
   await row.locator('.tk-open').click();
