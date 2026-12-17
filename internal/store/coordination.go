@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sys/unix"
 )
 
@@ -152,10 +153,29 @@ func (c *coordinationStore) UndoReplay(ctx context.Context, id, attempt string) 
 	return err
 }
 
+const cleanExpiredBatchSize = 5000
+
 func (c *coordinationStore) CleanExpired(ctx context.Context) error {
-	for _, table := range []string{"security_windows", "spent_challenges", "kypost_replay"} {
-		if _, err := c.store.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE expires_at < "+c.nowMillis()); err != nil {
-			return err
+	now := c.nowMillis()
+	for _, t := range []struct{ table, pk string }{
+		{"security_windows", "key"},
+		{"spent_challenges", "salt"},
+		{"kypost_replay", "event_id"},
+	} {
+		q := fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE expires_at < %s LIMIT %d)",
+			t.table, t.pk, t.pk, t.table, now, cleanExpiredBatchSize)
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			res, err := c.store.db.ExecContext(ctx, q)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil || n < cleanExpiredBatchSize {
+				break
+			}
 		}
 	}
 	return nil
@@ -165,20 +185,21 @@ func (c *coordinationStore) CleanExpired(ctx context.Context) error {
 // tenants sharing one PostgreSQL never contend. Transaction locks (lockKey) use another space.
 const advisoryKey = `3, hashtext(current_schema() || ':' || $1)`
 
-// WithLock elects one holder of name. PostgreSQL: a session advisory lock on a connection of
-// its own, discarded afterwards so the lock never returns to the pool; use a direct
-// connection or session pooling, never transaction pooling. Taking it is bounded by
-// lockAcquireTimeout. While work runs the connection is probed every lockProbeInterval; a
-// probe that fails or does not answer within lockProbeTimeout cancels work's context. Release
-// order: cancel, wait for work, stop the probe, discard the connection. SQLite: a flock beside
-// the database (host-local; a SQLite file is never shared by replicas).
+// WithLock elects one holder of name. PostgreSQL: a session advisory lock on a dedicated pgx
+// connection outside the database/sql pool (so elected replicas never lose pool slots; same
+// pattern as ListenWakes), closed afterwards; use a direct connection or session pooling, never
+// transaction pooling. Taking it is bounded by lockAcquireTimeout. While work runs the connection
+// is probed every lockProbeInterval; a probe that fails or does not answer within lockProbeTimeout
+// cancels work's context. Release order: cancel, wait for work, stop the probe, close the
+// connection. SQLite: a flock beside the database (host-local; a SQLite file is never shared by
+// replicas).
 func (c *coordinationStore) WithLock(ctx context.Context, name string, work func(context.Context) error) (bool, error) {
 	if c.store.driver != "postgres" {
 		return withFlock(ctx, c.store.lockPath, name, work)
 	}
 	acquire, cancelAcquire := context.WithTimeout(ctx, lockAcquireTimeout)
 	defer cancelAcquire()
-	conn, won, err := c.tryLock(acquire, name)
+	conn, won, err := c.tryLockPGX(acquire, name)
 	if err != nil || !won {
 		if err != nil && acquire.Err() != nil && ctx.Err() == nil {
 			err = fmt.Errorf("%w: %v", ErrLockAcquire, err)
@@ -190,59 +211,58 @@ func (c *coordinationStore) WithLock(ctx context.Context, name string, work func
 	var late <-chan error // a probe ping still running when the probe stopped
 	go func() {
 		defer close(probeDone)
-		late = probe(owned, conn, cancel)
+		late = probePing(owned, conn.Ping, cancel)
 	}()
 	defer func() { // also when work panics
 		cancel(nil)
 		<-probeDone
 		if late == nil {
-			unlock(conn)
-			discard(conn)
+			unlockPGX(conn)
+			closePGX(conn)
 			return
 		}
-		// A ping that ends in ErrBadConn closes conn under database/sql; discarding while it runs
-		// races that close (and Conn.Raw then dereferences a nil driver connection).
-		go func() { <-late; discard(conn) }()
+		// Avoid closing conn concurrently with an in-flight Ping.
+		go func() { <-late; closePGX(conn) }()
 	}()
 	return true, work(owned)
 }
 
-// tryLock checks out a connection and tries the lock, both under ctx. The driver may finish
-// the query after ctx ends, so the result is awaited in the background and ctx alone decides.
-func (c *coordinationStore) tryLock(ctx context.Context, name string) (*sql.Conn, bool, error) {
+// tryLockPGX dials a dedicated pgx connection outside the pool and tries the session advisory
+// lock, both under ctx. The result is awaited in the background so ctx alone bounds acquisition.
+func (c *coordinationStore) tryLockPGX(ctx context.Context, name string) (*pgx.Conn, bool, error) {
 	type result struct {
-		conn *sql.Conn
+		conn *pgx.Conn
 		won  bool
 		err  error
 	}
 	done := make(chan result, 1)
 	go func() {
-		conn, err := c.store.db.Conn(ctx)
+		conn, err := pgx.Connect(ctx, c.store.dsn)
 		if err != nil {
 			done <- result{err: err}
 			return
 		}
 		var won bool
-		err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(`+advisoryKey+`)`, name).Scan(&won)
+		err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+advisoryKey+`)`, name).Scan(&won)
 		done <- result{conn, won, err}
 	}()
 	select {
 	case r := <-done:
 		if r.err == nil && !r.won {
-			_ = r.conn.Close() // a lost try holds no lock: the connection goes back to the pool
+			closePGX(r.conn)
 			return nil, false, nil
 		}
 		if r.err != nil {
 			if r.conn != nil {
-				discard(r.conn)
+				closePGX(r.conn)
 			}
 			return nil, false, r.err
 		}
 		return r.conn, true, nil
 	case <-ctx.Done():
-		go func() { // whatever arrives later is released with its connection
+		go func() { // whatever arrives later is closed to release any lock it acquired
 			if r := <-done; r.conn != nil {
-				discard(r.conn)
+				closePGX(r.conn)
 			}
 		}()
 		return nil, false, ctx.Err()
@@ -255,6 +275,12 @@ var ErrOwnershipLost = errors.New("store: lock ownership lost")
 // probe returns the result channel of a ping still running when it stops, or nil: conn must not
 // be released before that ping returns.
 func probe(owned context.Context, conn *sql.Conn, cancel context.CancelCauseFunc) <-chan error {
+	return probePing(owned, conn.PingContext, cancel)
+}
+
+// probePing runs pingFn every lockProbeInterval under lockProbeTimeout until owned ends or a
+// ping fails, returning the result channel of a ping still running when it stops (or nil).
+func probePing(owned context.Context, pingFn func(context.Context) error, cancel context.CancelCauseFunc) <-chan error {
 	ticker := time.NewTicker(lockProbeInterval)
 	defer ticker.Stop()
 	for {
@@ -265,7 +291,7 @@ func probe(owned context.Context, conn *sql.Conn, cancel context.CancelCauseFunc
 		}
 		ping, stop := context.WithTimeout(owned, lockProbeTimeout)
 		res := make(chan error, 1)
-		go func() { res <- conn.PingContext(ping) }()
+		go func() { res <- pingFn(ping) }()
 		var err error
 		var late <-chan error
 		select {
@@ -284,13 +310,19 @@ func probe(owned context.Context, conn *sql.Conn, cancel context.CancelCauseFunc
 	}
 }
 
-// unlock frees conn's session advisory locks on the server before conn closes, so a lock is
-// free when WithLock returns; closing alone frees it only once the backend sees the
-// disconnect. A failed unlock still ends with the session's close.
-func unlock(conn *sql.Conn) {
+// unlockPGX frees conn's session advisory locks on the server before conn closes, so a lock is
+// free when WithLock returns; closing alone frees it only once the backend sees the disconnect.
+func unlockPGX(conn *pgx.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), lockProbeTimeout)
 	defer cancel()
-	_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock_all()`)
+	_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`)
+}
+
+// closePGX closes conn with a bounded timeout so closing a stalled connection never hangs.
+func closePGX(conn *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), lockProbeTimeout)
+	defer cancel()
+	_ = conn.Close(ctx)
 }
 
 // discard closes conn's physical connection instead of pooling it: closing the session

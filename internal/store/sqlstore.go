@@ -37,8 +37,11 @@ type SQLStore struct {
 	settings      *settingsStore
 	e2ee          *e2eeStore
 	wakes         map[string]chan struct{}
-	// dsn is PostgreSQL's, for ListenWakes' connection outside the pool.
+	// dsn is PostgreSQL's, for ListenWakes' and WithLock's connections outside the pool.
 	dsn string
+	// hostedTimeoutsDefault is true when PostgreSQL connections already inherit lock_timeout='2s'
+	// and statement_timeout='10s' from the DSN or role defaults, avoiding a per-tx set_config RTT.
+	hostedTimeoutsDefault bool
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -193,7 +196,7 @@ func (s *SQLStore) beginTx(ctx context.Context) (*sql.Tx, error) {
 		return s.db.BeginTx(ctx, nil)
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil || len(s.cells) == 0 {
+	if err != nil || len(s.cells) == 0 || s.hostedTimeoutsDefault {
 		return tx, err
 	}
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '10s', true)`); err != nil {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -177,6 +178,47 @@ func TestVTODOWritesSkipPresenceAndMeetings(t *testing.T) {
 		}
 		if rev2 := getRev(); rev2 != rev1+1 {
 			t.Fatalf("VEVENT delete rev=%d, want %d", rev2, rev1+1)
+		}
+	})
+}
+
+// TestCleanExpiredBatchedDeletesExpiredKeepsLive verifies batched CleanExpired deletes across
+// batch boundaries without touching unexpired entries.
+func TestCleanExpiredBatchedDeletesExpiredKeepsLive(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		past := time.Now().Add(-time.Minute).UnixMilli()
+		future := time.Now().Add(time.Hour).UnixMilli()
+
+		tx, err := s.beginTx(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 5200 {
+			if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO kypost_replay (event_id, expires_at, attempt) VALUES (?, ?, 'a')`),
+				fmt.Sprintf("exp-%d", i), past); err != nil {
+				_ = tx.Rollback()
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO kypost_replay (event_id, expires_at, attempt) VALUES ('live-1', ?, 'a')`), future); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Coordination().CleanExpired(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var remaining int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM kypost_replay`).Scan(&remaining); err != nil {
+			t.Fatal(err)
+		}
+		if remaining != 1 {
+			t.Fatalf("remaining kypost_replay rows = %d, want 1", remaining)
 		}
 	})
 }
