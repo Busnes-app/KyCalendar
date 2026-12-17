@@ -43,18 +43,25 @@ export function emptyForm(start: Date, end: Date, allDay: boolean, calendarId: s
   };
 }
 
-// formFromEvent fills the form for one occurrence ('this') or the whole series ('all').
+export const seriesAllDay = (ev: EventInfo) => ev.series_all_day ?? ev.all_day;
+
+// formFromEvent fills the form for one occurrence ('this') or the whole series ('all'), whose
+// text is the series' own, not a changed occurrence's.
 // An object with only overrides has no master, so empty series times fall back to the occurrence.
 export function formFromEvent(ev: EventInfo, scope: 'this' | 'all'): FormState {
-  const s = scope === 'all' && ev.series_start ? ev.series_start : ev.start;
-  const e = scope === 'all' && ev.series_end ? ev.series_end : ev.end;
-  const start = ev.all_day ? parseLocal(s) : new Date(s);
-  const end = ev.all_day ? parseLocal(e) : new Date(e);
+  const series = scope === 'all' && !!ev.series_start && !!ev.series_end;
+  const s = series ? ev.series_start : ev.start;
+  const e = series ? ev.series_end : ev.end;
+  // The series' times are read as the series' own kind, which a changed occurrence's may not be.
+  const allDay = series ? seriesAllDay(ev) : ev.all_day;
+  const start = allDay ? parseLocal(s) : new Date(s);
+  const end = allDay ? parseLocal(e) : new Date(e);
+  const text = (scope === 'all' && ev.series_text) || ev;
   return {
-    title: ev.title, location: ev.location ?? '', description: ev.description ?? '', allDay: ev.all_day,
+    title: text.title, location: text.location ?? '', description: text.description ?? '', allDay,
     calendarId: ev.calendar_id, freq: ev.repeat.freq, weekdays: ev.repeat.weekdays ?? [],
-    start: ev.all_day ? localDate(start) : localDateTime(start),
-    end: ev.all_day ? localDate(addDays(end, -1)) : localDateTime(end),
+    start: allDay ? localDate(start) : localDateTime(start),
+    end: allDay ? localDate(addDays(end, -1)) : localDateTime(end),
   };
 }
 

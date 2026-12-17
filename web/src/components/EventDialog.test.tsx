@@ -71,6 +71,48 @@ describe('EventDialog', () => {
     expect(new Date((calls[0].body as { start: string }).start).toISOString()).toBe('2026-10-05T07:00:00.000Z');
   });
 
+  it('switches a changed occurrence to the series text for All events, keeping what the user typed', async () => {
+    const calls = capture();
+    const own: EventInfo = { ...recurring, title: 'Own', description: 'own notes', location: 'Own room', series_text: { title: 'Standup', description: 'series notes', location: 'Room 1' } };
+    render(<EventDialog calendars={cals} event={own} initial={formFromEvent(own, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Own');
+    fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: 'Typed room' } });
+    fireEvent.click(screen.getByLabelText('All events'));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Standup');
+    fireEvent.click(screen.getByLabelText('This event'));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Own');
+    fireEvent.click(screen.getByLabelText('All events'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ scope: 'all', title: 'Standup', description: 'series notes', location: 'Typed room' });
+  });
+
+  it('edits All events of a changed occurrence as the series\' own kind, all-day or timed', async () => {
+    // A timed occurrence of an all-day series: the series stays all-day on its own dates.
+    let calls = capture();
+    const timed: EventInfo = { ...recurring, repeat: { freq: 'daily' }, series_start: '2026-10-05', series_end: '2026-10-06', series_all_day: true };
+    render(<EventDialog calendars={cals} event={timed} initial={formFromEvent(timed, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('All events'));
+    expect((screen.getByLabelText('All day') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ scope: 'all', all_day: true, start: '2026-10-05', end: '2026-10-06' });
+    cleanup();
+    vi.restoreAllMocks();
+
+    // An all-day occurrence of a timed series: the series keeps its own times.
+    calls = capture();
+    const allDay: EventInfo = { ...recurring, repeat: { freq: 'daily' }, start: '2026-10-12', end: '2026-10-13', all_day: true, series_all_day: false };
+    render(<EventDialog calendars={cals} event={allDay} initial={formFromEvent(allDay, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('All events'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const body = calls[0].body as { all_day: boolean; start: string; end: string };
+    expect(body.all_day).toBe(false);
+    expect(new Date(body.start).toISOString()).toBe('2026-10-05T07:00:00.000Z');
+    expect(new Date(body.end).toISOString()).toBe('2026-10-05T08:00:00.000Z');
+  });
+
   it('deletes one occurrence', async () => {
     const calls = capture();
     vi.spyOn(window, 'confirm').mockReturnValue(true);

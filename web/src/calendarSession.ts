@@ -159,6 +159,14 @@ export class CalendarSession {
     return calendarCrypto.shareCalendar({ ...request, Binding: this.session.proofBinding });
   }
 
+  /** A device proof over the method and path (decoded, as the server reads it) of one sealed object
+   * or metadata write. It does not sign the body. */
+  async writeProof(method: 'PUT' | 'DELETE', path: string) {
+    await this.guard(true);
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.writeProof({ Method: method, Path: path, Binding: this.session.proofBinding });
+  }
+
   async guard(force = false) {
     this.checkEpoch();
     if (!this.session || !this.cached) throw new Error('Calendar locked.');

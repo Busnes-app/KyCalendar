@@ -344,12 +344,11 @@ test('a sealed event shows in the calendar views and its content never leaves th
   // Week view on desktop, the week's list on phones.
   const event = page.locator('.fc-event, .fc-list-event', { hasText: title }).first();
   await expect(event).toBeVisible();
-  // Read-only until editing lands: nothing to drag, and the form shows text with no actions.
+  // The form opens the sealed text.
   await event.click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('heading', { name: title })).toBeVisible();
-  await expect(dialog.getByText('Second line')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Save' })).toHaveCount(0);
+  await expect(dialog.getByLabel('Title', { exact: true })).toHaveValue(title);
+  await expect(dialog.getByLabel(/^Description/)).toHaveValue('Private notes\nSecond line');
   await page.keyboard.press('Escape');
   for (const view of ['timeGridWeek', 'dayGridMonth', 'timeGridDay', 'listWeek']) {
     await page.locator(`.fc-${view}-button`).click();
@@ -361,6 +360,150 @@ test('a sealed event shows in the calendar views and its content never leaves th
   expect(requests.filter(r => r.method() !== 'GET').map(r => r.url())).toEqual([]);
   expect(requests.some(r => r.url().includes('/changes'))).toBe(true);
   for (const r of requests) expect(decodeURIComponent(r.url())).not.toContain('Private');
+});
+
+// Every write carries its own web-keyring device proof.
+function expectSigned(writes) {
+  const nonces = new Set();
+  for (const write of writes) {
+    const proof = JSON.parse(Buffer.from(write.headers?.['x-ky-device-proof'] ?? '', 'base64url').toString() || '{}');
+    expect(proof.device_id, write.method + ' ' + write.path).toBe('web-keyring');
+    expect(nonces.has(proof.nonce)).toBe(false);
+    nonces.add(proof.nonce);
+  }
+}
+
+// Every write is sealed: no request names the content, the body holds a KCP2 part list, and a
+// change names the version it was made from.
+function expectSealed(write, kind) {
+  expect(decodeURIComponent(write.path)).not.toContain('Private');
+  expect(write.body ?? '').not.toContain('Private');
+  if (kind === 'object') {
+    const sealed = Buffer.from(JSON.parse(write.body).sealed, 'base64');
+    expect(sealed.subarray(0, 4).toString()).toBe('KCP2');
+    expect(sealed.includes(Buffer.from('Private'))).toBe(false);
+  }
+}
+
+test('a hosted member creates, edits, moves and deletes a sealed event', async ({ page, context }, testInfo) => {
+  const store = await enrolledBrowserAccount(context, page);
+  const items = store.objects.get('personal');
+  const only = () => [...items.values()][0];
+  const title = 'Private standup, with punctuation';
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New event' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Title', { exact: true }).fill(title);
+  await dialog.getByLabel(/^Description/).fill('Private notes');
+  await dialog.getByLabel('Repeat').selectOption('daily');
+  await expect(dialog.getByLabel('People')).toHaveCount(0); // no invitations, rooms or meetings here
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(items.size).toBe(1);
+  expect(store.writes[0].method).toBe('PUT');
+  expect(store.writes[0].headers['if-none-match']).toBe('*');
+  expect(only().skeleton).toContain('RRULE:FREQ=DAILY');
+  const event = page.locator('.fc-event, .fc-list-event', { hasText: title });
+  await expect(event.first()).toBeVisible();
+
+  // Edit the whole series.
+  await event.first().click();
+  await dialog.getByText('All events').click();
+  await dialog.getByLabel('Title', { exact: true }).fill('Private edited');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.fc-event, .fc-list-event', { hasText: 'Private edited' }).first()).toBeVisible();
+  expect(store.writes[1].headers['if-match']).toBe('"1"');
+  expect(JSON.parse(store.writes[1].body).expect_parts_version).toBe(1);
+  expect(only().parts_version).toBe(2);
+
+  // One occurrence goes; the series stays.
+  page.on('dialog', d => d.accept());
+  const edited = page.locator('.fc-event, .fc-list-event', { hasText: 'Private edited' });
+  const before = await edited.count();
+  await edited.first().click();
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(edited).toHaveCount(before - 1);
+  expect(only().skeleton).toContain('EXDATE');
+
+  // Then the whole series.
+  await edited.first().click();
+  await dialog.getByText('All events').click();
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(edited).toHaveCount(0);
+  expect(items.size).toBe(0);
+  expect(store.writes.at(-1).method).toBe('DELETE');
+  expect(store.writes.at(-1).headers['if-match']).toBe('"3"');
+  for (const write of store.writes) expectSealed(write, write.method === 'PUT' ? 'object' : 'other');
+  expectSigned(store.writes);
+
+  // Dragging moves a one-off event: a mouse in the week grid (phones show the list).
+  if (testInfo.project.use.viewport.width <= 720) return;
+  await page.getByRole('button', { name: 'New event' }).click();
+  await dialog.getByLabel('Title', { exact: true }).fill('Private move me');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.locator('.fc-timeGridWeek-button').click();
+  const moving = page.locator('.fc-timegrid-event', { hasText: 'Private move me' });
+  await expect(moving).toBeVisible();
+  // The event's own start, not its time zone's.
+  const startOf = () => /^DTSTART[^:]*:(.*)$/m.exec(only().skeleton.slice(only().skeleton.indexOf('BEGIN:VEVENT')))[1];
+  const was = startOf();
+  // The grid scrolls: an evening event starts below the fold until it is brought into view.
+  await moving.scrollIntoViewIfNeeded();
+  const box = await moving.boundingBox();
+  const slot = await page.locator('.fc-timegrid-slot').first().boundingBox();
+  // Two hours up from the afternoon on, down before it, so the move stays in the day.
+  const dy = Number(was.slice(9, 11)) >= 12 ? -4 * slot.height : 4 * slot.height;
+  await page.mouse.move(box.x + box.width / 2, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + 8 + dy / 2, { steps: 5 });
+  await page.mouse.move(box.x + box.width / 2, box.y + 8 + dy, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => only().parts_version).toBe(2);
+  expect(startOf()).not.toBe(was);
+  expectSealed(store.writes.at(-1), 'object');
+});
+
+test('a hosted member creates and renames a sealed calendar; its colour stays in the browser', async ({ page, context }, testInfo) => {
+  const store = await enrolledBrowserAccount(context, page);
+  await page.goto('/');
+  if (testInfo.project.use.viewport.width <= 720) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();
+  await page.getByRole('button', { name: 'Add a calendar' }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['New calendar']);
+  await page.getByRole('menuitem', { name: 'New calendar' }).click();
+  await expect(page.getByLabel('Holds').locator('option')).toHaveText(['Events', 'Tasks']);
+  await page.getByLabel('Name', { exact: true }).fill('Private project');
+  await page.getByRole('button', { name: 'Add calendar' }).click();
+  const row = page.locator('.kc-sidebar li', { hasText: 'Private project' });
+  await expect(row).toBeVisible();
+  const [create] = store.writes;
+  expect(create.method).toBe('POST');
+  const body = JSON.parse(create.body);
+  expect(body.components).toEqual(['VEVENT']);
+  expect(body.color ?? '').toBe('');
+  const proof = JSON.parse(Buffer.from(create.headers['x-ky-device-proof'], 'base64url'));
+  expect(proof.device_id).toBe('web-keyring');
+
+  await row.getByRole('button', { name: 'Edit Private project' }).click();
+  await row.getByLabel('Name').fill('Private renamed');
+  await row.getByLabel('Colour').fill('#336699');
+  await row.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('.kc-sidebar li', { hasText: 'Private renamed' })).toBeVisible();
+  const rename = store.writes[1];
+  expect(rename.path).toContain('/api/e2ee/v1/calendars/' + body.id + '/metadata');
+  expect(store.writes).toHaveLength(2);
+  for (const write of store.writes) {
+    expectSealed(write, 'other');
+    expect(write.body).not.toMatch(/336699/i);
+  }
+  expectSigned(store.writes);
+  // After a reload the sealed name opens again and the colour comes from this browser.
+  await page.reload();
+  if (testInfo.project.use.viewport.width <= 720) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();
+  const swatch = page.locator('.kc-sidebar li', { hasText: 'Private renamed' }).locator('.kc-swatch');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(51, 102, 153)');
 });
 
 test.describe('in a named time zone', () => {

@@ -44,7 +44,11 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     identitySeeds, wrapped, crypto.getRandomValues(new Uint8Array(32)));
   if (request.error) throw new Error(request.error);
   const { batch } = JSON.parse(new TextDecoder().decode(request));
-  const collections = { personal: batch.calendar, tasks: batch.tasks };
+  // Collections as the server keeps them: create record, newest wrap, sealed name, kind.
+  const collections = new Map([
+    ['personal', { create: batch.calendar.create, wrap_record: batch.calendar.wrap_record, wrapped_seed: batch.calendar.wrapped_seed, metadata: batch.calendar.metadata, component: 'VEVENT' }],
+    ['tasks', { create: batch.tasks.create, wrap_record: batch.tasks.wrap_record, wrapped_seed: batch.tasks.wrapped_seed, metadata: batch.tasks.metadata, component: 'VTODO' }],
+  ]);
 
   // Seed the fixture origin once. Opens and wipes after this point use the production app.
   await setupPage.route('**/fixture-setup', route => route.fulfill({ contentType: 'text/html', body: '<title>Setup</title>' }));
@@ -64,18 +68,21 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
   })), payload);
   if (!/^\d{5}( \d{5}){5}$/.test(identity.safetyNumber) || identity.defaultCalendarID !== 'personal') throw new Error('Invalid identity safety number.');
   const json = value => new TextEncoder().encode(JSON.stringify(value));
-  const personal = json({ ID: 'personal', Chain: [collections.personal.create], WrapRecord: collections.personal.wrap_record,
-    WrappedSeed: collections.personal.wrapped_seed, Metadata: collections.personal.metadata, Grants: [], Contacts: {} });
-  const objects = { personal: new Map(), tasks: new Map() };
+  const first = collections.get('personal');
+  const personal = json({ ID: 'personal', Chain: [first.create], WrapRecord: first.wrap_record,
+    WrappedSeed: first.wrapped_seed, Metadata: first.metadata, Grants: [], Contacts: {} });
+  const objects = new Map([['personal', new Map()], ['tasks', new Map()]]);
   for (const [i, event] of events.entries()) {
     const uid = 'fixture-' + i;
     const out = wasm.writePersonalItem(personal, json({ UID: uid, Component: 'VEVENT' }), json(event));
     if (out.error) throw new Error(out.error);
-    objects.personal.set(uid + '.ics', { name: uid + '.ics', uid, component: 'VEVENT', etag: '"1"', parts_version: 1,
+    objects.get('personal').set(uid + '.ics', { name: uid + '.ics', uid, component: 'VEVENT', etag: '"1"', parts_version: 1,
       skeleton: out.skeleton, sealed: Buffer.from(out.sealed).toString('base64') });
   }
   wasm.wipeAccount();
-  const session = { revoked: false, safetyNumber: identity.safetyNumber };
+  // `objects` and `log` are the store a test reads back; `writes` lists every write request.
+  const session = { revoked: false, safetyNumber: identity.safetyNumber, objects, collections, writes: [] };
+  const log = [];
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
     ['/api/settings', { sso_required: true, keyring_issuer: issuer }],
@@ -84,29 +91,74 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
     [account + '/slots', { slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: batch.wrapped, account_wrap: batch.account_wrap,
       account_wrap_record: batch.account_wrap_record, params: Buffer.from(batch.inbox_wrap, 'base64').toString('base64url') }] }],
-    ['/api/e2ee/v1/calendars', { calendars: Object.entries(collections).map(([id, c]) => ({
-      id, components: [id === 'tasks' ? 'VTODO' : 'VEVENT'], role: 'owner', kind: 'personal', sealed_metadata: c.metadata,
-    })) }],
-    [account + '/wraps', { calendar_wraps: Object.entries(collections).map(([calendar_id, c]) => ({
-      calendar_id, version: 1, wrapped_seed: c.wrapped_seed, wrap_record: c.wrap_record,
-    })) }],
   ]);
   for (const [kind, record] of Object.entries({ bundle: batch.bundle, device: batch.device, slot: batch.descriptor })) {
     responses.set(account + '/chains/' + kind, { records: [{ seq: 1, record }] });
   }
-  for (const [id, c] of Object.entries(collections)) {
-    const base = '/api/e2ee/v1/calendars/' + id;
-    responses.set(base + '/changes', { changes: [], sync_token: 'urn:kycalendar:sync:fixture:' + id + ':0', has_more: false });
-    responses.set(base + '/objects', { names: [...objects[id].keys()], has_more: false });
-    for (const [name, object] of objects[id]) responses.set(base + '/objects/' + name, object);
-    responses.set('/api/e2ee/v1/calendars/' + id + '/chains/calendar', { records: [{ seq: 1, record: c.create }] });
+  const calendars = () => ({ calendars: [...collections].map(([id, c]) => ({
+    id, components: [c.component], role: 'owner', kind: 'personal', sealed_metadata: c.metadata })) });
+  const wraps = () => ({ calendar_wraps: [...collections].map(([calendar_id, c]) => ({
+    calendar_id, version: 1, wrapped_seed: c.wrapped_seed, wrap_record: c.wrap_record })) });
+
+  function collection(route, request, id, rest) {
+    const c = collections.get(id);
+    const items = objects.get(id);
+    const method = request.method();
+    if (!c) return route.fulfill({ status: 404, json: {} });
+    if (rest === '/chains/calendar') return route.fulfill({ json: { records: [{ seq: 1, record: c.create }] } });
     // A new personal collection has no grants: the real server answers an empty grant chain.
-    responses.set('/api/e2ee/v1/calendars/' + id + '/chains/grant', { records: [] });
+    if (rest === '/chains/grant') return route.fulfill({ json: { records: [] } });
+    if (rest === '/changes') {
+      const since = Number((new URL(request.url()).searchParams.get('sync_token') || '0').split(':').pop());
+      const changes = log.filter(e => e.id === id && e.seq > since).map(({ seq, name, deleted }) => ({ seq, name, deleted }));
+      return route.fulfill({ json: { changes, sync_token: 'urn:kycalendar:sync:fixture:' + id + ':' + log.length, has_more: false } });
+    }
+    if (rest === '/objects') return route.fulfill({ json: { names: [...items.keys()], has_more: false } });
+    if (rest === '/metadata' && method === 'PUT') {
+      session.writes.push({ method, path: request.url(), body: request.postData(), headers: request.headers() });
+      c.metadata = request.postDataJSON().sealed_metadata;
+      return route.fulfill({ json: { id, sealed_metadata: c.metadata } });
+    }
+    const name = rest.startsWith('/objects/') && decodeURIComponent(rest.slice('/objects/'.length));
+    if (!name) return route.fulfill({ status: 404, json: {} });
+    const old = items.get(name);
+    if (method === 'GET') return old ? route.fulfill({ json: old }) : route.fulfill({ status: 404, json: {} });
+    session.writes.push({ method, path: request.url(), body: request.postData(), headers: request.headers() });
+    const match = request.headers()['if-match'];
+    if (old ? match !== old.etag : match || request.headers()['if-none-match'] !== '*') return route.fulfill({ status: 412, json: {} });
+    if (method === 'DELETE') {
+      if (!old) return route.fulfill({ status: 404, json: {} });
+      items.delete(name);
+      log.push({ seq: log.length + 1, id, name, deleted: true });
+      return route.fulfill({ status: 204, body: '' });
+    }
+    const body = request.postDataJSON();
+    if (old && body.expect_parts_version !== old.parts_version) return route.fulfill({ status: 409, json: {} });
+    const version = (old?.parts_version ?? 0) + 1;
+    const uid = /^UID:(.*)$/m.exec(body.skeleton)?.[1]?.trim() ?? name.replace(/\.ics$/, '');
+    items.set(name, { name, uid, component: c.component, etag: '"' + version + '"', parts_version: version, skeleton: body.skeleton, sealed: body.sealed });
+    log.push({ seq: log.length + 1, id, name, deleted: false });
+    return route.fulfill({ status: old ? 200 : 201, json: { etag: '"' + version + '"' } });
   }
+
   await context.route('**/api/**', route => {
-    const path = new URL(route.request().url()).pathname;
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
     if (path === '/api/auth/logout') return route.fulfill({ json: {} });
     if (path === '/api/auth/session' && session.revoked) return route.fulfill({ status: 401, json: { code: 'session_revoked' } });
+    if (path === '/api/e2ee/v1/calendars' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
+      if (collections.has(body.id)) return route.fulfill({ status: 409, json: {} });
+      collections.set(body.id, { create: body.chain_record, wrap_record: body.wrap_record, wrapped_seed: body.wrapped_seed,
+        metadata: body.sealed_metadata, component: body.components[0] });
+      objects.set(body.id, new Map());
+      return route.fulfill({ status: 201, json: { id: body.id } });
+    }
+    if (path === '/api/e2ee/v1/calendars') return route.fulfill({ json: calendars() });
+    if (path === account + '/wraps') return route.fulfill({ json: wraps() });
+    const m = /^\/api\/e2ee\/v1\/calendars\/([^/]+)(\/.*)$/.exec(path);
+    if (m) return collection(route, request, decodeURIComponent(m[1]), m[2]);
     if (responses.has(path)) return route.fulfill({ json: responses.get(path) });
     return route.fulfill({ status: 404, json: {} });
   });

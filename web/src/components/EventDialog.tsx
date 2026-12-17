@@ -119,7 +119,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   // Linked files (contract I): kept by the server unless Save sends a changed list.
   const [files, setFiles] = useState<DriveFile[]>(() => event?.files ?? []);
   // Rooms and equipment: the organizer's (or anyone's, before there is one) to change, for the whole series.
-  const canRoom = !readOnly && !invited && (!event?.organizer || sameEmail(event.organizer, me));
+  const canRoom = data.rooms && !readOnly && !invited && (!event?.organizer || sameEmail(event.organizer, me));
   const [rooms, setRooms] = useState(() => event?.resources ?? []);
   // Location filled from a room that was then declined would send people to a room the event does not have.
   const declinedPlace = rooms.find((r) => r.status === 'declined' && form.location.trim() === [r.name, r.location].filter(Boolean).join(', '));
@@ -158,8 +158,11 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   function chooseScope(next: 'this' | 'all') {
     setScope(next);
     if (!event) return;
-    const { start, end, allDay, freq, weekdays } = formFromEvent(event, next);
-    setForm({ ...form, start, end, allDay, freq, weekdays });
+    const { start, end, allDay, freq, weekdays, title, location, description } = formFromEvent(event, next);
+    // Text follows the scope too (a changed occurrence's differs from the series'), unless the user typed it.
+    const was = formFromEvent(event, scope);
+    const text = (k: 'title' | 'location' | 'description', v: string) => (form[k] === was[k] ? v : form[k]);
+    setForm({ ...form, start, end, allDay, freq, weekdays, title: text('title', title), location: text('location', location), description: text('description', description) });
   }
 
   async function act(fn: () => Promise<unknown>, fallback: string) {

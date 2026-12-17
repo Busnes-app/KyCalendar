@@ -25,7 +25,7 @@ const cals: CalendarInfo[] = [
 describe('CalendarSidebar', () => {
   it('offers only what the data source can do, and its own row tools', () => {
     const readOnly: CalendarData = {
-      listCalendars: vi.fn(), listEvents: vi.fn(), listTasks: vi.fn(), tasksPage: false,
+      listCalendars: vi.fn(), listEvents: vi.fn(), listTasks: vi.fn(), tasksPage: false, holds: ['events'], rooms: false,
       RowActions: ({ calendar }) => <button type="button">Share {calendar.name}</button>,
       RowNote: ({ calendar }) => <p>note {calendar.name}</p>,
     };
@@ -36,6 +36,25 @@ describe('CalendarSidebar', () => {
     expect(screen.getByText('note News')).toBeTruthy();
     // Show and hide still work.
     expect(screen.getAllByRole('checkbox').length).toBe(3);
+  });
+
+  it('creates only what the data source can create', async () => {
+    const createCalendar = vi.fn(async (b: { name: string; components?: readonly string[] }) => ({ ...cals[0], id: 'new', name: b.name }));
+    const sealed: CalendarData = {
+      listCalendars: vi.fn(), listEvents: vi.fn(), listTasks: vi.fn(), tasksPage: false, holds: ['events', 'tasks'], rooms: false,
+      createCalendar: createCalendar as unknown as CalendarData['createCalendar'],
+    };
+    const onChanged = vi.fn();
+    render(<CalendarDataContext.Provider value={sealed}><CalendarSidebar calendars={cals} hidden={new Set()} onToggle={vi.fn()} onChanged={onChanged} /></CalendarDataContext.Provider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a calendar' }));
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['New calendar']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New calendar' }));
+    expect([...(screen.getByLabelText('Holds') as HTMLSelectElement).options].map((o) => o.textContent)).toEqual(['Events', 'Tasks']);
+    fireEvent.change(within(screen.getByRole('dialog', { name: 'New calendar' })).getByLabelText('Name'), { target: { value: 'Errands' } });
+    fireEvent.change(screen.getByLabelText('Holds'), { target: { value: 'tasks' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add calendar' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(createCalendar.mock.calls[0][0]).toMatchObject({ name: 'Errands', components: ['VTODO'] });
   });
 
   it('adds through one + menu that opens a dialog, and returns focus to the + on cancel', async () => {

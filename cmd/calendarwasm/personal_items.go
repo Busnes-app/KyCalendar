@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/emersion/go-ical"
@@ -72,6 +73,7 @@ func master(raw []byte, item personalItem) (*ical.Component, error) {
 
 type openedItem struct {
 	layers  []skeleton.LayerV2
+	merged  skeleton.Merged
 	master  *ical.Component
 	lastSeq uint64
 }
@@ -80,6 +82,18 @@ func (o *openedItem) clear() {
 	for _, layer := range o.layers {
 		clear(layer.Plaintext)
 	}
+	clear(o.merged.ICal)
+}
+
+// holderOnly reports whether every item came from the holder's own writes: only those are
+// edited here, so an invitation's organizer-sourced items never change trust silently.
+func (o *openedItem) holderOnly() bool {
+	for _, src := range o.merged.Trust {
+		if src != skeleton.Holder {
+			return false
+		}
+	}
+	return true
 }
 
 func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedItem, error) {
@@ -118,17 +132,20 @@ func openPersonalItem(key *contentkey.CalendarKey, item personalItem) (*openedIt
 	}
 	m, err := skeleton.MergeV2([]byte(item.Skeleton), o.layers, nil)
 	if err != nil || len(m.Flags) != 0 {
+		clear(m.ICal)
 		return nil, errInput
 	}
-	defer clear(m.ICal)
 	// Times come from the readable skeleton: show them only where the sealed base agrees.
 	if !sameTimes(item.Skeleton, o.layers) {
+		clear(m.ICal)
 		return nil, errInput
 	}
-	o.master, err = master(m.ICal, item)
+	top, err := master(m.ICal, item)
 	if err != nil {
+		clear(m.ICal)
 		return nil, err
 	}
+	o.merged, o.master = m, top
 	ok = true
 	return o, nil
 }
@@ -150,6 +167,26 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 	}
 	// b.ICal shares the layer's plaintext, which the caller clears.
 	return skeleton.SameTimesV2([]byte(skel), b.ICal)
+}
+
+func overrideTexts(raw []byte, uid string) map[string]any {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil
+	}
+	out := map[string]any{}
+	for _, c := range cal.Children {
+		id, _ := c.Props.Text(ical.PropUID)
+		key, ok := calendar.OccurrenceKey(cal, c.Props.Get(ical.PropRecurrenceID))
+		if c.Name != ical.CompEvent || id != uid || !ok {
+			continue
+		}
+		title, _ := c.Props.Text(ical.PropSummary)
+		notes, _ := c.Props.Text(ical.PropDescription)
+		location, _ := c.Props.Text(ical.PropLocation)
+		out[key] = map[string]any{"title": title, "notes": notes, "location": location}
+	}
+	return out
 }
 
 func readPersonalItem(in [][]byte) (any, error) {
@@ -180,8 +217,37 @@ func readPersonalItem(in [][]byte) (any, error) {
 			}
 		}
 	}
-	return map[string]any{"title": title, "notes": notes, "date": date}, nil
+	view := map[string]any{"title": title, "notes": notes, "date": date}
+	if item.Component == ical.CompEvent {
+		// What the event form needs: the series' own times, rule and zone.
+		view["location"], _ = c.Props.Text(ical.PropLocation)
+		view["editable"] = opened.holderOnly()
+		repeat := calendar.RepeatOf(c)
+		days := []any{}
+		for _, d := range repeat.Weekdays {
+			days = append(days, weekdayCodes[d])
+		}
+		view["repeat"] = map[string]any{"freq": repeat.Freq, "weekdays": days}
+		if p := c.Props.Get(ical.PropDateTimeStart); p != nil {
+			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
+		}
+		// Each changed occurrence's own text, by occurrence key (calendar.OccurrenceKey), so the
+		// form shows and keeps it rather than the series' text.
+		if overrides := overrideTexts(opened.merged.ICal, item.UID); len(overrides) > 0 {
+			view["overrides"] = overrides
+		}
+		if start, end, allDay, err := calendar.SeriesTimes(c, time.UTC); err == nil {
+			layout := time.RFC3339
+			if allDay {
+				layout = time.DateOnly
+			}
+			view["series_start"], view["series_end"], view["all_day"] = start.Format(layout), end.Format(layout), allDay
+		}
+	}
+	return view, nil
 }
+
+var weekdayCodes = []string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
 
 func newPersonalItem(item personalItem, draft itemDraft) (string, []byte, error) {
 	cal := ical.NewCalendar()

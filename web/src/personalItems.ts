@@ -1,12 +1,11 @@
 import { secureFetch } from './api';
 import type { ItemKind, PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
-import { calendarCrypto } from './calendarWasm';
+import { calendarCrypto, type PersonalItemView } from './calendarWasm';
 
 type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: string };
-export type PersonalItem = {
+export type PersonalItem = PersonalItemView & {
   name: string; etag: string; partsVersion: number; wire: ItemWire;
-  title: string; notes: string; date: string;
   // Set when this browser cannot open the item (a server-added part, an older key, or a
   // damaged record). It is shown as a placeholder and never edited here.
   unreadable?: true;
@@ -22,6 +21,13 @@ function segment(value: unknown): string {
 
 function collection(calendar: PersonalCalendar) {
   return '/api/e2ee/v1/calendars/' + segment(calendar.id);
+}
+
+/** An object's path as the server reads it (decoded), which a device proof signs. */
+function objectPath(calendar: PersonalCalendar, name: string) {
+  segment(calendar.id);
+  segment(name);
+  return '/api/e2ee/v1/calendars/' + calendar.id + '/objects/' + name;
 }
 
 async function get(url: string, signal: AbortSignal) {
@@ -179,10 +185,58 @@ export function patchBytes(text: string) {
   return new TextEncoder().encode(text).length + (text.match(/[,;\\\n]/g)?.length ?? 0);
 }
 
-function encode(bytes: Uint8Array) {
+export function encodeBase64(bytes: Uint8Array) {
   let text = '';
   for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(text);
+}
+
+/** The server refused a write because the object changed since it was read. */
+export class ItemConflict extends Error {
+  constructor() {
+    super('This item changed. Reopen the calendar before saving.');
+  }
+}
+
+/** PUT one sealed object: a new one only where none exists, an existing one only as read. */
+export async function putPersonalObject(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal,
+    name: string, sealed: { skeleton: string; sealed: Uint8Array }, prior?: PersonalItem) {
+  const proof = await session.writeProof('PUT', objectPath(calendar, name));
+  signal.throwIfAborted();
+  const response = await secureFetch(collection(calendar) + '/objects/' + segment(name), {
+    method: 'PUT', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
+    headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof, ...(prior ? { 'If-Match': prior.etag } : { 'If-None-Match': '*' }) },
+    body: JSON.stringify({ skeleton: sealed.skeleton, sealed: encodeBase64(sealed.sealed), expect_parts_version: prior?.partsVersion }),
+  });
+  // Only 412 means the object is there or changed; a 409 is another refusal (a key rotation, a
+  // UID under another name), never a sign that a lost create landed.
+  if (response.status === 412) throw new ItemConflict();
+  if (!response.ok) throw new ItemWriteFailed(response.status, await errorCode(response));
+}
+
+/** The server answered a write with another error; status and code say which. */
+export class ItemWriteFailed extends Error {
+  constructor(readonly status: number, readonly code = '', action = 'save') {
+    super(`Calendar could not confirm the ${action}. Reopen the calendar to check it.`);
+  }
+}
+
+async function errorCode(response: Response) {
+  const body: unknown = await response.json().catch(() => undefined);
+  const code = body && typeof body === 'object' && 'code' in body ? body.code : '';
+  return typeof code === 'string' ? code : '';
+}
+
+/** DELETE one object as it was read. */
+export async function deletePersonalObject(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal, item: PersonalItem) {
+  if (calendar.readOnly || calendar.unreadable || item.unreadable) throw new Error('Calendar is read-only.');
+  const proof = await session.writeProof('DELETE', objectPath(calendar, item.name));
+  signal.throwIfAborted();
+  const response = await secureFetch(collection(calendar) + '/objects/' + segment(item.name) + '?expect_parts_version=' + item.partsVersion, {
+    method: 'DELETE', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error', headers: { 'If-Match': item.etag, 'X-Ky-Device-Proof': proof },
+  });
+  if (response.status === 412) throw new ItemConflict();
+  if (!response.ok) throw new ItemWriteFailed(response.status, await errorCode(response), 'delete');
 }
 
 export async function savePersonalItem(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal,
@@ -191,15 +245,6 @@ export async function savePersonalItem(calendar: PersonalCalendar, session: Cale
   await session.guard();
   signal.throwIfAborted();
   const wire = prior?.wire ?? { uid, component: kind };
-  const name = prior?.name ?? wire.uid + '.ics';
   const sealed = await calendarCrypto.writePersonalItem(calendar.snapshot, wire, draft);
-  await session.guard();
-  signal.throwIfAborted();
-  const response = await secureFetch(collection(calendar) + '/objects/' + segment(name), {
-    method: 'PUT', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
-    headers: { 'Content-Type': 'application/json', ...(prior ? { 'If-Match': prior.etag } : { 'If-None-Match': '*' }) },
-    body: JSON.stringify({ skeleton: sealed.skeleton, sealed: encode(sealed.sealed), expect_parts_version: prior?.partsVersion }),
-  });
-  if (response.status === 409 || response.status === 412) throw new Error('This item changed. Reopen the calendar before saving.');
-  if (!response.ok) throw new Error('Calendar could not confirm the save. Reopen the calendar to check it.');
+  await putPersonalObject(calendar, session, signal, prior?.name ?? wire.uid + '.ics', sealed, prior);
 }

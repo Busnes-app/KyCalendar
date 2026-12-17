@@ -1,14 +1,23 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { sealedCalendarData, sealedCalendarDataFor, savedColors, UNREADABLE_TITLE } from './sealedCalendarData';
-import { personalCalendars, type PersonalCalendar } from './calendarAccount';
-import { syncPersonalItems, type PersonalItem } from './personalItems';
+import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
+import { secureFetch } from './api';
+import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
 import type { CalendarSession } from './calendarSession';
 
-vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn() }));
-vi.mock('./personalItems', () => ({ syncPersonalItems: vi.fn() }));
-vi.mock('./calendarWasm', () => ({ calendarCrypto: { expandSkeleton: vi.fn() } }));
+vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn() }));
+vi.mock('./personalItems', () => ({
+  syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
+  ItemConflict: class ItemConflict extends Error {},
+  ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number, readonly code = '') { super('failed'); } },
+}));
+vi.mock('./api', () => ({ secureFetch: vi.fn() }));
+vi.mock('./calendarWasm', () => ({ calendarCrypto: {
+  expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
+} }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); localStorage.clear(); });
 
 const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} };
@@ -16,7 +25,8 @@ const work: PersonalCalendar = { id: 'work', name: 'Work', components: ['VEVENT'
 const lists: PersonalCalendar = { id: 'tasks', name: 'Tasks', components: ['VTODO'], readOnly: false, snapshot };
 const closed: PersonalCalendar = { id: 'closed', name: "Calendar that can't be opened here", components: ['VEVENT'], readOnly: true, unreadable: true, snapshot,
   changedMembers: [{ account: 'usr_bob', email: 'bob@example.test', safetyNumber: '11111 22222', head: 'ab' }] };
-const session = () => ({ lifetime: new AbortController(), guard: vi.fn(async () => {}) }) as unknown as CalendarSession;
+const session = () => ({ lifetime: new AbortController(), guard: vi.fn(async () => {}),
+  writeProof: vi.fn(async (method: string, path: string) => 'proof ' + method + ' ' + path) }) as unknown as CalendarSession;
 const item = (name: string, extra: Partial<PersonalItem> = {}): PersonalItem => ({
   name, etag: 'e-' + name, partsVersion: 1, title: 'Title ' + name, notes: 'Notes ' + name, date: '',
   wire: { uid: 'uid-' + name, component: 'VEVENT', skeleton: 'SKELETON ' + name, sealed: 'AQ==' }, ...extra,
@@ -140,6 +150,170 @@ it('offers sharing on an owned collection and the key-change review on a closed 
   fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
   expect(screen.getByText('11111 22222')).toBeTruthy();
 });
+
+// Writes: one item 'a' the holder wrote, in the writable collection.
+async function writableData(extra: Partial<PersonalItem> = {}, calendars = [work]) {
+  vi.mocked(personalCalendars).mockResolvedValue(calendars);
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a.ics', item('a.ics', { editable: true, ...extra })]]) });
+  vi.mocked(calendarCrypto.expandSkeleton).mockResolvedValue([
+    { uid: 'uid-a.ics', recurrence_id: '20261214T100000Z', all_day: false, start_ms: Date.UTC(2026, 11, 14, 10), end_ms: Date.UTC(2026, 11, 14, 11) }]);
+  const s = session();
+  const data = sealedCalendarData(s);
+  await data.listCalendars();
+  const [ev] = await data.listEvents(new Date(0), new Date(1), 'UTC', calendars.map((c) => c.id));
+  return { data, ev, s };
+}
+const body: EventBody = { title: 'T', location: 'L', description: 'D', start: '2026-12-14T10:00', end: '2026-12-14T11:00', all_day: false,
+  zone: 'Europe/Berlin', repeat: { freq: 'weekly', weekdays: ['MO'] } };
+const fields = { title: 'T', location: 'L', description: 'D', start: '2026-12-14T10:00', end: '2026-12-14T11:00', all_day: false,
+  zone: 'Europe/Berlin', repeat: { freq: 'weekly', weekdays: ['MO'] } };
+const sealedOut = { skeleton: 'S', sealed: new Uint8Array([1]) };
+
+it('edits only what this browser wrote, in a writable calendar', async () => {
+  expect((await writableData()).ev.editable).toBe(true);
+  expect((await writableData({ editable: false })).ev.editable).toBe(false); // another app added parts
+  expect((await writableData({}, [{ ...work, readOnly: true }])).ev.editable).toBe(false);
+});
+
+it('seals an edit of the item as read and sends it with its version', async () => {
+  const { data, ev, s } = await writableData();
+  vi.mocked(calendarCrypto.editPersonalEvent).mockResolvedValue(sealedOut);
+  await data.updateEvent!(ev, { ...body, scope: 'this', recurrence_id: ev.recurrence_id });
+  expect(s.guard).toHaveBeenCalledWith(true);
+  const [, wire, edit] = vi.mocked(calendarCrypto.editPersonalEvent).mock.calls[0];
+  expect(wire).toEqual(item('a.ics').wire);
+  expect(edit).toEqual({ fields, scope: 'this', recurrence_id: '20261214T100000Z' });
+  const put = vi.mocked(putPersonalObject).mock.calls[0];
+  expect([put[3], put[4], put[5]?.etag]).toEqual(['a.ics', sealedOut, 'e-a.ics']);
+  // A view older than what was read is a conflict, sealed nothing; so is a server refusal.
+  await expect(data.updateEvent!({ ...ev, etag: 'old' }, body)).rejects.toMatchObject({ status: 412 });
+  expect(calendarCrypto.editPersonalEvent).toHaveBeenCalledOnce();
+  vi.mocked(putPersonalObject).mockRejectedValueOnce(new ItemConflict());
+  await expect(data.updateEvent!(ev, body)).rejects.toMatchObject({ status: 412 });
+  // What a hosted event cannot keep is refused, not dropped silently.
+  await expect(data.updateEvent!(ev, { ...body, attendees: ['a@example.test'] })).rejects.toMatchObject({ code: 'hosted_fields' });
+  await expect(data.updateEvent!(ev, { ...body, resources: ['room'] })).rejects.toMatchObject({ code: 'hosted_fields' });
+});
+
+it('shows a changed occurrence with its own text, so moving it keeps that text', async () => {
+  const { data, ev } = await writableData({ location: 'Series room',
+    overrides: { '20261214T100000Z': { title: 'Own title', notes: 'Own notes', location: 'Own room' } } });
+  expect([ev.title, ev.description, ev.location]).toEqual(['Own title', 'Own notes', 'Own room']);
+  // An All-events edit starts from the series' text.
+  expect(ev.series_text).toEqual({ title: 'Title a.ics', description: 'Notes a.ics', location: 'Series room' });
+  // The form or a drag sends the occurrence's fields as shown.
+  vi.mocked(calendarCrypto.editPersonalEvent).mockResolvedValue(sealedOut);
+  await data.updateEvent!(ev, { ...body, title: ev.title, description: ev.description ?? '', location: ev.location ?? '', scope: 'this', recurrence_id: ev.recurrence_id });
+  const [, , edit] = vi.mocked(calendarCrypto.editPersonalEvent).mock.calls[0];
+  expect((edit as { fields: { title: string; description: string; location: string } }).fields)
+    .toMatchObject({ title: 'Own title', description: 'Own notes', location: 'Own room' });
+  // Another occurrence keeps the series' text.
+  const other = await writableData({ location: 'Series room', overrides: { '20261215T100000Z': { title: 'x', notes: 'x', location: 'x' } } });
+  expect([other.ev.title, other.ev.description, other.ev.location]).toEqual(['Title a.ics', 'Notes a.ics', 'Series room']);
+  expect(other.ev.series_text).toBeUndefined();
+});
+
+it('carries the series\' own all-day status beside its dates', async () => {
+  // A timed occurrence of an all-day series.
+  const { ev } = await writableData({ series_start: '2026-12-01', series_end: '2026-12-02', all_day: true });
+  expect([ev.all_day, ev.series_all_day, ev.series_start]).toEqual([false, true, '2026-12-01']);
+  // Without the series' times, the occurrence stands in for them.
+  const bare = await writableData();
+  expect(bare.ev.series_all_day).toBe(false);
+});
+
+it('deletes one occurrence by sealing the series again, and the object when nothing is left', async () => {
+  const { data, ev } = await writableData();
+  vi.mocked(calendarCrypto.deletePersonalOccurrence).mockResolvedValueOnce(sealedOut).mockResolvedValueOnce({ delete: true });
+  await data.deleteEvent!(ev, 'this');
+  expect(vi.mocked(calendarCrypto.deletePersonalOccurrence).mock.calls[0][2]).toBe('20261214T100000Z');
+  expect(putPersonalObject).toHaveBeenCalledOnce();
+  await data.deleteEvent!(ev, 'this');
+  await data.deleteEvent!(ev, 'all');
+  expect(calendarCrypto.deletePersonalOccurrence).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(deletePersonalObject).mock.calls.map((c) => c[3].etag)).toEqual(['e-a.ics', 'e-a.ics']);
+});
+
+it('creates under a fresh UID, and a retry of a lost answer under the same one', async () => {
+  const { data } = await writableData();
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  const uidOf = (call: number) => (vi.mocked(calendarCrypto.newPersonalEvent).mock.calls[call][1] as { uid: string }).uid;
+  const there = (uid: string, extra: Partial<PersonalItem> = {}) => vi.mocked(syncPersonalItems).mockResolvedValueOnce({ token: 't', items: new Map([
+    [uid + '.ics', item(uid + '.ics', { title: 'T', wire: { uid, component: 'VEVENT', skeleton: 'S', sealed: 'AQ==' }, ...extra })]]) });
+  const lost = () => vi.mocked(putPersonalObject).mockRejectedValueOnce(new TypeError('network'));
+  const exists = () => vi.mocked(putPersonalObject).mockRejectedValueOnce(new ItemConflict());
+
+  // The first try landed: the retry finds the object there, and it opens as this event.
+  lost();
+  await expect(data.createEvent!('work', body)).rejects.toThrow('network');
+  const uid = uidOf(0);
+  there(uid);
+  exists();
+  expect((await data.createEvent!('work', body)).uid).toBe(uid);
+  expect(uidOf(1)).toBe(uid);
+  expect(vi.mocked(calendarCrypto.newPersonalEvent).mock.calls[1][2]).toEqual(fields);
+  expect(vi.mocked(putPersonalObject).mock.calls.map((c) => [c[3], c[5]])).toEqual([[uid + '.ics', undefined], [uid + '.ics', undefined]]);
+  // The next event is a new one.
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
+  expect((await data.createEvent!('work', body)).uid).not.toBe(uid);
+  // "Exists" is not success when the object there does not open, or is another event; that
+  // refusal also ends the retry, so the next try is a new event.
+  for (const extra of [{ unreadable: true as const }, { title: 'other' }]) {
+    lost();
+    await expect(data.createEvent!('work', body)).rejects.toThrow('network');
+    const pending = uidOf(vi.mocked(calendarCrypto.newPersonalEvent).mock.calls.length - 1);
+    there(pending, extra);
+    exists();
+    await expect(data.createEvent!('work', body)).rejects.toMatchObject({ status: 412 });
+    vi.mocked(putPersonalObject).mockResolvedValueOnce(undefined);
+    expect((await data.createEvent!('work', body)).uid).not.toBe(pending);
+  }
+  // A check that fails keeps the UID: the next try checks the same object again.
+  lost();
+  await expect(data.createEvent!('work', body)).rejects.toThrow('network');
+  const checking = uidOf(vi.mocked(calendarCrypto.newPersonalEvent).mock.calls.length - 1);
+  exists();
+  vi.mocked(syncPersonalItems).mockRejectedValueOnce(new TypeError('sync lost'));
+  await expect(data.createEvent!('work', body)).rejects.toThrow('sync lost');
+  there(checking);
+  exists();
+  expect((await data.createEvent!('work', body)).uid).toBe(checking);
+  // A different event after a lost answer is new too, and a first try's "exists" is a failure.
+  exists();
+  await expect(data.createEvent!('work', { ...body, title: 'other' })).rejects.toMatchObject({ status: 412 });
+  // A retry the server refuses for another reason (409) is a failure, not a landed create.
+  vi.mocked(putPersonalObject).mockRejectedValueOnce(new TypeError('connection lost')).mockRejectedValueOnce(new ItemWriteFailed(409, 'rotate_required'));
+  await expect(data.createEvent!('work', { ...body, title: 'third' })).rejects.toThrow('connection lost');
+  await expect(data.createEvent!('work', { ...body, title: 'third' })).rejects.toBeInstanceOf(ItemWriteFailed);
+  await expect(data.createEvent!('closed', body)).rejects.toMatchObject({ status: 403 });
+});
+
+it('creates a calendar sealed for one kind and keeps its colour in this browser', async () => {
+  const { data } = await writableData();
+  const created = await data.createCalendar!({ name: 'Errands', color: '#abcdef', components: ['VTODO'] });
+  expect(vi.mocked(createCollection).mock.calls[0].slice(1)).toEqual([created.id, 'Errands', 'VTODO']);
+  expect(savedColors()).toEqual({ [created.id]: '#abcdef' });
+  await expect(data.createCalendar!({ name: 'Both', components: ['VEVENT', 'VTODO'] })).rejects.toMatchObject({ code: 'one_component' });
+  expect(createCollection).toHaveBeenCalledOnce();
+});
+
+it('renames with a sealed name and never sends the colour', async () => {
+  const { data, s } = await writableData();
+  vi.mocked(calendarCrypto.sealPersonalMetadata).mockResolvedValue(new Uint8Array([1]));
+  vi.mocked(secureFetch).mockResolvedValue(new Response('{}', { status: 200 }));
+  const row = await data.patchCalendar!('work', { name: 'Job', color: '#00ff00' });
+  expect(row).toMatchObject({ name: 'Job', color: '#00ff00' });
+  expect(s.guard).toHaveBeenCalledWith(true);
+  expect(vi.mocked(calendarCrypto.sealPersonalMetadata).mock.calls[0][1]).toBe('Job');
+  const [url, init] = vi.mocked(secureFetch).mock.calls[0];
+  expect([url, init?.method, init?.body]).toEqual(['/api/e2ee/v1/calendars/work/metadata', 'PUT', JSON.stringify({ sealed_metadata: 'TUVUQQ==' })]);
+  expect((init?.headers as Record<string, string>)['X-Ky-Device-Proof']).toBe('proof PUT /api/e2ee/v1/calendars/work/metadata');
+  // A colour alone touches only this browser.
+  await data.patchCalendar!('work', { name: 'Work', color: '#111111' });
+  expect(secureFetch).toHaveBeenCalledOnce();
+  expect(savedColors().work).toBe('#111111');
+});
+
 
 it('says so when no event lays out, rather than showing an empty calendar', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);

@@ -78,6 +78,28 @@ describe('drag', () => {
     expect(new Date(puts[0].body.start as string).toISOString()).toBe('2026-10-07T10:00:00.000Z');
   });
 
+  it('moves the series of a changed occurrence with the series text, not the occurrence\'s', async () => {
+    const puts = setup();
+    render(<CalendarPage />);
+    await waitFor(() => expect(fcProps.length).toBeGreaterThan(0));
+    const own = { ...series, title: 'Own', description: 'own notes', location: 'Own room', series_text: { title: 'Series', description: 'series notes', location: 'Series room' } };
+    drag(own, 1);
+    fireEvent.click(await screen.findByRole('button', { name: 'All events' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0].body).toMatchObject({ scope: 'all', title: 'Series', description: 'series notes', location: 'Series room' });
+  });
+
+  it('leaves a series alone when its changed occurrence is another kind than the series', async () => {
+    const puts = setup();
+    render(<CalendarPage />);
+    await waitFor(() => expect(fcProps.length).toBeGreaterThan(0));
+    const own = { ...series, series_start: '2026-10-07', series_end: '2026-10-08', series_all_day: true };
+    const revert = drag(own, 1);
+    fireEvent.click(await screen.findByRole('button', { name: 'All events' }));
+    await waitFor(() => expect(revert).toHaveBeenCalled());
+    expect(puts).toHaveLength(0);
+  });
+
   it('moves one occurrence with scope this', async () => {
     const puts = setup();
     render(<CalendarPage />);

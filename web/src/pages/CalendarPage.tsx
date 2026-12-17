@@ -18,7 +18,7 @@ import { EventDialog } from '../components/EventDialog';
 import { MiniMonth } from '../components/MiniMonth';
 import { useScrollCue } from '../components/AppHeader';
 import { ScopeDialog } from '../components/ScopeDialog';
-import { NEW_LINK_KEY, WEEKDAYS, addDays, bodyFromForm, emptyForm, formFromEvent, localDate, localDateTime, parseLocal, parseNewLink, validZone, type FormState } from '../eventForm';
+import { NEW_LINK_KEY, WEEKDAYS, addDays, bodyFromForm, emptyForm, formFromEvent, localDate, localDateTime, parseLocal, parseNewLink, seriesAllDay, validZone, type FormState } from '../eventForm';
 import '../styles/calendar.css';
 
 type MoveArg = EventDropArg | EventResizeDoneArg;
@@ -299,7 +299,8 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
       dragError.current = msg;
       setError(msg);
     };
-    if (scope === 'all' && ev.recurring && allDay !== ev.all_day) {
+    // The series moves by the drop only when it, the occurrence and the drop are all the same kind.
+    if (scope === 'all' && ev.recurring && (allDay !== ev.all_day || seriesAllDay(ev) !== ev.all_day)) {
       fail('Change all-day for a repeating event in the event form.');
       return;
     }

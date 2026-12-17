@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { KeyRound, Users } from 'lucide-react';
-import { ApiError, type CalendarInfo, type EventInfo } from './calendarApi';
+import { ApiError, type CalendarInfo, type Component, type EventBody, type EventInfo, type Freq } from './calendarApi';
 import type { CalendarData } from './calendarData';
-import { personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
-import { calendarCrypto, type Occurrence } from './calendarWasm';
-import { syncPersonalItems, type ItemSnapshot, type PersonalItem } from './personalItems';
+import { secureFetch } from './api';
+import { calendarCrypto, type Occurrence, type SealedWrite } from './calendarWasm';
+import { deletePersonalObject, encodeBase64, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type ItemSnapshot, type PersonalItem } from './personalItems';
 import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
@@ -36,19 +37,54 @@ export function toCalendarInfo(c: PersonalCalendar, colors: Record<string, strin
   };
 }
 
+export function saveColor(id: string, color: string | undefined) {
+  if (color === undefined || !/^#[0-9a-f]{6}$/i.test(color)) return;
+  try {
+    localStorage.setItem(COLORS_KEY, JSON.stringify({ ...savedColors(), [id]: color }));
+  } catch {
+    // A browser without storage keeps the default colour.
+  }
+}
+
+const FREQS: readonly string[] = ['', 'daily', 'weekly', 'monthly', 'yearly', 'custom'];
+
 /** One instance as the views show it. A placeholder keeps its time (the skeleton is readable)
- * but never its content, and nothing here is editable yet. */
-export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrence): EventInfo {
+ * but never its content. An event is editable only in a writable calendar and only when this
+ * browser wrote all of it (an object another app added parts to stays as it is). */
+export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrence, writable = false): EventInfo {
   const start = o.all_day ? o.first_date! : new Date(o.start_ms!).toISOString();
   const end = o.all_day ? o.end_date! : new Date(o.end_ms!).toISOString();
+  const freq = (FREQS.includes(item.repeat?.freq ?? '') ? item.repeat?.freq ?? '' : 'custom') as Freq;
+  // A changed occurrence shows, and so an edit of it keeps, its own text.
+  const own = o.recurrence_id && item.overrides ? item.overrides[o.recurrence_id] : undefined;
+  const text = own ?? { title: item.title, notes: item.notes, location: item.location ?? '' };
   return {
     calendar_id: calendarID, uid: item.wire.uid || item.name, recurrence_id: o.recurrence_id, etag: item.etag,
-    title: item.unreadable ? UNREADABLE_TITLE : item.title,
-    description: item.unreadable ? 'This event can\'t be opened in this browser. It may have been added by another app; it stays as it is.' : item.notes,
-    start, end, series_start: start, series_end: end, all_day: o.all_day, recurring: !!o.recurrence_id, repeat: { freq: '' },
-    floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial, editable: false,
+    title: item.unreadable ? UNREADABLE_TITLE : text.title,
+    description: item.unreadable ? 'This event can\'t be opened in this browser. It may have been added by another app; it stays as it is.' : text.notes,
+    location: item.unreadable ? '' : text.location,
+    start, end, series_start: item.series_start ?? start, series_end: item.series_end ?? end, all_day: o.all_day,
+    series_all_day: item.series_start ? item.all_day === true : o.all_day,
+    recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
+    floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
+    editable: writable && !item.unreadable && item.editable === true,
+    ...(own && !item.unreadable ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };
 }
+
+/** The event form's body as the client core takes it: the fields every event has and nothing a
+ * hosted calendar cannot keep (meetings, people, rooms and files need the server to read them). */
+export function eventFields(b: EventBody) {
+  if ((b.attendees && b.attendees.length) || b.meeting || (b.files && b.files.length) || (b.resources && b.resources.length)) {
+    throw new ApiError(422, 'hosted_fields', 'Invitations, meetings, rooms and files are not available in this calendar.');
+  }
+  return {
+    title: b.title, location: b.location, description: b.description, start: b.start, end: b.end, all_day: b.all_day,
+    zone: b.zone ?? '', repeat: { freq: b.repeat.freq, ...(b.repeat.weekdays?.length ? { weekdays: b.repeat.weekdays } : {}) },
+  };
+}
+
+const conflict = () => new ApiError(412, 'conflict', 'This event changed elsewhere. Close and reopen it to see the latest version.');
 
 // One source per session, so the cache outlives the page's remounts (another tab, Settings).
 const sources = new WeakMap<CalendarSession, CalendarData>();
@@ -133,6 +169,40 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
     );
   }
 
+  // The item an event view came from, as last read; a view older than it is a conflict.
+  async function itemOf(ev: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>) {
+    const c = find(ev.calendar_id);
+    if (c) await syncs.get(c.id)?.catch(() => undefined);
+    const snapshot = c && good.get(c.id);
+    const item = snapshot && [...snapshot.items.values()].find((i) => (i.wire.uid || i.name) === ev.uid);
+    if (!c || !item) throw new ApiError(404, 'not_found', 'This event is no longer here.');
+    if (item.etag !== ev.etag || item.unreadable || item.editable !== true || c.readOnly || c.unreadable) throw conflict();
+    return { c, item };
+  }
+
+  async function write(c: PersonalCalendar, name: string, out: SealedWrite, prior?: PersonalItem) {
+    try {
+      if (out.delete) await deletePersonalObject(c, session, signal, prior!);
+      else await putPersonalObject(c, session, signal, name, out, prior);
+    } catch (error) {
+      throw error instanceof ItemConflict ? conflict() : error;
+    }
+  }
+
+  // A create whose answer was lost is sent again under the same UID, so a retry never adds the
+  // event twice. "Exists" means the save landed only once that object opens here as this event.
+  let pendingCreate: { key: string; uid: string } | undefined;
+  async function landed(c: PersonalCalendar, uid: string, title: string) {
+    const item = (await sync(c)).items.get(uid + '.ics');
+    return !!item && !item.unreadable && item.wire.uid === uid && item.title === title;
+  }
+
+  async function writable(id: string, kind: Component) {
+    const c = find(id);
+    if (!c || c.readOnly || c.unreadable || !c.components.includes(kind)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
+    return c;
+  }
+
   return {
     async listCalendars() {
       // The default calendar lists first, so it shows the accent like a self-hosted default.
@@ -157,7 +227,7 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
           // A skeleton that doesn't lay out (a damaged record) has no time to show it at.
           const expanded = await Promise.all(batch.map((item) => calendarCrypto.expandSkeleton(item.wire.skeleton, start, end, tz)
             .then((o) => { laidOut++; return o; }, () => { failed++; return []; })));
-          batch.forEach((item, k) => { for (const o of expanded[k]) out.push(toEventInfo(c.id, item, o)); });
+          batch.forEach((item, k) => { for (const o of expanded[k]) out.push(toEventInfo(c.id, item, o, !c.readOnly)); });
           if (out.length > MAX_INSTANCES) throw new ApiError(422, 'too_many_instances', 'Too many events in this range; choose a shorter range');
         }
       }
@@ -167,9 +237,77 @@ export function sealedCalendarData(session: CalendarSession): CalendarData {
       await session.guard();
       return out;
     },
+    async createEvent(calendarID, body) {
+      const c = await writable(calendarID, 'VEVENT');
+      const fields = eventFields(body);
+      const key = JSON.stringify([calendarID, fields]);
+      const retry = pendingCreate?.key === key;
+      const uid = retry ? pendingCreate!.uid : crypto.randomUUID();
+      await session.guard(true);
+      const out = await calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields);
+      pendingCreate = undefined;
+      try {
+        await write(c, uid + '.ics', out);
+      } catch (error) {
+        if (retry && error instanceof ApiError && error.status === 412) {
+          // Checking can fail too; until it answers, the next try still names this object.
+          pendingCreate = { key, uid };
+          const there = await landed(c, uid, fields.title);
+          pendingCreate = undefined;
+          if (there) return { uid, etag: '' };
+        }
+        // Only a lost answer may have landed: a retry of the same event names the same object.
+        if (!(error instanceof ApiError || error instanceof ItemWriteFailed)) pendingCreate = { key, uid };
+        throw error;
+      }
+      return { uid, etag: '' };
+    },
+    async updateEvent(ev, body) {
+      const { c, item } = await itemOf(ev);
+      const edit = { fields: eventFields(body), scope: body.scope ?? 'all', ...(body.scope === 'this' && body.recurrence_id ? { recurrence_id: body.recurrence_id } : {}) };
+      await session.guard(true);
+      await write(c, item.name, await calendarCrypto.editPersonalEvent(c.snapshot, item.wire, edit), item);
+      return { etag: '' };
+    },
+    async deleteEvent(ev, scope) {
+      const { c, item } = await itemOf(ev);
+      await session.guard(true);
+      const out: SealedWrite = scope === 'this' && ev.recurrence_id
+        ? await calendarCrypto.deletePersonalOccurrence(c.snapshot, item.wire, ev.recurrence_id)
+        : { delete: true };
+      await write(c, item.name, out, item);
+    },
+    async createCalendar(b) {
+      const kinds = b.components ?? ['VEVENT'];
+      if (kinds.length !== 1) throw new ApiError(422, 'one_component', 'A calendar here holds events or tasks, not both.');
+      const id = crypto.randomUUID();
+      await createCollection(session, id, b.name, kinds[0]);
+      saveColor(id, b.color);
+      return { id, name: b.name, color: b.color ?? '', description: '', kind: 'personal', role: 'owner', components: [kinds[0]] };
+    },
+    async patchCalendar(id, b) {
+      const c = find(id);
+      if (!c || c.unreadable) throw new ApiError(404, 'not_found', 'This calendar is no longer here.');
+      if (b.name !== undefined && b.name !== c.name) {
+        if (c.readOnly) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
+        await session.guard(true);
+        const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
+        const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata');
+        const response = await secureFetch('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/metadata', {
+          method: 'PUT', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
+        });
+        if (!response.ok) throw new ApiError(response.status, 'rename_failed', 'Calendar could not confirm the new name. Reopen the calendar to check it.');
+      }
+      saveColor(id, b.color);
+      return toCalendarInfo({ ...c, name: b.name ?? c.name }, savedColors());
+    },
     // Tasks on sealed lists come with the Tasks page.
     listTasks: async () => [],
     tasksPage: false,
+    // A sealed collection holds one kind, and rooms are booked by a server that reads the event.
+    holds: ['events', 'tasks'],
+    rooms: false,
     RowActions,
     RowNote,
   };

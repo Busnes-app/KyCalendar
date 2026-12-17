@@ -14,6 +14,10 @@ export interface CalendarData {
   listTasks(lists: string[]): Promise<Task[]>;
   /** The Tasks page reads this source too, so a task list links to it. */
   tasksPage: boolean;
+  /** What a new calendar may hold. */
+  holds: readonly api.Holds[];
+  /** Events take rooms and equipment (the server must read the event to book them). */
+  rooms: boolean;
   createCalendar?: typeof api.createCalendar;
   patchCalendar?: typeof api.patchCalendar;
   deleteCalendar?: typeof api.deleteCalendar;
@@ -34,6 +38,8 @@ export const apiCalendarData: CalendarData = {
   listEvents: api.listEvents,
   listTasks: (lists) => listTasks({ lists }),
   tasksPage: true,
+  holds: ['events', 'tasks', 'both'],
+  rooms: true,
   createCalendar: api.createCalendar,
   patchCalendar: api.patchCalendar,
   deleteCalendar: api.deleteCalendar,
