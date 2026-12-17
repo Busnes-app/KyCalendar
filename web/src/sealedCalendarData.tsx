@@ -67,6 +67,7 @@ export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrenc
     description: item.unreadable ? 'This event can\'t be opened in this browser. It may have been added by another app; it stays as it is.' : text.notes,
     location: item.unreadable ? '' : text.location,
     start, end, series_start: item.series_start ?? start, series_end: item.series_end ?? end, all_day: o.all_day,
+    series_all_day: item.series_start ? item.all_day === true : o.all_day,
     recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
     floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
     editable: writable && !item.unreadable && item.editable === true,
