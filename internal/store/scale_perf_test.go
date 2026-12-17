@@ -444,17 +444,40 @@ func TestRecordReplayAsyncCommitPreservesSessionGUC(t *testing.T) {
 		}
 
 		if s.driver == "postgres" {
-			// Verify set_config(..., true) reverted before the connection returned to the pool.
-			for range 8 {
-				if _, err := c.RecordReplay(ctx, "dpop:async-1", "a4", time.Minute); err != nil {
+			// Pin one pooled session to synchronous_commit='on' (CI may set the cluster
+			// default to 'off') and verify RecordReplay's transaction-local set_config
+			// reverts to 'on' immediately after the statement completes.
+			conn, err := s.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_, _ = conn.ExecContext(context.Background(), `RESET synchronous_commit`)
+				_ = conn.Close()
+			}()
+			if _, err := conn.ExecContext(ctx, `SET SESSION synchronous_commit = 'on'`); err != nil {
+				t.Fatal(err)
+			}
+			now := fmt.Sprintf("%d", time.Now().UnixMilli())
+			for i := range 4 {
+				var got string
+				err := conn.QueryRowContext(ctx,
+					`INSERT INTO kypost_replay (event_id, expires_at, attempt)
+					 SELECT $1, `+now+` + $2, $3 FROM (SELECT set_config('synchronous_commit', 'off', true)) _
+					 ON CONFLICT(event_id) DO UPDATE SET expires_at = excluded.expires_at, attempt = excluded.attempt
+					 WHERE kypost_replay.expires_at <= `+now+`
+					 RETURNING event_id`,
+					fmt.Sprintf("dpop:guc-%d", i), int64(time.Minute/time.Millisecond), "a4",
+				).Scan(&got)
+				if err != nil {
 					t.Fatal(err)
 				}
 				var syncCommit string
-				if err := s.db.QueryRowContext(ctx, `SHOW synchronous_commit`).Scan(&syncCommit); err != nil {
+				if err := conn.QueryRowContext(ctx, `SHOW synchronous_commit`).Scan(&syncCommit); err != nil {
 					t.Fatal(err)
 				}
-				if syncCommit == "off" {
-					t.Fatalf("RecordReplay leaked synchronous_commit=off to pooled session")
+				if syncCommit != "on" {
+					t.Fatalf("RecordReplay leaked synchronous_commit=%q to pooled session, want on", syncCommit)
 				}
 			}
 		}
