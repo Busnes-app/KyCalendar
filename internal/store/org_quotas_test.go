@@ -187,7 +187,7 @@ func TestOrgWithoutUsageRowRefusesWrites(t *testing.T) {
 	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		w := newQuotaWorld(t, s, `{"max_bytes":3000}`, "alice")
-		if _, err := s.db.ExecContext(context.Background(), s.rebind(`DELETE FROM org_usage WHERE org_id = ?`), "org-a"); err != nil {
+		if _, err := s.db.ExecContext(context.Background(), s.rebind(`DELETE FROM org_usage_buckets WHERE org_id = ?`), "org-a"); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.put(s, "alice", "a1", 100); err == nil || errors.Is(err, ErrQuotaExceeded) {

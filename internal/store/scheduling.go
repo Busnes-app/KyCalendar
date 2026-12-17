@@ -86,6 +86,9 @@ func (c *calendarStore) runPlan(ctx context.Context, tx *sql.Tx, o *CalendarObje
 // the whole write is refused (ErrQuotaExceeded).
 func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMessage, lim OwnerLimits, senders ...string) error {
 	if len(rows) == 0 {
+		if len(senders) == 0 && lim.MaxTotalBytes <= 0 {
+			return nil
+		}
 		return c.checkCancellationGrowth(ctx, tx, lim, nil, senders...)
 	}
 

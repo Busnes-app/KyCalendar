@@ -227,6 +227,9 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 	}
 	n, _ := res.RowsAffected()
 	counts = append(counts, fmt.Sprintf("sso_subject_logouts=%d", n))
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM owner_usage WHERE owner_kind = 'user' AND owner_id IN (SELECT id FROM users WHERE org_id = ?)`), org); err != nil {
+		return err
+	}
 	for _, table := range purgeTables {
 		res, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM `+table+` WHERE org_id = ?`), org)
 		if err != nil {
@@ -236,7 +239,7 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 			counts = append(counts, fmt.Sprintf("%s=%d", table, n))
 		}
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM org_usage WHERE org_id = ?`), org); err != nil {
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM org_usage_buckets WHERE org_id = ?`), org); err != nil {
 		return err
 	}
 	if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.org_deleted", Resource: "org:" + string(org), Details: strings.Join(counts, " ")}); err != nil {

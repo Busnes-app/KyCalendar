@@ -33,7 +33,7 @@ func (s *SQLStore) ensureOrgs(ctx context.Context) error {
 		args []any
 	}{
 		{`INSERT INTO orgs (id, status) VALUES (?, 'active') ON CONFLICT (id) DO NOTHING`, []any{migrations.DefaultOrgID}},
-		{`INSERT INTO org_usage (org_id, bytes) VALUES (?, 0) ON CONFLICT (org_id) DO NOTHING`, []any{migrations.DefaultOrgID}},
+		{`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`, []any{migrations.DefaultOrgID}},
 		{`INSERT INTO server_settings (key, value, updated_at) VALUES (?, 'single', ?) ON CONFLICT (key) DO NOTHING`, []any{TenancySetting, time.Now().UTC()}},
 	} {
 		if _, err := tx.ExecContext(ctx, s.rebind(q.sql), q.args...); err != nil {
@@ -128,7 +128,7 @@ func (s *SQLStore) RecordTenancy(ctx context.Context, multi bool, staff OrgID, c
 	}
 	for _, q := range []string{
 		`INSERT INTO orgs (id, status, enabled) VALUES (?, 'active', TRUE) ON CONFLICT (id) DO UPDATE SET status = 'active', enabled = TRUE`,
-		`INSERT INTO org_usage (org_id, bytes) VALUES (?, 0) ON CONFLICT (org_id) DO NOTHING`,
+		`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`,
 	} {
 		if _, err := tx.ExecContext(ctx, s.rebind(q), staff); err != nil {
 			return err
@@ -259,7 +259,7 @@ ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.rev
 WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, now.Unix(), o.HomeRegion); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage (org_id, bytes) VALUES (?, 0) ON CONFLICT (org_id) DO NOTHING`), o.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`), o.ID); err != nil {
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, s.rebind(serving), o.ID).Scan(&after); err != nil {

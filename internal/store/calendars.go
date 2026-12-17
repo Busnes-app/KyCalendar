@@ -646,8 +646,10 @@ sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = e
 	if err := c.writeCancellationReserve(ctx, tx, o, reserve); err != nil {
 		return false, err
 	}
-	if err := c.queue(ctx, tx, rows, installLimits, senders...); err != nil {
-		return false, err
+	if len(rows) > 0 || (o.Component != "VTODO" && (o.InvitationSender != "" || reserve != nil)) {
+		if err := c.queue(ctx, tx, rows, installLimits, senders...); err != nil {
+			return false, err
+		}
 	}
 	if err := c.touchMeeting(ctx, tx, o.CalendarID, o.Name, o.WriterID, o.Meeting, false); err != nil {
 		return false, err
@@ -746,8 +748,10 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 	if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_objects WHERE calendar_id = ? AND name = ?`), calendarID, name); err != nil {
 		return err
 	}
-	if err := c.queue(ctx, tx, rows, lim); err != nil {
-		return err
+	if len(rows) > 0 {
+		if err := c.queue(ctx, tx, rows, lim); err != nil {
+			return err
+		}
 	}
 	if err := c.touchMeeting(ctx, tx, calendarID, name, "", nil, true); err != nil {
 		return err

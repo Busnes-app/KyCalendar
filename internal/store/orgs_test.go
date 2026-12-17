@@ -21,7 +21,7 @@ import (
 // (docs/superpowers/specs/2026-11-20-tenancy-design.md): o carries org_id, d is scoped through
 // its parent, p is platform-wide and off is a business feature off in multi-tenant mode.
 var tableClass = map[string]string{
-	"orgs": "p", "org_usage": "o",
+	"orgs": "p", "org_usage_buckets": "o", "owner_usage": "d",
 	"calendar_handoff": "d", "calendar_initial_key_setup": "d", // owned by the session
 	"users": "o", "sessions": "d", "mfa_challenges": "d", "device_pairings": "o",
 	"groups": "o", "group_members": "o", "audit_records": "o", "server_settings": "p",
@@ -59,7 +59,7 @@ func TestEveryTableIsClassified(t *testing.T) {
 	}
 	var owned []string
 	for table, class := range tableClass {
-		if class == "o" && table != "org_usage" {
+		if class == "o" && table != "org_usage_buckets" {
 			owned = append(owned, table)
 		}
 	}
@@ -180,7 +180,7 @@ func TestOrgGuardsRefuseCrossOrgRows(t *testing.T) {
 		}
 		const b = "org-b"
 		must(`INSERT INTO orgs (id, status, seen_at) VALUES (?, 'active', `+strconv.FormatInt(time.Now().Unix(), 10)+`)`, b)
-		must(`INSERT INTO org_usage (org_id, bytes) VALUES (?, 0)`, b)
+		must(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0)`, b)
 		must(`INSERT INTO users (id, username, created_at, updated_at) VALUES ('ua', 'a', ?, ?)`, now, now)
 		must(`INSERT INTO users (id, username, created_at, updated_at, org_id) VALUES ('ub', 'b', ?, ?, ?)`, now, now, b)
 		must(`INSERT INTO groups (id, display_name, created_at, updated_at) VALUES ('ga', 'A', ?, ?)`, now, now)
@@ -313,7 +313,7 @@ func TestNewRowsJoinTheirParentsOrg(t *testing.T) {
 		if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, seen_at) VALUES (?, 'active', `+strconv.FormatInt(time.Now().Unix(), 10)+`)`), b); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO org_usage (org_id, bytes) VALUES (?, 0)`), b); err != nil {
+		if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0)`), b); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Users().CreateUser(ctx, &User{ID: "ub", Username: "b", Role: "user", Status: "active", SSOProvider: "local", OrgID: b}); err != nil {
