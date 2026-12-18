@@ -17,15 +17,15 @@ import (
 )
 
 // migrationTables is every table, in foreign-key order, that a PostgreSQL snapshot and
-// migrate-postgres copy. org_usage follows calendar_objects (calendar_usage is a view of it): the
-// target's usage rows are deleted before the copy, so the object triggers find nothing to add to, and the copied
-// rows land last. TestMigrationTablesCoverTheSchema fails when a table is missing.
+// migrate-postgres copy. org_usage_buckets and owner_usage follow calendar_objects (org_usage and
+// calendar_usage are views of org_usage_buckets): the target's usage rows are cleared before
+// copying so the copied rows land cleanly. TestMigrationTablesCoverTheSchema fails when a table is missing.
 var migrationTables = []string{
 	"orgs", // first: every org-owned row names one
 	"users", "sessions", "calendar_handoff", "calendar_initial_key_setup", "native_session_tombstones",
 	"mfa_challenges", "device_pairings",
 	"groups", "group_members", "audit_records", "server_settings",
-	"calendars", "calendar_meta", "calendar_objects", "org_usage", "calendar_changes",
+	"calendars", "calendar_meta", "calendar_objects", "org_usage_buckets", "owner_usage", "calendar_changes",
 	"calendar_grants", "calendar_account_grants", "calendar_subscriptions",
 	"app_passwords", "mcp_events",
 	"scheduling_outbox", "invitation_byte_budget", "cancellation_reservations",
@@ -312,6 +312,12 @@ func copyTables(ctx context.Context, src, dst dbConn, cols map[string][]column, 
 	}
 	sums := map[string]tableSum{}
 	for _, t := range migrationTables {
+		if t == "owner_usage" || t == "org_usage_buckets" {
+			// Clear rows populated by calendar_objects insert triggers before copying exact source rows.
+			if _, err := dst.ExecContext(ctx, "DELETE FROM "+quote(t)); err != nil {
+				return nil, fmt.Errorf("clear derived %s: %w", t, err)
+			}
+		}
 		cs := cols[t]
 		if len(cs) == 0 {
 			return nil, fmt.Errorf("%w: no columns for %s", ErrCopyMismatch, t)
@@ -421,6 +427,34 @@ func checkUsage(ctx context.Context, q dbConn) error {
 	}
 	if drift != 0 {
 		return fmt.Errorf("%w: org_usage disagrees with the objects for %d orgs", ErrCopyMismatch, drift)
+	}
+	var ownerDrift int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+ SELECT owner_kind, owner_id, objects, bytes FROM owner_usage
+ EXCEPT
+ SELECT CASE WHEN o.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END,
+        CASE WHEN o.invitation_sender <> '' THEN o.invitation_sender WHEN o.invitation_recipient <> '' THEN o.invitation_recipient ELSE c.owner_id END,
+        COUNT(*), COALESCE(SUM(`+oBytes+`), 0)
+ FROM calendar_objects o JOIN calendars c ON c.id = o.calendar_id
+ GROUP BY 1, 2
+) d1`).Scan(&ownerDrift); err != nil {
+		return err
+	}
+	if ownerDrift == 0 {
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+ SELECT CASE WHEN o.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END,
+        CASE WHEN o.invitation_sender <> '' THEN o.invitation_sender WHEN o.invitation_recipient <> '' THEN o.invitation_recipient ELSE c.owner_id END,
+        COUNT(*), COALESCE(SUM(`+oBytes+`), 0)
+ FROM calendar_objects o JOIN calendars c ON c.id = o.calendar_id
+ GROUP BY 1, 2
+ EXCEPT
+ SELECT owner_kind, owner_id, objects, bytes FROM owner_usage
+) d2`).Scan(&ownerDrift); err != nil {
+			return err
+		}
+	}
+	if ownerDrift != 0 {
+		return fmt.Errorf("%w: owner_usage disagrees with the objects for %d owners", ErrCopyMismatch, ownerDrift)
 	}
 	return nil
 }

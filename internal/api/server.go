@@ -262,10 +262,10 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 		s.shared = st.Coordination() // before newKyPost: its replay guard is shared on PostgreSQL
 	}
 	s.directoryReplay = &kypostReplay{seen: map[string]time.Time{}}
-	s.e2eeReplay = &kypostReplay{seen: map[string]time.Time{}}
+	s.e2eeReplay = &kypostReplay{seen: map[string]time.Time{}, window: 2 * dpopSkew}
 	if s.shared != nil {
-		s.directoryReplay = sharedReplay{s.shared}
-		s.e2eeReplay = sharedReplay{s.shared}
+		s.directoryReplay = sharedReplay{shared: s.shared}
+		s.e2eeReplay = sharedReplay{shared: s.shared, window: 2 * dpopSkew}
 	}
 	if cfg.Tenancy.Multi {
 		st.RequireSealed(true)

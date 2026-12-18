@@ -263,6 +263,21 @@ type E2EEStore interface {
 	HasPersonalCalendarGrantForGroup(ctx context.Context, org OrgID, ownerID, groupID string) (bool, error)
 	CountPersonalGroupGrants(ctx context.Context, org OrgID) (int, error)
 	ListCalendarSharingAudit(ctx context.Context, org OrgID, calendarID string, limit int) ([]AuditRecord, error)
+	// AccountAuthState loads org-serving gate, user membership, keyring enrollment, pre-commit
+	// device revocation (EE9(1)), and bundle/device chain heads in a single DB query.
+	AccountAuthState(ctx context.Context, org OrgID, userID, deviceID string) (AccountAuthState, error)
+}
+
+// AccountAuthState is the atomic single-query snapshot used by E2EE request authentication.
+type AccountAuthState struct {
+	OrgActive       bool
+	UserInOrg       bool
+	KeyringEnrolled bool
+	DeviceRevoked   bool
+	BundleSeq       uint64
+	BundleHash      []byte
+	DeviceSeq       uint64
+	DeviceHash      []byte
 }
 
 type e2eeStore struct {
@@ -410,22 +425,97 @@ func partBoundsV2(parts []contentkey.PartV2) []skeleton.PartBoundV2 {
 	return out
 }
 
+// PreValidatedV2 caches the decoded KCP2 parts and validated skeleton overrides produced before
+// opening a write transaction so sealV2ForWrite avoids repeating iCal/KCP2 parses under DB locks.
+type PreValidatedV2 struct {
+	data      []byte
+	sealed    []byte
+	overrides []string
+	parts     []contentkey.PartV2
+}
+
+// NewPreValidatedV2 constructs a transient parse cache for an already-validated v2 skeleton and
+// decoded KCP2 part list.
+func NewPreValidatedV2(data, sealed []byte, overrides []string, parts []contentkey.PartV2) *PreValidatedV2 {
+	return &PreValidatedV2{
+		data:      data,
+		sealed:    sealed,
+		overrides: overrides,
+		parts:     parts,
+	}
+}
+
+func sameSlice(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return &a[0] == &b[0]
+}
+
+func (p *PreValidatedV2) matches(data, sealed []byte) bool {
+	return p != nil && sameSlice(p.data, data) && sameSlice(p.sealed, sealed)
+}
+
+// preValidateV2BestEffort decodes KCP2 parts and validates the skeleton before opening a DB
+// transaction; if parsing fails it leaves PreValidatedV2 nil so in-transaction checks preserve
+// exact error precedence (org/calendar existence, preconditions, read-only before payload errors).
+func preValidateV2BestEffort(o *CalendarObject) {
+	if o == nil || o.PreValidatedV2.matches(o.Data, o.Sealed) {
+		return
+	}
+	if len(o.Sealed) == 0 || !contentkey.IsPartsV2(o.Sealed) {
+		return
+	}
+	parts, err := contentkey.DecodePartsV2(o.Sealed)
+	if err != nil || len(parts) == 0 {
+		return
+	}
+	_, overrides, err := skeleton.ParseAndValidateV2(o.Data)
+	if err != nil {
+		return
+	}
+	o.PreValidatedV2 = NewPreValidatedV2(o.Data, o.Sealed, overrides, parts)
+}
+
 // sealV2ForWrite validates and prepares a format v2 (or hosted skeleton-only) object write inside
-// putObjectPlanned's transaction (EE1, EE3, EE4, EE9(2), EE16).
+// a caller's transaction (used by ReplaceSubscriptionObjects).
 func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *CalendarObject) (sealedWrite, error) {
-	var prevVersion int64
-	var prevSizes string
-	var prevSealed []byte
+	var prev existingObjectRow
 	err := tx.QueryRowContext(ctx, c.q(`SELECT parts_version, content_sizes, sealed FROM calendar_objects WHERE calendar_id = ? AND name = ?`),
-		o.CalendarID, o.Name).Scan(&prevVersion, &prevSizes, &prevSealed)
+		o.CalendarID, o.Name).Scan(&prev.partsVersion, &prev.contentSizes, &prev.sealed)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return sealedWrite{}, err
 	}
+	var rotReq bool
+	var maxKeyVer int64
+	if len(o.Sealed) > 0 {
+		if err := tx.QueryRowContext(ctx, c.q(`SELECT rotate_required, COALESCE((SELECT MAX(version) FROM calendar_keys WHERE calendar_id = ?), 0) FROM calendars WHERE id = ?`),
+			o.CalendarID, o.CalendarID).Scan(&rotReq, &maxKeyVer); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return sealedWrite{}, ErrNotFound
+			}
+			return sealedWrite{}, err
+		}
+	}
+	return c.sealV2ForWriteFromRow(ctx, tx, o, prev, rotReq, maxKeyVer)
+}
+
+// sealV2ForWriteFromRow validates and prepares a format v2 (or hosted skeleton-only) object write
+// inside putObjectPlanned's transaction (EE1, EE3, EE4, EE9(2), EE16), reusing the already-loaded
+// previous object row, calendar rotation metadata, and any pre-transaction parse cache.
+func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o *CalendarObject, prev existingObjectRow, rotReq bool, maxKeyVer int64) (sealedWrite, error) {
+	prevVersion := prev.partsVersion
+	prevSizes := prev.contentSizes
+	prevSealed := prev.sealed
 	if len(o.Sealed) == 0 {
 		if !o.SkeletonOnly {
 			return sealedWrite{}, ErrPlaintextRefused
 		}
-		if err := skeleton.ValidateV2(o.Data); err != nil {
+		_, curOverrides, err := skeleton.ParseAndValidateV2(o.Data)
+		if err != nil {
 			return sealedWrite{}, ErrInvalidSkeleton
 		}
 		if int64(len(o.Data)) > calendar.MaxObjectSize {
@@ -439,17 +529,11 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 			if perr != nil || len(parts) == 0 {
 				return sealedWrite{}, ErrInvalidParts
 			}
-			var baseOverrides []string
-			if prev, ok := parseV2SizeState(prevSizes); ok {
-				baseOverrides = prev.BaseOverrides
-			} else {
-				var oerr error
-				baseOverrides, oerr = skeleton.OverridesV2(o.Data)
-				if oerr != nil {
-					return sealedWrite{}, ErrInvalidSkeleton
-				}
+			baseOverrides := curOverrides
+			if st, ok := parseV2SizeState(prevSizes); ok {
+				baseOverrides = st.BaseOverrides
 			}
-			bound, berr := skeleton.BoundV2(o.Data, baseOverrides, partBoundsV2(parts))
+			bound, berr := skeleton.BoundV2Parsed(int64(len(o.Data)), curOverrides, baseOverrides, partBoundsV2(parts))
 			if berr != nil || bound > calendar.MaxObjectSize {
 				return sealedWrite{}, ErrObjectTooLarge
 			}
@@ -466,13 +550,21 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 	if !contentkey.IsPartsV2(o.Sealed) {
 		return sealedWrite{}, ErrInvalidParts
 	}
-	parts, err := contentkey.DecodePartsV2(o.Sealed)
-	if err != nil || len(parts) == 0 {
-		return sealedWrite{}, ErrInvalidParts
-	}
-	curOverrides, err := skeleton.OverridesV2(o.Data)
-	if err != nil {
-		return sealedWrite{}, ErrInvalidSkeleton
+	var parts []contentkey.PartV2
+	var curOverrides []string
+	if o.PreValidatedV2.matches(o.Data, o.Sealed) {
+		parts = o.PreValidatedV2.parts
+		curOverrides = o.PreValidatedV2.overrides
+	} else {
+		var err error
+		parts, err = contentkey.DecodePartsV2(o.Sealed)
+		if err != nil || len(parts) == 0 {
+			return sealedWrite{}, ErrInvalidParts
+		}
+		_, curOverrides, err = skeleton.ParseAndValidateV2(o.Data)
+		if err != nil {
+			return sealedWrite{}, ErrInvalidSkeleton
+		}
 	}
 	var newestBaseSeq uint64
 	var hasBase bool
@@ -487,15 +579,6 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 	}
 	// EE9(2): refuse new client writes under a superseded/old calendar key version while
 	// rotate_required is set on the calendar.
-	var rotReq bool
-	var maxKeyVer int64
-	if err := tx.QueryRowContext(ctx, c.q(`SELECT rotate_required, COALESCE((SELECT MAX(version) FROM calendar_keys WHERE calendar_id = ?), 0) FROM calendars WHERE id = ?`),
-		o.CalendarID, o.CalendarID).Scan(&rotReq, &maxKeyVer); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return sealedWrite{}, ErrNotFound
-		}
-		return sealedWrite{}, err
-	}
 	if rotReq {
 		for _, p := range parts {
 			if p.Ref == contentkey.RefCalendar && (maxKeyVer == 0 || int64(p.KeyVersion) <= maxKeyVer) {
@@ -505,10 +588,10 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 	}
 
 	baseOverrides := curOverrides
-	if prev, ok := parseV2SizeState(prevSizes); ok && prev.BaseSeq == newestBaseSeq {
-		baseOverrides = prev.BaseOverrides
+	if st, ok := parseV2SizeState(prevSizes); ok && st.BaseSeq == newestBaseSeq {
+		baseOverrides = st.BaseOverrides
 	}
-	bound, err := skeleton.BoundV2(o.Data, baseOverrides, partBoundsV2(parts))
+	bound, err := skeleton.BoundV2Parsed(int64(len(o.Data)), curOverrides, baseOverrides, partBoundsV2(parts))
 	if err != nil || bound > calendar.MaxObjectSize {
 		return sealedWrite{}, ErrObjectTooLarge
 	}
@@ -847,78 +930,35 @@ func (e *e2eeStore) GetSealedObject(ctx context.Context, org OrgID, calendarID, 
 // PutSealedObject performs a conditional sealed object write with both ETag (If-Match /
 // If-None-Match) and optional parts_version CAS (EE13), enforcing EE1, EE3, EE9(2) and EE16.
 func (e *e2eeStore) PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (bool, error) {
-	return retryDeadlock(func() (bool, error) {
-		tx, err := e.store.beginTx(ctx)
-		if err != nil {
-			return false, err
-		}
-		defer tx.Rollback()
-		if err := e.checkCalendarOrg(ctx, tx, org, o.CalendarID); err != nil {
-			return false, err
-		}
-		if expectPartsVersion != nil {
-			// Lock calendar org & check parts_version inside the same transaction as putObjectPlanned.
-			if err := e.store.lockCalendarOrg(ctx, tx, lim.MaxTotalBytes > 0, o.CalendarID); err != nil {
-				return false, err
-			}
-			var curPV int64
-			err := tx.QueryRowContext(ctx, e.q(`SELECT parts_version FROM calendar_objects WHERE calendar_id = ? AND name = ?`), o.CalendarID, o.Name).Scan(&curPV)
-			if errors.Is(err, sql.ErrNoRows) {
-				if *expectPartsVersion != 0 {
-					return false, ErrPreconditionFailed
-				}
-			} else if err != nil {
-				return false, err
-			} else if curPV != *expectPartsVersion {
-				return false, ErrPreconditionFailed
-			}
-		}
-		// Always validate as v2 sealed even if store.requireSealed is off (single-tenant E2EE callers).
-		if len(o.Sealed) == 0 && !o.SkeletonOnly {
-			return false, ErrPlaintextRefused
-		}
-		if len(o.Sealed) > 0 && !contentkey.IsPartsV2(o.Sealed) {
-			return false, ErrInvalidParts
-		}
-		created, err := e.store.calendars.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, nil, tx, true)
-		if err != nil {
-			return false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return false, err
-		}
-		return created, nil
+	if org == "" {
+		return false, ErrNotFound
+	}
+	// Pre-parse KCP2 parts and skeleton once before opening the DB transaction.
+	preValidateV2BestEffort(o)
+	uid := o.UID
+	opts := putOpts{
+		forceV2:            true,
+		expectOrg:          org,
+		expectPartsVersion: expectPartsVersion,
+	}
+	return retryObjectWrite(func(exclusiveOrg bool) (bool, error) {
+		o.UID = uid
+		opts.exclusiveOrg = exclusiveOrg
+		return e.store.calendars.putObjectPlanned(ctx, o, ifMatch, ifNoneMatch, lim, nil, nil, opts)
 	})
 }
 
 func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error {
-	_, err := retryDeadlock(func() (struct{}, error) {
-		tx, err := e.store.beginTx(ctx)
-		if err != nil {
-			return struct{}{}, err
-		}
-		defer tx.Rollback()
-		if err := e.checkCalendarOrg(ctx, tx, org, calendarID); err != nil {
-			return struct{}{}, err
-		}
-		if expectPartsVersion != nil {
-			if err := e.store.lockCalendarOrg(ctx, tx, false, calendarID); err != nil {
-				return struct{}{}, err
-			}
-			var curPV int64
-			err := tx.QueryRowContext(ctx, e.q(`SELECT parts_version FROM calendar_objects WHERE calendar_id = ? AND name = ?`), calendarID, name).Scan(&curPV)
-			if errors.Is(err, sql.ErrNoRows) {
-				return struct{}{}, ErrNotFound
-			} else if err != nil {
-				return struct{}{}, err
-			} else if curPV != *expectPartsVersion {
-				return struct{}{}, ErrPreconditionFailed
-			}
-		}
-		if err := e.store.calendars.deleteObjectPlanned(ctx, calendarID, name, ifMatch, OwnerLimits{}, nil, tx); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, tx.Commit()
+	if org == "" {
+		return ErrNotFound
+	}
+	opts := putOpts{
+		expectOrg:          org,
+		expectPartsVersion: expectPartsVersion,
+	}
+	_, err := retryObjectWrite(func(exclusiveOrg bool) (struct{}, error) {
+		opts.exclusiveOrg = exclusiveOrg
+		return struct{}{}, e.store.calendars.deleteObjectPlanned(ctx, calendarID, name, ifMatch, OwnerLimits{}, nil, nil, opts)
 	})
 	return err
 }
@@ -1588,6 +1628,42 @@ SELECT 1 FROM users u JOIN key_slots s ON s.user_id = u.id
 WHERE u.org_id = ? AND u.id = ? AND s.slot_id = 'keyring' AND s.kind = 'keyring'
 AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = u.id AND b.chain = 'bundle'))`), org, userID).Scan(&enrolled)
 	return enrolled, err
+}
+
+// AccountAuthState collapses orgServes, user org membership, HasKeyringEnrollment,
+// IsDeviceRevoked (EE9(1)), and bundle/device ChainHead lookups into one database round-trip.
+func (e *e2eeStore) AccountAuthState(ctx context.Context, org OrgID, userID, deviceID string) (AccountAuthState, error) {
+	if org == "" {
+		return AccountAuthState{}, nil
+	}
+	gate := e.store.orgServes("?")
+	if e.export {
+		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
+	}
+	var st AccountAuthState
+	var bSeq, dSeq int64
+	err := e.store.db.QueryRowContext(ctx, e.q(`SELECT `+gate+`,
+EXISTS (SELECT 1 FROM users WHERE id = ? AND org_id = ?),
+EXISTS (SELECT 1 FROM key_slots s WHERE s.user_id = ? AND s.slot_id = 'keyring' AND s.kind = 'keyring'
+        AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = ? AND b.chain = 'bundle')),
+CASE WHEN ? <> '' THEN EXISTS (SELECT 1 FROM revoked_devices WHERE user_id = ? AND device_id = ?) ELSE FALSE END,
+COALESCE((SELECT seq FROM account_chain_records WHERE user_id = ? AND chain = 'bundle' ORDER BY seq DESC LIMIT 1), 0),
+(SELECT hash FROM account_chain_records WHERE user_id = ? AND chain = 'bundle' ORDER BY seq DESC LIMIT 1),
+COALESCE((SELECT seq FROM account_chain_records WHERE user_id = ? AND chain = 'device' ORDER BY seq DESC LIMIT 1), 0),
+(SELECT hash FROM account_chain_records WHERE user_id = ? AND chain = 'device' ORDER BY seq DESC LIMIT 1)`),
+		org,
+		userID, org,
+		userID, userID,
+		deviceID, userID, deviceID,
+		userID, userID,
+		userID, userID,
+	).Scan(&st.OrgActive, &st.UserInOrg, &st.KeyringEnrolled, &st.DeviceRevoked, &bSeq, &st.BundleHash, &dSeq, &st.DeviceHash)
+	if err != nil {
+		return AccountAuthState{}, err
+	}
+	st.BundleSeq = uint64(bSeq)
+	st.DeviceSeq = uint64(dSeq)
+	return st, nil
 }
 
 func (e *e2eeStore) ListAccountKeySlots(ctx context.Context, org OrgID, userID string) ([]E2EEKeySlot, error) {

@@ -45,9 +45,9 @@ func multiTenantSignIn(t *testing.T, staff string, orgs map[string]string) (*Ser
 		t.Fatal(err)
 	}
 	defer db.Close()
-	usageQuery := `INSERT INTO org_usage (org_id, bytes) VALUES (?, 0)`
+	usageQuery := `INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0)`
 	if driver == "pgx" {
-		usageQuery = `INSERT INTO org_usage (org_id, bytes) VALUES ($1, 0)`
+		usageQuery = `INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES ($1, 0, 0)`
 	}
 	for id, status := range orgs {
 		if _, err := db.Exec(q, id, status); err != nil {

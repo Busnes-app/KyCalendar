@@ -154,7 +154,7 @@ func TestKyPostReplayIsSharedAcrossReplicas(t *testing.T) {
 	if err := a.kypostReplay.Check("evt-shared", now); err != nil {
 		t.Fatalf("a forgotten event on A: %v", err)
 	}
-	broken := sharedReplay{failingReplays{a.shared}}
+	broken := sharedReplay{shared: failingReplays{a.shared}}
 	if err := broken.Check("evt-other", now); !errors.Is(err, syncauth.ErrReplayGuardFull) {
 		t.Fatalf("a guard that cannot read: %v, want the fail-closed ErrReplayGuardFull", err)
 	}
@@ -225,7 +225,7 @@ func TestFailedReplayCheckReleasesOnlyItsOwnRecord(t *testing.T) {
 	if w := sendTo(b, original); !strings.Contains(w.Body.String(), "duplicate") {
 		t.Fatalf("A's event on replica B: %d %s, want a duplicate", w.Code, w.Body)
 	}
-	s.kypostReplay = sharedReplay{faultyReplays{s.shared, false}}
+	s.kypostReplay = sharedReplay{shared: faultyReplays{s.shared, false}}
 	if w := send(original); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("replay through a failing guard: %d %s, want 503", w.Code, w.Body)
 	}
@@ -235,7 +235,7 @@ func TestFailedReplayCheckReleasesOnlyItsOwnRecord(t *testing.T) {
 	}
 
 	lost := sign("evt-lost-commit")
-	s.kypostReplay = sharedReplay{faultyReplays{s.shared, true}}
+	s.kypostReplay = sharedReplay{shared: faultyReplays{s.shared, true}}
 	if w := send(lost); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a lost commit: %d %s, want 503", w.Code, w.Body)
 	}

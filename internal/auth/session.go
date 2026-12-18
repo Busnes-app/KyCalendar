@@ -365,7 +365,29 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 
 	tokenHash := crypto.SHA256Hex([]byte(rawToken))
 	bearer := strings.HasPrefix(authHeader, "Bearer ") && rawToken == strings.TrimPrefix(authHeader, "Bearer ")
-	sess, err := sm.lookupSession(r.Context(), tokenHash, bearer)
+
+	var sess *store.Session
+	var user *store.User
+	var err error
+	joinedSnapshot := false
+	installerManaged := false
+	if sqlStore, ok := sm.store.(*store.SQLStore); ok {
+		sess, user, installerManaged, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
+		if bearer && errors.Is(err, store.ErrNotFound) {
+			end, endErr := sm.store.Sessions().NativeSessionEnded(r.Context(), tokenHash, sm.now().UTC())
+			switch {
+			case endErr != nil:
+				return nil, nil, endErr
+			case end == store.NativeSessionRevoked:
+				return nil, nil, ErrSessionRevoked
+			case end == store.NativeSessionExpired:
+				return nil, nil, store.ErrSessionExpired
+			}
+		}
+		joinedSnapshot = true
+	} else {
+		sess, err = sm.lookupSession(r.Context(), tokenHash, bearer)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -383,7 +405,11 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			return nil, nil, store.ErrSessionExpired
 		}
 		// Another request may have extended expires_at concurrently; reload once.
-		sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
+		if sqlStore, ok := sm.store.(*store.SQLStore); ok {
+			sess, user, installerManaged, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
+		} else {
+			sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -397,13 +423,18 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 		}
 	}
 
-	user, err := sm.store.Users().GetUserByID(r.Context(), sess.UserID)
-	if err != nil {
-		return nil, nil, err
+	if !joinedSnapshot {
+		user, err = sm.store.Users().GetUserByID(r.Context(), sess.UserID)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	allowed, err := sm.store.InstallerUserAllowed(r.Context(), user)
-	if err != nil {
-		return nil, nil, err // unavailable: the session stays
+	allowed := true
+	if !joinedSnapshot || installerManaged {
+		allowed, err = sm.store.InstallerUserAllowed(r.Context(), user)
+		if err != nil {
+			return nil, nil, err // unavailable: the session stays
+		}
 	}
 	// A session of an org that is not active (tenancy spec D6) ends as an inactive account's does;
 	// an export-only one lives only while its org is deletion_scheduled.
@@ -421,10 +452,14 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 		return nil, nil, store.ErrNotFound
 	}
 
-	// The password transaction may revoke the session between the two reads.
-	// Recheck after loading the user so an old session cannot inherit a cleared flag.
-	if _, err := sm.lookupSession(r.Context(), tokenHash, bearer); err != nil {
-		return nil, nil, err
+	// When sessions and users were fetched in separate queries for a local account, recheck the
+	// session so a concurrent password change cannot leave an old session paired with a cleared
+	// must_change_password flag. The joined SQL snapshot reads both rows atomically, and SSO
+	// accounts have no local password change.
+	if !joinedSnapshot && user.SSOProvider == "local" {
+		if _, err := sm.lookupSession(r.Context(), tokenHash, bearer); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if sess.ExportOnly && !exportOnlyRoute(r) {

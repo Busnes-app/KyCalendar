@@ -110,5 +110,11 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 		return nil, err
 	}
 	s.dsn = dsn
+	var lockTimeout, stmtTimeout string
+	if err := db.QueryRowContext(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lockTimeout, &stmtTimeout); err == nil {
+		if lockTimeout == "2s" && stmtTimeout == "10s" {
+			s.hostedTimeoutsDefault = true
+		}
+	}
 	return s, nil
 }

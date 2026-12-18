@@ -19,18 +19,35 @@ import (
 // organizer, recurrence and sequence bindings. Legacy and paid content never enter this set.
 // ponytail: scan the quota-bounded copy set under the org write lock; index/cache only if measured.
 func (c *calendarStore) cancellationGrowth(ctx context.Context, tx *sql.Tx, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
-	return c.cancellationGrowthOf(ctx, tx, "", excludeCalendar, excludeName, extra)
+	return c.cancellationGrowthFiltered(ctx, tx, "", "", excludeCalendar, excludeName, extra)
 }
 
 // cancellationGrowthOf is cancellationGrowth for the senders of org only ("" for every sender).
 func (c *calendarStore) cancellationGrowthOf(ctx context.Context, tx *sql.Tx, org OrgID, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
+	return c.cancellationGrowthFiltered(ctx, tx, org, "", excludeCalendar, excludeName, extra)
+}
+
+// cancellationGrowthForSender computes cancellationGrowth for one sender via an index probe on
+// idx_calendar_objects_sponsored_copy.
+func (c *calendarStore) cancellationGrowthForSender(ctx context.Context, tx *sql.Tx, senderID, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
+	return c.cancellationGrowthFiltered(ctx, tx, "", senderID, excludeCalendar, excludeName, extra)
+}
+
+func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.Tx, org OrgID, senderID, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
 	type sponsoredCopy struct {
 		sender, uid string
 		data        []byte
 	}
 	var copies []sponsoredCopy
-	rows, err := tx.QueryContext(ctx, c.q(`SELECT invitation_sender,uid,data FROM calendar_objects WHERE invitation_sender<>'' AND invitation_recipient<>'' AND NOT(calendar_id=? AND (?='' OR name=?))
+	var rows *sql.Rows
+	var err error
+	if senderID != "" {
+		rows, err = tx.QueryContext(ctx, c.q(`SELECT invitation_sender,uid,data FROM calendar_objects WHERE invitation_sender=? AND invitation_recipient<>'' AND NOT(calendar_id=? AND (?='' OR name=?))`),
+			senderID, excludeCalendar, excludeName, excludeName)
+	} else {
+		rows, err = tx.QueryContext(ctx, c.q(`SELECT invitation_sender,uid,data FROM calendar_objects WHERE invitation_sender<>'' AND invitation_recipient<>'' AND NOT(calendar_id=? AND (?='' OR name=?))
  AND (?='' OR invitation_sender IN (SELECT id FROM users WHERE org_id=?))`), excludeCalendar, excludeName, excludeName, org, org)
+	}
 	if err != nil {
 		return nil, err
 	}

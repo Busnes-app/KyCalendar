@@ -3,7 +3,6 @@ package migrations
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +14,12 @@ type Migration struct {
 	Name     string
 	SQLite   string
 	Postgres string
+	// PostgresTx overrides Postgres inside RunTx (empty-target single-transaction migrate-postgres)
+	// when the live Postgres path uses staged non-transactional completion.
+	PostgresTx string
+	// PostgresLockTimeout sets SET LOCAL lock_timeout for the migration transaction on Postgres
+	// and retries transient lock/deadlock/serialization failures (55P03, 40P01, 40001).
+	PostgresLockTimeout string
 }
 
 var registry = []Migration{
@@ -658,6 +663,19 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 57, Name: "native_signin", SQLite: nativeSigninSQLite, Postgres: nativeSigninPostgres},
 	{Version: 58, Name: "native_session_device", SQLite: nativeSessionDevice, Postgres: nativeSessionDevice},
 	{Version: 59, Name: "security_windows_no_raw_ip", SQLite: securityWindowsNoRawIP, Postgres: securityWindowsNoRawIP},
+	// Scale 5k users: per-owner usage counters, 64-bucket sharded org_usage, and hot-path indexes.
+	// On live PostgreSQL, Stage 1 creates additive tables and dirty-marker triggers under a 5s
+	// lock timeout while keeping org_usage intact; completeScale5kOnlinePostgres then builds the
+	// four indexes CONCURRENTLY, backfills in bounded batches, reconciles dirty deltas, and swaps
+	// triggers/views in one brief transaction.
+	{
+		Version:             60,
+		Name:                "scale_5k_usage_and_indexes",
+		SQLite:              scale5kUsageAndIndexes(false),
+		Postgres:            scale5kUsageAndIndexesPostgresStage1(),
+		PostgresTx:          scale5kUsageAndIndexes(true),
+		PostgresLockTimeout: "5s",
+	},
 }
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;
@@ -1486,8 +1504,12 @@ func Run(ctx context.Context, db *sql.DB, driver string) error {
 	}
 	if driver == "postgres" {
 		// Replicas starting together apply each migration once: the same session lock as the
-		// first-admin bootstrap (store.Serialized "bootstrap").
-		return withBootstrapLock(ctx, db, func() error { return run(ctx, db, driver) })
+		// first-admin bootstrap (store.Serialized "bootstrap"), polled with pg_try_advisory_lock
+		// so waiting replicas never hold an active vxid against concurrent index builds.
+		if err := withBootstrapLock(ctx, db, func() error { return run(ctx, db, driver) }); err != nil {
+			return err
+		}
+		return completeScale5kOnlinePostgres(ctx, db)
 	}
 	return run(ctx, db, driver)
 }
@@ -1498,16 +1520,7 @@ const BootstrapLockSQL = `SELECT pg_advisory_lock(3, hashtext(current_schema() |
 // withBootstrapLock holds the bootstrap lock on a connection of its own, discarded afterwards
 // so the session lock can never return to the pool.
 func withBootstrapLock(ctx context.Context, db *sql.DB, work func() error) error {
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	defer conn.Raw(func(any) error { return driver.ErrBadConn })
-	if _, err := conn.ExecContext(ctx, BootstrapLockSQL); err != nil {
-		return fmt.Errorf("bootstrap lock: %w", err)
-	}
-	return work()
+	return withSchemaAdvisoryLock(ctx, db, "bootstrap", work)
 }
 
 // LatestVersion is the schema version this build migrates to.
@@ -1526,7 +1539,7 @@ func RunTx(ctx context.Context, tx *sql.Tx, driver string) error {
 		return fmt.Errorf("failed to init schema_migrations: %w", err)
 	}
 	for _, m := range registry {
-		if err := apply(ctx, tx, driver, m); err != nil {
+		if err := apply(ctx, tx, driver, m, true); err != nil {
 			return err
 		}
 	}
@@ -1551,7 +1564,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 }
 
 // apply runs m in ex unless it is recorded.
-func apply(ctx context.Context, ex execer, driver string, m Migration) error {
+func apply(ctx context.Context, ex execer, driver string, m Migration, inTx bool) error {
 	q := "SELECT COUNT(1) FROM schema_migrations WHERE version = ?"
 	if driver == "postgres" {
 		q = "SELECT COUNT(1) FROM schema_migrations WHERE version = $1"
@@ -1567,6 +1580,9 @@ func apply(ctx context.Context, ex execer, driver string, m Migration) error {
 	record := "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
 	if driver == "postgres" {
 		ddl = m.Postgres
+		if inTx && m.PostgresTx != "" {
+			ddl = m.PostgresTx
+		}
 		record = "INSERT INTO schema_migrations (version, name, applied_at) VALUES ($1, $2, $3)"
 	}
 	if _, err := ex.ExecContext(ctx, ddl); err != nil {
@@ -1583,16 +1599,32 @@ func run(ctx context.Context, db *sql.DB, driver string) error {
 		return fmt.Errorf("failed to init schema_migrations: %w", err)
 	}
 	for _, m := range registry {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("failed to begin migration tx for v%d: %w", m.Version, err)
+		applyOnce := func() error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return fmt.Errorf("failed to begin migration tx for v%d: %w", m.Version, err)
+			}
+			if driver == "postgres" && m.PostgresLockTimeout != "" {
+				if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', $1, true)`, m.PostgresLockTimeout); err != nil {
+					_ = tx.Rollback()
+					return fmt.Errorf("failed to set lock_timeout for migration v%d: %w", m.Version, err)
+				}
+			}
+			if err := apply(ctx, tx, driver, m, false); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("failed to commit migration v%d: %w", m.Version, err)
+			}
+			return nil
 		}
-		if err := apply(ctx, tx, driver, m); err != nil {
-			_ = tx.Rollback()
+		if driver == "postgres" && m.PostgresLockTimeout != "" {
+			if err := retryPGTransient(ctx, scale5kTransientMaxTries, func(int) error { return applyOnce() }); err != nil {
+				return err
+			}
+		} else if err := applyOnce(); err != nil {
 			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit migration v%d: %w", m.Version, err)
 		}
 	}
 	return nil
@@ -1738,3 +1770,305 @@ const nativeSessionDevice = `ALTER TABLE sessions ADD COLUMN device_id TEXT NOT 
 // Windows now key on an ephemeral keyed token (issue #344); the dropped ones held at most 15
 // minutes of counts, so the only effect is that those clients start fresh windows.
 const securityWindowsNoRawIP = `DELETE FROM security_windows WHERE key LIKE 'ip:%' OR key LIKE 'acct:login:%';`
+
+// bucketExpr deterministically maps a calendar ID column to bucket 0..63 identically on SQLite
+// and PostgreSQL so cross-dialect snapshots preserve exact bucket rows.
+func bucketExpr(col string, postgres bool) string {
+	fn := "unicode"
+	if postgres {
+		fn = "ascii"
+	}
+	c0 := "COALESCE(" + fn + "(substr(" + col + ", length(" + col + "), 1)), 0)"
+	c1 := "COALESCE(" + fn + "(substr(" + col + ", CASE WHEN length(" + col + ") > 1 THEN length(" + col + ") - 1 ELSE 1 END, 1)), 0)"
+	c2 := "COALESCE(" + fn + "(substr(" + col + ", CASE WHEN length(" + col + ") > 2 THEN length(" + col + ") - 2 ELSE 1 END, 1)), 0)"
+	c3 := "COALESCE(" + fn + "(substr(" + col + ", CASE WHEN length(" + col + ") > 3 THEN length(" + col + ") - 3 ELSE 1 END, 1)), 0)"
+	return "((" + c0 + " + " + c1 + " * 31 + " + c2 + " * 17 + " + c3 + " * 13) & 63)"
+}
+
+// scale5kUsageAndIndexes adds:
+//   - owner_usage: O(1) per-charged-owner object count and byte totals kept by triggers,
+//   - org_usage_buckets: 64-bucket sharded per-org byte totals (org_usage becomes a view summing
+//     it, preserving every existing org_usage and calendar_usage reader), and
+//   - composite/partial indexes for hot scheduling, object, and presence queries.
+func scale5kUsageAndIndexes(postgres bool) string {
+	oBytes := ObjectBytes("o")
+	nBytes := ObjectBytes("NEW")
+	oldBytes := ObjectBytes("OLD")
+	oBucket := bucketExpr("calendar_id", postgres)
+	nBucket := bucketExpr("NEW.calendar_id", postgres)
+	oldBucket := bucketExpr("OLD.calendar_id", postgres)
+
+	common := `CREATE TABLE owner_usage (
+ owner_kind TEXT NOT NULL,
+ owner_id TEXT NOT NULL,
+ objects BIGINT NOT NULL DEFAULT 0,
+ bytes BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY (owner_kind, owner_id)
+);
+INSERT INTO owner_usage (owner_kind, owner_id, objects, bytes)
+SELECT
+ CASE WHEN o.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END,
+ CASE WHEN o.invitation_sender <> '' THEN o.invitation_sender WHEN o.invitation_recipient <> '' THEN o.invitation_recipient ELSE c.owner_id END,
+ COUNT(*),
+ COALESCE(SUM(` + oBytes + `), 0)
+FROM calendar_objects o JOIN calendars c ON c.id = o.calendar_id
+GROUP BY 1, 2;
+
+CREATE TABLE org_usage_buckets (
+ org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+ bucket INTEGER NOT NULL CHECK (bucket >= 0 AND bucket < 64),
+ bytes BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY (org_id, bucket)
+);
+INSERT INTO org_usage_buckets (org_id, bucket, bytes)
+SELECT org_id, 0, 0 FROM org_usage;
+INSERT INTO org_usage_buckets (org_id, bucket, bytes)
+SELECT o.org_id, ` + bucketExpr("o.calendar_id", postgres) + `, COALESCE(SUM(` + oBytes + `), 0)
+FROM calendar_objects o
+WHERE EXISTS (SELECT 1 FROM org_usage u WHERE u.org_id = o.org_id)
+GROUP BY o.org_id, ` + bucketExpr("o.calendar_id", postgres) + `
+ON CONFLICT (org_id, bucket) DO UPDATE SET bytes = org_usage_buckets.bytes + excluded.bytes;
+
+DROP VIEW calendar_usage;
+DROP TABLE org_usage;
+CREATE VIEW org_usage AS SELECT org_id, CAST(COALESCE(SUM(bytes), 0) AS BIGINT) AS bytes FROM org_usage_buckets GROUP BY org_id;
+CREATE VIEW calendar_usage AS SELECT 1 AS id, CAST(COALESCE(SUM(bytes), 0) AS BIGINT) AS bytes FROM org_usage_buckets;
+
+CREATE INDEX idx_scheduling_outbox_pending_sender ON scheduling_outbox(sender_id) WHERE status = 'pending';
+CREATE INDEX idx_scheduling_outbox_pending_org ON scheduling_outbox(org_id) WHERE status = 'pending';
+CREATE INDEX idx_calendar_objects_org_cal_name ON calendar_objects(org_id, calendar_id, name);
+CREATE INDEX idx_presence_pushes_due ON presence_pushes(next_attempt_at) WHERE rev > done_rev;
+`
+	_ = oBucket
+
+	if !postgres {
+		return `DROP TRIGGER org_usage_insert;
+DROP TRIGGER org_usage_update;
+DROP TRIGGER org_usage_delete;
+` + common + `
+CREATE TRIGGER org_usage_buckets_insert AFTER INSERT ON calendar_objects
+BEGIN
+ INSERT INTO org_usage_buckets (org_id, bucket, bytes)
+ SELECT NEW.org_id, ` + nBucket + `, ` + nBytes + `
+ WHERE EXISTS (SELECT 1 FROM org_usage_buckets WHERE org_id = NEW.org_id AND bucket = 0)
+ ON CONFLICT (org_id, bucket) DO UPDATE SET bytes = org_usage_buckets.bytes + excluded.bytes;
+END;
+CREATE TRIGGER org_usage_buckets_update AFTER UPDATE OF data, sealed, plain_size ON calendar_objects
+WHEN ` + nBytes + ` <> ` + oldBytes + `
+BEGIN
+ INSERT INTO org_usage_buckets (org_id, bucket, bytes)
+ SELECT NEW.org_id, ` + nBucket + `, ` + nBytes + ` - ` + oldBytes + `
+ WHERE EXISTS (SELECT 1 FROM org_usage_buckets WHERE org_id = NEW.org_id AND bucket = 0)
+ ON CONFLICT (org_id, bucket) DO UPDATE SET bytes = org_usage_buckets.bytes + excluded.bytes;
+END;
+CREATE TRIGGER org_usage_buckets_delete AFTER DELETE ON calendar_objects
+BEGIN
+ UPDATE org_usage_buckets SET bytes = bytes - ` + oldBytes + `
+ WHERE org_id = OLD.org_id AND bucket = ` + oldBucket + `;
+END;
+
+CREATE TRIGGER owner_usage_insert AFTER INSERT ON calendar_objects
+BEGIN
+ INSERT INTO owner_usage (owner_kind, owner_id, objects, bytes)
+ SELECT
+  CASE WHEN NEW.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END,
+  CASE WHEN NEW.invitation_sender <> '' THEN NEW.invitation_sender WHEN NEW.invitation_recipient <> '' THEN NEW.invitation_recipient ELSE c.owner_id END,
+  1,
+  ` + nBytes + `
+ FROM calendars c WHERE c.id = NEW.calendar_id
+ ON CONFLICT (owner_kind, owner_id) DO UPDATE
+ SET objects = owner_usage.objects + 1, bytes = owner_usage.bytes + excluded.bytes;
+END;
+CREATE TRIGGER owner_usage_update_same AFTER UPDATE OF data, sealed, plain_size ON calendar_objects
+WHEN OLD.invitation_sender = NEW.invitation_sender AND OLD.invitation_recipient = NEW.invitation_recipient AND ` + nBytes + ` <> ` + oldBytes + `
+BEGIN
+ UPDATE owner_usage
+ SET bytes = bytes - ` + oldBytes + ` + ` + nBytes + `
+ WHERE owner_kind = (SELECT CASE WHEN NEW.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END FROM calendars c WHERE c.id = NEW.calendar_id)
+   AND owner_id = (SELECT CASE WHEN NEW.invitation_sender <> '' THEN NEW.invitation_sender WHEN NEW.invitation_recipient <> '' THEN NEW.invitation_recipient ELSE c.owner_id END FROM calendars c WHERE c.id = NEW.calendar_id);
+END;
+CREATE TRIGGER owner_usage_update_transfer AFTER UPDATE OF data, sealed, plain_size, invitation_sender, invitation_recipient ON calendar_objects
+WHEN OLD.invitation_sender <> NEW.invitation_sender OR OLD.invitation_recipient <> NEW.invitation_recipient
+BEGIN
+ UPDATE owner_usage
+ SET objects = objects - 1, bytes = bytes - ` + oldBytes + `
+ WHERE owner_kind = (SELECT CASE WHEN OLD.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END FROM calendars c WHERE c.id = OLD.calendar_id)
+   AND owner_id = (SELECT CASE WHEN OLD.invitation_sender <> '' THEN OLD.invitation_sender WHEN OLD.invitation_recipient <> '' THEN OLD.invitation_recipient ELSE c.owner_id END FROM calendars c WHERE c.id = OLD.calendar_id);
+ DELETE FROM owner_usage
+ WHERE owner_kind = (SELECT CASE WHEN OLD.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END FROM calendars c WHERE c.id = OLD.calendar_id)
+   AND owner_id = (SELECT CASE WHEN OLD.invitation_sender <> '' THEN OLD.invitation_sender WHEN OLD.invitation_recipient <> '' THEN OLD.invitation_recipient ELSE c.owner_id END FROM calendars c WHERE c.id = OLD.calendar_id)
+   AND objects <= 0 AND bytes <= 0;
+ INSERT INTO owner_usage (owner_kind, owner_id, objects, bytes)
+ SELECT
+  CASE WHEN NEW.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END,
+  CASE WHEN NEW.invitation_sender <> '' THEN NEW.invitation_sender WHEN NEW.invitation_recipient <> '' THEN NEW.invitation_recipient ELSE c.owner_id END,
+  1,
+  ` + nBytes + `
+ FROM calendars c WHERE c.id = NEW.calendar_id
+ ON CONFLICT (owner_kind, owner_id) DO UPDATE
+ SET objects = owner_usage.objects + 1, bytes = owner_usage.bytes + excluded.bytes;
+END;
+CREATE TRIGGER owner_usage_delete AFTER DELETE ON calendar_objects
+BEGIN
+ UPDATE owner_usage
+ SET objects = objects - 1, bytes = bytes - ` + oldBytes + `
+ WHERE owner_kind = (SELECT CASE WHEN OLD.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END FROM calendars c WHERE c.id = OLD.calendar_id)
+   AND owner_id = (SELECT CASE WHEN OLD.invitation_sender <> '' THEN OLD.invitation_sender WHEN OLD.invitation_recipient <> '' THEN OLD.invitation_recipient ELSE c.owner_id END FROM calendars c WHERE c.id = OLD.calendar_id);
+ DELETE FROM owner_usage
+ WHERE owner_kind = (SELECT CASE WHEN OLD.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END FROM calendars c WHERE c.id = OLD.calendar_id)
+   AND owner_id = (SELECT CASE WHEN OLD.invitation_sender <> '' THEN OLD.invitation_sender WHEN OLD.invitation_recipient <> '' THEN OLD.invitation_recipient ELSE c.owner_id END FROM calendars c WHERE c.id = OLD.calendar_id)
+   AND objects <= 0 AND bytes <= 0;
+END;
+CREATE TRIGGER owner_usage_cal_before_delete BEFORE DELETE ON calendars
+BEGIN
+ DELETE FROM calendar_objects WHERE calendar_id = OLD.id;
+END;
+CREATE TRIGGER owner_usage_cal_owner_update AFTER UPDATE OF owner_kind, owner_id ON calendars
+WHEN OLD.owner_kind <> NEW.owner_kind OR OLD.owner_id <> NEW.owner_id
+BEGIN
+ UPDATE owner_usage
+ SET objects = objects - (SELECT COUNT(*) FROM calendar_objects o WHERE o.calendar_id = NEW.id AND o.invitation_sender = '' AND o.invitation_recipient = ''),
+     bytes = bytes - COALESCE((SELECT SUM(` + oBytes + `) FROM calendar_objects o WHERE o.calendar_id = NEW.id AND o.invitation_sender = '' AND o.invitation_recipient = ''), 0)
+ WHERE owner_kind = OLD.owner_kind AND owner_id = OLD.owner_id;
+ DELETE FROM owner_usage WHERE owner_kind = OLD.owner_kind AND owner_id = OLD.owner_id AND objects <= 0 AND bytes <= 0;
+ INSERT INTO owner_usage (owner_kind, owner_id, objects, bytes)
+ SELECT NEW.owner_kind, NEW.owner_id, COUNT(*), COALESCE(SUM(` + oBytes + `), 0)
+ FROM calendar_objects o WHERE o.calendar_id = NEW.id AND o.invitation_sender = '' AND o.invitation_recipient = ''
+ HAVING COUNT(*) > 0
+ ON CONFLICT (owner_kind, owner_id) DO UPDATE
+ SET objects = owner_usage.objects + excluded.objects, bytes = owner_usage.bytes + excluded.bytes;
+END;`
+	}
+
+	return `DROP TRIGGER org_usage_track ON calendar_objects;
+DROP FUNCTION org_usage_track();
+` + common + scale5kPostgresFinalTriggers()
+}
+
+func scale5kPostgresFinalTriggers() string {
+	oBytes := ObjectBytes("o")
+	nBytes := ObjectBytes("NEW")
+	oldBytes := ObjectBytes("OLD")
+	nBucket := bucketExpr("NEW.calendar_id", true)
+	oldBucket := bucketExpr("OLD.calendar_id", true)
+	return `CREATE OR REPLACE FUNCTION org_usage_buckets_track() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+ b INTEGER;
+ d BIGINT;
+BEGIN
+ IF TG_OP = 'INSERT' THEN
+  b := ` + nBucket + `;
+  INSERT INTO org_usage_buckets (org_id, bucket, bytes)
+  SELECT NEW.org_id, b, ` + nBytes + `
+  WHERE EXISTS (SELECT 1 FROM org_usage_buckets WHERE org_id = NEW.org_id AND bucket = 0)
+  ON CONFLICT (org_id, bucket) DO UPDATE SET bytes = org_usage_buckets.bytes + EXCLUDED.bytes;
+ ELSIF TG_OP = 'UPDATE' THEN
+  d := ` + nBytes + ` - ` + oldBytes + `;
+  IF d <> 0 THEN
+   b := ` + nBucket + `;
+   INSERT INTO org_usage_buckets (org_id, bucket, bytes)
+   SELECT NEW.org_id, b, d
+   WHERE EXISTS (SELECT 1 FROM org_usage_buckets WHERE org_id = NEW.org_id AND bucket = 0)
+   ON CONFLICT (org_id, bucket) DO UPDATE SET bytes = org_usage_buckets.bytes + EXCLUDED.bytes;
+  END IF;
+ ELSE
+  b := ` + oldBucket + `;
+  UPDATE org_usage_buckets SET bytes = bytes - ` + oldBytes + `
+  WHERE org_id = OLD.org_id AND bucket = b;
+ END IF;
+ RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS org_usage_buckets_track ON calendar_objects;
+CREATE TRIGGER org_usage_buckets_track AFTER INSERT OR UPDATE OF data, sealed, plain_size OR DELETE ON calendar_objects
+FOR EACH ROW EXECUTE FUNCTION org_usage_buckets_track();
+
+CREATE OR REPLACE FUNCTION owner_usage_track() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+ c_kind TEXT;
+ c_id TEXT;
+ old_kind TEXT;
+ old_id TEXT;
+ new_kind TEXT;
+ new_id TEXT;
+ ob BIGINT;
+ nb BIGINT;
+BEGIN
+ IF TG_OP = 'INSERT' THEN
+  SELECT owner_kind, owner_id INTO c_kind, c_id FROM calendars WHERE id = NEW.calendar_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  new_kind := CASE WHEN NEW.invitation_recipient <> '' THEN 'user' ELSE c_kind END;
+  new_id := CASE WHEN NEW.invitation_sender <> '' THEN NEW.invitation_sender WHEN NEW.invitation_recipient <> '' THEN NEW.invitation_recipient ELSE c_id END;
+  nb := ` + nBytes + `;
+  INSERT INTO owner_usage (owner_kind, owner_id, objects, bytes)
+  VALUES (new_kind, new_id, 1, nb)
+  ON CONFLICT (owner_kind, owner_id) DO UPDATE
+  SET objects = owner_usage.objects + 1, bytes = owner_usage.bytes + EXCLUDED.bytes;
+ ELSIF TG_OP = 'UPDATE' THEN
+  SELECT owner_kind, owner_id INTO c_kind, c_id FROM calendars WHERE id = NEW.calendar_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  old_kind := CASE WHEN OLD.invitation_recipient <> '' THEN 'user' ELSE c_kind END;
+  old_id := CASE WHEN OLD.invitation_sender <> '' THEN OLD.invitation_sender WHEN OLD.invitation_recipient <> '' THEN OLD.invitation_recipient ELSE c_id END;
+  new_kind := CASE WHEN NEW.invitation_recipient <> '' THEN 'user' ELSE c_kind END;
+  new_id := CASE WHEN NEW.invitation_sender <> '' THEN NEW.invitation_sender WHEN NEW.invitation_recipient <> '' THEN NEW.invitation_recipient ELSE c_id END;
+  ob := ` + oldBytes + `;
+  nb := ` + nBytes + `;
+  IF old_kind = new_kind AND old_id = new_id THEN
+   IF nb <> ob THEN
+    UPDATE owner_usage SET bytes = bytes + nb - ob WHERE owner_kind = new_kind AND owner_id = new_id;
+   END IF;
+  ELSE
+   UPDATE owner_usage SET objects = objects - 1, bytes = bytes - ob WHERE owner_kind = old_kind AND owner_id = old_id;
+   DELETE FROM owner_usage WHERE owner_kind = old_kind AND owner_id = old_id AND objects <= 0 AND bytes <= 0;
+   INSERT INTO owner_usage (owner_kind, owner_id, objects, bytes)
+   VALUES (new_kind, new_id, 1, nb)
+   ON CONFLICT (owner_kind, owner_id) DO UPDATE
+   SET objects = owner_usage.objects + 1, bytes = owner_usage.bytes + EXCLUDED.bytes;
+  END IF;
+ ELSE
+  SELECT owner_kind, owner_id INTO c_kind, c_id FROM calendars WHERE id = OLD.calendar_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  old_kind := CASE WHEN OLD.invitation_recipient <> '' THEN 'user' ELSE c_kind END;
+  old_id := CASE WHEN OLD.invitation_sender <> '' THEN OLD.invitation_sender WHEN OLD.invitation_recipient <> '' THEN OLD.invitation_recipient ELSE c_id END;
+  ob := ` + oldBytes + `;
+  UPDATE owner_usage SET objects = objects - 1, bytes = bytes - ob WHERE owner_kind = old_kind AND owner_id = old_id;
+  DELETE FROM owner_usage WHERE owner_kind = old_kind AND owner_id = old_id AND objects <= 0 AND bytes <= 0;
+ END IF;
+ RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS owner_usage_track ON calendar_objects;
+CREATE TRIGGER owner_usage_track AFTER INSERT OR UPDATE OF data, sealed, plain_size, invitation_sender, invitation_recipient OR DELETE ON calendar_objects
+FOR EACH ROW EXECUTE FUNCTION owner_usage_track();
+
+CREATE OR REPLACE FUNCTION owner_usage_cal_before_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ DELETE FROM calendar_objects WHERE calendar_id = OLD.id;
+ RETURN OLD;
+END $$;
+DROP TRIGGER IF EXISTS owner_usage_cal_before_delete ON calendars;
+CREATE TRIGGER owner_usage_cal_before_delete BEFORE DELETE ON calendars
+FOR EACH ROW EXECUTE FUNCTION owner_usage_cal_before_delete();
+
+CREATE OR REPLACE FUNCTION owner_usage_cal_owner_update() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+ cnt BIGINT;
+ tot BIGINT;
+BEGIN
+ IF OLD.owner_kind <> NEW.owner_kind OR OLD.owner_id <> NEW.owner_id THEN
+  SELECT COUNT(*), COALESCE(SUM(` + oBytes + `), 0) INTO cnt, tot
+  FROM calendar_objects o WHERE o.calendar_id = NEW.id AND o.invitation_sender = '' AND o.invitation_recipient = '';
+  IF cnt > 0 THEN
+   UPDATE owner_usage SET objects = objects - cnt, bytes = bytes - tot
+   WHERE owner_kind = OLD.owner_kind AND owner_id = OLD.owner_id;
+   DELETE FROM owner_usage WHERE owner_kind = OLD.owner_kind AND owner_id = OLD.owner_id AND objects <= 0 AND bytes <= 0;
+   INSERT INTO owner_usage (owner_kind, owner_id, objects, bytes)
+   VALUES (NEW.owner_kind, NEW.owner_id, cnt, tot)
+   ON CONFLICT (owner_kind, owner_id) DO UPDATE
+   SET objects = owner_usage.objects + EXCLUDED.objects, bytes = owner_usage.bytes + EXCLUDED.bytes;
+  END IF;
+ END IF;
+ RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS owner_usage_cal_owner_update ON calendars;
+CREATE TRIGGER owner_usage_cal_owner_update AFTER UPDATE OF owner_kind, owner_id ON calendars
+FOR EACH ROW EXECUTE FUNCTION owner_usage_cal_owner_update();`
+}

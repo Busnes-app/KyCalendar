@@ -69,6 +69,26 @@ func (c *calendarStore) orgLimits(ctx context.Context, tx *sql.Tx, calendarID st
 	return c.orgLimitsForOrg(ctx, tx, org, lim)
 }
 
+func orgPoolBudget(mode, staff string, org OrgID, since, seq, expires, used, stale, now int64, ceiling sql.NullInt64, inflight bool) (pool *int64, refreshing bool) {
+	if mode != "single" && org != DefaultOrg && string(org) != staff {
+		budget := int64(0)
+		if ceiling.Valid && expires > now {
+			budget = ceiling.Int64
+			if inflight {
+				budget = min(budget, used) // used includes the report's flight reservation
+				refreshing = stale == 0
+				if stale > 0 { // KyIdentity holds a newer grant this store never saw: no growth
+					budget = 0
+				}
+			}
+			pool = &budget
+		} else if seq != 0 || since <= now-StorageGrantTTL || since > now {
+			pool = &budget // no first grace, or an expired grant: shrinking only
+		}
+	}
+	return pool, refreshing
+}
+
 func (c *calendarStore) orgLimitsForOrg(ctx context.Context, tx *sql.Tx, org OrgID, lim OwnerLimits) (OwnerLimits, *orgGuard, error) {
 	var raw, mode, staff string
 	var since, seq, expires, used, stale, now int64
@@ -89,24 +109,7 @@ FROM orgs o WHERE o.id = ?`), org).
 	if q.MaxBytesPerUser != nil {
 		lim.MaxBytes = *q.MaxBytesPerUser
 	}
-	var pool *int64
-	var refreshing bool
-	if mode != "single" && org != DefaultOrg && string(org) != staff {
-		budget := int64(0)
-		if ceiling.Valid && expires > now {
-			budget = ceiling.Int64
-			if inflight {
-				budget = min(budget, used) // used includes the report's flight reservation
-				refreshing = stale == 0
-				if stale > 0 { // KyIdentity holds a newer grant this store never saw: no growth
-					budget = 0
-				}
-			}
-			pool = &budget
-		} else if seq != 0 || since <= now-StorageGrantTTL || since > now {
-			pool = &budget // no first grace, or an expired grant: shrinking only
-		}
-	}
+	pool, refreshing := orgPoolBudget(mode, staff, org, since, seq, expires, used, stale, now, ceiling, inflight)
 	if q.MaxBytes == nil && pool == nil {
 		return lim, nil, nil
 	}
@@ -133,13 +136,28 @@ func (c *calendarStore) senderByteLimit(ctx context.Context, tx *sql.Tx, sender 
 	return fallback, nil
 }
 
+// storageShrinkMinBytes is the minimum freed-byte floor (paired with 25% of the granted
+// headroom) required before a shrinking write marks pool_refresh=TRUE and wakes storage refresh.
+// Variable so tests can adjust it alongside storageFlightBytes.
+var storageShrinkMinBytes int64 = 4 << 20
+
 func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) error {
+	return g.checkDelta(ctx, c, tx, 0, false)
+}
+
+func (g *orgGuard) checkDelta(ctx context.Context, c *calendarStore, tx *sql.Tx, delta int64, exactDelta bool) error {
 	if g == nil {
 		return nil
 	}
-	after, err := c.orgUsed(ctx, tx, g.org)
-	if err != nil {
-		return err
+	var after int64
+	if exactDelta {
+		after = g.before + delta
+	} else {
+		var err error
+		after, err = c.orgUsed(ctx, tx, g.org)
+		if err != nil {
+			return err
+		}
 	}
 	if after > g.before {
 		if g.max > 0 && after > g.max {
@@ -153,10 +171,13 @@ func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) erro
 			return err
 		}
 	}
-	// Signal after half the granted headroom is consumed, and promptly release shrunk
-	// usage. The flag commits with the successful write, never with a refused one.
+	// Signal after half the granted headroom is consumed, or when freed bytes are material
+	// (at least max(25% of grant, storageShrinkMinBytes)) so tiny edits never cause a refresh storm.
 	grant := max(g.ceiling-g.reported, 0)
-	if g.pool != nil && after != g.before && (after < g.before || after-g.reported >= (grant+1)/2) {
+	shrinkThreshold := max((grant+3)/4, storageShrinkMinBytes)
+	materialShrink := after < g.before && g.reported-after >= shrinkThreshold
+	halfGrantConsumed := after > g.before && after-g.reported >= (grant+1)/2
+	if g.pool != nil && (materialShrink || halfGrantConsumed) {
 		if _, err := tx.ExecContext(ctx, c.q(`UPDATE orgs SET pool_refresh=TRUE WHERE id=?`), g.org); err != nil {
 			return err
 		}

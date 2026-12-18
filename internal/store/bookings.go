@@ -393,7 +393,7 @@ func (s *bookingStore) Confirm(ctx context.Context, id string, now, from, to int
 			return err
 		}
 	}
-	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx, false); err != nil {
+	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx, putOpts{}); err != nil {
 		return err
 	}
 	// The row forgets the visitor: email, name and note, and the hold's sealed copies, which
@@ -419,7 +419,7 @@ func (s *bookingStore) Reschedule(ctx context.Context, id string, start, end, no
 	if err := s.run(ctx, tx, b.UserID, id, now, from, to, b.CalendarID, b.ObjectName, check); err != nil {
 		return err
 	}
-	if _, err := s.c.putObjectPlanned(ctx, o, ifMatch, false, lim, plan, tx, false); err != nil {
+	if _, err := s.c.putObjectPlanned(ctx, o, ifMatch, false, lim, plan, tx, putOpts{}); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.q(`UPDATE bookings SET start_at = ?, end_at = ? WHERE id = ?`), start, end, id); err != nil {
@@ -443,7 +443,7 @@ func (s *bookingStore) Cancel(ctx context.Context, id string, lim OwnerLimits, p
 		return err
 	}
 	if n > 0 {
-		if err := s.c.deleteObjectPlanned(ctx, b.CalendarID, b.ObjectName, "", lim, plan, tx); err != nil {
+		if err := s.c.deleteObjectPlanned(ctx, b.CalendarID, b.ObjectName, "", lim, plan, tx, putOpts{}); err != nil {
 			return err
 		}
 	}

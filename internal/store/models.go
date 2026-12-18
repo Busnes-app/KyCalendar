@@ -204,9 +204,12 @@ type CalendarObject struct {
 	// server-side PARTSTAT answer, out-of-office event, or skeleton-only envelope); Data must still
 	// pass skeleton.ValidateV2.
 	SkeletonOnly bool
-	FirstStart   int64
-	LastEnd      *int64
-	ModifiedAt   time.Time
+	// PreValidatedV2 is an optional transient parse cache produced before opening the DB
+	// transaction (NewPreValidatedV2) so sealV2ForWrite avoids re-parsing inside the write lock.
+	PreValidatedV2 *PreValidatedV2
+	FirstStart     int64
+	LastEnd        *int64
+	ModifiedAt     time.Time
 }
 
 // UserField names a user column a list may filter on.

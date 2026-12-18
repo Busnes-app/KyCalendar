@@ -85,7 +85,7 @@ func purgeWorld(t *testing.T, s *SQLStore) (gone, kept []string) {
 		`UPDATE users SET sso_subject = 'sub-1' WHERE id = 'u1'`,
 		`INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES ('kyidentity https://id.example', 'sub-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		`INSERT INTO orgs (id, status, seen_at) VALUES ('org-a', 'active', ` + strconv.FormatInt(time.Now().Unix(), 10) + `)`,
-		`INSERT INTO org_usage (org_id, bytes) VALUES ('org-a', 0)`,
+		`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES ('org-a', 0, 0)`,
 		`INSERT INTO users (id, username, sso_provider, sso_subject, sso_issuer, created_at, updated_at, org_id) VALUES ('ua', 'a', 'kysignon', 'sub-1', 'kyidentity https://other.example', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'org-a')`,
 		`INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES ('kyidentity https://other.example', 'sub-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		`INSERT INTO calendars (id, owner_kind, owner_id, slug, name, created_at, org_id) VALUES ('ca', 'user', 'ua', 'default', 'A', CURRENT_TIMESTAMP, 'org-a')`,

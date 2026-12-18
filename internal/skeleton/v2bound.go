@@ -26,17 +26,25 @@ type PartBoundV2 struct {
 	SealedLen  int64
 }
 
+// ParseAndValidateV2 decodes skel once, validates it against EE3's v2 readable allowlist, and
+// returns the decoded calendar alongside the sorted unique non-empty RECURRENCE-ID values of its
+// top-level VEVENT and VTODO components.
+func ParseAndValidateV2(skel []byte) (*ical.Calendar, []string, error) {
+	cal, err := decode(skel)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateV2(cal.Component, ""); err != nil {
+		return nil, nil, err
+	}
+	return cal, overridesOf(cal), nil
+}
+
 // OverridesV2 validates skel against EE3's v2 readable allowlist and returns the sorted unique
 // non-empty RECURRENCE-ID values of its top-level VEVENT and VTODO components.
 func OverridesV2(skel []byte) ([]string, error) {
-	cal, err := decode(skel)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateV2(cal.Component, ""); err != nil {
-		return nil, err
-	}
-	return overridesOf(cal), nil
+	_, overrides, err := ParseAndValidateV2(skel)
+	return overrides, err
 }
 
 func overridesOf(cal *ical.Calendar) []string {
@@ -79,13 +87,16 @@ func mulChecked(a, b int64) (int64, error) {
 // validated skeleton, the override RECURRENCE-IDs already present when the newest base was
 // written (baseOverrides), and its stored parts.
 func BoundV2(skel []byte, baseOverrides []string, parts []PartBoundV2) (int64, error) {
-	cal, err := decode(skel)
+	_, curOverrides, err := ParseAndValidateV2(skel)
 	if err != nil {
 		return 0, err
 	}
-	if err := validateV2(cal.Component, ""); err != nil {
-		return 0, err
-	}
+	return BoundV2Parsed(int64(len(skel)), curOverrides, baseOverrides, parts)
+}
+
+// BoundV2Parsed computes the EE16 server-side upper bound using an already-validated skeleton
+// length and override list from ParseAndValidateV2 without re-decoding the iCalendar payload.
+func BoundV2Parsed(skelLen int64, curOverrides, baseOverrides []string, parts []PartBoundV2) (int64, error) {
 	if len(parts) == 0 {
 		return 0, errors.New("skeleton: no parts")
 	}
@@ -118,13 +129,13 @@ func BoundV2(skel []byte, baseOverrides []string, parts []PartBoundV2) (int64, e
 		known[rid] = true
 	}
 	var added int64
-	for _, rid := range overridesOf(cal) {
+	for _, rid := range curOverrides {
 		if !known[rid] {
 			added++
 		}
 	}
 
-	total, err := addChecked(int64(len(skel)), ps[newest].SealedLen)
+	total, err := addChecked(skelLen, ps[newest].SealedLen)
 	if err != nil {
 		return 0, err
 	}

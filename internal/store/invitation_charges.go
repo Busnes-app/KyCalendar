@@ -28,12 +28,42 @@ const FoldResealAllowance = 4096
 func (c *calendarStore) ownerUsage(ctx context.Context, tx *sql.Tx, kind, id, excludeCalendar, excludeName string) (int, int64, error) {
 	var n int
 	var used int64
-	err := tx.QueryRowContext(ctx, c.q(`SELECT COUNT(*), COALESCE(SUM(`+oBytes+`), 0) FROM calendar_objects o JOIN calendars c ON c.id = o.calendar_id
- WHERE (CASE WHEN o.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END) = ?
- AND (CASE WHEN o.invitation_sender <> '' THEN o.invitation_sender WHEN o.invitation_recipient <> '' THEN o.invitation_recipient ELSE c.owner_id END) = ?
- AND NOT (o.calendar_id = ? AND (? = '' OR o.name = ?))`), kind, id, excludeCalendar, excludeName, excludeName).Scan(&n, &used)
-	if err != nil {
+	err := tx.QueryRowContext(ctx, c.q(`SELECT objects, bytes FROM owner_usage WHERE owner_kind = ? AND owner_id = ?`), kind, id).Scan(&n, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		n, used, err = 0, 0, nil
+	} else if err != nil {
 		return 0, 0, err
+	}
+	if excludeCalendar != "" {
+		if excludeName != "" {
+			var exKind, exID string
+			var exBytes int64
+			err := tx.QueryRowContext(ctx, c.q(`SELECT CASE WHEN o.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END,
+ CASE WHEN o.invitation_sender <> '' THEN o.invitation_sender WHEN o.invitation_recipient <> '' THEN o.invitation_recipient ELSE c.owner_id END,
+ `+oBytes+`
+ FROM calendar_objects o JOIN calendars c ON c.id = o.calendar_id
+ WHERE o.calendar_id = ? AND o.name = ?`), excludeCalendar, excludeName).Scan(&exKind, &exID, &exBytes)
+			if err == nil && exKind == kind && exID == id {
+				n--
+				used -= exBytes
+			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return 0, 0, err
+			}
+		} else {
+			var exN int
+			var exBytes int64
+			err := tx.QueryRowContext(ctx, c.q(`SELECT COUNT(*), COALESCE(SUM(`+oBytes+`), 0)
+ FROM calendar_objects o JOIN calendars c ON c.id = o.calendar_id
+ WHERE o.calendar_id = ?
+ AND (CASE WHEN o.invitation_recipient <> '' THEN 'user' ELSE c.owner_kind END) = ?
+ AND (CASE WHEN o.invitation_sender <> '' THEN o.invitation_sender WHEN o.invitation_recipient <> '' THEN o.invitation_recipient ELSE c.owner_id END) = ?`),
+				excludeCalendar, kind, id).Scan(&exN, &exBytes)
+			if err != nil {
+				return 0, 0, err
+			}
+			n -= exN
+			used -= exBytes
+		}
 	}
 	if kind == "user" {
 		var pending int64
@@ -51,7 +81,7 @@ func (c *calendarStore) ownerUsage(ctx context.Context, tx *sql.Tx, kind, id, ex
 		if err != nil {
 			return 0, 0, err
 		}
-		growth, err := c.cancellationGrowth(ctx, tx, excludeCalendar, excludeName, nil)
+		growth, err := c.cancellationGrowthForSender(ctx, tx, id, excludeCalendar, excludeName, nil)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -60,18 +90,39 @@ func (c *calendarStore) ownerUsage(ctx context.Context, tx *sql.Tx, kind, id, ex
 	return n, used, nil
 }
 
-// invitationCharge runs after planning, under the org write locks. Client edits inherit the stored
-// sponsorship; only delivery of a pending REQUEST can establish it. Any answer transfers the
+// existingObjectRow holds the fields loaded once per object write so precondition checks,
+// planning, v2 sealing, invitation sponsorship, and delta quota checks share a single PK lookup.
+type existingObjectRow struct {
+	exists              bool
+	etag                string
+	component           string
+	uid                 string
+	data                []byte
+	sealed              []byte
+	partsVersion        int64
+	contentSizes        string
+	countedBytes        int64
+	invitationSender    string
+	invitationAttendee  string
+	invitationRecipient string
+}
+
+// invitationChargeFromRow runs after planning, under the org write locks. Client edits inherit the
+// stored sponsorship; only delivery of a pending REQUEST can establish it. Any answer transfers the
 // whole copy once, including an answer to one occurrence. Erasing an answer cannot charge back.
-func (c *calendarStore) invitationCharge(ctx context.Context, tx *sql.Tx, o *CalendarObject, exists bool) error {
+func (c *calendarStore) invitationChargeFromRow(ctx context.Context, tx *sql.Tx, o *CalendarObject, prev existingObjectRow) error {
 	o.InvitationSender, o.InvitationAttendee, o.InvitationRecipient = "", "", ""
+	exists := prev.exists
 	var previous []byte
 	var previousUID string
 	var previousSealed int64
 	if exists {
-		if err := tx.QueryRowContext(ctx, c.q(`SELECT invitation_sender, invitation_attendee, invitation_recipient, data, uid, COALESCE(LENGTH(sealed), 0) FROM calendar_objects WHERE calendar_id = ? AND name = ?`), o.CalendarID, o.Name).Scan(&o.InvitationSender, &o.InvitationAttendee, &o.InvitationRecipient, &previous, &previousUID, &previousSealed); err != nil {
-			return err
-		}
+		o.InvitationSender = prev.invitationSender
+		o.InvitationAttendee = prev.invitationAttendee
+		o.InvitationRecipient = prev.invitationRecipient
+		previous = prev.data
+		previousUID = prev.uid
+		previousSealed = int64(len(prev.sealed))
 	}
 	if o.DeliveryID != "" {
 		var sender, attendee, method string

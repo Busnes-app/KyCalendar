@@ -37,8 +37,11 @@ type SQLStore struct {
 	settings      *settingsStore
 	e2ee          *e2eeStore
 	wakes         map[string]chan struct{}
-	// dsn is PostgreSQL's, for ListenWakes' connection outside the pool.
+	// dsn is PostgreSQL's, for ListenWakes' and WithLock's connections outside the pool.
 	dsn string
+	// hostedTimeoutsDefault is true when PostgreSQL connections already inherit lock_timeout='2s'
+	// and statement_timeout='10s' from the DSN or role defaults, avoiding a per-tx set_config RTT.
+	hostedTimeoutsDefault bool
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -160,7 +163,10 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	if err := s.insertAudit(ctx, tx, AuditRecord{UserID: "system", Action: "system.restore_reset", Resource: "store", Details: "sessions, MFA challenges, device pairings, app passwords revoked; scheduling outbox cleared; replica record and rate windows cleared; scheduled backups off; customer orgs stale; sync_epoch=" + epoch}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // rebind converts '?' placeholders to '$1, $2, ...' for Postgres
@@ -193,7 +199,7 @@ func (s *SQLStore) beginTx(ctx context.Context) (*sql.Tx, error) {
 		return s.db.BeginTx(ctx, nil)
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil || len(s.cells) == 0 {
+	if err != nil || len(s.cells) == 0 || s.hostedTimeoutsDefault {
 		return tx, err
 	}
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', '2s', true), set_config('statement_timeout', '10s', true)`); err != nil {
@@ -203,8 +209,8 @@ func (s *SQLStore) beginTx(ctx context.Context) (*sql.Tx, error) {
 	return tx, nil
 }
 
-// lockKey holds a Postgres advisory lock on key until tx ends. SQLite needs nothing: its single
-// connection already serializes transactions.
+// lockKey holds a Postgres exclusive advisory lock on key until tx ends. SQLite needs nothing:
+// its single connection already serializes transactions.
 func (s *SQLStore) lockKey(ctx context.Context, tx *sql.Tx, key string) error {
 	if s.driver != "postgres" {
 		return nil
@@ -212,6 +218,24 @@ func (s *SQLStore) lockKey(ctx context.Context, tx *sql.Tx, key string) error {
 	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key)
 	return err
 }
+
+// lockKeyShared holds a Postgres shared advisory lock on key until tx ends. Unlimited-org
+// writes and strictly non-growing writes (such as unplanned deletes or non-growing updates
+// without sponsorship/scheduling) share it concurrently while exclusive org operations (storage
+// reports, org purge, bookings, quota-enforced growth, sponsorship transfers) wait for them and
+// exclude new ones.
+func (s *SQLStore) lockKeyShared(ctx context.Context, tx *sql.Tx, key string) error {
+	if s.driver != "postgres" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, key)
+	return err
+}
+
+// errNeedExclusiveOrgLock signals that a write that started under a shared org lock must roll
+// back and retry from the beginning under an exclusive org lock (avoiding in-tx lock upgrades
+// that could deadlock).
+var errNeedExclusiveOrgLock = errors.New("store: retry under exclusive org lock")
 
 // tryLockKey is lockKey without waiting: false if another transaction holds key.
 func (s *SQLStore) tryLockKey(ctx context.Context, tx *sql.Tx, key string) bool {
@@ -1571,6 +1595,82 @@ func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Sessi
 		}
 	}
 	return sess, nil
+}
+
+func (s *SQLStore) readSessionWithUser(ctx context.Context, tokenHash string) (*Session, *User, bool, error) {
+	q := s.rebind(`
+SELECT s.token_hash, s.user_id, s.user_agent, s.ip_address, s.created_at, s.expires_at,
+       s.hard_expires_at, s.unproven, s.export_only, s.native, s.mfa_at, s.device_id,
+       u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.status,
+       u.sso_provider, u.sso_subject, u.sso_issuer, u.totp_secret_enc, u.totp_enabled,
+       u.recovery_codes_hash, u.push_device_id, u.must_change_password,
+       u.totp_last_counter, u.created_at, u.updated_at, u.last_login_at, u.org_id, ` + s.orgServes("u.org_id") + `,
+       EXISTS (SELECT 1 FROM server_settings WHERE key = ?)
+FROM sessions s JOIN users u ON u.id = s.user_id
+WHERE s.token_hash = ?
+`)
+	var sess Session
+	var user User
+	var hardExpires, mfaAt, lastLogin sql.NullTime
+	var installerManaged bool
+	err := s.db.QueryRowContext(ctx, q, InstallerConfigKey, tokenHash).Scan(
+		&sess.TokenHash, &sess.UserID, &sess.UserAgent, &sess.IPAddress,
+		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly, &sess.Native, &mfaAt, &sess.DeviceID,
+		&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.PasswordHash,
+		&user.Role, &user.Status, &user.SSOProvider, &user.SSOSubject, &user.SSOIssuer,
+		&user.TOTPSecretEnc, &user.TOTPEnabled, &user.RecoveryCodesHash, &user.PushDeviceID,
+		&user.MustChangePassword, &user.TOTPLastCounter,
+		&user.CreatedAt, &user.UpdatedAt, &lastLogin, &user.OrgID, &user.OrgActive,
+		&installerManaged,
+	)
+	if err != nil {
+		if errorsIs(err, sql.ErrNoRows) {
+			return nil, nil, false, ErrNotFound
+		}
+		return nil, nil, false, err
+	}
+	if hardExpires.Valid {
+		sess.HardExpiresAt = hardExpires.Time
+	} else {
+		sess.HardExpiresAt = sess.ExpiresAt
+	}
+	if mfaAt.Valid {
+		t := mfaAt.Time
+		sess.MFAAt = &t
+	}
+	if lastLogin.Valid {
+		user.LastLoginAt = &lastLogin.Time
+	}
+	return &sess, &user, installerManaged, nil
+}
+
+// GetSessionWithUser loads the session, its user, the org-serving flag, and live installer.config
+// presence in one joined query (one atomic snapshot, eliminating separate GetUserByID, post-user
+// session recheck, and per-request server_settings queries without caching absence in memory).
+func (s *SQLStore) GetSessionWithUser(ctx context.Context, tokenHash string) (*Session, *User, bool, error) {
+	sess, user, installerManaged, err := s.readSessionWithUser(ctx, tokenHash)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	now := time.Now().UTC()
+	if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
+		deleted, delErr := s.sessions.DeleteExpiredSession(ctx, tokenHash, now)
+		if delErr != nil {
+			return nil, nil, false, delErr
+		}
+		if deleted {
+			return nil, nil, false, ErrSessionExpired
+		}
+		sess, user, installerManaged, err = s.readSessionWithUser(ctx, tokenHash)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		now = time.Now().UTC()
+		if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
+			return nil, nil, false, ErrSessionExpired
+		}
+	}
+	return sess, user, installerManaged, nil
 }
 
 func (s *sessionStore) DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error) {

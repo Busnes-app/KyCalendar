@@ -20,9 +20,7 @@ and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).
 ## Local Contracts
 - `readableV2` is EE3's readable set. Any change updates the spec and the format document in the
   same commit, and `ValidateV2` refuses everything else.
-- `v2bound.go` (`BoundV2`, `OverridesV2`, EE16, council F11) computes the server-side merged-size
-  bound over a validated skeleton, server-recorded base override set, and stored part lengths so
-  folded overrides count once inside their base.
+- `v2bound.go` (`ParseAndValidateV2`, `BoundV2`, `BoundV2Parsed`, `OverridesV2`, EE16, council F11) parses and validates a skeleton once and computes the server-side merged-size bound over the validated skeleton, server-recorded base override set, and stored part lengths so folded overrides count once inside their base.
 - The base container's bytes are pinned by vectors in `v2_test.go`, and whole splits (object,
   skeleton, base container, merge) by `testdata/v2-split.json` (`TestV2SplitVectors`; regenerate
   only with `-update-v2` for a new format). A change to them is a new format.

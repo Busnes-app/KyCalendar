@@ -226,7 +226,7 @@ func seedIdle(t *testing.T, dsn string, n int) {
 		`INSERT INTO orgs (id, status, revision, seen_at, pool_since, home_region, pool_seq, pool_applied_seq, pool_report_used, pool_report_want, pool_ceiling, pool_sent_at, pool_expires_at)
 		 SELECT '11111111-1111-4111-8111-' || lpad(i::text, 12, '0'), 'active', 1, extract(epoch FROM now()), extract(epoch FROM now()), 'us-east-2', 2, 2, 16777216, 67108864, 83886080, extract(epoch FROM now()) - (i % 240), extract(epoch FROM now()) + 900 - (i % 240)
 		 FROM generate_series(1, ` + strconv.Itoa(n) + `) AS i`,
-		`INSERT INTO org_usage (org_id, bytes) SELECT id, 0 FROM orgs WHERE id LIKE '11111111-%'`,
+		`INSERT INTO org_usage_buckets (org_id, bucket, bytes) SELECT id, 0, 0 FROM orgs WHERE id LIKE '11111111-%'`,
 		`INSERT INTO users (id, username, created_at, updated_at, org_id, sso_subject, sso_provider)
 		 SELECT o.id || '-' || u, o.id || '-' || u, now(), now(), o.id, 'sub-' || o.id || '-' || u, 'kysignon'
 		 FROM orgs o CROSS JOIN generate_series(1, 2) AS u WHERE o.id LIKE '11111111-%'`,

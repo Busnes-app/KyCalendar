@@ -108,22 +108,31 @@ func (s *Server) kypostPeerRequest(w http.ResponseWriter, r *http.Request, event
 // acted on (rate limited, or a failure KyPost retries), so KyPost's retry under the same ID is
 // applied, and then recorded afresh, instead of answered as a duplicate.
 type kypostReplay struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
+	mu     sync.Mutex
+	seen   map[string]time.Time
+	window time.Duration // defaults to syncauth.DefaultWindow when <= 0
 }
 
 const kypostReplayMax = 100000
+
+func (g *kypostReplay) ttl() time.Duration {
+	if g.window > 0 {
+		return g.window
+	}
+	return syncauth.DefaultWindow
+}
 
 func (g *kypostReplay) Check(id string, at time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	if t, ok := g.seen[id]; ok && now.Sub(t) < syncauth.DefaultWindow {
+	win := g.ttl()
+	if t, ok := g.seen[id]; ok && now.Sub(t) < win {
 		return syncauth.ErrReplay
 	}
 	if len(g.seen) >= kypostReplayMax {
 		for k, t := range g.seen {
-			if now.Sub(t) >= syncauth.DefaultWindow {
+			if now.Sub(t) >= win {
 				delete(g.seen, k)
 			}
 		}
@@ -153,12 +162,18 @@ func (s *Server) retryKyPost(r *http.Request) {
 
 // sharedReplay is the KyPost replay guard of PostgreSQL replicas: an event ID verified on one
 // is a replay on every other. It decides on bounded statements and fails closed.
-type sharedReplay struct{ shared store.CoordinationStore }
+type sharedReplay struct {
+	shared store.CoordinationStore
+	window time.Duration // defaults to 2 * syncauth.DefaultWindow when <= 0
+}
 
 func (g sharedReplay) Check(id string, at time.Time) error {
-	// Twice the signature window: freshness is judged on this server's clock, retention on the
-	// database's, so a few minutes of skew between them cannot reopen a replay.
-	window := 2 * syncauth.DefaultWindow
+	// Twice the signature window by default: freshness is judged on this server's clock, retention
+	// on the database's, so a few minutes of skew between them cannot reopen a replay.
+	window := g.window
+	if window <= 0 {
+		window = 2 * syncauth.DefaultWindow
+	}
 	if ahead := time.Until(at); ahead > 0 { // kept past its signed time, as in memory
 		window += ahead
 	}
