@@ -3,7 +3,6 @@ package migrations
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +14,12 @@ type Migration struct {
 	Name     string
 	SQLite   string
 	Postgres string
+	// PostgresTx overrides Postgres inside RunTx (empty-target single-transaction migrate-postgres)
+	// when the live Postgres path uses staged non-transactional completion.
+	PostgresTx string
+	// PostgresLockTimeout sets SET LOCAL lock_timeout for the migration transaction on Postgres
+	// and retries transient lock/deadlock/serialization failures (55P03, 40P01, 40001).
+	PostgresLockTimeout string
 }
 
 var registry = []Migration{
@@ -659,7 +664,18 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 58, Name: "native_session_device", SQLite: nativeSessionDevice, Postgres: nativeSessionDevice},
 	{Version: 59, Name: "security_windows_no_raw_ip", SQLite: securityWindowsNoRawIP, Postgres: securityWindowsNoRawIP},
 	// Scale 5k users: per-owner usage counters, 64-bucket sharded org_usage, and hot-path indexes.
-	{Version: 60, Name: "scale_5k_usage_and_indexes", SQLite: scale5kUsageAndIndexes(false), Postgres: scale5kUsageAndIndexes(true)},
+	// On live PostgreSQL, Stage 1 creates additive tables and dirty-marker triggers under a 5s
+	// lock timeout while keeping org_usage intact; completeScale5kOnlinePostgres then builds the
+	// four indexes CONCURRENTLY, backfills in bounded batches, reconciles dirty deltas, and swaps
+	// triggers/views in one brief transaction.
+	{
+		Version:             60,
+		Name:                "scale_5k_usage_and_indexes",
+		SQLite:              scale5kUsageAndIndexes(false),
+		Postgres:            scale5kUsageAndIndexesPostgresStage1(),
+		PostgresTx:          scale5kUsageAndIndexes(true),
+		PostgresLockTimeout: "5s",
+	},
 }
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;
@@ -1488,8 +1504,12 @@ func Run(ctx context.Context, db *sql.DB, driver string) error {
 	}
 	if driver == "postgres" {
 		// Replicas starting together apply each migration once: the same session lock as the
-		// first-admin bootstrap (store.Serialized "bootstrap").
-		return withBootstrapLock(ctx, db, func() error { return run(ctx, db, driver) })
+		// first-admin bootstrap (store.Serialized "bootstrap"), polled with pg_try_advisory_lock
+		// so waiting replicas never hold an active vxid against concurrent index builds.
+		if err := withBootstrapLock(ctx, db, func() error { return run(ctx, db, driver) }); err != nil {
+			return err
+		}
+		return completeScale5kOnlinePostgres(ctx, db)
 	}
 	return run(ctx, db, driver)
 }
@@ -1500,16 +1520,7 @@ const BootstrapLockSQL = `SELECT pg_advisory_lock(3, hashtext(current_schema() |
 // withBootstrapLock holds the bootstrap lock on a connection of its own, discarded afterwards
 // so the session lock can never return to the pool.
 func withBootstrapLock(ctx context.Context, db *sql.DB, work func() error) error {
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	defer conn.Raw(func(any) error { return driver.ErrBadConn })
-	if _, err := conn.ExecContext(ctx, BootstrapLockSQL); err != nil {
-		return fmt.Errorf("bootstrap lock: %w", err)
-	}
-	return work()
+	return withSchemaAdvisoryLock(ctx, db, "bootstrap", work)
 }
 
 // LatestVersion is the schema version this build migrates to.
@@ -1528,7 +1539,7 @@ func RunTx(ctx context.Context, tx *sql.Tx, driver string) error {
 		return fmt.Errorf("failed to init schema_migrations: %w", err)
 	}
 	for _, m := range registry {
-		if err := apply(ctx, tx, driver, m); err != nil {
+		if err := apply(ctx, tx, driver, m, true); err != nil {
 			return err
 		}
 	}
@@ -1553,7 +1564,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 }
 
 // apply runs m in ex unless it is recorded.
-func apply(ctx context.Context, ex execer, driver string, m Migration) error {
+func apply(ctx context.Context, ex execer, driver string, m Migration, inTx bool) error {
 	q := "SELECT COUNT(1) FROM schema_migrations WHERE version = ?"
 	if driver == "postgres" {
 		q = "SELECT COUNT(1) FROM schema_migrations WHERE version = $1"
@@ -1569,6 +1580,9 @@ func apply(ctx context.Context, ex execer, driver string, m Migration) error {
 	record := "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
 	if driver == "postgres" {
 		ddl = m.Postgres
+		if inTx && m.PostgresTx != "" {
+			ddl = m.PostgresTx
+		}
 		record = "INSERT INTO schema_migrations (version, name, applied_at) VALUES ($1, $2, $3)"
 	}
 	if _, err := ex.ExecContext(ctx, ddl); err != nil {
@@ -1585,16 +1599,32 @@ func run(ctx context.Context, db *sql.DB, driver string) error {
 		return fmt.Errorf("failed to init schema_migrations: %w", err)
 	}
 	for _, m := range registry {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("failed to begin migration tx for v%d: %w", m.Version, err)
+		applyOnce := func() error {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return fmt.Errorf("failed to begin migration tx for v%d: %w", m.Version, err)
+			}
+			if driver == "postgres" && m.PostgresLockTimeout != "" {
+				if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', $1, true)`, m.PostgresLockTimeout); err != nil {
+					_ = tx.Rollback()
+					return fmt.Errorf("failed to set lock_timeout for migration v%d: %w", m.Version, err)
+				}
+			}
+			if err := apply(ctx, tx, driver, m, false); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("failed to commit migration v%d: %w", m.Version, err)
+			}
+			return nil
 		}
-		if err := apply(ctx, tx, driver, m); err != nil {
-			_ = tx.Rollback()
+		if driver == "postgres" && m.PostgresLockTimeout != "" {
+			if err := retryPGTransient(ctx, scale5kTransientMaxTries, func(int) error { return applyOnce() }); err != nil {
+				return err
+			}
+		} else if err := applyOnce(); err != nil {
 			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit migration v%d: %w", m.Version, err)
 		}
 	}
 	return nil
@@ -1912,8 +1942,16 @@ END;`
 
 	return `DROP TRIGGER org_usage_track ON calendar_objects;
 DROP FUNCTION org_usage_track();
-` + common + `
-CREATE OR REPLACE FUNCTION org_usage_buckets_track() RETURNS trigger LANGUAGE plpgsql AS $$
+` + common + scale5kPostgresFinalTriggers()
+}
+
+func scale5kPostgresFinalTriggers() string {
+	oBytes := ObjectBytes("o")
+	nBytes := ObjectBytes("NEW")
+	oldBytes := ObjectBytes("OLD")
+	nBucket := bucketExpr("NEW.calendar_id", true)
+	oldBucket := bucketExpr("OLD.calendar_id", true)
+	return `CREATE OR REPLACE FUNCTION org_usage_buckets_track() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
  b INTEGER;
  d BIGINT;
@@ -1940,6 +1978,7 @@ BEGIN
  END IF;
  RETURN NULL;
 END $$;
+DROP TRIGGER IF EXISTS org_usage_buckets_track ON calendar_objects;
 CREATE TRIGGER org_usage_buckets_track AFTER INSERT OR UPDATE OF data, sealed, plain_size OR DELETE ON calendar_objects
 FOR EACH ROW EXECUTE FUNCTION org_usage_buckets_track();
 
@@ -1996,6 +2035,7 @@ BEGIN
  END IF;
  RETURN NULL;
 END $$;
+DROP TRIGGER IF EXISTS owner_usage_track ON calendar_objects;
 CREATE TRIGGER owner_usage_track AFTER INSERT OR UPDATE OF data, sealed, plain_size, invitation_sender, invitation_recipient OR DELETE ON calendar_objects
 FOR EACH ROW EXECUTE FUNCTION owner_usage_track();
 
@@ -2004,6 +2044,7 @@ BEGIN
  DELETE FROM calendar_objects WHERE calendar_id = OLD.id;
  RETURN OLD;
 END $$;
+DROP TRIGGER IF EXISTS owner_usage_cal_before_delete ON calendars;
 CREATE TRIGGER owner_usage_cal_before_delete BEFORE DELETE ON calendars
 FOR EACH ROW EXECUTE FUNCTION owner_usage_cal_before_delete();
 
@@ -2027,6 +2068,7 @@ BEGIN
  END IF;
  RETURN NULL;
 END $$;
+DROP TRIGGER IF EXISTS owner_usage_cal_owner_update ON calendars;
 CREATE TRIGGER owner_usage_cal_owner_update AFTER UPDATE OF owner_kind, owner_id ON calendars
 FOR EACH ROW EXECUTE FUNCTION owner_usage_cal_owner_update();`
 }

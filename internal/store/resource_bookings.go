@@ -552,6 +552,12 @@ func (s *resourceStore) Decide(ctx context.Context, id, approverID string, accep
 	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
 		return err
 	}
+	// Under the held exclusive org lock, load the live org quota/pool guard before rewriting
+	// calendar_objects, then verify post-write org usage (and trigger any pool refresh) before commit.
+	_, guard, err := c.orgLimits(ctx, tx, b.CalendarID, OwnerLimits{})
+	if err != nil {
+		return err
+	}
 	if _, err := c.bump(ctx, tx, b.CalendarID, b.ObjectName, false); err != nil {
 		return err
 	}
@@ -565,6 +571,9 @@ func (s *resourceStore) Decide(ctx context.Context, id, approverID string, accep
 		return err
 	} else if n != 1 {
 		return ErrNotFound
+	}
+	if err := guard.check(ctx, c, tx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -280,12 +280,17 @@ func (s *Server) handleDecideResourceRequest(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	user := sessionUser(r.Context())
-	switch err := s.store.Resources().Decide(r.Context(), r.PathValue("id"), user.ID, body.Decision == "accept"); {
+	switch err := store.RetryStorageRefresh(r.Context(), func() error {
+		return s.store.Resources().Decide(r.Context(), r.PathValue("id"), user.ID, body.Decision == "accept")
+	}); {
 	case errors.Is(err, store.ErrNotFound):
 		s.writeError(w, http.StatusNotFound, "No such request")
 		return
 	case errors.Is(err, store.ErrBookingState):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Someone already answered this request, or the event changed", "code": "not_pending"})
+		return
+	case errors.Is(err, store.ErrQuotaExceeded):
+		s.writeAPIError(w, quotaAPIError(err))
 		return
 	case err != nil:
 		s.writeError(w, http.StatusInternalServerError, "Failed to answer the request")
