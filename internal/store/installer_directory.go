@@ -117,12 +117,12 @@ func (s *SQLStore) InstallerUserAllowed(ctx context.Context, u *User) (bool, err
 	if u.SSOProvider != "kysignon" {
 		return true, nil
 	}
-	raw, set, err := s.getInstallerConfig(ctx)
+	raw, err := s.Settings().GetSetting(ctx, InstallerConfigKey)
+	if errors.Is(err, ErrNotFound) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
-	}
-	if !set {
-		return true, nil
 	}
 	var cfg struct {
 		SSO struct {

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -43,52 +42,6 @@ type SQLStore struct {
 	// hostedTimeoutsDefault is true when PostgreSQL connections already inherit lock_timeout='2s'
 	// and statement_timeout='10s' from the DSN or role defaults, avoiding a per-tx set_config RTT.
 	hostedTimeoutsDefault bool
-	// installerCfg* caches server_settings['installer.config'] (including absence) so hosted
-	// requests do not query server_settings on every authenticated call. Invalidated by
-	// ApplyInstaller and ResetAfterRestore (SetSetting/DeleteSetting refuse installer.* keys).
-	installerCfgMu     sync.RWMutex
-	installerCfgLoaded bool
-	installerCfgSet    bool
-	installerCfgRaw    string
-}
-
-func (s *SQLStore) invalidateInstallerConfig() {
-	s.installerCfgMu.Lock()
-	s.installerCfgLoaded = false
-	s.installerCfgSet = false
-	s.installerCfgRaw = ""
-	s.installerCfgMu.Unlock()
-}
-
-func (s *SQLStore) getInstallerConfig(ctx context.Context) (string, bool, error) {
-	s.installerCfgMu.RLock()
-	if s.installerCfgLoaded {
-		raw, set := s.installerCfgRaw, s.installerCfgSet
-		s.installerCfgMu.RUnlock()
-		return raw, set, nil
-	}
-	s.installerCfgMu.RUnlock()
-
-	q := s.rebind("SELECT value FROM server_settings WHERE key = ?")
-	var val string
-	err := s.db.QueryRowContext(ctx, q, InstallerConfigKey).Scan(&val)
-	if err != nil {
-		if errorsIs(err, sql.ErrNoRows) {
-			s.installerCfgMu.Lock()
-			s.installerCfgLoaded = true
-			s.installerCfgSet = false
-			s.installerCfgRaw = ""
-			s.installerCfgMu.Unlock()
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	s.installerCfgMu.Lock()
-	s.installerCfgLoaded = true
-	s.installerCfgSet = true
-	s.installerCfgRaw = val
-	s.installerCfgMu.Unlock()
-	return val, true, nil
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -213,7 +166,6 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.invalidateInstallerConfig()
 	return nil
 }
 
@@ -267,9 +219,11 @@ func (s *SQLStore) lockKey(ctx context.Context, tx *sql.Tx, key string) error {
 	return err
 }
 
-// lockKeyShared holds a Postgres shared advisory lock on key until tx ends. Multiple ordinary
-// writers in the same org share it concurrently while exclusive org operations (storage reports,
-// org purge, tight quota enforcement, sponsorship transfers) wait for them and exclude new ones.
+// lockKeyShared holds a Postgres shared advisory lock on key until tx ends. Unlimited-org
+// writes and strictly non-growing writes (such as unplanned deletes or non-growing updates
+// without sponsorship/scheduling) share it concurrently while exclusive org operations (storage
+// reports, org purge, bookings, quota-enforced growth, sponsorship transfers) wait for them and
+// exclude new ones.
 func (s *SQLStore) lockKeyShared(ctx context.Context, tx *sql.Tx, key string) error {
 	if s.driver != "postgres" {
 		return nil
@@ -282,10 +236,6 @@ func (s *SQLStore) lockKeyShared(ctx context.Context, tx *sql.Tx, key string) er
 // back and retry from the beginning under an exclusive org lock (avoiding in-tx lock upgrades
 // that could deadlock).
 var errNeedExclusiveOrgLock = errors.New("store: retry under exclusive org lock")
-
-// orgLockHeadroomBytes is the safety margin below max_bytes / pool_ceiling within which object
-// writes switch from a shared org lock to an exclusive org lock for exact concurrent admission.
-var orgLockHeadroomBytes int64 = 16 << 20
 
 // tryLockKey is lockKey without waiting: false if another transaction holds key.
 func (s *SQLStore) tryLockKey(ctx context.Context, tx *sql.Tx, key string) bool {
@@ -1647,21 +1597,23 @@ func (s *sessionStore) GetSession(ctx context.Context, tokenHash string) (*Sessi
 	return sess, nil
 }
 
-func (s *SQLStore) readSessionWithUser(ctx context.Context, tokenHash string) (*Session, *User, error) {
+func (s *SQLStore) readSessionWithUser(ctx context.Context, tokenHash string) (*Session, *User, bool, error) {
 	q := s.rebind(`
 SELECT s.token_hash, s.user_id, s.user_agent, s.ip_address, s.created_at, s.expires_at,
        s.hard_expires_at, s.unproven, s.export_only, s.native, s.mfa_at, s.device_id,
        u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.status,
        u.sso_provider, u.sso_subject, u.sso_issuer, u.totp_secret_enc, u.totp_enabled,
        u.recovery_codes_hash, u.push_device_id, u.must_change_password,
-       u.totp_last_counter, u.created_at, u.updated_at, u.last_login_at, u.org_id, ` + s.orgServes("u.org_id") + `
+       u.totp_last_counter, u.created_at, u.updated_at, u.last_login_at, u.org_id, ` + s.orgServes("u.org_id") + `,
+       EXISTS (SELECT 1 FROM server_settings WHERE key = ?)
 FROM sessions s JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = ?
 `)
 	var sess Session
 	var user User
 	var hardExpires, mfaAt, lastLogin sql.NullTime
-	err := s.db.QueryRowContext(ctx, q, tokenHash).Scan(
+	var installerManaged bool
+	err := s.db.QueryRowContext(ctx, q, InstallerConfigKey, tokenHash).Scan(
 		&sess.TokenHash, &sess.UserID, &sess.UserAgent, &sess.IPAddress,
 		&sess.CreatedAt, &sess.ExpiresAt, &hardExpires, &sess.Unproven, &sess.ExportOnly, &sess.Native, &mfaAt, &sess.DeviceID,
 		&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.PasswordHash,
@@ -1669,12 +1621,13 @@ WHERE s.token_hash = ?
 		&user.TOTPSecretEnc, &user.TOTPEnabled, &user.RecoveryCodesHash, &user.PushDeviceID,
 		&user.MustChangePassword, &user.TOTPLastCounter,
 		&user.CreatedAt, &user.UpdatedAt, &lastLogin, &user.OrgID, &user.OrgActive,
+		&installerManaged,
 	)
 	if err != nil {
 		if errorsIs(err, sql.ErrNoRows) {
-			return nil, nil, ErrNotFound
+			return nil, nil, false, ErrNotFound
 		}
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if hardExpires.Valid {
 		sess.HardExpiresAt = hardExpires.Time
@@ -1688,35 +1641,36 @@ WHERE s.token_hash = ?
 	if lastLogin.Valid {
 		user.LastLoginAt = &lastLogin.Time
 	}
-	return &sess, &user, nil
+	return &sess, &user, installerManaged, nil
 }
 
-// GetSessionWithUser loads the session, its user, and the org-serving flag in one joined query
-// (one atomic snapshot, eliminating separate GetUserByID and post-user session recheck queries).
-func (s *SQLStore) GetSessionWithUser(ctx context.Context, tokenHash string) (*Session, *User, error) {
-	sess, user, err := s.readSessionWithUser(ctx, tokenHash)
+// GetSessionWithUser loads the session, its user, the org-serving flag, and live installer.config
+// presence in one joined query (one atomic snapshot, eliminating separate GetUserByID, post-user
+// session recheck, and per-request server_settings queries without caching absence in memory).
+func (s *SQLStore) GetSessionWithUser(ctx context.Context, tokenHash string) (*Session, *User, bool, error) {
+	sess, user, installerManaged, err := s.readSessionWithUser(ctx, tokenHash)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	now := time.Now().UTC()
 	if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
 		deleted, delErr := s.sessions.DeleteExpiredSession(ctx, tokenHash, now)
 		if delErr != nil {
-			return nil, nil, delErr
+			return nil, nil, false, delErr
 		}
 		if deleted {
-			return nil, nil, ErrSessionExpired
+			return nil, nil, false, ErrSessionExpired
 		}
-		sess, user, err = s.readSessionWithUser(ctx, tokenHash)
+		sess, user, installerManaged, err = s.readSessionWithUser(ctx, tokenHash)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		now = time.Now().UTC()
 		if !now.Before(sess.ExpiresAt) || !now.Before(sess.HardExpiresAt) {
-			return nil, nil, ErrSessionExpired
+			return nil, nil, false, ErrSessionExpired
 		}
 	}
-	return sess, user, nil
+	return sess, user, installerManaged, nil
 }
 
 func (s *sessionStore) DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error) {

@@ -52,9 +52,9 @@ func setObjectWriteHook(t testing.TB, f func()) {
 	t.Cleanup(func() { beforeObjectWrite = old })
 }
 
-// C1 + P0-2: ordinary writes by different users in the same org share the org lock when well
-// within quota headroom (no org-wide serialization), while tight-quota writes and exclusive org
-// locks (storage reports, purges) still serialize per org without blocking other orgs.
+// C1: unlimited-org writes and shrinking/deleting writes by different users in the same org share
+// the org lock concurrently, while quota/pool-enforced growing writes serialize per org under the
+// exclusive org lock regardless of remaining headroom — never blocking other orgs.
 func TestOrgWritesDoNotWaitOnOtherOrgs(t *testing.T) {
 	s := orgWorld(t, 2, 2, `{}`)
 	ctx := context.Background()
@@ -69,7 +69,7 @@ func TestOrgWritesDoNotWaitOnOtherOrgs(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- putN(ctx, s, "cal_0_0", "held", 200) }()
+	go func() { done <- putN(ctx, s, "cal_0_0", "held", 400) }()
 	<-held
 
 	quick, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -77,38 +77,63 @@ func TestOrgWritesDoNotWaitOnOtherOrgs(t *testing.T) {
 	if err := putN(quick, s, "cal_1_0", "other-org", 200); err != nil {
 		t.Fatalf("an org-1 write waited on an org-0 write: %v", err)
 	}
-	// With unlimited org quota (well within headroom), a different user in org-0 proceeds concurrently.
-	if err := putN(quick, s, "cal_0_1", "same-org", 200); err != nil {
-		t.Fatalf("a second org-0 user waited on an unrelated user with ample headroom: %v", err)
+	// With unlimited org quota, a different user in org-0 proceeds concurrently.
+	if err := putN(quick, s, "cal_0_1", "same-org", 400); err != nil {
+		t.Fatalf("a second org-0 user waited on an unrelated user in an unlimited org: %v", err)
 	}
 	free()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	// When an org has max_bytes within orgLockHeadroomBytes, same-org writes still serialize.
-	if _, err := s.db.ExecContext(ctx, `UPDATE orgs SET quotas_json = '{"max_bytes":10000}' WHERE id = 'org-0'`); err != nil {
+	// Even with generous max_bytes far above 16 MiB (64 MiB), growing writes in the same org
+	// serialize under the exclusive org lock while other orgs still run in parallel.
+	if _, err := s.db.ExecContext(ctx, `UPDATE orgs SET quotas_json = '{"max_bytes":67108864}' WHERE id = 'org-0'`); err != nil {
 		t.Fatal(err)
 	}
 	held2, release2 := make(chan struct{}), make(chan struct{})
 	free2 := sync.OnceFunc(func() { close(release2) })
 	defer free2()
-	var tightFirst atomic.Bool
+	var quotaFirst atomic.Bool
 	setObjectWriteHook(t, func() {
-		if tightFirst.CompareAndSwap(false, true) {
+		if quotaFirst.CompareAndSwap(false, true) {
 			close(held2)
 			<-release2
 		}
 	})
 	done2 := make(chan error, 1)
-	go func() { done2 <- putN(ctx, s, "cal_0_0", "held-tight", 200) }()
+	go func() { done2 <- putN(ctx, s, "cal_0_0", "held-quota", 200) }()
 	<-held2
+	if err := putN(quick, s, "cal_1_0", "other-org-during-quota", 200); err != nil {
+		t.Fatalf("an org-1 write waited on a quota-enforced org-0 write: %v", err)
+	}
 	short, cancel2 := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel2()
-	if err := putN(short, s, "cal_0_1", "same-org-tight", 200); err == nil {
-		t.Fatal("a second tight-quota org-0 write did not wait for the first")
+	if err := putN(short, s, "cal_0_1", "same-org-quota", 200); err == nil {
+		t.Fatal("a second growing quota-enforced org-0 write did not wait for the first")
 	}
 	free2()
 	if err := <-done2; err != nil {
+		t.Fatal(err)
+	}
+	// Shrinking writes in the same quota-enforced org do not serialize on each other.
+	held3, release3 := make(chan struct{}), make(chan struct{})
+	free3 := sync.OnceFunc(func() { close(release3) })
+	defer free3()
+	var shrinkFirst atomic.Bool
+	setObjectWriteHook(t, func() {
+		if shrinkFirst.CompareAndSwap(false, true) {
+			close(held3)
+			<-release3
+		}
+	})
+	done3 := make(chan error, 1)
+	go func() { done3 <- putN(ctx, s, "cal_0_0", "held", 200) }()
+	<-held3
+	if err := putN(quick, s, "cal_0_1", "same-org", 200); err != nil {
+		t.Fatalf("a shrinking org-0 write waited on another shrinking org-0 write: %v", err)
+	}
+	free3()
+	if err := <-done3; err != nil {
 		t.Fatal(err)
 	}
 	// The install-wide byte cap still serialises across orgs: a capped write waits for its lock.
@@ -226,6 +251,115 @@ func TestConcurrentOrgWritesKeepMaxBytes(t *testing.T) {
 	}
 	if ok.Load() != limit/size || used > limit {
 		t.Fatalf("%d writes committed, org at %d bytes of %d", ok.Load(), used, limit)
+	}
+}
+
+// TestConcurrentOrgWritesOutsideOldHeadroomKeepMaxBytes starts with 32 MiB remaining headroom
+// (well outside the removed 16 MiB threshold) and launches 40 concurrent 1 MiB writers across
+// independent owners and independent calendars in the same org. Aggregate committed usage must
+// never exceed max_bytes by even 1 byte.
+func TestConcurrentOrgWritesOutsideOldHeadroomKeepMaxBytes(t *testing.T) {
+	const (
+		writers    = 40
+		writeSize  = 1 << 20 // 1 MiB
+		limitBytes = 32 << 20
+	)
+	s := orgWorld(t, 1, writers, fmt.Sprintf(`{"max_bytes":%d}`, limitBytes))
+	ctx := context.Background()
+	start := make(chan struct{})
+	var ok atomic.Int32
+	var wg sync.WaitGroup
+	for i := range writers {
+		cal := fmt.Sprintf("cal_0_%d", i)
+		wg.Go(func() {
+			<-start
+			err := putN(ctx, s, cal, "big", writeSize)
+			if err == nil {
+				ok.Add(1)
+			} else if !errors.Is(err, ErrQuotaExceeded) {
+				t.Errorf("cal %s: unexpected err %v", cal, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	used, err := s.calendars.orgUsed(ctx, tx, "org-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used > limitBytes {
+		t.Fatalf("aggregate org usage %d exceeded max_bytes %d (%d writes committed)", used, limitBytes, ok.Load())
+	}
+	if ok.Load() != limitBytes/writeSize || used != limitBytes {
+		t.Fatalf("committed %d writes (%d bytes), want exactly %d writes (%d bytes)", ok.Load(), used, limitBytes/writeSize, limitBytes)
+	}
+	if err := checkUsage(ctx, s.db); err != nil {
+		t.Fatalf("checkUsage: %v", err)
+	}
+}
+
+// TestConcurrentOrgWritesOutsideOldHeadroomKeepPoolCeiling verifies the same aggregate ceiling
+// invariant against storage-pool pool_ceiling (32 MiB ceiling, no static max_bytes, 40 x 1 MiB
+// concurrent writers on independent owners and calendars).
+func TestConcurrentOrgWritesOutsideOldHeadroomKeepPoolCeiling(t *testing.T) {
+	const (
+		writers    = 40
+		writeSize  = 1 << 20 // 1 MiB
+		limitBytes = 32 << 20
+	)
+	s := orgWorld(t, 1, writers, `{}`)
+	ctx := context.Background()
+	if err := s.Settings().SetSetting(ctx, TenancySetting, "multi"); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := s.BeginStorageReport(ctx, "org-0", limitBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyStorageGrant(ctx, "org-0", rep.Seq, limitBytes, StorageGrantTTL); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	var ok atomic.Int32
+	var wg sync.WaitGroup
+	for i := range writers {
+		cal := fmt.Sprintf("cal_0_%d", i)
+		wg.Go(func() {
+			<-start
+			err := putN(ctx, s, cal, "big-pool", writeSize)
+			if err == nil {
+				ok.Add(1)
+			} else if !errors.Is(err, ErrQuotaExceeded) {
+				t.Errorf("cal %s: unexpected err %v", cal, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	used, err := s.calendars.orgUsed(ctx, tx, "org-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used > limitBytes {
+		t.Fatalf("aggregate org usage %d exceeded pool_ceiling %d (%d writes committed)", used, limitBytes, ok.Load())
+	}
+	if ok.Load() != limitBytes/writeSize || used != limitBytes {
+		t.Fatalf("committed %d writes (%d bytes), want exactly %d writes (%d bytes)", ok.Load(), used, limitBytes/writeSize, limitBytes)
+	}
+	if err := checkUsage(ctx, s.db); err != nil {
+		t.Fatalf("checkUsage: %v", err)
 	}
 }
 

@@ -69,6 +69,26 @@ func (c *calendarStore) orgLimits(ctx context.Context, tx *sql.Tx, calendarID st
 	return c.orgLimitsForOrg(ctx, tx, org, lim)
 }
 
+func orgPoolBudget(mode, staff string, org OrgID, since, seq, expires, used, stale, now int64, ceiling sql.NullInt64, inflight bool) (pool *int64, refreshing bool) {
+	if mode != "single" && org != DefaultOrg && string(org) != staff {
+		budget := int64(0)
+		if ceiling.Valid && expires > now {
+			budget = ceiling.Int64
+			if inflight {
+				budget = min(budget, used) // used includes the report's flight reservation
+				refreshing = stale == 0
+				if stale > 0 { // KyIdentity holds a newer grant this store never saw: no growth
+					budget = 0
+				}
+			}
+			pool = &budget
+		} else if seq != 0 || since <= now-StorageGrantTTL || since > now {
+			pool = &budget // no first grace, or an expired grant: shrinking only
+		}
+	}
+	return pool, refreshing
+}
+
 func (c *calendarStore) orgLimitsForOrg(ctx context.Context, tx *sql.Tx, org OrgID, lim OwnerLimits) (OwnerLimits, *orgGuard, error) {
 	var raw, mode, staff string
 	var since, seq, expires, used, stale, now int64
@@ -89,24 +109,7 @@ FROM orgs o WHERE o.id = ?`), org).
 	if q.MaxBytesPerUser != nil {
 		lim.MaxBytes = *q.MaxBytesPerUser
 	}
-	var pool *int64
-	var refreshing bool
-	if mode != "single" && org != DefaultOrg && string(org) != staff {
-		budget := int64(0)
-		if ceiling.Valid && expires > now {
-			budget = ceiling.Int64
-			if inflight {
-				budget = min(budget, used) // used includes the report's flight reservation
-				refreshing = stale == 0
-				if stale > 0 { // KyIdentity holds a newer grant this store never saw: no growth
-					budget = 0
-				}
-			}
-			pool = &budget
-		} else if seq != 0 || since <= now-StorageGrantTTL || since > now {
-			pool = &budget // no first grace, or an expired grant: shrinking only
-		}
-	}
+	pool, refreshing := orgPoolBudget(mode, staff, org, since, seq, expires, used, stale, now, ceiling, inflight)
 	if q.MaxBytes == nil && pool == nil {
 		return lim, nil, nil
 	}
@@ -137,26 +140,6 @@ func (c *calendarStore) senderByteLimit(ctx context.Context, tx *sql.Tx, sender 
 // headroom) required before a shrinking write marks pool_refresh=TRUE and wakes storage refresh.
 // Variable so tests can adjust it alongside storageFlightBytes.
 var storageShrinkMinBytes int64 = 4 << 20
-
-// needsExclusiveLock reports whether a write starting with an estimated growth of estDelta bytes
-// is close enough to max_bytes or pool_ceiling (or in an active refresh/stale/expired state) that
-// it must acquire the exclusive org lock instead of sharing it.
-func (g *orgGuard) needsExclusiveLock(estDelta int64) bool {
-	if g == nil {
-		return false
-	}
-	if g.pool != nil && (g.refreshing || *g.pool == 0) {
-		return true
-	}
-	add := max(estDelta, 0)
-	if g.max > 0 && g.before+add+orgLockHeadroomBytes > g.max {
-		return true
-	}
-	if g.pool != nil && g.before+add+orgLockHeadroomBytes > *g.pool {
-		return true
-	}
-	return false
-}
 
 func (g *orgGuard) check(ctx context.Context, c *calendarStore, tx *sql.Tx) error {
 	return g.checkDelta(ctx, c, tx, 0, false)

@@ -3,9 +3,15 @@ package store
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/ky-primitives/applysetup"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 // TestOwnerUsageMatchesExactAcrossMutations verifies owner_usage stays exact across inserts,
@@ -260,9 +266,61 @@ func TestAccountAuthStateSingleQuery(t *testing.T) {
 	})
 }
 
-// TestGetSessionWithUserAndInstallerConfigCache verifies the single-query session+user join and
-// cached installer.config lookup.
-func TestGetSessionWithUserAndInstallerConfigCache(t *testing.T) {
+func testInstallerBundle() applysetup.Common {
+	return applysetup.Common{
+		Schema:  applysetup.Schema,
+		Service: "kycalendar",
+		SetupID: "12345678-1234-1234-1234-123456789abc",
+		SSO: &applysetup.SSO{
+			IssuerURL:           "https://identity.example",
+			ClientID:            "kycalendar",
+			ClientSecretFile:    "/data/installer/client.secret",
+			DirectorySecretFile: "/data/installer/directory.secret",
+			RedirectURI:         "https://calendar.example/api/sso/kysignon/callback",
+		},
+		Admins:   []applysetup.Identity{{Issuer: "https://identity.example", Subject: "owner", Username: "owner-admin"}},
+		Everyday: []applysetup.Identity{{Issuer: "https://identity.example", Subject: "daily", Username: "everyday"}},
+	}
+}
+
+// eachDialectPair opens two independent SQLStore instances sharing the same database
+// (two replicas) on SQLite and, when KY_TEST_POSTGRES_DSN is set, on PostgreSQL.
+func eachDialectPair(t *testing.T, fn func(t *testing.T, a, b *SQLStore)) {
+	t.Run("sqlite", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "pair.db")
+		testdb.SeedSQLite(t, path)
+		stA, err := openSQLite(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stA.Close()
+		stB, err := openSQLite(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stB.Close()
+		fn(t, stA.(*SQLStore), stB.(*SQLStore))
+	})
+	t.Run("postgres", func(t *testing.T) {
+		onPostgres(t)
+		cfg := testdb.Migrated(t)
+		stA, err := openPostgres(context.Background(), cfg.DSN, 4, 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stA.Close()
+		stB, err := openPostgres(context.Background(), cfg.DSN, 4, 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stB.Close()
+		fn(t, stA.(*SQLStore), stB.(*SQLStore))
+	})
+}
+
+// TestGetSessionWithUserAndInstallerConfigLive verifies the single-query session+user join
+// reports live installer.config presence without caching absence in memory.
+func TestGetSessionWithUserAndInstallerConfigLive(t *testing.T) {
 	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
@@ -281,27 +339,182 @@ func TestGetSessionWithUserAndInstallerConfigCache(t *testing.T) {
 		if err := s.Sessions().CreateSession(ctx, sess, u.Credentials()); err != nil {
 			t.Fatal(err)
 		}
-		gotSess, gotUser, err := s.GetSessionWithUser(ctx, sess.TokenHash)
+		gotSess, gotUser, managed, err := s.GetSessionWithUser(ctx, sess.TokenHash)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if gotSess.TokenHash != sess.TokenHash || gotUser.ID != u.ID || !gotUser.OrgActive {
-			t.Fatalf("GetSessionWithUser mismatch: sess=%+v user=%+v", gotSess, gotUser)
+		if gotSess.TokenHash != sess.TokenHash || gotUser.ID != u.ID || !gotUser.OrgActive || managed {
+			t.Fatalf("GetSessionWithUser before installer: sess=%+v user=%+v managed=%v", gotSess, gotUser, managed)
 		}
-		// InstallerUserAllowed caches absence of installer.config without querying server_settings repeatedly.
 		ok, err := s.InstallerUserAllowed(ctx, gotUser)
 		if err != nil || !ok {
-			t.Fatalf("InstallerUserAllowed (1st): ok=%v err=%v", ok, err)
+			t.Fatalf("InstallerUserAllowed before installer: ok=%v err=%v", ok, err)
 		}
-		s.installerCfgMu.RLock()
-		loaded, set := s.installerCfgLoaded, s.installerCfgSet
-		s.installerCfgMu.RUnlock()
-		if !loaded || set {
-			t.Fatalf("installer.config cache state: loaded=%v set=%v, want loaded=true set=false", loaded, set)
+		if _, err := s.ApplyInstaller(ctx, testInstallerBundle(), false); err != nil {
+			t.Fatal(err)
 		}
-		ok, err = s.InstallerUserAllowed(ctx, gotUser)
-		if err != nil || !ok {
-			t.Fatalf("InstallerUserAllowed (cached): ok=%v err=%v", ok, err)
+		_, _, managed, err = s.GetSessionWithUser(ctx, sess.TokenHash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !managed {
+			t.Fatal("GetSessionWithUser reported managed=false after ApplyInstaller")
+		}
+		ok, _ = s.InstallerUserAllowed(ctx, gotUser)
+		if ok {
+			t.Fatal("unowned kysignon user still allowed after ApplyInstaller")
+		}
+	})
+}
+
+// TestInstallerUserAllowedImmediateAcrossTwoStores verifies that when StoreA commits
+// ApplyInstaller, StoreB (which previously observed installer.config absent) immediately
+// enforces account ownership without caching absence across replicas.
+func TestInstallerUserAllowedImmediateAcrossTwoStores(t *testing.T) {
+	t.Parallel()
+	eachDialectPair(t, func(t *testing.T, storeA, storeB *SQLStore) {
+		ctx := context.Background()
+		uForeign := &User{
+			ID:          "u_foreign_kysignon",
+			Username:    "foreign-user",
+			Email:       "foreign@example.com",
+			Role:        "user",
+			Status:      "active",
+			SSOProvider: "kysignon",
+			SSOSubject:  "sub-foreign",
+		}
+		if err := storeA.Users().CreateUser(ctx, uForeign); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		sess := &Session{
+			TokenHash:     "tok-foreign-pair-1",
+			UserID:        uForeign.ID,
+			CreatedAt:     now,
+			ExpiresAt:     now.Add(time.Hour),
+			HardExpiresAt: now.Add(2 * time.Hour),
+		}
+		if err := storeA.Sessions().CreateSession(ctx, sess, uForeign.Credentials()); err != nil {
+			t.Fatal(err)
+		}
+
+		// StoreB observes installer.config absent before ApplyInstaller runs on StoreA.
+		if ok, err := storeB.InstallerUserAllowed(ctx, uForeign); err != nil || !ok {
+			t.Fatalf("StoreB InstallerUserAllowed before apply: ok=%v err=%v", ok, err)
+		}
+		if managed, allowed, err := storeB.InstallerIdentity(ctx, "https://identity.example", uForeign.SSOSubject); err != nil || managed || allowed {
+			t.Fatalf("StoreB InstallerIdentity before apply: managed=%v allowed=%v err=%v", managed, allowed, err)
+		}
+		if _, _, managed, err := storeB.GetSessionWithUser(ctx, sess.TokenHash); err != nil || managed {
+			t.Fatalf("StoreB GetSessionWithUser before apply: managed=%v err=%v", managed, err)
+		}
+
+		// StoreA commits ApplyInstaller.
+		bundle := testInstallerBundle()
+		if _, err := storeA.ApplyInstaller(ctx, bundle, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// StoreB must enforce ownership immediately on the very next call.
+		if ok, _ := storeB.InstallerUserAllowed(ctx, uForeign); ok {
+			t.Fatal("StoreB allowed unowned kysignon user after StoreA committed ApplyInstaller")
+		}
+		if managed, allowed, err := storeB.InstallerIdentity(ctx, bundle.SSO.IssuerURL, uForeign.SSOSubject); err != nil || !managed || allowed {
+			t.Fatalf("StoreB InstallerIdentity after apply: managed=%v allowed=%v err=%v, want true, false, nil", managed, allowed, err)
+		}
+		if _, _, managed, err := storeB.GetSessionWithUser(ctx, sess.TokenHash); err != nil || !managed {
+			t.Fatalf("StoreB GetSessionWithUser after apply: managed=%v err=%v, want true, nil", managed, err)
+		}
+
+		// Owned user created by ApplyInstaller is allowed on StoreB.
+		owned, err := storeB.Users().GetUserBySSO(ctx, "kysignon", "owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := storeB.InstallerUserAllowed(ctx, owned); err != nil || !ok {
+			t.Fatalf("StoreB InstallerUserAllowed for owned user: ok=%v err=%v, want true, nil", ok, err)
+		}
+	})
+}
+
+// TestInstallerUserAllowedOverlappingReadsRace exercises concurrent InstallerUserAllowed and
+// InstallerIdentity reads on both the applying store and a peer store overlapping with
+// ApplyInstaller, proving no in-flight read of absence can ever suppress ownership enforcement
+// after ApplyInstaller commits.
+func TestInstallerUserAllowedOverlappingReadsRace(t *testing.T) {
+	t.Parallel()
+	eachDialectPair(t, func(t *testing.T, storeA, storeB *SQLStore) {
+		ctx := context.Background()
+		uForeign := &User{
+			ID:          "u_race_foreign",
+			Username:    "race-foreign",
+			Email:       "race@example.com",
+			Role:        "user",
+			Status:      "active",
+			SSOProvider: "kysignon",
+			SSOSubject:  "sub-race-foreign",
+		}
+		if err := storeA.Users().CreateUser(ctx, uForeign); err != nil {
+			t.Fatal(err)
+		}
+
+		var committed atomic.Bool
+		var stop atomic.Bool
+		var postCommitChecks atomic.Int64
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range 8 {
+			st := storeA
+			if i%2 == 1 {
+				st = storeB
+			}
+			wg.Add(1)
+			go func(st *SQLStore) {
+				defer wg.Done()
+				<-start
+				for !stop.Load() {
+					afterCommit := committed.Load()
+					ok, _ := st.InstallerUserAllowed(ctx, uForeign)
+					if afterCommit {
+						postCommitChecks.Add(1)
+						if ok {
+							t.Errorf("InstallerUserAllowed returned true after ApplyInstaller committed")
+							return
+						}
+					}
+					managed, allowed, _ := st.InstallerIdentity(ctx, "https://identity.example", uForeign.SSOSubject)
+					if afterCommit && (!managed || allowed) {
+						t.Errorf("InstallerIdentity after commit: managed=%v allowed=%v, want true, false", managed, allowed)
+						return
+					}
+				}
+			}(st)
+		}
+
+		close(start)
+		// Let overlapping readers observe absence before ApplyInstaller commits.
+		time.Sleep(15 * time.Millisecond)
+		if _, err := storeA.ApplyInstaller(ctx, testInstallerBundle(), false); err != nil {
+			stop.Store(true)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		committed.Store(true)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for postCommitChecks.Load() < 32 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		stop.Store(true)
+		wg.Wait()
+
+		if postCommitChecks.Load() == 0 {
+			t.Fatal("expected post-commit concurrent checks to run")
+		}
+		for name, st := range map[string]*SQLStore{"storeA": storeA, "storeB": storeB} {
+			if ok, _ := st.InstallerUserAllowed(ctx, uForeign); ok {
+				t.Fatalf("%s allowed unowned user after overlapping ApplyInstaller race", name)
+			}
 		}
 	})
 }
@@ -420,65 +633,107 @@ func TestMigration60QueryPlansUseIndexes(t *testing.T) {
 	}
 }
 
-// TestRecordReplayAsyncCommitPreservesSessionGUC verifies RecordReplay enforces freshness,
-// duplicate refusal, and expired takeover on both dialects, and on PostgreSQL keeps
-// synchronous_commit=off scoped strictly to the statement without leaking to pooled sessions.
-func TestRecordReplayAsyncCommitPreservesSessionGUC(t *testing.T) {
+// TestRecordReplaySynchronousCommitAndDurableRejection verifies RecordReplay enforces freshness,
+// duplicate refusal, and expired takeover on both dialects, and on PostgreSQL preserves durable
+// synchronous commit (never flipping synchronous_commit to off even transaction-locally) while
+// durably rejecting duplicates across stores.
+func TestRecordReplaySynchronousCommitAndDurableRejection(t *testing.T) {
 	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		c := s.Coordination()
 
-		fresh, err := c.RecordReplay(ctx, "dpop:async-1", "a1", 50*time.Millisecond)
+		fresh, err := c.RecordReplay(ctx, "dpop:sync-1", "a1", 50*time.Millisecond)
 		if err != nil || !fresh {
 			t.Fatalf("first RecordReplay: fresh=%v err=%v", fresh, err)
 		}
-		fresh, err = c.RecordReplay(ctx, "dpop:async-1", "a2", time.Minute)
+		fresh, err = c.RecordReplay(ctx, "dpop:sync-1", "a2", time.Minute)
 		if err != nil || fresh {
 			t.Fatalf("duplicate RecordReplay: fresh=%v err=%v, want false, nil", fresh, err)
 		}
 		time.Sleep(80 * time.Millisecond)
-		fresh, err = c.RecordReplay(ctx, "dpop:async-1", "a3", time.Minute)
+		fresh, err = c.RecordReplay(ctx, "dpop:sync-1", "a3", time.Minute)
 		if err != nil || !fresh {
 			t.Fatalf("expired takeover RecordReplay: fresh=%v err=%v, want true, nil", fresh, err)
 		}
+	})
 
-		if s.driver == "postgres" {
-			// Pin one pooled session to synchronous_commit='on' (CI may set the cluster
-			// default to 'off') and verify RecordReplay's transaction-local set_config
-			// reverts to 'on' immediately after the statement completes.
-			conn, err := s.db.Conn(ctx)
-			if err != nil {
+	t.Run("postgres_synchronous_commit_preserved", func(t *testing.T) {
+		ctx := context.Background()
+		// Open two stores on a fresh schema with synchronous_commit=on in startup params
+		// (overriding any cluster-wide synchronous_commit=off in CI) and assert via trigger
+		// that RecordReplay executes every insert and takeover update with synchronous_commit='on'.
+		baseDSN := pgTarget(t)
+		sep := "?"
+		if strings.Contains(baseDSN, "?") {
+			sep = "&"
+		}
+		syncDSN := baseDSN + sep + "synchronous_commit=on"
+		stA, err := openPostgres(ctx, syncDSN, 4, 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stA.Close()
+		stB, err := openPostgres(ctx, syncDSN, 4, 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stB.Close()
+		sA := stA.(*SQLStore)
+
+		if _, err := sA.db.ExecContext(ctx, `
+			CREATE TABLE replay_sync_audit (id SERIAL PRIMARY KEY, sync_setting TEXT NOT NULL);
+			CREATE OR REPLACE FUNCTION audit_replay_sync_commit() RETURNS TRIGGER AS $$
+			DECLARE
+				cur TEXT := current_setting('synchronous_commit');
+			BEGIN
+				INSERT INTO replay_sync_audit (sync_setting) VALUES (cur);
+				IF cur = 'off' THEN
+					RAISE EXCEPTION 'RecordReplay flipped synchronous_commit to off';
+				END IF;
+				RETURN NEW;
+			END;
+			$$ LANGUAGE plpgsql;
+			CREATE TRIGGER trg_audit_replay_sync_commit
+			AFTER INSERT OR UPDATE ON kypost_replay
+			FOR EACH ROW EXECUTE FUNCTION audit_replay_sync_commit();
+		`); err != nil {
+			t.Fatal(err)
+		}
+
+		if fresh, err := stA.Coordination().RecordReplay(ctx, "dpop:durable-1", "a1", 80*time.Millisecond); err != nil || !fresh {
+			t.Fatalf("first RecordReplay: fresh=%v err=%v", fresh, err)
+		}
+		if fresh, err := stB.Coordination().RecordReplay(ctx, "dpop:durable-1", "a2", time.Minute); err != nil || fresh {
+			t.Fatalf("cross-store duplicate RecordReplay: fresh=%v err=%v, want false, nil", fresh, err)
+		}
+		time.Sleep(110 * time.Millisecond)
+		if fresh, err := stB.Coordination().RecordReplay(ctx, "dpop:durable-1", "a3", time.Minute); err != nil || !fresh {
+			t.Fatalf("expired takeover RecordReplay: fresh=%v err=%v, want true, nil", fresh, err)
+		}
+		if fresh, err := stA.Coordination().RecordReplay(ctx, "dpop:durable-1", "a4", time.Minute); err != nil || fresh {
+			t.Fatalf("duplicate after takeover: fresh=%v err=%v, want false, nil", fresh, err)
+		}
+
+		rows, err := sA.db.QueryContext(ctx, `SELECT sync_setting FROM replay_sync_audit ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var seen []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
 				t.Fatal(err)
 			}
-			defer func() {
-				_, _ = conn.ExecContext(context.Background(), `RESET synchronous_commit`)
-				_ = conn.Close()
-			}()
-			if _, err := conn.ExecContext(ctx, `SET SESSION synchronous_commit = 'on'`); err != nil {
-				t.Fatal(err)
-			}
-			now := fmt.Sprintf("%d", time.Now().UnixMilli())
-			for i := range 4 {
-				var got string
-				err := conn.QueryRowContext(ctx,
-					`INSERT INTO kypost_replay (event_id, expires_at, attempt)
-					 SELECT $1, `+now+` + $2, $3 FROM (SELECT set_config('synchronous_commit', 'off', true)) _
-					 ON CONFLICT(event_id) DO UPDATE SET expires_at = excluded.expires_at, attempt = excluded.attempt
-					 WHERE kypost_replay.expires_at <= `+now+`
-					 RETURNING event_id`,
-					fmt.Sprintf("dpop:guc-%d", i), int64(time.Minute/time.Millisecond), "a4",
-				).Scan(&got)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var syncCommit string
-				if err := conn.QueryRowContext(ctx, `SHOW synchronous_commit`).Scan(&syncCommit); err != nil {
-					t.Fatal(err)
-				}
-				if syncCommit != "on" {
-					t.Fatalf("RecordReplay leaked synchronous_commit=%q to pooled session, want on", syncCommit)
-				}
+			seen = append(seen, v)
+		}
+		if len(seen) != 2 {
+			t.Fatalf("expected 2 audited replay writes (insert + takeover), got %d (%v)", len(seen), seen)
+		}
+		for i, v := range seen {
+			if v != "on" {
+				t.Fatalf("replay write %d ran with synchronous_commit=%q, want on", i, v)
 			}
 		}
 	})

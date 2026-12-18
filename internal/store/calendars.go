@@ -422,8 +422,8 @@ type putOpts struct {
 	exclusiveOrg       bool
 }
 
-// retryObjectWrite runs f, retrying under an exclusive org lock if a shared-lock fast path saw
-// tight quota headroom or sponsorship/scheduling state, and retrying on PostgreSQL deadlock 40P01.
+// retryObjectWrite runs f, retrying under an exclusive org lock if a shared-lock attempt saw
+// quota/pool-enforced growth or sponsorship/scheduling state, and retrying on PostgreSQL deadlock 40P01.
 func retryObjectWrite[T any](f func(exclusiveOrg bool) (T, error)) (T, error) {
 	exclusive := false
 	for {
@@ -471,21 +471,33 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 
 	var calOrg OrgID
 	var ownerKind, ownerID string
+	var rawQuotas, mode, staff string
+	var since, seq, expires, reportUsed, stale, now int64
+	var ceiling sql.NullInt64
+	var inflight bool
+	var estPrevBytes int64
 	var err error
+	prevBytesSubquery := `COALESCE((SELECT ` + objBytes + ` FROM calendar_objects WHERE calendar_id = calendars.id AND name = ?), -1)`
+	policyCols := `o.quotas_json,
+COALESCE((SELECT value FROM server_settings WHERE key='tenancy_mode'), ''),
+COALESCE((SELECT value FROM server_settings WHERE key='tenancy_staff_org'), ''),
+o.pool_since, o.pool_seq, o.pool_ceiling, o.pool_expires_at, o.pool_inflight, o.pool_report_used, o.pool_stale_seq, ` + c.store.dbNow() + `, ` + prevBytesSubquery
 	if opts.expectOrg != "" {
 		gate := c.store.orgServes("calendars.org_id")
 		if c.store.e2ee.export {
 			gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = calendars.org_id)"
 		}
 		var orgActive bool
-		err = tx.QueryRowContext(ctx, c.q(`SELECT org_id, owner_kind, owner_id, `+gate+` FROM calendars WHERE id = ?`), o.CalendarID).
-			Scan(&calOrg, &ownerKind, &ownerID, &orgActive)
+		err = tx.QueryRowContext(ctx, c.q(`SELECT calendars.org_id, calendars.owner_kind, calendars.owner_id, `+gate+`, `+policyCols+`
+FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), o.Name, o.CalendarID).
+			Scan(&calOrg, &ownerKind, &ownerID, &orgActive, &rawQuotas, &mode, &staff, &since, &seq, &ceiling, &expires, &inflight, &reportUsed, &stale, &now, &estPrevBytes)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (calOrg != opts.expectOrg || !orgActive)) {
 			return false, ErrNotFound
 		}
 	} else {
-		err = tx.QueryRowContext(ctx, c.q(`SELECT org_id, owner_kind, owner_id FROM calendars WHERE id = ?`), o.CalendarID).
-			Scan(&calOrg, &ownerKind, &ownerID)
+		err = tx.QueryRowContext(ctx, c.q(`SELECT calendars.org_id, calendars.owner_kind, calendars.owner_id, `+policyCols+`
+FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), o.Name, o.CalendarID).
+			Scan(&calOrg, &ownerKind, &ownerID, &rawQuotas, &mode, &staff, &since, &seq, &ceiling, &expires, &inflight, &reportUsed, &stale, &now, &estPrevBytes)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrNotFound
 		}
@@ -494,10 +506,19 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 		return false, err
 	}
 
-	// Acquire org lock first: shared for ordinary writes with ample quota headroom so concurrent
-	// users in the same org never serialize on each other, and exclusive when near max_bytes or
-	// pool_ceiling, under the install-wide cap, or when sponsorship/scheduling/delivery applies.
-	needExcl := !ownTx || opts.exclusiveOrg || lim.MaxTotalBytes > 0 || plan != nil || o.DeliveryID != "" || o.FoldInboxID != "" || o.DeliveryRecipient != ""
+	estNewBytes := int64(len(o.Data) + len(o.Sealed))
+	// SkeletonOnly over an existing sealed row preserves prevSealed, so treat it as potentially
+	// growing when choosing the initial lock mode; the post-seal check below enforces the exact delta.
+	estGrows := estPrevBytes < 0 || estNewBytes > estPrevBytes || (o.SkeletonOnly && len(o.Sealed) == 0)
+	prePool, _ := orgPoolBudget(mode, staff, calOrg, since, seq, expires, reportUsed, stale, now, ceiling, inflight)
+	hasOrgLimit := parseOrgQuotas(rawQuotas).MaxBytes != nil || prePool != nil
+
+	// Acquire org lock first: exclusive for any quota/pool-enforced growth, install-wide cap, or
+	// sponsorship/scheduling/delivery write so aggregate org usage is serialized before reading
+	// g.before; shared only for unlimited orgs and strictly non-growing writes without
+	// sponsorship/scheduling (still excluding exclusive org operations such as storage reports,
+	// purges, bookings, and growing quota-enforced writes).
+	needExcl := !ownTx || opts.exclusiveOrg || lim.MaxTotalBytes > 0 || plan != nil || o.DeliveryID != "" || o.FoldInboxID != "" || o.DeliveryRecipient != "" || (hasOrgLimit && estGrows)
 	if ownTx {
 		if lim.MaxTotalBytes > 0 {
 			keys := []string{totalLock, orgLockKey(calOrg)}
@@ -523,7 +544,7 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	if err != nil {
 		return false, err
 	}
-	if !needExcl && guard.needsExclusiveLock(int64(len(o.Data)+len(o.Sealed))) {
+	if !needExcl && guard != nil && estGrows {
 		return false, errNeedExclusiveOrgLock
 	}
 
@@ -622,8 +643,9 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 			return false, err
 		}
 	}
+	delta := stored.counted() - prev.countedBytes
 	hasCrossUserOrSched := o.InvitationSender != "" || o.InvitationRecipient != "" || reserve != nil || len(rows) > 0
-	if !needExcl && hasCrossUserOrSched {
+	if !needExcl && (hasCrossUserOrSched || hadPrevReserve || prev.invitationSender != "" || (guard != nil && delta > 0)) {
 		return false, errNeedExclusiveOrgLock
 	}
 	// Every user this write charges, from here to the queue, under their org's lock: an
@@ -796,8 +818,8 @@ sealed = excluded.sealed, parts_version = excluded.parts_version, plain_size = e
 			return false, err
 		}
 	}
-	exactDelta := len(rows) == 0 && reserve == nil && !hadPrevReserve && o.FoldInboxID == "" && o.DeliveryID == "" && o.InvitationSender == "" && prev.invitationSender == ""
-	if err := guard.checkDelta(ctx, c, tx, stored.counted()-prev.countedBytes, exactDelta); err != nil {
+	exactDelta := needExcl && len(rows) == 0 && reserve == nil && !hadPrevReserve && o.FoldInboxID == "" && o.DeliveryID == "" && o.InvitationSender == "" && prev.invitationSender == ""
+	if err := guard.checkDelta(ctx, c, tx, delta, exactDelta); err != nil {
 		return false, err
 	}
 	if ownTx {
@@ -912,7 +934,7 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 			return err
 		}
 	}
-	exactDelta := len(rows) == 0 && prev.component == "VTODO" && prev.invitationSender == ""
+	exactDelta := needExcl && len(rows) == 0 && prev.component == "VTODO" && prev.invitationSender == ""
 	if err := guard.checkDelta(ctx, c, tx, -prev.countedBytes, exactDelta); err != nil {
 		return err
 	}

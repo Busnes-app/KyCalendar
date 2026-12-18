@@ -132,20 +132,10 @@ func (c *coordinationStore) RecordReplay(ctx context.Context, id, attempt string
 	}
 	now := c.nowMillis()
 	// Insert, or take over an expired record; a live one stays and nothing is returned.
-	var q string
-	if c.store.driver == "postgres" {
-		// Ephemeral anti-replay window: commit asynchronously in the single-statement implicit
-		// transaction so hot E2EE DPoP PUTs do not pay a second synchronous WAL fsync and
-		// cross-AZ replication RTT. Placing set_config(..., true) in FROM prevents planner
-		// elimination while scoping synchronous_commit=off strictly to this statement.
-		q = `INSERT INTO kypost_replay (event_id, expires_at, attempt) SELECT ?, ` + now + ` + ?, ? FROM (SELECT set_config('synchronous_commit', 'off', true)) _
+	// Always commit synchronously so a crash before WAL flush cannot drop an accepted nonce.
+	q := `INSERT INTO kypost_replay (event_id, expires_at, attempt) VALUES (?, ` + now + ` + ?, ?)
 ON CONFLICT (event_id) DO UPDATE SET expires_at = excluded.expires_at, attempt = excluded.attempt WHERE kypost_replay.expires_at <= ` + now + `
 RETURNING event_id`
-	} else {
-		q = `INSERT INTO kypost_replay (event_id, expires_at, attempt) VALUES (?, ` + now + ` + ?, ?)
-ON CONFLICT (event_id) DO UPDATE SET expires_at = excluded.expires_at, attempt = excluded.attempt WHERE kypost_replay.expires_at <= ` + now + `
-RETURNING event_id`
-	}
 	var got string
 	err := c.store.db.QueryRowContext(ctx, c.store.rebind(q), id, window.Milliseconds(), attempt).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {

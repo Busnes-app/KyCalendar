@@ -370,8 +370,9 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	var user *store.User
 	var err error
 	joinedSnapshot := false
+	installerManaged := false
 	if sqlStore, ok := sm.store.(*store.SQLStore); ok {
-		sess, user, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
+		sess, user, installerManaged, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
 		if bearer && errors.Is(err, store.ErrNotFound) {
 			end, endErr := sm.store.Sessions().NativeSessionEnded(r.Context(), tokenHash, sm.now().UTC())
 			switch {
@@ -405,7 +406,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 		}
 		// Another request may have extended expires_at concurrently; reload once.
 		if sqlStore, ok := sm.store.(*store.SQLStore); ok {
-			sess, user, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
+			sess, user, installerManaged, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
 		} else {
 			sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
 		}
@@ -428,9 +429,12 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			return nil, nil, err
 		}
 	}
-	allowed, err := sm.store.InstallerUserAllowed(r.Context(), user)
-	if err != nil {
-		return nil, nil, err // unavailable: the session stays
+	allowed := true
+	if !joinedSnapshot || installerManaged {
+		allowed, err = sm.store.InstallerUserAllowed(r.Context(), user)
+		if err != nil {
+			return nil, nil, err // unavailable: the session stays
+		}
 	}
 	// A session of an org that is not active (tenancy spec D6) ends as an inactive account's does;
 	// an export-only one lives only while its org is deletion_scheduled.
