@@ -120,7 +120,7 @@ limits; one phone with an old app password can lock every calendar app in the of
 
 The email step of the sign-in screen, which only chooses between a password and single sign-on,
 has its own budget, `KY_RATE_LIMIT_SSO_START_PER_MINUTE` (default 300 a minute per address,
-IPv6 grouped by /64), so 200 people behind one address can each reach KyIdentity within a
+IPv6 grouped by /64, counted in each replica's memory), so 200 people behind one address can each reach KyIdentity within a
 minute; starting single sign-on itself has no per-address limit, and KyIdentity checks and
 limits the credentials.
 

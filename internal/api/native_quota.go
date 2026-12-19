@@ -244,8 +244,8 @@ func (q *nativeQuota) evicted(hash string) {
 	}
 }
 
-// allowNativeIP is allowPerIP for the native routes, counted in memory under an iphash token
-// on every backend, never in the shared database windows.
+// allowNativeIP is allowPerIP for the native routes and the web sign-in routing step, counted in
+// memory under an iphash token on every backend, never in the shared database windows.
 func (s *Server) allowNativeIP(r *http.Request, bucket string, limit int, window time.Duration) bool {
 	token := "unknown"
 	if s.ipHasher != nil {

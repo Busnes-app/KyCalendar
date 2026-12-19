@@ -20,7 +20,9 @@ func (s *Server) handleSignInRoute(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !s.allowPerIP(r, "signin-route", s.config.Security.SSOStartPerMinute, time.Minute) {
+	// Routing checks no credential, so its window stays in this replica's memory under an iphash
+	// token (never the shared database); an allowlisted office draws on its office budget first.
+	if _, office := s.officeExempt(r, "signin-route"); !office && !s.allowNativeIP(r, "signin-route", s.config.Security.SSOStartPerMinute, time.Minute) {
 		s.writeError(w, http.StatusTooManyRequests, "Too many sign-in attempts")
 		return
 	}
