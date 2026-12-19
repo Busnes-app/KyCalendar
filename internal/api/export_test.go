@@ -135,12 +135,10 @@ func KyPostLinkForTest(s *Server) *kypost.Link { return s.kypost }
 // SchedulingOnForTest reports whether server-side scheduling is on.
 func SchedulingOnForTest(s *Server) bool { return s.sched != nil }
 
-// SetPasswordVerifyForTest replaces sign-in's password check and returns the restore func, so a
-// test can count verifications. Test-only.
-func SetPasswordVerifyForTest(f func(pass, hash string) (bool, error)) func() {
-	old := passwordVerify
-	passwordVerify = f
-	return func() { passwordVerify = old }
+// SetPasswordVerifierForTest replaces password.Verify for one server's sign-in and password
+// change, so a test can count checks or make the derivation budget shed one. Test-only.
+func SetPasswordVerifierForTest(s *Server, verify func(plaintext, encoded string) (bool, error)) {
+	s.verifyPassword = verify
 }
 
 // OfficeBudgetForTest is what allowlisted networks share per per-IP limit each minute.

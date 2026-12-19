@@ -420,6 +420,10 @@ test('a hosted member creates, edits, moves and deletes a sealed event', async (
   // One occurrence goes; the series stays.
   page.on('dialog', d => d.accept());
   const edited = page.locator('.fc-event, .fc-list-event', { hasText: 'Private edited' });
+  // Next week holds seven occurrences whatever today is; on the last day of a week the current
+  // view holds only one, and deleting it would leave nothing for the series step below.
+  await page.locator('.fc-next-button').click();
+  await expect(edited).toHaveCount(7);
   const before = await edited.count();
   await edited.first().click();
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
@@ -440,6 +444,7 @@ test('a hosted member creates, edits, moves and deletes a sealed event', async (
 
   // Dragging moves a one-off event: a mouse in the week grid (phones show the list).
   if (testInfo.project.use.viewport.width <= 720) return;
+  await page.locator('.fc-today-button').click(); // back to the week a new event lands in
   await page.getByRole('button', { name: 'New event' }).click();
   await dialog.getByLabel('Title', { exact: true }).fill('Private move me');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();

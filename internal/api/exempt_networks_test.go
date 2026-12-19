@@ -299,12 +299,19 @@ func TestConcurrentOfficeGuessesCannotOutrunTheFailureLimits(t *testing.T) {
 	t.Run("sign-in", func(t *testing.T) {
 		srv, st, _ := setupTestServer(t)
 		loginAs(t, srv, st, "carol", "user")
+		carolHash, err := testPasswordHash()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Guesses past the window still cost a check, against the dummy hash; only checks of
+		// carol's own hash count here.
 		var verified atomic.Int64
-		restore := api.SetPasswordVerifyForTest(func(pass, hash string) (bool, error) {
-			verified.Add(1)
+		api.SetPasswordVerifierForTest(srv, func(pass, hash string) (bool, error) {
+			if hash == carolHash {
+				verified.Add(1)
+			}
 			return false, nil
 		})
-		defer restore()
 		concurrently(40, func() { loginFrom(t, srv, officePeer, "carol", "WrongPass123!") })
 		if got := verified.Load(); got != 10 {
 			t.Fatalf("%d guesses reached password verification, want exactly 10", got)

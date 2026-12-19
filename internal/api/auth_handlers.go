@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/password"
 	"github.com/Busnes-app/kycalendar/internal/auth"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -33,8 +35,50 @@ func (s *Server) handlePoWChallenge(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, challenge)
 }
 
-// passwordVerify is password.Verify; a test swaps it to count verifications.
-var passwordVerify = password.Verify
+// loginDummy is the hash unknown and password-less names, and exhausted account windows,
+// verify against. It is minted on first use and kept only once minted, so a mint shed under
+// load is tried again next time.
+var loginDummy struct {
+	mu   sync.Mutex
+	hash string
+}
+
+func loginDummyHash() (string, error) {
+	loginDummy.mu.Lock()
+	defer loginDummy.mu.Unlock()
+	if loginDummy.hash != "" {
+		return loginDummy.hash, nil
+	}
+	h, err := password.Hash(crypto.RandomHex(32))
+	if err != nil {
+		return "", err
+	}
+	loginDummy.hash = h
+	return h, nil
+}
+
+// writeAuthBusy answers a password check the derivation budget shed (password.ErrBusy): the
+// server saying "not now", not the user getting the password wrong.
+func (s *Server) writeAuthBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	s.writeError(w, http.StatusServiceUnavailable, "Authentication temporarily unavailable")
+}
+
+// failLogin answers a sign-in that cannot succeed after one derivation against loginDummyHash,
+// through the same s.verifyPassword as a real check, so it costs what a wrong password costs
+// and sheds the same way: 503 when the budget is full, else 401. A shed check calls refund.
+func (s *Server) failLogin(w http.ResponseWriter, pass string, refund func()) {
+	stored, err := loginDummyHash()
+	if err == nil {
+		_, err = s.verifyPassword(pass, stored)
+	}
+	if errors.Is(err, password.ErrBusy) {
+		refund()
+		s.writeAuthBusy(w)
+		return
+	}
+	s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
+}
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -74,8 +118,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// Every failure is the same 401 and costs one password derivation, so neither body nor time
 	// tells an unknown, password-less or disabled account from a wrong password.
 	if err != nil || user.PasswordHash == "" {
-		password.DummyVerify()
-		s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
+		s.failLogin(w, req.Password, noRefund)
 		return
 	}
 	// Failures per account and client address (IPv6 by /64), so a stranger cannot keep someone
@@ -84,11 +127,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	accountKey := "login:" + user.ID + "@" + s.limitIP(r)
 	refund, allowed := s.takeAccountAttempt(r.Context(), accountKey, 10, 15*time.Minute)
 	if !allowed {
-		password.DummyVerify()
-		s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
+		s.failLogin(w, req.Password, refund)
 		return
 	}
-	if ok, err := passwordVerify(req.Password, user.PasswordHash); err != nil || !ok {
+	ok, err := s.verifyPassword(req.Password, user.PasswordHash)
+	if errors.Is(err, password.ErrBusy) {
+		// The server shed the derivation; the guess was never checked, so it is not a strike.
+		refund()
+		s.writeAuthBusy(w)
+		return
+	}
+	if err != nil || !ok {
 		s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
