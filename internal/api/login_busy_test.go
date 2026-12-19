@@ -102,13 +102,19 @@ func TestShedPasswordCheckAnswers503AndIsNotAStrike(t *testing.T) {
 			t.Fatalf("wrong password %d: %d %s", i, w.Code, w.Body.String())
 		}
 	}
+	// Repeated shed checks at the full window refund only their own reservation, so they never
+	// reopen it: afterwards both the right and a wrong password are still refused.
 	shed.Store(true)
-	if w := once(other, "heidi", testPassword); !isShed(w) {
-		t.Fatalf("exhausted window, shed check: %d %s; must match an unknown name's 503", w.Code, w.Body.String())
+	for i := 1; i <= 5; i++ {
+		if w := once(other, "heidi", testPassword); !isShed(w) {
+			t.Fatalf("exhausted window, shed check %d: %d %s; must match an unknown name's 503", i, w.Code, w.Body.String())
+		}
 	}
 	shed.Store(false)
-	if w := settled(other, "heidi", testPassword); w.Code != http.StatusUnauthorized {
-		t.Fatalf("exhausted window once the budget is free: %d %s", w.Code, w.Body.String())
+	for _, pass := range []string{testPassword, "WrongPass123!"} {
+		if w := settled(other, "heidi", pass); w.Code != http.StatusUnauthorized {
+			t.Fatalf("exhausted window once the budget is free (%s): %d %s; shed checks reopened the window", pass, w.Code, w.Body.String())
+		}
 	}
 }
 
