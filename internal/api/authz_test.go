@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/ky-primitives/password"
 	"github.com/Busnes-app/kycalendar/internal/api"
@@ -24,6 +26,21 @@ const testPassword = "SuperSecretPass123!"
 var testPasswordHash = sync.OnceValues(func() (string, error) {
 	return password.HashWith(testPassword, password.Params{Memory: 8 * 1024, Time: 1, Threads: 1})
 })
+
+// serveLogin sends a sign-in the way a client honouring Retry-After does: a 503 means the
+// password derivation budget shed the check (parallel tests share it), not an answer.
+func serveLogin(srv *api.Server, req *http.Request, body []byte) *httptest.ResponseRecorder {
+	for attempt := 0; ; attempt++ {
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable || attempt == 20 {
+			return w
+		}
+		time.Sleep(250 * time.Millisecond)
+		req = req.Clone(req.Context())
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+}
 
 // loginAs creates a user with the given role and returns its session cookie.
 func loginAs(t *testing.T, srv *api.Server, st store.Store, username, role string) *http.Cookie {
@@ -49,8 +66,7 @@ func loginAs(t *testing.T, srv *api.Server, st store.Store, username, role strin
 	body, _ := json.Marshal(map[string]string{"username": username, "password": testPassword})
 	req := httptest.NewRequest("POST", "/api/auth/login", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, req)
+	w := serveLogin(srv, req, body)
 	if w.Code != http.StatusOK {
 		t.Fatalf("login as %s: got %d: %s", username, w.Code, w.Body.String())
 	}

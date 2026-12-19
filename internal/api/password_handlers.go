@@ -28,7 +28,15 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, "Your sign-in provider looks after your password")
 		return
 	}
-	if !s.allowPerIP(r, "password-change", 10, time.Minute) || !s.allowAccountAttempt(r.Context(), "password-change:"+user.ID, 5, time.Minute) {
+	if !s.allowPerIP(r, "password-change", 10, time.Minute) {
+		s.writeError(w, http.StatusTooManyRequests, "Too many password change attempts")
+		return
+	}
+	// The per-user window is refunded when verification is shed (as sign-in does), so a busy
+	// server cannot spend a user's attempts on passwords it never checked. The per-IP window
+	// stays charged.
+	refund, allowed := s.takeAccountAttempt(r.Context(), "password-change:"+user.ID, 5, time.Minute)
+	if !allowed {
 		s.writeError(w, http.StatusTooManyRequests, "Too many password change attempts")
 		return
 	}
@@ -52,7 +60,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "Choose a different password")
 		return
 	}
-	ok, err := password.Verify(req.CurrentPassword, user.PasswordHash)
+	ok, err := s.verifyPassword(req.CurrentPassword, user.PasswordHash)
+	if errors.Is(err, password.ErrBusy) {
+		refund() // never checked, so not a strike
+		s.writeAuthBusy(w)
+		return
+	}
 	if err != nil || !ok {
 		s.writeError(w, http.StatusUnauthorized, "Current password is incorrect")
 		return

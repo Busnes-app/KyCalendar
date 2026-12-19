@@ -15,6 +15,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/iphash"
 	"github.com/Busnes-app/ky-primitives/netallow"
+	"github.com/Busnes-app/ky-primitives/password"
 	"github.com/Busnes-app/ky-primitives/recoveryclient"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/auth"
@@ -55,6 +56,9 @@ type Server struct {
 	// signinDigest is the digest of the sign-in rows the live provider was built from;
 	// "" after a local save, until FollowSignIn reloads (signin_replica.go).
 	signinDigest atomic.Pointer[string]
+	// verifyPassword is password.Verify; a test swaps it to count checks or to reach
+	// password.ErrBusy without touching other servers.
+	verifyPassword func(plaintext, encoded string) (bool, error)
 	// nonceFallback holds a per-server random HMAC key when Security.SessionSecret is empty.
 	nonceFallbackOnce sync.Once
 	nonceFallback     string
@@ -252,6 +256,8 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 		attempts: make(map[string]attemptWindow),
 		accounts: make(map[string]attemptWindow),
 		ipHasher: iphash.New(),
+
+		verifyPassword: password.Verify,
 	}
 	scimSrv.SetIPHasher(s.hashIP)
 

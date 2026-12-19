@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Sign-in and password change answer 503 `Authentication temporarily unavailable` with
+  `Retry-After: 1` when the server is already running its maximum number of password
+  derivations, instead of 401. The password was not checked, so the attempt no longer counts
+  toward the account's sign-in window (10 per 15 minutes) or the per-user password-change limit
+  (5 a minute). Unknown names take the same path. Upgrade impact: clients may see 503 from
+  `POST /api/auth/login` and `POST /api/auth/change-password` under load and should retry after
+  the `Retry-After` delay. No configuration or database changes.
+
 - Hosted Calendar starts: the hosted gate (`sealedModeComplete`, owner decision D2) is open now that
   the hosted web client has passed review. A hosted build still requires `KYCALENDAR_TENANCY=multi`
   and the hosted issuer. The claims register, clients page and assurance case describe what the
