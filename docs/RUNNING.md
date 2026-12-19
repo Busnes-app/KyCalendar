@@ -95,7 +95,7 @@ run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds
 ## Settings in `.env`
 
 Compose passes these from `.env` to the server: `KY_APP_URL`, `KY_ENV`, `KY_SESSION_SECRET`,
-`KY_ADMIN_PASSWORD`, `KY_TRUSTED_PROXIES`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, `KY_SCIM_TOKEN`, `KY_KYSIGNON_ISSUER`,
+`KY_ADMIN_PASSWORD`, `KY_TRUSTED_PROXIES`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, `KY_RATE_LIMIT_SSO_START_PER_MINUTE`, `KY_SCIM_TOKEN`, `KY_KYSIGNON_ISSUER`,
 `KY_KYSIGNON_CLIENT_ID`, `KY_KYSIGNON_SECRET`, `KY_KYSIGNON_HMAC_SECRET` and the
 `KYCALENDAR_*` settings below. Unset, each keeps the server's default. A production `.env`
 (mode 600) holds at least:
@@ -117,6 +117,12 @@ Sign-in, password change, CalDAV and agent (`/mcp`) sign-in are limited per clie
 15 minutes. Staff in one office usually share one public NAT address, so they share those
 limits; one phone with an old app password can lock every calendar app in the office out for
 15 minutes.
+
+The email step of the sign-in screen, which only chooses between a password and single sign-on,
+has its own budget, `KY_RATE_LIMIT_SSO_START_PER_MINUTE` (default 300 a minute per address,
+IPv6 grouped by /64), so 200 people behind one address can each reach KyIdentity within a
+minute; starting single sign-on itself has no per-address limit, and KyIdentity checks and
+limits the credentials.
 
 List the office's networks to lift the per-address limits for them only: in `.env` as
 `KY_RATE_LIMIT_EXEMPT_NETWORKS=203.0.113.0/24,2001:db8:1::/48`, or as an administrator under

@@ -20,7 +20,7 @@ func (s *Server) handleSignInRoute(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !s.allowPerIP(r, "signin-route", 20, time.Minute) {
+	if !s.allowPerIP(r, "signin-route", s.config.Security.SSOStartPerMinute, time.Minute) {
 		s.writeError(w, http.StatusTooManyRequests, "Too many sign-in attempts")
 		return
 	}

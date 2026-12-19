@@ -5,6 +5,7 @@ import (
 	"crypto/fips140"
 	"encoding/json"
 	"fmt"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -168,13 +169,28 @@ func TestEmailFirstSignInRoutesByDomain(t *testing.T) {
 		}
 	}
 
-	for range 16 {
-		if w := post("alice@suite.example"); w.Code != http.StatusOK {
+	// An office behind one address: the four routes above plus the rest of the
+	// KY_RATE_LIMIT_SSO_START_PER_MINUTE default (300) pass; the next is refused.
+	routed := 4
+	for routed < 1000 {
+		w := post("alice@suite.example")
+		if w.Code == http.StatusTooManyRequests {
+			break
+		}
+		if w.Code != http.StatusOK {
 			t.Fatalf("within sign-in-route rate budget: %d %s", w.Code, w.Body.String())
 		}
+		routed++
 	}
-	if w := post("alice@suite.example"); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("sign-in-route rate limit: %d", w.Code)
+	if routed != config.DefaultSSOStartPerMinute {
+		t.Fatalf("sign-in-route admitted %d from one address, want %d", routed, config.DefaultSSOStartPerMinute)
+	}
+	// Password sign-in keeps its own 20-a-minute per-address window.
+	if w := httptest.NewRecorder(); true {
+		s.ServeHTTP(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"nobody","password":"wrong-password"}`)))
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatal("password sign-in shared the routing budget")
+		}
 	}
 	if n := lookups.Load(); n != 1 {
 		t.Errorf("settings and routing should share one directory read, got %d", n)
