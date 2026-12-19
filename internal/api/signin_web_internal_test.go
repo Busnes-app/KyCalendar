@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -168,13 +169,28 @@ func TestEmailFirstSignInRoutesByDomain(t *testing.T) {
 		}
 	}
 
-	for range 16 {
-		if w := post("alice@suite.example"); w.Code != http.StatusOK {
+	// An office behind one address: the four routes above plus the rest of the
+	// KY_RATE_LIMIT_SSO_START_PER_MINUTE default (300) pass; the next is refused.
+	routed := 4
+	for routed < 1000 {
+		w := post("alice@suite.example")
+		if w.Code == http.StatusTooManyRequests {
+			break
+		}
+		if w.Code != http.StatusOK {
 			t.Fatalf("within sign-in-route rate budget: %d %s", w.Code, w.Body.String())
 		}
+		routed++
 	}
-	if w := post("alice@suite.example"); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("sign-in-route rate limit: %d", w.Code)
+	if routed != config.DefaultSSOStartPerMinute {
+		t.Fatalf("sign-in-route admitted %d from one address, want %d", routed, config.DefaultSSOStartPerMinute)
+	}
+	// Password sign-in keeps its own 20-a-minute per-address window.
+	if w := httptest.NewRecorder(); true {
+		s.ServeHTTP(w, httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"nobody","password":"wrong-password"}`)))
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatal("password sign-in shared the routing budget")
+		}
 	}
 	if n := lookups.Load(); n != 1 {
 		t.Errorf("settings and routing should share one directory read, got %d", n)
@@ -256,5 +272,93 @@ func TestLegacyHTTPProviderKeepsManualSSO(t *testing.T) {
 		if login.Code != http.StatusFound || !strings.HasPrefix(login.Header().Get("Location"), idp.URL+"/authorize?") {
 			t.Fatalf("manual HTTP SSO: %d %s", login.Code, login.Header().Get("Location"))
 		}
+	}
+}
+
+// The sign-in routing step's office capacity leaves password sign-in alone: password login
+// still answers 429 at exactly its 20th-plus-one attempt a minute from one address, whether the
+// routing budget was spent first or not, and spending password attempts leaves routing its 300.
+// An allowlisted office network routes on its office budget before its per-address window, and
+// neither routing nor the cookie-based SSO start stores the address or its hash.
+func TestSignInRouteOfficeCapacity(t *testing.T) {
+	s, _ := davInternalServer(t)
+	idp := newSigningIdP(t)
+	idp.suite = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"domains":["suite.example"]}`)
+	}
+	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kc", "directory-key", idp.Client()))
+	do := func(peer, method, target, body string) int {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.RemoteAddr = peer
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w.Code
+	}
+	route := func(peer string) int {
+		return do(peer, "POST", "/api/auth/signin-route", `{"email":"alice@suite.example"}`)
+	}
+	login := func(peer string, i int) int {
+		return do(peer, "POST", "/api/auth/login", fmt.Sprintf(`{"username":"nobody-%d","password":"wrong-password"}`, i))
+	}
+	spendRoutes := func(peer string, want int) {
+		t.Helper()
+		for i := range want {
+			if code := route(peer); code != http.StatusOK {
+				t.Fatalf("%s route %d: %d", peer, i+1, code)
+			}
+		}
+		if code := route(peer); code != http.StatusTooManyRequests {
+			t.Fatalf("%s route %d: %d, want 429", peer, want+1, code)
+		}
+	}
+	spendLogins := func(peer string) {
+		t.Helper()
+		for i := range 20 {
+			if code := login(peer, i); code == http.StatusTooManyRequests {
+				t.Fatalf("%s password attempt %d refused under its 20", peer, i+1)
+			}
+		}
+		if code := login(peer, 20); code != http.StatusTooManyRequests {
+			t.Fatalf("%s password attempt 21: %d, want 429", peer, code)
+		}
+	}
+	const routedFirst, loggedFirst, office = "198.51.100.40:4000", "198.51.100.41:4000", "203.0.113.5:4000"
+	spendRoutes(routedFirst, config.DefaultSSOStartPerMinute)
+	spendLogins(routedFirst)
+	spendLogins(loggedFirst)
+	spendRoutes(loggedFirst, config.DefaultSSOStartPerMinute)
+
+	// An office network spends the shared office budget (300 a minute) first, then its own window.
+	s.config.Security.RateLimitExemptNetworks = "203.0.113.0/24"
+	s.exemptStored = "\x00reload"
+	s.reloadExempt(t.Context())
+	spendRoutes(office, officeBudget+config.DefaultSSOStartPerMinute)
+
+	// The web SSO start keeps its state in the signed cookie.
+	start := httptest.NewRequest("GET", "/api/sso/kysignon/login?return_to=%2F", nil)
+	start.RemoteAddr = routedFirst
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, start)
+	if w.Code != http.StatusFound || len(w.Result().Cookies()) == 0 {
+		t.Fatalf("web SSO start: %d, %d cookies", w.Code, len(w.Result().Cookies()))
+	}
+	// Nothing about routing reaches the shared database windows (PostgreSQL), and the in-memory
+	// routing window is keyed by the rotating hash, never the address.
+	for _, peer := range []string{routedFirst, loggedFirst, office} {
+		ip, _, _ := strings.Cut(peer, ":")
+		if s.shared != nil {
+			for _, k := range []string{ip, s.ipHasher.HashBucket(ip), s.ipHasher.Hash(ip)} {
+				if hits, _, err := s.shared.AttemptHits(t.Context(), "ip:signin-route:"+k); err != nil || hits != 0 {
+					t.Fatalf("shared routing window for %s: %d hits (%v)", peer, hits, err)
+				}
+			}
+		}
+		s.attemptsMu.Lock()
+		for key := range s.attempts {
+			if strings.HasPrefix(key, "signin-route:") && (strings.Contains(key, ip) || !strings.HasPrefix(key, "signin-route:iph_")) {
+				t.Errorf("in-memory routing window %q is not keyed by the rotating hash", key)
+			}
+		}
+		s.attemptsMu.Unlock()
 	}
 }
