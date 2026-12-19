@@ -89,6 +89,7 @@ var replicaFields = map[string]replicaField{
 	"Security.SessionIdleTTL":          {"session idle lifetime", func(c *Config) string { return c.Security.SessionIdleTTL.String() }},
 	"Security.TrustedProxies":          perHost("KY_TRUSTED_PROXIES"),
 	"Security.RateLimitExemptNetworks": {"KY_RATE_LIMIT_EXEMPT_NETWORKS", func(c *Config) string { return canonicalList(c.Security.RateLimitExemptNetworks) }},
+	"Security.SSOStartPerMinute":       {"KY_RATE_LIMIT_SSO_START_PER_MINUTE", func(c *Config) string { return strconv.Itoa(c.Security.SSOStartPerMinute) }},
 
 	"SSO.Enabled":            {"KY_SSO_ENABLED", func(c *Config) string { return strconv.FormatBool(c.SSO.Enabled) }},
 	"SSO.KySignOnIssuer":     {"KY_KYSIGNON_ISSUER", func(c *Config) string { return c.SSO.KySignOnIssuer }},

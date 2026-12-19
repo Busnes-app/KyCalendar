@@ -280,7 +280,14 @@ type SecurityConfig struct {
 	// RateLimitExemptNetworks is KY_RATE_LIMIT_EXEMPT_NETWORKS in netallow's canonical form:
 	// office networks whose requests skip per-IP limits. The admin setting adds to it.
 	RateLimitExemptNetworks string `json:"-"`
+	// SSOStartPerMinute is KY_RATE_LIMIT_SSO_START_PER_MINUTE: the per-address budget for the
+	// sign-in routing step, which only picks between password and KyIdentity sign-on. It is sized
+	// for an office behind one NAT address; credentials are checked and throttled elsewhere.
+	SSOStartPerMinute int `json:"-"`
 }
+
+// DefaultSSOStartPerMinute lets 200 people behind one address each route their sign-in within a minute.
+const DefaultSSOStartPerMinute = 300
 
 // SSOConfig holds identity provider and federation parameters.
 type SSOConfig struct {
@@ -558,6 +565,12 @@ func LoadFromEnv() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("KY_RATE_LIMIT_EXEMPT_NETWORKS: %w", err)
 	}
+	ssoStartPerMinute := DefaultSSOStartPerMinute
+	if v, ok := os.LookupEnv("KY_RATE_LIMIT_SSO_START_PER_MINUTE"); ok && strings.TrimSpace(v) != "" {
+		if ssoStartPerMinute, err = strconv.Atoi(strings.TrimSpace(v)); err != nil || ssoStartPerMinute < 1 {
+			return nil, fmt.Errorf("KY_RATE_LIMIT_SSO_START_PER_MINUTE: must be a positive integer")
+		}
+	}
 
 	// SCIM is on only with a token the operator chose and gave the IdP.
 	scimToken := getEnv("KY_SCIM_TOKEN", "")
@@ -613,6 +626,7 @@ func LoadFromEnv() (*Config, error) {
 			SessionIdleTTL:          sessionIdleTTL,
 			TrustedProxies:          trustedProxies,
 			RateLimitExemptNetworks: exemptNetworks.String(),
+			SSOStartPerMinute:       ssoStartPerMinute,
 		},
 		SSO: SSOConfig{
 			Enabled:            getEnvBool("KY_SSO_ENABLED", true),
