@@ -6,8 +6,8 @@ Follow the product reference for the published-image or source-build installatio
 
 ## Prepare accounts
 
-Use People for local everyday accounts and Groups for local membership. Sign-in settings configure KyIdentity or another OIDC provider. Use a dedicated administrator identity for management and an everyday identity for calendars: administrators cannot use CalDAV or create app passwords.
+Use People for local everyday accounts and Groups for local membership. Sign-in settings configure KyIdentity or another OIDC provider. Use a dedicated administrator identity for management and an everyday identity for calendars: administrators never see the calendar.
 
-## Connect a calendar client
+## Open the calendar
 
-With your everyday account, create a per-device app password. Configure the client's CalDAV account with the server's HTTPS origin, your username and that app password. Discovery uses `/.well-known/caldav`; a browser session cookie is not a CalDAV credential. Create a test event and check that it appears in both the web app and the client.
+Sign in with your everyday account in a browser; the web app can be installed from the browser on a phone or computer. Server-side CalDAV, app passwords and the `/mcp` agent endpoint have been removed, and native apps are not released yet. Create a test event and check that it appears after a reload.

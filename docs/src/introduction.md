@@ -1,6 +1,6 @@
 # KyCalendar manual
 
-Personal and group calendars in a web app and native CalDAV clients. Local accounts can run independently, or an administrator can connect KyIdentity or another OpenID Connect provider.
+Personal and group calendars and task lists in a web app. Local accounts can run independently, or an administrator can connect KyIdentity or another OpenID Connect provider.
 
 Start with [Getting started](getting-started.md), then [Everyday tasks](using.md).
 Use [Troubleshooting](troubleshooting.md) when something fails. [Reference](reference.md)
