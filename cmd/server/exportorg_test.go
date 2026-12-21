@@ -369,3 +369,114 @@ func TestExportOrgPlaintextLongCalendarID(t *testing.T) {
 		t.Fatalf("short names are kept readable, got %q", got)
 	}
 }
+
+// A finished export is synced before it is reported: every file and folder before it is moved
+// into place and the parent folder after. A failed sync is a failed export that leaves nothing,
+// and a folder that appears at -out while the export runs, even an empty one, is never replaced.
+func TestExportOrgPublishIsDurableAndNeverReplaces(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx := context.Background()
+	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_team", OwnerKind: "group", OwnerID: "cal_team", Slug: "team", Name: "Team", Components: []string{"VEVENT"}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	exportFixture(t, st, "cal_team", "e1", "Team meeting")
+	t.Cleanup(func() { syncExportPath, beforeExportPublish = syncPath, nil })
+
+	parent := t.TempDir()
+	out := filepath.Join(parent, "export")
+	var synced []string
+	syncExportPath = func(p string) error {
+		synced = append(synced, p)
+		return syncPath(p)
+	}
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) == 0 || synced[len(synced)-1] != parent {
+		t.Fatalf("the parent folder was not synced last after publishing: %q", synced)
+	}
+	syncedRel := map[string]bool{}
+	for _, p := range synced[:len(synced)-1] {
+		rel, err := filepath.Rel(synced[0], p) // the walk starts at the private sibling folder
+		if err != nil {
+			t.Fatal(err)
+		}
+		syncedRel[filepath.ToSlash(rel)] = true
+	}
+	if err := filepath.WalkDir(out, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(out, p)
+		if !syncedRel[filepath.ToSlash(rel)] {
+			t.Errorf("%s was not synced before publishing", rel)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, failAt := range []string{"manifest.json", "parent"} {
+		failed := filepath.Join(t.TempDir(), "export")
+		syncExportPath = func(p string) error {
+			if filepath.Base(p) == failAt || (failAt == "parent" && p == filepath.Dir(failed)) {
+				return errors.New("I/O error")
+			}
+			return syncPath(p)
+		}
+		if _, err := exportOrg(ctx, st, store.DefaultOrg, failed, time.Now(), nil); err == nil {
+			t.Fatalf("an export whose %s sync failed succeeded", failAt)
+		}
+		if left, _ := os.ReadDir(filepath.Dir(failed)); len(left) != 0 {
+			t.Errorf("an export whose %s sync failed left %v", failAt, left)
+		}
+	}
+	syncExportPath = syncPath
+
+	raced := filepath.Join(t.TempDir(), "export")
+	beforeExportPublish = func() {
+		if err := os.Mkdir(raced, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, raced, time.Now(), nil); err == nil || !strings.Contains(err.Error(), "must not exist yet") {
+		t.Fatalf("an export over a folder that appeared meanwhile: %v", err)
+	}
+	if left, _ := os.ReadDir(raced); len(left) != 0 {
+		t.Fatalf("the folder that appeared meanwhile was written into or replaced: %v", left)
+	}
+	if left, _ := os.ReadDir(filepath.Dir(raced)); len(left) != 1 {
+		t.Fatalf("the raced export left %v", left)
+	}
+}
+
+// renameNoReplace refuses an existing empty folder atomically, where rename(2) itself would
+// replace it (os.Rename only checks first, leaving a window before the rename).
+func TestRenameNoReplaceRefusesAnEmptyFolder(t *testing.T) {
+	d := t.TempDir()
+	from, to := filepath.Join(d, "from"), filepath.Join(d, "to")
+	if err := os.Mkdir(from, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameNoReplace(from, to); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("renameNoReplace onto an empty folder = %v, want fs.ErrExist", err)
+	}
+	if left, _ := os.ReadDir(to); len(left) != 0 {
+		t.Fatalf("the empty folder was replaced: %v", left)
+	}
+	if err := os.Remove(to); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameNoReplace(from, to); err != nil {
+		t.Fatalf("renameNoReplace to a free name: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(to, "f")); err != nil || string(b) != "x" {
+		t.Fatalf("moved folder: %q %v", b, err)
+	}
+}

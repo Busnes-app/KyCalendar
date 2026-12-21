@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2240,5 +2241,52 @@ func TestOpenerCompatibilityChargesMetadataWithGrants(t *testing.T) {
 	lim.maxMemoryBytes = rec
 	if exceeded, _ := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, cals, nil, 0, lim); len(exceeded) != 0 {
 		t.Fatalf("the recommended limit is still refused: %v", exceeded)
+	}
+}
+
+// A calendar whose skeletons already show more time zone variants than the opener keeps is
+// published with a warning, not refused: the opener skips only that calendar.
+func TestExportOrgWarnsAboutTimezoneVariantsOverOpenerLimit(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "tzwarn")
+	for i := 0; i < 3; i++ {
+		uid := fmt.Sprintf("tz-%d", i)
+		skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+			"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0" + strconv.Itoa(i) + "00\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		if err := skeleton.ValidateV2([]byte(skel)); err != nil {
+			t.Fatalf("skeleton %d: %v", i, err)
+		}
+		if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
+			CalendarID: alice.cal, Name: uid, UID: uid, Component: "VEVENT", Data: []byte(skel),
+		}, "", true, store.OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := defaultOpenerLimits
+	t.Cleanup(func() { defaultOpenerLimits = orig })
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	want := "! calendar " + alice.cal + " has more than 2 distinct time zone definitions"
+	defaultOpenerLimits.maxTimezones = 3
+	if _, err := exportOrg(ctx, st, org, filepath.Join(t.TempDir(), "within"), time.Now().UTC(), signer); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "time zone definitions") {
+		t.Fatalf("warned within the limit:\n%s", logs.String())
+	}
+	defaultOpenerLimits.maxTimezones = 2
+	if _, err := exportOrg(ctx, st, org, filepath.Join(t.TempDir(), "over"), time.Now().UTC(), signer); err != nil {
+		t.Fatalf("export over the time zone limit must still publish: %v", err)
+	}
+	if !strings.Contains(logs.String(), want) {
+		t.Fatalf("missing warning %q in:\n%s", want, logs.String())
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
@@ -57,6 +59,9 @@ type sealedCalendarSnapshot struct {
 	Grant               [][]byte
 	Key                 [][]byte
 	GrantBytes          int64 // retained size of the verified grants chain, as the opener charges it
+	// TimezoneVariants is the number of distinct VTIMEZONE blocks in the calendar's skeletons,
+	// counted up to one past maxTimezones.
+	TimezoneVariants int
 }
 
 type exportLimits struct {
@@ -72,6 +77,7 @@ type exportLimits struct {
 	maxDecodedOutputBytes       int64
 	maxMemberDecodedOutputBytes int64
 	maxMemoryBytes              int64
+	maxTimezones                int
 }
 
 // defaultOpenerLimits mirrors openexport.DefaultLimits so export-org refuses by default to publish
@@ -89,6 +95,25 @@ var defaultOpenerLimits = exportLimits{
 	maxDecodedOutputBytes:       sealedexport.MaxDecodedOutputBytes,
 	maxMemberDecodedOutputBytes: sealedexport.MaxMemberDecodedOutputBytes,
 	maxMemoryBytes:              sealedexport.MaxMemoryBytes,
+	maxTimezones:                calexport.DefaultMaxTimezones,
+}
+
+// skeletonZones adds a digest of each VTIMEZONE block in a skeleton to seen, until seen holds
+// more than limit. A skeleton keeps a zone's TZID and rules but not its sealed properties, so two
+// variants that differ only there count once: the count is a lower bound on what the opener sees.
+func skeletonZones(data []byte, seen map[[32]byte]bool, limit int) {
+	for len(seen) <= limit {
+		i := bytes.Index(data, []byte("BEGIN:VTIMEZONE"))
+		if i < 0 {
+			return
+		}
+		j := bytes.Index(data[i:], []byte("END:VTIMEZONE"))
+		if j < 0 {
+			return
+		}
+		seen[sha256.Sum256(data[i:i+j])] = true
+		data = data[i+j:]
+	}
 }
 
 // afterSealedChainRead, when set by a test, runs after reading a calendar's chains and before
@@ -160,6 +185,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		}
 	}
 	workers := map[string]bool{}
+	zones := map[[32]byte]bool{}
 	var sealedObjs []sealedexport.Object
 	var estTotal, oversizedIdents int
 	var plainBytes, maxObjBytes, identBytes, bodyNameBytes int64
@@ -170,6 +196,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		if len(o.Name) > sealedexport.MaxObjectNameBytes || len(o.UID) > sealedexport.MaxObjectUIDBytes {
 			oversizedIdents++
 		}
+		skeletonZones(o.Data, zones, defaultOpenerLimits.maxTimezones)
 		so := sealedexport.Object{Name: o.Name, UID: o.UID, Skeleton: o.Data, Sealed: o.Sealed}
 		sealedObjs = append(sealedObjs, so)
 		estTotal += estimateObjectJSONBytes(so)
@@ -228,6 +255,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		BodyNameBytes:       bodyNameBytes,
 		Grant:               out.Grant,
 		Key:                 out.Key,
+		TimezoneVariants:    len(zones),
 	}
 	chunkLimit := maxSealedChunkBytes
 	if chunkLimit <= 0 || int64(chunkLimit) > sealedexport.MaxFileBytes {
@@ -526,6 +554,13 @@ func writeSealedCommitment(tmp string, org store.OrgID, now time.Time, dir seale
 			log.Printf("! sealed archive exceeds default kycalendar-open-export limits (%s); open with: kycalendar-open-export %s ...", strings.Join(exceeded, "; "), strings.Join(flags, " "))
 		} else {
 			log.Printf("! sealed archive exceeds default kycalendar-open-export limits (%s)", strings.Join(exceeded, "; "))
+		}
+	}
+	// The opener skips a calendar over its time zone limit and recovers the rest, so this warns
+	// instead of refusing; no -max-* flag raises it.
+	for _, c := range cals {
+		if c.TimezoneVariants > defaultOpenerLimits.maxTimezones {
+			log.Printf("! calendar %s has more than %d distinct time zone definitions: kycalendar-open-export will report it as not recovered (the other calendars are unaffected)", c.ID, defaultOpenerLimits.maxTimezones)
 		}
 	}
 	return writeExport(filepath.Join(tmp, filepath.FromSlash(sealedexport.CommitmentFile)), commitBytes)

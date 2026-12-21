@@ -9,6 +9,15 @@
   server-side CalDAV or app passwords, which were removed. The release line is 0.6.2. No server,
   configuration or database changes.
 
+- `export-org` reports an export only once it is durable: it syncs every file and folder of the
+  finished archive, moves it into place with a rename that never replaces anything at `-out` (even
+  an empty folder created meanwhile; `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np` on macOS),
+  and syncs the folder above. A failed sync is a failed export that leaves nothing at `-out`. The
+  syncs run after the database snapshot closes. A sealed calendar whose stored skeletons already
+  show more than 1,024 distinct time zone definitions now gets a warning, since
+  `kycalendar-open-export` skips that calendar. Before purging an org, have a member open the
+  archive with `kycalendar-open-export` and check it exits 0. No configuration or database changes.
+
 - Capacity for shared office addresses: the sign-in screen's email step (`POST /api/auth/signin-route`, single-tenant) allowed 20 a minute per address, so an office behind one NAT address was refused on a sign-in wave. It now uses `KY_RATE_LIMIT_SSO_START_PER_MINUTE` (default 300 a minute per address, IPv6 grouped by /64; Compose passes it from `.env`), and office networks keep their shared budget on top. The step only picks between a password and KyIdentity sign-on; password sign-in keeps 20 a minute. The SSO start and callback have no per-address limit and store nothing on the server. The new setting is a shared replica setting (`MergeFingerprint` records it on first start).
 
 - Sign-in and password change answer 503 `Authentication temporarily unavailable` with

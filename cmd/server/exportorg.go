@@ -305,7 +305,7 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 			return nil, err
 		}
 	}
-	if err := os.Rename(tmp, dir); err != nil {
+	if err := publishExport(tmp, dir); err != nil {
 		return nil, err
 	}
 	done = true
