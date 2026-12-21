@@ -1,6 +1,6 @@
 # Troubleshooting
 
-- **CalDAV login fails:** use an everyday account and its per-device app password, not a browser cookie or an administrator account.
+- **A calendar app cannot connect over CalDAV:** server-side CalDAV and app passwords have been removed; use the web app.
 - **A shared calendar is absent:** ask the administrator to check group membership and its reader/editor/manager grants.
 - **A change conflicts:** reload the current event before applying your changes again.
 - **A recurrence is marked partial:** the server bounded its expansion; inspect the series instead of assuming all occurrences are shown.

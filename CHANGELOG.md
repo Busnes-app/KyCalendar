@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Work week view: the web calendar's view switch has Work week beside Week, the week's
+  time grid from Monday to Friday with the weekend hidden. The page now opens on the view last
+  chosen in that browser (`localStorage` `kycalendar.calendarView`); with nothing chosen it keeps
+  the week list on phones and Week elsewhere. The README and user manual no longer advertise
+  server-side CalDAV or app passwords, which were removed. The release line is 0.6.2. No server,
+  configuration or database changes.
+
 - Capacity for shared office addresses: the sign-in screen's email step (`POST /api/auth/signin-route`, single-tenant) allowed 20 a minute per address, so an office behind one NAT address was refused on a sign-in wave. It now uses `KY_RATE_LIMIT_SSO_START_PER_MINUTE` (default 300 a minute per address, IPv6 grouped by /64; Compose passes it from `.env`), and office networks keep their shared budget on top. The step only picks between a password and KyIdentity sign-on; password sign-in keeps 20 a minute. The SSO start and callback have no per-address limit and store nothing on the server. The new setting is a shared replica setting (`MergeFingerprint` records it on first start).
 
 - Sign-in and password change answer 503 `Authentication temporarily unavailable` with

@@ -85,6 +85,8 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
 .kc-calendar .fc .fc-toolbar { flex-wrap: wrap; gap: var(--ky-space-3); margin-bottom: var(--ky-space-3); }
 .kc-calendar .fc .fc-toolbar-title { font-size: 1.25rem; font-weight: 600; letter-spacing: -.01em; color: var(--ink-strong); }
 .kc-calendar .fc .fc-button { min-height: var(--ky-control-size); padding: 0 var(--ky-space-3); font-size: var(--ky-type-nav); font-weight: 500; text-transform: capitalize; border-radius: var(--ky-control-radius); }
+/* Two words in sentence case, like the suite's other labels. */
+.kc-calendar .fc .fc-timeGridWorkWeek-button { text-transform: none; }
 .kc-calendar .fc .fc-newEvent-button { display: inline-flex; align-items: center; gap: var(--ky-space-2); border-color: transparent; background: var(--accent); color: var(--button-text, #0d0f14); font-weight: 600; text-transform: none; }
 .kc-calendar .fc .fc-newEvent-button::before { content: ""; width: 16px; height: 16px; background: linear-gradient(currentColor, currentColor) center / 12px 2px no-repeat, linear-gradient(currentColor, currentColor) center / 2px 12px no-repeat; }
 .kc-calendar .fc .fc-newEvent-button:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--accent) 86%, var(--ink-strong)); color: var(--button-text, #0d0f14); }
@@ -208,9 +210,10 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
   .kc-calendar .fc .fc-toolbar-chunk:last-child .fc-button { padding-inline: .625rem; }
   .kc-calendar .fc .fc-toolbar-title { font-size: 1.125rem; }
   /* Keep readable day columns inside a keyboard-scrollable Week region. */
-  .kc-calendar:has(.fc-timeGridWeek-view) .kc-week-hint { display: block; margin-bottom: var(--ky-space-2); color: var(--ink); font-size: var(--ky-type-meta); }
-  .kc-calendar .fc-timeGridWeek-view { overflow-x: auto; }
+  .kc-calendar:is(:has(.fc-timeGridWeek-view), :has(.fc-timeGridWorkWeek-view)) .kc-week-hint { display: block; margin-bottom: var(--ky-space-2); color: var(--ink); font-size: var(--ky-type-meta); }
+  .kc-calendar :is(.fc-timeGridWeek-view, .fc-timeGridWorkWeek-view) { overflow-x: auto; }
   .kc-calendar .fc-timeGridWeek-view > .fc-scrollgrid { min-width: 48rem; }
+  .kc-calendar .fc-timeGridWorkWeek-view > .fc-scrollgrid { min-width: 35rem; }
   /* Phone Month uses the owner's preferred start times; full titles stay accessible. */
   .kc-calendar .fc-dayGridMonth-view .fc-daygrid-dot-event .fc-event-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .kc-calendar .fc-dayGridMonth-view .fc-daygrid-block-event .fc-event-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

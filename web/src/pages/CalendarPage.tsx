@@ -18,6 +18,7 @@ import { EventDialog } from '../components/EventDialog';
 import { MiniMonth } from '../components/MiniMonth';
 import { useScrollCue } from '../components/AppHeader';
 import { ScopeDialog } from '../components/ScopeDialog';
+import { isWeekGrid, loadView, saveView, WORK_WEEK } from '../calendarViews';
 import { NEW_LINK_KEY, WEEKDAYS, addDays, bodyFromForm, emptyForm, formFromEvent, localDate, localDateTime, parseLocal, parseNewLink, seriesAllDay, validZone, type FormState } from '../eventForm';
 import '../styles/calendar.css';
 
@@ -162,18 +163,27 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   const summary = useRef<HTMLElement>(null);
   // The hour grid scrolls under its sticky day headings and all-day strip; faded edges say so.
   const hourCue = useScrollCue();
+  // The view the page opened on: a saved choice, else the width's default. Only a switch away
+  // from it is saved, so the width's default never sticks as a choice.
+  const [initialView] = useState(() => loadView() ?? (narrow() ? 'listWeek' : 'timeGridWeek'));
+  const shownView = useRef(initialView as string);
   const datesSet = useCallback((arg: DatesSetArg) => {
+    if (arg.view.type !== shownView.current) {
+      shownView.current = arg.view.type;
+      saveView(arg.view.type);
+    }
     setTimeGrid(arg.view.type.startsWith('timeGrid'));
-    setRange({ start: arg.view.currentStart, end: arg.view.currentEnd });
+    // Work week's period is its weekdays (the active range drops the hidden weekend).
+    setRange(arg.view.type === 'timeGridWorkWeek' ? { start: arg.view.activeStart, end: arg.view.activeEnd } : { start: arg.view.currentStart, end: arg.view.currentEnd });
     // Day and Week reuse FullCalendar's time-grid DOM, without another viewDidMount call.
     requestAnimationFrame(() => {
       hourCue(calendarElement.current?.querySelector<HTMLElement>('.fc-timegrid .fc-scrollgrid-section-liquid .fc-scroller') ?? null);
       const grid = calendarElement.current?.querySelector<HTMLElement>('.fc-timegrid');
       if (!grid) return;
-      if (arg.view.type === 'timeGridWeek') {
+      if (isWeekGrid(arg.view.type)) {
         grid.tabIndex = 0;
         grid.setAttribute('role', 'region');
-        grid.setAttribute('aria-label', 'Week calendar');
+        grid.setAttribute('aria-label', arg.view.type === 'timeGridWorkWeek' ? 'Work week calendar' : 'Week calendar');
       } else {
         grid.removeAttribute('tabindex');
         grid.removeAttribute('role');
@@ -413,8 +423,8 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
         <FullCalendar
           ref={ref}
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
-          initialView={narrow() ? 'listWeek' : 'timeGridWeek'}
-          headerToolbar={{ left: 'prev,next today', center: 'title', right: 'dayGridMonth,timeGridWeek,timeGridDay,listWeek newEvent' }}
+          initialView={initialView}
+          headerToolbar={{ left: 'prev,next today', center: 'title', right: 'dayGridMonth,timeGridWeek,timeGridWorkWeek,timeGridDay,listWeek newEvent' }}
           customButtons={{ newEvent: { text: 'New event', click: () => { const s = new Date(); s.setMinutes(0, 0, 0); s.setHours(s.getHours() + 1); openCreate(s, new Date(s.getTime() + 3600_000), false); } } }}
           timeZone="local"
           height={timeGrid ? TIME_GRID_HEIGHT : 'auto'}
@@ -422,7 +432,8 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
           // Compact ranges ("9 – 9:20"): the hour axis already says am or pm.
           views={{ timeGrid: { dayHeaderFormat: { weekday: 'short' }, dayHeaderContent: (arg) => <span className="kc-day-head">{arg.text}<b>{arg.date.getDate()}</b></span>, eventMinHeight: 20, eventTimeFormat: { hour: 'numeric', minute: '2-digit', omitZeroMinute: true, meridiem: false },
             // The corner above the hour gutter (FullCalendar's week-number cell) shows the zone instead.
-            weekNumbers: true, weekNumberContent: (arg) => <span className="kc-zone" title={browserZone()}>{zoneAbbr(arg.date)}</span> } }}
+            weekNumbers: true, weekNumberContent: (arg) => <span className="kc-zone" title={browserZone()}>{zoneAbbr(arg.date)}</span> },
+            timeGridWorkWeek: WORK_WEEK }}
           defaultRangeSeparator=" – "
           datesSet={datesSet}
           loading={setLoadingEvents}

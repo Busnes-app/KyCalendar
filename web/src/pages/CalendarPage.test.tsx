@@ -13,6 +13,7 @@ vi.mock('@fullcalendar/react', () => ({
 
 import { CalendarPage, HIDDEN_KEY, loadHidden, toFcEvent, zoneAbbr } from './CalendarPage';
 import type { EventInfo } from '../calendarApi';
+import { VIEW_KEY, WORK_WEEK } from '../calendarViews';
 
 const calendars = [
   { id: 'cal_p', name: 'Mine', color: '#00aa11', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'] },
@@ -114,12 +115,15 @@ describe('CalendarPage', () => {
     expect(rename).toHaveProperty('value', 'Draft');
   });
 
-  it('loads calendars, offers the four views and fetches only visible calendars', async () => {
+  it('loads calendars, offers the five views and fetches only visible calendars', async () => {
     mockFetch({ '/api/calendars': () => calendars, '/api/events': () => [ev] });
     renderPage();
     await screen.findByLabelText('Show Team');
     const props = fcProps.at(-1)!;
-    expect(String((props.headerToolbar as { right: string }).right)).toBe('dayGridMonth,timeGridWeek,timeGridDay,listWeek newEvent');
+    expect(String((props.headerToolbar as { right: string }).right)).toBe('dayGridMonth,timeGridWeek,timeGridWorkWeek,timeGridDay,listWeek newEvent');
+    // Work week is the week's time grid from Monday without the weekend.
+    expect((props.views as Record<string, unknown>).timeGridWorkWeek).toBe(WORK_WEEK);
+    expect(WORK_WEEK).toEqual({ type: 'timeGridWeek', hiddenDays: [0, 6], buttonText: 'Work week' });
     // The time grid's corner names the zone; Month and List have no corner.
     expect((props.views as { timeGrid: { weekNumbers: boolean } }).timeGrid.weekNumbers).toBe(true);
     expect(zoneAbbr(new Date('2026-07-01T12:00:00Z'))).not.toBe('');
@@ -147,6 +151,43 @@ describe('CalendarPage', () => {
     expect(fcProps.at(-1)!.height).toBe('auto');
     act(() => datesSet({ view: { type: 'timeGridWeek', currentStart: new Date(2026, 9, 25), currentEnd: new Date(2026, 10, 1) } }));
     expect(fcProps.at(-1)!.height).not.toBe('auto');
+  });
+
+  it('opens on the view last chosen, never saving the width default', async () => {
+    mockFetch({ '/api/calendars': () => calendars, '/api/events': () => [] });
+    // The week of Sunday 20 December 2026; its active range is the weekdays only in Work week.
+    const view = (type: string) => ({ view: { type, currentStart: new Date(2026, 11, 20), currentEnd: new Date(2026, 11, 27),
+      activeStart: new Date(2026, 11, type === 'timeGridWorkWeek' ? 21 : 20), activeEnd: new Date(2026, 11, type === 'timeGridWorkWeek' ? 26 : 27) } });
+    const selected = () => [...document.querySelectorAll('.kc-mini [role=gridcell][aria-selected=true]')].length;
+    const first = renderPage();
+    await screen.findByLabelText('Show Team');
+    expect(fcProps.at(-1)!.initialView).toBe('timeGridWeek');
+    let datesSet = fcProps.at(-1)!.datesSet as (arg: ReturnType<typeof view>) => void;
+    act(() => datesSet(view('timeGridWeek')));
+    expect(localStorage.getItem(VIEW_KEY)).toBeNull();
+    expect(selected()).toBe(7);
+    act(() => datesSet(view('timeGridWorkWeek')));
+    expect(localStorage.getItem(VIEW_KEY)).toBe('timeGridWorkWeek');
+    // The mini-month marks the five weekdays Work week shows.
+    expect(selected()).toBe(5);
+    first.unmount();
+
+    fcProps.length = 0;
+    renderPage();
+    await screen.findByLabelText('Show Team');
+    expect(fcProps.at(-1)!.initialView).toBe('timeGridWorkWeek');
+    datesSet = fcProps.at(-1)!.datesSet as (arg: ReturnType<typeof view>) => void;
+    act(() => datesSet(view('dayGridMonth')));
+    expect(localStorage.getItem(VIEW_KEY)).toBe('dayGridMonth');
+  });
+
+  it('ignores a stored view it does not know, keeping the phone default', async () => {
+    stubNarrow(true);
+    localStorage.setItem(VIEW_KEY, 'resourceTimeline');
+    mockFetch({ '/api/calendars': () => calendars, '/api/events': () => [] });
+    renderPage();
+    await screen.findByLabelText('Show Team');
+    expect(fcProps.at(-1)!.initialView).toBe('listWeek');
   });
 
   it('colours each calendar distinctly, with readable event text', async () => {
