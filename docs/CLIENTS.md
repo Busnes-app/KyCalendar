@@ -105,5 +105,11 @@ the active calendar. Pass `-allow-large` to `export-org` and the reported `-max-
 (including optional `-max-member-decoded-bytes` and `-max-memory-bytes`) to `kycalendar-open-export`
 when exporting a larger organization. The tool prints the verified org ID and export timestamp and
 records them in `report.json`; objects that do not open are listed in `report.json`, never left out
-silently. This is the only way to read a sealed export; the hosted web client holds the keys for
-everyday use.
+silently. It prints each calendar it recovered and where it wrote it. A calendar you hold a key for
+that cannot be recovered (for example one with more than 1,024 distinct time zone definitions, or
+one whose file cannot be written) is skipped on its own: the others are still written, the skipped
+one is named with the reason on standard error and under `not_recovered` in `report.json`, and the
+command exits non-zero. File and folder names are made safe for Linux, macOS and Windows: long IDs
+are shortened with a hash suffix and Windows device names such as `CON` get a `_` prefix; the
+calendar's real ID is in `report.json`. This is the only way to read a sealed export; the hosted web
+client holds the keys for everyday use.

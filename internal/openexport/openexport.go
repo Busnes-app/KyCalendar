@@ -198,6 +198,9 @@ type Result struct {
 	Calendars []Calendar
 	// Unopened are sealed calendars this member's keys do not open, with the reason.
 	Unopened []string
+	// NotRecovered are calendars this member holds a key for that could not be recovered, with the
+	// reason. Each is skipped on its own; the member's other calendars are still opened.
+	NotRecovered []string
 }
 
 type manifest struct {
@@ -228,9 +231,9 @@ type budget struct {
 	totalDecoded  int64
 	memberDecoded []int64
 	liveMem       int64
-	// Retained diagnostic strings per member, shared across every calendar and Unopened list, and
-	// the unopened calendars past the cap.
-	diag, unopenedOmitted []int
+	// Retained diagnostic strings per member, shared across every calendar, Unopened and
+	// NotRecovered list, and the unopened and not recovered calendars past the cap.
+	diag, unopenedOmitted, notRecoveredOmitted []int
 }
 
 // retainDiag reserves memory for one retained diagnostic string of member i. It reports false,
@@ -258,6 +261,22 @@ func (b *budget) addUnopened(results []Result, i int, msg string) error {
 		return nil
 	}
 	results[i].Unopened = append(results[i].Unopened, msg)
+	return nil
+}
+
+// addNotRecovered records why a calendar member i holds a key for could not be recovered, within
+// the shared cap. A calendar past the cap is still counted.
+func (b *budget) addNotRecovered(results []Result, i int, msg string) error {
+	msg = truncateProblem(msg)
+	ok, err := b.retainDiag(i, msg)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		b.notRecoveredOmitted[i]++
+		return nil
+	}
+	results[i].NotRecovered = append(results[i].NotRecovered, msg)
 	return nil
 }
 
@@ -1253,7 +1272,7 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 
 	results := make([]Result, len(active))
 	b.memberDecoded = make([]int64, len(active))
-	b.diag, b.unopenedOmitted = make([]int, len(active)), make([]int, len(active))
+	b.diag, b.unopenedOmitted, b.notRecoveredOmitted = make([]int, len(active)), make([]int, len(active)), make([]int, len(active))
 	for i := range active {
 		results[i] = Result{UserID: active[i].userID}
 	}
@@ -1295,6 +1314,16 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 			return nil, err
 		}
 		results[i].Unopened = append(results[i].Unopened, msg)
+	}
+	for i, n := range b.notRecoveredOmitted {
+		if n == 0 {
+			continue
+		}
+		msg := fmt.Sprintf("... and %d more calendar(s) not recovered", n)
+		if err := b.addMemory(int64(len(msg)) + sealedexport.DiagnosticOverheadBytes); err != nil {
+			return nil, err
+		}
+		results[i].NotRecovered = append(results[i].NotRecovered, msg)
 	}
 
 	return &Archive{
@@ -1524,11 +1553,18 @@ func (a *archive) verifyCalendarOnly(root *os.Root, committedFiles map[string]se
 	objectFiles := append([]string(nil), lc.cal.ObjectFiles...)
 	lc.releaseAll()
 	for _, pf := range objectFiles {
-		if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
+		if err := verifyObjectChunk(root, committedFiles, verifiedFiles, b, pf); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// verifyObjectChunk authenticates an object chunk of a calendar that is not opened and decodes its
+// structure, so a signed but malformed chunk is reported the same way whether or not the recovery
+// code opens its calendar.
+func verifyObjectChunk(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string) error {
+	return streamObjectChunk(root, committed, verified, b, file, func(*sealedexport.Object) error { return nil })
 }
 
 type activeMember struct {
@@ -1568,16 +1604,23 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	if len(kc.Heads) == 0 {
 		objectFiles := append([]string(nil), cal.ObjectFiles...)
 		lc.releaseAll()
+		holds := make([]bool, len(active))
 		for i := range active {
+			holds[i] = len(active[i].calendarWraps[cc.ID]) > 0 || len(active[i].viaGroupWraps[cc.ID]) > 0
 			active[i].releaseCalendarWraps(cc.ID)
 		}
 		for _, pf := range objectFiles {
-			if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
+			if err := verifyObjectChunk(root, committedFiles, verifiedFiles, b, pf); err != nil {
 				return err
 			}
 		}
 		for i := range results {
-			if err := b.addUnopened(results, i, fmt.Sprintf("%s: its key chain does not verify", cc.ID)); err != nil {
+			msg := fmt.Sprintf("%s: its key chain does not verify", cc.ID)
+			add := b.addUnopened
+			if holds[i] {
+				add = b.addNotRecovered
+			}
+			if err := add(results, i, msg); err != nil {
 				return err
 			}
 		}
@@ -1705,7 +1748,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		objectFiles := append([]string(nil), cal.ObjectFiles...)
 		lc.releaseAll()
 		for _, pf := range objectFiles {
-			if err := verifyCommittedFileHash(root, committedFiles, verifiedFiles, b, pf); err != nil {
+			if err := verifyObjectChunk(root, committedFiles, verifiedFiles, b, pf); err != nil {
 				return err
 			}
 		}
@@ -1840,8 +1883,13 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			b.releaseMemory(outBuf.memAccounted)
 			outBuf.memAccounted = 0
 			outBuf.buf.Reset()
+			// Any member with edit access can add time zone variants, so the limit fails this
+			// calendar alone: the member's other calendars are still recovered.
 			if errors.Is(err, calexport.ErrTooManyTimezones) {
-				return fmt.Errorf("%w: %v", ErrLimitExceeded, err)
+				if rerr := b.addNotRecovered(results, st.idx, fmt.Sprintf("%s: more than %d distinct time zone definitions (the limit for one calendar)", cc.ID, calexport.DefaultMaxTimezones)); rerr != nil {
+					return rerr
+				}
+				continue
 			}
 			if errors.Is(err, ErrLimitExceeded) {
 				return err

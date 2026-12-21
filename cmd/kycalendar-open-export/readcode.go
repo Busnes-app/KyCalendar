@@ -8,10 +8,17 @@ import (
 	"os"
 )
 
+// maxRecoveryCodeLineBytes bounds the recovery-code line, which is 26 characters plus optional
+// separators, so a long piped line is refused instead of being buffered whole.
+const maxRecoveryCodeLineBytes = 256
+
 func readLine(r io.Reader) (string, error) {
-	line, err := bufio.NewReader(r).ReadString('\n')
+	line, err := bufio.NewReader(io.LimitReader(r, maxRecoveryCodeLineBytes+1)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
+	}
+	if len(line) > maxRecoveryCodeLineBytes {
+		return "", fmt.Errorf("recovery code input is longer than %d bytes", maxRecoveryCodeLineBytes)
 	}
 	return line, nil
 }
