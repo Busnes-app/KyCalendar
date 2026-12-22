@@ -32,10 +32,10 @@ func safetyNumberOf(org, account string, head contentkey.Record) (string, error)
 func contactStatus(in [][]byte) (any, error) {
 	a := &activeAccount
 	var served map[string]contactChains
-	if a.account == "" || json.Unmarshal(in[0], &served) != nil {
+	if a.Account == "" || json.Unmarshal(in[0], &served) != nil {
 		return nil, errInput
 	}
-	dir, _ := a.contacts(served)
+	dir, _ := a.Contacts(served)
 	changed := []any{}
 	for _, id := range slices.Sorted(func(yield func(string) bool) {
 		for id := range dir {
@@ -44,19 +44,19 @@ func contactStatus(in [][]byte) (any, error) {
 			}
 		}
 	}) {
-		if id == a.account {
+		if id == a.Account {
 			continue
 		}
 		head, _ := dir[id].Bundles.Head()
-		trust := a.pins.Contact(id)
-		pinned := a.pins.ContactBundles()[id]
+		trust := a.Pins.Contact(id)
+		pinned := a.Pins.ContactBundles()[id]
 		if len(trust.Candidates) == 0 || len(pinned) == 0 {
 			continue
 		}
 		if c, ok := trust.SealTo(); ok && c.Version == head.FieldInt("identity key version") && bytes.Equal(c.Key, head.Field("identity public key")) {
 			continue
 		}
-		safety, err := safetyNumberOf(a.org, id, head)
+		safety, err := safetyNumberOf(a.Org, id, head)
 		if err != nil {
 			return nil, err
 		}
@@ -81,13 +81,13 @@ type confirmRequest struct {
 func confirmContact(in [][]byte) (any, error) {
 	a := &activeAccount
 	var req confirmRequest
-	if a.account == "" || json.Unmarshal(in[0], &req) != nil || req.Account == "" || req.Account == a.account {
+	if a.Account == "" || json.Unmarshal(in[0], &req) != nil || req.Account == "" || req.Account == a.Account {
 		return nil, errInput
 	}
 	if b, err := hex.DecodeString(req.Binding); err != nil || len(b) != 32 {
 		return nil, errInput
 	}
-	dir, chains := a.contacts(map[string]contactChains{req.Account: req.Contact})
+	dir, chains := a.Contacts(map[string]contactChains{req.Account: req.Contact})
 	member := dir[req.Account]
 	if member == nil {
 		return nil, errInput
@@ -97,7 +97,7 @@ func confirmContact(in [][]byte) (any, error) {
 	if h := head.Hash(); hex.EncodeToString(h[:]) != req.Head {
 		return nil, errInput
 	}
-	safety, err := safetyNumberOf(a.org, req.Account, head)
+	safety, err := safetyNumberOf(a.Org, req.Account, head)
 	if err != nil {
 		return nil, err
 	}
@@ -105,11 +105,11 @@ func confirmContact(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pins, err := newPinStore(a, req.Pins)
+	pins, err := a.NewPinStore(req.Pins)
 	if err != nil {
 		return nil, err
 	}
-	state, parents, seq, err := pins.fold(a, chains)
+	state, parents, seq, err := a.FoldPins(pins, chains)
 	if err != nil {
 		return nil, err
 	}
@@ -117,9 +117,9 @@ func confirmContact(in [][]byte) (any, error) {
 	if len(state.Contact(req.Account).Candidates) == 0 {
 		return nil, errInput
 	}
-	pins.remember(a)
+	a.Remember(pins)
 	steps := []any{}
-	for _, row := range pins.resend {
+	for _, row := range pins.Resend {
 		s, err := a.step(dev, pinsPath, req.Binding, map[string]any{"record": row.Record, "sealed": row.Sealed, "account_key_version": row.AccountKeyVersion})
 		if err != nil {
 			return nil, err
@@ -131,14 +131,14 @@ func confirmContact(in [][]byte) (any, error) {
 		if err != nil || plan == nil {
 			return err
 		}
-		s, err := a.step(dev, pinsPath, req.Binding, map[string]any{"record": plan.Record.Encode(), "sealed": plan.Sealed, "account_key_version": a.accountVersion})
+		s, err := a.step(dev, pinsPath, req.Binding, map[string]any{"record": plan.Record.Encode(), "sealed": plan.Sealed, "account_key_version": a.AccountVersion})
 		if err != nil {
 			return err
 		}
 		steps, signed = append(steps, s), append(signed, plan)
-		pins.records = append(pins.records, plan.Record)
-		pins.sealed[plan.Record.Hash()] = plan.Sealed
-		state, parents, seq, err = pins.fold(a, chains)
+		pins.Records = append(pins.Records, plan.Record)
+		pins.Sealed[plan.Record.Hash()] = plan.Sealed
+		state, parents, seq, err = a.FoldPins(pins, chains)
 		return err
 	}
 	if err := sign(contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: dev, State: state, Parents: parents, Seq: seq, Bundles: []contentkey.Record{head}})); err != nil {
@@ -152,14 +152,14 @@ func confirmContact(in [][]byte) (any, error) {
 	if c, ok := state.Contact(req.Account).SealTo(); !ok || c.Version != ver || !bytes.Equal(c.Key, key) {
 		return nil, errInput
 	}
-	if a.pendingPins == nil {
-		a.pendingPins = map[[32]byte]pinSnapshot{}
+	if a.PendingPins == nil {
+		a.PendingPins = map[[32]byte]pinSnapshot{}
 	}
 	for _, p := range signed {
 		h := p.Record.Hash()
-		a.pendingPins[h] = pinSnapshot{Record: p.Record.Encode(), Sealed: p.Sealed, AccountKeyVersion: a.accountVersion}
-		a.seenPins[h] = true
+		a.PendingPins[h] = pinSnapshot{Record: p.Record.Encode(), Sealed: p.Sealed, AccountKeyVersion: a.AccountVersion}
+		a.SeenPins[h] = true
 	}
-	a.pins, a.collectionKeys = state, nil
+	a.Pins, a.Collections = state, nil
 	return map[string]any{"steps": steps, "safetyNumber": safety}, nil
 }

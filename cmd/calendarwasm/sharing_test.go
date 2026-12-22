@@ -13,6 +13,7 @@ import (
 	"syscall/js"
 	"testing"
 
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
@@ -54,7 +55,7 @@ func enrollMemberAs(t *testing.T, id, email string) *member {
 		t.Fatal(err)
 	}
 	b := &request.Batch
-	slot, _, _, err := browserKeys(payload)
+	slot, _, _, err := clientcore.BrowserKeys(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestShareCalendarWithMember(t *testing.T) {
 	if len(s) != len(want) {
 		t.Fatalf("steps: %+v", s)
 	}
-	pub, _ := activeAccount.directory["alice"].Devices.DeviceKey(webDeviceID)
+	pub, _ := activeAccount.Directory["alice"].Devices.DeviceKey(webDeviceID)
 	var bodies []map[string]json.RawMessage
 	for i, step := range s {
 		if step.Path != want[i] {
@@ -181,7 +182,7 @@ func TestShareCalendarWithMember(t *testing.T) {
 	}
 
 	// Bob opens the shared key from the chain and the wrap; the chain verifies with the grant.
-	dir, _ := activeAccount.contacts(map[string]contactChains{"bob": bob.chains()})
+	dir, _ := activeAccount.Contacts(map[string]contactChains{"bob": bob.chains()})
 	g, _ := contentkey.DecodeRecord(grantRec)
 	grants := contentkey.VerifyGrants("org-a", contentkey.Grants{Calendar: cal.ID, Owner: "alice", Dir: dir}, []contentkey.Record{g})
 	create, _ := contentkey.DecodeRecord(alice.batch.Calendar.Create)
@@ -227,10 +228,10 @@ func TestShareCalendarWithMember(t *testing.T) {
 	committed.Calendar.Contacts = req.Contacts
 	committed.Grants = [][]byte{grantRec}
 	committed.Pins = append(pins, pinSnapshot{Record: pinRec, Sealed: field(0, "sealed"), AccountKeyVersion: 1})
-	if err := activeAccount.loadPins(committed.Pins); err != nil {
+	if err := activeAccount.LoadPins(committed.Pins); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := committed.Calendar.key(); err != nil {
+	if _, err := activeAccount.OpenCollection(committed.Calendar); err != nil {
 		t.Fatalf("owner cannot open the shared calendar: %v", err)
 	}
 	if s := steps(t, share(t, committed)); s == nil || len(s) != 0 {
@@ -396,8 +397,8 @@ func TestSharingCapacity(t *testing.T) {
 	o.pins = o.pins[:1]
 	// This tab never saw the newer pins (TestPinHistoryCannotRollBack covers a tab that did).
 	genesis, _ := contentkey.DecodeRecord(o.pins[0].Record)
-	seen, pending := activeAccount.seenPins, activeAccount.pendingPins
-	activeAccount.seenPins = map[[32]byte]bool{genesis.Hash(): true}
+	seen, pending := activeAccount.SeenPins, activeAccount.PendingPins
+	activeAccount.SeenPins = map[[32]byte]bool{genesis.Hash(): true}
 	if out := invokeAccount(t, shareCalendar, o.request("personal-alice", "first", "reader")); out["error"] != nil {
 		t.Fatalf("mixed snapshot: %v", out["error"])
 	} else if s := steps(t, out); len(s) != 2 || !strings.HasSuffix(s[0].Path, "/chains/pins") || !strings.HasSuffix(s[1].Path, "/chains/calendar") {
@@ -405,7 +406,7 @@ func TestSharingCapacity(t *testing.T) {
 	}
 	o.pins = stale
 	// Back to this tab's own session; the other tab's unsent pin isn't ours.
-	activeAccount.seenPins, activeAccount.pendingPins = seen, pending
+	activeAccount.SeenPins, activeAccount.PendingPins = seen, pending
 	// The server refuses that stale pin append; after a refresh the retry below sends only the
 	// wrap.
 	// Finishing calendar A's share still works at the cap, even with no budget left: the input
@@ -492,8 +493,8 @@ func rolledBack(t *testing.T) (*owner, []pinSnapshot) {
 	o.share("personal-alice", "bob", "reader", -1)
 	// The pin came from the server, as in a later session or from another tab: this session
 	// holds no pending copy of it (TestLostPinWriteIsResent covers that case).
-	activeAccount.pendingPins = nil
-	if err := activeAccount.loadPins(o.pins); err != nil {
+	activeAccount.PendingPins = nil
+	if err := activeAccount.LoadPins(o.pins); err != nil {
 		t.Fatal(err)
 	}
 	return o, o.pins[:1]
@@ -501,10 +502,10 @@ func rolledBack(t *testing.T) (*owner, []pinSnapshot) {
 
 func keepsBob(t *testing.T, retained *contentkey.PinState) {
 	t.Helper()
-	if activeAccount.pins != retained {
+	if activeAccount.Pins != retained {
 		t.Fatal("a refused history changed the retained pins")
 	}
-	if _, ok := activeAccount.pins.Contact("bob").SealTo(); !ok {
+	if _, ok := activeAccount.Pins.Contact("bob").SealTo(); !ok {
 		t.Fatal("lost the confirmed member")
 	}
 }
@@ -514,7 +515,7 @@ func keepsBob(t *testing.T, retained *contentkey.PinState) {
 func TestShareRefusesRolledBackPins(t *testing.T) {
 	defer wipeAccount()
 	o, old := rolledBack(t)
-	retained := activeAccount.pins
+	retained := activeAccount.Pins
 	// On a calendar bob doesn't hold, a share to "bob" with a substituted identity and the old
 	// history would pin the impostor on first use.
 	impostor := enrollMember(t, "bob").chains()
@@ -531,12 +532,12 @@ func TestShareRefusesRolledBackPins(t *testing.T) {
 func TestLoadPinsRefusesRollBack(t *testing.T) {
 	defer wipeAccount()
 	o, old := rolledBack(t)
-	retained := activeAccount.pins
-	if activeAccount.loadPins(old) == nil {
+	retained := activeAccount.Pins
+	if activeAccount.LoadPins(old) == nil {
 		t.Fatal("loaded a rolled-back pin history")
 	}
 	keepsBob(t, retained)
-	if err := activeAccount.loadPins(o.pins); err != nil {
+	if err := activeAccount.LoadPins(o.pins); err != nil {
 		t.Fatalf("current history refused: %v", err)
 	}
 }
@@ -550,7 +551,7 @@ func TestNewContactTrustHoldsBeforeReload(t *testing.T) {
 	if _, s := o.share("personal-alice", "bob", "reader", -1); len(s) != 3 {
 		t.Fatalf("first share: %d steps", len(s))
 	}
-	if _, ok := activeAccount.pins.Contact("bob").SealTo(); !ok {
+	if _, ok := activeAccount.Pins.Contact("bob").SealTo(); !ok {
 		t.Fatal("the new contact isn't in the retained pins")
 	}
 	c := o.cals["tasks-alice"]
@@ -581,10 +582,10 @@ func TestLostPinWriteIsResent(t *testing.T) {
 	if !bytes.Equal(a.Record, b.Record) || !bytes.Equal(a.Sealed, b.Sealed) {
 		t.Fatal("the retry signed a different pin instead of re-sending the first")
 	}
-	if err := activeAccount.loadPins(o.pins); err != nil {
+	if err := activeAccount.LoadPins(o.pins); err != nil {
 		t.Fatalf("history without the pending pin: %v", err)
 	}
-	if _, ok := activeAccount.pins.Contact("bob").SealTo(); !ok {
+	if _, ok := activeAccount.Pins.Contact("bob").SealTo(); !ok {
 		t.Fatal("loading the old history dropped the pending contact")
 	}
 }

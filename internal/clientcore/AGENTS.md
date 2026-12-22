@@ -32,6 +32,17 @@ the formats and their checks.
 - `NewTask(fields)` and `EditTask(object, fields, zone)` run the server's own task engine
   (`tasks.New`, `tasks.Apply`) on a client's strictly decoded `tasks.Fields`, checked by
   `tasks.ParsePatch`; a parent's existence and depth are checked by the server, which holds the list.
+- Account reads: `Unlock(served, payload)` verifies the served account records against a keyring
+  payload and returns an `UnlockedAccount` (account seed, verified directory, pins; no signing
+  seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
+  and wrap; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
+  `ReadPersonalItem` is the browser's form, caching collections by snapshot bytes. `Wipe` clears
+  the account seed and cached collection keys. State lives in the value the adapter holds, which
+  isn't safe for concurrent use. Arguments are bounded by `MaxAccountInput`. The pin store
+  (`NewPinStore`, `FoldPins`, `LoadPins`, `ConfirmContacts`) is here because unlock and every
+  collection load use it; signing, sealing and enrollment stay in `cmd/calendarwasm`.
+- `testdata/web-account.json` is sealed by the browser module's own exports; reseal it only with
+  `TestWebFixtureOpens -update-fixture` in `cmd/calendarwasm`. Its keys are throwaway.
 - An operation used by both adapters lives here, not in either adapter. Move the web's operations
   here as the Android app needs them.
 
