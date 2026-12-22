@@ -52,7 +52,7 @@ type orgGuard struct {
 	max, before       int64
 	pool              *int64 // nil exempts single/staff/default orgs and the initial bounded grace
 	reported, ceiling int64
-	refreshing        bool // pool_inflight with an unexpired ceiling and no stale sequence
+	hold              error // why pool is below ceiling for now: refreshing, or not answered for a day
 }
 
 // orgLimits applies the quotas of calendarID's org to a write, under the org's write lock:
@@ -69,37 +69,43 @@ func (c *calendarStore) orgLimits(ctx context.Context, tx *sql.Tx, calendarID st
 	return c.orgLimitsForOrg(ctx, tx, org, lim)
 }
 
-func orgPoolBudget(mode, staff string, org OrgID, since, seq, expires, used, stale, now int64, ceiling sql.NullInt64, inflight bool) (pool *int64, refreshing bool) {
+// orgPoolBudget is how far a customer org may grow now: up to the last ceiling KyIdentity gave,
+// for a day after the report it answered (storageGrantOutage), unless that report is dated in the
+// future (storageMaxAhead). hold says why it is less than that
+// ceiling for now.
+func orgPoolBudget(mode, staff string, org OrgID, since, seq, sent, expires, used, stale, now int64, ceiling sql.NullInt64, inflight bool) (pool *int64, hold error) {
 	if mode != "single" && org != DefaultOrg && string(org) != staff {
 		budget := int64(0)
-		if ceiling.Valid && expires > now {
-			budget = ceiling.Int64
-			if inflight {
-				budget = min(budget, used) // used includes the report's flight reservation
-				refreshing = stale == 0
-				if stale > 0 { // KyIdentity holds a newer grant this store never saw: no growth
-					budget = 0
-				}
+		if ceiling.Valid {
+			switch {
+			case inflight && stale > 0: // KyIdentity holds a newer grant this store never saw: no growth
+			case expires+storageGrantOutage <= now || expires > now+StorageGrantTTL+storageMaxAhead:
+				hold = ErrStorageGrantUnanswered
+			case inflight && sent > now-storageAnswerWait: // also one dated ahead: the clock stepped back since
+				budget = min(ceiling.Int64, used) // used includes the report's flight reservation
+				hold = ErrStorageGrantRefreshing
+			default: // answered, or its answer never came: KyIdentity may have released the rest
+				budget = ceiling.Int64
 			}
 			pool = &budget
 		} else if seq != 0 || since <= now-StorageGrantTTL || since > now {
-			pool = &budget // no first grace, or an expired grant: shrinking only
+			pool = &budget // no first grace, or a withdrawn grant: shrinking only
 		}
 	}
-	return pool, refreshing
+	return pool, hold
 }
 
 func (c *calendarStore) orgLimitsForOrg(ctx context.Context, tx *sql.Tx, org OrgID, lim OwnerLimits) (OwnerLimits, *orgGuard, error) {
 	var raw, mode, staff string
-	var since, seq, expires, used, stale, now int64
+	var since, seq, sent, expires, used, stale, now int64
 	var ceiling sql.NullInt64
 	var inflight bool
 	err := tx.QueryRowContext(ctx, c.q(`SELECT o.quotas_json,
 COALESCE((SELECT value FROM server_settings WHERE key='tenancy_mode'), ''),
 COALESCE((SELECT value FROM server_settings WHERE key='tenancy_staff_org'), ''),
-o.pool_since,o.pool_seq,o.pool_ceiling,o.pool_expires_at,o.pool_inflight,o.pool_report_used,o.pool_stale_seq,`+c.store.dbNow()+`
+o.pool_since,o.pool_seq,o.pool_sent_at,o.pool_ceiling,o.pool_expires_at,o.pool_inflight,o.pool_report_used,o.pool_stale_seq,`+c.store.dbNow()+`
 FROM orgs o WHERE o.id = ?`), org).
-		Scan(&raw, &mode, &staff, &since, &seq, &ceiling, &expires, &inflight, &used, &stale, &now)
+		Scan(&raw, &mode, &staff, &since, &seq, &sent, &ceiling, &expires, &inflight, &used, &stale, &now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lim, nil, ErrNotFound
 	} else if err != nil {
@@ -109,12 +115,12 @@ FROM orgs o WHERE o.id = ?`), org).
 	if q.MaxBytesPerUser != nil {
 		lim.MaxBytes = *q.MaxBytesPerUser
 	}
-	pool, refreshing := orgPoolBudget(mode, staff, org, since, seq, expires, used, stale, now, ceiling, inflight)
+	pool, hold := orgPoolBudget(mode, staff, org, since, seq, sent, expires, used, stale, now, ceiling, inflight)
 	if q.MaxBytes == nil && pool == nil {
 		return lim, nil, nil
 	}
 	before, err := c.orgUsed(ctx, tx, org)
-	guard := &orgGuard{org: org, before: before, pool: pool, reported: used, ceiling: ceiling.Int64, refreshing: refreshing}
+	guard := &orgGuard{org: org, before: before, pool: pool, reported: used, ceiling: ceiling.Int64, hold: hold}
 	if q.MaxBytes != nil {
 		guard.max = *q.MaxBytes
 	}
@@ -165,8 +171,8 @@ func (g *orgGuard) checkDelta(ctx context.Context, c *calendarStore, tx *sql.Tx,
 		}
 		if g.pool != nil && after > *g.pool {
 			err := byteQuota(QuotaOrgPool, *g.pool, g.before, after-g.before)
-			if g.refreshing && after <= g.ceiling {
-				err.cause = ErrStorageGrantRefreshing
+			if g.hold != ErrStorageGrantRefreshing || after <= g.ceiling {
+				err.cause = g.hold
 			}
 			return err
 		}

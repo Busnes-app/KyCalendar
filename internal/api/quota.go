@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -27,7 +28,12 @@ func (s *Server) recordQuota(q *store.QuotaError) {
 	m.counts[q.Reason]++
 }
 
+// quotaAPIError answers a write the store refused for space: 507, or 503 when KyIdentity has not
+// answered for the organization's storage for a day, so the client keeps the change and tries again.
 func quotaAPIError(err error) *apiError {
+	if errors.Is(err, store.ErrStorageGrantUnanswered) {
+		return &apiError{status: http.StatusServiceUnavailable, msg: "Changes that need more storage can't be saved right now; try again later", code: "unavailable", retry: "30"}
+	}
 	q := store.QuotaDetails(err)
 	return &apiError{status: http.StatusInsufficientStorage, msg: "Calendar storage is full", code: "quota", quota: q}
 }

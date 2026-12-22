@@ -110,6 +110,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "Precondition failed", "code": "conflict"})
 	case errors.Is(err, store.ErrSyncTokenExpired):
 		s.writeJSON(w, http.StatusGone, map[string]string{"error": "Sync token expired", "code": "sync_token_expired"})
+	case errors.Is(err, store.ErrStorageGrantUnanswered):
+		s.writeAPIError(w, quotaAPIError(err))
 	case errors.Is(err, store.ErrQuotaExceeded):
 		s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Storage or object quota exceeded", "code": "quota"})
 	case errors.Is(err, store.ErrReadOnly):

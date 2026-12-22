@@ -105,6 +105,9 @@ func (s *Server) handleKyPostOutOfOffice(w http.ResponseWriter, r *http.Request)
 		s.auditOOO(r, u, "")
 		s.writeJSON(w, http.StatusOK, map[string]string{"outcome": "applied"})
 	case errors.Is(err, store.ErrQuotaExceeded):
+		if errors.Is(err, store.ErrStorageGrantUnanswered) {
+			s.retryKyPost(r)
+		}
 		s.auditOOO(r, u, "quota")
 		s.writeAPIError(w, quotaAPIError(err))
 	default:

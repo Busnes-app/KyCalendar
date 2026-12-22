@@ -22,6 +22,16 @@ const (
 	// unmarked usage change within eleven minutes and starts renewals before expiry.
 	storageReconcileAge = 10 * 60
 	storageRenewalLead  = 2 * 60
+	// How long past its expiry a grant KyIdentity did not renew is still spent, up to its ceiling:
+	// growing writes outlast an outage as long as sessions do, OrgFresh after the answered report
+	// was sent (owner decision, 2026-12-22). Any answer replaces the grant at once.
+	storageGrantOutage = int64(OrgFresh/time.Second) - StorageGrantTTL
+	// How far ahead of the database's clock an answered report may be dated, as for the org's own
+	// answer: further, its 24 hours would have no end.
+	storageMaxAhead = int64(orgMaxAhead / time.Second)
+	// How long a report may wait for its answer before it counts as unanswered. Longer than the
+	// request can take (the guarded client's 20 s).
+	storageAnswerWait = 30
 )
 
 // storageFlightBytes bounds the growth a report reserves for its own round trip (a var for tests).
@@ -31,10 +41,14 @@ var ErrStorageSequence = errors.New("storage report sequence requires operator r
 var ErrStorageGrant = errors.New("invalid storage grant")
 
 // ErrStorageGrantRefreshing is returned when a write is momentarily blocked by an in-flight
-// storage-pool report snapshot (pool_inflight) even though the org holds an unexpired grant
+// storage-pool report snapshot (pool_inflight) even though the org holds a grant
 // whose ceiling would admit the write. It wraps ErrQuotaExceeded so callers that do not
 // retry still fail closed with 507.
 var ErrStorageGrantRefreshing = fmt.Errorf("storage grant refresh in flight: %w", ErrQuotaExceeded)
+
+// ErrStorageGrantUnanswered refuses growth once KyIdentity has answered no report for a day: an
+// outage, not a full pool, so it is answered 503. It wraps ErrQuotaExceeded like the above.
+var ErrStorageGrantUnanswered = fmt.Errorf("storage grant not renewed for a day: %w", ErrQuotaExceeded)
 
 // storageRefreshWaits bounds how long live write boundaries wait for an in-flight KyIdentity
 // storage-pool grant refresh to commit (~1.575s total).
@@ -117,10 +131,11 @@ func (s *SQLStore) StorageReportOrgs(ctx context.Context, early bool) ([]Storage
 
 // BeginStorageReport snapshots orgUsed and allocates a sequence under the org's write lock.
 // KyIdentity replaces the old reservation on receipt with used_bytes plus new headroom, which
-// may be none. Invariant: orgUsed never passes what KyIdentity holds. While the request is
-// ambiguous, writes may not exceed its used_bytes, so the report reserves a flight allowance
-// inside the unexpired old grant (orgUsed + flight): growth during the round trip fits both the
-// old and any new ceiling, instead of being refused while the grant renews.
+// may be none. While the request is under way, writes may not exceed its used_bytes, so the report
+// reserves a flight allowance inside the old grant (orgUsed + flight): growth during the round trip
+// fits both the old and any new ceiling, instead of being refused while the grant renews. A report
+// not answered within storageAnswerWait frees the old ceiling again: orgUsed may then pass what
+// KyIdentity holds, by the old grant's headroom at most, until a report is answered.
 // No SQL lock is held across a network request. Retries return the exact frozen report.
 func (s *SQLStore) BeginStorageReport(ctx context.Context, org OrgID, want int64) (StorageReport, error) {
 	out, err := s.BeginStorageReports(ctx, []StorageDemand{{Org: org, WantBytes: want}})
@@ -277,7 +292,7 @@ FROM orgs WHERE orgs.id IN (`+in+`) AND `+storageCustomers+s.inCell()+` AND stat
 		b.Report.UsedBytes = n
 		b.Report.WantBytes = want
 		b.Report.SentAt = r.now
-		if want > 0 && r.ceiling.Valid && r.expires > r.now && r.ceiling.Int64 > n {
+		if want > 0 && r.ceiling.Valid && r.expires+storageGrantOutage > r.now && r.ceiling.Int64 > n {
 			b.Report.UsedBytes += min(r.ceiling.Int64-n, storageFlightBytes)
 		}
 		values = append(values, `SELECT CAST(? AS TEXT) AS org, CAST(? AS BIGINT) AS seq, CAST(? AS BIGINT) AS used, CAST(? AS BIGINT) AS want, CAST(? AS BIGINT) AS sent, CAST(? AS BIGINT) AS rev`)
@@ -381,7 +396,7 @@ func (s *SQLStore) applyStorageChunk(ctx context.Context, chunk []StorageBegun, 
 	}
 	defer tx.Rollback()
 	in, args := inList(orgs)
-	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT id,pool_seq,pool_applied_seq,pool_report_used,pool_report_want,pool_sent_at,pool_stale_seq,pool_inflight FROM orgs WHERE orgs.id IN (`+in+`) AND `+storageCustomers), args...)
+	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT id,pool_seq,pool_applied_seq,pool_report_used,pool_report_want,pool_sent_at,pool_stale_seq,pool_inflight,`+s.dbNow()+` FROM orgs WHERE orgs.id IN (`+in+`) AND `+storageCustomers), args...)
 	if err != nil {
 		return err
 	}
@@ -389,7 +404,7 @@ func (s *SQLStore) applyStorageChunk(ctx context.Context, chunk []StorageBegun, 
 	for rows.Next() {
 		var org OrgID
 		var r poolRow
-		if err := rows.Scan(&org, &r.seq, &r.applied, &r.used, &r.want, &r.sent, &r.stale, &r.inflight); err != nil {
+		if err := rows.Scan(&org, &r.seq, &r.applied, &r.used, &r.want, &r.sent, &r.stale, &r.inflight, &r.now); err != nil {
 			rows.Close()
 			return err
 		}
@@ -421,11 +436,15 @@ func (s *SQLStore) applyStorageChunk(ctx context.Context, chunk []StorageBegun, 
 			continue
 		}
 		applied[g.Org] = true
-		values = append(values, `SELECT CAST(? AS TEXT) AS org, CAST(? AS BIGINT) AS seq, CAST(? AS BIGINT) AS ceiling, CAST(? AS BIGINT) AS expires`)
-		vargs = append(vargs, string(g.Org), g.Seq, g.Ceiling, r.sent+g.TTL)
+		late := 0 // an answer to an old snapshot: usage may have grown since, so report again at once
+		if r.sent <= r.now-storageAnswerWait {
+			late = 1
+		}
+		values = append(values, `SELECT CAST(? AS TEXT) AS org, CAST(? AS BIGINT) AS seq, CAST(? AS BIGINT) AS ceiling, CAST(? AS BIGINT) AS expires, CAST(? AS BIGINT) AS late`)
+		vargs = append(vargs, string(g.Org), g.Seq, g.Ceiling, r.sent+g.TTL, late)
 	}
 	if len(values) > 0 {
-		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_applied_seq=v.seq,pool_ceiling=v.ceiling,pool_expires_at=v.expires,pool_inflight=FALSE
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_applied_seq=v.seq,pool_ceiling=v.ceiling,pool_expires_at=v.expires,pool_inflight=FALSE,pool_refresh=(orgs.pool_refresh OR v.late=1)
 FROM (`+strings.Join(values, " UNION ALL ")+`) v WHERE orgs.id=v.org`), vargs...); err != nil {
 			return err
 		}
