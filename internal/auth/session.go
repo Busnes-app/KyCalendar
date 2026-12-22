@@ -504,22 +504,21 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	return user, sess, nil
 }
 
-// RevokeSession deletes the active session, clears the session cookie and hands the browser a
-// pre-session, so the sign-in form that follows has a CSRF token.
+// RevokeSession ends every session the request presents (a bearer token and the session cookie
+// together, in one statement), then clears the session cookie and hands the browser a
+// pre-session, so the sign-in form that follows has a CSRF token. When the delete fails it
+// touches no cookie and returns the error: those sessions still work, so nothing may report a
+// sign-out.
 func (sm *SessionManager) RevokeSession(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
-	rawToken := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		rawToken = ""
+	var hashes []string
+	if raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && raw != "" {
+		hashes = append(hashes, crypto.SHA256Hex([]byte(raw)))
 	}
-	if rawToken == "" {
-		if cookie, err := r.Cookie(SessionCookieName); err == nil {
-			rawToken = cookie.Value
-		}
+	if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
+		hashes = append(hashes, crypto.SHA256Hex([]byte(cookie.Value)))
 	}
-
-	if rawToken != "" {
-		tokenHash := crypto.SHA256Hex([]byte(rawToken))
-		_ = sm.store.Sessions().DeleteSession(ctx, tokenHash)
+	if err := sm.store.Sessions().DeleteSession(ctx, hashes...); err != nil {
+		return err
 	}
 
 	sm.clearCookie(w, SessionCookieName, true)

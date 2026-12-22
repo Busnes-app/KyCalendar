@@ -1722,9 +1722,12 @@ WHERE token_hash = ?
 	return err
 }
 
-func (s *sessionStore) DeleteSession(ctx context.Context, tokenHash string) error {
-	q := s.store.rebind("DELETE FROM sessions WHERE token_hash = ?")
-	_, err := s.store.db.ExecContext(ctx, q, tokenHash)
+func (s *sessionStore) DeleteSession(ctx context.Context, tokenHashes ...string) error {
+	if len(tokenHashes) == 0 {
+		return nil
+	}
+	in, args := inList(tokenHashes)
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind("DELETE FROM sessions WHERE token_hash IN ("+in+")"), args...)
 	return err
 }
 

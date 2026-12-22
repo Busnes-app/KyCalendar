@@ -297,7 +297,8 @@ type SessionStore interface {
 	// DeleteExpiredSession deletes tokenHash only if it is expired at now (idle or hard cap)
 	// and reports whether a row was deleted.
 	DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error)
-	DeleteSession(ctx context.Context, tokenHash string) error
+	// DeleteSession deletes every named session in one statement: all of them end, or none.
+	DeleteSession(ctx context.Context, tokenHashes ...string) error
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
 	// credentials were verified before cutoff, and fences that subject's earlier logins until

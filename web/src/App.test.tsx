@@ -230,3 +230,52 @@ describe('App brand', () => {
     expect(document.querySelector('.ky-app > .ky-content > .ky-legal-footer:last-child .ky-legal-line')?.textContent).toBe('Krotri, built on Ky Technologies.');
   });
 });
+
+describe('Sign-out', () => {
+  // The server's logout answers in turn; /api/auth/me says signed in until a logout succeeds.
+  function signedInWithLogout(...answers: Array<() => Response>) {
+    let ended = false;
+    const calls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const path = String(input).split('?')[0];
+      calls.push(path);
+      if (path === '/api/auth/logout') {
+        const res = answers.shift()!();
+        if (res.ok) ended = true;
+        return res;
+      }
+      if (path === '/api/auth/me') return new Response(JSON.stringify(ended ? { authenticated: false } : { authenticated: true, user: { id: 'u1', username: 'u', role: 'user' } }), { status: 200 });
+      if (path === '/api/calendars') return new Response('[]', { status: 200 });
+      return new Response('{}', { status: 200 });
+    });
+    return calls;
+  }
+  const json = (status: number, body: object) => () => new Response(JSON.stringify(body), { status });
+
+  it('says the sign-out is not done while the server cannot end the session, and finishes it on Try again', async () => {
+    signedInWithLogout(json(503, { code: 'unavailable' }), json(200, { logged_out: true }));
+    render(<App />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Sign out' }))[0]);
+    expect((await screen.findByRole('alert')).textContent).toContain('Not signed out yet');
+    expect(screen.queryByLabelText('Password')).toBeNull(); // no signed-out screen while the session works
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByLabelText('Password')).toBeTruthy();
+    expect(screen.queryByText(/Not signed out yet/)).toBeNull();
+  });
+
+  it('recovers a lost CSRF cookie with one /api/auth/me read and one retry', async () => {
+    const calls = signedInWithLogout(json(403, { code: 'csrf_failed' }), json(200, { logged_out: true }));
+    render(<App />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Sign out' }))[0]);
+    expect(await screen.findByLabelText('Password')).toBeTruthy();
+    const after = calls.slice(calls.indexOf('/api/auth/logout'));
+    expect(after.filter((p) => p === '/api/auth/logout' || p === '/api/auth/me')).toEqual(['/api/auth/logout', '/api/auth/me', '/api/auth/logout']);
+  });
+
+  it('stops after one retry when the token is still refused', async () => {
+    signedInWithLogout(json(403, { code: 'csrf_failed' }), json(403, { code: 'csrf_failed' }));
+    render(<App />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Sign out' }))[0]);
+    expect((await screen.findByRole('alert')).textContent).toContain('Not signed out yet');
+  });
+});

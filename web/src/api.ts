@@ -17,6 +17,27 @@ export async function secureFetch(input: RequestInfo | URL, init: RequestInit = 
 }
 
 /**
+ * Ends this browser's session: true once the server ended it (or it had already ended), false
+ * while it still works (a 503 or no answer). Sign-out keeps its CSRF check: a page that lost its
+ * ky_csrf cookie reads GET /api/auth/me once, which re-issues it, and tries once more.
+ */
+export async function endServerSession(): Promise<boolean> {
+  const post = () => secureFetch('/api/auth/logout', { method: 'POST' });
+  try {
+    let res = await post();
+    if (res.status === 403 && (await res.clone().json().catch(() => null))?.code === 'csrf_failed') {
+      const me = await fetch('/api/auth/me');
+      if (!me.ok) return false;
+      if ((await me.json().catch(() => null))?.authenticated === false) return true;
+      res = await post();
+    }
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Sign-in posts need a CSRF token before any session exists: GET /api/auth/me hands a
  * signed-out browser one, bound to its pre-session cookie. Fetch it when the cookie is gone.
  */

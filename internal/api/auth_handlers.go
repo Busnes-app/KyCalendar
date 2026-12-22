@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -171,7 +172,13 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	_ = s.sessions.RevokeSession(r.Context(), w, r)
+	if err := s.sessions.RevokeSession(r.Context(), w, r); err != nil {
+		// Every presented session still works: no cookie changed, and this is no sign-out.
+		log.Printf("[API] logout: store unavailable: %v", err)
+		w.Header().Set("Retry-After", "5")
+		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Not signed out yet: " + s.config.Server.AppName + " is temporarily unavailable; try again", "code": "unavailable"})
+		return
+	}
 	s.writeJSON(w, http.StatusOK, map[string]bool{"logged_out": true})
 }
 
