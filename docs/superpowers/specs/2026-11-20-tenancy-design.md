@@ -235,7 +235,8 @@ serves. A customer org's row changes in exactly two ways:
 A failed poll changes nothing: every row keeps its last answer. **That answer serves for at most
 24 hours** (`store.OrgFresh`, one limit for every suite app; owner decision 2026-12-22, it was 15
 minutes; the pool allowance is spent as long, counted from its own last answered report, D14):
-an org serves only while its `seen_at`, by the database's clock, is that recent. Only a poll
+an org serves only while its `seen_at`, stamped and read by the database's clock, is that recent and
+at most 5 minutes ahead (`orgMaxAhead`, for a clock that stepped back). Only a poll
 that reaches the end of the listing (an empty answer, or a cursor at its last revision) stamps
 every org's `seen_at`, so an incremental poll with nothing new keeps every org fresh. A
 listing cut short at suitedir's page bound stamps only what it listed, and the poll keeps
@@ -844,7 +845,8 @@ growth. Shrinking stays available, and no SQL lock is held during network I/O.
 
 **Outage (owner decision 2026-12-22).** While KyIdentity answers no report, the last ceiling it gave
 is spent until 24 hours after that report was sent (`storageGrantOutage`, the same `OrgFresh` as the
-directory answer), by the database's clock. A report still waiting after 30 seconds
+directory answer), by the database's clock; a report dated more than 5 minutes ahead admits no
+growth, and an open one dated ahead still narrows it. A report still waiting after 30 seconds
 (`storageAnswerWait`, longer than the request can take) counts as unanswered and no longer narrows
 the ceiling. KyIdentity may have received it and released the rest of the old grant, or let the
 grant expire, so an org can then pass its shared pool, by at most the old grant's unused part in

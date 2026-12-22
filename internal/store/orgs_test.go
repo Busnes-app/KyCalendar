@@ -735,6 +735,18 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 		if got := serving(); got != fmt.Sprint([]OrgID{DefaultOrg, staff}) || active("ua") || !active("ud") {
 			t.Errorf("past OrgFresh: serving %s, ua active %t, ud active %t", got, active("ua"), active("ud"))
 		}
+		// Up to 5 minutes ahead (the database's clock stepped back) still counts; further is no proof.
+		seenAgo(-5 * time.Minute)
+		if got := serving(); got != want || !active("ua") {
+			t.Errorf("5 minutes ahead: serving %s, ua active %t", got, active("ua"))
+		}
+		seenAgo(-6 * time.Minute)
+		if got := serving(); got != fmt.Sprint([]OrgID{DefaultOrg, staff}) || active("ua") || !active("ud") {
+			t.Errorf("6 minutes ahead: serving %s, ua active %t, ud active %t", got, active("ua"), active("ud"))
+		}
+		if st, err := s.OrgState(ctx, "org-a"); err != nil || st != OrgUnknown {
+			t.Errorf("6 minutes ahead: state %d %v, want unknown", st, err)
+		}
 		poll(nil, 1) // an empty answer that reached the end vouches for org-a
 		if got := serving(); got != want || !active("ua") {
 			t.Errorf("after an empty complete poll: serving %s, ua active %t", got, active("ua"))
@@ -920,6 +932,7 @@ func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
 			{"org-restored", "stale", "us-east-2", true, time.Now().Unix()},
 			{"org-leaving", "deletion_scheduled", "us-east-2", true, time.Now().Unix()},
 			{"org-old-leaving", "deletion_scheduled", "us-east-2", true, old},
+			{"org-ahead-leaving", "deletion_scheduled", "us-east-2", true, time.Now().Add(6 * time.Minute).Unix()},
 			{string(staff), "active", "", true, old},
 		} {
 			if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, enabled, seen_at, home_region) VALUES (?, ?, ?, ?, ?)`), r.id, r.status, r.enabled, r.seen, r.region); err != nil {
@@ -966,7 +979,7 @@ func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
 				}
 			}
 		}
-		for id, w := range map[OrgID]OrgState{"org-leaving": OrgServing, "org-old-leaving": OrgUnknown, "org-restored": OrgUnknown, "org-fresh": OrgStopped, "org-old": OrgStopped} {
+		for id, w := range map[OrgID]OrgState{"org-leaving": OrgServing, "org-old-leaving": OrgUnknown, "org-ahead-leaving": OrgUnknown, "org-restored": OrgUnknown, "org-fresh": OrgStopped, "org-old": OrgStopped} {
 			if got, err := s.OrgExportable(ctx, id); err != nil || got != w {
 				t.Errorf("OrgExportable(%s) = %d %v, want %d", id, got, err, w)
 			}

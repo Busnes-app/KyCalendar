@@ -70,7 +70,8 @@ func (c *calendarStore) orgLimits(ctx context.Context, tx *sql.Tx, calendarID st
 }
 
 // orgPoolBudget is how far a customer org may grow now: up to the last ceiling KyIdentity gave,
-// for a day after the report it answered (storageGrantOutage). hold says why it is less than that
+// for a day after the report it answered (storageGrantOutage), unless that report is dated in the
+// future (storageMaxAhead). hold says why it is less than that
 // ceiling for now.
 func orgPoolBudget(mode, staff string, org OrgID, since, seq, sent, expires, used, stale, now int64, ceiling sql.NullInt64, inflight bool) (pool *int64, hold error) {
 	if mode != "single" && org != DefaultOrg && string(org) != staff {
@@ -78,9 +79,9 @@ func orgPoolBudget(mode, staff string, org OrgID, since, seq, sent, expires, use
 		if ceiling.Valid {
 			switch {
 			case inflight && stale > 0: // KyIdentity holds a newer grant this store never saw: no growth
-			case expires+storageGrantOutage <= now:
+			case expires+storageGrantOutage <= now || expires > now+StorageGrantTTL+storageMaxAhead:
 				hold = ErrStorageGrantUnanswered
-			case inflight && sent <= now && sent > now-storageAnswerWait:
+			case inflight && sent > now-storageAnswerWait: // also one dated ahead: the clock stepped back since
 				budget = min(ceiling.Int64, used) // used includes the report's flight reservation
 				hold = ErrStorageGrantRefreshing
 			default: // answered, or its answer never came: KyIdentity may have released the rest

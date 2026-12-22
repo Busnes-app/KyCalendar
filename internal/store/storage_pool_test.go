@@ -334,8 +334,24 @@ func TestStorageGrantOutlastsAnOutage(t *testing.T) {
 		if err := w.put(s, "bob", "kept", 50); err != nil {
 			t.Fatalf("shrink after a day: %v", err)
 		}
+		if err := w.put(s, "bob", "kept", 50); err != nil {
+			t.Fatalf("a change of the same size after a day: %v", err)
+		}
 		if _, err := s.Calendars().GetObject(ctx, w.cal["bob"], "kept.ics"); err != nil {
 			t.Fatalf("read after a day: %v", err)
+		}
+		// Nor on an answer from the future, beyond the 5 minutes a clock may step back.
+		for _, c := range []struct {
+			ahead int64
+			want  error
+		}{{6 * 60, ErrStorageGrantUnanswered}, {4 * 60, nil}} {
+			poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`+?+900 WHERE id='org-a'`, c.ahead)
+			if err := w.put(s, "alice", "ahead", 100); !errors.Is(err, c.want) {
+				t.Fatalf("growth on an answer %d s ahead: %v, want %v", c.ahead, err, c.want)
+			}
+		}
+		if err := s.Calendars().DeleteObject(ctx, w.cal["alice"], "ahead.ics", ""); err != nil {
+			t.Fatal(err)
 		}
 
 		// The late answer is to an old snapshot: it counts, and a fresh report is due at once.
@@ -351,6 +367,54 @@ func TestStorageGrantOutlastsAnOutage(t *testing.T) {
 		poolGrant(t, s, 1000)
 		if due, err := s.StorageReportOrgs(ctx, true); err != nil || len(due) != 0 {
 			t.Fatalf("an answer in time left a report due: %+v %v", due, err)
+		}
+	})
+}
+
+// The database's clock was two hours ahead when a grant was answered and the next report sent, and is
+// then corrected. Both times now lie in the future: nothing grows on them, the open report stays
+// narrow under a grant that does count, and the first report made after the correction restores growth.
+func TestStorageClockCorrectedBackwards(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		w := poolWorld(t, s)
+		smallFlight(t)
+		poolGrant(t, s, 1000)
+		open, err := s.BeginStorageReport(ctx, "org-a", 1000)
+		if err != nil || open.UsedBytes != 300 {
+			t.Fatalf("open report: %+v %v", open, err)
+		}
+		const ahead = 2 * 60 * 60
+		poolSQL(t, s, `UPDATE orgs SET pool_sent_at=pool_sent_at+?,pool_expires_at=pool_expires_at+? WHERE id='org-a'`, ahead, ahead)
+		if err := w.put(s, "alice", "one", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+			t.Fatalf("growth on a grant two hours ahead: %v", err)
+		}
+		// Only the open report is ahead, by a little or by hours.
+		for _, sent := range []int64{4 * 60, ahead} {
+			poolSQL(t, s, `UPDATE orgs SET pool_sent_at=`+s.dbNow()+`+?,pool_expires_at=`+s.dbNow()+`+600 WHERE id='org-a'`, sent)
+			if err := w.put(s, "alice", "one", 301); !errors.Is(err, ErrStorageGrantRefreshing) {
+				t.Fatalf("growth past an open report %d s ahead: %v", sent, err)
+			}
+			if err := w.put(s, "alice", "one", 300); err != nil {
+				t.Fatalf("growth within an open report %d s ahead: %v", sent, err)
+			}
+			if err := s.Calendars().DeleteObject(ctx, w.cal["alice"], "one.ics", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Its answer carries its time, so it admits nothing either, and a new report is due.
+		if err := s.ApplyStorageGrant(ctx, "org-a", open.Seq, 1000, StorageGrantTTL); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.put(s, "alice", "one", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+			t.Fatalf("growth on the answer to a report two hours ahead: %v", err)
+		}
+		if due, err := s.StorageReportOrgs(ctx, false); err != nil || len(due) != 1 {
+			t.Fatalf("no report due after the correction: %+v %v", due, err)
+		}
+		poolGrant(t, s, 1000)
+		if err := w.put(s, "alice", "one", 1000); err != nil {
+			t.Fatalf("growth after the next answer: %v", err)
 		}
 	})
 }

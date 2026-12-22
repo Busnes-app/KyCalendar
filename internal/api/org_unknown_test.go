@@ -209,6 +209,27 @@ func TestAStaleOrgWaitsAndKeepsItsSessions(t *testing.T) {
 	}
 }
 
+// An answer recorded while the database's clock was two hours ahead: once the clock is corrected it
+// proves nothing, or it would serve for 26 hours. The sessions wait and work again after the next one.
+func TestAnAnswerFromTheFutureWaitsAndKeepsItsSessions(t *testing.T) {
+	t.Parallel()
+	c := newCustomerOrg(t)
+	c.seenAgo(t, -2*time.Hour)
+	waits(t, "web session", c.webGet(t, "/api/calendars"))
+	waits(t, "native session", c.nativeGet(t, "/api/calendars"))
+	waits(t, "KyPost invitation", invite(t, c.w.srv, "sub-dave", "inv-dave-ahead"))
+	if got := c.login(t); got != http.StatusServiceUnavailable {
+		t.Errorf("password sign-in: %d", got)
+	}
+	c.answer(t, "active")
+	if r := c.webGet(t, "/api/calendars"); r.Code != 200 {
+		t.Errorf("web session after the next answer: %d %s", r.Code, r.Body.String())
+	}
+	if r := c.nativeGet(t, "/api/calendars"); r.Code != 200 {
+		t.Errorf("native session after the next answer: %d %s", r.Code, r.Body.String())
+	}
+}
+
 // A confirmed answer ends sessions as before, also when it is old: an org whose last answer is
 // suspended stops, and the web and native sessions are revoked.
 func TestAStaleSuspendedOrgStillEndsSessions(t *testing.T) {

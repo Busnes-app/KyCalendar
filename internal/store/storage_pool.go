@@ -26,6 +26,9 @@ const (
 	// growing writes outlast an outage as long as sessions do, OrgFresh after the answered report
 	// was sent (owner decision, 2026-12-22). Any answer replaces the grant at once.
 	storageGrantOutage = int64(OrgFresh/time.Second) - StorageGrantTTL
+	// How far ahead of the database's clock an answered report may be dated, as for the org's own
+	// answer: further, its 24 hours would have no end.
+	storageMaxAhead = int64(orgMaxAhead / time.Second)
 	// How long a report may wait for its answer before it counts as unanswered. Longer than the
 	// request can take (the guarded client's 20 s).
 	storageAnswerWait = 30
