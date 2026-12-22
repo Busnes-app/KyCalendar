@@ -628,7 +628,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 	}
 
 	if ten, err := s.store.Tenancy(r.Context()); err != nil {
-		s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
+		s.directoryUnavailable(w, "store failed")
 		return
 	} else if ten.Multi {
 		s.handleTenantDirectory(w, r)
@@ -643,7 +643,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 		s.handleInstallerDirectory(w, r)
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
-		s.writeError(w, 503, "Directory unavailable")
+		s.directoryUnavailable(w, "store failed")
 		return
 	}
 	body, err := io.ReadAll(r.Body)
@@ -655,8 +655,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 	if err := s.kysignon.HandleSyncWebhook(r.Context(), body, sig); err != nil {
 		var refused kymessages.Refused
 		if errors.Is(err, kymessages.ErrRetry) || errors.Is(err, kymessages.ErrNotConnected) || errors.As(err, &refused) {
-			log.Printf("[SSO] sync webhook meeting cleanup failed: %v", err)
-			s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
+			s.directoryUnavailable(w, "meeting clean-up failed")
 			return
 		}
 		// Anything but a refusal is this server failing: the same delivery may apply when sent again.
@@ -664,7 +663,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 			s.writeError(w, http.StatusUnauthorized, err.Error())
 			return
 		}
-		s.writeUnavailable(w, err)
+		s.directoryUnavailable(w, "store failed")
 		return
 	}
 
@@ -705,7 +704,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if refused, err := s.logoutOrgRefused(r.Context(), s.hashIP(r), p, claims); err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: organisation check")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	} else if refused {
@@ -716,7 +715,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 	spent := sha256.Sum256([]byte(p.Binding + "\x00" + claims.JWTID))
 	fresh, err := s.store.Coordination().SpendChallenge(r.Context(), "logout:"+base64.RawURLEncoding.EncodeToString(spent[:]), claims.ReplayUntil.UnixMilli())
 	if err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: replay check")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	}
@@ -734,7 +733,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil)
 	}
 	if err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: ending the sessions")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	}

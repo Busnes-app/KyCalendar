@@ -60,8 +60,8 @@ func TestInstallerAtomicOwnershipAndDirectoryFence(t *testing.T) {
 	if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, "owner", "user.updated", "2", "digest-other", true, true); !errors.Is(err, store.ErrDirectoryRefused) {
 		t.Fatal("conflicting revision accepted")
 	}
-	if err = st.ApplyInstallerDirectory(ctx, "https://foreign.example", "owner", "user.updated", "3", "digest-on", true, true); !errors.Is(err, store.ErrDirectoryRefused) {
-		t.Fatal("foreign issuer accepted")
+	if err = st.ApplyInstallerDirectory(ctx, "https://foreign.example", "owner", "user.updated", "3", "digest-on", true, true); !errors.Is(err, store.ErrDirectoryState) {
+		t.Fatal("an issuer other than the recorded one is this server's configuration, not the event", err)
 	}
 	if _, err = st.ApplyInstaller(ctx, b, false); err == nil {
 		t.Fatal("setup reactivated revoked account")

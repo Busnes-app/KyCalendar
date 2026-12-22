@@ -3,6 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +75,13 @@ func (u ssoDownUsers) RevokeSSOUser(ctx context.Context, id string, deactivate b
 type ssoDownSessions struct {
 	store.SessionStore
 	d *ssoDown
+}
+
+func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject string, before, fenceUntil time.Time) error {
+	if err := s.d.fails("logout"); err != nil {
+		return err
+	}
+	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil)
 }
 
 func (s ssoDownSessions) CreateSession(ctx context.Context, sess *store.Session, c store.Credentials) error {
@@ -240,6 +251,18 @@ func TestSSOFailuresLogNoSubject(t *testing.T) {
 		}
 	}
 
+	// A logout the database fails to apply.
+	logs.Reset()
+	down.step = "logout"
+	ended := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/backchannel-logout", strings.NewReader(url.Values{"logout_token": {idp.logoutToken(t, who, "")}}.Encode()))
+	ended.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, ended)
+	if got := logs.String(); w.Code != http.StatusInternalServerError || !strings.Contains(got, "logout failed: ending the sessions") || strings.Contains(got, who) {
+		t.Errorf("a failed logout: %d %s; logged %q", w.Code, w.Body, got)
+	}
+	down.step = ""
+
 	// A provider that answers discovery with an error page, at the start of a sign-in and at a logout.
 	broken := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "no session for "+who, http.StatusBadGateway)
@@ -356,9 +379,12 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 		}
 		return w.Code
 	}
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	down.step = "apply"
-	if got := deliver(key, "5"); got != http.StatusServiceUnavailable {
-		t.Errorf("a removal while the database fails: %d, want 503", got)
+	if got := deliver(key, "5"); got != http.StatusServiceUnavailable || !strings.Contains(logs.String(), "not applied: store failed") || strings.Contains(logs.String(), "person@") {
+		t.Errorf("a removal while the database fails: %d, want 503; logged %q, want no cause", got, logs.String())
 	}
 	down.step = ""
 	if got := deliver(key, "5"); got != http.StatusNoContent {
@@ -367,10 +393,58 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	if u, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily"); err != nil || u.Status == "active" {
 		t.Errorf("the account after the removal: %+v %v", u, err)
 	}
+	// This server's own records, unreadable or missing, are no refusal either: the same event applies
+	// once they are repaired.
+	settings := base.store.Settings()
+	ownHash := sha256.Sum256([]byte("https://identity.example\x00daily"))
+	own := hex.EncodeToString(ownHash[:])
+	raw, err := sql.Open("sqlite", base.config.Database.DSN) // the store writes no installer record for anyone else
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	set := func(record, value string) {
+		t.Helper()
+		if _, err := raw.Exec(`UPDATE server_settings SET value=? WHERE key=?`, value, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := 6
+	for _, record := range []string{store.InstallerConfigKey, "installer.user." + own, "installer.directory." + own} {
+		kept, err := settings.GetSetting(ctx, record)
+		if err != nil {
+			t.Fatal(record, err)
+		}
+		for _, broken := range []string{"{", "{}"} {
+			set(record, broken)
+			if got := deliver(key, strconv.Itoa(next)); got != http.StatusServiceUnavailable {
+				t.Errorf("%s = %s: %d, want 503", record, broken, got)
+			}
+			set(record, kept)
+			if got := deliver(key, strconv.Itoa(next)); got != http.StatusNoContent {
+				t.Errorf("%s repaired: %d, want the same event applied", record, got)
+			}
+			next++
+			if kept, err = settings.GetSetting(ctx, record); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for what, content := range map[string]string{"a credential too short": "short", "an empty credential": ""} {
+		if err := os.WriteFile(directory, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := deliver(key, "20"); got != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d, want 503", what, got)
+		}
+	}
+	if err := os.WriteFile(directory, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if got := deliver(key, "4"); got != http.StatusUnprocessableEntity {
 		t.Errorf("an older revision: %d, want 422", got)
 	}
-	if got := deliver("another-credential-of-at-least-32-bytes", "6"); got != http.StatusUnauthorized {
+	if got := deliver("another-credential-of-at-least-32-bytes", "30"); got != http.StatusUnauthorized {
 		t.Errorf("a wrong secret: %d, want 401", got)
 	}
 }

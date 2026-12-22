@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net/http"
 	"time"
 
@@ -54,7 +53,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	}
 	secret := []byte(s.config.SSO.KySignOnHMACSecret)
 	if len(secret) < syncauth.MinKeyBytes {
-		s.writeError(w, http.StatusServiceUnavailable, "Directory credential unavailable")
+		s.directoryUnavailable(w, "credential unavailable")
 		return
 	}
 	guard := directoryReplay{s.directoryReplay}
@@ -65,19 +64,19 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	case replayed:
 		event = syncauth.Event{Type: h.EventType, ID: h.EventID}
 	case errors.Is(err, syncauth.ErrReplayGuardFull):
-		w.Header().Set("Retry-After", "5")
-		s.writeError(w, http.StatusServiceUnavailable, "Temporarily unavailable")
+		s.directoryUnavailable(w, "replay guard full")
 		return
 	case err != nil:
 		s.writeError(w, http.StatusUnauthorized, "Invalid directory signature")
 		return
 	}
-	fail := func(status int, msg string) {
+	forget := func() {
 		if !replayed { // the ID is the first delivery's to keep or release
 			guard.Forget(event.ID) // KyIdentity's retry is applied, not taken for a replay
 		}
-		s.writeError(w, status, msg)
 	}
+	fail := func(status int, msg string) { forget(); s.writeError(w, status, msg) }
+	unavailable := func() { forget(); s.directoryUnavailable(w, "store failed") }
 	var in directoryUser
 	if json.Unmarshal(raw, &in) != nil || in.ID == "" || len(in.ID) > 256 {
 		fail(http.StatusBadRequest, "Invalid directory resource")
@@ -102,12 +101,12 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	bound, err := sso.Bound(ctx, s.store.Settings())
 	if err != nil {
-		fail(http.StatusServiceUnavailable, "Directory unavailable")
+		unavailable()
 		return
 	}
 	u, err := s.directoryAccount(ctx, bound, in.ID)
 	if err != nil {
-		fail(http.StatusServiceUnavailable, "Directory unavailable")
+		unavailable()
 		return
 	}
 	if u == nil {
@@ -140,8 +139,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		log.Printf("[SSO] directory %s for %s: %v", event.Type, u.ID, err)
-		fail(http.StatusServiceUnavailable, "Directory unavailable")
+		unavailable()
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -198,7 +198,7 @@ func (s *SQLStore) InstallerIdentity(ctx context.Context, issuer, subject string
 	}
 	var owned installerIdentity
 	if json.Unmarshal([]byte(value), &owned) != nil || owned.SetupID != cfg.SetupID || owned.Issuer != issuer || owned.Subject != subject {
-		return true, false, refuseDirectory("invalid identity ownership")
+		return true, false, directoryState("identity binding")
 	}
 	u, err := s.Users().GetUserByID(ctx, owned.UserID)
 	if err != nil {

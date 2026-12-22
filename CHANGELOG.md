@@ -10,10 +10,12 @@
   administrators follow the same rule; a failed session lookup there answered 401. So do single
   sign-on, in the browser (its sign-in page with Try again) and in the app, where preparing the
   account and writing the session answered 500, and KyIdentity's directory deliveries to a
-  single-tenant server, which answered 401 or 422; a wrong signature is still 401. A disabled
-  account's right password now counts as a failed sign-in, like every other name's. The log no longer
-  quotes what the sign-in provider answered: it names the HTTP status and the standard OAuth error
-  code. No schema or configuration change.
+  single-tenant server, which answered 401 or 422; a wrong signature is still 401. A
+  delivery is not refused either when this server's own directory record is unreadable or its
+  credential unusable: that is 503 with `Retry-After` too, and the same delivery applies once it is
+  repaired. A disabled account's right password now counts as a failed sign-in, like every other
+  name's. The log no longer quotes what the sign-in provider answered: it names the HTTP status and
+  the standard OAuth error code. No schema or configuration change.
 
 - Multi-tenant: people who are signed in keep working for 24 hours when KyIdentity cannot be
   reached; it was 15 minutes. The limit is the age of KyIdentity's last complete organisation
