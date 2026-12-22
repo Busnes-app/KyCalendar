@@ -115,3 +115,28 @@ func TestLogoutRecoversALostCSRFCookieThroughMe(t *testing.T) {
 		t.Fatal("the retried sign-out left the session")
 	}
 }
+
+// A bearer token no session has does not stop the cookie's session from ending, and one session
+// presented twice (the cookie's token as the bearer too) ends once, both reported as signed out.
+func TestLogoutWithAnUnknownBearerOrTheSameSessionTwice(t *testing.T) {
+	t.Parallel()
+	srv, st, _ := setupTestServer(t)
+	for name, bearer := range map[string]func(*http.Cookie) string{
+		"unknown bearer": func(*http.Cookie) string { return "not-a-session-token" },
+		"same session":   func(c *http.Cookie) string { return c.Value },
+	} {
+		session := loginAs(t, srv, st, strings.ReplaceAll(name, " ", "-"), "user")
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+		req.AddCookie(session)
+		addCSRF(req, session)
+		req.Header.Set("Authorization", "Bearer "+bearer(session))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "logged_out") {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if alive(t, st, session) {
+			t.Fatalf("%s: the cookie's session still works", name)
+		}
+	}
+}

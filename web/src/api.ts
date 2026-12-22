@@ -23,13 +23,20 @@ export async function secureFetch(input: RequestInfo | URL, init: RequestInit = 
  */
 export async function endServerSession(): Promise<boolean> {
   const post = () => secureFetch('/api/auth/logout', { method: 'POST' });
+  // A 401 may come from something in front of the app: signed out only if /me says so explicitly.
+  const signedOut = async () => {
+    const me = await fetch('/api/auth/me');
+    return me.ok && (await me.json().catch(() => null))?.authenticated === false;
+  };
   try {
     let res = await post();
+    if (res.status === 401) return await signedOut();
     if (res.status === 403 && (await res.clone().json().catch(() => null))?.code === 'csrf_failed') {
       const me = await fetch('/api/auth/me');
       if (!me.ok) return false;
       if ((await me.json().catch(() => null))?.authenticated === false) return true;
       res = await post();
+      if (res.status === 401) return await signedOut();
     }
     return res.ok;
   } catch {

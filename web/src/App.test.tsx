@@ -233,14 +233,14 @@ describe('App brand', () => {
 
 describe('Sign-out', () => {
   // The server's logout answers in turn; /api/auth/me says signed in until a logout succeeds.
-  function signedInWithLogout(...answers: Array<() => Response>) {
+  function signedInWithLogout(...answers: Array<(end: () => void) => Response>) {
     let ended = false;
     const calls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const path = String(input).split('?')[0];
       calls.push(path);
       if (path === '/api/auth/logout') {
-        const res = answers.shift()!();
+        const res = answers.shift()!(() => { ended = true; });
         if (res.ok) ended = true;
         return res;
       }
@@ -270,6 +270,23 @@ describe('Sign-out', () => {
     expect(await screen.findByLabelText('Password')).toBeTruthy();
     const after = calls.slice(calls.indexOf('/api/auth/logout'));
     expect(after.filter((p) => p === '/api/auth/logout' || p === '/api/auth/me')).toEqual(['/api/auth/logout', '/api/auth/me', '/api/auth/logout']);
+  });
+
+  it('counts a 401 as signed out only when /api/auth/me says so', async () => {
+    const calls = signedInWithLogout((end) => { end(); return new Response('{}', { status: 401 }); });
+    render(<App />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Sign out' }))[0]);
+    expect(await screen.findByLabelText('Password')).toBeTruthy();
+    const after = calls.slice(calls.indexOf('/api/auth/logout'));
+    expect(after.filter((p) => p === '/api/auth/logout' || p === '/api/auth/me')).toEqual(['/api/auth/logout', '/api/auth/me']);
+  });
+
+  it('stays unfinished on a 401 while /api/auth/me still says signed in', async () => {
+    signedInWithLogout(json(401, { error: 'unauthorized' }));
+    render(<App />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Sign out' }))[0]);
+    expect((await screen.findByRole('alert')).textContent).toContain('Not signed out yet');
+    expect(screen.queryByLabelText('Password')).toBeNull();
   });
 
   it('stops after one retry when the token is still refused', async () => {
