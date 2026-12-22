@@ -211,6 +211,9 @@ or throughput claim is made. The design follows ky_server_base pull request #121
 - `KY_DB_MAX_IDLE_CONNS` defaults to `KY_DB_MAX_OPEN_CONNS`: a replica keeps the connections a
   burst opened instead of reconnecting for the next one, and closes a connection unused for five
   minutes. Count `KY_DB_MAX_OPEN_CONNS` per replica in `max_connections`, as before.
+- Each connection attempt gives up after 5 seconds unless `KY_DB_DSN` sets a nonzero
+  `connect_timeout`. Each pooled connection is replaced at its own time between 80% and 100% of
+  the connection lifetime (`database.conn_max_lifetime`, 15 minutes by default).
 - `KY_CALENDAR_MAX_BYTES_TOTAL` defaults to 40 MiB on PostgreSQL as on SQLite, so one tenant
   cannot outgrow every capsule. It caps calendar-object bytes only; it does not guarantee that
   the whole database fits in a capsule (the audit log, change history and indexes add to it). An

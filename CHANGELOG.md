@@ -17,8 +17,13 @@
   three to apply the answers), instead of that many for each organization, with the same
   per-organization checks and locks. A replica now keeps as many idle database connections as it
   may open (`KY_DB_MAX_IDLE_CONNS` defaults to `KY_DB_MAX_OPEN_CONNS` instead of 5), so a burst no
-  longer reconnects each time, and closes a connection unused for five minutes. No configuration
-  you set changes, and no database changes.
+  longer reconnects each time, and closes a connection unused for five minutes. Each database
+  connection attempt now gives up after 5 seconds unless the DSN sets `connect_timeout`, so one
+  attempt the network accepts and never answers no longer holds up every request waiting for a
+  connection for about two minutes, and each connection is replaced at its own time between 80%
+  and 100% of the connection lifetime (`database.conn_max_lifetime`, 15 minutes by default), so
+  connections opened together are not all reopened together. No configuration you set changes,
+  and no database changes.
 
 - Sign-in and password change answer 503 `Authentication temporarily unavailable` with
   `Retry-After: 1` when the server is already running its maximum number of password

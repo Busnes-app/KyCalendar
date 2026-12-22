@@ -3,14 +3,17 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/config"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -84,8 +87,54 @@ func openSQLite(ctx context.Context, dsn string) (Store, error) {
 // as many idle connections as open ones still shrinks when the load stops.
 const connMaxIdleTime = 5 * time.Minute
 
+// pgConnectTimeout bounds each PostgreSQL dial unless the DSN sets connect_timeout. database/sql
+// opens connections for waiting callers in one background goroutine with no deadline of its own:
+// one dial a router accepts and never answers would hold every slot behind it until TCP gives up,
+// about two minutes.
+const pgConnectTimeout = 5 * time.Second
+
+// pgExpiresKey keys a pooled connection's own end of life in its pgconn CustomData.
+const pgExpiresKey = "kycalendar.expires_at"
+
+// pgConfig parses a PostgreSQL DSN for the pool and for the connections outside it (ListenWakes,
+// WithLock), with pgConnectTimeout unless the DSN or PGCONNECT_TIMEOUT sets a nonzero one.
+func pgConfig(dsn string) (*pgx.ConnConfig, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ConnectTimeout <= 0 {
+		cfg.ConnectTimeout = pgConnectTimeout
+	}
+	return cfg, nil
+}
+
+// openPGPool opens the pool. Each connection retires at its own time between 80% and 100% of
+// lifetime, so connections a burst opened together are not all reopened together: one past its
+// time is dropped the next time it is taken (ResetSession), and the pool's own lifetime limit
+// closes any left idle.
+func openPGPool(cfg *pgx.ConnConfig, maxOpen, maxIdle int, lifetime time.Duration) *sql.DB {
+	db := stdlib.OpenDB(*cfg,
+		stdlib.OptionAfterConnect(func(_ context.Context, c *pgx.Conn) error {
+			c.PgConn().CustomData()[pgExpiresKey] = time.Now().Add(lifetime - rand.N(lifetime/5+1))
+			return nil
+		}),
+		stdlib.OptionResetSession(func(_ context.Context, c *pgx.Conn) error {
+			if at, ok := c.PgConn().CustomData()[pgExpiresKey].(time.Time); ok && time.Now().After(at) {
+				return driver.ErrBadConn
+			}
+			return nil
+		}),
+	)
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
+	db.SetConnMaxLifetime(lifetime)
+	db.SetConnMaxIdleTime(connMaxIdleTime)
+	return db
+}
+
 func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLifetime time.Duration) (Store, error) {
-	db, err := sql.Open("pgx", dsn)
+	cfg, err := pgConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open postgres database: %w", err)
 	}
@@ -99,11 +148,7 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 	if maxLifetime <= 0 {
 		maxLifetime = 15 * time.Minute
 	}
-
-	db.SetMaxOpenConns(maxOpen)
-	db.SetMaxIdleConns(maxIdle)
-	db.SetConnMaxLifetime(maxLifetime)
-	db.SetConnMaxIdleTime(connMaxIdleTime)
+	db := openPGPool(cfg, maxOpen, maxIdle, maxLifetime)
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
@@ -114,7 +159,7 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 	if err != nil {
 		return nil, err
 	}
-	s.dsn = dsn
+	s.pgConfig = cfg
 	var lockTimeout, stmtTimeout string
 	if err := db.QueryRowContext(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lockTimeout, &stmtTimeout); err == nil {
 		if lockTimeout == "2s" && stmtTimeout == "10s" {

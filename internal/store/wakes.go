@@ -85,7 +85,7 @@ func (s *SQLStore) ListenWakes(ctx context.Context) {
 }
 
 func (s *SQLStore) listenWakes(ctx context.Context) error {
-	conn, err := pgx.Connect(ctx, s.dsn)
+	conn, err := pgx.ConnectConfig(ctx, s.pgConfig)
 	if err != nil {
 		return err
 	}

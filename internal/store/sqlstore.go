@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Busnes-app/kycalendar/internal/crypto"
@@ -37,8 +38,8 @@ type SQLStore struct {
 	settings      *settingsStore
 	e2ee          *e2eeStore
 	wakes         map[string]chan struct{}
-	// dsn is PostgreSQL's, for ListenWakes' and WithLock's connections outside the pool.
-	dsn string
+	// pgConfig is PostgreSQL's, for ListenWakes' and WithLock's connections outside the pool.
+	pgConfig *pgx.ConnConfig
 	// hostedTimeoutsDefault is true when PostgreSQL connections already inherit lock_timeout='2s'
 	// and statement_timeout='10s' from the DSN or role defaults, avoiding a per-tx set_config RTT.
 	hostedTimeoutsDefault bool

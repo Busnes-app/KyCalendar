@@ -257,7 +257,7 @@ func (c *coordinationStore) tryLockPGX(ctx context.Context, name string) (*pgx.C
 			return
 		}
 
-		conn, err := pgx.Connect(ctx, c.store.dsn)
+		conn, err := pgx.ConnectConfig(ctx, c.store.pgConfig)
 		if err != nil {
 			done <- result{err: err}
 			return
