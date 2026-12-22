@@ -362,19 +362,23 @@ func TestExportOnlySignInReachesOnlyTheExport(t *testing.T) {
 		t.Fatalf("export whose first calendar fails: %d %q", w.Code, w.Header().Get("Content-Disposition"))
 	}
 
-	// With KyIdentity unreachable past store.OrgFresh, export admission fails closed too.
+	// With KyIdentity unreachable past store.OrgFresh, the org's state is unknown: export
+	// admission and sign-in wait (503), and the session stays for when a poll answers.
 	if _, err := rawSQL(t, s).Exec(fmt.Sprintf(`UPDATE orgs SET seen_at = seen_at - %d WHERE id = 'org-a'`, int(store.OrgFresh.Seconds())+1)); err != nil {
 		t.Fatal(err)
 	}
 	calendarICS = calexport.CalendarICS
-	if w := get(c, "/api/export"); w.Code != http.StatusUnauthorized {
+	if w := get(c, "/api/export"); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("export with a stale org answer: %d", w.Code)
 	}
-	if w := signIn("alice", true); w.Code != http.StatusForbidden || ssoSession(w) != nil {
+	if w := signIn("alice", true); w.Code != http.StatusServiceUnavailable || ssoSession(w) != nil {
 		t.Fatalf("export_only sign-in with a stale org answer: %d", w.Code)
 	}
 	if _, err := rawSQL(t, s).Exec(fmt.Sprintf(`UPDATE orgs SET seen_at = %d WHERE id = 'org-a'`, time.Now().Unix())); err != nil {
 		t.Fatal(err)
+	}
+	if w := get(c, "/api/export"); w.Code != http.StatusOK {
+		t.Fatalf("the export-only session after a fresh answer: %d", w.Code)
 	}
 	if w := signIn("alice", true); ssoSession(w) == nil {
 		t.Fatalf("export_only sign-in after a fresh answer: %d", w.Code)

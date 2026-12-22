@@ -450,6 +450,10 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
 ### Suite answers
 
 - `/api/suite/orgs` (D6) is the only source of org status, enablement and quotas.
+  A customer org's answer serves for `store.OrgFresh` (15 minutes) after the last complete
+  poll. Past that, or after a restore until the first poll answers, its state is unknown:
+  requests and sign-ins get `503 unavailable` and keep their sessions, and workers wait. An
+  answer that stops the org ends its sessions however old it is.
 - `/api/suite/groups` requires `org_id` in multi-tenant mode (T "Suite directory").
   `SyncSuiteGroups` (`internal/api/suite_groups.go:23-64`) polls once per active, enabled org.
   Each group's calendar and local group take that org, and members must be accounts of that org

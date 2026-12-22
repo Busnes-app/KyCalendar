@@ -14,6 +14,7 @@ import (
 	"github.com/emersion/go-ical"
 	"github.com/google/uuid"
 
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/booking"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
@@ -374,14 +375,19 @@ func rulesOf(t *store.BookingType) (booking.Rules, error) {
 		HorizonDays: t.HorizonDays, DailyCap: t.DailyCap, Zone: loc, Windows: ws}, nil
 }
 
+// errBookingOrgUnknown answers for a host whose org's state is unknown (store.OrgUnknown).
+var errBookingOrgUnknown = &apiError{status: http.StatusServiceUnavailable, msg: "This booking page is unavailable right now", code: "unavailable", retry: "30"}
+
 // hostOf is t ready to book: enabled, its owner an active everyday member to whom booking pages
-// are available. Anything else is errNoBookingPage, so a visitor learns nothing.
+// are available. Anything else is errNoBookingPage, so a visitor learns nothing. A page that
+// passes every other check but whose org's state is unknown is errBookingOrgUnknown: only a page
+// that works once KyIdentity answers says it exists.
 func (s *Server) hostOf(ctx context.Context, t *store.BookingType) (*bookingHost, *apiError) {
 	if !t.Enabled {
 		return nil, errNoBookingPage
 	}
 	u, err := s.store.Users().GetUserByID(ctx, t.UserID)
-	if err != nil || u.Role != "user" || u.Status != "active" || !u.OrgActive {
+	if err != nil || u.Role != "user" || u.Status != "active" || !u.OrgActive && !u.OrgUnknown {
 		return nil, errNoBookingPage
 	}
 	if reason, err := s.bookingReason(ctx, u); err != nil || reason != "" {
@@ -391,6 +397,9 @@ func (s *Server) hostOf(ctx context.Context, t *store.BookingType) (*bookingHost
 	rules, err := rulesOf(t)
 	if err != nil {
 		return nil, errNoBookingPage
+	}
+	if u.OrgUnknown {
+		return nil, errBookingOrgUnknown
 	}
 	return &bookingHost{t: t, owner: u, org: org, rules: rules}, nil
 }
@@ -507,8 +516,8 @@ func (s *Server) hostName(u *store.User) string {
 // issueBookingCSRF hands a signed-out visitor the pre-session CSRF token the public forms need.
 // A signed-in member keeps their session's token, which the forms accept too.
 func (s *Server) issueBookingCSRF(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.sessions.AuthenticateRequest(r); err != nil {
-		s.sessions.IssuePreSession(w)
+	if _, _, err := s.sessions.AuthenticateRequest(r); auth.SignedOut(err) {
+		s.sessions.IssuePreSession(w) // not while the session only can't be checked: it keeps its token
 	}
 }
 
@@ -725,6 +734,10 @@ func (s *Server) linked(w http.ResponseWriter, r *http.Request, hash func(*store
 		return nil, nil, nil, false
 	}
 	h, apiErr := s.hostOf(ctx, t)
+	if apiErr == errBookingOrgUnknown { // the link waits for KyIdentity; it is not gone
+		s.writeAPIError(w, apiErr)
+		return nil, nil, nil, false
+	}
 	if apiErr != nil {
 		s.writeAPIError(w, errBadLink)
 		return nil, nil, nil, false

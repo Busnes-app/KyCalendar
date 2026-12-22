@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Multi-tenant: when KyIdentity cannot be reached for longer than 15 minutes, an organisation it
+  last reported as active is now unknown rather than stopped. Its people keep their web and app
+  sessions; requests, sign-ins, export-only sign-ins, booking pages and a guest's confirm and
+  manage links answer 503 `unavailable` with `Retry-After`, and work again once a poll answers. A
+  booking page or link that would not work anyway (turned off, an inactive host, a wrong token)
+  stays 404. Before, the next request deleted the
+  session and the app was told `session_revoked`. The same holds after a restore until the first
+  poll answers. KyPost's inbound routes now answer 503 instead of `404 no_user` for such an
+  organisation and when the account lookup fails, and KyPost's retry under the same event ID is
+  applied rather than answered as a duplicate, so an invitation that arrives during an outage is
+  no longer lost. An organisation KyIdentity last reported as suspended, deleted, disabled or
+  in another cell still ends its sessions, however old that answer is. No schema or configuration
+  change.
+
 - Signing out no longer reports success while the session still works. If the database cannot
   delete the session, `POST /api/auth/logout` now answers 503 "Not signed out yet" and keeps the
   cookies, so trying again really ends it (it used to clear the cookie and answer

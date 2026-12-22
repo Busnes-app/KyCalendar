@@ -10,6 +10,7 @@ type User struct {
 	ID           string `json:"id"`
 	OrgID        OrgID  `json:"-"` // set at creation, never changed; empty on insert means DefaultOrg
 	OrgActive    bool   `json:"-"` // read with the row: its org is active and enabled (orgServes)
+	OrgUnknown   bool   `json:"-"` // read with the row: its org's state is OrgUnknown; never with OrgActive
 	Username     string `json:"username"`
 	Email        string `json:"email"`
 	DisplayName  string `json:"display_name"`
@@ -267,4 +268,8 @@ type CalendarChange struct {
 // calendar. GroupName is filled on reads and ignored on writes.
 type CalendarGrant struct {
 	CalendarID, GroupID, GroupName, Role string
+}
+
+func (u *User) setOrgState(st OrgState) {
+	u.OrgActive, u.OrgUnknown = st == OrgServing, st == OrgUnknown
 }

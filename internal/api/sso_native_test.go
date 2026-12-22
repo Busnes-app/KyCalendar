@@ -669,3 +669,36 @@ func TestNativeStartRefundsAnUnstoredFlow(t *testing.T) {
 		t.Fatalf("an unstored start still counts: %d flows", flows)
 	}
 }
+
+// While org-a's state is unknown (its last answer older than store.OrgFresh, or a restore not yet
+// answered), sign-in waits: the native exchange and the sign-in callback answer 503, not that
+// the org is inactive, and no account is written. A fresh answer lets the same person in.
+func TestSignInWaitsWhileTheOrgIsUnknown(t *testing.T) {
+	h := newNativeHarness(t)
+	for _, stale := range []string{
+		fmt.Sprintf(`UPDATE orgs SET seen_at = seen_at - %d WHERE id = 'org-a'`, int(store.OrgFresh.Seconds())+1),
+		`UPDATE orgs SET status = 'stale' WHERE id = 'org-a'`,
+	} {
+		if _, err := rawSQL(t, h.s).Exec(stale); err != nil {
+			t.Fatal(err)
+		}
+		st := h.start(false)
+		h.signIn(st, "nina", nil, time.Now())
+		if w := h.exchange(st, st.verifier, st.pk); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), `"token"`) {
+			t.Errorf("%s: native exchange %d %s", stale, w.Code, w.Body.String())
+		}
+		h.idp.extra, h.idp.roles = map[string]any{"aud": "kycalendar", "org_id": "org-a"}, nil
+		if w := ssoLogin(t, h.s, h.idp, "nina", "sid-nina"); w.Code != http.StatusServiceUnavailable || ssoSession(w) != nil {
+			t.Errorf("%s: sign-in callback %d %s", stale, w.Code, w.Body.String())
+		}
+		if _, err := h.st.Users().GetUserBySSO(t.Context(), "kysignon", "nina"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s: a waiting sign-in provisioned an account: %v", stale, err)
+		}
+		if _, err := rawSQL(t, h.s).Exec(fmt.Sprintf(`UPDATE orgs SET status = 'active', seen_at = %d WHERE id = 'org-a'`, time.Now().Unix())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := h.start(false)
+	h.signIn(st, "nina", nil, time.Now())
+	decodeNative(t, h.exchange(st, st.verifier, st.pk))
+}
