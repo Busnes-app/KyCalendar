@@ -46,6 +46,30 @@ func postgresEnv(t *testing.T) {
 	t.Setenv("KYCALENDAR_SCHEDULING", "false")
 }
 
+// A replica keeps as many idle database connections as it may open, unless told otherwise, so a
+// burst reuses its connections instead of reconnecting.
+func TestIdleConnectionsDefaultToOpenLimit(t *testing.T) {
+	postgresEnv(t)
+	for _, c := range []struct {
+		open, idle         string
+		wantOpen, wantIdle int
+	}{
+		{"", "", 25, 25},
+		{"40", "", 40, 40},
+		{"40", "8", 40, 8},
+	} {
+		t.Setenv("KY_DB_MAX_OPEN_CONNS", c.open)
+		t.Setenv("KY_DB_MAX_IDLE_CONNS", c.idle)
+		cfg, err := config.LoadFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Database.MaxOpenConns != c.wantOpen || cfg.Database.MaxIdleConns != c.wantIdle {
+			t.Errorf("open %q idle %q: got %d open, %d idle; want %d, %d", c.open, c.idle, cfg.Database.MaxOpenConns, cfg.Database.MaxIdleConns, c.wantOpen, c.wantIdle)
+		}
+	}
+}
+
 // The operator line is false on a self-hosted install, so only an explicit setting turns it on.
 func TestOperatedByBusnesDefaultsOff(t *testing.T) {
 	t.Setenv("KY_DATA_DIR", t.TempDir())

@@ -80,6 +80,10 @@ func openSQLite(ctx context.Context, dsn string) (Store, error) {
 	return newSQLStore(ctx, db, "sqlite", lockPath)
 }
 
+// connMaxIdleTime closes a pooled PostgreSQL connection unused this long, so a pool that keeps
+// as many idle connections as open ones still shrinks when the load stops.
+const connMaxIdleTime = 5 * time.Minute
+
 func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLifetime time.Duration) (Store, error) {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -90,7 +94,7 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 		maxOpen = 25
 	}
 	if maxIdle <= 0 {
-		maxIdle = 5
+		maxIdle = maxOpen
 	}
 	if maxLifetime <= 0 {
 		maxLifetime = 15 * time.Minute
@@ -99,6 +103,7 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 	db.SetMaxOpenConns(maxOpen)
 	db.SetMaxIdleConns(maxIdle)
 	db.SetConnMaxLifetime(maxLifetime)
+	db.SetConnMaxIdleTime(connMaxIdleTime)
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()

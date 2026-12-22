@@ -219,6 +219,15 @@ func (s *SQLStore) lockKey(ctx context.Context, tx *sql.Tx, key string) error {
 	return err
 }
 
+// lockKeys is lockKey for each of keys, taken in the order given, in one statement.
+func (s *SQLStore) lockKeys(ctx context.Context, tx *sql.Tx, keys []string) error {
+	if s.driver != "postgres" || len(keys) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(k, 0)) FROM unnest($1::text[]) WITH ORDINALITY AS t(k, n) ORDER BY n`, keys)
+	return err
+}
+
 // lockKeyShared holds a Postgres shared advisory lock on key until tx ends. Unlimited-org
 // writes and strictly non-growing writes (such as unplanned deletes or non-growing updates
 // without sponsorship/scheduling) share it concurrently while exclusive org operations (storage
@@ -1035,10 +1044,10 @@ func (s SCIMScope) where() (string, []any) {
 }
 
 // inList is "?, ?, ..." for values, with the values as query arguments.
-func inList(values []string) (string, []any) {
+func inList[T ~string](values []T) (string, []any) {
 	args := make([]any, len(values))
 	for i, v := range values {
-		args[i] = v
+		args[i] = string(v)
 	}
 	return strings.TrimSuffix(strings.Repeat("?, ", len(values)), ", "), args
 }

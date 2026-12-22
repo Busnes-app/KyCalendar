@@ -34,7 +34,7 @@ func TestIdleStatementBudget(t *testing.T) {
 	}
 	u.Host = count.addr()
 	db.DSN = u.String()
-	db.MaxIdleConns = 5 // the production default (KY_DB_MAX_IDLE_CONNS), not the tests' one
+	db.MaxIdleConns = 25 // the production default (KY_DB_MAX_IDLE_CONNS: KY_DB_MAX_OPEN_CONNS), not the tests' one
 
 	ctx, stop := context.WithCancel(context.Background())
 	var wg sync.WaitGroup

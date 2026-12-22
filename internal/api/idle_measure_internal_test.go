@@ -81,7 +81,7 @@ func TestIdleMeasure(t *testing.T) {
 	for range 3 {
 		cfg := *first.config
 		cfg.Database.DataDir = t.TempDir()
-		cfg.Database.MaxIdleConns = 5 // the production default
+		cfg.Database.MaxIdleConns = 25 // the production default (KY_DB_MAX_IDLE_CONNS: KY_DB_MAX_OPEN_CONNS)
 		st, err := store.Open(ctx, cfg.Database)
 		if err != nil {
 			t.Fatal(err)

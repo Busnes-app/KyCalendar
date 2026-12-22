@@ -190,17 +190,50 @@ func (g *orgGuard) checkDelta(ctx context.Context, c *calendarStore, tx *sql.Tx,
 // objects (org_usage), its pending outbox bodies, its senders' unfiled scheduling-inbox messages, the reservations on its calendars and its
 // senders' pending cancellation growth. A missing org_usage row is an error, never zero.
 func (c *calendarStore) orgUsed(ctx context.Context, tx *sql.Tx, org OrgID) (int64, error) {
-	var used int64
-	err := tx.QueryRowContext(ctx, c.q(`SELECT u.bytes
+	used, err := c.orgsUsed(ctx, tx, []OrgID{org})
+	return used[org], err
+}
+
+// orgsUsed is orgUsed for each of orgs, in a fixed number of statements however many there are.
+func (c *calendarStore) orgsUsed(ctx context.Context, tx *sql.Tx, orgs []OrgID) (map[OrgID]int64, error) {
+	used := make(map[OrgID]int64, len(orgs))
+	if len(orgs) == 0 {
+		return used, nil
+	}
+	in, args := inList(orgs)
+	rows, err := tx.QueryContext(ctx, c.q(`SELECT u.org_id, u.bytes
  + (SELECT COALESCE(SUM(LENGTH(body) + COALESCE(LENGTH(sealed), 0) + COALESCE(LENGTH(envelope_record), 0)), 0) FROM scheduling_outbox WHERE status = 'pending' AND org_id = u.org_id)
  + (SELECT COALESCE(SUM(r.bytes), 0) FROM cancellation_reservations r JOIN calendars c ON c.id = r.calendar_id WHERE c.org_id = u.org_id)
  + (SELECT COALESCE(SUM(`+inboxBytes+`), 0) FROM scheduling_inbox i JOIN users s ON s.id = i.sender_id WHERE s.org_id = u.org_id)
- FROM org_usage u WHERE u.org_id = ?`), org).Scan(&used)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("store: org %s has no usage row", org)
-	} else if err != nil {
-		return 0, err
+ FROM org_usage u WHERE u.org_id IN (`+in+`)`), args...)
+	if err != nil {
+		return nil, err
 	}
-	growth, err := c.cancellationGrowthOf(ctx, tx, org, "", "", nil)
-	return used + sumGrowth(growth), err
+	for rows.Next() {
+		var org OrgID
+		var n int64
+		if err := rows.Scan(&org, &n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		used[org] = n
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for _, org := range orgs {
+		if _, ok := used[org]; !ok {
+			return nil, fmt.Errorf("store: org %s has no usage row", org)
+		}
+	}
+	growth, err := c.cancellationGrowthOfOrgs(ctx, tx, orgs)
+	if err != nil {
+		return nil, err
+	}
+	for org, g := range growth {
+		used[org] += g
+	}
+	return used, nil
 }

@@ -19,54 +19,73 @@ import (
 // organizer, recurrence and sequence bindings. Legacy and paid content never enter this set.
 // ponytail: scan the quota-bounded copy set under the org write lock; index/cache only if measured.
 func (c *calendarStore) cancellationGrowth(ctx context.Context, tx *sql.Tx, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
-	return c.cancellationGrowthFiltered(ctx, tx, "", "", excludeCalendar, excludeName, extra)
+	growth, _, err := c.cancellationGrowthFiltered(ctx, tx, nil, "", excludeCalendar, excludeName, extra)
+	return growth, err
 }
 
-// cancellationGrowthOf is cancellationGrowth for the senders of org only ("" for every sender).
-func (c *calendarStore) cancellationGrowthOf(ctx context.Context, tx *sql.Tx, org OrgID, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
-	return c.cancellationGrowthFiltered(ctx, tx, org, "", excludeCalendar, excludeName, extra)
+// cancellationGrowthOfOrgs is cancellationGrowth summed per org, for the senders of orgs only.
+func (c *calendarStore) cancellationGrowthOfOrgs(ctx context.Context, tx *sql.Tx, orgs []OrgID) (map[OrgID]int64, error) {
+	growth, senderOrg, err := c.cancellationGrowthFiltered(ctx, tx, orgs, "", "", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[OrgID]int64, len(orgs))
+	for sender, g := range growth {
+		out[senderOrg[sender]] += g
+	}
+	return out, nil
 }
 
 // cancellationGrowthForSender computes cancellationGrowth for one sender via an index probe on
 // idx_calendar_objects_sponsored_copy.
 func (c *calendarStore) cancellationGrowthForSender(ctx context.Context, tx *sql.Tx, senderID, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
-	return c.cancellationGrowthFiltered(ctx, tx, "", senderID, excludeCalendar, excludeName, extra)
+	growth, _, err := c.cancellationGrowthFiltered(ctx, tx, nil, senderID, excludeCalendar, excludeName, extra)
+	return growth, err
 }
 
-func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.Tx, org OrgID, senderID, excludeCalendar, excludeName string, extra []*OutboxMessage) (map[string]int64, error) {
+// cancellationGrowthFiltered is cancellationGrowth for senderID only, or else for the senders of
+// orgs only (nil for every sender). With orgs, senderOrg is each counted sender's org.
+func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.Tx, orgs []OrgID, senderID, excludeCalendar, excludeName string, extra []*OutboxMessage) (growth map[string]int64, senderOrg map[string]OrgID, err error) {
 	type sponsoredCopy struct {
 		sender, uid string
 		data        []byte
 	}
 	var copies []sponsoredCopy
 	var rows *sql.Rows
-	var err error
-	if senderID != "" {
-		rows, err = tx.QueryContext(ctx, c.q(`SELECT invitation_sender,uid,data FROM calendar_objects WHERE invitation_sender=? AND invitation_recipient<>'' AND NOT(calendar_id=? AND (?='' OR name=?))`),
+	switch {
+	case senderID != "":
+		rows, err = tx.QueryContext(ctx, c.q(`SELECT invitation_sender,uid,data,'' FROM calendar_objects WHERE invitation_sender=? AND invitation_recipient<>'' AND NOT(calendar_id=? AND (?='' OR name=?))`),
 			senderID, excludeCalendar, excludeName, excludeName)
-	} else {
-		rows, err = tx.QueryContext(ctx, c.q(`SELECT invitation_sender,uid,data FROM calendar_objects WHERE invitation_sender<>'' AND invitation_recipient<>'' AND NOT(calendar_id=? AND (?='' OR name=?))
- AND (?='' OR invitation_sender IN (SELECT id FROM users WHERE org_id=?))`), excludeCalendar, excludeName, excludeName, org, org)
+	case len(orgs) > 0:
+		in, args := inList(orgs)
+		rows, err = tx.QueryContext(ctx, c.q(`SELECT o.invitation_sender,o.uid,o.data,s.org_id FROM calendar_objects o JOIN users s ON s.id=o.invitation_sender
+ WHERE o.invitation_sender<>'' AND o.invitation_recipient<>'' AND NOT(o.calendar_id=? AND (?='' OR o.name=?)) AND s.org_id IN (`+in+`)`), append([]any{excludeCalendar, excludeName, excludeName}, args...)...)
+	default:
+		rows, err = tx.QueryContext(ctx, c.q(`SELECT invitation_sender,uid,data,'' FROM calendar_objects WHERE invitation_sender<>'' AND invitation_recipient<>'' AND NOT(calendar_id=? AND (?='' OR name=?))`),
+			excludeCalendar, excludeName, excludeName)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	senderOrg = map[string]OrgID{}
 	for rows.Next() {
 		var o sponsoredCopy
-		if err := rows.Scan(&o.sender, &o.uid, &o.data); err != nil {
+		var org OrgID
+		if err := rows.Scan(&o.sender, &o.uid, &o.data, &org); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
+		senderOrg[o.sender] = org
 		copies = append(copies, o)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	growth := map[string]int64{}
+	growth = map[string]int64{}
 	if len(copies) == 0 {
-		return growth, nil
+		return growth, senderOrg, nil
 	}
 	type identity struct{ sender, uid string }
 	needed := map[identity]bool{}
@@ -83,7 +102,7 @@ func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.
 	// Only source rows whose scheduled writer established a future reservation are trusted.
 	rows, err = tx.QueryContext(ctx, c.q(`SELECT r.sender_id,o.uid,o.data FROM cancellation_reservations r JOIN calendar_objects o ON o.calendar_id=r.calendar_id AND o.name=r.name WHERE NOT(o.calendar_id=? AND (?='' OR o.name=?))`), excludeCalendar, excludeName, excludeName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	type source struct {
 		sender, uid string
@@ -94,14 +113,14 @@ func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.
 		var o source
 		if err := rows.Scan(&o.sender, &o.uid, &o.data); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		sources = append(sources, o)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, o := range sources {
 		if !needed[identity{o.sender, o.uid}] {
@@ -109,7 +128,7 @@ func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.
 		}
 		cal, err := ical.NewDecoder(bytes.NewReader(o.data)).Decode()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		org, ok := itip.Organizer(cal)
 		if !ok {
@@ -117,7 +136,7 @@ func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.
 		}
 		future, err := itip.Outgoing(org, cal, nil, time.Now())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, m := range future {
 			if m.Method == itip.MethodCancel {
@@ -130,21 +149,21 @@ func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT sender_id,body FROM scheduling_outbox WHERE status='pending' AND method='CANCEL'`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var pending []source
 	for rows.Next() {
 		var o source
 		if err := rows.Scan(&o.sender, &o.data); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		pending = append(pending, o)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, m := range extra {
 		if m.Method == itip.MethodCancel {
@@ -166,14 +185,14 @@ func (c *calendarStore) cancellationGrowthFiltered(ctx context.Context, tx *sql.
 	for _, o := range copies {
 		liability, err := cancellationCopyGrowth(o.data, messages[identity{o.sender, o.uid}]...)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if int64(len(o.data))+liability > calendar.MaxObjectSize {
-			return nil, byteQuota(QuotaCancellationReservation, calendar.MaxObjectSize, int64(len(o.data)), liability)
+			return nil, nil, byteQuota(QuotaCancellationReservation, calendar.MaxObjectSize, int64(len(o.data)), liability)
 		}
 		growth[o.sender] += liability
 	}
-	return growth, nil
+	return growth, senderOrg, nil
 }
 
 // A whole sponsored cancellation deletes its copy. For a partial notice, DeleteOne adds

@@ -11,6 +11,15 @@
 
 - Capacity for shared office addresses: the sign-in screen's email step (`POST /api/auth/signin-route`, single-tenant) allowed 20 a minute per address, so an office behind one NAT address was refused on a sign-in wave. It now uses `KY_RATE_LIMIT_SSO_START_PER_MINUTE` (default 300 a minute per address, IPv6 grouped by /64; Compose passes it from `.env`), and office networks keep their shared budget on top. The step only picks between a password and KyIdentity sign-on; password sign-in keeps 20 a minute. The SSO start and callback have no per-address limit and store nothing on the server. The new setting is a shared replica setting (`MergeFingerprint` records it on first start).
 
+- Background load with many organizations: storage reports to KyIdentity now cost a fixed
+  number of database statements for each batch of 25 organizations (five to report: one lock, one
+  state read, two usage reads, one update, and two more when sponsored cancellation copies exist;
+  three to apply the answers), instead of that many for each organization, with the same
+  per-organization checks and locks. A replica now keeps as many idle database connections as it
+  may open (`KY_DB_MAX_IDLE_CONNS` defaults to `KY_DB_MAX_OPEN_CONNS` instead of 5), so a burst no
+  longer reconnects each time, and closes a connection unused for five minutes. No configuration
+  you set changes, and no database changes.
+
 - Sign-in and password change answer 503 `Authentication temporarily unavailable` with
   `Retry-After: 1` when the server is already running its maximum number of password
   derivations, instead of 401. The password was not checked, so the attempt no longer counts
