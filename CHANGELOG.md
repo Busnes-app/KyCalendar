@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Signing out no longer reports success while the session still works. If the database cannot
+  delete the session, `POST /api/auth/logout` now answers 503 "Not signed out yet" and keeps the
+  cookies, so trying again really ends it (it used to clear the cookie and answer
+  `logged_out: true`, leaving the session valid on the server). A bearer token and a session cookie
+  sent together are now both ended, in one statement; before, only the bearer's session ended. The
+  web app still clears its keys first, then shows "Not signed out yet" with Try again instead of the
+  sign-in page when the server cannot be reached. A CSRF refusal now carries `code: csrf_failed`, so a
+  page that lost its `ky_csrf` cookie reads `/api/auth/me` once (which issues it again) and retries.
+  A 401 to the sign-out counts as signed out only when `/api/auth/me` then says the browser is
+  signed out, so an answer from something in front of the app is not taken for one.
+  No schema or configuration change.
+
 - `kycalendar-open-export` no longer loses recovered calendars because of one bad calendar. A
   calendar with more time zone definitions than its limit, or one whose file cannot be written,
   is skipped on its own and listed under `not_recovered` in that member's `report.json` and on

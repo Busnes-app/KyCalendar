@@ -29,9 +29,9 @@ var errInjected = errors.New("injected store failure")
 // flaky is a store whose parts fail or stall on demand.
 type flaky struct {
 	store.Store
-	failSessions, failSettings, failWindows, stall atomic.Bool
-	pings                                          atomic.Int32
-	driver                                         string
+	failSessions, failSettings, failWindows, failDeletes, stall atomic.Bool
+	pings                                                       atomic.Int32
+	driver                                                      string
 }
 
 func (f *flaky) Driver() string {
@@ -70,6 +70,13 @@ func (s flakySessions) GetSession(ctx context.Context, hash string) (*store.Sess
 		return nil, errInjected
 	}
 	return s.SessionStore.GetSession(ctx, hash)
+}
+
+func (s flakySessions) DeleteSession(ctx context.Context, hashes ...string) error {
+	if s.f.failDeletes.Load() {
+		return errInjected
+	}
+	return s.SessionStore.DeleteSession(ctx, hashes...)
 }
 
 type flakySettings struct {

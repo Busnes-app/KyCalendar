@@ -27,7 +27,7 @@ import './ky-ui/navigation.css';
 import './ky-ui/shell.css';
 import './ky-ui/appearance.css';
 import './ky-ui/appearance-themes.css';
-import { secureFetch } from './api';
+import { endServerSession } from './api';
 import { names, profile } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
@@ -155,14 +155,33 @@ export const App: React.FC = () => {
     }
   };
 
+  // A sign-out the server did not finish: the keys are already gone, but the session still works,
+  // so the page says so and offers the same step again instead of showing the signed-out screen.
+  const [unfinished, setUnfinished] = useState(false);
   const handleLogout = async () => {
-    await keyring.signOut();
-    await secureFetch('/api/auth/logout', { method: 'POST' });
+    setUnfinished(false);
+    await keyring.signOut(); // keys first: someone leaving a shared computer loses them at once
+    if (!(await endServerSession())) {
+      setUnfinished(true);
+      return;
+    }
     setSignedOut(true);
     setUser(null);
     history.replaceState(null, '', location.pathname);
     setChosenTab(null);
   };
+
+  const shown = (screen: React.ReactNode) => (
+    <>
+      {screen}
+      {unfinished && (
+        <div className="alert alert-error sign-out-unfinished" role="alert">
+          Not signed out yet: {names.calendar} can’t be reached right now.{' '}
+          <button type="button" onClick={() => void handleLogout()}>Try again</button>
+        </div>
+      )}
+    </>
+  );
 
   if (loading) {
     if (profile !== 'ky') return <LoginLoader />;
@@ -218,18 +237,18 @@ export const App: React.FC = () => {
     setNotice('Password changed. Sign in with your new password.');
   };
   if (user.must_change_password) {
-    return <ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />;
+    return shown(<ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />);
   }
 
   if (keyringUser && keyring.state !== 'open') {
-    return <CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
-      checking={keyring.state === 'checking'} />;
+    return shown(<CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
+      checking={keyring.state === 'checking'} />);
   }
 
   // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking
   // pages and status read routes the hosted build does not serve.
   const sealed = keyringUser ? keyring.session.current : undefined;
-  if (keyringUser && !sealed) return <p role="status">Opening calendars…</p>;
+  if (keyringUser && !sealed) return shown(<p role="status">Opening calendars…</p>);
 
   const isAdmin = user.role === 'admin';
   const everydayTabs = sealed ? ['calendar', 'tasks'] : ['calendar', 'tasks', ...(settings?.resource_approver === true ? ['room-requests'] : [])];
@@ -239,7 +258,7 @@ export const App: React.FC = () => {
   const activeTab = chosenTab && tabs.includes(chosenTab) ? chosenTab : fallback;
   const go = (tab: string) => { location.hash = `/${tab}`; };
 
-  return (
+  return shown(
     <div className="ky-app">
       <AppHeader
         appName={names.calendar}

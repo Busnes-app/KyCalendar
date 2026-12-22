@@ -671,7 +671,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if isUnsafeMethod(r.Method) && !s.csrfValid(r) {
-		s.writeError(w, http.StatusForbidden, "Invalid CSRF token")
+		// The code lets a page that lost its ky_csrf cookie read /api/auth/me once and retry.
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Invalid CSRF token", "code": "csrf_failed"})
 		return
 	}
 	// Login runs before a session (and its CSRF token) exists; a cross-site form posting
