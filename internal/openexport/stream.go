@@ -1007,6 +1007,61 @@ func decodeWrapStream(dec *json.Decoder, tr *tokenBoundedReader, lease *memLease
 // immediately under MaxMemoryBytes. Transient slots, previous keys, group wraps, and wraps for
 // uncommitted calendars or unheld groups are validated and discarded on the fly; only opened keys
 // and retained wraps for matched members remain charged in activeMember.lease.
+// prevKeyIndexBytes is the memory charged per previous-key record while resolving.
+const prevKeyIndexBytes = 64
+
+// resolvePreviousKeys opens every older account key version reachable from keys through prev.
+// Records are indexed once by the newer version they are sealed to and each key version is
+// expanded once, so every record is decoded at most twice and tried at most once whatever order
+// the archive lists them in. open returns a nil key when a record does not open.
+func resolvePreviousKeys(prev []sealedexport.PreviousKey, keys map[uint64]*ck.KeyPair, lease *memLease,
+	decode func([]byte) (ck.Record, error), open func(newer *ck.KeyPair, rec ck.Record, sealed []byte) (*ck.KeyPair, error)) error {
+	if len(keys) == 0 || len(prev) == 0 {
+		return nil
+	}
+	if err := lease.add(int64(len(prev)) * prevKeyIndexBytes); err != nil {
+		return err
+	}
+	byNewer := make(map[uint64][]int, len(prev))
+	for i, p := range prev {
+		rec, err := decode(p.Record)
+		if err != nil {
+			return fmt.Errorf("openexport: malformed previous-key record: %w", err)
+		}
+		newer := rec.FieldInt("newer version")
+		byNewer[newer] = append(byNewer[newer], i)
+	}
+	queue := make([]uint64, 0, len(keys))
+	for v := range keys {
+		queue = append(queue, v)
+	}
+	slices.Sort(queue)
+	for len(queue) > 0 {
+		v := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, i := range byNewer[v] {
+			rec, err := decode(prev[i].Record)
+			if err != nil {
+				return fmt.Errorf("openexport: malformed previous-key record: %w", err)
+			}
+			older := rec.FieldInt("older version")
+			if keys[older] != nil {
+				continue
+			}
+			k, err := open(keys[v], rec, prev[i].Sealed)
+			if err != nil {
+				return err
+			}
+			if k != nil {
+				keys[older] = k
+				queue = append(queue, older)
+			}
+		}
+		delete(byNewer, v)
+	}
+	return nil
+}
+
 func (a *archive) streamAndReduceMember(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, commitCalByID map[string]sealedexport.CommittedCalendar, id string, secret []byte) (activeMember, bool, error) {
 	file := sealedexport.MemberFile(id)
 	r, cleanup, err := stageVerifiedCommittedFile(root, committed, verified, b, file)
@@ -1064,33 +1119,19 @@ func (a *archive) streamAndReduceMember(root *os.Root, committed map[string]seal
 	)
 
 	resolvePrevKeys := func() error {
-		for more := len(keys) > 0 && len(prevKeys) > 0; more; {
-			more = false
-			for _, p := range prevKeys {
-				rec, err := ck.DecodeRecord(p.Record)
-				if err != nil {
-					return fmt.Errorf("openexport: malformed previous-key record: %w", err)
-				}
-				older := rec.FieldInt("older version")
-				if keys[older] != nil {
-					continue
-				}
-				newer := keys[rec.FieldInt("newer version")]
-				if newer == nil {
-					continue
-				}
-				if k, err := ck.OpenPreviousAccountV2(a.org, id, newer, rec, p.Sealed, acct); err == nil {
-					if err := memberLease.add(keyPairMemBytes); err != nil {
-						return err
-					}
-					keys[older] = k
-					more = true
-				}
+		err := resolvePreviousKeys(prevKeys, keys, &prevLease, ck.DecodeRecord, func(newer *ck.KeyPair, rec ck.Record, sealed []byte) (*ck.KeyPair, error) {
+			k, err := ck.OpenPreviousAccountV2(a.org, id, newer, rec, sealed, acct)
+			if err != nil {
+				return nil, nil
 			}
-		}
+			if err := memberLease.add(keyPairMemBytes); err != nil {
+				return nil, err
+			}
+			return k, nil
+		})
 		prevKeys = nil
 		prevLease.releaseAll()
-		return nil
+		return err
 	}
 
 	tryOpenGroupWrap := func(w sealedexport.Wrap, rec ck.Record) (bool, error) {
