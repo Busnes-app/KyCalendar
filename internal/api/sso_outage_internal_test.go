@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,7 +34,7 @@ type ssoDown struct {
 
 func (d *ssoDown) fails(step string) error {
 	if d.step == step {
-		return errDown
+		return fmt.Errorf("%w: account person@example.org", errDown) // as a database names a row it refused
 	}
 	return nil
 }
@@ -162,6 +164,77 @@ func TestSSOWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 			down.step = ""
 			decodeNative(t, signIn())
 		})
+	}
+}
+
+// The log says why a sign-in failed and never who tried: with a provider other than KyIdentity the
+// subject can be a name or an address, and a database error can name the account.
+func TestSSOFailuresLogNoSubject(t *testing.T) {
+	const who = "person@example.org"
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	base, _ := davInternalServer(t)
+	idp := newSigningIdP(t)
+	ctx := context.Background()
+	if _, _, err := base.bindAccounts(ctx, kyidentityAt(idp.URL)); err != nil {
+		t.Fatal(err)
+	}
+	down := &ssoDown{Store: base.store}
+	s := NewServer(base.config, down)
+	t.Cleanup(s.Close)
+	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kc", "", idp.Client()))
+	add := func(u *store.User) {
+		t.Helper()
+		u.Role, u.Status = "user", "active"
+		if err := base.store.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, logged string
+		code         int
+		stepUp       bool
+		arrange      func()
+	}{
+		{"account", "provisioning failed", 503, false, func() { down.step = "account" }},
+		{"session", "session creation failed", 503, false, func() { down.step = "session" }},
+		{"step-up", "step-up refused", 401, true, func() {}},
+		{"username", "username belongs to another account", 409, false, func() {
+			add(&store.User{ID: "usr_local", Username: "clash", SSOProvider: "local"})
+			idp.extra = map[string]any{"preferred_username": "clash"}
+		}},
+		{"other provider", "another sign-in provider", 403, false, func() {
+			add(&store.User{ID: "usr_other", Username: "other", SSOProvider: "kysignon", SSOSubject: "other." + who, SSOIssuer: "oidc https://other.example"})
+		}},
+	} {
+		logs.Reset()
+		idp.extra, down.step = nil, ""
+		c.arrange()
+		sub := who
+		if c.name == "username" || c.name == "other provider" {
+			sub = map[string]string{"username": "new.", "other provider": "other."}[c.name] + who
+		}
+		req := idp.login(t, s, sub)
+		if c.stepUp {
+			start := httptest.NewRecorder()
+			s.ServeHTTP(start, httptest.NewRequest(http.MethodGet, "/api/sso/kysignon/login?step_up=1", nil))
+			u, err := url.Parse(start.Header().Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			idp.nonce = u.Query().Get("nonce")
+			req = httptest.NewRequest(http.MethodGet, "/api/sso/kysignon/callback?code=c&state="+u.Query().Get("state"), nil)
+			for _, ck := range start.Result().Cookies() {
+				req.AddCookie(ck)
+			}
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		got := logs.String()
+		if w.Code != c.code || !strings.Contains(got, c.logged) || strings.Contains(got, who) {
+			t.Errorf("%s: %d %s, want %d; logged %q, want %q and nobody's name", c.name, w.Code, w.Body, c.code, got, c.logged)
+		}
 	}
 }
 

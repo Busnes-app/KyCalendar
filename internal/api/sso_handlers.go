@@ -373,8 +373,11 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, status, msg)
 	}
 	// unavailable answers a step the database failed: 503, or the browser flow's page with Try again.
-	unavailable := func(err error) {
+	// why is logged: fixed text, since the cause may name the account.
+	unavailable := func(why string) {
+		err := errors.New(why)
 		if web {
+			log.Printf("[API] store unavailable: %v", err)
 			webSSOError(w, r, returnTo, stepUp)
 			return
 		}
@@ -474,7 +477,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusForbidden, "Account is not active")
 		return
 	case errors.Is(err, errOtherIssuer):
-		log.Printf("sso: sign-in for subject %s refused: the account belongs to another sign-in provider", claims.Subject)
+		log.Print("sso: sign-in refused: the account belongs to another sign-in provider") // a subject can be a name or an address
 		fail(http.StatusForbidden, "This account belongs to a previous sign-in provider")
 		return
 	case errors.Is(err, errNoOrg):
@@ -498,12 +501,11 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	case errors.Is(err, errUsernameTaken):
-		log.Printf("sso: sign-in for subject %s refused: username belongs to another account", claims.Subject)
+		log.Print("sso: sign-in refused: username belongs to another account")
 		fail(http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it on the People screen")
 		return
 	case err != nil:
-		log.Printf("sso: provisioning subject %s failed: %v", claims.Subject, err)
-		unavailable(err)
+		unavailable("sso: provisioning failed")
 		return
 	}
 
@@ -521,7 +523,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		// The cookie's five minutes are the browser's to keep: a start older than that, from a
 		// signed cookie kept back, is refused here too.
 		if err != nil || time.Since(time.Unix(start, 0)) > 5*time.Minute || claims.AuthTime.IsZero() || claims.AuthTime.Before(time.Unix(start, 0).Add(-time.Minute)) {
-			log.Printf("sso: step-up for subject %s refused: the provider did not report a fresh sign-in (auth_time %v)", claims.Subject, claims.AuthTime)
+			log.Printf("sso: step-up refused: the provider did not report a fresh sign-in (auth_time %v)", claims.AuthTime)
 			fail(http.StatusUnauthorized, "Your sign-in provider did not ask for your password again, so this sign-in cannot confirm it is you")
 			return
 		}
@@ -555,7 +557,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		unavailable(err)
+		unavailable("sso: session creation failed")
 		return
 	}
 

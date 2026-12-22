@@ -1,10 +1,10 @@
 package api
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
-	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -82,6 +82,16 @@ func (s *Server) failLogin(w http.ResponseWriter, pass string, refund func()) {
 	s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
 }
 
+// unknownNameKey stands in for an account ID in the window of a name without one. Names match in any
+// case, as accounts do, and only a keyed hash of what was typed is stored.
+func (s *Server) unknownNameKey(name string) string {
+	key := s.nonceCookieKey() // without a SessionSecret: this server's own
+	if secret := s.config.Security.SessionSecret; secret != "" {
+		key = hex.EncodeToString(crypto.DeriveKey([]byte(secret), "kycalendar-login-name-v1"))
+	}
+	return "~" + crypto.ComputeHMACSHA256([]byte(strings.ToLower(name)), key)
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -128,28 +138,26 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	// Every failure is the same 401 and costs one password derivation, so neither body nor time
 	// tells an unknown, password-less or disabled account from a wrong password.
-	if err != nil || user.PasswordHash == "" {
-		// On PostgreSQL such a name counts in the database too, in one window per client address
-		// that never fills: the account window below must not tell names apart when it fails.
-		if s.shared != nil {
-			if _, _, err := s.tryAccountAttempt(r.Context(), "login:nobody@"+s.limitIP(r), math.MaxInt32, 15*time.Minute); err != nil {
-				s.writeUnavailable(w, err)
-				return
-			}
-		}
-		s.failLogin(w, req.Password, noRefund)
-		return
-	}
+	known := err == nil && user.PasswordHash != ""
 	// Failures per account and client address (IPv6 by /64), so a stranger cannot keep someone
 	// else locked out; a correct password is refunded. An exhausted window answers like a wrong
-	// password, so the limit does not reveal which accounts exist.
-	accountKey := "login:" + user.ID + "@" + s.limitIP(r)
-	refund, allowed, err := s.tryAccountAttempt(r.Context(), accountKey, 10, 15*time.Minute)
-	if err != nil {
-		s.writeUnavailable(w, err)
-		return
+	// password, so the limit does not reveal which accounts exist. On PostgreSQL any other name has
+	// the same window, so it costs the same statements, full or not, and fails the same way; the
+	// memory of a SQLite server cannot fail and keeps to real accounts, or a flood of names fills it.
+	refund, allowed := noRefund, true
+	if known || s.shared != nil {
+		accountKey := "login:"
+		if known {
+			accountKey += user.ID
+		} else {
+			accountKey += s.unknownNameKey(req.Username)
+		}
+		if refund, allowed, err = s.tryAccountAttempt(r.Context(), accountKey+"@"+s.limitIP(r), 10, 15*time.Minute); err != nil {
+			s.writeUnavailable(w, err)
+			return
+		}
 	}
-	if !allowed {
+	if !known || !allowed {
 		s.failLogin(w, req.Password, refund)
 		return
 	}

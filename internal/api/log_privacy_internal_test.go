@@ -395,7 +395,7 @@ func TestStaffReadAuditUsesRoutePatternNotRawPath(t *testing.T) {
 }
 
 // TestSSOCallbackLogsOmitPreferredUsername verifies that an SSO sign-in username-collision
-// refusal logs the opaque subject ID and never claims.PreferredUsername.
+// refusal logs neither the subject ID nor claims.PreferredUsername.
 func TestSSOCallbackLogsOmitPreferredUsername(t *testing.T) {
 	const canaryUsername = "canary_sso_username_99"
 	var logs bytes.Buffer
@@ -425,8 +425,8 @@ func TestSSOCallbackLogsOmitPreferredUsername(t *testing.T) {
 		t.Fatalf("SSO username clash with opaque sub: got %d %s, want 409", w.Code, w.Body.String())
 	}
 	got := logs.String()
-	if !strings.Contains(got, "sub-opaque-42") {
-		t.Errorf("expected opaque subject in refusal log, got %q", got)
+	if !strings.Contains(got, "username belongs to another account") || strings.Contains(got, "sub-opaque-42") {
+		t.Errorf("expected the refusal without its subject in the log, got %q", got)
 	}
 	if strings.Contains(got, canaryUsername) {
 		t.Errorf("SSO refusal log leaked PreferredUsername %q: %q", canaryUsername, got)

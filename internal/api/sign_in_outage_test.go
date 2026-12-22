@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +27,17 @@ type partlyDown struct {
 	windowKey                              string       // window fails for the keys that start with it
 	sessions                               atomic.Int32 // from the nth session lookup on, all fail; 0: none
 	taken, refused                         atomic.Int32 // counters taken for an account, and found full
+	full                                   atomic.Bool  // the statement a full window adds fails
+	keys                                   keyLog
 }
+
+type keyLog struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (l *keyLog) add(key string) { l.mu.Lock(); defer l.mu.Unlock(); l.keys = append(l.keys, key) }
+func (l *keyLog) all() []string  { l.mu.Lock(); defer l.mu.Unlock(); return slices.Clone(l.keys) }
 
 func (p *partlyDown) Driver() string               { return p.driver }
 func (p *partlyDown) Users() store.UserStore       { return downUsers{p.Store.Users(), p} }
@@ -81,6 +94,7 @@ type downWindows struct {
 func (w downWindows) TakeAttempt(ctx context.Context, key string, limit int, window time.Duration) (int64, time.Duration, bool, error) {
 	if strings.HasPrefix(key, "acct:login:") {
 		w.p.taken.Add(1)
+		w.p.keys.add(key)
 	}
 	if w.p.window.Load() && strings.HasPrefix(key, w.p.windowKey) {
 		return 0, 0, false, errInjected
@@ -88,6 +102,9 @@ func (w downWindows) TakeAttempt(ctx context.Context, key string, limit int, win
 	gen, left, ok, err := w.CoordinationStore.TakeAttempt(ctx, key, limit, window)
 	if err == nil && !ok {
 		w.p.refused.Add(1)
+		if w.p.full.Load() {
+			return 0, 0, false, errInjected
+		}
 	}
 	return gen, left, ok, err
 }
@@ -168,8 +185,8 @@ func TestSignInWhileTheDatabaseFailsIs503ForEveryName(t *testing.T) {
 	}
 }
 
-// On PostgreSQL every name takes one counter in the database, so its failure or its cost tells no
-// accounts apart; unknown names never run out of theirs, as before.
+// On PostgreSQL every name has a window of ten, so past it every name costs the same statements and
+// fails the same way: the window's own, and once it is full the one that reads when it opens again.
 func TestSignInCountsEveryNameAlike(t *testing.T) {
 	t.Parallel()
 	_, st, cfg := setupTestServer(t)
@@ -177,21 +194,67 @@ func TestSignInCountsEveryNameAlike(t *testing.T) {
 	srv := api.NewServer(cfg, p)
 	t.Cleanup(srv.Close)
 	createLocalUser(t, st, "usr_ivan", "ivan")
+	if err := st.Users().CreateUser(t.Context(), &store.User{ID: "usr_judy", Username: "judy", Role: "user", Status: "active", SSOProvider: "local"}); err != nil {
+		t.Fatal(err)
+	}
 	api.SetPasswordVerifierForTest(srv, func(string, string) (bool, error) { return false, nil })
-	for _, name := range []string{"ivan", "nobody", "somebody"} {
-		p.taken.Store(0)
-		if w := signInOnce(srv, "198.51.100.22:4000", name, "WrongPass123!", ""); w.Code != http.StatusUnauthorized {
-			t.Fatalf("%s: %d %s", name, w.Code, w.Body.String())
-		}
-		if n := p.taken.Load(); n != 1 {
-			t.Errorf("%s took %d counters, want 1", name, n)
+	names := []string{"ivan", "nobody", "judy"} // a real one, an unknown one, one without a password
+	for try := 1; try <= 12; try++ {
+		for i, name := range names {
+			p.taken.Store(0)
+			p.refused.Store(0)
+			if try%2 == 0 {
+				name = strings.ToUpper(name) // the same account, and the same window
+			}
+			peer := fmt.Sprintf("198.51.100.%d:4000", 22+i) // each under the address's own twenty
+			if w := signInOnce(srv, peer, name, "WrongPass123!", ""); w.Code != http.StatusUnauthorized || codeOf(t, w.Body.Bytes()) != "" {
+				t.Fatalf("%s, try %d: %d %s", name, try, w.Code, w.Body.String())
+			}
+			full := int32(0)
+			if try > 10 {
+				full = 1
+			}
+			if taken, refused := p.taken.Load(), p.refused.Load(); taken != 1 || refused != full {
+				t.Errorf("%s, try %d: %d windows taken, %d full; want 1, %d", name, try, taken, refused, full)
+			}
 		}
 	}
-	for range 11 { // past an account's ten: a full counter costs a second statement
-		signInOnce(srv, "198.51.100.22:4000", "nobody", "WrongPass123!", "")
+	p.full.Store(true) // only the statement a full window adds
+	for i, name := range names {
+		waits(t, name+" with a full window", signInOnce(srv, fmt.Sprintf("198.51.100.%d:4000", 22+i), name, "WrongPass123!", ""))
 	}
-	if n := p.refused.Load(); n != 0 {
-		t.Errorf("unknown names found their counter full %d times", n)
+	p.full.Store(false)
+	for _, key := range p.keys.all() {
+		if strings.Contains(key, "nobody") || strings.Contains(key, "judy") {
+			t.Errorf("a window key holds the name typed: %q", key)
+		}
+	}
+}
+
+// An office network's shared budget that cannot be read leaves the ordinary window to admit the
+// request. Once that is full, the answer is the failure, not too many attempts.
+func TestSignInWhileTheOfficeBudgetFails(t *testing.T) {
+	t.Parallel()
+	_, st, cfg := setupTestServer(t)
+	cfg.Security.RateLimitExemptNetworks = "198.51.100.0/24"
+	p := &partlyDown{Store: st, driver: "postgres", windowKey: "acct:office:"}
+	srv := api.NewServer(cfg, p)
+	t.Cleanup(srv.Close)
+	api.SetPasswordVerifierForTest(srv, func(string, string) (bool, error) { return false, nil })
+	p.window.Store(true)
+	for try := 1; try <= 22; try++ {
+		w := signInOnce(srv, "198.51.100.40:4000", fmt.Sprint("nobody", try), "WrongPass123!", "")
+		if try <= 20 {
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("try %d within the ordinary window: %d %s", try, w.Code, w.Body.String())
+			}
+			continue
+		}
+		waits(t, fmt.Sprintf("try %d", try), w)
+	}
+	p.window.Store(false)
+	if w := signInOnce(srv, "198.51.100.40:4000", "nobody", "WrongPass123!", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("once the budget can be read: %d %s", w.Code, w.Body.String())
 	}
 }
 

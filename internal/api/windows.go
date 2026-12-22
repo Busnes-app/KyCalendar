@@ -130,17 +130,23 @@ const officeBudget = 300
 // an allowlisted address. The budget lives with the per-account windows, which never drop a
 // live entry, so a flood of address keys cannot reset it.
 func (s *Server) officeExempt(r *http.Request, bucket string) (refund func(), ok bool) {
+	refund, ok, _ = s.tryOfficeExempt(r, bucket)
+	return refund, ok
+}
+
+// tryOfficeExempt is officeExempt with tryAccountAttempt's err.
+func (s *Server) tryOfficeExempt(r *http.Request, bucket string) (refund func(), ok bool, err error) {
 	list := s.exemptList(r.Context())
 	addr, err := netip.ParseAddr(s.requestIP(r))
 	if err != nil || !list.Contains(addr) {
-		return noRefund, false
+		return noRefund, false, nil
 	}
-	refund, ok = s.takeAccountAttempt(r.Context(), officeKey(bucket), officeBudget, time.Minute)
+	refund, ok, err = s.tryAccountAttempt(r.Context(), officeKey(bucket), officeBudget, time.Minute)
 	if !ok {
-		return noRefund, false
+		return noRefund, false, err
 	}
 	list.Exempt(addr)
-	return refund, true
+	return refund, true, nil
 }
 
 func officeKey(bucket string) string { return "office:" + bucket }
@@ -154,9 +160,11 @@ func (s *Server) allowPerIP(r *http.Request, bucket string, limit int, window ti
 	return ok
 }
 
-// tryPerIP is allowPerIP with tryAccountAttempt's err.
+// tryPerIP is allowPerIP with tryAccountAttempt's err. An office budget that cannot be read leaves
+// the ordinary window to admit the request; if that is full, the failure is the answer.
 func (s *Server) tryPerIP(r *http.Request, bucket string, limit int, window time.Duration) (bool, error) {
-	if _, ok := s.officeExempt(r, bucket); ok {
+	_, ok, officeErr := s.tryOfficeExempt(r, bucket)
+	if ok {
 		return true, nil
 	}
 	key := bucket + ":" + s.limitIP(r)
@@ -164,6 +172,9 @@ func (s *Server) tryPerIP(r *http.Request, bucket string, limit int, window time
 		return s.allowLocalAttempt(key, limit, window), nil
 	}
 	_, ok, err := s.takeShared(r.Context(), "ip:"+key, limit, window)
+	if !ok && err == nil {
+		err = officeErr
+	}
 	return ok, err
 }
 
