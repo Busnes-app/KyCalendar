@@ -1,0 +1,283 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/ky-primitives/applysetup"
+	"github.com/Busnes-app/ky-primitives/syncauth"
+	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
+	"github.com/Busnes-app/kycalendar/internal/sso"
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+var errDown = errors.New("injected store failure")
+
+// ssoDown is a store that fails one step of a single sign-on or a directory delivery.
+type ssoDown struct {
+	store.Store
+	step string
+}
+
+func (d *ssoDown) fails(step string) error {
+	if d.step == step {
+		return errDown
+	}
+	return nil
+}
+
+func (d *ssoDown) Users() store.UserStore        { return ssoDownUsers{d.Store.Users(), d} }
+func (d *ssoDown) Sessions() store.SessionStore  { return ssoDownSessions{d.Store.Sessions(), d} }
+func (d *ssoDown) Settings() store.SettingsStore { return ssoDownSettings{d.Store.Settings(), d} }
+func (d *ssoDown) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, admin bool) error {
+	if err := d.fails("apply"); err != nil {
+		return err
+	}
+	return d.Store.ApplyInstallerDirectory(ctx, issuer, subject, event, version, digest, active, admin)
+}
+
+type ssoDownUsers struct {
+	store.UserStore
+	d *ssoDown
+}
+
+func (u ssoDownUsers) GetUserBySSO(ctx context.Context, provider, sub string) (*store.User, error) {
+	if err := u.d.fails("account"); err != nil {
+		return nil, err
+	}
+	return u.UserStore.GetUserBySSO(ctx, provider, sub)
+}
+
+func (u ssoDownUsers) RevokeSSOUser(ctx context.Context, id string, deactivate bool) error {
+	if err := u.d.fails("revoke"); err != nil {
+		return err
+	}
+	return u.UserStore.RevokeSSOUser(ctx, id, deactivate)
+}
+
+type ssoDownSessions struct {
+	store.SessionStore
+	d *ssoDown
+}
+
+func (s ssoDownSessions) CreateSession(ctx context.Context, sess *store.Session, c store.Credentials) error {
+	if err := s.d.fails("session"); err != nil {
+		return err
+	}
+	return s.SessionStore.CreateSession(ctx, sess, c)
+}
+
+type ssoDownSettings struct {
+	store.SettingsStore
+	d *ssoDown
+}
+
+func (s ssoDownSettings) GetSetting(ctx context.Context, key string) (string, error) {
+	if key == sso.KeyBound {
+		if err := s.d.fails("binding"); err != nil {
+			return "", err
+		}
+	}
+	return s.SettingsStore.GetSetting(ctx, key)
+}
+
+func isUnavailable(t *testing.T, what string, w *httptest.ResponseRecorder) {
+	t.Helper()
+	var body struct{ Code string }
+	if _ = json.Unmarshal(w.Body.Bytes(), &body); w.Code != http.StatusServiceUnavailable || body.Code != "unavailable" || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), errDown.Error()) {
+		t.Errorf("%s: %d %q Retry-After %q, want 503 unavailable", what, w.Code, w.Body.String(), w.Header().Get("Retry-After"))
+	}
+}
+
+// A database that fails while a single sign-on prepares the account or writes its session is 503, or
+// the sign-in page with Try again in the browser flow, never a plain error. Nobody is signed in, and
+// the same person's next sign-in succeeds.
+func TestSSOWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
+	for _, step := range []string{"account", "session"} {
+		t.Run("web/"+step, func(t *testing.T) {
+			base, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
+			down := &ssoDown{Store: base.store}
+			s := NewServer(base.config, down)
+			t.Cleanup(s.Close)
+			s.signin.Store(base.signin.Load())
+			idp.extra = map[string]any{"org_id": "org-a"}
+			down.step = step
+			w := ssoLogin(t, s, idp, "alice", "sid-1")
+			if isUnavailable(t, "callback", w); ssoSession(w) != nil {
+				t.Error("a session came with the failure")
+			}
+			browser := func() *httptest.ResponseRecorder {
+				start := httptest.NewRecorder()
+				s.ServeHTTP(start, httptest.NewRequest(http.MethodGet, "/api/sso/kysignon/login?return_to=%2F&retry=1", nil))
+				u, err := url.Parse(start.Header().Get("Location"))
+				if err != nil || u.Path != "/authorize" {
+					t.Fatalf("start: %d %q", start.Code, start.Header().Get("Location"))
+				}
+				idp.nonce, idp.sub = u.Query().Get("nonce"), "alice"
+				req := httptest.NewRequest(http.MethodGet, "/api/sso/kysignon/callback?code=c&state="+u.Query().Get("state"), nil)
+				for _, c := range start.Result().Cookies() {
+					req.AddCookie(c)
+				}
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, req)
+				return w
+			}
+			w = browser()
+			if w.Code != http.StatusFound || !strings.HasPrefix(w.Header().Get("Location"), "/login?") || !strings.Contains(w.Header().Get("Location"), "sso_error=1") || ssoSession(w) != nil {
+				t.Errorf("browser flow: %d %q", w.Code, w.Header().Get("Location"))
+			}
+			down.step = ""
+			if w := ssoLogin(t, s, idp, "alice", "sid-2"); w.Code != http.StatusFound || ssoSession(w) == nil {
+				t.Errorf("the next sign-in: %d %s", w.Code, w.Body.String())
+			}
+			if w := browser(); w.Header().Get("Location") != "/" || ssoSession(w) == nil {
+				t.Errorf("the next browser sign-in: %d %q", w.Code, w.Header().Get("Location"))
+			}
+		})
+		t.Run("app/"+step, func(t *testing.T) {
+			h := newNativeHarness(t)
+			down := &ssoDown{Store: h.st}
+			s := NewServer(h.s.config, down)
+			t.Cleanup(s.Close)
+			s.signin.Store(h.s.signin.Load())
+			h.s = s
+			signIn := func() *httptest.ResponseRecorder {
+				st := h.start(false)
+				h.signIn(st, "alice", nil, time.Now())
+				return h.exchange(st, st.verifier, st.pk)
+			}
+			down.step = step
+			isUnavailable(t, "exchange", signIn())
+			down.step = ""
+			decodeNative(t, signIn())
+		})
+	}
+}
+
+// The older directory webhook: a database that fails after the signature was checked is 503, not a
+// refusal, and the same delivery applies once it answers.
+// A wrong signature stays 401, whether or not the database answers.
+func TestDirectoryWebhookWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+	base, _ := davInternalServer(t)
+	idp := newSigningIdP(t)
+	ctx := context.Background()
+	if _, _, err := base.bindAccounts(ctx, kyidentityAt(idp.URL)); err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := base.store.Settings().GetSetting(ctx, sso.KeyBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.store.Users().CreateUser(ctx, &store.User{ID: "usr_alice", Username: "alice", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "alice", SSOIssuer: issuer}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := *base.config
+	cfg.SSO.KySignOnHMACSecret = secret
+	down := &ssoDown{Store: base.store}
+	s := NewServer(&cfg, down)
+	t.Cleanup(s.Close)
+	body, _ := json.Marshal(map[string]any{"event": "user.deactivated", "id": "alice", "timestamp": time.Now().Unix()})
+	deliver := func(signature string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(body))
+		req.Header.Set("X-KySignOn-Signature", signature)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w
+	}
+	good, bad := crypto.ComputeHMACSHA256(body, secret), crypto.ComputeHMACSHA256(body, "fedcba9876543210fedcba9876543210")
+	for _, step := range []string{"binding", "account", "revoke"} {
+		down.step = step
+		isUnavailable(t, step, deliver(good))
+		if w := deliver(bad); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s failing, wrong signature: %d %s", step, w.Code, w.Body.String())
+		}
+	}
+	down.step = ""
+	if w := deliver(bad); w.Code != http.StatusUnauthorized {
+		t.Errorf("wrong signature: %d %s", w.Code, w.Body.String())
+	}
+	if w := deliver(good); w.Code != http.StatusOK {
+		t.Errorf("the same delivery again: %d %s", w.Code, w.Body.String())
+	}
+	if u, err := base.store.Users().GetUserByID(ctx, "usr_alice"); err != nil || u.Status == "active" {
+		t.Errorf("the account after the delivery: %+v %v", u, err)
+	}
+}
+
+// The installer-managed form of the same route: a database failure is 503. An event that can never
+// apply stays 422, and a wrong signature 401.
+func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
+	base, _ := davInternalServer(t)
+	if base.config.Database.Driver == "postgres" {
+		t.Skip("installer setup is SQLite only")
+	}
+	ctx := context.Background()
+	const key = "private-fixture-credential-of-32-bytes"
+	dir := t.TempDir()
+	client, directory := filepath.Join(dir, "client"), filepath.Join(dir, "directory")
+	for _, p := range []string{client, directory} {
+		if err := os.WriteFile(p, []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := *base.config
+	cfg.Server.AppURL = "https://calendar.example.test"
+	b := applysetup.Common{Schema: applysetup.Schema, Service: "kycalendar", SetupID: "271333e2-c221-4601-b249-563b3d828530",
+		SSO:      &applysetup.SSO{IssuerURL: "https://identity.example", ClientID: "kc", ClientSecretFile: client, DirectorySecretFile: directory, RedirectURI: cfg.Server.AppURL + "/api/sso/kysignon/callback"},
+		Admins:   []applysetup.Identity{{Issuer: "https://identity.example", Subject: "owner", Username: "owner-admin"}},
+		Everyday: []applysetup.Identity{{Issuer: "https://identity.example", Subject: "daily", Username: "everyday"}}}
+	if _, err := base.store.ApplyInstaller(ctx, b, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.ApplyInstallerConfiguration(&cfg, b); err != nil {
+		t.Fatal(err)
+	}
+	down := &ssoDown{Store: base.store}
+	s := NewServer(&cfg, down)
+	t.Cleanup(s.Close)
+	deliver := func(secret, revision string) int {
+		t.Helper()
+		raw := []byte(`{"id":"daily","active":false,"meta":{"version":"W/\"` + revision + `\""}}`)
+		h, err := syncauth.Sign([]byte(secret), time.Now(), "user.updated", "evt-"+revision, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
+		h.Apply(req)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code == http.StatusServiceUnavailable {
+			isUnavailable(t, "revision "+revision, w)
+		}
+		return w.Code
+	}
+	down.step = "apply"
+	if got := deliver(key, "5"); got != http.StatusServiceUnavailable {
+		t.Errorf("a removal while the database fails: %d, want 503", got)
+	}
+	down.step = ""
+	if got := deliver(key, "5"); got != http.StatusNoContent {
+		t.Errorf("the same removal again: %d", got)
+	}
+	if u, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily"); err != nil || u.Status == "active" {
+		t.Errorf("the account after the removal: %+v %v", u, err)
+	}
+	if got := deliver(key, "4"); got != http.StatusUnprocessableEntity {
+		t.Errorf("an older revision: %d, want 422", got)
+	}
+	if got := deliver("another-credential-of-at-least-32-bytes", "6"); got != http.StatusUnauthorized {
+		t.Errorf("a wrong secret: %d, want 401", got)
+	}
+}

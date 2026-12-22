@@ -7,7 +7,10 @@
   "Invalid credentials", and other steps answered 429, 403 or 500. Each now answers 503
   `unavailable` with `Retry-After`, the same for every name, whether or not the account exists, and
   spends none of the account's ten attempts. Changing a password and the "sign in again" check for
-  administrators follow the same rule; a failed session lookup there answered 401. No schema or
+  administrators follow the same rule; a failed session lookup there answered 401. So do single
+  sign-on, in the browser (its sign-in page with Try again) and in the app, where preparing the
+  account and writing the session answered 500, and KyIdentity's directory deliveries to a
+  single-tenant server, which answered 401 or 422; a wrong signature is still 401. No schema or
   configuration change.
 
 - Multi-tenant: when KyIdentity cannot be reached for longer than 15 minutes, an organisation it

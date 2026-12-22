@@ -205,7 +205,7 @@ func nativeRefusal(err error) (int, string) {
 	case errors.Is(err, errUsernameTaken):
 		return http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it"
 	}
-	return http.StatusInternalServerError, "Failed to provision SSO user"
+	return 0, "" // the database, not a refusal
 }
 
 // handleNativeExchange consumes the flow, checks PKCE and the keyring key against it, redeems
@@ -296,8 +296,9 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		status, msg := nativeRefusal(err)
-		if status == http.StatusInternalServerError {
-			log.Printf("sso: native provisioning failed")
+		if status == 0 {
+			s.writeUnavailable(w, errors.New("sso: native provisioning failed")) // the cause may name the account
+			return
 		}
 		s.writeError(w, status, msg)
 		return
@@ -336,7 +337,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusUnauthorized, "This sign-in was ended at the provider; start again")
 		return
 	case err != nil:
-		s.writeError(w, http.StatusInternalServerError, "Session creation failed")
+		s.writeUnavailable(w, errors.New("sso: native session creation failed"))
 		return
 	}
 	// No address: a success audit names the account only (hosted IP privacy).

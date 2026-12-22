@@ -372,6 +372,14 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		s.writeError(w, status, msg)
 	}
+	// unavailable answers a step the database failed: 503, or the browser flow's page with Try again.
+	unavailable := func(err error) {
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
+		s.writeUnavailable(w, err)
+	}
 	cookie, err := r.Cookie("ky_pkce_" + state)
 	if err != nil || cookie.Value == "" {
 		fail(http.StatusBadRequest, "Invalid or expired SSO state")
@@ -495,7 +503,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	case err != nil:
 		log.Printf("sso: provisioning subject %s failed: %v", claims.Subject, err)
-		fail(http.StatusInternalServerError, "Failed to provision SSO user")
+		unavailable(err)
 		return
 	}
 
@@ -547,7 +555,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		fail(http.StatusInternalServerError, "Session creation failed")
+		unavailable(err)
 		return
 	}
 
@@ -650,7 +658,12 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 			s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
 			return
 		}
-		s.writeError(w, http.StatusUnauthorized, err.Error())
+		// Anything but a refusal is this server failing: the same delivery may apply when sent again.
+		if errors.Is(err, sso.ErrWebhookRefused) || errors.Is(err, store.ErrAlreadyExists) {
+			s.writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		s.writeUnavailable(w, err)
 		return
 	}
 

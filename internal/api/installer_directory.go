@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/auth"
+	"github.com/Busnes-app/kycalendar/internal/store"
 	protocol "github.com/elimity-com/scim"
 )
 
@@ -64,6 +66,10 @@ func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request
 	sum := sha256.Sum256(append([]byte(event.Type+"\x00"), raw...))
 	digest := hex.EncodeToString(sum[:])
 	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin); err != nil {
+		if !errors.Is(err, store.ErrDirectoryRefused) && !errors.Is(err, store.ErrNotFound) {
+			s.writeUnavailable(w, err) // 422 is only for an event that can never apply
+			return
+		}
 		s.writeError(w, 422, "Directory revision or assigned identity refused")
 		return
 	}

@@ -37,25 +37,29 @@ type KySignOnSyncPayload struct {
 	Timestamp   int64  `json:"timestamp"`
 }
 
+// ErrWebhookRefused is a delivery HandleSyncWebhook did not accept: its signature, secret or body.
+// Any other error is a database or cleanup failure after that, so the delivery may be sent again.
+var ErrWebhookRefused = errors.New("webhook refused")
+
 // HandleSyncWebhook processes inbound HMAC-SHA256 signed user updates from KySignOn server.
 func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, signature string) error {
 	if len(k.config.KySignOnHMACSecret) < crypto.MinHMACKeyBytes {
-		return fmt.Errorf("webhook HMAC secret must contain at least %d bytes", crypto.MinHMACKeyBytes)
+		return fmt.Errorf("%w: webhook HMAC secret must contain at least %d bytes", ErrWebhookRefused, crypto.MinHMACKeyBytes)
 	}
 
 	if !crypto.VerifyHMACSHA256(body, k.config.KySignOnHMACSecret, signature) {
-		return errors.New("invalid webhook signature")
+		return fmt.Errorf("%w: invalid webhook signature", ErrWebhookRefused)
 	}
 
 	var payload KySignOnSyncPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return fmt.Errorf("invalid json payload: %w", err)
+		return fmt.Errorf("%w: invalid json payload: %w", ErrWebhookRefused, err)
 	}
 	if payload.Timestamp == 0 || time.Since(time.Unix(payload.Timestamp, 0)).Abs() > 5*time.Minute {
-		return errors.New("webhook timestamp is missing or expired")
+		return fmt.Errorf("%w: webhook timestamp is missing or expired", ErrWebhookRefused)
 	}
 	if payload.ID == "" {
-		return errors.New("webhook user id is missing")
+		return fmt.Errorf("%w: webhook user id is missing", ErrWebhookRefused)
 	}
 	// Only accounts bound to KyIdentity are its directory's: under any other binding a stale
 	// secret would create or re-activate rows another provider's login could adopt.
