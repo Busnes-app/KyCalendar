@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -237,9 +238,20 @@ func TestWriteResistsParentSymlinkSwap(t *testing.T) {
 
 func buildSignedTestArchive(t *testing.T, dir string) (secret []byte, pub *hybridsig.PublicKey) {
 	t.Helper()
+	return buildSignedTestArchiveIDs(t, dir, "usr_alice", "cal_alice")
+}
+
+// buildSignedTestArchiveIDs is buildSignedTestArchive for the given member and calendar IDs.
+func buildSignedTestArchiveIDs(t *testing.T, dir, userID, calID string) (secret []byte, pub *hybridsig.PublicKey) {
+	t.Helper()
+	return buildSignedTestArchiveObjects(t, dir, userID, calID, nil)
+}
+
+// buildSignedTestArchiveObjects is buildSignedTestArchiveIDs with extra objects after the one
+// readable event in the calendar's chunk.
+func buildSignedTestArchiveObjects(t *testing.T, dir, userID, calID string, extra []sealedexport.Object) (secret []byte, pub *hybridsig.PublicKey) {
+	t.Helper()
 	org := "org-path-check"
-	userID := "usr_alice"
-	calID := "cal_alice"
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 
 	signer, err := hybridsig.Generate()
@@ -287,8 +299,8 @@ func buildSignedTestArchive(t *testing.T, dir string) (secret []byte, pub *hybri
 	ckDir := ck.Directory{userID: {Bundles: bc, Devices: dc}}
 	kc := ck.VerifyKeyChain(org, ck.KeyChainIn{Scope: "calendar", ID: calID, Owner: userID, Dir: ckDir}, []ck.Record{res.PersonalCalendar.CreateRecord})
 
-	calFile := sealedexport.CalendarsDir + "/" + calID + ".json"
-	chunkFile := sealedexport.CalendarsDir + "/" + calID + ".parts/0001.json"
+	calFile := sealedexport.CalendarFile(calID)
+	chunkFile := strings.TrimSuffix(calFile, ".json") + ".parts/0001.json"
 
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:uid-1\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Confidential\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
@@ -329,7 +341,7 @@ func buildSignedTestArchive(t *testing.T, dir string) (secret []byte, pub *hybri
 		}},
 	})
 	writeJSON(chunkFile, sealedexport.ObjectChunk{
-		Objects: []sealedexport.Object{{Name: "ev1", UID: "uid-1", Skeleton: sk, Sealed: sealed}},
+		Objects: append([]sealedexport.Object{{Name: "ev1", UID: "uid-1", Skeleton: sk, Sealed: sealed}}, extra...),
 	})
 	writeJSON(calFile, sealedexport.Calendar{
 		ID: calID, OwnerKind: "user", OwnerID: userID,
@@ -607,5 +619,178 @@ func TestStreamOpenWideDirectorySubprocessHelper(t *testing.T) {
 	}
 	if delta := after.TotalAlloc - before.TotalAlloc; delta > 4<<20 {
 		t.Fatalf("CLI wide directory rejection allocated %d bytes (>4 MiB), suspected full-directory fs.WalkDir materialization", delta)
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// A piped recovery-code line longer than the limit is refused rather than buffered whole.
+func TestReadLineRefusesOverlongInput(t *testing.T) {
+	in := &countingReader{r: strings.NewReader(strings.Repeat("A", 1<<20) + "\n")}
+	if _, err := readLine(in); err == nil || !strings.Contains(err.Error(), "longer than") {
+		t.Fatalf("readLine(1 MiB line) = %v, want a size error", err)
+	}
+	if in.n > 4096 {
+		t.Fatalf("readLine read %d bytes of an overlong line before refusing it", in.n)
+	}
+	const code = "ABCDE-FGHIJ-KLMNO-PQRST-UVWXY-Z\n"
+	if got, err := readLine(strings.NewReader(code + "trailing")); err != nil || got != code {
+		t.Fatalf("readLine(code) = %q, %v", got, err)
+	}
+}
+
+// Calendar and member IDs too long for one file name, or named like a Windows device, are written
+// under bounded, portable names instead of failing the write and losing the recovered output.
+func TestStreamOpenWritesLongAndReservedIDsUnderSafeNames(t *testing.T) {
+	longID := "cal_" + strings.Repeat("x", 300)
+	for _, tc := range []struct{ userID, calID, folder, file string }{
+		{"usr_alice", longID, "usr_alice", safeName(longID, "calendar") + ".ics"},
+		{"con", "NUL", "_con", "_NUL.ics"},
+		{"usr_alice", "com1.x", "usr_alice", "_com1.x.ics"},
+		{"usr_alice", "trailing.", "usr_alice", "trailing._.ics"},
+	} {
+		t.Run(tc.calID[:min(len(tc.calID), 12)], func(t *testing.T) {
+			base := t.TempDir()
+			in := filepath.Join(base, "archive")
+			if err := os.Mkdir(in, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			secret, pub := buildSignedTestArchiveIDs(t, in, tc.userID, tc.calID)
+			out := filepath.Join(base, "opened")
+			var stdout, stderr bytes.Buffer
+			if err := streamOpenAndWrite(in, out, secret, openexport.Options{ExportKey: pub}, &stdout, &stderr); err != nil {
+				t.Fatalf("streamOpenAndWrite: %v\nstderr: %s", err, stderr.String())
+			}
+			if len(tc.file) > 100 {
+				t.Fatalf("file name %q is %d bytes", tc.file, len(tc.file))
+			}
+			if b, err := os.ReadFile(filepath.Join(out, tc.folder, tc.file)); err != nil || !bytes.Contains(b, []byte("Confidential")) {
+				t.Fatalf("%s/%s: %v\nstdout: %s", tc.folder, tc.file, err, stdout.String())
+			}
+		})
+	}
+}
+
+// One calendar that is not recovered (reported by the opener, or failing to write) never stops or
+// deletes the others: they are written, every failure is named in report.json and on stderr, and
+// the run returns an error so the command exits non-zero.
+func TestStreamOpenKeepsOtherCalendarsWhenOneIsNotRecovered(t *testing.T) {
+	base := t.TempDir()
+	in := filepath.Join(base, "archive")
+	if err := os.Mkdir(in, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(base, "opened")
+	prevOpen, prevHook := openStreamRoot, afterUserRootOpen
+	t.Cleanup(func() { openStreamRoot, afterUserRootOpen = prevOpen, prevHook })
+	openStreamRoot = func(_ *os.Root, _ []byte, _ openexport.Options, on openexport.CalendarHandler) (*openexport.Archive, error) {
+		for _, c := range []openexport.Calendar{
+			{ID: "good-1", ICS: []byte("one"), Items: 1},
+			{ID: "blocked", ICS: []byte("two"), Items: 1},
+			{ID: "good-2", ICS: []byte("three"), Items: 1},
+		} {
+			if err := on("u", c); err != nil {
+				return nil, err
+			}
+		}
+		return &openexport.Archive{OrgID: "org", Members: []openexport.Result{{
+			UserID:       "u",
+			NotRecovered: []string{"cal-tz: more than 1024 distinct time zone definitions (the limit for one calendar)"},
+		}}}, nil
+	}
+	// A file already in the way makes the "blocked" calendar's exclusive write fail.
+	planted := false
+	afterUserRootOpen = func(folder string) {
+		if !planted {
+			planted = true
+			if err := os.WriteFile(filepath.Join(out, folder, "blocked.ics"), []byte("planted"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	err := streamOpenAndWrite(in, out, nil, openexport.Options{}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "2 calendar(s) not recovered and 0 partly recovered") {
+		t.Fatalf("streamOpenAndWrite = %v, want a not-recovered error", err)
+	}
+	for f, want := range map[string]string{"good-1.ics": "one", "good-2.ics": "three", "blocked.ics": "planted"} {
+		if b, err := os.ReadFile(filepath.Join(out, "u", f)); err != nil || string(b) != want {
+			t.Fatalf("%s: %q %v, want %q", f, b, err, want)
+		}
+	}
+	var rep report
+	rb, err := os.ReadFile(filepath.Join(out, "u", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Calendars) != 2 || len(rep.NotRecovered) != 2 ||
+		!strings.HasPrefix(rep.NotRecovered[0], "cal-tz: ") || !strings.HasPrefix(rep.NotRecovered[1], "blocked: could not be written") {
+		t.Fatalf("report calendars %+v, not recovered %q", rep.Calendars, rep.NotRecovered)
+	}
+	for _, want := range []string{"u: 2 calendars recovered, 0 partly recovered, 2 not recovered", "recovered good-1 -> u/good-1.ics", "recovered good-2 -> u/good-2.ics"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("stdout lacks %q:\n%s", want, stdout.String())
+		}
+	}
+	for _, want := range []string{"! u: not recovered: cal-tz:", "! u: not recovered: blocked:"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// A calendar with an object that does not open is written with everything that did open, marked
+// partly recovered with what is missing, and the command exits non-zero.
+func TestStreamOpenMarksCalendarWithUnopenedObjectPartlyRecovered(t *testing.T) {
+	base := t.TempDir()
+	in := filepath.Join(base, "archive")
+	if err := os.Mkdir(in, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secret, pub := buildSignedTestArchiveObjects(t, in, "usr_alice", "cal_alice", []sealedexport.Object{
+		{Name: "ev2", UID: "uid-2", Skeleton: []byte("x"), Sealed: []byte("not parts")},
+	})
+	out := filepath.Join(base, "opened")
+	var stdout, stderr bytes.Buffer
+	err := streamOpenAndWrite(in, out, secret, openexport.Options{ExportKey: pub}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "0 calendar(s) not recovered and 1 partly recovered") {
+		t.Fatalf("streamOpenAndWrite = %v, want a partly-recovered error", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "usr_alice", "cal_alice.ics")); err != nil || !bytes.Contains(b, []byte("Confidential")) {
+		t.Fatalf("the usable calendar file was not kept: %v", err)
+	}
+	var rep report
+	rb, err := os.ReadFile(filepath.Join(out, "usr_alice", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Calendars) != 1 {
+		t.Fatalf("report calendars %+v", rep.Calendars)
+	}
+	c := rep.Calendars[0]
+	if c.Status != statusPartlyRecovered || c.Missing != 1 || c.Items != 1 || len(c.Problems) != 1 || !strings.HasPrefix(c.Problems[0], "ev2: ") {
+		t.Fatalf("report calendar %+v", c)
+	}
+	if !strings.Contains(stdout.String(), "usr_alice: 0 calendars recovered, 1 partly recovered") ||
+		!strings.Contains(stdout.String(), "PARTLY recovered cal_alice -> usr_alice/cal_alice.ics (1 items; 1 objects or metadata missing)") {
+		t.Fatalf("stdout:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "! usr_alice: partly recovered: cal_alice:") {
+		t.Fatalf("stderr:\n%s", stderr.String())
 	}
 }

@@ -817,7 +817,19 @@ func TestOpenMultiFileArchiveBomb(t *testing.T) {
 
 // When a recovery code opens two members in one archive, calendar files, chunks, and objects are
 // read and counted exactly once against archive-wide budgets (no double-counting).
-func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t *testing.T) {
+// sharedCodeArchive is two members, usr_alice and usr_bob, each with a personal calendar
+// (cal_alice, cal_bob, one chunk each), where Alice's recovery code opens both members.
+type sharedCodeArchive struct {
+	dir    string
+	secret []byte
+	pub    *hybridsig.PublicKey
+	commit sealedexport.Commitment
+}
+
+// buildSharedCodeArchive writes and signs a sharedCodeArchive whose chunks hold the objects
+// objsA and objsB make with each calendar's org and key.
+func buildSharedCodeArchive(t *testing.T, objsA, objsB func(org string, key *ck.CalendarKey) []sealedexport.Object) sharedCodeArchive {
+	t.Helper()
 	const (
 		org   = "default"
 		alice = "usr_alice"
@@ -965,14 +977,24 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 	writeTestJSON(t, dir, sealedexport.MemberFile(alice), memA)
 	writeTestJSON(t, dir, sealedexport.MemberFile(bob), memB)
 
-	writeTestJSON(t, dir, chunkA, sealedexport.ObjectChunk{Objects: []sealedexport.Object{makeSealedObject(t, org, resA.PersonalCalendar.Key, "a1", "uid-a1", "Alice secret")}})
-	writeTestJSON(t, dir, chunkB, sealedexport.ObjectChunk{Objects: []sealedexport.Object{makeSealedObject(t, org, resB.PersonalCalendar.Key, "b1", "uid-b1", "Bob secret")}})
+	writeTestJSON(t, dir, chunkA, sealedexport.ObjectChunk{Objects: objsA(org, resA.PersonalCalendar.Key)})
+	writeTestJSON(t, dir, chunkB, sealedexport.ObjectChunk{Objects: objsB(org, resB.PersonalCalendar.Key)})
 	writeTestJSON(t, dir, calAFile, sealedexport.Calendar{ID: calA, OwnerKind: "user", OwnerID: alice, Key: [][]byte{resA.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkA}, ExportedAt: now})
 	writeTestJSON(t, dir, calBFile, sealedexport.Calendar{ID: calB, OwnerKind: "user", OwnerID: bob, Key: [][]byte{resB.PersonalCalendar.CreateRecord.Encode()}, ObjectFiles: []string{chunkB}, ExportedAt: now})
 
 	commit := signTestArchive(t, dir, signer, org, now, []string{alice, bob}, []sealedexport.CommittedCalendar{ccA, ccB}, sealedexport.CommittedOrgChains{
 		Accounts: map[string]sealedexport.CommittedAccountChains{alice: headsA, bob: headsB},
 	})
+	return sharedCodeArchive{dir: dir, secret: resA.RecoverySecret, pub: signer.Public(), commit: commit}
+}
+
+func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t *testing.T) {
+	fx := buildSharedCodeArchive(t, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{makeSealedObject(t, org, key, "a1", "uid-a1", "Alice secret")}
+	}, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{makeSealedObject(t, org, key, "b1", "uid-b1", "Bob secret")}
+	})
+	dir, commit := fx.dir, fx.commit
 
 	// Compute exact total archive bytes (commitment.json + every committed file).
 	fi, err := os.Stat(filepath.Join(dir, sealedexport.CommitmentFile))
@@ -986,8 +1008,8 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 
 	// Set budgets to the EXACT archive totals (exactTotal bytes, 2 chunks, 2 objects): if
 	// calendars/chunks/objects were double-counted across the two matched members, Open would fail.
-	arch, err := Open(dir, resA.RecoverySecret, Options{
-		ExportKey: signer.Public(),
+	arch, err := Open(dir, fx.secret, Options{
+		ExportKey: fx.pub,
 		Limits: Limits{
 			MaxTotalBytes:   exactTotal,
 			MaxTotalChunks:  2,
@@ -1009,8 +1031,8 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 	totalICS := icsA + icsB
 	maxMemberICS := max(icsA, icsB)
 	mergeMemHeadroom := totalICS*4 + 256<<10
-	if _, err := Open(dir, resA.RecoverySecret, Options{
-		ExportKey: signer.Public(),
+	if _, err := Open(dir, fx.secret, Options{
+		ExportKey: fx.pub,
 		Limits: Limits{
 			MaxTotalBytes:               exactTotal,
 			MaxTotalChunks:              2,
@@ -1022,8 +1044,8 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 	}); err != nil {
 		t.Fatalf("expected multi-member open at exact archive (%d) and per-member (%d) budgets to succeed, got: %v", totalICS, maxMemberICS, err)
 	}
-	if _, err := Open(dir, resA.RecoverySecret, Options{
-		ExportKey: signer.Public(),
+	if _, err := Open(dir, fx.secret, Options{
+		ExportKey: fx.pub,
 		Limits: Limits{
 			MaxTotalBytes:               exactTotal,
 			MaxTotalChunks:              2,
@@ -1035,8 +1057,8 @@ func TestOpenSharedRecoveryCodeAcrossTwoMembersDoesNotRecountArchiveInventory(t 
 	}); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("expected ErrLimitExceeded when combined members exceed archive MaxDecodedOutputBytes (%d), got: %v", totalICS-1, err)
 	}
-	if _, err := Open(dir, resA.RecoverySecret, Options{
-		ExportKey: signer.Public(),
+	if _, err := Open(dir, fx.secret, Options{
+		ExportKey: fx.pub,
 		Limits: Limits{
 			MaxTotalBytes:               exactTotal,
 			MaxTotalChunks:              2,
@@ -1976,6 +1998,68 @@ func TestOpenRejectsSupersededCalendarMetadata(t *testing.T) {
 // Merging many calendar objects with distinct VTIMEZONE definitions sharing one TZID must run in
 // linear time (not quadratic scanning) and fail with ErrLimitExceeded once total distinct timezone
 // variants exceed the cap.
+// makeTZObject seals an event that uses its own VTIMEZONE variant of the shared TZID Custom/Shared.
+func makeTZObject(t *testing.T, org string, key *ck.CalendarKey, idx int, tzName string) sealedexport.Object {
+	t.Helper()
+	uid := fmt.Sprintf("uid-tz-%04d", idx)
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nTZNAME:" + tzName + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nSUMMARY:TZ event " + strconv.Itoa(idx) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, err := skeleton.EncodeBase(base, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := key.SealV2(org, ck.PartV2{Kind: ck.PartBase, Seq: 1, Provenance: "client"}, uid, pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := ck.EncodePartsV2([]ck.PartV2{part})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sealedexport.Object{Name: fmt.Sprintf("obj-%04d", idx), UID: uid, Skeleton: sk, Sealed: sealed}
+}
+
+// A calendar over the time zone variant limit is not recovered, and says so, while a calendar
+// after it in the same archive still opens: the limit never aborts the whole archive.
+func TestOpenTimezoneLimitFailsOnlyThatCalendar(t *testing.T) {
+	fx := buildSharedCodeArchive(t, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		objs := make([]sealedexport.Object, 1030)
+		for i := range objs {
+			objs[i] = makeTZObject(t, org, key, i, fmt.Sprintf("BOMB%04d", i))
+		}
+		return objs
+	}, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{makeSealedObject(t, org, key, "b1", "uid-b1", "Bob event")}
+	})
+	var streamed []string
+	arch, err := OpenStream(fx.dir, fx.secret, Options{ExportKey: fx.pub}, func(userID string, c Calendar) error {
+		streamed = append(streamed, userID+"/"+c.ID)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	if len(arch.Members) != 2 {
+		t.Fatalf("members = %+v", arch.Members)
+	}
+	alice, bob := arch.Members[0], arch.Members[1]
+	if len(alice.Calendars) != 0 || len(alice.NotRecovered) != 1 || !strings.HasPrefix(alice.NotRecovered[0], "cal_alice: ") ||
+		!strings.Contains(alice.NotRecovered[0], "time zone") {
+		t.Fatalf("alice: calendars %+v, not recovered %q", alice.Calendars, alice.NotRecovered)
+	}
+	if len(bob.Calendars) != 1 || bob.Calendars[0].ID != "cal_bob" || bob.Calendars[0].Items != 1 || len(bob.NotRecovered) != 0 {
+		t.Fatalf("bob: calendars %+v, not recovered %q", bob.Calendars, bob.NotRecovered)
+	}
+	if strings.Join(streamed, ",") != "usr_bob/cal_bob" {
+		t.Fatalf("streamed %q, want only usr_bob/cal_bob", streamed)
+	}
+}
+
 func TestOpenExportBoundsTimezoneVariants(t *testing.T) {
 	org := "org_tz_variants"
 	userID := "usr_alice"
@@ -2014,27 +2098,7 @@ func TestOpenExportBoundsTimezoneVariants(t *testing.T) {
 	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
 
 	makeTZObj := func(idx int, tzName string) sealedexport.Object {
-		uid := fmt.Sprintf("uid-tz-%04d", idx)
-		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" +
-			"BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nTZNAME:" + tzName + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
-			"BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nSUMMARY:TZ event " + strconv.Itoa(idx) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pb, err := skeleton.EncodeBase(base, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		part, err := res.PersonalCalendar.Key.SealV2(org, ck.PartV2{Kind: ck.PartBase, Seq: 1, Provenance: "client"}, uid, pb)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sealed, err := ck.EncodePartsV2([]ck.PartV2{part})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sealedexport.Object{Name: fmt.Sprintf("obj-%04d", idx), UID: uid, Skeleton: sk, Sealed: sealed}
+		return makeTZObject(t, org, res.PersonalCalendar.Key, idx, tzName)
 	}
 
 	writeArchive := func(t *testing.T, objs []sealedexport.Object) string {
@@ -2103,17 +2167,20 @@ func TestOpenExportBoundsTimezoneVariants(t *testing.T) {
 	}
 
 	// Subcase 2: exceeding DefaultMaxTimezones (1024) distinct variants sharing one TZID must fail
-	// promptly with ErrLimitExceeded.
+	// that calendar promptly, reported as not recovered.
 	bombObjs := make([]sealedexport.Object, 1030)
 	for i := range bombObjs {
 		bombObjs[i] = makeTZObj(i, fmt.Sprintf("BOMB%04d", i))
 	}
 	bombDir := writeArchive(t, bombObjs)
 	start := time.Now()
-	_, err = Open(bombDir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	bomb, err := Open(bombDir, res.RecoverySecret, Options{ExportKey: signer.Public()})
 	elapsed := time.Since(start)
-	if !errors.Is(err, ErrLimitExceeded) {
-		t.Fatalf("expected ErrLimitExceeded for 1030 distinct VTIMEZONE variants, got: %v (in %v)", err, elapsed)
+	if err != nil {
+		t.Fatalf("Open(1030 distinct VTIMEZONE variants): %v (in %v)", err, elapsed)
+	}
+	if m := bomb.Members[0]; len(m.Calendars) != 0 || len(m.NotRecovered) != 1 {
+		t.Fatalf("expected the calendar to be reported not recovered, got calendars %+v, not recovered %q", m.Calendars, m.NotRecovered)
 	}
 	if elapsed > 10*time.Second {
 		t.Fatalf("timezone variant check took too long (%v), suspected quadratic lookup", elapsed)
@@ -3204,5 +3271,167 @@ func TestOpenStructureMemorySubprocessHelper(t *testing.T) {
 	}
 	if delta := after.TotalAlloc - before.TotalAlloc; delta > 12<<20 {
 		t.Fatalf("large calendar JSON rejection allocated %d bytes (>12 MiB)", delta)
+	}
+}
+
+// A signed but malformed object chunk is a format error whether or not the recovery code opens its
+// calendar: an unopened calendar's chunks get the same structure and object checks as an opened
+// one's, instead of passing on their hash alone and ending in ErrNoMember.
+func TestOpenRejectsMalformedChunkOfUnopenedCalendar(t *testing.T) {
+	chunk := sealedexport.CalendarsDir + "/cal_alice.parts/1.json"
+	for name, body := range map[string]string{
+		"truncated":         `{"objects":[{"name":"obj-1","uid":`,
+		"no objects":        `{}`,
+		"null objects":      `{"objects":null}`,
+		"empty object":      `{"objects":[{}]}`,
+		"missing uid":       `{"objects":[{"name":"obj-1","skeleton":null}]}`,
+		"duplicate name":    `{"objects":[{"name":"a","uid":"1","skeleton":null},{"name":"a","uid":"2","skeleton":null}]}`,
+		"duplicate uid":     `{"objects":[{"name":"a","uid":"1","skeleton":null},{"name":"b","uid":"1","skeleton":null}]}`,
+		"null object entry": `{"objects":[null]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := buildTestArchiveAt(t, time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC), nil, nil, [][]sealedexport.Object{{{Name: "$OBJ1"}}})
+			if err := os.WriteFile(filepath.Join(fx.dir, filepath.FromSlash(chunk)), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resignFixtureCommitment(t, fx.dir, fx.signer, nil)
+			for code, secret := range map[string][]byte{"unopened": bytes.Repeat([]byte{7}, 16), "opened": fx.secret} {
+				if _, err := Open(fx.dir, secret, Options{ExportKey: fx.pub}); err == nil || errors.Is(err, ErrNoMember) || errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("%s: Open = %v, want a format error", code, err)
+				}
+			}
+		})
+	}
+}
+
+// An unopened calendar's objects are charged to the same object limits as an opened one's, inline
+// or in chunks.
+func TestOpenChargesObjectLimitsOnUnopenedCalendar(t *testing.T) {
+	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	two := []sealedexport.Object{{Name: "$OBJ1"}, {Name: "$OBJ2"}}
+	for name, fx := range map[string]testArchiveFixture{
+		"chunk":  buildTestArchiveAt(t, at, nil, nil, [][]sealedexport.Object{two}),
+		"inline": buildTestArchiveAt(t, at, nil, two, nil),
+	} {
+		wrongCode := bytes.Repeat([]byte{7}, 16)
+		if _, err := Open(fx.dir, wrongCode, Options{ExportKey: fx.pub}); !errors.Is(err, ErrNoMember) {
+			t.Fatalf("%s within limits: %v, want ErrNoMember", name, err)
+		}
+		for limit, l := range map[string]Limits{"per calendar": {MaxObjectsPerCalendar: 1}, "total": {MaxTotalObjects: 1}} {
+			if _, err := Open(fx.dir, wrongCode, Options{ExportKey: fx.pub, Limits: l}); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("%s, %s object limit of one: %v, want ErrLimitExceeded", name, limit, err)
+			}
+		}
+	}
+}
+
+// garbageObjects are objects whose sealed parts do not decode: each is one problem when opened.
+func garbageObjects(n int) []sealedexport.Object {
+	objs := make([]sealedexport.Object, n)
+	for i := range objs {
+		objs[i] = sealedexport.Object{Name: fmt.Sprintf("bad-%04d", i), UID: fmt.Sprintf("uid-bad-%04d", i), Skeleton: []byte("x"), Sealed: []byte("not parts")}
+	}
+	return objs
+}
+
+// Calendar status never depends on the shared diagnostic cap: a calendar that fails after its
+// member's cap is used up is still listed as not recovered, and a partly recovered calendar's
+// Missing counts every object that did not open, not just those whose text fits.
+func TestOpenCalendarStatusSurvivesDiagnosticCap(t *testing.T) {
+	over := sealedexport.MaxDiagnosticsPerHolder + 44
+	fx := buildSharedCodeArchive(t, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		objs := garbageObjects(over)
+		for i := 0; i < 1030; i++ {
+			objs = append(objs, makeTZObject(t, org, key, i, fmt.Sprintf("BOMB%04d", i)))
+		}
+		return objs
+	}, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		return append(garbageObjects(over), makeSealedObject(t, org, key, "b1", "uid-b1", "Bob event"))
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, bob := arch.Members[0], arch.Members[1]
+	if len(alice.Calendars) != 0 || len(alice.NotRecovered) != 1 || !strings.HasPrefix(alice.NotRecovered[0], "cal_alice: ") {
+		t.Fatalf("alice: calendars %d, not recovered %q", len(alice.Calendars), alice.NotRecovered)
+	}
+	if len(bob.Calendars) != 1 || bob.Calendars[0].Items != 1 || bob.Calendars[0].Missing != over || len(bob.Calendars[0].Problems) > sealedexport.MaxDiagnosticsPerHolder+1 {
+		t.Fatalf("bob: %d calendars, items %d, missing %d, %d problems", len(bob.Calendars), bob.Calendars[0].Items, bob.Calendars[0].Missing, len(bob.Calendars[0].Problems))
+	}
+}
+
+// Resolving previous account keys is linear in the number of records whatever their order: a
+// chain listed oldest first, where each record opens only after the one after it, does not
+// re-decode every record once per key it opens.
+func TestResolvePreviousKeysIsLinearInChainLength(t *testing.T) {
+	kp, err := ck.NewKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	devSign, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := func(n int) int {
+		var prev []sealedexport.PreviousKey
+		for older := 1; older < n; older++ {
+			rec, err := ck.NewRecord(ck.TypePreviousKey, "default", []byte("usr_alice"), []byte(strconv.Itoa(older)),
+				kp.PublicKey(), []byte(strconv.Itoa(older+1)), make([]byte, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.Sign(ck.SignerRef{Kind: ck.SignerDevice, ID: "usr_alice", Version: "dev-alice"}, devSign); err != nil {
+				t.Fatal(err)
+			}
+			prev = append(prev, sealedexport.PreviousKey{Record: rec.Encode()})
+		}
+		keys := map[uint64]*ck.KeyPair{uint64(n): kp}
+		steps := 0
+		decode := func(b []byte) (ck.Record, error) {
+			steps++
+			return ck.DecodeRecord(b)
+		}
+		open := func(*ck.KeyPair, ck.Record, []byte) (*ck.KeyPair, error) {
+			steps++
+			return kp, nil
+		}
+		b := &budget{limits: DefaultLimits()}
+		if err := resolvePreviousKeys(prev, keys, &memLease{b: b}, decode, open); err != nil {
+			t.Fatal(err)
+		}
+		if len(keys) != n {
+			t.Fatalf("resolved %d of %d key versions", len(keys), n)
+		}
+		return steps
+	}
+	small, large := work(200), work(400)
+	if large > small*5/2 {
+		t.Fatalf("doubling the chain from 200 to 400 records took %d steps instead of %d: not linear", large, small)
+	}
+}
+
+// A calendar whose key chain does not verify is reported as not recovered to a member who holds a
+// key for it, not filed with the calendars that member has no key for.
+func TestOpenReportsUnverifiedChainAsNotRecoveredForKeyHolder(t *testing.T) {
+	fx := buildTestArchiveAt(t, time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC), nil, []sealedexport.Object{{Name: "$OBJ1"}}, nil)
+	b, err := os.ReadFile(filepath.Join(fx.dir, filepath.FromSlash(fx.calFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cal sealedexport.Calendar
+	if err := json.Unmarshal(b, &cal); err != nil {
+		t.Fatal(err)
+	}
+	cal.Key = nil
+	writeTestJSON(t, fx.dir, fx.calFile, cal)
+	resignFixtureCommitment(t, fx.dir, fx.signer, func(c *sealedexport.Commitment) { c.Calendars[0].KeyHeads = nil })
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := arch.Members[0]
+	if len(m.Calendars) != 0 || len(m.Unopened) != 0 || len(m.NotRecovered) != 1 || m.NotRecovered[0] != fx.calID+": its key chain does not verify" {
+		t.Fatalf("calendars %+v, unopened %q, not recovered %q", m.Calendars, m.Unopened, m.NotRecovered)
 	}
 }

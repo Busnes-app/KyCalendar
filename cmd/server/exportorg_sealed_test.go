@@ -258,12 +258,13 @@ func TestOpenExportRefusesAnAlteredChain(t *testing.T) {
 	if _, err := openexport.Open(out, alice.secret, opts); err == nil {
 		t.Fatal("altered key chain passed committed head check")
 	}
-	// Third: even if a compromised exporter commits empty key heads, the client still refuses to open the calendar.
+	// Third: even if a compromised exporter commits empty key heads, the client still refuses to
+	// open the calendar, and reports it as not recovered to Alice, who holds a key for it.
 	resignExportCommitment(t, out, signer, func(c *sealedexport.Commitment) {
 		c.Calendars[0].KeyHeads = nil
 	})
 	arch, err := openexport.Open(out, alice.secret, opts)
-	if err != nil || len(arch.Members[0].Calendars) != 0 || len(arch.Members[0].Unopened) != 1 {
+	if err != nil || len(arch.Members[0].Calendars) != 0 || len(arch.Members[0].NotRecovered) != 1 {
 		t.Fatalf("an altered key chain opened: %+v %v", arch, err)
 	}
 }
