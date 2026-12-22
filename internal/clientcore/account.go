@@ -116,7 +116,9 @@ type UnlockedAccount struct {
 	// personal default from the account's signed pins.
 	SafetyNumber, DefaultCalendarID string
 	// Collections caches a verified collection by the hash of the exact snapshot it was
-	// verified from, so a page of items checks the sharing chains once. Wipe resets it.
+	// verified from, so a page of items checks the sharing chains once. A key
+	// that leaves the cache is wiped (dropCollections), so hold a Collection from ItemInputs for
+	// one operation only.
 	Collections map[[32]byte]*Collection
 	// Pins is the account's folded pin store: the identities it confirmed for its contacts.
 	// A served contact chain counts only if it matches (ConfirmContacts).
@@ -133,10 +135,16 @@ type UnlockedAccount struct {
 // later operation on it fails.
 func (a *UnlockedAccount) Wipe() {
 	clear(a.AccountSeed)
+	a.dropCollections()
+	*a = UnlockedAccount{}
+}
+
+// dropCollections wipes every cached collection key and empties the cache.
+func (a *UnlockedAccount) dropCollections() {
 	for _, c := range a.Collections {
 		c.Wipe()
 	}
-	*a = UnlockedAccount{}
+	a.Collections = nil
 }
 
 // wipeKeyPair drops a derived key once it is used: the seed copy is zeroed here, and the

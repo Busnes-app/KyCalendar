@@ -10,6 +10,7 @@ type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: st
 
 function workerKeys(value: unknown): WorkerKey[] {
   if (value === undefined) return [];
+  // The Go client core refuses more too (clientcore.MaxWorkerKeys).
   if (!Array.isArray(value) || value.length > 16) throw new Error('Invalid sealed item.');
   return value.map((w) => {
     if (typeof w?.id !== 'string' || !Number.isSafeInteger(w.key_version) || w.key_version < 0 || typeof w.wrapped !== 'string') {

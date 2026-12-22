@@ -106,6 +106,68 @@ func TestWebAccountOpens(t *testing.T) {
 	a.Wipe() // A second wipe is harmless.
 }
 
+// Every way a key leaves the cache zeroes it; the collection just opened keeps working.
+func TestCachedKeysAreWipedWhenDropped(t *testing.T) {
+	f := loadFixture(t)
+	a := f.unlock(t)
+	event := toJSON(t, f.Event)
+	open := func(pad int) *Collection {
+		t.Helper()
+		// Trailing spaces make another snapshot of the same calendar.
+		c, _, err := a.ItemInputs(append(toJSON(t, f.Calendar), bytes.Repeat([]byte(" "), pad)...), event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	works := func(c *Collection) {
+		t.Helper()
+		if view, err := c.ReadItem(f.Event); err != nil || view["title"] != "Dentist" {
+			t.Fatalf("the open collection stopped working: %v", err)
+		}
+	}
+	var keys []*contentkey.CalendarKey
+	wiped := func(when string) {
+		t.Helper()
+		for i, k := range keys {
+			if *k != (contentkey.CalendarKey{}) {
+				t.Fatalf("%s kept cached key %d", when, i)
+			}
+		}
+		keys = nil
+	}
+
+	for i := range 32 {
+		keys = append(keys, open(i).Key)
+	}
+	works(open(0)) // A full cache still serves what it holds.
+	last := open(32)
+	wiped("a full cache")
+	works(last)
+	if len(a.Collections) != 1 {
+		t.Fatalf("%d collections after a full cache", len(a.Collections))
+	}
+
+	keys = append(keys, last.Key)
+	if err := a.LoadPins(f.Account.Pins); err != nil {
+		t.Fatal(err)
+	}
+	wiped("LoadPins")
+	works(open(0))
+}
+
+func TestItemRefusesTooManyWorkerKeys(t *testing.T) {
+	item := loadFixture(t).Event
+	item.WorkerKeys = make([]WorkerKey, MaxWorkerKeys)
+	if _, err := ParseItem(toJSON(t, item)); err != nil {
+		t.Fatal(err)
+	}
+	item.WorkerKeys = append(item.WorkerKeys, WorkerKey{})
+	if _, err := ParseItem(toJSON(t, item)); err == nil {
+		t.Fatal("parsed 17 worker keys")
+	}
+}
+
 func TestUnlockRefusesTamperedRecords(t *testing.T) {
 	for name, change := range map[string]func(*AccountSnapshot){
 		"bundle":        func(s *AccountSnapshot) { flipLast(s.Bundles[0]) },
