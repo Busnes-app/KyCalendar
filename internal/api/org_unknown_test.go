@@ -221,17 +221,8 @@ func TestAStaleSuspendedOrgStillEndsSessions(t *testing.T) {
 func TestARestoredOrgWaitsForItsFirstPoll(t *testing.T) {
 	t.Parallel()
 	c := newCustomerOrg(t)
-	cals, err := c.w.st.Calendars().ListCalendarsByOwner(context.Background(), "user", "usr_dave")
-	if err != nil || len(cals) == 0 {
-		t.Fatalf("dave's calendars: %v %v", cals, err)
-	}
-	r := call(t, c.w.srv, "POST", "/api/booking-types", strings.Replace(c.w.typeBody(true), c.w.cal, cals[0].ID, 1), c.web)
-	if r.Code != 201 {
-		t.Fatalf("dave's booking type: %d %s", r.Code, r.Body.String())
-	}
-	var typ struct{ Slug string }
-	_ = json.Unmarshal(r.Body.Bytes(), &typ)
-	page := func() *httptest.ResponseRecorder { return call(t, c.w.srv, "GET", "/api/book/"+typ.Slug, "", nil) }
+	slug := c.bookingPage(t, true)
+	page := func() *httptest.ResponseRecorder { return call(t, c.w.srv, "GET", "/api/book/"+slug, "", nil) }
 	if r := page(); r.Code != 200 {
 		t.Fatalf("control: page %d", r.Code)
 	}
@@ -244,6 +235,143 @@ func TestARestoredOrgWaitsForItsFirstPoll(t *testing.T) {
 	c.answer(t, "active")
 	if r := page(); r.Code != 200 {
 		t.Errorf("page after the poll: %d", r.Code)
+	}
+}
+
+// bookingPage is a new booking type of dave's, on his calendar, and its slug.
+func (c *customerOrg) bookingPage(t *testing.T, enabled bool) string {
+	t.Helper()
+	cals, err := c.w.st.Calendars().ListCalendarsByOwner(context.Background(), "user", "usr_dave")
+	if err != nil || len(cals) == 0 {
+		t.Fatalf("dave's calendars: %v %v", cals, err)
+	}
+	r := call(t, c.w.srv, "POST", "/api/booking-types", strings.Replace(c.w.typeBody(enabled), c.w.cal, cals[0].ID, 1), c.web)
+	if r.Code != 201 {
+		t.Fatalf("dave's booking type: %d %s", r.Code, r.Body.String())
+	}
+	var typ struct{ Slug string }
+	_ = json.Unmarshal(r.Body.Bytes(), &typ)
+	return typ.Slug
+}
+
+// A guest's confirm and manage links wait while the host's org is unknown: confirming,
+// viewing, rescheduling and cancelling get 503 and change nothing, and the same link works once
+// a poll answers. A wrong token, and a link once the org is confirmed stopped, stay 404.
+func TestABookingLinkWaitsWhileTheOrgIsUnknown(t *testing.T) {
+	t.Parallel()
+	c := newCustomerOrg(t)
+	slug := c.bookingPage(t, true)
+	v := newVisitor()
+	start := v.page(t, c.w, slug).Slots[0].Start
+	if r := v.do(t, c.w.srv, "POST", "/api/book/"+slug+"/hold", holdBody(start, "carol@example.net")); r.Code != 202 {
+		t.Fatalf("hold: %d %s", r.Code, r.Body.String())
+	}
+	id, token := linkIn(t, confirmLink, c.w.fake.take()[0].ICS)
+	objects := func() []*store.CalendarObject {
+		t.Helper()
+		cals, _ := c.w.st.Calendars().ListCalendarsByOwner(context.Background(), "user", "usr_dave")
+		objs, err := c.w.st.Calendars().ListObjects(context.Background(), cals[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return objs
+	}
+
+	c.age(t)
+	waits(t, "confirm view", v.do(t, c.w.srv, "POST", "/api/book/confirm/view", linkJSON(id, token)))
+	waits(t, "confirm", v.do(t, c.w.srv, "POST", "/api/book/confirm", linkJSON(id, token)))
+	if r := v.do(t, c.w.srv, "POST", "/api/book/confirm", linkJSON(id, strings.Repeat("0", 64))); r.Code != 404 {
+		t.Errorf("wrong confirm token while unknown: %d", r.Code)
+	}
+	if n := len(objects()); n != 0 {
+		t.Fatalf("a waiting confirm wrote %d events", n)
+	}
+	c.answer(t, "active")
+	if r := v.do(t, c.w.srv, "POST", "/api/book/confirm/view", linkJSON(id, token)); r.Code != 200 || !strings.Contains(r.Body.String(), `"status":"held"`) {
+		t.Fatalf("confirm view after the poll: %d %s", r.Code, r.Body.String())
+	}
+	if r := v.do(t, c.w.srv, "POST", "/api/book/confirm", linkJSON(id, token)); r.Code != 200 {
+		t.Fatalf("confirm after the poll: %d %s", r.Code, r.Body.String())
+	}
+	c.w.srv.DeliverScheduled(context.Background())
+	mid, mtoken := linkIn(t, manageLink, c.w.fake.take()[0].ICS)
+	before := objects()
+	if len(before) != 1 {
+		t.Fatalf("dave's calendar holds %d events", len(before))
+	}
+	r := v.do(t, c.w.srv, "POST", "/api/book/manage", linkJSON(mid, mtoken))
+	var m struct{ Slots []struct{ Start string } }
+	if _ = json.Unmarshal(r.Body.Bytes(), &m); r.Code != 200 || len(m.Slots) == 0 {
+		t.Fatalf("manage: %d %s", r.Code, r.Body.String())
+	}
+	to := m.Slots[len(m.Slots)-1].Start
+	reschedule := fmt.Sprintf(`{"id":%q,"token":%q,"start":%q}`, mid, mtoken, to)
+
+	c.age(t)
+	waits(t, "manage", v.do(t, c.w.srv, "POST", "/api/book/manage", linkJSON(mid, mtoken)))
+	waits(t, "reschedule", v.do(t, c.w.srv, "POST", "/api/book/manage/reschedule", reschedule))
+	waits(t, "cancel", v.do(t, c.w.srv, "POST", "/api/book/manage/cancel", linkJSON(mid, mtoken)))
+	if r := v.do(t, c.w.srv, "POST", "/api/book/manage", linkJSON(mid, strings.Repeat("0", 64))); r.Code != 404 {
+		t.Errorf("wrong manage token while unknown: %d", r.Code)
+	}
+	if after := objects(); len(after) != 1 || after[0].ETag != before[0].ETag {
+		t.Fatalf("a waiting link changed the event: %+v", after)
+	}
+	c.w.srv.DeliverScheduled(context.Background())
+	if sent := c.w.fake.take(); len(sent) != 0 {
+		t.Fatalf("a waiting link mailed %+v", sent)
+	}
+	c.answer(t, "active")
+	if r := v.do(t, c.w.srv, "POST", "/api/book/manage/reschedule", reschedule); r.Code != 200 {
+		t.Fatalf("reschedule after the poll: %d %s", r.Code, r.Body.String())
+	}
+	if r := v.do(t, c.w.srv, "POST", "/api/book/manage/cancel", linkJSON(mid, mtoken)); r.Code != 200 {
+		t.Fatalf("cancel after the poll: %d %s", r.Code, r.Body.String())
+	}
+	if n := len(objects()); n != 0 {
+		t.Fatalf("the cancelled booking's event stayed: %d", n)
+	}
+
+	// A confirmed stop is final for a link, also when the answer is old.
+	start = newVisitor().page(t, c.w, slug).Slots[0].Start
+	if r := v.do(t, c.w.srv, "POST", "/api/book/"+slug+"/hold", holdBody(start, "carol@example.net")); r.Code != 202 {
+		t.Fatalf("second hold: %d %s", r.Code, r.Body.String())
+	}
+	id, token = linkIn(t, confirmLink, c.w.fake.take()[0].ICS)
+	c.answer(t, "suspended")
+	c.age(t)
+	if r := v.do(t, c.w.srv, "POST", "/api/book/confirm", linkJSON(id, token)); r.Code != 404 {
+		t.Errorf("confirm for a stale suspended org: %d %s", r.Code, r.Body.String())
+	}
+}
+
+// Only a page that works once KyIdentity answers waits: while the org is unknown a turned-off page,
+// a page of an org without booking pages and a page whose host is no longer active stay 404, like
+// an address that never existed.
+func TestOnlyAWorkingBookingPageWaits(t *testing.T) {
+	t.Parallel()
+	c := newCustomerOrg(t)
+	on, off := c.bookingPage(t, true), c.bookingPage(t, false)
+	page := func(slug string) *httptest.ResponseRecorder {
+		return call(t, c.w.srv, "GET", "/api/book/"+slug, "", nil)
+	}
+	c.age(t)
+	waits(t, "dave's page", page(on))
+	if r := page(off); r.Code != 404 {
+		t.Errorf("turned-off page while unknown: %d %s", r.Code, r.Body.String())
+	}
+	if r := page(strings.Repeat("0", 32)); r.Code != 404 {
+		t.Errorf("unknown address: %d", r.Code)
+	}
+	orgExec(t, c.w.cfg, `UPDATE orgs SET quotas_json = '{"booking_pages":false}' WHERE id = 'org-c'`)
+	if r := page(on); r.Code != 404 {
+		t.Errorf("page of an org without booking pages while unknown: %d %s", r.Code, r.Body.String())
+	}
+	orgExec(t, c.w.cfg, `UPDATE orgs SET quotas_json = '{}' WHERE id = 'org-c'`)
+	waits(t, "dave's page again", page(on))
+	orgExec(t, c.w.cfg, `UPDATE users SET status = 'disabled' WHERE id = 'usr_dave'`)
+	if r := page(on); r.Code != 404 {
+		t.Errorf("page of an inactive host while unknown: %d %s", r.Code, r.Body.String())
 	}
 }
 
