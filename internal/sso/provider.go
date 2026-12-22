@@ -3,6 +3,7 @@ package sso
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/Busnes-app/ky-primitives/applysetup"
@@ -118,7 +119,7 @@ func (p *Provider) currentFlow() (*oauthFlow, error) {
 	}
 	secret, err := applysetup.Secret(p.CredentialFile)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errCredential, err)
 	}
 	return p.flow.withSecret(secret), nil
 }

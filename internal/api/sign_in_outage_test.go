@@ -26,7 +26,7 @@ type partlyDown struct {
 	lookup, issue, change, captcha, window atomic.Bool
 	windowKey                              string       // window fails for the keys that start with it
 	sessions                               atomic.Int32 // from the nth session lookup on, all fail; 0: none
-	taken, refused                         atomic.Int32 // counters taken for an account, and found full
+	taken, refused, released               atomic.Int32 // counters taken for an account, found full, and given back
 	full                                   atomic.Bool  // the statement a full window adds fails
 	keys                                   keyLog
 }
@@ -109,6 +109,11 @@ func (w downWindows) TakeAttempt(ctx context.Context, key string, limit int, win
 	return gen, left, ok, err
 }
 
+func (w downWindows) ReleaseAttempt(ctx context.Context, key string, gen int64) error {
+	w.p.released.Add(1)
+	return w.CoordinationStore.ReleaseAttempt(ctx, key, gen)
+}
+
 func (w downWindows) SpendChallenge(ctx context.Context, salt string, expiresMs int64) (bool, error) {
 	if w.p.captcha.Load() {
 		return false, errInjected
@@ -187,6 +192,7 @@ func TestSignInWhileTheDatabaseFailsIs503ForEveryName(t *testing.T) {
 
 // On PostgreSQL every name has a window of ten, so past it every name costs the same statements and
 // fails the same way: the window's own, and once it is full the one that reads when it opens again.
+// A disabled account's right password is no exception.
 func TestSignInCountsEveryNameAlike(t *testing.T) {
 	t.Parallel()
 	_, st, cfg := setupTestServer(t)
@@ -197,31 +203,49 @@ func TestSignInCountsEveryNameAlike(t *testing.T) {
 	if err := st.Users().CreateUser(t.Context(), &store.User{ID: "usr_judy", Username: "judy", Role: "user", Status: "active", SSOProvider: "local"}); err != nil {
 		t.Fatal(err)
 	}
-	api.SetPasswordVerifierForTest(srv, func(string, string) (bool, error) { return false, nil })
-	names := []string{"ivan", "nobody", "judy"} // a real one, an unknown one, one without a password
+	kim := createLocalUser(t, st, "usr_kim", "kim")
+	kim.Status = "inactive"
+	if err := st.Users().UpdateUser(t.Context(), kim); err != nil {
+		t.Fatal(err)
+	}
+	var derived atomic.Int32
+	api.SetPasswordVerifierForTest(srv, func(plaintext, _ string) (bool, error) {
+		derived.Add(1)
+		return plaintext == testPassword, nil
+	})
+	names := []string{"ivan", "nobody", "judy", "kim"} // a real one, an unknown one, one without a password, a disabled one
+	passwords := map[string]string{"ivan": "WrongPass123!", "nobody": testPassword, "judy": testPassword, "kim": testPassword}
+	var first string
 	for try := 1; try <= 12; try++ {
 		for i, name := range names {
 			p.taken.Store(0)
 			p.refused.Store(0)
+			p.released.Store(0)
+			derived.Store(0)
+			pass := passwords[name]
 			if try%2 == 0 {
 				name = strings.ToUpper(name) // the same account, and the same window
 			}
 			peer := fmt.Sprintf("198.51.100.%d:4000", 22+i) // each under the address's own twenty
-			if w := signInOnce(srv, peer, name, "WrongPass123!", ""); w.Code != http.StatusUnauthorized || codeOf(t, w.Body.Bytes()) != "" {
+			if w := signInOnce(srv, peer, name, pass, ""); w.Code != http.StatusUnauthorized || codeOf(t, w.Body.Bytes()) != "" {
 				t.Fatalf("%s, try %d: %d %s", name, try, w.Code, w.Body.String())
+			} else if first == "" {
+				first = w.Body.String()
+			} else if w.Body.String() != first {
+				t.Errorf("%s, try %d answers %q, the first name %q", name, try, w.Body.String(), first)
 			}
 			full := int32(0)
 			if try > 10 {
 				full = 1
 			}
-			if taken, refused := p.taken.Load(), p.refused.Load(); taken != 1 || refused != full {
-				t.Errorf("%s, try %d: %d windows taken, %d full; want 1, %d", name, try, taken, refused, full)
+			if taken, refused, released, n := p.taken.Load(), p.refused.Load(), p.released.Load(), derived.Load(); taken != 1 || refused != full || released != 0 || n != 1 {
+				t.Errorf("%s, try %d: %d windows taken, %d full, %d given back, %d password checks; want 1, %d, 0, 1", name, try, taken, refused, released, n, full)
 			}
 		}
 	}
 	p.full.Store(true) // only the statement a full window adds
 	for i, name := range names {
-		waits(t, name+" with a full window", signInOnce(srv, fmt.Sprintf("198.51.100.%d:4000", 22+i), name, "WrongPass123!", ""))
+		waits(t, name+" with a full window", signInOnce(srv, fmt.Sprintf("198.51.100.%d:4000", 22+i), name, passwords[name], ""))
 	}
 	p.full.Store(false)
 	for _, key := range p.keys.all() {

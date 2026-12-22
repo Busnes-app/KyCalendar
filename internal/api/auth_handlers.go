@@ -140,7 +140,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// tells an unknown, password-less or disabled account from a wrong password.
 	known := err == nil && user.PasswordHash != ""
 	// Failures per account and client address (IPv6 by /64), so a stranger cannot keep someone
-	// else locked out; a correct password is refunded. An exhausted window answers like a wrong
+	// else locked out; a correct password for an active account is refunded. An exhausted window answers like a wrong
 	// password, so the limit does not reveal which accounts exist. On PostgreSQL any other name has
 	// the same window, so it costs the same statements, full or not, and fails the same way; the
 	// memory of a SQLite server cannot fail and keeps to real accounts, or a flood of names fills it.
@@ -172,13 +172,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
-	refund()
-	if user.Status == "active" && user.OrgUnknown {
-		s.writeUnavailable(w, auth.ErrOrgUnknown)
+	// Not refunded: a disabled account's window fills like any other name's, whatever the password.
+	if user.Status != "active" || (!user.OrgActive && !user.OrgUnknown) {
+		s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
-	if user.Status != "active" || !user.OrgActive {
-		s.writeError(w, http.StatusUnauthorized, "Invalid credentials")
+	refund()
+	if user.OrgUnknown {
+		s.writeUnavailable(w, auth.ErrOrgUnknown)
 		return
 	}
 

@@ -168,7 +168,8 @@ func TestSSOWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 }
 
 // The log says why a sign-in failed and never who tried: with a provider other than KyIdentity the
-// subject can be a name or an address, and a database error can name the account.
+// subject can be a name or an address, a database error can name the account, and the provider's
+// answer can quote what was sent.
 func TestSSOFailuresLogNoSubject(t *testing.T) {
 	const who = "person@example.org"
 	var logs bytes.Buffer
@@ -200,6 +201,8 @@ func TestSSOFailuresLogNoSubject(t *testing.T) {
 		{"account", "provisioning failed", 503, false, func() { down.step = "account" }},
 		{"session", "session creation failed", 503, false, func() { down.step = "session" }},
 		{"step-up", "step-up refused", 401, true, func() {}},
+		{"refused code", "answered HTTP 400 invalid_grant\n", 401, false, func() { idp.tokenError = "invalid_grant" }},
+		{"refused with a code of its own", "answered HTTP 400\n", 401, false, func() { idp.tokenError = "no such user: " + who }},
 		{"username", "username belongs to another account", 409, false, func() {
 			add(&store.User{ID: "usr_local", Username: "clash", SSOProvider: "local"})
 			idp.extra = map[string]any{"preferred_username": "clash"}
@@ -209,7 +212,7 @@ func TestSSOFailuresLogNoSubject(t *testing.T) {
 		}},
 	} {
 		logs.Reset()
-		idp.extra, down.step = nil, ""
+		idp.extra, idp.tokenError, down.step = nil, "", ""
 		c.arrange()
 		sub := who
 		if c.name == "username" || c.name == "other provider" {
@@ -232,8 +235,25 @@ func TestSSOFailuresLogNoSubject(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
 		got := logs.String()
-		if w.Code != c.code || !strings.Contains(got, c.logged) || strings.Contains(got, who) {
+		if w.Code != c.code || !strings.Contains(got, c.logged) || strings.Contains(got, who) || strings.Contains(got, "MARKER-PII") {
 			t.Errorf("%s: %d %s, want %d; logged %q, want %q and nobody's name", c.name, w.Code, w.Body, c.code, got, c.logged)
+		}
+	}
+
+	// A provider that answers discovery with an error page, at the start of a sign-in and at a logout.
+	broken := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no session for "+who, http.StatusBadGateway)
+	}))
+	t.Cleanup(broken.Close)
+	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", broken.URL, "kc", "", broken.Client()))
+	logout := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/backchannel-logout", strings.NewReader("logout_token=x"))
+	logout.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for what, req := range map[string]*http.Request{"authorization URL failed": httptest.NewRequest(http.MethodGet, "/api/sso/kysignon/login", nil), "provider unusable": logout} {
+		logs.Reset()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if got := logs.String(); w.Code != http.StatusBadGateway || !strings.Contains(got, what+": the provider could not be reached") || strings.Contains(got, who) {
+			t.Errorf("%s: %d %s; logged %q, want no word of the provider's answer", what, w.Code, w.Body, got)
 		}
 	}
 }

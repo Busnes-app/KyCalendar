@@ -302,7 +302,7 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	// credentials again; the callback then needs an auth_time from after this request.
 	authURL, err := p.AuthURL(r.Context(), redirectURI, state, verifier, nonce, stepUp, loginHint)
 	if err != nil {
-		log.Printf("sso: %s authorization URL failed: %v", p.Kind, err)
+		log.Printf("sso: %s authorization URL failed: %s", p.Kind, sso.Cause(err))
 		if web && !keyedStart {
 			webSSOError(w, r, returnTo, stepUp)
 			return
@@ -428,8 +428,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	redirectURI := fmt.Sprintf("%s/api/sso/kysignon/callback", s.config.Server.AppURL)
 	claims, err := p.Exchange(r.Context(), code, verifier, redirectURI, nonce)
 	if err != nil {
-		// The error can carry the token endpoint's response or a refused address: logged only.
-		log.Printf("sso: %s code exchange failed: %v", p.Kind, err)
+		log.Printf("sso: %s code exchange failed: %s", p.Kind, sso.Cause(err))
 		fail(http.StatusUnauthorized, "Sign-in failed")
 		return
 	}
@@ -701,7 +700,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		log.Printf("sso: %s back-channel logout: provider unusable: %v", p.Kind, err)
+		log.Printf("sso: %s back-channel logout: provider unusable: %s", p.Kind, sso.Cause(err))
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
