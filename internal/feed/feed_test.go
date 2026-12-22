@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 func TestNormalizeURL(t *testing.T) {
@@ -126,6 +128,16 @@ func TestParseStable(t *testing.T) {
 				t.Fatalf("object %s changed between fetches:\n%s\n---\n%s", a[i].UID, a[i].Data, b[i].Data)
 			}
 		}
+	}
+}
+
+// The owner sees whether a refresh found the calendar full or is only waiting for KyIdentity.
+func TestStorageMessages(t *testing.T) {
+	if got := Message(store.ErrQuotaExceeded); got != string(errStorage) {
+		t.Errorf("full: %q", got)
+	}
+	if got := Message(fmt.Errorf("replace: %w", store.ErrStorageGrantUnanswered)); got != string(errGrowth) {
+		t.Errorf("outage: %q", got)
 	}
 }
 

@@ -167,7 +167,7 @@ func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
 func (s *SQLStore) OrgExportable(ctx context.Context, id OrgID) (OrgState, error) {
 	var st OrgState
 	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT CASE
-WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND seen_at >= `+s.freshSince()+s.inCell()+`) THEN 1
+WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND `+s.fresh()+s.inCell()+`) THEN 1
 WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND (status = 'stale' OR (status = 'deletion_scheduled' AND enabled`+s.inCell()+`))) THEN 2
 ELSE 0 END`), id, id).Scan(&st)
 	return st, err
@@ -262,10 +262,10 @@ func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOr
 			return err
 		}
 		// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, ?, `+s.dbNow()+`, ?)
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?)
 ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region,
  pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
-WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, now.Unix(), o.HomeRegion); err != nil {
+WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`), o.ID); err != nil {
@@ -302,10 +302,11 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	return tx.Commit()
 }
 
-// OrgFresh is how long a customer org serves on its last poll answer. Past it, with KyIdentity
-// unreachable, every customer org stops serving until a poll reaches the end of the listing
-// (tenancy spec, Suite answers). The default and staff orgs come from configuration and never age.
-const OrgFresh = 15 * time.Minute
+// OrgFresh is how long a customer org serves on its last poll answer: 24 hours in every suite
+// app (owner decision, 2026-12-22). Past it, with KyIdentity unreachable, every customer org is
+// OrgUnknown until a poll reaches the end of the listing (tenancy spec, Suite answers). The default
+// and staff orgs come from configuration and never age.
+const OrgFresh = 24 * time.Hour
 
 // OrgState is what this deployment knows of an org (tenancy spec D6, Suite answers).
 type OrgState int
@@ -322,9 +323,14 @@ const (
 	OrgUnknown
 )
 
-// freshSince is the oldest seen_at a customer org's answer may have, by the database's clock.
-func (s *SQLStore) freshSince() string {
-	return "(" + s.dbNow() + " - " + strconv.Itoa(int(OrgFresh.Seconds())) + ")"
+// orgMaxAhead is how far ahead of the database's clock an answer's time may read, for a clock that
+// stepped back a little. Further ahead it proves nothing: it would stretch OrgFresh by as much.
+const orgMaxAhead = 5 * time.Minute
+
+// fresh is a SQL condition on the orgs row in scope: a customer org's last answer is at most
+// OrgFresh old, and at most orgMaxAhead ahead, by the database's clock.
+func (s *SQLStore) fresh() string {
+	return "orgs.seen_at BETWEEN " + s.dbNow() + " - " + strconv.Itoa(int(OrgFresh.Seconds())) + " AND " + s.dbNow() + " + " + strconv.Itoa(int(orgMaxAhead.Seconds()))
 }
 
 // orgServes is a SQL condition: the org whose ID is col is active and enabled in the mirror
@@ -332,8 +338,8 @@ func (s *SQLStore) freshSince() string {
 // col is code, never input. Workers pick only such rows, so a suspended org's work stays queued
 // and never fills a batch.
 func (s *SQLStore) orgServes(col string) string {
-	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled AND (orgs.seen_at >= " +
-		s.freshSince() + " OR orgs.id = '" + string(DefaultOrg) +
+	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled AND (" +
+		s.fresh() + " OR orgs.id = '" + string(DefaultOrg) +
 		"' OR orgs.id = (SELECT value FROM server_settings WHERE key = '" + StaffOrgSetting + "'))" + s.inCell() + ")"
 }
 

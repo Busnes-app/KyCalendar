@@ -58,6 +58,14 @@ func poolSQL(t *testing.T, s *SQLStore, q string, args ...any) {
 	}
 }
 
+// reportedAgo moves org-a's last answered report, and the grant it brought, into the past.
+func reportedAgo(t *testing.T, s *SQLStore, seconds int64) {
+	t.Helper()
+	poolSQL(t, s, `UPDATE orgs SET pool_sent_at=`+s.dbNow()+`-?,pool_expires_at=`+s.dbNow()+`-?+900 WHERE id='org-a'`, seconds, seconds)
+}
+
+const day = 24 * 60 * 60 // written out: the limit must not move with its constant
+
 func TestStoragePoolAdmission(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
@@ -137,16 +145,16 @@ func TestStorageReportSnapshotIsFrozen(t *testing.T) {
 		if err := w.put(s, "alice", "one", 50); err != nil {
 			t.Fatal(err)
 		}
-		// A slow answer's TTL starts at the request, not its receipt. Move the request clock
-		// back without sleeping: the newly accepted grant must already be expired.
-		poolSQL(t, s, `UPDATE orgs SET pool_sent_at=`+s.dbNow()+`-901 WHERE id='org-a'`)
+		// A slow answer's time starts at the request, not its receipt. Move the request clock
+		// back without sleeping: the newly accepted grant must already be too old to spend.
+		poolSQL(t, s, `UPDATE orgs SET pool_sent_at=`+s.dbNow()+`-? WHERE id='org-a'`, day+1)
 		if err := s.ApplyStorageGrant(ctx, "org-a", r.Seq, 2100, 900); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.put(s, "bob", "late", 100); !errors.Is(err, ErrQuotaExceeded) {
-			t.Fatalf("late response extended TTL: %v", err)
+		if err := w.put(s, "bob", "late", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+			t.Fatalf("late response extended the grant: %v", err)
 		}
-		next := poolGrant(t, s, 500) // the expired grant reserves no flight
+		next := poolGrant(t, s, 500) // a grant too old to spend reserves no flight
 		if next.Seq != 3 || next.UsedBytes != 50+300 {
 			t.Fatalf("next: %+v", next)
 		}
@@ -269,6 +277,261 @@ func TestStorageReportCountsQueueAndReservations(t *testing.T) {
 			t.Fatalf("staff report: %v", err)
 		}
 	})
+}
+
+// While KyIdentity can't be reached, an org grows up to its last ceiling for a day after the report
+// it answered, and not past it: whether that grant only expired, or a renewal is out unanswered.
+func TestStorageGrantOutlastsAnOutage(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		w := poolWorld(t, s)
+		smallFlight(t)
+		poolGrant(t, s, 1000)
+		grows := func(what, name string, n int) {
+			t.Helper()
+			if err := w.put(s, "alice", name, n); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			if err := s.Calendars().DeleteObject(ctx, w.cal["alice"], name+".ics", ""); err != nil {
+				t.Fatalf("%s, delete: %v", what, err)
+			}
+		}
+		full := func(what string, n int) {
+			t.Helper()
+			if err := w.put(s, "alice", "refused", n); !errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrStorageGrantUnanswered) || errors.Is(err, ErrStorageGrantRefreshing) {
+				t.Fatalf("%s: %v, want plain ErrQuotaExceeded", what, err)
+			}
+		}
+		if err := w.put(s, "bob", "kept", 100); err != nil {
+			t.Fatal(err)
+		}
+
+		reportedAgo(t, s, 23*60*60)
+		grows("23 hours after the last answer", "one", 900)
+		full("past the ceiling after 23 hours", 901)
+
+		// A renewal goes out and is never answered. For its round trip growth stays within what it
+		// reports, usage plus the flight; then the old ceiling counts again.
+		r, err := s.BeginStorageReport(ctx, "org-a", 1000)
+		if err != nil || r.UsedBytes != 100+300 {
+			t.Fatalf("report in an outage: %+v %v", r, err)
+		}
+		if err := w.put(s, "alice", "two", 900); !errors.Is(err, ErrStorageGrantRefreshing) {
+			t.Fatalf("growth past a report under way: %v", err)
+		}
+		grows("within a report under way", "two", 300)
+		poolSQL(t, s, `UPDATE orgs SET pool_sent_at=pool_sent_at-31 WHERE id='org-a'`)
+		grows("once the report went unanswered", "two", 900)
+		full("past the ceiling with an unanswered report", 901)
+
+		// A day after the last answer nothing grows; reading, shrinking and deleting go on.
+		for _, age := range []int64{day, 25 * 60 * 60} {
+			poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`-?+900 WHERE id='org-a'`, age)
+			if err := w.put(s, "alice", "three", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+				t.Fatalf("growth %d s after the last answer: %v", age, err)
+			}
+		}
+		if err := w.put(s, "bob", "kept", 50); err != nil {
+			t.Fatalf("shrink after a day: %v", err)
+		}
+		if err := w.put(s, "bob", "kept", 50); err != nil {
+			t.Fatalf("a change of the same size after a day: %v", err)
+		}
+		if _, err := s.Calendars().GetObject(ctx, w.cal["bob"], "kept.ics"); err != nil {
+			t.Fatalf("read after a day: %v", err)
+		}
+		// Nor on an answer from the future, beyond the 5 minutes a clock may step back.
+		for _, c := range []struct {
+			ahead int64
+			want  error
+		}{{6 * 60, ErrStorageGrantUnanswered}, {4 * 60, nil}} {
+			poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`+?+900 WHERE id='org-a'`, c.ahead)
+			if err := w.put(s, "alice", "ahead", 100); !errors.Is(err, c.want) {
+				t.Fatalf("growth on an answer %d s ahead: %v, want %v", c.ahead, err, c.want)
+			}
+		}
+		if err := s.Calendars().DeleteObject(ctx, w.cal["alice"], "ahead.ics", ""); err != nil {
+			t.Fatal(err)
+		}
+
+		// The late answer is to an old snapshot: it counts, and a fresh report is due at once.
+		poolSQL(t, s, `UPDATE orgs SET pool_refresh=FALSE WHERE id='org-a'`) // marked by the growth above
+		if err := s.ApplyStorageGrant(ctx, "org-a", r.Seq, r.UsedBytes, StorageGrantTTL); err != nil {
+			t.Fatal(err)
+		}
+		if due, err := s.StorageReportOrgs(ctx, true); err != nil || len(due) != 1 {
+			t.Fatalf("a late answer left no report due: %+v %v", due, err)
+		}
+		full("past the late answer", 351)
+		grows("up to the late answer", "four", 350)
+		poolGrant(t, s, 1000)
+		if due, err := s.StorageReportOrgs(ctx, true); err != nil || len(due) != 0 {
+			t.Fatalf("an answer in time left a report due: %+v %v", due, err)
+		}
+	})
+}
+
+// The database's clock was two hours ahead when a grant was answered and the next report sent, and is
+// then corrected. Both times now lie in the future: nothing grows on them, the open report stays
+// narrow under a grant that does count, and the first report made after the correction restores growth.
+func TestStorageClockCorrectedBackwards(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		w := poolWorld(t, s)
+		smallFlight(t)
+		poolGrant(t, s, 1000)
+		open, err := s.BeginStorageReport(ctx, "org-a", 1000)
+		if err != nil || open.UsedBytes != 300 {
+			t.Fatalf("open report: %+v %v", open, err)
+		}
+		const ahead = 2 * 60 * 60
+		poolSQL(t, s, `UPDATE orgs SET pool_sent_at=pool_sent_at+?,pool_expires_at=pool_expires_at+? WHERE id='org-a'`, ahead, ahead)
+		if err := w.put(s, "alice", "one", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+			t.Fatalf("growth on a grant two hours ahead: %v", err)
+		}
+		// Only the open report is ahead, by a little or by hours.
+		for _, sent := range []int64{4 * 60, ahead} {
+			poolSQL(t, s, `UPDATE orgs SET pool_sent_at=`+s.dbNow()+`+?,pool_expires_at=`+s.dbNow()+`+600 WHERE id='org-a'`, sent)
+			if err := w.put(s, "alice", "one", 301); !errors.Is(err, ErrStorageGrantRefreshing) {
+				t.Fatalf("growth past an open report %d s ahead: %v", sent, err)
+			}
+			if err := w.put(s, "alice", "one", 300); err != nil {
+				t.Fatalf("growth within an open report %d s ahead: %v", sent, err)
+			}
+			if err := s.Calendars().DeleteObject(ctx, w.cal["alice"], "one.ics", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Its answer carries its time, so it admits nothing either, and a new report is due.
+		if err := s.ApplyStorageGrant(ctx, "org-a", open.Seq, 1000, StorageGrantTTL); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.put(s, "alice", "one", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+			t.Fatalf("growth on the answer to a report two hours ahead: %v", err)
+		}
+		if due, err := s.StorageReportOrgs(ctx, false); err != nil || len(due) != 1 {
+			t.Fatalf("no report due after the correction: %+v %v", due, err)
+		}
+		poolGrant(t, s, 1000)
+		if err := w.put(s, "alice", "one", 1000); err != nil {
+			t.Fatalf("growth after the next answer: %v", err)
+		}
+	})
+}
+
+// A lower ceiling, no room at all, or a withdrawn grant that arrived just before the outage is what
+// counts during it: the older, higher ceiling never comes back.
+func TestStorageOutageKeepsTheLastAnswer(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name   string
+		answer func(s *SQLStore, r StorageReport) error
+		room   int // above the 100 bytes kept
+	}{
+		{"lower ceiling", func(s *SQLStore, r StorageReport) error {
+			return s.ApplyStorageGrant(ctx, "org-a", r.Seq, r.UsedBytes+50, StorageGrantTTL)
+		}, 350},
+		{"no more room", func(s *SQLStore, r StorageReport) error {
+			return s.ApplyStorageGrant(ctx, "org-a", r.Seq, r.UsedBytes, StorageGrantTTL)
+		}, 300},
+		{"withdrawn", func(s *SQLStore, r StorageReport) error {
+			return s.ForgetStorageGrant(ctx, "org-a", r.Seq)
+		}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eachDialect(t, func(t *testing.T, s *SQLStore) {
+				w := poolWorld(t, s)
+				smallFlight(t)
+				high := poolGrant(t, s, 1000)
+				if err := w.put(s, "bob", "kept", 100); err != nil {
+					t.Fatal(err)
+				}
+				r, err := s.BeginStorageReport(ctx, "org-a", 1000)
+				if err != nil || r.UsedBytes != 100+300 {
+					t.Fatalf("report: %+v %v", r, err)
+				}
+				if err := c.answer(s, r); err != nil {
+					t.Fatal(err)
+				}
+				check := func(when string) {
+					t.Helper()
+					if err := w.put(s, "alice", "over", max(c.room+1, 100)); !errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrStorageGrantUnanswered) {
+						t.Fatalf("%s: growth past the last answer: %v", when, err)
+					}
+					if c.room == 0 {
+						return
+					}
+					if err := w.put(s, "alice", "fits", c.room); err != nil {
+						t.Fatalf("%s: growth up to the last answer: %v", when, err)
+					}
+					if err := s.Calendars().DeleteObject(ctx, w.cal["alice"], "fits.ics", ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				check("at once")
+				reportedAgo(t, s, 23*60*60)
+				check("23 hours on")
+				// The older, higher answer again: it changes nothing.
+				if err := s.ApplyStorageGrant(ctx, "org-a", high.Seq, 1000, StorageGrantTTL); err != nil {
+					t.Fatal(err)
+				}
+				check("after a replay")
+				if _, err := s.BeginStorageReport(ctx, "org-a", 1000); err != nil {
+					t.Fatal(err)
+				}
+				poolSQL(t, s, `UPDATE orgs SET pool_sent_at=pool_sent_at-31 WHERE id='org-a'`)
+				check("with an unanswered report")
+			})
+		})
+	}
+}
+
+// Two replicas share the last ceiling and its age: together they don't pass it, and neither counts
+// a day of its own.
+func TestStorageOutageOnTwoReplicas(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgTarget(t)
+	replicas := make([]*SQLStore, 2)
+	for i := range replicas {
+		st, err := openPostgres(ctx, dsn, 4, 4, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		replicas[i] = st.(*SQLStore)
+	}
+	w := poolWorld(t, replicas[0])
+	poolGrant(t, replicas[0], 1000)
+	// One replica's renewal goes unanswered; the other sees the same report.
+	if _, err := replicas[0].BeginStorageReport(ctx, "org-a", 1000); err != nil {
+		t.Fatal(err)
+	}
+	reportedAgo(t, replicas[0], 23*60*60)
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = w.put(replicas[i%2], []string{"alice", "bob"}[i%2], fmt.Sprint("write", i), 200)
+		})
+	}
+	wg.Wait()
+	passed := 0
+	for _, err := range errs {
+		if err == nil {
+			passed++
+		} else if !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatal(err)
+		}
+	}
+	if passed != 5 {
+		t.Fatalf("%d writes of 200 bytes fit a ceiling of 1000: %v", passed, errs)
+	}
+	reportedAgo(t, replicas[1], 25*60*60)
+	for i, s := range replicas {
+		if err := w.put(s, "alice", "late", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+			t.Fatalf("replica %d after 25 hours: %v", i, err)
+		}
+	}
 }
 
 func TestStoragePoolTwoReplicasShareLastBytes(t *testing.T) {
@@ -603,10 +866,10 @@ func TestStorageGrantRefreshingError(t *testing.T) {
 		}
 		poolSQL(t, s, `UPDATE orgs SET quotas_json='{}' WHERE id='org-a'`)
 
-		// Expired grant while inflight: plain ErrQuotaExceeded, NOT refreshing.
-		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`-1 WHERE id='org-a'`)
-		if err := w.put(s, "bob", "expired", 100); !errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrStorageGrantRefreshing) {
-			t.Fatalf("inflight write with expired grant: want plain ErrQuotaExceeded, got %v", err)
+		// A grant a day old while inflight: not refreshing, unanswered.
+		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`-?+900 WHERE id='org-a'`, day)
+		if err := w.put(s, "bob", "expired", 100); !errors.Is(err, ErrStorageGrantUnanswered) || errors.Is(err, ErrStorageGrantRefreshing) {
+			t.Fatalf("inflight write with a day-old grant: want ErrStorageGrantUnanswered, got %v", err)
 		}
 		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`+900 WHERE id='org-a'`)
 
@@ -614,7 +877,7 @@ func TestStorageGrantRefreshingError(t *testing.T) {
 		if err := s.StaleStorageReport(ctx, "org-a", r2.Seq, 99); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.put(s, "bob", "stale", 100); !errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrStorageGrantRefreshing) {
+		if err := w.put(s, "bob", "stale", 100); !errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrStorageGrantRefreshing) || errors.Is(err, ErrStorageGrantUnanswered) {
 			t.Fatalf("inflight write with stale sequence: want plain ErrQuotaExceeded, got %v", err)
 		}
 	})
@@ -719,13 +982,13 @@ func TestStorageRenewalAdmitsGrowthWithinReport(t *testing.T) {
 		if err := w.put(s, "bob", "past", 100); !errors.Is(err, ErrQuotaExceeded) {
 			t.Fatalf("growth past the reported figure: %v", err)
 		}
-		// The answer is lost: the cap holds until the old grant's expiry, then refuses growth.
-		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`-1 WHERE id='org-a'`)
+		// The answer is lost for a day: growth is refused, shrinking is not.
+		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`-?+900 WHERE id='org-a'`, day)
 		if err := w.put(s, "bob", "in-flight", 800); err != nil {
 			t.Fatalf("shrink after expiry: %v", err)
 		}
-		if err := w.put(s, "bob", "after-expiry", 100); !errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrStorageGrantRefreshing) {
-			t.Fatalf("an expired grant whose renewal failed admitted growth: %v", err)
+		if err := w.put(s, "bob", "after-expiry", 100); !errors.Is(err, ErrStorageGrantUnanswered) {
+			t.Fatalf("a day-old grant whose renewal failed admitted growth: %v", err)
 		}
 		poolSQL(t, s, `UPDATE orgs SET pool_expires_at=`+s.dbNow()+`+900 WHERE id='org-a'`)
 		if err := w.put(s, "bob", "in-flight", 900); err != nil {

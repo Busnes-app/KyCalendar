@@ -68,7 +68,7 @@ as **T**). "Unverified" marks a claim this spec did not check in code.
 | D11 | Org quotas come from `/api/suite/orgs` `quotas`, which is KyCalendar's `org_apps.quotas_json` row for that org in KyIdentity, set per org (T "Entitlements"). Keys: `max_bytes` (the org's total calendar storage), `max_bytes_per_user`, `booking_pages` (bool). An absent key falls back to today's install setting. Both byte keys are optional and combine, so a plan can be pooled (`max_bytes` only, for example Family), per person (`max_bytes_per_user` only), or both; KyCalendar needs no change for either (owner decision 2026-11-23 leaves Family's choice open). | Downstream contract 6. Today's caps are per owner and per install (`internal/config/config.go:296-307`). A shared install needs an org total between the two. |
 | D12 | A `deleted` org is purged by the elected worker in short, resumable batches behind a fail-closed audit row (Lifecycle, Deleted). It is never one transaction, which would hold `calendar-total` and block every other org's writes. Its `orgs` mirror row stays as a tombstone, so a late token or peer message naming it is refused. | Downstream contract 5. T keeps the same tombstone rule for its own `orgs` rows. |
 | D13 | **KyCalendar has no per-plan or per-kind rule.** It never reads an org's plan, kind (`person`, `household`, `business`) or seat cap. A Business org of N seats runs on exactly the rules a Personal org of 1 does; size changes only how many accounts and rows it has. Seats are enforced by KyIdentity when it adds a member (T "Entitlements"); KyCalendar never refuses an account for its org's size. | Owner decision 2026-11-23 puts every plan on one install. A rule keyed on a plan would drift from KyIdentity's plans and need a release for each plan change. Every rule written with households in mind is checked against a Business org of N seats below (Plans and org size). |
-| D14 | **One storage pool per org, across apps, held by KyIdentity.** KyCalendar counts `orgUsed` (objects, pending outbox bodies, cancellation reservations and pending cancellation growth), reports it to `POST /api/suite/storage`, and stores the returned reserved-byte `ceiling_bytes` plus expiry in the shared `orgs` row. A growing write must fit both D11 and a fresh grant, checked inside its own `calendar-total` transaction. A shrink, delete or move adds no usage and always passes this pool check. The report sequence comes from the shared database. Expiry is the database time the report snapshot was prepared plus `ttl_seconds` (at most 900), never receipt time. A stale sequence fences reporting until an operator advances it; no automatic jump to KyIdentity's sequence is allowed. | Authoritative contract: KyIdentity tenancy spec at `95305c4`, "POST /api/suite/storage" and "The check an app makes". This supersedes the earlier pool-minus-other-apps calculation: a grant reserves capacity, so another app cannot concurrently spend it. Plan sizes are KyIdentity's; KyCalendar reads no plan. Before the first report, D11 alone applies for 15 minutes from `pool_since` (migration/first mirror insert); a poll never resets that date. Once reporting begins, growth needs a valid grant. Default/staff orgs and single-tenant installs have no pool check. Files linked from KyDrive count there, and metadata is outside `orgUsed`. Content-encryption accounting must be extended when sealed copies are written. |
+| D14 | **One storage pool per org, across apps, held by KyIdentity.** KyCalendar counts `orgUsed` (objects, pending outbox bodies, cancellation reservations and pending cancellation growth), reports it to `POST /api/suite/storage`, and stores the returned reserved-byte `ceiling_bytes` plus expiry in the shared `orgs` row. A growing write must fit both D11 and the last grant, checked inside its own `calendar-total` transaction. A shrink, delete or move adds no usage and always passes this pool check. The report sequence comes from the shared database. Expiry is the database time the report snapshot was prepared plus `ttl_seconds` (at most 900), never receipt time. A grant KyIdentity did not renew is still spent, up to its ceiling, until 24 hours after its report was sent (owner decision 2026-12-22); any answer replaces it at once. A stale sequence fences reporting until an operator advances it; no automatic jump to KyIdentity's sequence is allowed. | Authoritative contract: KyIdentity tenancy spec at `95305c4`, "POST /api/suite/storage" and "The check an app makes". This supersedes the earlier pool-minus-other-apps calculation: a grant reserves capacity, so another app cannot concurrently spend it. Plan sizes are KyIdentity's; KyCalendar reads no plan. Before the first report, D11 alone applies for 15 minutes from `pool_since` (migration/first mirror insert); a poll never resets that date. Once reporting begins, growth needs a grant, answered within the last 24 hours. Default/staff orgs and single-tenant installs have no pool check. Files linked from KyDrive count there, and metadata is outside `orgUsed`. Content-encryption accounting must be extended when sealed copies are written. |
 | D15 | **Multi-tenant mode keeps no file on a disk volume** (owner decision 2026-11-23, `Busnes-app/ky-launch#4`: object storage only in multi-tenant mode, with no disk-volume fallback). Every byte of content is already a PostgreSQL row (D14 lists them), so `KY_DATA_DIR` holds only these, each handled here: **(1)** `encryption.key`: `KY_ENCRYPTION_KEY` is required, and the fallback to a file in `KY_DATA_DIR` (`internal/config/config.go:235-243`) is a startup error. **(2)** `initial-admin-password`: on an empty database `KY_ADMIN_PASSWORD` is required (`cmd/server/bootstrap.go:33`), and no password is generated into a file. **(3)** `recovery.pub`: rebuilt from the sealed record in the database at every start (`SyncRecoveryKey`, `internal/backup/recoverykey.go:207`), so it is a cache. **(4)** The backup scratch directory (`internal/backup/scratch.go`): emptied at the end of every run. **(5)** The backup's local copies (`KYCALENDAR_BACKUP_KEEP`): written to object storage through the ky-primitives S3 type, under `platform/backups/`, never to `KY_DATA_DIR`. Startup in multi-tenant mode refuses without the object storage settings. | A replica's disk can be lost with the host (D2: replicas across hosts), so state there either is rebuilt from the database or lives in object storage. Single-tenant installs keep their volume and every file on it, unchanged. |
 | D16 | **Delete everything hands shared calendars over** (owner decision 2026-11-23: shared content passes to the longest-standing admin, then an editor, then any member). When `user.erased` deletes an account (`internal/api/tenant_directory.go:133`), each calendar it owns (`owner_kind = 'user'`) that a grant shares with another active account of the same org passes to one of them, in the same transaction as the deletion: the longest-standing account whose highest role on the calendar, across its groups' grants, is `manager` (earliest `users.created_at`, then ID), else the longest-standing `editor`, else the longest-standing `reader`. Only `owner_id` changes. The grants, objects, sync history and ETags stay, so every member's clients keep syncing with no change. Each handover is audited `calendar.owner_transferred` with the calendar and both account IDs. A calendar nobody else can read is deleted, as today. Group calendars already belong to their group and are untouched. Nothing other accounts wrote is deleted: copies of the erased person's invitations in other calendars, and their replies, stay. The handover never fails for the new owner's calendar cap (`KY_CALENDAR_MAX_CALENDARS_PER_USER`) or quota, since it moves bytes within one org and adds none. | Deleting a calendar other people use would delete their data with the leaver's. A manager already runs the calendar, so they get it first. With content encryption on (content encryption spec, E13), the new owner reads it through the key they already hold. A calendar whose key no other holder has yet keeps only its times. |
 | D17 | **No automatic version pruning at launch** (owner decision 2026-11-23). KyCalendar keeps no object versions: a write replaces the object's one row. Its pruning jobs remove expired records, never a version of content: sync history past its window (`PruneChanges`, `internal/store/calendars.go:579`), task completion history (`PruneTasks`), delivered outbox rows, ended bookings and old audit rows. They stay as they are, and nothing in this spec adds a version or a pruning job. | The decision is suite-wide. For KyCalendar it confirms the current behaviour. |
@@ -233,8 +233,10 @@ serves. A customer org's row changes in exactly two ways:
   Restore). This is the only source of `stale`.
 
 A failed poll changes nothing: every row keeps its last answer. **That answer serves for at most
-15 minutes** (`store.OrgFresh`, the same bound as KyPost's and as the pool allowance, D14):
-an org serves only while its `seen_at`, by the database's clock, is that recent. Only a poll
+24 hours** (`store.OrgFresh`, one limit for every suite app; owner decision 2026-12-22, it was 15
+minutes; the pool allowance is spent as long, counted from its own last answered report, D14):
+an org serves only while its `seen_at`, stamped and read by the database's clock, is that recent and
+at most 5 minutes ahead (`orgMaxAhead`, for a clock that stepped back). Only a poll
 that reaches the end of the listing (an empty answer, or a cursor at its last revision) stamps
 every org's `seen_at`, so an incremental poll with nothing new keeps every org fresh. A
 listing cut short at suitedir's page bound stamps only what it listed, and the poll keeps
@@ -450,7 +452,7 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
 ### Suite answers
 
 - `/api/suite/orgs` (D6) is the only source of org status, enablement and quotas.
-  A customer org's answer serves for `store.OrgFresh` (15 minutes) after the last complete
+  A customer org's answer serves for `store.OrgFresh` (24 hours) after the last complete
   poll. Past that, or after a restore until the first poll answers, its state is unknown:
   requests and sign-ins get `503 unavailable` and keep their sessions, and workers wait. An
   answer that stops the org ends its sessions however old it is.
@@ -835,11 +837,23 @@ startup mode is added. `storage_pool.go` owns local types; transport types are n
 snapshot. Every replica retries an ambiguous report with identical bytes, sequence and send time.
 While it is outstanding, the local usable ceiling is narrowed to at most the reported usage:
 a write cannot spend the old reservation after the report might have released it remotely.
-The reported usage is `orgUsed` plus a flight reservation inside the unexpired old grant (at
+The reported usage is `orgUsed` plus a flight reservation inside the old grant (at
 most 16 MiB), so growth during the round trip fits both the old ceiling and any new one, which
 KyIdentity sets at or above `used_bytes`; renewal no longer refuses ordinary writes (KyNotes saw
-about 0.6% of saves refused this way in Run 6a). An expired grant or a stale fence still refuses
+about 0.6% of saves refused this way in Run 6a). A stale fence or a withdrawn grant still refuses
 growth. Shrinking stays available, and no SQL lock is held during network I/O.
+
+**Outage (owner decision 2026-12-22).** While KyIdentity answers no report, the last ceiling it gave
+is spent until 24 hours after that report was sent (`storageGrantOutage`, the same `OrgFresh` as the
+directory answer), by the database's clock; a report dated more than 5 minutes ahead admits no
+growth, and an open one dated ahead still narrows it. A report still waiting after 30 seconds
+(`storageAnswerWait`, longer than the request can take) counts as unanswered and no longer narrows
+the ceiling. KyIdentity may have received it and released the rest of the old grant, or let the
+grant expire, so an org can then pass its shared pool, by at most the old grant's unused part in
+each app. That is accepted. Any answer replaces the ceiling at once, lower ones included; an answer
+to a report older than those 30 seconds also makes a fresh report due. Past the 24 hours growth
+gets `ErrStorageGrantUnanswered`, answered `503 unavailable` with `Retry-After`, and KyPost may send
+the same event again. A ceiling that is reached, withdrawn or never given stays `507`.
 
 Only the outstanding sequence can apply a grant; duplicate/old replies cannot renew it. A slow
 reply can already be expired when it arrives. Stale answers retain the greatest observed remote
@@ -1017,9 +1031,10 @@ refused at startup until PR 6. Until then multi-tenant code runs only in tests.
    - Tests for (h): with an allowance of one slot and two writers on PostgreSQL, exactly one
      succeeds. An org with no allowance passes a growing write within 15 minutes of `pool_since`
      and is refused after it, and the worker's first pass gives every serving org an
-     allowance. A write that shrinks the org passes at any allowance. An allowance older than 15
-     minutes refuses growth and passes shrinking. A purge reports the lower figure at once. The
-     reported figure equals `orgUsed` for an org with objects, outbox bodies and reservations.
+     allowance. A write that shrinks the org passes at any allowance. An allowance whose
+     report was answered 23 hours ago admits growth, also on a second replica; one of 25 hours
+     refuses growth and passes shrinking. A lower one that came before the outage holds.
+     A purge reports the lower figure at once. The reported figure equals `orgUsed` for an org with objects, outbox bodies and reservations.
    - Tests: a suspended org is refused on every credential type (session, DAV, MCP, booking page,
      KyPost inbound). A resume restores DAV with the same app password. The purge leaves no org
      row, checked against the classification. A restore of a capsule taken before a deletion
@@ -1141,7 +1156,8 @@ refused at startup until PR 6. Until then multi-tenant code runs only in tests.
     `/api/sso/kysignon/sync` in multi-tenant mode, and it creates no account.
 11. **Grant lifetime.** Resolved by KyIdentity's published storage contract: at most 900 seconds
     from the app's request time. Reserved grants replace the earlier heuristic allowance; no
-    app may extend a grant on retry or automatically advance a stale restored sequence.
+    app may extend a grant on retry or automatically advance a stale restored sequence. In an
+    outage an app spends the last grant for up to 24 hours (owner decision 2026-12-22, D14).
 
 12. **Handover slug collisions and personal sharing.** `calendars` has a unique
     `(owner_kind, owner_id, slug)` key; an inheritor commonly already has `default`. Changing only

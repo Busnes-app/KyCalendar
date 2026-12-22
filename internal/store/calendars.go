@@ -472,7 +472,7 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	var calOrg OrgID
 	var ownerKind, ownerID string
 	var rawQuotas, mode, staff string
-	var since, seq, expires, reportUsed, stale, now int64
+	var since, seq, sent, expires, reportUsed, stale, now int64
 	var ceiling sql.NullInt64
 	var inflight bool
 	var estPrevBytes int64
@@ -481,7 +481,7 @@ func (c *calendarStore) putObjectPlanned(ctx context.Context, o *CalendarObject,
 	policyCols := `o.quotas_json,
 COALESCE((SELECT value FROM server_settings WHERE key='tenancy_mode'), ''),
 COALESCE((SELECT value FROM server_settings WHERE key='tenancy_staff_org'), ''),
-o.pool_since, o.pool_seq, o.pool_ceiling, o.pool_expires_at, o.pool_inflight, o.pool_report_used, o.pool_stale_seq, ` + c.store.dbNow() + `, ` + prevBytesSubquery
+o.pool_since, o.pool_seq, o.pool_sent_at, o.pool_ceiling, o.pool_expires_at, o.pool_inflight, o.pool_report_used, o.pool_stale_seq, ` + c.store.dbNow() + `, ` + prevBytesSubquery
 	if opts.expectOrg != "" {
 		gate := c.store.orgServes("calendars.org_id")
 		if c.store.e2ee.export {
@@ -490,14 +490,14 @@ o.pool_since, o.pool_seq, o.pool_ceiling, o.pool_expires_at, o.pool_inflight, o.
 		var orgActive bool
 		err = tx.QueryRowContext(ctx, c.q(`SELECT calendars.org_id, calendars.owner_kind, calendars.owner_id, `+gate+`, `+policyCols+`
 FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), o.Name, o.CalendarID).
-			Scan(&calOrg, &ownerKind, &ownerID, &orgActive, &rawQuotas, &mode, &staff, &since, &seq, &ceiling, &expires, &inflight, &reportUsed, &stale, &now, &estPrevBytes)
+			Scan(&calOrg, &ownerKind, &ownerID, &orgActive, &rawQuotas, &mode, &staff, &since, &seq, &sent, &ceiling, &expires, &inflight, &reportUsed, &stale, &now, &estPrevBytes)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (calOrg != opts.expectOrg || !orgActive)) {
 			return false, ErrNotFound
 		}
 	} else {
 		err = tx.QueryRowContext(ctx, c.q(`SELECT calendars.org_id, calendars.owner_kind, calendars.owner_id, `+policyCols+`
 FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), o.Name, o.CalendarID).
-			Scan(&calOrg, &ownerKind, &ownerID, &rawQuotas, &mode, &staff, &since, &seq, &ceiling, &expires, &inflight, &reportUsed, &stale, &now, &estPrevBytes)
+			Scan(&calOrg, &ownerKind, &ownerID, &rawQuotas, &mode, &staff, &since, &seq, &sent, &ceiling, &expires, &inflight, &reportUsed, &stale, &now, &estPrevBytes)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, ErrNotFound
 		}
@@ -510,7 +510,7 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 	// SkeletonOnly over an existing sealed row preserves prevSealed, so treat it as potentially
 	// growing when choosing the initial lock mode; the post-seal check below enforces the exact delta.
 	estGrows := estPrevBytes < 0 || estNewBytes > estPrevBytes || (o.SkeletonOnly && len(o.Sealed) == 0)
-	prePool, _ := orgPoolBudget(mode, staff, calOrg, since, seq, expires, reportUsed, stale, now, ceiling, inflight)
+	prePool, _ := orgPoolBudget(mode, staff, calOrg, since, seq, sent, expires, reportUsed, stale, now, ceiling, inflight)
 	hasOrgLimit := parseOrgQuotas(rawQuotas).MaxBytes != nil || prePool != nil
 
 	// Acquire org lock first: exclusive for any quota/pool-enforced growth, install-wide cap, or

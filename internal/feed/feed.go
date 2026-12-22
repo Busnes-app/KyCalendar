@@ -58,6 +58,7 @@ var (
 	errRedirects   = userError("the link redirected too many times")
 	errRefused     = userError("the link points at a private or local address, which is refused")
 	errStorage     = userError("calendar storage is full")
+	errGrowth      = userError("calendar storage cannot grow right now; it will be tried again")
 	errUnreachable = userError("could not reach the link")
 )
 
@@ -69,6 +70,8 @@ func Message(err error) string {
 		return string(ue)
 	case errors.Is(err, sso.ErrAddressRefused):
 		return string(errRefused)
+	case errors.Is(err, store.ErrStorageGrantUnanswered):
+		return string(errGrowth)
 	case errors.Is(err, store.ErrQuotaExceeded):
 		return string(errStorage)
 	}

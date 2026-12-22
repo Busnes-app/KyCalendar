@@ -323,6 +323,9 @@ func (s *Server) handleITIPRespond(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrPreconditionFailed):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "The event changed; try again", "code": "conflict"})
 	case errors.Is(err, store.ErrQuotaExceeded):
+		if errors.Is(err, store.ErrStorageGrantUnanswered) {
+			s.retryKyPost(r)
+		}
 		s.writeAPIError(w, quotaAPIError(err))
 	default:
 		s.retryKyPost(r)
