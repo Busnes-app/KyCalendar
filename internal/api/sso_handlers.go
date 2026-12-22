@@ -19,6 +19,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 	"github.com/Busnes-app/ky-primitives/ssoroute"
 	"github.com/Busnes-app/kycalendar/internal/access"
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/sso"
@@ -57,6 +58,25 @@ func (s *Server) nonceCookieMAC(state, value string) string {
 	return crypto.ComputeHMACSHA256([]byte(state+"|"+value), s.nonceCookieKey())
 }
 
+// orgAdmits reads org's state, waiting once for a poll if it does not serve: nil when it serves,
+// errOrgNotActive when it stopped, auth.ErrOrgUnknown when its state is still unknown.
+func (s *Server) orgAdmits(ctx context.Context, org store.OrgID, state func(context.Context, store.OrgID) (store.OrgState, error)) error {
+	st, err := state(ctx, org)
+	if err == nil && st != store.OrgServing {
+		s.awaitOrg(ctx, org)
+		st, err = state(ctx, org)
+	}
+	switch {
+	case err != nil:
+		return err
+	case st == store.OrgUnknown:
+		return auth.ErrOrgUnknown
+	case st != store.OrgServing:
+		return errOrgNotActive
+	}
+	return nil
+}
+
 // upsertSSOUser maps a verified login through the provider bound as binding onto a local user,
 // which must carry that binding (new rows are stamped with it). A KyIdentity login's admin grant
 // follows the token's `roles` claim on every login; any other provider's users are everyday. A
@@ -72,15 +92,8 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 			s.auditSSORefusal(ctx, "", "reason=no_org") // no subject: audits carry no personal identifier
 			return nil, errNoOrg
 		}
-		ok, err := s.store.OrgServes(ctx, org)
-		if err == nil && !ok {
-			s.awaitOrg(ctx, org)
-			ok, err = s.store.OrgServes(ctx, org)
-		}
-		if err != nil {
+		if err := s.orgAdmits(ctx, org, s.store.OrgState); err != nil {
 			return nil, err
-		} else if !ok {
-			return nil, errOrgNotActive
 		}
 	}
 	// The org comes only from the verified token, and never moves an account (users.org_id is
@@ -469,6 +482,13 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 			s.writeAPIError(w, errOrgNotServing)
 		}
 		return
+	case errors.Is(err, auth.ErrOrgUnknown):
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+		} else {
+			s.writeUnavailable(w, err)
+		}
+		return
 	case errors.Is(err, errUsernameTaken):
 		log.Printf("sso: sign-in for subject %s refused: username belongs to another account", claims.Subject)
 		fail(http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it on the People screen")
@@ -564,15 +584,8 @@ func (s *Server) exportOnlyUser(ctx context.Context, claims *sso.IdentityClaims,
 		s.auditSSORefusal(ctx, "", "reason=no_org export_only")
 		return nil, errNoOrg
 	}
-	ok, err := s.store.OrgExportable(ctx, org)
-	if err == nil && !ok {
-		s.awaitOrg(ctx, org)
-		ok, err = s.store.OrgExportable(ctx, org)
-	}
-	if err != nil {
+	if err := s.orgAdmits(ctx, org, s.store.OrgExportable); err != nil {
 		return nil, err
-	} else if !ok {
-		return nil, errOrgNotActive
 	}
 	var u *store.User
 	for _, provider := range []string{"kysignon", "scim"} { // KyIdentity's SCIM externalId is this sub

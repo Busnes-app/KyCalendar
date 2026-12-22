@@ -69,6 +69,11 @@ func SignedOut(err error) bool {
 // sync API, which demands the device's proof.
 var ErrNativeWriteRefused = errors.New("native session write needs a device proof")
 
+// ErrOrgUnknown: the account's org is store.OrgUnknown (KyIdentity's last answer serves but is
+// too old, or a restore's first poll has not answered). The session, its device and keys stay;
+// the caller answers 503 until a poll decides. Not SignedOut.
+var ErrOrgUnknown = errors.New("org state unknown until KyIdentity answers")
+
 // nativeWriteRoute is an unsafe route a native session may reach: sign-out, the keyring-binding
 // claim, and the E2EE sync API, where requireE2EE refuses any native write without a proof.
 func nativeWriteRoute(r *http.Request) bool {
@@ -436,20 +441,29 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			return nil, nil, err // unavailable: the session stays
 		}
 	}
-	// A session of an org that is not active (tenancy spec D6) ends as an inactive account's does;
-	// an export-only one lives only while its org is deletion_scheduled.
-	orgOK := user.OrgActive
-	if sess.ExportOnly {
-		if orgOK, err = sm.store.OrgExportable(r.Context(), store.OrgOf(user)); err != nil {
+	// A session of an org that stopped (tenancy spec D6) ends as an inactive account's does, also
+	// on an old answer; an export-only one lives only while its org is deletion_scheduled. An org
+	// whose state is unknown ends nothing (ErrOrgUnknown).
+	org := store.OrgStopped
+	switch {
+	case sess.ExportOnly:
+		if org, err = sm.store.OrgExportable(r.Context(), store.OrgOf(user)); err != nil {
 			return nil, nil, err
 		}
+	case user.OrgActive:
+		org = store.OrgServing
+	case user.OrgUnknown:
+		org = store.OrgUnknown
 	}
-	if !allowed || user.Status != "active" || !orgOK {
+	if !allowed || user.Status != "active" || org == store.OrgStopped {
 		_ = sm.store.Sessions().DeleteSession(r.Context(), tokenHash)
 		if sess.Native {
 			return nil, nil, ErrSessionRevoked
 		}
 		return nil, nil, store.ErrNotFound
+	}
+	if org == store.OrgUnknown {
+		return nil, nil, ErrOrgUnknown
 	}
 
 	// When sessions and users were fetched in separate queries for a local account, recheck the

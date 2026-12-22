@@ -142,8 +142,10 @@ type Store interface {
 	AdvanceStorageSequence(ctx context.Context, org OrgID, past int64) error
 	// OrgServes reports whether org id is mirrored, active and enabled.
 	OrgServes(ctx context.Context, id OrgID) (bool, error)
-	// OrgExportable reports whether org id is mirrored deletion_scheduled and enabled.
-	OrgExportable(ctx context.Context, id OrgID) (bool, error)
+	// OrgState is OrgServing, OrgStopped or OrgUnknown (an answer too old, or a restore).
+	OrgState(ctx context.Context, id OrgID) (OrgState, error)
+	// OrgExportable is OrgServing while org id is mirrored deletion_scheduled and enabled.
+	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
 	// ServingOrgs lists the orgs that are active and enabled now.
 	ServingOrgs(ctx context.Context) ([]OrgID, error)
 	// RecordTenancy records a multi-tenant first start's mode, staff org and storage cell, and

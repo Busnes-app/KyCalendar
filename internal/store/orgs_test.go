@@ -801,8 +801,8 @@ func TestCellsDecideWhichOrgsServe(t *testing.T) {
 				t.Errorf("%s serves: %t %v, want %t", id, ok, err, want)
 			}
 		}
-		if ok, err := s.OrgExportable(ctx, "org-leaving"); err != nil || !ok {
-			t.Errorf("a served cell's org is not exportable: %t %v", ok, err)
+		if st, err := s.OrgExportable(ctx, "org-leaving"); err != nil || st != OrgServing {
+			t.Errorf("a served cell's org is not exportable: %d %v", st, err)
 		}
 
 		// A move away (C4 forbids it at launch; KyIdentity's record still wins) stops the org.
@@ -825,8 +825,8 @@ func TestCellsDecideWhichOrgsServe(t *testing.T) {
 		if got := serving(); got != "[org-staff]" || sessions != 0 || audits != 1 {
 			t.Fatalf("after the move: serving %s, %d sessions, %d audit rows", got, sessions, audits)
 		}
-		if ok, err := s.OrgExportable(ctx, "org-leaving"); err != nil || ok {
-			t.Errorf("another cell's org is exportable: %t %v", ok, err)
+		if st, err := s.OrgExportable(ctx, "org-leaving"); err != nil || st != OrgStopped {
+			t.Errorf("another cell's org is exportable: %d %v", st, err)
 		}
 		if err := s.ServeCells([]string{"us-east-2", "US-East"}); err == nil {
 			t.Error("a cell that is not a slug was accepted")
@@ -886,6 +886,83 @@ func TestRecordTenancy(t *testing.T) {
 		}
 		if ten, _ := s.Tenancy(ctx); ten.Multi {
 			t.Fatal("the refused start changed the mode")
+		}
+	})
+}
+
+// OrgState tells an org KyIdentity stopped from one whose state is unknown. An answer that
+// serves but is older than OrgFresh, or a restore's 'stale' row, is OrgUnknown; a stopping answer
+// is OrgStopped however old; another cell stops whatever the age; the staff org never ages.
+// Every user row carries the same state.
+func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		const staff OrgID = "org-staff"
+		old := time.Now().Unix() - int64(OrgFresh.Seconds()) - 1
+		for _, r := range []struct {
+			id, status, region string
+			enabled            bool
+			seen               int64
+		}{
+			{"org-fresh", "active", "us-east-2", true, time.Now().Unix()},
+			{"org-old", "active", "us-east-2", true, old},
+			{"org-old-off", "active", "us-east-2", false, old},
+			{"org-old-suspended", "suspended", "us-east-2", true, old},
+			{"org-old-elsewhere", "active", "us-east-1", true, old},
+			{"org-restored", "stale", "us-east-2", true, time.Now().Unix()},
+			{"org-leaving", "deletion_scheduled", "us-east-2", true, time.Now().Unix()},
+			{"org-old-leaving", "deletion_scheduled", "us-east-2", true, old},
+			{string(staff), "active", "", true, old},
+		} {
+			if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, enabled, seen_at, home_region) VALUES (?, ?, ?, ?, ?)`), r.id, r.status, r.enabled, r.seen, r.region); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Settings().SetSetting(ctx, StaffOrgSetting, string(staff)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ServeCells([]string{"us-east-2"}); err != nil {
+			t.Fatal(err)
+		}
+		want := map[OrgID]OrgState{
+			"org-fresh": OrgServing, "org-old": OrgUnknown, "org-old-off": OrgStopped, "org-old-suspended": OrgStopped,
+			"org-old-elsewhere": OrgStopped, "org-restored": OrgUnknown, "org-leaving": OrgStopped, "org-old-leaving": OrgStopped,
+			"org-missing": OrgStopped, staff: OrgServing,
+		}
+		now := time.Now().UTC()
+		for id, w := range want {
+			if got, err := s.OrgState(ctx, id); err != nil || got != w {
+				t.Errorf("OrgState(%s) = %d %v, want %d", id, got, err, w)
+			}
+			if id == "org-missing" {
+				continue
+			}
+			u := &User{ID: "u-" + string(id), Username: "u-" + string(id), Role: "user", Status: "active", SSOProvider: "local", OrgID: id}
+			if err := s.Users().CreateUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Sessions().CreateSession(ctx, &Session{TokenHash: "tok-" + string(id), UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, u.Credentials()); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Users().GetUserByID(ctx, u.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, joined, _, err := s.GetSessionWithUser(ctx, "tok-"+string(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for how, u := range map[string]*User{"by ID": got, "with its session": joined} {
+				if u.OrgActive != (w == OrgServing) || u.OrgUnknown != (w == OrgUnknown) {
+					t.Errorf("user of %s %s: active %t unknown %t, want state %d", id, how, u.OrgActive, u.OrgUnknown, w)
+				}
+			}
+		}
+		for id, w := range map[OrgID]OrgState{"org-leaving": OrgServing, "org-old-leaving": OrgUnknown, "org-restored": OrgUnknown, "org-fresh": OrgStopped, "org-old": OrgStopped} {
+			if got, err := s.OrgExportable(ctx, id); err != nil || got != w {
+				t.Errorf("OrgExportable(%s) = %d %v, want %d", id, got, err, w)
+			}
 		}
 	})
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -289,6 +290,10 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	// Refusal audits carry no address hash on this route (hosted IP privacy).
 	user, err := s.upsertSSOUser(r.Context(), claims, p.Binding)
+	if errors.Is(err, auth.ErrOrgUnknown) {
+		s.writeUnavailable(w, err)
+		return
+	}
 	if err != nil {
 		status, msg := nativeRefusal(err)
 		if status == http.StatusInternalServerError {

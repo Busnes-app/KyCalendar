@@ -149,19 +149,28 @@ func (s *SQLStore) Tenancy(ctx context.Context) (Tenancy, error) {
 }
 
 func (s *SQLStore) OrgServes(ctx context.Context, id OrgID) (bool, error) {
-	var ok bool
-	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT `+s.orgServes("?")), id).Scan(&ok)
-	return ok, err
+	st, err := s.OrgState(ctx, id)
+	return st == OrgServing, err
+}
+
+// OrgState reads org id's state in one statement (orgState).
+func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
+	var st OrgState
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT `+s.orgState("?")), id, id, id).Scan(&st) // orgState names col three times
+	return st, err
 }
 
 // OrgExportable reports whether org id is mirrored deletion_scheduled and enabled, with an
-// answer at most OrgFresh old: the only state in which an export_only sign-in is admitted
-// (tenancy spec, Export).
-func (s *SQLStore) OrgExportable(ctx context.Context, id OrgID) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND seen_at >= `+
-		s.dbNow()+` - `+strconv.Itoa(int(OrgFresh.Seconds()))+s.inCell()), id).Scan(&n)
-	return n == 1, err
+// answer at most OrgFresh old (OrgServing): the only state in which an export_only sign-in is
+// admitted (tenancy spec, Export). Such an answer grown older, or a restore's first poll not yet
+// answered, is OrgUnknown; anything else is OrgStopped.
+func (s *SQLStore) OrgExportable(ctx context.Context, id OrgID) (OrgState, error) {
+	var st OrgState
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT CASE
+WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND seen_at >= `+s.freshSince()+s.inCell()+`) THEN 1
+WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND (status = 'stale' OR (status = 'deletion_scheduled' AND enabled`+s.inCell()+`))) THEN 2
+ELSE 0 END`), id, id).Scan(&st)
+	return st, err
 }
 
 // ServingOrgs lists the orgs that serve now (orgServes), by ID: those whose suite groups the
@@ -298,14 +307,42 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 // (tenancy spec, Suite answers). The default and staff orgs come from configuration and never age.
 const OrgFresh = 15 * time.Minute
 
+// OrgState is what this deployment knows of an org (tenancy spec D6, Suite answers).
+type OrgState int
+
+const (
+	// OrgStopped: KyIdentity's last answer does not serve the org here (not active, not
+	// enabled, another cell, a tombstone, or no row), however old that answer is. Sessions end.
+	OrgStopped OrgState = iota
+	// OrgServing: orgServes.
+	OrgServing
+	// OrgUnknown: the last answer serves but is older than OrgFresh, or a restore's first poll
+	// has not answered yet (status 'stale'). Nothing is decided: a request gets 503 and keeps
+	// its session, and workers wait as for OrgStopped.
+	OrgUnknown
+)
+
+// freshSince is the oldest seen_at a customer org's answer may have, by the database's clock.
+func (s *SQLStore) freshSince() string {
+	return "(" + s.dbNow() + " - " + strconv.Itoa(int(OrgFresh.Seconds())) + ")"
+}
+
 // orgServes is a SQL condition: the org whose ID is col is active and enabled in the mirror
 // (tenancy spec D6), and a customer org's answer is at most OrgFresh old by the database's clock.
 // col is code, never input. Workers pick only such rows, so a suspended org's work stays queued
 // and never fills a batch.
 func (s *SQLStore) orgServes(col string) string {
 	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled AND (orgs.seen_at >= " +
-		s.dbNow() + " - " + strconv.Itoa(int(OrgFresh.Seconds())) + " OR orgs.id = '" + string(DefaultOrg) +
+		s.freshSince() + " OR orgs.id = '" + string(DefaultOrg) +
 		"' OR orgs.id = (SELECT value FROM server_settings WHERE key = '" + StaffOrgSetting + "'))" + s.inCell() + ")"
+}
+
+// orgState is a SQL expression, the OrgState of the org whose ID is col: OrgServing by
+// orgServes, OrgUnknown when only the answer's age (orgActive) or a restore stands in the way.
+// col is code, never input.
+func (s *SQLStore) orgState(col string) string {
+	return "CASE WHEN " + s.orgServes(col) + " THEN 1 WHEN " + s.orgActive(col) +
+		" OR EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'stale') THEN 2 ELSE 0 END"
 }
 
 // orgActive is orgServes without the age bound: whether KyIdentity's last answer serves. ApplyOrgs
@@ -403,7 +440,7 @@ func (o orgStore) GetUser(ctx context.Context, id string) (*User, error) {
 SELECT id, username, email, display_name, password_hash, role, status,
        sso_provider, sso_subject, sso_issuer, totp_secret_enc, totp_enabled,
        recovery_codes_hash, push_device_id, must_change_password,
-       totp_last_counter, created_at, updated_at, last_login_at, org_id, `+o.s.orgServes("users.org_id")+`
+       totp_last_counter, created_at, updated_at, last_login_at, org_id, `+o.s.orgState("users.org_id")+`
 FROM users WHERE id = ? AND org_id = ?`), id, o.id))
 }
 
