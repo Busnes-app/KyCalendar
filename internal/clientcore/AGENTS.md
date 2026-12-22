@@ -36,8 +36,10 @@ the formats and their checks.
   payload and returns an `UnlockedAccount` (account seed, verified directory, pins; no signing
   seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
   and wrap; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
-  `ReadPersonalItem` is the browser's form, caching collections by snapshot bytes. `Wipe` clears
-  the account seed and cached collection keys. State lives in the value the adapter holds, which
+  `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
+  the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from
+  `ItemInputs` is used within one operation (`TestCachedKeysAreWipedWhenDropped`). `ParseItem`
+  refuses more than `MaxWorkerKeys` (16) worker keys. `Wipe` also clears the account seed. State lives in the value the adapter holds, which
   isn't safe for concurrent use. Arguments are bounded by `MaxAccountInput`. The pin store
   (`NewPinStore`, `FoldPins`, `LoadPins`, `ConfirmContacts`) is here because unlock and every
   collection load use it; signing, sealing and enrollment stay in `cmd/calendarwasm`.

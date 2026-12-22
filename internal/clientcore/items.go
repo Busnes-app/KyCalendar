@@ -26,6 +26,13 @@ type PersonalItem struct {
 	WorkerKeys []WorkerKey `json:"worker_keys"`
 }
 
+// MaxWorkerKeys bounds the wraps served with one item, as the web page does before it calls in
+// (web/src/personalItems.ts).
+const MaxWorkerKeys = 16
+
+// maxCollections bounds the cached collection keys.
+const maxCollections = 32
+
 // WorkerKey is one served wrap of a worker key to the collection key.
 type WorkerKey struct {
 	ID         string `json:"id"`
@@ -49,7 +56,8 @@ func (item PersonalItem) workerWrap(v uint64) func(id string) ([]byte, error) {
 }
 
 // ItemInputs opens the collection and item a read or edit names (JSON CollectionSnapshot and
-// PersonalItem). The collection is cached by the exact snapshot bytes.
+// PersonalItem). The collection is cached by the exact snapshot bytes; use it before the next
+// call on the account, which may wipe it.
 func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, PersonalItem, error) {
 	var row CollectionSnapshot
 	if json.Unmarshal(snapshot, &row) != nil {
@@ -65,7 +73,10 @@ func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, Persona
 		if c, err = a.OpenCollection(row); err != nil {
 			return nil, item, err
 		}
-		if a.Collections == nil || len(a.Collections) >= 32 {
+		if len(a.Collections) >= maxCollections {
+			a.dropCollections()
+		}
+		if a.Collections == nil {
 			a.Collections = map[[32]byte]*Collection{}
 		}
 		a.Collections[h] = c
@@ -76,7 +87,7 @@ func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, Persona
 // ParseItem decodes one served item (JSON PersonalItem).
 func ParseItem(raw []byte) (PersonalItem, error) {
 	var item PersonalItem
-	if json.Unmarshal(raw, &item) != nil || item.UID == "" ||
+	if json.Unmarshal(raw, &item) != nil || item.UID == "" || len(item.WorkerKeys) > MaxWorkerKeys ||
 		(item.Component != ical.CompEvent && item.Component != ical.CompToDo) {
 		return item, errInput
 	}

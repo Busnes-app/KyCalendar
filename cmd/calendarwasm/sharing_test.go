@@ -589,3 +589,40 @@ func TestLostPinWriteIsResent(t *testing.T) {
 		t.Fatal("loading the old history dropped the pending contact")
 	}
 }
+
+// Sharing to a new member and confirming a changed key replace the pins: cached calendar keys,
+// checked against the old ones, are zeroed and not only dropped.
+func TestNewPinsWipeCachedKeys(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	cached := func() *contentkey.CalendarKey {
+		t.Helper()
+		c, _, err := activeAccount.ItemInputs(mustJSON(t, o.cals["tasks-alice"].snap), []byte(`{"uid":"u","component":"VTODO"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Key
+	}
+	wiped := func(when string, k *contentkey.CalendarKey) {
+		t.Helper()
+		if *k != (contentkey.CalendarKey{}) || activeAccount.Collections != nil {
+			t.Fatalf("%s kept a cached key", when)
+		}
+		cached() // The next read opens it again.
+	}
+	key := cached()
+	// The request alone, without the reload that o.share does afterwards.
+	o.contacts["bob"] = enrollMember(t, "bob").chains()
+	if out := invokeAccount(t, shareCalendar, o.request("personal-alice", "bob", "reader")); out["error"] != nil || out["steps"] == nil {
+		t.Fatalf("share: %v", out)
+	}
+	wiped("sharing", key)
+
+	key = cached()
+	o.contacts["bob"] = enrollMember(t, "bob").chains()
+	if out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("e", 64), Pins: o.pins, Account: "bob",
+		Contact: o.contacts["bob"], Head: servedHead(t, o.contacts["bob"])})); out["error"] != nil {
+		t.Fatalf("confirm: %v", out)
+	}
+	wiped("confirming", key)
+}

@@ -160,6 +160,6 @@ func confirmContact(in [][]byte) (any, error) {
 		a.PendingPins[h] = pinSnapshot{Record: p.Record.Encode(), Sealed: p.Sealed, AccountKeyVersion: a.AccountVersion}
 		a.SeenPins[h] = true
 	}
-	a.Pins, a.Collections = state, nil
+	a.SetPins(state)
 	return map[string]any{"steps": steps, "safetyNumber": safety}, nil
 }

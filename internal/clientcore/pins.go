@@ -200,8 +200,7 @@ func ConfirmContacts(dir contentkey.Directory, pins *contentkey.PinState, accoun
 	return nil
 }
 
-// LoadPins folds the account's pin chain and keeps it for collection loads. Cached keys were
-// checked against the previous pins, so they go.
+// LoadPins folds the account's pin chain and keeps it for collection loads (SetPins).
 func (a *UnlockedAccount) LoadPins(rows []PinSnapshot) error {
 	store, err := a.NewPinStore(rows)
 	if err != nil {
@@ -212,6 +211,13 @@ func (a *UnlockedAccount) LoadPins(rows []PinSnapshot) error {
 		return err
 	}
 	a.Remember(store)
-	a.Pins, a.Collections = state, nil
+	a.SetPins(state)
 	return nil
+}
+
+// SetPins keeps a newly folded pin state. Cached collection keys were checked against the
+// previous pins, so they are wiped and dropped.
+func (a *UnlockedAccount) SetPins(state *contentkey.PinState) {
+	a.dropCollections()
+	a.Pins = state
 }
