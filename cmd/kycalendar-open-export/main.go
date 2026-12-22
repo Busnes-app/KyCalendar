@@ -4,6 +4,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -102,12 +104,37 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
+// safeName makes an archive ID into one file or folder name that is valid on Linux, macOS and
+// Windows. Only ASCII letters, digits, '.', '_' and '-' are kept. A long name is cut and tagged
+// with a hash of the whole, as export-org does, so it stays far below the 255-byte component limit
+// with a "~N" suffix and ".ics" added. Windows device names (CON, NUL, COM1, ... with or without an
+// extension) get a "_" prefix, and a trailing dot, which Windows drops, gets a "_" suffix.
 func safeName(raw, fallback string) string {
 	s := unsafe.ReplaceAllString(raw, "_")
 	if s == "" || s == "." || s == ".." {
 		return fallback
 	}
+	if len(s) > 100 {
+		h := sha256.Sum256([]byte(raw))
+		s = s[:64] + "~" + hex.EncodeToString(h[:8])
+	}
+	if strings.HasSuffix(s, ".") {
+		s += "_"
+	}
+	if windowsDeviceName(s) {
+		s = "_" + s
+	}
 	return s
+}
+
+// windowsDeviceName reports whether name, up to its first dot, is a Windows device name.
+func windowsDeviceName(name string) bool {
+	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	return len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9'
 }
 
 type report struct {
@@ -116,16 +143,37 @@ type report struct {
 	SignerKeyID string           `json:"signer_key_id"`
 	UserID      string           `json:"user_id"`
 	Calendars   []reportCalendar `json:"calendars"`
-	Unopened    []string         `json:"unopened,omitempty"`
+	// NotRecovered are calendars this member holds a key for that were not written, with the
+	// reason. The command exits non-zero when any member has one.
+	NotRecovered []string `json:"not_recovered,omitempty"`
+	Unopened     []string `json:"unopened,omitempty"`
 }
 
 type reportCalendar struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	File        string   `json:"file"`
-	Items       int      `json:"items"`
-	Problems    []string `json:"problems,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	File        string `json:"file"`
+	Items       int    `json:"items"`
+	// Status is "recovered", or "partly_recovered" when Missing objects or metadata did not open
+	// or merge; File then holds everything that did, and Problems names what is missing.
+	Status   string   `json:"status"`
+	Missing  int      `json:"missing,omitempty"`
+	Problems []string `json:"problems,omitempty"`
+}
+
+const (
+	statusRecovered       = "recovered"
+	statusPartlyRecovered = "partly_recovered"
+)
+
+// calendarStatus is a calendar's status and the number of objects or metadata it is missing,
+// counted by the opener even past the diagnostic cap.
+func calendarStatus(c openexport.Calendar) (string, int) {
+	if missing := max(c.Missing, len(c.Problems)); missing > 0 {
+		return statusPartlyRecovered, missing
+	}
+	return statusRecovered, 0
 }
 
 // Test hooks for deterministic symlink-swap regression tests; nil in production.
@@ -134,6 +182,7 @@ var (
 	afterOutRootOpen        func()
 	afterUserDirMkdir       func(folder string)
 	afterUserRootOpen       func(folder string)
+	openStreamRoot          = openexport.OpenStreamRoot
 )
 
 // validatePinnedParentOutsideArchive checks by filesystem identity (os.SameFile) that the
@@ -230,8 +279,10 @@ func validatePinnedParentOutsideArchive(inRoot, parentRoot *os.Root, baseName, i
 
 // streamOpenAndWrite streams each verified calendar directly to disk through pinned os.Root
 // handles so large multi-calendar archives do not retain every calendar's ICS bytes in memory at
-// once. If opening or writing fails partway through, every directory created inside the pinned
-// output root is removed before returning.
+// once. A calendar that cannot be recovered or written is listed in its member's report.json and
+// the rest are still written; the run then returns an error so the command exits non-zero. If the
+// archive fails verification or the output cannot be written at all, every directory created
+// inside the pinned output root is removed before returning.
 func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, stdout, stderr io.Writer) error {
 	cleanOut := filepath.Clean(out)
 	baseName := filepath.Base(cleanOut)
@@ -260,6 +311,7 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		folderName     string
 		files          names
 		calendars      []reportCalendar
+		notWritten     []string
 		reportProblems int
 	}
 	var outRoot *os.Root
@@ -318,7 +370,7 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		return ms, nil
 	}
 
-	arch, err := openexport.OpenStreamRoot(inRoot, secret, opts, func(userID string, c openexport.Calendar) error {
+	arch, err := openStreamRoot(inRoot, secret, opts, func(userID string, c openexport.Calendar) error {
 		ms, err := ensureMember(userID)
 		if err != nil {
 			return err
@@ -333,11 +385,13 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		file := ms.files.unique(safeName(c.ID, "calendar"), ".ics")
 		werr := writeNewInRoot(userRoot, file, c.ICS)
 		cerr := userRoot.Close()
-		if werr != nil {
-			return werr
-		}
 		if cerr != nil {
 			return cerr
+		}
+		if werr != nil {
+			// One calendar that cannot be written must not cost the member the others.
+			ms.notWritten = append(ms.notWritten, fmt.Sprintf("%s: could not be written: %v", c.ID, werr))
+			return nil
 		}
 		probs := c.Problems
 		if len(probs) > 0 {
@@ -352,8 +406,10 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 				ms.reportProblems += len(probs)
 			}
 		}
+		status, missing := calendarStatus(c)
 		ms.calendars = append(ms.calendars, reportCalendar{
-			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: probs,
+			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items,
+			Status: status, Missing: missing, Problems: probs,
 		})
 		return nil
 	})
@@ -365,23 +421,22 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		return err
 	}
 	fmt.Fprintf(stdout, "Archive verified: org %s, exported at %s (key %s)\n", arch.OrgID, arch.ExportedAt.UTC().Format(time.RFC3339), arch.SignerKeyID)
+	notRecovered, partly := 0, 0
 	for _, r := range arch.Members {
 		ms, err := ensureMember(r.UserID)
 		if err != nil {
 			return err
 		}
-		for _, rc := range ms.calendars {
-			if len(rc.Problems) > 0 {
-				fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", rc.ID, len(rc.Problems))
-			}
-		}
+		failed := append(append([]string(nil), r.NotRecovered...), ms.notWritten...)
+		notRecovered += len(failed)
 		rep := report{
-			OrgID:       arch.OrgID,
-			ExportedAt:  arch.ExportedAt,
-			SignerKeyID: arch.SignerKeyID,
-			UserID:      r.UserID,
-			Calendars:   ms.calendars,
-			Unopened:    r.Unopened,
+			OrgID:        arch.OrgID,
+			ExportedAt:   arch.ExportedAt,
+			SignerKeyID:  arch.SignerKeyID,
+			UserID:       r.UserID,
+			Calendars:    ms.calendars,
+			NotRecovered: failed,
+			Unopened:     r.Unopened,
 		}
 		b, err := json.MarshalIndent(&rep, "", "  ")
 		if err != nil {
@@ -399,9 +454,31 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		if cerr != nil {
 			return cerr
 		}
-		fmt.Fprintf(stdout, "%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
+		memberPartly := 0
+		for _, rc := range ms.calendars {
+			if rc.Status == statusPartlyRecovered {
+				memberPartly++
+			}
+		}
+		partly += memberPartly
+		fmt.Fprintf(stdout, "%s: %d calendars recovered, %d partly recovered, %d not recovered, %d not opened (no key held; see report.json)\n",
+			r.UserID, len(ms.calendars)-memberPartly, memberPartly, len(failed), len(r.Unopened))
+		for _, rc := range ms.calendars {
+			if rc.Status == statusPartlyRecovered {
+				fmt.Fprintf(stdout, "  PARTLY recovered %s -> %s/%s (%d items; %d objects or metadata missing)\n", rc.ID, ms.folderName, rc.File, rc.Items, rc.Missing)
+				fmt.Fprintf(stderr, "! %s: partly recovered: %s: %d objects or metadata did not open (listed in report.json)\n", r.UserID, rc.ID, rc.Missing)
+				continue
+			}
+			fmt.Fprintf(stdout, "  recovered %s -> %s/%s (%d items)\n", rc.ID, ms.folderName, rc.File, rc.Items)
+		}
+		for _, f := range failed {
+			fmt.Fprintf(stderr, "! %s: not recovered: %s\n", r.UserID, f)
+		}
 	}
 	done = true
+	if notRecovered > 0 || partly > 0 {
+		return fmt.Errorf("%d calendar(s) not recovered and %d partly recovered (listed above and in report.json); everything that was recovered is in %s", notRecovered, partly, out)
+	}
 	return nil
 }
 
@@ -436,11 +513,12 @@ func write(out string, arch *openexport.Archive, stdout, stderr io.Writer) error
 	folders := names{}
 	for _, r := range arch.Members {
 		rep := report{
-			OrgID:       arch.OrgID,
-			ExportedAt:  arch.ExportedAt,
-			SignerKeyID: arch.SignerKeyID,
-			UserID:      r.UserID,
-			Unopened:    r.Unopened,
+			OrgID:        arch.OrgID,
+			ExportedAt:   arch.ExportedAt,
+			SignerKeyID:  arch.SignerKeyID,
+			UserID:       r.UserID,
+			NotRecovered: r.NotRecovered,
+			Unopened:     r.Unopened,
 		}
 		folderName := folders.unique(safeName(r.UserID, "user"), "")
 		if err := outRoot.Mkdir(folderName, 0o700); err != nil {
@@ -475,7 +553,8 @@ func writeMemberDir(userRoot *os.Root, folderName string, r openexport.Result, r
 		if err := writeNewInRoot(userRoot, file, c.ICS); err != nil {
 			return err
 		}
-		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: c.Problems})
+		status, missing := calendarStatus(c)
+		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Status: status, Missing: missing, Problems: c.Problems})
 		if len(c.Problems) > 0 {
 			fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", c.ID, len(c.Problems))
 		}
@@ -499,14 +578,19 @@ func (n names) unique(stem, ext string) string {
 	return name
 }
 
+// writeNewInRoot creates name exclusively and writes data to it. A file it created but could not
+// finish is removed, so no partial calendar is left behind; an existing file is never touched.
 func writeNewInRoot(root *os.Root, name string, data []byte) error {
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	return f.Close()
+	if err != nil {
+		_ = root.Remove(name)
+	}
+	return err
 }
