@@ -14,8 +14,10 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 
 - Only gomobile-bindable signatures: `[]byte`, `string`, `int64`, `bool`, `error` and exported
   struct pointers.
-- Every byte argument is bounded by `clientcore.MaxInput`, except the account reads' served JSON and
-  items, which are bounded by `clientcore.MaxAccountInput` as in the browser. Every failure crosses as the one generic
+- Every byte argument is bounded by `clientcore.MaxInput`, except the served
+  account and calendar records (`clientcore.MaxAccountInput`, as in the browser) and a served object
+  (`maxObject`, just over the server's 2 MiB write limit), refused before parsing. An object also
+  carries at most `clientcore.MaxWorkerKeys` worker keys. Every failure crosses as the one generic
   `errFailed`.
 - Secrets and plaintext live in handles (`GeneratedKey`, `KeyHandle`, `Split`, `Account`, `Calendar`) whose `Close`
   clears the handle's own buffer. `GeneratedKey.TakeSeed` returns the seed once. A
@@ -31,7 +33,9 @@ rules. `internal/clientcore` and the Go client packages own the operations.
   - `Account.Close` clears the account seed and the key of every open `Calendar`; `Calendar.Close`
     clears one. All calls on an account and its calendars take one lock, so `Close` waits for a
     running read. Every operation after `Close` fails.
-  - How the phone stores the payload is not decided and nothing here stores it.
+  - `UnlockAccount` is for the moment of sign-in only. The payload must never be stored, in any
+    form, to call it again. Opening the account after a restart needs its own entry point with a
+    read-only key; it does not exist yet.
 - Residual copies that nothing clears (Wave 3 §3.2):
   - the ML-DSA and Ed25519 signing keys `clientcore.Unlock` expands to check that the payload
     belongs to the account's device, dropped when it returns;

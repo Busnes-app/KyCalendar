@@ -8,6 +8,10 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 )
 
+// maxObject bounds one served object. The server takes at most 2 MiB of JSON for a write
+// (internal/api e2eeMaxBody) and may serve it with worker-key wraps and other escaping.
+const maxObject = 2<<20 + 256<<10
+
 // Account is a member's unlocked account, opened read-only by the code the browser runs
 // (clientcore.Unlock). It holds the account key and no signing seed. Close clears that key and
 // the key of every Calendar opened from it; every later call on either fails. Kotlin may call
@@ -23,7 +27,8 @@ type Account struct {
 // UnlockAccount verifies the served account records (JSON, clientcore.AccountSnapshot) against
 // the member's opened keyring payload and opens the account.
 //
-// The payload also holds the web's signing seeds, so it is consumed: it is zeroed before
+// It is for the moment of sign-in only. The payload must never be stored to open the account
+// again later: it also holds the web's signing seeds, so it is consumed: it is zeroed before
 // UnlockAccount returns, whether or not it succeeds, and nothing of it is kept or returned.
 // gomobile passes a Java array by reference, so this zeroes Kotlin's array as well.
 func UnlockAccount(served, payload []byte) (*Account, error) {
@@ -94,7 +99,7 @@ type Calendar struct {
 // read runs op under the account's lock, and fails once the calendar or its account is closed.
 func read[T any](c *Calendar, in [][]byte, op func(*clientcore.Collection) (T, error)) (T, error) {
 	defer runtime.KeepAlive(c) // The collector's backstop must not clear a key in use.
-	return runWithin(clientcore.MaxAccountInput, in, func() (T, error) {
+	return runWithin(maxObject, in, func() (T, error) {
 		c.account.mu.Lock()
 		defer c.account.mu.Unlock()
 		if c.core == nil {

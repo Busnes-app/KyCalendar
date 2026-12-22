@@ -155,6 +155,32 @@ func TestAccountRefusesTamperingAndTheWrongAccount(t *testing.T) {
 	}
 }
 
+func TestObjectLimits(t *testing.T) {
+	f := loadWebAccount(t)
+	a, c := f.open(t)
+	defer a.Close()
+	// Trailing spaces keep it the same valid object, so only its size can be refused.
+	pad := func(size int) []byte {
+		b := asJSON(t, f.Event)
+		return append(b, bytes.Repeat([]byte(" "), size-len(b))...)
+	}
+	if _, err := c.OpenObject(pad(maxObject)); err != nil {
+		t.Fatal("refused an object at the limit:", err)
+	}
+	if _, err := c.OpenObject(pad(maxObject + 1)); err != errFailed {
+		t.Fatalf("oversized object: %v", err)
+	}
+	item := f.Event
+	item.WorkerKeys = make([]clientcore.WorkerKey, clientcore.MaxWorkerKeys)
+	if _, err := c.OpenObject(asJSON(t, item)); err != nil {
+		t.Fatal("refused 16 worker keys:", err)
+	}
+	item.WorkerKeys = append(item.WorkerKeys, clientcore.WorkerKey{})
+	if _, err := c.OpenObject(asJSON(t, item)); err != errFailed {
+		t.Fatalf("17 worker keys: %v", err)
+	}
+}
+
 func TestAccountCloseClearsEveryKey(t *testing.T) {
 	f := loadWebAccount(t)
 	a, c := f.open(t)
