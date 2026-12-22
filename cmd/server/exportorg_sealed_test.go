@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/openexport"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
@@ -2244,19 +2244,18 @@ func TestOpenerCompatibilityChargesMetadataWithGrants(t *testing.T) {
 	}
 }
 
-// A calendar whose skeletons already show more time zone variants than the opener keeps is
-// published with a warning, not refused: the opener skips only that calendar.
-func TestExportOrgWarnsAboutTimezoneVariantsOverOpenerLimit(t *testing.T) {
+// A calendar whose skeletons already show more time zone definitions than kycalendar-open-export
+// opens is refused before anything is published, and definitions count as the opener counts them.
+func TestExportOrgRefusesTimezoneVariantsOverOpenerLimit(t *testing.T) {
 	st := openBootstrapStore(t)
 	ctx, org := context.Background(), store.DefaultOrg
-	alice := enrollSealed(t, st, "tzwarn")
-	for i := 0; i < 3; i++ {
-		uid := fmt.Sprintf("tz-%d", i)
-		skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
-			"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0" + strconv.Itoa(i) + "00\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:" + uid +
+	alice := enrollSealed(t, st, "tzlimit")
+	put := func(uid, zone string) {
+		t.Helper()
+		skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" + zone + "BEGIN:VEVENT\r\nUID:" + uid +
 			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 		if err := skeleton.ValidateV2([]byte(skel)); err != nil {
-			t.Fatalf("skeleton %d: %v", i, err)
+			t.Fatalf("skeleton %s: %v", uid, err)
 		}
 		if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
 			CalendarID: alice.cal, Name: uid, UID: uid, Component: "VEVENT", Data: []byte(skel),
@@ -2270,23 +2269,30 @@ func TestExportOrgWarnsAboutTimezoneVariantsOverOpenerLimit(t *testing.T) {
 	}
 	orig := defaultOpenerLimits
 	t.Cleanup(func() { defaultOpenerLimits = orig })
-	var logs bytes.Buffer
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	want := "! calendar " + alice.cal + " has more than 2 distinct time zone definitions"
-	defaultOpenerLimits.maxTimezones = 3
+	// The same zone written with its rule's properties in another order is one definition to the
+	// opener, so it must count once.
+	put("same-a", "BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n")
+	put("same-b", "BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nTZOFFSETTO:+0100\r\nTZOFFSETFROM:+0000\r\nDTSTART:19700101T000000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n")
+	defaultOpenerLimits.maxTimezones = 1
 	if _, err := exportOrg(ctx, st, org, filepath.Join(t.TempDir(), "within"), time.Now().UTC(), signer); err != nil {
-		t.Fatal(err)
+		t.Fatalf("one zone in two spellings must publish under a limit of one: %v", err)
 	}
-	if strings.Contains(logs.String(), "time zone definitions") {
-		t.Fatalf("warned within the limit:\n%s", logs.String())
+	defaultOpenerLimits = orig
+
+	// With the one above, 1,025 distinct valid definitions: one past what kycalendar-open-export opens.
+	for i := range calexport.DefaultMaxTimezones {
+		put(fmt.Sprintf("tz-%04d", i), fmt.Sprintf("BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:%04d0101T000000\r\n"+
+			"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n", 1000+i))
 	}
-	defaultOpenerLimits.maxTimezones = 2
-	if _, err := exportOrg(ctx, st, org, filepath.Join(t.TempDir(), "over"), time.Now().UTC(), signer); err != nil {
-		t.Fatalf("export over the time zone limit must still publish: %v", err)
+	parent := t.TempDir()
+	out := filepath.Join(parent, "over")
+	_, err = exportOrg(ctx, st, org, out, time.Now().UTC(), signer)
+	want := fmt.Sprintf("calendar %s: more than %d distinct time zone definitions", alice.cal, calexport.DefaultMaxTimezones)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("export over the time zone limit = %v, want an error containing %q", err, want)
 	}
-	if !strings.Contains(logs.String(), want) {
-		t.Fatalf("missing warning %q in:\n%s", want, logs.String())
+	if left, err := os.ReadDir(parent); err != nil || len(left) != 0 {
+		t.Fatalf("a refused export left %v (%v) beside -out", left, err)
 	}
 }

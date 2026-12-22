@@ -475,6 +475,30 @@ func countContentLines(data []byte) int64 {
 }
 
 // zoneBytes is z encoded on its own, to compare two definitions.
+// AddZoneDigests adds to seen the digest of each VTIMEZONE definition in data, told apart as the
+// zone registry tells them apart, until seen holds more than limit. Data that does not decode, or a
+// zone that does not encode, adds nothing: the merge would not count it either.
+func AddZoneDigests(data []byte, seen map[[32]byte]bool, limit int) {
+	if len(seen) > limit || !bytes.Contains(data, []byte("BEGIN:VTIMEZONE")) {
+		return
+	}
+	cal, err := decodeICalSafe(data)
+	if err != nil {
+		return
+	}
+	for _, child := range cal.Children {
+		if len(seen) > limit {
+			return
+		}
+		if child.Name != ical.CompTimezone {
+			continue
+		}
+		if body, err := zoneBytes(child); err == nil {
+			seen[sha256.Sum256(body)] = true
+		}
+	}
+}
+
 func zoneBytes(z *ical.Component) ([]byte, error) {
 	var b bytes.Buffer
 	err := ical.NewEncoder(&b).Encode(&ical.Calendar{Component: &ical.Component{Name: ical.CompCalendar,

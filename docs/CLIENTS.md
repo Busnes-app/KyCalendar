@@ -97,9 +97,10 @@ kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey
 
 `export-org` reports success only once the archive is on disk: it syncs every file and folder
 before moving the finished archive to `-out`, and the folder above after, and it never replaces
-anything already at `-out`, even an empty folder. Before an org is purged, keep the archive on
-separate storage and have a member open it with `kycalendar-open-export`: it must exit with status
-0. The purge deletes the only other copy.
+anything already at `-out`, even an empty folder. It refuses an org with a calendar that holds more
+than 1,024 distinct time zone definitions, the most `kycalendar-open-export` opens. Before an org
+is purged, keep the archive on separate storage and have a member open it with
+`kycalendar-open-export`: it must exit with status 0. The purge deletes the only other copy.
 
 Pass `-org <id>` and `-not-before <RFC3339>` to enforce an expected org ID and minimum export time.
 By default, `export-org` checks that the archive stays within `kycalendar-open-export`'s conservative
