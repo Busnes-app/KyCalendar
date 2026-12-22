@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `kycalendar-open-export` no longer loses recovered calendars because of one bad calendar. A
-  calendar with more than 1,024 distinct time zone definitions, or one whose file cannot be written,
+  calendar with more time zone definitions than its limit, or one whose file cannot be written,
   is skipped on its own and listed under `not_recovered` in that member's `report.json` and on
   standard error; the other calendars are still written and each recovered one is printed with its
   file. A calendar whose key chain does not verify is listed there too for a member who holds a key
@@ -25,6 +25,24 @@
   the week list on phones and Week elsewhere. The README and user manual no longer advertise
   server-side CalDAV or app passwords, which were removed. The release line is 0.6.2. No server,
   configuration or database changes.
+
+- `export-org` reports an export only once it is durable: it syncs every file and folder of the
+  finished archive, moves it into place with a rename that never replaces anything at `-out` (even
+  an empty folder created meanwhile; `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np` on macOS),
+  and syncs the folder above; elsewhere it first claims `-out` as an empty folder and moves the
+  archive onto that claim, so two exports to one name never both succeed. A failed sync is a
+  failed export that leaves nothing at `-out`, or says `-out` may still be there if it cannot be
+  removed. The syncs run after the database snapshot closes. Time zone definitions per calendar are now a
+  limit like the others: `kycalendar-open-export -max-timezones N` raises the default of 1,024, and
+  a calendar over it is reported with the exact value that opens it (the definitions still count
+  against `-max-memory-bytes`). `export-org` counts the definitions it can see in stored skeletons
+  and, past 1,024, refuses unless `-allow-large`, naming the `-max-timezones` value; sealed zone
+  names can make more definitions distinct than it sees, which the opener then reports. An event
+  whose text has a parameter value over 1 KiB, which current clients never seal, is no longer only
+  reported: `kycalendar-open-export` saves it byte for byte in a `.import-by-hand` folder beside its
+  calendar file and names that file, to check and import by hand. Before purging an org, keep the
+  opener, the public signing key and each member's recovery code apart from the archive, and
+  have a member open it once as a test (`docs/CLIENTS.md`). No configuration or database changes.
 
 - Capacity for shared office addresses: the sign-in screen's email step (`POST /api/auth/signin-route`, single-tenant) allowed 20 a minute per address, so an office behind one NAT address was refused on a sign-in wave. It now uses `KY_RATE_LIMIT_SSO_START_PER_MINUTE` (default 300 a minute per address, IPv6 grouped by /64; Compose passes it from `.env`), and office networks keep their shared budget on top. The step only picks between a password and KyIdentity sign-on; password sign-in keeps 20 a minute. The SSO start and callback have no per-address limit and store nothing on the server. The new setting is a shared replica setting (`MergeFingerprint` records it on first start).
 

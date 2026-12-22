@@ -24,9 +24,32 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
+// openArchive runs streamOpenAndWrite into out with the opener replaced: it hands over each
+// member's calendars in arch, as the real opener streams them, and then returns arch.
+func openArchive(t *testing.T, out string, arch *openexport.Archive, stdout, stderr io.Writer) error {
+	t.Helper()
+	in := filepath.Join(t.TempDir(), "archive")
+	if err := os.Mkdir(in, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prev := openStreamRoot
+	t.Cleanup(func() { openStreamRoot = prev })
+	openStreamRoot = func(_ *os.Root, _ []byte, _ openexport.Options, on openexport.CalendarHandler) (*openexport.Archive, error) {
+		for _, m := range arch.Members {
+			for _, c := range m.Calendars {
+				if err := on(m.UserID, c); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return arch, nil
+	}
+	return streamOpenAndWrite(in, out, nil, openexport.Options{}, stdout, stderr)
+}
+
 // IDs that sanitize or case-fold alike get distinct files: none is overwritten, and report.json
 // carries verified org_id, exported_at, and signer_key_id.
-func TestWriteKeepsCollidingCalendarIDsDistinct(t *testing.T) {
+func TestStreamOpenKeepsCollidingCalendarIDsDistinct(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "o")
 	exportedAt := time.Date(2026, 12, 11, 15, 30, 0, 0, time.UTC)
 	cals := []openexport.Calendar{{ID: "a b", Name: "Alpha", Description: "Team notes", ICS: []byte("one")}, {ID: "a_b", ICS: []byte("two")}, {ID: "A_B", ICS: []byte("three")}}
@@ -37,7 +60,7 @@ func TestWriteKeepsCollidingCalendarIDsDistinct(t *testing.T) {
 		Members:     []openexport.Result{{UserID: "u", Calendars: cals}},
 	}
 	var stdout, stderr bytes.Buffer
-	if err := write(out, arch, &stdout, &stderr); err != nil {
+	if err := openArchive(t, out, arch, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
 	for f, want := range map[string]string{"a_b.ics": "one", "a_b~2.ics": "two", "A_B~3.ics": "three"} {
@@ -63,7 +86,7 @@ func TestWriteKeepsCollidingCalendarIDsDistinct(t *testing.T) {
 
 // An output path that already exists, a planted symlink included, is refused, and a file planted
 // in a new folder is never written through.
-func TestWriteDoesNotFollowRacedOutputSymlink(t *testing.T) {
+func TestStreamOpenDoesNotFollowRacedOutputSymlink(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
 	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
@@ -75,14 +98,14 @@ func TestWriteDoesNotFollowRacedOutputSymlink(t *testing.T) {
 	}
 	arch := &openexport.Archive{OrgID: "default", ExportedAt: time.Now().UTC()}
 	var stdout, stderr bytes.Buffer
-	if err := write(link, arch, &stdout, &stderr); err == nil {
+	if err := openArchive(t, link, arch, &stdout, &stderr); err == nil {
 		t.Fatal("wrote into an existing symlink")
 	}
 	out := filepath.Join(dir, "o")
 	if err := os.Mkdir(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := write(out, arch, &stdout, &stderr); err == nil {
+	if err := openArchive(t, out, arch, &stdout, &stderr); err == nil {
 		t.Fatal("wrote into an existing directory")
 	}
 	root, err := os.OpenRoot(dir)
@@ -99,9 +122,9 @@ func TestWriteDoesNotFollowRacedOutputSymlink(t *testing.T) {
 }
 
 // Swapping either the output root or a member subdirectory with a symlink at any point during
-// write must never redirect writes into the symlink target: directory handles stay pinned with
+// the run must never redirect writes into the symlink target: directory handles stay pinned with
 // os.Root and OpenRoot refuses symlinks.
-func TestWriteResistsParentSymlinkSwap(t *testing.T) {
+func TestStreamOpenResistsParentSymlinkSwap(t *testing.T) {
 	makeArch := func() *openexport.Archive {
 		return &openexport.Archive{
 			OrgID:       "org-swap",
@@ -152,7 +175,7 @@ func TestWriteResistsParentSymlinkSwap(t *testing.T) {
 		t.Cleanup(func() { afterOutRootOpen = prev })
 
 		var stdout, stderr bytes.Buffer
-		if err := write(out, makeArch(), &stdout, &stderr); err != nil {
+		if err := openArchive(t, out, makeArch(), &stdout, &stderr); err != nil {
 			t.Fatalf("write failed after outRoot swap: %v", err)
 		}
 		if !swapped {
@@ -188,7 +211,7 @@ func TestWriteResistsParentSymlinkSwap(t *testing.T) {
 		t.Cleanup(func() { afterUserDirMkdir = prev })
 
 		var stdout, stderr bytes.Buffer
-		if err := write(out, makeArch(), &stdout, &stderr); err == nil {
+		if err := openArchive(t, out, makeArch(), &stdout, &stderr); err == nil {
 			t.Fatal("expected OpenRoot to refuse symlink swapped into member folder")
 		}
 		if !swapped {
@@ -222,8 +245,10 @@ func TestWriteResistsParentSymlinkSwap(t *testing.T) {
 		t.Cleanup(func() { afterUserRootOpen = prev })
 
 		var stdout, stderr bytes.Buffer
-		if err := write(out, makeArch(), &stdout, &stderr); err != nil {
-			t.Fatalf("write failed after userRoot swap: %v", err)
+		// The calendar goes to the pinned folder; report.json, written through a fresh handle,
+		// meets the symlink and the run stops rather than follow it.
+		if err := openArchive(t, out, makeArch(), &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "without following symlinks") {
+			t.Fatalf("run after userRoot swap = %v, want a refused symlink", err)
 		}
 		if !swapped {
 			t.Fatal("swap hook did not run")

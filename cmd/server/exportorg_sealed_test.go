@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/openexport"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
@@ -2241,5 +2243,221 @@ func TestOpenerCompatibilityChargesMetadataWithGrants(t *testing.T) {
 	lim.maxMemoryBytes = rec
 	if exceeded, _ := checkOpenerCompatibility(1024, &sealedexport.Commitment{}, 1, cals, nil, 0, lim); len(exceeded) != 0 {
 		t.Fatalf("the recommended limit is still refused: %v", exceeded)
+	}
+}
+
+// A calendar whose skeletons already show more time zone definitions than kycalendar-open-export
+// opens by default is refused like any other limit, leaving nothing, unless -allow-large; the
+// error names the -max-timezones value. Definitions count as the opener counts them.
+func TestExportOrgRefusesTimezoneVariantsOverOpenerLimit(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx, org := context.Background(), store.DefaultOrg
+	alice := enrollSealed(t, st, "tzlimit")
+	put := func(uid, zone string) {
+		t.Helper()
+		skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" + zone + "BEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		if err := skeleton.ValidateV2([]byte(skel)); err != nil {
+			t.Fatalf("skeleton %s: %v", uid, err)
+		}
+		if _, err := st.Calendars().PutObject(ctx, &store.CalendarObject{
+			CalendarID: alice.cal, Name: uid, UID: uid, Component: "VEVENT", Data: []byte(skel),
+		}, "", true, store.OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signer, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := defaultOpenerLimits
+	t.Cleanup(func() { defaultOpenerLimits = orig })
+
+	// The same zone written with its rule's properties in another order is one definition to the
+	// opener, so it must count once.
+	put("same-a", "BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n")
+	put("same-b", "BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nTZOFFSETTO:+0100\r\nTZOFFSETFROM:+0000\r\nDTSTART:19700101T000000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n")
+	defaultOpenerLimits.maxTimezones = 1
+	if _, err := exportOrg(ctx, st, org, filepath.Join(t.TempDir(), "within"), time.Now().UTC(), signer); err != nil {
+		t.Fatalf("one zone in two spellings must publish under a limit of one: %v", err)
+	}
+	defaultOpenerLimits = orig
+
+	// With the one above, 1,025 distinct valid definitions: one past what kycalendar-open-export opens.
+	for i := range calexport.DefaultMaxTimezones {
+		put(fmt.Sprintf("tz-%04d", i), fmt.Sprintf("BEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:%04d0101T000000\r\n"+
+			"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n", 1000+i))
+	}
+	parent := t.TempDir()
+	out := filepath.Join(parent, "over")
+	_, err = exportOrg(ctx, st, org, out, time.Now().UTC(), signer)
+	for _, want := range []string{"timezones_per_calendar=1025>1024", "-max-timezones 1025"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("export over the time zone limit = %v, want an error containing %q", err, want)
+		}
+	}
+	if left, err := os.ReadDir(parent); err != nil || len(left) != 0 {
+		t.Fatalf("a refused export left %v (%v) beside -out", left, err)
+	}
+	if _, err := exportOrgWithOptions(ctx, st, org, out, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("-allow-large: %v", err)
+	}
+}
+
+// Sealed zone properties (TZNAME here) make definitions distinct where export-org sees only one,
+// so a calendar with 1,025 of them exports; kycalendar-open-export then names the -max-timezones
+// value that opens it, and opens it with that value.
+func TestOpenExportRecoversTimezoneVariantsTheServerCannotSee(t *testing.T) {
+	st := openBootstrapStore(t)
+	org := store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+	const n = calexport.DefaultMaxTimezones + 1
+	for i := range n {
+		uid := fmt.Sprintf("tz-%04d", i)
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+			"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0100\r\nTZNAME:Z" + strconv.Itoa(i) + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nSUMMARY:Zone " + strconv.Itoa(i) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := alice.key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.E2EE().PutSealedObject(context.Background(), org, &store.CalendarObject{CalendarID: alice.cal, Name: uid, UID: uid, Component: "VEVENT", Data: sk, Sealed: sealed}, "", true, nil, store.OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in, signer, _ := exportSealed(t, st)
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if out, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	open := func(args ...string) (string, string, error) {
+		out := filepath.Join(t.TempDir(), "opened")
+		c := exec.Command(bin, append([]string{"-in", in, "-out", out, "-export-key", pubFile, "-recovery-code", "-"}, args...)...)
+		c.Stdin = strings.NewReader(alice.code + "\n")
+		b, err := c.CombinedOutput()
+		return string(b), out, err
+	}
+	output, _, err := open()
+	if err == nil || !strings.Contains(output, fmt.Sprintf("%d distinct time zone definitions, over the limit of %d; open the archive again with -max-timezones %d", n, calexport.DefaultMaxTimezones, n)) {
+		t.Fatalf("default limits: %v\n%s", err, output)
+	}
+	output, out, err := open("-max-timezones", strconv.Itoa(n))
+	if err != nil {
+		t.Fatalf("-max-timezones %d: %v\n%s", n, err, output)
+	}
+	ics, err := os.ReadFile(filepath.Join(out, "usr_alice", "cal_alice.ics"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(ics), "BEGIN:VTIMEZONE"); got != n || !strings.Contains(string(ics), "TZNAME:Z1024") {
+		t.Fatalf("opened %d time zones, want %d", got, n)
+	}
+}
+
+// An object an older or faulty client sealed with a parameter value over 1 KiB cannot be merged,
+// but it is not lost: from server storage through export-org to the offline opener, its text is
+// saved byte for byte in its own file beside the calendar, report.json and standard error name
+// that file, the calendar is partly recovered with its other events, and the exit is non-zero.
+func TestOpenExportKeepsObjectWithOverlongParameterToImportByHand(t *testing.T) {
+	st := openBootstrapStore(t)
+	org := store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+	event := func(uid, summary string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\n" +
+			"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\n" + summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	long := event("long-1", `SUMMARY;ALTREP="https://x.test/`+strings.Repeat("a", calendar.MaxParamValue+1)+`":Board review`)
+	put := func(uid, raw, sealedICal string) {
+		t.Helper()
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sealedICal != "" {
+			base.ICal = []byte(sealedICal) // what a client without the parameter check sealed
+		}
+		plain, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := alice.key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.E2EE().PutSealedObject(context.Background(), org, &store.CalendarObject{CalendarID: alice.cal, Name: uid + ".ics", UID: uid, Component: "VEVENT", Data: sk, Sealed: sealed}, "", true, nil, store.OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("ok-1", event("ok-1", "SUMMARY:Standup"), "")
+	put("long-1", event("long-1", "SUMMARY:Board review"), long)
+
+	in, signer, _ := exportSealed(t, st)
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if out, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	out := filepath.Join(t.TempDir(), "opened")
+	c := exec.Command(bin, "-in", in, "-out", out, "-export-key", pubFile, "-recovery-code", "-")
+	c.Stdin = strings.NewReader(alice.code + "\n")
+	b, err := c.CombinedOutput()
+	output := string(b)
+	const saved = "cal_alice.import-by-hand/long-1.ics"
+	if err == nil || !strings.Contains(output, "object long-1.ics did not go into cal_alice.ics; saved as usr_alice/"+saved+" to check and import by hand") {
+		t.Fatalf("open: %v\n%s", err, output)
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "usr_alice", filepath.FromSlash(saved))); err != nil || string(got) != long {
+		t.Fatalf("saved object: %v, byte-identical %v", err, string(got) == long)
+	}
+	ics, err := os.ReadFile(filepath.Join(out, "usr_alice", "cal_alice.ics"))
+	if err != nil || !strings.Contains(string(ics), "SUMMARY:Standup") || strings.Contains(string(ics), "Board review") {
+		t.Fatalf("calendar file: %v\n%s", err, ics)
+	}
+	var rep struct {
+		Calendars []struct {
+			Status       string
+			Missing      int
+			Problems     []string
+			ImportByHand []struct{ Object, File, Note string } `json:"import_by_hand"`
+		}
+	}
+	rb, err := os.ReadFile(filepath.Join(out, "usr_alice", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Calendars) != 1 {
+		t.Fatalf("report: %s", rb)
+	}
+	rc := rep.Calendars[0]
+	if rc.Status != "partly_recovered" || rc.Missing != 1 || len(rc.ImportByHand) != 1 || rc.ImportByHand[0].Object != "long-1.ics" ||
+		rc.ImportByHand[0].File != saved || !strings.Contains(rc.ImportByHand[0].Note, "as last sealed in full") ||
+		len(rc.Problems) != 1 || !strings.Contains(rc.Problems[0], "parameter value too long; kept to import by hand") {
+		t.Fatalf("report: %s", rb)
 	}
 }
