@@ -203,7 +203,7 @@ jobs:
             unzip -l "$aar" | grep -q "jni/$abi/libgojni.so" || { echo "no $abi library" >&2; exit 1; }
           done
           unzip -p "$aar" classes.jar > "$RUNNER_TEMP/classes.jar"
-          for class in Mobile GeneratedKey KeyHandle Split; do
+          for class in Mobile Account Calendar GeneratedKey KeyHandle Split; do
             unzip -l "$RUNNER_TEMP/classes.jar" | grep -q "org/kysecurity/calendar/gocore/mobile/$class.class" || { echo "no $class" >&2; exit 1; }
           done
           # Compiling a consumer checks every method the app calls, with its Java signature.

@@ -14,13 +14,29 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 
 - Only gomobile-bindable signatures: `[]byte`, `string`, `int64`, `bool`, `error` and exported
   struct pointers.
-- Every byte argument is bounded by `clientcore.MaxInput`. Every failure crosses as the one generic
+- Every byte argument is bounded by `clientcore.MaxInput`, except the account reads' served JSON and
+  items, which are bounded by `clientcore.MaxAccountInput` as in the browser. Every failure crosses as the one generic
   `errFailed`.
-- Secrets and plaintext live in handles (`GeneratedKey`, `KeyHandle`, `Split`) whose `Close`
+- Secrets and plaintext live in handles (`GeneratedKey`, `KeyHandle`, `Split`, `Account`, `Calendar`) whose `Close`
   clears the handle's own buffer. `GeneratedKey.TakeSeed` returns the seed once. A
   `runtime.AddCleanup` backstop clears that buffer when a handle Kotlin forgot to close is
   collected.
+- `UnlockAccount(served, payload)` opens a member's account read-only, over the browser's own code
+  (`clientcore.Unlock`). `Account.OpenCalendar` returns a `Calendar` handle holding the verified
+  calendar key; `Calendar.Name` and `Calendar.OpenObject` read with it. The key itself never
+  crosses to Kotlin. There is no signing, sealing, enrollment or device-key export here.
+  - The payload also holds the web's signing seeds. `UnlockAccount` zeroes the payload slice it is
+    given, on success or failure. gomobile passes Java arrays by reference and commits writes
+    back, so the caller's array is zeroed too: pass a copy to keep one.
+  - `Account.Close` clears the account seed and the key of every open `Calendar`; `Calendar.Close`
+    clears one. All calls on an account and its calendars take one lock, so `Close` waits for a
+    running read. Every operation after `Close` fails.
+  - How the phone stores the payload is not decided and nothing here stores it.
 - Residual copies that nothing clears (Wave 3 §3.2):
+  - the ML-DSA and Ed25519 signing keys `clientcore.Unlock` expands to check that the payload
+    belongs to the account's device, dropped when it returns;
+  - the opened object JSON `Calendar.OpenObject` returns, and the strings and parsed iCalendar
+    behind it;
   - the X-Wing key each operation derives (`xwing.PrivateKey` keeps a seed copy and the expanded
     `crypto/hpke` key), and the key pair `clientcore.GenerateKeyPair` makes;
   - the Go copies `TakeSeed`, `OpenHandoff` and `Split.Base` return, which gomobile copies into
