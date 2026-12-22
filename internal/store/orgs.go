@@ -302,10 +302,11 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	return tx.Commit()
 }
 
-// OrgFresh is how long a customer org serves on its last poll answer. Past it, with KyIdentity
-// unreachable, every customer org stops serving until a poll reaches the end of the listing
-// (tenancy spec, Suite answers). The default and staff orgs come from configuration and never age.
-const OrgFresh = 15 * time.Minute
+// OrgFresh is how long a customer org serves on its last poll answer: 24 hours in every suite
+// app (owner decision, 2026-12-22). Past it, with KyIdentity unreachable, every customer org is
+// OrgUnknown until a poll reaches the end of the listing (tenancy spec, Suite answers). The default
+// and staff orgs come from configuration and never age.
+const OrgFresh = 24 * time.Hour
 
 // OrgState is what this deployment knows of an org (tenancy spec D6, Suite answers).
 type OrgState int

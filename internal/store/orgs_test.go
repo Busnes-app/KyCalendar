@@ -682,12 +682,13 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		age := func() {
+		seenAgo := func(ago time.Duration) {
 			t.Helper()
-			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET seen_at = seen_at - ?`), int64(OrgFresh.Seconds())+1); err != nil {
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET seen_at = `+s.dbNow()+` - ?`), int64(ago.Seconds())); err != nil {
 				t.Fatal(err)
 			}
 		}
+		age := func() { t.Helper(); seenAgo(24*time.Hour + time.Second) }
 		serving := func() string {
 			t.Helper()
 			ids, err := s.ServingOrgs(ctx)
@@ -722,6 +723,12 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 		want := fmt.Sprint([]OrgID{DefaultOrg, "org-a", staff})
 		if got := serving(); got != want || !active("ua") {
 			t.Fatalf("control: serving %s, ua active %t", got, active("ua"))
+		}
+
+		// The limit is 24 hours, spelled out here so a change of OrgFresh shows.
+		seenAgo(24*time.Hour - time.Minute)
+		if got := serving(); got != want || !active("ua") {
+			t.Errorf("a minute inside 24 hours: serving %s, ua active %t", got, active("ua"))
 		}
 
 		age()

@@ -233,7 +233,8 @@ serves. A customer org's row changes in exactly two ways:
   Restore). This is the only source of `stale`.
 
 A failed poll changes nothing: every row keeps its last answer. **That answer serves for at most
-15 minutes** (`store.OrgFresh`, the same bound as KyPost's and as the pool allowance, D14):
+24 hours** (`store.OrgFresh`, one limit for every suite app; owner decision 2026-12-22, it was 15
+minutes; the pool allowance keeps its own 15 minutes, D14):
 an org serves only while its `seen_at`, by the database's clock, is that recent. Only a poll
 that reaches the end of the listing (an empty answer, or a cursor at its last revision) stamps
 every org's `seen_at`, so an incremental poll with nothing new keeps every org fresh. A
@@ -450,7 +451,7 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
 ### Suite answers
 
 - `/api/suite/orgs` (D6) is the only source of org status, enablement and quotas.
-  A customer org's answer serves for `store.OrgFresh` (15 minutes) after the last complete
+  A customer org's answer serves for `store.OrgFresh` (24 hours) after the last complete
   poll. Past that, or after a restore until the first poll answers, its state is unknown:
   requests and sign-ins get `503 unavailable` and keep their sessions, and workers wait. An
   answer that stops the org ends its sessions however old it is.

@@ -83,10 +83,13 @@ func newCustomerOrg(t *testing.T) *customerOrg {
 	return c
 }
 
-// age moves org-c's last answer past store.OrgFresh, as an unreachable KyIdentity does.
-func (c *customerOrg) age(t *testing.T) {
+// age moves org-c's last answer past the 24 hours of store.OrgFresh, as an unreachable KyIdentity
+// does.
+func (c *customerOrg) age(t *testing.T) { t.Helper(); c.seenAgo(t, 24*time.Hour+time.Second) }
+
+func (c *customerOrg) seenAgo(t *testing.T, ago time.Duration) {
 	t.Helper()
-	orgExec(t, c.w.cfg, `UPDATE orgs SET seen_at = ? WHERE id = 'org-c'`, time.Now().Unix()-int64(store.OrgFresh.Seconds())-1)
+	orgExec(t, c.w.cfg, `UPDATE orgs SET seen_at = ? WHERE id = 'org-c'`, time.Now().Add(-ago).Unix())
 }
 
 // answer stamps org-c with a fresh answer of status, as a complete poll does.
@@ -142,7 +145,8 @@ func waits(t *testing.T, what string, r *httptest.ResponseRecorder) {
 	}
 }
 
-// With KyIdentity unreachable past store.OrgFresh, an org whose last answer serves is unknown,
+// With KyIdentity unreachable for up to 24 hours (store.OrgFresh) everything goes on: web and native
+// sessions, sign-in and invitations from KyPost. Past that, an org whose last answer serves is unknown,
 // not stopped: the same web and native sessions get 503 and work again once a poll answers, and
 // an invitation KyPost delivers meanwhile gets 503 and is taken when KyPost sends it again under
 // the same event ID. Sign-in waits the same way. An account KyCalendar does not have is still
@@ -158,6 +162,20 @@ func TestAStaleOrgWaitsAndKeepsItsSessions(t *testing.T) {
 	}
 	if r := invite(t, c.w.srv, "sub-nobody", "inv-nobody-1"); r.Code != 404 || codeOf(t, r.Body.Bytes()) != "no_user" {
 		t.Fatalf("control: KyPost for nobody %d %s", r.Code, r.Body.String())
+	}
+
+	c.seenAgo(t, 24*time.Hour-time.Minute)
+	if r := c.webGet(t, "/api/calendars"); r.Code != 200 {
+		t.Errorf("web session a minute inside 24 hours: %d %s", r.Code, r.Body.String())
+	}
+	if r := c.nativeGet(t, "/api/calendars"); r.Code != 200 {
+		t.Errorf("native session a minute inside 24 hours: %d %s", r.Code, r.Body.String())
+	}
+	if r := invite(t, c.w.srv, "sub-dave", "inv-dave-0"); r.Code != 200 || !strings.Contains(r.Body.String(), "pending") {
+		t.Errorf("KyPost invitation a minute inside 24 hours: %d %s", r.Code, r.Body.String())
+	}
+	if got := c.login(t); got != http.StatusOK {
+		t.Errorf("password sign-in a minute inside 24 hours: %d", got)
 	}
 
 	c.age(t)

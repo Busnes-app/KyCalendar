@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-- Multi-tenant: when KyIdentity cannot be reached for longer than 15 minutes, an organisation it
+- Multi-tenant: people who are signed in keep working for 24 hours when KyIdentity cannot be
+  reached; it was 15 minutes. The limit is the age of KyIdentity's last complete organisation
+  answer, on the database's clock, and is the same for web and app sessions, sign-ins, booking pages
+  and invitations from KyPost. A suspension KyIdentity makes during such an outage therefore takes
+  effect here when it is reachable again, or after 24 hours at the latest; one KyCalendar already
+  knows of still applies at once. Storage growth keeps its own shorter limit. No schema or
+  configuration change.
+
+- Multi-tenant: when KyIdentity cannot be reached for longer than 24 hours, an organisation it
   last reported as active is now unknown rather than stopped. Its people keep their web and app
   sessions; requests, sign-ins, export-only sign-ins, booking pages and a guest's confirm and
   manage links answer 503 `unavailable` with `Retry-After`, and work again once a poll answers. A
