@@ -97,8 +97,7 @@ kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey
 
 `export-org` reports success only once the archive is on disk: it syncs every file and folder
 before moving the finished archive to `-out`, and the folder above after, and it never replaces
-anything already at `-out`, even an empty folder. It refuses an org with a calendar that holds more
-than 1,024 distinct time zone definitions, the most `kycalendar-open-export` opens. Before an org
+anything already at `-out`, even an empty folder. Before an org
 is purged, keep the archive on separate storage and have a member open it with
 `kycalendar-open-export`: it must exit with status 0. The purge deletes the only other copy.
 
@@ -106,17 +105,29 @@ Pass `-org <id>` and `-not-before <RFC3339>` to enforce an expected org ID and m
 By default, `export-org` checks that the archive stays within `kycalendar-open-export`'s conservative
 default limits (64 MiB per file, 512 MiB total archive bytes, 10,000 files, 1,000 members, 2,000
 calendars, 256 chunks per calendar, 4,096 total chunks, 100,000 objects per calendar, 250,000 total
-objects, and 256 MiB archive-wide decoded output, per-member decoded output, and live decoded
-memory); `kycalendar-open-export` streams verified calendars to disk so live memory stays bounded to
+objects, 256 MiB archive-wide decoded output, per-member decoded output, and live decoded
+memory, and 1,024 distinct time zone definitions per calendar); `kycalendar-open-export` streams verified calendars to disk so live memory stays bounded to
 the active calendar. Pass `-allow-large` to `export-org` and the reported `-max-*` limit flags
 (including optional `-max-member-decoded-bytes` and `-max-memory-bytes`) to `kycalendar-open-export`
-when exporting a larger organization. The tool prints the verified org ID and export timestamp and
+when exporting a larger organization. `export-org` sees only the time zone rules a skeleton keeps,
+not sealed zone names, so a calendar can hold more distinct definitions than it reports; the
+opener then names the calendar and the `-max-timezones` value that opens it. Raising that limit
+never raises `-max-memory-bytes`.
+
+When `kycalendar-open-export` names a limit for a calendar (on standard error and under
+`not_recovered` in `report.json`), open the same archive again into a new `-out` folder, with the
+same command plus the flag and value it named, for example `-max-timezones 1300`. The archive is
+not changed by opening it, so nothing is lost by the first attempt. If the second attempt stops
+with a memory limit instead, also raise `-max-memory-bytes` on a machine with that much free
+memory. Repeat until the command exits 0, then keep that folder. An object listed with a reason
+such as "parameter value too long" did not open and is not in the calendar file; no flag
+recovers it, so check it with the member before the org is purged. The tool prints the verified org ID and export timestamp and
 records them in `report.json`; objects that do not open are listed in `report.json`, never left out
 silently. It prints each calendar it recovered and where it wrote it. A calendar in which some
 events or its name did not open is written with everything that did, marked `partly_recovered` in
 `report.json` with the number `missing` and the problems listed. A calendar you hold a key for
-that cannot be recovered at all (for example one with more than 1,024 distinct time zone
-definitions, or one whose file cannot be written) is skipped on its own: the others are still
+that cannot be recovered at all (for example one with more time zone definitions than
+`-max-timezones` allows, or one whose file cannot be written) is skipped on its own: the others are still
 written, and the skipped one is named with the reason on standard error and under `not_recovered`
 in `report.json`. If any calendar is partly recovered or not recovered, the command exits non-zero. File and folder names are made safe for Linux, macOS and Windows: long IDs
 are shortened with a hash suffix and Windows device names such as `CON` get a `_` prefix; the

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -58,6 +59,10 @@ type sealedCalendarSnapshot struct {
 	Grant               [][]byte
 	Key                 [][]byte
 	GrantBytes          int64 // retained size of the verified grants chain, as the opener charges it
+	// TimezoneVariants is the number of distinct VTIMEZONE definitions in the calendar's
+	// skeletons, told apart as the opener tells them apart. Skeletons keep a zone's TZID and rules
+	// but not its sealed properties, so it is a lower bound on what the opener counts.
+	TimezoneVariants int
 }
 
 type exportLimits struct {
@@ -174,7 +179,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		if len(o.Name) > sealedexport.MaxObjectNameBytes || len(o.UID) > sealedexport.MaxObjectUIDBytes {
 			oversizedIdents++
 		}
-		calexport.AddZoneDigests(o.Data, zones, defaultOpenerLimits.maxTimezones)
+		calexport.AddZoneDigests(o.Data, zones, math.MaxInt)
 		so := sealedexport.Object{Name: o.Name, UID: o.UID, Skeleton: o.Data, Sealed: o.Sealed}
 		sealedObjs = append(sealedObjs, so)
 		estTotal += estimateObjectJSONBytes(so)
@@ -201,11 +206,6 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 				workers[p.WorkerKey] = true
 			}
 		}
-	}
-	// A skeleton keeps a zone's TZID and rules but not its sealed properties, so this count is a
-	// lower bound on the opener's, which cannot open the calendar past the limit; no -max-* flag raises it.
-	if len(zones) > defaultOpenerLimits.maxTimezones {
-		return 0, calSnap, fmt.Errorf("more than %d distinct time zone definitions, which kycalendar-open-export cannot open; export refused", defaultOpenerLimits.maxTimezones)
 	}
 	ids := make([]string, 0, len(workers))
 	for id := range workers {
@@ -238,6 +238,7 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		BodyNameBytes:       bodyNameBytes,
 		Grant:               out.Grant,
 		Key:                 out.Key,
+		TimezoneVariants:    len(zones),
 	}
 	chunkLimit := maxSealedChunkBytes
 	if chunkLimit <= 0 || int64(chunkLimit) > sealedexport.MaxFileBytes {
@@ -589,7 +590,7 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		flags = append(flags, fmt.Sprintf("-max-calendars %d", calCount))
 	}
 	maxChunksCal, totalChunks := 0, 0
-	maxObjsCal, totalObjs, oversizedIdents := 0, 0, 0
+	maxObjsCal, totalObjs, oversizedIdents, maxZonesCal := 0, 0, 0, 0
 	var decodedBytes, maxMemberDecodedBytes, totalMetaBytes, maxMergeMemBytes int64
 	memberDecoded := map[string]int64{}
 	// Diagnostics the opener keeps until the run ends: per member, at most one string per object
@@ -606,6 +607,7 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 		if c.ObjectCount > maxObjsCal {
 			maxObjsCal = c.ObjectCount
 		}
+		maxZonesCal = max(maxZonesCal, c.TimezoneVariants)
 		totalObjs += c.ObjectCount
 		holdersList := calHolders[c.ID]
 		holders := int64(max(1, len(holdersList)))
@@ -682,6 +684,12 @@ func checkOpenerCompatibility(commitBytes int64, commit *sealedexport.Commitment
 	if lim.maxObjectsPerCalendar > 0 && maxObjsCal > lim.maxObjectsPerCalendar {
 		exceeded = append(exceeded, fmt.Sprintf("objects_per_calendar=%d>%d", maxObjsCal, lim.maxObjectsPerCalendar))
 		flags = append(flags, fmt.Sprintf("-max-objects-per-calendar %d", maxObjsCal))
+	}
+	// A lower bound: sealed zone properties can make more definitions distinct, which the opener
+	// then reports with the -max-timezones value that opens the calendar.
+	if lim.maxTimezones > 0 && maxZonesCal > lim.maxTimezones {
+		exceeded = append(exceeded, fmt.Sprintf("timezones_per_calendar=%d>%d", maxZonesCal, lim.maxTimezones))
+		flags = append(flags, fmt.Sprintf("-max-timezones %d", maxZonesCal))
 	}
 	if lim.maxTotalObjects > 0 && totalObjs > lim.maxTotalObjects {
 		exceeded = append(exceeded, fmt.Sprintf("total_objects=%d>%d", totalObjs, lim.maxTotalObjects))

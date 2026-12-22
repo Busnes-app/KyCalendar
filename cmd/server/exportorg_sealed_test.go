@@ -2246,7 +2246,8 @@ func TestOpenerCompatibilityChargesMetadataWithGrants(t *testing.T) {
 }
 
 // A calendar whose skeletons already show more time zone definitions than kycalendar-open-export
-// opens is refused before anything is published, and definitions count as the opener counts them.
+// opens by default is refused like any other limit, leaving nothing, unless -allow-large; the
+// error names the -max-timezones value. Definitions count as the opener counts them.
 func TestExportOrgRefusesTimezoneVariantsOverOpenerLimit(t *testing.T) {
 	st := openBootstrapStore(t)
 	ctx, org := context.Background(), store.DefaultOrg
@@ -2289,11 +2290,81 @@ func TestExportOrgRefusesTimezoneVariantsOverOpenerLimit(t *testing.T) {
 	parent := t.TempDir()
 	out := filepath.Join(parent, "over")
 	_, err = exportOrg(ctx, st, org, out, time.Now().UTC(), signer)
-	want := fmt.Sprintf("calendar %s: more than %d distinct time zone definitions", alice.cal, calexport.DefaultMaxTimezones)
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("export over the time zone limit = %v, want an error containing %q", err, want)
+	for _, want := range []string{"timezones_per_calendar=1025>1024", "-max-timezones 1025"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("export over the time zone limit = %v, want an error containing %q", err, want)
+		}
 	}
 	if left, err := os.ReadDir(parent); err != nil || len(left) != 0 {
 		t.Fatalf("a refused export left %v (%v) beside -out", left, err)
+	}
+	if _, err := exportOrgWithOptions(ctx, st, org, out, time.Now().UTC(), exportOptions{Signer: signer, AllowLarge: true}); err != nil {
+		t.Fatalf("-allow-large: %v", err)
+	}
+}
+
+// Sealed zone properties (TZNAME here) make definitions distinct where export-org sees only one,
+// so a calendar with 1,025 of them exports; kycalendar-open-export then names the -max-timezones
+// value that opens it, and opens it with that value.
+func TestOpenExportRecoversTimezoneVariantsTheServerCannotSee(t *testing.T) {
+	st := openBootstrapStore(t)
+	org := store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+	const n = calexport.DefaultMaxTimezones + 1
+	for i := range n {
+		uid := fmt.Sprintf("tz-%04d", i)
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Shared\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" +
+			"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0100\r\nTZNAME:Z" + strconv.Itoa(i) + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Custom/Shared:20261210T090000\r\nDTEND;TZID=Custom/Shared:20261210T100000\r\nSUMMARY:Zone " + strconv.Itoa(i) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := alice.key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.E2EE().PutSealedObject(context.Background(), org, &store.CalendarObject{CalendarID: alice.cal, Name: uid, UID: uid, Component: "VEVENT", Data: sk, Sealed: sealed}, "", true, nil, store.OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in, signer, _ := exportSealed(t, st)
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if out, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	open := func(args ...string) (string, string, error) {
+		out := filepath.Join(t.TempDir(), "opened")
+		c := exec.Command(bin, append([]string{"-in", in, "-out", out, "-export-key", pubFile, "-recovery-code", "-"}, args...)...)
+		c.Stdin = strings.NewReader(alice.code + "\n")
+		b, err := c.CombinedOutput()
+		return string(b), out, err
+	}
+	output, _, err := open()
+	if err == nil || !strings.Contains(output, fmt.Sprintf("%d distinct time zone definitions, over the limit of %d; open the archive again with -max-timezones %d", n, calexport.DefaultMaxTimezones, n)) {
+		t.Fatalf("default limits: %v\n%s", err, output)
+	}
+	output, out, err := open("-max-timezones", strconv.Itoa(n))
+	if err != nil {
+		t.Fatalf("-max-timezones %d: %v\n%s", n, err, output)
+	}
+	ics, err := os.ReadFile(filepath.Join(out, "usr_alice", "cal_alice.ics"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(ics), "BEGIN:VTIMEZONE"); got != n || !strings.Contains(string(ics), "TZNAME:Z1024") {
+		t.Fatalf("opened %d time zones, want %d", got, n)
 	}
 }

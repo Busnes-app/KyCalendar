@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
@@ -2024,6 +2025,56 @@ func makeTZObject(t *testing.T, org string, key *ck.CalendarKey, idx int, tzName
 	return sealedexport.Object{Name: fmt.Sprintf("obj-%04d", idx), UID: uid, Skeleton: sk, Sealed: sealed}
 }
 
+// A sealed object whose opened content carries a parameter value over calendar.MaxParamValue
+// (which our clients refuse to seal) does not open; the calendar is kept, marked partly recovered,
+// and the report names the object and why, never passing it over in silence.
+func TestOpenReportsObjectWithOverlongParameter(t *testing.T) {
+	fx := buildSharedCodeArchive(t, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:uid-long\r\nDTSTAMP:20261201T000000Z\r\n" +
+			"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Long\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		long := strings.Repeat("a", calendar.MaxParamValue+1)
+		base.ICal = bytes.Replace(base.ICal, []byte("SUMMARY:Long"), []byte("SUMMARY;ALTREP=\"https://x.test/"+long+"\":Long"), 1)
+		if !bytes.Contains(base.ICal, []byte(long)) {
+			t.Fatalf("the sealed content carries no SUMMARY to lengthen:\n%s", base.ICal)
+		}
+		plain, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := key.SealV2(org, ck.PartV2{Kind: ck.PartBase, Seq: 1, Provenance: "client"}, "uid-long", plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := ck.EncodePartsV2([]ck.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []sealedexport.Object{
+			makeSealedObject(t, org, key, "a-good", "uid-good", "Kept"),
+			{Name: "a-long", UID: "uid-long", Skeleton: sk, Sealed: sealed},
+		}
+	}, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{makeSealedObject(t, org, key, "b1", "uid-b1", "Bob event")}
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := arch.Members[0]
+	if len(alice.Calendars) != 1 {
+		t.Fatalf("alice: calendars %+v, not recovered %q", alice.Calendars, alice.NotRecovered)
+	}
+	c := alice.Calendars[0]
+	if c.Items != 1 || c.Missing != 1 || !strings.Contains(string(c.ICS), "Kept") ||
+		len(c.Problems) != 1 || !strings.HasPrefix(c.Problems[0], "a-long: ") || !strings.Contains(c.Problems[0], "parameter value too long") {
+		t.Fatalf("items %d, missing %d, problems %q", c.Items, c.Missing, c.Problems)
+	}
+}
+
 // A calendar over the time zone variant limit is not recovered, and says so, while a calendar
 // after it in the same archive still opens: the limit never aborts the whole archive.
 func TestOpenTimezoneLimitFailsOnlyThatCalendar(t *testing.T) {
@@ -2179,11 +2230,25 @@ func TestOpenExportBoundsTimezoneVariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open(1030 distinct VTIMEZONE variants): %v (in %v)", err, elapsed)
 	}
-	if m := bomb.Members[0]; len(m.Calendars) != 0 || len(m.NotRecovered) != 1 {
-		t.Fatalf("expected the calendar to be reported not recovered, got calendars %+v, not recovered %q", m.Calendars, m.NotRecovered)
+	if m := bomb.Members[0]; len(m.Calendars) != 0 || len(m.NotRecovered) != 1 || !strings.Contains(m.NotRecovered[0], "1030 distinct time zone definitions, over the limit of 1024; open the archive again with -max-timezones 1030") {
+		t.Fatalf("expected the calendar to be reported not recovered with the limit that opens it, got calendars %+v, not recovered %q", m.Calendars, m.NotRecovered)
 	}
 	if elapsed > 10*time.Second {
 		t.Fatalf("timezone variant check took too long (%v), suspected quadratic lookup", elapsed)
+	}
+
+	// Subcase 3: the value the report names opens the calendar.
+	opened, err := Open(bombDir, res.RecoverySecret, Options{ExportKey: signer.Public(), Limits: Limits{MaxTimezones: 1030}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := opened.Members[0]; len(m.Calendars) != 1 || len(m.NotRecovered) != 0 || strings.Count(string(m.Calendars[0].ICS), "BEGIN:VTIMEZONE") != 1030 {
+		t.Fatalf("-max-timezones 1030: calendars %d, not recovered %q", len(m.Calendars), m.NotRecovered)
+	}
+
+	// Subcase 4: a raised limit does not lift the memory ceiling; past it the open stops cleanly.
+	if _, err := Open(bombDir, res.RecoverySecret, Options{ExportKey: signer.Public(), Limits: Limits{MaxTimezones: 1 << 30, MaxMemoryBytes: 1 << 20}}); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("over the memory ceiling with an unbounded time zone limit: %v", err)
 	}
 }
 

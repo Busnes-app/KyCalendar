@@ -98,6 +98,10 @@ type Limits struct {
 	MaxDecodedOutputBytes       int64
 	MaxMemberDecodedOutputBytes int64
 	MaxMemoryBytes              int64
+	// MaxTimezones bounds the distinct VTIMEZONE definitions merged into one calendar. Sealed zone
+	// properties can make definitions distinct where export-org cannot see it, so a calendar over
+	// it is reported with the value that opens it; MaxMemoryBytes still bounds what they hold.
+	MaxTimezones int
 }
 
 // DefaultLimits returns conservative cumulative limits for opening a sealed archive.
@@ -115,6 +119,7 @@ func DefaultLimits() Limits {
 		MaxDecodedOutputBytes:       defaultMaxDecodedOutputBytes,
 		MaxMemberDecodedOutputBytes: defaultMaxMemberDecodedOutputBytes,
 		MaxMemoryBytes:              defaultMaxMemoryBytes,
+		MaxTimezones:                calexport.DefaultMaxTimezones,
 	}
 }
 
@@ -155,6 +160,9 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.MaxMemoryBytes <= 0 {
 		l.MaxMemoryBytes = l.MaxDecodedOutputBytes
+	}
+	if l.MaxTimezones <= 0 {
+		l.MaxTimezones = d.MaxTimezones
 	}
 	return l
 }
@@ -1894,8 +1902,9 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			memberIdx: st.idx,
 		}
 		items, unmergedNames, err := calexport.MergeICSStream(st.bodies, outBuf, calexport.MemoryHooks{
-			Reserve: b.addMemory,
-			Release: b.releaseMemory,
+			Reserve:      b.addMemory,
+			Release:      b.releaseMemory,
+			MaxTimezones: b.limits.MaxTimezones,
 		})
 		// Release decrypted body accounting only after MergeICSStream has returned and all
 		// references to st.bodies are dropped (unmergedNames carries names only).
@@ -1908,8 +1917,8 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			outBuf.buf.Reset()
 			// Any member with edit access can add time zone variants, so the limit fails this
 			// calendar alone: the member's other calendars are still recovered.
-			if errors.Is(err, calexport.ErrTooManyTimezones) {
-				if rerr := b.addNotRecovered(results, st.idx, fmt.Sprintf("%s: more than %d distinct time zone definitions (the limit for one calendar)", cc.ID, calexport.DefaultMaxTimezones)); rerr != nil {
+			if tz := (*calexport.TooManyTimezonesError)(nil); errors.As(err, &tz) {
+				if rerr := b.addNotRecovered(results, st.idx, fmt.Sprintf("%s: %d distinct time zone definitions, over the limit of %d; open the archive again with -max-timezones %d to recover it", cc.ID, tz.Needed, tz.Limit, tz.Needed)); rerr != nil {
 					return rerr
 				}
 				continue
