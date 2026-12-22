@@ -201,6 +201,56 @@ type Calendar struct {
 	// Missing counts the objects and metadata that did not open or merge, exactly, even when the
 	// diagnostic cap leaves some of them out of Problems. Non-zero means partly recovered.
 	Missing int
+	// HandImports are objects that opened but cannot go into ICS (each is also a problem and
+	// counted in Missing), kept so a person can check them and import them by hand.
+	HandImports []HandImport
+}
+
+// HandImport is an object whose iCalendar has a parameter value over calendar.MaxParamValue,
+// which the merge will not decode (an older or faulty client sealed it). ICal is its text byte
+// for byte: the merged object when only the result was over the limit, otherwise the newest
+// sealed base, which Note qualifies.
+type HandImport struct {
+	Name string
+	ICal []byte
+	Note string
+}
+
+// longParamObject is openObject's error for an object kept as a HandImport.
+type longParamObject struct {
+	ical []byte
+	note string
+}
+
+func (*longParamObject) Error() string { return "parameter value too long" }
+
+// longParamText is the text openObject keeps when the merge refused an over-long parameter in the
+// skeleton or the newest base: that base's iCalendar exactly as sealed, or nil if neither holds one.
+func longParamText(skel []byte, layers []skeleton.LayerV2) *longParamObject {
+	newest := -1
+	for i, l := range layers {
+		if l.Base && (newest < 0 || l.Seq > layers[newest].Seq) {
+			newest = i
+		}
+	}
+	if newest < 0 {
+		return nil
+	}
+	base, err := skeleton.DecodeBase(layers[newest].Plaintext)
+	if err != nil || !(calendar.LongParams(skel) || calendar.LongParams(base.ICal)) {
+		return nil
+	}
+	later := 0
+	for _, l := range layers {
+		if !l.Base && l.Seq > layers[newest].Seq {
+			later++
+		}
+	}
+	note := "the object as last sealed in full; attendee parameters kept apart from it (such as names) are not included"
+	if later > 0 {
+		note += fmt.Sprintf(", nor %d later change(s)", later)
+	}
+	return &longParamObject{ical: base.ICal, note: note}
 }
 
 // Result is what one member's recovery code opened.
@@ -1714,6 +1764,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		out                Calendar
 		bodies             []*store.CalendarObject
 		bodiesBytes        int64
+		handBytes          int64 // HandImports' memory, released once the calendar is handed over
 		suppressedProblems int
 		objProblems        []string
 	}
@@ -1724,6 +1775,11 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				st.bodies = nil
 				b.releaseMemory(st.bodiesBytes)
 				st.bodiesBytes = 0
+			}
+			if st.handBytes > 0 && onCalendar != nil {
+				st.out.HandImports = nil
+				b.releaseMemory(st.handBytes)
+				st.handBytes = 0
 			}
 		}
 	}()
@@ -1856,6 +1912,22 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		}
 		for _, st := range openers {
 			body, err := a.openObject(cal.ID, kc, st.keys, workers, o)
+			if lp := (*longParamObject)(nil); errors.As(err, &lp) {
+				// Kept within the same output and memory limits as an opened object.
+				n := int64(len(lp.ical) + len(lp.note) + len(o.Name) + 64)
+				if err := b.addDecoded(st.idx, n); err != nil {
+					return err
+				}
+				if err := b.addMemory(n); err != nil {
+					return err
+				}
+				st.handBytes += n
+				st.out.HandImports = append(st.out.HandImports, HandImport{Name: o.Name, ICal: lp.ical, Note: lp.note})
+				if rerr := recordProblem(st, &st.objProblems, fmt.Sprintf("%s: %v; kept to import by hand", o.Name, err)); rerr != nil {
+					return rerr
+				}
+				continue
+			}
 			if err != nil {
 				if rerr := recordProblem(st, &st.objProblems, fmt.Sprintf("%s: %v", o.Name, err)); rerr != nil {
 					return rerr
@@ -1955,6 +2027,9 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			}
 			st.out.ICS = nil
 			b.releaseMemory(icsLen)
+			st.out.HandImports = nil
+			b.releaseMemory(st.handBytes)
+			st.handBytes = 0
 		}
 		results[st.idx].Calendars = append(results[st.idx].Calendars, st.out)
 	}
@@ -2049,6 +2124,9 @@ func isSupersededKeyVersion(kc *ck.KeyChain, ver uint64) bool {
 // openObject is the object a reader is shown: its skeleton with the opened parts merged in (EE4).
 func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.CalendarKey, workers map[string][]byte, o *sealedexport.Object) ([]byte, error) {
 	if len(o.Sealed) == 0 {
+		if calendar.LongParams(o.Skeleton) {
+			return nil, &longParamObject{ical: o.Skeleton, note: "the object exactly as stored"}
+		}
 		if err := skeleton.ValidateV2(o.Skeleton); err != nil {
 			return nil, fmt.Errorf("invalid skeleton: %w", err)
 		}
@@ -2104,10 +2182,16 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 	}
 	m, err := skeleton.MergeV2(o.Skeleton, layers, nil)
 	if err != nil {
+		if lp := longParamText(o.Skeleton, layers); lp != nil {
+			return nil, lp
+		}
 		return nil, err
 	}
 	uid, err := objectUID(m.ICal)
 	if err != nil {
+		if calendar.LongParams(m.ICal) {
+			return nil, &longParamObject{ical: m.ICal, note: "the merged object exactly as opened"}
+		}
 		return nil, err
 	}
 	if uid != o.UID {

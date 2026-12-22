@@ -162,6 +162,15 @@ type reportCalendar struct {
 	Status   string   `json:"status"`
 	Missing  int      `json:"missing,omitempty"`
 	Problems []string `json:"problems,omitempty"`
+	// ImportByHand lists objects that opened but could not go into File, each saved as its own
+	// file to check and import by hand. They are also counted in Missing.
+	ImportByHand []reportHandImport `json:"import_by_hand,omitempty"`
+}
+
+type reportHandImport struct {
+	Object string `json:"object"`
+	File   string `json:"file"` // relative to the member's folder
+	Note   string `json:"note"`
 }
 
 const (
@@ -386,6 +395,11 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		}
 		file := ms.files.unique(safeName(c.ID, "calendar"), ".ics")
 		werr := writeNewInRoot(userRoot, file, c.ICS)
+		var hand []reportHandImport
+		var handProblems []string
+		if werr == nil && len(c.HandImports) > 0 {
+			hand, handProblems = writeHandImports(userRoot, ms.files.unique(strings.TrimSuffix(file, ".ics")+".import-by-hand", ""), c.HandImports)
+		}
 		cerr := userRoot.Close()
 		if cerr != nil {
 			return cerr
@@ -411,8 +425,11 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		status, missing := calendarStatus(c)
 		ms.calendars = append(ms.calendars, reportCalendar{
 			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items,
-			Status: status, Missing: missing, Problems: probs,
+			Status: status, Missing: missing, Problems: append(probs, handProblems...), ImportByHand: hand,
 		})
+		for _, h := range hand {
+			fmt.Fprintf(stderr, "! %s: %s: object %s did not go into %s; saved as %s/%s to check and import by hand (%s)\n", userID, c.ID, h.Object, file, ms.folderName, h.File, h.Note)
+		}
 		return nil
 	})
 	if err != nil {
@@ -482,6 +499,41 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		return fmt.Errorf("%d calendar(s) not recovered and %d partly recovered (listed above and in report.json); everything that was recovered is in %s", notRecovered, partly, out)
 	}
 	return nil
+}
+
+// writeHandImports saves each object in its own .ics file in a new folder of the member's folder,
+// named after the calendar file, and lists what it saved. An object it cannot save is reported
+// as a problem instead; the others are still saved.
+func writeHandImports(userRoot *os.Root, folder string, objs []openexport.HandImport) ([]reportHandImport, []string) {
+	fail := func(name string, err error) string {
+		return fmt.Sprintf("%s: could not be saved to import by hand: %v", name, err)
+	}
+	var problems []string
+	if err := userRoot.Mkdir(folder, 0o700); err != nil {
+		for _, o := range objs {
+			problems = append(problems, fail(o.Name, err))
+		}
+		return nil, problems
+	}
+	dir, err := userRoot.OpenRoot(folder)
+	if err != nil {
+		for _, o := range objs {
+			problems = append(problems, fail(o.Name, err))
+		}
+		return nil, problems
+	}
+	defer dir.Close()
+	files := names{}
+	var saved []reportHandImport
+	for _, o := range objs {
+		f := files.unique(safeName(strings.TrimSuffix(o.Name, ".ics"), "object"), ".ics")
+		if err := writeNewInRoot(dir, f, o.ICal); err != nil {
+			problems = append(problems, fail(o.Name, err))
+			continue
+		}
+		saved = append(saved, reportHandImport{Object: o.Name, File: folder + "/" + f, Note: o.Note})
+	}
+	return saved, problems
 }
 
 // names hands out names no earlier one equals, ignoring case.

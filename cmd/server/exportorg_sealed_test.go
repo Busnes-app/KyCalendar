@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/openexport"
@@ -2366,5 +2367,97 @@ func TestOpenExportRecoversTimezoneVariantsTheServerCannotSee(t *testing.T) {
 	}
 	if got := strings.Count(string(ics), "BEGIN:VTIMEZONE"); got != n || !strings.Contains(string(ics), "TZNAME:Z1024") {
 		t.Fatalf("opened %d time zones, want %d", got, n)
+	}
+}
+
+// An object an older or faulty client sealed with a parameter value over 1 KiB cannot be merged,
+// but it is not lost: from server storage through export-org to the offline opener, its text is
+// saved byte for byte in its own file beside the calendar, report.json and standard error name
+// that file, the calendar is partly recovered with its other events, and the exit is non-zero.
+func TestOpenExportKeepsObjectWithOverlongParameterToImportByHand(t *testing.T) {
+	st := openBootstrapStore(t)
+	org := store.DefaultOrg
+	alice := enrollSealed(t, st, "alice")
+	event := func(uid, summary string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\n" +
+			"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\n" + summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	long := event("long-1", `SUMMARY;ALTREP="https://x.test/`+strings.Repeat("a", calendar.MaxParamValue+1)+`":Board review`)
+	put := func(uid, raw, sealedICal string) {
+		t.Helper()
+		sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sealedICal != "" {
+			base.ICal = []byte(sealedICal) // what a client without the parameter check sealed
+		}
+		plain, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := alice.key.SealV2(string(org), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.E2EE().PutSealedObject(context.Background(), org, &store.CalendarObject{CalendarID: alice.cal, Name: uid + ".ics", UID: uid, Component: "VEVENT", Data: sk, Sealed: sealed}, "", true, nil, store.OwnerLimits{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("ok-1", event("ok-1", "SUMMARY:Standup"), "")
+	put("long-1", event("long-1", "SUMMARY:Board review"), long)
+
+	in, signer, _ := exportSealed(t, st)
+	pubFile := filepath.Join(t.TempDir(), "export.pub")
+	if err := os.WriteFile(pubFile, sealedexport.EncodePublicKey(signer.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "open-export")
+	if out, err := exec.Command("go", "build", "-o", bin, "../kycalendar-open-export").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	out := filepath.Join(t.TempDir(), "opened")
+	c := exec.Command(bin, "-in", in, "-out", out, "-export-key", pubFile, "-recovery-code", "-")
+	c.Stdin = strings.NewReader(alice.code + "\n")
+	b, err := c.CombinedOutput()
+	output := string(b)
+	const saved = "cal_alice.import-by-hand/long-1.ics"
+	if err == nil || !strings.Contains(output, "object long-1.ics did not go into cal_alice.ics; saved as usr_alice/"+saved+" to check and import by hand") {
+		t.Fatalf("open: %v\n%s", err, output)
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "usr_alice", filepath.FromSlash(saved))); err != nil || string(got) != long {
+		t.Fatalf("saved object: %v, byte-identical %v", err, string(got) == long)
+	}
+	ics, err := os.ReadFile(filepath.Join(out, "usr_alice", "cal_alice.ics"))
+	if err != nil || !strings.Contains(string(ics), "SUMMARY:Standup") || strings.Contains(string(ics), "Board review") {
+		t.Fatalf("calendar file: %v\n%s", err, ics)
+	}
+	var rep struct {
+		Calendars []struct {
+			Status       string
+			Missing      int
+			Problems     []string
+			ImportByHand []struct{ Object, File, Note string } `json:"import_by_hand"`
+		}
+	}
+	rb, err := os.ReadFile(filepath.Join(out, "usr_alice", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Calendars) != 1 {
+		t.Fatalf("report: %s", rb)
+	}
+	rc := rep.Calendars[0]
+	if rc.Status != "partly_recovered" || rc.Missing != 1 || len(rc.ImportByHand) != 1 || rc.ImportByHand[0].Object != "long-1.ics" ||
+		rc.ImportByHand[0].File != saved || !strings.Contains(rc.ImportByHand[0].Note, "as last sealed in full") ||
+		len(rc.Problems) != 1 || !strings.Contains(rc.Problems[0], "parameter value too long; kept to import by hand") {
+		t.Fatalf("report: %s", rb)
 	}
 }

@@ -97,9 +97,19 @@ kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey
 
 `export-org` reports success only once the archive is on disk: it syncs every file and folder
 before moving the finished archive to `-out`, and the folder above after, and it never replaces
-anything already at `-out`, even an empty folder. Before an org
-is purged, keep the archive on separate storage and have a member open it with
-`kycalendar-open-export`: it must exit with status 0. The purge deletes the only other copy.
+anything already at `-out`, even an empty folder. On a filesystem without an atomic no-replace
+rename it first creates `-out` as an empty folder to claim the name; a crash at that moment can
+leave that empty folder behind, which is not an archive: delete it and run the export again. If
+the export fails after the move and cannot remove `-out` either, it says so: delete `-out` before
+running it again.
+
+Before an org is purged (the purge deletes the only other copy):
+
+1. Keep the archive on storage separate from the server.
+2. Keep, apart from the archive, a copy of `kycalendar-open-export`, the trusted public signing
+   key (`-export-key`), and each member's recovery code (the member keeps their own).
+3. Have a member open the archive once with `kycalendar-open-export` as a test. It must exit with
+   status 0, or every calendar and object it reports must have been dealt with as described below.
 
 Pass `-org <id>` and `-not-before <RFC3339>` to enforce an expected org ID and minimum export time.
 By default, `export-org` checks that the archive stays within `kycalendar-open-export`'s conservative
@@ -119,9 +129,14 @@ When `kycalendar-open-export` names a limit for a calendar (on standard error an
 same command plus the flag and value it named, for example `-max-timezones 1300`. The archive is
 not changed by opening it, so nothing is lost by the first attempt. If the second attempt stops
 with a memory limit instead, also raise `-max-memory-bytes` on a machine with that much free
-memory. Repeat until the command exits 0, then keep that folder. An object listed with a reason
-such as "parameter value too long" did not open and is not in the calendar file; no flag
-recovers it, so check it with the member before the org is purged. The tool prints the verified org ID and export timestamp and
+memory. Repeat until the command exits 0, then keep that folder.
+
+An object with a parameter value over 1 KiB (which current clients never seal) opens but cannot go
+into the calendar file. It is saved byte for byte in its own `.ics` file, in a folder named after
+the calendar file with `.import-by-hand` added, and listed under `import_by_hand` in `report.json`
+and on standard error with its file and what it leaves out. Check it with the member and import it
+by hand. The calendar is marked `partly_recovered` and the command exits non-zero, whatever flags
+are given. The tool prints the verified org ID and export timestamp and
 records them in `report.json`; objects that do not open are listed in `report.json`, never left out
 silently. It prints each calendar it recovered and where it wrote it. A calendar in which some
 events or its name did not open is written with everything that did, marked `partly_recovered` in

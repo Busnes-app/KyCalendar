@@ -2026,9 +2026,11 @@ func makeTZObject(t *testing.T, org string, key *ck.CalendarKey, idx int, tzName
 }
 
 // A sealed object whose opened content carries a parameter value over calendar.MaxParamValue
-// (which our clients refuse to seal) does not open; the calendar is kept, marked partly recovered,
-// and the report names the object and why, never passing it over in silence.
+// (which our clients refuse to seal) cannot be merged; the calendar is kept, marked partly
+// recovered, the report names the object and why, and its text is kept byte for byte to import
+// by hand.
 func TestOpenReportsObjectWithOverlongParameter(t *testing.T) {
+	var sealedICal []byte
 	fx := buildSharedCodeArchive(t, func(org string, key *ck.CalendarKey) []sealedexport.Object {
 		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:uid-long\r\nDTSTAMP:20261201T000000Z\r\n" +
 			"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Long\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -2041,6 +2043,7 @@ func TestOpenReportsObjectWithOverlongParameter(t *testing.T) {
 		if !bytes.Contains(base.ICal, []byte(long)) {
 			t.Fatalf("the sealed content carries no SUMMARY to lengthen:\n%s", base.ICal)
 		}
+		sealedICal = base.ICal
 		plain, err := skeleton.EncodeBase(base, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -2070,8 +2073,13 @@ func TestOpenReportsObjectWithOverlongParameter(t *testing.T) {
 	}
 	c := alice.Calendars[0]
 	if c.Items != 1 || c.Missing != 1 || !strings.Contains(string(c.ICS), "Kept") ||
-		len(c.Problems) != 1 || !strings.HasPrefix(c.Problems[0], "a-long: ") || !strings.Contains(c.Problems[0], "parameter value too long") {
+		len(c.Problems) != 1 || !strings.HasPrefix(c.Problems[0], "a-long: ") || !strings.Contains(c.Problems[0], "parameter value too long; kept to import by hand") {
 		t.Fatalf("items %d, missing %d, problems %q", c.Items, c.Missing, c.Problems)
+	}
+	// The object is kept byte for byte, to import by hand.
+	if len(c.HandImports) != 1 || c.HandImports[0].Name != "a-long" || !bytes.Equal(c.HandImports[0].ICal, sealedICal) ||
+		!strings.Contains(c.HandImports[0].Note, "as last sealed in full") {
+		t.Fatalf("hand imports %+v", c.HandImports)
 	}
 }
 
