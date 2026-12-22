@@ -2,12 +2,18 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 func poolWorld(t *testing.T, s *SQLStore) *quotaWorld {
@@ -840,7 +846,8 @@ func TestStorageReportsTakeEachOrgsLock(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		go func() {
-			_, err := s.BeginStorageReports(ctx, []StorageDemand{{Org: "org-a", WantBytes: 1000}})
+			// org-a's key sorts last: the batch takes every org's lock, not only the first.
+			_, err := s.BeginStorageReports(ctx, []StorageDemand{{Org: "org-a", WantBytes: 1000}, {Org: "org-0", WantBytes: 1000}, {Org: "org-1", WantBytes: 1000}})
 			done <- err
 		}()
 		select {
@@ -855,4 +862,105 @@ func TestStorageReportsTakeEachOrgsLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// countingConnector counts the statements sent through it.
+type countingConnector struct {
+	d   driver.Driver
+	dsn string
+	n   *atomic.Int64
+}
+
+func (c countingConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.d.Open(c.dsn)
+	return countingConn{conn, c.n}, err
+}
+
+func (c countingConnector) Driver() driver.Driver { return c.d }
+
+// countingConn exposes only Prepare for statements, so database/sql sends every one through it.
+type countingConn struct {
+	driver.Conn
+	n *atomic.Int64
+}
+
+func (c countingConn) Prepare(q string) (driver.Stmt, error) {
+	c.n.Add(1)
+	return c.Conn.Prepare(q)
+}
+
+func (c countingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+}
+
+// Reports and grants cost a fixed number of statements per chunk of orgs, not per org: two full
+// chunks cost twice what one org does.
+func TestStorageReportStatementsGrowWithChunksNotOrgs(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "x.db")
+	testdb.SeedSQLite(t, path)
+	st, err := openSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := st.(*SQLStore)
+	poolWorld(t, s)
+	var orgs []MirroredOrg
+	var due []StorageDemand
+	for i := range 2*storageChunk + 1 {
+		id := OrgID(fmt.Sprintf("org-s%02d", i))
+		orgs = append(orgs, MirroredOrg{ID: id, Status: "active", Revision: 1, Enabled: true, Quotas: `{}`})
+		due = append(due, StorageDemand{Org: id, WantBytes: 1000})
+	}
+	if err := s.ApplyOrgs(ctx, "org-staff", orgs, 2); err != nil {
+		t.Fatal(err)
+	}
+	var n atomic.Int64
+	counted := sql.OpenDB(countingConnector{d: s.db.Driver(), dsn: path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", n: &n})
+	counted.SetMaxOpenConns(1)
+	defer counted.Close()
+	orig := s.db
+	s.db = counted
+	defer func() { s.db = orig }()
+
+	statements := func(f func() error) int64 {
+		t.Helper()
+		n.Store(0)
+		if err := f(); err != nil {
+			t.Fatal(err)
+		}
+		return n.Load()
+	}
+	var begun []StorageBegun
+	begin := func(due []StorageDemand) func() error {
+		return func() error {
+			var err error
+			begun, err = s.BeginStorageReports(ctx, due)
+			for _, b := range begun {
+				if err == nil && (b.Err != nil || b.Report.Seq != 1) {
+					err = fmt.Errorf("org %s: %+v %v", b.Report.Org, b.Report, b.Err)
+				}
+			}
+			return err
+		}
+	}
+	apply := func() error {
+		var grants []StorageGrant
+		for _, b := range begun {
+			grants = append(grants, StorageGrant{Org: b.Report.Org, Seq: b.Report.Seq, Ceiling: b.Report.UsedBytes + 1000, TTL: StorageGrantTTL})
+		}
+		return s.ApplyStorageGrants(ctx, grants)
+	}
+	oneBegin := statements(begin(due[:1]))
+	oneApply := statements(apply)
+	chunksBegin := statements(begin(due[1:]))
+	chunksApply := statements(apply)
+	if oneBegin == 0 || chunksBegin != 2*oneBegin || chunksApply != 2*oneApply {
+		t.Fatalf("statements: report %d for one org, %d for two chunks; grant %d for one org, %d for two chunks", oneBegin, chunksBegin, oneApply, chunksApply)
+	}
+	var applied int
+	if err := orig.QueryRowContext(ctx, `SELECT COUNT(*) FROM orgs WHERE pool_applied_seq = 1 AND NOT pool_inflight`).Scan(&applied); err != nil || applied != len(due) {
+		t.Fatalf("%d grants applied, want %d (%v)", applied, len(due), err)
+	}
 }

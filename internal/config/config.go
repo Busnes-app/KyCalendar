@@ -610,11 +610,13 @@ func LoadFromEnv() (*Config, error) {
 			AndroidAssetLinks: assetLinks,
 		},
 		Database: DatabaseConfig{
-			Driver:          driver,
-			DSN:             dsn,
-			DataDir:         dataDir,
-			MaxOpenConns:    getEnvInt("KY_DB_MAX_OPEN_CONNS", 25),
-			MaxIdleConns:    getEnvInt("KY_DB_MAX_IDLE_CONNS", 5),
+			Driver:       driver,
+			DSN:          dsn,
+			DataDir:      dataDir,
+			MaxOpenConns: getEnvInt("KY_DB_MAX_OPEN_CONNS", 25),
+			// As many idle as open, so a burst reuses its connections instead of reconnecting;
+			// the store closes one unused for a while (store.connMaxIdleTime).
+			MaxIdleConns:    getEnvInt("KY_DB_MAX_IDLE_CONNS", getEnvInt("KY_DB_MAX_OPEN_CONNS", 25)),
 			ConnMaxLifetime: 15 * time.Minute,
 		},
 		Security: SecurityConfig{

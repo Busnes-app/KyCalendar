@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Busnes-app/kycalendar/internal/crypto"
@@ -37,8 +38,8 @@ type SQLStore struct {
 	settings      *settingsStore
 	e2ee          *e2eeStore
 	wakes         map[string]chan struct{}
-	// dsn is PostgreSQL's, for ListenWakes' and WithLock's connections outside the pool.
-	dsn string
+	// pgConfig is PostgreSQL's, for ListenWakes' and WithLock's connections outside the pool.
+	pgConfig *pgx.ConnConfig
 	// hostedTimeoutsDefault is true when PostgreSQL connections already inherit lock_timeout='2s'
 	// and statement_timeout='10s' from the DSN or role defaults, avoiding a per-tx set_config RTT.
 	hostedTimeoutsDefault bool
@@ -216,6 +217,15 @@ func (s *SQLStore) lockKey(ctx context.Context, tx *sql.Tx, key string) error {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key)
+	return err
+}
+
+// lockKeys is lockKey for each of keys, taken in the order given, in one statement.
+func (s *SQLStore) lockKeys(ctx context.Context, tx *sql.Tx, keys []string) error {
+	if s.driver != "postgres" || len(keys) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(k, 0)) FROM unnest($1::text[]) WITH ORDINALITY AS t(k, n) ORDER BY n`, keys)
 	return err
 }
 
@@ -1035,10 +1045,10 @@ func (s SCIMScope) where() (string, []any) {
 }
 
 // inList is "?, ?, ..." for values, with the values as query arguments.
-func inList(values []string) (string, []any) {
+func inList[T ~string](values []T) (string, []any) {
 	args := make([]any, len(values))
 	for i, v := range values {
-		args[i] = v
+		args[i] = string(v)
 	}
 	return strings.TrimSuffix(strings.Repeat("?, ", len(values)), ", "), args
 }
