@@ -190,6 +190,9 @@ type Calendar struct {
 	// Problems are objects that did not open or merge, by object name, with the reason. A calendar
 	// with problems is never reported as whole.
 	Problems []string
+	// Missing counts the objects and metadata that did not open or merge, exactly, even when the
+	// diagnostic cap leaves some of them out of Problems. Non-zero means partly recovered.
+	Missing int
 }
 
 // Result is what one member's recovery code opened.
@@ -199,7 +202,8 @@ type Result struct {
 	// Unopened are sealed calendars this member's keys do not open, with the reason.
 	Unopened []string
 	// NotRecovered are calendars this member holds a key for that could not be recovered, with the
-	// reason. Each is skipped on its own; the member's other calendars are still opened.
+	// reason, one entry per calendar and never capped. Each is skipped on its own; the member's
+	// other calendars are still opened.
 	NotRecovered []string
 }
 
@@ -231,9 +235,9 @@ type budget struct {
 	totalDecoded  int64
 	memberDecoded []int64
 	liveMem       int64
-	// Retained diagnostic strings per member, shared across every calendar, Unopened and
-	// NotRecovered list, and the unopened and not recovered calendars past the cap.
-	diag, unopenedOmitted, notRecoveredOmitted []int
+	// Retained diagnostic strings per member, shared across every calendar and Unopened list, and
+	// the unopened calendars past the cap.
+	diag, unopenedOmitted []int
 }
 
 // retainDiag reserves memory for one retained diagnostic string of member i. It reports false,
@@ -264,17 +268,13 @@ func (b *budget) addUnopened(results []Result, i int, msg string) error {
 	return nil
 }
 
-// addNotRecovered records why a calendar member i holds a key for could not be recovered, within
-// the shared cap. A calendar past the cap is still counted.
+// addNotRecovered records why a calendar member i holds a key for could not be recovered. It is
+// outside the diagnostic cap, so every such calendar keeps its own entry: there is at most one per
+// committed calendar, each cut to MaxProblemBytes and charged to MaxMemoryBytes.
 func (b *budget) addNotRecovered(results []Result, i int, msg string) error {
 	msg = truncateProblem(msg)
-	ok, err := b.retainDiag(i, msg)
-	if err != nil {
+	if err := b.addMemory(int64(len(msg)) + sealedexport.DiagnosticOverheadBytes); err != nil {
 		return err
-	}
-	if !ok {
-		b.notRecoveredOmitted[i]++
-		return nil
 	}
 	results[i].NotRecovered = append(results[i].NotRecovered, msg)
 	return nil
@@ -1272,7 +1272,7 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 
 	results := make([]Result, len(active))
 	b.memberDecoded = make([]int64, len(active))
-	b.diag, b.unopenedOmitted, b.notRecoveredOmitted = make([]int, len(active)), make([]int, len(active)), make([]int, len(active))
+	b.diag, b.unopenedOmitted = make([]int, len(active)), make([]int, len(active))
 	for i := range active {
 		results[i] = Result{UserID: active[i].userID}
 	}
@@ -1314,16 +1314,6 @@ func openArchiveRoot(root *os.Root, secret []byte, opts Options, onCalendar Cale
 			return nil, err
 		}
 		results[i].Unopened = append(results[i].Unopened, msg)
-	}
-	for i, n := range b.notRecoveredOmitted {
-		if n == 0 {
-			continue
-		}
-		msg := fmt.Sprintf("... and %d more calendar(s) not recovered", n)
-		if err := b.addMemory(int64(len(msg)) + sealedexport.DiagnosticOverheadBytes); err != nil {
-			return nil, err
-		}
-		results[i].NotRecovered = append(results[i].NotRecovered, msg)
 	}
 
 	return &Archive{
@@ -1550,21 +1540,108 @@ func (a *archive) verifyCalendarOnly(root *os.Root, committedFiles map[string]se
 	if err != nil {
 		return err
 	}
-	objectFiles := append([]string(nil), lc.cal.ObjectFiles...)
-	lc.releaseAll()
-	for _, pf := range objectFiles {
-		if err := verifyObjectChunk(root, committedFiles, verifiedFiles, b, pf); err != nil {
+	defer lc.releaseAll()
+	return checkUnopenedCalendar(root, committedFiles, verifiedFiles, b, lc, cc)
+}
+
+// objectCheck applies the rules every committed object of one calendar meets, whether or not the
+// recovery code opens the calendar: a name and a UID, neither repeated, and the per-calendar and
+// archive-wide object limits. Its duplicate-detection memory stays charged until release.
+type objectCheck struct {
+	b           *budget
+	calID       string
+	count       int
+	names, uids map[string]bool
+	identMem    int64
+}
+
+func newObjectCheck(b *budget, calID string) *objectCheck {
+	return &objectCheck{b: b, calID: calID, names: map[string]bool{}, uids: map[string]bool{}}
+}
+
+// check reports oversized for an object whose name or UID is over the identifier limit: it is
+// counted but not tracked, and an opened calendar reports it as a problem.
+func (c *objectCheck) check(o *sealedexport.Object) (oversized bool, err error) {
+	b := c.b
+	c.count++
+	if c.count > b.limits.MaxObjectsPerCalendar {
+		return false, fmt.Errorf("%w: calendar %s exceeds %d objects", ErrLimitExceeded, c.calID, b.limits.MaxObjectsPerCalendar)
+	}
+	b.totalObjects++
+	if b.totalObjects > b.limits.MaxTotalObjects {
+		return false, fmt.Errorf("%w: archive exceeds %d total objects", ErrLimitExceeded, b.limits.MaxTotalObjects)
+	}
+	if o.Name == "" || o.UID == "" {
+		return false, fmt.Errorf("openexport: object in calendar %s is missing name or UID", c.calID)
+	}
+	if len(o.Name) > maxObjectNameBytes || len(o.UID) > maxObjectUIDBytes {
+		return true, nil
+	}
+	if c.names[o.Name] {
+		return false, fmt.Errorf("openexport: duplicate object name %q in calendar %s", o.Name, c.calID)
+	}
+	if c.uids[o.UID] {
+		return false, fmt.Errorf("openexport: duplicate object UID %q in calendar %s", o.UID, c.calID)
+	}
+	idMem := int64(len(o.Name)) + int64(len(o.UID)) + 192
+	if err := b.addMemory(idMem); err != nil {
+		return false, err
+	}
+	c.identMem += idMem
+	c.names[o.Name] = true
+	c.uids[o.UID] = true
+	return false, nil
+}
+
+func (c *objectCheck) release() {
+	c.names, c.uids = nil, nil
+	if c.identMem > 0 {
+		c.b.releaseMemory(c.identMem)
+		c.identMem = 0
+	}
+}
+
+// streamCalendarChunks checks a calendar's committed chunk paths (inside CalendarsDir, none
+// repeated), charges MaxTotalChunks, and streams each chunk's objects to fn.
+func streamCalendarChunks(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, files []string, fn func(*sealedexport.Object) error) error {
+	seenParts := map[string]bool{}
+	for _, pf := range files {
+		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(pf)))
+		if !filepath.IsLocal(pf) || strings.Contains(pf, "\\") || !strings.HasPrefix(clean, sealedexport.CalendarsDir+"/") {
+			return fmt.Errorf("openexport: object chunk %q is outside %s", pf, sealedexport.CalendarsDir)
+		}
+		if seenParts[clean] {
+			return fmt.Errorf("openexport: duplicate object chunk %q", pf)
+		}
+		seenParts[clean] = true
+		b.totalChunks++
+		if b.totalChunks > b.limits.MaxTotalChunks {
+			return fmt.Errorf("%w: archive exceeds %d total object chunks", ErrLimitExceeded, b.limits.MaxTotalChunks)
+		}
+		if err := streamObjectChunk(root, committed, verified, b, pf, fn); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// verifyObjectChunk authenticates an object chunk of a calendar that is not opened and decodes its
-// structure, so a signed but malformed chunk is reported the same way whether or not the recovery
-// code opens its calendar.
-func verifyObjectChunk(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, file string) error {
-	return streamObjectChunk(root, committed, verified, b, file, func(*sealedexport.Object) error { return nil })
+// checkUnopenedCalendar runs the objects of a calendar that no matched member opens through the
+// same structure checks, object rules and limits as an opened calendar's, and releases lc.
+func checkUnopenedCalendar(root *os.Root, committed map[string]sealedexport.CommittedFile, verified map[string]bool, b *budget, lc *loadedCalendar, cc sealedexport.CommittedCalendar) error {
+	chk := newObjectCheck(b, cc.ID)
+	defer chk.release()
+	fn := func(o *sealedexport.Object) error {
+		_, err := chk.check(o)
+		return err
+	}
+	if lc.hasInlineObjects {
+		if err := streamCalendarInlineObjects(lc.staged, cc.File, b, fn); err != nil {
+			return err
+		}
+	}
+	objectFiles := append([]string(nil), lc.cal.ObjectFiles...)
+	lc.releaseAll()
+	return streamCalendarChunks(root, committed, verified, b, objectFiles, fn)
 }
 
 type activeMember struct {
@@ -1602,17 +1679,13 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	cal := &lc.cal
 	kc := lc.kc
 	if len(kc.Heads) == 0 {
-		objectFiles := append([]string(nil), cal.ObjectFiles...)
-		lc.releaseAll()
 		holds := make([]bool, len(active))
 		for i := range active {
 			holds[i] = len(active[i].calendarWraps[cc.ID]) > 0 || len(active[i].viaGroupWraps[cc.ID]) > 0
 			active[i].releaseCalendarWraps(cc.ID)
 		}
-		for _, pf := range objectFiles {
-			if err := verifyObjectChunk(root, committedFiles, verifiedFiles, b, pf); err != nil {
-				return err
-			}
+		if err := checkUnopenedCalendar(root, committedFiles, verifiedFiles, b, lc, cc); err != nil {
+			return err
 		}
 		for i := range results {
 			msg := fmt.Sprintf("%s: its key chain does not verify", cc.ID)
@@ -1637,12 +1710,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		objProblems        []string
 	}
 	var openers []*memberCalState
-	var calIdentMem int64
 	defer func() {
-		if calIdentMem > 0 {
-			b.releaseMemory(calIdentMem)
-			calIdentMem = 0
-		}
 		for _, st := range openers {
 			if st.bodiesBytes > 0 {
 				st.bodies = nil
@@ -1651,7 +1719,10 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			}
 		}
 	}()
+	// Every problem is one object or the metadata missing from the calendar: it is counted in
+	// Missing whether or not its text fits under the diagnostic cap.
 	recordProblem := func(st *memberCalState, target *[]string, msg string) error {
+		st.out.Missing++
 		msg = truncateProblem(msg)
 		ok, err := b.retainDiag(st.idx, msg)
 		if err != nil {
@@ -1745,14 +1816,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	}
 	lc.releaseMetaRaw()
 	if len(openers) == 0 {
-		objectFiles := append([]string(nil), cal.ObjectFiles...)
-		lc.releaseAll()
-		for _, pf := range objectFiles {
-			if err := verifyObjectChunk(root, committedFiles, verifiedFiles, b, pf); err != nil {
-				return err
-			}
-		}
-		return nil
+		return checkUnopenedCalendar(root, committedFiles, verifiedFiles, b, lc, cc)
 	}
 
 	workers := map[string][]byte{}
@@ -1763,22 +1827,14 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		workers[w.ID] = w.Wrapped
 	}
 	cal.Workers = nil
-	seenNames := map[string]bool{}
-	seenUIDs := map[string]bool{}
-	calObjects := 0
+	chk := newObjectCheck(b, cal.ID)
+	defer chk.release()
 	processOne := func(o *sealedexport.Object) error {
-		calObjects++
-		if calObjects > b.limits.MaxObjectsPerCalendar {
-			return fmt.Errorf("%w: calendar %s exceeds %d objects", ErrLimitExceeded, cal.ID, b.limits.MaxObjectsPerCalendar)
+		oversized, err := chk.check(o)
+		if err != nil {
+			return err
 		}
-		b.totalObjects++
-		if b.totalObjects > b.limits.MaxTotalObjects {
-			return fmt.Errorf("%w: archive exceeds %d total objects", ErrLimitExceeded, b.limits.MaxTotalObjects)
-		}
-		if o.Name == "" || o.UID == "" {
-			return fmt.Errorf("openexport: object in calendar %s is missing name or UID", cal.ID)
-		}
-		if len(o.Name) > maxObjectNameBytes || len(o.UID) > maxObjectUIDBytes {
+		if oversized {
 			nameLabel := o.Name
 			if len(nameLabel) > 64 {
 				nameLabel = nameLabel[:64] + "..."
@@ -1790,19 +1846,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			}
 			return nil
 		}
-		if seenNames[o.Name] {
-			return fmt.Errorf("openexport: duplicate object name %q in calendar %s", o.Name, cal.ID)
-		}
-		if seenUIDs[o.UID] {
-			return fmt.Errorf("openexport: duplicate object UID %q in calendar %s", o.UID, cal.ID)
-		}
-		idMem := int64(len(o.Name)) + int64(len(o.UID)) + 192
-		if err := b.addMemory(idMem); err != nil {
-			return err
-		}
-		calIdentMem += idMem
-		seenNames[o.Name] = true
-		seenUIDs[o.UID] = true
 		for _, st := range openers {
 			body, err := a.openObject(cal.ID, kc, st.keys, workers, o)
 			if err != nil {
@@ -1827,32 +1870,12 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	}
 	lc.closeStaged()
 
-	seenParts := map[string]bool{}
-	for _, pf := range cal.ObjectFiles {
-		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(pf)))
-		if !filepath.IsLocal(pf) || strings.Contains(pf, "\\") || !strings.HasPrefix(clean, sealedexport.CalendarsDir+"/") {
-			return fmt.Errorf("openexport: object chunk %q is outside %s", pf, sealedexport.CalendarsDir)
-		}
-		if seenParts[clean] {
-			return fmt.Errorf("openexport: duplicate object chunk %q", pf)
-		}
-		seenParts[clean] = true
-		b.totalChunks++
-		if b.totalChunks > b.limits.MaxTotalChunks {
-			return fmt.Errorf("%w: archive exceeds %d total object chunks", ErrLimitExceeded, b.limits.MaxTotalChunks)
-		}
-		if err := streamObjectChunk(root, committedFiles, verifiedFiles, b, pf, processOne); err != nil {
-			return err
-		}
+	if err := streamCalendarChunks(root, committedFiles, verifiedFiles, b, cal.ObjectFiles, processOne); err != nil {
+		return err
 	}
 	// Release per-calendar duplicate-detection maps, chains, workers, and calendar keys before
 	// merging decrypted bodies so merge working-set accounting has maximum headroom.
-	seenNames = nil
-	seenUIDs = nil
-	if calIdentMem > 0 {
-		b.releaseMemory(calIdentMem)
-		calIdentMem = 0
-	}
+	chk.release()
 	workers = nil
 	kc = nil
 	for _, st := range openers {
@@ -1959,9 +1982,6 @@ func streamObjectChunk(root *os.Root, committed map[string]sealedexport.Committe
 		if err != nil {
 			return fmt.Errorf("openexport: %s: %w", file, err)
 		}
-		if vt == nil {
-			continue
-		}
 		if delim, ok := vt.(json.Delim); !ok || delim != '[' {
 			return fmt.Errorf("openexport: %s: expected objects array", file)
 		}
@@ -1984,6 +2004,9 @@ func streamObjectChunk(root *os.Root, committed map[string]sealedexport.Committe
 	}
 	if err := expectStreamDelim(dec, tr, '}'); err != nil {
 		return fmt.Errorf("openexport: %s: %w", file, err)
+	}
+	if !seenObjectsKey {
+		return fmt.Errorf("openexport: %s: missing objects array", file)
 	}
 	return verifyStreamEOF(dec, tr, file)
 }

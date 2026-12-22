@@ -5,13 +5,16 @@
 - `kycalendar-open-export` no longer loses recovered calendars because of one bad calendar. A
   calendar with more than 1,024 distinct time zone definitions, or one whose file cannot be written,
   is skipped on its own and listed under `not_recovered` in that member's `report.json` and on
-  standard error; the other calendars are still written, each recovered one is printed with its
-  file, and the command exits non-zero. A calendar whose key chain does not verify is listed there
-  too for a member who holds a key for it. Output names are bounded and portable: IDs longer than
+  standard error; the other calendars are still written and each recovered one is printed with its
+  file. A calendar whose key chain does not verify is listed there too for a member who holds a key
+  for it. A calendar in which some objects or its metadata did not open is kept and marked
+  `partly_recovered` with an exact `missing` count. The command exits non-zero if any calendar is
+  partly recovered or not recovered. Output names are bounded and portable: IDs longer than
   100 characters are cut and tagged with a hash (as `export-org` does), Windows device names such as
   `CON` or `NUL` get a `_` prefix, and a trailing dot gets a `_`. The recovery code line read from
-  standard input is limited to 256 bytes. Object chunks of calendars the code does not open are now
-  checked for structure as well as digest, so a malformed signed chunk is reported as such. Resolving
+  standard input is limited to 256 bytes. Object chunks of calendars the code does not open now get
+  the same structure checks and object limits as opened ones (an `objects` array, objects with a
+  name and UID, none repeated), so a malformed signed chunk is reported as such. Resolving
   older account keys takes linear work in the number of previous-key records. Upgrade impact:
   scripts that ran the opener should treat a non-zero exit as "some calendars not recovered" and
   read `report.json`; no archive format, server, configuration or database changes.

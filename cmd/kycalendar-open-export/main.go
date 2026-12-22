@@ -150,12 +150,30 @@ type report struct {
 }
 
 type reportCalendar struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	File        string   `json:"file"`
-	Items       int      `json:"items"`
-	Problems    []string `json:"problems,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	File        string `json:"file"`
+	Items       int    `json:"items"`
+	// Status is "recovered", or "partly_recovered" when Missing objects or metadata did not open
+	// or merge; File then holds everything that did, and Problems names what is missing.
+	Status   string   `json:"status"`
+	Missing  int      `json:"missing,omitempty"`
+	Problems []string `json:"problems,omitempty"`
+}
+
+const (
+	statusRecovered       = "recovered"
+	statusPartlyRecovered = "partly_recovered"
+)
+
+// calendarStatus is a calendar's status and the number of objects or metadata it is missing,
+// counted by the opener even past the diagnostic cap.
+func calendarStatus(c openexport.Calendar) (string, int) {
+	if missing := max(c.Missing, len(c.Problems)); missing > 0 {
+		return statusPartlyRecovered, missing
+	}
+	return statusRecovered, 0
 }
 
 // Test hooks for deterministic symlink-swap regression tests; nil in production.
@@ -388,8 +406,10 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 				ms.reportProblems += len(probs)
 			}
 		}
+		status, missing := calendarStatus(c)
 		ms.calendars = append(ms.calendars, reportCalendar{
-			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: probs,
+			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items,
+			Status: status, Missing: missing, Problems: probs,
 		})
 		return nil
 	})
@@ -401,7 +421,7 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		return err
 	}
 	fmt.Fprintf(stdout, "Archive verified: org %s, exported at %s (key %s)\n", arch.OrgID, arch.ExportedAt.UTC().Format(time.RFC3339), arch.SignerKeyID)
-	notRecovered := 0
+	notRecovered, partly := 0, 0
 	for _, r := range arch.Members {
 		ms, err := ensureMember(r.UserID)
 		if err != nil {
@@ -434,20 +454,30 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		if cerr != nil {
 			return cerr
 		}
-		fmt.Fprintf(stdout, "%s: %d calendars recovered, %d not recovered, %d not opened (no key held; see report.json)\n", r.UserID, len(ms.calendars), len(failed), len(r.Unopened))
+		memberPartly := 0
 		for _, rc := range ms.calendars {
-			fmt.Fprintf(stdout, "  recovered %s -> %s/%s (%d items)\n", rc.ID, ms.folderName, rc.File, rc.Items)
-			if len(rc.Problems) > 0 {
-				fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", rc.ID, len(rc.Problems))
+			if rc.Status == statusPartlyRecovered {
+				memberPartly++
 			}
+		}
+		partly += memberPartly
+		fmt.Fprintf(stdout, "%s: %d calendars recovered, %d partly recovered, %d not recovered, %d not opened (no key held; see report.json)\n",
+			r.UserID, len(ms.calendars)-memberPartly, memberPartly, len(failed), len(r.Unopened))
+		for _, rc := range ms.calendars {
+			if rc.Status == statusPartlyRecovered {
+				fmt.Fprintf(stdout, "  PARTLY recovered %s -> %s/%s (%d items; %d objects or metadata missing)\n", rc.ID, ms.folderName, rc.File, rc.Items, rc.Missing)
+				fmt.Fprintf(stderr, "! %s: partly recovered: %s: %d objects or metadata did not open (listed in report.json)\n", r.UserID, rc.ID, rc.Missing)
+				continue
+			}
+			fmt.Fprintf(stdout, "  recovered %s -> %s/%s (%d items)\n", rc.ID, ms.folderName, rc.File, rc.Items)
 		}
 		for _, f := range failed {
 			fmt.Fprintf(stderr, "! %s: not recovered: %s\n", r.UserID, f)
 		}
 	}
 	done = true
-	if notRecovered > 0 {
-		return fmt.Errorf("%d calendar(s) could not be recovered (listed above and under not_recovered in report.json); the recovered calendars are in %s", notRecovered, out)
+	if notRecovered > 0 || partly > 0 {
+		return fmt.Errorf("%d calendar(s) not recovered and %d partly recovered (listed above and in report.json); everything that was recovered is in %s", notRecovered, partly, out)
 	}
 	return nil
 }
@@ -523,7 +553,8 @@ func writeMemberDir(userRoot *os.Root, folderName string, r openexport.Result, r
 		if err := writeNewInRoot(userRoot, file, c.ICS); err != nil {
 			return err
 		}
-		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Problems: c.Problems})
+		status, missing := calendarStatus(c)
+		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Status: status, Missing: missing, Problems: c.Problems})
 		if len(c.Problems) > 0 {
 			fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", c.ID, len(c.Problems))
 		}

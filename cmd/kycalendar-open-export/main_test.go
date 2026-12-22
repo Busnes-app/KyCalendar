@@ -244,6 +244,13 @@ func buildSignedTestArchive(t *testing.T, dir string) (secret []byte, pub *hybri
 // buildSignedTestArchiveIDs is buildSignedTestArchive for the given member and calendar IDs.
 func buildSignedTestArchiveIDs(t *testing.T, dir, userID, calID string) (secret []byte, pub *hybridsig.PublicKey) {
 	t.Helper()
+	return buildSignedTestArchiveObjects(t, dir, userID, calID, nil)
+}
+
+// buildSignedTestArchiveObjects is buildSignedTestArchiveIDs with extra objects after the one
+// readable event in the calendar's chunk.
+func buildSignedTestArchiveObjects(t *testing.T, dir, userID, calID string, extra []sealedexport.Object) (secret []byte, pub *hybridsig.PublicKey) {
+	t.Helper()
 	org := "org-path-check"
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 
@@ -334,7 +341,7 @@ func buildSignedTestArchiveIDs(t *testing.T, dir, userID, calID string) (secret 
 		}},
 	})
 	writeJSON(chunkFile, sealedexport.ObjectChunk{
-		Objects: []sealedexport.Object{{Name: "ev1", UID: "uid-1", Skeleton: sk, Sealed: sealed}},
+		Objects: append([]sealedexport.Object{{Name: "ev1", UID: "uid-1", Skeleton: sk, Sealed: sealed}}, extra...),
 	})
 	writeJSON(calFile, sealedexport.Calendar{
 		ID: calID, OwnerKind: "user", OwnerID: userID,
@@ -712,7 +719,7 @@ func TestStreamOpenKeepsOtherCalendarsWhenOneIsNotRecovered(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	err := streamOpenAndWrite(in, out, nil, openexport.Options{}, &stdout, &stderr)
-	if err == nil || !strings.Contains(err.Error(), "2 calendar(s) could not be recovered") {
+	if err == nil || !strings.Contains(err.Error(), "2 calendar(s) not recovered and 0 partly recovered") {
 		t.Fatalf("streamOpenAndWrite = %v, want a not-recovered error", err)
 	}
 	for f, want := range map[string]string{"good-1.ics": "one", "good-2.ics": "three", "blocked.ics": "planted"} {
@@ -732,7 +739,7 @@ func TestStreamOpenKeepsOtherCalendarsWhenOneIsNotRecovered(t *testing.T) {
 		!strings.HasPrefix(rep.NotRecovered[0], "cal-tz: ") || !strings.HasPrefix(rep.NotRecovered[1], "blocked: could not be written") {
 		t.Fatalf("report calendars %+v, not recovered %q", rep.Calendars, rep.NotRecovered)
 	}
-	for _, want := range []string{"u: 2 calendars recovered, 2 not recovered", "recovered good-1 -> u/good-1.ics", "recovered good-2 -> u/good-2.ics"} {
+	for _, want := range []string{"u: 2 calendars recovered, 0 partly recovered, 2 not recovered", "recovered good-1 -> u/good-1.ics", "recovered good-2 -> u/good-2.ics"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("stdout lacks %q:\n%s", want, stdout.String())
 		}
@@ -741,5 +748,49 @@ func TestStreamOpenKeepsOtherCalendarsWhenOneIsNotRecovered(t *testing.T) {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("stderr lacks %q:\n%s", want, stderr.String())
 		}
+	}
+}
+
+// A calendar with an object that does not open is written with everything that did open, marked
+// partly recovered with what is missing, and the command exits non-zero.
+func TestStreamOpenMarksCalendarWithUnopenedObjectPartlyRecovered(t *testing.T) {
+	base := t.TempDir()
+	in := filepath.Join(base, "archive")
+	if err := os.Mkdir(in, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secret, pub := buildSignedTestArchiveObjects(t, in, "usr_alice", "cal_alice", []sealedexport.Object{
+		{Name: "ev2", UID: "uid-2", Skeleton: []byte("x"), Sealed: []byte("not parts")},
+	})
+	out := filepath.Join(base, "opened")
+	var stdout, stderr bytes.Buffer
+	err := streamOpenAndWrite(in, out, secret, openexport.Options{ExportKey: pub}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "0 calendar(s) not recovered and 1 partly recovered") {
+		t.Fatalf("streamOpenAndWrite = %v, want a partly-recovered error", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "usr_alice", "cal_alice.ics")); err != nil || !bytes.Contains(b, []byte("Confidential")) {
+		t.Fatalf("the usable calendar file was not kept: %v", err)
+	}
+	var rep report
+	rb, err := os.ReadFile(filepath.Join(out, "usr_alice", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Calendars) != 1 {
+		t.Fatalf("report calendars %+v", rep.Calendars)
+	}
+	c := rep.Calendars[0]
+	if c.Status != statusPartlyRecovered || c.Missing != 1 || c.Items != 1 || len(c.Problems) != 1 || !strings.HasPrefix(c.Problems[0], "ev2: ") {
+		t.Fatalf("report calendar %+v", c)
+	}
+	if !strings.Contains(stdout.String(), "usr_alice: 0 calendars recovered, 1 partly recovered") ||
+		!strings.Contains(stdout.String(), "PARTLY recovered cal_alice -> usr_alice/cal_alice.ics (1 items; 1 objects or metadata missing)") {
+		t.Fatalf("stdout:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "! usr_alice: partly recovered: cal_alice:") {
+		t.Fatalf("stderr:\n%s", stderr.String())
 	}
 }

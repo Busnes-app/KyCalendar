@@ -3274,19 +3274,90 @@ func TestOpenStructureMemorySubprocessHelper(t *testing.T) {
 	}
 }
 
-// A signed but malformed object chunk is reported as a format error even when the recovery code
-// opens no member, instead of passing on its hash alone and ending in ErrNoMember.
+// A signed but malformed object chunk is a format error whether or not the recovery code opens its
+// calendar: an unopened calendar's chunks get the same structure and object checks as an opened
+// one's, instead of passing on their hash alone and ending in ErrNoMember.
 func TestOpenRejectsMalformedChunkOfUnopenedCalendar(t *testing.T) {
-	fx := buildTestArchiveAt(t, time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC), nil, nil, [][]sealedexport.Object{{{Name: "$OBJ1"}}})
 	chunk := sealedexport.CalendarsDir + "/cal_alice.parts/1.json"
-	if err := os.WriteFile(filepath.Join(fx.dir, filepath.FromSlash(chunk)), []byte(`{"objects":[{"name":"obj-1","uid":`), 0o600); err != nil {
+	for name, body := range map[string]string{
+		"truncated":         `{"objects":[{"name":"obj-1","uid":`,
+		"no objects":        `{}`,
+		"null objects":      `{"objects":null}`,
+		"empty object":      `{"objects":[{}]}`,
+		"missing uid":       `{"objects":[{"name":"obj-1","skeleton":null}]}`,
+		"duplicate name":    `{"objects":[{"name":"a","uid":"1","skeleton":null},{"name":"a","uid":"2","skeleton":null}]}`,
+		"duplicate uid":     `{"objects":[{"name":"a","uid":"1","skeleton":null},{"name":"b","uid":"1","skeleton":null}]}`,
+		"null object entry": `{"objects":[null]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := buildTestArchiveAt(t, time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC), nil, nil, [][]sealedexport.Object{{{Name: "$OBJ1"}}})
+			if err := os.WriteFile(filepath.Join(fx.dir, filepath.FromSlash(chunk)), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resignFixtureCommitment(t, fx.dir, fx.signer, nil)
+			for code, secret := range map[string][]byte{"unopened": bytes.Repeat([]byte{7}, 16), "opened": fx.secret} {
+				if _, err := Open(fx.dir, secret, Options{ExportKey: fx.pub}); err == nil || errors.Is(err, ErrNoMember) || errors.Is(err, ErrLimitExceeded) {
+					t.Fatalf("%s: Open = %v, want a format error", code, err)
+				}
+			}
+		})
+	}
+}
+
+// An unopened calendar's objects are charged to the same object limits as an opened one's, inline
+// or in chunks.
+func TestOpenChargesObjectLimitsOnUnopenedCalendar(t *testing.T) {
+	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	two := []sealedexport.Object{{Name: "$OBJ1"}, {Name: "$OBJ2"}}
+	for name, fx := range map[string]testArchiveFixture{
+		"chunk":  buildTestArchiveAt(t, at, nil, nil, [][]sealedexport.Object{two}),
+		"inline": buildTestArchiveAt(t, at, nil, two, nil),
+	} {
+		wrongCode := bytes.Repeat([]byte{7}, 16)
+		if _, err := Open(fx.dir, wrongCode, Options{ExportKey: fx.pub}); !errors.Is(err, ErrNoMember) {
+			t.Fatalf("%s within limits: %v, want ErrNoMember", name, err)
+		}
+		for limit, l := range map[string]Limits{"per calendar": {MaxObjectsPerCalendar: 1}, "total": {MaxTotalObjects: 1}} {
+			if _, err := Open(fx.dir, wrongCode, Options{ExportKey: fx.pub, Limits: l}); !errors.Is(err, ErrLimitExceeded) {
+				t.Fatalf("%s, %s object limit of one: %v, want ErrLimitExceeded", name, limit, err)
+			}
+		}
+	}
+}
+
+// garbageObjects are objects whose sealed parts do not decode: each is one problem when opened.
+func garbageObjects(n int) []sealedexport.Object {
+	objs := make([]sealedexport.Object, n)
+	for i := range objs {
+		objs[i] = sealedexport.Object{Name: fmt.Sprintf("bad-%04d", i), UID: fmt.Sprintf("uid-bad-%04d", i), Skeleton: []byte("x"), Sealed: []byte("not parts")}
+	}
+	return objs
+}
+
+// Calendar status never depends on the shared diagnostic cap: a calendar that fails after its
+// member's cap is used up is still listed as not recovered, and a partly recovered calendar's
+// Missing counts every object that did not open, not just those whose text fits.
+func TestOpenCalendarStatusSurvivesDiagnosticCap(t *testing.T) {
+	over := sealedexport.MaxDiagnosticsPerHolder + 44
+	fx := buildSharedCodeArchive(t, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		objs := garbageObjects(over)
+		for i := 0; i < 1030; i++ {
+			objs = append(objs, makeTZObject(t, org, key, i, fmt.Sprintf("BOMB%04d", i)))
+		}
+		return objs
+	}, func(org string, key *ck.CalendarKey) []sealedexport.Object {
+		return append(garbageObjects(over), makeSealedObject(t, org, key, "b1", "uid-b1", "Bob event"))
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+	if err != nil {
 		t.Fatal(err)
 	}
-	resignFixtureCommitment(t, fx.dir, fx.signer, nil)
-	wrongCode := bytes.Repeat([]byte{7}, 16)
-	_, err := Open(fx.dir, wrongCode, Options{ExportKey: fx.pub})
-	if err == nil || errors.Is(err, ErrNoMember) || !strings.Contains(err.Error(), chunk) {
-		t.Fatalf("Open = %v, want a format error naming %s", err, chunk)
+	alice, bob := arch.Members[0], arch.Members[1]
+	if len(alice.Calendars) != 0 || len(alice.NotRecovered) != 1 || !strings.HasPrefix(alice.NotRecovered[0], "cal_alice: ") {
+		t.Fatalf("alice: calendars %d, not recovered %q", len(alice.Calendars), alice.NotRecovered)
+	}
+	if len(bob.Calendars) != 1 || bob.Calendars[0].Items != 1 || bob.Calendars[0].Missing != over || len(bob.Calendars[0].Problems) > sealedexport.MaxDiagnosticsPerHolder+1 {
+		t.Fatalf("bob: %d calendars, items %d, missing %d, %d problems", len(bob.Calendars), bob.Calendars[0].Items, bob.Calendars[0].Missing, len(bob.Calendars[0].Problems))
 	}
 }
 
