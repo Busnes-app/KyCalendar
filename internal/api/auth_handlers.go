@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -86,7 +87,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !s.allowPerIP(r, "login", 20, time.Minute) {
+	// A database that cannot answer, here or below, is 503 and no failed sign-in, for every name alike.
+	if ok, err := s.tryPerIP(r, "login", 20, time.Minute); err != nil {
+		s.writeUnavailable(w, err)
+		return
+	} else if !ok {
 		s.writeError(w, http.StatusTooManyRequests, "Too many login attempts")
 		return
 	}
@@ -105,7 +110,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Verify PoW CAPTCHA if enabled
 	if s.config.Captcha.Provider == "pow" {
-		if req.CaptchaToken == "" || !auth.VerifyPoWSolution(req.CaptchaToken, s.config.Security.SessionSecret, s.powSpender(r.Context())) {
+		var failed error
+		if req.CaptchaToken == "" || !auth.VerifyPoWSolution(req.CaptchaToken, s.config.Security.SessionSecret, s.powSpender(r.Context(), &failed)) {
+			if failed != nil {
+				s.writeUnavailable(w, failed)
+				return
+			}
 			s.writeError(w, http.StatusForbidden, "Security check failed. Please complete the CAPTCHA puzzle.")
 			return
 		}
@@ -113,12 +123,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.store.Users().GetUserByUsername(r.Context(), req.Username)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.writeError(w, http.StatusInternalServerError, "Authentication error")
+		s.writeUnavailable(w, err)
 		return
 	}
 	// Every failure is the same 401 and costs one password derivation, so neither body nor time
 	// tells an unknown, password-less or disabled account from a wrong password.
 	if err != nil || user.PasswordHash == "" {
+		// On PostgreSQL such a name counts in the database too, in one window per client address
+		// that never fills: the account window below must not tell names apart when it fails.
+		if s.shared != nil {
+			if _, _, err := s.tryAccountAttempt(r.Context(), "login:nobody@"+s.limitIP(r), math.MaxInt32, 15*time.Minute); err != nil {
+				s.writeUnavailable(w, err)
+				return
+			}
+		}
 		s.failLogin(w, req.Password, noRefund)
 		return
 	}
@@ -126,7 +144,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// else locked out; a correct password is refunded. An exhausted window answers like a wrong
 	// password, so the limit does not reveal which accounts exist.
 	accountKey := "login:" + user.ID + "@" + s.limitIP(r)
-	refund, allowed := s.takeAccountAttempt(r.Context(), accountKey, 10, 15*time.Minute)
+	refund, allowed, err := s.tryAccountAttempt(r.Context(), accountKey, 10, 15*time.Minute)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
 	if !allowed {
 		s.failLogin(w, req.Password, refund)
 		return
@@ -155,7 +177,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// Issue active session
 	_, _, err = s.sessions.IssueSession(r.Context(), w, r, user)
 	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "Failed to issue session")
+		s.writeUnavailable(w, err)
 		return
 	}
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A database that cannot answer during a password sign-in no longer looks like a wrong password. When
+  the counter of failed sign-ins could not be reached (PostgreSQL), an existing account was told
+  "Invalid credentials", and other steps answered 429, 403 or 500. Each now answers 503
+  `unavailable` with `Retry-After`, the same for every name, whether or not the account exists, and
+  spends none of the account's ten attempts. Changing a password and the "sign in again" check for
+  administrators follow the same rule; a failed session lookup there answered 401. No schema or
+  configuration change.
+
 - Multi-tenant: when KyIdentity cannot be reached for longer than 15 minutes, an organisation it
   last reported as active is now unknown rather than stopped. Its people keep their web and app
   sessions; requests, sign-ins, export-only sign-ins, booking pages and a guest's confirm and

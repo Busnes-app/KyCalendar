@@ -32,7 +32,7 @@ func windowContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func (s *Server) allowAttempt(ctx context.Context, key string, limit int, window time.Duration) bool {
 	if s.shared != nil {
-		_, ok := s.takeShared(ctx, "ip:"+key, limit, window)
+		_, ok, _ := s.takeShared(ctx, "ip:"+key, limit, window)
 		return ok
 	}
 	return s.allowLocalAttempt(key, limit, window)
@@ -64,6 +64,13 @@ func (s *Server) allowAccountAttempt(ctx context.Context, key string, limit int,
 // real user ID plus the client address, so a new key past attemptsCap first drops the expired
 // windows; a live one is never dropped, or flooding the map would reset someone's lockout.
 func (s *Server) takeAccountAttempt(ctx context.Context, key string, limit int, window time.Duration) (refund func(), ok bool) {
+	refund, ok, _ = s.tryAccountAttempt(ctx, key, limit, window)
+	return refund, ok
+}
+
+// tryAccountAttempt is takeAccountAttempt that also says why nothing was counted: err means the
+// database could not answer (never in memory), which a sign-in answers 503, not as a refusal.
+func (s *Server) tryAccountAttempt(ctx context.Context, key string, limit int, window time.Duration) (refund func(), ok bool, err error) {
 	if s.shared != nil {
 		return s.takeShared(ctx, "acct:"+key, limit, window)
 	}
@@ -86,19 +93,19 @@ func (s *Server) takeAccountAttempt(ctx context.Context, key string, limit int, 
 			e.count--
 			s.accounts[key] = e
 		}
-	}, entry.count <= limit
+	}, entry.count <= limit, nil
 }
 
 func noRefund() {}
 
 // takeShared counts key in the database; an error denies.
-func (s *Server) takeShared(ctx context.Context, key string, limit int, window time.Duration) (func(), bool) {
+func (s *Server) takeShared(ctx context.Context, key string, limit int, window time.Duration) (func(), bool, error) {
 	c, cancel := windowContext(ctx)
 	defer cancel()
 	gen, _, ok, err := s.shared.TakeAttempt(c, key, limit, window)
 	if err != nil {
 		log.Printf("[SECURITY] rate window unavailable, denying: %v", err)
-		return noRefund, false
+		return noRefund, false, err
 	}
 	return func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowTimeout)
@@ -106,7 +113,7 @@ func (s *Server) takeShared(ctx context.Context, key string, limit int, window t
 		if err := s.shared.ReleaseAttempt(c, key, gen); err != nil {
 			log.Printf("[SECURITY] rate window refund not recorded: %v", err)
 		}
-	}, ok
+	}, ok, nil
 }
 
 // officeBudget is what all allowlisted office networks together may spend each minute on one
@@ -143,24 +150,37 @@ func officeKey(bucket string) string { return "office:" + bucket }
 // spent. Only per-IP limits come here; per-account windows, the CAPTCHA and every later check
 // run regardless.
 func (s *Server) allowPerIP(r *http.Request, bucket string, limit int, window time.Duration) bool {
+	ok, _ := s.tryPerIP(r, bucket, limit, window)
+	return ok
+}
+
+// tryPerIP is allowPerIP with tryAccountAttempt's err.
+func (s *Server) tryPerIP(r *http.Request, bucket string, limit int, window time.Duration) (bool, error) {
 	if _, ok := s.officeExempt(r, bucket); ok {
-		return true
+		return true, nil
 	}
-	return s.allowAttempt(r.Context(), bucket+":"+s.limitIP(r), limit, window)
+	key := bucket + ":" + s.limitIP(r)
+	if s.shared == nil {
+		return s.allowLocalAttempt(key, limit, window), nil
+	}
+	_, ok, err := s.takeShared(r.Context(), "ip:"+key, limit, window)
+	return ok, err
 }
 
 // powSpender is where a CAPTCHA solution is spent: this process on SQLite, the database on
-// PostgreSQL, so a solution admits one request across every replica.
-func (s *Server) powSpender(ctx context.Context) auth.Spender {
+// PostgreSQL, so a solution admits one request across every replica. failed is set when the
+// database could not answer: the solution is then refused, but it was not wrong or spent.
+func (s *Server) powSpender(ctx context.Context, failed *error) auth.Spender {
 	if s.shared == nil {
 		return &s.powSpent
 	}
-	return sharedSpender{ctx, s.shared}
+	return sharedSpender{ctx, s.shared, failed}
 }
 
 type sharedSpender struct {
 	ctx    context.Context
 	shared store.CoordinationStore
+	failed *error
 }
 
 func (p sharedSpender) Spend(salt string, expiresAt int64) bool {
@@ -169,6 +189,7 @@ func (p sharedSpender) Spend(salt string, expiresAt int64) bool {
 	ok, err := p.shared.SpendChallenge(c, salt, expiresAt*1000)
 	if err != nil {
 		log.Printf("[SECURITY] CAPTCHA spend unavailable, refusing: %v", err)
+		*p.failed = err
 	}
 	return ok && err == nil
 }
