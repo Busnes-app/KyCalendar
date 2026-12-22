@@ -209,7 +209,7 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		// A demotion fails closed: the role stays, but the administrator's grants do not.
 		if user.Role == "admin" {
 			if rerr := s.store.Users().RevokeSSOUser(ctx, user.ID, false); rerr != nil {
-				log.Printf("sso: revoking %s after a failed demotion: %v", user.ID, rerr)
+				log.Printf("sso: revoking %s after a failed demotion failed", user.ID)
 			}
 		}
 		return nil, err
