@@ -319,21 +319,11 @@ func TestScenarios(t *testing.T) {
 			"SELECT client_id, status, count(*), max(last_error) FROM logout_deliveries WHERE user_id = '%s' GROUP BY 1, 2 ORDER BY 1, 2", people["b1"].userID)))
 		stopped := s.answers(t, b1Has)
 		t.Logf("b1 while org B is suspended: %v", stopped)
-		noneErased(t, "b1 while org B is suspended", stopped)
-		for who, a := range stopped {
-			switch app, _, _ := strings.Cut(who, " "); {
-			case who == "notes sealed link":
-				if !strings.HasPrefix(a, "404") {
-					t.Errorf("%s while org B is suspended: %s, want 404", who, a)
-				}
-			case app == "cal-x" || app == "notes":
-				if a != "403 org_not_active" {
-					t.Errorf("%s while org B is suspended: %s, want 403 org_not_active", who, a)
-				}
-			case !strings.HasPrefix(a, "401") && !strings.HasPrefix(a, "403") && a != "200 signed out":
-				t.Errorf("%s while org B is suspended: %s, want a refusal", who, a)
-			}
+		if link := stopped["notes sealed link"]; !strings.HasPrefix(link, "404") {
+			t.Errorf("b1's sealed link while org B is suspended: %s, want 404", link)
 		}
+		delete(stopped, "notes sealed link")
+		paused(t, "b1 while org B is suspended", stopped, "403 org_not_active")
 
 		// Every credential of org B is refused across all four apps.
 		if code, _ := b1Old.do("GET", issuer+"/api/auth/me", nil, nil); code == http.StatusOK {
@@ -355,8 +345,11 @@ func TestScenarios(t *testing.T) {
 		s.restartServices("kymessages")
 		orgB("active")
 		resumed := s.answers(t, b1Has)
-		noneErased(t, "b1 after the resume", resumed)
-		t.Errorf("b1's credentials from before the suspension, after the resume: %v. The expected answers are not fixed yet", resumed)
+		t.Logf("b1 after the resume: %v", resumed)
+		if _, hasPhone := resumed["post phone"]; !hasPhone {
+			delete(resumed, "post browser") // a KyPost from before the pause existed ended it
+		}
+		paused(t, "b1 after the resume", resumed, "200")
 		// Fresh sign-in succeeds across all four apps.
 		people["b1"].browser = s.browser()
 		people["b1"].browser.signIn(people["b1"].email, people["b1"].password)
