@@ -35,6 +35,7 @@ type p6Feed struct {
 	status int
 	etag   string
 	hits   int
+	served func() // runs while a fetch is being answered
 }
 
 func (f *p6Feed) set(title string, status int) {
@@ -48,6 +49,9 @@ func (f *p6Feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hits++
+	if f.served != nil {
+		f.served()
+	}
 	if f.status != http.StatusOK {
 		w.WriteHeader(f.status)
 		return
@@ -441,6 +445,90 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 		t.Errorf("plaintext metadata update: %d %s, want 422", upd.Code, upd.Body.String())
 	}
 	w.noMarker("MARKER-PLAIN", "MARKER-SLUG")
+}
+
+// A paused person's outside calendars wait: a due one isn't fetched, one paused during its fetch
+// writes nothing, and one paused after the loop picked it isn't fetched. The copy and the schedule
+// stay as they were, and the return brings the new version.
+func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
+	w := newP6World(t)
+	owners := map[string]*p4Client{"cal_p6_wait_a": w.alice, "cal_p6_wait_b": w.bob}
+	first := map[string]map[string]*store.CalendarObject{}
+	for id, c := range owners {
+		w.createFeedCalendar(c, id, "Feed", "")
+		if rec := w.subscribe(c, map[string]any{"calendar_id": id, "url": w.link}); rec.Code != http.StatusCreated {
+			t.Fatalf("subscribe: %d %s", rec.Code, rec.Body.String())
+		}
+		first[id] = w.objects(id)
+	}
+	w.feed.set("MARKER-FEED-BRAVO", http.StatusOK)
+	due := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	for id := range owners {
+		sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub.NextCheckAt = due
+		if err := w.st.Calendars().RecordSubscriptionCheck(w.ctx, sub); err != nil {
+			t.Fatal(err)
+		}
+	}
+	each := func(change func(context.Context, string, int64, bool) error, status string) {
+		t.Helper()
+		for _, c := range owners {
+			if err := change(w.ctx, c.user.ID, 1, false); err != nil {
+				t.Error(err)
+			}
+			if u, err := w.st.Users().GetUserByID(w.ctx, c.user.ID); err != nil || u.Status != status {
+				t.Errorf("%+v %v, want %s", u, err, status)
+			}
+		}
+	}
+	run := func(when string, fetches int) {
+		t.Helper()
+		before := w.feed.hits
+		w.srv.RefreshDueSubscriptions(w.ctx)
+		if got := w.feed.hits - before; got != fetches {
+			t.Errorf("%s: %d fetches, want %d", when, got, fetches)
+		}
+	}
+	waits := func(when string) {
+		t.Helper()
+		for id := range owners {
+			sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
+			if err != nil || !sub.NextCheckAt.Equal(due) || sub.Failures != 0 || sub.Error != "" {
+				t.Errorf("%s: %s is %+v %v, want it as it was", when, id, sub, err)
+			}
+			now := w.objects(id)
+			for name, o := range first[id] {
+				if now[name] == nil || !bytes.Equal(now[name].Sealed, o.Sealed) {
+					t.Errorf("%s: %s/%s changed", when, id, name)
+				}
+			}
+		}
+	}
+
+	users := w.st.Users()
+	w.feed.served = func() { each(users.PauseSSOUser, store.AccountPaused) }
+	run("both paused during the first fetch", 1)
+	waits("both paused during the first fetch")
+	w.feed.served = nil
+	run("paused", 0)
+	waits("paused")
+	// They don't fill the batch either.
+	if subs, err := w.st.Calendars().DueSubscriptions(w.ctx, time.Now(), 20); err != nil || len(subs) != 0 {
+		t.Errorf("paused: %d due %v, want none", len(subs), err)
+	}
+
+	each(users.ResumeSSOUser, "active")
+	run("back", 2)
+	for id := range owners {
+		for name, o := range w.objects(id) {
+			if bytes.Equal(o.Sealed, first[id][name].Sealed) {
+				t.Errorf("back: %s/%s is still the old copy", id, name)
+			}
+		}
+	}
 }
 
 // Outside calendars (owner, 5 Dec): a refresh replaces the sealed copy as one write and nothing

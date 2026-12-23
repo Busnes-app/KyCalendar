@@ -11,7 +11,9 @@
   reason (`ky_reason`): `org_not_active` ends nothing, `sign_in_again` ends a sign-in as expired
   instead of revoked, and no reason or an unknown one revokes as before. A person KyCalendar is turned
   off for shows as "Paused" in People; KyIdentity lifts the pause, not an administrator here. Their
-  waiting mail, meeting rooms and presence go out afterwards. Upgrade every replica before turning
+  waiting mail, meeting rooms and presence go out afterwards, and their outside calendars keep the
+  last copy and are fetched again only then. An administrator signs in again after a pause, as after
+  every change KyIdentity reports for them. Upgrade every replica before turning
   KyCalendar off for an organisation, and don't go back to an older image while someone is paused: it
   takes them for disabled. No configuration change.
 

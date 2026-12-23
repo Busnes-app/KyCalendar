@@ -446,6 +446,13 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	w.versions["paired again"] = 1 // a new connector counts from 1
 	w.updateAs("paired again", "user.updated", true, "")
 	w.works("a new update with a lower revision")
+
+	// Its secret is a new one too, so what the old connector signed can't pause anyone again.
+	w.s.config.SSO.KySignOnHMACSecret = "the-secret-of-the-connector-that-was-paired-again"
+	if code := directoryEventIn(t.Context(), t, w.s, "user.updated", "off-2", w.updateBody("org-a", "off-2", false, store.ReasonOrgNotActive)); code != http.StatusUnauthorized {
+		t.Fatalf("the old connector's pause: %d, want 401", code)
+	}
+	w.works("the old connector's pause")
 }
 
 // A stop pauses only the accounts of the organisation it names. One that names another, or none, takes

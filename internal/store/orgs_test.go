@@ -655,8 +655,8 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 			t.Errorf("the resume audited a stop: %s", got)
 		}
 
-		// One paused person's work waits too; the subscription belongs to the calendar.
-		for status, want := range map[string]string{AccountPaused: "0 1 0 0", "active": "1 1 1 1"} {
+		// One paused person's work waits too.
+		for status, want := range map[string]string{AccountPaused: "0 0 0 0", "active": "1 1 1 1"} {
 			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE users SET status = ? WHERE id = 'ub'`), status); err != nil {
 				t.Fatal(err)
 			}

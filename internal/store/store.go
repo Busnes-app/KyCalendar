@@ -48,6 +48,8 @@ var (
 	ErrObjectTooLarge = errors.New("store: sealed object exceeds size bound")
 	// ErrRotateRequired: the calendar requires a key rotation before new content writes (EE9(2)).
 	ErrRotateRequired = errors.New("store: calendar key rotation required")
+	// ErrOwnerPaused: the calendar's owner is paused (AccountPaused), so nothing is fetched for them.
+	ErrOwnerPaused = errors.New("store: calendar owner is paused")
 	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
 	ErrChainConflict = errors.New("store: chain sequence conflict")
 	// ErrCutoffStale: a cutoff entry marked current=yes named a head that is no longer current (Chain core item 4).
@@ -497,8 +499,11 @@ type CalendarStore interface {
 	// has maxCalendars calendars or maxSubscriptions subscriptions (0 = no limit).
 	CreateSubscribedCalendar(ctx context.Context, c *Calendar, sub *Subscription, maxCalendars, maxSubscriptions int) error
 	GetSubscription(ctx context.Context, calendarID string) (*Subscription, error)
-	// DueSubscriptions lists up to limit subscriptions whose next check is at or before now.
+	// DueSubscriptions lists up to limit subscriptions whose next check is at or before now. It
+	// leaves out those whose org doesn't serve or whose owner is paused; they wait for the return.
 	DueSubscriptions(ctx context.Context, now time.Time, limit int) ([]*Subscription, error)
+	// SubscriptionPaused reports whether the calendar's owner is paused (AccountPaused).
+	SubscriptionPaused(ctx context.Context, calendarID string) (bool, error)
 	// SetSubscriptionSource replaces the link and forgets the old link's validators and failures.
 	SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error
 	// ClaimSubscriptionCheck sets checked_at to now only when the last check is older than
@@ -509,7 +514,7 @@ type CalendarStore interface {
 	// ReplaceSubscriptionObjects makes objs the calendar's whole content in one transaction, with
 	// one change row per object added, changed or removed. lim applies as in PutObject. In a
 	// calendar with a key each object is sealed, and its ETag is an HMAC under feedKey
-	// (FeedKey), which such a calendar requires.
+	// (FeedKey), which such a calendar requires. ErrOwnerPaused if the owner is paused.
 	ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error
 
 	// Hosted subscriptions ("Outside calendars", EE15). AttachSubscription subscribes a calendar

@@ -399,7 +399,10 @@ user carries the org. No request header, path or form field ever names an org fo
 > - `user.mfa_reset` ends sessions and keeps the account active.
 > - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
 >   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,
->   ends access.
+>   ends access. Their waiting mail, meeting rooms, presence and outside calendars stay as they are
+>   until then.
+> - An `active: true` ends an administrator's sessions (`session_revoked`), also when it lifts a
+>   pause: the body doesn't show app roles, so the role is proved again at the next sign-in.
 > - Unknown accounts and accounts of another binding answer `204`, as removals already gone.
 
 `/api/sso/kysignon/sync` (`internal/api/server.go:312`) verifies an HMAC-SHA256 of the raw body

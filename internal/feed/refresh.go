@@ -108,11 +108,18 @@ func backoff(n int) time.Duration {
 }
 
 // Check fetches sub's link once and mirrors it. The outcome is recorded on sub and in the
-// store whether it succeeds or not; the error returned is the failure, already recorded.
+// store whether it succeeds or not; the error returned is the failure, already recorded. If the
+// owner is paused, before the fetch or during it, the subscription stays as it was, and due.
 func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time.Time) error {
+	if paused, err := r.Store.Calendars().SubscriptionPaused(ctx, sub.CalendarID); paused || err != nil {
+		return err
+	}
 	link, err := Open(r.Key, sub.URLSealed)
 	if err == nil {
 		err = r.mirror(ctx, sub, link)
+	}
+	if errors.Is(err, store.ErrOwnerPaused) {
+		return nil
 	}
 	sub.CheckedAt = &now
 	if err != nil {

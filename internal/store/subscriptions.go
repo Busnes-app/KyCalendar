@@ -91,7 +91,7 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 	if len(c.store.cells) > 0 {
 		order = `ROW_NUMBER() OVER (PARTITION BY c.org_id ORDER BY s.next_check_at, s.calendar_id), s.next_check_at, s.calendar_id`
 	}
-	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.orgServes("c.org_id")+` ORDER BY `+order+` LIMIT ?`), now.UTC(), limit)
+	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.orgServes("c.org_id")+` AND `+c.store.unpaused("c.owner_id")+` ORDER BY `+order+` LIMIT ?`), now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +105,17 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func (c *calendarStore) SubscriptionPaused(ctx context.Context, calendarID string) (bool, error) {
+	return c.ownerPaused(ctx, c.store.db, calendarID)
+}
+
+func (c *calendarStore) ownerPaused(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, calendarID string) (paused bool, err error) {
+	err = q.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendars c WHERE c.id = ? AND NOT `+c.store.unpaused("c.owner_id")+`)`), calendarID).Scan(&paused)
+	return paused, err
 }
 
 func (c *calendarStore) SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error {
@@ -234,6 +245,11 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 	}
 	if err := c.lockOwner(ctx, tx, ownerKind, ownerID); err != nil {
 		return err
+	}
+	if paused, err := c.ownerPaused(ctx, tx, calendarID); err != nil {
+		return err
+	} else if paused {
+		return ErrOwnerPaused
 	}
 	if worker != nil {
 		// A rotation since the seal: the caller seals again to the new version (EE9(5)).
