@@ -42,6 +42,14 @@
   KyCalendar off for an organisation, and don't go back to an older image while someone is paused: it
   takes them for disabled. No configuration change.
 
+- `kycalendar-open-export` now also saves the events of a calendar that are sealed under a key it no
+  longer uses, such as those from before somebody's access ended. Until now it only listed them as
+  problems. They go to a file of their own, `<calendar>.older-key.ics`, and an older name to
+  `older_key` in `report.json`, because an archive can't show whether somebody who had access then
+  changed them later: check them before importing them. They no longer count as missing, so the
+  command exits 0 when nothing else is. What the member holds no key for is listed with its key
+  version. No configuration or database changes.
+
 - An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
   account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`
   now means any other end, such as signing out everywhere or a deleted organisation, and

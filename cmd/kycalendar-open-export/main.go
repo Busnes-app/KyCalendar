@@ -155,17 +155,34 @@ type reportCalendar struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
-	File        string `json:"file"`
+	File        string `json:"file"` // empty when Status is "not_recovered"
 	Items       int    `json:"items"`
 	// Status is "recovered", or "partly_recovered" when Missing objects or metadata did not open
-	// or merge; File then holds everything that did, and Problems names what is missing.
+	// or merge; File then holds everything that did, and Problems names what is missing. It is
+	// "not_recovered" when File could not be made and only OlderKey was; the member's NotRecovered
+	// says why.
 	Status   string   `json:"status"`
 	Missing  int      `json:"missing,omitempty"`
 	Problems []string `json:"problems,omitempty"`
 	// ImportByHand lists objects that opened but could not go into File, each saved as its own
 	// file to check and import by hand. They are also counted in Missing.
 	ImportByHand []reportHandImport `json:"import_by_hand,omitempty"`
+	// OlderKey is what is sealed under an earlier version of the calendar's key. It isn't in File,
+	// Items or Name, and it isn't missing.
+	OlderKey *reportOlderKey `json:"older_key,omitempty"`
 }
+
+type reportOlderKey struct {
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	File        string `json:"file,omitempty"` // empty when only the name and description are
+	Items       int    `json:"items,omitempty"`
+	Note        string `json:"note"`
+}
+
+const olderKeyNote = "Sealed under a key the calendar no longer uses, for example since somebody's access ended. " +
+	"Whoever had access then could have changed it or brought it back later, and the archive can't show whether they did. " +
+	"Check it with the member before importing it."
 
 type reportHandImport struct {
 	Object string `json:"object"`
@@ -176,15 +193,33 @@ type reportHandImport struct {
 const (
 	statusRecovered       = "recovered"
 	statusPartlyRecovered = "partly_recovered"
+	statusNotRecovered    = "not_recovered"
 )
 
 // calendarStatus is a calendar's status and the number of objects or metadata it is missing,
 // counted by the opener even past the diagnostic cap.
 func calendarStatus(c openexport.Calendar) (string, int) {
-	if missing := max(c.Missing, len(c.Problems)); missing > 0 {
+	missing := max(c.Missing, len(c.Problems))
+	if c.NotMerged {
+		return statusNotRecovered, missing
+	}
+	if missing > 0 {
 		return statusPartlyRecovered, missing
 	}
 	return statusRecovered, 0
+}
+
+// olderMetadata names what o holds beside its items, or "".
+func olderMetadata(o *reportOlderKey) string {
+	switch {
+	case o == nil || o.Name == "" && o.Description == "":
+		return ""
+	case o.Description == "":
+		return "name"
+	case o.Name == "":
+		return "description"
+	}
+	return "name and description"
 }
 
 // Test hooks for deterministic symlink-swap regression tests; nil in production.
@@ -394,11 +429,25 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 			afterUserRootOpen(ms.folderName)
 		}
 		file := ms.files.unique(safeName(c.ID, "calendar"), ".ics")
-		werr := writeNewInRoot(userRoot, file, c.ICS)
+		var werr error
+		if !c.NotMerged {
+			werr = writeNewInRoot(userRoot, file, c.ICS)
+		}
 		var hand []reportHandImport
 		var handProblems []string
 		if werr == nil && len(c.HandImports) > 0 {
 			hand, handProblems = writeHandImports(userRoot, ms.files.unique(strings.TrimSuffix(file, ".ics")+".import-by-hand", ""), c.HandImports)
+		}
+		var older *reportOlderKey
+		if o := c.Older; werr == nil && o != nil {
+			older = &reportOlderKey{Name: o.Name, Description: o.Description, Items: o.Items, Note: olderKeyNote}
+			if len(o.ICS) > 0 {
+				older.File = ms.files.unique(strings.TrimSuffix(file, ".ics")+".older-key", ".ics")
+				if err := writeNewInRoot(userRoot, older.File, o.ICS); err != nil {
+					ms.notWritten = append(ms.notWritten, fmt.Sprintf("%s: the %d items under an earlier key could not be written: %v", c.ID, o.Items, err))
+					older.File, older.Items = "", 0
+				}
+			}
 		}
 		cerr := userRoot.Close()
 		if cerr != nil {
@@ -423,12 +472,22 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 			}
 		}
 		status, missing := calendarStatus(c)
+		written, shown := file, file
+		if c.NotMerged {
+			written, shown = "", "the calendar's file"
+		}
 		ms.calendars = append(ms.calendars, reportCalendar{
-			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items,
-			Status: status, Missing: missing, Problems: append(probs, handProblems...), ImportByHand: hand,
+			ID: c.ID, Name: c.Name, Description: c.Description, File: written, Items: c.Items,
+			Status: status, Missing: missing, Problems: append(probs, handProblems...), ImportByHand: hand, OlderKey: older,
 		})
+		if older != nil && older.File != "" {
+			fmt.Fprintf(stderr, "! %s: %s: %d items are not in %s; saved as %s/%s. %s\n", userID, c.ID, older.Items, shown, ms.folderName, older.File, older.Note)
+		}
+		if what := olderMetadata(older); what != "" {
+			fmt.Fprintf(stderr, "! %s: %s: an older %s is under older_key in report.json. %s\n", userID, c.ID, what, older.Note)
+		}
 		for _, h := range hand {
-			fmt.Fprintf(stderr, "! %s: %s: object %s did not go into %s; saved as %s/%s to check and import by hand (%s)\n", userID, c.ID, h.Object, file, ms.folderName, h.File, h.Note)
+			fmt.Fprintf(stderr, "! %s: %s: object %s did not go into %s; saved as %s/%s to check and import by hand (%s)\n", userID, c.ID, h.Object, shown, ms.folderName, h.File, h.Note)
 		}
 		return nil
 	})
@@ -473,16 +532,22 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		if cerr != nil {
 			return cerr
 		}
-		memberPartly := 0
+		recovered, memberPartly := 0, 0
 		for _, rc := range ms.calendars {
-			if rc.Status == statusPartlyRecovered {
+			switch rc.Status {
+			case statusRecovered:
+				recovered++
+			case statusPartlyRecovered:
 				memberPartly++
 			}
 		}
 		partly += memberPartly
 		fmt.Fprintf(stdout, "%s: %d calendars recovered, %d partly recovered, %d not recovered, %d not opened (no key held; see report.json)\n",
-			r.UserID, len(ms.calendars)-memberPartly, memberPartly, len(failed), len(r.Unopened))
+			r.UserID, recovered, memberPartly, len(failed), len(r.Unopened))
 		for _, rc := range ms.calendars {
+			if rc.Status == statusNotRecovered {
+				continue // named below with the reason; what is under an earlier key was named above
+			}
 			if rc.Status == statusPartlyRecovered {
 				fmt.Fprintf(stdout, "  PARTLY recovered %s -> %s/%s (%d items; %d objects or metadata missing)\n", rc.ID, ms.folderName, rc.File, rc.Items, rc.Missing)
 				fmt.Fprintf(stderr, "! %s: partly recovered: %s: %d objects or metadata did not open (listed in report.json)\n", r.UserID, rc.ID, rc.Missing)
