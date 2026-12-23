@@ -643,6 +643,41 @@ test('a hosted member imports a CSV and an .ics file in the browser, each event 
   expect(store.objects.get(created.id).size).toBe(3);
 });
 
+test('a hosted member exports every calendar as a file made in the browser', async ({ page, context }) => {
+  const store = await enrolledBrowserAccount(context, page, { events: [
+    { Title: 'Private exported <b>review</b>', Notes: 'Private agenda', Start: '2026-12-14T08:00:00Z', End: '2026-12-14T09:00:00Z' },
+    { Title: 'Private damaged', Notes: '', Start: '2026-12-15T08:00:00Z', End: '2026-12-15T09:00:00Z' },
+  ] });
+  // The second event's ciphertext is damaged: the export names it as missing and still finishes.
+  const damaged = store.objects.get('personal').get('fixture-1.ics');
+  const sealed = Buffer.from(damaged.sealed, 'base64');
+  sealed[sealed.length - 1] ^= 1;
+  damaged.sealed = sealed.toString('base64');
+  await page.goto('/#/settings/export');
+  const requests = [];
+  page.on('request', request => requests.push(request));
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export', exact: true }).click()]);
+  expect(download.suggestedFilename()).toMatch(/^Krotri Calendar \d{4}-\d{2}-\d{2}\.zip$/);
+  await expect(page.getByRole('status')).toContainText('Your browser is now saving Krotri Calendar');
+  await expect(page.getByRole('alert')).toContainText("1 item this browser couldn't open");
+  // The zip stores its files uncompressed, so their text is in it as written.
+  const zip = (await readFile(await download.path())).toString('utf8');
+  expect(zip).toContain('Overview.html');
+  expect(zip).toContain('SUMMARY:Private exported <b>review</b>');
+  expect(zip).toContain('DESCRIPTION:Private agenda');
+  expect(zip).toContain('Private exported &lt;b&gt;review&lt;/b&gt;');
+  expect(zip).toContain('1 event, in Calendar.ics');
+  expect(zip).toMatch(/Contents as of /);
+  expect(zip).not.toContain('Private damaged');
+  // Nothing is written, and nothing readable goes out: only the reads that also show a calendar.
+  expect(store.writes).toHaveLength(0);
+  expect(requests.length).toBeGreaterThan(0);
+  for (const request of requests) {
+    expect(request.method()).toBe('GET');
+    expect(decodeURIComponent(request.url())).not.toMatch(/Private/);
+  }
+});
+
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
   const items = store.objects.get('tasks');

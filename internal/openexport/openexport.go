@@ -36,7 +36,6 @@ import (
 	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
-	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 var (
@@ -1779,7 +1778,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		idx                int
 		keys               map[uint64]*ck.CalendarKey
 		out                Calendar
-		bodies, older      []*store.CalendarObject
+		bodies, older      []calexport.Object
 		bodiesBytes        int64 // both lists
 		handBytes          int64 // HandImports' memory, released once the calendar is handed over
 		suppressedProblems int
@@ -1959,7 +1958,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				return err
 			}
 			st.bodiesBytes += bodyMem
-			obj := &store.CalendarObject{Name: o.Name, Data: body}
+			obj := calexport.Object{Name: o.Name, Data: body}
 			if older {
 				st.older = append(st.older, obj)
 			} else {
@@ -1990,7 +1989,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 
 	// merge writes one list of st's objects as one ICS, charging what it holds. ok is false when the
 	// calendar's time zones are over the limit, which is reported as not recovered.
-	merge := func(st *memberCalState, bodies []*store.CalendarObject, what string) (ics []byte, items int, mem int64, ok bool, err error) {
+	merge := func(st *memberCalState, bodies []calexport.Object, what string) (ics []byte, items int, mem int64, ok bool, err error) {
 		sort.Slice(bodies, func(i, j int) bool { return bodies[i].Name < bodies[j].Name })
 		outBuf := &boundedICSBuffer{b: b, memberIdx: st.idx}
 		items, unmergedNames, err := calexport.MergeICSStream(bodies, outBuf, calexport.MemoryHooks{
