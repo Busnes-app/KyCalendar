@@ -252,7 +252,7 @@ func TestScenarios(t *testing.T) {
 			t.Fatalf("no usable dump of kypost: %v", err)
 		}
 		// First that they are there, as OpenPGP: a2's copy, a1's Sent copy and the draft.
-		if n := strings.Count(dump, hex.EncodeToString([]byte("application/pgp-encrypted"))); n < 3 {
+		if n := strings.Count(dump, hex.EncodeToString([]byte("multipart/encrypted"))); n < 3 {
 			t.Errorf("KyPost stores %d encrypted messages, want at least 3", n)
 		}
 		for what, secret := range map[string]string{"text": text, "subject": title, "draft's subject": draft} {
