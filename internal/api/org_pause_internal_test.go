@@ -471,8 +471,8 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	w.works("the old connector's pause")
 }
 
-// KyIdentity counts from a lower number after a restore. An
-// exact copy of an older delivery then has the higher number, but not the newer signature.
+// KyIdentity counts from a lower number after a restore. An exact copy of an older delivery then has
+// the higher number, but not the newer signature.
 func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 	w := newPauseWorld(t)
 	send := func(at time.Time, id string, active bool, reason string) {
