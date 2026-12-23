@@ -379,8 +379,8 @@ func TestScenarios(t *testing.T) {
 		within(t, "a2's phones, disabled", 30*time.Second, func() []string {
 			var bad []string
 			for app, both := range s.asked(t, a2Has.phones) {
-				if !erasesOn(app, both[0]) || !erasesOn(app, both[1]) {
-					bad = append(bad, fmt.Sprintf("%s phone hears %v, want %v on both", app, both, erases[app]))
+				if !goneOn(app, both[0]) || !goneOn(app, both[1]) {
+					bad = append(bad, fmt.Sprintf("%s phone hears %v, want %v on both", app, both, erases[app][0]))
 				}
 			}
 			return bad

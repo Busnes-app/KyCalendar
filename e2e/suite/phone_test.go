@@ -222,7 +222,7 @@ func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 
 // erases are the answers on which an app's phone erases what it holds, as the Android apps read them.
 var erases = map[string][]string{
-	"cal-x":    {"account_revoked"},
+	"cal-x":    {"account_revoked", "session_revoked"},
 	"messages": {"session_revoked", "device_revoked"},
 	"notes":    {"device_revoked"},
 	"post":     {"device_revoked"},
@@ -235,6 +235,12 @@ func appName(app string) string {
 // erasesOn reports whether app's phone erases its data on the answer a.
 func erasesOn(app, a string) bool {
 	return strings.Contains(a, "wipe") || slices.ContainsFunc(erases[app], func(code string) bool { return strings.Contains(a, code) })
+}
+
+// goneOn reports whether a says that app's account is gone: disabled, or its org deleted. KyCalendar
+// has a word of its own for that; the others say it like any sign-out that erases.
+func goneOn(app, a string) bool {
+	return erasesOn(app, a) && (app != "cal-x" || strings.Contains(a, "account_revoked"))
 }
 
 // asked is what each phone hears on the two endpoints its app asks before it erases.
@@ -273,25 +279,25 @@ var enableChange = map[string]string{"cal-x": " (known, needs a KyCalendar PR)"}
 // offlineChange notes the app that still tells a phone to erase after its person is enabled again,
 // when it should only say that the sign-in expired.
 var offlineChange = map[string]string{
-	"cal-x":    " (known, needs a KyCalendar PR)",
+	"cal-x":    " (known limit until KyIdentity's logouts say access_ended, after launch)",
 	"messages": " (known limit until KyIdentity's logouts say access_ended, after launch)",
 	"post":     " (known limit until KyIdentity's logouts say access_ended, after launch)",
 }
 
 // offlineLimit are the apps where that is accepted for the launch: logged, not a failure.
-var offlineLimit = map[string]bool{"messages": true, "post": true}
+var offlineLimit = map[string]bool{"cal-x": true, "messages": true, "post": true}
 
 // erased checks that each phone of a deleted org is told on both endpoints to erase, and that
 // somebody who only knows of the phone, with a wrong secret, hears nothing but a refusal.
 func (s *suite) erased(t *testing.T, phones map[string]phone) {
 	t.Helper()
 	for app, both := range s.asked(t, phones) {
-		if !erasesOn(app, both[0]) || !erasesOn(app, both[1]) {
+		if !goneOn(app, both[0]) || !goneOn(app, both[1]) {
 			note := ""
 			if change := eraseChange[app]; change != "" {
 				note = " (expected until " + change + ")"
 			}
-			t.Errorf("after the org's deletion, %s phone: %v, want %v on both%s", app, both, erases[app], note)
+			t.Errorf("after the org's deletion, %s phone: %v, want %v on both%s", app, both, erases[app][0], note)
 		}
 	}
 	wrong := map[string]phone{}
