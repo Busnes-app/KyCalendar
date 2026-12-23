@@ -4,6 +4,7 @@ import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { JSON_HEADERS, failure, send } from '../admin';
 import { ensureCSRF } from '../api';
 import { LegalFooter } from '../components/LegalFooter';
+import { ZoneNotice } from '../components/ZoneNotice';
 
 export interface Slot {
   start: string;
@@ -101,6 +102,7 @@ function SlotPicker({ slots, onPick }: { slots: Slot[]; onPick: (s: Slot) => voi
   const [day, list] = days[Math.min(open, days.length - 1)];
   return (
     <div className="book-days">
+      <ZoneNotice />
       <p className="field-hint">Times are in your time zone, {visitorZone()}.</p>
       <div className="book-dayrow" role="group" aria-label="Days with free times">
         {days.map(([d], i) => (

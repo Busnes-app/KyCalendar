@@ -22,6 +22,7 @@ import { useWithdrawn, withdrawnNote } from '../useWithdrawn';
 import { isWeekGrid, loadView, saveView, WORK_WEEK } from '../calendarViews';
 import { NEW_LINK_KEY, WEEKDAYS, addDays, bodyFromForm, emptyForm, formFromEvent, localDate, localDateTime, parseLocal, parseNewLink, seriesAllDay, validZone, type FormState } from '../eventForm';
 import '../styles/calendar.css';
+import { ZoneNotice } from '../components/ZoneNotice';
 
 type MoveArg = EventDropArg | EventResizeDoneArg;
 const HOUR = 3_600_000;
@@ -426,6 +427,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   return (
     <section className="kc-layout">
       <div className="kc-calendar" ref={calendarElement}>
+        <ZoneNotice />
         {error && <p role="alert">{error}</p>}
         {notice && <p role="alert">{notice}</p>}
         {/* No visible head: the active nav row names the page and the grid's corner names the zone. */}

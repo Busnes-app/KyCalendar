@@ -32,6 +32,9 @@
 .field > label, .field-label, .form fieldset > legend { font-size: var(--ky-type-meta); font-weight: 600; color: var(--ink-strong); }
 .field-optional { font-weight: 400; color: var(--ink); }
 .field-hint { font-size: var(--ky-type-meta); line-height: 1.45; color: var(--ink); }
+.zone-notice { margin-bottom: var(--ky-space-3); padding: var(--ky-space-3); border-radius: var(--ky-control-radius); background: var(--accent-soft); color: var(--ink-strong); overflow-wrap: anywhere; }
+.zone-notice p { margin: 0 0 var(--ky-space-2); }
+.zone-notice button + button { margin-left: var(--ky-space-2); }
 /* A titled group, not a box: the legend reads as the group's label. */
 .form fieldset { display: grid; gap: var(--space-2); border: 0; padding: 0; }
 .form fieldset > legend { padding: 0; margin-bottom: var(--space-2); }

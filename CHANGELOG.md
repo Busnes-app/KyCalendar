@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Some browsers, such as LibreWolf, hide the time zone, and the calendar then showed and saved times in the
+  wrong one without a word. The calendar, the event form and booking pages now say what time it is for the
+  page and ask whether that is right. After a "No" they warn and say how to allow the time zone for this
+  site. Nothing changes in a browser that names its zone. No migration and no configuration change.
+
 - Multi-tenant, in the browser: calendars and task lists other people share with you open under
   "Shared with you". The first one from a person stays closed until you accept them: you see their
   address and safety number, and nothing of the calendar before that. You are asked only while that
