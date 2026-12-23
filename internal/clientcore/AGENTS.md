@@ -35,7 +35,8 @@ the formats and their checks.
 - Account reads: `Unlock(served, payload)` verifies the served account records against a keyring
   payload and returns an `UnlockedAccount` (account seed, verified directory, pins; no signing
   seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
-  and wrap; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
+  and wrap, for the account's own calendars and for one another account owns and shares with it
+  (`Collection.Owner`, `Role`, `Writable`: from the owner's signed records, the owner pinned); `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
   `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
   the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from
   `ItemInputs` is used within one operation (`TestCachedKeysAreWipedWhenDropped`). `ParseItem`

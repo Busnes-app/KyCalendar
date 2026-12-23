@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Multi-tenant, in the browser: calendars and task lists other people share with you open under
+  "Shared with you". The first one from a person stays closed until you accept them: you see their
+  address and safety number, and nothing of the calendar before that. From then on a change of their
+  key closes their calendars until you confirm the new number. With view access you can only read; with
+  edit access you can add, change and delete events and tasks, but not rename or share the calendar. A
+  new event goes to your own calendar unless you pick a shared one, and a shared calendar that can't be
+  read never hides your own. Sharing a calendar of your own is switched off in the browser until it can
+  also be stopped there. No migration, no configuration change.
+
 - Multi-tenant: a suspended organisation comes back as it was. While it is suspended, its deletion is
   scheduled, or KyCalendar is off for it, its people are refused with 403 `org_not_active` in the
   browser and in the apps, and their sign-ins are kept, so everyone goes on without signing in again

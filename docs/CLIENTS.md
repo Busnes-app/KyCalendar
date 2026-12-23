@@ -27,13 +27,15 @@ your Krotri Emergency Kit). In the web app you can:
 
 - keep personal calendars and task lists, and create more of them;
 - see your own safety number;
-- share a personal calendar with members of your organization, to view or to edit, with up to 50
-  people per account. A member whose encryption key has changed stays blocked, and calendars
-  shared with them stay closed, until the change is confirmed;
+- open calendars and task lists that members of your organization share with you, to view or to
+  edit. The first one from a person opens after you accept them: compare the safety number shown with
+  the one in their Calendar settings. You can know up to 50 people this way per account. A person
+  whose encryption key has changed stays blocked, and calendars shared with or by them stay closed,
+  until you confirm the change;
 - take bookings through booking pages, which seal the visitor's details in their browser. Hosted
   booking stays off until a release pins KyPost's sending key.
 
-Not yet in the browser: the view of calendars others share with you, group calendars, and
+Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars, and
 invitations and scheduling. Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**

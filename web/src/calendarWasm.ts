@@ -67,12 +67,15 @@ interface Exports {
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
+  sharedMetadata(snapshot: Uint8Array): Result<SharedMetadata>;
+  chainOwner(chain: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
   writeProof(request: Uint8Array): Result<string>;
   grantTargets(grants: Uint8Array): Result<string>;
   loadPins(pins: Uint8Array): Result<boolean>;
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
-  confirmContact(request: Uint8Array): Result<{ steps: ShareStep[]; safetyNumber: string }>;
+  newOwners(contacts: Uint8Array): Result<ChangedMember[]>;
+  confirmContact(request: Uint8Array): Result<ConfirmResult>;
   unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
   wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
@@ -87,6 +90,12 @@ interface Exports {
   bookingPrepare(request: Uint8Array): Result<{ hold: string; link: string } | { unavailable: true }>;
   bookingRemail(request: Uint8Array): Result<{ mail: string; mail_key_version: number } | { unavailable: true }>;
 }
+
+/** A calendar somebody else shares with this account, as its owner signed it: the name, the
+ * owner's address and whether this account may write. */
+export type SharedMetadata = { name: string; owner: string; writable: boolean };
+/** `mismatch`: another confirmed member already has that address. `full`: too many contacts. */
+export type ConfirmResult = { steps?: ShareStep[]; safetyNumber?: string; mismatch?: true; full?: true };
 
 type GoRuntime = { importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void> };
 const runtime = globalThis as typeof globalThis & { Go: new () => GoRuntime; calendarWasm?: Exports };
@@ -175,11 +184,14 @@ export const calendarCrypto = {
   sealImportedObject: (snapshot: object, item: object, ics: string) =>
     invoke(wasm => wasm.sealImportedObject(json(snapshot), json(item), utf8.encode(ics))),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
+  sharedMetadata: (snapshot: object) => invoke(wasm => wasm.sharedMetadata(json(snapshot))),
+  chainOwner: (chain: string[]) => invoke(wasm => wasm.chainOwner(json(chain))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
   writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
+  newOwners: (contacts: object) => invoke(wasm => wasm.newOwners(json(contacts))),
   grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))
     .then(ids => ids ? ids.split('\n') : []),
   enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ExternalLink, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { Modal } from './ui';
 import { pickFromDrive } from '../drivePicker';
-import type { CalendarInfo } from '../calendarApi';
+import { targetName, type CalendarInfo } from '../calendarApi';
 import { useTasksData } from '../tasksData';
 import { imageURL, type FileLink, type Reminder, type Status, type Task, type TaskBody } from '../tasksApi';
 import { dateOnly, localRFC3339 } from '../taskParse';
@@ -141,7 +141,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
           <>
             <label htmlFor="tk-list">List</label>
             <select id="tk-list" value={list} onChange={(e) => setList(e.target.value)}>
-              {writable.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {writable.map((c) => <option key={c.id} value={c.id}>{targetName(c)}</option>)}
             </select>
           </>
         )}

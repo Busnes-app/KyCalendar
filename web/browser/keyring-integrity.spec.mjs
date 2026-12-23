@@ -471,6 +471,66 @@ test('a hosted member creates, edits, moves and deletes a sealed event', async (
   expectSealed(store.writes.at(-1), 'object');
 });
 
+for (const role of ['reader', 'editor']) {
+  test(`a hosted member opens a calendar shared with them as ${role} once they accept its owner`, async ({ page, context }, testInfo) => {
+    const title = 'Private garden day', start = new Date();
+    start.setHours(12, 0, 0, 0);
+    const store = await enrolledBrowserAccount(context, page, { shared: { role, events: [{ Title: title, Notes: '',
+      Start: start.toISOString(), End: new Date(start.getTime() + 3_600_000).toISOString() }] } });
+    const phone = testInfo.project.use.viewport.width <= 720;
+    const calendars = async () => { if (phone) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click(); };
+    const event = page.locator('.fc-event, .fc-list-event', { hasText: title });
+    await page.goto('/');
+    await calendars();
+    await expect(page.getByText('ann@example.test shared this with you.')).toBeVisible();
+    // Before the person decides: nothing of it is read or written, and none of its text shows.
+    await expect(event).toHaveCount(0);
+    await expect(page.getByText('Garden')).toHaveCount(0);
+    expect(store.writes).toEqual([]);
+    await page.getByRole('button', { name: 'Review and open' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(store.ownerSafetyNumber)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Open calendar' }).click();
+    const list = page.getByRole('list', { name: 'Shared with you' });
+    await expect(list.getByText('Garden')).toBeVisible();
+    await expect(list.getByText(role === 'reader' ? 'From ann@example.test · view only' : 'From ann@example.test')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^(Edit|Delete|Share) Garden/ })).toHaveCount(0);
+    expect(store.writes.map(w => new URL(w.path, 'http://x').pathname)).toEqual(Array(store.writes.length).fill('/api/e2ee/v1/accounts/me/chains/pins'));
+    expect(store.writes.length).toBeGreaterThan(0);
+
+    // The choice is kept: after a reload it opens without asking.
+    await page.reload();
+    await expect(event.first()).toBeVisible();
+    const pins = store.writes.length;
+    await event.first().click();
+    if (role === 'reader') {
+      await expect(dialog.getByText(title)).toBeVisible();
+      await expect(dialog.getByRole('button', { name: /^(Save|Delete)$/ })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'New event' }).click();
+      await expect(dialog.getByLabel('Calendar', { exact: true }).locator('option')).toHaveCount(1); // only their own
+      return;
+    }
+    await dialog.getByLabel('Title', { exact: true }).fill('Private garden evening');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.fc-event, .fc-list-event', { hasText: 'Private garden evening' }).first()).toBeVisible();
+    // A new event goes to the user's own calendar unless they pick the shared one.
+    await page.getByRole('button', { name: 'New event' }).click();
+    const target = dialog.getByLabel('Calendar', { exact: true });
+    await expect(target).toHaveValue('personal');
+    await target.selectOption({ label: 'Garden (shared by ann@example.test)' });
+    await dialog.getByLabel('Title', { exact: true }).fill('Private planting');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect([store.objects.get('personal').size, store.objects.get('garden').size]).toEqual([0, 2]);
+    const writes = store.writes.slice(pins);
+    expect(writes).toHaveLength(2);
+    for (const write of writes) expectSealed(write, 'object');
+    expectSigned(writes);
+  });
+}
+
 test('a hosted member creates and renames a sealed calendar; its colour stays in the browser', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
   await page.goto('/');

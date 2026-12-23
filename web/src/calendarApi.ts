@@ -8,6 +8,8 @@ export interface CalendarInfo {
   kind: 'personal' | 'group'; role: 'owner' | 'manager' | 'editor' | 'reader';
   components: Component[]; // fixed at creation
   subscription?: SubscriptionInfo;
+  // Shared by another person, by address ('' while unknown); never set on the user's own calendar.
+  shared_by?: string;
 }
 export type Component = 'VEVENT' | 'VTODO';
 // HOLDS are the component sets a calendar can be created with.
@@ -19,6 +21,15 @@ export const HOLDS = {
 export type Holds = keyof typeof HOLDS;
 export const holdsOf = (v: string): Holds => (v === 'tasks' || v === 'both' ? v : 'events');
 export const canAddEvents = (c: CalendarInfo) => c.role !== 'reader' && !c.subscription && c.components.includes('VEVENT');
+/** Where a new event goes until the user picks: a shown calendar of their own, never one somebody
+ * else shares while an own one takes events. */
+export function defaultTarget(writable: CalendarInfo[], hidden: Set<string>): CalendarInfo {
+  const own = writable.filter((c) => c.shared_by === undefined);
+  const from = own.length > 0 ? own : writable;
+  return from.find((c) => !hidden.has(c.id)) ?? from[0];
+}
+/** A calendar's name where the user chooses one to write to. */
+export const targetName = (c: CalendarInfo) => (c.shared_by ? `${c.name} (shared by ${c.shared_by})` : c.name);
 export type Freq = '' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
 export interface RepeatInfo { freq: Freq; weekdays?: string[] }
 export interface EventInfo {

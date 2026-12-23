@@ -228,7 +228,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     : view.kind === 'list' ? listName(view.id) : view.kind === 'area' ? areas.find((a) => a.id === view.id)?.name ?? 'Area'
       : views.find((v) => v.id === view.id)?.name ?? 'View';
   const writable = lists.filter((c) => c.role !== 'reader' && !c.subscription);
-  const targetList = view.kind === 'list' && writable.some((c) => c.id === view.id) ? view.id : inboxId || writable[0]?.id || '';
+  const targetList = view.kind === 'list' && writable.some((c) => c.id === view.id) ? view.id : inboxId || writable.find((c) => c.shared_by === undefined)?.id || '';
   const currentList = view.kind === 'list' ? lists.find((c) => c.id === view.id) : undefined;
 
   async function toggle(t: Task) {
@@ -292,7 +292,9 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
       </li>
     );
   };
-  const personal = lists.filter((c) => c.kind === 'personal' && c.id !== inboxId);
+  // A group's list, or one another person shares.
+  const isShared = (c: CalendarInfo) => c.kind === 'group' || c.shared_by !== undefined;
+  const personal = lists.filter((c) => !isShared(c) && c.id !== inboxId);
   const inArea = new Set(areas.flatMap((a) => a.lists));
   const sidebarBody = (
     <nav className="kc-sidebar tk-sidebar" aria-label="Task lists">
@@ -324,10 +326,10 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
           <ul className="tk-navlist">{personal.filter((c) => !inArea.has(c.id)).map((c) => navItem({ kind: 'list', id: c.id }, c.name, ListTodo, counts[c.id]))}</ul>
         </div>
       )}
-      {lists.some((c) => c.kind === 'group' && !inArea.has(c.id)) && (
+      {lists.some((c) => isShared(c) && !inArea.has(c.id)) && (
         <div className="tk-group">
           <h3>Shared</h3>
-          <ul className="tk-navlist">{lists.filter((c) => c.kind === 'group' && !inArea.has(c.id)).map((c) => navItem({ kind: 'list', id: c.id }, c.name, ListTodo, counts[c.id], c.role === 'reader' ? 'Read-only' : undefined))}</ul>
+          <ul className="tk-navlist">{lists.filter((c) => isShared(c) && !inArea.has(c.id)).map((c) => navItem({ kind: 'list', id: c.id }, c.name, ListTodo, counts[c.id], c.role === 'reader' ? 'Read-only' : undefined))}</ul>
         </div>
       )}
       {views.length > 0 && (
@@ -373,7 +375,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
           {!isToday && !review && (
             <p className="tk-meta">
               {(() => { const n = topLevel(board ? shown ?? [] : rows).filter((t) => view.kind === 'smart' && view.id === 'completed' ? true : isOpen(t)).length; const word = view.kind === 'smart' && view.id === 'completed' ? 'done' : 'open'; return `${n} ${word} task${n === 1 ? '' : 's'}`; })()}
-              {currentList?.kind === 'group' && ` · shared list${currentList.role === 'reader' ? ', read-only' : ''}`}
+              {currentList && isShared(currentList) && ` · shared list${currentList.role === 'reader' ? ', read-only' : ''}`}
             </p>
           )}
         </div>

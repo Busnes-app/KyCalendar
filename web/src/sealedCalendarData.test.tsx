@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
-import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { confirmMember, createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
 import type { EventBody } from './calendarApi';
@@ -19,7 +19,9 @@ vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
   parseImport: vi.fn(), sealImportedObject: vi.fn(),
 } }));
-afterEach(() => { cleanup(); vi.resetAllMocks(); localStorage.clear(); });
+const sharing = vi.hoisted(() => ({ SHARING: true }));
+vi.mock('./sharing', () => ({ get SHARING() { return sharing.SHARING; } }));
+afterEach(() => { sharing.SHARING = true; cleanup(); vi.resetAllMocks(); localStorage.clear(); });
 beforeEach(() => { vi.mocked(syncPersonalItems).mockResolvedValue({ token: '', items: new Map() }); });
 
 const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} };
@@ -151,6 +153,105 @@ it('offers sharing on an owned collection and the key-change review on a closed 
   expect(screen.getByRole('status').textContent).toContain("confirm a member's new key");
   fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
   expect(screen.getByText('11111 22222')).toBeTruthy();
+});
+
+const theirs: PersonalCalendar = { ...work, id: 'theirs', name: 'Garden', shared: { owner: 'ann@example.test' } };
+
+it('offers no sharing while sharing cannot be stopped', async () => {
+  sharing.SHARING = false;
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const { RowActions, listCalendars } = sealedCalendarData(session());
+  const [open] = await listCalendars();
+  render(<>{RowActions && <RowActions calendar={open} onChanged={() => {}} />}</>);
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('lists a calendar of somebody else last, never as the user\'s to manage, and says whose it is', async () => {
+  const seen = { ...theirs, id: 'seen', readOnly: true, subscribed: true as const };
+  vi.mocked(personalCalendars).mockResolvedValue([theirs, seen, work]);
+  const data = sealedCalendarData(session());
+  const rows = await data.listCalendars();
+  expect(rows.map((r) => [r.id, r.role, r.shared_by])).toEqual([['work', 'owner', undefined], ['theirs', 'editor', 'ann@example.test'], ['seen', 'reader', 'ann@example.test']]);
+  expect(rows[2].subscription).toBeUndefined();
+  const { RowActions, RowNote } = data;
+  render(<>{rows.slice(1).map((r) => <div key={r.id}>{RowActions && <RowActions calendar={r} onChanged={() => {}} />}{RowNote && <RowNote calendar={r} onChanged={() => {}} />}</div>)}</>);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByText('From ann@example.test')).toBeTruthy();
+  expect(screen.getByText('From ann@example.test · view only')).toBeTruthy();
+  await expect(data.patchCalendar!('theirs', { name: 'Mine' })).rejects.toThrow(/read-only/);
+  await expect(data.createEvent!('seen', body)).rejects.toThrow(/read-only/);
+  expect(secureFetch).not.toHaveBeenCalled();
+  expect(putPersonalObject).not.toHaveBeenCalled();
+});
+
+it('opens a calendar from someone new only once the user accepts the identity shown', async () => {
+  const owner = { account: 'usr_ann', email: 'ann@example.test', safetyNumber: '33333 44444', head: 'cd' };
+  vi.mocked(personalCalendars).mockResolvedValue([work, { ...closed, name: 'Shared calendar', changedMembers: [], shared: { owner: owner.email }, newOwner: owner }]);
+  const s = session();
+  const data = sealedCalendarData(s);
+  const [, row] = await data.listCalendars();
+  const changed = vi.fn();
+  const { RowNote } = data;
+  render(<>{RowNote && <RowNote calendar={row} onChanged={changed} />}</>);
+  fireEvent.click(screen.getByRole('button', { name: 'Review and open' }));
+  expect(screen.getByText('33333 44444')).toBeTruthy();
+  expect(confirmMember).not.toHaveBeenCalled();
+  vi.mocked(confirmMember).mockRejectedValueOnce(new Error('The confirmation stopped before it finished. Try again.'));
+  fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Try again/);
+  expect(changed).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(vi.mocked(confirmMember).mock.calls.at(1)).toEqual([s, 'usr_ann', 'cd', true]);
+});
+
+it('a changed owner key is confirmed as a change, never as someone new', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([{ ...closed, shared: { owner: 'bob@example.test' } }]);
+  const s = session();
+  const data = sealedCalendarData(s);
+  const [row] = await data.listCalendars();
+  const { RowNote } = data;
+  render(<>{RowNote && <RowNote calendar={row} onChanged={() => {}} />}</>);
+  expect(screen.getByRole('status').textContent).toContain("its owner's new key");
+  fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
+  fireEvent.click(screen.getByRole('button', { name: /confirm their new key/ }));
+  await waitFor(() => expect(confirmMember).toHaveBeenCalledWith(s, 'usr_bob', 'ab'));
+});
+
+it('a shared calendar that cannot be read, or holds too much, never hides the user\'s own', async () => {
+  const theirTasks: PersonalCalendar = { ...lists, id: 'their-tasks', shared: { owner: 'ann@example.test' } };
+  vi.mocked(personalCalendars).mockResolvedValue([theirs, theirTasks, work, lists]);
+  const s = session();
+  const data = sealedCalendarData(s);
+  const row = (await data.listCalendars()).find((c) => c.id === 'theirs')!;
+  const { RowNote } = data;
+  let fault = '';
+  vi.mocked(syncPersonalItems).mockImplementation(async (c) => {
+    if (c.shared && fault === 'gone') throw new Error('Could not read Calendar items.');
+    return { token: '', items: new Map([['a.ics', item('a.ics', { wire: { uid: c.id, component: c.components[0], skeleton: c.id, sealed: 'AQ==' } })]]) };
+  });
+  const one = { uid: 'x', all_day: false, start_ms: Date.UTC(2026, 11, 14, 10), end_ms: Date.UTC(2026, 11, 14, 11) };
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(async (skeleton) => {
+    if (skeleton === 'theirs' && fault === 'damaged') throw new Error('no');
+    return skeleton === 'theirs' && fault === 'many' ? Array.from({ length: 5001 }, () => one) : [one];
+  });
+  const read = async () => (await data.listEvents(new Date(0), new Date(1), 'UTC', ['theirs', 'work'])).map((e) => e.calendar_id);
+  const note = () => { cleanup(); render(<>{RowNote && <RowNote calendar={row} onChanged={() => {}} />}</>); return screen.queryByRole('status')?.textContent ?? ''; };
+  expect(await read()).toEqual(['work', 'theirs']);
+  for (fault of ['gone', 'many']) {
+    expect(await read()).toEqual(['work']);
+    expect(note()).toMatch(/Can't be read/);
+  }
+  fault = 'gone';
+  expect((await data.tasks.listTasks({})).map((t) => t.calendar_id)).toEqual(['tasks']);
+  fault = 'damaged';
+  expect(await read()).toEqual(['work']);
+  fault = '';
+  expect(await read()).toEqual(['work', 'theirs']);
+  expect(note()).toBe('');
+  fault = 'gone';
+  s.lifetime.abort();
+  await expect(read()).rejects.toThrow();
 });
 
 // Writes: one item 'a' the holder wrote, in the writable collection.

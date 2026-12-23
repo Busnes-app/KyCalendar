@@ -720,6 +720,28 @@ func TestE2EEP4DirectShareTamperSQLInjectAndAudit(t *testing.T) {
 		t.Fatal("bob or carol failed to open shared calendar v1")
 	}
 
+	// The role holds on the server whatever a client asks: Carol writes, deletes and renames nothing,
+	// Bob writes but does not rename.
+	sealed := e2eeMustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")})
+	for _, c := range []struct {
+		who    *p4Client
+		method string
+		path   string
+		body   any
+		want   int
+	}{
+		{carol, "PUT", "/objects/r.ics", map[string]any{"skeleton": e2eeV2Skel("r-1"), "sealed": sealed}, http.StatusForbidden},
+		{bob, "PUT", "/objects/e.ics", map[string]any{"skeleton": e2eeV2Skel("e-1"), "sealed": sealed}, http.StatusCreated},
+		{carol, "DELETE", "/objects/e.ics", nil, http.StatusForbidden},
+		{carol, "PUT", "/metadata", map[string]any{"sealed_metadata": []byte("meta")}, http.StatusForbidden},
+		{bob, "PUT", "/metadata", map[string]any{"sealed_metadata": []byte("meta")}, http.StatusForbidden},
+	} {
+		path := "/api/e2ee/v1/calendars/" + calID + c.path
+		if w := e2eeReq(t, env.srv, c.who.sess, c.method, path, c.body, withHeader(c.who.proof(c.method, path), "If-None-Match", "*")); w.Code != c.want {
+			t.Errorf("%s %s by %s: got %d %s, want %d", c.method, c.path, c.who.user.ID, w.Code, w.Body, c.want)
+		}
+	}
+
 	// Verified "Shared with" shows Alice, Bob (editor), Carol (reader) to every holder!
 	sw, err := contentkey.CalendarSharedWith(alice.user.ID, gc, kcBob, nil, nil, bob.pins, bob.user.ID)
 	if err != nil || len(sw) != 3 {

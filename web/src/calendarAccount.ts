@@ -146,6 +146,11 @@ export type PersonalCalendar = {
   unreadable?: true;
   // Members of an unreadable collection whose key changed and isn't confirmed yet.
   changedMembers?: ChangedMember[];
+  // Somebody else's calendar, shared with this account: who owns it, by the address their verified
+  // identity carries ('' while that isn't known).
+  shared?: { owner: string };
+  // The owner of an unreadable shared calendar, not accepted by this account yet.
+  newOwner?: ChangedMember;
   snapshot: {
     ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Metadata: string;
     Grants: string[]; Contacts: Contacts;
@@ -200,18 +205,29 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   // current pins once, the first time a collection has members.
   let pinsLoaded: Promise<unknown> | undefined;
   for (const calendar of calendars.calendars) {
-    if (!row(calendar) || calendar.role !== 'owner' || calendar.kind !== 'personal' || calendar.archived) continue;
+    // A group's calendars need the group's own keys, which this browser doesn't hold.
+    if (!row(calendar) || calendar.kind !== 'personal' || calendar.archived) continue;
+    const shared = calendar.role !== 'owner';
     const id = calendar.id;
-    if (typeof id !== 'string' || !id || id === '.' || id === '..' || !Array.isArray(calendar.components) || !base64(calendar.sealed_metadata)) throw new Error('Invalid Calendar collection.');
+    if (typeof id !== 'string' || !id || id === '.' || id === '..' || !Array.isArray(calendar.components) || (!shared && !base64(calendar.sealed_metadata))) throw new Error('Invalid Calendar collection.');
     const components = calendar.components.filter((kind): kind is ItemKind => kind === 'VEVENT' || kind === 'VTODO');
     let members: Contacts = {};
     try {
       const candidates = wraps.calendar_wraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
       const newest = candidates.sort((a, b) => b.version - a.version)[0];
+      // Another person's malformed calendar stays closed; it never keeps this account's own from opening.
+      if (!base64(calendar.sealed_metadata)) throw new Error('Calendar name unavailable.');
       if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
-      const [chain, sharing] = await Promise.all([
-        readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/calendar', signal), readSharing(id, signal, [], contacts),
-      ]);
+      const path = '/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/';
+      let chain: string[], sharing: { grants: string[]; contacts: Contacts };
+      if (shared) {
+        // Only the owner signs a shared calendar that opens here, so only the owner is fetched.
+        const [rows, grants] = await Promise.all([readChain(path + 'calendar', signal), readChain(path + 'grant', signal)]);
+        chain = rows;
+        sharing = { grants, contacts: await readContacts([await calendarCrypto.chainOwner(rows)], signal, contacts) };
+      } else {
+        [chain, sharing] = await Promise.all([readChain(path + 'calendar', signal), readSharing(id, signal, [], contacts)]);
+      }
       members = sharing.contacts;
       if (Object.keys(sharing.contacts).length > 0) {
         pinsLoaded ??= readPins(signal).then(pins => calendarCrypto.loadPins(pins));
@@ -222,16 +238,21 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
         ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
         Grants: sharing.grants, Contacts: sharing.contacts,
       };
-      const name = await calendarCrypto.personalMetadata(snapshot);
-      result.push({ id, name, snapshot, readOnly: calendar.rotate_required === true || calendar.subscribed === true,
-        components, ...(calendar.subscribed === true ? { subscribed: true as const } : {}) });
+      const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
+      const name = meta ? meta.name : await calendarCrypto.personalMetadata(snapshot);
+      result.push({ id, name, snapshot, components,
+        readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false,
+        ...(meta ? { shared: { owner: meta.owner } } : {}), ...(calendar.subscribed === true ? { subscribed: true as const } : {}) });
     } catch (error) {
       // One collection this browser can't open (a rotation in progress, a damaged record)
       // must not hide the others.
       if (signal.aborted) throw error;
       // A member's unconfirmed key change keeps it closed: say who, so the owner can confirm.
-      const changedMembers = Object.keys(members).length > 0 ? await calendarCrypto.contactStatus(members).catch(() => []) : [];
-      result.push({ id, name: "Calendar that can't be opened here", components, readOnly: true, unreadable: true, changedMembers,
+      const known = Object.keys(members).length > 0;
+      const changedMembers = known ? await calendarCrypto.contactStatus(members).catch(() => []) : [];
+      const newOwner = shared && known ? (await calendarCrypto.newOwners(members).catch(() => []))[0] : undefined;
+      result.push({ id, name: shared ? 'Shared calendar' : "Calendar that can't be opened here", components, readOnly: true, unreadable: true, changedMembers,
+        ...(shared ? { shared: { owner: (newOwner ?? changedMembers[0])?.email ?? '' } } : {}), ...(newOwner ? { newOwner } : {}),
         snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } });
     }
   }
@@ -252,16 +273,20 @@ export async function createCollection(session: CalendarSession, id: string, nam
 
 export type ShareOutcome = { shared: true; safetyNumber: string } | { shared: false; blocked: true; safetyNumber: string; member: string; head: string };
 
-/** Confirm a member's changed key after the owner compared the new safety number with them. The
- * browser signs the pin and the choice, and posts them in order. */
-export async function confirmMember(session: CalendarSession, account: string, head: string) {
+/** Confirm a member's changed key after the user compared the new safety number with them, or with
+ * `first` accept the owner of a calendar shared with this account for the first time. The browser
+ * signs the pin and the choice, and posts them in order. */
+export async function confirmMember(session: CalendarSession, account: string, head: string, first = false) {
   const signal = session.lifetime.signal;
   await session.guard();
   const [contacts, pins] = await Promise.all([readContacts([account], signal), readPins(signal)]);
   await session.guard();
   // Wasm pins only the head whose number was shown; a different key served now is refused.
-  const { steps } = await session.confirmRequest({ Pins: pins, Account: account, Contact: contacts[account], Head: head })
-    .catch(() => { throw new Error("This member's key changed again. Reload, compare the new number, then confirm."); });
+  const { steps, mismatch, full } = await session.confirmRequest({ Pins: pins, Account: account, Contact: contacts[account], Head: head, ...(first ? { New: true } : {}) })
+    .catch(() => { throw new Error(first ? 'The key shown here is no longer their current one. Reload, then compare the new number.'
+      : "This member's key changed again. Reload, compare the new number, then confirm."); });
+  if (mismatch) throw new Error('Someone else you know in Calendar already uses that address. Nothing was opened.');
+  if (full || !steps) throw new Error('This browser keeps up to 50 people you share with. Nothing was opened.');
   for (const step of steps) {
     await session.guard();
     const response = await secureFetch(step.path, {

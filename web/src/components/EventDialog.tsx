@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, type Answer, type CalendarInfo, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
+import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, targetName, type Answer, type CalendarInfo, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
 import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
 import { linkify } from '../linkify';
@@ -368,7 +368,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
             <>
               <label htmlFor="kc-calendar">Calendar</label>
               <select id="kc-calendar" value={form.calendarId} onChange={(e) => set({ calendarId: e.target.value })}>
-                {writable.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                {writable.map((c) => <option key={c.id} value={c.id}>{targetName(c)}</option>)}
               </select>
             </>
           )}

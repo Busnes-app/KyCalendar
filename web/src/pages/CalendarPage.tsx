@@ -11,7 +11,7 @@ import listPlugin from '@fullcalendar/list';
 import interactionPlugin from '@fullcalendar/interaction';
 import type { DatesSetArg, DateSelectArg, EventClickArg, EventDropArg, EventInput } from '@fullcalendar/core';
 import type { EventResizeDoneArg } from '@fullcalendar/interaction';
-import { ApiError, browserZone, canAddEvents, type CalendarInfo, type EventInfo } from '../calendarApi';
+import { ApiError, browserZone, canAddEvents, defaultTarget, type CalendarInfo, type EventInfo } from '../calendarApi';
 import { calendarColors, textOn } from '../calendarColors';
 import { CalendarSidebar } from '../components/CalendarSidebar';
 import { EventDialog } from '../components/EventDialog';
@@ -278,7 +278,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   const openCreate = (start: Date, end: Date, allDay: boolean) => {
     if (writable.length === 0) return;
     focusAfterReload.current = null;
-    const target = writable.find((c) => !hidden.has(c.id)) ?? writable[0];
+    const target = defaultTarget(writable, hidden);
     setDialog({ key: ++opens.current, initial: emptyForm(start, end, allDay, target.id) });
   };
   // A "New meeting" link (main.tsx kept its query): open the editor prefilled, once, as soon as
@@ -291,7 +291,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
     const s = new Date();
     s.setMinutes(0, 0, 0);
     s.setHours(s.getHours() + 1);
-    const target = writable.find((c) => !hidden.has(c.id)) ?? writable[0];
+    const target = defaultTarget(writable, hidden);
     const initial = { ...emptyForm(s, new Date(s.getTime() + 3600_000), false, target.id), title: link.title, description: link.description };
     setDialog({ key: ++opens.current, initial, people: link.attendees });
   });

@@ -38,6 +38,18 @@ describe('CalendarSidebar', () => {
     expect(screen.getAllByRole('checkbox').length).toBe(3);
   });
 
+  it('groups what other people share, and only then', () => {
+    const mine = { ...cals[0], name: 'Mine' }, theirs: CalendarInfo = { ...cals[0], id: 'cal_s', name: 'Garden', role: 'editor', shared_by: 'ann@example.test' };
+    const view = (list: CalendarInfo[]) => <CalendarSidebar calendars={list} hidden={new Set()} onToggle={vi.fn()} onChanged={vi.fn()} />;
+    const { rerender } = render(view([mine]));
+    expect(screen.queryByText('Shared with you')).toBeNull();
+    rerender(view([theirs, mine]));
+    const shared = screen.getByRole('list', { name: 'Shared with you' });
+    expect(within(shared).getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Show Garden']);
+    expect(within(shared).queryByRole('button', { name: /^(Edit|Delete) / })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Edit Mine' })).toBeTruthy();
+  });
+
   it('creates only what the data source can create', async () => {
     const createCalendar = vi.fn(async (b: { name: string; components?: readonly string[] }) => ({ ...cals[0], id: 'new', name: b.name }));
     const sealed: CalendarData = {
