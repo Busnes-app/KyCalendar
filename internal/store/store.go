@@ -65,6 +65,12 @@ var (
 	// does not hold version, target lacks current grant/membership or is unenrolled, or wrap is
 	// unbound/invalid).
 	ErrShareRefused = errors.New("store: key share refused")
+	// ErrEventHasGuests refuses a write that says nothing about who was told of an event with
+	// guests, or of the mark one left.
+	ErrEventHasGuests = errors.New("store: the event has guests")
+	// ErrMessageIDUsed refuses a write whose message ID its sender has used before: the message
+	// would be taken for the earlier one and never sent.
+	ErrMessageIDUsed = errors.New("store: message ID already used")
 	// ErrUnclosedMeetings refuses an org purge while any video meeting of the org is not closed.
 	ErrUnclosedMeetings = errors.New("org still has unclosed video meetings")
 )

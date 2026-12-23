@@ -85,7 +85,7 @@ func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 		deliver()
 		cancelled(t, st, "m-card")
 		// The cancelled copy is free time and still bob's to delete.
-		fb, err := scheduling.PersonalBusy(context.Background(), st, bob,
+		fb, err := scheduling.PersonalBusy(context.Background(), st, bob, false,
 			time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
 			time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC),
 			time.Now())

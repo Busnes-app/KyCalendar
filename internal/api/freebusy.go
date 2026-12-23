@@ -59,7 +59,7 @@ func (s *Server) handleFreeBusy(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusInternalServerError, "Failed to read free/busy")
 			return
 		default:
-			periods, err := scheduling.PersonalBusy(r.Context(), s.store, u, start, end, begun)
+			periods, err := scheduling.PersonalBusy(r.Context(), s.store, u, s.hosted(), start, end, begun)
 			if errors.Is(err, scheduling.ErrFreeBusyTooBig) {
 				s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Too much to show; choose fewer people or a shorter range", "code": "too_many_instances"})
 				return

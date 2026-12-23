@@ -1,0 +1,214 @@
+package scheduling
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/emersion/go-ical"
+
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/itip"
+)
+
+// MaxGuests is how many people one event may have besides its organizer on a hosted server
+// (owner, 2026-12-23).
+const MaxGuests = 25
+
+// GuestMessage is one message of a GuestWrite: what it says it is, and the event it carries.
+type GuestMessage struct {
+	To       itip.Address
+	Method   string
+	Calendar *ical.Calendar
+}
+
+// GuestWrite is one change of a hosted event with guests, with everything its writer says about who
+// is told (E2EE EE8). The server reads times, people and answers, never a title: the client plans the
+// messages, and Check finds the guest it forgot.
+type GuestWrite struct {
+	Self       itip.Address   // the writer
+	Prev, Next *ical.Calendar // Prev is nil for a new event
+	Messages   []GuestMessage
+	NotTold    []itip.Address // left out by the writer's own choice
+	Filing     bool           // the write files a message from the writer's scheduling inbox
+}
+
+// GuestRefusal is why a GuestWrite is refused, and which people it is about.
+type GuestRefusal struct {
+	Code, Msg string
+	Guests    []itip.Address
+}
+
+func (e *GuestRefusal) Error() string { return e.Msg }
+
+func refuse(code, msg string, about ...itip.Address) error {
+	return &GuestRefusal{Code: code, Msg: msg, Guests: about}
+}
+
+// Check checks w and returns the people it adds to the writer's own event.
+//
+// The organizer accounts for every guest, before and after the change, removed ones included: an
+// invitation, a cancellation, or NotTold. Only a save that changes nothing a guest can see (an answer
+// filed, a message sent again) may leave people out. Anyone else changes only their own copy, and
+// tells the organizer their answer or says that they don't.
+func (w GuestWrite) Check() (added []itip.Address, err error) {
+	if err := single(w.Next); err != nil {
+		return nil, err
+	}
+	if !itip.Shared(w.Next) && (w.Prev == nil || !itip.Shared(w.Prev)) {
+		return nil, refuse("no_guests", "The event has no guests: save it as an ordinary event")
+	}
+	after, err := itip.Guests(w.Next)
+	if err != nil {
+		return nil, refuse("bad_guest", "A guest is listed twice or has no address")
+	}
+	organizer, ok := itip.Organizer(w.Next)
+	if w.Prev != nil {
+		if before, had := itip.Organizer(w.Prev); had {
+			if (ok && before != organizer) || (!ok && before != w.Self) {
+				return nil, refuse("not_organizer", "Only the organizer can change whose event this is")
+			}
+			organizer, ok = before, true
+		}
+		if eventUID(w.Prev) != eventUID(w.Next) {
+			return nil, refuse("bad_event", "An event with guests keeps its UID")
+		}
+	}
+	if !ok {
+		return nil, refuse("not_organizer", "An event with guests names its organizer")
+	}
+	seen := map[itip.Address]bool{}
+	for _, a := range w.NotTold {
+		if seen[a] {
+			return nil, refuse("guest_twice", "A guest is accounted for twice", a)
+		}
+		seen[a] = true
+	}
+	for _, m := range w.Messages {
+		if seen[m.To] {
+			return nil, refuse("guest_twice", "A guest is accounted for twice", m.To)
+		}
+		seen[m.To] = true
+		if err := single(m.Calendar); err != nil {
+			return nil, err
+		}
+		if eventUID(m.Calendar) != eventUID(w.Next) {
+			return nil, refuse("bad_message", "A message is about another event", m.To)
+		}
+	}
+	if organizer != w.Self {
+		return nil, w.checkAnswer(organizer)
+	}
+	return w.checkOrganizer(after, seen)
+}
+
+func (w GuestWrite) checkOrganizer(after []itip.Address, told map[itip.Address]bool) ([]itip.Address, error) {
+	if len(after) > MaxGuests {
+		return nil, refuse("too_many_guests", fmt.Sprintf("An event can have at most %d guests", MaxGuests))
+	}
+	var before []itip.Address
+	if w.Prev != nil {
+		before, _ = itip.Guests(w.Prev) // an unreadable line there names nobody to tell
+	}
+	invited := func(a itip.Address) bool { return slices.Contains(after, a) && !itip.Ended(w.Next) }
+	for _, m := range w.Messages {
+		want := itip.MethodCancel
+		if invited(m.To) {
+			want = itip.MethodRequest
+		}
+		// A cancellation to someone long removed is one sent again.
+		if m.Method != want || m.To == w.Self {
+			return nil, refuse("bad_message", "A message doesn't fit the guest list", m.To)
+		}
+		if want == itip.MethodRequest && (itip.Sequence(m.Calendar) != itip.Sequence(w.Next) || itip.Significant(w.Next, m.Calendar)) {
+			return nil, refuse("bad_message", "An invitation isn't for the event as saved", m.To)
+		}
+	}
+	for _, a := range w.NotTold {
+		if !slices.Contains(after, a) && !slices.Contains(before, a) {
+			return nil, refuse("bad_guest", "Not a guest of this event", a)
+		}
+	}
+	if w.Prev == nil || itip.Sequence(w.Prev) != itip.Sequence(w.Next) || !slices.Equal(before, after) || itip.Significant(w.Prev, w.Next) {
+		var missing []itip.Address
+		for _, a := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(before, after)))) {
+			if !told[a] {
+				missing = append(missing, a)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, refuse("guest_missing", "Say for every guest whether they are told", missing...)
+		}
+	}
+	return slices.DeleteFunc(after, func(a itip.Address) bool { return slices.Contains(before, a) }), nil
+}
+
+// checkAnswer checks a write to a copy of organizer's event: at most one REPLY, theirs alone, that
+// says what the copy says. Removing the event (its mark) answers DECLINED.
+func (w GuestWrite) checkAnswer(organizer itip.Address) error {
+	answer := itip.Answer(w.Next, w.Self)
+	gone := itip.Ended(w.Next) && (w.Filing || (w.Prev != nil && itip.Ended(w.Prev))) // the organizer called it off
+	if itip.Mark(w.Next) && !gone {
+		answer = "DECLINED"
+	}
+	if len(w.NotTold) > 0 && w.NotTold[0] != organizer {
+		return refuse("bad_guest", "Only the organizer is told your answer", w.NotTold[0])
+	}
+	if len(w.Messages)+len(w.NotTold) > 1 {
+		return refuse("bad_message", "One answer goes to the organizer alone", organizer)
+	}
+	for _, m := range w.Messages {
+		if m.Method != itip.MethodReply || m.To != organizer {
+			return refuse("not_organizer", "Only the organizer can invite people or cancel", m.To)
+		}
+		from, err := itip.Guests(m.Calendar)
+		if err != nil || len(from) != 1 || from[0] != w.Self || itip.Answer(m.Calendar, w.Self) != answer {
+			return refuse("bad_message", "The answer sent isn't the answer saved", m.To)
+		}
+		return nil
+	}
+	if len(w.NotTold) == 1 || gone || answer == "NEEDS-ACTION" {
+		return nil
+	}
+	was := answer // a copy that is new and not from the inbox is a file's, and nobody waits for it
+	if w.Prev != nil {
+		was = itip.Answer(w.Prev, w.Self)
+	} else if w.Filing {
+		was = "NEEDS-ACTION"
+	}
+	if was != answer {
+		return refuse("guest_missing", "Say whether the organizer is told your answer", organizer)
+	}
+	return nil
+}
+
+// single refuses what doesn't happen exactly once: series with guests come later.
+func single(cal *ical.Calendar) error {
+	events := 0
+	for _, c := range cal.Children {
+		switch {
+		case c.Name == ical.CompTimezone:
+		case c.Name != ical.CompEvent:
+			return refuse("bad_event", "Only an event has guests")
+		case c.Props.Get(ical.PropRecurrenceID) != nil:
+			return refuse("event_repeats", "A repeating event can't have guests yet")
+		default:
+			events++
+		}
+	}
+	if calendar.Recurring(cal) {
+		return refuse("event_repeats", "A repeating event can't have guests yet")
+	}
+	if events != 1 {
+		return refuse("bad_event", "One event at a time")
+	}
+	return nil
+}
+
+func eventUID(cal *ical.Calendar) string {
+	for _, c := range cal.Children {
+		if p := c.Props.Get(ical.PropUID); c.Name == ical.CompEvent && p != nil {
+			return p.Value
+		}
+	}
+	return ""
+}

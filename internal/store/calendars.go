@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,7 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersion/go-ical"
+
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
 )
@@ -420,6 +424,18 @@ type putOpts struct {
 	expectOrg          OrgID
 	expectPartsVersion *int64
 	exclusiveOrg       bool
+	countMessages      bool // the messages count against their sender's byte limit, as SubmitSealedOutbox's do
+	refuseGuests       bool // delete: ErrEventHasGuests for a meeting or its mark
+}
+
+// sharedEvent reports whether data is a meeting or the mark of one. What doesn't decode is treated
+// as one: a write that can't say what it changes is refused.
+func sharedEvent(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
+	return err != nil || itip.Shared(cal)
 }
 
 // retryObjectWrite runs f, retrying under an exclusive org lock if a shared-lock attempt saw
@@ -581,6 +597,9 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 	if (ifNoneMatch && exists) || (ifMatch != "" && (!exists || (ifMatch != "*" && prev.etag != ifMatch))) {
 		return false, ErrPreconditionFailed
 	}
+	if o.RefuseGuests && sharedEvent(prev.data) {
+		return false, ErrEventHasGuests
+	}
 	if opts.forceV2 {
 		if len(o.Sealed) == 0 && !o.SkeletonOnly {
 			return false, ErrPlaintextRefused
@@ -718,6 +737,11 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 		n, used, err := c.ownerUsage(ctx, tx, kind, id, o.CalendarID, o.Name)
 		if err != nil {
 			return false, err
+		}
+		for _, m := range rows {
+			if opts.countMessages && kind == "user" && m.SenderID == id {
+				used += int64(len(m.Body) + len(m.Sealed) + len(m.EnvelopeRecord))
+			}
 		}
 		if lim.MaxObjects > 0 && n+1 > lim.MaxObjects {
 			return false, countQuota(QuotaUserCap, "objects", lim.MaxObjects, n, 1)
@@ -904,6 +928,9 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 	}
 	if ifMatch != "" && ifMatch != "*" && prev.etag != ifMatch {
 		return ErrPreconditionFailed
+	}
+	if opts.refuseGuests && sharedEvent(prev.data) {
+		return ErrEventHasGuests
 	}
 	var rows []*OutboxMessage
 	if plan != nil {

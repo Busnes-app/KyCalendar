@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,17 +18,19 @@ type OutboxMessage struct {
 	// InviteLimit).
 	CountInviteBytes bool
 	NewInvitee       bool
-	ID               string
-	DedupeKey        string // unique: queueing the same message again is a no-op
-	SenderID         string // the user the message speaks for
-	Method           string
-	Recipient        string // calendar user address; internal or external is decided at delivery
-	Body             []byte
-	Status           string // pending, delivered or failed
-	Attempts         int
-	NextAttempt      time.Time
-	LastError        string
-	CreatedAt        time.Time
+	// MustBeNew refuses the write (ErrMessageIDUsed) when DedupeKey was queued before.
+	MustBeNew   bool
+	ID          string
+	DedupeKey   string // unique: queueing the same message again is a no-op
+	SenderID    string // the user the message speaks for
+	Method      string
+	Recipient   string // calendar user address; internal or external is decided at delivery
+	Body        []byte
+	Status      string // pending, delivered, failed, expired or OutboxNotTold
+	Attempts    int
+	NextAttempt time.Time
+	LastError   string
+	CreatedAt   time.Time
 	// Format v2 sealed outbox fields (EE1, EE8, EE10): required in hosted mode unless SkeletonOnly.
 	Sealed         []byte
 	EnvelopeRecord []byte
@@ -50,6 +54,17 @@ const (
 	// visitor's browser to KyPost's sending key (EE14). Body is the event's skeleton.
 	OutboxBooking = "booking"
 )
+
+// OutboxNotTold is the status of a row that carries no message: its sender chose not to tell this
+// recipient about a change. It is never delivered and stays readable like a message's outcome.
+const OutboxNotTold = "not_told"
+
+// OutboxState is what became of one message, for its sender.
+type OutboxState struct {
+	MessageID, Recipient, Method, Kind string
+	Status                             string // pending, delivered, failed, expired or OutboxNotTold
+	Reason                             string // the worker's fixed code for the last failure
+}
 
 // pendingOutboxBytes is a scalar subquery: the bytes of every pending message. Every instance-cap
 // check adds it, so queued bodies and stored objects share MaxTotalBytes.
@@ -78,23 +93,27 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 	seen, invitees := map[string]bool{}, map[string]bool{}
 	// The senders' org write locks serialize their producers. Resolve dedupe and reserve quotas before
 	// inserting bodies: a refused large fan-out must not allocate its bytes in SQL/WAL.
+	keys := make([]string, 0, len(rows))
 	for _, m := range rows {
 		if c.store.requireSealed.Load() {
 			if err := validateHostedOutbox(m); err != nil {
 				return err
 			}
 		}
-		if seen[m.DedupeKey] {
+		keys = append(keys, m.DedupeKey)
+	}
+	queued, err := c.queuedKeys(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	for _, m := range rows {
+		if queued[m.DedupeKey] && m.MustBeNew {
+			return ErrMessageIDUsed
+		}
+		if queued[m.DedupeKey] || seen[m.DedupeKey] {
 			continue
 		}
 		seen[m.DedupeKey] = true
-		var exists int
-		if err := tx.QueryRowContext(ctx, c.q(`SELECT COUNT(*) FROM scheduling_outbox WHERE dedupe_key = ?`), m.DedupeKey).Scan(&exists); err != nil {
-			return err
-		}
-		if exists != 0 {
-			continue
-		}
 		fresh = append(fresh, m)
 		sz := int64(len(m.Body) + len(m.Sealed) + len(m.EnvelopeRecord))
 		adding += sz
@@ -129,12 +148,18 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 		return err
 	}
 
-	for _, m := range fresh {
+	// Several rows a statement: the sender's org waits on this transaction, and a meeting has a row
+	// for each guest.
+	for chunk := range slices.Chunk(fresh, outboxInsertRows) {
+		args := make([]any, 0, len(chunk)*17)
+		for _, m := range chunk {
+			args = append(args, m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt),
+				m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), cmp.Or(m.Status, "pending"), now, now, m.SenderID)
+		}
+		row := `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'',?,` + userOrg + `)`
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO scheduling_outbox
  (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,org_id)
- VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',0,?,'',?,`+userOrg+`) ON CONFLICT (dedupe_key) DO NOTHING`),
-			m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt),
-			m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), now, now, m.SenderID); err != nil {
+ VALUES `+strings.TrimSuffix(strings.Repeat(row+",", len(chunk)), ",")+` ON CONFLICT (dedupe_key) DO NOTHING`), args...); err != nil {
 			return err
 		}
 	}
@@ -145,10 +170,46 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 	return nil
 }
 
+// outboxInsertRows is how many outbox rows one INSERT holds, well under either database's limit on
+// parameters.
+const outboxInsertRows = 50
+
+// queuedKeys is which of keys are already on an outbox row, whatever became of it.
+func (c *calendarStore) queuedKeys(ctx context.Context, tx *sql.Tx, keys []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for chunk := range slices.Chunk(keys, 500) {
+		in, args := inList(chunk)
+		rows, err := tx.QueryContext(ctx, c.q(`SELECT dedupe_key FROM scheduling_outbox WHERE dedupe_key IN (`+in+`)`), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[k] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // validateHostedOutbox enforces EE1/EE3/EE8/EE10 on outbox rows in hosted mode: every row must
 // carry sealed ciphertext (with any readable skeleton passing EE3's allowlist) or be an explicit
-// skeleton-only message whose skeleton passes ValidateV2.
+// skeleton-only message whose skeleton passes ValidateV2. An OutboxNotTold row carries nothing.
 func validateHostedOutbox(m *OutboxMessage) error {
+	if m.Status == OutboxNotTold {
+		if len(m.Body)+len(m.Sealed)+len(m.EnvelopeRecord) != 0 {
+			return ErrPlaintextRefused
+		}
+		return nil
+	}
 	if len(m.Sealed) == 0 {
 		if !m.SkeletonOnly {
 			return ErrPlaintextRefused

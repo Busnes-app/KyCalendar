@@ -45,13 +45,23 @@ type Config struct {
 
 // TenancyConfig is the install's mode. Multi-tenant only: StaffOrg is KYCALENDAR_STAFF_ORG_ID
 // (D7) and Cells is KY_CELLS, the home regions this deployment serves (Cells, C5). Sharing is
-// KYCALENDAR_SHARING: whether the server takes new shares of personal calendars.
+// KYCALENDAR_SHARING: whether the server takes new shares of personal calendars. Invitations is
+// KYCALENDAR_INVITATIONS: whom members may invite (InvitationsOff, InvitationsPlan).
 type TenancyConfig struct {
 	Multi    bool
 	StaffOrg string
 	Cells    []string
 	Sharing  bool
+	// Invitations is empty in single-tenant mode, where KYCALENDAR_SCHEDULING decides.
+	Invitations string
 }
+
+// Whom a multi-tenant server's members may invite to an event. With InvitationsOff nobody new;
+// events that have guests can still be changed and cancelled.
+const (
+	InvitationsOff  = "off"
+	InvitationsPlan = "plan" // members of the same organization
+)
 
 // multiTenantStartup is the last gate (tenancy spec, Phased build plan, step 6): every
 // requirement below is checked, and a complete multi-tenant configuration is still refused
@@ -86,10 +96,11 @@ var (
 // multi-tenant settings, so a stray one never looks like it took effect.
 func tenancy(postgres bool, objects ObjectStorageConfig) (TenancyConfig, error) {
 	staff, rawCells, sharing := getEnv("KYCALENDAR_STAFF_ORG_ID", ""), getEnv("KY_CELLS", ""), getEnv("KYCALENDAR_SHARING", "")
+	invitations := getEnv("KYCALENDAR_INVITATIONS", "")
 	switch mode := getEnv("KYCALENDAR_TENANCY", "single"); mode {
 	case "single":
-		if staff != "" || rawCells != "" || sharing != "" {
-			return TenancyConfig{}, errors.New("KYCALENDAR_STAFF_ORG_ID, KY_CELLS and KYCALENDAR_SHARING apply to KYCALENDAR_TENANCY=multi only")
+		if staff != "" || rawCells != "" || sharing != "" || invitations != "" {
+			return TenancyConfig{}, errors.New("KYCALENDAR_STAFF_ORG_ID, KY_CELLS, KYCALENDAR_SHARING and KYCALENDAR_INVITATIONS apply to KYCALENDAR_TENANCY=multi only")
 		}
 		return TenancyConfig{}, nil
 	case "multi":
@@ -128,7 +139,14 @@ func tenancy(postgres bool, objects ObjectStorageConfig) (TenancyConfig, error) 
 	if sharing != "" && sharing != "true" && sharing != "false" {
 		return TenancyConfig{}, fmt.Errorf("KYCALENDAR_SHARING: true or false, got %q", sharing)
 	}
-	return TenancyConfig{Multi: true, StaffOrg: staff, Cells: cells, Sharing: sharing == "true"}, nil
+	switch invitations {
+	case "":
+		invitations = InvitationsOff
+	case InvitationsOff, InvitationsPlan:
+	default:
+		return TenancyConfig{}, fmt.Errorf("KYCALENDAR_INVITATIONS: off or plan, got %q", invitations)
+	}
+	return TenancyConfig{Multi: true, StaffOrg: staff, Cells: cells, Sharing: sharing == "true", Invitations: invitations}, nil
 }
 
 // ObjectStorageConfig is KYCALENDAR_S3_*: an S3-compatible HTTPS endpoint, its bucket and

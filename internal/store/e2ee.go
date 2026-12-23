@@ -228,6 +228,9 @@ type E2EEStore interface {
 	GetSealedObject(ctx context.Context, org OrgID, calendarID, name string) (*CalendarObject, error)
 	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
 	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error
+	PutGuestObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, expectPartsVersion *int64, messages []*OutboxMessage, lim OwnerLimits) (created bool, err error)
+	GuestObjectStored(ctx context.Context, org OrgID, o *CalendarObject, messages []*OutboxMessage) (bool, error)
+	OutboxStates(ctx context.Context, senderID string, messageIDs []string) ([]OutboxState, error)
 
 	ChainHead(ctx context.Context, org OrgID, kind, scopeID string) (uint64, []byte, error)
 	ListChainRecords(ctx context.Context, org OrgID, kind, scopeID string, afterSeq uint64, limit int) ([]ChainRecord, error)
@@ -940,6 +943,9 @@ func (e *e2eeStore) PutSealedObject(ctx context.Context, org OrgID, o *CalendarO
 	if org == "" {
 		return false, ErrNotFound
 	}
+	if o.RefuseGuests && sharedEvent(o.Data) {
+		return false, ErrEventHasGuests
+	}
 	// Pre-parse KCP2 parts and skeleton once before opening the DB transaction.
 	preValidateV2BestEffort(o)
 	uid := o.UID
@@ -962,6 +968,7 @@ func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarI
 	opts := putOpts{
 		expectOrg:          org,
 		expectPartsVersion: expectPartsVersion,
+		refuseGuests:       e.store.requireSealed.Load(), // only a client's own delete comes here
 	}
 	_, err := retryObjectWrite(func(exclusiveOrg bool) (struct{}, error) {
 		opts.exclusiveOrg = exclusiveOrg

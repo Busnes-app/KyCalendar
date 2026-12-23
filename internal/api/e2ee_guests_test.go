@@ -1,0 +1,705 @@
+package api_test
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/scheduling"
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+// inviting opens invitations inside an organization (KYCALENDAR_INVITATIONS=plan).
+func inviting(c *config.Config) { c.Tenancy.Invitations = config.InvitationsPlan }
+
+// putGuests saves the event at path through the guests route: over version etag, or as a new event.
+func (c *p4Client) putGuests(path, etag string, body map[string]any) *httptest.ResponseRecorder {
+	c.env.t.Helper()
+	path += "/guests"
+	h := c.proof("PUT", path)
+	if etag == "" {
+		h["If-None-Match"] = "*"
+	} else {
+		h["If-Match"] = etag
+	}
+	return e2eeReq(c.env.t, c.env.srv, c.sess, "PUT", path, body, h)
+}
+
+// guestWorld is alice, who invites, with a calendar of her own, and bob and dave, colleagues.
+type guestWorld struct {
+	*p5World
+	dave     *p4Client
+	cal, uid string
+	n        int
+	text     []byte // what message seals; a title when nil
+}
+
+func newGuestWorld(t *testing.T, opts ...func(*config.Config)) *guestWorld {
+	t.Helper()
+	w := &guestWorld{p5World: newP5World(t, append([]func(*config.Config){inviting}, opts...)...), cal: "cal-alice-guests", uid: "uid-lunch"}
+	w.dave = w.env.enrollUser(p5User(t, w.st, "dave"))
+	w.alice.createPersonalCalendar(w.cal, w.alice.fetchDir(w.alice))
+	return w
+}
+
+func (w *guestWorld) path() string {
+	return "/api/e2ee/v1/calendars/" + w.cal + "/objects/" + w.uid + ".ics"
+}
+
+// event is the readable half of alice's event; edits come last, as "OLD=>NEW".
+func (w *guestWorld) event(seq int, guests []string, edits ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\nBEGIN:VEVENT\r\nUID:%s\r\nSEQUENCE:%d\r\nDTSTAMP:20261209T090000Z\r\n", w.uid, seq)
+	b.WriteString("DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nORGANIZER:mailto:alice@example.com\r\n")
+	for _, g := range guests {
+		b.WriteString("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:" + g + "\r\n")
+	}
+	b.WriteString("END:VEVENT\r\nEND:VCALENDAR\r\n")
+	s := b.String()
+	for _, e := range edits {
+		from, to, _ := strings.Cut(e, "=>")
+		if !strings.Contains(s, from) {
+			w.t.Fatalf("no %q in %s", from, s)
+		}
+		s = strings.Replace(s, from, to, 1)
+	}
+	return s
+}
+
+// message is a signed envelope from c about event to addr (to its inbox, or skeleton-only for nil).
+func (w *guestWorld) message(c *p4Client, addr string, to *p4Client, method, event string, seq int) map[string]any {
+	w.t.Helper()
+	sk := strings.Replace(event, "BEGIN:VEVENT", "METHOD:"+method+"\r\nBEGIN:VEVENT", 1)
+	if method == "CANCEL" && !strings.Contains(sk, "STATUS:CANCELLED") {
+		sk = strings.Replace(sk, "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
+	}
+	id := p5MessageID(w.t)
+	env := contentkey.Envelope{Org: string(p5Org), SenderAccount: c.user.ID, RecipientAccount: "mailto:" + addr, Method: method, UID: w.uid,
+		Sequence: uint64(seq), DTStamp: "20261209T090000Z", Provenance: "client", SkeletonHash: contentkey.SkeletonHash([]byte(sk)), MessageID: id}
+	var rec contentkey.Record
+	var ct []byte
+	var err error
+	if to != nil {
+		env.RecipientAccount = to.user.ID
+		rec, ct, err = contentkey.SealEnvelope(env, to.dev.InboxVer, to.dev.InboxKey.PublicKey(), []byte(cmp.Or(string(w.text), "SUMMARY:"+p5Marker)))
+	} else {
+		rec, err = env.Record(nil)
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.sign(c, &rec)
+	body := map[string]any{"recipient": "mailto:" + addr, "method": method, "uid": w.uid, "message_id": id, "skeleton": sk, "envelope_record": rec.Encode()}
+	if ct != nil {
+		body["sealed"] = ct
+	}
+	return body
+}
+
+func (w *guestWorld) sign(c *p4Client, rec *contentkey.Record) {
+	w.t.Helper()
+	if err := rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: c.user.ID, Version: c.dev.DeviceID}, c.dev.DeviceSign); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// reply is c's signed answer to alice.
+func (w *guestWorld) reply(c *p4Client, partstat string, seq int) map[string]any {
+	w.t.Helper()
+	sk := strings.Replace(w.event(seq, []string{c.user.Email}, "NEEDS-ACTION=>"+partstat), "BEGIN:VEVENT", "METHOD:REPLY\r\nBEGIN:VEVENT", 1)
+	rec, err := contentkey.NewRecord(contentkey.TypeReply, string(p5Org), []byte(c.user.ID), nil, []byte(w.alice.user.ID), nil,
+		[]byte(w.uid), nil, fmt.Append(nil, seq), []byte("20261209T090000Z"), []byte(partstat), nil)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.sign(c, &rec)
+	return map[string]any{"recipient": "mailto:alice@example.com", "method": "REPLY", "uid": w.uid, "message_id": p5MessageID(w.t),
+		"skeleton": sk, "envelope_record": rec.Encode()}
+}
+
+func (w *guestWorld) notTold(addr string) map[string]any {
+	return map[string]any{"recipient": "mailto:" + addr, "message_id": p5MessageID(w.t)}
+}
+
+// save is one change's body; each has other sealed bytes, as a client's sealing does.
+func (w *guestWorld) save(event string, messages []map[string]any, notTold ...map[string]any) map[string]any {
+	w.t.Helper()
+	w.n++
+	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: uint64(w.n), Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: fmt.Append(nil, "ct-", w.n)}
+	return map[string]any{"skeleton": event, "sealed": e2eeMustKCP2(w.t, part), "messages": messages, "not_told": notTold}
+}
+
+// ok is r's ETag, for a change that must have been stored.
+func (w *guestWorld) ok(r *httptest.ResponseRecorder) string {
+	w.t.Helper()
+	if r.Code != http.StatusOK && r.Code != http.StatusCreated {
+		w.t.Fatalf("save: %d %s", r.Code, r.Body.String())
+	}
+	return r.Header().Get("ETag")
+}
+
+// invite stores a new event with bob and dave, both told, and returns its ETag.
+func (w *guestWorld) invite() string {
+	w.t.Helper()
+	ev := w.event(0, []string{"bob@example.com", "dave@example.com"})
+	return w.ok(w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{
+		w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", ev, 0)})))
+}
+
+// stored is the event's row, nil for none.
+func (w *guestWorld) stored() *store.CalendarObject {
+	w.t.Helper()
+	o, err := w.st.E2EE().GetSealedObject(w.ctx, p5Org, w.cal, w.uid+".ics")
+	if err != nil {
+		return nil
+	}
+	return o
+}
+
+func (w *guestWorld) states(c *p4Client, ids ...any) map[string]string {
+	w.t.Helper()
+	r := e2eeReq(w.t, w.srv, c.sess, "POST", "/api/e2ee/v1/outbox/states", map[string]any{"message_ids": ids}, nil)
+	var out struct {
+		States []struct {
+			MessageID string `json:"message_id"`
+			State     string
+			Reason    string
+		}
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &out); r.Code != http.StatusOK || err != nil {
+		w.t.Fatalf("states: %d %s", r.Code, r.Body.String())
+	}
+	got := map[string]string{}
+	for _, s := range out.States {
+		got[s.MessageID] = strings.TrimSuffix(s.State+" "+s.Reason, " ")
+	}
+	return got
+}
+
+// The organizer's change and what tells the guests are stored together, or not at all.
+func TestGuestsEventAndMessagesAreOneWrite(t *testing.T) {
+	w := newGuestWorld(t)
+	guests := []string{"bob@example.com", "dave@example.com"}
+	ev := w.event(0, guests)
+	toBob, toDave := w.message(w.alice, guests[0], w.bob, "REQUEST", ev, 0), w.message(w.alice, guests[1], w.dave, "REQUEST", ev, 0)
+	body := w.save(ev, []map[string]any{toBob, toDave})
+	r := w.alice.putGuests(w.path(), "", body)
+	if etag := w.ok(r); r.Code != http.StatusCreated || w.stored() == nil || w.stored().ETag != etag || len(w.due()) != 2 {
+		t.Fatalf("created: %d, %d messages", r.Code, len(w.due()))
+	}
+	if got := w.states(w.alice, toBob["message_id"], toDave["message_id"]); got[toBob["message_id"].(string)] != "pending" || len(got) != 2 {
+		t.Fatalf("states before delivery: %v", got)
+	}
+
+	// The answer got lost: the same request again changes nothing and sends nothing twice.
+	seq := w.stored().PartsVersion
+	again := w.alice.putGuests(w.path(), "", body)
+	if again.Code != http.StatusOK || again.Header().Get("ETag") != r.Header().Get("ETag") || len(w.due()) != 2 || w.stored().PartsVersion != seq {
+		t.Fatalf("the same request again: %d %s, %d messages", again.Code, again.Body.String(), len(w.due()))
+	}
+	w.deliver()
+	if again := w.alice.putGuests(w.path(), "", body); again.Code != http.StatusOK || len(w.due()) != 0 || len(w.inbox(w.bob.user)) != 1 {
+		t.Fatalf("again after delivery: %d %s", again.Code, again.Body.String())
+	}
+	if got := w.states(w.alice, toBob["message_id"], toDave["message_id"]); got[toBob["message_id"].(string)] != "delivered" {
+		t.Fatalf("states after delivery: %v", got)
+	}
+	// Nobody but the sender learns of a message.
+	if got := w.states(w.bob, toBob["message_id"], toDave["message_id"]); len(got) != 0 {
+		t.Fatalf("bob reads alice's delivery states: %v", got)
+	}
+
+	// Two browsers change the same event: the second one's change and messages are both refused.
+	etag := r.Header().Get("ETag")
+	move := func(hour string) map[string]any {
+		ev := w.event(1, guests, "T090000Z\r\nDTEND=>T"+hour+"0000Z\r\nDTEND")
+		return w.save(ev, []map[string]any{w.message(w.alice, guests[0], w.bob, "REQUEST", ev, 1), w.message(w.alice, guests[1], w.dave, "REQUEST", ev, 1)})
+	}
+	w.ok(w.alice.putGuests(w.path(), etag, move("07")))
+	if r := w.alice.putGuests(w.path(), etag, move("08")); r.Code != http.StatusPreconditionFailed || len(w.due()) != 2 || !strings.Contains(string(w.stored().Data), "T070000Z") {
+		t.Fatalf("the second browser: %d %s, %d messages", r.Code, r.Body.String(), len(w.due()))
+	}
+
+	// A message ID used before would be taken for the old message and never sent.
+	before := w.stored().ETag
+	ev = w.event(1, guests, "T090000Z\r\nDTEND=>T070000Z\r\nDTEND")
+	m := w.message(w.alice, guests[0], w.bob, "REQUEST", ev, 1)
+	before = w.ok(w.alice.putGuests(w.path(), before, w.save(ev, []map[string]any{m})))
+	if r := w.alice.putGuests(w.path(), before, w.save(ev, []map[string]any{m})); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "message_id_used") || w.stored().ETag != before {
+		t.Fatalf("a message ID used before: %d %s", r.Code, r.Body.String())
+	}
+
+	if r := e2eeReq(t, w.srv, w.alice.sess, "PUT", w.path()+"/guests", w.save(ev, nil), w.alice.proof("PUT", w.path()+"/guests")); r.Code != http.StatusPreconditionRequired {
+		t.Fatalf("without a version: %d %s", r.Code, r.Body.String())
+	}
+	if r := e2eeReq(t, w.srv, w.alice.sess, "PUT", w.path()+"/guests", w.save(ev, nil), map[string]string{"If-Match": before}); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "verified_device_required") {
+		t.Fatalf("without a device proof: %d %s", r.Code, r.Body.String())
+	}
+}
+
+// Every guest is accounted for once, and what a message says fits the event it is stored with.
+func TestGuestsEveryoneIsAccountedFor(t *testing.T) {
+	w := newGuestWorld(t)
+	const bob, dave = "bob@example.com", "dave@example.com"
+	etag := w.invite()
+	old := w.stored()
+	req := func(ev string, seq int, addr string, to *p4Client) map[string]any {
+		return w.message(w.alice, addr, to, "REQUEST", ev, seq)
+	}
+	refused := func(name string, body map[string]any, status int, code string, about ...string) {
+		t.Helper()
+		n := len(w.due())
+		r := w.alice.putGuests(w.path(), etag, body)
+		var got struct {
+			Code   string
+			Guests []string
+		}
+		_ = json.Unmarshal(r.Body.Bytes(), &got)
+		if r.Code != status || got.Code != code || !slices.Equal(got.Guests, append([]string{}, about...)) {
+			t.Errorf("%s: %d %s, want %s about %v", name, r.Code, r.Body.String(), code, about)
+		}
+		if w.stored().ETag != etag || len(w.due()) != n {
+			t.Errorf("%s: something was stored", name)
+		}
+	}
+	moved := w.event(1, []string{bob, dave}, "DTSTART:20261214T09=>DTSTART:20261214T08")
+	refused("a guest forgotten", w.save(moved, []map[string]any{req(moved, 1, bob, w.bob)}), 422, "guest_missing", dave)
+	refused("nobody told", w.save(moved, nil), 422, "guest_missing", bob, dave)
+	renamed := w.event(1, []string{bob, dave})
+	refused("a new title told to nobody", w.save(renamed, nil), 422, "guest_missing", bob, dave)
+	refused("a guest twice", w.save(moved, []map[string]any{req(moved, 1, bob, w.bob), req(moved, 1, bob, w.bob), req(moved, 1, dave, w.dave)}), 422, "guest_twice", bob)
+	refused("told and not told", w.save(moved, []map[string]any{req(moved, 1, bob, w.bob), req(moved, 1, dave, w.dave)}, w.notTold(bob)), 422, "guest_twice", bob)
+	alone := w.event(1, []string{bob})
+	refused("a removed guest forgotten", w.save(alone, []map[string]any{req(alone, 1, bob, w.bob)}), 422, "guest_missing", dave)
+	refused("a removed guest invited", w.save(alone, []map[string]any{req(alone, 1, bob, w.bob), req(alone, 1, dave, w.dave)}), 422, "bad_message", dave)
+	refused("a guest who stays told it is off", w.save(moved, []map[string]any{req(moved, 1, bob, w.bob), w.message(w.alice, dave, w.dave, "CANCEL", moved, 1)}), 422, "bad_message", dave)
+	refused("somebody else not told", w.save(moved, []map[string]any{req(moved, 1, bob, w.bob), req(moved, 1, dave, w.dave)}, w.notTold("carol@example.com")), 422, "bad_guest", "carol@example.com")
+	refused("another time in the invitation", w.save(moved, []map[string]any{req(w.event(1, []string{bob, dave}), 1, bob, w.bob), req(moved, 1, dave, w.dave)}), 422, "bad_message", bob)
+	refused("another version in the invitation", w.save(moved, []map[string]any{req(strings.Replace(moved, "SEQUENCE:1", "SEQUENCE:9", 1), 9, bob, w.bob), req(moved, 1, dave, w.dave)}), 422, "bad_message", bob)
+	twice := w.event(1, []string{bob, dave, bob})
+	refused("a guest listed twice", w.save(twice, []map[string]any{req(twice, 1, bob, w.bob), req(twice, 1, dave, w.dave)}), 422, "bad_guest")
+	refused("another organizer", w.save(strings.Replace(moved, "ORGANIZER:mailto:alice", "ORGANIZER:mailto:bob", 1), nil), 403, "not_organizer")
+	other := strings.Replace(moved, "UID:"+w.uid, "UID:uid-other", 1)
+	refused("another UID", w.save(other, nil), 422, "bad_event")
+	for name, line := range map[string]string{"RRULE": "RRULE:FREQ=WEEKLY", "RDATE": "RDATE:20261221T090000Z", "RECURRENCE-ID": "RECURRENCE-ID:20261214T090000Z"} {
+		ev := w.event(1, []string{bob, dave}, "ORGANIZER:=>"+line+"\r\nORGANIZER:")
+		refused(name, w.save(ev, []map[string]any{req(ev, 1, bob, w.bob), req(ev, 1, dave, w.dave)}), 422, "event_repeats")
+		refused(name+" in a message", w.save(moved, []map[string]any{req(ev, 1, bob, w.bob), req(moved, 1, dave, w.dave)}), 422, "event_repeats")
+	}
+	outside := w.event(1, []string{bob, dave, "eve@other.example"})
+	refused("somebody outside", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave), req(outside, 1, "eve@other.example", nil)}), 422, "guest_outside", "eve@other.example")
+	refused("somebody outside, not told", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave)}, w.notTold("eve@other.example")), 422, "guest_outside", "eve@other.example")
+	forged := req(moved, 1, dave, w.dave)
+	forged["recipient"] = "mailto:" + bob
+	refused("a message sealed for somebody else", w.save(moved, []map[string]any{forged, req(moved, 1, dave, w.dave)}), 422, "bad_record")
+	long := req(moved, 1, bob, w.bob)
+	long["sealed"] = bytes.Repeat([]byte{1}, 45<<10)
+	refused("too much text", w.save(moved, []map[string]any{long, req(moved, 1, dave, w.dave)}), 422, "text_too_long")
+	many := make([]string, 26)
+	entries := make([]map[string]any, len(many))
+	for i := range many {
+		many[i] = fmt.Sprintf("g%02d@example.com", i)
+		entries[i] = w.notTold(many[i])
+	}
+	refused("26 guests", w.save(w.event(1, many), nil, append(entries, w.notTold(bob), w.notTold(dave))...), 422, "too_many_guests")
+	if !bytes.Equal(w.stored().Sealed, old.Sealed) {
+		t.Fatal("the stored event changed")
+	}
+
+	// A guest left out by choice is stored as such, and stays visible to the organizer alone.
+	skip := w.notTold(dave)
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(moved, []map[string]any{req(moved, 1, bob, w.bob)}, skip)))
+	w.deliver()
+	if got := w.states(w.alice, skip["message_id"]); got[skip["message_id"].(string)] != "not_told" {
+		t.Fatalf("dave isn't told: %v", got)
+	}
+	if n := len(w.inbox(w.dave.user)); n != 1 {
+		t.Fatalf("dave has %d messages, want only the first", n)
+	}
+	// An answer filed, or a message sent again, tells only whom it names.
+	answered := strings.Replace(moved, "NEEDS-ACTION:mailto:bob", "ACCEPTED:mailto:bob", 1)
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(answered, nil)))
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(answered, []map[string]any{req(answered, 1, dave, w.dave)})))
+	w.deliver()
+	if n := len(w.inbox(w.dave.user)); n != 2 {
+		t.Fatalf("dave has %d messages after sending again", n)
+	}
+	// Removing dave cancels for him; the cancellation can be sent again though he is no guest now.
+	alone = w.event(2, []string{bob}, "DTSTART:20261214T09=>DTSTART:20261214T08")
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(alone, []map[string]any{req(alone, 2, bob, w.bob), w.message(w.alice, dave, w.dave, "CANCEL", alone, 2)})))
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(alone, []map[string]any{w.message(w.alice, dave, w.dave, "CANCEL", alone, 2)})))
+	// Calling it off: everyone gets a cancellation, and the event stays. Then only its mark is left.
+	off := strings.Replace(w.event(3, []string{bob}, "DTSTART:20261214T09=>DTSTART:20261214T08"), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
+	refused("an invitation to a cancelled event", w.save(off, []map[string]any{req(off, 3, bob, w.bob)}), 422, "bad_message", bob)
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(off, []map[string]any{w.message(w.alice, bob, w.bob, "CANCEL", off, 3)})))
+	mark := strings.Replace(w.event(3, nil, "DTSTART:20261214T09=>DTSTART:20261214T08"), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
+	refused("a guest dropped with the mark", w.save(mark, nil), 422, "guest_missing", bob)
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(mark, []map[string]any{w.message(w.alice, bob, w.bob, "CANCEL", off, 3)})))
+	plain := e2eeV2Skel(w.uid)
+	r := w.alice.putGuests("/api/e2ee/v1/calendars/"+w.cal+"/objects/plain.ics", "", w.save(plain, nil))
+	if r.Code != 422 || !strings.Contains(r.Body.String(), "no_guests") {
+		t.Fatalf("an event without guests: %d %s", r.Code, r.Body.String())
+	}
+}
+
+// The ordinary routes never change an event with guests, whether or not invitations are open; a
+// client that doesn't know the guests route can't leave anybody uninformed.
+func TestGuestsOldRoutesRefuse(t *testing.T) {
+	w := newGuestWorld(t)
+	put := func(etag, ev string) *httptest.ResponseRecorder {
+		t.Helper()
+		h := w.alice.proof("PUT", w.path())
+		if etag != "" {
+			h["If-Match"] = etag
+		}
+		body := w.save(ev, nil)
+		delete(body, "messages")
+		delete(body, "not_told")
+		return e2eeReq(t, w.srv, w.alice.sess, "PUT", w.path(), body, h)
+	}
+	remove := func(etag string) *httptest.ResponseRecorder {
+		h := w.alice.proof("DELETE", w.path())
+		h["If-Match"] = etag
+		return e2eeReq(t, w.srv, w.alice.sess, "DELETE", w.path(), nil, h)
+	}
+	refused := func(name string, r *httptest.ResponseRecorder, etag string) {
+		t.Helper()
+		if r.Code != 422 || !strings.Contains(r.Body.String(), `"event_has_guests"`) {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+		if o := w.stored(); (o == nil) != (etag == "") || (o != nil && o.ETag != etag) {
+			t.Errorf("%s: the event changed", name)
+		}
+	}
+	guests := []string{"bob@example.com", "dave@example.com"}
+	refused("a new event with guests", put("", w.event(0, guests)), "")
+	mine := strings.Replace(w.event(0, nil), "ORGANIZER:mailto:alice@example.com\r\n", "", 1)
+	etag := w.ok(put("", mine))
+	refused("guests added", put(etag, w.event(1, guests)), etag)
+	if r := remove(etag); r.Code != http.StatusNoContent {
+		t.Fatalf("an event without guests is deleted as before: %d %s", r.Code, r.Body.String())
+	}
+	etag = w.invite()
+	refused("guests emptied", put(etag, mine), etag)
+	refused("guests changed", put(etag, w.event(1, guests[:1])), etag)
+	refused("only the text changed", put(etag, w.event(0, guests)), etag)
+	refused("deleted", remove(etag), etag)
+	refused("deleted, any version", remove("*"), etag)
+	off := strings.Replace(w.event(1, nil), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(off, nil, w.notTold(guests[0]), w.notTold(guests[1]))))
+	refused("a mark replaced", put(etag, mine), etag)
+	refused("a mark deleted", remove(etag), etag)
+
+	shut := newGuestWorld(t, func(c *config.Config) { c.Tenancy.Invitations = config.InvitationsOff })
+	w = shut
+	refused("a new event with guests, invitations off", put("", w.event(0, guests)), "")
+}
+
+// With invitations off nobody new is invited, but what exists can still be changed and called off.
+func TestGuestsSwitch(t *testing.T) {
+	w := newGuestWorld(t)
+	etag := w.invite()
+	w.deliver()
+	w.env.cfg.Tenancy.Invitations = config.InvitationsOff
+	const bob, dave = "bob@example.com", "dave@example.com"
+	three := w.event(1, []string{bob, dave, "carol@example.com"})
+	r := w.alice.putGuests(w.path(), etag, w.save(three, []map[string]any{w.message(w.alice, bob, w.bob, "REQUEST", three, 1),
+		w.message(w.alice, dave, w.dave, "REQUEST", three, 1), w.message(w.alice, "carol@example.com", nil, "REQUEST", three, 1)}))
+	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "invitations_unavailable") {
+		t.Fatalf("a third guest: %d %s", r.Code, r.Body.String())
+	}
+	fresh := *w
+	fresh.uid = "uid-new"
+	for name, ev := range map[string]string{"a new event": fresh.event(0, []string{bob}), "somebody's event from a file": strings.Replace(fresh.event(0, []string{"alice@example.com"}), "ORGANIZER:mailto:alice", "ORGANIZER:mailto:bob", 1)} {
+		if r := w.alice.putGuests(fresh.path(), "", fresh.save(ev, nil, func() []map[string]any {
+			if strings.Contains(ev, "ORGANIZER:mailto:alice") {
+				return []map[string]any{w.notTold(bob)}
+			}
+			return nil
+		}()...)); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "invitations_unavailable") {
+			t.Fatalf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+	}
+	// bob files and accepts what alice sent before.
+	b := w.bobFiles("ACCEPTED", w.reply(w.bob, "ACCEPTED", 0))
+	w.ok(b)
+	off := strings.Replace(w.event(1, []string{bob, dave}), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(off, []map[string]any{w.message(w.alice, bob, w.bob, "CANCEL", off, 1), w.message(w.alice, dave, w.dave, "CANCEL", off, 1)})))
+}
+
+const bobCal = "cal-bob-guests"
+
+func (w *guestWorld) bobPath() string {
+	return "/api/e2ee/v1/calendars/" + bobCal + "/objects/" + w.uid + ".ics"
+}
+
+// bobFiles files alice's first message from bob's inbox into his calendar with his answer.
+func (w *guestWorld) bobFiles(answer string, messages ...map[string]any) *httptest.ResponseRecorder {
+	w.t.Helper()
+	w.bob.createPersonalCalendar(bobCal, w.bob.fetchDir(w.alice, w.bob))
+	body := w.save(w.event(0, []string{"bob@example.com", "dave@example.com"}, "NEEDS-ACTION:mailto:bob=>"+answer+":mailto:bob"), messages)
+	body["fold_inbox_id"] = w.inbox(w.bob.user)[0].ID
+	return w.bob.putGuests(w.bobPath(), "", body)
+}
+
+// A guest changes only their own copy: their answer goes to the organizer, and nothing else goes out.
+func TestGuestsAnswerFromTheirOwnCopy(t *testing.T) {
+	w := newGuestWorld(t)
+	w.invite()
+	w.deliver()
+	guests := []string{"bob@example.com", "dave@example.com"}
+	if r := w.bobFiles("ACCEPTED"); r.Code != 422 || !strings.Contains(r.Body.String(), "guest_missing") || !strings.Contains(r.Body.String(), "alice@example.com") {
+		t.Fatalf("an answer alice isn't told: %d %s", r.Code, r.Body.String())
+	}
+	copyOf := func(answer string, edits ...string) string {
+		return w.event(0, guests, append([]string{"NEEDS-ACTION:mailto:bob=>" + answer + ":mailto:bob"}, edits...)...)
+	}
+	body := w.save(copyOf("NEEDS-ACTION"), nil)
+	body["fold_inbox_id"] = w.inbox(w.bob.user)[0].ID
+	etag := w.ok(w.bob.putGuests(w.bobPath(), "", body))
+	if again := w.bob.putGuests(w.bobPath(), "", body); again.Code != http.StatusOK {
+		t.Fatalf("filed twice: %d %s", again.Code, again.Body.String())
+	}
+	refused := func(name string, body map[string]any, status int, code string) {
+		t.Helper()
+		if r := w.bob.putGuests(w.bobPath(), etag, body); r.Code != status || !strings.Contains(r.Body.String(), `"`+code+`"`) {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+	}
+	yes := copyOf("ACCEPTED")
+	refused("an unsaid answer", w.save(yes, nil), 422, "guest_missing")
+	refused("another answer sent than saved", w.save(yes, []map[string]any{w.reply(w.bob, "DECLINED", 0)}), 422, "bad_message")
+	refused("an answer for dave", w.save(yes, []map[string]any{w.reply(w.dave, "ACCEPTED", 0)}), 422, "bad_message")
+	refused("an invitation from a guest", w.save(yes, []map[string]any{w.message(w.bob, "dave@example.com", w.dave, "REQUEST", yes, 0)}), 403, "not_organizer")
+	refused("bob takes the event over", w.save(copyOf("ACCEPTED", "ORGANIZER:mailto:alice=>ORGANIZER:mailto:bob"), nil), 403, "not_organizer")
+	refused("bob makes it his own", w.save(copyOf("ACCEPTED", "ORGANIZER:mailto:alice@example.com\r\n=>"), nil), 403, "not_organizer")
+	etag = w.ok(w.bob.putGuests(w.bobPath(), etag, w.save(yes, []map[string]any{w.reply(w.bob, "ACCEPTED", 0)})))
+	w.deliver()
+	if in := w.inbox(w.alice.user); len(in) != 1 || in[0].Method != "REPLY" || in[0].SenderID != w.bob.user.ID {
+		t.Fatalf("alice's inbox: %+v", in)
+	}
+	// Removing the event says no; only a mark stays.
+	mark := strings.Replace(w.event(0, nil), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
+	refused("removed without a word", w.save(mark, nil), 422, "guest_missing")
+	w.ok(w.bob.putGuests(w.bobPath(), etag, w.save(mark, []map[string]any{w.reply(w.bob, "DECLINED", 0)})))
+}
+
+// Sharing a calendar shares no right to speak for its owner: an editor changes no event with guests.
+func TestGuestsOnlyInTheOwnCalendar(t *testing.T) {
+	w := newGuestWorld(t, func(c *config.Config) { c.Tenancy.Sharing = true })
+	etag := w.invite()
+	dir := w.alice.fetchDir(w.alice, w.bob)
+	grant, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: w.alice.dev, CalendarID: w.cal, Owner: w.alice.user.ID,
+		Grants: w.alice.fetchGrants(w.cal, w.alice.user.ID, nil, nil, dir), TargetKind: "account", TargetID: w.bob.user.ID, Role: "editor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := "/api/e2ee/v1/calendars/" + w.cal + "/chains/grant"
+	if r := e2eeReq(t, w.srv, w.alice.sess, "POST", grants, map[string]any{"record": grant.Encode()}, w.alice.proof("POST", grants)); r.Code != http.StatusCreated {
+		t.Fatalf("share: %d %s", r.Code, r.Body.String())
+	}
+	ev := w.event(1, []string{"dave@example.com"})
+	r := w.bob.putGuests(w.path(), etag, w.save(ev, []map[string]any{w.message(w.bob, "dave@example.com", w.dave, "REQUEST", ev, 1)}))
+	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "not_organizer") {
+		t.Fatalf("an editor: %d %s", r.Code, r.Body.String())
+	}
+	h := w.bob.proof("DELETE", w.path())
+	h["If-Match"] = etag
+	if r := e2eeReq(t, w.srv, w.bob.sess, "DELETE", w.path(), nil, h); r.Code != 422 || !strings.Contains(r.Body.String(), "event_has_guests") {
+		t.Fatalf("an editor deletes: %d %s", r.Code, r.Body.String())
+	}
+	if r := w.dave.putGuests(w.path(), etag, w.save(ev, nil)); r.Code != http.StatusNotFound {
+		t.Fatalf("a stranger: %d %s", r.Code, r.Body.String())
+	}
+}
+
+// What waits for delivery follows its sender's account: paused it waits, disabled or gone it ends.
+func TestGuestsSenderStopsWithMessagesWaiting(t *testing.T) {
+	for _, c := range []struct{ status, want string }{{store.AccountPaused, "pending"}, {"suspended", "failed sender_inactive"}, {"erased", "failed sender_inactive"}} {
+		t.Run(c.status, func(t *testing.T) {
+			w := newGuestWorld(t)
+			w.invite()
+			rows := w.due()
+			u, err := w.st.Users().GetUserByID(w.ctx, w.alice.user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Status = c.status; c.status == "erased" {
+				err = w.st.Users().DeleteUser(w.ctx, u.ID)
+			} else {
+				err = w.st.Users().UpdateUser(w.ctx, u)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.deliver()
+			states, err := w.st.E2EE().OutboxStates(w.ctx, u.ID, []string{rows[0].MessageID, rows[1].MessageID})
+			if err != nil || len(states) != 2 || strings.TrimSpace(states[0].Status+" "+states[0].Reason) != c.want {
+				t.Fatalf("states %+v, %v", states, err)
+			}
+			if n := len(w.inbox(w.bob.user)); n != 0 {
+				t.Fatalf("bob got %d messages", n)
+			}
+			if c.status == "erased" {
+				return
+			}
+			u.Status = "active"
+			if err := w.st.Users().UpdateUser(w.ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			w.deliver()
+			if n := len(w.inbox(w.bob.user)); (n == 1) != (c.status == store.AccountPaused) {
+				t.Fatalf("bob got %d messages after the account came back", n)
+			}
+		})
+	}
+}
+
+// A refused change leaves nothing: no event, no message, nothing spent of the hour's budget.
+func TestGuestsLimits(t *testing.T) {
+	w := newGuestWorld(t)
+	driver := "sqlite"
+	if w.env.cfg.Database.Driver == "postgres" {
+		driver = "pgx"
+	}
+	db, err := sql.Open(driver, w.env.cfg.Database.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const bob, dave = "bob@example.com", "dave@example.com"
+	ev := w.event(0, []string{bob, dave})
+	body := w.save(ev, []map[string]any{w.message(w.alice, bob, w.bob, "REQUEST", ev, 0), w.message(w.alice, dave, w.dave, "REQUEST", ev, 0)})
+	refused := func(what string, status int, code string) {
+		t.Helper()
+		r := w.alice.putGuests(w.path(), "", body)
+		if r.Code != status || !strings.Contains(r.Body.String(), `"`+code+`"`) || w.stored() != nil || len(w.due()) != 0 {
+			t.Fatalf("%s: %d %s", what, r.Code, r.Body.String())
+		}
+	}
+	w.env.cfg.Calendar.MaxBytesPerUser = 2000 // the event fits, its messages don't
+	refused("no space for the messages", http.StatusInsufficientStorage, "quota")
+	w.env.cfg.Calendar.MaxBytesPerUser = 0
+	if _, err := db.Exec(fmt.Sprintf(`INSERT INTO invitation_byte_budget(sender_id,window_start,bytes,org_id) VALUES ('usr_alice',%d,%d,'org-a')`, time.Now().Unix(), store.InviteBytesLimit)); err != nil {
+		t.Fatal(err)
+	}
+	refused("the hour's bytes are spent", http.StatusTooManyRequests, "invite_limit")
+	if _, err := db.Exec(`DELETE FROM invitation_byte_budget`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(fmt.Sprintf(`INSERT INTO security_windows(key,hits,expires_at) VALUES ('invites:usr_alice',%d,%d)`, store.InviteLimit-1, time.Now().Add(time.Hour).UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	refused("two more people than the hour allows", http.StatusTooManyRequests, "invite_limit")
+	if _, err := db.Exec(`UPDATE security_windows SET hits = hits - 1`); err != nil {
+		t.Fatal(err)
+	}
+	// The same request passes once there is room, and a change for people already invited counts
+	// nobody again.
+	etag := w.ok(w.alice.putGuests(w.path(), "", body))
+	moved := w.event(1, []string{bob, dave}, "DTSTART:20261214T09=>DTSTART:20261214T08")
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(moved, []map[string]any{w.message(w.alice, bob, w.bob, "REQUEST", moved, 1), w.message(w.alice, dave, w.dave, "REQUEST", moved, 1)})))
+}
+
+// A full guest list with 40 KB of text for each guest fits one request.
+func TestGuestsFullListFitsOneRequest(t *testing.T) {
+	w := newGuestWorld(t)
+	guests := make([]string, scheduling.MaxGuests)
+	for i := range guests {
+		guests[i] = fmt.Sprintf("guest-%02d@example.com", i)
+		p5User(t, w.st, fmt.Sprintf("guest-%02d", i))
+	}
+	ev := w.event(0, guests)
+	msgs := make([]map[string]any, len(guests))
+	text := bytes.Repeat([]byte("x"), 40<<10)
+	for i, g := range guests {
+		u, err := w.st.Users().CalendarUser(w.ctx, p5Org, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Sealed to bob's key: the server can't tell, and enrolling 25 people takes long.
+		to := *w.bob
+		to.user = u
+		w.text = text
+		msgs[i] = w.message(w.alice, g, &to, "REQUEST", ev, 0)
+	}
+	if r := w.alice.putGuests(w.path(), "", w.save(ev, msgs)); r.Code != http.StatusCreated || len(w.due()) != len(guests) {
+		t.Fatalf("%d %s, %d messages", r.Code, r.Body.String(), len(w.due()))
+	}
+}
+
+// Free/busy follows the guest's own answer, and a removed meeting never blocks time again by itself.
+func TestGuestsFreeBusyFollowsTheAnswer(t *testing.T) {
+	w := newGuestWorld(t)
+	w.invite()
+	w.deliver()
+	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	is := func(when string, u *store.User, want ...scheduling.FreeBusyType) {
+		t.Helper()
+		busy, err := scheduling.PersonalBusy(context.Background(), w.st, u, true, start, end, time.Now())
+		got := []scheduling.FreeBusyType{}
+		for _, b := range busy {
+			got = append(got, b.Type)
+		}
+		if err != nil || !slices.Equal(got, append([]scheduling.FreeBusyType{}, want...)) {
+			t.Errorf("%s: %v, %v, want %v", when, got, err, want)
+		}
+	}
+	is("the organizer", w.alice.user, scheduling.FreeBusy)
+	is("waiting in the inbox", w.bob.user, scheduling.FreeBusyTentative)
+	etag := w.ok(w.bobFiles("NEEDS-ACTION"))
+	is("filed, no answer", w.bob.user, scheduling.FreeBusyTentative)
+	guests := []string{"bob@example.com", "dave@example.com"}
+	for _, c := range []struct {
+		answer string
+		want   []scheduling.FreeBusyType
+	}{{"ACCEPTED", []scheduling.FreeBusyType{scheduling.FreeBusy}}, {"TENTATIVE", []scheduling.FreeBusyType{scheduling.FreeBusyTentative}}, {"DECLINED", nil}} {
+		etag = w.ok(w.bob.putGuests(w.bobPath(), etag, w.save(w.event(0, guests, "NEEDS-ACTION:mailto:bob=>"+c.answer+":mailto:bob"), []map[string]any{w.reply(w.bob, c.answer, 0)})))
+		is(c.answer, w.bob.user, c.want...)
+	}
+	// alice moves it: bob's no was to the old time, so the new one is open again.
+	moved := w.event(1, guests, "DTSTART:20261214T09=>DTSTART:20261214T08")
+	aliceETag := w.stored().ETag
+	aliceETag = w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(moved, []map[string]any{w.message(w.alice, guests[0], w.bob, "REQUEST", moved, 1), w.message(w.alice, guests[1], w.dave, "REQUEST", moved, 1)})))
+	w.deliver()
+	is("moved", w.bob.user, scheduling.FreeBusyTentative)
+	mark := strings.Replace(w.event(1, nil), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
+	w.ok(w.bob.putGuests(w.bobPath(), etag, w.save(mark, nil)))
+	is("removed", w.bob.user)
+	later := strings.Replace(moved, "SEQUENCE:1", "SEQUENCE:2", 1)
+	w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(later, []map[string]any{w.message(w.alice, guests[0], w.bob, "REQUEST", later, 2), w.message(w.alice, guests[1], w.dave, "REQUEST", later, 2)})))
+	w.deliver()
+	is("invited again after removing it", w.bob.user)
+	is("dave, never answered", w.dave.user, scheduling.FreeBusyTentative)
+}
+
+// The inbox answer carries what a client needs to open mail and to say whose it is.
+func TestInboxNamesTheMailSenderAndKey(t *testing.T) {
+	w := newP5World(t)
+	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-pat", UserID: w.bob.user.ID, Method: "REQUEST",
+		UID: "uid-pat", MessageID: "kycal-mail-pat", Skeleton: []byte(p5Skeleton("REQUEST", "uid-pat", 0, "20261209T090000Z", "bob@example.com")),
+		Provenance: "mail", MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}); err != nil {
+		t.Fatal(err)
+	}
+	r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox", nil, nil)
+	var got struct {
+		Items []struct {
+			MailFrom string `json:"mail_from"`
+			Key      uint64 `json:"inbox_key_version"`
+		}
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil || len(got.Items) != 1 || got.Items[0].MailFrom != "pat@partner.example" || got.Items[0].Key != w.bob.dev.InboxVer {
+		t.Fatalf("inbox: %d %s", r.Code, r.Body.String())
+	}
+}

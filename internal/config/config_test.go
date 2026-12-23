@@ -528,7 +528,7 @@ func multiEnv(t *testing.T) map[string]string {
 		"KY_ENCRYPTION_KEY": strings.Repeat("ab", 32), "KY_KYSIGNON_ISSUER": "https://id.example",
 		"KYCALENDAR_S3_ENDPOINT": "https://s3.example", "KYCALENDAR_S3_BUCKET": "cal", "KYCALENDAR_S3_ACCESS_KEY": "ak",
 		"KYCALENDAR_S3_SECRET_KEY_FILE": secret, "KYCALENDAR_STAFF_ORG_ID": "org-staff", "KY_CELLS": "us-east-2, us-east-3",
-		"KYCALENDAR_SHARING": "",
+		"KYCALENDAR_SHARING": "", "KYCALENDAR_INVITATIONS": "",
 	}
 }
 
@@ -598,6 +598,7 @@ func TestMultiTenantStartupRequirements(t *testing.T) {
 		"33 cells":               {"KY_CELLS", cells(33), "KY_CELLS"},
 		"another mode":           {"KYCALENDAR_TENANCY", "Multi", "KYCALENDAR_TENANCY"},
 		"an unclear switch":      {"KYCALENDAR_SHARING", "on", "KYCALENDAR_SHARING"},
+		"unclear invitations":    {"KYCALENDAR_INVITATIONS", "true", "KYCALENDAR_INVITATIONS"},
 		"an install-wide cap":    {"KY_CALENDAR_MAX_BYTES_TOTAL", "41943040", "KY_CALENDAR_MAX_BYTES_TOTAL"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -630,7 +631,14 @@ func TestMultiTenantStartupRequirements(t *testing.T) {
 			t.Fatalf("KYCALENDAR_SHARING=%q: %v", value, err)
 		}
 	}
-	for key, value := range map[string]string{"KYCALENDAR_STAFF_ORG_ID": "org-staff", "KY_CELLS": "us-east-2", "KYCALENDAR_SHARING": "true"} {
+	for value, want := range map[string]string{"": config.InvitationsOff, "off": config.InvitationsOff, "plan": config.InvitationsPlan} {
+		env := multiEnv(t)
+		env["KYCALENDAR_INVITATIONS"] = value
+		if cfg, err, _ := load(t, env); err != nil || cfg.Tenancy.Invitations != want {
+			t.Fatalf("KYCALENDAR_INVITATIONS=%q: %v", value, err)
+		}
+	}
+	for key, value := range map[string]string{"KYCALENDAR_STAFF_ORG_ID": "org-staff", "KY_CELLS": "us-east-2", "KYCALENDAR_SHARING": "true", "KYCALENDAR_INVITATIONS": "plan"} {
 		t.Run("single with "+key, func(t *testing.T) {
 			if _, err, _ := load(t, map[string]string{key: value}); err == nil || !strings.Contains(err.Error(), key) {
 				t.Fatalf("err %v", err)
