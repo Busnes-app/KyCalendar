@@ -1451,22 +1451,32 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	return tx.Commit()
 }
 
-func (u *userStore) PauseSSOUser(ctx context.Context, userID string, revision int64, replay bool) error {
-	return u.movePause(ctx, userID, "active", AccountPaused, revision, replay)
+func (u *userStore) PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
+	return u.movePause(ctx, userID, "active", AccountPaused, at)
 }
 
-func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, revision int64, replay bool) error {
-	return u.movePause(ctx, userID, AccountPaused, "active", revision, replay)
+func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
+	return u.movePause(ctx, userID, AccountPaused, "active", at)
 }
 
-// movePause changes the status from one to the other and records revision, in one statement. A new
-// event is not held to the recorded revision: KyIdentity counts per connector, so pairing again starts
-// lower.
-func (u *userStore) movePause(ctx context.Context, userID, from, to string, revision int64, replay bool) error {
-	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local'`
-	args := []any{from, to, revision, time.Now().UTC(), userID}
-	if replay {
-		query, args = query+" AND pause_revision < ?", append(args, revision)
+// DirectoryOrder places a directory event among the others about the same person. Every attempt to
+// deliver an event is signed anew and has the event's Revision. Replay: its ID was seen before.
+type DirectoryOrder struct {
+	Revision int64
+	Signed   time.Time
+	Replay   bool
+}
+
+// movePause changes the status from one to the other and records at, in one statement. A replay counts
+// only if its revision is above the recorded one, so a late retry undoes nothing newer, and only if it
+// was signed no earlier, so an exact copy never does. The revision alone can't tell: KyIdentity counts
+// per connector, so pairing again or restoring it starts lower, which is also why a new event is not
+// held to it.
+func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder) error {
+	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, pause_signed = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local'`
+	args := []any{from, to, at.Revision, at.Signed.Unix(), time.Now().UTC(), userID}
+	if at.Replay {
+		query, args = query+" AND pause_revision < ? AND pause_signed <= ?", append(args, at.Revision, at.Signed.Unix())
 	}
 	_, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
 	return err

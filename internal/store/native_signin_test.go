@@ -205,7 +205,7 @@ func TestASwitchOrARestoreNeverEndsAnAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := full.Users().PauseSSOUser(ctx, people["paused"].ID, 1, false); err != nil {
+	if err := full.Users().PauseSSOUser(ctx, people["paused"].ID, store.DirectoryOrder{Revision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := full.Users().RevokeSSOUser(ctx, people["disabled"].ID, true); err != nil {

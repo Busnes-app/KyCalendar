@@ -41,7 +41,7 @@ func TestLoadHonoursItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	start := time.Now()
-	_, _, err := r.Load(ctx, "c", "h", ts.URL+"/cal.ics", "", "")
+	_, _, err := r.Load(ctx, func() error { return nil }, "c", "h", ts.URL+"/cal.ics", "", "")
 	if err == nil || time.Since(start) > 2*time.Second {
 		t.Fatalf("Load with a 1 s context: %v after %v; want an error within about a second", err, time.Since(start))
 	}

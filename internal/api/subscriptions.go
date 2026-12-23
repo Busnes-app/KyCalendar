@@ -45,12 +45,35 @@ func (s *Server) loadLink(w http.ResponseWriter, r *http.Request, calendarID, ra
 		s.writeError(w, http.StatusTooManyRequests, "Too many links tried; wait a few minutes")
 		return "", "", nil, nil, false
 	}
-	f, objs, err = s.feed.Load(r.Context(), calendarID, host, link, "", "")
+	refused := false
+	f, objs, err = s.feed.Load(r.Context(), func() error {
+		// The body or the wait for a slot may have taken long: the sign-in is checked again.
+		if u, _ := s.authenticate(w, r); u == nil {
+			refused = true
+			return store.ErrOwnerPaused
+		}
+		return nil
+	}, calendarID, host, link, "", "")
+	if refused { // answered
+		return "", "", nil, nil, false
+	}
 	if err != nil {
 		s.writeError(w, http.StatusUnprocessableEntity, feed.Message(err))
 		return "", "", nil, nil, false
 	}
 	return link, host, f, objs, true
+}
+
+// ownerPaused reports whether err is store.ErrOwnerPaused, and then answers what the sign-in is told
+// now: 403 org_not_active, or 503 if the pause is over already.
+func (s *Server) ownerPaused(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, store.ErrOwnerPaused) {
+		return false
+	}
+	if u, _ := s.authenticate(w, r); u != nil {
+		s.writeUnavailable(w, err)
+	}
+	return true
 }
 
 // feedWriteBudget is how long a reply that waits on a feed may take: a fetch slot, a 20 s fetch, a
@@ -135,6 +158,9 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 	}
 	if err := s.feed.Replace(ctx, c.ID, objs); err != nil {
 		_ = s.store.Calendars().DetachSubscription(ctx, c.ID)
+		if s.ownerPaused(w, r, err) {
+			return
+		}
 		if errors.Is(err, store.ErrQuotaExceeded) {
 			s.writeAPIError(w, quotaAPIError(err))
 			return
@@ -209,6 +235,9 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		return s.store.Calendars().ReplaceSubscriptionObjects(ctx, c.ID, objs, s.objectLimits(), feed.ChangeKey(s.config.Security.EncryptionKey))
 	}); err != nil {
 		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
+		if s.ownerPaused(w, r, err) {
+			return
+		}
 		if errors.Is(err, store.ErrQuotaExceeded) {
 			s.writeAPIError(w, quotaAPIError(err))
 			return
@@ -258,6 +287,9 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 	}
 	ctx := context.WithoutCancel(r.Context())
 	if err := s.feed.Replace(ctx, c.ID, objs); err != nil {
+		if s.ownerPaused(w, r, err) {
+			return
+		}
 		if errors.Is(err, store.ErrQuotaExceeded) {
 			s.writeAPIError(w, quotaAPIError(err))
 			return
@@ -273,6 +305,9 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 	sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified = sealed, host, f.ETag, f.LastModified
 	sub.RefreshedAt, sub.CheckedAt, sub.NextCheckAt, sub.Failures, sub.Error = &now, &now, now.Add(feed.Interval), 0, ""
 	if err := s.store.Calendars().RecordSubscriptionCheck(ctx, sub); err != nil {
+		if s.ownerPaused(w, r, err) { // the new link and its events are stored; the next check comes after the return
+			return
+		}
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
@@ -304,7 +339,9 @@ func (s *Server) handleRefreshSubscription(w http.ResponseWriter, r *http.Reques
 	// fetch slot. The outcome, failure included, is recorded on sub and shown in the view.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
 	defer cancel()
-	_ = s.feed.Check(ctx, sub, now)
+	if s.ownerPaused(w, r, s.feed.Check(ctx, sub, now)) {
+		return
+	}
 	v := s.viewOf(sessionUser(r.Context()), c, access.Owner)
 	v.Subscription = subscriptionViewOf(sub)
 	s.writeJSON(w, http.StatusOK, v)

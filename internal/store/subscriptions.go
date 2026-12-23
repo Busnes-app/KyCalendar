@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -91,7 +92,7 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 	if len(c.store.cells) > 0 {
 		order = `ROW_NUMBER() OVER (PARTITION BY c.org_id ORDER BY s.next_check_at, s.calendar_id), s.next_check_at, s.calendar_id`
 	}
-	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.orgServes("c.org_id")+` AND `+c.store.unpaused("c.owner_id")+` ORDER BY `+order+` LIMIT ?`), now.UTC(), limit)
+	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.ownerServed()+` ORDER BY `+order+` LIMIT ?`), now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +108,11 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 	return out, rows.Err()
 }
 
+// ownerServed is a SQL condition on the calendars row c: its org serves and its owner is not paused.
+func (s *SQLStore) ownerServed() string {
+	return s.orgServes("c.org_id") + ` AND ` + s.unpaused("c.owner_id")
+}
+
 func (c *calendarStore) SubscriptionPaused(ctx context.Context, calendarID string) (bool, error) {
 	return c.ownerPaused(ctx, c.store.db, calendarID)
 }
@@ -114,7 +120,7 @@ func (c *calendarStore) SubscriptionPaused(ctx context.Context, calendarID strin
 func (c *calendarStore) ownerPaused(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, calendarID string) (paused bool, err error) {
-	err = q.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendars c WHERE c.id = ? AND NOT `+c.store.unpaused("c.owner_id")+`)`), calendarID).Scan(&paused)
+	err = q.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendars c WHERE c.id = ? AND NOT (`+c.store.ownerServed()+`))`), calendarID).Scan(&paused)
 	return paused, err
 }
 
@@ -142,13 +148,17 @@ WHERE calendar_id = ? AND (checked_at IS NULL OR checked_at <= ?)`), now.UTC(), 
 
 func (c *calendarStore) RecordSubscriptionCheck(ctx context.Context, s *Subscription) error {
 	res, err := c.store.db.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
-refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHERE calendar_id = ?`),
+refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHERE calendar_id = ?
+AND EXISTS (SELECT 1 FROM calendars c WHERE c.id = calendar_subscriptions.calendar_id AND `+c.store.ownerServed()+`)`),
 		s.ETag, s.LastModified, utcPtr(s.RefreshedAt), utcPtr(s.CheckedAt), s.NextCheckAt.UTC(), s.Failures, s.Error, s.CalendarID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		if paused, err := c.ownerPaused(ctx, c.store.db, s.CalendarID); err != nil || !paused {
+			return cmp.Or(err, ErrNotFound)
+		}
+		return ErrOwnerPaused
 	}
 	return nil
 }

@@ -70,7 +70,8 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	replayed := errors.Is(err, syncauth.ErrReplay) // signed and fresh: Verify checks those first
 	switch {
 	case replayed:
-		event = syncauth.Event{Type: h.EventType, ID: h.EventID}
+		at, _ := time.Parse(time.RFC3339, h.Timestamp) // Verify parsed it before
+		event = syncauth.Event{Type: h.EventType, ID: h.EventID, At: at}
 	case errors.Is(err, syncauth.ErrReplayGuardFull):
 		s.directoryUnavailable(w, "replay guard full")
 		return
@@ -134,6 +135,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		pause, removal = false, true
 	}
 	users := s.store.Users()
+	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed}
 	switch {
 	case event.Type == "user.erased" && own: // Delete everything
 		err = s.eraseAccount(ctx, u.ID)
@@ -142,14 +144,14 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	case removal:
 		err = users.RevokeSSOUser(ctx, u.ID, true)
 	case pause:
-		err = users.PauseSSOUser(ctx, u.ID, in.revision(), replayed)
+		err = users.PauseSSOUser(ctx, u.ID, order)
 	default:
 		// The body cannot see app roles: an administrator re-proves the role at the next sign-in.
 		if u.Role == "admin" {
 			err = users.RevokeSSOUser(ctx, u.ID, false)
 		}
 		if err == nil && own {
-			err = users.ResumeSSOUser(ctx, u.ID, in.revision(), replayed)
+			err = users.ResumeSSOUser(ctx, u.ID, order)
 		}
 		if err == nil && own && !replayed { // a replay never rewrites the profile
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))

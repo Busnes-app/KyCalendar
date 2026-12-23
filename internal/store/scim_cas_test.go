@@ -57,7 +57,7 @@ func TestUpdateSCIMUserComparesAccessBeforeGranting(t *testing.T) {
 		cy := &store.User{ID: "usr_cy", Username: "cy", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "c1"}
 		seedUsers(t, st, cy)
 		seedSession(t, st, cy)
-		if err := st.Users().PauseSSOUser(ctx, cy.ID, 1, false); err != nil {
+		if err := st.Users().PauseSSOUser(ctx, cy.ID, store.DirectoryOrder{Revision: 1}); err != nil {
 			t.Fatal(err)
 		}
 		req := *cy

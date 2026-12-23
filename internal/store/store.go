@@ -48,7 +48,8 @@ var (
 	ErrObjectTooLarge = errors.New("store: sealed object exceeds size bound")
 	// ErrRotateRequired: the calendar requires a key rotation before new content writes (EE9(2)).
 	ErrRotateRequired = errors.New("store: calendar key rotation required")
-	// ErrOwnerPaused: the calendar's owner is paused (AccountPaused), so nothing is fetched for them.
+	// ErrOwnerPaused: the calendar's owner is paused (AccountPaused) or their org doesn't serve, so
+	// nothing is fetched or stored for them.
 	ErrOwnerPaused = errors.New("store: calendar owner is paused")
 	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
 	ErrChainConflict = errors.New("store: chain sequence conflict")
@@ -259,10 +260,9 @@ type UserStore interface {
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
 	// status stays. ResumeSSOUser makes a paused one active and changes no other. Both record the
-	// directory revision they came with. A replay, which may be older than what was applied since,
-	// changes nothing unless its revision is above the recorded one.
-	PauseSSOUser(ctx context.Context, userID string, revision int64, replay bool) error
-	ResumeSSOUser(ctx context.Context, userID string, revision int64, replay bool) error
+	// order they came with, by which a replay older than what was applied since changes nothing.
+	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
+	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
 	// Any other provider or missing: ErrNotFound.
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
@@ -502,7 +502,7 @@ type CalendarStore interface {
 	// DueSubscriptions lists up to limit subscriptions whose next check is at or before now. It
 	// leaves out those whose org doesn't serve or whose owner is paused; they wait for the return.
 	DueSubscriptions(ctx context.Context, now time.Time, limit int) ([]*Subscription, error)
-	// SubscriptionPaused reports whether the calendar's owner is paused (AccountPaused).
+	// SubscriptionPaused reports whether DueSubscriptions leaves the calendar out.
 	SubscriptionPaused(ctx context.Context, calendarID string) (bool, error)
 	// SetSubscriptionSource replaces the link and forgets the old link's validators and failures.
 	SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error
@@ -510,6 +510,7 @@ type CalendarStore interface {
 	// notAfter (or there was none), and reports whether it did: one caller per window wins.
 	ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error)
 	// RecordSubscriptionCheck stores the outcome of one fetch: validators, times, failures, error.
+	// ErrOwnerPaused, and nothing stored, if the owner was paused meanwhile.
 	RecordSubscriptionCheck(ctx context.Context, sub *Subscription) error
 	// ReplaceSubscriptionObjects makes objs the calendar's whole content in one transaction, with
 	// one change row per object added, changed or removed. lim applies as in PutObject. In a

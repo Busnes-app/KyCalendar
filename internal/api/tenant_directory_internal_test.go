@@ -44,8 +44,14 @@ func directoryEvent(t *testing.T, s *Server, event, id string, body map[string]a
 
 func directoryEventIn(ctx context.Context, t *testing.T, s *Server, event, id string, body map[string]any) int {
 	t.Helper()
+	return directoryEventAt(ctx, t, s, time.Now(), event, id, body)
+}
+
+// directoryEventAt is a delivery signed at at.
+func directoryEventAt(ctx context.Context, t *testing.T, s *Server, at time.Time, event, id string, body map[string]any) int {
+	t.Helper()
 	raw, _ := json.Marshal(body)
-	h, err := syncauth.Sign([]byte(directorySecret), time.Now(), event, id, raw)
+	h, err := syncauth.Sign([]byte(directorySecret), at, event, id, raw)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -179,11 +180,13 @@ func makeDeviceProofHeader(t *testing.T, s e2eeSession, devID string, devKey *hy
 
 func e2eeReq(t *testing.T, srv *api.Server, s e2eeSession, method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	var rbody *bytes.Reader
+	var rbody io.Reader
 	if body == nil {
 		rbody = bytes.NewReader(nil)
 	} else if raw, ok := body.(string); ok {
 		rbody = bytes.NewReader([]byte(raw))
+	} else if rd, ok := body.(io.Reader); ok {
+		rbody = rd
 	} else {
 		b, err := json.Marshal(body)
 		if err != nil {
