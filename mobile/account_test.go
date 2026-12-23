@@ -164,10 +164,10 @@ func TestObjectLimits(t *testing.T) {
 		b := asJSON(t, f.Event)
 		return append(b, bytes.Repeat([]byte(" "), size-len(b))...)
 	}
-	if _, err := c.OpenObject(pad(maxObject)); err != nil {
+	if _, err := c.OpenObject(pad(clientcore.MaxObjectInput)); err != nil {
 		t.Fatal("refused an object at the limit:", err)
 	}
-	if _, err := c.OpenObject(pad(maxObject + 1)); err != errFailed {
+	if _, err := c.OpenObject(pad(clientcore.MaxObjectInput + 1)); err != errFailed {
 		t.Fatalf("oversized object: %v", err)
 	}
 	item := f.Event

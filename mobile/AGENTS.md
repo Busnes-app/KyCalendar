@@ -16,7 +16,7 @@ rules. `internal/clientcore` and the Go client packages own the operations.
   struct pointers.
 - Every byte argument is bounded by `clientcore.MaxInput`, except the served
   account and calendar records (`clientcore.MaxAccountInput`, as in the browser) and a served object
-  (`maxObject`, just over the server's 2 MiB write limit), refused before parsing. An object also
+  (`clientcore.MaxObjectInput`), refused before parsing. An object also
   carries at most `clientcore.MaxWorkerKeys` worker keys. Every failure crosses as the one generic
   `errFailed`.
 - Secrets and plaintext live in handles (`GeneratedKey`, `KeyHandle`, `Split`, `Account`, `Calendar`) whose `Close`

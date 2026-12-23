@@ -30,6 +30,12 @@ type PersonalItem struct {
 // (web/src/personalItems.ts).
 const MaxWorkerKeys = 16
 
+// MaxObjectInput bounds one object as the server serves it. That can be much larger than the write
+// it came from: the server's JSON spells a "<" as six bytes. The skeleton and its UID are each at
+// most calendar.MaxObjectSize before that, the sealed parts came in a write of at most 2 MiB
+// (internal/api e2eeMaxBody), and the rest is worker-key wraps and short fields.
+const MaxObjectInput = 6*2*calendar.MaxObjectSize + 2<<20 + 256<<10
+
 // maxCollections bounds the cached collection keys.
 const maxCollections = 32
 

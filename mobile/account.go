@@ -8,10 +8,6 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 )
 
-// maxObject bounds one served object. The server takes at most 2 MiB of JSON for a write
-// (internal/api e2eeMaxBody) and may serve it with worker-key wraps and other escaping.
-const maxObject = 2<<20 + 256<<10
-
 // Account is a member's unlocked account, opened read-only by the code the browser runs
 // (clientcore.Unlock). It holds the account key and no signing seed. Close clears that key and
 // the key of every Calendar opened from it; every later call on either fails. Kotlin may call
@@ -99,7 +95,7 @@ type Calendar struct {
 // read runs op under the account's lock, and fails once the calendar or its account is closed.
 func read[T any](c *Calendar, in [][]byte, op func(*clientcore.Collection) (T, error)) (T, error) {
 	defer runtime.KeepAlive(c) // The collector's backstop must not clear a key in use.
-	return runWithin(maxObject, in, func() (T, error) {
+	return runWithin(clientcore.MaxObjectInput, in, func() (T, error) {
 		c.account.mu.Lock()
 		defer c.account.mu.Unlock()
 		if c.core == nil {
