@@ -850,7 +850,7 @@ func TestAStopForAnotherOrgPausesNobody(t *testing.T) {
 		w.updateNaming(org, "stop", "user.updated", false, store.ReasonOrgNotActive)
 		w.ended("a stop for another organisation while paused")
 		w.update("user.updated", true, "")
-		w.ended("an activation after that")
+		w.expired("an activation of its own organisation after that")
 	}
 }
 

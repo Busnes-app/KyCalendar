@@ -405,6 +405,12 @@ user carries the org. No request header, path or form field ever names an org fo
 >   anew when it sends it again.
 > - An `active: true` ends an administrator's sessions (`session_revoked`), also when it lifts a
 >   pause: the body doesn't show app roles, so the role is proved again at the next sign-in.
+> - An `active: true` also gives back an account that a removal here ended, under the same rule as for a
+>   pause (since migration 62; at first no activation did, because events had no order yet). Calendars,
+>   shares, groups, keys and booking pages were never deleted; old sign-ins, pairings and app passwords
+>   stay ended. A removal older than the activation in force changes nothing. An erasure, whatever org it
+>   names, and an end by anything else than this directory are never undone, and the org's own state
+>   still decides whether anybody gets in.
 > - Unknown accounts and accounts of another binding answer `204`, as removals already gone.
 
 `/api/sso/kysignon/sync` (`internal/api/server.go:312`) verifies an HMAC-SHA256 of the raw body
@@ -439,7 +445,7 @@ logout (below): **removal is always applied, additions never are.**
 - Each is audited `sso.webhook_org_mismatch` with both org IDs, or `reason=no_org`.
 
 So a KyIdentity bug that drops the field can never leave a removed person signed in. The webhook
-still only takes access away from an existing account (`AGENTS.md:331`). Every event answers `200`,
+gives an existing account nothing but what it took from it itself (see "Built in PR 3c"). Every event answers `200`,
 as an event for another binding's account does today (`internal/sso/kysignon.go:75-79`), so
 KyIdentity does not retry it.
 

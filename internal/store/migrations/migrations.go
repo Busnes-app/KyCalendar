@@ -677,6 +677,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 		PostgresLockTimeout: "5s",
 	},
 	{Version: 61, Name: "native_tombstone_user", SQLite: usersPauseOrder + nativeTombstoneUserSQLite, Postgres: usersPauseOrder + nativeTombstoneUserPostgres},
+	{Version: 62, Name: "users_ended_by", SQLite: usersEndedBy, Postgres: usersEndedBy},
 }
 
 // The directory revision that last paused an account or lifted its pause, and when that delivery was
@@ -684,6 +685,10 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 const usersPauseOrder = `ALTER TABLE users ADD COLUMN pause_revision BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN pause_signed BIGINT NOT NULL DEFAULT 0;
 `
+
+// What ended an inactive account's access: 'directory' for a removal KyIdentity's directory may take back
+// (EndSSOUser, ResumeSSOUser), 'final' for one it may not, such as an erasure (RevokeSSOUser). Empty: neither.
+const usersEndedBy = `ALTER TABLE users ADD COLUMN ended_by TEXT NOT NULL DEFAULT '';`
 
 // The tombstone of a native session names its account, so an ended token's answer can tell a disabled
 // or removed account from a sign-out. One from before this has no account and says only the latter.
