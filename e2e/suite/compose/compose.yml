@@ -292,7 +292,7 @@ services:
 
   # The one DNS record the suite needs: KyPost creates a hosted account only while its mail domain's
   # proof is in DNS. No port is published, and nothing else is answered or asked elsewhere. The
-  # driver starts it once KyPost has named the record's value (kypostDomain).
+  # driver starts it once KyPost has named the record's value (claimMailDomain).
   dns:
     image: coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
     mem_limit: 32m
