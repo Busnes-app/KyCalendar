@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,10 +19,10 @@ const notes = "https://notes.e2e.test"
 var notesHdr = map[string]string{"X-Kynotes-Key-Scheme": "shared-v2"}
 
 // notesData is what one member made at KyNotes through its API: a keyed notebook with a saved
-// page and an attachment (in S3), a sealed link, a page link and a paired device.
+// page and an attachment (in S3), a sealed link and a linked device.
 type notesData struct {
 	user, cid, oid         string
-	sealed, page           string // share link tokens
+	sealed                 string // the share link's token
 	deviceID, deviceSecret string
 	generation             int64
 }
@@ -81,9 +80,6 @@ INSERT INTO key_envelopes(id,container_id,device_id,key_generation,alg,envelope,
 	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/share-links", map[string]string{
 		"ciphertext": base64.RawURLEncoding.EncodeToString(randomBytes(32)), "expiresAt": expires}, notesHdr), &link)
 	d.sealed = link.Token
-	link.Token = ""
-	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/objects/"+d.oid+"/share-links", map[string]any{"version": 1, "expiresAt": expires}, notesHdr), &link)
-	d.page = link.Token
 	var pair struct{ Token string }
 	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/devices/pairing-token", nil, notesHdr), &pair)
 	var reg struct {
@@ -93,35 +89,50 @@ INSERT INTO key_envelopes(id,container_id,device_id,key_generation,alg,envelope,
 	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/devices/register", map[string]string{"pairingToken": pair.Token,
 		"publicKey": base64.StdEncoding.EncodeToString(randomBytes(32)), "platform": "unknown", "labelCiphertext": ""}, nil), &reg)
 	d.deviceID, d.deviceSecret = reg.ID, reg.Secret
-	if d.sealed == "" || d.page == "" || d.deviceID == "" || d.deviceSecret == "" {
-		t.Fatalf("kynotes credentials for org %s incomplete: links %t/%t device %t", org, d.sealed != "", d.page != "", d.deviceID != "")
+	if d.oid == "" || d.sealed == "" || d.deviceID == "" || d.deviceSecret == "" {
+		t.Fatalf("kynotes credentials for org %s incomplete: page %t, link %t, device %t", org, d.oid != "", d.sealed != "", d.deviceID != "")
 	}
 	return d
 }
 
-// notesAnswers is what each of d's credentials gets now: session, device, sealed link, page link.
-func (s *suite) notesAnswers(session *browser, d notesData) [4]int {
-	var out [4]int
-	out[0], _ = session.do("GET", notes+"/api/v1/containers", nil, notesHdr)
-	out[1] = s.notesDevice(d, "/api/v1/sync/pending")
-	anon := s.browser()
-	out[2], _ = anon.do("GET", notes+"/api/v1/share-links/"+d.sealed, nil, nil)
-	out[3], _ = anon.do("GET", notes+"/api/v1/share-links/"+d.page, nil, nil)
-	return out
+// notesAnswer is what each of one notesData's credentials gets, as answer writes it.
+type notesAnswer struct{ session, device, sealed string }
+
+func (s *suite) notesAnswers(session *browser, d notesData) notesAnswer {
+	return notesAnswer{
+		session: answer(session.do("GET", notes+"/api/v1/containers", nil, notesHdr)),
+		device:  answer(s.notesDevice(d, "/api/v1/sync/pending")),
+		sealed:  answer(s.browser().do("GET", notes+"/api/v1/share-links/"+d.sealed, nil, nil)),
+	}
 }
 
-// notesDevice sends one GET with only d's device credential, as a paired app does.
-func (s *suite) notesDevice(d notesData, path string) int {
-	req, _ := http.NewRequest("GET", notes+path, nil)
-	req.Header.Set("X-Kynotes-Device-Id", d.deviceID)
-	req.Header.Set("X-Kynotes-Device-Secret", d.deviceSecret)
-	req.Header.Set("X-Kynotes-Key-Scheme", "shared-v2")
-	res, err := (&http.Client{Transport: s.web, Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return 0
+// notesDevice sends one GET with only d's device credential, as a linked app does.
+func (s *suite) notesDevice(d notesData, path string) (int, []byte) {
+	return s.native(s.t, "GET", notes+path, nil, map[string]string{
+		"X-Kynotes-Device-Id": d.deviceID, "X-Kynotes-Device-Secret": d.deviceSecret, "X-Kynotes-Key-Scheme": "shared-v2"})
+}
+
+// notesHeld counts what KyNotes holds of d by d's own IDs, so a table whose rows lost their org_id
+// is seen too, and org's files in S3.
+func (s *suite) notesHeld(org string, d notesData) map[string]int {
+	s.t.Helper()
+	held := map[string]int{"files": s.s3OrgFiles("kynotes", org)}
+	for what, from := range map[string]string{
+		"account":       "users WHERE id = '" + d.user + "'",
+		"notebook":      "containers WHERE id = '" + d.cid + "'",
+		"page":          "objects WHERE id = '" + d.oid + "'",
+		"attachment":    "attachments WHERE container_id = '" + d.cid + "'",
+		"sealed link":   "sealed_share_links WHERE owner_user_id = '" + d.user + "'",
+		"linked device": "devices WHERE id = '" + d.deviceID + "'",
+		"phone":         "devices WHERE user_id = '" + d.user + "' AND sso_issuer <> ''",
+	} {
+		n, err := strconv.Atoi(s.sql("kynotes", "SELECT count(*) FROM "+from))
+		if err != nil {
+			s.t.Fatalf("kynotes %s count: %v", what, err)
+		}
+		held[what] = n
 	}
-	res.Body.Close()
-	return res.StatusCode
+	return held
 }
 
 // notesOrgRows counts, per table, the rows of every org_id column in KyNotes' schema that name org.
