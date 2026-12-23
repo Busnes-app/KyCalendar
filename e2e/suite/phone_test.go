@@ -222,7 +222,7 @@ func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 
 // erases are the answers on which an app's phone erases what it holds, as the Android apps read them.
 var erases = map[string][]string{
-	"cal-x":    {"account_revoked", "session_revoked"},
+	"cal-x":    {"account_revoked", "device_revoked"}, // session_revoked only hides the data: a restore says it too
 	"messages": {"session_revoked", "device_revoked"},
 	"notes":    {"device_revoked"},
 	"post":     {"device_revoked"},
