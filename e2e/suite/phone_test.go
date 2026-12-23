@@ -205,17 +205,31 @@ var erases = map[string][]string{
 	"post":     {"device_revoked"},
 }
 
-// noneErased fails for an answer on which a phone erases its data: only a removed account or a
-// deleted org may get one, never a paused org.
-func noneErased(t *testing.T, when string, got map[string]string) {
+// paused checks the answers of a paused org's credentials against want: "403 org_not_active" during
+// the pause and "200" after it. An app that hears of the sign-out before it knows of the pause may
+// say the sign-in expired. "Revoked" in any form is wrong for a pause, and on some of those answers
+// a phone erases its data.
+func paused(t *testing.T, when string, got map[string]string, want string) {
 	t.Helper()
 	for who, a := range got {
 		app, kind, _ := strings.Cut(who, " ")
+		phone, hasPhone := got[app+" phone"]
+		// KyNotes' browser and linked device and KyPost's browser don't say why a sign-in ended;
+		// their phone does.
+		unsaid := a == "401 unauthenticated" || a == "200 signed out"
+		if a == want || strings.HasSuffix(a, "_expired") || unsaid && strings.HasSuffix(phone, "_expired") {
+			continue
+		}
+		if !hasPhone && want != "200" && (unsaid || strings.HasPrefix(a, "401")) {
+			continue // a pinned app from before the pause existed only has to refuse
+		}
+		note := ""
 		for _, code := range erases[app] {
 			if kind == "phone" && strings.Contains(a, code) || strings.Contains(a, "wipe") {
-				t.Errorf("%s, %s: on %q the phone erases its data", when, who, a)
+				note = "; the phone erases its data on this"
 				break
 			}
 		}
+		t.Errorf("%s, %s: %s, want %s%s (expected until KyIdentity #505)", when, who, a, want, note)
 	}
 }
