@@ -289,6 +289,37 @@ describe('CalendarPage', () => {
     expect(ended).toHaveBeenCalledOnce();
   });
 
+  it('closes an open event when its calendar is no longer shared, and says why', async () => {
+    let tell!: (what: 'calendars' | 'items') => void;
+    const garden = { ...calendars[1], id: 'cal_g', name: 'Garden', kind: 'personal', role: 'editor', shared_by: 'ann@example.test' };
+    let rows = [calendars[0], garden] as CalendarInfo[];
+    const data = { listCalendars: vi.fn(async () => [...rows]), listEvents: vi.fn(async () => []), listTasks: vi.fn(async () => []), tasksPage: true, holds: ['events'], rooms: false,
+      createEvent: vi.fn(), updateEvent: vi.fn(), onLate: (f: typeof tell) => { tell = f; return () => {}; } } as unknown as CalendarData;
+    const slot = document.body.appendChild(document.createElement('div'));
+    render(<CalendarDataContext.Provider value={data}><CalendarPage sidebarSlot={slot} /></CalendarDataContext.Provider>);
+    await screen.findByLabelText('Show Garden');
+    const open = (calendar_id: string) => act(() => (fcProps.at(-1)!.eventClick as (a: unknown) => void)({ event: { extendedProps: { info: {
+      calendar_id, uid: 'u', etag: 'e', title: 'Plant beans', description: '', location: '', start: '2026-12-14T10:00:00.000Z', end: '2026-12-14T11:00:00.000Z',
+      series_start: '2026-12-14T10:00:00.000Z', series_end: '2026-12-14T11:00:00.000Z', all_day: false, recurring: false, repeat: { freq: '', weekdays: [] }, editable: true } } } }));
+    open('cal_g');
+    await screen.findByRole('dialog');
+    rows = [calendars[0]] as CalendarInfo[];
+    act(() => tell('calendars'));
+    expect((await screen.findByText('“Garden” is no longer shared with you.')).getAttribute('role')).toBe('alert');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // An event of the user's own stays open whatever leaves.
+    rows = [calendars[0], garden] as CalendarInfo[];
+    act(() => tell('calendars'));
+    await screen.findByLabelText('Show Garden');
+    open(calendars[0].id);
+    await screen.findByRole('dialog');
+    expect(screen.queryByText(/no longer shared/)).toBeNull();
+    rows = [calendars[0]] as CalendarInfo[];
+    act(() => tell('calendars'));
+    await waitFor(() => expect(screen.queryByLabelText('Show Garden')).toBeNull());
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
   it('disables New event when only subscribed calendars exist', async () => {
     const sub = { id: 'cal_s', name: 'Work', color: '', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'], subscription: { host: 'h', refreshed_at: null, checked_at: null } };
     mockFetch({ '/api/calendars': () => [sub], '/api/events': () => [] });

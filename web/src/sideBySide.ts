@@ -6,6 +6,8 @@ export const sharedOpenLimit = 10_000;
 export const sharedReadLimit = 60_000;
 /** How long a view waits for shared calendars before it shows the user's own without them (ms). */
 export const sharedWait = 300;
+/** How often a visible page asks which calendars are still shared with this account (ms). */
+export const sharedCheck = 5 * 60_000;
 
 /** Runs `work` for at most `limit` ms: then its signal aborts, and this rejects even when the work
  * doesn't notice. */
@@ -19,6 +21,20 @@ export async function inTime<T>(signal: AbortSignal, limit: number, work: (signa
     return await Promise.race([work(AbortSignal.any([signal, late.signal])), over]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Starts `work` unless `signal` has aborted, and stops waiting for it once it does. The work itself
+ * goes on: others may be waiting for it too. */
+export async function unless<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  let stop = () => {};
+  const over = new Promise<never>((_, reject) => { stop = () => reject(signal.reason); });
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    return await Promise.race([work(), over]);
+  } finally {
+    signal.removeEventListener('abort', stop);
   }
 }
 

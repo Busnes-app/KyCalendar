@@ -10,11 +10,14 @@
   you can only read; with edit access you can add, change and delete events and tasks, but not
   rename or share the calendar. A new event goes to your own calendar unless you pick a shared one;
   without one of your own you choose first. Your own calendars show as soon as they are open. A shared
-  one that can't be read, is damaged or doesn't answer in time says so and hides no other, and up to 50
+  one that can't be read, is damaged or doesn't answer in time says so and hides no other; what was read
+  of it before stays. One that is no longer shared with you leaves the page when you return to it, or
+  within about five minutes. Up to 50
   shared calendars are opened, with a line that says how many are left. Lists to pick
   a calendar from show other people's under their address. Sharing a calendar of your own is
   switched off in the browser until it can also be stopped there, and on the server until the operator
-  sets `KYCALENDAR_SHARING=true` (multi-tenant only; 403 `sharing_unavailable`). Lowering or ending
+  sets `KYCALENDAR_SHARING=true` (multi-tenant only; 403 `sharing_unavailable`). Until then a group that
+  a personal calendar is shared with takes no new members through its signed roster either. Lowering or ending
   access and changing a calendar's key work either way. A new calendar's ID may hold only
   letters, digits, dots, dashes and underscores (422 `invalid_id`). No
   migration; single-tenant installs change nothing.
