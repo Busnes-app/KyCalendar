@@ -37,9 +37,11 @@ func Cause(err error) string {
 }
 
 // LogText is for a step that talks to more than the store: Cause when a database driver's error is
-// inside, else the error's own text.
+// inside, or a network error, which names the address and can come from an open database connection;
+// else the error's own text.
 func LogText(err error) string {
-	if errors.As(err, new(*pgconn.PgError)) || errors.As(err, new(*pgconn.ConnectError)) || errors.As(err, new(*sqlite.Error)) {
+	if errors.As(err, new(*pgconn.PgError)) || errors.As(err, new(*pgconn.ConnectError)) || errors.As(err, new(*sqlite.Error)) ||
+		errors.As(err, new(*net.OpError)) || errors.As(err, new(*net.DNSError)) {
 		return Cause(err)
 	}
 	return err.Error()

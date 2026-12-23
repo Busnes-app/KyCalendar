@@ -884,7 +884,8 @@ transport. The elected org job reports after its successful mirror pass, includi
 restore reconciliation, in batches of 200. It requests 64MiB of initial headroom (zero for a
 stopped/disabled org); KyIdentity's reservation cap remains authoritative. `unknown_org` revokes
 its matching local grant, and a stale org is fenced without starving the remaining batch.
-`advance-storage-sequence -org <id> -past <latest-remote-sequence>` is the audited operator path;
+`advance-storage-sequence -org <id> -past <latest-remote-sequence>` is the audited operator path,
+and `-all` the one for every org after a database restore;
 `docs/RESTORE.md` explains it. Single mode does no report I/O.
 
 **Early renewal (4h.3):** migration 41 adds `pool_refresh`. Successful guarded writes mark an

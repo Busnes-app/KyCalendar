@@ -15,13 +15,15 @@ import (
 // storage contract. Pollers never adopt a remotely returned sequence automatically.
 func runAdvanceStorageSequence(args []string) error {
 	fs := flag.NewFlagSet("advance-storage-sequence", flag.ContinueOnError)
-	org := fs.String("org", "", "customer org ID (required)")
-	past := fs.Int64("past", -1, "KyIdentity's latest reported sequence (required)")
+	org := fs.String("org", "", "customer org ID (with -past)")
+	past := fs.Int64("past", -1, "KyIdentity's latest reported sequence (with -org)")
+	all := fs.Bool("all", false, "every customer org, past the current time in milliseconds; stop every old replica first")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *org == "" || *past < 0 || *past == math.MaxInt64 || fs.NArg() != 0 {
-		return errors.New("usage: kycalendar advance-storage-sequence -org <id> -past <remote-sequence>")
+	one := *org != "" && *past >= 0 && *past != math.MaxInt64
+	if *all && (*org != "" || *past != -1) || !*all && !one || fs.NArg() != 0 {
+		return errors.New("usage: kycalendar advance-storage-sequence -org <id> -past <remote-sequence>\n   or: kycalendar advance-storage-sequence -all   (after a restore, with every old replica stopped)")
 	}
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
@@ -33,6 +35,17 @@ func runAdvanceStorageSequence(args []string) error {
 		return err
 	}
 	defer st.Close()
+	if *all {
+		n, err := st.AdvanceAllStorageSequences(ctx)
+		if err != nil {
+			return fmt.Errorf("%w (%d organizations done; run it again)", err, n)
+		}
+		if n == 0 {
+			return errors.New("this database has no customer organization; is it the restored one?")
+		}
+		fmt.Printf("Storage sequences of %d organizations advanced; the next successful reports must grant new capacity.\n", n)
+		return nil
+	}
 	if err := st.AdvanceStorageSequence(ctx, store.OrgID(*org), *past); err != nil {
 		return err
 	}

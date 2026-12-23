@@ -128,7 +128,9 @@ type suite struct {
 	adminPass      string
 	staff          *browser
 	kypostSecret   string
+	portalSecret   string
 	kypostSystemID string
+	passkeys       map[string]*passkey // by KyIdentity sign-in name
 }
 
 // start builds the pinned images and brings the install up. The stack is removed when t ends.
@@ -137,14 +139,14 @@ func start(t *testing.T) *suite {
 	if !suiteEnabled {
 		t.Skip("run e2e/suite/run.sh to start the suite")
 	}
-	s := &suite{t: t, pins: lock(t)}
+	s := &suite{t: t, pins: lock(t), passkeys: map[string]*passkey{}}
 	ca, cert, key := tlsFiles(t)
-	adminPass := "Aa1!" + random(12)
 	env := append(os.Environ(), "E2E_CA="+ca, "E2E_TLS_CERT="+cert, "E2E_TLS_KEY="+key,
 		"E2E_PROJECT="+fmt.Sprintf("kye2e-%d-%s", os.Getpid(), strings.ToLower(t.Name())), "E2E_STAFF_ORG_ID="+staffOrgID,
-		"E2E_SESSION_SECRET="+random(32), "E2E_ENCRYPTION_KEY="+random(32), "E2E_ADMIN_PASSWORD="+adminPass,
+		"E2E_SESSION_SECRET="+random(32), "E2E_ENCRYPTION_KEY="+random(32), "E2E_ADMIN_PASSWORD="+"Aa1!"+random(12),
 		"E2E_POSTGRES_PASSWORD="+random(16), "E2E_S3_SECRET="+random(16), "E2E_KYIDENTITY_SECRET_KEY="+random(32),
-		"E2E_KYIDENTITY_RSA="+rsaKey(t), "E2E_KYIDENTITY_VAPID="+vapidKey(t), "E2E_KYMESSAGES_SEAL="+random(32),
+		"E2E_KYIDENTITY_RSA="+rsaKey(t), "E2E_KYIDENTITY_VAPID="+vapidKey(t),
+		`E2E_KYIDENTITY_SMTP={"host":"smtp.e2e.test","port":1025,"security":"starttls","from":"id@e2e.test"}`, "E2E_KYMESSAGES_SEAL="+random(32),
 		"E2E_MEETING_PAIR="+random(32), "E2E_KYPOST_KEYS="+kypostKeys(t), "E2E_KYPOST_VAPID="+ecKey(t),
 		"E2E_KYNOTES_PAIRING_SECRET="+random(32), "E2E_KYNOTES_SALT_KEY="+random(32), "E2E_KYNOTES_HMAC_SECRET="+random(32),
 		"E2E_KYNOTES_VAPID="+base64.StdEncoding.EncodeToString(rawP256(t)))
@@ -202,7 +204,7 @@ func start(t *testing.T) *suite {
 	s.bucket("kynotes")
 	s.web = frontTransport(t, ca, hostPort(t, s.compose, "front", "443"))
 	s.staff = s.browser()
-	s.adminPass = firstAdminSignIn(s.staff, adminPass)
+	s.adminPass = s.firstAdmin(s.staff)
 	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/callback")
 	kypostSysID, kypostPairing := registerSystem(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/sync/webhook")
 	s.kypostSystemID = kypostSysID
@@ -212,6 +214,8 @@ func start(t *testing.T) *suite {
 			"https://cal-x.e2e.test/api/sso/kysignon/callback", "https://cal-y.e2e.test/api/sso/kysignon/callback"),
 		"E2E_KYPOST_PAIRING_SECRET="+kypostPairing,
 		"E2E_KYNOTES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kynotes", "https://notes.e2e.test/api/v1/auth/oidc/callback"))
+	// The billing portal has no server here: the driver signs a holder in to it as its backend would.
+	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", portalCallback)
 	// One client, two deployments: KyIdentity sends each org's members to its cell's origin.
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/clients/kycalendar/regions",
 		map[string]any{"regions": map[string]string{"e2e-1": "https://cal-x.e2e.test", "e2e-2": "https://cal-y.e2e.test"}})
@@ -338,7 +342,7 @@ func registerSystem(b *browser, adminPass, name, callbackURL string) (string, st
 			Revision               int
 		}
 	}
-	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, nil), &registry); err != nil {
+	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
 		b.t.Fatal(err)
 	}
 	var sysRec, clientRec struct {
@@ -378,17 +382,6 @@ func hostPort(t *testing.T, compose func(...string) (string, error), svc, port s
 	return lines[len(lines)-1]
 }
 
-// firstAdminSignIn signs the bootstrap administrator in and makes the password change
-// KyIdentity forces on it, returning the new password.
-func firstAdminSignIn(b *browser, pass string) string {
-	b.t.Helper()
-	b.signIn("admin", pass)
-	next := "Aa1!" + random(12)
-	b.admin(pass, 200, "POST", issuer+"/api/user/password", map[string]string{"newPassword": next})
-	b.signIn("admin", next)
-	return next
-}
-
 // registerClient registers a confidential OIDC client and returns its secret, shown once.
 func registerClient(b *browser, adminPass, id string, redirects ...string) string {
 	b.t.Helper()
@@ -409,7 +402,7 @@ func registerClient(b *browser, adminPass, id string, redirects ...string) strin
 			Revision     int
 		}
 	}
-	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, nil), &registry); err != nil {
+	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
 		b.t.Fatal(err)
 	}
 	for _, record := range registry.Records {

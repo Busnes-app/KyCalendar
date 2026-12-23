@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -61,5 +63,26 @@ func TestAnUnavailableStoreLogsNoAddress(t *testing.T) {
 		if w.Code != 503 || w.Header().Get("Retry-After") != "5" || strings.Contains(w.Body.String(), who) || strings.Contains(w.Body.String(), want) {
 			t.Errorf("answered %d %v %s", w.Code, w.Header(), w.Body)
 		}
+	}
+}
+
+// An open database connection fails with a network error, which names the database's address. The text
+// of a step with another server keeps what is wrong with that server.
+func TestLogTextNamesNoNetworkAddress(t *testing.T) {
+	const address, host = "192.0.2.7", "db.example.org"
+	server := &net.TCPAddr{IP: net.ParseIP(address), Port: 5432}
+	for name, err := range map[string]error{
+		"read":      &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.ParseIP(address), Port: 40000}, Addr: server, Err: errors.New("connection reset by peer")},
+		"lookup":    &net.DNSError{Err: "no such host", Name: host, Server: address + ":53"},
+		"over HTTP": &url.Error{Op: "Get", URL: "https://" + host, Err: &net.OpError{Op: "dial", Net: "tcp", Addr: server, Err: errors.New("connection refused")}},
+	} {
+		err = fmt.Errorf("waiting for %s: %w", host, err)
+		if got := store.LogText(err); got != "no connection" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	other := &url.Error{Op: "Get", URL: "https://id.example.org/api/suite/orgs", Err: errors.New("the certificate has expired")}
+	if got := store.LogText(other); got != other.Error() {
+		t.Errorf("another server's fault: %q", got)
 	}
 }
