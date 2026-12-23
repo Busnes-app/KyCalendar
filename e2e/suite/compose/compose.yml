@@ -113,6 +113,7 @@ services:
       KYIDENTITY_PLATFORM_LISTEN: 0.0.0.0:5868
       BOOTSTRAP_ADMIN_PASS: ${E2E_ADMIN_PASSWORD:?}
       KYIDENTITY_ALLOW_PRIVATE_CALLBACKS: "true"
+      TRUSTED_PROXY_CIDRS: ${E2E_NET:-10.213.77}.250/32 # front, and nothing else
       SSL_CERT_FILE: /run/secrets/e2e_ca # the mail sink's and post.e2e.test's certificate
     # The platform API is internal; the driver calls it as billing would, on a loopback port.
     ports: ["127.0.0.1::5868"]
@@ -144,6 +145,7 @@ services:
     ports: ["127.0.0.1::443"]
     networks:
       default:
+        ipv4_address: ${E2E_NET:-10.213.77}.250
         aliases: [id.e2e.test, cal-x.e2e.test, cal-y.e2e.test, messages.e2e.test, post.e2e.test, notes.e2e.test, s3.e2e.test]
 
   # The mail sink KyIdentity's invitations go to (STARTTLS, the run's certificate). Its API is
@@ -371,6 +373,15 @@ configs:
           }
         }
       }
+
+# KyIdentity trusts forwarded client addresses only from proxies named by their own address, so
+# front's is fixed, outside the range Docker hands out. Set E2E_NET for a second run on one machine.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${E2E_NET:-10.213.77}.0/24
+          ip_range: ${E2E_NET:-10.213.77}.0/25
 
 secrets:
   tls_cert:

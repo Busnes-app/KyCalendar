@@ -18,7 +18,7 @@ repository as a copy.
   image digest from Buildx metadata and uses it in both `FROM release@sha256:${RELEASE_SHA256}`
   and the named context. Scorecard recognizes the digest in the `FROM` reference. KyNotes commits
   `internal/web/dist`, so its kye2e image is a plain tagged build on the app's distroless runtime.
-- `compose/compose.yml`: the topology. Every service sets `mem_limit` and an equal
+- `compose/compose.yml`: the topology. `front` has a fixed address, which is KyIdentity's `TRUSTED_PROXY_CIDRS`; two runs on one machine need different `E2E_NET` prefixes. Every service sets `mem_limit` and an equal
   `memswap_limit`, together at most 5 GiB (dockerd's containers are outside any `kslot` scope);
   the driver refuses otherwise. Three random loopback ports are published for the driver and
   nothing else: `front` (Caddy), which serves `id`, `cal-x`, `cal-y`, `messages`, `post`, `notes` and
