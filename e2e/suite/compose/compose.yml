@@ -97,9 +97,9 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
     # Compose mounts secrets root-owned and world-readable; KyIdentity wants its keys private.
-    secrets: [kyidentity_rsa, kyidentity_vapid, e2e_ca]
-    entrypoint: ["sh", "-c", "install -m 600 /run/secrets/kyidentity_rsa /run/secrets/kyidentity_vapid /data/ && exec kyidentity \"$$@\"", "--"]
-    environment:
+    secrets: [kyidentity_rsa, kyidentity_vapid, kyidentity_smtp, e2e_ca]
+    entrypoint: ["sh", "-c", "install -m 600 /run/secrets/kyidentity_rsa /run/secrets/kyidentity_vapid /run/secrets/kyidentity_smtp /data/ && exec kyidentity \"$$@\"", "--"]
+    environment: &kyidentity-env
       KYIDENTITY_TENANCY: multi
       PUSH_RELAY_URL: ""
       APNS_RELAY_URL: ""
@@ -110,9 +110,12 @@ services:
       KYIDENTITY_ENCRYPTION_KEY: ${E2E_ENCRYPTION_KEY:?}
       KYIDENTITY_RSA_KEY_PATH: /data/kyidentity_rsa
       KYIDENTITY_VAPID_KEY_PATH: /data/kyidentity_vapid
+      KYIDENTITY_HOSTED_SMTP_FILE: /data/kyidentity_smtp # mail is set by the deployment, not over the admin API
       KYIDENTITY_PLATFORM_LISTEN: 0.0.0.0:5868
-      BOOTSTRAP_ADMIN_PASS: ${E2E_ADMIN_PASSWORD:?}
+      KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID: portal # member writes carry the holder's sign-in at this client
+      KYIDENTITY_POW: "off" # the sign-in puzzle slows guessing; the driver signs in many times
       KYIDENTITY_ALLOW_PRIVATE_CALLBACKS: "true"
+      TRUSTED_PROXY_CIDRS: ${E2E_NET:-10.213.77}.250/32 # front, and nothing else
       SSL_CERT_FILE: /run/secrets/e2e_ca # the mail sink's and post.e2e.test's certificate
     # The platform API is internal; the driver calls it as billing would, on a loopback port.
     ports: ["127.0.0.1::5868"]
@@ -124,6 +127,13 @@ services:
   kyidentity-release:
     <<: *kyidentity
     image: ${KYIDENTITY_RELEASE_IMAGE:?}
+    # The release image has no shell, so it reads its keys where Compose mounts them.
+    entrypoint: ["/usr/local/bin/kyidentity"]
+    environment:
+      <<: *kyidentity-env
+      KYIDENTITY_RSA_KEY_PATH: /run/secrets/kyidentity_rsa
+      KYIDENTITY_VAPID_KEY_PATH: /run/secrets/kyidentity_vapid
+      KYIDENTITY_HOSTED_SMTP_FILE: "" # must not be world-readable; this one sends no mail
     ports: !reset []
     mem_limit: 128m
     memswap_limit: 128m
@@ -144,6 +154,7 @@ services:
     ports: ["127.0.0.1::443"]
     networks:
       default:
+        ipv4_address: ${E2E_NET:-10.213.77}.250
         aliases: [id.e2e.test, cal-x.e2e.test, cal-y.e2e.test, messages.e2e.test, post.e2e.test, notes.e2e.test, s3.e2e.test]
 
   # The mail sink KyIdentity's invitations go to (STARTTLS, the run's certificate). Its API is
@@ -174,7 +185,7 @@ services:
       front: { condition: service_started }
     secrets: [kymessages_seal, e2e_ca, meeting_pair]
     entrypoint: ["sh", "-c", "install -m 600 /run/secrets/kymessages_seal /app/data/ && exec /app/kymessages \"$$@\"", "--"]
-    environment:
+    environment: &kymessages-env
       KY_TENANCY_MODE: multi
       PUSH_RELAY_URL: ""
       APNS_RELAY_URL: ""
@@ -207,6 +218,15 @@ services:
   kymessages-release:
     <<: *kymessages
     image: ${KYMESSAGES_RELEASE_IMAGE:?}
+    # No shell here either: the seal key is mounted private and the server's own.
+    entrypoint: ["/app/kymessages"]
+    secrets:
+      - { source: kymessages_seal, uid: "10001", gid: "10001", mode: 0400 }
+      - e2e_ca
+      - meeting_pair
+    environment:
+      <<: *kymessages-env
+      KY_ATTACHMENTS_S3_SEAL_KEY_FILE: /run/secrets/kymessages_seal
     mem_limit: 128m
     memswap_limit: 128m
     profiles: [release]
@@ -372,6 +392,15 @@ configs:
         }
       }
 
+# KyIdentity trusts forwarded client addresses only from proxies named by their own address, so
+# front's is fixed, outside the range Docker hands out. Set E2E_NET for a second run on one machine.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${E2E_NET:-10.213.77}.0/24
+          ip_range: ${E2E_NET:-10.213.77}.0/25
+
 secrets:
   tls_cert:
     environment: E2E_TLS_CERT
@@ -385,6 +414,8 @@ secrets:
     environment: E2E_KYIDENTITY_RSA
   kyidentity_vapid:
     environment: E2E_KYIDENTITY_VAPID
+  kyidentity_smtp:
+    environment: E2E_KYIDENTITY_SMTP
   meeting_pair:
     environment: E2E_MEETING_PAIR
   kypost_keys:
