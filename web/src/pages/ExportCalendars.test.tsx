@@ -30,6 +30,19 @@ it('warns before, saves one zip and says nothing is missing', async () => {
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('overwrites the unencrypted bytes once the zip has its own copy', async () => {
+  const ics = new TextEncoder().encode('SECRET-A'), separate = new TextEncoder().encode('SECRET-B');
+  exportAll.mockResolvedValue({ calendars: [{ ...work, ics: [ics], separate: [separate] }], leftOut: { shared: 0, own: 0 } });
+  const packing = vi.spyOn(await import('../calendarExport'), 'exportFiles');
+  render(<ExportCalendars session={session()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+  await screen.findByText(/^Your browser is now saving/);
+  const zipped = await (vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob).text();
+  expect(zipped).toContain('SECRET-A');
+  expect(zipped).toContain('SECRET-B');
+  for (const bytes of [ics, separate, ...packing.mock.results[0].value.map((f: { data: Uint8Array }) => f.data)]) expect(new Set(bytes)).toEqual(new Set([0]));
+});
+
 it('says what is not in the file', async () => {
   exportAll.mockResolvedValue({ calendars: [{ ...work, closed: true }, { ...work, unreadable: [{}, {}] }], leftOut: { shared: 1, own: 0 } });
   vi.spyOn(await import('../calendarExport'), 'exportFiles').mockReturnValue([]);
@@ -47,7 +60,9 @@ it.each(['left', 'locked'])('saves nothing when the page is %s just before the e
   fireEvent.click(screen.getByRole('button', { name: 'Export' }));
   if (how === 'left') view.unmount();
   else s.lifetime.abort();
-  await act(async () => { finish({ calendars: [work], leftOut: { shared: 0, own: 0 } }); });
+  const ics = new TextEncoder().encode('SECRET');
+  await act(async () => { finish({ calendars: [{ ...work, ics: [ics] }], leftOut: { shared: 0, own: 0 } }); });
+  expect(new Set(ics)).toEqual(new Set([0]));
   expect(saved).toEqual([]);
   expect(URL.createObjectURL).not.toHaveBeenCalled();
 });

@@ -626,6 +626,10 @@ it('seals an .ics item through the import check, and skips one that does not sea
 });
 
 const piece = (text: string) => new TextEncoder().encode(text);
+/** The unencrypted bytes a mocked export handed out, and whether they are all overwritten. */
+const handed: Uint8Array[] = [];
+const hand = (text: string) => { handed.push(piece(text)); return handed.at(-1)!; };
+const wiped = () => { const all = handed.length > 0 && handed.every((bytes) => bytes.every((b) => b === 0)); handed.length = 0; return all; };
 const pieces = (list: Uint8Array[]) => list.map((p) => new TextDecoder().decode(p));
 
 it('exports every owned collection, item by item, and lists what does not open', async () => {
@@ -667,8 +671,11 @@ it('reads a calendar that changed during the export once more, and only once', a
       reads++;
       return { token: `w${reads}`, items: new Map(Array.from({ length: reads }, (_, i) => [`e${i}`, item(`e${i}`)])) };
     });
-    vi.mocked(calendarCrypto.exportItem).mockImplementation(async (_, wire) => ({ ics: piece((wire as { uid: string }).uid + ';'), merged: true }));
-    vi.mocked(calendarCrypto.exportEnd).mockResolvedValue(piece('end'));
+    vi.mocked(calendarCrypto.exportItem).mockImplementation(async (_, wire) => {
+      const { uid } = wire as { uid: string };
+      return { ics: (reads === 1 && uid === 'uid-e0' ? hand : piece)(uid + ';'), merged: true };
+    });
+    vi.mocked(calendarCrypto.exportEnd).mockImplementation(async () => piece('end'));
     const named: string[] = [];
     const out = await sealedCalendarData(session()).exportAll(new AbortController().signal, (name) => named.push(name));
     expect(named).toEqual(['Work', 'Tasks', 'Work']);
@@ -677,6 +684,7 @@ it('reads a calendar that changed during the export once more, and only once', a
       ['Work', ['uid-e0;', 'uid-e1;', 'end'], '2026-12-23T09:02:00.000Z'],
       ['Tasks', ['uid-t;', 'end'], '2026-12-23T09:03:00.000Z'],
     ]);
+    expect(wiped()).toBe(true); // the first reading
     expect(calendarCrypto.exportBegin).toHaveBeenCalledTimes(3);
   } finally {
     vi.useRealTimers();
@@ -692,21 +700,23 @@ it('an export that cannot read everything fails whole, one runs at a time, and l
   await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('offline');
   // A failure of the module itself is not the item's fault.
   vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')]]) });
-  vi.mocked(calendarCrypto.exportItem).mockRejectedValueOnce(new Error('Could not load Calendar encryption.'));
+  vi.mocked(calendarCrypto.exportItem).mockResolvedValueOnce({ ics: hand('a'), merged: true }).mockRejectedValueOnce(new Error('Could not load Calendar encryption.'));
   await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('Could not load');
   expect(calendarCrypto.exportEnd).toHaveBeenCalledTimes(1); // the module lets go of the file
-  vi.mocked(calendarCrypto.exportItem).mockImplementation(async () => { page.abort(); return { ics: piece('x'), merged: true }; });
+  expect(wiped()).toBe(true);
+  vi.mocked(calendarCrypto.exportItem).mockImplementation(async () => { page.abort(); return { ics: hand('x'), merged: false }; });
   const running = data.exportAll(page.signal, () => {});
   await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('already running');
   await expect(running).rejects.toThrow();
-  expect(calendarCrypto.exportItem).toHaveBeenCalledTimes(2); // the failed one, then one before leaving
+  expect(calendarCrypto.exportItem).toHaveBeenCalledTimes(3); // two up to the failure, then one before leaving
+  expect(wiped()).toBe(true);
 });
 
 it('an export whose session ended while it was packed gives no file', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   vi.mocked(otherCalendars).mockResolvedValue({ shared: 0, own: 0 });
   vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')]]) });
-  vi.mocked(calendarCrypto.exportItem).mockResolvedValue({ ics: piece('x'), merged: true });
+  vi.mocked(calendarCrypto.exportItem).mockResolvedValue({ ics: hand('x'), merged: true });
   const s = session();
   // The session ends after the last item was opened: only the check before the file can tell.
   vi.mocked(calendarCrypto.exportEnd).mockImplementation(async () => {
@@ -714,4 +724,5 @@ it('an export whose session ended while it was packed gives no file', async () =
     return piece('end');
   });
   await expect(sealedCalendarData(s).exportAll(new AbortController().signal, () => {})).rejects.toThrow('signed out');
+  expect(wiped()).toBe(true);
 });

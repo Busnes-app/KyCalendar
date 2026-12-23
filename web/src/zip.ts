@@ -49,7 +49,7 @@ export function zip(entries: ZipEntry[], when = new Date()): Blob {
     c.setUint32(42, offset, true);
     header.set(name, 46);
     central.push(header);
-    parts.push(local, entry.data.slice().buffer as ArrayBuffer);
+    parts.push(local, entry.data as Uint8Array<ArrayBuffer>);
     offset += local.length + size;
   }
   const centralSize = central.reduce((sum, header) => sum + header.length, 0);

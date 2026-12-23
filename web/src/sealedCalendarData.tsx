@@ -13,7 +13,7 @@ import { secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
 import { deletePersonalObject, encodeBase64, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type ItemSnapshot,
   type PersonalItem } from './personalItems';
-import type { CalendarExport, ExportedCalendar } from './calendarExport';
+import { wipe, type CalendarExport, type ExportedCalendar } from './calendarExport';
 import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
@@ -637,11 +637,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
           out.unreadable.push(item);
         }
       }
+      out.ics.push(await calendarCrypto.exportEnd());
     } catch (error) {
+      wipe([out]);
       await calendarCrypto.exportEnd().catch(() => undefined); // the module keeps nothing of a file given up
       throw error;
     }
-    out.ics.push(await calendarCrypto.exportEnd());
     return out;
   }
 
@@ -650,11 +651,11 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     // The module writes one file at a time.
     if (exporting) throw new Error('An export is already running.');
     exporting = true;
+    const calendars: ExportedCalendar[] = [], tokens: string[] = [];
     try {
       await calendar.listCalendars();
       const own = collections;
       const leftOut = await otherCalendars(signal, own);
-      const calendars: ExportedCalendar[] = [], tokens: string[] = [];
       const read = async (c: PersonalCalendar, i: number, again: boolean) => {
         page.throwIfAborted();
         if (!again) onCalendar(c.name);
@@ -667,7 +668,10 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
           calendars[i].asOf = asOf;
           return;
         }
-        if (again) onCalendar(c.name);
+        if (again) {
+          onCalendar(c.name);
+          if (calendars[i]) wipe([calendars[i]]);
+        }
         tokens[i] = token;
         calendars[i] = await exportCollection(c, items, asOf, page);
       };
@@ -676,6 +680,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       for (const again of [false, true]) for (const [i, c] of own.entries()) await read(c, i, again);
       await session.guard();
       return { calendars, leftOut };
+    } catch (error) {
+      wipe(calendars);
+      throw error;
     } finally {
       exporting = false;
     }

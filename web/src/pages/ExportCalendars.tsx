@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { names } from '../brand';
-import { exportFiles, exportTime, type CalendarExport } from '../calendarExport';
+import { exportFiles, exportTime, wipe, type CalendarExport } from '../calendarExport';
 import type { CalendarSession } from '../calendarSession';
 import { sealedCalendarDataFor } from '../sealedCalendarData';
-import { zip } from '../zip';
+import { zip, type ZipEntry } from '../zip';
 
 /** Hands the browser a file to save. */
 function save(blob: Blob, name: string) {
@@ -50,12 +50,14 @@ export function ExportCalendars({ session }: { session: CalendarSession }) {
     setError('');
     setDone(undefined);
     setProgress('Reading your calendars…');
+    let data: CalendarExport | undefined, files: ZipEntry[] = [];
     try {
-      const data = await sealedCalendarDataFor(session).exportAll(signal, (name) => setProgress(`Reading “${name}”…`));
+      data = await sealedCalendarDataFor(session).exportAll(signal, (name) => setProgress(`Reading “${name}”…`));
       const now = new Date();
       const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
       const file = `${names.calendar} ${date}.zip`;
-      const packed = zip(exportFiles(data, names.calendar, now), now);
+      files = exportFiles(data, names.calendar, now);
+      const packed = zip(files, now);
       // Someone who left the page or signed out gets no unencrypted file afterwards.
       signal.throwIfAborted();
       session.lifetime.signal.throwIfAborted();
@@ -66,6 +68,9 @@ export function ExportCalendars({ session }: { session: CalendarSession }) {
       setError(e instanceof Error && e.message === 'An export is already running.' ? e.message
         : 'The export stopped before it finished, and no file was saved. Check your connection and try again.');
     } finally {
+      // The zip has its own copy. Nothing else needs these bytes, saved or not.
+      for (const { data: bytes } of files) bytes.fill(0);
+      if (data) wipe(data.calendars);
       if (!signal.aborted) setProgress('');
     }
   }

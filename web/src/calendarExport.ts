@@ -20,6 +20,11 @@ export interface ExportedCalendar {
 export interface LeftOut { shared: number; own: number }
 export interface CalendarExport { calendars: ExportedCalendar[]; leftOut: LeftOut }
 
+/** Overwrites the unencrypted .ics bytes of calendars that are saved or given up. Titles and notes held as text can't be overwritten. */
+export function wipe(calendars: ExportedCalendar[]) {
+  for (const c of calendars) for (const bytes of [...c.ics, ...c.separate]) bytes.fill(0);
+}
+
 export const OVERVIEW = 'Overview.html';
 const MAX_NAME = 100;
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f<>:"/\\|?*\p{Bidi_Control}]/gu;

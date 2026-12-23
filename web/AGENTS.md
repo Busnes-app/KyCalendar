@@ -88,7 +88,8 @@ Owns user interface components, service worker caching, PWA installation manifes
   again if its token moved, once, so a busy account still finishes; `asOf` (taken before that sync) is
   the time the overview and the page name. An item or calendar that doesn't open is named as missing on
   screen and in the overview; any other failure ends the export with no file and drops the
-  module's half-written one. Calendars other people
+  module's half-written one. The unencrypted byte buffers are overwritten once the zip has its copy, and when an
+  export fails or is left (`wipe`); titles and notes held as text, the zip and what the browser copies are out of reach. Calendars other people
   share are only counted: their names are sealed and don't open here.
 
 - New personal calendars and task lists send an opaque ID, sealed name and signed owner wrap. Each create obtains a current session binding for its device proof.
