@@ -46,6 +46,7 @@ describe('CalendarSidebar', () => {
     rerender(view([theirs, mine]));
     const shared = screen.getByRole('list', { name: 'Shared with you' });
     expect(within(shared).getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['Show Garden']);
+    expect(screen.getAllByRole('checkbox', { name: 'Show Garden' })).toHaveLength(1);
     expect(within(shared).queryByRole('button', { name: /^(Edit|Delete) / })).toBeNull();
     expect(screen.getByRole('button', { name: 'Edit Mine' })).toBeTruthy();
   });

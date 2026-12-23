@@ -227,6 +227,9 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
       objects.set(body.id, new Map());
       return route.fulfill({ status: 201, json: { id: body.id } });
     }
+    if (path === '/api/e2ee/v1/accounts/lookup') {
+      return theirs && new URL(request.url()).searchParams.get('email') === ann.Email ? route.fulfill({ json: { user_id: ann.Account } }) : route.fulfill({ status: 404, json: {} });
+    }
     if (path === '/api/e2ee/v1/calendars') return route.fulfill({ json: calendars() });
     if (path === '/api/calendars' || path.startsWith('/api/subscriptions') || /^\/api\/calendars\/[^/]+\/refresh$/.test(path)) {
       return subscription(route, request, path);

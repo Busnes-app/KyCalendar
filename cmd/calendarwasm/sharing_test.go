@@ -13,6 +13,7 @@ import (
 	"syscall/js"
 	"testing"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
@@ -23,6 +24,8 @@ type member struct {
 	batch   *contentkey.WebEnrollment
 	payload []byte
 	account *contentkey.KeyPair
+	// identity is the enrollment identity, which a browser discards after setup.
+	identity *hybridsig.PrivateKey
 }
 
 func (m *member) chains() contactChains {
@@ -43,6 +46,10 @@ func enrollMemberAs(t *testing.T, id, email string) *member {
 	identity, capability := make([]byte, 64), make([]byte, 32)
 	rand.Read(identity)
 	rand.Read(capability)
+	signer, err := hybridsig.FromSeeds(bytes.Clone(identity[:32]), bytes.Clone(identity[32:]))
+	if err != nil {
+		t.Fatal(err)
+	}
 	payload := keyringPayload(t, identity)
 	result, err := enrollmentRequest([][]byte{scope, payload, identity, append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{9}, 64)...), capability})
 	if err != nil {
@@ -68,7 +75,7 @@ func enrollMemberAs(t *testing.T, id, email string) *member {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &member{id: id, batch: b, payload: payload, account: key}
+	return &member{id: id, batch: b, payload: payload, account: key, identity: signer}
 }
 
 func (m *member) unlock(t *testing.T) {
@@ -390,6 +397,12 @@ func TestSharingCapacity(t *testing.T) {
 	}
 	if out, s := o.share("tasks-alice", "over", "reader", -1); out["full"] != true || len(s) != 0 {
 		t.Fatalf("contact %d: full=%v, %d steps", maxContacts+1, out["full"], len(s))
+	}
+	// Accepting the owner of a calendar shared with this account pins a contact too.
+	late := enrollMember(t, "late").chains()
+	if out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("d", 64), Pins: o.pins, Account: "late",
+		Contact: late, Head: servedHead(t, late), New: true})); out["full"] != true || out["steps"] != nil {
+		t.Fatalf("accepting contact %d: %v", maxContacts+1, out)
 	}
 	// Another tab committed the pin and grant, but this tab read the pins before it did: the
 	// grant must not be planned again.

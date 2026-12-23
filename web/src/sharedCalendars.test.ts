@@ -12,11 +12,12 @@ vi.mock('./calendarWasm', () => ({
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 const collection = (id: string, role: string, extra = {}) => ({ id, role, kind: 'personal', components: ['VEVENT'], sealed_metadata: 'AQ==', ...extra });
-function server(calendars: object[]) {
+function server(calendars: object[], lookup = async () => Response.json({ user_id: 'usr_ann' })) {
   const paths: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     paths.push(path);
     if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars });
+    if (path.startsWith('/api/e2ee/v1/accounts/lookup?')) return lookup();
     if (path.endsWith('/wraps')) {
       return Response.json({ calendar_wraps: calendars.flatMap((c) => 'id' in c ? [
         { calendar_id: c.id, version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' }, { calendar_id: c.id, version: 2, wrap_record: 'Ag==', wrapped_seed: 'Ag==' },
@@ -68,6 +69,22 @@ it('says who a closed shared calendar is from: someone new, or an owner whose ke
   const [changed] = await load();
   expect(changed).toMatchObject({ unreadable: true, shared: { owner: 'ann@example.test' }, changedMembers: [ann] });
   expect(changed.newOwner).toBeUndefined();
+});
+
+it('offers a new owner only under an address the server knows them by', async () => {
+  const ann = { account: 'usr_ann', email: 'boss+1@example.test', safetyNumber: '1 2', head: 'ab' };
+  vi.mocked(calendarCrypto.sharedMetadata).mockRejectedValue(new Error('Calendar operation failed'));
+  vi.mocked(calendarCrypto.newOwners).mockResolvedValue([ann]);
+  const two = [collection('a', 'reader'), collection('b', 'reader')];
+  const paths = server(two);
+  expect((await load()).map((r) => r.newOwner)).toEqual([ann, ann]);
+  expect(paths.filter((p) => p.includes('/lookup'))).toEqual(['/api/e2ee/v1/accounts/lookup?email=boss%2B1%40example.test']);
+  for (const lookup of [async () => Response.json({ user_id: 'usr_boss' }), async () => new Response(null, { status: 404 }), async () => new Response(null, { status: 503 })]) {
+    server(two, lookup);
+    for (const r of await load()) expect(r).toMatchObject({ unreadable: true, shared: { owner: '' } });
+    expect((await load()).some((r) => r.newOwner)).toBe(false);
+  }
+  vi.mocked(calendarCrypto.newOwners).mockResolvedValue([]);
 });
 
 it('a malformed shared calendar never keeps the user\'s own from opening', async () => {

@@ -56,14 +56,11 @@ func members(in [][]byte, want string) (any, error) {
 		}
 		head, _ := dir[id].Bundles.Head()
 		trust := a.Pins.Contact(id)
-		pinned := a.Pins.ContactBundles()[id]
 		state, email := "changed", string(head.Field("email"))
 		if len(trust.Candidates) == 0 {
 			state = "new"
-		} else if len(pinned) == 0 {
+		} else if email = pinnedAddress(a.Pins, id); email == "" {
 			continue
-		} else {
-			email = string(pinned[0].Field("email"))
 		}
 		if state != want {
 			continue
@@ -85,6 +82,18 @@ func members(in [][]byte, want string) (any, error) {
 func sameIdentity(pins *contentkey.PinState, account string, head contentkey.Record) bool {
 	c, ok := pins.Contact(account).SealTo()
 	return ok && c.Version == head.FieldInt("identity key version") && bytes.Equal(c.Key, head.Field("identity public key"))
+}
+
+// pinnedAddress is the address in the newest bundle this account accepted for a member, whatever
+// their served bundle says now ("" when none is pinned).
+func pinnedAddress(pins *contentkey.PinState, account string) string {
+	email, newest := "", uint64(0)
+	for _, b := range pins.ContactBundles()[account] {
+		if v := b.FieldInt("bundle version"); email == "" || v > newest {
+			email, newest = string(b.Field("email")), v
+		}
+	}
+	return email
 }
 
 // addressTaken reports whether another pinned member already has the address.

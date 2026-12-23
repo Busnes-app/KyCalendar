@@ -191,6 +191,13 @@ async function readSharing(id: string, signal: AbortSignal, extra: string[] = []
   return { grants, contacts: await readContacts(ids, signal, cache) };
 }
 
+/** Whether the server knows `owner` by the address their own signed identity claims. Nobody else
+ * vouches for that address, so without this a member could offer a calendar under another's name. */
+async function addressBelongs(owner: ChangedMember, signal: AbortSignal) {
+  const found = await get('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(owner.email), signal).catch(() => undefined);
+  return row(found) && found.user_id === owner.account;
+}
+
 export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>) {
   await guard();
   const [calendars, wraps] = await Promise.all([
@@ -204,6 +211,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   // Shared collections are opened only with members matching the account's pins, so load the
   // current pins once, the first time a collection has members.
   let pinsLoaded: Promise<unknown> | undefined;
+  const vouched = new Map<string, Promise<boolean>>();
   for (const calendar of calendars.calendars) {
     // A group's calendars need the group's own keys, which this browser doesn't hold.
     if (!row(calendar) || calendar.kind !== 'personal' || calendar.archived) continue;
@@ -250,7 +258,12 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       // A member's unconfirmed key change keeps it closed: say who, so the owner can confirm.
       const known = Object.keys(members).length > 0;
       const changedMembers = known ? await calendarCrypto.contactStatus(members).catch(() => []) : [];
-      const newOwner = shared && known ? (await calendarCrypto.newOwners(members).catch(() => []))[0] : undefined;
+      let newOwner = shared && known ? (await calendarCrypto.newOwners(members).catch(() => []))[0] : undefined;
+      if (newOwner) {
+        const asked = vouched.get(newOwner.account) ?? addressBelongs(newOwner, signal);
+        vouched.set(newOwner.account, asked);
+        if (!await asked) newOwner = undefined;
+      }
       result.push({ id, name: shared ? 'Shared calendar' : "Calendar that can't be opened here", components, readOnly: true, unreadable: true, changedMembers,
         ...(shared ? { shared: { owner: (newOwner ?? changedMembers[0])?.email ?? '' } } : {}), ...(newOwner ? { newOwner } : {}),
         snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } });

@@ -124,7 +124,7 @@ func personalMetadata(in [][]byte) (any, error) {
 }
 
 // sharedMetadata opens a calendar somebody else shares with this account: its name, and the
-// owner's address and this account's role as the owner signed them.
+// owner's address as this account accepted it, and whether the owner's signed grant lets it write.
 func sharedMetadata(in [][]byte) (any, error) {
 	var row personalSnapshot
 	if json.Unmarshal(in[0], &row) != nil {
@@ -142,7 +142,5 @@ func sharedMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, _ := activeAccount.Contacts(row.Contacts)
-	head, _ := dir[collection.Owner].Bundles.Head()
-	return map[string]any{"name": name, "owner": string(head.Field("email")), "writable": collection.Writable()}, nil
+	return map[string]any{"name": name, "owner": pinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable()}, nil
 }

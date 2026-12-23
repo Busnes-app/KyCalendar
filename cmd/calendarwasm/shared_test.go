@@ -125,6 +125,9 @@ func TestSharedCalendarOpensForItsMember(t *testing.T) {
 			if m := meta.(map[string]any); m["owner"] != "alice@example.test" || m["writable"] != (role == "editor") || m["name"] == "" {
 				t.Fatalf("metadata: %v", m)
 			}
+			if _, err := sharedMetadata([][]byte{mustJSON(t, ownSnapshot(r.who))}); err == nil {
+				t.Fatal("the member's own calendar opened as somebody else's")
+			}
 			if _, err := personalMetadata([][]byte{snap}); err == nil {
 				t.Fatal("somebody else's calendar opened as the member's own")
 			}
@@ -215,6 +218,69 @@ func TestSharedCalendarRefusesTampering(t *testing.T) {
 	if open(other) == nil {
 		t.Error("opened without a grant for this account")
 	}
+}
+
+func ownSnapshot(m *member) personalSnapshot {
+	c := m.batch.Calendar
+	return personalSnapshot{ID: "personal-" + m.id, Chain: [][]byte{c.Create}, WrapRecord: c.WrapRecord, WrappedSeed: c.WrappedSeed, Metadata: c.Metadata}
+}
+
+// Accepting an owner grows the pin history, so it stays inside the budget sharing keeps to.
+func TestAcceptedOwnerStaysInBudget(t *testing.T) {
+	defer wipeAccount()
+	defer func(n int) { accountInput = n }(accountInput)
+	r := shareWith(t, newOwner(t), "bob", "reader")
+	r.who.unlock(t)
+	all := accountInput
+	accountInput = 48 << 10
+	if out := r.accept(t, true); out["full"] != true || out["steps"] != nil {
+		t.Fatalf("over budget: %v", out)
+	}
+	accountInput = all
+	if got := listed(t, newOwners, r.snap.Contacts); len(got) != 1 {
+		t.Fatal("a refused acceptance was kept")
+	}
+	if out := r.accept(t, true); out["error"] != nil || len(steps(t, out)) != 1 {
+		t.Fatalf("accept: %v", out)
+	}
+}
+
+// A person signs their own address, so an accepted owner who signs another keeps the accepted one here.
+func TestSharedCalendarKeepsTheAcceptedAddress(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	r := shareWith(t, o, "bob", "reader")
+	r.who.unlock(t)
+	r.accept(t, true)
+	next, err := contentkey.DecodeRecord(o.m.batch.Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := contentkey.EncodeHashes(next.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Fields = slices.Clone(next.Fields)
+	next.Fields[1], next.Fields[2], next.Fields[3], next.Sigs = []byte("boss@example.test"), []byte("2"), parent, nil
+	if err := next.Sign(contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: "alice", Version: "1"}, o.m.identity); err != nil {
+		t.Fatal(err)
+	}
+	chains := r.snap.Contacts["alice"]
+	chains.Bundles = append(slices.Clone(chains.Bundles), next.Encode())
+	r.snap.Contacts = map[string]contactChains{"alice": chains}
+	if head, _ := verifiedHead(t, chains); string(head.Field("email")) != "boss@example.test" {
+		t.Fatal("the renamed bundle is not the head")
+	}
+	meta, err := sharedMetadata([][]byte{mustJSON(t, r.snap)})
+	if err != nil || meta.(map[string]any)["owner"] != "alice@example.test" {
+		t.Fatalf("owner after a rename: %v %v", meta, err)
+	}
+}
+
+func verifiedHead(t *testing.T, c contactChains) (contentkey.Record, bool) {
+	t.Helper()
+	dir, _ := activeAccount.Contacts(map[string]contactChains{"alice": c})
+	return dir["alice"].Bundles.Head()
 }
 
 // The owner's key change closes the calendar and is never taken for a first contact.
