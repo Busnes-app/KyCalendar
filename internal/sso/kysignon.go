@@ -37,14 +37,17 @@ type KySignOnSyncPayload struct {
 	Timestamp   int64  `json:"timestamp"`
 }
 
-// ErrWebhookRefused is a delivery HandleSyncWebhook did not accept: its signature, secret or body.
-// Any other error is a database or cleanup failure after that, so the delivery may be sent again.
+// ErrWebhookRefused is a delivery HandleSyncWebhook did not accept: its signature or body.
+// Any other error is this server's, so the delivery may be sent again.
 var ErrWebhookRefused = errors.New("webhook refused")
+
+// ErrWebhookCredential is a configured secret no delivery can be checked with.
+var ErrWebhookCredential = errors.New("webhook credential unusable")
 
 // HandleSyncWebhook processes inbound HMAC-SHA256 signed user updates from KySignOn server.
 func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, signature string) error {
 	if len(k.config.KySignOnHMACSecret) < crypto.MinHMACKeyBytes {
-		return fmt.Errorf("%w: webhook HMAC secret must contain at least %d bytes", ErrWebhookRefused, crypto.MinHMACKeyBytes)
+		return fmt.Errorf("%w: webhook HMAC secret must contain at least %d bytes", ErrWebhookCredential, crypto.MinHMACKeyBytes)
 	}
 
 	if !crypto.VerifyHMACSHA256(body, k.config.KySignOnHMACSecret, signature) {

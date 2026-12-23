@@ -48,7 +48,7 @@ type directoryUser struct {
 func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
-		s.writeError(w, http.StatusBadRequest, "Invalid directory body")
+		s.directoryBodyFailed(w, err, "Invalid directory body")
 		return
 	}
 	secret := []byte(s.config.SSO.KySignOnHMACSecret)

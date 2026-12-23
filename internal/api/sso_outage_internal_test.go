@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -332,6 +333,87 @@ func TestDirectoryWebhookWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	}
 }
 
+// What else is this server's in the older webhook: a configured secret too short to check anything
+// with, and a name another account here holds. The same delivery applies once that is repaired.
+func TestDirectoryWebhookServerFaultsAreNoRefusal(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+	base, _ := davInternalServer(t)
+	idp := newSigningIdP(t)
+	ctx := context.Background()
+	if _, _, err := base.bindAccounts(ctx, kyidentityAt(idp.URL)); err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := base.store.Settings().GetSetting(ctx, sso.KeyBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []*store.User{
+		{ID: "usr_alice", Username: "alice", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "alice", SSOIssuer: issuer},
+		{ID: "usr_bob", Username: "bob", Role: "user", Status: "active", SSOProvider: "local"},
+	} {
+		if err := base.store.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver := func(configured, signing string, event map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		cfg := *base.config
+		cfg.SSO.KySignOnHMACSecret = configured
+		s := NewServer(&cfg, base.store)
+		t.Cleanup(s.Close)
+		event["timestamp"] = time.Now().Unix()
+		body, _ := json.Marshal(event)
+		req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(body))
+		req.Header.Set("X-KySignOn-Signature", crypto.ComputeHMACSHA256(body, signing))
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w
+	}
+	removal := map[string]any{"event": "user.deactivated", "id": "alice"}
+	isUnavailable(t, "a configured secret too short", deliver("short", secret, removal))
+	isUnavailable(t, "the short secret's own signature", deliver("short", "short", removal))
+	if w := deliver(secret, "fedcba9876543210fedcba9876543210", removal); w.Code != http.StatusUnauthorized {
+		t.Errorf("a wrong signature: %d %s, want 401", w.Code, w.Body.String())
+	}
+	if w := deliver(secret, secret, removal); w.Code != http.StatusOK {
+		t.Errorf("the secret is repaired: %d %s", w.Code, w.Body.String())
+	}
+	if u, err := base.store.Users().GetUserByID(ctx, "usr_alice"); err != nil || u.Status == "active" {
+		t.Errorf("the account after the removal: %+v %v", u, err)
+	}
+
+	created := map[string]any{"event": "user.created", "id": "bob-sub", "username": "bob", "email": "bob@example.com"}
+	isUnavailable(t, "a name another account holds", deliver(secret, secret, created))
+	if err := base.store.Users().RenameUser(ctx, "usr_bob", "usr_bob", "robert"); err != nil {
+		t.Fatal(err)
+	}
+	if w := deliver(secret, secret, created); w.Code != http.StatusOK {
+		t.Errorf("the name is free: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// cutBody is a request body whose connection fails before its end.
+type cutBody struct{}
+
+func (cutBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// A delivery whose body did not arrive whole can be sent again, in each form of the route; one that
+// is too large never applies.
+func TestDirectoryBodyCutShortIsNoRefusal(t *testing.T) {
+	s, _ := davInternalServer(t)
+	for form, handle := range map[string]http.HandlerFunc{"older": s.handleKySignOnSyncWebhook, "managed": s.handleInstallerDirectory, "multi-tenant": s.handleTenantDirectory} {
+		w := httptest.NewRecorder()
+		handle(w, httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", cutBody{}))
+		isUnavailable(t, form+" form, body cut short", w)
+		w = httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", strings.NewReader(strings.Repeat("x", 2<<20)))
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if handle(w, r); w.Code != http.StatusBadRequest {
+			t.Errorf("%s form, body too large: %d, want 400", form, w.Code)
+		}
+	}
+}
+
 // The installer-managed form of the same route: a database failure is 503. An event that can never
 // apply stays 422, and a wrong signature 401.
 func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
@@ -457,6 +539,43 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	}
 	if u, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily"); err != nil || u.Status == "active" {
 		t.Errorf("the account after that removal: %+v %v", u, err)
+	}
+	// So is their account when it is gone, or its role was changed here, and the whole setup record.
+	record, err := settings.GetSetting(ctx, "installer.user."+own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range []struct {
+		what           string
+		damage, repair func()
+	}{
+		{"the assigned account is gone", func() { set("installer.user."+own, strings.Replace(record, account.ID, "usr_gone", 1)) }, func() { set("installer.user."+own, record) }},
+		{"its role was changed here", func() { run(`UPDATE users SET role='admin' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET role=? WHERE id=?`, account.Role, account.ID) }},
+		{"the setup record is gone", func() { rename(store.InstallerConfigKey, "kept") }, func() { rename("kept", store.InstallerConfigKey) }},
+	} {
+		run(`UPDATE users SET status='active' WHERE id=?`, account.ID)
+		revision := strconv.Itoa(16 + i)
+		c.damage()
+		if got := deliver(key, revision); got != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d, want 503", c.what, got)
+		}
+		c.repair()
+		if got := deliver(key, revision); got != http.StatusNoContent {
+			t.Errorf("%s, repaired: %d, want the same removal applied", c.what, got)
+		}
+		if u, err := base.store.Users().GetUserByID(ctx, account.ID); err != nil || u.Status == "active" {
+			t.Errorf("%s, repaired: the account %+v %v", c.what, u, err)
+		}
 	}
 	for what, content := range map[string]string{"a credential too short": "short", "an empty credential": ""} {
 		if err := os.WriteFile(directory, []byte(content), 0o600); err != nil {

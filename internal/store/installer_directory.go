@@ -13,15 +13,15 @@ import (
 	"time"
 )
 
-// ErrDirectoryRefused is an event ApplyInstallerDirectory can never apply as sent. Any other error
-// but ErrNotFound is the database failing, so the event may be sent again.
+// ErrDirectoryRefused is an event ApplyInstallerDirectory can never apply as sent. Any other error is
+// this server's, so the event may be sent again.
 var ErrDirectoryRefused = errors.New("directory event refused")
 
 func refuseDirectory(why string) error { return fmt.Errorf("%w: %s", ErrDirectoryRefused, why) }
 
 // ErrDirectoryState is this server's own record for the event, its configuration, an identity's
-// binding or the last event applied, missing or unreadable. The event is not at fault: once the
-// record is repaired it applies as sent.
+// binding or account or the last event applied, missing, unreadable or changed here. The event is
+// not at fault: once the record is repaired it applies as sent.
 var ErrDirectoryState = errors.New("retained directory state unreadable")
 
 func directoryState(why string) error { return fmt.Errorf("%w: %s", ErrDirectoryState, why) }
@@ -42,6 +42,9 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		return directoryState("configuration")
 	}
 	managed, _, err := s.InstallerIdentity(ctx, issuer, subject)
+	if errors.Is(err, ErrNotFound) {
+		return directoryState("assigned account")
+	}
 	if err != nil {
 		return err
 	}
@@ -116,8 +119,8 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 	if err != nil {
 		return err
 	}
-	if n != 1 {
-		return refuseDirectory("directory identity drifted")
+	if n != 1 { // gone since the check above, or its role or sign-in was changed here
+		return directoryState("assigned account")
 	}
 	if status != "active" || event == "user.mfa_reset" {
 		for _, table := range grantTables {

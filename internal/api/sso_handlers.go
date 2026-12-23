@@ -639,7 +639,8 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 		sig = r.Header.Get("X-Signature-SHA256")
 	}
 
-	if _, err := s.store.Settings().GetSetting(r.Context(), store.InstallerConfigKey); err == nil {
+	// The running configuration says so too: without its record the event is still a managed one.
+	if _, err := s.store.Settings().GetSetting(r.Context(), store.InstallerConfigKey); err == nil || (errors.Is(err, store.ErrNotFound) && s.config.InstallerSSO != nil) {
 		s.handleInstallerDirectory(w, r)
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -648,7 +649,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "Failed to read request body")
+		s.directoryBodyFailed(w, err, "Failed to read request body")
 		return
 	}
 
@@ -658,12 +659,17 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 			s.directoryUnavailable(w, "meeting clean-up failed")
 			return
 		}
-		// Anything but a refusal is this server failing: the same delivery may apply when sent again.
-		if errors.Is(err, sso.ErrWebhookRefused) || errors.Is(err, store.ErrAlreadyExists) {
+		// Anything but a refusal is this server's: the same delivery may apply when sent again.
+		switch {
+		case errors.Is(err, sso.ErrWebhookRefused):
 			s.writeError(w, http.StatusUnauthorized, err.Error())
-			return
+		case errors.Is(err, sso.ErrWebhookCredential):
+			s.directoryUnavailable(w, "credential unavailable")
+		case errors.Is(err, store.ErrAlreadyExists):
+			s.directoryUnavailable(w, "name held by another account here")
+		default:
+			s.directoryUnavailable(w, "store failed")
 		}
-		s.directoryUnavailable(w, "store failed")
 		return
 	}
 
