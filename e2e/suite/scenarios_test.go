@@ -294,8 +294,9 @@ func TestScenarios(t *testing.T) {
 		}
 		freshB1 := s.browser()
 		freshB1.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code == http.StatusOK {
-			t.Errorf("b1 signed into KyIdentity while org B suspended: %d %s", code, body)
+		// Only that refusal counts: a rate limit's 429 or a fault would not show that B is suspended.
+		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code != http.StatusForbidden || !strings.Contains(string(body), `"org_suspended"`) {
+			t.Errorf("b1's sign-in at KyIdentity while org B is suspended: %d, want 403 org_suspended: %s", code, body)
 		}
 		if code, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
 			t.Errorf("b1 old KyCalendar session while org B suspended: want 401/403, got %d", code)
@@ -615,7 +616,10 @@ func (s *suite) portalToken(b *browser) string {
 		"response_type": {"code"}, "scope": {"openid profile email"}, "state": {state}, "nonce": {random(16)},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode(), nil, nil)
 	at, err := url.Parse(res.Header.Get("Location"))
-	if err != nil || at.Host != "portal.e2e.test" || at.Query().Get("state") != state || at.Query().Get("code") == "" {
+	if err != nil {
+		b.t.Fatalf("portal sign-in: %d, and its Location is no URL: %v", res.StatusCode, err)
+	}
+	if at.Host != "portal.e2e.test" || at.Query().Get("state") != state || at.Query().Get("code") == "" {
 		b.t.Fatalf("portal sign-in: %d, sent to %s%s with error %q: %.300s", res.StatusCode, at.Host, at.Path, at.Query().Get("error"), body)
 	}
 	code, raw := b.do("POST", issuer+"/oauth/token", []byte(url.Values{"grant_type": {"authorization_code"}, "code": {at.Query().Get("code")},

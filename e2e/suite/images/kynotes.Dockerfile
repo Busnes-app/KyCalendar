@@ -1,6 +1,6 @@
 # kye2e/kynotes:<sha>: KyNotes at a pinned commit, built with the kye2e tag. Never pushed.
 # internal/web/dist is committed, so no frontend build; the runtime matches the app's own image.
-FROM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS build
+FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
 ARG REPO
 ARG SHA
 ADD ${REPO}#${SHA} /src
