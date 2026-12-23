@@ -65,7 +65,7 @@ func TestScenarios(t *testing.T) {
 		o, h := orgs[key], people[strings.ToLower(key)+"1"]
 		ans := billing.must(201, "POST", "/orgs", map[string]any{"name": "Org " + key, "home_region": o.cell, "plan": "e2e",
 			"max_seats": 5, "storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": h.email, "holder_name": h.name,
-			"holder_mailbox_address": h.mailbox(), "billing_ref": "e2e-" + key + "-" + random(4), "revision": 1})
+			"holder_mailbox_address": h.mailbox(), "apps": appsOn(append(suiteApps, "portal")...), "billing_ref": "e2e-" + key + "-" + random(4), "revision": 1})
 		o.id, o.revision, h.userID = str(t, ans, "id"), 1, str(t, ans, "account_holder_user_id")
 		if ans["home_region"] != o.cell || ans["status"] != "active" {
 			t.Fatalf("org %s: %v", key, ans)
@@ -79,8 +79,8 @@ func TestScenarios(t *testing.T) {
 		b.signIn(p.email, p.password)
 		p.browser = b
 	}
-	// A holder adds a member while signed in to the billing portal, which must be on for the org.
-	enableApps(billing, map[string]*org{"A": orgs["A"]}, "portal")
+	// KyIdentity gives the holder the apps the org is created with, and each new member too: the
+	// driver assigns nobody anything. A holder adds a member while signed in to the billing portal.
 	activate(people["a1"])
 	portal.holder = s.portalToken(people["a1"].browser)
 	a2 := people["a2"]
@@ -97,12 +97,12 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 
-	// Before any app is enabled for them, KyIdentity lets no member into an app.
-	if _, r := people["a1"].signInToApp(t, calX); r.signedIn || r.idpError != "access_denied" {
-		t.Errorf("a1 at X before app enablement: %+v", r)
+	// KyIdentity lets nobody into an app their org doesn't have.
+	staff := &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
+	if _, r := staff.signInToApp(t, calX); r.signedIn || r.idpError != "access_denied" {
+		t.Errorf("staff at X, which their org doesn't have: %+v", r)
 	}
 
-	enableApps(billing, orgs, suiteApps...)
 	// KyMessages polls every five minutes and KyPost every minute; restarting both runs their
 	// startup full org sync immediately so S1 can proceed without waiting for a poll tick.
 	s.restartServices("kymessages", "kypost", "kynotes")
@@ -118,7 +118,10 @@ func TestScenarios(t *testing.T) {
 	})
 	// KyPost creates accounts in multi mode only from signed directory webhooks, never from OIDC
 	// tokens. Trigger a full resync now that KyPost holds orgs A, B, and C.
-	s.staff.must(200, "POST", issuer+"/api/admin/systems/"+s.kypostSystemID+"/resync", nil, nil)
+	// The other apps get one too, so that none waits with an event it had refused.
+	for _, system := range s.systems {
+		s.staff.must(200, "POST", issuer+"/api/admin/systems/"+system+"/resync", nil, nil)
+	}
 	waitUntil(t, 45*time.Second, "KyPost provisioned a1, a2, b1, c1 via directory webhook", func() bool {
 		q := fmt.Sprintf("SELECT count(*) FROM kypost_tenancy.user_orgs WHERE org_id IN ('%s','%s','%s')",
 			orgs["A"].id, orgs["B"].id, orgs["C"].id)
@@ -280,6 +283,97 @@ func TestScenarios(t *testing.T) {
 			n, _ := strconv.ParseInt(s.notesReported(orgs["B"].id), 10, 64)
 			return n > 0
 		})
+	})
+
+	t.Run("S8 a member is disabled and enabled again", func(t *testing.T) {
+		a1Has := s.credentials(t, people["a1"], aNotes)
+		a2 := people["a2"]
+		a2Notes := s.notesWrite(t, a2.signedIn(t, notes), orgs["A"].id, a2.userID)
+		a2Has := s.credentials(t, a2, a2Notes)
+		// Phones that are switched off until a2 is enabled again.
+		offline := map[string]phone{}
+		for app := range phoneApps {
+			offline[app] = s.phone(t, a2, app)
+		}
+		member := "/orgs/" + orgs["A"].id + "/members/" + a2.userID
+		portal.holder = s.portalToken(people["a1"].browser)
+		working := func(when string, c credentials) {
+			for who, a := range s.answers(t, c) {
+				if a != "200" {
+					t.Errorf("%s, %s: %s, want 200", when, who, a)
+				}
+			}
+		}
+		working("a2 before", a2Has)
+
+		portal.must(200, "POST", member+"/disable", nil)
+		since := time.Now()
+		within(t, "a2, disabled", 30*time.Second, func() []string {
+			var in []string
+			for who, a := range s.answers(t, a2Has) {
+				if a == "200" && who != "notes sealed link" { // a link belongs to its reader, not to a2's sign-in
+					in = append(in, who+" still works")
+				}
+			}
+			return in
+		})
+		t.Logf("every app refused a2 after %s", time.Since(since).Round(time.Second))
+		within(t, "a2's phones, disabled", 30*time.Second, func() []string {
+			var bad []string
+			for app, both := range s.asked(t, a2Has.phones) {
+				if !erasesOn(app, both[0]) || !erasesOn(app, both[1]) {
+					bad = append(bad, fmt.Sprintf("%s phone hears %v, want %v on both", app, both, erases[app]))
+				}
+			}
+			return bad
+		})
+		t.Logf("a2 while disabled: %v; phones %v", s.answers(t, a2Has), s.asked(t, a2Has.phones))
+		b := s.browser()
+		b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
+		if code, body := b.login(a2.email, a2.password, ""); code == http.StatusOK {
+			t.Errorf("a2 signed in at KyIdentity while disabled: %s", body)
+		}
+		working("a1 while a2 is disabled", a1Has)
+
+		portal.must(200, "POST", member+"/enable", nil)
+		since = time.Now()
+		a2.browser = s.browser()
+		a2.browser.signIn(a2.email, a2.password)
+		locked := map[string]bool{}
+		within(t, "a2, enabled again", 30*time.Second, func() []string {
+			clear(locked)
+			var out []string
+			for _, app := range []string{calX, messages, post, notes} {
+				if _, r := a2.signInToApp(t, app); !r.signedIn {
+					locked[app] = true
+					out = append(out, fmt.Sprintf("%s: %+v%s", app, r, enableChange[appName(app)]))
+				}
+			}
+			return out
+		})
+		t.Logf("a2 enabled again, %s later, locked out of %v; what KyIdentity told the apps about a2:\n%s", time.Since(since).Round(time.Second), locked,
+			s.sql("kyidentity", fmt.Sprintf(`SELECT p.name, e.event_type, e.revision, e.payload_json::json->>'active', e.status, e.attempts, COALESCE(e.last_http_status, 0), left(e.last_error_body, 120), e.created_at, e.updated_at
+FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.user_id = '%s' ORDER BY 1, e.created_at`, a2.userID)))
+		for app := range phoneApps {
+			if !locked[app] {
+				s.phone(t, a2, app)
+			}
+		}
+		// The old sign-ins stay ended: a2 signed in anew.
+		old := s.answers(t, a2Has)
+		t.Logf("a2's old sign-ins after being enabled again: %v", old)
+		for who, a := range old {
+			if a == "200" && who != "notes sealed link" {
+				t.Errorf("%s: a2's sign-in from before works again", who)
+			}
+		}
+		back := s.asked(t, offline)
+		t.Logf("phones that were off while a2 was disabled: %v", back)
+		for app, both := range back {
+			if erasesOn(app, both[0]) || erasesOn(app, both[1]) {
+				t.Errorf("%s phone that was off meanwhile hears %v and erases, though a2 is enabled again%s", app, both, offlineChange[app])
+			}
+		}
 	})
 
 	t.Run("S6 org suspension and resume", func(t *testing.T) {
@@ -500,16 +594,13 @@ func TestScenarios(t *testing.T) {
 
 var suiteApps = []string{"kycalendar", "kymessages", "kypost", "kynotes"}
 
-// enableApps enables these apps for every org through the platform API.
-func enableApps(billing platform, orgs map[string]*org, apps ...string) {
+// appsOn is these apps as an org is created with them.
+func appsOn(apps ...string) map[string]any {
 	on := map[string]any{}
 	for _, a := range apps {
 		on[a] = map[string]any{"enabled": true, "quotas": map[string]any{}}
 	}
-	for _, o := range orgs {
-		billing.must(http.StatusOK, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision + 1, "apps": on})
-		o.revision++
-	}
+	return on
 }
 
 // awaitOrg waits until all four apps hold the org's status; KyMessages has fewer, so chat is its name
@@ -530,6 +621,21 @@ func (s *suite) awaitOrg(t *testing.T, id, status, chat string) {
 			"kymessages": s.sql("kymessages", "SELECT status FROM tenants"+is)}
 		return state["kycal_x"] == status && state["kypost"] == status && state["kynotes"] == status && state["kymessages"] == chat
 	})
+}
+
+// within polls bad until it finds nothing or the time is over, and then reports what is left.
+func within(t *testing.T, what string, limit time.Duration, bad func() []string) {
+	t.Helper()
+	var left []string
+	for deadline := time.Now().Add(limit); ; time.Sleep(time.Second) {
+		if left = bad(); len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%s, after %s: %s", what, limit, strings.Join(left, "; "))
+			return
+		}
+	}
 }
 
 // restartServices restarts compose services and waits for them to pass healthchecks again.

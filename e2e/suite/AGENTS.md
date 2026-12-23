@@ -86,9 +86,9 @@ repository as a copy.
   (`e2e-1`) and C (`e2e-2`) with holders a1, b1, c1 and member a2, each with a mailbox address
   on `mail.e2e.test`; activation from the mailed link and password sign-in (E8), with one cookie
   jar per person reused for their app sign-ins. The test clients permit all active users of an
-  entitled org. a1 is refused at X with `access_denied` before any app is enabled.
-  The scenario enables `kycalendar`, `kymessages`, `kypost` and `kynotes` with `PATCH /platform/v1/orgs/{id}`,
-  resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
+  entitled org. The staff administrator is refused at X with `access_denied`: their org doesn't have it.
+  The orgs are created with their apps (`appsOn`), so KyIdentity itself gives them to the holder and to each new
+  member. The scenario resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
   exercises:
   - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost.
   - **S3**: a1 makes, sees and deletes an event in the hosted Calendar with Chromium
@@ -108,6 +108,10 @@ repository as a copy.
     before the deletion, are gone, b1's phones are told to erase on both endpoints their app asks
     (`erased`; never while the deletion is only scheduled or the org suspended, `kept`) and a wrong
     secret gets a plain 401, B's credentials are refused, and A's notebook and objects are intact.
+  - **S8 (a member disabled and enabled)**, before S6: the account holder disables a2 over the platform API.
+    Within seconds every app refuses a2's browser, phone and KyPost API token, the phones hear their
+    erasing answer on both endpoints, and a1 works on. Enabled again, a2 signs in everywhere, the old
+    sign-ins stay ended, and a phone that was off meanwhile must not be told to erase.
   - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a
     phone (`phone_test.go`) at each, a KyPost API token, and KyNotes' linked device and sealed
     link. While org B is suspended every app answers b1's exactly 403 `org_not_active` and the sealed

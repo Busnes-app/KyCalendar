@@ -137,7 +137,9 @@ func (s *suite) staffAtKyPost() {
 	}
 	b.org = b.staffOrg()["X-Ky-Org"]
 	b.admin(s.adminPass, 200, "PUT", app+"/staff-org", map[string]bool{"enabled": true})
-	b.admin(s.adminPass, 200, "PUT", app+"/roles/"+made.Role.ID+"/assignments/users/"+s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'"), nil)
+	admin := "/assignments/users/" + s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'")
+	b.admin(s.adminPass, 200, "PUT", app+admin, nil)
+	b.admin(s.adminPass, 200, "PUT", app+"/roles/"+made.Role.ID+admin, nil)
 }
 
 // agentToken makes a read-only KyPost API token for p. It is never logged.

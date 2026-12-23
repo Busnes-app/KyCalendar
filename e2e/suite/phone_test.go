@@ -268,6 +268,18 @@ var eraseChange = map[string]string{
 	"cal-x": "KyCalendar's change after #389",
 }
 
+// enableChange notes the app that does not take a person back who is enabled again.
+var enableChange = map[string]string{"cal-x": " (known, needs a KyCalendar PR)"}
+
+// offlineChange notes the app that still tells a phone to erase after its person is enabled again,
+// when it should only say that the sign-in expired.
+var offlineChange = map[string]string{
+	"notes":    " (expected until KyNotes #317)",
+	"cal-x":    " (known, needs a KyCalendar PR)",
+	"messages": " (known, needs a KyMessages PR)",
+	"post":     " (known, needs a KyPost PR)",
+}
+
 // erased checks that each phone of a deleted org is told on both endpoints to erase, and that
 // somebody who only knows of the phone, with a wrong secret, hears nothing but a refusal.
 func (s *suite) erased(t *testing.T, phones map[string]phone) {

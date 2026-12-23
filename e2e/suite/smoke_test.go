@@ -133,6 +133,7 @@ type suite struct {
 	kypostSecret   string
 	portalSecret   string
 	kypostSystemID string
+	systems        []string            // every app's directory connection at KyIdentity
 	passkeys       map[string]*passkey // by KyIdentity sign-in name
 }
 
@@ -218,7 +219,7 @@ func start(t *testing.T) *suite {
 	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/backchannel-logout",
 		"https://post.e2e.test/api/auth/oidc/callback", "https://post.e2e.test/auth/android/callback")
 	kypostSysID, kypostPairing := registerSystem(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/sync/webhook")
-	s.kypostSystemID = kypostSysID
+	s.kypostSystemID, s.systems = kypostSysID, []string{kypostSysID}
 	env = append(env,
 		"E2E_KYMESSAGES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kymessages", "https://messages.e2e.test/api/sso/kyidentity/logout",
 			"https://messages.e2e.test/api/sso/kyidentity/callback", "https://messages.e2e.test/auth/android/callback"),
@@ -227,6 +228,15 @@ func start(t *testing.T) *suite {
 		"E2E_KYPOST_PAIRING_SECRET="+kypostPairing,
 		"E2E_KYNOTES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kynotes", "https://notes.e2e.test/api/v1/auth/oidc/backchannel-logout",
 			"https://notes.e2e.test/api/v1/auth/oidc/callback", "https://notes.e2e.test/auth/android/callback"))
+	// Every app hears from KyIdentity's directory about its people, as in a hosted cell. KyCalendar's
+	// connector names cell X; what it is told about org C it refuses.
+	for name, hook := range map[string]string{"KYCALENDAR_HMAC": "kycalendar https://cal-x.e2e.test/api/sso/kysignon/sync",
+		"KYMESSAGES_HMAC": "kymessages https://messages.e2e.test/api/sso/kyidentity/sync", "KYNOTES_HMAC_SECRET": "kynotes https://notes.e2e.test/api/v1/sync/events"} {
+		app, callback, _ := strings.Cut(hook, " ")
+		system, secret := registerSystem(s.staff, s.adminPass, app, callback)
+		s.systems = append(s.systems, system)
+		env = append(env, "E2E_"+name+"="+secret)
+	}
 	// The billing portal has no server here: the driver signs a holder in to it as its backend would.
 	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", "", portalCallback)
 	// One client, two deployments: KyIdentity sends each org's members to its cell's origin.
@@ -374,13 +384,11 @@ func registerSystem(b *browser, adminPass, name, callbackURL string) (string, st
 	if sysRec.id == "" {
 		b.t.Fatalf("paired system %s (%s): missing app registry record", name, ans.System.ID)
 	}
-	b.admin(adminPass, 200, "PUT", issuer+"/api/admin/app-registry/"+sysRec.id+"/access-policy",
-		map[string]any{"mode": "all_active_users", "enabled": true, "revision": sysRec.rev})
 	if clientRec.id != "" {
 		// Merge the paired system into the OIDC client's app record so enabling the app on an org
 		// drives both OIDC login and directory webhook provisioning.
 		b.admin(adminPass, 200, "POST", issuer+"/api/admin/app-registry/"+clientRec.id+"/link",
-			map[string]any{"sourceId": sysRec.id, "targetRevision": clientRec.rev, "sourceRevision": sysRec.rev + 1})
+			map[string]any{"sourceId": sysRec.id, "targetRevision": clientRec.rev, "sourceRevision": sysRec.rev})
 	}
 	return ans.System.ID, ans.Token
 }
@@ -409,26 +417,7 @@ func registerClient(b *browser, adminPass, id, logout string, redirects ...strin
 	if err := json.Unmarshal(raw, &ans); code != 200 || err != nil || ans.Secret == "" {
 		b.t.Fatalf("client %s: %d and no secret", id, code) // the body holds the secret: never logged
 	}
-	// App entitlement and app access are separate. Once an org enables the app,
-	// every active member of that org should have access in this scenario.
-	var registry struct {
-		Records []struct {
-			ID, ClientID string
-			Revision     int
-		}
-	}
-	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
-		b.t.Fatal(err)
-	}
-	for _, record := range registry.Records {
-		if record.ClientID == id {
-			b.admin(adminPass, 200, "PUT", issuer+"/api/admin/app-registry/"+record.ID+"/access-policy",
-				map[string]any{"mode": "all_active_users", "enabled": true, "revision": record.Revision})
-			return ans.Secret
-		}
-	}
-	b.t.Fatalf("no app registry record for %s", id)
-	return ""
+	return ans.Secret
 }
 
 // tlsFiles makes the run's CA and one certificate for the .test names front and the mail sink serve.
