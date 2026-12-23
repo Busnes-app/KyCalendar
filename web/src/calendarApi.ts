@@ -28,8 +28,9 @@ export function defaultTarget(writable: CalendarInfo[], hidden: Set<string>): Ca
   const from = own.length > 0 ? own : writable;
   return from.find((c) => !hidden.has(c.id)) ?? from[0];
 }
-/** A calendar's name where the user chooses one to write to. */
-export const targetName = (c: CalendarInfo) => (c.shared_by ? `${c.name} (shared by ${c.shared_by})` : c.name);
+/** Text somebody else may have chosen, without the invisible characters that turn the direction of
+ * what follows, so a name can't rearrange the text around it. */
+export const shownText = (text: string) => text.replace(/\p{Bidi_Control}/gu, '');
 export type Freq = '' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
 export interface RepeatInfo { freq: Freq; weekdays?: string[] }
 export interface EventInfo {

@@ -309,12 +309,13 @@ type sharedCal struct {
 	members []string // whom the committed grants name
 }
 
-func newOwner(t *testing.T) *owner {
-	m := enrollMember(t, "alice")
+func newOwner(t *testing.T) *owner { return ownerOf(t, enrollMember(t, "alice")) }
+
+func ownerOf(t *testing.T, m *member) *owner {
 	m.unlock(t)
 	o := &owner{t: t, m: m, pins: []pinSnapshot{{Record: m.batch.Pins, Sealed: m.batch.PinsSealed, AccountKeyVersion: 1}},
 		cals: map[string]*sharedCal{}, contacts: map[string]contactChains{}}
-	for id, c := range map[string]*contentkey.WebEnrollmentCalendar{"personal-alice": m.batch.Calendar, "tasks-alice": m.batch.Tasks} {
+	for id, c := range map[string]*contentkey.WebEnrollmentCalendar{"personal-" + m.id: m.batch.Calendar, "tasks-" + m.id: m.batch.Tasks} {
 		o.cals[id] = &sharedCal{snap: personalSnapshot{ID: id, Chain: [][]byte{c.Create}, WrapRecord: c.WrapRecord, WrappedSeed: c.WrappedSeed}}
 	}
 	return o
@@ -399,9 +400,12 @@ func TestSharingCapacity(t *testing.T) {
 		t.Fatalf("contact %d: full=%v, %d steps", maxContacts+1, out["full"], len(s))
 	}
 	// Accepting the owner of a calendar shared with this account pins a contact too.
-	late := enrollMember(t, "late").chains()
-	if out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("d", 64), Pins: o.pins, Account: "late",
-		Contact: late, Head: servedHead(t, late), New: true})); out["full"] != true || out["steps"] != nil {
+	late := shareTo(t, ownerOf(t, enrollMember(t, "late")), o.m, "reader")
+	if !o.unlocks() {
+		t.Fatal("unlock")
+	}
+	late.pins = o.pins
+	if out := late.accept(t, true); out["full"] != true || out["steps"] != nil {
 		t.Fatalf("accepting contact %d: %v", maxContacts+1, out)
 	}
 	// Another tab committed the pin and grant, but this tab read the pins before it did: the

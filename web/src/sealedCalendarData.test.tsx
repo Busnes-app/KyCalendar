@@ -176,8 +176,7 @@ it('lists a calendar of somebody else last, never as the user\'s to manage, and 
   const { RowActions, RowNote } = data;
   render(<>{rows.slice(1).map((r) => <div key={r.id}>{RowActions && <RowActions calendar={r} onChanged={() => {}} />}{RowNote && <RowNote calendar={r} onChanged={() => {}} />}</div>)}</>);
   expect(screen.queryByRole('button')).toBeNull();
-  expect(screen.getByText('From ann@example.test')).toBeTruthy();
-  expect(screen.getByText('From ann@example.test · view only')).toBeTruthy();
+  expect(screen.getAllByText('ann@example.test').map((e) => e.parentElement!.textContent)).toEqual(['From ann@example.test', 'From ann@example.test · view only']);
   await expect(data.patchCalendar!('theirs', { name: 'Mine' })).rejects.toThrow(/read-only/);
   await expect(data.createEvent!('seen', body)).rejects.toThrow(/read-only/);
   expect(secureFetch).not.toHaveBeenCalled();
@@ -202,11 +201,11 @@ it('opens a calendar from someone new only once the user accepts the identity sh
   expect(changed).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-  expect(vi.mocked(confirmMember).mock.calls.at(1)).toEqual([s, 'usr_ann', 'cd', true]);
+  expect(vi.mocked(confirmMember).mock.calls.at(1)).toEqual([s, 'usr_ann', 'cd', { address: 'ann@example.test', shared: 'closed' }]);
 });
 
 it('a changed owner key is confirmed as a change, never as someone new', async () => {
-  vi.mocked(personalCalendars).mockResolvedValue([{ ...closed, shared: { owner: 'bob@example.test' } }]);
+  vi.mocked(personalCalendars).mockResolvedValue([{ ...closed, shared: { owner: 'bob@example.test' }, changedMembers: [{ ...closed.changedMembers![0], newEmail: 'robert@example.test' }] }]);
   const s = session();
   const data = sealedCalendarData(s);
   const [row] = await data.listCalendars();
@@ -214,8 +213,9 @@ it('a changed owner key is confirmed as a change, never as someone new', async (
   render(<>{RowNote && <RowNote calendar={row} onChanged={() => {}} />}</>);
   expect(screen.getByRole('status').textContent).toContain("its owner's new key");
   fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
+  expect(screen.getByText('robert@example.test').parentElement!.textContent).toBe('Their address is now robert@example.test.');
   fireEvent.click(screen.getByRole('button', { name: /confirm their new key/ }));
-  await waitFor(() => expect(confirmMember).toHaveBeenCalledWith(s, 'usr_bob', 'ab'));
+  await waitFor(() => expect(confirmMember).toHaveBeenCalledWith(s, 'usr_bob', 'ab', { address: 'robert@example.test' }));
 });
 
 it('a shared calendar that cannot be read, or holds too much, never hides the user\'s own', async () => {
@@ -252,6 +252,28 @@ it('a shared calendar that cannot be read, or holds too much, never hides the us
   fault = 'gone';
   s.lifetime.abort();
   await expect(read()).rejects.toThrow();
+});
+
+it('reads shared calendars side by side, keeps their order and leaves out only the one over the limit', async () => {
+  const shared = ['s1', 's2', 's3'].map((id) => ({ ...theirs, id }));
+  vi.mocked(personalCalendars).mockResolvedValue([...shared, work]);
+  const data = sealedCalendarData(session());
+  const rows = await data.listCalendars();
+  const waiting: (() => void)[] = [];
+  vi.mocked(syncPersonalItems).mockImplementation(async (c) => {
+    if (c.shared) await new Promise<void>((go) => { waiting.push(go); });
+    return { token: '', items: new Map([['a.ics', item('a.ics', { wire: { uid: c.id, component: 'VEVENT', skeleton: c.id, sealed: 'AQ==' } })]]) };
+  });
+  // Each stays under the limit alone; the second no longer fits after the first.
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(async (skeleton) =>
+    Array.from({ length: skeleton === 's1' || skeleton === 's2' ? 3000 : 1 }, () => ({ uid: 'x', all_day: false, start_ms: 0, end_ms: 1 })));
+  const reading = data.listEvents(new Date(0), new Date(1), 'UTC', rows.map((r) => r.id));
+  await waitFor(() => expect(waiting).toHaveLength(3));
+  while (waiting.length > 0) { waiting.pop()!(); await new Promise((r) => setTimeout(r)); }
+  expect([...new Set((await reading).map((e) => e.calendar_id))]).toEqual(['work', 's1', 's3']);
+  const { RowNote } = data;
+  render(<>{RowNote && rows.map((r) => <RowNote key={r.id} calendar={r} onChanged={() => {}} />)}</>);
+  expect(screen.getAllByRole('status')).toHaveLength(1);
 });
 
 // Writes: one item 'a' the holder wrote, in the writable collection.

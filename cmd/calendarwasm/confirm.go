@@ -26,17 +26,11 @@ func safetyNumberOf(org, account string, head contentkey.Record) (string, error)
 
 // contactStatus lists the served members this account already pinned whose verified identity
 // isn't the one the pins seal to: a key change the user hasn't confirmed. The page shows each
-// with the new safety number, the served head it covers (passed back to confirmContact) and the
-// address from the bundle pinned before. A member never pinned isn't a key change and isn't
-// listed: first use happens only when sharing. Unverifiable chains are left out.
-func contactStatus(in [][]byte) (any, error) { return members(in, "changed") }
-
-// newOwners lists the served members this account has never pinned, as contactStatus lists
-// changed ones: the owners of calendars shared with this account, which open once the user
-// accepts the identity shown (confirmContact with New).
-func newOwners(in [][]byte) (any, error) { return members(in, "new") }
-
-func members(in [][]byte, want string) (any, error) {
+// with the new safety number, the served head it covers (passed back to confirmContact), the
+// address from the bundle pinned before and, when the served bundle claims another one, that
+// address as newEmail. A member never pinned isn't a key change and isn't listed. Unverifiable
+// chains are left out.
+func contactStatus(in [][]byte) (any, error) {
 	a := &activeAccount
 	var served map[string]contactChains
 	if a.Account == "" || json.Unmarshal(in[0], &served) != nil {
@@ -55,27 +49,44 @@ func members(in [][]byte, want string) (any, error) {
 			continue
 		}
 		head, _ := dir[id].Bundles.Head()
-		trust := a.Pins.Contact(id)
-		state, email := "changed", string(head.Field("email"))
-		if len(trust.Candidates) == 0 {
-			state = "new"
-		} else if email = pinnedAddress(a.Pins, id); email == "" {
+		email := pinnedAddress(a.Pins, id)
+		if email == "" || sameIdentity(a.Pins, id, head) {
 			continue
 		}
-		if state != want {
-			continue
-		}
-		if sameIdentity(a.Pins, id, head) {
-			continue
-		}
-		safety, err := safetyNumberOf(a.Org, id, head)
+		member, err := shownMember(a.Org, id, email, head)
 		if err != nil {
 			return nil, err
 		}
-		h := head.Hash()
-		listed = append(listed, map[string]any{"account": id, "email": email, "safetyNumber": safety, "head": hex.EncodeToString(h[:])})
+		if claimed := string(head.Field("email")); !strings.EqualFold(claimed, email) {
+			member["newEmail"] = claimed
+		}
+		listed = append(listed, member)
 	}
 	return listed, nil
+}
+
+func shownMember(org, account, email string, head contentkey.Record) (map[string]any, error) {
+	safety, err := safetyNumberOf(org, account, head)
+	h := head.Hash()
+	return map[string]any{"account": account, "email": email, "safetyNumber": safety, "head": hex.EncodeToString(h[:])}, err
+}
+
+// newSharedOwner returns the owner of a served calendar as contactStatus returns a changed member, when
+// this account never pinned them and their signed grant shares the calendar with it; else null. The
+// calendar opens once the user accepts the identity shown (confirmContact with Shared).
+func newSharedOwner(in [][]byte) (any, error) {
+	a := &activeAccount
+	var row personalSnapshot
+	if a.Account == "" || json.Unmarshal(in[0], &row) != nil {
+		return nil, errInput
+	}
+	owner, err := a.SharedBy(row)
+	if err != nil || len(a.Pins.Contact(owner).Candidates) != 0 {
+		return nil, err
+	}
+	dir, _ := a.Contacts(row.Contacts)
+	head, _ := dir[owner].Bundles.Head()
+	return shownMember(a.Org, owner, string(head.Field("email")), head)
 }
 
 // sameIdentity reports whether head carries the identity the pins seal to for account.
@@ -115,14 +126,15 @@ type confirmRequest struct {
 	Contact contactChains
 	// Head is the bundle head whose safety number the user compared (hex): only it is pinned.
 	Head string
-	// New accepts a member never pinned before: the owner of a calendar shared with this account.
-	New bool
+	// Shared accepts a member never pinned before: the calendar they share with this account, as
+	// served now. Its contacts are Contact alone.
+	Shared json.RawMessage `json:",omitempty"`
 }
 
 // confirmContact records the user's confirmation of a member's served identity after a key
 // change: it pins that identity if it is new and chooses it, signed by this account, so the
-// member seals to it again. With New it is the first use of a calendar owner's identity, under
-// the same limits as sharing's. The trust is retained at once, as a share's is.
+// member seals to it again. With Shared it is the first use of that calendar's owner's identity,
+// under the same limits as sharing's, and only while their signed grant for this account is served. The trust is retained at once, as a share's is.
 func confirmContact(in [][]byte) (any, error) {
 	a := &activeAccount
 	var req confirmRequest
@@ -161,13 +173,25 @@ func confirmContact(in [][]byte) (any, error) {
 	// Only a member this account already pinned has a key to change, and only one it never
 	// pinned is new: a key change is never accepted as a first contact.
 	first := len(state.Contact(req.Account).Candidates) == 0
-	if first && !req.New || !first && req.New && !sameIdentity(state, req.Account, head) {
+	isNew := len(req.Shared) > 0
+	if first && !isNew || !first && isNew && !sameIdentity(state, req.Account, head) {
 		return nil, errInput
 	}
-	if first {
-		if addressTaken(state, req.Account, string(head.Field("email"))) {
-			return map[string]any{"mismatch": true}, nil
+	if isNew {
+		var row personalSnapshot
+		if json.Unmarshal(req.Shared, &row) != nil {
+			return nil, errInput
 		}
+		row.Contacts = map[string]contactChains{req.Account: req.Contact}
+		if owner, err := a.SharedBy(row); err != nil || owner != req.Account {
+			return nil, errInput
+		}
+	}
+	// An address new to this account, a changed member's included, can't be another member's.
+	if email := string(head.Field("email")); !strings.EqualFold(email, pinnedAddress(state, req.Account)) && addressTaken(state, req.Account, email) {
+		return map[string]any{"mismatch": true}, nil
+	}
+	if first {
 		if len(state.ContactBundles()) >= maxContacts {
 			return map[string]any{"full": true}, nil
 		}

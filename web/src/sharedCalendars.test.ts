@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { confirmMember, personalCalendars } from './calendarAccount';
-import { defaultTarget, targetName, type CalendarInfo } from './calendarApi';
+import { defaultTarget, type CalendarInfo } from './calendarApi';
 import type { CalendarSession } from './calendarSession';
 import { calendarCrypto } from './calendarWasm';
 
 vi.mock('./calendarWasm', () => ({
   calendarCrypto: { grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true), personalMetadata: vi.fn(async () => 'Mine'), sharedMetadata: vi.fn(),
-    chainOwner: vi.fn(async () => 'usr_ann'), contactStatus: vi.fn(async () => []), newOwners: vi.fn(async () => []) },
+    chainOwner: vi.fn(async () => 'usr_ann'), contactStatus: vi.fn(async () => []), newSharedOwner: vi.fn(async () => null) },
   wipeCalendarAccount: vi.fn(),
 }));
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
@@ -63,8 +63,10 @@ it('says who a closed shared calendar is from: someone new, or an owner whose ke
   const ann = { account: 'usr_ann', email: 'ann@example.test', safetyNumber: '1 2', head: 'ab' };
   server([collection('a', 'reader')]);
   vi.mocked(calendarCrypto.sharedMetadata).mockRejectedValue(new Error('Calendar operation failed'));
-  vi.mocked(calendarCrypto.newOwners).mockResolvedValueOnce([ann]);
+  vi.mocked(calendarCrypto.newSharedOwner).mockResolvedValueOnce(ann);
   expect((await load())[0]).toMatchObject({ unreadable: true, readOnly: true, shared: { owner: 'ann@example.test' }, newOwner: ann, changedMembers: [] });
+  // The question is asked of the calendar's own signed records, not of whoever the list names.
+  expect(vi.mocked(calendarCrypto.newSharedOwner).mock.calls[0][0]).toMatchObject({ ID: 'a', Chain: ['AQ=='], Grants: ['AQ=='], Contacts: { usr_ann: { Bundles: ['AQ=='] } } });
   vi.mocked(calendarCrypto.contactStatus).mockResolvedValueOnce([ann]);
   const [changed] = await load();
   expect(changed).toMatchObject({ unreadable: true, shared: { owner: 'ann@example.test' }, changedMembers: [ann] });
@@ -74,7 +76,7 @@ it('says who a closed shared calendar is from: someone new, or an owner whose ke
 it('offers a new owner only under an address the server knows them by', async () => {
   const ann = { account: 'usr_ann', email: 'boss+1@example.test', safetyNumber: '1 2', head: 'ab' };
   vi.mocked(calendarCrypto.sharedMetadata).mockRejectedValue(new Error('Calendar operation failed'));
-  vi.mocked(calendarCrypto.newOwners).mockResolvedValue([ann]);
+  vi.mocked(calendarCrypto.newSharedOwner).mockResolvedValue(ann);
   const two = [collection('a', 'reader'), collection('b', 'reader')];
   const paths = server(two);
   expect((await load()).map((r) => r.newOwner)).toEqual([ann, ann]);
@@ -84,31 +86,83 @@ it('offers a new owner only under an address the server knows them by', async ()
     for (const r of await load()) expect(r).toMatchObject({ unreadable: true, shared: { owner: '' } });
     expect((await load()).some((r) => r.newOwner)).toBe(false);
   }
-  vi.mocked(calendarCrypto.newOwners).mockResolvedValue([]);
+  // An address that turns the text around it is nobody's, whatever the server answers.
+  vi.mocked(calendarCrypto.newSharedOwner).mockResolvedValue({ ...ann, email: 'ann\u202e@example.test' });
+  server(two);
+  expect((await load()).some((r) => r.newOwner)).toBe(false);
+  vi.mocked(calendarCrypto.newSharedOwner).mockResolvedValue(null);
 });
 
 it('a malformed shared calendar never keeps the user\'s own from opening', async () => {
   server([collection('bad', 'reader', { sealed_metadata: '' }), collection('own', 'owner')]);
   expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['bad', true], ['own', false]]);
+  // One with a usable ID shows as closed; one without can't be shown. Neither hides the rest.
+  server([collection('bad', 'reader', { components: 'VEVENT' }), collection('', 'reader'), collection('..', 'editor'), { role: 'reader', kind: 'personal' },
+    collection('own', 'owner'), collection('good', 'reader')]);
+  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false });
+  expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['bad', true], ['own', false], ['good', false]]);
+  // The user's own calendars never drop out unnoticed.
+  server([collection('own', 'owner', { components: null })]);
+  await expect(load()).rejects.toThrow('Invalid Calendar collection.');
+});
+
+it('loads shared calendars side by side, a few at a time, and a failure stays with its own', async () => {
+  const ids = ['s0', 's1', 's2', 's3', 's4', 's5'];
+  server([...ids.map((id) => collection(id, 'reader')), collection('own', 'owner')]);
+  let running = 0, most = 0;
+  const waiting: (() => void)[] = [];
+  vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => {
+    const { ID } = s as { ID: string };
+    most = Math.max(most, ++running);
+    await new Promise<void>((go) => { waiting.push(go); });
+    running--;
+    if (ID === 's1') throw new Error('Calendar operation failed');
+    return { name: ID, owner: 'ann@example.test', writable: false };
+  });
+  const loading = load();
+  await vi.waitFor(() => expect(waiting).toHaveLength(4));
+  // The last to start finish first; the list keeps the server's order.
+  while (waiting.length > 0) { waiting.pop()!(); await new Promise((r) => setTimeout(r)); }
+  expect((await loading).map((r) => [r.id, r.unreadable === true])).toEqual([...ids.map((id) => [id, id === 's1']), ['own', false]]);
+  expect(most).toBe(4);
+});
+
+it('shows names and owners without characters that turn the text around them', async () => {
+  server([collection('own', 'owner'), collection('a', 'reader'), collection('b', 'reader')]);
+  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce('My\u200f plan');
+  vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ writable: false,
+    ...((s as { ID: string }).ID === 'a' ? { name: 'Gar\u202eden\u2066', owner: 'ann\u200e@example.test' } : { name: '\u202e\u061c', owner: 'ann@example.test' }) }));
+  expect((await load()).map((r) => [r.name, r.shared?.owner])).toEqual([['My plan', undefined], ['Garden', 'ann@example.test'], ['Shared calendar', 'ann@example.test']]);
 });
 
 it('accepts a new owner as a first contact, and writes nothing when that is refused', async () => {
-  const posts = server([]);
+  let user = 'usr_ann';
+  const posts = server([], async () => Response.json({ user_id: user }));
   const steps = [{ path: '/api/e2ee/v1/accounts/me/chains/pins', body: '{}', proof: 'p' }];
   const confirmRequest = vi.fn(async (_request: object): Promise<object> => ({ steps, safetyNumber: '1 2' }));
   const session = { lifetime: new AbortController(), guard: async () => {}, confirmRequest } as unknown as CalendarSession;
-  await confirmMember(session, 'usr_ann', 'ab', true);
-  expect(confirmRequest.mock.calls[0][0]).toMatchObject({ Account: 'usr_ann', Head: 'ab', New: true });
+  const first = { address: 'ann@example.test', shared: 'cal a' };
+  await confirmMember(session, 'usr_ann', 'ab', first);
+  // The calendar's records are read again now, for Wasm to check their grant once more.
+  expect(confirmRequest.mock.calls[0][0]).toMatchObject({ Account: 'usr_ann', Head: 'ab', Shared: { ID: 'cal a', Chain: ['AQ=='], Grants: ['AQ=='] } });
+  expect(posts).toContain('/api/e2ee/v1/calendars/cal%20a/chains/grant?limit=64&after=0');
   await confirmMember(session, 'usr_ann', 'ab');
-  expect(confirmRequest.mock.calls[1][0]).not.toHaveProperty('New');
+  expect(confirmRequest.mock.calls[1][0]).not.toHaveProperty('Shared');
+  expect(posts.filter((p) => p.includes('/lookup'))).toEqual(['/api/e2ee/v1/accounts/lookup?email=ann%40example.test']);
   const written = () => posts.filter((p) => p === steps[0].path).length;
   expect(written()).toBe(2);
   confirmRequest.mockResolvedValueOnce({ mismatch: true });
-  await expect(confirmMember(session, 'usr_ann', 'ab', true)).rejects.toThrow(/already uses that address/);
+  await expect(confirmMember(session, 'usr_ann', 'ab', first)).rejects.toThrow(/already uses that address/);
   confirmRequest.mockResolvedValueOnce({ full: true });
-  await expect(confirmMember(session, 'usr_ann', 'ab', true)).rejects.toThrow(/up to 50 people/);
+  await expect(confirmMember(session, 'usr_ann', 'ab', first)).rejects.toThrow(/up to 50 people/);
   confirmRequest.mockRejectedValueOnce(new Error('Calendar operation failed'));
-  await expect(confirmMember(session, 'usr_ann', 'ab', true)).rejects.toThrow(/no longer their current one/);
+  await expect(confirmMember(session, 'usr_ann', 'ab', first)).rejects.toThrow(/no longer their current one/);
+  // The address must still be theirs when the person confirms, for a changed key's new one too.
+  user = 'usr_boss';
+  const signed = confirmRequest.mock.calls.length;
+  await expect(confirmMember(session, 'usr_ann', 'ab', first)).rejects.toThrow(/could not confirm that this address is theirs/);
+  await expect(confirmMember(session, 'usr_ann', 'ab', { address: 'boss@example.test' })).rejects.toThrow(/could not confirm that this address is theirs/);
+  expect(confirmRequest).toHaveBeenCalledTimes(signed);
   expect(written()).toBe(2);
 });
 
@@ -118,5 +172,4 @@ it('a new event goes to an own calendar unless the user picks a shared one', () 
   expect(defaultTarget([own, second, theirs], new Set(['own'])).id).toBe('second');
   expect(defaultTarget([own, theirs], new Set(['own'])).id).toBe('own');
   expect(defaultTarget([theirs], new Set()).id).toBe('theirs');
-  expect([targetName(own), targetName(theirs)]).toEqual(['own', 'theirs (shared by ann@example.test)']);
 });

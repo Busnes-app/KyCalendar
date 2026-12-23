@@ -17,15 +17,21 @@ type received struct {
 	snap personalSnapshot
 	pins []pinSnapshot // the member's own
 	who  *member
+	from string // the owner's account
 }
 
-// shareWith makes alice share her calendar with a freshly enrolled member, and returns what the
-// server then serves that member.
+// shareWith makes the owner share their calendar with a freshly enrolled member, and returns what
+// the server then serves that member.
 func shareWith(t *testing.T, o *owner, id, role string) *received {
 	t.Helper()
-	who := enrollMember(t, id)
+	return shareTo(t, o, enrollMember(t, id), role)
+}
+
+func shareTo(t *testing.T, o *owner, who *member, role string) *received {
+	t.Helper()
+	id, cal := who.id, "personal-"+o.m.id
 	o.contacts[id] = who.chains()
-	_, all := o.share("personal-alice", id, role, -1)
+	_, all := o.share(cal, id, role, -1)
 	var body struct {
 		Wraps []struct {
 			UserID      string `json:"user_id"`
@@ -37,26 +43,42 @@ func shareWith(t *testing.T, o *owner, id, role string) *received {
 	if len(body.Wraps) != 1 || body.Wraps[0].UserID != id {
 		t.Fatalf("wraps: %+v", body.Wraps)
 	}
-	c := o.cals["personal-alice"]
-	return &received{who: who, pins: []pinSnapshot{{Record: who.batch.Pins, Sealed: who.batch.PinsSealed, AccountKeyVersion: 1}},
-		snap: personalSnapshot{ID: "personal-alice", Chain: c.snap.Chain, WrapRecord: body.Wraps[0].WrapRecord, WrappedSeed: body.Wraps[0].WrappedSeed,
-			Metadata: o.m.batch.Calendar.Metadata, Grants: slices.Clone(c.grants), Contacts: map[string]contactChains{"alice": o.m.chains()}}}
+	c := o.cals[cal]
+	return &received{who: who, from: o.m.id, pins: []pinSnapshot{{Record: who.batch.Pins, Sealed: who.batch.PinsSealed, AccountKeyVersion: 1}},
+		snap: personalSnapshot{ID: cal, Chain: c.snap.Chain, WrapRecord: body.Wraps[0].WrapRecord, WrappedSeed: body.Wraps[0].WrappedSeed,
+			Metadata: o.m.batch.Calendar.Metadata, Grants: slices.Clone(c.grants), Contacts: map[string]contactChains{o.m.id: o.m.chains()}}}
 }
 
-func listed(t *testing.T, fn func([][]byte) (any, error), contacts map[string]contactChains) []any {
+func changedMembers(t *testing.T, contacts map[string]contactChains) []any {
 	t.Helper()
-	out, err := fn([][]byte{mustJSON(t, contacts)})
+	out, err := contactStatus([][]byte{mustJSON(t, contacts)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out.([]any)
 }
 
+// asks is the new owner the page would name for the served calendar, nil without one.
+func asks(t *testing.T, s personalSnapshot) map[string]any {
+	t.Helper()
+	out, err := newSharedOwner([][]byte{mustJSON(t, s)})
+	if err != nil || out == nil {
+		return nil
+	}
+	return out.(map[string]any)
+}
+
 // accept confirms the served owner the way the page does after showing the safety number.
 func (r *received) accept(t *testing.T, isNew bool) map[string]any {
 	t.Helper()
-	out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("e", 64), Pins: r.pins, Account: "alice",
-		Contact: r.snap.Contacts["alice"], Head: servedHead(t, r.snap.Contacts["alice"]), New: isNew}))
+	req := confirmRequest{Binding: strings.Repeat("e", 64), Pins: r.pins, Account: r.from,
+		Contact: r.snap.Contacts[r.from], Head: servedHead(t, r.snap.Contacts[r.from])}
+	if isNew {
+		s := r.snap
+		s.Contacts = nil
+		req.Shared = mustJSON(t, s)
+	}
+	out := invokeAccount(t, confirmContact, mustJSON(t, req))
 	if out["steps"] != nil {
 		for _, s := range steps(t, out) {
 			var body struct{ Record, Sealed []byte }
@@ -97,13 +119,13 @@ func TestSharedCalendarOpensForItsMember(t *testing.T) {
 			if _, err := sharedMetadata([][]byte{snap}); err == nil {
 				t.Fatal("opened before the owner's identity was accepted")
 			}
-			news := listed(t, newOwners, r.snap.Contacts)
+			news := asks(t, r.snap)
 			head, _ := contentkey.DecodeRecord(o.m.batch.Bundle)
 			number, _ := safetyNumberOf("org-a", "alice", head)
-			if len(news) != 1 || news[0].(map[string]any)["email"] != "alice@example.test" || news[0].(map[string]any)["safetyNumber"] != number {
+			if news["account"] != "alice" || news["email"] != "alice@example.test" || news["safetyNumber"] != number {
 				t.Fatalf("new owners: %v", news)
 			}
-			if got := listed(t, contactStatus, r.snap.Contacts); len(got) != 0 {
+			if got := changedMembers(t, r.snap.Contacts); len(got) != 0 {
 				t.Fatalf("a first contact shown as a key change: %v", got)
 			}
 			if out := r.accept(t, false); out["error"] == nil {
@@ -115,7 +137,7 @@ func TestSharedCalendarOpensForItsMember(t *testing.T) {
 			if out := r.accept(t, true); out["error"] != nil || len(steps(t, out)) != 0 {
 				t.Fatalf("a repeat: %v", out)
 			}
-			if got := listed(t, newOwners, r.snap.Contacts); len(got) != 0 {
+			if got := asks(t, r.snap); got != nil {
 				t.Fatalf("still new: %v", got)
 			}
 			meta, err := sharedMetadata([][]byte{snap})
@@ -232,12 +254,12 @@ func TestAcceptedOwnerStaysInBudget(t *testing.T) {
 	r := shareWith(t, newOwner(t), "bob", "reader")
 	r.who.unlock(t)
 	all := accountInput
-	accountInput = 48 << 10
+	accountInput = 72 << 10
 	if out := r.accept(t, true); out["full"] != true || out["steps"] != nil {
 		t.Fatalf("over budget: %v", out)
 	}
 	accountInput = all
-	if got := listed(t, newOwners, r.snap.Contacts); len(got) != 1 {
+	if asks(t, r.snap) == nil {
 		t.Fatal("a refused acceptance was kept")
 	}
 	if out := r.accept(t, true); out["error"] != nil || len(steps(t, out)) != 1 {
@@ -291,10 +313,10 @@ func TestSharedCalendarOwnerKeyChange(t *testing.T) {
 	r.who.unlock(t)
 	r.accept(t, true)
 	r.snap.Contacts = map[string]contactChains{"alice": enrollMember(t, "alice").chains()}
-	if got := listed(t, newOwners, r.snap.Contacts); len(got) != 0 {
+	if got := asks(t, r.snap); got != nil {
 		t.Fatalf("a changed key shown as new: %v", got)
 	}
-	if got := listed(t, contactStatus, r.snap.Contacts); len(got) != 1 {
+	if got := changedMembers(t, r.snap.Contacts); len(got) != 1 || got[0].(map[string]any)["newEmail"] != nil {
 		t.Fatalf("contactStatus: %v", got)
 	}
 	if out := r.accept(t, true); out["error"] == nil {
@@ -304,10 +326,62 @@ func TestSharedCalendarOwnerKeyChange(t *testing.T) {
 		t.Fatalf("confirming the change: %v", out)
 	}
 	// An address one pinned member has can't be claimed by another account.
-	twin := enrollMemberAs(t, "twin", "Alice@example.test")
-	out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("e", 64), Pins: r.pins, Account: "twin",
-		Contact: twin.chains(), Head: servedHead(t, twin.chains()), New: true}))
-	if out["mismatch"] != true || out["steps"] != nil {
+	twin := shareTo(t, ownerOf(t, enrollMemberAs(t, "twin", "Alice@example.test")), r.who, "reader")
+	carol := shareTo(t, ownerOf(t, enrollMember(t, "carol")), r.who, "reader")
+	twin.pins = r.pins
+	r.who.unlock(t)
+	if out := twin.accept(t, true); out["mismatch"] != true || out["steps"] != nil {
 		t.Fatalf("an address taken twice: %v", out)
+	}
+	// Nor by a member this account knows who changes key and address: the page is told the new one.
+	carol.pins = r.pins
+	if out := carol.accept(t, true); out["error"] != nil {
+		t.Fatalf("accept carol: %v", out)
+	}
+	carol.snap.Contacts = map[string]contactChains{"carol": enrollMemberAs(t, "carol", "ALICE@example.test").chains()}
+	got := changedMembers(t, carol.snap.Contacts)
+	if len(got) != 1 || got[0].(map[string]any)["email"] != "carol@example.test" || got[0].(map[string]any)["newEmail"] != "ALICE@example.test" {
+		t.Fatalf("a changed address: %v", got)
+	}
+	if out := carol.accept(t, false); out["mismatch"] != true || out["steps"] != nil {
+		t.Fatalf("a changed key took another member's address: %v", out)
+	}
+}
+
+// Nobody is named as sharing, and nobody is accepted, without their signed grant for this account.
+func TestNewOwnerNeedsTheirGrant(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	r := shareWith(t, o, "bob", "reader")
+	carol := shareWith(t, o, "carol", "reader")
+	mallory := shareTo(t, ownerOf(t, enrollMember(t, "mallory")), r.who, "reader")
+	r.who.unlock(t)
+	served := r.snap
+	if asks(t, served) == nil {
+		t.Fatal("a real share names nobody")
+	}
+	for name, change := range map[string]func(*personalSnapshot){
+		"no grants":                func(s *personalSnapshot) { s.Grants = nil },
+		"somebody else's grant":    func(s *personalSnapshot) { s.Grants = carol.snap.Grants[len(carol.snap.Grants)-1:] },
+		"another owner's grant":    func(s *personalSnapshot) { s.Grants = mallory.snap.Grants },
+		"another calendar's grant": func(s *personalSnapshot) { s.ID = "tasks-alice" },
+		"this account's own calendar": func(s *personalSnapshot) {
+			*s = ownSnapshot(r.who)
+			s.Contacts = served.Contacts
+		},
+		"another owner's chain": func(s *personalSnapshot) { s.Chain = mallory.snap.Chain },
+	} {
+		r.snap = served
+		change(&r.snap)
+		if got := asks(t, r.snap); got != nil {
+			t.Errorf("%s: named %v", name, got)
+		}
+		if out := r.accept(t, true); out["error"] == nil {
+			t.Errorf("%s: accepted: %v", name, out)
+		}
+	}
+	r.snap = served
+	if out := r.accept(t, true); out["error"] != nil {
+		t.Fatalf("a real share: %v", out)
 	}
 }

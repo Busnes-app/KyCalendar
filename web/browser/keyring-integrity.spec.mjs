@@ -490,11 +490,20 @@ for (const role of ['reader', 'editor']) {
     await page.getByRole('button', { name: 'Review and open' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText(store.ownerSafetyNumber)).toBeVisible();
+    // Should Ann stop sharing it while the question is open, nothing is accepted.
+    const served = store.collections.get('garden'), { grants } = served;
+    served.grants = [];
+    await dialog.getByRole('button', { name: 'Open calendar' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('They no longer share this with you');
+    expect(store.writes).toEqual([]);
+    served.grants = grants;
     await dialog.getByRole('button', { name: 'Open calendar' }).click();
     const list = page.getByRole('list', { name: 'Shared with you' });
     await expect(list.getByText('Garden')).toBeVisible();
     await expect(list.getByText(role === 'reader' ? 'From ann@example.test · view only' : 'From ann@example.test')).toBeVisible();
-    await expect(page.getByRole('button', { name: /^(Edit|Delete|Share) Garden/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^(Edit|Delete) Garden/ })).toHaveCount(0);
+    // Sharing stays off in the shipped page (src/sharing.ts), for the user's own calendars too.
+    await expect(page.getByRole('button', { name: /^Share / })).toHaveCount(0);
     expect(store.writes.map(w => new URL(w.path, 'http://x').pathname)).toEqual(Array(store.writes.length).fill('/api/e2ee/v1/accounts/me/chains/pins'));
     expect(store.writes.length).toBeGreaterThan(0);
 
@@ -519,7 +528,8 @@ for (const role of ['reader', 'editor']) {
     await page.getByRole('button', { name: 'New event' }).click();
     const target = dialog.getByLabel('Calendar', { exact: true });
     await expect(target).toHaveValue('personal');
-    await target.selectOption({ label: 'Garden (shared by ann@example.test)' });
+    await expect(target.locator('optgroup[label="Shared by ann@example.test"] > option')).toHaveText(['Garden']);
+    await target.selectOption({ label: 'Garden' });
     await dialog.getByLabel('Title', { exact: true }).fill('Private planting');
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog).toHaveCount(0);

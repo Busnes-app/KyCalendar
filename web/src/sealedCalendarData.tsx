@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { KeyRound, Users } from 'lucide-react';
-import { ApiError, browserZone, MAX_IMPORT_BYTES, type CalendarInfo, type Component, type EventBody, type EventInfo, type Freq,
+import { ApiError, browserZone, MAX_IMPORT_BYTES, shownText, type CalendarInfo, type Component, type EventBody, type EventInfo, type Freq,
   type ImportResult, type SubscriptionInfo } from './calendarApi';
 import type { TasksData } from './tasksData';
 import type { Status, Task, TaskBody } from './tasksApi';
@@ -18,6 +18,7 @@ import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
 import { AcceptOwner } from './pages/AcceptOwner';
 import { SHARING } from './sharing';
+import { sharedLoads, sideBySide } from './sideBySide';
 
 // The same cap the calendar routes answer with, so one range never lays out without bound.
 const MAX_INSTANCES = 5000;
@@ -219,12 +220,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     const [open, setOpen] = useState(false);
     const c = find(calendar.id);
     if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now. It may no longer be shared with you.</span></div>;
-    if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From {c.shared.owner}{c.readOnly ? ' · view only' : ''}</span></div> : null;
+    if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.readOnly ? ' · view only' : ''}</span></div> : null;
     if (c.newOwner) {
       const owner = c.newOwner;
       return (
         <div className="kc-sub">
-          <span role="status">{owner.email} shared this with you.</span>
+          <span role="status"><bdi>{owner.email}</bdi> shared this with you.</span>
           <div className="kc-actions">
             <button type="button" className="btn-secondary btn-sm" onClick={() => setOpen(true)}>
               <KeyRound size={12} aria-hidden="true" />
@@ -233,7 +234,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
           </div>
           {open && createPortal(
             <Modal title="Open a shared calendar" closable onClose={() => setOpen(false)}>
-              <AcceptOwner session={session} owner={owner} onAccepted={() => { setOpen(false); onChanged(); }} />
+              <AcceptOwner session={session} calendarID={c.id} owner={owner} onAccepted={() => { setOpen(false); onChanged(); }} />
             </Modal>,
             document.body,
           )}
@@ -254,8 +255,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         {open && createPortal(
           <Modal title={c.shared ? "The owner's key changed" : "A member's key changed"} closable onClose={() => setOpen(false)}>
             {changed.map((m) => (
-              <ConfirmKeyChange key={m.account} session={session} member={m.account} head={m.head} name={m.email || m.account}
-                safetyNumber={m.safetyNumber} onConfirmed={() => { setOpen(false); onChanged(); }} />
+              <ConfirmKeyChange key={m.account} session={session} member={m.account} head={m.head} name={shownText(m.email || m.account)}
+                newAddress={m.newEmail} safetyNumber={m.safetyNumber} onConfirmed={() => { setOpen(false); onChanged(); }} />
             ))}
           </Modal>,
           document.body,
@@ -264,18 +265,24 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     );
   }
 
-  // Reads another person's calendar into `out`. What fails there (it is no longer shared, or holds
-  // too much for this range) leaves it out and its row says so; the user's own always show.
-  async function others(c: PersonalCalendar, out: unknown[], read: () => Promise<void>) {
-    const before = out.length;
-    try {
-      await read();
+  // Reads other people's calendars side by side and adds what each holds to `out`, in their order.
+  // One that fails (it is no longer shared, or holds too much for this range) is left out and its
+  // row says so; the rest, and the user's own, still show.
+  async function others<T>(shared: PersonalCalendar[], out: T[], max: number, read: (c: PersonalCalendar) => Promise<T[]>) {
+    const lists = await sideBySide(shared, sharedLoads, async (c) => {
+      try {
+        return await read(c);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        return undefined;
+      }
+    });
+    shared.forEach((c, i) => {
+      const list = lists[i];
+      if (!list || out.length + list.length > max) return void missing.add(c.id);
       missing.delete(c.id);
-    } catch (error) {
-      if (signal.aborted) throw error;
-      out.length = before;
-      missing.add(c.id);
-    }
+      for (const v of list) out.push(v);
+    });
   }
 
   // The item an event view came from, as last read; a view older than it is a conflict.
@@ -470,7 +477,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     async listEvents(start, end, tz, ids) {
       const out: EventInfo[] = [];
       let laidOut = 0, failed = 0;
-      const lay = async (c: PersonalCalendar) => {
+      const lay = async (c: PersonalCalendar, out: EventInfo[]) => {
         const { items } = await sync(c);
         const events = [...items.values()].filter((item) => item.wire.component === 'VEVENT' && item.wire.skeleton);
         // Each Wasm call waits on the browser's service-worker check, so a batch overlaps those
@@ -485,9 +492,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         }
       };
       const shown = ids.map(find).filter((c) => c && !c.unreadable && c.components.includes('VEVENT')) as PersonalCalendar[];
-      for (const c of shown.filter((c) => !c.shared)) await lay(c);
+      for (const c of shown.filter((c) => !c.shared)) await lay(c, out);
       const damaged = failed > 0 && laidOut === 0;
-      for (const c of shown.filter((c) => c.shared)) await others(c, out, () => lay(c));
+      await others(shown.filter((c) => c.shared), out, MAX_INSTANCES, async (c) => {
+        const theirs: EventInfo[] = [];
+        await lay(c, theirs);
+        return theirs;
+      });
       // When nothing lays out the fault is not one record's (the zone, the engine): say so rather
       // than show an empty calendar.
       if (damaged) throw new ApiError(0, 'layout_failed', "Events couldn't be shown in this browser. Reload the page to try again.");
@@ -625,14 +636,11 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const all: Task[] = [];
       if (!listed) await calendar.listCalendars();
       else await listed.catch(() => undefined);
-      for (const c of collections) {
-        if (c.unreadable || !c.components.includes('VTODO') || (f.lists?.length && !f.lists.includes(c.id))) continue;
-        const read = async () => {
-          const { items } = await sync(c);
-          for (const item of items.values()) if (item.wire.component === 'VTODO') all.push(toTask(c.id, item, !c.readOnly));
-        };
-        await (c.shared ? others(c, all, read) : read());
-      }
+      const read = async (c: PersonalCalendar) => [...(await sync(c)).items.values()]
+        .filter((item) => item.wire.component === 'VTODO').map((item) => toTask(c.id, item, !c.readOnly));
+      const lists = collections.filter((c) => !c.unreadable && c.components.includes('VTODO') && (!f.lists?.length || f.lists.includes(c.id)));
+      for (const c of lists.filter((c) => !c.shared)) for (const t of await read(c)) all.push(t);
+      await others(lists.filter((c) => c.shared), all, Infinity, read);
       await session.guard();
       return filterTasks(all, f);
     },

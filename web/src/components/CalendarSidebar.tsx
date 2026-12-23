@@ -5,8 +5,9 @@ import { calendarColors, nextColor } from '../calendarColors';
 import { MoreMenu } from './MoreMenu';
 import { Modal } from './ui';
 import {
-  ApiError, HOLDS, MAX_IMPORT_BYTES, browserDateOrder, browserZone, canAddEvents, holdsOf, targetName, type CalendarInfo, type Holds, type ImportResult,
+  ApiError, HOLDS, MAX_IMPORT_BYTES, browserDateOrder, browserZone, canAddEvents, holdsOf, type CalendarInfo, type Holds, type ImportResult,
 } from '../calendarApi';
+import { CalendarOptions } from './CalendarOptions';
 import { names } from '../brand';
 import { useCalendarData } from '../calendarData';
 
@@ -181,7 +182,7 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
       <div className="field">
         <label htmlFor="kc-import-target">Add to</label>
         <select id="kc-import-target" value={target} onChange={(e) => setTarget(e.target.value)}>
-          {targets.map((c) => <option key={c.id} value={c.id}>{targetName(c)}</option>)}
+          <CalendarOptions calendars={targets} />
           <option value={NEW}>New calendar…</option>
         </select>
       </div>
@@ -280,7 +281,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
               <label className="kc-cal-name">
                 <input type="checkbox" aria-label={`Show ${c.name}`} checked={!hidden.has(c.id)} onChange={() => onToggle(c.id)} />
                 <span className="kc-swatch" style={{ background: colorOf(c) }} aria-hidden="true" />
-                <span title={c.name}>{c.name}</span>
+                <span title={c.name}><bdi>{c.name}</bdi></span>
               </label>
               <span className="kc-cal-actions">
                 {RowActions && <RowActions calendar={c} onChanged={onChanged} />}

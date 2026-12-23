@@ -83,27 +83,54 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 	if err := ConfirmContacts(dir, a.Pins, a.Account, ""); err != nil {
 		return nil, err
 	}
-	recs, err := DecodeOptional(row.Grants, contentkey.TypeGrant)
+	grants, role, err := a.grants(owner, row, dir)
 	if err != nil {
 		return nil, err
-	}
-	var grants *contentkey.AuthChain
-	if len(recs) > 0 {
-		if grants = contentkey.VerifyGrants(a.Org, contentkey.Grants{Calendar: row.ID, Owner: owner, Dir: dir}, recs); len(grants.Refused) != 0 {
-			return nil, errInput
-		}
-	}
-	role := "owner"
-	if owner != a.Account {
-		if role = grants.GrantRole("account", a.Account); role == "" {
-			return nil, errInput
-		}
 	}
 	key, _, err := a.OpenCalendarChain(owner, row, dir, grants)
 	if err != nil {
 		return nil, err
 	}
 	return &Collection{Org: a.Org, Key: key, Owner: owner, Role: role, metadata: row.Metadata}, nil
+}
+
+// grants verifies the calendar's grant records as owner's and returns the role they give this
+// account; a calendar without one is refused.
+func (a *UnlockedAccount) grants(owner string, row CollectionSnapshot, dir contentkey.Directory) (*contentkey.AuthChain, string, error) {
+	recs, err := DecodeOptional(row.Grants, contentkey.TypeGrant)
+	if err != nil {
+		return nil, "", err
+	}
+	var grants *contentkey.AuthChain
+	if len(recs) > 0 {
+		if grants = contentkey.VerifyGrants(a.Org, contentkey.Grants{Calendar: row.ID, Owner: owner, Dir: dir}, recs); len(grants.Refused) != 0 {
+			return nil, "", errInput
+		}
+	}
+	if owner == a.Account {
+		return grants, "owner", nil
+	}
+	role := grants.GrantRole("account", a.Account)
+	if role == "" {
+		return nil, "", errInput
+	}
+	return grants, role, nil
+}
+
+// SharedBy names the account that shares a served calendar with this one: its owner, once grants
+// signed with the keys the owner is served with give this account a role. The owner may be someone
+// this account never accepted, so it says who asks, never that the calendar may open.
+func (a *UnlockedAccount) SharedBy(row CollectionSnapshot) (string, error) {
+	owner, err := ChainOwner(row.Chain)
+	if err != nil {
+		return "", err
+	}
+	dir, _ := a.Contacts(row.Contacts)
+	if a.Account == "" || owner == a.Account || len(dir) != 2 || dir[owner] == nil {
+		return "", errInput
+	}
+	_, _, err = a.grants(owner, row, dir)
+	return owner, err
 }
 
 // OpenCalendarChain verifies owner's calendar chain and opens its newest key from the wrap to this account.

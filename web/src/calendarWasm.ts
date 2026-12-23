@@ -47,7 +47,8 @@ export interface ImportRow { row: number; uid: string; name: string; component: 
 export type ParsedImport = { rows: ImportRow[]; skipped: { row: number; reason: string }[]; refused?: undefined } |
   { refused: 'not_calendar' | 'too_many_rows' | 'too_large' | 'too_complex' };
 
-export interface ChangedMember { account: string; email: string; safetyNumber: string; head: string }
+/** `newEmail`: the address their new key claims, when it isn't the one accepted before (`email`). */
+export interface ChangedMember { account: string; email: string; newEmail?: string; safetyNumber: string; head: string }
 export interface ShareStep { path: string; body: string; proof: string }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
 export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; mismatch?: undefined; safetyNumber: string; steps: ShareStep[] };
@@ -74,7 +75,7 @@ interface Exports {
   grantTargets(grants: Uint8Array): Result<string>;
   loadPins(pins: Uint8Array): Result<boolean>;
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
-  newOwners(contacts: Uint8Array): Result<ChangedMember[]>;
+  newSharedOwner(snapshot: Uint8Array): Result<ChangedMember | null>;
   confirmContact(request: Uint8Array): Result<ConfirmResult>;
   unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
   wipeAccount(): Result<boolean>;
@@ -191,7 +192,7 @@ export const calendarCrypto = {
   writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
-  newOwners: (contacts: object) => invoke(wasm => wasm.newOwners(json(contacts))),
+  newSharedOwner: (snapshot: object) => invoke(wasm => wasm.newSharedOwner(json(snapshot))),
   grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))
     .then(ids => ids ? ids.split('\n') : []),
   enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),

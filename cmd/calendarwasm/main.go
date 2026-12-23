@@ -122,7 +122,7 @@ func exports() map[string]any {
 		"writeProof":               accountOperation(1, writeProof),
 		"sharedMetadata":           accountOperation(1, sharedMetadata),
 		"chainOwner":               accountOperation(1, chainOwner),
-		"newOwners":                accountOperation(1, newOwners),
+		"newSharedOwner":           accountOperation(1, newSharedOwner),
 		"grantTargets":             accountOperation(1, grantTargets),
 		"loadPins":                 accountOperation(1, loadPins),
 		"contactStatus":            accountOperation(1, contactStatus),
