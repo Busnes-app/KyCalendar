@@ -1451,12 +1451,31 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	return tx.Commit()
 }
 
+// PauseSSOUser counts a first delivery if its revision is above the recorded one, or if it was signed
+// later: a pause from a replica of KyIdentity whose clock is behind takes effect at once.
 func (u *userStore) PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.movePause(ctx, userID, "active", AccountPaused, at)
+	return u.movePause(ctx, userID, "active", AccountPaused, at,
+		"(pause_revision < ? OR pause_signed < ? OR (pause_revision = ? AND pause_signed = ?))", at.Revision, at.signed(), at.Revision, at.signed())
 }
 
+// ResumeSSOUser counts a first delivery only if it was signed no earlier than anything recorded.
+// KyIdentity counts from a lower number after a restore, so a late activation from before it can have
+// the higher revision. One with a higher revision that was signed earlier is ErrSignedEarlier: a late
+// copy never comes again, and KyIdentity signs the retry of a current one anew.
 func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.movePause(ctx, userID, AccountPaused, "active", at)
+	err := u.movePause(ctx, userID, AccountPaused, "active", at,
+		"(pause_signed < ? OR (pause_revision <= ? AND pause_signed = ?))", at.signed(), at.Revision, at.signed())
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	var early int
+	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND pause_revision < ?`), userID, at.Revision).Scan(&early); err != nil {
+		return err
+	}
+	if early > 0 {
+		return ErrSignedEarlier
+	}
+	return ErrNotFound
 }
 
 // DirectoryOrder places a directory event among the others about the same person. Every attempt to
@@ -1467,23 +1486,22 @@ type DirectoryOrder struct {
 	Replay   bool
 }
 
+// signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
+func (at DirectoryOrder) signed() int64 { return max(at.Signed.Unix(), 0) }
+
 // movePause changes the status from one to the other and records at, in one statement; ErrNotFound if
-// at is older than the recorded one, or the account isn't there. An event seen for the first time counts
-// if its revision is above the recorded one, or if it was signed later: KyIdentity starts lower after a
-// restore or a new pairing, and one of its replicas may have a clock behind. Within one second the
-// revision decides. A replay needs both, a higher revision and a signature no earlier, so neither a late
-// retry nor an exact copy undoes anything newer.
-func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder) error {
-	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, pause_signed = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local'`
-	args := []any{from, to, at.Revision, at.Signed.Unix(), time.Now().UTC(), userID}
-	order := " AND (pause_revision < ? OR pause_signed < ? OR (pause_revision = ? AND pause_signed = ?))"
-	args = append(args, at.Revision, at.Signed.Unix())
+// at is older than what is recorded, or the account isn't there. order, with its args, says when an event
+// seen for the first time counts: KyIdentity starts lower after a restore or a new pairing, and one of its
+// replicas may have a clock behind. Within one second the revision decides. A replay needs both, a higher
+// revision and a signature no earlier, so neither a late retry nor an exact copy undoes anything newer.
+// The recorded signature never goes back, so a late pause can't make way for a late activation.
+func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder, order string, args ...any) error {
 	if at.Replay {
-		order = " AND pause_revision < ? AND pause_signed <= ?"
-	} else {
-		args = append(args, at.Revision, at.Signed.Unix())
+		order, args = "pause_revision < ? AND pause_signed <= ?", []any{at.Revision, at.signed()}
 	}
-	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query+order), args...)
+	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, pause_signed = CASE WHEN pause_signed > ? THEN pause_signed ELSE ? END, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
+	args = append([]any{from, to, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
+	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
 	if err != nil {
 		return err
 	}

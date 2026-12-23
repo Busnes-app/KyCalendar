@@ -10,6 +10,7 @@ import (
 
 var (
 	ErrNotFound       = errors.New("record not found")
+	ErrSignedEarlier  = errors.New("directory update signed before the last one")
 	ErrAlreadyExists  = errors.New("record already exists")
 	ErrSessionExpired = errors.New("session expired")
 	ErrPairingExpired = errors.New("pairing session expired")
@@ -261,7 +262,8 @@ type UserStore interface {
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
 	// status stays. ResumeSSOUser makes a paused one active and changes no other. Both record the
 	// order they came with; one older than what was applied since changes nothing and is ErrNotFound,
-	// as is a missing account.
+	// as is a missing account. A resume with a higher revision that was signed earlier than what was
+	// applied changes nothing and is ErrSignedEarlier: it may be sent again, signed anew.
 	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.

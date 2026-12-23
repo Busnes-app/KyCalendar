@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -321,46 +323,76 @@ func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
 	w.revoked("a sign-in that ended before the server knew whose it was")
 }
 
+// waiting returns once n calls of the function wait in its select.
+func waiting(t *testing.T, n int, function string) {
+	t.Helper()
+	buf := make([]byte, 8<<20)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		found := 0
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			state, stack, _ := strings.Cut(g, "\n")
+			frame, _, _ := strings.Cut(stack, "\n")
+			if strings.Contains(state, "[select") && strings.Contains(frame, function+"(") {
+				found++
+			}
+		}
+		if found == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d calls wait in %s, want %d", found, function, n)
+		}
+	}
+}
+
 // Many logouts of one suspension share the status read, but never one that was already running when
-// they arrived: its answer may be older than the suspension.
+// they arrived: its answer may be older than the suspension. Each read is answered once all of them
+// wait for it, so the machine's speed doesn't matter.
 func TestLogoutsOfAStoppedOrgShareALaterRead(t *testing.T) {
+	defer func(w time.Duration) { orgAskWait = w }(orgAskWait)
+	orgAskWait = 2 * time.Minute
 	w := newPauseWorld(t)
-	reached, release := make(chan struct{}), make(chan struct{})
-	var mu sync.Mutex
-	reads := 0
+	reached, release := make(chan struct{}, 99), make(chan struct{})
+	answerAll := sync.OnceFunc(func() { close(release) })
+	defer answerAll()
+	var reads atomic.Int32
 	w.idp.suite = func(rw http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		reads++
-		first := reads == 1
-		mu.Unlock()
-		if first { // began before the suspension
-			close(reached)
-			<-release
+		n := reads.Add(1)
+		reached <- struct{}{}
+		<-release
+		if n == 1 { // began before the suspension
 			fmt.Fprint(rw, `{"orgs":[]}`)
 			return
 		}
 		fmt.Fprint(rw, `{"orgs":[{"id":"org-a","status":"suspended","revision":9,"enabled":true,"quotas":{}}]}`)
 	}
-	worker := make(chan struct{})
-	go func() { w.s.SyncOrgs(context.Background()); close(worker) }()
-	<-reached
+	tokens := make([]string, 20)
+	for i := range tokens {
+		tokens[i] = w.logout("", store.ReasonOrgNotActive)
+	}
 	var wg sync.WaitGroup
-	for range 20 {
-		token := w.logout("", store.ReasonOrgNotActive)
+	wg.Go(func() { w.s.SyncOrgs(context.Background()) })
+	<-reached
+	for _, token := range tokens {
 		wg.Go(func() {
 			if r := postLogout(w.s, token); r.Code != http.StatusOK {
 				t.Errorf("logout: %d %s", r.Code, r.Body)
 			}
 		})
 	}
-	time.Sleep(200 * time.Millisecond) // let them join the running read; a shorter wait only weakens the test
-	close(release)
-	wg.Wait()
-	<-worker
-	if mu.Lock(); reads != 2 {
-		t.Errorf("%d reads, want the one that ran and one more", reads)
+	waiting(t, len(tokens), "refreshStoppedOrg")
+	release <- struct{}{}
+	select {
+	case <-reached: // they all left the first read before the second began
+	case <-time.After(time.Minute):
+		t.Fatal("no read began after the one that ran")
 	}
-	mu.Unlock()
+	waiting(t, len(tokens), "refreshStoppedOrg")
+	answerAll()
+	wg.Wait()
+	if n := reads.Load(); n != 2 {
+		t.Errorf("%d reads, want the one that ran and one more", n)
+	}
 	w.paused("after the logouts")
 }
 
@@ -560,10 +592,61 @@ func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 		t.Fatalf("the first delivery: %d", code)
 	}
 	w.s.directoryReplay = guard
-	send(now.Add(-time.Second), "on again", true, "")
+	if code := directoryEventAt(t.Context(), t, w.s, now.Add(-time.Second), "user.updated", "on again", w.updateBody("org-a", "on again", true, "")); code != http.StatusServiceUnavailable {
+		t.Fatalf("a copy signed before the pause: %d, want 503", code)
+	}
 	w.paused("a copy signed before the pause")
 	send(now, "on again", true, "")
 	w.works("the retry")
+}
+
+// KyIdentity counts from a lower number after a restore, so an activation from before it that arrives late
+// can have the higher revision. It was signed before the pause, and doesn't lift it. The answer is 503:
+// the late one never comes again, and an activation from a replica of KyIdentity whose clock is behind is
+// signed anew at the next attempt, at least 30 seconds later.
+func TestALiftIsSignedNoEarlierThanThePause(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	w := newPauseWorld(t)
+	send := func(id string, revision int, at time.Duration, active bool, want int) {
+		t.Helper()
+		w.versions[id] = revision
+		reason := ""
+		if !active {
+			reason = store.ReasonOrgNotActive
+		}
+		body := w.updateBody("org-a", id, active, reason)
+		body["displayName"] = "Alice " + id
+		if code := directoryEventAt(t.Context(), t, w.s, now.Add(at), "user.updated", id, body); code != want {
+			t.Fatalf("%s: %d, want %d", id, code, want)
+		}
+	}
+	named := func(want string) {
+		t.Helper()
+		if u, err := w.s.store.Users().GetUserByID(t.Context(), w.alice.ID); err != nil || u.DisplayName != want {
+			t.Errorf("the name is %q %v, want %q", u.DisplayName, err, want)
+		}
+	}
+	const applied, again = http.StatusNoContent, http.StatusServiceUnavailable
+	send("before", 80, -4*time.Minute, true, applied)
+	send("off", 3, -time.Minute, false, applied) // restored, and counting from lower
+	send("late on", 91, -2*time.Minute, true, again)
+	w.paused("a late activation from before the restore")
+	named("Alice before")
+
+	send("late off", 90, -3*time.Minute, false, applied) // a late pause doesn't make way for it either
+	send("late on", 91, -2*time.Minute, true, again)
+	w.paused("a late activation after a late pause")
+
+	send("on", 4, 0, true, applied)
+	w.works("the lift after the restore")
+	named("Alice on")
+
+	send("off again", 5, 0, false, applied)
+	send("on again", 6, -5*time.Second, true, again) // its replica's clock is five seconds behind
+	w.paused("a lift from a clock that is behind")
+	send("on again", 6, 25*time.Second, true, applied) // the next attempt
+	w.works("the same lift, signed anew")
+	named("Alice on again")
 }
 
 // The first delivery of an update can arrive after a newer one: KyIdentity drops an attempt it got no
@@ -583,9 +666,9 @@ func TestALateFirstDeliveryChangesNothing(t *testing.T) {
 		{"a pause signed and numbered before", event{12, 0, true}, event{11, -time.Minute, false}, false},
 		{"an activation signed and numbered before", event{12, 0, false}, event{11, -time.Minute, true}, false},
 		{"a pause numbered before in the same second", event{12, 0, true}, event{11, 0, false}, false},
+		{"an activation numbered before in the same second", event{12, 0, false}, event{11, 0, true}, false},
 		{"an activation numbered after in the same second", event{11, 0, false}, event{12, 0, true}, true},
 		{"a pause numbered after in the same second", event{11, 0, true}, event{12, 0, false}, true},
-		{"an activation numbered after, from a clock five seconds behind", event{11, 0, false}, event{12, -5 * time.Second, true}, true},
 		{"a pause signed after a new pairing began at 1", event{90, -time.Minute, true}, event{1, 0, false}, true},
 		{"an activation signed after a new pairing began at 1", event{90, -time.Minute, false}, event{1, 0, true}, true},
 	} {
