@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarPlus, Pencil, Plus, RefreshCw, Rss, Trash2, Upload } from 'lucide-react';
 import { calendarColors, nextColor } from '../calendarColors';
@@ -7,6 +7,7 @@ import { Modal } from './ui';
 import {
   ApiError, HOLDS, MAX_IMPORT_BYTES, browserDateOrder, browserZone, canAddEvents, holdsOf, type CalendarInfo, type Holds, type ImportResult,
 } from '../calendarApi';
+import { CalendarOptions } from './CalendarOptions';
 import { names } from '../brand';
 import { useCalendarData } from '../calendarData';
 
@@ -94,7 +95,7 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
   const data = useCalendarData();
   const targets = calendars.filter(canAddEvents);
   const [file, setFile] = useState<File | null>(null);
-  const [target, setTarget] = useState(targets[0]?.id ?? NEW);
+  const [target, setTarget] = useState(targets.find((c) => c.shared_by === undefined)?.id ?? NEW);
   const [form, setForm] = useState({ name: '', color });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -181,7 +182,7 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
       <div className="field">
         <label htmlFor="kc-import-target">Add to</label>
         <select id="kc-import-target" value={target} onChange={(e) => setTarget(e.target.value)}>
-          {targets.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          <CalendarOptions calendars={targets} />
           <option value={NEW}>New calendar…</option>
         </select>
       </div>
@@ -207,7 +208,7 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
 
 export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Props) {
   const data = useCalendarData();
-  const { RowActions, RowNote } = data;
+  const { RowActions, RowNote, SharedNote } = data;
   const [name, setName] = useState('');
   const [holds, setHolds] = useState<Holds>('events');
   const [adding, setAdding] = useState(false);
@@ -271,14 +272,16 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
         </MoreMenu>}
       </div>
       {error && !adding && <p role="alert">{error}</p>}
-      <ul>
-        {calendars.map((c) => (
+      {[calendars.filter((c) => c.shared_by === undefined), calendars.filter((c) => c.shared_by !== undefined)].map((group, shared) => (shared === 0 || group.length > 0) && <Fragment key={shared}>
+      {shared === 1 && <h3 className="kc-group" id="kc-shared">Shared with you</h3>}
+      <ul aria-labelledby={shared === 1 ? 'kc-shared' : undefined}>
+        {group.map((c) => (
           <li key={c.id}>
             <div className="kc-cal-row">
               <label className="kc-cal-name">
                 <input type="checkbox" aria-label={`Show ${c.name}`} checked={!hidden.has(c.id)} onChange={() => onToggle(c.id)} />
                 <span className="kc-swatch" style={{ background: colorOf(c) }} aria-hidden="true" />
-                <span title={c.name}>{c.name}</span>
+                <span title={c.name}><bdi>{c.name}</bdi></span>
               </label>
               <span className="kc-cal-actions">
                 {RowActions && <RowActions calendar={c} onChanged={onChanged} />}
@@ -353,6 +356,8 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
           </li>
         ))}
       </ul>
+      </Fragment>)}
+      {SharedNote && <SharedNote />}
       {/* Create dialogs render on the body: the list may sit in a closed phone disclosure. */}
       {adding && createPortal(
         <Modal title="New calendar" onClose={closeAdd}>

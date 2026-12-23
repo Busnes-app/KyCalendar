@@ -203,7 +203,7 @@ func (c *coordinationStore) WithLock(ctx context.Context, name string, work func
 	conn, won, err := c.tryLockPGX(acquire, name)
 	if err != nil || !won {
 		if err != nil && acquire.Err() != nil && ctx.Err() == nil {
-			err = fmt.Errorf("%w: %v", ErrLockAcquire, err)
+			err = fmt.Errorf("%w: %w", ErrLockAcquire, err)
 		}
 		return false, err
 	}
@@ -326,7 +326,7 @@ func probePing(owned context.Context, pingFn func(context.Context) error, cancel
 			continue
 		}
 		if owned.Err() == nil {
-			cancel(fmt.Errorf("%w: %v", ErrOwnershipLost, err))
+			cancel(fmt.Errorf("%w: %w", ErrOwnershipLost, err))
 		}
 		return late
 	}

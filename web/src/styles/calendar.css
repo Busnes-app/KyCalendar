@@ -7,6 +7,7 @@
 .kc-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ky-space-2); margin-bottom: var(--ky-space-1); }
 .kc-sidebar h2 { font-size: var(--ky-type-section); font-weight: 600; color: var(--ink-strong); margin: 0; }
 .kc-sidebar-head button.app-menu-trigger { width: 2rem; min-height: 2rem; }
+.kc-sidebar .kc-group { font-size: var(--ky-type-nav); font-weight: 600; color: var(--ink-strong); margin: var(--ky-space-3) 0 0; }
 /* The + sits on the sidebar's edge: keep its ring inside. */
 .kc-sidebar-head button.app-menu-trigger:focus-visible { outline-offset: -2px; }
 .kc-sidebar > ul { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -163,6 +164,7 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
    icons, and on pointer screens row tools appear on hover or keyboard focus over the name. */
 .app-sidebar-slot .kc-sidebar { padding-top: var(--ky-space-3); border-top: 1px solid var(--line); }
 .app-sidebar-slot .kc-sidebar-head { padding-inline: var(--ky-space-3) 0; }
+.app-sidebar-slot .kc-sidebar .kc-group { padding-inline: var(--ky-space-3) 0; }
 .app-sidebar-slot .kc-sidebar h2 { font-size: var(--ky-type-nav); }
 .app-sidebar-slot .kc-sidebar li { padding: 0 0 0 var(--ky-space-3); border-bottom: 0; }
 .app-sidebar-slot .kc-sidebar li:has(form) { padding-block-end: var(--ky-space-2); }

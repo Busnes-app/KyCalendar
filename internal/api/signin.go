@@ -89,7 +89,7 @@ func (s *Server) LoadSignIn(ctx context.Context) error {
 	if prev != "" {
 		// The binding is committed: a lost audit row is logged, not a reason to keep sign-in closed.
 		if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: "system", Action: "admin.signin_provider_change", Resource: st.Provider.Value, Details: bindDetails(prev, st, n)}); err != nil {
-			log.Printf("[SSO] audit of the sign-in provider change failed: %v", err)
+			log.Printf("[SSO] audit of the sign-in provider change failed: %s", store.Cause(err))
 		}
 		log.Printf("[SSO] sign-in provider changed from %q to %q: %d accounts of the previous provider disabled", prev, st.Identity(), n)
 	}

@@ -1022,6 +1022,9 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid grant record", "code": "invalid_parts"})
 			return
 		}
+		if s.refuseNewShare(w, r, caller, cal, rec) {
+			return
+		}
 		accepted, narrowed, verr := s.verifyCandidateGrantAppend(r.Context(), org, cal, rec)
 		if verr != nil {
 			s.writeUnavailable(w, verr)
@@ -1252,7 +1255,7 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Roster record refused by chain verification", "code": "roster_refused"})
 			return
 		}
-		req.Narrowed = narrowed
+		req.Narrowed, req.SharingClosed = narrowed, s.sharingClosed()
 	} else {
 		if rec.Type != contentkey.TypeChain || string(rec.Field("scope")) != "group" || string(rec.Field("scope ID")) != groupID {
 			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid group key chain record", "code": "invalid_parts"})
@@ -1282,6 +1285,8 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
 		if errors.Is(err, store.ErrShareRefused) {
 			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", groupID, "server wrap acceptance refused")
+		} else if errors.Is(err, store.ErrSharingClosed) {
+			s.auditE2EERefusal(r, caller.ID, "e2ee.roster_refused", groupID, "sharing personal calendars is not open")
 		}
 		s.writeE2EEStoreError(w, err)
 		return

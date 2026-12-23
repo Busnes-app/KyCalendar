@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,8 +18,29 @@ import (
 
 var exportUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
-// calendarICS is calexport.CalendarICS; a test replaces it to fail one calendar.
-var calendarICS = calexport.CalendarICS
+// errSealedExport is an export of sealed content with no credential to open it: a skeleton is not
+// an export.
+var errSealedExport = errors.New("export: the calendar holds sealed content, which this export cannot open")
+
+// calendarICS is storedCalendarICS; a test replaces it to fail one calendar.
+var calendarICS = storedCalendarICS
+
+// storedCalendarICS merges every stored object of calendar calID (calexport.MergeICS). The server
+// never opens sealed objects; it refuses rather than exporting a readable skeleton.
+func storedCalendarICS(ctx context.Context, st store.Store, calID string) (body []byte, items int, unmerged []calexport.Object, err error) {
+	stored, err := st.Calendars().ListObjects(ctx, calID)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	objs := make([]calexport.Object, 0, len(stored))
+	for _, o := range stored {
+		if o.Sealed != nil {
+			return nil, 0, nil, errSealedExport
+		}
+		objs = append(objs, calexport.Object{Name: o.Name, Data: o.Data})
+	}
+	return calexport.MergeICS(objs)
+}
 
 // exportedCalendar is one manifest.json entry of a member's export.
 type exportedCalendar struct {
@@ -80,7 +102,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			s.writeUnavailable(w, err)
 			return
 		}
-		log.Printf("export: user %s: %v", user.ID, err)
+		log.Printf("export: user %s: %s", user.ID, store.Cause(err))
 	}
 	for _, c := range cals {
 		body, items, unmerged, err := calendarICS(ctx, s.store, c.ID)
