@@ -268,6 +268,8 @@ func TestScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("S5 encrypted files in Drive", func(t *testing.T) { s.driveFiles(t, billing, sink, orgs, people) })
+
 	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
 	var aNotes, bNotes notesData
 	t.Run("KyNotes cross-org isolation on every credential", func(t *testing.T) {
@@ -348,6 +350,11 @@ func TestScenarios(t *testing.T) {
 		})
 		a2Notes := s.notesWrite(t, a2.signedIn(t, notes), orgs["A"].id, a2.userID)
 		a2Has := s.credentials(t, a2, a2Notes)
+		apps := []string{calX, messages, post, notes}
+		if s.driveUp {
+			apps = append(apps, drive)
+			a1Has.browsers[drive], a2Has.browsers[drive] = people["a1"].signedIn(t, drive), a2.signedIn(t, drive)
+		}
 		// Phones that are switched off until a2 is enabled again.
 		offline := map[string]phone{}
 		for app := range phoneApps {
@@ -401,7 +408,7 @@ func TestScenarios(t *testing.T) {
 		within(t, "a2, enabled again", 30*time.Second, func() []string {
 			clear(locked)
 			var out []string
-			for _, app := range []string{calX, messages, post, notes} {
+			for _, app := range apps {
 				if _, r := a2.signInToApp(t, app); !r.signedIn {
 					locked[app] = true
 					out = append(out, fmt.Sprintf("%s: %+v%s", app, r, enableChange[appName(app)]))
@@ -822,6 +829,7 @@ func (b *browser) appSignIn(app string, p *person) signIn {
 		messages: "/api/sso/kyidentity/login",
 		post:     "/api/auth/oidc/login",
 		notes:    "/api/v1/auth/oidc/login",
+		drive:    "/api/sso/kysignon/login",
 	}[app]
 	next, r := app+start, signIn{}
 	for hop := 0; hop < 12; hop++ {

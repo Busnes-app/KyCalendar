@@ -114,6 +114,9 @@ async function until(done, what) {
   let failing = 0; // since when the page has shown an error
   while (Date.now() < end) {
     await page.waitForTimeout(400);
+    // Drive asks this on a browser that opens a workspace for the first time.
+    const first = page.getByRole('alert', { name: 'Nothing earlier to compare with' });
+    if (await shown(first)) { await first.getByRole('button', { name: 'Open', exact: true }).click({ timeout: 5_000 }).catch(() => {}); continue; }
     const alert = page.getByRole('alert').filter({ visible: true, hasText: /\S/ });
     failing = (await shown(alert)) ? failing || Date.now() : 0;
     if (failing && Date.now() - failing > 15_000) throw new Error(`the page shows an error ${await onPage()}`);
@@ -190,7 +193,86 @@ async function inFrames(text, what) {
   throw new Error(`${what} is not shown ${await onPage()}`);
 }
 
+async function reload() {
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await until(async () => shown(button(page, visit.ready)), 'the app did not open again');
+}
+const file = (title) => page.getByRole('button', { name: title, exact: true }).filter({ visible: true }).first();
+/** Drive: the bytes that a click saves. */
+async function saved(p, click) {
+  const [download] = await Promise.all([p.waitForEvent('download', { timeout: 60_000 }), click()]);
+  const parts = [];
+  for await (const part of await download.createReadStream()) parts.push(part);
+  return { name: download.suggestedFilename(), text: Buffer.concat(parts).toString() };
+}
+/** Drive: a browser without an account opens the public link: the file it saves, or null when the link has ended. */
+async function stranger() {
+  const other = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + visit.spki] });
+  try {
+    const p = await other.newPage();
+    await p.goto(link);
+    const get = p.getByRole('button', { name: 'Download', exact: true });
+    const ended = p.getByText('This link is not available.');
+    await get.or(ended).first().waitFor({ timeout: 30_000 }).catch(() => { throw new Error('the public link shows neither a file nor that it has ended'); });
+    return (await shown(ended)) ? null : await saved(p, () => get.click());
+  } finally { await other.close(); }
+}
+let link = ''; // Drive's public link; its last part is the file's key
+
 const steps = {
+  // Drive, which opens on the person's own "My files"
+  async upload({ title, text }) {
+    await page.getByLabel('Choose files to upload').setInputFiles({ name: title, mimeType: 'text/plain', buffer: Buffer.from(text) });
+    await file(title).waitFor({ timeout: 60_000 }).catch(async () => { throw new Error(`the file was not uploaded ${await onPage()}`); });
+    await page.getByText('Still saving. Keep this page open until it finishes.').waitFor({ state: 'hidden', timeout: 60_000 });
+  },
+  // fetch loads the app anew, finds the file by its name and compares what a click saves.
+  async fetch({ title, text }) {
+    await reload();
+    await file(title).waitFor({ timeout: 30_000 }).catch(async () => { throw new Error(`file "${title}" not found ${await onPage()}`); });
+    const got = await saved(page, () => file(title).click());
+    if (got.name !== title || got.text !== text) throw new Error(`file "${title}" came back as "${got.name}", ${got.text.length} bytes, not as it was uploaded`);
+  },
+  async without({ title }) {
+    await reload();
+    await page.getByText('No files here yet').or(page.getByRole('table')).first().waitFor({ timeout: 30_000 });
+    if (await shown(file(title))) throw new Error(`file "${title}" is shown and must not be`);
+  },
+  // share makes a public link, confirming at KyIdentity when Drive asks.
+  async share({ title }) {
+    for (const again of [false, true]) {
+      await (await control(page, 'button', `Actions for ${title}`)).click();
+      await (await control(page, 'menuitem', 'Public link')).click();
+      const form = await control(page, 'dialog', `Public link to ${title}`);
+      await (await control(form, 'button', 'Create link')).click();
+      const made = form.getByLabel('Public link', { exact: true });
+      const confirm = page.getByRole('dialog', { name: "Confirm it's you" }).getByRole('button', { name: /^Continue to / });
+      await made.or(confirm).first().waitFor({ timeout: 60_000 }).catch(async () => { throw new Error(`no public link ${await onPage()}`); });
+      if (await shown(made)) {
+        link = await made.inputValue();
+        secrets.push(link, link.slice(link.indexOf('#') + 1));
+        await (await control(form, 'button', 'Done')).click();
+        return;
+      }
+      if (again) throw new Error('Drive asks for a confirmation again right after one');
+      await confirm.click();
+      await page.waitForURL((u) => u.href.startsWith(visit.issuer), { timeout: 30_000 });
+      await until(async () => page.url().startsWith(visit.origin) && await shown(button(page, visit.ready)), 'the app did not open after the confirmation');
+    }
+  },
+  async linked({ title, text }) {
+    const got = await stranger();
+    if (got?.name !== title || got.text !== text) throw new Error(got ? `the public link gave "${got.name}", ${got.text.length} bytes` : 'the public link does not open');
+  },
+  async unshare() {
+    await page.goto(visit.origin + '/#/settings/files');
+    const links = await control(page, 'table', 'Public links');
+    await (await control(links, 'button', 'Revoke')).click();
+    await (await control(page, 'button', 'Revoke link')).click();
+    await links.getByText('Revoked by you').waitFor({ timeout: 20_000 }).catch(async () => { throw new Error(`the link was not revoked ${await onPage()}`); });
+  },
+  async unlinked() { if (await stranger()) throw new Error('the public link still gives the file after it was revoked'); },
+  // Calendar
   async create({ title, start, end }) {
     await (await control(page, 'button', 'New event')).click();
     const form = await control(page, 'dialog', 'New event');
@@ -248,7 +330,6 @@ const steps = {
     await inFrames(text, `the text of the draft "${title}"`);
   },
   async look() { console.log(await onPage()); console.log((await page.locator('body').innerText()).slice(0, 1800)); },
-  // Calendar
   async delete({ title }) {
     const b = await event(title);
     if (!b) throw new Error(`event "${title}" not found ${await onPage()}`);

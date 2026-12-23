@@ -17,7 +17,7 @@ const artifacts = "artifacts"
 
 // visitStep is one thing a person does in a hosted app (images/browser/visit.mjs).
 type visitStep struct {
-	Do    string `json:"do"` // Calendar: create, see, miss, delete; Mail: write, attempt, read, none, draft
+	Do    string `json:"do"` // Calendar: create, see, miss, delete; Mail: write, attempt, read, none, draft; Drive: see visit.mjs
 	Title string `json:"title"`
 	To    string `json:"to,omitempty"`
 	Text  string `json:"text,omitempty"`
@@ -44,7 +44,7 @@ func (s *suite) startCalendarWeb(t *testing.T) {
 }
 
 // ready is the button that shows that an app is open in Chromium.
-var ready = map[string]string{calX: "New event", post: "New email"}
+var ready = map[string]string{calX: "New event", post: "New email", drive: "Upload files"}
 
 // visit opens app as p in Chromium and does the steps there. p's browser profile, with the
 // keys the web apps keep in it, lasts from one visit to the next. It returns what the script printed.

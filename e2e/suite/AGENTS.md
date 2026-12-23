@@ -77,6 +77,12 @@ repository as a copy.
   a screenshot in `artifacts/`, without keys, typed text or tokens. It uses each person's passkey, whose
   counter rises from then on. The driver's own sign-ins use the key stretching KyIdentity asks for (`ksf`), so both sign
   in with the same password, and the kye2e KyIdentity image builds the WebAssembly its keyring pages load.
+- `drive_test.go`: S5, and `startDrive`, which adds KyDrive (cell `e2e-1`) and the witness its encrypted workspaces need
+  while the suite runs (profile `drive`, 560 MiB on top of `checkMemory`'s 5 GiB). It makes the keys with the witness
+  program itself, registers the client and the directory connection as a second staff administrator (`secondAdmin`:
+  KyIdentity limits one account's password confirmations), and turns the app on for orgs A and B. It writes their first
+  payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. KyDrive and the witness run as the user who runs
+  the suite: they accept only key files and folders that are that user's alone.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
@@ -101,6 +107,10 @@ repository as a copy.
     database holds the messages as OpenPGP, and neither it nor the files hold a readable word. KyPost delivers between
     members itself, so receiving and SMTP stay off. A message to somebody who has not set up encryption
     must be refused.
+  - **S5**: encrypted files in Drive with Chromium: a1 uploads a file and gets the same bytes back after a reload; a
+    browser without an account opens a1's public link, and no longer once a1 revokes it. a2 and b1 don't see the file.
+    Folders for KyIdentity groups are `NOT RUN`.
+    No name or content is readable in KyDrive's database or objects. S8 then covers a2's Drive session too.
   - **KyNotes** (S1, S2, isolation, S6, S7): a1, a2 and b1 sign in at KyNotes and c1 (cell `e2e-2`)
     is refused `org_not_active`; KyNotes' storage reports for A and B reach KyIdentity's
     `org_storage` and grow with B's writes, and none is made for C. a1 and b1 each make data;

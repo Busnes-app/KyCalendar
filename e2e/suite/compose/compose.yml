@@ -107,6 +107,87 @@ services:
     profiles: [browser]
     volumes: [profiles:/profile] # one browser profile for each person, for the length of the run
 
+  # S5 only (profile drive), outside the memory of the run's start like Chromium: KyDrive in cell
+  # e2e-1, and the witness that signs what its encrypted workspaces last held.
+  kydrive:
+    image: ${KYDRIVE_IMAGE:?}
+    mem_limit: 512m
+    memswap_limit: 512m
+    restart: "no"
+    profiles: [drive]
+    depends_on:
+      postgres: { condition: service_healthy }
+      front: { condition: service_started }
+      vault-witness: { condition: service_started }
+    secrets:
+      - e2e_ca
+    # Its keys are files of whoever runs the suite, readable by that user only.
+    user: ${E2E_UID:-1000}:${E2E_UID:-1000}
+    volumes:
+      - ${E2E_DRIVE_KEYS:-/nonexistent}/identity:/run/keys/identity:ro
+      - ${E2E_DRIVE_KEYS:-/nonexistent}/publisher:/run/keys/publisher:ro
+    tmpfs: ["/app/data:uid=${E2E_UID:-1000},mode=0700"]
+    environment:
+      KYDRIVE_TENANCY: multi
+      PUSH_RELAY_URL: ""
+      APNS_RELAY_URL: ""
+      KY_ENV: production
+      KY_DB_DRIVER: postgres
+      KY_DB_DSN: postgres://postgres:${E2E_POSTGRES_PASSWORD}@postgres:5432/kydrive?sslmode=disable
+      KY_CELLS: e2e-1
+      KY_APP_URL: https://drive.e2e.test
+      KYDRIVE_STAFF_ORG: ${E2E_STAFF_ORG_ID:?}
+      KY_SESSION_SECRET: ${E2E_SESSION_SECRET:?}
+      KY_ENCRYPTION_KEY: ${E2E_ENCRYPTION_KEY:?}
+      KY_SCIM_ENABLED: "false"
+      KYDRIVE_IDENTITY_KEY_FILE: /run/keys/identity
+      KY_KYSIGNON_ISSUER: https://id.e2e.test
+      KY_KYSIGNON_CLIENT_ID: kydrive
+      KY_KYSIGNON_SECRET: ${E2E_KYDRIVE_CLIENT_SECRET:-}
+      KY_KYSIGNON_HMAC_SECRET: ${E2E_KYDRIVE_HMAC:-}
+      KY_TRUSTED_PROXIES: ${E2E_NET:-10.213.77}.250/32
+      KYDRIVE_S3_ENDPOINT: https://s3.e2e.test
+      KYDRIVE_S3_BUCKET: kydrive
+      KYDRIVE_S3_PREFIX: kydrive
+      KYDRIVE_S3_REGION: e2e
+      KYDRIVE_S3_ACCESS_KEY: e2e
+      KYDRIVE_S3_SECRET_KEY: ${E2E_S3_SECRET:?}
+      KYDRIVE_S3_PATH_STYLE: "true"
+      KYDRIVE_VAULT_PUBLISHER_KEY_FILE: /run/keys/publisher
+      KYDRIVE_VAULT_WITNESS_KEY: ${E2E_WITNESS_PUBLIC:-}
+      KYDRIVE_VAULT_WITNESS_URL: https://witness.e2e.test:9443
+      KYDRIVE_VAULT_WITNESS_PINS: ${E2E_WITNESS_PIN:-}
+      SSL_CERT_FILE: /run/secrets/e2e_ca
+    healthcheck:
+      test: ["CMD", "/app/kydrive-server", "healthcheck"]
+      interval: 2s
+      retries: 60
+
+  vault-witness-init: &witness
+    image: ${VAULT_WITNESS_IMAGE:?}
+    user: ${E2E_UID:-1000}:${E2E_UID:-1000} # state, marker and key are this user's alone, as it demands
+    mem_limit: 48m
+    memswap_limit: 48m
+    restart: "no"
+    profiles: [drive]
+    secrets:
+      - { source: tls_cert, uid: "${E2E_UID:-1000}", mode: 0400 }
+      - { source: tls_key, uid: "${E2E_UID:-1000}", mode: 0400 }
+    volumes:
+      - ${E2E_DRIVE_KEYS:-/nonexistent}/state:/state
+      - ${E2E_DRIVE_KEYS:-/nonexistent}/marker:/marker
+      - ${E2E_DRIVE_KEYS:-/nonexistent}/witness:/run/keys/witness:ro
+    command: ["-state-dir=/state", "-marker-file=/marker/marker", "-key-file=/run/keys/witness", "-publisher-key=${E2E_PUBLISHER_PUBLIC:-}", "-initialize"]
+
+  vault-witness:
+    <<: *witness
+    depends_on:
+      vault-witness-init: { condition: service_completed_successfully }
+    command: ["-state-dir=/state", "-marker-file=/marker/marker", "-key-file=/run/keys/witness", "-publisher-key=${E2E_PUBLISHER_PUBLIC:-}", "-listen=0.0.0.0:9443", "-tls-cert=/run/secrets/tls_cert", "-tls-key=/run/secrets/tls_key"]
+    networks:
+      default:
+        aliases: [witness.e2e.test]
+
   # The issuer for every cell. Its platform API listens on its own port, inside the network only.
   kyidentity: &kyidentity
     image: ${KYIDENTITY_IMAGE:?}
@@ -174,7 +255,7 @@ services:
     networks:
       default:
         ipv4_address: ${E2E_NET:-10.213.77}.250
-        aliases: [id.e2e.test, cal-x.e2e.test, cal-y.e2e.test, messages.e2e.test, post.e2e.test, notes.e2e.test, s3.e2e.test]
+        aliases: [id.e2e.test, cal-x.e2e.test, cal-y.e2e.test, messages.e2e.test, post.e2e.test, notes.e2e.test, drive.e2e.test, s3.e2e.test]
 
   # The mail sink KyIdentity's invitations go to (STARTTLS, the run's certificate). Its API is
   # how the driver reads activation links and proves that no mail went out.
@@ -440,6 +521,10 @@ configs:
       https://notes.e2e.test {
         import cert
         reverse_proxy kynotes:8080
+      }
+      https://drive.e2e.test {
+        import cert
+        reverse_proxy kydrive:8080
       }
       https://s3.e2e.test {
         import cert

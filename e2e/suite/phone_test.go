@@ -204,6 +204,8 @@ func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 			path = phoneApps[app].read
 		case notes:
 			path, hdr = "/api/v1/containers", notesHdr
+		case drive:
+			path = "/api/drive/workspaces"
 		}
 		out[appName(app)+" browser"] = answer(b.do("GET", app+path, nil, hdr))
 	}

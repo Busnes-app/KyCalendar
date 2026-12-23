@@ -126,9 +126,11 @@ type suite struct {
 	pins           map[string]app
 	compose        func(...string) (string, error)
 	composeIn      func(stdin io.Reader, args ...string) (string, error)
-	spki           string          // the run certificate's key pin, for Chromium
-	web            *http.Transport // reaches every *.e2e.test name through front, trusting the run's CA
+	setenv         func(vars ...string) // for the compose calls that follow
+	spki           string               // the run certificate's key pin, for Chromium
+	web            *http.Transport      // reaches every *.e2e.test name through front, trusting the run's CA
 	adminPass      string
+	driveUp        bool // S5 started KyDrive
 	staff          *browser
 	kypostSecret   string
 	portalSecret   string
@@ -163,8 +165,10 @@ func start(t *testing.T) *suite {
 		env = append(env, up+"_IMAGE=kye2e/"+a.name+":"+pin.sha, up+"_RELEASE_IMAGE=kye2e-release/"+a.name+":"+pin.sha)
 	}
 	cal := s.pins["kycalendar"]
-	env = append(env, "CALENDAR_WEB_IMAGE=kye2e/calendar-web:"+cal.sha, "BROWSER_IMAGE=kye2e/browser:"+cal.sha)
+	env = append(env, "CALENDAR_WEB_IMAGE=kye2e/calendar-web:"+cal.sha, "BROWSER_IMAGE=kye2e/browser:"+cal.sha,
+		"KYDRIVE_IMAGE=kye2e/kydrive:"+s.pins["kydrive"].sha, "VAULT_WITNESS_IMAGE=kye2e/vault-witness:"+s.pins["kydrive"].sha)
 	s.spki = spki(t, cert)
+	s.setenv = func(vars ...string) { env = append(env, vars...) }
 	s.compose = func(args ...string) (string, error) { return s.composeIn(nil, args...) }
 	s.composeIn = func(stdin io.Reader, args ...string) (string, error) {
 		// A one-off container that serves instead of refusing never exits on its own.
@@ -191,7 +195,7 @@ func start(t *testing.T) *suite {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			out, _ := s.compose("--profile", "browser", "logs", "--no-color")
+			out, _ := s.compose("--profile", "browser", "--profile", "drive", "logs", "--no-color")
 			t.Log(out)
 		}
 		// The memory figures the spec's budget records.
@@ -200,7 +204,7 @@ func start(t *testing.T) *suite {
 			out, _ := exec.Command("docker", args...).CombinedOutput()
 			t.Logf("memory:\n%s", out)
 		}
-		if out, err := s.compose("--profile", "browser", "down", "-v", "--remove-orphans"); err != nil {
+		if out, err := s.compose("--profile", "browser", "--profile", "drive", "down", "-v", "--remove-orphans"); err != nil {
 			t.Errorf("compose down: %v\n%s", err, out)
 		}
 	})
@@ -440,7 +444,7 @@ func tlsFiles(t *testing.T) (ca, cert, key string) {
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "id.e2e.test"},
-		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "drive.e2e.test", "witness.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, caTmpl, &leafKey.PublicKey, caKey)
 	if err != nil {
