@@ -436,8 +436,9 @@ func TestOfficeListFollowsTheDatabase(t *testing.T) {
 	if w := doJSON(t, a, "PUT", "/api/settings/rate-limit-networks", admin, map[string]string{"networks": ""}); w.Code != 200 {
 		t.Fatalf("remove: %d", w.Code)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	time.Sleep(10 * time.Second)
+	// Count attempts, not seconds: each one costs a password check, and a busy machine manages few in a while.
+	for range 21 {
 		if limitStatus(t, b, "203.0.113.99:4000", "") == http.StatusTooManyRequests {
 			return // B applies the per-IP limit to the removed network again
 		}

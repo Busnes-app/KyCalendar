@@ -454,9 +454,13 @@ INSERT INTO users (
     id, username, email, display_name, password_hash, role, status,
     sso_provider, sso_subject, sso_issuer, totp_secret_enc, totp_enabled,
     recovery_codes_hash, push_device_id, must_change_password,
-    created_at, updated_at, last_login_at, org_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    created_at, updated_at, last_login_at, org_id, ended_by
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `)
+	endedBy := ""
+	if user.SSOProvider == "scim" {
+		endedBy = endedBySCIM(user.Status)
+	}
 
 	var lastLogin sql.NullTime
 	if user.LastLoginAt != nil {
@@ -498,7 +502,7 @@ INSERT INTO users (
 		user.Role, user.Status, user.SSOProvider, user.SSOSubject, user.SSOIssuer,
 		user.TOTPSecretEnc, user.TOTPEnabled, user.RecoveryCodesHash,
 		user.PushDeviceID, user.MustChangePassword,
-		user.CreatedAt, user.UpdatedAt, lastLogin, user.OrgID,
+		user.CreatedAt, user.UpdatedAt, lastLogin, user.OrgID, endedBy,
 	); err != nil {
 		if isUniqueViolation(err) {
 			return ErrAlreadyExists
@@ -1291,13 +1295,22 @@ func (u *userStore) lockSSOAccess(ctx context.Context, tx *sql.Tx, scope SCIMSco
 	return role, status, err
 }
 
+// endedBySCIM is users.ended_by for what SCIM says of an account: an inactive one the directory never
+// gives back, also when the directory had ended it before.
+func endedBySCIM(status string) string {
+	if status == "inactive" {
+		return "final"
+	}
+	return ""
+}
+
 // setSSOAccess writes role and status on a row tx has locked and, when they changed, revokes its grants.
 func (u *userStore) setSSOAccess(ctx context.Context, tx *sql.Tx, id, oldRole, oldStatus, role, status string) error {
+	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET role = ?, status = ?, ended_by = ? WHERE id = ?`), role, status, endedBySCIM(status), id); err != nil {
+		return err
+	}
 	if role == oldRole && status == oldStatus {
 		return nil
-	}
-	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET role = ?, status = ? WHERE id = ?`), role, status, id); err != nil {
-		return err
 	}
 	if err := u.revokeGrants(ctx, tx, id); err != nil {
 		return err
@@ -1413,17 +1426,36 @@ func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id stri
 }
 
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
+	return u.revokeSSOUser(ctx, userID, deactivate, nil)
+}
+
+func (u *userStore) EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
+	return u.revokeSSOUser(ctx, userID, true, &at)
+}
+
+// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates.
+func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	set := "updated_at = ?"
-	if deactivate {
-		set = "status = 'inactive', updated_at = ?"
+	set, args := "updated_at = ?", []any{time.Now().UTC()}
+	where := "id = ? AND sso_provider <> 'local'"
+	switch {
+	case at != nil: // what is final stays so
+		set += ", status = 'inactive', ended_by = CASE WHEN status = 'inactive' AND ended_by = 'final' THEN 'final' ELSE 'directory' END, " + recordOrder
+		args = append(args, at.Revision, at.Revision, at.signed(), at.signed())
+	case deactivate:
+		set += ", status = 'inactive', ended_by = 'final'"
+	}
+	args = append(args, userID)
+	if at != nil && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
+		where += " AND NOT (status = 'active' AND pause_revision > ? AND pause_signed >= ?)"
+		args = append(args, at.Revision, at.signed())
 	}
 	// Row first, as in changeAccess: the row lock keeps a concurrent sign-in from slipping a grant in after the purge.
-	res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET "+set+" WHERE id = ? AND sso_provider <> 'local'"), time.Now().UTC(), userID)
+	res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET "+set+" WHERE "+where), args...)
 	if err != nil {
 		return err
 	}
@@ -1432,7 +1464,17 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	} else if n != 1 {
 		return ErrNotFound
 	}
+	var apps []string
+	if at != nil {
+		if apps, err = u.nativeSessions(ctx, tx, userID); err != nil {
+			return err
+		}
+	}
 	if err := u.revokeGrants(ctx, tx, userID); err != nil {
+		return err
+	}
+	// While the account is inactive every app is told so. After an activation these sign-ins have only expired.
+	if err := u.store.sessions.markExpired(ctx, tx, apps); err != nil {
 		return err
 	}
 	if deactivate {
@@ -1452,17 +1494,44 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	return tx.Commit()
 }
 
+// nativeSessions is the token hashes of userID's native sessions.
+func (u *userStore) nativeSessions(ctx context.Context, tx *sql.Tx, userID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, u.store.rebind("SELECT token_hash FROM sessions WHERE user_id = ? AND native"), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			return nil, err
+		}
+		out = append(out, token)
+	}
+	return out, rows.Err()
+}
+
+// heldByDirectory is an account whose access the directory took and an activation gives back: paused, or
+// ended by EndSSOUser. One that anything else made inactive, an erasure under way included, is not.
+const heldByDirectory = "(status = '" + AccountPaused + "' OR (status = 'inactive' AND ended_by = 'directory'))"
+
+// recordOrder keeps a directory event's revision and signature (each given twice). The signature never goes
+// back, nor does the revision of an account that is held, so a late event can't make way for a late activation.
+const recordOrder = "pause_revision = CASE WHEN " + heldByDirectory + " AND pause_revision > ? THEN pause_revision ELSE ? END, pause_signed = CASE WHEN pause_signed > ? THEN pause_signed ELSE ? END"
+
 // PauseSSOUser counts a first delivery if its revision is above the recorded one, or if it was signed
 // later: a pause from a replica of KyIdentity whose clock is behind takes effect at once. Within one
 // second the revision decides.
 func (u *userStore) PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.movePause(ctx, userID, "active", AccountPaused, at,
+	return u.movePause(ctx, userID, "status = 'active'", AccountPaused, at,
 		"(pause_revision < ? OR pause_signed < ? OR (pause_revision = ? AND pause_signed = ?))", at.Revision, at.signed(), at.Revision, at.signed())
 }
 
 // ResumeSSOUser counts a delivery only if it was signed in a later second than anything recorded, and
-// lifts a pause only if its revision isn't below the pause's either. The signature stops a late copy of
-// any number; the revision stops an activation from before the pause that is signed anew.
+// lifts a pause, or gives back an account the directory ended, only if its revision isn't below that
+// event's either. The signature stops a late copy of any number; the revision stops an activation from
+// before the pause that is signed anew. Below, a pause stands for both.
 //
 // KyIdentity doesn't send such an activation, as a person's updates go out one at a time and in order:
 //   - queueDesiredStateTx drops the unsent ones when it queues the next, and ClaimDueSyncEvents passes over
@@ -1477,8 +1546,8 @@ func (u *userStore) PauseSSOUser(ctx context.Context, userID string, at Director
 // of the two is ErrOutOfOrder, not dropped: if it is current, KyIdentity sends it again, signed anew, and
 // shows it as failed if that never helps.
 func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	err := u.movePause(ctx, userID, AccountPaused, "active", at,
-		"pause_signed < ? AND (status <> '"+AccountPaused+"' OR pause_revision <= ?)", at.signed(), at.Revision)
+	err := u.movePause(ctx, userID, heldByDirectory, "active", at,
+		"pause_signed < ? AND (NOT "+heldByDirectory+" OR pause_revision <= ?)", at.signed(), at.Revision)
 	if !errors.Is(err, ErrNotFound) {
 		return err
 	}
@@ -1487,7 +1556,7 @@ func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at Directo
 		later = 0
 	}
 	var refused int
-	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND (pause_revision < ? OR (status = ? AND pause_signed < ?))`), userID, at.Revision, AccountPaused, later).Scan(&refused); err != nil {
+	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND (pause_revision < ? OR (`+heldByDirectory+` AND pause_signed < ?))`), userID, at.Revision, later).Scan(&refused); err != nil {
 		return err
 	}
 	if refused > 0 {
@@ -1507,18 +1576,16 @@ type DirectoryOrder struct {
 // signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
 func (at DirectoryOrder) signed() int64 { return max(at.Signed.Unix(), 0) }
 
-// movePause changes the status from one to the other and records at, in one statement; ErrNotFound if
+// movePause changes the status to to where from holds and records at, in one statement; ErrNotFound if
 // at is older than what is recorded, or the account isn't there. order, with its args, says when an event
 // counts: one of KyIdentity's replicas may have a clock behind. A replay also needs both, a higher
 // revision and a signature no earlier, so neither a late retry nor an exact copy undoes anything newer.
-// The recorded signature never goes back, nor does a paused person's revision, so a late pause can't make
-// way for a late activation.
 func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder, order string, args ...any) error {
 	if at.Replay {
 		order, args = "pause_revision < ? AND pause_signed <= ? AND "+order, append([]any{at.Revision, at.signed()}, args...)
 	}
-	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = CASE WHEN status = '` + AccountPaused + `' AND pause_revision > ? THEN pause_revision ELSE ? END, pause_signed = CASE WHEN pause_signed > ? THEN pause_signed ELSE ? END, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
-	args = append([]any{from, to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
+	query := `UPDATE users SET status = CASE WHEN ` + from + ` THEN ? ELSE status END, ended_by = CASE WHEN ` + from + ` THEN '' ELSE ended_by END, ` + recordOrder + `, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
+	args = append([]any{to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
 	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
 	if err != nil {
 		return err

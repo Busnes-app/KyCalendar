@@ -17,7 +17,7 @@
   sender wrote into it (also when it says that it takes no time), a declined one as free. While
   invitations are off the outbox route refuses them too (403 `invitations_unavailable`). Booking pages
   can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on
-  every replica; leave it off for now. Migration 62 adds one column to the message queue; servers of the
+  every replica; leave it off for now. Migration 63 adds one column to the message queue; servers of the
   version before keep working beside it. Single-tenant installs change nothing.
 
 - Multi-tenant, in the browser: calendars and task lists other people share with you open under
@@ -39,6 +39,14 @@
   access and changing a calendar's key work either way. A new calendar's ID may hold only
   letters, digits, dots, dashes and underscores (422 `invalid_id`). No
   migration; single-tenant installs change nothing.
+
+- Multi-tenant: somebody who is disabled in KyIdentity and enabled again can sign in to KyCalendar again.
+  Until now KyCalendar kept the account closed. Calendars, shares, groups, keys and booking pages are as
+  they were; every browser, phone and app password of before stays signed out. The newer of the two
+  changes decides in whatever order they arrive, and an erased account never comes back,
+  nor does one that SCIM ended. One additive migration (62). Somebody who was disabled before this update comes back once KyIdentity disables and
+  enables them again. Upgrade every replica: an older one still leaves such an account closed. No
+  configuration change.
 
 - Hosted: Settings has an Export page. It makes one zip file with an .ics file for each calendar and
   task list the member owns, and a page to read in any browser. Their own browser opens and packs

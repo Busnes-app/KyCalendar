@@ -267,14 +267,20 @@ type UserStore interface {
 	RevokeSCIMUser(ctx context.Context, scope SCIMScope, id string) error
 	// RevokeSSOUser deletes a non-local account's sessions, MFA challenges, device pairings and
 	// app passwords in one transaction, after setting it inactive when deactivate is true (rows
-	// first). It never sets an account active. Local or missing: ErrNotFound.
+	// first). It never sets an account active, nor does ResumeSSOUser one that it set inactive. Local
+	// or missing: ErrNotFound.
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
+	// EndSSOUser is RevokeSSOUser with deactivate for a removal by the directory: a later ResumeSSOUser
+	// may give the account back, and its native sign-ins count as expired then. It applies whatever its
+	// order, unless the account is active by an update with a higher revision that was not signed in an
+	// earlier second. What RevokeSSOUser ended before stays ended for good.
+	EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
-	// status stays. ResumeSSOUser makes a paused one active and changes no other. Both record the
+	// status stays. ResumeSSOUser makes one active that is paused or that EndSSOUser ended, and changes no other. Both record the
 	// order they came with; one older than what was applied since changes nothing and is ErrNotFound,
 	// as is a missing account. A resume that is after what was applied by its revision or by the second
 	// it was signed in, but not by both, changes nothing and is ErrOutOfOrder: it may be sent again, signed
-	// anew. An account that isn't paused takes one with a lower revision that was signed later.
+	// anew. An account that is neither takes one with a lower revision that was signed later.
 	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
