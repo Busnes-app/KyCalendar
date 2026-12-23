@@ -178,6 +178,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     window.addEventListener(TASKS_CHANGED, changed);
     return () => window.removeEventListener(TASKS_CHANGED, changed);
   }, [load, loadMeta]);
+  useEffect(() => data.onLate?.((what) => { if (what === 'calendars') void loadMeta(); void load(); }), [data, load, loadMeta]);
   useEffect(() => { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); setSelected(0); }, [view]);
   // The chosen view's row stays in sight in the sidebar, without moving it when it already fits.
   useEffect(() => { document.querySelector('.tk-sidebar .tk-nav[aria-current="page"]')?.scrollIntoView({ block: 'nearest' }); }, [view]);
@@ -332,6 +333,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
           <ul className="tk-navlist">{lists.filter((c) => isShared(c) && !inArea.has(c.id)).map((c) => navItem({ kind: 'list', id: c.id }, c.name, ListTodo, counts[c.id], c.role === 'reader' ? 'Read-only' : undefined))}</ul>
         </div>
       )}
+      {data.SharedNote && <data.SharedNote />}
       {views.length > 0 && (
         <div className="tk-group">
           <h3>Saved views</h3>

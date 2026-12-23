@@ -95,12 +95,14 @@ it('offers a new owner only under an address the server knows them by', async ()
 
 it('a malformed shared calendar never keeps the user\'s own from opening', async () => {
   server([collection('bad', 'reader', { sealed_metadata: '' }), collection('own', 'owner')]);
-  expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['bad', true], ['own', false]]);
-  // One with a usable ID shows as closed; one without can't be shown. Neither hides the rest.
-  server([collection('bad', 'reader', { components: 'VEVENT' }), collection('', 'reader'), collection('..', 'editor'), { role: 'reader', kind: 'personal' },
+  expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['own', false], ['bad', true]]);
+  // One without a usable ID shows as closed too, under a key of this browser's; no request carries it.
+  const paths = server([collection('bad', 'reader', { components: 'VEVENT' }), collection('', 'reader'), collection('..', 'editor'), { role: 'reader', kind: 'personal' },
     collection('own', 'owner'), collection('good', 'reader')]);
   vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false });
-  expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['bad', true], ['own', false], ['good', false]]);
+  expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['own', false], ['bad', true], ['good', false],
+    ['unusable/0', true], ['unusable/1', true], ['unusable/2', true]]);
+  expect(paths.filter((p) => /unusable|calendars\/(\/|\.)/.test(p))).toEqual([]);
   // The user's own calendars never drop out unnoticed.
   server([collection('own', 'owner', { components: null })]);
   await expect(load()).rejects.toThrow('Invalid Calendar collection.');
@@ -123,8 +125,40 @@ it('loads shared calendars side by side, a few at a time, and a failure stays wi
   await vi.waitFor(() => expect(waiting).toHaveLength(4));
   // The last to start finish first; the list keeps the server's order.
   while (waiting.length > 0) { waiting.pop()!(); await new Promise((r) => setTimeout(r)); }
-  expect((await loading).map((r) => [r.id, r.unreadable === true])).toEqual([...ids.map((id) => [id, id === 's1']), ['own', false]]);
+  expect((await loading).map((r) => [r.id, r.unreadable === true])).toEqual([['own', false], ...ids.map((id) => [id, id === 's1'])]);
   expect(most).toBe(4);
+});
+
+it('hands over the user\'s own calendars before any shared one answers, and gives each a time limit', async () => {
+  vi.useFakeTimers();
+  try {
+    server([collection('stuck', 'reader'), collection('own', 'owner'), collection('good', 'reader')]);
+    vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false });
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let ended = false;
+    vi.mocked(fetch).mockImplementation((path, init) => (String(path).includes('/calendars/stuck/')
+      ? new Promise((_, reject) => { init!.signal!.addEventListener('abort', () => { ended = true; reject(new Error('aborted')); }); }) : answer(path, init)));
+    const own = vi.fn();
+    let done: { id: string; unreadable?: true }[] | undefined;
+    void personalCalendars(new AbortController().signal, async () => {}, own).then((rows) => { done = rows; });
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(own.mock.calls.map(([rows, unopened]) => [rows.map((r: { id: string }) => r.id), unopened])).toEqual([[['own'], 0]]);
+    expect(done).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(done!.map((r) => [r.id, r.unreadable === true])).toEqual([['own', false], ['stuck', true], ['good', false]]);
+    expect(ended).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('opens 50 shared calendars at most and says how many it left', async () => {
+  const paths = server([...Array.from({ length: 53 }, (_, i) => collection('s' + i, 'reader')), collection('', 'reader'), collection('own', 'owner')]);
+  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false });
+  const own = vi.fn();
+  expect(await personalCalendars(new AbortController().signal, async () => {}, own)).toHaveLength(51);
+  expect(own.mock.calls[0][1]).toBe(4);
+  expect(paths.filter((p) => /\/calendars\/s\d+\/chains\/grant/.test(p))).toHaveLength(50);
 });
 
 it('shows names and owners without characters that turn the text around them', async () => {
@@ -166,10 +200,10 @@ it('accepts a new owner as a first contact, and writes nothing when that is refu
   expect(written()).toBe(2);
 });
 
-it('a new event goes to an own calendar unless the user picks a shared one', () => {
+it('a new event goes to an own calendar, and to nobody else\'s unless the user picks it', () => {
   const info = (id: string, shared_by?: string): CalendarInfo => ({ id, name: id, color: '', description: '', kind: 'personal', role: 'editor', components: ['VEVENT'], shared_by });
   const own = info('own'), second = info('second'), theirs = info('theirs', 'ann@example.test');
-  expect(defaultTarget([own, second, theirs], new Set(['own'])).id).toBe('second');
-  expect(defaultTarget([own, theirs], new Set(['own'])).id).toBe('own');
-  expect(defaultTarget([theirs], new Set()).id).toBe('theirs');
+  expect(defaultTarget([own, second, theirs], new Set(['own']))).toBe('second');
+  expect(defaultTarget([own, theirs], new Set(['own']))).toBe('own');
+  expect(defaultTarget([theirs], new Set())).toBe('');
 });

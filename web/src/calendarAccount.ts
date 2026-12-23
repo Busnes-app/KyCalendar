@@ -2,7 +2,7 @@ import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, wipeCalendarAccount, type ChangedMember } from './calendarWasm';
 import { shownText } from './calendarApi';
-import { sharedLoads, sideBySide } from './sideBySide';
+import { inTime, sharedLoads, sharedMost, sharedOpenLimit, sideBySide } from './sideBySide';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
 
 type Account = { accountID: string; orgID: string; email: string };
@@ -202,7 +202,10 @@ async function addressBelongs(account: string, address: string, signal: AbortSig
   return row(found) && found.user_id === account;
 }
 
-export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>) {
+/** The account's calendars. Its own are handed to `ownReady` as soon as they are open, with how many
+ * calendars of others stay unopened (over `sharedMost`), so nobody else's calendar holds them up. */
+export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>,
+    ownReady?: (own: PersonalCalendar[], unopened: number) => void) {
   await guard();
   const [calendars, wraps] = await Promise.all([
     get('/api/e2ee/v1/calendars', signal), get(api + '/wraps', signal),
@@ -217,7 +220,12 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   const vouched = new Map<string, Promise<boolean>>();
   const calendarWraps = wraps.calendar_wraps;
   type Row = { calendar: Record<string, unknown>; id: string; shared: boolean; components: ItemKind[] };
-  const open = async ({ calendar, id, shared, components }: Row): Promise<PersonalCalendar> => {
+  const closed = ({ id, shared, components }: Row): PersonalCalendar => ({ id, name: shared ? 'Shared calendar' : "Calendar that can't be opened here", components,
+    readOnly: true, unreadable: true, ...(shared ? { shared: { owner: '' } } : {}),
+    snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } });
+  // `limited` ends with this one collection's time limit; what several share is fetched under `signal`.
+  const open = async (r: Row, limited = signal): Promise<PersonalCalendar> => {
+    const { calendar, id, shared, components } = r;
     let members: Contacts = {};
     let snapshot: PersonalCalendar['snapshot'] | undefined;
     try {
@@ -231,7 +239,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       let chain: string[], sharing: { grants: string[]; contacts: Contacts };
       if (shared) {
         // Only the owner signs a shared calendar that opens here, so only the owner is fetched.
-        const [rows, grants] = await Promise.all([readChain(path + 'calendar', signal), readChain(path + 'grant', signal)]);
+        const [rows, grants] = await Promise.all([readChain(path + 'calendar', limited), readChain(path + 'grant', limited)]);
         chain = rows;
         sharing = { grants, contacts: await readContacts([await calendarCrypto.chainOwner(rows)], signal, contacts) };
       } else {
@@ -266,28 +274,40 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
         vouched.set(newOwner.account, asked);
         if (!await asked) newOwner = null;
       }
-      return { id, name: shared ? 'Shared calendar' : "Calendar that can't be opened here", components, readOnly: true, unreadable: true, changedMembers,
-        ...(shared ? { shared: { owner: shownText((newOwner ?? changedMembers[0])?.email ?? '') } } : {}), ...(newOwner ? { newOwner } : {}),
-        snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } };
+      return { ...closed(r), changedMembers,
+        ...(shared ? { shared: { owner: shownText((newOwner ?? changedMembers[0])?.email ?? '') } } : {}), ...(newOwner ? { newOwner } : {}) };
     }
   };
-  const rows: Row[] = [];
+  const rows: Row[] = [], unusable: Row[] = [];
   for (const calendar of calendars.calendars) {
     // A group's calendars need the group's own keys, which this browser doesn't hold.
     if (!row(calendar) || calendar.kind !== 'personal' || calendar.archived) continue;
     const { id, components } = calendar, shared = calendar.role !== 'owner';
     const named = typeof id === 'string' && id !== '' && id !== '.' && id !== '..';
-    // Somebody else's row without a usable ID can't be shown; it never hides the other calendars.
-    if (shared && !named) continue;
+    // Somebody else's row without a usable ID shows as closed, under a key no request can carry; it
+    // never hides the other calendars.
+    if (shared && !named) {
+      unusable.push({ calendar, id: 'unusable/' + unusable.length, shared, components: ['VEVENT'] });
+      continue;
+    }
     if (!named || !shared && (!Array.isArray(components) || !base64(calendar.sealed_metadata))) throw new Error('Invalid Calendar collection.');
     rows.push({ calendar, id, shared, components: Array.isArray(components)
       ? components.filter((kind): kind is ItemKind => kind === 'VEVENT' || kind === 'VTODO') : ['VEVENT'] });
   }
-  const result = new Map<Row, PersonalCalendar>();
-  for (const own of rows.filter((r) => !r.shared)) result.set(own, await open(own));
-  await sideBySide(rows.filter((r) => r.shared), sharedLoads, async (theirs) => { result.set(theirs, await open(theirs)); });
+  const own: PersonalCalendar[] = [];
+  for (const r of rows.filter((r) => !r.shared)) own.push(await open(r));
   await guard();
-  return rows.map((r) => result.get(r)!);
+  const shared = [...rows.filter((r) => r.shared), ...unusable];
+  ownReady?.(own, Math.max(0, shared.length - sharedMost));
+  const theirs = await sideBySide(shared.slice(0, sharedMost), sharedLoads, async (r) => {
+    if (unusable.includes(r)) return closed(r);
+    return inTime(signal, sharedOpenLimit, (limited) => open(r, limited)).catch((error) => {
+      if (signal.aborted) throw error;
+      return closed(r);
+    });
+  });
+  await guard();
+  return [...own, ...theirs];
 }
 
 /** Create an owner-signed collection. `feed` seals the marker that lets a subscription's events open in it. */

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { confirmMember } from '../calendarAccount';
+import { shownText } from '../calendarApi';
 import type { CalendarSession } from '../calendarSession';
 
 /** A member's key changed. The owner compares the new safety number with them in person or by
@@ -26,7 +27,7 @@ export function ConfirmKeyChange({ session, member, head, name, newAddress, safe
   return <div role="alert" className="stack">
     <p><bdi>{name}</bdi>'s encryption key changed. Their new safety number:</p>
     <p className="safety-number">{safetyNumber}</p>
-    {newAddress && <p>Their address is now <bdi>{newAddress}</bdi>.</p>}
+    {newAddress && <p>Their address is now <bdi>{shownText(newAddress)}</bdi>.</p>}
     <p>Ask them in person or by phone whether they reset their account, and compare this number with theirs. Confirm only if it matches.</p>
     <button type="button" disabled={busy} onClick={() => void confirm()}>The numbers match, confirm their new key</button>
     {error && <p>{error}</p>}

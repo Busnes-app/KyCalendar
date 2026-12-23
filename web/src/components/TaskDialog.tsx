@@ -121,6 +121,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) { setError('A task needs a title.'); return; }
+    if (!task && !list) { setError('Choose a list.'); return; }
     const ok = await act(() => (task ? (Object.keys(body).length ? data.patchTask(task, body) : Promise.resolve()) : data.createTask(list, { ...initial, ...body, title: title.trim() })));
     if (ok) onClose();
   }
@@ -141,8 +142,8 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
         {!task && (
           <>
             <label htmlFor="tk-list">List</label>
-            <select id="tk-list" value={list} onChange={(e) => setList(e.target.value)}>
-              <CalendarOptions calendars={writable} />
+            <select id="tk-list" value={list} required onChange={(e) => setList(e.target.value)}>
+              <CalendarOptions calendars={writable} ask={defaultList ? undefined : 'Choose a list'} />
             </select>
           </>
         )}

@@ -6,7 +6,7 @@ import { ApiError, browserZone, MAX_IMPORT_BYTES, shownText, type CalendarInfo, 
 import type { TasksData } from './tasksData';
 import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
-import type { CalendarData } from './calendarData';
+import type { CalendarData, Late } from './calendarData';
 import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
@@ -18,7 +18,7 @@ import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
 import { AcceptOwner } from './pages/AcceptOwner';
 import { SHARING } from './sharing';
-import { sharedLoads, sideBySide } from './sideBySide';
+import { inTime, sharedLoads, sharedMost, sharedReadLimit, sharedWait, sideBySide } from './sideBySide';
 
 // The same cap the calendar routes answer with, so one range never lays out without bound.
 const MAX_INSTANCES = 5000;
@@ -172,24 +172,61 @@ export function sealedCalendarDataFor(session: CalendarSession): SealedData {
 export function sealedCalendarData(session: CalendarSession): SealedData {
   const signal = session.lifetime.signal;
   let collections: PersonalCalendar[] = [];
+  // Calendars of others left unopened: more than `sharedMost` are shared with this account.
+  let unopened = 0;
   // Set by the first listing: a page opened straight onto Tasks lists the collections itself.
   let listed: Promise<unknown> | undefined;
   // The newest sync per collection (queued one after another) and the last one that succeeded.
   const syncs = new Map<string, Promise<unknown>>();
   const good = new Map<string, ItemSnapshot>();
   const find = (id: string) => collections.find((c) => c.id === id);
-  // Calendars of others whose items could not be read last time; the user's own still show.
-  const missing = new Set<string>();
+  // Calendars of others whose items could not be read last time, are being read for the first time,
+  // or hold too much for the range shown; the user's own still show.
+  const missing = new Set<string>(), reading = new Set<string>(), crowded = new Set<string>();
+
+  const listeners = new Set<(what: Late) => void>();
+  const telling = new Set<Late>();
+  // Several calendars that arrive together are told once.
+  function tell(what: Late) {
+    if (telling.has(what)) return;
+    telling.add(what);
+    setTimeout(() => {
+      telling.delete(what);
+      if (!signal.aborted) for (const listener of listeners) listener(what);
+    }, sharedWait);
+  }
+
+  /** Waits a moment for `work` on the calendars of others, so they usually show with the user's own.
+   * Slower work goes on, and what it changes after that is told. */
+  async function briefly(what: Late, work: (changed: () => void) => Promise<unknown>) {
+    let late = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = work(() => { if (late) tell(what); });
+    done.catch(() => undefined);
+    try {
+      await Promise.race([done, new Promise((go) => { timer = setTimeout(go, sharedWait); })]);
+    } finally {
+      clearTimeout(timer);
+      late = true;
+    }
+  }
 
   // One sync per collection at a time, each from the last good snapshot, so a failed sync costs
-  // only itself: the next one still applies a delta.
+  // only itself: the next one still applies a delta. One that still waits its turn serves everybody
+  // who asks meanwhile, so a calendar that doesn't answer gathers no queue.
+  const waiting = new Map<string, Promise<ItemSnapshot>>();
   function sync(calendar: PersonalCalendar): Promise<ItemSnapshot> {
+    const same = waiting.get(calendar.id);
+    if (same) return same;
     const queued = syncs.get(calendar.id)?.catch(() => undefined) ?? Promise.resolve();
     const next = queued.then(async () => {
-      const snapshot = await syncPersonalItems(calendar, session, signal, good.get(calendar.id));
+      waiting.delete(calendar.id);
+      const read = (signal: AbortSignal) => syncPersonalItems(calendar, session, signal, good.get(calendar.id));
+      const snapshot = await (calendar.shared ? inTime(signal, sharedReadLimit, read) : read(signal));
       good.set(calendar.id, snapshot);
       return snapshot;
     });
+    waiting.set(calendar.id, next);
     syncs.set(calendar.id, next);
     return next;
   }
@@ -219,6 +256,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   function RowNote({ calendar, onChanged }: { calendar: CalendarInfo; onChanged: () => void }) {
     const [open, setOpen] = useState(false);
     const c = find(calendar.id);
+    if (c?.shared && !c.unreadable && reading.has(c.id) && !good.has(c.id)) return <div className="kc-sub"><span role="status">Still loading…</span></div>;
+    if (c?.shared && crowded.has(c.id)) return <div className="kc-sub"><span role="status">Holds too much to show here. Choose a shorter range.</span></div>;
     if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now. It may no longer be shared with you.</span></div>;
     if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.readOnly ? ' · view only' : ''}</span></div> : null;
     if (c.newOwner) {
@@ -265,24 +304,44 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     );
   }
 
-  // Reads other people's calendars side by side and adds what each holds to `out`, in their order.
-  // One that fails (it is no longer shared, or holds too much for this range) is left out and its
-  // row says so; the rest, and the user's own, still show.
-  async function others<T>(shared: PersonalCalendar[], out: T[], max: number, read: (c: PersonalCalendar) => Promise<T[]>) {
-    const lists = await sideBySide(shared, sharedLoads, async (c) => {
+  function SharedNote() {
+    return unopened > 0 ? <p className="kc-hint" role="status">Only {sharedMost} calendars shared with you are opened here; {unopened} more {unopened === 1 ? "isn't" : "aren't"}.</p> : null;
+  }
+
+  // Reads the calendars of others side by side and adds what each holds to `out`, in their order. One
+  // that fails (it is no longer shared, or `lay` refuses it) is left out and its row says so; the rest,
+  // and the user's own, still show. One that doesn't answer in a moment shows as last read, and is
+  // told when it has changed.
+  async function others<T>(shared: PersonalCalendar[], out: T[], max: number, lay: (c: PersonalCalendar, items: ItemSnapshot['items'], out: T[]) => Promise<void>) {
+    if (shared.length === 0) return;
+    const seen = (c: PersonalCalendar) => missing.has(c.id) + ' ' + (good.get(c.id)?.token ?? '') + ' ' + (good.get(c.id)?.keys ?? '');
+    await briefly('items', (changed) => sideBySide(shared, sharedLoads, async (c) => {
+      const before = seen(c);
+      reading.add(c.id);
       try {
-        return await read(c);
+        await sync(c);
+        missing.delete(c.id);
       } catch (error) {
         if (signal.aborted) throw error;
-        return undefined;
+        missing.add(c.id);
+      } finally {
+        reading.delete(c.id);
       }
-    });
-    shared.forEach((c, i) => {
-      const list = lists[i];
-      if (!list || out.length + list.length > max) return void missing.add(c.id);
-      missing.delete(c.id);
-      for (const v of list) out.push(v);
-    });
+      if (seen(c) !== before) changed();
+    }));
+    signal.throwIfAborted();
+    for (const c of shared) {
+      const snapshot = good.get(c.id);
+      if (!snapshot || missing.has(c.id)) continue;
+      const theirs: T[] = [];
+      const fits = await lay(c, snapshot.items, theirs).then(() => out.length + theirs.length <= max, (error) => {
+        if (signal.aborted) throw error;
+        return false;
+      });
+      if (!fits) { crowded.add(c.id); continue; }
+      crowded.delete(c.id);
+      for (const v of theirs) out.push(v);
+    }
   }
 
   // The item an event view came from, as last read; a view older than it is a conflict.
@@ -462,14 +521,37 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     return '';
   }
 
+  // Listings can overtake each other: each half of the list is the newest listing's that has it.
+  let listings = 0;
+  const arranged = { own: 0, theirs: 0 };
+  function arrange(half: 'own' | 'theirs', listing: number, rows: PersonalCalendar[]) {
+    if (listing < arranged[half]) return;
+    arranged[half] = listing;
+    // The default calendar lists first, so it shows the accent like a self-hosted default. Calendars of
+    // others come last.
+    const first = session.identity?.defaultCalendarID;
+    const rank = (c: PersonalCalendar) => (c.id === first ? 0 : c.shared ? 2 : 1);
+    collections = [...collections.filter((c) => !!c.shared === (half === 'own')), ...rows].sort((a, b) => rank(a) - rank(b));
+  }
+
   const calendar: CalendarData = {
     async listCalendars() {
-      // The default calendar lists first, so it shows the accent like a self-hosted default.
-      const rows = await (listed = personalCalendars(signal, () => session.guard()));
-      const first = session.identity?.defaultCalendarID;
-      // Calendars of others come last, so none is ever the preselected one while an own one takes events.
-      const rank = (c: PersonalCalendar) => (c.id === first ? 0 : c.shared ? 2 : 1);
-      collections = [...rows].sort((a, b) => rank(a) - rank(b));
+      const n = ++listings;
+      let ownListed = () => {};
+      const own = new Promise<void>((go) => { ownListed = go; });
+      const all = personalCalendars(signal, () => session.guard(), (rows, over) => {
+        arrange('own', n, rows);
+        if (n >= arranged.theirs) unopened = over;
+        ownListed();
+      });
+      // The user's own calendars never wait for one of somebody else's.
+      await (listed = Promise.race([own, all]).then(() => briefly('calendars', async (changed) => {
+        const rows = await all;
+        const before = JSON.stringify(collections);
+        arrange('own', n, rows.filter((c) => !c.shared));
+        arrange('theirs', n, rows.filter((c) => c.shared));
+        if (JSON.stringify(collections) !== before) changed();
+      })));
       const colors = savedColors();
       const subs = collections.some((c) => c.subscribed && !c.shared) ? await subscriptions() : new Map<string, SubscriptionInfo>();
       return collections.map((c) => toCalendarInfo(c, colors, subs.get(c.id)));
@@ -477,8 +559,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     async listEvents(start, end, tz, ids) {
       const out: EventInfo[] = [];
       let laidOut = 0, failed = 0;
-      const lay = async (c: PersonalCalendar, out: EventInfo[]) => {
-        const { items } = await sync(c);
+      const lay = async (c: PersonalCalendar, items: ItemSnapshot['items'], out: EventInfo[]) => {
         const events = [...items.values()].filter((item) => item.wire.component === 'VEVENT' && item.wire.skeleton);
         // Each Wasm call waits on the browser's service-worker check, so a batch overlaps those
         // waits; results still land in item order.
@@ -492,13 +573,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         }
       };
       const shown = ids.map(find).filter((c) => c && !c.unreadable && c.components.includes('VEVENT')) as PersonalCalendar[];
-      for (const c of shown.filter((c) => !c.shared)) await lay(c, out);
+      for (const c of shown.filter((c) => !c.shared)) await lay(c, (await sync(c)).items, out);
       const damaged = failed > 0 && laidOut === 0;
-      await others(shown.filter((c) => c.shared), out, MAX_INSTANCES, async (c) => {
-        const theirs: EventInfo[] = [];
-        await lay(c, theirs);
-        return theirs;
-      });
+      await others(shown.filter((c) => c.shared), out, MAX_INSTANCES, lay);
       // When nothing lays out the fault is not one record's (the zone, the engine): say so rather
       // than show an empty calendar.
       if (damaged) throw new ApiError(0, 'layout_failed', "Events couldn't be shown in this browser. Reload the page to try again.");
@@ -628,19 +705,27 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     rooms: false,
     RowActions,
     RowNote,
+    SharedNote,
+    onLate(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
   };
 
   const tasks: TasksData = {
     listLists: () => calendar.listCalendars(),
+    SharedNote,
+    onLate: calendar.onLate,
     async listTasks(f) {
       const all: Task[] = [];
       if (!listed) await calendar.listCalendars();
       else await listed.catch(() => undefined);
-      const read = async (c: PersonalCalendar) => [...(await sync(c)).items.values()]
-        .filter((item) => item.wire.component === 'VTODO').map((item) => toTask(c.id, item, !c.readOnly));
+      const lay = async (c: PersonalCalendar, items: ItemSnapshot['items'], out: Task[]) => {
+        for (const item of items.values()) if (item.wire.component === 'VTODO') out.push(toTask(c.id, item, !c.readOnly));
+      };
       const lists = collections.filter((c) => !c.unreadable && c.components.includes('VTODO') && (!f.lists?.length || f.lists.includes(c.id)));
-      for (const c of lists.filter((c) => !c.shared)) for (const t of await read(c)) all.push(t);
-      await others(lists.filter((c) => c.shared), all, Infinity, read);
+      for (const c of lists.filter((c) => !c.shared)) await lay(c, (await sync(c)).items, all);
+      await others(lists.filter((c) => c.shared), all, Infinity, lay);
       await session.guard();
       return filterTasks(all, f);
     },

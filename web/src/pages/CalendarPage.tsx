@@ -210,6 +210,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   }, [loadCalendars]);
 
   const refetch = () => ref.current?.getApi().refetchEvents();
+  useEffect(() => data.onLate?.((what) => { if (what === 'calendars') void loadCalendars(); else refetch(); }), [data, loadCalendars]);
   // Refetch on every close: after a 412 the cached etag is stale and reopening would conflict again.
   const closeDialog = () => {
     focusAfterReload.current = dialog?.event ? eventId(dialog.event) : null;
@@ -278,8 +279,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   const openCreate = (start: Date, end: Date, allDay: boolean) => {
     if (writable.length === 0) return;
     focusAfterReload.current = null;
-    const target = defaultTarget(writable, hidden);
-    setDialog({ key: ++opens.current, initial: emptyForm(start, end, allDay, target.id) });
+    setDialog({ key: ++opens.current, initial: emptyForm(start, end, allDay, defaultTarget(writable, hidden)) });
   };
   // A "New meeting" link (main.tsx kept its query): open the editor prefilled, once, as soon as
   // there is a calendar to save to. Nothing is saved until the user saves.
@@ -291,8 +291,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
     const s = new Date();
     s.setMinutes(0, 0, 0);
     s.setHours(s.getHours() + 1);
-    const target = defaultTarget(writable, hidden);
-    const initial = { ...emptyForm(s, new Date(s.getTime() + 3600_000), false, target.id), title: link.title, description: link.description };
+    const initial = { ...emptyForm(s, new Date(s.getTime() + 3600_000), false, defaultTarget(writable, hidden)), title: link.title, description: link.description };
     setDialog({ key: ++opens.current, initial, people: link.attendees });
   });
   const openEvent = (ev: EventInfo) => {

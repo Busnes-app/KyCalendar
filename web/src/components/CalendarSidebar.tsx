@@ -208,7 +208,7 @@ function ImportForm({ calendars, color, onImported, onClose }: { calendars: Cale
 
 export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Props) {
   const data = useCalendarData();
-  const { RowActions, RowNote } = data;
+  const { RowActions, RowNote, SharedNote } = data;
   const [name, setName] = useState('');
   const [holds, setHolds] = useState<Holds>('events');
   const [adding, setAdding] = useState(false);
@@ -357,6 +357,7 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
         ))}
       </ul>
       </Fragment>)}
+      {SharedNote && <SharedNote />}
       {/* Create dialogs render on the body: the list may sit in a closed phone disclosure. */}
       {adding && createPortal(
         <Modal title="New calendar" onClose={closeAdd}>

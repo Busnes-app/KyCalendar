@@ -55,6 +55,24 @@ it('offers only what the source can do', async () => {
   expect(data.listTasks).toHaveBeenCalled();
 });
 
+it('shows what arrives from others after the user\'s own', async () => {
+  let tell!: (what: 'calendars' | 'items') => void;
+  localStorage.setItem('kycalendar.tasksView', JSON.stringify({ kind: 'smart', id: 'all' }));
+  const lists = [list], tasks = [task];
+  const data: TasksData = { ...sealedLike(), listLists: vi.fn(async () => [...lists]), listTasks: vi.fn(async () => [...tasks]),
+    SharedNote: () => <p>3 more</p>, onLate: (f) => { tell = f; return () => {}; } };
+  renderWith(data);
+  await screen.findByRole('button', { name: /Water plants/ });
+  expect(screen.getByText('3 more')).toBeTruthy();
+  lists.push({ ...list, id: 'l2', name: 'Garden', role: 'editor', shared_by: 'ann@example.test' });
+  tell('calendars');
+  await screen.findByRole('button', { name: /^Garden/ });
+  tasks.push({ ...task, calendar_id: 'l2', uid: 'u2', title: 'Plant beans' });
+  tell('items');
+  await screen.findByRole('button', { name: /Plant beans/ });
+  expect(data.listLists).toHaveBeenCalledTimes(2);
+});
+
 it('completes and adds through the source', async () => {
   const data = sealedLike();
   renderWith(data);

@@ -12,7 +12,8 @@ vi.mock('@fullcalendar/react', () => ({
 }));
 
 import { CalendarPage, HIDDEN_KEY, loadHidden, toFcEvent, zoneAbbr } from './CalendarPage';
-import type { EventInfo } from '../calendarApi';
+import type { CalendarInfo, EventInfo } from '../calendarApi';
+import { CalendarDataContext, type CalendarData } from '../calendarData';
 import { VIEW_KEY, WORK_WEEK } from '../calendarViews';
 
 const calendars = [
@@ -245,6 +246,47 @@ describe('CalendarPage', () => {
     const select = screen.getByLabelText('Calendar') as HTMLSelectElement;
     expect([...select.options].map((o) => o.value)).toEqual(['cal_p']);
     expect(select.value).toBe('cal_p');
+  });
+
+  it('asks where a new event goes when only calendars of others take one', async () => {
+    const theirs = { ...calendars[0], id: 'cal_a', name: 'Garden', role: 'editor', shared_by: 'ann@example.test' };
+    const posted: string[] = [];
+    mockFetch({ '/api/calendars': () => [theirs], '/api/events': () => [], '/api/calendars/cal_a/events': () => { posted.push('cal_a'); return { uid: 'n', etag: 'e' }; } });
+    renderPage();
+    await screen.findByLabelText('Show Garden');
+    fireEvent.click(screen.getByRole('button', { name: 'New event' }));
+    const select = screen.getByLabelText('Calendar') as HTMLSelectElement;
+    expect([select.value, select.selectedOptions[0].textContent, select.required]).toEqual(['', 'Choose a calendar', true]);
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Lunch' } });
+    fireEvent.submit(select.form!); // past the browser's own check
+    expect(screen.getByRole('alert').textContent).toBe('Choose a calendar.');
+    expect(posted).toEqual([]);
+    fireEvent.change(select, { target: { value: 'cal_a' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(posted).toEqual(['cal_a']));
+  });
+
+  it('shows what arrives from others after the user\'s own', async () => {
+    let tell!: (what: 'calendars' | 'items') => void;
+    const ended = vi.fn();
+    const rows = [calendars[0]] as CalendarInfo[];
+    const listCalendars = vi.fn(async () => [...rows]);
+    const data = { listCalendars, listEvents: vi.fn(async () => []), listTasks: vi.fn(async () => []), tasksPage: true, holds: ['events'], rooms: false,
+      SharedNote: () => <p>3 more</p>, onLate: (f: typeof tell) => { tell = f; return ended; } } as unknown as CalendarData;
+    const slot = document.body.appendChild(document.createElement('div'));
+    const page = render(<CalendarDataContext.Provider value={data}><CalendarPage sidebarSlot={slot} /></CalendarDataContext.Provider>);
+    await screen.findByLabelText('Show Mine');
+    expect(screen.getByText('3 more')).toBeTruthy();
+    rows.push({ ...calendars[1] } as CalendarInfo);
+    act(() => tell('calendars'));
+    await screen.findByLabelText('Show Team');
+    const refetchEvents = vi.fn();
+    (fcProps.at(-1)!.ref as { current: unknown }).current = { getApi: () => ({ refetchEvents }) };
+    act(() => tell('items'));
+    expect(refetchEvents).toHaveBeenCalledOnce();
+    expect(listCalendars).toHaveBeenCalledTimes(2);
+    page.unmount();
+    expect(ended).toHaveBeenCalledOnce();
   });
 
   it('disables New event when only subscribed calendars exist', async () => {
