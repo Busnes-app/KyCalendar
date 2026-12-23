@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { confirmMember, personalCalendars } from './calendarAccount';
+import { confirmMember, listedCalendars, personalCalendars } from './calendarAccount';
 import { defaultTarget, type CalendarInfo } from './calendarApi';
 import type { CalendarSession } from './calendarSession';
 import { calendarCrypto } from './calendarWasm';
@@ -149,6 +149,92 @@ it('hands over the user\'s own calendars before any shared one answers, and give
     expect(ended).toBe(true);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('everything done for one shared calendar ends with its time, and what several use goes on for the others', async () => {
+  vi.useFakeTimers();
+  try {
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    const ann = { account: 'usr_ann', email: 'ann@example.test', safetyNumber: '1 2', head: 'ab' };
+    vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false });
+    const run = async (slow: (path: string) => number) => {
+      const paths = server([...ids.map((id) => collection(id, 'reader')), collection('own', 'owner')]);
+      const answer = vi.mocked(fetch).getMockImplementation()!;
+      const ended: string[] = [];
+      vi.mocked(fetch).mockImplementation(async (path, init) => {
+        const wait = slow(String(path));
+        if (wait > 0) {
+          await new Promise<void>((go, reject) => {
+            const stop = () => { clearTimeout(timer); ended.push(String(path)); reject(new Error('aborted')); };
+            const timer = setTimeout(() => { init!.signal!.removeEventListener('abort', stop); go(); }, wait);
+            init!.signal!.addEventListener('abort', stop);
+          });
+        }
+        return answer(path, init);
+      });
+      let rows: string[] | undefined;
+      void personalCalendars(new AbortController().signal, async () => {}).then((all) => { rows = all.filter((r) => r.unreadable).map((r) => r.id); });
+      return { paths, ended, closed: () => rows };
+    };
+    // Its own records take 6 s of 'a's 10 s, so the owner's, which take 8 s, come too late for it;
+    // they still open the others, 'e' among them, which starts only once one is done.
+    let t = await run((p) => (p.includes('/calendars/a/') ? 6_000 : p.includes('/accounts/usr_ann/') ? 8_000 : 0));
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(t.closed()).toEqual([]);
+    t = await run((p) => (/\/calendars\/[a-d]\//.test(p) ? 6_000 : p.includes('/accounts/usr_ann/') ? 8_000 : 0));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.closed()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(t.closed()).toEqual(['a', 'b', 'c', 'd']);
+    expect(t.ended).toEqual([]);
+    expect(t.paths.filter((p) => p.includes('/accounts/usr_ann/chains/bundle'))).toHaveLength(1);
+    // What nobody answers ends by itself.
+    t = await run((p) => (p.includes('/accounts/usr_ann/') ? 1e9 : 0));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.closed()).toEqual(ids);
+    expect(t.ended).toHaveLength(2);
+
+    // The questions asked once it can't be opened count too, and none is asked after its time.
+    vi.mocked(calendarCrypto.sharedMetadata).mockRejectedValue(new Error('Calendar operation failed'));
+    vi.mocked(calendarCrypto.newSharedOwner).mockResolvedValue(ann);
+    t = await run((p) => (p.includes('/lookup') ? 1e9 : 0));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.closed()).toEqual(ids);
+    expect(t.ended.filter((p) => p.includes('/lookup'))).toHaveLength(1);
+    let refuse!: () => void;
+    vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(() => new Promise((_, reject) => { refuse = () => reject(new Error('Calendar operation failed')); }));
+    vi.mocked(calendarCrypto.newSharedOwner).mockClear();
+    ids.splice(1);
+    t = await run(() => 0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.closed()).toEqual(['a']);
+    refuse();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calendarCrypto.newSharedOwner).not.toHaveBeenCalled();
+    expect(t.paths.some((p) => p.includes('/lookup'))).toBe(false);
+    // Nor does a slow step before the owner's records start their fetch afterwards.
+    let owner!: (id: string) => void;
+    vi.mocked(calendarCrypto.chainOwner).mockImplementationOnce(() => new Promise((go) => { owner = go; }));
+    t = await run(() => 0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    owner('usr_ann');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(t.paths.some((p) => p.includes('/accounts/usr_ann/'))).toBe(false);
+  } finally {
+    vi.mocked(calendarCrypto.newSharedOwner).mockResolvedValue(null);
+    vi.useRealTimers();
+  }
+});
+
+it('says which calendars the server still lists, and only on a clear answer', async () => {
+  const signal = new AbortController().signal;
+  const paths = server([collection('own', 'owner'), collection('a', 'reader'), collection('old', 'reader', { archived: true })]);
+  expect([...await listedCalendars(signal)]).toEqual(['own', 'a']);
+  expect(paths).toEqual(['/api/e2ee/v1/calendars']);
+  for (const answer of [() => Response.json({}), () => Response.json([]), () => Response.json({ calendars: [] }, { status: 503 }), () => new Response('<html>')]) {
+    vi.stubGlobal('fetch', vi.fn(async () => answer()));
+    await expect(listedCalendars(signal)).rejects.toThrow();
   }
 });
 

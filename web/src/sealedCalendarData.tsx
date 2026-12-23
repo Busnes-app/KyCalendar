@@ -7,7 +7,7 @@ import type { TasksData } from './tasksData';
 import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
 import type { CalendarData, Late } from './calendarData';
-import { createCollection, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { createCollection, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
@@ -19,7 +19,7 @@ import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
 import { AcceptOwner } from './pages/AcceptOwner';
 import { SHARING } from './sharing';
-import { inTime, sharedLoads, sharedMost, sharedReadLimit, sharedWait, sideBySide } from './sideBySide';
+import { inTime, sharedCheck, sharedLoads, sharedMost, sharedOpenLimit, sharedReadLimit, sharedWait, sideBySide } from './sideBySide';
 
 // The same cap the calendar routes answer with, so one range never lays out without bound.
 const MAX_INSTANCES = 5000;
@@ -224,10 +224,14 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     const same = waiting.get(calendar.id);
     if (same) return same;
     const queued = syncs.get(calendar.id)?.catch(() => undefined) ?? Promise.resolve();
+    // Nothing is asked or kept of a calendar whose owner stopped sharing it meanwhile.
+    const stillShared = () => { if (calendar.shared && !find(calendar.id)) throw new ApiError(404, 'not_found', 'This calendar is no longer shared with you.'); };
     const next = queued.then(async () => {
       waiting.delete(calendar.id);
+      stillShared();
       const read = (signal: AbortSignal) => syncPersonalItems(calendar, session, signal, good.get(calendar.id));
       const snapshot = await (calendar.shared ? inTime(signal, sharedReadLimit, read) : read(signal));
+      stillShared();
       good.set(calendar.id, snapshot);
       return snapshot;
     });
@@ -235,6 +239,43 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     syncs.set(calendar.id, next);
     return next;
   }
+
+  // Calendars found withdrawn, each with the listing count then: an older listing never brings one back.
+  const withdrawn = new Map<string, number>();
+  function forget(id: string) {
+    for (const kept of [good, syncs, waiting, missing, reading, crowded]) kept.delete(id);
+  }
+
+  // Asks which calendars are still shared with this account, and takes the others off the screen with
+  // all that was read of them. Only the server's own list decides: without one, everything stays.
+  let checking = false;
+  async function checkShared() {
+    // A row without a usable ID has a key of this browser's own, which no list carries.
+    const had = collections.filter((c) => c.shared && !c.id.includes('/')).map((c) => c.id);
+    if (checking || had.length === 0) return;
+    checking = true;
+    try {
+      await session.guard();
+      const listed = await inTime(signal, sharedOpenLimit, listedCalendars);
+      await session.guard();
+      const gone = had.filter((id) => !listed.has(id));
+      if (gone.length === 0) return;
+      const n = ++listings;
+      for (const id of gone) { withdrawn.set(id, n); forget(id); }
+      collections = collections.filter((c) => !gone.includes(c.id));
+      tell('calendars');
+      tell('items');
+    } catch {
+      // Asked again on the next focus or in a few minutes.
+    } finally {
+      checking = false;
+    }
+  }
+  const whenVisible = () => { if (document.visibilityState === 'visible') void checkShared(); };
+  window.addEventListener('focus', whenVisible, { signal });
+  document.addEventListener('visibilitychange', whenVisible, { signal });
+  const checks = setInterval(whenVisible, sharedCheck);
+  signal.addEventListener('abort', () => clearInterval(checks), { once: true });
 
   function RowActions({ calendar }: { calendar: CalendarInfo; onChanged: () => void }) {
     const [open, setOpen] = useState(false);
@@ -263,7 +304,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     const c = find(calendar.id);
     if (c?.shared && !c.unreadable && reading.has(c.id) && !good.has(c.id)) return <div className="kc-sub"><span role="status">Still loading…</span></div>;
     if (c?.shared && crowded.has(c.id)) return <div className="kc-sub"><span role="status">Holds too much to show here. Choose a shorter range.</span></div>;
-    if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now. It may no longer be shared with you.</span></div>;
+    if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now.{good.has(c.id) ? ' This is how it was last read.' : ''}</span></div>;
     if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.readOnly ? ' · view only' : ''}</span></div> : null;
     if (c.newOwner) {
       const owner = c.newOwner;
@@ -314,9 +355,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   }
 
   // Reads the calendars of others side by side and adds what each holds to `out`, in their order. One
-  // that fails (it is no longer shared, or `lay` refuses it) is left out and its row says so; the rest,
-  // and the user's own, still show. One that doesn't answer in a moment shows as last read, and is
-  // told when it has changed.
+  // that can't be read shows as last read, one that `lay` refuses is left out, and its row says so; the
+  // rest, and the user's own, still show. One that doesn't answer in a moment shows as last read too,
+  // and is told when it has changed. After a failed read the server is asked whether it is still shared.
   async function others<T>(shared: PersonalCalendar[], out: T[], max: number, lay: (c: PersonalCalendar, items: ItemSnapshot['items'], out: T[]) => Promise<void>) {
     if (shared.length === 0) return;
     const seen = (c: PersonalCalendar) => missing.has(c.id) + ' ' + (good.get(c.id)?.token ?? '') + ' ' + (good.get(c.id)?.keys ?? '');
@@ -328,7 +369,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         missing.delete(c.id);
       } catch (error) {
         if (signal.aborted) throw error;
-        missing.add(c.id);
+        if (find(c.id)) missing.add(c.id);
+        void checkShared();
       } finally {
         reading.delete(c.id);
       }
@@ -337,7 +379,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     signal.throwIfAborted();
     for (const c of shared) {
       const snapshot = good.get(c.id);
-      if (!snapshot || missing.has(c.id)) continue;
+      if (!snapshot) continue;
       const theirs: T[] = [];
       const fits = await lay(c, snapshot.items, theirs).then(() => out.length + theirs.length <= max, (error) => {
         if (signal.aborted) throw error;
@@ -345,6 +387,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       });
       if (!fits) { crowded.add(c.id); continue; }
       crowded.delete(c.id);
+      if (!find(c.id)) continue;
       for (const v of theirs) out.push(v);
     }
   }
@@ -533,6 +576,10 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   function arrange(half: 'own' | 'theirs', listing: number, rows: PersonalCalendar[]) {
     if (listing < arranged[half]) return;
     arranged[half] = listing;
+    if (half === 'theirs') {
+      rows = rows.filter((c) => listing > (withdrawn.get(c.id) ?? 0));
+      for (const c of collections) if (c.shared && !rows.some((r) => r.id === c.id)) forget(c.id);
+    }
     // The default calendar lists first, so it shows the accent like a self-hosted default. Calendars of
     // others come last.
     const first = session.identity?.defaultCalendarID;

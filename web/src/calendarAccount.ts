@@ -2,7 +2,7 @@ import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, wipeCalendarAccount, type ChangedMember } from './calendarWasm';
 import { shownText } from './calendarApi';
-import { inTime, sharedLoads, sharedMost, sharedOpenLimit, sideBySide } from './sideBySide';
+import { inTime, sharedLoads, sharedMost, sharedOpenLimit, sideBySide, unless } from './sideBySide';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
 
 type Account = { accountID: string; orgID: string; email: string };
@@ -223,9 +223,12 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   const closed = ({ id, shared, components }: Row): PersonalCalendar => ({ id, name: shared ? 'Shared calendar' : "Calendar that can't be opened here", components,
     readOnly: true, unreadable: true, ...(shared ? { shared: { owner: '' } } : {}),
     snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } });
-  // `limited` ends with this one collection's time limit; what several share is fetched under `signal`.
+  // `limited` ends with this one collection's time limit, and with it everything done here for it.
   const open = async (r: Row, limited = signal): Promise<PersonalCalendar> => {
     const { calendar, id, shared, components } = r;
+    // What several collections use is fetched under a limit of its own, so one that runs out of time
+    // doesn't end it for the others; each waits for it no longer than its own limit.
+    const common = <T,>(work: (signal: AbortSignal) => Promise<T>) => (shared ? inTime(signal, sharedOpenLimit, work) : work(signal));
     let members: Contacts = {};
     let snapshot: PersonalCalendar['snapshot'] | undefined;
     try {
@@ -241,16 +244,16 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
         // Only the owner signs a shared calendar that opens here, so only the owner is fetched.
         const [rows, grants] = await Promise.all([readChain(path + 'calendar', limited), readChain(path + 'grant', limited)]);
         chain = rows;
-        sharing = { grants, contacts: await readContacts([await calendarCrypto.chainOwner(rows)], signal, contacts) };
+        const owner = await calendarCrypto.chainOwner(rows);
+        sharing = { grants, contacts: await unless(limited, () => common((s) => readContacts([owner], s, contacts))) };
       } else {
         [chain, sharing] = await Promise.all([readChain(path + 'calendar', signal), readSharing(id, signal, [], contacts)]);
       }
       members = sharing.contacts;
       if (Object.keys(sharing.contacts).length > 0) {
-        pinsLoaded ??= readPins(signal).then(pins => calendarCrypto.loadPins(pins));
-        await pinsLoaded;
+        await unless(limited, () => (pinsLoaded ??= common((s) => readPins(s).then(pins => calendarCrypto.loadPins(pins)))));
       }
-      await guard();
+      await unless(limited, guard);
       snapshot = {
         ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
         Grants: sharing.grants, Contacts: sharing.contacts,
@@ -263,16 +266,25 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     } catch (error) {
       // One collection this browser can't open (a rotation in progress, a damaged record)
       // must not hide the others.
-      if (signal.aborted) throw error;
+      if (limited.aborted) throw error;
+      const ask = <T,>(otherwise: T, work: () => Promise<T>) => unless(limited, work).catch((late) => {
+        if (limited.aborted) throw late;
+        return otherwise;
+      });
       // A member's unconfirmed key change keeps it closed: say who, so the owner can confirm.
       const known = Object.keys(members).length > 0;
-      const changedMembers = known ? await calendarCrypto.contactStatus(members).catch(() => []) : [];
+      const changedMembers = known ? await ask([], () => calendarCrypto.contactStatus(members)) : [];
       // Someone new is named only when their signed grant really shares this calendar.
-      let newOwner = shared && snapshot ? await calendarCrypto.newSharedOwner(snapshot).catch(() => null) : null;
+      const signed = snapshot;
+      let newOwner = shared && signed ? await ask(null, () => calendarCrypto.newSharedOwner(signed)) : null;
       if (newOwner) {
-        const asked = vouched.get(newOwner.account) ?? addressBelongs(newOwner.account, newOwner.email, signal);
-        vouched.set(newOwner.account, asked);
-        if (!await asked) newOwner = null;
+        const { account, email } = newOwner;
+        const known = await ask(false, () => {
+          const asked = vouched.get(account) ?? common((s) => addressBelongs(account, email, s));
+          vouched.set(account, asked);
+          return asked;
+        });
+        if (!known) newOwner = null;
       }
       return { ...closed(r), changedMembers,
         ...(shared ? { shared: { owner: shownText((newOwner ?? changedMembers[0])?.email ?? '') } } : {}), ...(newOwner ? { newOwner } : {}) };
@@ -308,6 +320,13 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   });
   await guard();
   return [...own, ...theirs];
+}
+
+/** The IDs of every calendar the server lists for this account now, whoever owns it. */
+export async function listedCalendars(signal: AbortSignal) {
+  const body = await get('/api/e2ee/v1/calendars', signal);
+  if (!row(body) || !Array.isArray(body.calendars)) throw new Error('Invalid Calendar collections.');
+  return new Set<unknown>(body.calendars.filter((c) => row(c) && !c.archived).map((c) => c.id));
 }
 
 /** The other calendars the server lists for this account: `shared`, whose owner is someone else, and

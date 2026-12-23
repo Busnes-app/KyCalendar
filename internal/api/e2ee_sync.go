@@ -114,6 +114,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "invite_limit"})
 	case errors.Is(err, store.ErrShareRefused):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Key share refused", "code": "share_refused"})
+	case errors.Is(err, store.ErrSharingClosed):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Sharing personal calendars isn't available yet", "code": "sharing_unavailable"})
 	case errors.Is(err, store.ErrPreconditionFailed), errors.Is(err, store.ErrAlreadyExists):
 		s.writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "Precondition failed", "code": "conflict"})
 	case errors.Is(err, store.ErrSyncTokenExpired):

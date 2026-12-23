@@ -19,6 +19,7 @@ import {
 import { dateOnly, parseQuick } from '../taskParse';
 import { describe, dueLabel, priorityName } from '../taskRepeat';
 import { useNarrow } from '../useNarrow';
+import { useWithdrawn, withdrawnNote } from '../useWithdrawn';
 import '../styles/calendar.css';
 import '../styles/tasks.css';
 import '../styles/tasks-day.css';
@@ -101,6 +102,8 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
   const [selected, setSelected] = useState(0);
   const [dialog, setDialog] = useState<{ task: Task | null; initial?: TaskBody } | null>(null);
   const [error, setError] = useState('');
+  // Why a task or list on the screen closed by itself, until another view or task opens.
+  const [notice, setNotice] = useState('');
   const [picker, setPicker] = useState(false);
   const [managing, setManaging] = useState(false);
   const [naming, setNaming] = useState<'list' | 'view' | null>(null);
@@ -180,6 +183,14 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
   }, [load, loadMeta]);
   useEffect(() => data.onLate?.((what) => { if (what === 'calendars') void loadMeta(); void load(); }), [data, load, loadMeta]);
   useEffect(() => { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); setSelected(0); }, [view]);
+  useWithdrawn(calendars, (gone) => {
+    const task = gone.find((c) => c.id === dialog?.task?.calendar_id);
+    const list = gone.find((c) => view.kind === 'list' && c.id === view.id);
+    if (task) setDialog(null);
+    if (list) go({ kind: 'smart', id: 'today' });
+    if (task || list) setNotice(withdrawnNote((task ?? list)!));
+  });
+  useEffect(() => { if (dialog) setNotice(''); }, [dialog]);
   // The chosen view's row stays in sight in the sidebar, without moving it when it already fits.
   useEffect(() => { document.querySelector('.tk-sidebar .tk-nav[aria-current="page"]')?.scrollIntoView({ block: 'nearest' }); }, [view]);
 
@@ -279,7 +290,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
   }, [view, counts]); // counts widen the tabs once they load
   const named = lists.map((c) => (c.id === inboxId ? { ...c, name: 'Inbox' } : c));
 
-  const go = (v: TaskView) => { setView(v); setQ(''); setFilter({}); setPicker(false); setPlanning(false); };
+  const go = (v: TaskView) => { setView(v); setNotice(''); setQ(''); setFilter({}); setPicker(false); setPlanning(false); };
   const navItem = (v: TaskView, label: string, Icon: typeof Sun, count?: number, extra?: string) => {
     const current = v.kind === view.kind && (v.id === view.id || (v.kind === 'smart' && row?.id === v.id));
     return (
@@ -475,6 +486,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
       )}
 
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="alert">{notice}</p>}
       {isToday && day.error && <p role="alert">{day.error}</p>}
       {isToday && model && day.data && (planning
         ? <PlanView m={model} now={day.now} listName={listName} isNarrow={isNarrow} onOpen={(t) => setDialog({ task: t })} onDone={() => setPlanning(false)} reload={() => void load()} />

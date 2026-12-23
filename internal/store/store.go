@@ -71,6 +71,9 @@ var (
 	// ErrMessageIDUsed refuses a write whose message ID its sender has used before: the message
 	// would be taken for the earlier one and never sent.
 	ErrMessageIDUsed = errors.New("store: message ID already used")
+	// ErrSharingClosed: the roster addition would give someone a personal calendar while the operator
+	// hasn't opened sharing (AppendChainRequest.SharingClosed).
+	ErrSharingClosed = errors.New("store: sharing personal calendars is closed")
 	// ErrUnclosedMeetings refuses an org purge while any video meeting of the org is not closed.
 	ErrUnclosedMeetings = errors.New("org still has unclosed video meetings")
 )
