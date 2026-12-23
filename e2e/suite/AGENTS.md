@@ -96,7 +96,7 @@ repository as a copy.
     b1's account, notebook, page, attachment, sealed link, linked device and phone, each counted
     before the deletion, are gone, B's credentials are refused, and A's notebook and objects are intact.
   - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a
-    phone (`phone_test.go`) at KyCalendar X, KyMessages and KyNotes, and KyNotes' linked device and sealed
+    phone (`phone_test.go`) at each, a KyPost API token, and KyNotes' linked device and sealed
     link. While org B is suspended every app answers b1's exactly 403 `org_not_active` and the sealed
     link is 404; after the resume all work again (`paused`). An app that hears of KyIdentity's logout
     before the suspension may say the sign-in expired; "revoked" always fails, since phones erase on it.
