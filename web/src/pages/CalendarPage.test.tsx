@@ -317,7 +317,9 @@ describe('CalendarPage', () => {
     rows = [calendars[0]] as CalendarInfo[];
     act(() => tell('calendars'));
     await waitFor(() => expect(screen.queryByLabelText('Show Garden')).toBeNull());
+    await act(async () => {});
     expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText(/no longer shared/)).toBeNull();
   });
 
   it('disables New event when only subscribed calendars exist', async () => {

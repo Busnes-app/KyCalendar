@@ -383,23 +383,33 @@ it('takes a calendar that is no longer shared off the screen with all that was r
     expect(listedCalendars).toHaveBeenCalledTimes(2);
     shown = 'visible';
     document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listedCalendars).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(listedCalendars).toHaveBeenCalledTimes(4);
     expect(vi.mocked(syncPersonalItems).mock.calls).toHaveLength(reads);
     expect(vi.mocked(personalCalendars).mock.calls).toHaveLength(opens);
 
-    // One read of it and one listing are under way when the server stops listing it.
-    await vi.advanceTimersByTimeAsync(1_000);
+    // One read of it and one listing are under way, and another read waits, when the server stops listing it.
     let go!: () => void;
     hold = new Promise((done) => { go = done; });
     let late!: (rows: PersonalCalendar[]) => void;
     vi.mocked(personalCalendars).mockImplementationOnce(() => new Promise((done) => { late = done; }));
     const reading = events(), older = list();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(syncPersonalItems).toHaveBeenLastCalledWith(garden, s, expect.anything(), expect.anything());
+    const next = events(), asked = () => vi.mocked(syncPersonalItems).mock.calls.filter(([c]) => c.id === 'theirs').length, before = asked();
     vi.mocked(listedCalendars).mockResolvedValue(new Set(['work', 'tasks', 'garden']));
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(told.mock.calls).toEqual(expect.arrayContaining([['calendars'], ['items']]));
     go();
     late([...own, theirs, garden, unusable]);
     await reading;
     await older;
+    await next;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(asked()).toBe(before);
     const { RowNote } = data;
     render(<>{RowNote && <RowNote calendar={{ id: 'theirs' } as never} onChanged={() => {}} />}</>);
     expect(document.body.textContent).toBe('');
