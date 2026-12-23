@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 )
 
 // exporting is the calendar file being written: one at a time, from exportBegin to exportEnd. It
-// holds time zone definitions, never an item. The page serialises its exports.
+// holds time zone definitions, never an item. The page serialises its exports. A failure of the file
+// itself drops it; an item that doesn't open is the page's to list, and the file goes on.
 var exporting *calexport.Merger
 
 func exportBegin([][]byte) (any, error) {
@@ -34,7 +36,10 @@ func exportItem(in [][]byte) (any, error) {
 	defer clear(plain)
 	var b bytes.Buffer
 	defer func() { clear(b.Bytes()) }()
-	if err := exporting.Add(plain, &b); err != nil {
+	if err := exporting.Add(plain, &b); errors.Is(err, calexport.ErrWrite) {
+		exporting = nil
+		return nil, err
+	} else if err != nil {
 		return map[string]any{"ics": copyOut(plain), "merged": false}, nil
 	}
 	return map[string]any{"ics": copyOut(b.Bytes()), "merged": true}, nil

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { names } from '../brand';
-import { exportFiles, type CalendarExport } from '../calendarExport';
+import { exportFiles, exportTime, type CalendarExport } from '../calendarExport';
 import type { CalendarSession } from '../calendarSession';
 import { sealedCalendarDataFor } from '../sealedCalendarData';
 import { zip } from '../zip';
@@ -27,12 +27,18 @@ function missing({ calendars, leftOut }: CalendarExport) {
   ].filter(Boolean).join(', ');
 }
 
+/** The oldest moment any calendar in the file is current to. */
+function contentsAsOf({ calendars }: CalendarExport) {
+  const times = calendars.flatMap((c) => (c.asOf ? [c.asOf.getTime()] : []));
+  return times.length ? ` Contents as of ${exportTime(new Date(Math.min(...times)))}; later changes may be missing.` : '';
+}
+
 /** A hosted member's export: every calendar and task list they own, opened and packed in this
  * browser. The server only answers the same reads as for showing them. */
 export function ExportCalendars({ session }: { session: CalendarSession }) {
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
-  const [done, setDone] = useState<{ file: string; missing: string }>();
+  const [done, setDone] = useState<{ file: string; asOf: string; missing: string }>();
   const page = useRef<AbortController>(undefined);
   useEffect(() => {
     const open = (page.current = new AbortController());
@@ -54,7 +60,7 @@ export function ExportCalendars({ session }: { session: CalendarSession }) {
       signal.throwIfAborted();
       session.lifetime.signal.throwIfAborted();
       save(packed, file);
-      setDone({ file, missing: missing(data) });
+      setDone({ file, asOf: contentsAsOf(data), missing: missing(data) });
     } catch (e) {
       if (signal.aborted || session.lifetime.signal.aborted) return;
       setError(e instanceof Error && e.message === 'An export is already running.' ? e.message
@@ -72,7 +78,7 @@ export function ExportCalendars({ session }: { session: CalendarSession }) {
       <div className="form-actions">
         <button type="button" disabled={!!progress} onClick={() => void run()}>{progress ? 'Exporting…' : 'Export'}</button>
       </div>
-      <p role="status">{progress || (done && `Saved as ${done.file}.`)}</p>
+      <p role="status">{progress || (done && `Your browser is now saving ${done.file}. Check that it’s in your downloads before you delete anything.${done.asOf}`)}</p>
       {done?.missing && <p role="alert">Not in the export: {done.missing}. The page in the zip file says more.</p>}
       {error && <p role="alert">{error}</p>}
     </div>

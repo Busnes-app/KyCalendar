@@ -13,6 +13,8 @@ export interface ExportedCalendar {
   items: PersonalItem[];
   /** Items this browser can't open: listed with the time their readable part gives. */
   unreadable: PersonalItem[];
+  /** The contents are at least as new as this moment; not set for a closed calendar. */
+  asOf?: Date;
 }
 /** Calendars that are not in the export: other people's, and the user's own that don't open here. */
 export interface LeftOut { shared: number; own: number }
@@ -20,7 +22,7 @@ export interface CalendarExport { calendars: ExportedCalendar[]; leftOut: LeftOu
 
 export const OVERVIEW = 'Overview.html';
 const MAX_NAME = 100;
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f<>:"/\\|?*\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f<>:"/\\|?*\p{Bidi_Control}]/gu;
 const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
 
 /** A file name that is safe on Windows, macOS and Linux and never leaves the export's folder. */
@@ -43,6 +45,9 @@ function moment(iso: string, timeZone: string) {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone });
 }
 
+/** A moment of the export itself, in the reader's zone, which the overview names once. */
+export const exportTime = (when: Date) => moment(when.toISOString(), localZone());
+
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 function knownZone(zone: string | undefined) {
   try {
@@ -55,13 +60,19 @@ function knownZone(zone: string | undefined) {
 /** When an event is, in its own time zone, which is named. A floating time has none. */
 export function eventTime(item: PersonalItem): string {
   const { series_start: start, series_end: end } = item;
-  if (!start || !end) return item.date || 'Time not readable here; see the .ics file';
-  if (item.all_day) {
+  if (!start || !end) return item.date || UNKNOWN_TIME;
+  return span(start, end, item.all_day, item.zone, isFloating(item));
+}
+
+const UNKNOWN_TIME = 'Time not readable here; see the .ics file';
+const isFloating = (item: PersonalItem) => !item.zone && !item.date.endsWith('Z');
+
+function span(start: string, end: string, allDay = false, itsZone = '', floating = false): string {
+  if (allDay) {
     const last = new Date(Date.parse(end.slice(0, 10) + 'T00:00:00Z') - 86400000).toISOString();
     return day(start) === day(last) || last < start ? day(start) : `${day(start)} to ${day(last)}`;
   }
-  const floating = !item.zone && !item.date.endsWith('Z');
-  const zone = floating ? 'UTC' : knownZone(item.zone);
+  const zone = floating ? 'UTC' : knownZone(itsZone);
   const from = moment(start, zone), to = moment(end, zone);
   return (from === to ? from : `${from} to ${to}`) + (floating ? '' : ` (${zone})`);
 }
@@ -74,6 +85,22 @@ const taskTime = (value: string) => (value.length === 10 ? day(value) : `${momen
 
 /** An occurrence key (20261221 or 20261221T090000Z) as a date. */
 const keyDay = (key: string) => (/^\d{8}/.test(key) ? day(`${key.slice(0, 4)}-${key.slice(4, 6)}-${key.slice(6, 8)}`) : key);
+
+/** A changed occurrence: the day it was on, in the series' zone, and, once its time is another, the
+ * time it had and the one it has now. */
+function changed(item: PersonalItem, key: string, own: NonNullable<PersonalItem['overrides']>[string]) {
+  const m = /^(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)(Z?))?$/.exec(key);
+  const now = own.start && own.end ? span(own.start, own.end, own.all_day, own.zone, own.floating) : UNKNOWN_TIME;
+  if (!m) return { on: key, times: [`Now: ${now}`] };
+  const date = `${m[1]}-${m[2]}-${m[3]}`, allDay = !m[4], floating = !allDay && !m[7];
+  const start = allDay ? date : `${date}T${m[4]}:${m[5]}:${m[6]}Z`;
+  // The series' length gives the end it had; with occurrences alone there is none to know.
+  const length = item.series_start && item.series_end && item.all_day === allDay ? Date.parse(item.series_end) - Date.parse(item.series_start) : 0;
+  const end = new Date(Date.parse(start) + length).toISOString();
+  const was = span(start, allDay ? end.slice(0, 10) : end, allDay, item.zone, floating);
+  const on = allDay ? day(date) : new Date(start).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: floating ? 'UTC' : knownZone(item.zone) });
+  return { on, times: was === now ? [] : [`Was: ${was}`, `Now: ${now}`] };
+}
 
 function facts(item: PersonalItem, kind: ItemKind): [string, string][] {
   const out: [string, string][] = [];
@@ -97,7 +124,8 @@ function facts(item: PersonalItem, kind: ItemKind): [string, string][] {
   }
   add('Notes', item.notes);
   for (const [key, own] of Object.entries(item.overrides ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))) {
-    add(`Changed on ${keyDay(key)}`, [own.title, own.location, own.notes].filter(Boolean).join('\n'));
+    const { on, times } = changed(item, key, own);
+    add(`Changed on ${on}`, [...times, own.title, own.location, own.notes].filter(Boolean).join('\n'));
   }
   return out;
 }
@@ -127,7 +155,7 @@ export function overview(data: CalendarExport, files: string[], app: string, whe
   const sections = data.calendars.map((c, i) => {
     if (c.closed) return '';
     const items = [...c.items].sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0));
-    return `<section><h2 dir="auto">${esc(c.name)}</h2><p>${plural(items.length, noun(c.kind))}, in ${esc(files[i])}${c.separate.length ? `. ${plural(c.separate.length, 'item')} did not fit in that file and ${c.separate.length === 1 ? 'is a file' : 'are files'} of ${c.separate.length === 1 ? 'its' : 'their'} own` : ''}.</p>
+    return `<section><h2 dir="auto">${esc(c.name)}</h2><p>${plural(items.length, noun(c.kind))}, in ${esc(files[i])}${c.separate.length ? `. ${plural(c.separate.length, 'item')} did not fit in that file and ${c.separate.length === 1 ? 'is a file' : 'are files'} of ${c.separate.length === 1 ? 'its' : 'their'} own` : ''}.${c.asOf ? ` Contents as of ${esc(exportTime(c.asOf))}.` : ''}</p>
 ${items.map((item) => `<article><h3 dir="auto">${esc(item.title) || 'No title'}</h3><dl>${facts(item, c.kind)
     .map(([label, value]) => `<dt>${esc(label)}</dt><dd dir="auto">${esc(value)}</dd>`).join('')}</dl></article>`).join('\n')}</section>`;
   });
@@ -138,7 +166,8 @@ ${items.map((item) => `<article><h3 dir="auto">${esc(item.title) || 'No title'}<
 <title>${esc(app)} export</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem}article{border-top:1px solid #ccc;padding:.75rem 0}h3{margin:0}dl{display:grid;grid-template-columns:max-content 1fr;gap:0 1rem;margin:.25rem 0 0}dt{color:#555}dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.missing{border:2px solid #b45309;padding:.5rem 1rem}</style>
 </head><body><h1>${esc(app)} export</h1>
-<p>Made on ${esc(moment(when.toISOString(), localZone()))} (${esc(localZone())}). This page is for reading. The .ics files hold every detail, and other calendar apps can import them.</p>
+<p>Made on ${esc(exportTime(when))} (${esc(localZone())}). This page is for reading. The .ics files hold every detail, and other calendar apps can import them.</p>
+<p>The contents of each calendar are as of the time given with it. Later changes, and calendars added while the export ran, are not in it.</p>
 <p>None of these files are encrypted. Anyone who has them can read them.</p>
 ${missing.length ? `<div class="missing"><h2>What is not in this export</h2><ul>${missing.map((m) => `<li dir="auto">${esc(m)}</li>`).join('')}</ul></div>` : ''}
 ${sections.join('\n')}

@@ -33,6 +33,8 @@ it('writes one file per calendar, in order, under names that are safe and never 
   expect(text(files[1].data)).toBe('one two end');
   expect(text(files[3].data)).toBe('alone');
   expect(safeName('con', 'x')).toBe('_con');
+  // Every character that turns the reading direction, so a name reads as what it is.
+  for (const c of '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069') expect(safeName(`a${c}b`, 'x')).toBe('a_b');
 });
 
 it('shows an event in its own time zone, a floating one in none, and an all-day one by its last day', () => {
@@ -68,6 +70,43 @@ it('sorts events by time and shows their repeats and changed days', () => {
   expect(facts).toContain('Every week on Monday, Wednesday');
   expect(facts).toContain('Moved review\nRoom 2');
   expect(facts).toContain('21');
+});
+
+it('shows a moved occurrence with the time it had and the one it has', () => {
+  const weekly = { repeat: { freq: 'weekly', weekdays: ['MO'] } };
+  const own = { title: 'Own', notes: '', location: '' };
+  const lines = (extra: Partial<PersonalItem>) => {
+    const { doc } = page([calendar({ items: [item({ ...weekly, ...extra })] })]);
+    const at = [...doc.querySelectorAll('dt')].find((d) => d.textContent!.startsWith('Changed on'))!;
+    return [at.textContent!, ...at.nextElementSibling!.textContent!.split('\n')];
+  };
+  const timed = (start: string, end: string, zone = 'Europe/Berlin') => ({ ...own, start, end, all_day: false, zone, floating: false });
+  // 23:30 UTC is the next day in Berlin.
+  const late = lines({ series_start: '2026-12-13T23:30:00Z', series_end: '2026-12-14T00:30:00Z',
+    overrides: { '20261220T233000Z': timed('2026-12-22T10:00:00Z', '2026-12-22T11:00:00Z') } });
+  expect(late[0]).toMatch(/21/);
+  expect(late[1]).toMatch(/^Was: .*21.*12:30.* to .*1:30.*\(Europe\/Berlin\)$/);
+  expect(late[2]).toMatch(/^Now: .*22.*11:00.* to .*12:00.*\(Europe\/Berlin\)$/);
+  expect(late[3]).toBe('Own');
+  // Only the text changed: no times. Only the end changed: both.
+  expect(lines({ overrides: { '20261221T080000Z': timed('2026-12-21T08:00:00Z', '2026-12-21T09:00:00Z') } })).toHaveLength(2);
+  expect(lines({ overrides: { '20261221T080000Z': timed('2026-12-21T08:00:00Z', '2026-12-21T09:30:00Z') } })[2]).toMatch(/^Now: .*10:30/);
+  const day = { all_day: true, series_start: '2026-12-14', series_end: '2026-12-15', zone: '', date: '2026-12-14' };
+  expect(lines({ ...day, overrides: { '20261221': { ...own, start: '2026-12-23', end: '2026-12-25', all_day: true } } }).slice(1, 3))
+    .toEqual([expect.stringMatching(/^Was: .*21, 2026$/), expect.stringMatching(/^Now: .*23, 2026 to .*24, 2026$/)]);
+  const floating = lines({ zone: '', overrides: { '20261221T080000': { ...timed('2026-12-21T12:00:00Z', '2026-12-21T13:00:00Z', ''), floating: true } } });
+  expect(floating[1]).toMatch(/8:00.* to .*9:00/);
+  expect(floating.join()).not.toContain('(');
+  // A time that doesn't read is not passed off as the old one.
+  expect(lines({ overrides: { '20261221T080000Z': own } })[2]).toBe('Now: Time not readable here; see the .ics file');
+});
+
+it('says as of when each calendar is', () => {
+  const { doc } = page([calendar({ asOf: new Date('2026-12-23T09:15:00Z') }), calendar({ name: 'B', asOf: new Date('2026-12-23T09:47:00Z') })]);
+  const [a, b] = [...doc.querySelectorAll('section > p')].map((p) => p.textContent!);
+  expect(a).toMatch(/Contents as of .*:15/);
+  expect(b).toMatch(/Contents as of .*:47/);
+  expect(doc.body.textContent).toContain('Later changes, and calendars added while the export ran, are not in it.');
 });
 
 it('shows a task\'s own fields', () => {

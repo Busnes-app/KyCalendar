@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"syscall/js"
 	"testing"
@@ -168,5 +169,34 @@ func TestExportItemThatDoesNotFit(t *testing.T) {
 		if i == 1 && len(content(t, string(wasmBytes(t, v.(map[string]any)["ics"].(js.Value))))[ical.CompTimezone]) != 1 {
 			t.Fatal("the item's own file lacks its time zone")
 		}
+	}
+}
+
+type noRoom struct{}
+
+func (noRoom) Write([]byte) (int, error) { return 0, errors.New("no room") }
+
+// A file that failed is dropped, its time zones too: no later item or end is taken for it.
+func TestAFailedFileIsDropped(t *testing.T) {
+	collection := itemSetup(t)
+	item, err := writeItem(t, collection, personalItem{UID: "a", Component: ical.CompEvent}, itemDraft{Title: "A", Start: "2026-12-14T09:00:00Z", End: "2026-12-14T10:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(item)
+	failed := func() *calexport.Merger {
+		m := calexport.NewMerger(1)
+		if err := m.Close(noRoom{}); err == nil {
+			t.Fatal("the write did not fail")
+		}
+		return m
+	}
+	exporting = failed()
+	if _, err := exportItem([][]byte{collection, raw}); err == nil || exporting != nil {
+		t.Errorf("an item after a failed write: %v, file kept %v", err, exporting != nil)
+	}
+	exporting = failed()
+	if _, err := exportEnd(nil); err == nil || exporting != nil {
+		t.Errorf("the end after a failed write: %v, file kept %v", err, exporting != nil)
 	}
 }

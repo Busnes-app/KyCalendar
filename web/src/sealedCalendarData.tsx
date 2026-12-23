@@ -617,26 +617,29 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
 
   // Reads one collection for the export. An item that doesn't open is listed, never dropped; any
   // other failure ends the export, so a saved file is never quietly short.
-  async function exportCollection(c: PersonalCalendar, page: AbortSignal): Promise<ExportedCalendar> {
-    const out: ExportedCalendar = { name: c.name, kind: c.components[0], ics: [], separate: [], items: [], unreadable: [] };
-    if (c.unreadable) return { ...out, closed: true };
-    const { items } = await sync(c);
+  async function exportCollection(c: PersonalCalendar, items: ItemSnapshot['items'], asOf: Date, page: AbortSignal): Promise<ExportedCalendar> {
+    const out: ExportedCalendar = { name: c.name, kind: c.components[0], ics: [], separate: [], items: [], unreadable: [], asOf };
     await calendarCrypto.exportBegin();
-    for (const item of items.values()) {
-      page.throwIfAborted();
-      signal.throwIfAborted();
-      if (item.unreadable) {
-        out.unreadable.push(item);
-        continue;
+    try {
+      for (const item of items.values()) {
+        page.throwIfAborted();
+        signal.throwIfAborted();
+        if (item.unreadable) {
+          out.unreadable.push(item);
+          continue;
+        }
+        try {
+          const { ics, merged } = await calendarCrypto.exportItem(c.snapshot, item.wire);
+          (merged ? out.ics : out.separate).push(ics);
+          out.items.push(item);
+        } catch (error) {
+          if (signal.aborted || !(error instanceof Error) || error.message !== WASM_REFUSAL) throw error;
+          out.unreadable.push(item);
+        }
       }
-      try {
-        const { ics, merged } = await calendarCrypto.exportItem(c.snapshot, item.wire);
-        (merged ? out.ics : out.separate).push(ics);
-        out.items.push(item);
-      } catch (error) {
-        if (signal.aborted || !(error instanceof Error) || error.message !== WASM_REFUSAL) throw error;
-        out.unreadable.push(item);
-      }
+    } catch (error) {
+      await calendarCrypto.exportEnd().catch(() => undefined); // the module keeps nothing of a file given up
+      throw error;
     }
     out.ics.push(await calendarCrypto.exportEnd());
     return out;
@@ -651,11 +654,26 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       await calendar.listCalendars();
       const own = collections;
       const leftOut = await otherCalendars(signal, own);
-      const calendars: ExportedCalendar[] = [];
-      for (const c of own) {
-        onCalendar(c.name);
-        calendars.push(await exportCollection(c, page));
-      }
+      const calendars: ExportedCalendar[] = [], tokens: string[] = [];
+      const read = async (c: PersonalCalendar, i: number, again: boolean) => {
+        page.throwIfAborted();
+        if (!again) onCalendar(c.name);
+        if (c.unreadable) {
+          calendars[i] = { name: c.name, kind: c.components[0], closed: true, ics: [], separate: [], items: [], unreadable: [] };
+          return;
+        }
+        const asOf = new Date(), { token, items } = await sync(c);
+        if (token === tokens[i]) {
+          calendars[i].asOf = asOf;
+          return;
+        }
+        if (again) onCalendar(c.name);
+        tokens[i] = token;
+        calendars[i] = await exportCollection(c, items, asOf, page);
+      };
+      // A calendar may change while the others are read. Each is looked at once more, and read again
+      // if it did; what comes later is after the time the export names, so a busy one still ends.
+      for (const again of [false, true]) for (const [i, c] of own.entries()) await read(c, i, again);
       await session.guard();
       return { calendars, leftOut };
     } finally {

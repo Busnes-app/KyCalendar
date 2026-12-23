@@ -26,8 +26,9 @@ export interface PersonalItemView {
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
-  // A changed occurrence's own text, by occurrence key.
-  overrides?: Record<string, { title: string; notes: string; location: string }>;
+  // A changed occurrence's own text, and its own times where they read, by occurrence key.
+  overrides?: Record<string, { title: string; notes: string; location: string;
+    start?: string; end?: string; all_day?: boolean; zone?: string; floating?: boolean }>;
   // An imported item's import key (a digest of its source form), kept sealed with it.
   import_key?: string;
   /** A task's fields as the Tasks API answers them (times UTC); absent when it does not read. */

@@ -654,6 +654,35 @@ it('exports every owned collection, item by item, and lists what does not open',
   expect(secureFetch).not.toHaveBeenCalled();
 });
 
+it('reads a calendar that changed during the export once more, and only once', async () => {
+  vi.useFakeTimers({ now: new Date('2026-12-23T09:00:00Z') });
+  try {
+    vi.mocked(personalCalendars).mockResolvedValue([work, lists]);
+    vi.mocked(otherCalendars).mockResolvedValue({ shared: 0, own: 0 });
+    // Work changes while Tasks is read, and goes on changing: its second reading is the one kept.
+    let reads = 0;
+    vi.mocked(syncPersonalItems).mockImplementation(async (c) => {
+      vi.advanceTimersByTime(60_000);
+      if (c.id !== 'work') return { token: 't', items: new Map([['t', item('t')]]) };
+      reads++;
+      return { token: `w${reads}`, items: new Map(Array.from({ length: reads }, (_, i) => [`e${i}`, item(`e${i}`)])) };
+    });
+    vi.mocked(calendarCrypto.exportItem).mockImplementation(async (_, wire) => ({ ics: piece((wire as { uid: string }).uid + ';'), merged: true }));
+    vi.mocked(calendarCrypto.exportEnd).mockResolvedValue(piece('end'));
+    const named: string[] = [];
+    const out = await sealedCalendarData(session()).exportAll(new AbortController().signal, (name) => named.push(name));
+    expect(named).toEqual(['Work', 'Tasks', 'Work']);
+    expect(reads).toBe(2);
+    expect(out.calendars.map((c) => [c.name, pieces(c.ics), c.asOf?.toISOString()])).toEqual([
+      ['Work', ['uid-e0;', 'uid-e1;', 'end'], '2026-12-23T09:02:00.000Z'],
+      ['Tasks', ['uid-t;', 'end'], '2026-12-23T09:03:00.000Z'],
+    ]);
+    expect(calendarCrypto.exportBegin).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('an export that cannot read everything fails whole, one runs at a time, and leaving stops it', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   vi.mocked(otherCalendars).mockResolvedValue({ shared: 0, own: 0 });
@@ -665,6 +694,7 @@ it('an export that cannot read everything fails whole, one runs at a time, and l
   vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')]]) });
   vi.mocked(calendarCrypto.exportItem).mockRejectedValueOnce(new Error('Could not load Calendar encryption.'));
   await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('Could not load');
+  expect(calendarCrypto.exportEnd).toHaveBeenCalledTimes(1); // the module lets go of the file
   vi.mocked(calendarCrypto.exportItem).mockImplementation(async () => { page.abort(); return { ics: piece('x'), merged: true }; });
   const running = data.exportAll(page.signal, () => {});
   await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('already running');

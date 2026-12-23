@@ -25,6 +25,10 @@ type Object struct {
 // limit.
 var ErrTooManyTimezones = errors.New("calexport: calendar exceeds timezone variant limit")
 
+// ErrWrite is a Merger's file that could not be written on: part of an object may be in it, so the
+// Merger is finished and every later call returns the same error.
+var ErrWrite = errors.New("calexport: the file could not be written")
+
 // TooManyTimezonesError is ErrTooManyTimezones from MergeICSStream, with how many distinct
 // definitions the calendar holds: a limit of Needed merges it.
 type TooManyTimezonesError struct{ Limit, Needed int }
@@ -115,8 +119,9 @@ func (r *zoneRegistry) insert(origID, name string, next int, digest [32]byte, bo
 // Merger writes one VCALENDAR an object at a time, each time zone once. The objects' bytes go to
 // the writer as they are added; only the zone definitions stay in memory.
 type Merger struct {
-	zones *zoneRegistry
-	wrote bool
+	zones  *zoneRegistry
+	wrote  bool
+	failed error // an ErrWrite: nothing more is written
 }
 
 // NewMerger starts a file of at most maxZones time zone definitions.
@@ -124,8 +129,11 @@ func NewMerger(maxZones int) *Merger { return &Merger{zones: newZoneRegistry(max
 
 // Add writes data's components to w. An object that does not parse, that go-ical cannot write back
 // or whose time zones pass the limit is refused with nothing written and the merge unchanged: the
-// caller hands it over as it is, so an export is never short.
+// caller hands it over as it is, so an export is never short. A failed write is an ErrWrite.
 func (m *Merger) Add(data []byte, w io.Writer) error {
+	if m.failed != nil {
+		return m.failed
+	}
 	cal, err := decodeICalSafe(data)
 	if err != nil {
 		return err
@@ -192,21 +200,34 @@ func (m *Merger) Add(data []byte, w io.Writer) error {
 	}
 	if !m.wrote {
 		if _, err := io.WriteString(w, icsHeader); err != nil {
-			return err
+			return m.fail(err)
 		}
 		m.wrote = true
 	}
-	return writeComponents(w, emit)
+	if err := writeComponents(w, emit); err != nil {
+		return m.fail(err)
+	}
+	return nil
+}
+
+func (m *Merger) fail(err error) error {
+	m.failed = fmt.Errorf("%w: %w", ErrWrite, err)
+	return m.failed
 }
 
 // Close ends the file; one nothing was added to is an empty calendar.
 func (m *Merger) Close(w io.Writer) error {
+	if m.failed != nil {
+		return m.failed
+	}
 	end := icsFooter
 	if !m.wrote {
 		end = icsEmpty // go-ical refuses a calendar with no components; it is still exported
 	}
-	_, err := io.WriteString(w, end)
-	return err
+	if _, err := io.WriteString(w, end); err != nil {
+		return m.fail(err)
+	}
+	return nil
 }
 
 // writeComponents writes comps without the VCALENDAR around them.
@@ -231,7 +252,7 @@ func MergeICS(objs []Object) (body []byte, items int, unmerged []Object, err err
 	m := NewMerger(DefaultMaxTimezones)
 	var b bytes.Buffer
 	for _, o := range objs {
-		if err := m.Add(o.Data, &b); errors.Is(err, ErrTooManyTimezones) {
+		if err := m.Add(o.Data, &b); errors.Is(err, ErrTooManyTimezones) || errors.Is(err, ErrWrite) {
 			return nil, 0, nil, err
 		} else if err != nil {
 			unmerged = append(unmerged, o)

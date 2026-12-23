@@ -253,3 +253,38 @@ func TestMergerRefusesWithoutATrace(t *testing.T) {
 		t.Fatalf("merged file:\n%s", out)
 	}
 }
+
+// failAfter fails every write once n bytes went through.
+type failAfter struct{ n int }
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	if f.n -= len(p); f.n < 0 {
+		return 0, errors.New("disk full")
+	}
+	return len(p), nil
+}
+
+// A write that failed may have left part of an object in the file, so nothing follows it, not even
+// on a writer that works, and every later call says so.
+func TestMergerIsFinishedByAFailedWrite(t *testing.T) {
+	event := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261210T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	header := len(icsHeader)
+	for name, n := range map[string]int{"header": 0, "object": header + 10} {
+		m := NewMerger(1)
+		first := m.Add(event, &failAfter{n})
+		if !errors.Is(first, ErrWrite) || !strings.Contains(first.Error(), "disk full") {
+			t.Fatalf("%s: %v", name, first)
+		}
+		var b bytes.Buffer
+		if err := m.Add(event, &b); err != first {
+			t.Errorf("%s: the next object: %v", name, err)
+		}
+		if err := m.Close(&b); err != first || b.Len() != 0 {
+			t.Errorf("%s: the end: %v, %d bytes", name, err, b.Len())
+		}
+	}
+	m := NewMerger(1)
+	if err := m.Close(&failAfter{}); !errors.Is(err, ErrWrite) {
+		t.Errorf("a failed end: %v", err)
+	}
+}

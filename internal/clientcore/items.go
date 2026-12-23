@@ -222,6 +222,7 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 	return skeleton.SameTimesV2([]byte(skel), b.ICal)
 }
 
+// overrideTexts is each changed occurrence's own text and, where they read, its own times.
 func overrideTexts(raw []byte, uid string) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
@@ -237,7 +238,17 @@ func overrideTexts(raw []byte, uid string) map[string]any {
 		title, _ := c.Props.Text(ical.PropSummary)
 		notes, _ := c.Props.Text(ical.PropDescription)
 		location, _ := c.Props.Text(ical.PropLocation)
-		out[key] = map[string]any{"title": title, "notes": notes, "location": location}
+		own := map[string]any{"title": title, "notes": notes, "location": location}
+		if start, end, allDay, err := calendar.SeriesTimes(c, time.UTC); err == nil {
+			p, layout := c.Props.Get(ical.PropDateTimeStart), time.RFC3339
+			if allDay {
+				layout = time.DateOnly
+			}
+			zone := p.Params.Get(ical.ParamTimezoneID)
+			own["start"], own["end"], own["all_day"], own["zone"] = start.Format(layout), end.Format(layout), allDay, zone
+			own["floating"] = !allDay && zone == "" && !strings.HasSuffix(p.Value, "Z")
+		}
+		out[key] = own
 	}
 	return out
 }
@@ -300,7 +311,7 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 		if p := top.Props.Get(ical.PropDateTimeStart); p != nil {
 			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
 		}
-		// Each changed occurrence's own text, by occurrence key (calendar.OccurrenceKey), so the
+		// Each changed occurrence's own text and times, by occurrence key (calendar.OccurrenceKey), so the
 		// form shows and keeps it rather than the series' text.
 		if overrides := overrideTexts(opened.Merged.ICal, item.UID); len(overrides) > 0 {
 			view["overrides"] = overrides

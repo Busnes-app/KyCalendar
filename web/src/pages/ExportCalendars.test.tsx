@@ -20,11 +20,12 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); exportAll.mockReset(); });
 const work = { name: 'Work', kind: 'VEVENT' as const, ics: [], separate: [], items: [], unreadable: [] };
 
 it('warns before, saves one zip and says nothing is missing', async () => {
-  exportAll.mockResolvedValue({ calendars: [work], leftOut: { shared: 0, own: 0 } } satisfies CalendarExport);
+  exportAll.mockResolvedValue({ calendars: [{ ...work, asOf: new Date('2026-12-23T09:47:00Z') }, { ...work, asOf: new Date('2026-12-23T09:15:00Z') }],
+    leftOut: { shared: 0, own: 0 } } satisfies CalendarExport);
   render(<ExportCalendars session={session()} />);
   expect(screen.getByText('The file is not encrypted.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Export' }));
-  expect(await screen.findByText(/^Saved as .* \d{4}-\d{2}-\d{2}\.zip\.$/)).toBeTruthy();
+  expect(await screen.findByText(/^Your browser is now saving .* \d{4}-\d{2}-\d{2}\.zip\. Check that it’s in your downloads before you delete anything\. Contents as of .*:15.*; later changes may be missing\.$/)).toBeTruthy();
   expect(saved).toHaveLength(1);
   expect(screen.queryByRole('alert')).toBeNull();
 });

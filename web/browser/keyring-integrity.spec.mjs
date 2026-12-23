@@ -658,7 +658,7 @@ test('a hosted member exports every calendar as a file made in the browser', asy
   page.on('request', request => requests.push(request));
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export', exact: true }).click()]);
   expect(download.suggestedFilename()).toMatch(/^Krotri Calendar \d{4}-\d{2}-\d{2}\.zip$/);
-  await expect(page.getByRole('status')).toContainText('Saved as Krotri Calendar');
+  await expect(page.getByRole('status')).toContainText('Your browser is now saving Krotri Calendar');
   await expect(page.getByRole('alert')).toContainText("1 item this browser couldn't open");
   // The zip stores its files uncompressed, so their text is in it as written.
   const zip = (await readFile(await download.path())).toString('utf8');
@@ -667,6 +667,7 @@ test('a hosted member exports every calendar as a file made in the browser', asy
   expect(zip).toContain('DESCRIPTION:Private agenda');
   expect(zip).toContain('Private exported &lt;b&gt;review&lt;/b&gt;');
   expect(zip).toContain('1 event, in Calendar.ics');
+  expect(zip).toMatch(/Contents as of /);
   expect(zip).not.toContain('Private damaged');
   // Nothing is written, and nothing readable goes out: only the reads that also show a calendar.
   expect(store.writes).toHaveLength(0);

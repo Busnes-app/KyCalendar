@@ -84,8 +84,11 @@ Owns user interface components, service worker caching, PWA installation manifes
   collection through the same cache and guard, and Wasm `exportBegin`/`exportItem`/`exportEnd` write one
   `.ics` per collection. `calendarExport.ts` packs them with `Overview.html` (text only, everything
   escaped, a CSP that loads nothing) through `zip.ts` (KyNotes' stored-only zip). It sends only reads and
-  writes nothing to browser storage. An item or calendar that doesn't open is named as missing on
-  screen and in the overview; any other failure ends the export with no file. Calendars other people
+  writes nothing to browser storage. After the last collection each one is synced once more and read
+  again if its token moved, once, so a busy account still finishes; `asOf` (taken before that sync) is
+  the time the overview and the page name. An item or calendar that doesn't open is named as missing on
+  screen and in the overview; any other failure ends the export with no file and drops the
+  module's half-written one. Calendars other people
   share are only counted: their names are sealed and don't open here.
 
 - New personal calendars and task lists send an opaque ID, sealed name and signed owner wrap. Each create obtains a current session binding for its device proof.

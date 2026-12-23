@@ -6,7 +6,8 @@
   task list the member owns, and a page to read in any browser. Their own browser opens and packs
   everything, because the server can't read it. The file is not encrypted, and the page says so.
   Anything that couldn't be opened is listed as missing, and calendars other people share are counted
-  with a note to ask the owner. Importing the file into an account that still has the same events
+  with a note to ask the owner. Each calendar says as of when its contents are: one that changed
+  while the export ran is read once more, and later changes are not in the file. Importing the file into an account that still has the same events
   adds them again. No configuration change and no migration.
 
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
