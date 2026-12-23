@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,11 +22,19 @@ import (
 // phone is one app's native sign-in: what the server gave it, sent as these headers with no cookie.
 type phone map[string]string
 
-// phoneApps are the apps whose pinned server has the native sign-in, with the read a phone makes.
-var phoneApps = map[string]struct{ start, exchange, read string }{
-	calX:     {"/api/sso/kysignon/native/start", "/api/sso/kysignon/native/exchange", "/api/calendars"},
-	messages: {"/api/sso/kyidentity/native/start", "/api/sso/kyidentity/native/exchange", "/api/v1/rooms"},
-	notes:    {"/api/v1/auth/native/oidc/start", "/api/v1/auth/native/oidc/exchange", "/api/v1/sync/pending"},
+// phoneApps are the apps whose pinned server has the native sign-in: its two steps, the read a
+// phone makes, and the two endpoints the app asks before it erases its data (it needs the same
+// answer from both).
+var phoneApps = map[string]struct {
+	start, exchange, read string
+	asks                  [2]string
+}{
+	calX: {"/api/sso/kysignon/native/start", "/api/sso/kysignon/native/exchange", "/api/calendars",
+		[2]string{"/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/wraps"}},
+	messages: {"/api/sso/kyidentity/native/start", "/api/sso/kyidentity/native/exchange", "/api/v1/rooms",
+		[2]string{"/api/auth/me", "/api/v1/suite/apps"}},
+	notes: {"/api/v1/auth/native/oidc/start", "/api/v1/auth/native/oidc/exchange", "/api/v1/sync/pending",
+		[2]string{"/api/v1/sync/pending", "/api/v1/me/identity"}},
 }
 
 // native sends one request as an app does: JSON, no cookie and no Origin.
@@ -177,7 +187,6 @@ func (s *suite) credentials(t *testing.T, p *person, d notesData) credentials {
 // answers is what each credential gets now.
 func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 	t.Helper()
-	name := func(app string) string { return strings.TrimSuffix(strings.TrimPrefix(app, "https://"), ".e2e.test") }
 	out := map[string]string{}
 	for app, b := range c.browsers {
 		path, hdr := "/api/auth/me", map[string]string(nil)
@@ -187,10 +196,10 @@ func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 		case notes:
 			path, hdr = "/api/v1/containers", notesHdr
 		}
-		out[name(app)+" browser"] = answer(b.do("GET", app+path, nil, hdr))
+		out[appName(app)+" browser"] = answer(b.do("GET", app+path, nil, hdr))
 	}
 	for app, p := range c.phones {
-		out[name(app)+" phone"] = answer(s.native(t, "GET", app+phoneApps[app].read, nil, p))
+		out[appName(app)+" phone"] = answer(s.native(t, "GET", app+phoneApps[app].read, nil, p))
 	}
 	got := s.notesAnswers(c.browsers[notes], c.notes)
 	out["notes linked device"], out["notes sealed link"] = got.device, got.sealed
@@ -203,6 +212,79 @@ var erases = map[string][]string{
 	"messages": {"session_revoked", "device_revoked"},
 	"notes":    {"device_revoked"},
 	"post":     {"device_revoked"},
+}
+
+func appName(app string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(app, "https://"), ".e2e.test")
+}
+
+// erasesOn reports whether app's phone erases its data on the answer a.
+func erasesOn(app, a string) bool {
+	return strings.Contains(a, "wipe") || slices.ContainsFunc(erases[app], func(code string) bool { return strings.Contains(a, code) })
+}
+
+// asked is what each phone hears on the two endpoints its app asks before it erases.
+func (s *suite) asked(t *testing.T, phones map[string]phone) map[string][2]string {
+	t.Helper()
+	out := map[string][2]string{}
+	for app, p := range phones {
+		var both [2]string
+		for i, path := range phoneApps[app].asks {
+			both[i] = answer(s.native(t, "GET", app+path, nil, p))
+		}
+		out[appName(app)] = both
+	}
+	return out
+}
+
+// kept fails for a phone that is told, on either endpoint, to erase what it holds.
+func (s *suite) kept(t *testing.T, when string, phones map[string]phone) {
+	t.Helper()
+	for app, both := range s.asked(t, phones) {
+		if erasesOn(app, both[0]) || erasesOn(app, both[1]) {
+			t.Errorf("%s, %s phone: %v, and it erases its data on this (expected until KyIdentity #505)", when, app, both)
+		}
+	}
+}
+
+// eraseChange is the change that makes an app tell a deleted org's phones to erase, while the
+// pinned commit does not have it.
+var eraseChange = map[string]string{
+	"post":  "KyPost #1000",
+	"notes": "KyNotes #317",
+	"cal-x": "KyCalendar's change after #389",
+}
+
+// erased checks that each phone of a deleted org is told on both endpoints to erase, and that
+// somebody who only knows of the phone, with a wrong secret, hears nothing but a refusal.
+func (s *suite) erased(t *testing.T, phones map[string]phone) {
+	t.Helper()
+	for app, both := range s.asked(t, phones) {
+		if !erasesOn(app, both[0]) || !erasesOn(app, both[1]) {
+			t.Errorf("after the org's deletion, %s phone: %v, want %v on both (expected until %s)", app, both, erases[app], eraseChange[app])
+		}
+	}
+	wrong := map[string]phone{}
+	for app, p := range phones {
+		wrong[app] = maps.Clone(p)
+		for k, v := range p {
+			if k == "Authorization" || strings.HasSuffix(k, "-Secret") {
+				last := "0"
+				if strings.HasSuffix(v, last) {
+					last = "1"
+				}
+				wrong[app][k] = v[:len(v)-1] + last
+			}
+		}
+	}
+	for app, both := range s.asked(t, wrong) {
+		for _, a := range both {
+			if (!strings.HasPrefix(a, "401") && a != "200 signed out") || strings.Contains(a, "revoked") || strings.Contains(a, "wipe") {
+				t.Errorf("after the org's deletion, %s phone with a wrong secret: %v, want a plain 401", app, both)
+				break
+			}
+		}
+	}
 }
 
 // paused checks the answers of a paused org's credentials against want: "403 org_not_active" during
@@ -223,13 +305,14 @@ func paused(t *testing.T, when string, got map[string]string, want string) {
 		if !hasPhone && want != "200" && (unsaid || strings.HasPrefix(a, "401")) {
 			continue // a pinned app from before the pause existed only has to refuse
 		}
-		note := ""
-		for _, code := range erases[app] {
-			if kind == "phone" && strings.Contains(a, code) || strings.Contains(a, "wipe") {
-				note = "; the phone erases its data on this"
-				break
-			}
+		note := " (expected until KyIdentity #505)"
+		if who == "post browser" || who == "post API token" {
+			// KyPost itself ends or refuses these for a suspended org, whatever a logout says.
+			note = " (known, needs a KyPost PR)"
 		}
-		t.Errorf("%s, %s: %s, want %s%s (expected until KyIdentity #505)", when, who, a, want, note)
+		if kind == "phone" && erasesOn(app, a) {
+			note = "; the phone erases its data on this" + note
+		}
+		t.Errorf("%s, %s: %s, want %s%s", when, who, a, want, note)
 	}
 }

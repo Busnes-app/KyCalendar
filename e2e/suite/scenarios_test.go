@@ -280,27 +280,7 @@ func TestScenarios(t *testing.T) {
 		}
 		serves("b1 before the suspension", s.answers(t, b1Has))
 		// orgB waits until all four apps hold org B's status.
-		orgB := func(status string) {
-			var state map[string]string
-			defer func() {
-				if t.Failed() {
-					t.Logf("org B in each app: %v", state)
-				}
-			}()
-			waitUntil(t, 90*time.Second, "all four apps know org B is "+status, func() bool {
-				id := "'" + orgs["B"].id + "'"
-				state = map[string]string{"kycal_x": s.sql("kycal_x", "SELECT status FROM orgs WHERE id = "+id),
-					"kypost":     s.sql("kypost", "SELECT status FROM kypost_tenancy.orgs WHERE id = "+id),
-					"kynotes":    s.sql("kynotes", "SELECT status FROM orgs WHERE id = "+id),
-					"kymessages": s.sql("kymessages", "SELECT status FROM tenants WHERE id = "+id)}
-				for _, got := range state {
-					if got != status {
-						return false
-					}
-				}
-				return true
-			})
-		}
+		orgB := func(status string) { s.awaitOrg(t, orgs["B"].id, status, status) }
 
 		// Suspend org B through the platform API.
 		orgs["B"].revision++
@@ -324,6 +304,7 @@ func TestScenarios(t *testing.T) {
 		}
 		delete(stopped, "notes sealed link")
 		paused(t, "b1 while org B is suspended", stopped, "403 org_not_active")
+		s.kept(t, "while org B is suspended", b1Has.phones)
 
 		// Every credential of org B is refused across all four apps.
 		if code, _ := b1Old.do("GET", issuer+"/api/auth/me", nil, nil); code == http.StatusOK {
@@ -381,6 +362,11 @@ func TestScenarios(t *testing.T) {
 		if sched["status"] != "deletion_scheduled" || sched["delete_after"] == nil {
 			t.Fatalf("schedule-deletion org B: %v", sched)
 		}
+		// A scheduled deletion can still be called off, so no phone erases anything yet.
+		s.restartServices("kymessages")
+		s.awaitOrg(t, orgs["B"].id, "deletion_scheduled", "suspended")
+		s.kept(t, "while org B's deletion is scheduled", b1Has.phones)
+
 		// Documented E2E shortcut (spec S7): advance delete_after into the past on KyIdentity's DB
 		// instead of waiting seven real days before calling DELETE /platform/v1/orgs/{id}.
 		s.sql("kyidentity", fmt.Sprintf("UPDATE orgs SET delete_after = extract(epoch from now())::bigint - 60 WHERE id = '%s'", orgs["B"].id))
@@ -458,6 +444,7 @@ func TestScenarios(t *testing.T) {
 				t.Errorf("%s still answers after org B's deletion", who)
 			}
 		}
+		s.erased(t, b1Has.phones)
 		if !strings.HasPrefix(gone["notes browser"], "401") || !strings.HasPrefix(gone["notes linked device"], "401") || !strings.HasPrefix(gone["notes sealed link"], "404") {
 			t.Errorf("deleted org B's KyNotes credentials: want 401 for the session and the device, 404 for the link: %v", gone)
 		}
@@ -576,6 +563,26 @@ func enableApps(billing platform, orgs map[string]*org, apps ...string) {
 		billing.must(http.StatusOK, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision + 1, "apps": on})
 		o.revision++
 	}
+}
+
+// awaitOrg waits until all four apps hold the org's status; KyMessages has fewer, so chat is its name
+// for it there.
+func (s *suite) awaitOrg(t *testing.T, id, status, chat string) {
+	t.Helper()
+	var state map[string]string
+	defer func() {
+		if t.Failed() {
+			t.Logf("org %s in each app: %v", id, state)
+		}
+	}()
+	waitUntil(t, 90*time.Second, "all four apps know the org is "+status, func() bool {
+		is := " WHERE id = '" + id + "'"
+		state = map[string]string{"kycal_x": s.sql("kycal_x", "SELECT status FROM orgs"+is),
+			"kypost":     s.sql("kypost", "SELECT status FROM kypost_tenancy.orgs"+is),
+			"kynotes":    s.sql("kynotes", "SELECT status FROM orgs"+is),
+			"kymessages": s.sql("kymessages", "SELECT status FROM tenants"+is)}
+		return state["kycal_x"] == status && state["kypost"] == status && state["kynotes"] == status && state["kymessages"] == chat
+	})
 }
 
 // restartServices restarts compose services and waits for them to pass healthchecks again.
