@@ -68,7 +68,7 @@ func (s *Server) refreshSignIn(ctx context.Context) {
 	s.signinMu.Lock()
 	defer s.signinMu.Unlock()
 	if err := s.LoadSignIn(ctx); err != nil {
-		log.Printf("[SSO] sign-in closed: settings changed on another server and could not be applied: %v", err)
+		log.Printf("[SSO] sign-in closed: settings changed on another server and could not be applied: %s", store.LogText(err))
 	}
 }
 

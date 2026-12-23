@@ -55,6 +55,44 @@ it('offers only what the source can do', async () => {
   expect(data.listTasks).toHaveBeenCalled();
 });
 
+it('shows what arrives from others after the user\'s own', async () => {
+  let tell!: (what: 'calendars' | 'items') => void;
+  localStorage.setItem('kycalendar.tasksView', JSON.stringify({ kind: 'smart', id: 'all' }));
+  const lists = [list], tasks = [task];
+  const data: TasksData = { ...sealedLike(), listLists: vi.fn(async () => [...lists]), listTasks: vi.fn(async () => [...tasks]),
+    SharedNote: () => <p>3 more</p>, onLate: (f) => { tell = f; return () => {}; } };
+  renderWith(data);
+  await screen.findByRole('button', { name: /Water plants/ });
+  expect(screen.getByText('3 more')).toBeTruthy();
+  lists.push({ ...list, id: 'l2', name: 'Garden', role: 'editor', shared_by: 'ann@example.test' });
+  tell('calendars');
+  await screen.findByRole('button', { name: /^Garden/ });
+  tasks.push({ ...task, calendar_id: 'l2', uid: 'u2', title: 'Plant beans' });
+  tell('items');
+  await screen.findByRole('button', { name: /Plant beans/ });
+  expect(data.listLists).toHaveBeenCalledTimes(2);
+});
+
+it('leaves a list and closes a task that are no longer shared, and says why', async () => {
+  let tell!: (what: 'calendars' | 'items') => void;
+  localStorage.setItem('kycalendar.tasksView', JSON.stringify({ kind: 'list', id: 'l2' }));
+  const lists = [list, { ...list, id: 'l2', name: 'Garden', role: 'editor' as const, shared_by: 'ann@example.test' }], tasks = [task, { ...task, calendar_id: 'l2', uid: 'u2', title: 'Plant beans' }];
+  const data: TasksData = { ...sealedLike(), listLists: vi.fn(async () => [...lists]),
+    listTasks: vi.fn(async (f) => tasks.filter((t) => !f.lists?.length || f.lists.includes(t.calendar_id))), onLate: (f) => { tell = f; return () => {}; } };
+  renderWith(data);
+  fireEvent.click(await screen.findByRole('button', { name: /Plant beans/ }));
+  await screen.findByRole('dialog');
+  lists.pop();
+  tasks.pop();
+  tell('calendars');
+  await screen.findByText('“Garden” is no longer shared with you.');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('Plant beans')).toBeNull();
+  await waitFor(() => expect(JSON.parse(localStorage.getItem('kycalendar.tasksView')!)).toEqual({ kind: 'smart', id: 'today' }));
+  fireEvent.click(screen.getByRole('button', { name: /^All tasks/ }));
+  expect(screen.queryByText(/no longer shared/)).toBeNull();
+});
+
 it('completes and adds through the source', async () => {
   const data = sealedLike();
   renderWith(data);

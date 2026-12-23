@@ -61,6 +61,9 @@ func TestProbeReportsOnlyAPingStillRunning(t *testing.T) {
 	if late == nil {
 		t.Fatal("a ping past its timeout was not reported")
 	}
+	if got := Cause(context.Cause(owned)); got != "timed out" {
+		t.Errorf("the log would say %q, want the reason the lock was lost", got)
+	}
 	close(release)
 	select {
 	case <-late:

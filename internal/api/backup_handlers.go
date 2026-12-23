@@ -100,7 +100,7 @@ func (s *Server) auditBackup(ctx context.Context, userID string, r *http.Request
 		Details:   details,
 		IPAddress: ip,
 	}); err != nil {
-		log.Printf("[BACKUP] audit %s for %s not recorded: %v", action, resource, err)
+		log.Printf("[BACKUP] audit %s for %s not recorded: %s", action, resource, store.Cause(err))
 	}
 }
 

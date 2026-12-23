@@ -222,7 +222,8 @@ func writeSealedCalendar(ctx context.Context, snap store.E2EEExportReader, org s
 		}
 	}
 	metaBytes := int64(len(c.SealedMetadata))
-	// Include merged VCALENDAR header/footer wrapper overhead (even for empty calendars).
+	// Include merged VCALENDAR header/footer wrapper overhead (even for empty calendars), of the
+	// calendar's own file and of the one for content under an earlier key.
 	const icsWrapperOverheadBytes = 256
 	calSnap = sealedCalendarSnapshot{
 		ID:                  c.ID,

@@ -127,6 +127,7 @@ var replicaFields = map[string]replicaField{
 
 	"Tenancy.Multi":    {"KYCALENDAR_TENANCY", func(c *Config) string { return strconv.FormatBool(c.Tenancy.Multi) }},
 	"Tenancy.StaffOrg": {"KYCALENDAR_STAFF_ORG_ID", func(c *Config) string { return c.Tenancy.StaffOrg }},
+	"Tenancy.Sharing":  {"KYCALENDAR_SHARING", func(c *Config) string { return strconv.FormatBool(c.Tenancy.Sharing) }},
 	// Cells compare as a set: another order is the same setting.
 	"Tenancy.Cells": {"KY_CELLS", func(c *Config) string {
 		b, _ := json.Marshal(slices.Sorted(slices.Values(c.Tenancy.Cells)))

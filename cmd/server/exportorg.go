@@ -313,7 +313,11 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 }
 
 func writePlaintextCalendar(tmp, file string, objs []*store.CalendarObject, unique func(string) string, itemsOut *int, unmergedOut *[]unmergedCopy) error {
-	body, items, unmerged, err := calexport.MergeICS(objs)
+	plain := make([]calexport.Object, 0, len(objs))
+	for _, o := range objs {
+		plain = append(plain, calexport.Object{Name: o.Name, Data: o.Data})
+	}
+	body, items, unmerged, err := calexport.MergeICS(plain)
 	*itemsOut = items
 	if err != nil {
 		return err

@@ -183,6 +183,9 @@ func TestPersonalEventOverrideText(t *testing.T) {
 	if own["title"] != "Own title" || own["notes"] != "own notes" || own["location"] != "Room B" {
 		t.Fatalf("override text: %v", v["overrides"])
 	}
+	if own["start"] != "2026-12-15T11:00:00Z" || own["end"] != "2026-12-15T11:30:00Z" || own["all_day"] != false || own["floating"] != false || own["was_end"] != "2026-12-15T09:15:00Z" {
+		t.Fatalf("override times: %v", own)
+	}
 	out, err := expandSkeleton([][]byte{[]byte(item.Skeleton), []byte(`{"from_ms":1797206400000,"to_ms":1797465600000,"zone":"UTC"}`)})
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +240,7 @@ func TestPersonalEventSeriesKeepsItsKind(t *testing.T) {
 	if v["all_day"] != true || v["series_start"] != "2026-12-14" || v["series_end"] != "2026-12-15" {
 		t.Fatalf("series after an All-events save: %v", v)
 	}
-	if own, _ := v["overrides"].(map[string]any)["20261215"].(map[string]any); own["title"] != "Own" {
+	if own, _ := v["overrides"].(map[string]any)["20261215"].(map[string]any); own["title"] != "Own" || own["all_day"] != false || own["start"] != "2026-12-15T11:00:00Z" || own["was_end"] != "2026-12-16" {
 		t.Fatalf("changed occurrence after an All-events save: %v", v["overrides"])
 	}
 	out, err := expandSkeleton([][]byte{[]byte(item.Skeleton), []byte(`{"from_ms":1797206400000,"to_ms":1797465600000,"zone":"UTC"}`)})
