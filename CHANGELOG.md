@@ -9,6 +9,12 @@
   with a note to ask the owner. Importing the file into an account that still has the same events
   adds them again. No configuration change and no migration.
 
+- A removal or deactivation from KyIdentity applies whatever role the account has here. On an
+  installer-managed server, one for an account whose role had been changed here waited until the role
+  was repaired, and the account stayed active until then. It now applies at once: the account becomes
+  inactive and its sign-ins end. Giving access back still needs the role that setup assigned. A
+  removal for an account that is gone is recorded as applied. No configuration or schema change.
+
 - Multi-tenant: a suspended organisation comes back as it was. While it is suspended, its deletion is
   scheduled, or KyCalendar is off for it, its people are refused with 403 `org_not_active` in the
   browser and in the apps, and their sign-ins are kept, so everyone goes on without signing in again
