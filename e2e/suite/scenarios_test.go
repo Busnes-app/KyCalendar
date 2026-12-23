@@ -42,9 +42,7 @@ func (p *person) mailbox() string { return p.name + "@" + suiteMail }
 func TestScenarios(t *testing.T) {
 	s := start(t)
 	sink := mailSink{t, "http://" + hostPort(t, s.compose, "mail", "8025")}
-	// Platform mail and the suite mail domain: the administrator's HTTP settings.
-	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/mail", map[string]any{
-		"host": "smtp.e2e.test", "port": 1025, "security": "starttls", "from": "id@e2e.test"})
+	// The suite mail domain is the administrator's HTTP setting; mail itself the deployment's.
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/suite-settings/email-domains",
 		map[string]any{"domains": []string{suiteMail}})
 	base := "http://" + hostPort(t, s.compose, "kyidentity", "5868")

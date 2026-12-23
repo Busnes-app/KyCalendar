@@ -144,7 +144,8 @@ func start(t *testing.T) *suite {
 		"E2E_PROJECT="+fmt.Sprintf("kye2e-%d-%s", os.Getpid(), strings.ToLower(t.Name())), "E2E_STAFF_ORG_ID="+staffOrgID,
 		"E2E_SESSION_SECRET="+random(32), "E2E_ENCRYPTION_KEY="+random(32), "E2E_ADMIN_PASSWORD="+"Aa1!"+random(12),
 		"E2E_POSTGRES_PASSWORD="+random(16), "E2E_S3_SECRET="+random(16), "E2E_KYIDENTITY_SECRET_KEY="+random(32),
-		"E2E_KYIDENTITY_RSA="+rsaKey(t), "E2E_KYIDENTITY_VAPID="+vapidKey(t), "E2E_KYMESSAGES_SEAL="+random(32),
+		"E2E_KYIDENTITY_RSA="+rsaKey(t), "E2E_KYIDENTITY_VAPID="+vapidKey(t),
+		`E2E_KYIDENTITY_SMTP={"host":"smtp.e2e.test","port":1025,"security":"starttls","from":"id@e2e.test"}`, "E2E_KYMESSAGES_SEAL="+random(32),
 		"E2E_MEETING_PAIR="+random(32), "E2E_KYPOST_KEYS="+kypostKeys(t), "E2E_KYPOST_VAPID="+ecKey(t),
 		"E2E_KYNOTES_PAIRING_SECRET="+random(32), "E2E_KYNOTES_SALT_KEY="+random(32), "E2E_KYNOTES_HMAC_SECRET="+random(32),
 		"E2E_KYNOTES_VAPID="+base64.StdEncoding.EncodeToString(rawP256(t)))

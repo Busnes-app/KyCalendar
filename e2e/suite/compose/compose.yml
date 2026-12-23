@@ -97,8 +97,8 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
     # Compose mounts secrets root-owned and world-readable; KyIdentity wants its keys private.
-    secrets: [kyidentity_rsa, kyidentity_vapid, e2e_ca]
-    entrypoint: ["sh", "-c", "install -m 600 /run/secrets/kyidentity_rsa /run/secrets/kyidentity_vapid /data/ && exec kyidentity \"$$@\"", "--"]
+    secrets: [kyidentity_rsa, kyidentity_vapid, kyidentity_smtp, e2e_ca]
+    entrypoint: ["sh", "-c", "install -m 600 /run/secrets/kyidentity_rsa /run/secrets/kyidentity_vapid /run/secrets/kyidentity_smtp /data/ && exec kyidentity \"$$@\"", "--"]
     environment: &kyidentity-env
       KYIDENTITY_TENANCY: multi
       PUSH_RELAY_URL: ""
@@ -110,6 +110,7 @@ services:
       KYIDENTITY_ENCRYPTION_KEY: ${E2E_ENCRYPTION_KEY:?}
       KYIDENTITY_RSA_KEY_PATH: /data/kyidentity_rsa
       KYIDENTITY_VAPID_KEY_PATH: /data/kyidentity_vapid
+      KYIDENTITY_HOSTED_SMTP_FILE: /data/kyidentity_smtp # mail is set by the deployment, not over the admin API
       KYIDENTITY_PLATFORM_LISTEN: 0.0.0.0:5868
       KYIDENTITY_POW: "off" # the sign-in puzzle slows guessing; the driver signs in many times
       KYIDENTITY_ALLOW_PRIVATE_CALLBACKS: "true"
@@ -131,6 +132,7 @@ services:
       <<: *kyidentity-env
       KYIDENTITY_RSA_KEY_PATH: /run/secrets/kyidentity_rsa
       KYIDENTITY_VAPID_KEY_PATH: /run/secrets/kyidentity_vapid
+      KYIDENTITY_HOSTED_SMTP_FILE: "" # must not be world-readable; this one sends no mail
     ports: !reset []
     mem_limit: 128m
     memswap_limit: 128m
@@ -411,6 +413,8 @@ secrets:
     environment: E2E_KYIDENTITY_RSA
   kyidentity_vapid:
     environment: E2E_KYIDENTITY_VAPID
+  kyidentity_smtp:
+    environment: E2E_KYIDENTITY_SMTP
   meeting_pair:
     environment: E2E_MEETING_PAIR
   kypost_keys:
