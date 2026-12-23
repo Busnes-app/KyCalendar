@@ -676,6 +676,7 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 		unchanged("new link, " + c.when)
 	}
 
+	w.feed.set("MARKER-FEED-BRAVO", http.StatusInternalServerError)
 	before := w.feed.hits
 	w.feed.served = pause
 	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/calendars/"+id+"/refresh", nil, nil)
