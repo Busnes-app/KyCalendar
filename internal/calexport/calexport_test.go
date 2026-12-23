@@ -254,6 +254,62 @@ func TestMergerRefusesWithoutATrace(t *testing.T) {
 	}
 }
 
+// An object that defines one zone twice brings one definition, also where the file has room for
+// exactly one more: in the browser's file (a Merger) and in the server's whole calendar (MergeICS).
+func TestAZoneDefinedTwiceCountsOnce(t *testing.T) {
+	zone := func(id, offset string) string {
+		return "BEGIN:VTIMEZONE\r\nTZID:" + id + "\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:" + offset + "\r\nTZOFFSETTO:" + offset + "\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+	}
+	object := func(uid, tzid string, zones ...string) Object {
+		return Object{Name: uid, Data: []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" + strings.Join(zones, "") + "BEGIN:VEVENT\r\nUID:" + uid +
+			"\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=" + tzid + ":20261210T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")}
+	}
+	// The last object's zone needs a name of its own: "Z0" is taken by another definition.
+	twice := object("last", "Z0", zone("Z0", "+0200"), zone("Z0", "+0200"))
+	check := func(t *testing.T, out string, zones int) {
+		t.Helper()
+		if n := strings.Count(out, "BEGIN:VTIMEZONE"); n != zones {
+			t.Errorf("%d time zones, want %d", n, zones)
+		}
+		if strings.Count(out, "TZID:Z0 (2)\r\n") != 1 || !strings.Contains(out, "DTSTART;TZID=Z0 (2):20261210T090000") {
+			t.Errorf("the last object lost its zone:\n%s", out[max(0, len(out)-600):])
+		}
+	}
+	t.Run("browser", func(t *testing.T) {
+		m := NewMerger(2)
+		var b bytes.Buffer
+		for _, o := range []Object{object("first", "Z0", zone("Z0", "+0100")), twice} {
+			if err := m.Add(o.Data, &b); err != nil {
+				t.Fatalf("%s: %v", o.Name, err)
+			}
+		}
+		if err := m.Add(object("over", "Z1", zone("Z1", "+0100"), zone("Z1", "+0100")).Data, &b); !errors.Is(err, ErrTooManyTimezones) {
+			t.Errorf("past the limit: %v", err)
+		}
+		if err := m.Close(&b); err != nil {
+			t.Fatal(err)
+		}
+		check(t, b.String(), 2)
+	})
+	t.Run("server", func(t *testing.T) {
+		var objs []Object
+		for i := range DefaultMaxTimezones - 1 {
+			id := fmt.Sprintf("Z%d", i)
+			objs = append(objs, object(fmt.Sprintf("o%d", i), id, zone(id, "+0100")))
+		}
+		objs = append(objs, twice)
+		body, items, unmerged, err := MergeICS(objs)
+		if err != nil || items != len(objs) || len(unmerged) != 0 {
+			t.Fatalf("%d of %d objects, %d apart: %v", items, len(objs), len(unmerged), err)
+		}
+		check(t, string(body), DefaultMaxTimezones)
+		var stream bytes.Buffer
+		if _, _, err := MergeICSStream(objs, &stream, MemoryHooks{}); err != nil || !bytes.Equal(stream.Bytes(), body) {
+			t.Errorf("the archive's merge differs: %v", err)
+		}
+	})
+}
+
 // failAfter fails every write once n bytes went through.
 type failAfter struct{ n int }
 
