@@ -165,7 +165,22 @@ type reportCalendar struct {
 	// ImportByHand lists objects that opened but could not go into File, each saved as its own
 	// file to check and import by hand. They are also counted in Missing.
 	ImportByHand []reportHandImport `json:"import_by_hand,omitempty"`
+	// OlderKey is what is sealed under an earlier version of the calendar's key. It isn't in File,
+	// Items or Name, and it isn't missing.
+	OlderKey *reportOlderKey `json:"older_key,omitempty"`
 }
+
+type reportOlderKey struct {
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	File        string `json:"file,omitempty"` // empty when only the name and description are
+	Items       int    `json:"items,omitempty"`
+	Note        string `json:"note"`
+}
+
+const olderKeyNote = "Sealed under a key the calendar no longer uses, for example since somebody's access ended. " +
+	"Whoever had access then could have changed it or brought it back later, and the archive can't show whether they did. " +
+	"Check it with the member before importing it."
 
 type reportHandImport struct {
 	Object string `json:"object"`
@@ -400,6 +415,17 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		if werr == nil && len(c.HandImports) > 0 {
 			hand, handProblems = writeHandImports(userRoot, ms.files.unique(strings.TrimSuffix(file, ".ics")+".import-by-hand", ""), c.HandImports)
 		}
+		var older *reportOlderKey
+		if o := c.Older; werr == nil && o != nil {
+			older = &reportOlderKey{Name: o.Name, Description: o.Description, Items: o.Items, Note: olderKeyNote}
+			if len(o.ICS) > 0 {
+				older.File = ms.files.unique(strings.TrimSuffix(file, ".ics")+".older-key", ".ics")
+				if err := writeNewInRoot(userRoot, older.File, o.ICS); err != nil {
+					ms.notWritten = append(ms.notWritten, fmt.Sprintf("%s: the %d items under an earlier key could not be written: %v", c.ID, o.Items, err))
+					older.File, older.Items = "", 0
+				}
+			}
+		}
 		cerr := userRoot.Close()
 		if cerr != nil {
 			return cerr
@@ -425,8 +451,13 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		status, missing := calendarStatus(c)
 		ms.calendars = append(ms.calendars, reportCalendar{
 			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items,
-			Status: status, Missing: missing, Problems: append(probs, handProblems...), ImportByHand: hand,
+			Status: status, Missing: missing, Problems: append(probs, handProblems...), ImportByHand: hand, OlderKey: older,
 		})
+		if older != nil && older.File != "" {
+			fmt.Fprintf(stderr, "! %s: %s: %d items are not in %s; saved as %s/%s. %s\n", userID, c.ID, older.Items, file, ms.folderName, older.File, older.Note)
+		} else if older != nil && older.Name != "" {
+			fmt.Fprintf(stderr, "! %s: %s: its name is under older_key in report.json. %s\n", userID, c.ID, older.Note)
+		}
 		for _, h := range hand {
 			fmt.Fprintf(stderr, "! %s: %s: object %s did not go into %s; saved as %s/%s to check and import by hand (%s)\n", userID, c.ID, h.Object, file, ms.folderName, h.File, h.Note)
 		}

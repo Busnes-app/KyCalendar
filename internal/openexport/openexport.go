@@ -201,9 +201,23 @@ type Calendar struct {
 	// Missing counts the objects and metadata that did not open or merge, exactly, even when the
 	// diagnostic cap leaves some of them out of Problems. Non-zero means partly recovered.
 	Missing int
+	// Older is what is sealed under an earlier version of the calendar's key, apart from the rest;
+	// nil when there is none.
+	Older *Older
 	// HandImports are objects that opened but cannot go into ICS (each is also a problem and
 	// counted in Missing), kept so a person can check them and import them by hand.
 	HandImports []HandImport
+}
+
+// Older is the part of a calendar sealed under a key version that a later one replaced, as after
+// somebody's access ended. The archive can't show when it was written, so whoever held that key and
+// could write to the server may have put it there or brought it back: it is never mixed into the
+// calendar's own ICS, and a person decides whether to keep it. Name and Description are set only when
+// they are sealed that way.
+type Older struct {
+	Name, Description string
+	ICS               []byte
+	Items             int
 }
 
 // HandImport is an object whose iCalendar has a parameter value over calendar.MaxParamValue,
@@ -1762,8 +1776,8 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		idx                int
 		keys               map[uint64]*ck.CalendarKey
 		out                Calendar
-		bodies             []*store.CalendarObject
-		bodiesBytes        int64
+		bodies, older      []*store.CalendarObject
+		bodiesBytes        int64 // both lists
 		handBytes          int64 // HandImports' memory, released once the calendar is handed over
 		suppressedProblems int
 		objProblems        []string
@@ -1772,7 +1786,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	defer func() {
 		for _, st := range openers {
 			if st.bodiesBytes > 0 {
-				st.bodies = nil
+				st.bodies, st.older = nil, nil
 				b.releaseMemory(st.bodiesBytes)
 				st.bodiesBytes = 0
 			}
@@ -1845,20 +1859,21 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				if err := recordProblem(st, &st.out.Problems, "name and description: do not open"); err != nil {
 					return err
 				}
-			} else if isSupersededKeyVersion(kc, v) {
-				if err := recordProblem(st, &st.out.Problems, "name and description: "+errSupersededKey.Error()); err != nil {
-					return err
-				}
 			} else if keys[v] == nil {
-				if err := recordProblem(st, &st.out.Problems, "name and description: the key version that seals them is not held"); err != nil {
+				if err := recordProblem(st, &st.out.Problems, fmt.Sprintf("name and description: %v", noKeyError(v))); err != nil {
 					return err
 				}
-			} else if st.out.Name, st.out.Description, err = keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
+			} else if name, description, err := keys[v].OpenCalendarMeta(a.org, cal.SealedMetadata); err != nil {
 				if err := recordProblem(st, &st.out.Problems, "name and description: do not open"); err != nil {
 					return err
 				}
 			} else {
-				metaBytes := int64(len(st.out.Name) + len(st.out.Description))
+				if isSupersededKeyVersion(kc, v) {
+					st.out.Older = &Older{Name: name, Description: description}
+				} else {
+					st.out.Name, st.out.Description = name, description
+				}
+				metaBytes := int64(len(name) + len(description))
 				if err := b.addDecoded(st.idx, metaBytes); err != nil {
 					return err
 				}
@@ -1885,9 +1900,6 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 
 	workers := map[string][]byte{}
 	for _, w := range cal.Workers {
-		if isSupersededKeyVersion(kc, w.Version) {
-			continue
-		}
 		workers[w.ID] = w.Wrapped
 	}
 	cal.Workers = nil
@@ -1911,8 +1923,11 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			return nil
 		}
 		for _, st := range openers {
-			body, err := a.openObject(cal.ID, kc, st.keys, workers, o)
+			body, older, err := a.openObject(cal.ID, kc, st.keys, workers, o)
 			if lp := (*longParamObject)(nil); errors.As(err, &lp) {
+				if older {
+					lp.note += "; sealed under an earlier version of the calendar's key"
+				}
 				// Kept within the same output and memory limits as an opened object.
 				n := int64(len(lp.ical) + len(lp.note) + len(o.Name) + 64)
 				if err := b.addDecoded(st.idx, n); err != nil {
@@ -1939,7 +1954,12 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				return err
 			}
 			st.bodiesBytes += bodyMem
-			st.bodies = append(st.bodies, &store.CalendarObject{Name: o.Name, Data: body})
+			obj := &store.CalendarObject{Name: o.Name, Data: body}
+			if older {
+				st.older = append(st.older, obj)
+			} else {
+				st.bodies = append(st.bodies, obj)
+			}
 		}
 		return nil
 	}
@@ -1963,26 +1983,16 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 	}
 	lc.releaseAll()
 
-	for _, st := range openers {
-		sort.Slice(st.bodies, func(i, j int) bool { return st.bodies[i].Name < st.bodies[j].Name })
-		sort.Strings(st.objProblems)
-		st.out.Problems = append(st.out.Problems, st.objProblems...)
-		st.objProblems = nil
-
-		outBuf := &boundedICSBuffer{
-			b:         b,
-			memberIdx: st.idx,
-		}
-		items, unmergedNames, err := calexport.MergeICSStream(st.bodies, outBuf, calexport.MemoryHooks{
+	// merge writes one list of st's objects as one ICS, charging what it holds. ok is false when the
+	// calendar's time zones are over the limit, which is reported as not recovered.
+	merge := func(st *memberCalState, bodies []*store.CalendarObject, what string) (ics []byte, items int, mem int64, ok bool, err error) {
+		sort.Slice(bodies, func(i, j int) bool { return bodies[i].Name < bodies[j].Name })
+		outBuf := &boundedICSBuffer{b: b, memberIdx: st.idx}
+		items, unmergedNames, err := calexport.MergeICSStream(bodies, outBuf, calexport.MemoryHooks{
 			Reserve:      b.addMemory,
 			Release:      b.releaseMemory,
 			MaxTimezones: b.limits.MaxTimezones,
 		})
-		// Release decrypted body accounting only after MergeICSStream has returned and all
-		// references to st.bodies are dropped (unmergedNames carries names only).
-		st.bodies = nil
-		b.releaseMemory(st.bodiesBytes)
-		st.bodiesBytes = 0
 		if err != nil {
 			b.releaseMemory(outBuf.memAccounted)
 			outBuf.memAccounted = 0
@@ -1990,25 +2000,56 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			// Any member with edit access can add time zone variants, so the limit fails this
 			// calendar alone: the member's other calendars are still recovered.
 			if tz := (*calexport.TooManyTimezonesError)(nil); errors.As(err, &tz) {
-				if rerr := b.addNotRecovered(results, st.idx, fmt.Sprintf("%s: %d distinct time zone definitions, over the limit of %d; open the archive again with -max-timezones %d to recover it", cc.ID, tz.Needed, tz.Limit, tz.Needed)); rerr != nil {
-					return rerr
-				}
-				continue
+				return nil, 0, 0, false, b.addNotRecovered(results, st.idx, fmt.Sprintf("%s%s: %d distinct time zone definitions, over the limit of %d; open the archive again with -max-timezones %d to recover it", cc.ID, what, tz.Needed, tz.Limit, tz.Needed))
 			}
 			if errors.Is(err, ErrLimitExceeded) {
-				return err
+				return nil, 0, 0, false, err
 			}
-			if rerr := recordProblem(st, &st.out.Problems, "merge: "+err.Error()); rerr != nil {
-				return rerr
+			if rerr := recordProblem(st, &st.out.Problems, "merge"+what+": "+err.Error()); rerr != nil {
+				return nil, 0, 0, false, rerr
 			}
 		}
-		ics := outBuf.buf.Bytes()
-		icsLen := outBuf.memAccounted
 		for _, name := range unmergedNames {
 			if rerr := recordProblem(st, &st.out.Problems, name+": could not be merged into the calendar file"); rerr != nil {
-				b.releaseMemory(icsLen)
-				return rerr
+				b.releaseMemory(outBuf.memAccounted)
+				return nil, 0, 0, false, rerr
 			}
+		}
+		return outBuf.buf.Bytes(), items, outBuf.memAccounted, true, nil
+	}
+
+	for _, st := range openers {
+		sort.Strings(st.objProblems)
+		st.out.Problems = append(st.out.Problems, st.objProblems...)
+		st.objProblems = nil
+
+		ics, items, icsLen, ok, err := merge(st, st.bodies, "")
+		var older []byte
+		if ok && len(st.older) > 0 {
+			// Over a limit it is reported by itself, and the rest is still recovered.
+			var n int
+			var mem int64
+			var merged bool
+			if older, n, mem, merged, err = merge(st, st.older, " (content under an earlier key)"); merged {
+				icsLen += mem
+				if st.out.Older == nil {
+					st.out.Older = &Older{}
+				}
+				st.out.Older.ICS, st.out.Older.Items = older, n
+			}
+		}
+		// Release decrypted body accounting only after both merges have returned and all references
+		// to the bodies are dropped.
+		st.bodies, st.older = nil, nil
+		b.releaseMemory(st.bodiesBytes)
+		st.bodiesBytes = 0
+		if err != nil {
+			b.releaseMemory(icsLen)
+			return err
+		}
+		if !ok {
+			b.releaseMemory(icsLen)
+			continue
 		}
 		if st.suppressedProblems > 0 {
 			summary := fmt.Sprintf("... and %d additional problem(s) omitted", st.suppressedProblems)
@@ -2026,6 +2067,9 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				return err
 			}
 			st.out.ICS = nil
+			if st.out.Older != nil {
+				st.out.Older.ICS = nil
+			}
 			b.releaseMemory(icsLen)
 			st.out.HandImports = nil
 			b.releaseMemory(st.handBytes)
@@ -2096,15 +2140,19 @@ func streamObjectChunk(root *os.Root, committed map[string]sealedexport.Committe
 }
 
 var (
-	errNoKey         = errors.New("no key version this member holds opens it")
-	errInboxPart     = errors.New("inbox-key part cannot be opened from a calendar archive (invitations live in scheduling_inbox until folded under a calendar key)")
-	errSupersededKey = errors.New("sealed under a superseded calendar key version without authenticated pre-rotation ordering evidence")
+	errNoKey     = errors.New("no key version this member holds opens it")
+	errInboxPart = errors.New("inbox-key part cannot be opened from a calendar archive (invitations live in scheduling_inbox until folded under a calendar key)")
 )
+
+// noKeyError is errNoKey with the calendar key version that is missing.
+func noKeyError(ver uint64) error {
+	return fmt.Errorf("%w (it is sealed under key version %d)", errNoKey, ver)
+}
 
 // isSupersededKeyVersion reports whether ver has been superseded by a newer verified head version
 // on kc. Offline export archives carry no client-authenticated arrival/rotation ordering evidence,
 // so parts sealed under a superseded calendar key version cannot be distinguished from rolled-back
-// ciphertext and must be reported and excluded rather than trusted as current holder content.
+// ciphertext: they are kept apart (Older) rather than trusted as current holder content.
 func isSupersededKeyVersion(kc *ck.KeyChain, ver uint64) bool {
 	if kc == nil || len(kc.Heads) == 0 {
 		return true
@@ -2122,26 +2170,27 @@ func isSupersededKeyVersion(kc *ck.KeyChain, ver uint64) bool {
 }
 
 // openObject is the object a reader is shown: its skeleton with the opened parts merged in (EE4).
-func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.CalendarKey, workers map[string][]byte, o *sealedexport.Object) ([]byte, error) {
+// older reports that some part of it is sealed under a superseded key version.
+func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.CalendarKey, workers map[string][]byte, o *sealedexport.Object) (_ []byte, older bool, _ error) {
 	if len(o.Sealed) == 0 {
 		if calendar.LongParams(o.Skeleton) {
-			return nil, &longParamObject{ical: o.Skeleton, note: "the object exactly as stored"}
+			return nil, false, &longParamObject{ical: o.Skeleton, note: "the object exactly as stored"}
 		}
 		if err := skeleton.ValidateV2(o.Skeleton); err != nil {
-			return nil, fmt.Errorf("invalid skeleton: %w", err)
+			return nil, false, fmt.Errorf("invalid skeleton: %w", err)
 		}
 		uid, err := objectUID(o.Skeleton)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if uid != o.UID {
-			return nil, fmt.Errorf("opened UID %q does not match declared UID %q", uid, o.UID)
+			return nil, false, fmt.Errorf("opened UID %q does not match declared UID %q", uid, o.UID)
 		}
-		return o.Skeleton, nil // a skeleton-only write holds nothing sealed
+		return o.Skeleton, false, nil // a skeleton-only write holds nothing sealed
 	}
 	parts, err := ck.DecodePartsV2(o.Sealed)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var layers []skeleton.LayerV2
 	for _, p := range parts {
@@ -2149,14 +2198,12 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 			// Delivered invitations sit in scheduling_inbox until clients fold them under a
 			// calendar key (RefCalendar); calendar_objects carries neither the envelope record
 			// needed for OpenEnvelope's AAD nor wrapped inbox private keys in the server schema.
-			return nil, errInboxPart
+			return nil, false, errInboxPart
 		}
-		if (p.Ref == ck.RefCalendar || p.Ref == ck.RefWorker) && isSupersededKeyVersion(kc, p.KeyVersion) {
-			return nil, errSupersededKey
-		}
+		older = older || isSupersededKeyVersion(kc, p.KeyVersion)
 		key := keys[p.KeyVersion]
 		if key == nil {
-			return nil, errNoKey
+			return nil, false, noKeyError(p.KeyVersion)
 		}
 		pt, err := key.OpenV2(a.org, p, o.UID, func(id string) ([]byte, error) {
 			if w, ok := workers[id]; ok {
@@ -2165,7 +2212,7 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 			return nil, ck.ErrOpen
 		})
 		if err != nil {
-			return nil, ck.ErrOpen
+			return nil, false, ck.ErrOpen
 		}
 		src := skeleton.Holder
 		if p.Kind == ck.PartBase {
@@ -2183,21 +2230,21 @@ func (a *archive) openObject(calID string, kc *ck.KeyChain, keys map[uint64]*ck.
 	m, err := skeleton.MergeV2(o.Skeleton, layers, nil)
 	if err != nil {
 		if lp := longParamText(o.Skeleton, layers); lp != nil {
-			return nil, lp
+			return nil, older, lp
 		}
-		return nil, err
+		return nil, false, err
 	}
 	uid, err := objectUID(m.ICal)
 	if err != nil {
 		if calendar.LongParams(m.ICal) {
-			return nil, &longParamObject{ical: m.ICal, note: "the merged object exactly as opened"}
+			return nil, older, &longParamObject{ical: m.ICal, note: "the merged object exactly as opened"}
 		}
-		return nil, err
+		return nil, false, err
 	}
 	if uid != o.UID {
-		return nil, fmt.Errorf("opened UID %q does not match declared UID %q", uid, o.UID)
+		return nil, false, fmt.Errorf("opened UID %q does not match declared UID %q", uid, o.UID)
 	}
-	return m.ICal, nil
+	return m.ICal, older, nil
 }
 
 // objectUID returns the single UID carried by all non-VTIMEZONE components of data.

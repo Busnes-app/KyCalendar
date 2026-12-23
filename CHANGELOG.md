@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `kycalendar-open-export` now also saves the events of a calendar that are sealed under a key it no
+  longer uses, such as those from before somebody's access ended. Until now it only listed them as
+  problems. They go to a file of their own, `<calendar>.older-key.ics`, and an older name to
+  `older_key` in `report.json`, because an archive can't show whether somebody who had access then
+  changed them later: check them before importing them. They no longer count as missing, so the
+  command exits 0 when nothing else is. What the member holds no key for is listed with its key
+  version. No configuration or database changes.
+
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role
   was repaired, and the account stayed active until then. It now applies at once: the account becomes

@@ -776,6 +776,71 @@ func TestStreamOpenKeepsOtherCalendarsWhenOneIsNotRecovered(t *testing.T) {
 	}
 }
 
+// What is sealed under an earlier key goes to a file of its own beside the calendar's, with a note in
+// report.json and on standard error. Nothing is missing, so the command succeeds.
+func TestStreamOpenSavesOlderKeyContentApart(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "opened")
+	var stdout, stderr bytes.Buffer
+	err := openArchive(t, out, &openexport.Archive{OrgID: "org", Members: []openexport.Result{{UserID: "u", Calendars: []openexport.Calendar{
+		{ID: "cal", Name: "Team", ICS: []byte("new"), Items: 1, Older: &openexport.Older{Name: "Old team", ICS: []byte("old"), Items: 2}},
+		{ID: "cal.older-key", ICS: []byte("other"), Items: 1},
+		{ID: "named", ICS: []byte("named"), Items: 1, Older: &openexport.Older{Name: "Old name"}},
+	}}}}, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, want := range map[string]string{"cal.ics": "new", "cal.older-key.ics": "old", "cal.older-key~2.ics": "other", "named.ics": "named"} {
+		if b, err := os.ReadFile(filepath.Join(out, "u", f)); err != nil || string(b) != want {
+			t.Fatalf("%s: %q %v, want %q", f, b, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(out, "u", "named.older-key.ics")); !os.IsNotExist(err) {
+		t.Fatalf("a file without items was written: %v", err)
+	}
+	var rep report
+	rb, err := os.ReadFile(filepath.Join(out, "u", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if c := rep.Calendars[0]; c.Name != "Team" || c.Items != 1 || c.Status != statusRecovered || c.OlderKey == nil ||
+		*c.OlderKey != (reportOlderKey{Name: "Old team", File: "cal.older-key.ics", Items: 2, Note: olderKeyNote}) {
+		t.Fatalf("report %+v, older %+v", c, c.OlderKey)
+	}
+	if c := rep.Calendars[2]; c.Name != "" || c.OlderKey == nil || *c.OlderKey != (reportOlderKey{Name: "Old name", Note: olderKeyNote}) {
+		t.Fatalf("report %+v, older %+v", c, c.OlderKey)
+	}
+	for _, want := range []string{"! u: cal: 2 items are not in cal.ics; saved as u/cal.older-key.ics. ", "! u: named: its name is under older_key in report.json. "} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// Older content that can't be written costs only itself, and the command says so and fails.
+func TestStreamOpenReportsUnwrittenOlderKeyContent(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "opened")
+	prev := afterUserRootOpen
+	t.Cleanup(func() { afterUserRootOpen = prev })
+	afterUserRootOpen = func(folder string) {
+		if err := os.WriteFile(filepath.Join(out, folder, "cal.older-key.ics"), []byte("planted"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	err := openArchive(t, out, &openexport.Archive{OrgID: "org", Members: []openexport.Result{{UserID: "u", Calendars: []openexport.Calendar{
+		{ID: "cal", ICS: []byte("new"), Items: 1, Older: &openexport.Older{ICS: []byte("old"), Items: 2}},
+	}}}}, &stdout, &stderr)
+	if err == nil || !strings.Contains(stderr.String(), "! u: not recovered: cal: the 2 items under an earlier key could not be written") {
+		t.Fatalf("err %v, stderr:\n%s", err, stderr.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "u", "cal.ics")); err != nil || string(b) != "new" {
+		t.Fatalf("cal.ics: %q %v", b, err)
+	}
+}
+
 // A calendar with an object that does not open is written with everything that did open, marked
 // partly recovered with what is missing, and the command exits non-zero.
 func TestStreamOpenMarksCalendarWithUnopenedObjectPartlyRecovered(t *testing.T) {
