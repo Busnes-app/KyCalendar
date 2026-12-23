@@ -56,6 +56,7 @@ func (b *browser) confirmed(p *person, method, path string, body any) (int, []by
 // suite's DNS then serves the proof KyPost asks for, and KyPost looks it up itself.
 func (s *suite) claimMailDomain(t *testing.T, serve func(proof string)) {
 	t.Helper()
+	s.staffAtKyPost()
 	// KyPost learns of accounts, the staff administrator's too, only from KyIdentity's directory.
 	s.staff.must(200, "POST", issuer+"/api/admin/systems/"+s.kypostSystemID+"/resync", nil, nil)
 	staff := &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
@@ -81,6 +82,35 @@ func (s *suite) claimMailDomain(t *testing.T, serve func(proof string)) {
 	if code, raw := b.confirmed(staff, "POST", "/api/admin/mail-domains/"+suiteMail+"/verify", map[string]any{}); code != http.StatusOK {
 		t.Fatalf("verifying %s at KyPost: %d %.300s", suiteMail, code, raw)
 	}
+}
+
+// staffAtKyPost makes the staff administrator one at KyPost too, as the hosted runbook does: KyPost is
+// turned on for the staff organization, and the administrator holds KyPost's administrator role.
+func (s *suite) staffAtKyPost() {
+	b := *s.staff
+	var registry struct {
+		Records []struct{ ID, ClientID string }
+	}
+	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
+		b.t.Fatal(err)
+	}
+	app := ""
+	for _, r := range registry.Records {
+		if r.ClientID == "kypost" {
+			app = issuer + "/api/admin/app-registry/" + r.ID
+		}
+	}
+	if app == "" {
+		b.t.Fatal("no app registry record for kypost")
+	}
+	var made struct{ Role struct{ ID string } }
+	raw := b.admin(s.adminPass, 200, "POST", app+"/roles", map[string]string{"name": "kypost.admin", "description": "KyPost administrator"})
+	if json.Unmarshal(raw, &made) != nil || made.Role.ID == "" {
+		b.t.Fatalf("KyPost's administrator role: %s", raw)
+	}
+	b.org = b.staffOrg()["X-Ky-Org"]
+	b.admin(s.adminPass, 200, "PUT", app+"/staff-org", map[string]bool{"enabled": true})
+	b.admin(s.adminPass, 200, "PUT", app+"/roles/"+made.Role.ID+"/assignments/users/"+s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'"), nil)
 }
 
 // agentToken makes a read-only KyPost API token for p. It is never logged.
