@@ -39,12 +39,23 @@ func directoryWorld(t *testing.T) (*Server, *store.User, *http.Cookie) {
 // directoryEvent posts one signed SCIM User body as KyIdentity's connector does.
 func directoryEvent(t *testing.T, s *Server, event, id string, body map[string]any) int {
 	t.Helper()
+	return directoryEventIn(t.Context(), t, s, event, id, body)
+}
+
+func directoryEventIn(ctx context.Context, t *testing.T, s *Server, event, id string, body map[string]any) int {
+	t.Helper()
+	return directoryEventAt(ctx, t, s, time.Now(), event, id, body)
+}
+
+// directoryEventAt is a delivery signed at at.
+func directoryEventAt(ctx context.Context, t *testing.T, s *Server, at time.Time, event, id string, body map[string]any) int {
+	t.Helper()
 	raw, _ := json.Marshal(body)
-	h, err := syncauth.Sign([]byte(directorySecret), time.Now(), event, id, raw)
+	h, err := syncauth.Sign([]byte(directorySecret), at, event, id, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/scim+json")
 	h.Apply(r)
 	w := httptest.NewRecorder()
@@ -85,7 +96,7 @@ func TestTenantDirectoryProfileNeedsTheAccountsOrg(t *testing.T) {
 	if !strings.Contains(got, "org=org-a token_org=org-b") || !strings.Contains(got, "reason=no_org") {
 		t.Errorf("audit: %s", got)
 	}
-	if code := directoryEvent(t, s, "user.updated", "e2", scimBody("alice", "org-a", true, "alice2")); code != http.StatusNoContent {
+	if code := directoryEventAt(ctx, t, s, time.Now().Add(time.Second), "user.updated", "e2", scimBody("alice", "org-a", true, "alice2")); code != http.StatusNoContent {
 		t.Fatal(code)
 	}
 	if code := directoryEvent(t, s, "user.updated", "e1", scimBody("alice", "org-a", true, "ally")); code != http.StatusNoContent || name() != "alice2 alice2@example.com" {

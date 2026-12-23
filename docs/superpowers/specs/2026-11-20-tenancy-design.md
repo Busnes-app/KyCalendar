@@ -243,8 +243,9 @@ listing cut short at suitedir's page bound stamps only what it listed, and the p
 listing until it reaches the end. The default and staff orgs come from configuration and never
 age. A KyIdentity outage shorter than the bound leaves serving orgs serving; past it, every
 customer org stops serving, as for a restore, until the next complete poll. Sessions are not
-ended for staleness, so access returns with the poll. A change that stops an org serving still
-ends its sessions when it is read, even if the org was stale already.
+ended for staleness, so access returns with the poll. A change that stops an org serving refuses
+its sessions when it is read (`403 org_not_active`), even if the org was stale already, and keeps
+them for the resume. Only a deleted org's sessions end.
 
 ### `OrgStore`
 
@@ -396,6 +397,14 @@ user carries the org. No request header, path or form field ever names an org fo
 > - `user.deleted` keeps the data whatever the org: KyIdentity now sends `user.erased` for
 >   Delete everything. Only `user.erased` naming the account's own org deletes the account.
 > - `user.mfa_reset` ends sessions and keeps the account active.
+> - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
+>   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,
+>   ends access. Their waiting mail, meeting rooms, presence and outside calendars stay as they are
+>   until then. An activation lifts a pause only if it is not numbered below it and was signed in a
+>   later second. One that is later by only one of the two answers 503: KyIdentity signs a current one
+>   anew when it sends it again.
+> - An `active: true` ends an administrator's sessions (`session_revoked`), also when it lifts a
+>   pause: the body doesn't show app roles, so the role is proved again at the next sign-in.
 > - Unknown accounts and accounts of another binding answer `204`, as removals already gone.
 
 `/api/sso/kysignon/sync` (`internal/api/server.go:312`) verifies an HMAC-SHA256 of the raw body
@@ -448,6 +457,11 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
 - Its `jti` is spent once in `spent_challenges` (keyed by issuer and `jti`, hashed) until the
   token can no longer be accepted. A replay is refused and audited `auth.sso_logout_replayed`.
   KyIdentity sends a fresh token for each delivery attempt.
+- `ky_reason` in the token says why. For `org_not_active` KyCalendar reads the org's status first, if it
+  doesn't already know it as stopped, and answers `503` when it can't, before the `jti` is spent. If the
+  org or the person is off here, it ends nothing. If both still look active, the person's own update is
+  late or lost, and it expires the sessions. `sign_in_again` expires them too, instead of revoking them.
+  No reason, or an unknown one, ends them as above.
 
 ### Suite answers
 
@@ -455,7 +469,8 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
   A customer org's answer serves for `store.OrgFresh` (24 hours) after the last complete
   poll. Past that, or after a restore until the first poll answers, its state is unknown:
   requests and sign-ins get `503 unavailable` and keep their sessions, and workers wait. An
-  answer that stops the org ends its sessions however old it is.
+  answer that stops the org refuses its sessions however old it is; one that says it is deleted ends
+  them.
 - `/api/suite/groups` requires `org_id` in multi-tenant mode (T "Suite directory").
   `SyncSuiteGroups` (`internal/api/suite_groups.go:23-64`) polls once per active, enabled org.
   Each group's calendar and local group take that org, and members must be accounts of that org
@@ -489,7 +504,8 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
 Every authenticated path also requires the account's org to be `active` and `enabled` in the
 mirror, read in the same query as the account. That query is in `AuthenticateRequest`
 (`session.go:230-241`) for sessions and in `appPasswordOwner` (`dav_auth.go:302-325`) for DAV and
-MCP. A session in a non-active org is deleted, as an inactive account's is today (`session.go:238`).
+MCP. A session in a stopped org answers `403 org_not_active` and is kept, so it works again after a
+resume; one in a deleted org is deleted, as an inactive account's is.
 DAV and MCP answer `403 org_not_active`. That answer needs a valid app password, so it reveals the
 state only to the account's own holder, as T owner answer 4 does.
 
@@ -636,7 +652,8 @@ reaches every replica at the next request.
 
 **Suspended or `deletion_scheduled`** (stop serving, keep data):
 
-- In one transaction with its audit row: delete the org's sessions.
+- The org's sessions are refused `403 org_not_active` and kept, so a resume brings them back. Only a
+  tombstone deletes them.
 - Queued outbox messages are not changed. They stay `pending`, and delivery skips any row whose
   org is not `active`. So their bytes keep counting toward `max_bytes` (Quotas), and a resume adds
   nothing that was not already admitted.
@@ -924,7 +941,7 @@ home region with a finer slug; every org lives in one. KyCalendar's part of C1â€
   serve several cells; KyIdentity's region map points them at its origin.
 - **C3, placement** is billing's; KyCalendar places no org.
 - **C4, no moves.** There is no move path. If KyIdentity's record of an org's cell ever changes,
-  the next poll writes it and the org stops serving here, with its sessions, as a suspension does.
+  the next poll writes it and the org stops serving here as in a suspension, its sessions refused.
 - **C5, refusal.** `orgServes`, the one SQL condition every way in reads with the account (session,
   password sign-in, DAV, MCP, booking page, KyPost inbound, export-only sign-in) and every worker
   reads to pick work, also requires the org's `home_region` to be one of the deployment's cells
@@ -951,7 +968,7 @@ home region with a finer slug; every org lives in one. KyCalendar's part of C1â€
 | Customer given `kycalendar.admin` by a staff mistake | Gain administrator access | D7: admin only in the staff org. A customer account is always an everyday member. |
 | Forged or replayed directory webhook | Create an account in another org, or move one | HMAC over the body, which carries `org_id`. The timestamp window is Â±5 minutes (`kysignon.go:52`). A known `sub` with another or no org gets removals only, and never a deletion, profile change or create. `users.org_id` is immutable. |
 | Buggy or compromised KyPost or KyMessages | Act on an account in another org | D10: the body's `org_id` must equal the account's, else `404 no_user`. Residual: a peer holding the pair secret can still send a correct `org_id` for any account (Residual risks). |
-| User of a suspended org | Keep working through DAV, MCP, a cookie or a booking page | Org status is read with the account on every request (D6). Sessions are deleted at the transition, and DAV and MCP refuse. Back-channel logout and T's token revocation end KyIdentity's side. Window: one poll, at most about 60 s. |
+| User of a suspended org | Keep working through DAV, MCP, a cookie or a booking page | Org status is read with the account on every request (D6). Sessions, DAV and MCP all refuse; sessions are kept for the resume. T's token revocation ends KyIdentity's side. Window: one poll, at most about 60 s. |
 | Former customer (deleted org) | Get data back, or have it linger | Batched, resumable purge behind a fail-closed audit row. The tombstone refuses later tokens and peer messages. A restore re-purges at the first poll. Residual: backups keep data until they age out. |
 | Anonymous visitor to a booking page | Reach a host in another org, or a suspended host | The slug is a 128-bit random value. A non-active host org is `404`. The booker is looked up only in the host's org. |
 | Staff, or a stolen staff account | Read customers' calendars | Administrators get `None` on every calendar and are refused on DAV, MCP and app passwords. Staff see the directory and usage only, and every org-bound read writes a platform audit row naming the org, which outlives a purge. T's staff controls (passkeys, audit) cover the KyIdentity side. |
@@ -1097,7 +1114,7 @@ refused at startup until PR 6. Until then multi-tenant code runs only in tests.
   `internal/config/config.go:257`, plus KyRecovery's own retention, unverified). A restore rolls
   back every org, then re-purges deleted ones.
 - **Mirror lag.** A suspension reaches KyCalendar's DAV and MCP tokens within one poll, about 60 s.
-  T's back-channel logout ends cookie sessions sooner.
+  T's back-channel logout makes KyCalendar read the status sooner.
 - **Feed egress is shared.** Every org's ICS subscriptions fetch from the platform's addresses, so
   one org's subscriptions can get the platform rate-limited by a feed host.
 - **Operator access.** Until content encryption lands, `export-org` and the database give the

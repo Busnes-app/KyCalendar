@@ -60,7 +60,7 @@ func exportOnlyRoute(r *http.Request) bool {
 // SignedOut reports whether an AuthenticateRequest error means no valid session. Any other
 // error is the store failing to answer, which must never read as signed out.
 func SignedOut(err error) bool {
-	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked) ||
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrAccountRevoked) ||
 		errors.Is(err, ErrNativeWriteRefused) || errors.Is(err, ErrDeviceRevoked) // no session for this request; authenticate answers 403
 }
 
@@ -73,6 +73,11 @@ var ErrNativeWriteRefused = errors.New("native session write needs a device proo
 // too old, or a restore's first poll has not answered). The session, its device and keys stay;
 // the caller answers 503 until a poll decides. Not SignedOut.
 var ErrOrgUnknown = errors.New("org state unknown until KyIdentity answers")
+
+// ErrOrgNotActive: the account's org is store.OrgStopped, or this app is off for the person
+// (store.AccountPaused). The session stays and works again once that ends; the caller answers 403
+// org_not_active. Not SignedOut.
+var ErrOrgNotActive = errors.New("org is not active")
 
 // nativeWriteRoute is an unsafe route a native session may reach: sign-out, the keyring-binding
 // claim, and the E2EE sync API, where requireE2EE refuses any native write without a proof.
@@ -88,6 +93,10 @@ var ErrDeviceRevoked = errors.New("session device revoked")
 // ErrSessionRevoked: a native bearer token whose session was deleted while still live. The app
 // keeps its device and signs in again (Android design §3.3 Tier 2).
 var ErrSessionRevoked = errors.New("session revoked")
+
+// ErrAccountRevoked: a native bearer token whose account is disabled or removed
+// (store.NativeAccountEnded). It is the only answer an app may erase its copy for.
+var ErrAccountRevoked = errors.New("account revoked")
 
 // IssueNativeSession mints a bearer session for the native Android exchange (C-1). It sets no
 // cookie: the raw token goes to the app in the exchange response. The session has the native
@@ -115,23 +124,23 @@ func (sm *SessionManager) IssueNativeSession(ctx context.Context, user *store.Us
 	return sess, rawToken, nil
 }
 
-// lookupSession reads the session for tokenHash. For a bearer token with no session, the
-// native tombstone says whether it was revoked or expired.
-func (sm *SessionManager) lookupSession(ctx context.Context, tokenHash string, bearer bool) (*store.Session, error) {
-	sess, err := sm.store.Sessions().GetSession(ctx, tokenHash)
-	if !bearer || !errors.Is(err, store.ErrNotFound) {
-		return sess, err
-	}
-	end, endErr := sm.store.Sessions().NativeSessionEnded(ctx, tokenHash, sm.now().UTC())
+// nativeEnd is the answer to a native token whose session is gone or expired, from its tombstone and the
+// account's state now; unknown when it has no tombstone.
+func (sm *SessionManager) nativeEnd(ctx context.Context, tokenHash string, unknown error) error {
+	end, err := sm.store.Sessions().NativeSessionEnded(ctx, tokenHash, sm.now().UTC())
 	switch {
-	case endErr != nil:
-		return nil, endErr
+	case err != nil:
+		return err
+	case end == store.NativeAccountEnded:
+		return ErrAccountRevoked
+	case end == store.NativeEndUnknown:
+		return ErrOrgUnknown
 	case end == store.NativeSessionRevoked:
-		return nil, ErrSessionRevoked
+		return ErrSessionRevoked
 	case end == store.NativeSessionExpired:
-		return nil, store.ErrSessionExpired
+		return store.ErrSessionExpired
 	}
-	return nil, err
+	return unknown
 }
 
 type SessionManager struct {
@@ -371,6 +380,15 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	tokenHash := crypto.SHA256Hex([]byte(rawToken))
 	bearer := strings.HasPrefix(authHeader, "Bearer ") && rawToken == strings.TrimPrefix(authHeader, "Bearer ")
 
+	// ended is the answer for a session that is gone or expired. An app's account may have been disabled
+	// since the read, so nativeEnd looks again.
+	ended := func(err error) error {
+		if bearer && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired)) {
+			return sm.nativeEnd(r.Context(), tokenHash, err)
+		}
+		return err
+	}
+
 	var sess *store.Session
 	var user *store.User
 	var err error
@@ -378,23 +396,12 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	installerManaged := false
 	if sqlStore, ok := sm.store.(*store.SQLStore); ok {
 		sess, user, installerManaged, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
-		if bearer && errors.Is(err, store.ErrNotFound) {
-			end, endErr := sm.store.Sessions().NativeSessionEnded(r.Context(), tokenHash, sm.now().UTC())
-			switch {
-			case endErr != nil:
-				return nil, nil, endErr
-			case end == store.NativeSessionRevoked:
-				return nil, nil, ErrSessionRevoked
-			case end == store.NativeSessionExpired:
-				return nil, nil, store.ErrSessionExpired
-			}
-		}
 		joinedSnapshot = true
 	} else {
-		sess, err = sm.lookupSession(r.Context(), tokenHash, bearer)
+		sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, ended(err)
 	}
 	now := sm.now().UTC()
 	hardExp := sess.HardExpiresAt
@@ -407,7 +414,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			return nil, nil, delErr
 		}
 		if deleted {
-			return nil, nil, store.ErrSessionExpired
+			return nil, nil, ended(store.ErrSessionExpired)
 		}
 		// Another request may have extended expires_at concurrently; reload once.
 		if sqlStore, ok := sm.store.(*store.SQLStore); ok {
@@ -416,7 +423,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, ended(err)
 		}
 		now = sm.now().UTC()
 		hardExp = sess.HardExpiresAt
@@ -424,7 +431,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			hardExp = sess.ExpiresAt
 		}
 		if !now.Before(sess.ExpiresAt) || !now.Before(hardExp) {
-			return nil, nil, store.ErrSessionExpired
+			return nil, nil, ended(store.ErrSessionExpired)
 		}
 	}
 
@@ -441,11 +448,14 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			return nil, nil, err // unavailable: the session stays
 		}
 	}
-	// A session of an org that stopped (tenancy spec D6) ends as an inactive account's does, also
-	// on an old answer; an export-only one lives only while its org is deletion_scheduled. An org
-	// whose state is unknown ends nothing (ErrOrgUnknown).
-	org := store.OrgStopped
+	// A session of a deleted org (tenancy spec D6) ends as an inactive account's does. One of an org
+	// that stopped, also on an old answer, or of a paused person is refused and kept
+	// (ErrOrgNotActive); so is one whose org's state is unknown (ErrOrgUnknown). An export-only one
+	// is for an org that is deletion_scheduled: it ends when the org serves again.
+	org, withdrawn := store.OrgStopped, sess.ExportOnly && user.OrgActive
 	switch {
+	case user.OrgDeleted:
+		org = store.OrgDeleted
 	case sess.ExportOnly:
 		if org, err = sm.store.OrgExportable(r.Context(), store.OrgOf(user)); err != nil {
 			return nil, nil, err
@@ -455,12 +465,19 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	case user.OrgUnknown:
 		org = store.OrgUnknown
 	}
-	if !allowed || user.Status != "active" || org == store.OrgStopped {
-		_ = sm.store.Sessions().DeleteSession(r.Context(), tokenHash)
+	paused := user.Status == store.AccountPaused
+	if !allowed || user.Status != "active" && !paused || org == store.OrgDeleted || withdrawn {
+		err := sm.store.Sessions().DeleteSession(r.Context(), tokenHash)
+		if sess.Native && err != nil {
+			return nil, nil, err // unavailable: how it ended is not on record yet
+		}
 		if sess.Native {
-			return nil, nil, ErrSessionRevoked
+			return nil, nil, sm.nativeEnd(r.Context(), tokenHash, ErrSessionRevoked)
 		}
 		return nil, nil, store.ErrNotFound
+	}
+	if paused || org == store.OrgStopped {
+		return nil, nil, ErrOrgNotActive
 	}
 	if org == store.OrgUnknown {
 		return nil, nil, ErrOrgUnknown
@@ -471,8 +488,8 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	// must_change_password flag. The joined SQL snapshot reads both rows atomically, and SSO
 	// accounts have no local password change.
 	if !joinedSnapshot && user.SSOProvider == "local" {
-		if _, err := sm.lookupSession(r.Context(), tokenHash, bearer); err != nil {
-			return nil, nil, err
+		if _, err := sm.store.Sessions().GetSession(r.Context(), tokenHash); err != nil {
+			return nil, nil, ended(err)
 		}
 	}
 

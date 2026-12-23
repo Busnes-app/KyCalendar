@@ -27,8 +27,10 @@ var ErrDirectoryState = errors.New("retained directory state unreadable")
 func directoryState(why string) error { return fmt.Errorf("%w: %s", ErrDirectoryState, why) }
 
 // ApplyInstallerDirectory receives authenticated, narrowed directory desired state.
-// It updates only an owned subject and preserves role, local credentials and calendar content.
-func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, administrator bool) error {
+// An inactive user.* update whose reason is ReasonOrgNotActive pauses an active account and revokes
+// nothing. It updates only an owned subject and preserves role, local credentials and calendar content.
+// Taking access away needs that subject alone; giving it also needs the role setup assigned.
+func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, administrator bool, reason string) error {
 	revision, err := strconv.ParseUint(version, 10, 64)
 	if err != nil || revision == 0 || strconv.FormatUint(revision, 10) != version {
 		return refuseDirectory("invalid directory revision")
@@ -42,10 +44,7 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		return directoryState("configuration")
 	}
 	managed, _, err := s.InstallerIdentity(ctx, issuer, subject)
-	if errors.Is(err, ErrNotFound) {
-		return directoryState("assigned account")
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNotFound) { // an account that is gone is settled below
 		return err
 	}
 	if !managed {
@@ -72,12 +71,13 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 	if json.Unmarshal([]byte(value), &owned) != nil || owned.Issuer != issuer || owned.Subject != subject {
 		return directoryState("identity binding")
 	}
-	status := "inactive"
+	status, pause := "inactive", false
 	switch event {
 	case "user.created", "user.updated", "user.mfa_reset":
 		if active && (owned.Role != "admin" || administrator) {
 			status = "active"
 		}
+		pause = !active && reason == ReasonOrgNotActive
 	case "user.deactivated", "user.deleted":
 	default:
 		return refuseDirectory("unsupported directory event")
@@ -111,7 +111,12 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		return err
 	}
 	now := time.Now().UTC()
-	result, err := tx.ExecContext(ctx, s.rebind("UPDATE users SET status=?,updated_at=? WHERE id=? AND sso_provider=? AND sso_subject=? AND role=? AND sso_issuer=?"), status, now, owned.UserID, "kysignon", subject, owned.Role, "kyidentity "+issuer)
+	set := "?"
+	if pause {
+		set = "CASE WHEN status='active' THEN ? ELSE status END" // access that ended stays ended
+		status = AccountPaused
+	}
+	result, err := tx.ExecContext(ctx, s.rebind("UPDATE users SET status="+set+",updated_at=? WHERE id=? AND sso_provider=? AND sso_subject=? AND sso_issuer=? AND (? <> 'active' OR role=?)"), status, now, owned.UserID, "kysignon", subject, "kyidentity "+issuer, status, owned.Role)
 	if err != nil {
 		return err
 	}
@@ -119,17 +124,25 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 	if err != nil {
 		return err
 	}
-	if n != 1 { // gone since the check above, or its role or sign-in was changed here
-		return directoryState("assigned account")
+	if n != 1 { // gone, or its sign-in, or the role to give access to, was changed here
+		// A removal has nothing left to take from an account that is gone: it is recorded as applied.
+		// One that is another sign-in's now, or this person's under another ID, isn't gone.
+		var accounts int
+		if err := tx.QueryRowContext(ctx, s.rebind("SELECT COUNT(*) FROM users WHERE id=? OR sso_provider=? AND sso_subject=?"), owned.UserID, "kysignon", subject).Scan(&accounts); err != nil {
+			return err
+		}
+		if status == "active" || accounts > 0 {
+			return directoryState("assigned account")
+		}
 	}
-	if status != "active" || event == "user.mfa_reset" {
+	if status == "inactive" || event == "user.mfa_reset" {
 		for _, table := range grantTables {
 			if _, err = tx.ExecContext(ctx, s.rebind("DELETE FROM "+table+" WHERE user_id=?"), owned.UserID); err != nil {
 				return err
 			}
 		}
 	}
-	if status != "active" {
+	if status == "inactive" {
 		if err = s.calendars.closeMeetings(ctx, tx, `user_id = ?`, owned.UserID); err != nil {
 			return err
 		}

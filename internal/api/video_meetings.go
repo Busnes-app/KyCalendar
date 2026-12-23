@@ -110,6 +110,9 @@ func (s *Server) syncMeeting(ctx context.Context, m *store.VideoMeeting) error {
 	if owner == nil {
 		return s.refuseMeeting(ctx, m, "no_account")
 	}
+	if owner.Status == store.AccountPaused {
+		return nil // paused since DueMeetings read the row: it waits
+	}
 	if owner.Status != "active" || owner.Role != "user" {
 		return s.closeMeeting(ctx, m, orgID)
 	}

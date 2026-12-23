@@ -108,11 +108,28 @@ func backoff(n int) time.Duration {
 }
 
 // Check fetches sub's link once and mirrors it. The outcome is recorded on sub and in the
-// store whether it succeeds or not; the error returned is the failure, already recorded.
+// store whether it succeeds or not; the error returned is the failure, recorded if it is the fetch's. If the
+// owner is paused, before the fetch or during it, it is store.ErrOwnerPaused; then, and when that
+// can't be read, the stored subscription stays as it was, and due.
 func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time.Time) error {
+	var unread error // the owner's state
+	admit := func() error {
+		paused, err := r.Store.Calendars().SubscriptionPaused(ctx, sub.CalendarID)
+		if err == nil && paused {
+			return store.ErrOwnerPaused
+		}
+		unread = err
+		return err
+	}
 	link, err := Open(r.Key, sub.URLSealed)
 	if err == nil {
-		err = r.mirror(ctx, sub, link)
+		err = r.mirror(ctx, admit, sub, link)
+	}
+	if unread != nil {
+		return unread
+	}
+	if errors.Is(err, store.ErrOwnerPaused) {
+		return err
 	}
 	sub.CheckedAt = &now
 	if err != nil {
@@ -124,20 +141,24 @@ func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time
 		// Jitter spreads many subscriptions to one host over the interval.
 		sub.NextCheckAt = now.Add(Interval + rand.N(2*time.Minute))
 	}
-	if rerr := r.Store.Calendars().RecordSubscriptionCheck(ctx, sub); rerr != nil && err == nil {
-		return rerr
+	if rerr := r.Store.Calendars().RecordSubscriptionCheck(ctx, sub); rerr != nil {
+		return rerr // the fetch's error is not on record: paused meanwhile, or not stored
 	}
 	return err
 }
 
 // Load fetches link and parses it into calendarID's objects. objs is nil when the server
-// answered 304 Not Modified.
-func (r *Refresher) Load(ctx context.Context, calendarID, host, link, etag, lastModified string) (*Fetched, []*store.CalendarObject, error) {
+// answered 304 Not Modified. admit is asked last before the fetch, once its slot is free, and its
+// error ends it.
+func (r *Refresher) Load(ctx context.Context, admit func() error, calendarID, host, link, etag, lastModified string) (*Fetched, []*store.CalendarObject, error) {
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
+	}
+	if err := admit(); err != nil {
+		return nil, nil, err
 	}
 	f, err := Fetch(ctx, r.Client, link, etag, lastModified)
 	if err != nil || f.Body == nil {
@@ -153,8 +174,8 @@ func (r *Refresher) Load(ctx context.Context, calendarID, host, link, etag, last
 	return f, objs, nil
 }
 
-func (r *Refresher) mirror(ctx context.Context, sub *store.Subscription, link string) error {
-	f, objs, err := r.Load(ctx, sub.CalendarID, sub.URLHost, link, sub.ETag, sub.LastModified)
+func (r *Refresher) mirror(ctx context.Context, admit func() error, sub *store.Subscription, link string) error {
+	f, objs, err := r.Load(ctx, admit, sub.CalendarID, sub.URLHost, link, sub.ETag, sub.LastModified)
 	if err != nil {
 		return err
 	}
@@ -172,7 +193,7 @@ func (r *Refresher) mirror(ctx context.Context, sub *store.Subscription, link st
 func (r *Refresher) RunDue(ctx context.Context, now time.Time) {
 	subs, err := r.Store.Calendars().DueSubscriptions(ctx, now, 20)
 	if err != nil {
-		log.Printf("[FEED] listing due subscriptions failed: %v", err)
+		log.Printf("[FEED] listing due subscriptions failed: %s", store.Cause(err))
 		return
 	}
 	for _, sub := range subs {
@@ -180,7 +201,7 @@ func (r *Refresher) RunDue(ctx context.Context, now time.Time) {
 			return
 		}
 		cctx, cancel := context.WithTimeout(ctx, time.Minute)
-		if err := r.Check(cctx, sub, now); err != nil {
+		if err := r.Check(cctx, sub, now); err != nil && !errors.Is(err, store.ErrOwnerPaused) {
 			log.Printf("[FEED] %s: %s", sub.CalendarID, Message(err))
 		}
 		cancel()

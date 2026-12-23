@@ -676,7 +676,35 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 		PostgresTx:          scale5kUsageAndIndexes(true),
 		PostgresLockTimeout: "5s",
 	},
+	{Version: 61, Name: "native_tombstone_user", SQLite: usersPauseOrder + nativeTombstoneUserSQLite, Postgres: usersPauseOrder + nativeTombstoneUserPostgres},
 }
+
+// The directory revision that last paused an account or lifted its pause, and when that delivery was
+// signed (unix seconds), so one sent again is not taken for a newer one. 0: none yet.
+const usersPauseOrder = `ALTER TABLE users ADD COLUMN pause_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN pause_signed BIGINT NOT NULL DEFAULT 0;
+`
+
+// The tombstone of a native session names its account, so an ended token's answer can tell a disabled
+// or removed account from a sign-out. One from before this has no account and says only the latter.
+const nativeTombstoneUserSQLite = `ALTER TABLE native_session_tombstones ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+DROP TRIGGER native_session_tombstone;
+CREATE TRIGGER native_session_tombstone AFTER DELETE ON sessions WHEN OLD.native
+BEGIN
+ INSERT OR REPLACE INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id)
+ VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), 1, OLD.user_id);
+END;`
+
+const nativeTombstoneUserPostgres = `ALTER TABLE native_session_tombstones ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+CREATE OR REPLACE FUNCTION native_session_tombstone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.native THEN
+        INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id)
+        VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), TRUE, OLD.user_id)
+        ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at, revoked = TRUE, user_id = EXCLUDED.user_id;
+    END IF;
+    RETURN OLD;
+END $$;`
 
 const sessionHardExpiresSQLite = `ALTER TABLE sessions ADD COLUMN hard_expires_at DATETIME;
 UPDATE sessions SET hard_expires_at = expires_at WHERE hard_expires_at IS NULL;`

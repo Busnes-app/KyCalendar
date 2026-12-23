@@ -35,3 +35,12 @@ func Cause(err error) string {
 	}
 	return fmt.Sprintf("unexpected %T", err)
 }
+
+// LogText is for a step that talks to more than the store: Cause when a database driver's error is
+// inside, else the error's own text.
+func LogText(err error) string {
+	if errors.As(err, new(*pgconn.PgError)) || errors.As(err, new(*pgconn.ConnectError)) || errors.As(err, new(*sqlite.Error)) {
+		return Cause(err)
+	}
+	return err.Error()
+}

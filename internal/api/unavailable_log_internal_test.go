@@ -33,6 +33,7 @@ func TestAnUnavailableStoreLogsNoAddress(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	_, lite := db.Exec(`SELECT "` + who + `".x`)
+	driver := map[string]bool{"PostgreSQL refused it, SQLSTATE 22P02": true, "SQLite refused it, code 1": true, "no connection": true}
 	for want, err := range map[string]error{
 		"PostgreSQL refused it, SQLSTATE 22P02": fmt.Errorf("reading %s: %w", who, &pgconn.PgError{Severity: "ERROR", Code: "22P02", Message: `invalid input syntax for type bigint: "` + who + `"`}),
 		"SQLite refused it, code 1":             lite,
@@ -47,6 +48,9 @@ func TestAnUnavailableStoreLogsNoAddress(t *testing.T) {
 		}
 		if got := store.Cause(err); got != want {
 			t.Errorf("Cause: %q, want %q", got, want)
+		}
+		if text := store.LogText(err); strings.Contains(text, who) != !driver[want] {
+			t.Errorf("LogText: %q for %q", text, want)
 		}
 		logs.Reset()
 		w := httptest.NewRecorder()

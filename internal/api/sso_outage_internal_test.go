@@ -48,11 +48,11 @@ func (d *ssoDown) fails(step string) error {
 func (d *ssoDown) Users() store.UserStore        { return ssoDownUsers{d.Store.Users(), d} }
 func (d *ssoDown) Sessions() store.SessionStore  { return ssoDownSessions{d.Store.Sessions(), d} }
 func (d *ssoDown) Settings() store.SettingsStore { return ssoDownSettings{d.Store.Settings(), d} }
-func (d *ssoDown) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, admin bool) error {
+func (d *ssoDown) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, admin bool, reason string) error {
 	if err := d.fails("apply"); err != nil {
 		return err
 	}
-	return d.Store.ApplyInstallerDirectory(ctx, issuer, subject, event, version, digest, active, admin)
+	return d.Store.ApplyInstallerDirectory(ctx, issuer, subject, event, version, digest, active, admin, reason)
 }
 
 type ssoDownUsers struct {
@@ -79,11 +79,11 @@ type ssoDownSessions struct {
 	d *ssoDown
 }
 
-func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject string, before, fenceUntil time.Time) error {
+func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject string, before, fenceUntil time.Time, expire bool) error {
 	if err := s.d.fails("logout"); err != nil {
 		return err
 	}
-	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil)
+	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil, expire)
 }
 
 func (s ssoDownSessions) ConsumeNativeFlow(ctx context.Context, state string, now time.Time) (*store.NativeFlow, error) {
@@ -453,10 +453,10 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	down := &ssoDown{Store: base.store}
 	s := NewServer(&cfg, down)
 	t.Cleanup(s.Close)
-	person := "daily"
+	person, active, reason := "daily", false, ""
 	deliver := func(secret, revision string) int {
 		t.Helper()
-		raw := []byte(`{"id":"` + person + `","active":false,"meta":{"version":"W/\"` + revision + `\""}}`)
+		raw := []byte(`{"id":"` + person + `","active":` + strconv.FormatBool(active) + reason + `,"meta":{"version":"W/\"` + revision + `\""}}`)
 		h, err := syncauth.Sign([]byte(secret), time.Now(), "user.updated", "evt-"+revision, raw)
 		if err != nil {
 			t.Fatal(err)
@@ -548,7 +548,7 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	if u, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily"); err != nil || u.Status == "active" {
 		t.Errorf("the account after that removal: %+v %v", u, err)
 	}
-	// So is their account when it is gone, or its role was changed here, and the whole setup record.
+	// So is their account when it has another ID, or its sign-in was changed here, and the whole setup record.
 	record, err := settings.GetSetting(ctx, "installer.user."+own)
 	if err != nil {
 		t.Fatal(err)
@@ -567,8 +567,9 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 		what           string
 		damage, repair func()
 	}{
-		{"the assigned account is gone", func() { set("installer.user."+own, strings.Replace(record, account.ID, "usr_gone", 1)) }, func() { set("installer.user."+own, record) }},
-		{"its role was changed here", func() { run(`UPDATE users SET role='admin' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET role=? WHERE id=?`, account.Role, account.ID) }},
+		{"their account has another ID", func() { set("installer.user."+own, strings.Replace(record, account.ID, "usr_gone", 1)) }, func() { set("installer.user."+own, record) }},
+		{"its sign-in was changed here", func() { run(`UPDATE users SET sso_issuer='other' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET sso_issuer=? WHERE id=?`, account.SSOIssuer, account.ID) }},
+		{"their account is another sign-in's", func() { run(`UPDATE users SET sso_subject='another' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET sso_subject=? WHERE id=?`, account.SSOSubject, account.ID) }},
 		{"the setup record is gone", func() { rename(store.InstallerConfigKey, "kept") }, func() { rename("kept", store.InstallerConfigKey) }},
 	} {
 		run(`UPDATE users SET status='active' WHERE id=?`, account.ID)
@@ -585,11 +586,52 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 			t.Errorf("%s, repaired: the account %+v %v", c.what, u, err)
 		}
 	}
+	// Taking access away needs only the person: with another role here the removal applies at once and
+	// ends their sessions. Giving it back needs the role setup assigned.
+	status := func() string {
+		t.Helper()
+		u, err := base.store.Users().GetUserByID(ctx, account.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Status
+	}
+	run(`UPDATE users SET status='active' WHERE id=?`, account.ID)
+	if err := base.store.Sessions().CreateSession(ctx, &store.Session{TokenHash: "drifted", UserID: account.ID, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC()}, account.Credentials()); err != nil {
+		t.Fatal(err)
+	}
+	run(`UPDATE users SET role='admin' WHERE id=?`, account.ID)
+	if got := deliver(key, "20"); got != http.StatusNoContent || status() != "inactive" {
+		t.Errorf("a removal after a role change here: %d, account %s", got, status())
+	}
+	if _, err := base.store.Sessions().GetSession(ctx, "drifted"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the session after that removal: %v", err)
+	}
+	active = true
+	if got := deliver(key, "21"); got != http.StatusServiceUnavailable || status() != "inactive" {
+		t.Errorf("access given back to another role: %d, account %s, want 503 and nothing changed", got, status())
+	}
+	run(`UPDATE users SET role=? WHERE id=?`, account.Role, account.ID)
+	if got := deliver(key, "21"); got != http.StatusNoContent || status() != "active" {
+		t.Errorf("the role repaired: %d, account %s, want the same event applied", got, status())
+	}
+	// So does a pause: it needs no role, and its end does.
+	run(`UPDATE users SET role='admin' WHERE id=?`, account.ID)
+	active, reason = false, `,"ky_reason":"`+store.ReasonOrgNotActive+`"`
+	if got := deliver(key, "22"); got != http.StatusNoContent || status() != store.AccountPaused {
+		t.Errorf("a pause after a role change here: %d, account %s", got, status())
+	}
+	active, reason = true, ""
+	if got := deliver(key, "23"); got != http.StatusServiceUnavailable || status() != store.AccountPaused {
+		t.Errorf("the end of a pause for another role: %d, account %s, want 503 and nothing changed", got, status())
+	}
+	run(`UPDATE users SET role=? WHERE id=?`, account.Role, account.ID)
+	active = false
 	for what, content := range map[string]string{"a credential too short": "short", "an empty credential": ""} {
 		if err := os.WriteFile(directory, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := deliver(key, "20"); got != http.StatusServiceUnavailable {
+		if got := deliver(key, "24"); got != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d, want 503", what, got)
 		}
 	}
@@ -601,6 +643,25 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	}
 	if got := deliver("another-credential-of-at-least-32-bytes", "30"); got != http.StatusUnauthorized {
 		t.Errorf("a wrong secret: %d, want 401", got)
+	}
+	// A removal takes nothing from an account that is gone: it is recorded as applied, not sent again
+	// for ever. Giving access to it is not.
+	run(`DELETE FROM users WHERE id=?`, account.ID)
+	for _, c := range []struct {
+		what     string
+		active   bool
+		revision string
+		want     int
+	}{
+		{"access given to an account that is gone", true, "30", http.StatusServiceUnavailable},
+		{"a removal of an account that is gone", false, "31", http.StatusNoContent},
+		{"the same removal again", false, "31", http.StatusNoContent},
+		{"an older removal", false, "30", http.StatusUnprocessableEntity},
+	} {
+		active = c.active
+		if got := deliver(key, c.revision); got != c.want {
+			t.Errorf("%s: %d, want %d", c.what, got, c.want)
+		}
 	}
 }
 

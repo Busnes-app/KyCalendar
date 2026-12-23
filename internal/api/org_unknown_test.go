@@ -230,28 +230,28 @@ func TestAnAnswerFromTheFutureWaitsAndKeepsItsSessions(t *testing.T) {
 	}
 }
 
-// A confirmed answer ends sessions as before, also when it is old: an org whose last answer is
-// suspended stops, and the web and native sessions are revoked.
-func TestAStaleSuspendedOrgStillEndsSessions(t *testing.T) {
+// A confirmed stop counts also when it is old: an org whose last answer is suspended is refused as
+// org_not_active, not told to wait, and its web and native sessions come back with the resume.
+func TestAStaleSuspendedOrgIsRefusedAndKeepsItsSessions(t *testing.T) {
 	t.Parallel()
 	c := newCustomerOrg(t)
 	c.answer(t, "suspended")
 	c.age(t)
-	if r := c.webGet(t, "/api/calendars"); r.Code != http.StatusUnauthorized {
+	if r := c.webGet(t, "/api/calendars"); r.Code != http.StatusForbidden || codeOf(t, r.Body.Bytes()) != "org_not_active" {
 		t.Errorf("web session of a stale suspended org: %d %s", r.Code, r.Body.String())
 	}
-	if r := c.nativeGet(t, "/api/calendars"); r.Code != http.StatusUnauthorized || codeOf(t, r.Body.Bytes()) != "session_revoked" {
+	if r := c.nativeGet(t, "/api/calendars"); r.Code != http.StatusForbidden || codeOf(t, r.Body.Bytes()) != "org_not_active" {
 		t.Errorf("native session of a stale suspended org: %d %s", r.Code, r.Body.String())
 	}
 	if r := invite(t, c.w.srv, "sub-dave", "inv-dave-s"); r.Code != 404 || codeOf(t, r.Body.Bytes()) != "no_user" {
 		t.Errorf("KyPost for a stale suspended org: %d %s", r.Code, r.Body.String())
 	}
 	c.answer(t, "active")
-	if r := c.webGet(t, "/api/calendars"); r.Code != http.StatusUnauthorized {
-		t.Errorf("the web session came back with the resume: %d", r.Code)
+	if r := c.webGet(t, "/api/calendars"); r.Code != http.StatusOK {
+		t.Errorf("the web session after the resume: %d", r.Code)
 	}
-	if r := c.nativeGet(t, "/api/calendars"); r.Code != http.StatusUnauthorized {
-		t.Errorf("the native session came back with the resume: %d", r.Code)
+	if r := c.nativeGet(t, "/api/calendars"); r.Code != http.StatusOK {
+		t.Errorf("the native session after the resume: %d", r.Code)
 	}
 }
 

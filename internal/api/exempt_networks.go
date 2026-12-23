@@ -51,7 +51,7 @@ func (s *Server) reloadExempt(ctx context.Context) {
 		list, err = s.combineExemptNetworks(stored)
 	}
 	if err != nil {
-		log.Printf("[SECURITY] stored rate-limit exempt networks ignored: %v", err)
+		log.Printf("[SECURITY] stored rate-limit exempt networks ignored: %s", store.LogText(err))
 		list, _ = s.combineExemptNetworks("")
 		stored = "\x00unreadable" // read again next time
 	}

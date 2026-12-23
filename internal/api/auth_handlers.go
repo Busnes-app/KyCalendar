@@ -219,6 +219,10 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	user, sess, err := s.sessions.AuthenticateRequest(r)
+	if errors.Is(err, auth.ErrOrgNotActive) {
+		s.writeAPIError(w, errOrgNotServing) // not signed out: the session works again with the org
+		return
+	}
 	if err != nil && !auth.SignedOut(err) {
 		s.writeUnavailable(w, err)
 		return

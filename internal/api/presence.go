@@ -58,6 +58,9 @@ func (s *Server) pushPresence(ctx context.Context, p store.PresencePush) error {
 	if err != nil {
 		return err
 	}
+	if u.Status == store.AccountPaused {
+		return nil // paused since DuePresence read the row: it waits
+	}
 	if u.Status != "active" || !s.meetingsFor(u) {
 		return cals.PushedPresence(ctx, p.UserID, p.Rev, now.Add(store.PresenceRefresh))
 	}

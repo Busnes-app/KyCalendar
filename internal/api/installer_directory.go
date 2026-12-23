@@ -71,6 +71,7 @@ func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request
 		s.writeError(w, 400, "Invalid directory identity or revision")
 		return
 	}
+	reason, _ := attrs["ky_reason"].(string)
 	admin := false
 	if roles, ok := attrs["roles"].([]any); ok {
 		for _, item := range roles {
@@ -82,7 +83,7 @@ func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request
 	}
 	sum := sha256.Sum256(append([]byte(event.Type+"\x00"), raw...))
 	digest := hex.EncodeToString(sum[:])
-	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin); err != nil {
+	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin, reason); err != nil {
 		switch {
 		case errors.Is(err, store.ErrDirectoryRefused):
 			s.writeError(w, 422, "Directory revision or assigned identity refused") // it can never apply

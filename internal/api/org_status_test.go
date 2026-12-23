@@ -124,7 +124,7 @@ func (p *orgProbes) served(t *testing.T, w *bookingWorld, when string) {
 // refused fails t unless every credential type is refused as for an org that does not serve.
 func (p *orgProbes) refused(t *testing.T, w *bookingWorld, when string) {
 	t.Helper()
-	if got := p.session(); got != http.StatusUnauthorized {
+	if got := p.session(); got != http.StatusForbidden {
 		t.Errorf("%s: session %d", when, got)
 	}
 	if got := p.login(); got != http.StatusUnauthorized {
@@ -139,8 +139,8 @@ func (p *orgProbes) refused(t *testing.T, w *bookingWorld, when string) {
 }
 
 // An org that is not active is refused on every credential type (tenancy spec D6, Lifecycle):
-// its session ends, its booking pages and its KyPost messages answer as for nobody. A resume
-// brings public and peer routes back; the revoked session stays gone.
+// its session gets 403, its booking pages and its KyPost messages answer as for nobody. A resume
+// brings all of them back, the same session too.
 func TestASuspendedOrgIsRefusedEverywhere(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
@@ -153,8 +153,8 @@ func TestASuspendedOrgIsRefusedEverywhere(t *testing.T) {
 	p.refused(t, w, "suspended")
 	setOrgStatus(t, w.cfg, store.DefaultOrg, "active")
 	p.served(t, w, "resumed")
-	if got := p.session(); got != http.StatusUnauthorized {
-		t.Errorf("the session came back with the resume: %d", got)
+	if got := p.session(); got != http.StatusOK {
+		t.Errorf("the session after the resume: %d", got)
 	}
 }
 

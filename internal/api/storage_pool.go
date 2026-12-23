@@ -18,7 +18,7 @@ import (
 // same persisted snapshots and idempotent result handling.
 func (s *Server) SyncStoragePool(ctx context.Context) {
 	if err := s.syncStoragePool(ctx); err != nil {
-		log.Printf("suite: storage: %v", err)
+		log.Printf("suite: storage: %s", store.LogText(err))
 	}
 }
 
@@ -27,7 +27,7 @@ func (s *Server) SyncStoragePool(ctx context.Context) {
 func (s *Server) SyncStorageRefresh(ctx context.Context) bool {
 	due, err := s.reportStoragePool(ctx, true)
 	if err != nil {
-		log.Printf("suite: storage refresh: %v", err)
+		log.Printf("suite: storage refresh: %s", store.LogText(err))
 	}
 	return due || err != nil
 }
