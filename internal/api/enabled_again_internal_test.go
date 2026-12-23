@@ -248,52 +248,46 @@ func TestAnActivationIsNoWayRoundTheBinding(t *testing.T) {
 		t.Errorf("an account of an earlier issuer: %s", got)
 	}
 
-	w = newPauseWorld(t)
-	w.update("user.deactivated", false, "")
-	w.update("user.updated", true, "")
-	if _, _, err := w.s.bindAccounts(t.Context(), kyidentityAt("https://other.example.com")); err != nil {
-		t.Fatal(err)
+	// The provider changes and changes back. Whoever was here then, however their access stood, comes back
+	// only by an administrator: no activation does it, nor a removal and an activation after it.
+	enable := func(w *pauseWorld) error {
+		return w.s.store.Users().EnableKyIdentityUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer)
 	}
-	if _, _, err := w.s.bindAccounts(t.Context(), kyidentityAt(w.idp.URL)); err != nil {
-		t.Fatal(err)
-	}
-	if got := w.status(); got != "inactive" {
-		t.Fatalf("after the provider changed twice: %s", got)
-	}
-	w.update("user.updated", true, "")
-	if got := w.status(); got != "inactive" {
-		t.Errorf("an activation after the provider changed twice: %s", got)
-	}
-
-	// Given back by an administrator, not by the directory: the removal before it no longer counts.
-	for name, enable := range map[string]func(*pauseWorld) error{
-		"enabled": func(w *pauseWorld) error {
-			return w.s.store.Users().EnableKyIdentityUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer)
-		},
-		"reattached": func(w *pauseWorld) error {
-			_, err := w.s.store.Users().ReattachSSOUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer)
-			return err
+	for name, before := range map[string]func(*pauseWorld){
+		"active":     func(*pauseWorld) {},
+		"paused":     func(w *pauseWorld) { w.update("user.updated", false, store.ReasonOrgNotActive) },
+		"removed":    func(w *pauseWorld) { w.update("user.updated", false, "") },
+		"given back": func(w *pauseWorld) { w.update("user.updated", false, ""); w.update("user.updated", true, "") },
+		"enabled by an administrator": func(w *pauseWorld) {
+			w.update("user.updated", false, "")
+			if err := enable(w); err != nil || w.status() != "active" {
+				t.Fatalf("enable: %v, account %s", err, w.status())
+			}
 		},
 	} {
-		w := newPauseWorld(t)
-		w.update("user.updated", false, "")
-		if name == "reattached" {
-			if _, err := rawSQL(t, w.s).Exec(`UPDATE users SET sso_issuer = 'kyidentity https://earlier.example.com'`); err != nil {
-				t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			w := newPauseWorld(t)
+			before(w)
+			for _, url := range []string{"https://other.example.com", w.idp.URL} {
+				if _, _, err := w.s.bindAccounts(t.Context(), kyidentityAt(url)); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		if err := enable(w); err != nil || w.status() != "active" {
-			t.Fatalf("%s: %v, account %s", name, err, w.status())
-		}
-		for _, url := range []string{"https://other.example.com", w.idp.URL} {
-			if _, _, err := w.s.bindAccounts(t.Context(), kyidentityAt(url)); err != nil {
-				t.Fatal(err)
+			for _, active := range []bool{true, false, true} {
+				w.update("user.updated", active, "")
+				if got := w.status(); got != "inactive" {
+					t.Fatalf("active %t after the provider changed twice: account %s", active, got)
+				}
 			}
-		}
-		w.update("user.updated", true, "")
-		if got := w.status(); got != "inactive" {
-			t.Errorf("%s, then the provider changed twice: an activation made the account %s", name, got)
-		}
+			if err := enable(w); err != nil || w.status() != "active" {
+				t.Fatalf("enable: %v, account %s", err, w.status())
+			}
+			w.update("user.updated", false, "")
+			w.update("user.updated", true, "")
+			if got := w.status(); got != "active" {
+				t.Errorf("removed and given back after an administrator enabled it: %s", got)
+			}
+		})
 	}
 }
 
