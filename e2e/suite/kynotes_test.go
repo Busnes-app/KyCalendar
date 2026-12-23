@@ -57,10 +57,16 @@ func (s *suite) notesWrite(t *testing.T, b *browser, org, subject string) notesD
 	if err != nil {
 		t.Fatalf("kynotes notebook %s key generation: %q", d.cid, gen)
 	}
-	s.sql("kynotes", fmt.Sprintf(`INSERT INTO devices(id,user_id,public_key,fingerprint,secret_hash,platform,created_at) VALUES('%s','%s','%s','e2e-%s','identity:e2e','identity','now');
-INSERT INTO key_envelopes(id,container_id,device_id,key_generation,alg,envelope,created_at)
+	// An account has one identity, shared by all its notebooks.
+	if had := s.sql("kynotes", fmt.Sprintf("SELECT id FROM devices WHERE user_id = '%s' AND platform = 'identity'", d.user)); had != "" {
+		dev = had
+	} else {
+		s.sql("kynotes", fmt.Sprintf(`INSERT INTO devices(id,user_id,public_key,fingerprint,secret_hash,platform,created_at) VALUES('%s','%s','%s','e2e-%s','identity:e2e','identity','now')`,
+			dev, d.user, base64.StdEncoding.EncodeToString(randomBytes(32)), dev))
+	}
+	s.sql("kynotes", fmt.Sprintf(`INSERT INTO key_envelopes(id,container_id,device_id,key_generation,alg,envelope,created_at)
   VALUES('%s','%s','%s',%d,'hpke-base-xwing-647a-hkdfsha256-aes256gcm-hybridsig',decode(repeat('01',93),'hex'),'now')`,
-		dev, d.user, base64.StdEncoding.EncodeToString(randomBytes(32)), dev, notesID("env"), d.cid, dev, g))
+		notesID("env"), d.cid, dev, g))
 	d.generation = g
 	var o struct{ ID string }
 	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/containers/"+d.cid+"/objects", map[string]string{"kind": "note"}, notesHdr), &o)

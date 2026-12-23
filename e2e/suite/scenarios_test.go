@@ -319,7 +319,7 @@ func TestScenarios(t *testing.T) {
 			"SELECT client_id, status, count(*), max(last_error) FROM logout_deliveries WHERE user_id = '%s' GROUP BY 1, 2 ORDER BY 1, 2", people["b1"].userID)))
 		stopped := s.answers(t, b1Has)
 		t.Logf("b1 while org B is suspended: %v", stopped)
-		noneRevoked(t, "b1 while org B is suspended", stopped)
+		noneErased(t, "b1 while org B is suspended", stopped)
 		for who, a := range stopped {
 			switch app, _, _ := strings.Cut(who, " "); {
 			case who == "notes sealed link":
@@ -355,7 +355,7 @@ func TestScenarios(t *testing.T) {
 		s.restartServices("kymessages")
 		orgB("active")
 		resumed := s.answers(t, b1Has)
-		noneRevoked(t, "b1 after the resume", resumed)
+		noneErased(t, "b1 after the resume", resumed)
 		t.Errorf("b1's credentials from before the suspension, after the resume: %v. The expected answers are not fixed yet", resumed)
 		// Fresh sign-in succeeds across all four apps.
 		people["b1"].browser = s.browser()

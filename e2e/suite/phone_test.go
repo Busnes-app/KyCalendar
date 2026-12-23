@@ -197,13 +197,25 @@ func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 	return out
 }
 
-// noneRevoked fails for an answer on which an app erases what it holds: only a removed account or
-// a deleted org may get one, never a paused org.
-func noneRevoked(t *testing.T, when string, got map[string]string) {
+// erases are the answers on which an app's phone erases what it holds, as the Android apps read them.
+var erases = map[string][]string{
+	"cal-x":    {"account_revoked"},
+	"messages": {"session_revoked", "device_revoked"},
+	"notes":    {"device_revoked"},
+	"post":     {"device_revoked"},
+}
+
+// noneErased fails for an answer on which a phone erases its data: only a removed account or a
+// deleted org may get one, never a paused org.
+func noneErased(t *testing.T, when string, got map[string]string) {
 	t.Helper()
 	for who, a := range got {
-		if strings.Contains(a, "revoked") || strings.Contains(a, "wipe") {
-			t.Errorf("%s, %s: %q would erase the app's data", when, who, a)
+		app, kind, _ := strings.Cut(who, " ")
+		for _, code := range erases[app] {
+			if kind == "phone" && strings.Contains(a, code) || strings.Contains(a, "wipe") {
+				t.Errorf("%s, %s: on %q the phone erases its data", when, who, a)
+				break
+			}
 		}
 	}
 }
