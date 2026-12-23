@@ -264,7 +264,6 @@ func (s *suite) kept(t *testing.T, when string, phones map[string]phone) {
 // eraseChange is the change that makes an app tell a deleted org's phones to erase, while the
 // pinned commit does not have it.
 var eraseChange = map[string]string{
-	"notes": "KyNotes #317",
 	"cal-x": "KyCalendar's change after #389",
 }
 
