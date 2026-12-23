@@ -13,9 +13,8 @@ var stepUpWindow = 10 * time.Minute
 // requireStepUp reports whether the request's session was signed in within stepUpWindow. When it
 // was not, it writes 403 reauth_required ("Sign in again to <what>") and returns false.
 func (s *Server) requireStepUp(w http.ResponseWriter, r *http.Request, what string) bool {
-	_, sess, err := s.sessions.AuthenticateRequest(r)
-	if err != nil {
-		s.writeError(w, http.StatusUnauthorized, "Authentication required")
+	_, sess := s.authenticate(w, r)
+	if sess == nil {
 		return false
 	}
 	if sess.Unproven || time.Since(sess.CreatedAt) > stepUpWindow {

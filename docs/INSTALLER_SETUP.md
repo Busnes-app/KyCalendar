@@ -44,6 +44,13 @@ atomically revokes sessions, MFA challenges, pairings and app passwords with its
 retaining accounts and calendar content. A newer activation preserves the assigned role.
 Managed `/api/sso/kysignon/sync` delegates to the same transport.
 
+An event that can never apply is 422 (400 when it isn't a valid resource), a wrong signature 401.
+Whatever is this server's is 503 with `Retry-After`: a failing database, an unreadable or missing
+setup or directory record, an assigned account that is gone or whose role or sign-in was changed
+here, an unusable directory credential, or a body that didn't arrive whole. KyIdentity sends the same
+event again, and it applies once the cause is repaired. The log names one of `setup missing`,
+`credential unavailable`, `retained state unreadable`, `body not received` and `store failed`.
+
 `GET /api/installer/network` returns only client address, scheme and trusted-peer decision,
 with `no-store`, using native `KY_TRUSTED_PROXIES` resolution.
 

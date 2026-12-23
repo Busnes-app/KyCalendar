@@ -209,7 +209,7 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		// A demotion fails closed: the role stays, but the administrator's grants do not.
 		if user.Role == "admin" {
 			if rerr := s.store.Users().RevokeSSOUser(ctx, user.ID, false); rerr != nil {
-				log.Printf("sso: revoking %s after a failed demotion: %v", user.ID, rerr)
+				log.Printf("sso: revoking %s after a failed demotion failed", user.ID)
 			}
 		}
 		return nil, err
@@ -302,9 +302,13 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	// credentials again; the callback then needs an auth_time from after this request.
 	authURL, err := p.AuthURL(r.Context(), redirectURI, state, verifier, nonce, stepUp, loginHint)
 	if err != nil {
-		log.Printf("sso: %s authorization URL failed: %v", p.Kind, err)
+		log.Printf("sso: %s authorization URL failed: %s", p.Kind, sso.Cause(err))
 		if web && !keyedStart {
 			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
+		if errors.Is(err, sso.ErrCredential) {
+			s.writeUnavailable(w, sso.ErrCredential)
 			return
 		}
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
@@ -372,6 +376,17 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		s.writeError(w, status, msg)
 	}
+	// unavailable answers a step this server failed: 503, or the browser flow's page with Try again.
+	// why is logged: fixed text, since the cause may name the account.
+	unavailable := func(why string) {
+		err := errors.New(why)
+		if web {
+			log.Printf("[API] unavailable: %v", err)
+			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
+		s.writeUnavailable(w, err)
+	}
 	cookie, err := r.Cookie("ky_pkce_" + state)
 	if err != nil || cookie.Value == "" {
 		fail(http.StatusBadRequest, "Invalid or expired SSO state")
@@ -416,9 +431,12 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	redirectURI := fmt.Sprintf("%s/api/sso/kysignon/callback", s.config.Server.AppURL)
 	claims, err := p.Exchange(r.Context(), code, verifier, redirectURI, nonce)
+	if errors.Is(err, sso.ErrCredential) {
+		unavailable(sso.ErrCredential.Error())
+		return
+	}
 	if err != nil {
-		// The error can carry the token endpoint's response or a refused address: logged only.
-		log.Printf("sso: %s code exchange failed: %v", p.Kind, err)
+		log.Printf("sso: %s code exchange failed: %s", p.Kind, sso.Cause(err))
 		fail(http.StatusUnauthorized, "Sign-in failed")
 		return
 	}
@@ -466,7 +484,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusForbidden, "Account is not active")
 		return
 	case errors.Is(err, errOtherIssuer):
-		log.Printf("sso: sign-in for subject %s refused: the account belongs to another sign-in provider", claims.Subject)
+		log.Print("sso: sign-in refused: the account belongs to another sign-in provider") // a subject can be a name or an address
 		fail(http.StatusForbidden, "This account belongs to a previous sign-in provider")
 		return
 	case errors.Is(err, errNoOrg):
@@ -490,12 +508,11 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	case errors.Is(err, errUsernameTaken):
-		log.Printf("sso: sign-in for subject %s refused: username belongs to another account", claims.Subject)
+		log.Print("sso: sign-in refused: username belongs to another account")
 		fail(http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it on the People screen")
 		return
 	case err != nil:
-		log.Printf("sso: provisioning subject %s failed: %v", claims.Subject, err)
-		fail(http.StatusInternalServerError, "Failed to provision SSO user")
+		unavailable("sso: provisioning failed")
 		return
 	}
 
@@ -513,7 +530,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		// The cookie's five minutes are the browser's to keep: a start older than that, from a
 		// signed cookie kept back, is refused here too.
 		if err != nil || time.Since(time.Unix(start, 0)) > 5*time.Minute || claims.AuthTime.IsZero() || claims.AuthTime.Before(time.Unix(start, 0).Add(-time.Minute)) {
-			log.Printf("sso: step-up for subject %s refused: the provider did not report a fresh sign-in (auth_time %v)", claims.Subject, claims.AuthTime)
+			log.Printf("sso: step-up refused: the provider did not report a fresh sign-in (auth_time %v)", claims.AuthTime)
 			fail(http.StatusUnauthorized, "Your sign-in provider did not ask for your password again, so this sign-in cannot confirm it is you")
 			return
 		}
@@ -547,7 +564,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		fail(http.StatusInternalServerError, "Session creation failed")
+		unavailable("sso: session creation failed")
 		return
 	}
 
@@ -619,7 +636,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 	}
 
 	if ten, err := s.store.Tenancy(r.Context()); err != nil {
-		s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
+		s.directoryUnavailable(w, "store failed")
 		return
 	} else if ten.Multi {
 		s.handleTenantDirectory(w, r)
@@ -630,27 +647,37 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 		sig = r.Header.Get("X-Signature-SHA256")
 	}
 
-	if _, err := s.store.Settings().GetSetting(r.Context(), store.InstallerConfigKey); err == nil {
+	// The running configuration says so too: without its record the event is still a managed one.
+	if _, err := s.store.Settings().GetSetting(r.Context(), store.InstallerConfigKey); err == nil || (errors.Is(err, store.ErrNotFound) && s.config.InstallerSSO != nil) {
 		s.handleInstallerDirectory(w, r)
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
-		s.writeError(w, 503, "Directory unavailable")
+		s.directoryUnavailable(w, "store failed")
 		return
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "Failed to read request body")
+		s.directoryBodyFailed(w, err, "Failed to read request body")
 		return
 	}
 
 	if err := s.kysignon.HandleSyncWebhook(r.Context(), body, sig); err != nil {
 		var refused kymessages.Refused
 		if errors.Is(err, kymessages.ErrRetry) || errors.Is(err, kymessages.ErrNotConnected) || errors.As(err, &refused) {
-			log.Printf("[SSO] sync webhook meeting cleanup failed: %v", err)
-			s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
+			s.directoryUnavailable(w, "meeting clean-up failed")
 			return
 		}
-		s.writeError(w, http.StatusUnauthorized, err.Error())
+		// Anything but a refusal is this server's: the same delivery may apply when sent again.
+		switch {
+		case errors.Is(err, sso.ErrWebhookRefused):
+			s.writeError(w, http.StatusUnauthorized, err.Error())
+		case errors.Is(err, sso.ErrWebhookCredential):
+			s.directoryUnavailable(w, "credential unavailable")
+		case errors.Is(err, store.ErrAlreadyExists):
+			s.directoryUnavailable(w, "name held by another account here")
+		default:
+			s.directoryUnavailable(w, "store failed")
+		}
 		return
 	}
 
@@ -686,12 +713,12 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		log.Printf("sso: %s back-channel logout: provider unusable: %v", p.Kind, err)
+		log.Printf("sso: %s back-channel logout: provider unusable: %s", p.Kind, sso.Cause(err))
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
 	if refused, err := s.logoutOrgRefused(r.Context(), s.hashIP(r), p, claims); err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: organisation check")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	} else if refused {
@@ -702,7 +729,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 	spent := sha256.Sum256([]byte(p.Binding + "\x00" + claims.JWTID))
 	fresh, err := s.store.Coordination().SpendChallenge(r.Context(), "logout:"+base64.RawURLEncoding.EncodeToString(spent[:]), claims.ReplayUntil.UnixMilli())
 	if err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: replay check")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	}
@@ -720,7 +747,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil)
 	}
 	if err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: ending the sessions")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	}
