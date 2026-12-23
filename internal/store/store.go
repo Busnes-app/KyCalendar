@@ -144,6 +144,7 @@ type Store interface {
 	StorageReportOrgs(ctx context.Context, early bool) ([]StorageDemand, error)
 	MarkStorageRefresh(ctx context.Context, org OrgID) error
 	AdvanceStorageSequence(ctx context.Context, org OrgID, past int64) error
+	AdvanceAllStorageSequences(ctx context.Context) (int, error)
 	// OrgServes reports whether org id is mirrored, active and enabled.
 	OrgServes(ctx context.Context, id OrgID) (bool, error)
 	// OrgState is OrgServing, OrgStopped, OrgUnknown (an answer too old, or a restore) or OrgDeleted.

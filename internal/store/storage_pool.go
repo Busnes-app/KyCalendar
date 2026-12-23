@@ -503,6 +503,42 @@ WHERE `+storageCustomer+` AND pool_seq<=? AND pool_stale_seq<=?`), past, org, pa
 	return tx.Commit()
 }
 
+// AdvanceAllStorageSequences is AdvanceStorageSequence for every customer org, for a database restored
+// from a backup: each goes past the current time in milliseconds, which is beyond any sequence counted
+// up from there, or past its own number where that is larger. It returns how many orgs it advanced;
+// after an error the rest is left as it was, and the call may be repeated. As above, it is only the
+// operator's: with an older server still running, both would report as the newest.
+func (s *SQLStore) AdvanceAllStorageSequences(ctx context.Context) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,pool_seq,pool_stale_seq,`+s.dbNow()+`*1000 FROM orgs WHERE `+storageCustomers+` ORDER BY id`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	type step struct {
+		org  OrgID
+		past int64
+	}
+	var steps []step
+	for rows.Next() {
+		var org OrgID
+		var seq, stale, now int64
+		if err := rows.Scan(&org, &seq, &stale, &now); err != nil {
+			return 0, err
+		}
+		steps = append(steps, step{org, max(seq, stale, now)})
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	rows.Close() // SQLite has one connection
+	for i, v := range steps {
+		if err := s.AdvanceStorageSequence(ctx, v.org, v.past); err != nil {
+			return i, fmt.Errorf("org %s: %w", v.org, err)
+		}
+	}
+	return len(steps), nil
+}
+
 // ForgetStorageGrant applies unknown_org for the outstanding report. An older reply
 // cannot revoke a newer grant, and a revoked grant never re-enters initial grace.
 func (s *SQLStore) ForgetStorageGrant(ctx context.Context, org OrgID, seq int64) error {

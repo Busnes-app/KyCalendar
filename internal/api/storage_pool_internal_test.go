@@ -327,3 +327,93 @@ func TestWritesWaitForInflightStoragePoolRefresh(t *testing.T) {
 		}
 	})
 }
+
+// A database restored from a backup knows fewer reports than KyIdentity has answered: every report is
+// stale and nothing grows, until the operator advances every org at once.
+func TestARestoredServerSavesAgainOnceAllSequencesAreAdvanced(t *testing.T) {
+	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{poolOrgTest: "active", poolOtherTest: "active", "org-staff": "active"})
+	ctx := context.Background()
+	idp.extra = map[string]any{"org_id": poolOrgTest}
+	login := ssoLogin(t, s, idp, "pool-writer", "sid-pool-writer")
+	var cookies []*http.Cookie
+	csrf := ""
+	for _, c := range login.Result().Cookies() {
+		cookies = append(cookies, c)
+		if c.Name == auth.CSRFCookieName {
+			csrf = c.Value
+		}
+	}
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.HeaderCSRF, csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w
+	}
+	send("GET", "/api/calendars", "") // makes the personal calendar
+	u, err := s.store.Users().GetUserBySSO(ctx, "kysignon", "pool-writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cals, err := s.store.Calendars().ListCalendarsByOwner(ctx, "user", u.ID)
+	if err != nil || len(cals) == 0 {
+		t.Fatalf("calendars: %v %v", cals, err)
+	}
+	save := func() *httptest.ResponseRecorder {
+		return send("POST", "/api/calendars/"+cals[0].ID+"/events", `{"title":"Saved","start":"2026-06-01T10:00:00Z","end":"2026-06-01T11:00:00Z","zone":"UTC"}`)
+	}
+
+	// KyIdentity as its contract says: a sequence it has seen, or a lower one, is stale.
+	last := map[string]int64{poolOrgTest: 4000, poolOtherTest: 7000}
+	accepted := 0
+	idp.suite = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/suite/storage" {
+			http.NotFound(w, r)
+			return
+		}
+		var in struct {
+			Reports []suitedir.StorageReport `json:"reports"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+		}
+		results := []map[string]any{}
+		for _, v := range in.Reports {
+			result := "stale"
+			if v.Seq > last[v.OrgID] {
+				result, last[v.OrgID] = "ok", v.Seq
+				accepted++
+			}
+			results = append(results, map[string]any{"org_id": v.OrgID, "result": result, "seq": last[v.OrgID], "ceiling_bytes": v.UsedBytes + (1 << 20), "ttl_seconds": 900, "pool_bytes": 10 << 20, "org_used_bytes": v.UsedBytes})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"results": results})
+	}
+	for range 2 {
+		if err := s.syncStoragePool(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := save(); accepted != 0 || w.Code != http.StatusInsufficientStorage {
+		t.Fatalf("restored: %d reports accepted, save answers %d %s", accepted, w.Code, w.Body)
+	}
+
+	// The old server reported on until it was stopped, past what the restored one was told.
+	last[poolOrgTest] += 10
+	last[poolOtherTest] += 10
+	if n, err := s.store.AdvanceAllStorageSequences(ctx); err != nil || n != 2 {
+		t.Fatalf("advanced %d orgs: %v", n, err)
+	}
+	if w := save(); w.Code != http.StatusInsufficientStorage {
+		t.Fatalf("the step itself gave space: %d", w.Code)
+	}
+	if err := s.syncStoragePool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w := save(); accepted != 2 || w.Code != http.StatusCreated {
+		t.Fatalf("after the step: %d reports accepted, save answers %d %s", accepted, w.Code, w.Body)
+	}
+}

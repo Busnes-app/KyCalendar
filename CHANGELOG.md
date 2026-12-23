@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Multi-tenant: `kycalendar advance-storage-sequence -all` repairs the storage reports of every
+  organization in one step after a database restore. KyIdentity ignores reports numbered lower than
+  the last ones it saw, so a restored server could not save anything that needs more space until each
+  organization had been repaired by hand. Stop every server on the old database first; nothing runs
+  the step automatically. `-org` with `-past` works as before. No configuration or schema change.
+
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role
   was repaired, and the account stayed active until then. It now applies at once: the account becomes
