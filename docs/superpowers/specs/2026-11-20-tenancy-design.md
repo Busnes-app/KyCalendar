@@ -400,7 +400,9 @@ user carries the org. No request header, path or form field ever names an org fo
 > - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
 >   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,
 >   ends access. Their waiting mail, meeting rooms, presence and outside calendars stay as they are
->   until then.
+>   until then. An activation lifts a pause only if it is not numbered below it and was signed in a
+>   later second. One that is later by only one of the two answers 503: KyIdentity signs a current one
+>   anew when it sends it again.
 > - An `active: true` ends an administrator's sessions (`session_revoked`), also when it lifts a
 >   pause: the body doesn't show app roles, so the role is proved again at the next sign-in.
 > - Unknown accounts and accounts of another binding answer `204`, as removals already gone.
@@ -455,10 +457,11 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
 - Its `jti` is spent once in `spent_challenges` (keyed by issuer and `jti`, hashed) until the
   token can no longer be accepted. A replay is refused and audited `auth.sso_logout_replayed`.
   KyIdentity sends a fresh token for each delivery attempt.
-- `ky_reason` in the token says why. `org_not_active` ends nothing: KyCalendar reads the org's status
-  first, if it doesn't already know it as stopped, and answers `503` when it can't, before the `jti`
-  is spent. `sign_in_again` expires the sessions instead of revoking them. No reason, or an unknown
-  one, ends them as above.
+- `ky_reason` in the token says why. For `org_not_active` KyCalendar reads the org's status first, if it
+  doesn't already know it as stopped, and answers `503` when it can't, before the `jti` is spent. If the
+  org or the person is off here, it ends nothing. If both still look active, the person's own update is
+  late or lost, and it expires the sessions. `sign_in_again` expires them too, instead of revoking them.
+  No reason, or an unknown one, ends them as above.
 
 ### Suite answers
 

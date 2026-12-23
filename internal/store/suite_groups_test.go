@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
@@ -129,7 +130,7 @@ func TestSuiteGroupLifecycle(t *testing.T) {
 	if ch := reconcile(t, st, store.SuiteGroup{ID: "kg1", Name: "Sales EMEA", Active: true, Subjects: []string{"sub-ann", "sub-bob"}}); ch.Changed() {
 		t.Fatalf("a pause changed the members: %+v", ch)
 	}
-	if err := st.Users().ResumeSSOUser(ctx, "usr_bob", store.DirectoryOrder{Revision: 1}); err != nil {
+	if err := st.Users().ResumeSSOUser(ctx, "usr_bob", store.DirectoryOrder{Revision: 2, Signed: time.Unix(1, 0)}); err != nil {
 		t.Fatal(err)
 	}
 	// Remove a member.

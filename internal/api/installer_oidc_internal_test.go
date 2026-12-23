@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
@@ -82,7 +83,7 @@ func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
 			t.Fatalf("paused sign-in with roles %v: %d %s, %+v %v", roles, w.Code, w.Body, u, err)
 		}
 	}
-	if err := s.store.Users().ResumeSSOUser(ctx, daily.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+	if err := s.store.Users().ResumeSSOUser(ctx, daily.ID, store.DirectoryOrder{Revision: 2, Signed: time.Unix(1, 0)}); err != nil {
 		t.Fatal(err)
 	}
 	// Owned application grants cannot be overwritten by the native sign-in screen.

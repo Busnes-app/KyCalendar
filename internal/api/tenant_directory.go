@@ -50,9 +50,11 @@ type directoryUser struct {
 // account's own; else it is a removal. Removals apply whatever the body's org; a profile change
 // applies, and erasure deletes the account's data, only when org_id is the account's own. It never
 // creates an account (the first sign-in does) and never activates one whose access ended. Every event
-// it acts on or ignores answers 204, so KyIdentity stops retrying. A replay applies again everything
-// that takes access away (it is idempotent), so a retry racing a first delivery that then fails loses
-// nothing; its profile write is skipped, and it pauses or lifts a pause only if nothing newer did.
+// it acts on or ignores answers 204, so KyIdentity stops retrying; an activation that is after
+// a pause by its number or by the second it was signed in, but not by both, answers 503, as only a current
+// one is sent again. A replay applies again everything that takes access away (it is idempotent), so a retry racing a first delivery
+// that then fails loses nothing; its profile write is skipped, and it pauses or lifts a pause only if
+// nothing newer did.
 func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
@@ -153,9 +155,14 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		if err == nil && own {
 			err = users.ResumeSSOUser(ctx, u.ID, order)
 		}
-		if err == nil && own && !replayed { // a replay never rewrites the profile
+		if err == nil && own && !replayed { // neither a replay nor an update older than the last one rewrites the profile
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
+	}
+	if errors.Is(err, store.ErrOutOfOrder) {
+		forget()
+		s.directoryUnavailable(w, "directory update out of order") // a current one is sent again, signed anew
+		return
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		unavailable()

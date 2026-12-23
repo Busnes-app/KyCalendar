@@ -96,7 +96,7 @@ func TestTenantDirectoryProfileNeedsTheAccountsOrg(t *testing.T) {
 	if !strings.Contains(got, "org=org-a token_org=org-b") || !strings.Contains(got, "reason=no_org") {
 		t.Errorf("audit: %s", got)
 	}
-	if code := directoryEvent(t, s, "user.updated", "e2", scimBody("alice", "org-a", true, "alice2")); code != http.StatusNoContent {
+	if code := directoryEventAt(ctx, t, s, time.Now().Add(time.Second), "user.updated", "e2", scimBody("alice", "org-a", true, "alice2")); code != http.StatusNoContent {
 		t.Fatal(code)
 	}
 	if code := directoryEvent(t, s, "user.updated", "e1", scimBody("alice", "org-a", true, "ally")); code != http.StatusNoContent || name() != "alice2 alice2@example.com" {

@@ -1110,6 +1110,7 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 		live := "status IN ('active', '" + AccountPaused + "') AND sso_provider <> 'local' AND sso_provider IN (" + in + ")"
 		// These people are only signed out: nobody ended their accounts, so no app of theirs may ever
 		// be told so (NativeAccountEnded), also after a switch back. One disabled before keeps its answer.
+		// This stands after the deletion above, whose trigger has just written these sign-ins' tombstones.
 		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET user_id = '' WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
 			return 0, err
 		}
@@ -1451,12 +1452,48 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	return tx.Commit()
 }
 
+// PauseSSOUser counts a first delivery if its revision is above the recorded one, or if it was signed
+// later: a pause from a replica of KyIdentity whose clock is behind takes effect at once. Within one
+// second the revision decides.
 func (u *userStore) PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.movePause(ctx, userID, "active", AccountPaused, at)
+	return u.movePause(ctx, userID, "active", AccountPaused, at,
+		"(pause_revision < ? OR pause_signed < ? OR (pause_revision = ? AND pause_signed = ?))", at.Revision, at.signed(), at.Revision, at.signed())
 }
 
+// ResumeSSOUser counts a delivery only if it was signed in a later second than anything recorded, and
+// lifts a pause only if its revision isn't below the pause's either. The signature stops a late copy of
+// any number; the revision stops an activation from before the pause that is signed anew.
+//
+// KyIdentity doesn't send such an activation, as a person's updates go out one at a time and in order:
+//   - queueDesiredStateTx drops the unsent ones when it queues the next, and ClaimDueSyncEvents passes over
+//     an event while an older one of the person is pending or any attempt is open. So one answered 503 is
+//     sent again, or given up, before the pause goes out, and one without an answer holds the pause back
+//     until ResumeSyncDelivery, then goes first.
+//   - reconcileResourcesTx revives only the current revision; ResyncSystem and RetryProvisioning queue the
+//     current state as a new event; applyRestoredStateTx brings back no update that was under way.
+//
+// A KyIdentity that sends ky_reason must also number events by its database's clock (prepareSyncDeliveryTx),
+// so that a current one is above the pause after a restore or a new pairing too. A lift that fails only one
+// of the two is ErrOutOfOrder, not dropped: if it is current, KyIdentity sends it again, signed anew, and
+// shows it as failed if that never helps.
 func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.movePause(ctx, userID, AccountPaused, "active", at)
+	err := u.movePause(ctx, userID, AccountPaused, "active", at,
+		"pause_signed < ? AND (status <> '"+AccountPaused+"' OR pause_revision <= ?)", at.signed(), at.Revision)
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	later := at.signed()
+	if at.Replay { // its ID was answered before
+		later = 0
+	}
+	var refused int
+	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND (pause_revision < ? OR (status = ? AND pause_signed < ?))`), userID, at.Revision, AccountPaused, later).Scan(&refused); err != nil {
+		return err
+	}
+	if refused > 0 {
+		return ErrOutOfOrder
+	}
+	return ErrNotFound
 }
 
 // DirectoryOrder places a directory event among the others about the same person. Every attempt to
@@ -1467,19 +1504,31 @@ type DirectoryOrder struct {
 	Replay   bool
 }
 
-// movePause changes the status from one to the other and records at, in one statement. A replay counts
-// only if its revision is above the recorded one, so a late retry undoes nothing newer, and only if it
-// was signed no earlier, so an exact copy never does. The revision alone can't tell: KyIdentity counts
-// per connector, so pairing again or restoring it starts lower, which is also why a new event is not
-// held to it.
-func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder) error {
-	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, pause_signed = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local'`
-	args := []any{from, to, at.Revision, at.Signed.Unix(), time.Now().UTC(), userID}
+// signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
+func (at DirectoryOrder) signed() int64 { return max(at.Signed.Unix(), 0) }
+
+// movePause changes the status from one to the other and records at, in one statement; ErrNotFound if
+// at is older than what is recorded, or the account isn't there. order, with its args, says when an event
+// counts: one of KyIdentity's replicas may have a clock behind. A replay also needs both, a higher
+// revision and a signature no earlier, so neither a late retry nor an exact copy undoes anything newer.
+// The recorded signature never goes back, nor does a paused person's revision, so a late pause can't make
+// way for a late activation.
+func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder, order string, args ...any) error {
 	if at.Replay {
-		query, args = query+" AND pause_revision < ? AND pause_signed <= ?", append(args, at.Revision, at.Signed.Unix())
+		order, args = "pause_revision < ? AND pause_signed <= ? AND "+order, append([]any{at.Revision, at.signed()}, args...)
 	}
-	_, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
-	return err
+	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = CASE WHEN status = '` + AccountPaused + `' AND pause_revision > ? THEN pause_revision ELSE ? END, pause_signed = CASE WHEN pause_signed > ? THEN pause_signed ELSE ? END, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
+	args = append([]any{from, to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
+	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error {

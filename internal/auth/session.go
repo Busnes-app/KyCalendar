@@ -124,18 +124,8 @@ func (sm *SessionManager) IssueNativeSession(ctx context.Context, user *store.Us
 	return sess, rawToken, nil
 }
 
-// lookupSession reads the session for tokenHash. For a bearer token with no session, nativeEnd says
-// how it ended.
-func (sm *SessionManager) lookupSession(ctx context.Context, tokenHash string, bearer bool) (*store.Session, error) {
-	sess, err := sm.store.Sessions().GetSession(ctx, tokenHash)
-	if bearer && errors.Is(err, store.ErrNotFound) {
-		return nil, sm.nativeEnd(ctx, tokenHash, err)
-	}
-	return sess, err
-}
-
-// nativeEnd is the answer to a native token whose session is gone, from its tombstone; unknown when
-// it has none.
+// nativeEnd is the answer to a native token whose session is gone or expired, from its tombstone and the
+// account's state now; unknown when it has no tombstone.
 func (sm *SessionManager) nativeEnd(ctx context.Context, tokenHash string, unknown error) error {
 	end, err := sm.store.Sessions().NativeSessionEnded(ctx, tokenHash, sm.now().UTC())
 	switch {
@@ -390,6 +380,15 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	tokenHash := crypto.SHA256Hex([]byte(rawToken))
 	bearer := strings.HasPrefix(authHeader, "Bearer ") && rawToken == strings.TrimPrefix(authHeader, "Bearer ")
 
+	// ended is the answer for a session that is gone or expired. An app's account may have been disabled
+	// since the read, so nativeEnd looks again.
+	ended := func(err error) error {
+		if bearer && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired)) {
+			return sm.nativeEnd(r.Context(), tokenHash, err)
+		}
+		return err
+	}
+
 	var sess *store.Session
 	var user *store.User
 	var err error
@@ -397,15 +396,12 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	installerManaged := false
 	if sqlStore, ok := sm.store.(*store.SQLStore); ok {
 		sess, user, installerManaged, err = sqlStore.GetSessionWithUser(r.Context(), tokenHash)
-		if bearer && errors.Is(err, store.ErrNotFound) {
-			err = sm.nativeEnd(r.Context(), tokenHash, err)
-		}
 		joinedSnapshot = true
 	} else {
-		sess, err = sm.lookupSession(r.Context(), tokenHash, bearer)
+		sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, ended(err)
 	}
 	now := sm.now().UTC()
 	hardExp := sess.HardExpiresAt
@@ -418,7 +414,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			return nil, nil, delErr
 		}
 		if deleted {
-			return nil, nil, store.ErrSessionExpired
+			return nil, nil, ended(store.ErrSessionExpired)
 		}
 		// Another request may have extended expires_at concurrently; reload once.
 		if sqlStore, ok := sm.store.(*store.SQLStore); ok {
@@ -427,7 +423,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, ended(err)
 		}
 		now = sm.now().UTC()
 		hardExp = sess.HardExpiresAt
@@ -435,7 +431,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 			hardExp = sess.ExpiresAt
 		}
 		if !now.Before(sess.ExpiresAt) || !now.Before(hardExp) {
-			return nil, nil, store.ErrSessionExpired
+			return nil, nil, ended(store.ErrSessionExpired)
 		}
 	}
 
@@ -492,8 +488,8 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	// must_change_password flag. The joined SQL snapshot reads both rows atomically, and SSO
 	// accounts have no local password change.
 	if !joinedSnapshot && user.SSOProvider == "local" {
-		if _, err := sm.lookupSession(r.Context(), tokenHash, bearer); err != nil {
-			return nil, nil, err
+		if _, err := sm.store.Sessions().GetSession(r.Context(), tokenHash); err != nil {
+			return nil, nil, ended(err)
 		}
 	}
 

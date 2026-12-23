@@ -286,6 +286,15 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
+	// The old link without its validators first: if a stop or a failure comes between the events and the
+	// new link, the next check fetches the old link's events again instead of hearing "not modified".
+	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.ID, sub.URLSealed, sub.URLHost); err != nil {
+		if s.ownerPaused(w, r, err) {
+			return
+		}
+		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		return
+	}
 	if err := s.feed.Replace(ctx, c.ID, objs); err != nil {
 		if s.ownerPaused(w, r, err) {
 			return
@@ -298,6 +307,9 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.ID, sealed, host); err != nil {
+		if s.ownerPaused(w, r, err) {
+			return
+		}
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}

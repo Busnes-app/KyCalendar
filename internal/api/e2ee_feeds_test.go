@@ -479,10 +479,12 @@ func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var updates int64
 	each := func(change func(context.Context, string, store.DirectoryOrder) error, status string) {
 		t.Helper()
+		updates++
 		for _, c := range owners {
-			if err := change(w.ctx, c.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+			if err := change(w.ctx, c.user.ID, store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}); err != nil {
 				t.Error(err)
 			}
 			if u, err := w.st.Users().GetUserByID(w.ctx, c.user.ID); err != nil || u.Status != status {
@@ -589,8 +591,13 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	const id = "cal_p6_stop"
 	w.createFeedCalendar(w.alice, id, "Feed", "")
 	users, cals := w.st.Users(), w.st.Calendars()
+	var updates int64
+	next := func() store.DirectoryOrder {
+		updates++
+		return store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}
+	}
 	pause := func() {
-		if err := users.PauseSSOUser(w.ctx, w.alice.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+		if err := users.PauseSSOUser(w.ctx, w.alice.user.ID, next()); err != nil {
 			t.Error(err)
 		}
 	}
@@ -602,7 +609,7 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	back := func() {
 		t.Helper()
 		org("active")
-		if err := users.ResumeSSOUser(w.ctx, w.alice.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+		if err := users.ResumeSSOUser(w.ctx, w.alice.user.ID, next()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -690,6 +697,59 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 		if !reflect.DeepEqual(sub, was) {
 			t.Errorf("refresh: %+v, want %+v", sub, was)
 		}
+	}
+}
+
+// stopAfterEvents is a store under which someone is paused right after an outside calendar's events are stored.
+type stopAfterEvents struct {
+	store.Store
+	stop func()
+}
+
+func (s stopAfterEvents) Calendars() store.CalendarStore {
+	return stopAfterEventsCalendars{s.Store.Calendars(), s.stop}
+}
+
+type stopAfterEventsCalendars struct {
+	store.CalendarStore
+	stop func()
+}
+
+func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap) error {
+	err := c.CalendarStore.ReplaceSealedSubscription(ctx, id, objs, lim, worker)
+	c.stop()
+	return err
+}
+
+// A stop between a new link's events and the link itself keeps the old link. Its validators are gone, so
+// the first check after the return brings its events back.
+func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
+	w := newP6World(t)
+	const id = "cal_p6_half"
+	w.createFeedCalendar(w.alice, id, "Feed", "")
+	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": id, "url": w.link}); rec.Code != http.StatusCreated {
+		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body)
+	}
+	was, err := w.st.Calendars().GetSubscription(w.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.SetStoreForTest(w.srv, stopAfterEvents{w.st, func() {
+		if err := w.st.Users().PauseSSOUser(w.ctx, w.alice.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+			t.Error(err)
+		}
+	}})
+	api.SetFeedClientForTest(w.srv, w.client)
+	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), nil)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_not_active") {
+		t.Errorf("new link: %d %s, want 403 org_not_active", rec.Code, rec.Body)
+	}
+	sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if was.ETag == "" || sub.URLSealed != was.URLSealed || sub.ETag != "" || sub.LastModified != "" {
+		t.Errorf("the subscription is %+v, was %+v; want the old link without validators", sub, was)
 	}
 }
 
