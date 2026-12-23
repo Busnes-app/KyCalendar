@@ -300,18 +300,22 @@ func (s *Server) verifyCandidateGrantAppend(ctx context.Context, org store.OrgID
 	return s.authorizeCandidate(ctx, org, gr, h)
 }
 
+// sharingClosed reports whether nobody may get more access to a personal calendar here (KYCALENDAR_SHARING).
+func (s *Server) sharingClosed() bool { return s.hosted() && !s.config.Tenancy.Sharing }
+
 // refuseNewShare answers a hosted grant that would give anyone more access to a personal calendar
 // while the operator hasn't opened sharing (KYCALENDAR_SHARING), and reports whether it did. Taking
-// access away always works: a revoke, or an account's lowered role, which alone carries cutoffs.
+// access away always works: a revoke, or an account's lowered role, which alone carries cutoffs
+// (contentkey.VerifyGrants refuses them on a first grant and on a raised role).
 func (s *Server) refuseNewShare(w http.ResponseWriter, r *http.Request, caller *store.User, cal *store.Calendar, grant contentkey.Record) bool {
-	if !s.hosted() || s.config.Tenancy.Sharing || cal.OwnerKind != "user" || string(grant.Field("action")) == "revoke" {
+	if !s.sharingClosed() || cal.OwnerKind != "user" || string(grant.Field("action")) == "revoke" {
 		return false
 	}
 	if cutoffs, err := contentkey.DecodeCutoffs(grant.Field("cutoffs")); err == nil && len(cutoffs) > 0 && string(grant.Field("target kind")) == "account" {
 		return false
 	}
 	s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "sharing personal calendars is not open")
-	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Sharing personal calendars isn't available yet", "code": "sharing_unavailable"})
+	s.writeE2EEStoreError(w, store.ErrSharingClosed)
 	return true
 }
 

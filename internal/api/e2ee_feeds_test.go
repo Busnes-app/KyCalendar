@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -997,6 +998,25 @@ func TestHostedSharingSwitch(t *testing.T) {
 
 	post("another person while closed", grant(w.adm, "reader"), http.StatusForbidden)
 	post("a higher role while closed", grant(w.bob, "manager"), http.StatusForbidden)
+	// Cutoffs mark a lowered role, which passes the switch: on anything else the chain refuses them.
+	for what, rec := range map[string]contentkey.Record{"a first share": grant(w.adm, "reader"), "a higher role": grant(w.bob, "manager")} {
+		raw, err := contentkey.EncodeCutoffs(cut()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := slices.Clone(rec.Fields)
+		fields[len(fields)-2] = raw // the state comes last
+		rec, err = contentkey.NewRecord(rec.Type, rec.Scope, fields...)
+		if err != nil || !bytes.Equal(rec.Field("cutoffs"), raw) {
+			t.Fatal(err)
+		}
+		if err := rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: w.alice.user.ID, Version: w.alice.dev.DeviceID}, w.alice.dev.DeviceSign); err != nil {
+			t.Fatal(err)
+		}
+		if got := e2eeReq(t, w.srv, w.alice.sess, "POST", path+"/chains/grant", map[string]any{"record": rec.Encode()}, w.alice.proof("POST", path+"/chains/grant")); got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), "grant_refused") {
+			t.Fatalf("%s with cutoffs: %d %s", what, got.Code, got.Body)
+		}
+	}
 	bundle, _ := w.dir[w.bob.user.ID].Bundles.Head()
 	roster, groupGrant, err := contentkey.PlanBootstrapGroupGrant(contentkey.BootstrapGroupGrantIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
 		Root: root, Grants: gc, Dir: w.dir, GroupID: group, FirstMember: w.bob.user.ID, FirstMemberBundle: bundle, Role: "editor"})
@@ -1015,7 +1035,57 @@ func TestHostedSharingSwitch(t *testing.T) {
 	if boot := bootstrap(); boot.Code != http.StatusCreated {
 		t.Fatalf("a new group while open: %d %s", boot.Code, boot.Body)
 	}
+	// Whoever joins a group gets what it was granted, so its roster takes nobody new either.
+	admBundle, _ := w.dir[w.adm.user.ID].Bundles.Head()
+	join := func(what, id string, by *p4Client, want int) {
+		t.Helper()
+		var roster *contentkey.AuthChain
+		if by == w.bob {
+			roster = by.fetchRoster(id, root, w.dir)
+		}
+		member, b := w.adm, admBundle
+		if by == w.adm {
+			member, b = w.bob, bundle
+		}
+		rec, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: by.dev, GroupID: id, Roster: roster, Root: root, Dir: w.dir, MemberAccount: member.user.ID, MemberBundle: b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := "/api/e2ee/v1/groups/" + id + "/chains/roster"
+		got := e2eeReq(t, w.srv, by.sess, "POST", at, map[string]any{"record": rec.Encode()}, by.proof("POST", at))
+		if got.Code != want || (want == http.StatusForbidden) != strings.Contains(got.Body.String(), "sharing_unavailable") {
+			t.Fatalf("%s: %d %s, want %d", what, got.Code, got.Body, want)
+		}
+		in, err := w.st.Groups().GetUserGroups(w.ctx, member.user.ID)
+		if err != nil || slices.ContainsFunc(in, func(g *store.Group) bool { return g.ID == id }) != (want == http.StatusCreated) {
+			t.Fatalf("%s: groups %v, %v", what, in, err)
+		}
+	}
 	w.env.cfg.Tenancy.Sharing = false
+	join("into a group with a grant while closed", group, w.bob, http.StatusForbidden)
+	w.env.cfg.Tenancy.Sharing = true
+	join("into a group with a grant while open", group, w.bob, http.StatusCreated)
+	w.env.cfg.Tenancy.Sharing = false
+	if err := w.st.Groups().CreateGroup(w.ctx, &store.Group{ID: "g_p6_plain", DisplayName: "Nothing shared", OrgID: w.env.org}); err != nil {
+		t.Fatal(err)
+	}
+	join("into a group without a grant while closed", "g_p6_plain", w.adm, http.StatusCreated)
+	rosters[group] = w.alice.fetchRoster(group, root, w.dir)
+	gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, rosters, w.dir)
+	kc := w.alice.fetchCalChain(calID, w.alice.user.ID, gc, rosters, w.dir)
+	leave, err := contentkey.RequiredRosterRemoveCutoffs(group, nil, root.Policy(), map[string]contentkey.CalendarCutoffHeads{
+		calID: {CalendarHead: kc.Heads[0], HasCalHead: true, GrantHead: gc.Heads[0], HasGrantHead: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := contentkey.PlanRosterRemove(contentkey.RosterRemoveIn{Dev: w.bob.dev, GroupID: group, Roster: rosters[group], Root: root, MemberAccount: w.adm.user.ID, Cutoffs: leave})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := w.bob.postRoster(group, out); res.StatusCode != http.StatusCreated {
+		t.Fatalf("out of a group while closed: %d", res.StatusCode)
+	}
+	join("back into it while closed", group, w.bob, http.StatusForbidden)
 	rosters[group] = w.alice.fetchRoster(group, root, w.dir)
 	gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, rosters, w.dir)
 
