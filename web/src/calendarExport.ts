@@ -99,10 +99,8 @@ function changed(item: PersonalItem, key: string, own: NonNullable<PersonalItem[
   if (!m) return { on: key, times: [`Now: ${now}`] };
   const date = `${m[1]}-${m[2]}-${m[3]}`, allDay = !m[4], floating = !allDay && !m[7];
   const start = allDay ? date : `${date}T${m[4]}:${m[5]}:${m[6]}Z`;
-  // The series' length gives the end it had; with occurrences alone there is none to know.
-  const length = item.series_start && item.series_end && item.all_day === allDay ? Date.parse(item.series_end) - Date.parse(item.series_start) : 0;
-  const end = new Date(Date.parse(start) + length).toISOString();
-  const was = span(start, allDay ? end.slice(0, 10) : end, allDay, item.zone, floating);
+  // With changed occurrences alone, without their series, the end it had isn't known.
+  const was = span(start, own.was_end ?? start, allDay, item.zone, floating);
   const on = allDay ? day(date) : new Date(start).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: floating ? 'UTC' : knownZone(item.zone) });
   return { on, times: was === now ? [] : [`Was: ${was}`, `Now: ${now}`] };
 }

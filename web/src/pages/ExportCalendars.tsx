@@ -58,7 +58,8 @@ export function ExportCalendars({ session }: { session: CalendarSession }) {
       const file = `${names.calendar} ${date}.zip`;
       files = exportFiles(data, names.calendar, now);
       const packed = zip(files, now);
-      // Someone who left the page or signed out gets no unencrypted file afterwards.
+      // Someone who left the page or signed out, here or in another tab, gets no unencrypted file afterwards.
+      await session.guard(true);
       signal.throwIfAborted();
       session.lifetime.signal.throwIfAborted();
       save(packed, file);

@@ -80,21 +80,25 @@ it('shows a moved occurrence with the time it had and the one it has', () => {
     const at = [...doc.querySelectorAll('dt')].find((d) => d.textContent!.startsWith('Changed on'))!;
     return [at.textContent!, ...at.nextElementSibling!.textContent!.split('\n')];
   };
-  const timed = (start: string, end: string, zone = 'Europe/Berlin') => ({ ...own, start, end, all_day: false, zone, floating: false });
+  const timed = (start: string, end: string, was_end: string, zone = 'Europe/Berlin') => ({ ...own, start, end, was_end, all_day: false, zone, floating: false });
   // 23:30 UTC is the next day in Berlin.
   const late = lines({ series_start: '2026-12-13T23:30:00Z', series_end: '2026-12-14T00:30:00Z',
-    overrides: { '20261220T233000Z': timed('2026-12-22T10:00:00Z', '2026-12-22T11:00:00Z') } });
+    overrides: { '20261220T233000Z': timed('2026-12-22T10:00:00Z', '2026-12-22T11:00:00Z', '2026-12-21T00:30:00Z') } });
   expect(late[0]).toMatch(/21/);
   expect(late[1]).toMatch(/^Was: .*21.*12:30.* to .*1:30.*\(Europe\/Berlin\)$/);
   expect(late[2]).toMatch(/^Now: .*22.*11:00.* to .*12:00.*\(Europe\/Berlin\)$/);
   expect(late[3]).toBe('Own');
   // Only the text changed: no times. Only the end changed: both.
-  expect(lines({ overrides: { '20261221T080000Z': timed('2026-12-21T08:00:00Z', '2026-12-21T09:00:00Z') } })).toHaveLength(2);
-  expect(lines({ overrides: { '20261221T080000Z': timed('2026-12-21T08:00:00Z', '2026-12-21T09:30:00Z') } })[2]).toMatch(/^Now: .*10:30/);
+  expect(lines({ overrides: { '20261221T080000Z': timed('2026-12-21T08:00:00Z', '2026-12-21T09:00:00Z', '2026-12-21T09:00:00Z') } })).toHaveLength(2);
+  expect(lines({ overrides: { '20261221T080000Z': timed('2026-12-21T08:00:00Z', '2026-12-21T09:30:00Z', '2026-12-21T09:00:00Z') } })[2]).toMatch(/^Now: .*10:30/);
+  // An occurrence of another length than the series: the end it had, or only its start when that isn't known.
+  const moved = timed('2026-12-22T08:00:00Z', '2026-12-22T11:00:00Z', '2026-12-21T11:00:00Z');
+  expect(lines({ overrides: { '20261221T080000Z': moved } })[1]).toMatch(/^Was: .*21.*9:00.* to .*12:00/);
+  expect(lines({ overrides: { '20261221T080000Z': { ...moved, was_end: undefined } } })[1]).not.toContain(' to ');
   const day = { all_day: true, series_start: '2026-12-14', series_end: '2026-12-15', zone: '', date: '2026-12-14' };
-  expect(lines({ ...day, overrides: { '20261221': { ...own, start: '2026-12-23', end: '2026-12-25', all_day: true } } }).slice(1, 3))
+  expect(lines({ ...day, overrides: { '20261221': { ...own, start: '2026-12-23', end: '2026-12-25', was_end: '2026-12-22', all_day: true } } }).slice(1, 3))
     .toEqual([expect.stringMatching(/^Was: .*21, 2026$/), expect.stringMatching(/^Now: .*23, 2026 to .*24, 2026$/)]);
-  const floating = lines({ zone: '', overrides: { '20261221T080000': { ...timed('2026-12-21T12:00:00Z', '2026-12-21T13:00:00Z', ''), floating: true } } });
+  const floating = lines({ zone: '', overrides: { '20261221T080000': { ...timed('2026-12-21T12:00:00Z', '2026-12-21T13:00:00Z', '2026-12-21T09:00:00Z', ''), floating: true } } });
   expect(floating[1]).toMatch(/8:00.* to .*9:00/);
   expect(floating.join()).not.toContain('(');
   // A time that doesn't read is not passed off as the old one.

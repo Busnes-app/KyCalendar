@@ -7,7 +7,8 @@ import { ExportCalendars } from './ExportCalendars';
 
 vi.mock('../sealedCalendarData', () => ({ sealedCalendarDataFor: vi.fn() }));
 const exportAll = vi.fn();
-const session = () => ({ lifetime: new AbortController() }) as unknown as CalendarSession;
+const guard = vi.fn(async (_force?: boolean) => {});
+const session = () => ({ lifetime: new AbortController(), guard }) as unknown as CalendarSession;
 let saved: string[];
 beforeEach(() => {
   saved = [];
@@ -16,7 +17,7 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn();
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.download); });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); exportAll.mockReset(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); exportAll.mockReset(); guard.mockReset(); });
 const work = { name: 'Work', kind: 'VEVENT' as const, ics: [], separate: [], items: [], unreadable: [] };
 
 it('warns before, saves one zip and says nothing is missing', async () => {
@@ -65,6 +66,21 @@ it.each(['left', 'locked'])('saves nothing when the page is %s just before the e
   expect(new Set(ics)).toEqual(new Set([0]));
   expect(saved).toEqual([]);
   expect(URL.createObjectURL).not.toHaveBeenCalled();
+});
+
+it.each(['signed in as someone else', 'left'])('checks the session freshly after packing: nothing is saved when it was %s', async (how) => {
+  const packing = vi.spyOn(await import('../calendarExport'), 'exportFiles');
+  exportAll.mockResolvedValue({ calendars: [work], leftOut: { shared: 0, own: 0 } });
+  const view = render(<ExportCalendars session={session()} />);
+  guard.mockImplementationOnce(async () => {
+    expect(packing).toHaveBeenCalledTimes(1);
+    if (how !== 'left') throw new Error('Calendar locked.');
+    view.unmount();
+  });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Export' })); });
+  expect(guard).toHaveBeenCalledExactlyOnceWith(true);
+  expect(saved).toEqual([]);
+  if (how !== 'left') expect((await screen.findByRole('alert')).textContent).toContain('no file was saved');
 });
 
 it('saves nothing when the export fails, and nothing after the page is left', async () => {

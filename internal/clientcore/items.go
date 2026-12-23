@@ -222,7 +222,8 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 	return skeleton.SameTimesV2([]byte(skel), b.ICal)
 }
 
-// overrideTexts is each changed occurrence's own text and, where they read, its own times.
+// overrideTexts is each changed occurrence's own text and, where they read, its own times
+// and the end the series gave it (was_end).
 func overrideTexts(raw []byte, uid string) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
@@ -247,6 +248,13 @@ func overrideTexts(raw []byte, uid string) map[string]any {
 			zone := p.Params.Get(ical.ParamTimezoneID)
 			own["start"], own["end"], own["all_day"], own["zone"] = start.Format(layout), end.Format(layout), allDay, zone
 			own["floating"] = !allDay && zone == "" && !strings.HasSuffix(p.Value, "Z")
+		}
+		if end, ok := calendar.OriginalEnd(cal, key); ok {
+			layout := time.RFC3339
+			if len(key) == len("20060102") {
+				layout = time.DateOnly
+			}
+			own["was_end"] = end.Format(layout)
 		}
 		out[key] = own
 	}
