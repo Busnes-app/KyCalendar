@@ -36,3 +36,4 @@ coverage.out
 # Generated mdBook manual
 /docs/book/
 /web/hosted/dist/assets/calendar-*.wasm
+/e2e/suite/artifacts/

@@ -88,6 +88,24 @@ services:
     memswap_limit: 224m
     profiles: [release]
 
+  # S3 only (profile browser), so outside the memory the run needs at its start: KyCalendar's
+  # hosted web app, and Chromium, which one visit at a time drives it (images/browser).
+  calendar-web:
+    image: ${CALENDAR_WEB_IMAGE:-}
+    mem_limit: 48m
+    memswap_limit: 48m
+    restart: "no"
+    profiles: [browser]
+
+  browser:
+    image: ${BROWSER_IMAGE:-}
+    mem_limit: 1g
+    memswap_limit: 1g
+    shm_size: 256m
+    restart: "no"
+    profiles: [browser]
+    volumes: [profiles:/profile] # one browser profile for each person, for the length of the run
+
   # The issuer for every cell. Its platform API listens on its own port, inside the network only.
   kyidentity: &kyidentity
     image: ${KYIDENTITY_IMAGE:?}
@@ -396,9 +414,17 @@ configs:
       }
       https://cal-x.e2e.test {
         import cert
-        reverse_proxy kycalendar-x1:8080 kycalendar-x2:8080 {
-          # The pinned KyCalendar signs OIDC nonce cookies with a process-local key.
-          lb_policy cookie kye2e_replica
+        # The kye2e server carries the self-hosted web app. Its pages come from the same commit's
+        # hosted web app instead, once S3 starts it; everything else is the server's.
+        @server path /api/* /auth/* /.well-known/* /healthz /livez /readyz /metrics /scim/* /dav/* /mcp
+        handle @server {
+          reverse_proxy kycalendar-x1:8080 kycalendar-x2:8080 {
+            # The pinned KyCalendar signs OIDC nonce cookies with a process-local key.
+            lb_policy cookie kye2e_replica
+          }
+        }
+        handle {
+          reverse_proxy calendar-web:8080
         }
       }
       https://cal-y.e2e.test {
@@ -434,6 +460,9 @@ networks:
       config:
         - subnet: ${E2E_NET:-10.213.77}.0/24
           ip_range: ${E2E_NET:-10.213.77}.0/25
+
+volumes:
+  profiles:
 
 secrets:
   tls_cert:

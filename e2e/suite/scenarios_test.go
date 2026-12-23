@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -176,45 +176,60 @@ func TestScenarios(t *testing.T) {
 		notRun(t, "backup and attachment keys under cells/<cell>/: only KyNotes uses the run's S3, under orgs/<org>/ or, from KyNotes-server #213, cells/<cell>/orgs/<org>/, and KyRecovery is not in the run")
 	})
 
-	t.Run("S3 invitation within one org, delivered directly", func(t *testing.T) {
-		t.Skip("NOT RUN: invitations, free/busy and the meeting link with KyMessages: a hosted KyCalendar takes only encrypted entries, and the driver below writes plain ones; the driver for encrypted entries is its own change")
-		a1b, a2b := people["a1"].signedIn(t, calX), people["a2"].signedIn(t, calX)
-		_, a2 := a1b.me(calX), a2b.me(calX)
-		var cals []struct {
-			ID string `json:"id"`
-		}
-		json.Unmarshal(a1b.must(200, "GET", calX+"/api/calendars", nil, nil), &cals)
-		if len(cals) == 0 {
-			t.Fatal("a1 has no calendars")
-		}
+	t.Run("S3 encrypted event in the shipped web app", func(t *testing.T) {
+		s.startBrowser(t)
 		start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Hour)
-		a1b.must(201, "POST", calX+"/api/calendars/"+cals[0].ID+"/events", map[string]any{
-			"title":     "S3",
-			"start":     start.Format(time.RFC3339),
-			"end":       start.Add(time.Hour).Format(time.RFC3339),
-			"zone":      "UTC",
-			"attendees": []string{a2.Email},
-		}, nil)
-		// a2's calendar holds it without mail: a1's free/busy lookup of a2 shows the hour busy.
-		q := url.Values{"users": {a2.Email}, "start": {start.Format(time.RFC3339)}, "end": {start.Add(time.Hour).Format(time.RFC3339)}}
-		busy := false
-		for deadline := time.Now().Add(time.Minute); !busy && time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+		title := "S3 " + random(8)
+		// busy is whether who sees a1 busy in the event's hour.
+		a1Mail := people["a1"].signedIn(t, calX).me(calX).Email
+		busy := func(who string) bool {
+			q := url.Values{"users": {a1Mail}, "start": {start.Format(time.RFC3339)}, "end": {start.Add(time.Hour).Format(time.RFC3339)}}
+			raw := people[who].signedIn(t, calX).must(200, "GET", calX+"/api/freebusy?"+q.Encode(), nil, nil)
 			var fb struct {
 				People []struct {
-					Busy []any `json:"busy"`
+					Unknown bool  `json:"unknown"`
+					Busy    []any `json:"busy"`
 				} `json:"people"`
 			}
-			json.Unmarshal(a1b.must(200, "GET", calX+"/api/freebusy?"+q.Encode(), nil, nil), &fb)
-			busy = len(fb.People) == 1 && len(fb.People[0].Busy) > 0
+			if err := json.Unmarshal(raw, &fb); err != nil || len(fb.People) != 1 {
+				t.Fatalf("%s's free/busy of a1: %s", who, raw)
+			}
+			if known := !fb.People[0].Unknown; known != (people[who].org == "A") {
+				t.Errorf("%s (org %s) knows a1 at KyCalendar: %t", who, people[who].org, known)
+			}
+			return len(fb.People[0].Busy) > 0
 		}
-		if !busy {
-			t.Error("a2's free/busy does not show a1's invitation")
+		if busy("a2") {
+			t.Error("a1 is busy before the event is made")
 		}
-		if n := sink.count(a2.Email) + sink.count(people["a2"].mailbox()); n != 1 { // the activation mail only
-			t.Errorf("%d mails reached a2, want only the activation mail", n)
+
+		const local = "2006-01-02T15:04" // the browser's time zone is UTC
+		s.visit(t, people["a1"],
+			visitStep{Do: "create", Title: title, Start: start.Format(local), End: start.Add(time.Hour).Format(local)}, visitStep{Do: "see", Title: title})
+		if !busy("a2") {
+			t.Error("a2 does not see a1 busy in the event's hour")
 		}
-		meeting(t, a1b, people, start.Add(2*time.Hour))
-		notRun(t, "KyPost's outbound send log: SMTP is off in this run")
+		if busy("b1") {
+			t.Error("b1, in another org, sees a1 busy")
+		}
+		s.visit(t, people["a2"], visitStep{Do: "miss", Title: title})
+
+		// Nothing the server stores holds the title, as text or in a bytea column's hex. a1's address,
+		// which the server does keep, shows that the dump holds this cell's rows.
+		dump, err := s.compose("exec", "-T", "postgres", "pg_dump", "-U", "postgres", "--data-only", "kycal_x")
+		if err != nil || !strings.Contains(dump, a1Mail) {
+			t.Fatalf("no usable dump of kycal_x: %v", err)
+		}
+		if strings.Contains(dump, title) || strings.Contains(dump, hex.EncodeToString([]byte(title))) {
+			t.Error("the event's title is readable in KyCalendar's database")
+		}
+
+		s.visit(t, people["a1"], visitStep{Do: "delete", Title: title})
+		if busy("a2") {
+			t.Error("a2 still sees a1 busy after the event was deleted")
+		}
+		notRun(t, "inviting a2, the meeting room at KyMessages, and a cancellation freeing a2's hour: the pinned hosted web app refuses people and meetings (web/src/sealedCalendarData.tsx, eventFields)")
+		notRun(t, "invitations by mail to and from people outside: native receiving and SMTP are off")
 	})
 
 	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
@@ -511,74 +526,6 @@ func TestScenarios(t *testing.T) {
 		notRun(t, "KyPost address_tombstones for deleted native mailboxes: not checked yet")
 		notRun(t, "KyRecovery backup deletion: KyRecovery is not in the run")
 	})
-}
-
-// meeting is S3's meeting link (contract B, KyMessages #58): a1 asks KyCalendar X for a video
-// meeting with a2; KyCalendar's meeting worker PUTs it to KyMessages under the explicit pair
-// secret, and the room holds exactly the organizer and the attendee. b1, in another org, cannot
-// open it.
-func meeting(t *testing.T, a1b *browser, people map[string]*person, at time.Time) {
-	t.Helper()
-	var cals []struct {
-		ID   string `json:"id"`
-		Role string `json:"role"`
-	}
-	json.Unmarshal(a1b.must(200, "GET", calX+"/api/calendars", nil, nil), &cals)
-	cal := ""
-	for _, c := range cals {
-		if c.Role == "owner" {
-			cal = c.ID
-			break
-		}
-	}
-	if cal == "" {
-		t.Fatalf("a1 owns no calendar at X: %+v", cals)
-	}
-	a2x := people["a2"].signedIn(t, calX).me(calX)
-	var made struct {
-		UID string `json:"uid"`
-	}
-	json.Unmarshal(a1b.must(201, "POST", calX+"/api/calendars/"+cal+"/events", map[string]any{"title": "S3 meeting",
-		"start": at.Format(time.RFC3339), "end": at.Add(time.Hour).Format(time.RFC3339), "zone": "UTC",
-		"attendees": []string{a2x.Email}, "meeting": true}, nil), &made)
-	// KyCalendar's meetings job runs every 5 s; the link appears once KyMessages answered.
-	q := url.Values{"start": {at.Add(-time.Hour).Format(time.RFC3339)}, "end": {at.Add(2 * time.Hour).Format(time.RFC3339)}, "calendar": {cal}}
-	link := ""
-	for deadline := time.Now().Add(time.Minute); link == "" && time.Now().Before(deadline); time.Sleep(2 * time.Second) {
-		var events []struct {
-			UID        string `json:"uid"`
-			MeetingURL string `json:"meeting_url"`
-		}
-		json.Unmarshal(a1b.must(200, "GET", calX+"/api/events?"+q.Encode(), nil, nil), &events)
-		for _, e := range events {
-			if e.UID == made.UID {
-				link = e.MeetingURL
-			}
-		}
-	}
-	room, ok := strings.CutPrefix(link, messages+"/chat/")
-	if !ok || room == "" || strings.Contains(room, "/") {
-		t.Fatalf("the S3 meeting got no KyMessages room link: %q", link)
-	}
-	a1m, a2m := people["a1"].signedIn(t, messages), people["a2"].signedIn(t, messages)
-	want := map[string]bool{a1m.me(messages).ID: true, a2m.me(messages).ID: true}
-	var got struct {
-		Members []struct {
-			UserID string `json:"user_id"`
-		} `json:"members"`
-	}
-	json.Unmarshal(a2m.must(200, "GET", messages+"/api/v1/rooms/"+room, nil, nil), &got)
-	ids := map[string]bool{}
-	for _, m := range got.Members {
-		ids[m.UserID] = true
-	}
-	if !maps.Equal(ids, want) {
-		t.Errorf("meeting room %s members %v, want a1 and a2 %v", room, ids, want)
-	}
-	t.Logf("meeting room %s: %d members, a1 and a2", room, len(got.Members))
-	if code, _ := people["b1"].signedIn(t, messages).do("GET", messages+"/api/v1/rooms/"+room, nil, nil); code == http.StatusOK {
-		t.Errorf("b1 (org B) opened org A's meeting room %s", room)
-	}
 }
 
 var suiteApps = []string{"kycalendar", "kymessages", "kypost", "kynotes"}

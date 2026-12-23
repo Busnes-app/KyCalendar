@@ -23,6 +23,9 @@ const (
 type passkey struct {
 	key *ecdsa.PrivateKey
 	id  []byte
+	// count is the signature counter. It stays 0, none kept, until Chromium has used the passkey:
+	// its authenticator counts, and KyIdentity then refuses a counter that does not rise.
+	count uint32
 }
 
 func newPasskey(t *testing.T) *passkey {
@@ -34,10 +37,10 @@ func newPasskey(t *testing.T) *passkey {
 	return &passkey{key: key, id: randomBytes(16)}
 }
 
-// authData is the authenticator's half of a ceremony. Its signature counter stays 0: none kept.
-func authData(rpID string, flags byte) []byte {
+// authData is the authenticator's half of a ceremony.
+func authData(rpID string, flags byte, count uint32) []byte {
 	sum := sha256.Sum256([]byte(rpID))
-	return append(append(sum[:], flags), 0, 0, 0, 0)
+	return binary.BigEndian.AppendUint32(append(sum[:], flags), count)
 }
 
 func clientData(kind, challenge string) []byte {
@@ -52,7 +55,7 @@ func (p *passkey) attestation(t *testing.T, rpID string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ad := append(authData(rpID, userPresent|withKey), make([]byte, 16)...)
+	ad := append(authData(rpID, userPresent|withKey, 0), make([]byte, 16)...)
 	ad = append(binary.BigEndian.AppendUint16(ad, uint16(len(p.id))), p.id...)
 	ad = append(ad, 0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20) // EC2, ES256, P-256, x
 	ad = append(append(append(ad, point[1:33]...), 0x22, 0x58, 0x20), point[33:]...)
@@ -63,7 +66,10 @@ func (p *passkey) attestation(t *testing.T, rpID string) []byte {
 // assertion signs one challenge.
 func (p *passkey) assertion(t *testing.T, rpID, challenge string) map[string]string {
 	t.Helper()
-	ad, cd := authData(rpID, userPresent), clientData("get", challenge)
+	if p.count > 0 {
+		p.count++
+	}
+	ad, cd := authData(rpID, userPresent, p.count), clientData("get", challenge)
 	sum := sha256.Sum256(cd)
 	digest := sha256.Sum256(append(append([]byte{}, ad...), sum[:]...))
 	sig, err := ecdsa.SignASN1(rand.Reader, p.key, digest[:])

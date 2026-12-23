@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -124,6 +125,8 @@ type suite struct {
 	t              *testing.T
 	pins           map[string]app
 	compose        func(...string) (string, error)
+	composeIn      func(stdin io.Reader, args ...string) (string, error)
+	spki           string          // the run certificate's key pin, for Chromium
 	web            *http.Transport // reaches every *.e2e.test name through front, trusting the run's CA
 	adminPass      string
 	staff          *browser
@@ -158,12 +161,16 @@ func start(t *testing.T) *suite {
 		up := strings.ToUpper(a.name)
 		env = append(env, up+"_IMAGE=kye2e/"+a.name+":"+pin.sha, up+"_RELEASE_IMAGE=kye2e-release/"+a.name+":"+pin.sha)
 	}
-	s.compose = func(args ...string) (string, error) {
+	cal := s.pins["kycalendar"]
+	env = append(env, "CALENDAR_WEB_IMAGE=kye2e/calendar-web:"+cal.sha, "BROWSER_IMAGE=kye2e/browser:"+cal.sha)
+	s.spki = spki(t, cert)
+	s.compose = func(args ...string) (string, error) { return s.composeIn(nil, args...) }
+	s.composeIn = func(stdin io.Reader, args ...string) (string, error) {
 		// A one-off container that serves instead of refusing never exits on its own.
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", composeFile, "--profile", "release"}, args...)...)
-		cmd.Env = env
+		cmd.Env, cmd.Stdin = env, stdin
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -183,7 +190,7 @@ func start(t *testing.T) *suite {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			out, _ := s.compose("logs", "--no-color")
+			out, _ := s.compose("--profile", "browser", "logs", "--no-color")
 			t.Log(out)
 		}
 		// The memory figures the spec's budget records.
@@ -192,7 +199,7 @@ func start(t *testing.T) *suite {
 			out, _ := exec.Command("docker", args...).CombinedOutput()
 			t.Logf("memory:\n%s", out)
 		}
-		if out, err := s.compose("down", "-v", "--remove-orphans"); err != nil {
+		if out, err := s.compose("--profile", "browser", "down", "-v", "--remove-orphans"); err != nil {
 			t.Errorf("compose down: %v\n%s", err, out)
 		}
 	})

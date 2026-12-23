@@ -68,6 +68,13 @@ repository as a copy.
 - `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`), its API token, and one
   administrator API call (verifying the mail domain). Claiming a domain over that API is not tested:
   the driver claims it with `kypost-server apply-setup`.
+- `browser_test.go`: `visit`, one person's visit to the hosted Calendar. The kye2e server can't carry the
+  hosted web app (KyCalendar refuses kye2e with kyhosted), so `calendar-web` serves the pinned commit's
+  own beside it and `front` sends it every page. `calendar-web` and `browser` are in the `browser` profile:
+  started in S3 only, 48 MiB and 1 GiB on top of the 5 GiB `checkMemory` allows, and no two visits at once.
+  The script finds controls by role and name; a failed visit prints what the page showed and leaves
+  a screenshot in `artifacts/`, without keys, typed text or tokens. It uses each person's passkey, whose
+  counter rises from then on.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
@@ -81,10 +88,12 @@ repository as a copy.
   The scenario enables `kycalendar`, `kymessages`, `kypost` and `kynotes` with `PATCH /platform/v1/orgs/{id}`,
   resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
   exercises:
-  - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost. S3 is skipped
-    (`NOT RUN`) until the driver can write encrypted entries, the only ones a hosted KyCalendar takes; it is a
-    direct same-org invitation and meeting link (contract B, KyMessages #58) under
-    `meeting_pair`.
+  - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost.
+  - **S3**: a1 makes, sees and deletes an event in the hosted Calendar with Chromium
+    (`browser_test.go`, `images/browser/calendar.mjs`): the shipped web apps and their WebAssembly, KyIdentity's
+    keyring page included. a2 sees a1 busy in that hour, b1 (another org) learns nothing, a2's own
+    calendar doesn't show it, and a dump of KyCalendar's database doesn't hold the title. Inviting
+    people and meeting rooms are `NOT RUN`: the pinned hosted web app refuses them.
   - **KyNotes** (S1, S2, isolation, S6, S7): a1, a2 and b1 sign in at KyNotes and c1 (cell `e2e-2`)
     is refused `org_not_active`; KyNotes' storage reports for A and B reach KyIdentity's
     `org_storage` and grow with B's writes, and none is made for C. a1 and b1 each make data;
