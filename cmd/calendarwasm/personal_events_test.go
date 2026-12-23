@@ -100,8 +100,8 @@ func TestPersonalEventEditing(t *testing.T) {
 	// A rename seals a new name that opens with the collection key.
 	var row personalSnapshot
 	json.Unmarshal(collection, &row)
-	key, _ := row.key()
-	row.Metadata, _ = key.SealCalendarMeta("org-a", "Personal", "")
+	key, _ := activeAccount.OpenCollection(row)
+	row.Metadata, _ = key.Key.SealCalendarMeta("org-a", "Personal", "")
 	collection, _ = json.Marshal(row)
 	meta, err := sealPersonalMetadata([][]byte{collection, []byte("MARKER renamed")})
 	if err != nil {
@@ -124,7 +124,7 @@ func TestPersonalEventEditsOnlyHolderObjects(t *testing.T) {
 	collection := itemSetup(t)
 	var row personalSnapshot
 	json.Unmarshal(collection, &row)
-	key, err := row.key()
+	key, err := activeAccount.OpenCollection(row)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestPersonalEventEditsOnlyHolderObjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	part, err := key.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, "mailed", plain)
+	part, err := key.Key.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, "mailed", plain)
 	if err != nil {
 		t.Fatal(err)
 	}
