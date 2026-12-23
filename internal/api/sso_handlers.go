@@ -788,6 +788,15 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 // logoutAlreadyRefused reports whether the org or the person an org_not_active logout names is refused
 // here anyway, so their sign-ins can wait for the return. If both still look active, the person's own
 // update is late or lost, and keeping the sign-in would keep it working.
+//
+// A limit the owner accepted on 23 Dec 2026: a sign-in kept because the org is stopped works again when
+// the org returns, even if the person lost KyCalendar meanwhile (it was turned off for everyone, or for
+// them) and that update has not arrived. Turned off for the org, the org itself stays stopped. The delay
+// is that of any directory update: KyIdentity sends one within seconds, or about a minute when its worker
+// finds the change, and repeats a failed one after 30 seconds, then at doubling intervals of at most 30
+// minutes, until it is delivered. One it can't deliver, refused for good or its connector held, waits for
+// its administrator. A mark on the person would not do: KyIdentity sends no update per person when an org
+// stops or returns, so nothing would lift it, and an ordinary suspension would lock everybody out.
 func (s *Server) logoutAlreadyRefused(ctx context.Context, p *sso.Provider, claims *sso.LogoutClaims) (bool, error) {
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil {
