@@ -548,7 +548,7 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	if u, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily"); err != nil || u.Status == "active" {
 		t.Errorf("the account after that removal: %+v %v", u, err)
 	}
-	// So is their account when it is gone, or its sign-in was changed here, and the whole setup record.
+	// So is their account when it has another ID, or its sign-in was changed here, and the whole setup record.
 	record, err := settings.GetSetting(ctx, "installer.user."+own)
 	if err != nil {
 		t.Fatal(err)
@@ -567,8 +567,9 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 		what           string
 		damage, repair func()
 	}{
-		{"the assigned account is gone", func() { set("installer.user."+own, strings.Replace(record, account.ID, "usr_gone", 1)) }, func() { set("installer.user."+own, record) }},
+		{"their account has another ID", func() { set("installer.user."+own, strings.Replace(record, account.ID, "usr_gone", 1)) }, func() { set("installer.user."+own, record) }},
 		{"its sign-in was changed here", func() { run(`UPDATE users SET sso_issuer='other' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET sso_issuer=? WHERE id=?`, account.SSOIssuer, account.ID) }},
+		{"their account is another sign-in's", func() { run(`UPDATE users SET sso_subject='another' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET sso_subject=? WHERE id=?`, account.SSOSubject, account.ID) }},
 		{"the setup record is gone", func() { rename(store.InstallerConfigKey, "kept") }, func() { rename("kept", store.InstallerConfigKey) }},
 	} {
 		run(`UPDATE users SET status='active' WHERE id=?`, account.ID)
@@ -631,6 +632,25 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	}
 	if got := deliver("another-credential-of-at-least-32-bytes", "30"); got != http.StatusUnauthorized {
 		t.Errorf("a wrong secret: %d, want 401", got)
+	}
+	// A removal takes nothing from an account that is gone: it is recorded as applied, not sent again
+	// for ever. Giving access to it is not.
+	run(`DELETE FROM users WHERE id=?`, account.ID)
+	for _, c := range []struct {
+		what     string
+		active   bool
+		revision string
+		want     int
+	}{
+		{"access given to an account that is gone", true, "30", http.StatusServiceUnavailable},
+		{"a removal of an account that is gone", false, "31", http.StatusNoContent},
+		{"the same removal again", false, "31", http.StatusNoContent},
+		{"an older removal", false, "30", http.StatusUnprocessableEntity},
+	} {
+		active = c.active
+		if got := deliver(key, c.revision); got != c.want {
+			t.Errorf("%s: %d, want %d", c.what, got, c.want)
+		}
 	}
 }
 

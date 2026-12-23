@@ -44,10 +44,7 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		return directoryState("configuration")
 	}
 	managed, _, err := s.InstallerIdentity(ctx, issuer, subject)
-	if errors.Is(err, ErrNotFound) {
-		return directoryState("assigned account")
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNotFound) { // an account that is gone is settled below
 		return err
 	}
 	if !managed {
@@ -127,8 +124,16 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 	if err != nil {
 		return err
 	}
-	if n != 1 { // gone since the check above, or its sign-in, or the role to give access to, was changed here
-		return directoryState("assigned account")
+	if n != 1 { // gone, or its sign-in, or the role to give access to, was changed here
+		// A removal has nothing left to take from an account that is gone: it is recorded as applied.
+		// One that is another sign-in's now, or this person's under another ID, isn't gone.
+		var accounts int
+		if err := tx.QueryRowContext(ctx, s.rebind("SELECT COUNT(*) FROM users WHERE id=? OR sso_provider=? AND sso_subject=?"), owned.UserID, "kysignon", subject).Scan(&accounts); err != nil {
+			return err
+		}
+		if status == "active" || accounts > 0 {
+			return directoryState("assigned account")
+		}
 	}
 	if status == "inactive" || event == "user.mfa_reset" {
 		for _, table := range grantTables {
