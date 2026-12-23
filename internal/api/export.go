@@ -102,7 +102,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			s.writeUnavailable(w, err)
 			return
 		}
-		log.Printf("export: user %s: %v", user.ID, err)
+		log.Printf("export: user %s: %s", user.ID, store.Cause(err))
 	}
 	for _, c := range cals {
 		body, items, unmerged, err := calendarICS(ctx, s.store, c.ID)
