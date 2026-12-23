@@ -180,3 +180,17 @@ func (b *browser) admin(password string, want int, method, rawURL string, body a
 	}
 	return b.must(want, method, rawURL, body, b.stepUp(password, method, u.Path))
 }
+
+// staffOrg is the header that names the staff organization, which KyIdentity asks for on every
+// admin route that reads or changes one organization. An empty search finds only that one.
+func (b *browser) staffOrg() map[string]string {
+	b.t.Helper()
+	var ans struct {
+		Orgs []struct{ ID string }
+	}
+	raw := b.must(200, "GET", issuer+"/api/admin/orgs", nil, nil)
+	if err := json.Unmarshal(raw, &ans); err != nil || len(ans.Orgs) != 1 {
+		b.t.Fatalf("want the staff organization alone: %v: %s", err, raw)
+	}
+	return map[string]string{"X-Ky-Org": ans.Orgs[0].ID}
+}

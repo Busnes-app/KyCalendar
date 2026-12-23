@@ -338,7 +338,7 @@ func registerSystem(b *browser, adminPass, name, callbackURL string) (string, st
 			Revision               int
 		}
 	}
-	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, nil), &registry); err != nil {
+	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
 		b.t.Fatal(err)
 	}
 	var sysRec, clientRec struct {
@@ -398,7 +398,7 @@ func registerClient(b *browser, adminPass, id string, redirects ...string) strin
 			Revision     int
 		}
 	}
-	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, nil), &registry); err != nil {
+	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
 		b.t.Fatal(err)
 	}
 	for _, record := range registry.Records {
