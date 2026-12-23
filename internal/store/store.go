@@ -260,7 +260,8 @@ type UserStore interface {
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
 	// status stays. ResumeSSOUser makes a paused one active and changes no other. Both record the
-	// order they came with, by which a replay older than what was applied since changes nothing.
+	// order they came with; one older than what was applied since changes nothing and is ErrNotFound,
+	// as is a missing account.
 	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
@@ -505,6 +506,7 @@ type CalendarStore interface {
 	// SubscriptionPaused reports whether DueSubscriptions leaves the calendar out.
 	SubscriptionPaused(ctx context.Context, calendarID string) (bool, error)
 	// SetSubscriptionSource replaces the link and forgets the old link's validators and failures.
+	// ErrOwnerPaused, and nothing stored, if the owner is paused.
 	SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error
 	// ClaimSubscriptionCheck sets checked_at to now only when the last check is older than
 	// notAfter (or there was none), and reports whether it did: one caller per window wins.

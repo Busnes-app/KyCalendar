@@ -457,8 +457,10 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	w.updateAs("on", "user.updated", true, "")
 	w.paused("the old activation again")
 
-	w.versions["paired again"] = 1 // a new connector counts from 1
-	w.updateAs("paired again", "user.updated", true, "")
+	w.versions["paired again"] = 1 // a new connector counts from 1, and signs later
+	if code := directoryEventAt(t.Context(), t, w.s, time.Now().Add(2*time.Second), "user.updated", "paired again", w.updateBody("org-a", "paired again", true, "")); code != http.StatusNoContent {
+		t.Fatalf("the new connector's update: %d", code)
+	}
 	w.works("a new update with a lower revision")
 
 	// Its secret is a new one too, so what the old connector signed can't pause anyone again.
@@ -469,7 +471,7 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	w.works("the old connector's pause")
 }
 
-// KyIdentity counts from a lower number after a restore, or after a pairing that reuses the secret. An
+// KyIdentity counts from a lower number after a restore. An
 // exact copy of an older delivery then has the higher number, but not the newer signature.
 func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 	w := newPauseWorld(t)
@@ -501,6 +503,60 @@ func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 	w.paused("a copy signed before the pause")
 	send(now, "on again", true, "")
 	w.works("the retry")
+}
+
+// The first delivery of an update can arrive after a newer one: KyIdentity drops an attempt it got no
+// answer to when the state changes again, and the lost one comes in late. It changes nothing.
+func TestALateFirstDeliveryChangesNothing(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	type event struct {
+		revision int
+		at       time.Duration
+		active   bool
+	}
+	for _, c := range []struct {
+		name          string
+		first, second event
+		applies       bool
+	}{
+		{"a pause signed and numbered before", event{12, 0, true}, event{11, -time.Minute, false}, false},
+		{"an activation signed and numbered before", event{12, 0, false}, event{11, -time.Minute, true}, false},
+		{"a pause numbered before in the same second", event{12, 0, true}, event{11, 0, false}, false},
+		{"an activation numbered after in the same second", event{11, 0, false}, event{12, 0, true}, true},
+		{"a pause numbered after in the same second", event{11, 0, true}, event{12, 0, false}, true},
+		{"an activation numbered after, from a clock five seconds behind", event{11, 0, false}, event{12, -5 * time.Second, true}, true},
+		{"a pause signed after a new pairing began at 1", event{90, -time.Minute, true}, event{1, 0, false}, true},
+		{"an activation signed after a new pairing began at 1", event{90, -time.Minute, false}, event{1, 0, true}, true},
+	} {
+		w := newPauseWorld(t)
+		send := func(id, name string, e event) {
+			t.Helper()
+			w.versions[id] = e.revision
+			reason := ""
+			if !e.active {
+				reason = store.ReasonOrgNotActive
+			}
+			body := w.updateBody("org-a", id, e.active, reason)
+			body["displayName"] = name
+			if code := directoryEventAt(t.Context(), t, w.s, now.Add(e.at), "user.updated", id, body); code != http.StatusNoContent {
+				t.Fatalf("%s: %s: %d", c.name, id, code)
+			}
+		}
+		send("first", "Alice First", c.first)
+		before, err := w.s.store.Users().GetUserByID(t.Context(), w.alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		send("second", "Alice Second", c.second)
+		if c.second.active == c.applies {
+			w.works(c.name)
+		} else {
+			w.paused(c.name)
+		}
+		if u, err := w.s.store.Users().GetUserByID(t.Context(), w.alice.ID); err != nil || !c.applies && u.DisplayName != before.DisplayName {
+			t.Errorf("%s: the name is %q %v, was %q", c.name, u.DisplayName, err, before.DisplayName)
+		}
+	}
 }
 
 // An account from before the columns has neither a number nor a time. Its first update applies, also as

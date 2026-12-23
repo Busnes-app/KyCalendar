@@ -153,7 +153,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		if err == nil && own {
 			err = users.ResumeSSOUser(ctx, u.ID, order)
 		}
-		if err == nil && own && !replayed { // a replay never rewrites the profile
+		if err == nil && own && !replayed { // neither a replay nor an update older than the last one rewrites the profile
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}

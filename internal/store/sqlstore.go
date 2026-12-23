@@ -1467,19 +1467,32 @@ type DirectoryOrder struct {
 	Replay   bool
 }
 
-// movePause changes the status from one to the other and records at, in one statement. A replay counts
-// only if its revision is above the recorded one, so a late retry undoes nothing newer, and only if it
-// was signed no earlier, so an exact copy never does. The revision alone can't tell: KyIdentity counts
-// per connector, so pairing again or restoring it starts lower, which is also why a new event is not
-// held to it.
+// movePause changes the status from one to the other and records at, in one statement; ErrNotFound if
+// at is older than the recorded one, or the account isn't there. An event seen for the first time counts
+// if its revision is above the recorded one, or if it was signed later: KyIdentity starts lower after a
+// restore or a new pairing, and one of its replicas may have a clock behind. Within one second the
+// revision decides. A replay needs both, a higher revision and a signature no earlier, so neither a late
+// retry nor an exact copy undoes anything newer.
 func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder) error {
 	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, pause_signed = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local'`
 	args := []any{from, to, at.Revision, at.Signed.Unix(), time.Now().UTC(), userID}
+	order := " AND (pause_revision < ? OR pause_signed < ? OR (pause_revision = ? AND pause_signed = ?))"
+	args = append(args, at.Revision, at.Signed.Unix())
 	if at.Replay {
-		query, args = query+" AND pause_revision < ? AND pause_signed <= ?", append(args, at.Revision, at.Signed.Unix())
+		order = " AND pause_revision < ? AND pause_signed <= ?"
+	} else {
+		args = append(args, at.Revision, at.Signed.Unix())
 	}
-	_, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
-	return err
+	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query+order), args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error {
