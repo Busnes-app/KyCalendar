@@ -1,8 +1,8 @@
 # The suite end-to-end topology (docs/superpowers/specs/2026-11-24-multi-tenant-e2e-design.md,
 # Topology). The driver (e2e/suite/smoke_test.go) sets every ${...}; only the driver's loopback
 # ports are published. dockerd starts these outside any kslot scope, so each has its own memory
-# limit, and the driver refuses a service without one or a total over 5 GiB. CoreDNS and
-# KyRecovery join with the scenarios that need them.
+# limit, and the driver refuses a service without one or a total over 5 GiB. KyRecovery joins
+# with the scenarios that need it.
 name: ${E2E_PROJECT:?}
 
 x-kycalendar: &kycalendar
@@ -84,8 +84,8 @@ services:
   kycalendar-release:
     <<: *kycalendar-x
     image: ${KYCALENDAR_RELEASE_IMAGE:?}
-    mem_limit: 256m
-    memswap_limit: 256m
+    mem_limit: 224m
+    memswap_limit: 224m
     profiles: [release]
 
   # The issuer for every cell. Its platform API listens on its own port, inside the network only.
@@ -231,8 +231,8 @@ services:
     memswap_limit: 128m
     profiles: [release]
 
-  # One deployment serving both cells (e2e-1, e2e-2) in table mode; native mail stays off until
-  # CoreDNS provides TXT/MX domain verification. SSO settings live in kypost_volumes.documents.
+  # One deployment serving both cells (e2e-1, e2e-2) in table mode, message bodies in object
+  # storage; native receiving and SMTP stay off. SSO settings live in kypost_volumes.documents.
   kypost: &kypost
     image: ${KYPOST_IMAGE:?}
     mem_limit: 384m
@@ -241,6 +241,7 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       front: { condition: service_started }
+    dns: ["${E2E_NET:-10.213.77}.251"] # asked for every name that is no service here: the mail domain's proof
     secrets: [kypost_keys, kypost_vapid, tls_cert, tls_key, e2e_ca]
     # Secrets arrive root-owned and world-readable; KyPost wants its files private and its own.
     entrypoint:
@@ -259,7 +260,12 @@ services:
       KYPOST_TENANCY: multi
       KYPOST_STAFF_ORG_ID: ${E2E_STAFF_ORG_ID:?}
       KY_CELLS: e2e-1,e2e-2
-      KYPOST_NATIVE_MAIL: "false"
+      KYPOST_NATIVE_MAIL: "true" # multi mode requires it; receiving and SMTP stay off
+      KYPOST_S3_ENDPOINT: https://s3.e2e.test
+      KYPOST_S3_BUCKET: kypost
+      KYPOST_S3_REGION: e2e
+      KYPOST_S3_ACCESS_KEY: e2e
+      KYPOST_S3_SECRET_KEY: ${E2E_S3_SECRET:?}
       KYPOST_DISABLE_AI_SORTING: "true"
       KYPOST_DATABASE_URL: postgres://postgres:${E2E_POSTGRES_PASSWORD}@postgres:5432/kypost?sslmode=verify-full&sslrootcert=/kypost/private/e2e-ca.pem
       SERVER_BASE_URL: https://post.e2e.test
@@ -282,8 +288,22 @@ services:
     memswap_limit: 128m
     profiles: [release]
 
+  # The one DNS record the suite needs: KyPost creates a hosted account only while its mail domain's
+  # proof is in DNS. No port is published, and nothing else is answered or asked elsewhere. The
+  # driver starts it once KyPost has named the record's value (kypostDomain).
+  dns:
+    image: coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
+    mem_limit: 32m
+    memswap_limit: 32m
+    restart: "no"
+    configs:
+      - { source: corefile, target: /Corefile }
+    networks:
+      default:
+        ipv4_address: ${E2E_NET:-10.213.77}.251
+
   # The suite's S3 (the SeaweedFS image KyCalendar CI pins), behind front as https://s3.e2e.test.
-  # The driver creates each bucket it needs (today: kynotes, versioned) before that app starts.
+  # The driver creates each bucket it needs (today: kynotes and kypost, versioned) before that app starts.
   s3:
     image: chrislusf/seaweedfs:4.52@sha256:57877e32bb90073b37dc109b438ba66e84fd5ed9ced5f5c04f56444ef243ce59
     mem_limit: 256m
@@ -347,6 +367,18 @@ configs:
   s3_identities:
     content: |
       {"identities":[{"name":"e2e","credentials":[{"accessKey":"e2e","secretKey":"${E2E_S3_SECRET:?}"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
+  corefile:
+    content: |
+      . {
+        errors
+        template IN TXT _kypost-mail.mail.e2e.test {
+          match "^_kypost-mail[.]mail[.]e2e[.]test[.]$$"
+          answer "{{ .Name }} 5 IN TXT \"${E2E_MAIL_PROOF:-}\""
+        }
+        template ANY ANY {
+          rcode NXDOMAIN
+        }
+      }
   caddyfile:
     content: |
       {

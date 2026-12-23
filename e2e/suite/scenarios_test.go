@@ -151,7 +151,7 @@ func TestScenarios(t *testing.T) {
 			t.Errorf("KyNotes (cell e2e-1) reported usage %s for org C (e2e-2)", r)
 		}
 		notRun(t, "the other apps' first storage report reaching KyIdentity: checked for KyNotes only")
-		notRun(t, "KyPost native mailbox allocation: requires CoreDNS TXT/MX verification for the suite mail domain")
+		notRun(t, "mail to and from KyPost's mailboxes: native receiving and SMTP are off in this run")
 	})
 
 	t.Run("S2 cells", func(t *testing.T) {
@@ -162,7 +162,7 @@ func TestScenarios(t *testing.T) {
 				t.Errorf("%s at %s: want 403 org_not_active, got %+v", c.who, c.app, r)
 			}
 		}
-		notRun(t, "KyPost cell isolation and booking page of a slug made on Y: KyPost runs as one deployment serving both cells (e2e-1,e2e-2) with native mail off")
+		notRun(t, "KyPost cell isolation and booking page of a slug made on Y: KyPost runs as one deployment serving both cells (e2e-1,e2e-2)")
 		notRun(t, "backup and attachment keys under cells/<cell>/: only KyNotes uses the run's S3, under orgs/<org>/ or, from KyNotes-server #213, cells/<cell>/orgs/<org>/, and KyRecovery is not in the run")
 	})
 
@@ -203,7 +203,7 @@ func TestScenarios(t *testing.T) {
 			t.Errorf("%d mails reached a2, want only the activation mail", n)
 		}
 		meeting(t, a1b, people, start.Add(2*time.Hour))
-		notRun(t, "KyPost's outbound send log: native mail/SMTP outbound requires CoreDNS")
+		notRun(t, "KyPost's outbound send log: SMTP is off in this run")
 	})
 
 	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, links and device.
@@ -352,7 +352,7 @@ func TestScenarios(t *testing.T) {
 			}
 		}
 		notRun(t, "KyCalendar booking page 404 on suspension: booking pages require KyCalendar-KyPost mail pairing")
-		notRun(t, "KyPost IMAP/SMTP app passwords on suspension: native mail is disabled without CoreDNS")
+		notRun(t, "KyPost IMAP/SMTP app passwords on suspension: IMAP and SMTP are off in this run")
 	})
 
 	t.Run("S7 org deletion and purge", func(t *testing.T) {
@@ -460,7 +460,7 @@ func TestScenarios(t *testing.T) {
 			}
 		}
 		notRun(t, "KyMessages MarkTenantPurged and S3 attachment prefix deletion: S3/SeaweedFS is not in the run")
-		notRun(t, "KyPost address_tombstones for deleted native mailboxes: native mail is disabled without CoreDNS")
+		notRun(t, "KyPost address_tombstones for deleted native mailboxes: not checked yet")
 		notRun(t, "KyRecovery backup deletion: KyRecovery is not in the run")
 	})
 }

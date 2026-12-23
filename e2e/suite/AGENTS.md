@@ -29,18 +29,21 @@ repository as a copy.
   because the pinned KyCalendar signs nonces with a process-local key. PostgreSQL serves TLS
   from the run's CA with bounded keepalives, because KyPost's table mode requires
   `sslmode=verify-full`; the other apps connect without TLS as before. KyPost runs live in
-  table-backed `multi` mode serving both cells (`e2e-1,e2e-2`) with `KYPOST_NATIVE_MAIL=false`
-  (native receiving/SMTP waits on CoreDNS), `PAIRING_SECRET` bound to KyIdentity's
-  `suite_webhook` secret, and `sso.json` stored in `kypost_volumes.documents`. `s3` is SeaweedFS
+  table-backed `multi` mode serving both cells (`e2e-1,e2e-2`) with `KYPOST_NATIVE_MAIL=true`,
+  message bodies in the versioned `kypost` bucket, native receiving and SMTP off, `PAIRING_SECRET` bound to KyIdentity's
+  `suite_webhook` secret, and `sso.json` stored in `kypost_volumes.documents`. `dns` (CoreDNS, a
+  fixed address, no published port) answers one name, the TXT proof of `mail.e2e.test`, and only
+  KyPost asks it: today's KyPost creates a hosted account only while that proof is in DNS. `s3` is SeaweedFS
   (the image KyCalendar CI pins) behind `https://s3.e2e.test`; the driver creates the versioned
-  `kynotes` bucket before KyNotes starts. KyNotes runs live in `multi` mode serving cell `e2e-1`
+  `kynotes` and `kypost` buckets before those apps start. KyNotes runs live in `multi` mode serving cell `e2e-1`
   (`KY_CELLS`) on PostgreSQL and that bucket, its SSO client and
   directory poll fixed by the environment, native archives off.
 - `smoke_test.go`: `start` brings one install up (images, KyIdentity's
   fresh PostgreSQL initialization, the bootstrap administrator from `kyidentity bootstrap-admin`'s one-time link, the
-  `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` bucket, `kycalendar`'s region map `e2e-1` → X,
+  `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` and `kypost` buckets, `kycalendar`'s region map `e2e-1` → X,
   `e2e-2` → Y, and the `kypost` `suite_webhook` paired system linked to the `kypost` app
-  registry record). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
+  registry record, and the mail domain claimed with KyPost's own `apply-setup`, whose TXT value
+  `dns` then serves; `kypostDomain`). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
   in multi mode against the `.test` issuer (KyCalendar X as two replicas on one database in cell
   `e2e-1`, Y in `e2e-2`; KyIdentity; KyMessages serving both cells; KyPost serving both cells
   over HTTPS; KyNotes in `e2e-1`), the release image at the same commit refuses at the last gate, and the test image
@@ -97,7 +100,7 @@ repository as a copy.
     to mark org B `deleted` and KyCalendar X, KyMessages, and KyPost to purge org B's rows
     (verifying KyPost removes `user_orgs` while retaining its opaque `subject_orgs` tombstone
     and orgs A and C stay intact).
-  Checks the run cannot make without CoreDNS, S3/SeaweedFS, or KyRecovery are logged `NOT RUN:`.
+  Checks the run cannot make without KyRecovery, or with receiving and SMTP off, are logged `NOT RUN:`.
 
 ## Local Contracts
 - Nothing here creates, suspends or deletes an org, or enables an app, by any path but
