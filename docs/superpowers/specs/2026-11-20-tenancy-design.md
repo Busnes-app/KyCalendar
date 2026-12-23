@@ -400,8 +400,9 @@ user carries the org. No request header, path or form field ever names an org fo
 > - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
 >   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,
 >   ends access. Their waiting mail, meeting rooms, presence and outside calendars stay as they are
->   until then. An activation numbered after the pause but not signed in a later second lifts nothing
->   and answers 503: KyIdentity signs a current one anew when it sends it again.
+>   until then. An activation lifts a pause only if it is not numbered below it and was signed in a
+>   later second. One that is later by only one of the two answers 503: KyIdentity signs a current one
+>   anew when it sends it again.
 > - An `active: true` ends an administrator's sessions (`session_revoked`), also when it lifts a
 >   pause: the body doesn't show app roles, so the role is proved again at the next sign-in.
 > - Unknown accounts and accounts of another binding answer `204`, as removals already gone.

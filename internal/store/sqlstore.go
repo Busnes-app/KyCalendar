@@ -1459,21 +1459,38 @@ func (u *userStore) PauseSSOUser(ctx context.Context, userID string, at Director
 		"(pause_revision < ? OR pause_signed < ? OR (pause_revision = ? AND pause_signed = ?))", at.Revision, at.signed(), at.Revision, at.signed())
 }
 
-// ResumeSSOUser counts a delivery only if it was signed in a later second than anything recorded.
-// KyIdentity counts from a lower number after a restore, so a late activation from before it can have
-// the higher revision. One with a higher revision that wasn't signed later is ErrNotSignedLater: a late
-// copy never comes again, and KyIdentity signs the retry of a current one anew.
+// ResumeSSOUser counts a delivery only if it was signed in a later second than anything recorded, and
+// lifts a pause only if its revision isn't below the pause's either. The signature stops a late copy of
+// any number; the revision stops an activation from before the pause that is signed anew.
+//
+// KyIdentity doesn't send such an activation, as a person's updates go out one at a time and in order:
+//   - queueDesiredStateTx drops the unsent ones when it queues the next, and ClaimDueSyncEvents passes over
+//     an event while an older one of the person is pending or any attempt is open. So one answered 503 is
+//     sent again, or given up, before the pause goes out, and one without an answer holds the pause back
+//     until ResumeSyncDelivery, then goes first.
+//   - reconcileResourcesTx revives only the current revision; ResyncSystem and RetryProvisioning queue the
+//     current state as a new event; applyRestoredStateTx brings back no update that was under way.
+//
+// A KyIdentity that sends ky_reason must also number events by its database's clock (prepareSyncDeliveryTx),
+// so that a current one is above the pause after a restore or a new pairing too. A lift that fails only one
+// of the two is ErrOutOfOrder, not dropped: if it is current, KyIdentity sends it again, signed anew, and
+// shows it as failed if that never helps.
 func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	err := u.movePause(ctx, userID, AccountPaused, "active", at, "pause_signed < ?", at.signed())
+	err := u.movePause(ctx, userID, AccountPaused, "active", at,
+		"pause_signed < ? AND (status <> '"+AccountPaused+"' OR pause_revision <= ?)", at.signed(), at.Revision)
 	if !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	var early int
-	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND pause_revision < ?`), userID, at.Revision).Scan(&early); err != nil {
+	later := at.signed()
+	if at.Replay { // its ID was answered before
+		later = 0
+	}
+	var refused int
+	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND (pause_revision < ? OR (status = ? AND pause_signed < ?))`), userID, at.Revision, AccountPaused, later).Scan(&refused); err != nil {
 		return err
 	}
-	if early > 0 {
-		return ErrNotSignedLater
+	if refused > 0 {
+		return ErrOutOfOrder
 	}
 	return ErrNotFound
 }
@@ -1491,16 +1508,16 @@ func (at DirectoryOrder) signed() int64 { return max(at.Signed.Unix(), 0) }
 
 // movePause changes the status from one to the other and records at, in one statement; ErrNotFound if
 // at is older than what is recorded, or the account isn't there. order, with its args, says when an event
-// counts: KyIdentity starts lower after a restore or a new pairing, and one of its replicas may have a
-// clock behind. A replay also needs both, a higher revision and a signature no earlier, so neither a late
-// retry nor an exact copy undoes anything newer.
-// The recorded signature never goes back, so a late pause can't make way for a late activation.
+// counts: one of KyIdentity's replicas may have a clock behind. A replay also needs both, a higher
+// revision and a signature no earlier, so neither a late retry nor an exact copy undoes anything newer.
+// The recorded signature never goes back, nor does a paused person's revision, so a late pause can't make
+// way for a late activation.
 func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder, order string, args ...any) error {
 	if at.Replay {
 		order, args = "pause_revision < ? AND pause_signed <= ? AND "+order, append([]any{at.Revision, at.signed()}, args...)
 	}
-	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, pause_signed = CASE WHEN pause_signed > ? THEN pause_signed ELSE ? END, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
-	args = append([]any{from, to, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
+	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = CASE WHEN status = '` + AccountPaused + `' AND pause_revision > ? THEN pause_revision ELSE ? END, pause_signed = CASE WHEN pause_signed > ? THEN pause_signed ELSE ? END, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
+	args = append([]any{from, to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
 	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
 	if err != nil {
 		return err

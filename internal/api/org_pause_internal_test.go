@@ -560,11 +560,11 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	w.updateAs("on", "user.updated", true, "")
 	w.paused("the old activation again")
 
-	w.versions["paired again"] = 1 // a new connector counts from 1, and signs later
+	w.versions["paired again"] = 100 // a new connector goes on above, as KyIdentity numbers by time
 	if code := directoryEventAt(t.Context(), t, w.s, w.sign(), "user.updated", "paired again", w.updateBody("org-a", "paired again", true, "")); code != http.StatusNoContent {
 		t.Fatalf("the new connector's update: %d", code)
 	}
-	w.works("a new update with a lower revision")
+	w.works("the new connector's update")
 
 	// Its secret is a new one too, so what the old connector signed can't pause anyone again.
 	w.s.config.SSO.KySignOnHMACSecret = "the-secret-of-the-connector-that-was-paired-again"
@@ -574,9 +574,9 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	w.works("the old connector's pause")
 }
 
-// KyIdentity counts from a lower number after a restore. An exact copy of an older delivery then has
-// the higher number, but not the newer signature.
-func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
+// A pause signed later counts whatever its number. An exact copy of an older delivery can then have the
+// higher number, but not the newer signature.
+func TestACopyOfAnOlderUpdateChangesNothing(t *testing.T) {
 	w := newPauseWorld(t)
 	send := func(at time.Time, id string, active bool, reason string) {
 		t.Helper()
@@ -585,11 +585,12 @@ func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 		}
 	}
 	now := time.Now()
-	w.versions["off"], w.versions["on"], w.versions["off again"], w.versions["on again"] = 90, 1, 2, 91
+	w.versions["off"], w.versions["on"], w.versions["renamed"], w.versions["off again"], w.versions["on again"] = 90, 91, 1, 2, 3
 	send(now.Add(-time.Minute), "off", false, store.ReasonOrgNotActive)
-	w.paused("before the restore")
-	send(now, "on", true, "")
-	w.works("the first update after the restore")
+	w.paused("off")
+	send(now.Add(-30*time.Second), "on", true, "")
+	w.works("the lift")
+	send(now.Add(-20*time.Second), "renamed", true, "") // nothing to lift, so a lower number counts too
 	send(now.Add(-time.Minute), "off", false, store.ReasonOrgNotActive)
 	w.works("a copy of the old pause")
 
@@ -611,8 +612,8 @@ func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 	w.works("the retry")
 }
 
-// KyIdentity counts from a lower number after a restore, so an activation from before it that arrives late
-// can have the higher revision. It was signed before the pause, or in the same second, and doesn't lift it.
+// A pause signed later counts whatever its number, so an activation from before it that arrives late can have
+// the higher revision. It was signed before the pause, or in the same second, and doesn't lift it.
 // The answer is 503: the late one never comes again, and a current activation, from a replica of KyIdentity
 // whose clock is behind or right after the pause, is signed anew at the next attempt, at least 30 seconds
 // later.
@@ -640,9 +641,9 @@ func TestALiftIsSignedLaterThanThePause(t *testing.T) {
 	}
 	const applied, again = http.StatusNoContent, http.StatusServiceUnavailable
 	send("before", 80, -4*time.Minute, true, applied)
-	send("off", 3, -time.Minute, false, applied) // restored, and counting from lower
+	send("off", 3, -time.Minute, false, applied) // signed later, so its number doesn't matter
 	send("late on", 91, -2*time.Minute, true, again)
-	w.paused("a late activation from before the restore")
+	w.paused("a late activation from before the pause")
 	send("late on", 91, -time.Minute, true, again)
 	w.paused("a late activation signed in the pause's second")
 	named("Alice before")
@@ -651,22 +652,76 @@ func TestALiftIsSignedLaterThanThePause(t *testing.T) {
 	send("late on", 91, -2*time.Minute, true, again)
 	w.paused("a late activation after a late pause")
 
-	send("on", 4, 0, true, applied)
-	w.works("the lift after the restore")
+	send("on", 92, 0, true, applied)
+	w.works("the lift")
 	named("Alice on")
 
-	send("off again", 5, 0, false, applied)
-	send("on again", 6, -5*time.Second, true, again) // its replica's clock is five seconds behind
+	send("off again", 93, 0, false, applied)
+	send("on again", 94, -5*time.Second, true, again) // its replica's clock is five seconds behind
 	w.paused("a lift from a clock that is behind")
-	send("on again", 6, 25*time.Second, true, applied) // the next attempt
+	send("on again", 94, 25*time.Second, true, applied) // the next attempt
 	w.works("the same lift, signed anew")
 	named("Alice on again")
 
-	send("off at once", 7, 30*time.Second, false, applied)
-	send("on at once", 8, 30*time.Second, true, again)
+	send("off at once", 95, 30*time.Second, false, applied)
+	send("on at once", 96, 30*time.Second, true, again)
 	w.paused("a return in the pause's second")
-	send("on at once", 8, 60*time.Second, true, applied)
+	send("on at once", 96, 60*time.Second, true, applied)
 	w.works("the same return, signed anew")
+}
+
+// KyIdentity sends a person's updates in order: an activation answered 503 is sent again, signed anew,
+// before the pause that follows it. If one came after the pause all the same, its number is below the
+// pause's, so it lifts nothing however late it is signed, also after a late pause with a lower number.
+func TestAnActivationFromBeforeThePauseNeverLiftsIt(t *testing.T) {
+	now := time.Now()
+	w := newPauseWorld(t)
+	send := func(ctx context.Context, id string, revision int, at time.Duration, active bool, want int) {
+		t.Helper()
+		w.versions[id] = revision
+		reason := ""
+		if !active {
+			reason = store.ReasonOrgNotActive
+		}
+		body := w.updateBody("org-a", id, active, reason)
+		body["displayName"] = "Alice " + id
+		if code := directoryEventAt(ctx, t, w.s, now.Add(at), "user.updated", id, body); code != want {
+			t.Fatalf("%s: %d, want %d", id, code, want)
+		}
+	}
+	named := func(want string) {
+		t.Helper()
+		if u, err := w.s.store.Users().GetUserByID(t.Context(), w.alice.ID); err != nil || u.DisplayName != want {
+			t.Errorf("the name is %q %v, want %q", u.DisplayName, err, want)
+		}
+	}
+	const applied, again = http.StatusNoContent, http.StatusServiceUnavailable
+	guard := w.s.directoryReplay
+	failing, cancel := context.WithCancel(t.Context())
+	w.s.directoryReplay = dropped{guard, cancel}
+	send(failing, "on", 11, -4*time.Minute, true, again)
+	w.s.directoryReplay = guard
+	directoryReplay{guard}.Forget("on") // as after any other 503
+	send(t.Context(), "on", 11, -3*time.Minute, true, applied)
+	w.works("the activation, sent again")
+	named("Alice on")
+	send(t.Context(), "off", 12, -2*time.Minute, false, applied)
+	w.paused("the pause that waited for it")
+	send(t.Context(), "on", 11, -4*time.Minute, true, applied) // its first attempt, held up on the way
+	w.paused("a copy of the activation's first attempt")
+
+	send(t.Context(), "older on", 10, -time.Minute, true, again)
+	w.paused("an activation from before the pause, signed after it")
+	send(t.Context(), "older off", 9, -50*time.Second, false, applied)
+	send(t.Context(), "older on", 10, -40*time.Second, true, again)
+	w.paused("the same after a late pause with a lower number")
+	named("Alice on")
+
+	send(t.Context(), "on again", 13, 0, true, applied)
+	w.works("the next activation")
+	named("Alice on again")
+	send(t.Context(), "renamed", 5, time.Second, true, applied) // nothing to lift: the signature decides
+	named("Alice renamed")
 }
 
 // The first delivery of an update can arrive after a newer one: KyIdentity drops an attempt it got no
@@ -689,7 +744,8 @@ func TestALateFirstDeliveryChangesNothing(t *testing.T) {
 		{"an activation numbered before in the same second", event{12, 0, false}, event{11, 0, true}, false},
 		{"a pause numbered after in the same second", event{11, 0, true}, event{12, 0, false}, true},
 		{"a pause signed after a new pairing began at 1", event{90, -time.Minute, true}, event{1, 0, false}, true},
-		{"an activation signed after a new pairing began at 1", event{90, -time.Minute, false}, event{1, 0, true}, true},
+		{"an activation signed and numbered after", event{90, -time.Minute, false}, event{91, 0, true}, true},
+		{"an activation signed after, both without a usable number", event{-1, -time.Minute, false}, event{-1, 0, true}, true},
 	} {
 		w := newPauseWorld(t)
 		send := func(id, name string, e event) {
