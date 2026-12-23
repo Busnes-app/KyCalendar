@@ -91,7 +91,7 @@ func (c *calendarStore) OpenMeetings(ctx context.Context, calendarID string) (ma
 }
 
 func (c *calendarStore) DueMeetings(ctx context.Context, now time.Time, limit int) ([]*VideoMeeting, error) {
-	return c.meetings(ctx, `WHERE state <> 'closed' AND rev > done_rev AND next_attempt_at <= ? AND (state = 'closing' OR `+c.store.orgServes("(SELECT org_id FROM users WHERE users.id = video_meetings.user_id)")+`) ORDER BY created_at, id LIMIT ?`, now.UTC(), limit)
+	return c.meetings(ctx, `WHERE state <> 'closed' AND rev > done_rev AND next_attempt_at <= ? AND (state = 'closing' OR `+c.store.orgServes("(SELECT org_id FROM users WHERE users.id = video_meetings.user_id)")+` AND `+c.store.unpaused("video_meetings.user_id")+`) ORDER BY created_at, id LIMIT ?`, now.UTC(), limit)
 }
 
 func (c *calendarStore) CloseUserMeetings(ctx context.Context, userID string) error {

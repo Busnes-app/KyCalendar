@@ -95,21 +95,54 @@ recovery code read from standard input so it never reaches a command line:
 kycalendar-open-export -in <export folder> -out <new folder> -export-key <pubkey-file> -recovery-code -
 ```
 
+`export-org` reports success only once the archive is on disk: it syncs every file and folder
+before moving the finished archive to `-out`, and the folder above after, and it never replaces
+anything already at `-out`, even an empty folder. On a filesystem without an atomic no-replace
+rename it first creates `-out` as an empty folder to claim the name; a crash at that moment can
+leave that empty folder behind, which is not an archive: delete it and run the export again. If
+the export fails after the move and cannot remove `-out` either, it says so: delete `-out` before
+running it again.
+
+Before an org is purged (the purge deletes the only other copy):
+
+1. Keep the archive on storage separate from the server.
+2. Keep, apart from the archive, a copy of `kycalendar-open-export`, the trusted public signing
+   key (`-export-key`), and each member's recovery code (the member keeps their own).
+3. Have a member open the archive once with `kycalendar-open-export` as a test. It must exit with
+   status 0, or every calendar and object it reports must have been dealt with as described below.
+
 Pass `-org <id>` and `-not-before <RFC3339>` to enforce an expected org ID and minimum export time.
 By default, `export-org` checks that the archive stays within `kycalendar-open-export`'s conservative
 default limits (64 MiB per file, 512 MiB total archive bytes, 10,000 files, 1,000 members, 2,000
 calendars, 256 chunks per calendar, 4,096 total chunks, 100,000 objects per calendar, 250,000 total
-objects, and 256 MiB archive-wide decoded output, per-member decoded output, and live decoded
-memory); `kycalendar-open-export` streams verified calendars to disk so live memory stays bounded to
+objects, 256 MiB archive-wide decoded output, per-member decoded output, and live decoded
+memory, and 1,024 distinct time zone definitions per calendar); `kycalendar-open-export` streams verified calendars to disk so live memory stays bounded to
 the active calendar. Pass `-allow-large` to `export-org` and the reported `-max-*` limit flags
 (including optional `-max-member-decoded-bytes` and `-max-memory-bytes`) to `kycalendar-open-export`
-when exporting a larger organization. The tool prints the verified org ID and export timestamp and
+when exporting a larger organization. `export-org` sees only the time zone rules a skeleton keeps,
+not sealed zone names, so a calendar can hold more distinct definitions than it reports; the
+opener then names the calendar and the `-max-timezones` value that opens it. Raising that limit
+never raises `-max-memory-bytes`.
+
+When `kycalendar-open-export` names a limit for a calendar (on standard error and under
+`not_recovered` in `report.json`), open the same archive again into a new `-out` folder, with the
+same command plus the flag and value it named, for example `-max-timezones 1300`. The archive is
+not changed by opening it, so nothing is lost by the first attempt. If the second attempt stops
+with a memory limit instead, also raise `-max-memory-bytes` on a machine with that much free
+memory. Repeat until the command exits 0, then keep that folder.
+
+An object with a parameter value over 1 KiB (which current clients never seal) opens but cannot go
+into the calendar file. It is saved byte for byte in its own `.ics` file, in a folder named after
+the calendar file with `.import-by-hand` added, and listed under `import_by_hand` in `report.json`
+and on standard error with its file and what it leaves out. Check it with the member and import it
+by hand. The calendar is marked `partly_recovered` and the command exits non-zero, whatever flags
+are given. The tool prints the verified org ID and export timestamp and
 records them in `report.json`; objects that do not open are listed in `report.json`, never left out
 silently. It prints each calendar it recovered and where it wrote it. A calendar in which some
 events or its name did not open is written with everything that did, marked `partly_recovered` in
 `report.json` with the number `missing` and the problems listed. A calendar you hold a key for
-that cannot be recovered at all (for example one with more than 1,024 distinct time zone
-definitions, or one whose file cannot be written) is skipped on its own: the others are still
+that cannot be recovered at all (for example one with more time zone definitions than
+`-max-timezones` allows, or one whose file cannot be written) is skipped on its own: the others are still
 written, and the skipped one is named with the reason on standard error and under `not_recovered`
 in `report.json`. If any calendar is partly recovered or not recovered, the command exits non-zero. File and folder names are made safe for Linux, macOS and Windows: long IDs
 are shortened with a hash suffix and Windows device names such as `CON` get a `_` prefix; the

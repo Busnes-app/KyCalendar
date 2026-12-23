@@ -14,6 +14,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -139,6 +140,10 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		authURL, err = keyringhandoff.WithKeyringPK(authURL, req.KeyringPK)
 	}
+	if errors.Is(err, sso.ErrCredential) {
+		s.writeUnavailable(w, sso.ErrCredential)
+		return
+	}
 	if err != nil || !sameOrigin(authURL, p.CalendarKeyringIssuer()) {
 		// Provider errors can quote its response; logs carry only the category.
 		log.Printf("sso: native authorization URL unavailable")
@@ -199,12 +204,12 @@ func nativeRefusal(err error) (int, string) {
 		return http.StatusForbidden, "Your sign-in did not name your organisation; ask your administrator"
 	case errors.Is(err, errOrgMismatch):
 		return http.StatusForbidden, "This account belongs to another organisation; ask your administrator"
-	case errors.Is(err, errOrgNotActive):
+	case errors.Is(err, auth.ErrOrgNotActive):
 		return http.StatusForbidden, "Organization is suspended or inactive"
 	case errors.Is(err, errUsernameTaken):
 		return http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it"
 	}
-	return http.StatusInternalServerError, "Failed to provision SSO user"
+	return 0, "" // the database, not a refusal
 }
 
 // handleNativeExchange consumes the flow, checks PKCE and the keyring key against it, redeems
@@ -235,6 +240,10 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "Invalid sign-in exchange request")
 		return
 	}
+	if p.CheckCredential() != nil { // before the flow is spent, so the same exchange works later
+		s.writeUnavailable(w, sso.ErrCredential)
+		return
+	}
 	flow, err := s.store.Sessions().ConsumeNativeFlow(r.Context(), crypto.SHA256Hex([]byte(req.State)), time.Now().UTC())
 	if errors.Is(err, store.ErrNotFound) {
 		s.writeError(w, http.StatusNotFound, "Invalid or expired sign-in state")
@@ -254,6 +263,10 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, sso.ErrCodeExpired) {
 		// KyMessages' answer, so the app's copied keyring code branches alike.
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Authorization code expired; try again", "code": "code_expired"})
+		return
+	}
+	if errors.Is(err, sso.ErrCredential) {
+		s.writeUnavailable(w, sso.ErrCredential)
 		return
 	}
 	if err != nil {
@@ -289,10 +302,15 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	// Refusal audits carry no address hash on this route (hosted IP privacy).
 	user, err := s.upsertSSOUser(r.Context(), claims, p.Binding)
+	if errors.Is(err, auth.ErrOrgUnknown) {
+		s.writeUnavailable(w, err)
+		return
+	}
 	if err != nil {
 		status, msg := nativeRefusal(err)
-		if status == http.StatusInternalServerError {
-			log.Printf("sso: native provisioning failed")
+		if status == 0 {
+			s.writeUnavailable(w, errors.New("sso: native provisioning failed")) // the cause may name the account
+			return
 		}
 		s.writeError(w, status, msg)
 		return
@@ -331,7 +349,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusUnauthorized, "This sign-in was ended at the provider; start again")
 		return
 	case err != nil:
-		s.writeError(w, http.StatusInternalServerError, "Session creation failed")
+		s.writeUnavailable(w, errors.New("sso: native session creation failed"))
 		return
 	}
 	// No address: a success audit names the account only (hosted IP privacy).

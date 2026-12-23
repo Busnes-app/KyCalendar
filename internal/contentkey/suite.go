@@ -114,6 +114,15 @@ func CalendarKeyFromSeed(calendarID string, version uint32, seed []byte) (*Calen
 	return c, nil
 }
 
+// Wipe zeroes this key's seed and AES key and drops its X-Wing key, whose expanded form inside
+// crypto/hpke is left to the garbage collector. The key must not be used afterwards.
+func (c *CalendarKey) Wipe() {
+	if c.pair != nil {
+		*c.pair = KeyPair{}
+	}
+	*c = CalendarKey{}
+}
+
 // Version is which version of the calendar's key this is.
 func (c *CalendarKey) Version() uint32 { return c.version }
 

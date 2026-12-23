@@ -92,6 +92,12 @@ func purgeWorld(t *testing.T, s *SQLStore) (gone, kept []string) {
 		`INSERT INTO calendar_objects (calendar_id, name, uid, etag, data, first_start, modified_at, component, org_id) VALUES ('ca', 'x.ics', 'uid-x', 'e', 'BEGIN:VCALENDAR', 1, CURRENT_TIMESTAMP, 'VEVENT', 'org-a')`,
 		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('sa', 'ua', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		`INSERT INTO groups (id, display_name, created_at, updated_at, org_id) VALUES ('ga', 'A team', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'org-a')`,
+		`INSERT INTO users (id, username, status, sso_provider, sso_subject, sso_issuer, created_at, updated_at, org_id) VALUES ('u-off', 'off', 'inactive', 'kysignon', 'sub-off', 'kyidentity https://id.example', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '` + string(DefaultOrg) + `')`,
+		// Phones: one of each org signed out before the purge, one still signed in, and those of someone
+		// disabled before.
+		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native) VALUES ('phone-out', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-in', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-a', 'ua', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE),
+('off-out', 'u-off', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('off-in', 'u-off', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE)`,
+		`DELETE FROM sessions WHERE token_hash IN ('phone-out', 'phone-a', 'off-out')`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -125,6 +131,19 @@ func TestPurgeLeavesNothingOfTheOrg(t *testing.T) {
 			t.Fatalf("control: the fixture's org has %v", got)
 		}
 
+		ends := func(when string) {
+			t.Helper()
+			for tok, want := range map[string]NativeSessionEnd{"phone-out": NativeSessionRevoked, "phone-in": NativeSessionRevoked, "phone-a": NativeSessionRevoked, "off-out": NativeAccountEnded, "off-in": NativeAccountEnded} {
+				if when == "before" && strings.HasSuffix(tok, "-in") {
+					continue // still a session
+				}
+				if end, err := s.Sessions().NativeSessionEnded(ctx, tok, time.Now()); err != nil || end != want {
+					t.Errorf("%s the purge: %s: %v %v, want %v", when, tok, end, err, want)
+				}
+			}
+		}
+		ends("before")
+
 		// One batch, then a crash: the next run finishes.
 		if n, err := s.purgeObjectBatch(ctx, DefaultOrg); err != nil || n != 1 {
 			t.Fatalf("first batch: %d %v", n, err)
@@ -141,6 +160,8 @@ func TestPurgeLeavesNothingOfTheOrg(t *testing.T) {
 		if got := refs(t, s, kept); fmt.Sprint(got) != fmt.Sprint(before) {
 			t.Errorf("the other org's rows changed: %v, were %v", got, before)
 		}
+		// A phone that asks only now gets the answer it would have had before, though nothing names it.
+		ends("after")
 		if got := values(t, s, `SELECT issuer FROM sso_subject_logouts WHERE subject = 'sub-1'`); fmt.Sprint(got) != "[kyidentity https://other.example]" {
 			t.Errorf("logout fences left: %v", got)
 		}

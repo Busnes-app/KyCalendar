@@ -204,6 +204,9 @@ func (s *Scheduler) Plan(ctx context.Context, writer *store.User, newCal *ical.C
 	}
 }
 
+// errSenderPaused: the sender was paused (store.AccountPaused) after DueOutbox read the message.
+var errSenderPaused = errors.New("sender_paused")
+
 // DeliverDue delivers up to one batch of due messages and reports how many it attempted.
 func (s *Scheduler) DeliverDue(ctx context.Context) (int, error) {
 	due, err := s.Store.Calendars().DueOutbox(ctx, s.now(), outboxBatch)
@@ -212,6 +215,9 @@ func (s *Scheduler) DeliverDue(ctx context.Context) (int, error) {
 	}
 	for _, m := range due {
 		err := s.deliverSafely(ctx, m)
+		if errors.Is(err, errSenderPaused) {
+			continue // the row stays as it was; DueOutbox leaves it out until the pause ends
+		}
 		var perm errPermanent
 		switch {
 		case err == nil:
@@ -260,6 +266,9 @@ func (s *Scheduler) deliverSafely(ctx context.Context, m *store.OutboxMessage) (
 
 func (s *Scheduler) deliver(ctx context.Context, m *store.OutboxMessage) error {
 	sender, err := s.Store.Users().GetUserByID(ctx, m.SenderID)
+	if err == nil && sender.Status == store.AccountPaused {
+		return errSenderPaused
+	}
 	if errors.Is(err, store.ErrNotFound) || (err == nil && sender.Status != "active") {
 		return errPermanent{"sender_inactive"}
 	}

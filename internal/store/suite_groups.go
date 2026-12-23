@@ -156,7 +156,8 @@ func (g *groupStore) suiteLocalGroup(ctx context.Context, tx *sql.Tx, org OrgID,
 	return groupID, err
 }
 
-// suiteMemberIDs maps subjects to org's active everyday accounts in scope that hold them.
+// suiteMemberIDs maps subjects to org's active or paused everyday accounts in scope that hold
+// them: a pause takes no membership away.
 // Administrators are never members.
 // ponytail: one IN list per group; KyIdentity sends at most a group's live members. Chunk the
 // query if a group can outgrow the SQLite variable limit (32766).
@@ -166,7 +167,7 @@ func (g *groupStore) suiteMemberIDs(ctx context.Context, tx *sql.Tx, org OrgID, 
 	}
 	in, args := inList(subjects)
 	clause, sargs := scope.where()
-	rows, err := tx.QueryContext(ctx, g.store.rebind("SELECT id FROM users WHERE "+clause+" AND org_id = ? AND status = 'active' AND role <> 'admin' AND sso_subject IN ("+in+")"), append(append(sargs, org), args...)...)
+	rows, err := tx.QueryContext(ctx, g.store.rebind("SELECT id FROM users WHERE "+clause+" AND org_id = ? AND status IN ('active', '"+AccountPaused+"') AND role <> 'admin' AND sso_subject IN ("+in+")"), append(append(sargs, org), args...)...)
 	if err != nil {
 		return nil, err
 	}

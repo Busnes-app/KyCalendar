@@ -29,9 +29,9 @@ var errInjected = errors.New("injected store failure")
 // flaky is a store whose parts fail or stall on demand.
 type flaky struct {
 	store.Store
-	failSessions, failSettings, failWindows, stall atomic.Bool
-	pings                                          atomic.Int32
-	driver                                         string
+	failSessions, failSettings, failWindows, failDeletes, stall atomic.Bool
+	pings                                                       atomic.Int32
+	driver                                                      string
 }
 
 func (f *flaky) Driver() string {
@@ -70,6 +70,13 @@ func (s flakySessions) GetSession(ctx context.Context, hash string) (*store.Sess
 		return nil, errInjected
 	}
 	return s.SessionStore.GetSession(ctx, hash)
+}
+
+func (s flakySessions) DeleteSession(ctx context.Context, hashes ...string) error {
+	if s.f.failDeletes.Load() {
+		return errInjected
+	}
+	return s.SessionStore.DeleteSession(ctx, hashes...)
 }
 
 type flakySettings struct {
@@ -283,15 +290,15 @@ func countAudit(t *testing.T, st store.Store, action string) int {
 	return n
 }
 
-// A counter the database cannot answer denies: login answers 429, it never falls back to
+// A counter the database cannot answer denies: login answers 503, it never falls back to
 // memory (spec AC6).
 func TestFailingCounterStoreDenies(t *testing.T) {
 	_, st, cfg := setupTestServer(t)
 	f := &flaky{Store: st, driver: "postgres"} // the shared windows are PostgreSQL's
 	srv := api.NewServer(cfg, f)
 	f.failWindows.Store(true)
-	if code := limitStatus(t, srv, "192.0.2.9:4000", ""); code != http.StatusTooManyRequests {
-		t.Fatalf("login with the counter store failing: %d, want 429", code)
+	if code := limitStatus(t, srv, "192.0.2.9:4000", ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("login with the counter store failing: %d, want 503", code)
 	}
 }
 

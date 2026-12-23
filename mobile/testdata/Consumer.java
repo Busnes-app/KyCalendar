@@ -1,5 +1,7 @@
 // Compiled in CI against the AAR's classes.jar: it fails when the Java-visible API drifts from
 // what KyCalendar-for-Android calls. Never run.
+import org.kysecurity.calendar.gocore.mobile.Account;
+import org.kysecurity.calendar.gocore.mobile.Calendar;
 import org.kysecurity.calendar.gocore.mobile.GeneratedKey;
 import org.kysecurity.calendar.gocore.mobile.KeyHandle;
 import org.kysecurity.calendar.gocore.mobile.Mobile;
@@ -26,5 +28,13 @@ final class Consumer {
         Split task = Mobile.newTask(new byte[0], 0L);
         Split doneTask = Mobile.editTask(new byte[0], new byte[0], "UTC", 0L);
         byte[] occurrences = Mobile.expandSkeleton(skeleton, 0L, 1L, "Europe/London");
+        Account account = Mobile.unlockAccount(new byte[0], new byte[0]);
+        String safety = account.safetyNumber();
+        String defaultCalendar = account.defaultCalendarID();
+        Calendar calendar = account.openCalendar(new byte[0]);
+        String name = calendar.name();
+        byte[] object = calendar.openObject(new byte[0]);
+        calendar.close();
+        account.close();
     }
 }

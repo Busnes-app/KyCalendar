@@ -6,8 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/syncauth"
@@ -31,30 +32,38 @@ type directoryUser struct {
 	ID          string `json:"id"`
 	Active      *bool  `json:"active"`
 	OrgID       string `json:"org_id"`
+	Reason      string `json:"ky_reason"`
 	DisplayName string `json:"displayName"`
 	Emails      []struct {
 		Value   string `json:"value"`
 		Primary bool   `json:"primary"`
 	} `json:"emails"`
+	Meta struct {
+		Version string `json:"version"`
+	} `json:"meta"`
 }
 
 // handleTenantDirectory is a multi-tenant install's directory receiver (tenancy spec, Directory
 // webhook): KyIdentity's syncauth-signed SCIM User bodies under the connector secret. It only
-// takes access away. Removals apply whatever the body's org; a profile change applies, and
-// erasure deletes the account's data, only when org_id is the account's own. It never creates an
-// account (the first sign-in does) and never activates one. Every event it acts on or ignores
-// answers 204, so KyIdentity stops retrying. A replay applies again everything that takes access
-// away (it is idempotent), so a retry racing a first delivery that then fails loses nothing; only
-// its profile write is skipped.
+// takes access away, or lifts a pause. An inactive update whose ky_reason is org_not_active (this
+// app is off for the org or for everyone) pauses the account and revokes nothing, if org_id is the
+// account's own; else it is a removal. Removals apply whatever the body's org; a profile change
+// applies, and erasure deletes the account's data, only when org_id is the account's own. It never
+// creates an account (the first sign-in does) and never activates one whose access ended. Every event
+// it acts on or ignores answers 204, so KyIdentity stops retrying; an activation that is after
+// a pause by its number or by the second it was signed in, but not by both, answers 503, as only a current
+// one is sent again. A replay applies again everything that takes access away (it is idempotent), so a retry racing a first delivery
+// that then fails loses nothing; its profile write is skipped, and it pauses or lifts a pause only if
+// nothing newer did.
 func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
-		s.writeError(w, http.StatusBadRequest, "Invalid directory body")
+		s.directoryBodyFailed(w, err, "Invalid directory body")
 		return
 	}
 	secret := []byte(s.config.SSO.KySignOnHMACSecret)
 	if len(secret) < syncauth.MinKeyBytes {
-		s.writeError(w, http.StatusServiceUnavailable, "Directory credential unavailable")
+		s.directoryUnavailable(w, "credential unavailable")
 		return
 	}
 	guard := directoryReplay{s.directoryReplay}
@@ -63,27 +72,28 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	replayed := errors.Is(err, syncauth.ErrReplay) // signed and fresh: Verify checks those first
 	switch {
 	case replayed:
-		event = syncauth.Event{Type: h.EventType, ID: h.EventID}
+		at, _ := time.Parse(time.RFC3339, h.Timestamp) // Verify parsed it before
+		event = syncauth.Event{Type: h.EventType, ID: h.EventID, At: at}
 	case errors.Is(err, syncauth.ErrReplayGuardFull):
-		w.Header().Set("Retry-After", "5")
-		s.writeError(w, http.StatusServiceUnavailable, "Temporarily unavailable")
+		s.directoryUnavailable(w, "replay guard full")
 		return
 	case err != nil:
 		s.writeError(w, http.StatusUnauthorized, "Invalid directory signature")
 		return
 	}
-	fail := func(status int, msg string) {
+	forget := func() {
 		if !replayed { // the ID is the first delivery's to keep or release
 			guard.Forget(event.ID) // KyIdentity's retry is applied, not taken for a replay
 		}
-		s.writeError(w, status, msg)
 	}
+	fail := func(status int, msg string) { forget(); s.writeError(w, status, msg) }
+	unavailable := func() { forget(); s.directoryUnavailable(w, "store failed") }
 	var in directoryUser
 	if json.Unmarshal(raw, &in) != nil || in.ID == "" || len(in.ID) > 256 {
 		fail(http.StatusBadRequest, "Invalid directory resource")
 		return
 	}
-	removal := false
+	removal, pause := false, false
 	switch event.Type {
 	case "user.deactivated", "user.deleted", "user.erased":
 		removal = true
@@ -92,7 +102,8 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Invalid directory resource")
 			return
 		}
-		removal = !*in.Active
+		pause = !*in.Active && in.Reason == store.ReasonOrgNotActive
+		removal = !*in.Active && !pause
 	case "user.mfa_reset":
 	default:
 		fail(http.StatusBadRequest, "Unsupported directory event")
@@ -102,12 +113,12 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	bound, err := sso.Bound(ctx, s.store.Settings())
 	if err != nil {
-		fail(http.StatusServiceUnavailable, "Directory unavailable")
+		unavailable()
 		return
 	}
 	u, err := s.directoryAccount(ctx, bound, in.ID)
 	if err != nil {
-		fail(http.StatusServiceUnavailable, "Directory unavailable")
+		unavailable()
 		return
 	}
 	if u == nil {
@@ -122,7 +133,11 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: u.ID, Action: "sso.webhook_org_mismatch", Details: details, IPAddress: s.hashIP(r)})
 	}
+	if pause && !own { // another org's stop is not this account's: a plain removal
+		pause, removal = false, true
+	}
 	users := s.store.Users()
+	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed}
 	switch {
 	case event.Type == "user.erased" && own: // Delete everything
 		err = s.eraseAccount(ctx, u.ID)
@@ -130,18 +145,27 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		err = users.RevokeSSOUser(ctx, u.ID, false)
 	case removal:
 		err = users.RevokeSSOUser(ctx, u.ID, true)
+	case pause:
+		err = users.PauseSSOUser(ctx, u.ID, order)
 	default:
 		// The body cannot see app roles: an administrator re-proves the role at the next sign-in.
 		if u.Role == "admin" {
 			err = users.RevokeSSOUser(ctx, u.ID, false)
 		}
-		if err == nil && own && !replayed { // a replay never rewrites the profile
+		if err == nil && own {
+			err = users.ResumeSSOUser(ctx, u.ID, order)
+		}
+		if err == nil && own && !replayed { // neither a replay nor an update older than the last one rewrites the profile
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}
+	if errors.Is(err, store.ErrOutOfOrder) {
+		forget()
+		s.directoryUnavailable(w, "directory update out of order") // a current one is sent again, signed anew
+		return
+	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		log.Printf("[SSO] directory %s for %s: %v", event.Type, u.ID, err)
-		fail(http.StatusServiceUnavailable, "Directory unavailable")
+		unavailable()
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -158,6 +182,16 @@ func (s *Server) eraseAccount(ctx context.Context, id string) error {
 		return err
 	}
 	return s.store.Users().DeleteUser(ctx, id)
+}
+
+// revision is KyIdentity's number for this change of the person, the same on every delivery of it; 0
+// when the body has none.
+func (in directoryUser) revision() int64 {
+	n, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(in.Meta.Version, `W/"`), `"`), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func (in directoryUser) primaryEmail() string {

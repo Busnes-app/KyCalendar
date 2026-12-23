@@ -94,18 +94,47 @@ func TestInstallerLiveActivationRolesAndSignedRevocation(t *testing.T) {
 		if w := request(); w.Code != expected {
 			t.Fatal(sub, w.Code, w.Body.String())
 		}
-		body := fmt.Sprintf(`{"id":%q,"active":false,"meta":{"version":"W/\"2\""}}`, sub)
-		syncRequest := httptest.NewRequest("POST", "/api/installer/directory", strings.NewReader(body))
-		headers, err := syncauth.Sign([]byte(cfg.SSO.KySignOnHMACSecret), time.Now(), "user.deactivated", "fixture-"+sub, []byte(body))
-		if err != nil {
-			t.Fatal(err)
+		update := func(event string, version int, active, admin bool, reason string) {
+			t.Helper()
+			roles := "[]"
+			if admin {
+				roles = `[{"value":"kycalendar.admin"}]`
+			}
+			body := fmt.Sprintf(`{"id":%q,"active":%v,"roles":%s,"ky_reason":%q,"meta":{"version":"W/\"%d\""}}`, sub, active, roles, reason, version)
+			syncRequest := httptest.NewRequest("POST", "/api/installer/directory", strings.NewReader(body))
+			headers, err := syncauth.Sign([]byte(cfg.SSO.KySignOnHMACSecret), time.Now(), event, fmt.Sprintf("fixture-%s-%d", sub, version), []byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			headers.Apply(syncRequest)
+			synced := httptest.NewRecorder()
+			srv.ServeHTTP(synced, syncRequest)
+			if synced.Code != 204 {
+				t.Fatalf("signed %s %d: %d %s", event, version, synced.Code, synced.Body)
+			}
 		}
-		headers.Apply(syncRequest)
-		synced := httptest.NewRecorder()
-		srv.ServeHTTP(synced, syncRequest)
-		if synced.Code != 204 {
-			t.Fatalf("signed offboard %d %s", synced.Code, synced.Body)
+		// The app turned off for everyone pauses; turned on again, the same session works.
+		update("user.updated", 2, false, false, store.ReasonOrgNotActive)
+		if w := request(); w.Code != 403 || !strings.Contains(w.Body.String(), `"org_not_active"`) {
+			t.Fatalf("%s paused: %d %s", sub, w.Code, w.Body)
 		}
+		if managed, allowed, err := st.InstallerIdentity(ctx, cfg.SSO.KySignOnIssuer, sub); err != nil || !managed || !allowed {
+			t.Fatalf("%s paused: managed %v allowed %v %v", sub, managed, allowed, err)
+		}
+		update("user.updated", 3, true, sub == "owner-sub", "")
+		if w := request(); w.Code != expected {
+			t.Fatalf("%s resumed: %d %s", sub, w.Code, w.Body)
+		}
+		update("user.updated", 4, false, false, store.ReasonOrgNotActive)
+		update("user.updated", 5, false, false, "access_ended")
+		if w := request(); w.Code != 401 {
+			t.Fatalf("%s, access ended after a pause: %d %s", sub, w.Code, w.Body)
+		}
+		update("user.updated", 6, false, false, store.ReasonOrgNotActive)
+		if u, err := st.Users().GetUserBySSO(ctx, "kysignon", sub); err != nil || u.Status != "inactive" {
+			t.Fatalf("%s, a pause after the access ended: %+v %v", sub, u, err)
+		}
+		update("user.deactivated", 7, false, false, "")
 		if w := request(); w.Code != 401 {
 			t.Fatal("inactive identity retained session", sub, w.Code)
 		}
@@ -181,7 +210,7 @@ func TestInstallerOffboardingRevokesSessionsAndPreservesCalendars(t *testing.T) 
 		if err = st.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, sub, "user.deleted", "5", "delete", false, false); err != nil {
+		if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, sub, "user.deleted", "5", "delete", false, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		if got := call(t, srv, "GET", "/api/calendars", "", cookie); got.Code != 401 {

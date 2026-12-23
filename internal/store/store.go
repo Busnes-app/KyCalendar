@@ -10,6 +10,7 @@ import (
 
 var (
 	ErrNotFound       = errors.New("record not found")
+	ErrOutOfOrder     = errors.New("directory update out of order")
 	ErrAlreadyExists  = errors.New("record already exists")
 	ErrSessionExpired = errors.New("session expired")
 	ErrPairingExpired = errors.New("pairing session expired")
@@ -48,6 +49,9 @@ var (
 	ErrObjectTooLarge = errors.New("store: sealed object exceeds size bound")
 	// ErrRotateRequired: the calendar requires a key rotation before new content writes (EE9(2)).
 	ErrRotateRequired = errors.New("store: calendar key rotation required")
+	// ErrOwnerPaused: the calendar's owner is paused (AccountPaused) or their org doesn't serve, so
+	// nothing is fetched or stored for them.
+	ErrOwnerPaused = errors.New("store: calendar owner is paused")
 	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
 	ErrChainConflict = errors.New("store: chain sequence conflict")
 	// ErrCutoffStale: a cutoff entry marked current=yes named a head that is no longer current (Chain core item 4).
@@ -95,7 +99,7 @@ type Store interface {
 	ApplyInstaller(context.Context, applysetup.Common, bool) (applysetup.Report, error)
 	InstallerIdentity(context.Context, string, string) (bool, bool, error)
 	InstallerUserAllowed(context.Context, *User) (bool, error)
-	ApplyInstallerDirectory(context.Context, string, string, string, string, string, bool, bool) error
+	ApplyInstallerDirectory(context.Context, string, string, string, string, string, bool, bool, string) error
 
 	Users() UserStore
 	Sessions() SessionStore
@@ -142,8 +146,10 @@ type Store interface {
 	AdvanceStorageSequence(ctx context.Context, org OrgID, past int64) error
 	// OrgServes reports whether org id is mirrored, active and enabled.
 	OrgServes(ctx context.Context, id OrgID) (bool, error)
-	// OrgExportable reports whether org id is mirrored deletion_scheduled and enabled.
-	OrgExportable(ctx context.Context, id OrgID) (bool, error)
+	// OrgState is OrgServing, OrgStopped, OrgUnknown (an answer too old, or a restore) or OrgDeleted.
+	OrgState(ctx context.Context, id OrgID) (OrgState, error)
+	// OrgExportable is OrgServing while org id is mirrored deletion_scheduled and enabled.
+	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
 	// ServingOrgs lists the orgs that are active and enabled now.
 	ServingOrgs(ctx context.Context) ([]OrgID, error)
 	// RecordTenancy records a multi-tenant first start's mode, staff org and storage cell, and
@@ -253,6 +259,14 @@ type UserStore interface {
 	// app passwords in one transaction, after setting it inactive when deactivate is true (rows
 	// first). It never sets an account active. Local or missing: ErrNotFound.
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
+	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
+	// status stays. ResumeSSOUser makes a paused one active and changes no other. Both record the
+	// order they came with; one older than what was applied since changes nothing and is ErrNotFound,
+	// as is a missing account. A resume that is after what was applied by its revision or by the second
+	// it was signed in, but not by both, changes nothing and is ErrOutOfOrder: it may be sent again, signed
+	// anew. An account that isn't paused takes one with a lower revision that was signed later.
+	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
+	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
 	// Any other provider or missing: ErrNotFound.
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
@@ -297,14 +311,17 @@ type SessionStore interface {
 	// DeleteExpiredSession deletes tokenHash only if it is expired at now (idle or hard cap)
 	// and reports whether a row was deleted.
 	DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error)
-	DeleteSession(ctx context.Context, tokenHash string) error
+	// DeleteSession deletes every named session in one statement: all of them end, or none.
+	DeleteSession(ctx context.Context, tokenHashes ...string) error
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
 	// credentials were verified before cutoff, and fences that subject's earlier logins until
-	// fenceUntil.
-	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time) error
-	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil.
-	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time) error
+	// fenceUntil. With expire they end as expired, not revoked: a native token answers
+	// session_expired.
+	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, expire bool) error
+	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
+	// expire is EndSSOSubject's.
+	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, expire bool) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
@@ -312,7 +329,7 @@ type SessionStore interface {
 	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
 	CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error)
 	ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error)
-	// NativeSessionEnded says whether a native token's session was revoked or expired.
+	// NativeSessionEnded says whether a native token's session was revoked or expired, or its account ended.
 	NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error)
 	// BindNativeSessionDevice binds a native session to deviceID, once: ErrNotFound when the
 	// session isn't native, or is already bound.
@@ -486,19 +503,24 @@ type CalendarStore interface {
 	// has maxCalendars calendars or maxSubscriptions subscriptions (0 = no limit).
 	CreateSubscribedCalendar(ctx context.Context, c *Calendar, sub *Subscription, maxCalendars, maxSubscriptions int) error
 	GetSubscription(ctx context.Context, calendarID string) (*Subscription, error)
-	// DueSubscriptions lists up to limit subscriptions whose next check is at or before now.
+	// DueSubscriptions lists up to limit subscriptions whose next check is at or before now. It
+	// leaves out those whose org doesn't serve or whose owner is paused; they wait for the return.
 	DueSubscriptions(ctx context.Context, now time.Time, limit int) ([]*Subscription, error)
+	// SubscriptionPaused reports whether DueSubscriptions leaves the calendar out.
+	SubscriptionPaused(ctx context.Context, calendarID string) (bool, error)
 	// SetSubscriptionSource replaces the link and forgets the old link's validators and failures.
+	// ErrOwnerPaused, and nothing stored, if the owner is paused.
 	SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error
 	// ClaimSubscriptionCheck sets checked_at to now only when the last check is older than
 	// notAfter (or there was none), and reports whether it did: one caller per window wins.
 	ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error)
 	// RecordSubscriptionCheck stores the outcome of one fetch: validators, times, failures, error.
+	// ErrOwnerPaused, and nothing stored, if the owner was paused meanwhile.
 	RecordSubscriptionCheck(ctx context.Context, sub *Subscription) error
 	// ReplaceSubscriptionObjects makes objs the calendar's whole content in one transaction, with
 	// one change row per object added, changed or removed. lim applies as in PutObject. In a
 	// calendar with a key each object is sealed, and its ETag is an HMAC under feedKey
-	// (FeedKey), which such a calendar requires.
+	// (FeedKey), which such a calendar requires. ErrOwnerPaused if the owner is paused.
 	ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error
 
 	// Hosted subscriptions ("Outside calendars", EE15). AttachSubscription subscribes a calendar

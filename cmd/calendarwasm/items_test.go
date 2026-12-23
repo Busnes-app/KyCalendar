@@ -157,16 +157,16 @@ func TestPersonalItemCollectionCache(t *testing.T) {
 	if _, err := readItem(t, collection, item); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(activeAccount.collectionKeys); n != 1 {
+	if n := len(activeAccount.Collections); n != 1 {
 		t.Fatalf("%d cached keys for one snapshot", n)
 	}
-	first := activeAccount.collectionKeys[sha256.Sum256(collection)]
+	first := activeAccount.Collections[sha256.Sum256(collection)]
 	for range 2 {
 		if _, err := readItem(t, collection, item); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if activeAccount.collectionKeys[sha256.Sum256(collection)] != first {
+	if activeAccount.Collections[sha256.Sum256(collection)] != first {
 		t.Fatal("a repeat read verified the snapshot again instead of reusing its key")
 	}
 	var snap personalSnapshot
@@ -178,7 +178,7 @@ func TestPersonalItemCollectionCache(t *testing.T) {
 		t.Fatal("a changed snapshot reused the cached key")
 	}
 	wipeAccount()
-	if activeAccount.collectionKeys != nil {
+	if activeAccount.Collections != nil {
 		t.Fatal("wipe kept cached keys")
 	}
 }

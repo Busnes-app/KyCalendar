@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -368,4 +370,267 @@ func TestExportOrgPlaintextLongCalendarID(t *testing.T) {
 	if got := fileStem("a b"); got != "a_b" {
 		t.Fatalf("short names are kept readable, got %q", got)
 	}
+}
+
+// A finished export is synced before it is reported: every file and folder before it is moved
+// into place and the parent folder after. A failed sync is a failed export that leaves nothing,
+// and a folder that appears at -out while the export runs, even an empty one, is never replaced.
+func TestExportOrgPublishIsDurableAndNeverReplaces(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx := context.Background()
+	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_team", OwnerKind: "group", OwnerID: "cal_team", Slug: "team", Name: "Team", Components: []string{"VEVENT"}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	exportFixture(t, st, "cal_team", "e1", "Team meeting")
+	t.Cleanup(func() { syncExportPath, beforeExportPublish, removeExport = syncPath, nil, os.RemoveAll })
+
+	parent := t.TempDir()
+	out := filepath.Join(parent, "export")
+	var synced []string
+	syncExportPath = func(p string) error {
+		synced = append(synced, p)
+		return syncPath(p)
+	}
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, out, time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) == 0 || synced[len(synced)-1] != parent {
+		t.Fatalf("the parent folder was not synced last after publishing: %q", synced)
+	}
+	syncedRel := map[string]bool{}
+	for _, p := range synced[:len(synced)-1] {
+		rel, err := filepath.Rel(synced[0], p) // the walk starts at the private sibling folder
+		if err != nil {
+			t.Fatal(err)
+		}
+		syncedRel[filepath.ToSlash(rel)] = true
+	}
+	if err := filepath.WalkDir(out, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(out, p)
+		if !syncedRel[filepath.ToSlash(rel)] {
+			t.Errorf("%s was not synced before publishing", rel)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, failAt := range []string{"manifest.json", "parent"} {
+		failed := filepath.Join(t.TempDir(), "export")
+		syncExportPath = func(p string) error {
+			if filepath.Base(p) == failAt || (failAt == "parent" && p == filepath.Dir(failed)) {
+				return errors.New("I/O error")
+			}
+			return syncPath(p)
+		}
+		if _, err := exportOrg(ctx, st, store.DefaultOrg, failed, time.Now(), nil); err == nil {
+			t.Fatalf("an export whose %s sync failed succeeded", failAt)
+		}
+		if left, _ := os.ReadDir(filepath.Dir(failed)); len(left) != 0 {
+			t.Errorf("an export whose %s sync failed left %v", failAt, left)
+		}
+	}
+	// The parent sync fails and so does removing the export: the error says it may still be there.
+	stuck := filepath.Join(t.TempDir(), "export")
+	syncExportPath = func(p string) error {
+		if p == filepath.Dir(stuck) {
+			return errors.New("I/O error")
+		}
+		return syncPath(p)
+	}
+	removeExport = func(string) error { return errors.New("permission denied") }
+	_, err := exportOrg(ctx, st, store.DefaultOrg, stuck, time.Now(), nil)
+	removeExport = os.RemoveAll
+	if err == nil || !strings.Contains(err.Error(), stuck+" may still be there") || strings.Contains(err.Error(), "was removed") {
+		t.Fatalf("an export that could be neither synced nor removed: %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(stuck, "manifest.json")); serr != nil {
+		t.Fatalf("the test expected the export to stay: %v", serr)
+	}
+	syncExportPath = syncPath
+
+	raced := filepath.Join(t.TempDir(), "export")
+	beforeExportPublish = func() {
+		if err := os.Mkdir(raced, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := exportOrg(ctx, st, store.DefaultOrg, raced, time.Now(), nil); err == nil || !strings.Contains(err.Error(), "must not exist yet") {
+		t.Fatalf("an export over a folder that appeared meanwhile: %v", err)
+	}
+	if left, _ := os.ReadDir(raced); len(left) != 0 {
+		t.Fatalf("the folder that appeared meanwhile was written into or replaced: %v", left)
+	}
+	if left, _ := os.ReadDir(filepath.Dir(raced)); len(left) != 1 {
+		t.Fatalf("the raced export left %v", left)
+	}
+}
+
+// renameNoReplace refuses an existing empty folder atomically, where rename(2) itself would
+// replace it (os.Rename only checks first, leaving a window before the rename).
+func TestRenameNoReplaceRefusesAnEmptyFolder(t *testing.T) {
+	d := t.TempDir()
+	from, to := filepath.Join(d, "from"), filepath.Join(d, "to")
+	if err := os.Mkdir(from, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(from, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameNoReplace(from, to); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("renameNoReplace onto an empty folder = %v, want fs.ErrExist", err)
+	}
+	if left, _ := os.ReadDir(to); len(left) != 0 {
+		t.Fatalf("the empty folder was replaced: %v", left)
+	}
+	if err := os.Remove(to); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameNoReplace(from, to); err != nil {
+		t.Fatalf("renameNoReplace to a free name: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(to, "f")); err != nil || string(b) != "x" {
+		t.Fatalf("moved folder: %q %v", b, err)
+	}
+}
+
+// The fallback for filesystems without an atomic no-replace rename never replaces an existing
+// -out: whatever is there first (an empty folder, a symlink, a file) is refused untouched;
+// whatever tries to appear between its claim and its rename either fails or loses nothing
+// (a folder with content is never replaced, a symlink is replaced without being followed); and of
+// several exports to one name exactly one wins.
+func TestRenameClaimedNeverReplacesAnExistingOutput(t *testing.T) {
+	t.Cleanup(func() { beforeClaimedRename = nil })
+	export := func(t *testing.T, dir, id string) string {
+		t.Helper()
+		from := filepath.Join(dir, ".export-"+id)
+		if err := os.Mkdir(from, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(from, "manifest.json"), []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return from
+	}
+	ours := func(t *testing.T, to, id string) {
+		t.Helper()
+		if fi, err := os.Lstat(to); err != nil || !fi.IsDir() {
+			t.Fatalf("-out is not a real folder: %v %v", fi, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(to, "manifest.json")); err != nil || string(b) != id {
+			t.Fatalf("-out holds %q %v, want export %s", b, err, id)
+		}
+	}
+	plant := map[string]func(to, victim string) error{
+		"empty folder":     func(to, _ string) error { return os.Mkdir(to, 0o700) },
+		"symlink":          func(to, victim string) error { return os.Symlink(victim, to) },
+		"dangling symlink": func(to, victim string) error { return os.Symlink(filepath.Join(victim, "none"), to) },
+		"file":             func(to, _ string) error { return os.WriteFile(to, []byte("theirs"), 0o600) },
+	}
+	for kind, put := range plant {
+		t.Run("there first: "+kind, func(t *testing.T) {
+			dir := t.TempDir()
+			victim, to := filepath.Join(dir, "victim"), filepath.Join(dir, "out")
+			if err := os.Mkdir(victim, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			from := export(t, dir, "a")
+			if err := put(to, victim); err != nil {
+				t.Fatal(err)
+			}
+			if err := renameClaimed(from, to); !errors.Is(err, fs.ErrExist) {
+				t.Fatalf("renameClaimed over a %s = %v, want fs.ErrExist", kind, err)
+			}
+			if _, err := os.Stat(filepath.Join(from, "manifest.json")); err != nil {
+				t.Fatalf("the export moved: %v", err)
+			}
+			if left, _ := os.ReadDir(victim); len(left) != 0 {
+				t.Fatalf("written through the %s: %v", kind, left)
+			}
+		})
+		// What appears between the check and the rename must never be replaced: with a claim
+		// there is nothing to plant in that moment.
+		if kind == "empty folder" || kind == "symlink" {
+			t.Run("appears before the rename: "+kind, func(t *testing.T) {
+				dir := t.TempDir()
+				victim, to := filepath.Join(dir, "victim"), filepath.Join(dir, "out")
+				if err := os.Mkdir(victim, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				from := export(t, dir, "a")
+				planted := false
+				beforeClaimedRename = func(string) { planted = put(to, victim) == nil }
+				err := renameClaimed(from, to)
+				beforeClaimedRename = nil
+				if planted && err == nil {
+					t.Fatalf("an export replaced a %s that appeared at -out", kind)
+				}
+				if err != nil {
+					t.Fatalf("the export failed: %v", err)
+				}
+				ours(t, to, "a")
+				if left, _ := os.ReadDir(victim); len(left) != 0 {
+					t.Fatalf("written through the %s: %v", kind, left)
+				}
+			})
+		}
+	}
+	t.Run("claim swapped for a folder with content", func(t *testing.T) {
+		dir := t.TempDir()
+		to := filepath.Join(dir, "out")
+		from := export(t, dir, "a")
+		beforeClaimedRename = func(to string) {
+			if err := os.Remove(to); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(to, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(to, "manifest.json"), []byte("theirs"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := renameClaimed(from, to)
+		beforeClaimedRename = nil
+		if !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("renameClaimed onto a folder with content = %v, want fs.ErrExist", err)
+		}
+		ours(t, to, "theirs")
+	})
+	t.Run("several exports at once", func(t *testing.T) {
+		dir := t.TempDir()
+		to := filepath.Join(dir, "out")
+		const n = 8
+		froms := make([]string, n)
+		for i := range froms {
+			froms[i] = export(t, dir, fmt.Sprint(i))
+		}
+		errs := make([]error, n)
+		var wg sync.WaitGroup
+		for i := range froms {
+			wg.Go(func() { errs[i] = renameClaimed(froms[i], to) })
+		}
+		wg.Wait()
+		winner := -1
+		for i, err := range errs {
+			switch {
+			case err == nil && winner >= 0:
+				t.Fatalf("exports %d and %d both won", winner, i)
+			case err == nil:
+				winner = i
+			case !errors.Is(err, fs.ErrExist):
+				t.Fatalf("export %d: %v", i, err)
+			}
+		}
+		if winner < 0 {
+			t.Fatal("no export won")
+		}
+		ours(t, to, fmt.Sprint(winner))
+	})
 }

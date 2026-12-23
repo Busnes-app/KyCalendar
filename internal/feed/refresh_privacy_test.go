@@ -52,7 +52,7 @@ func TestRefreshLogsOmitExternalHost(t *testing.T) {
 	key := bytes.Repeat([]byte{0x42}, 32)
 	ref := &Refresher{Store: st, Key: key, Client: client}
 
-	if _, _, err := ref.Load(context.Background(), "cal_skip_1", canaryHost, ts.URL+"/ok.ics", "", ""); err != nil {
+	if _, _, err := ref.Load(context.Background(), func() error { return nil }, "cal_skip_1", canaryHost, ts.URL+"/ok.ics", "", ""); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if got := logs.String(); !strings.Contains(got, "cal_skip_1") || !strings.Contains(got, "skipped") {

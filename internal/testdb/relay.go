@@ -18,6 +18,7 @@ type Relay struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
 	frozen bool
+	held   bool
 	conns  []net.Conn
 }
 
@@ -41,6 +42,10 @@ func (r *Relay) Addr() string { return r.ln.Addr().String() }
 // Freeze stops forwarding on every connection, open or new.
 func (r *Relay) Freeze() { r.mu.Lock(); r.frozen = true; r.mu.Unlock() }
 
+// HoldNew(true) keeps connections accepted from then on open and never answers them, even after
+// HoldNew(false), as a router that accepts a dial and never forwards it.
+func (r *Relay) HoldNew(on bool) { r.mu.Lock(); r.held = on; r.mu.Unlock() }
+
 // Thaw forwards again.
 func (r *Relay) Thaw() { r.mu.Lock(); r.frozen = false; r.mu.Unlock(); r.cond.Broadcast() }
 
@@ -62,7 +67,15 @@ func (r *Relay) serve() {
 		if err != nil {
 			return
 		}
-		go r.pipe(c)
+		r.mu.Lock()
+		held := r.held
+		if held {
+			r.conns = append(r.conns, c)
+		}
+		r.mu.Unlock()
+		if !held {
+			go r.pipe(c)
+		}
 	}
 }
 
