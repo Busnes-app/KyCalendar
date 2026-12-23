@@ -264,7 +264,6 @@ func (s *suite) kept(t *testing.T, when string, phones map[string]phone) {
 // eraseChange is the change that makes an app tell a deleted org's phones to erase, while the
 // pinned commit does not have it.
 var eraseChange = map[string]string{
-	"post":  "KyPost #1000",
 	"notes": "KyNotes #317",
 	"cal-x": "KyCalendar's change after #389",
 }
@@ -275,7 +274,11 @@ func (s *suite) erased(t *testing.T, phones map[string]phone) {
 	t.Helper()
 	for app, both := range s.asked(t, phones) {
 		if !erasesOn(app, both[0]) || !erasesOn(app, both[1]) {
-			t.Errorf("after the org's deletion, %s phone: %v, want %v on both (expected until %s)", app, both, erases[app], eraseChange[app])
+			note := ""
+			if change := eraseChange[app]; change != "" {
+				note = " (expected until " + change + ")"
+			}
+			t.Errorf("after the org's deletion, %s phone: %v, want %v on both%s", app, both, erases[app], note)
 		}
 	}
 	wrong := map[string]phone{}
