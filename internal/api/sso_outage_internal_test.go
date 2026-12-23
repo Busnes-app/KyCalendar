@@ -453,10 +453,10 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	down := &ssoDown{Store: base.store}
 	s := NewServer(&cfg, down)
 	t.Cleanup(s.Close)
-	person, active := "daily", false
+	person, active, reason := "daily", false, ""
 	deliver := func(secret, revision string) int {
 		t.Helper()
-		raw := []byte(`{"id":"` + person + `","active":` + strconv.FormatBool(active) + `,"meta":{"version":"W/\"` + revision + `\""}}`)
+		raw := []byte(`{"id":"` + person + `","active":` + strconv.FormatBool(active) + reason + `,"meta":{"version":"W/\"` + revision + `\""}}`)
 		h, err := syncauth.Sign([]byte(secret), time.Now(), "user.updated", "evt-"+revision, raw)
 		if err != nil {
 			t.Fatal(err)
@@ -615,12 +615,23 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	if got := deliver(key, "21"); got != http.StatusNoContent || status() != "active" {
 		t.Errorf("the role repaired: %d, account %s, want the same event applied", got, status())
 	}
+	// So does a pause: it needs no role, and its end does.
+	run(`UPDATE users SET role='admin' WHERE id=?`, account.ID)
+	active, reason = false, `,"ky_reason":"`+store.ReasonOrgNotActive+`"`
+	if got := deliver(key, "22"); got != http.StatusNoContent || status() != store.AccountPaused {
+		t.Errorf("a pause after a role change here: %d, account %s", got, status())
+	}
+	active, reason = true, ""
+	if got := deliver(key, "23"); got != http.StatusServiceUnavailable || status() != store.AccountPaused {
+		t.Errorf("the end of a pause for another role: %d, account %s, want 503 and nothing changed", got, status())
+	}
+	run(`UPDATE users SET role=? WHERE id=?`, account.Role, account.ID)
 	active = false
 	for what, content := range map[string]string{"a credential too short": "short", "an empty credential": ""} {
 		if err := os.WriteFile(directory, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := deliver(key, "22"); got != http.StatusServiceUnavailable {
+		if got := deliver(key, "24"); got != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d, want 503", what, got)
 		}
 	}
