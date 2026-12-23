@@ -167,7 +167,7 @@ func validateHostedOutbox(m *OutboxMessage) error {
 func (c *calendarStore) DueOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error) {
 	utcNow := now.UTC()
 	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, kind, message_id, cell, key_version, status, attempts, next_attempt_at, last_error, created_at
-FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (expires_at IS NULL OR expires_at > ?) AND `+c.store.orgServes("scheduling_outbox.org_id")+` ORDER BY created_at, id LIMIT ?`), utcNow, utcNow, limit)
+FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (expires_at IS NULL OR expires_at > ?) AND `+c.store.orgServes("scheduling_outbox.org_id")+` AND `+c.store.unpaused("scheduling_outbox.sender_id")+` ORDER BY created_at, id LIMIT ?`), utcNow, utcNow, limit)
 	if err != nil {
 		return nil, err
 	}

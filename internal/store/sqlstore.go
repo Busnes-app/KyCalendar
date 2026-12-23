@@ -107,6 +107,10 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 			return err
 		}
 	}
+	// Account states are as old as the backup too: no app may be told by them that its account ended.
+	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET user_id = ''"); err != nil {
+		return err
+	}
 	// Messages queued before the backup describe an older calendar: never send them.
 	if _, err := tx.ExecContext(ctx, "DELETE FROM scheduling_outbox"); err != nil {
 		return err
@@ -650,6 +654,9 @@ func (u *userStore) deleteUser(ctx context.Context, id, clause string, args ...a
 	if err != nil {
 		return err
 	}
+	if err := forgetGoneAccounts(ctx, tx); err != nil {
+		return err
+	}
 	if err := u.transferCalendars(ctx, tx, id); err != nil {
 		return err
 	}
@@ -890,15 +897,14 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 
 // EndSSOSession commits the fence first, then deletes the sid's sessions (see CreateSession).
 // Expired fences are pruned here.
-func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time) error {
+func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, expire bool) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_logouts (sid, expires_at) VALUES (?, ?) ON CONFLICT (sid) DO UPDATE SET expires_at = excluded.expires_at`), sid, fenceUntil.UTC()); err != nil {
 		return err
 	}
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE sso_sid = ?`), sid)
-	return err
+	return s.end(ctx, expire, `sso_sid = ?`, sid)
 }
 
 func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, error) {
@@ -912,7 +918,7 @@ func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, 
 
 // EndSSOSubject commits the subject's cutoff fence first, then deletes its sessions dated before
 // it (see CreateSession). The fence never moves back; expired ones are pruned here.
-func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time) error {
+func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, expire bool) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_subject_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
@@ -921,7 +927,17 @@ func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string
 ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`), issuer, subject, cutoff.UTC(), fenceUntil.UTC()); err != nil {
 		return err
 	}
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`), cutoff.UTC(), issuer, subject)
+	return s.end(ctx, expire, `created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`, cutoff.UTC(), issuer, subject)
+}
+
+// end ends the sessions that match where: deleted, so a native token answers session_revoked, or
+// with expire past their deadline, so it answers session_expired.
+func (s *sessionStore) end(ctx context.Context, expire bool, where string, args ...any) error {
+	q := `DELETE FROM sessions WHERE ` + where
+	if expire {
+		q, args = `UPDATE sessions SET expires_at = ? WHERE `+where, append([]any{time.Now().UTC().Add(-time.Hour)}, args...)
+	}
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind(q), args...)
 	return err
 }
 
@@ -1083,17 +1099,27 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 	if len(disable) > 0 {
 		in, args := inList(disable)
 		// Rows first, as in changeAccess: the row lock keeps a concurrent sign-in from slipping a grant in after the purge.
-		res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET status = 'inactive', updated_at = ? WHERE status = 'active' AND sso_provider <> 'local' AND sso_provider IN ("+in+")"), append([]any{time.Now().UTC()}, args...)...)
-		if err != nil {
-			return 0, err
-		}
-		if n, err = res.RowsAffected(); err != nil {
+		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET id = id WHERE sso_provider <> 'local' AND sso_provider IN ("+in+")"), args...); err != nil {
 			return 0, err
 		}
 		for _, table := range grantTables {
 			if _, err := tx.ExecContext(ctx, u.store.rebind("DELETE FROM "+table+" WHERE user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN ("+in+"))"), args...); err != nil {
 				return 0, err
 			}
+		}
+		live := "status IN ('active', '" + AccountPaused + "') AND sso_provider <> 'local' AND sso_provider IN (" + in + ")"
+		// These people are only signed out: nobody ended their accounts, so no app of theirs may ever
+		// be told so (NativeAccountEnded), also after a switch back. One disabled before keeps its answer.
+		// This stands after the deletion above, whose trigger has just written these sign-ins' tombstones.
+		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET user_id = '' WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET status = 'inactive', updated_at = ? WHERE "+live), append([]any{time.Now().UTC()}, args...)...)
+		if err != nil {
+			return 0, err
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return 0, err
 		}
 		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN (`+in+`))`, args...); err != nil {
 			return 0, err
@@ -1171,7 +1197,7 @@ func (u *userStore) CountSSOAccounts(ctx context.Context, providers []string) (i
 	}
 	in, args := inList(providers)
 	var n int
-	err := u.store.db.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(1) FROM users WHERE status = 'active' AND sso_provider <> 'local' AND sso_provider IN ("+in+")"), args...).Scan(&n)
+	err := u.store.db.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(1) FROM users WHERE status IN ('active', '"+AccountPaused+"') AND sso_provider <> 'local' AND sso_provider IN ("+in+")"), args...).Scan(&n)
 	return n, err
 }
 
@@ -1303,7 +1329,7 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 		return err
 	}
 	demote := expectedRole == "admin" && user.Role != "admin"
-	deactivate := expectedStatus == "active" && user.Status != "active"
+	deactivate := user.Status == "inactive" && (expectedStatus == "active" || expectedStatus == AccountPaused)
 	if demote || deactivate {
 		cutRole, cutStatus := role, status
 		if demote {
@@ -1426,6 +1452,85 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	return tx.Commit()
 }
 
+// PauseSSOUser counts a first delivery if its revision is above the recorded one, or if it was signed
+// later: a pause from a replica of KyIdentity whose clock is behind takes effect at once. Within one
+// second the revision decides.
+func (u *userStore) PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
+	return u.movePause(ctx, userID, "active", AccountPaused, at,
+		"(pause_revision < ? OR pause_signed < ? OR (pause_revision = ? AND pause_signed = ?))", at.Revision, at.signed(), at.Revision, at.signed())
+}
+
+// ResumeSSOUser counts a delivery only if it was signed in a later second than anything recorded, and
+// lifts a pause only if its revision isn't below the pause's either. The signature stops a late copy of
+// any number; the revision stops an activation from before the pause that is signed anew.
+//
+// KyIdentity doesn't send such an activation, as a person's updates go out one at a time and in order:
+//   - queueDesiredStateTx drops the unsent ones when it queues the next, and ClaimDueSyncEvents passes over
+//     an event while an older one of the person is pending or any attempt is open. So one answered 503 is
+//     sent again, or given up, before the pause goes out, and one without an answer holds the pause back
+//     until ResumeSyncDelivery, then goes first.
+//   - reconcileResourcesTx revives only the current revision; ResyncSystem and RetryProvisioning queue the
+//     current state as a new event; applyRestoredStateTx brings back no update that was under way.
+//
+// A KyIdentity that sends ky_reason must also number events by its database's clock (prepareSyncDeliveryTx),
+// so that a current one is above the pause after a restore or a new pairing too. A lift that fails only one
+// of the two is ErrOutOfOrder, not dropped: if it is current, KyIdentity sends it again, signed anew, and
+// shows it as failed if that never helps.
+func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
+	err := u.movePause(ctx, userID, AccountPaused, "active", at,
+		"pause_signed < ? AND (status <> '"+AccountPaused+"' OR pause_revision <= ?)", at.signed(), at.Revision)
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	later := at.signed()
+	if at.Replay { // its ID was answered before
+		later = 0
+	}
+	var refused int
+	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND (pause_revision < ? OR (status = ? AND pause_signed < ?))`), userID, at.Revision, AccountPaused, later).Scan(&refused); err != nil {
+		return err
+	}
+	if refused > 0 {
+		return ErrOutOfOrder
+	}
+	return ErrNotFound
+}
+
+// DirectoryOrder places a directory event among the others about the same person. Every attempt to
+// deliver an event is signed anew and has the event's Revision. Replay: its ID was seen before.
+type DirectoryOrder struct {
+	Revision int64
+	Signed   time.Time
+	Replay   bool
+}
+
+// signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
+func (at DirectoryOrder) signed() int64 { return max(at.Signed.Unix(), 0) }
+
+// movePause changes the status from one to the other and records at, in one statement; ErrNotFound if
+// at is older than what is recorded, or the account isn't there. order, with its args, says when an event
+// counts: one of KyIdentity's replicas may have a clock behind. A replay also needs both, a higher
+// revision and a signature no earlier, so neither a late retry nor an exact copy undoes anything newer.
+// The recorded signature never goes back, nor does a paused person's revision, so a late pause can't make
+// way for a late activation.
+func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder, order string, args ...any) error {
+	if at.Replay {
+		order, args = "pause_revision < ? AND pause_signed <= ? AND "+order, append([]any{at.Revision, at.signed()}, args...)
+	}
+	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = CASE WHEN status = '` + AccountPaused + `' AND pause_revision > ? THEN pause_revision ELSE ? END, pause_signed = CASE WHEN pause_signed > ? THEN pause_signed ELSE ? END, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
+	args = append([]any{from, to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
+	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error {
 	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon'`), displayName, email, time.Now().UTC(), userID)
 	if err != nil {
@@ -1453,7 +1558,7 @@ func (u *userStore) EnableKyIdentityUser(ctx context.Context, actor Actor, userI
 		return err
 	}
 	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = 'active', updated_at = ?
- WHERE id = ? AND sso_provider = 'kysignon' AND sso_issuer = ? AND status <> 'active'
+ WHERE id = ? AND sso_provider = 'kysignon' AND sso_issuer = ? AND status NOT IN ('active', '`+AccountPaused+`')
  AND NOT EXISTS (SELECT 1 FROM server_settings z WHERE z.key LIKE 'installer.user.%' AND 'usr_' || substr(z.key,16,24) = users.id)`), time.Now().UTC(), userID, binding)
 	if err != nil {
 		return err

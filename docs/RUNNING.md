@@ -224,7 +224,12 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   A capsule still carries at most 256 MiB, and the log warns at 80%.
 - Installer-managed deployments (`apply-setup`) are single-server SQLite; `apply-setup` is
   refused on PostgreSQL (`--check` still inspects).
-- A mixed-version rolling upgrade is not supported: stop every old replica first.
+- A mixed-version rolling upgrade is not supported: stop every old replica first. In particular, turn
+  KyCalendar off for an organization in KyIdentity only when every replica knows the `paused` account
+  state, and let KyIdentity send `ky_reason` only after that. An older image takes a paused person
+  for a disabled one: it ends their sessions and tells their phones to erase. So don't go back to an
+  older image while anyone is paused either: turn the app on again first and check that
+  `SELECT COUNT(*) FROM users WHERE status = 'paused'` returns 0.
 
 ### Shared and per-host settings
 

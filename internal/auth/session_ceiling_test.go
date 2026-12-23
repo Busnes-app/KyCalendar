@@ -11,6 +11,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
@@ -411,5 +412,81 @@ func TestHostedSessionConcurrentExtendNotDeletedAtBoundary(t *testing.T) {
 	// Row must still exist in the store.
 	if _, err := st.Sessions().GetSession(ctx, sess.TokenHash); err != nil {
 		t.Fatalf("extended session row missing from store: %v", err)
+	}
+}
+
+// The account is disabled, which deletes the session, while a request that has read it finds it expired.
+// The phone hears how it ended, not only that there is no session.
+func TestAnAccountDisabledAtTheDeadlineIsToldSo(t *testing.T) {
+	t.Parallel()
+	_, st, u, clock := setupSessionTest(t, config.SecurityConfig{})
+	ctx := context.Background()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: crypto.SHA256Hex([]byte("phone")), UserID: u.ID, CreatedAt: *clock,
+		ExpiresAt: clock.Add(time.Hour), HardExpiresAt: clock.Add(time.Hour), Native: true}, u.Credentials()); err != nil {
+		t.Fatal(err)
+	}
+	racy := &racyExtendSessions{SessionStore: st.Sessions(), onFirst: func() {
+		if err := st.Users().RevokeSSOUser(ctx, u.ID, true); err != nil {
+			t.Error(err)
+		}
+	}}
+	sm := auth.NewSessionManager(&racyExtendStore{Store: st, sessions: racy}, config.SecurityConfig{})
+	sm.Now = func() time.Time { return clock.Add(time.Hour) }
+	r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
+	r.Header.Set("Authorization", "Bearer phone")
+	if _, _, err := sm.AuthenticateRequest(r); !errors.Is(err, auth.ErrAccountRevoked) {
+		t.Fatalf("got %v, want ErrAccountRevoked", err)
+	}
+}
+
+// The account is disabled after the request found the sign-in expired and before the answer: the phone
+// hears that, not only the expiry. The clock is read once more right before the answer, which is where
+// this test disables it.
+func TestAnAccountDisabledBeforeTheExpiryAnswerIsToldSo(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		expires time.Duration   // from now
+		clock   []time.Duration // what the request reads, one by one; the last is the answer's
+	}{
+		"found expired by the store":   {-time.Minute, []time.Duration{0}},
+		"found expired by the request": {time.Hour, []time.Duration{time.Hour, time.Hour}},
+		"extended, and expired again":  {time.Hour, []time.Duration{time.Hour, 3 * time.Hour, 3 * time.Hour}},
+	} {
+		for _, disabled := range []bool{true, false} {
+			_, st, u, clock := setupSessionTest(t, config.SecurityConfig{})
+			ctx, hash, expires := context.Background(), crypto.SHA256Hex([]byte("phone")), clock.Add(tc.expires)
+			if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: hash, UserID: u.ID, CreatedAt: clock.Add(-time.Hour),
+				ExpiresAt: expires, HardExpiresAt: expires.Add(4 * time.Hour), Native: true}, u.Credentials()); err != nil {
+				t.Fatal(err)
+			}
+			sm, reads := auth.NewSessionManager(st, config.SecurityConfig{}), 0
+			sm.Now = func() time.Time {
+				reads++
+				if reads > len(tc.clock) {
+					t.Errorf("%s: the clock was read %d times", name, reads)
+					return *clock
+				}
+				if reads == 1 && len(tc.clock) == 3 { // another request extends it
+					if err := st.Sessions().TouchSession(ctx, hash, *clock, clock.Add(2*time.Hour)); err != nil {
+						t.Error(err)
+					}
+				}
+				if reads == len(tc.clock) && disabled {
+					if err := st.Users().RevokeSSOUser(ctx, u.ID, true); err != nil {
+						t.Error(err)
+					}
+				}
+				return clock.Add(tc.clock[reads-1])
+			}
+			want := store.ErrSessionExpired
+			if disabled {
+				want = auth.ErrAccountRevoked
+			}
+			r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
+			r.Header.Set("Authorization", "Bearer phone")
+			if _, _, err := sm.AuthenticateRequest(r); !errors.Is(err, want) || reads != len(tc.clock) {
+				t.Errorf("%s, disabled %v: got %v after %d clock reads, want %v after %d", name, disabled, err, reads, want, len(tc.clock))
+			}
+		}
 	}
 }

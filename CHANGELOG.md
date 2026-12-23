@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Multi-tenant: a suspended organisation comes back as it was. While it is suspended, its deletion is
+  scheduled, or KyCalendar is off for it, its people are refused with 403 `org_not_active` in the
+  browser and in the apps, and their sign-ins are kept, so everyone goes on without signing in again
+  once it is active. Until now those sign-ins were ended, and an app could not tell this from a
+  disabled account. A deleted organisation still ends them, and so does disabling or removing a
+  person, also while the organisation is suspended. Sign-out messages and directory updates from
+  KyIdentity can now carry the reason (`ky_reason`): `org_not_active` keeps the sign-ins, or ends them as expired when neither the
+  organisation nor the person is off here yet, `sign_in_again` ends a sign-in as expired
+  instead of revoked, and no reason or an unknown one revokes as before. A person KyCalendar is turned
+  off for shows as "Paused" in People; KyIdentity lifts the pause, not an administrator here. Their
+  waiting mail, meeting rooms and presence go out afterwards, and their outside calendars keep the
+  last copy and are fetched again only then. An administrator signs in again after a pause, as after
+  every change KyIdentity reports for them. Upgrade every replica before turning
+  KyCalendar off for an organisation, and don't go back to an older image while someone is paused: it
+  takes them for disabled. No configuration change.
+
+- An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
+  account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`
+  now means any other end, such as signing out everywhere or a deleted organisation, and
+  `session_expired` a sign-in that ran out. Enabling the account again changes the answer back. A
+  switch of the sign-in provider and a restore only sign people out, and while the organisation's
+  status is unknown the answer is 503. One additive migration (61); sign-ins that ended before it
+  say `session_revoked` or `session_expired`.
+
 - A database that cannot answer during a password sign-in no longer looks like a wrong password. When
   the counter of failed sign-ins could not be reached (PostgreSQL), an existing account was told
   "Invalid credentials", and other steps answered 429, 403 or 500. Each now answers 503

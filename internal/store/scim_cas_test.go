@@ -53,4 +53,33 @@ func TestUpdateSCIMUserComparesAccessBeforeGranting(t *testing.T) {
 			t.Fatalf("want the demotion kept and no profile write: %+v", u)
 		}
 	})
+	t.Run("deactivation of a paused person", func(t *testing.T) {
+		cy := &store.User{ID: "usr_cy", Username: "cy", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "c1"}
+		seedUsers(t, st, cy)
+		seedSession(t, st, cy)
+		if err := st.Users().PauseSSOUser(ctx, cy.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		req := *cy
+		req.Status, req.DisplayName = store.AccountPaused, "Cy" // a profile change only
+		if err := st.Users().UpdateSCIMUser(ctx, unbound, &req, "user", store.AccountPaused); err != nil {
+			t.Fatal(err)
+		}
+		if u, _ := st.Users().GetUserByID(ctx, cy.ID); u.Status != store.AccountPaused || u.DisplayName != "Cy" {
+			t.Fatalf("after a profile change: %+v", u)
+		}
+		if _, err := st.Sessions().GetSession(ctx, "tok_"+cy.ID); err != nil {
+			t.Fatalf("the pause or the profile change ended the session: %v", err)
+		}
+		req.Status = "inactive"
+		if err := st.Users().UpdateSCIMUser(ctx, unbound, &req, "user", store.AccountPaused); err != nil {
+			t.Fatal(err)
+		}
+		if u, _ := st.Users().GetUserByID(ctx, cy.ID); u.Status != "inactive" {
+			t.Fatalf("after the deactivation: %+v", u)
+		}
+		if _, err := st.Sessions().GetSession(ctx, "tok_"+cy.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the session outlived the deactivation: %v", err)
+		}
+	})
 }

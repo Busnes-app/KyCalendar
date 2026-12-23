@@ -25,7 +25,7 @@ import (
 func SetRecoveryClientForTest(s *Server, p recoveryClient) { s.recovery = p }
 
 // SetStoreForTest replaces the handlers' store, so a test can break one write. Test-only.
-func SetStoreForTest(s *Server, st store.Store) { s.store = st }
+func SetStoreForTest(s *Server, st store.Store) { s.store, s.feed.Store = st, st }
 
 // MaxConcurrentImportsForTest is the server-wide cap on running CSV imports.
 const MaxConcurrentImportsForTest = maxConcurrentImports

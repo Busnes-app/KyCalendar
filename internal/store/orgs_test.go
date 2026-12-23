@@ -30,7 +30,7 @@ var tableClass = map[string]string{
 	"app_passwords": "d", "mcp_events": "d",
 	"scheduling_outbox": "o", "invitation_byte_budget": "o", "cancellation_reservations": "d",
 	"sso_logouts": "p", "sso_subject_logouts": "p",
-	"native_session_tombstones": "p", // token hashes only (native_signin_flows is notData, never copied)
+	"native_session_tombstones": "p", // token hashes and account IDs only (native_signin_flows is notData, never copied)
 	"video_meetings":            "d", "meeting_guests": "d", "presence_pushes": "d",
 	"booking_types": "d", "bookings": "d",
 	"resources": "off", "resource_groups": "off", "resource_approvers": "off", "resource_bookings": "off", "resource_busy": "off",
@@ -636,8 +636,8 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 		if got := due(); got != "0 0 0 0" {
 			t.Errorf("a suspended org's work is due: %s", got)
 		}
-		if _, err := s.Sessions().GetSession(ctx, "tok_b"); !errors.Is(err, ErrNotFound) {
-			t.Errorf("the session outlived the suspension: %v", err)
+		if _, err := s.Sessions().GetSession(ctx, "tok_b"); err != nil {
+			t.Errorf("the suspension ended the session: %v", err)
 		}
 		if got := audits(); got != "1 false" {
 			t.Errorf("platform.org_stopped rows (count, has org): %s", got)
@@ -653,6 +653,24 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 		}
 		if got := audits(); got != "1 false" {
 			t.Errorf("the resume audited a stop: %s", got)
+		}
+
+		// One paused person's work waits too.
+		for status, want := range map[string]string{AccountPaused: "0 0 0 0", "active": "1 1 1 1"} {
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE users SET status = ? WHERE id = 'ub'`), status); err != nil {
+				t.Fatal(err)
+			}
+			if got := due(); got != want {
+				t.Errorf("%s: due %s, want %s", status, got, want)
+			}
+		}
+
+		poll("deleted", 5)
+		if _, err := s.Sessions().GetSession(ctx, "tok_b"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("the session outlived the deletion: %v", err)
+		}
+		if st, err := s.OrgState(ctx, b); err != nil || st != OrgDeleted {
+			t.Errorf("a deleted org's state: %v %v", st, err)
 		}
 	})
 }
@@ -766,8 +784,11 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 		}
 		poll([]MirroredOrg{{ID: "org-a", Status: "suspended", Revision: 6, Enabled: true, Quotas: `{}`}}, 6)
 		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id = 'ua'`).Scan(&n); err != nil || n != 0 {
-			t.Errorf("a stale org that turned suspended kept %d sessions (%v)", n, err)
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id = 'ua'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("a stale org that turned suspended kept %d sessions, want its 1 (%v)", n, err)
+		}
+		if st, err := s.OrgState(ctx, "org-a"); err != nil || st != OrgStopped {
+			t.Errorf("a stale org that turned suspended: state %d %v, want stopped", st, err)
 		}
 	})
 }
@@ -824,7 +845,7 @@ func TestCellsDecideWhichOrgsServe(t *testing.T) {
 			t.Errorf("a served cell's org is not exportable: %d %v", st, err)
 		}
 
-		// A move away (C4 forbids it at launch; KyIdentity's record still wins) stops the org.
+		// A move away (C4 forbids it at launch; KyIdentity's record still wins) stops the org and keeps its sessions.
 		u := &User{ID: "uh", Username: "h", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-here"}
 		if err := s.Users().CreateUser(ctx, u); err != nil {
 			t.Fatal(err)
@@ -841,7 +862,7 @@ func TestCellsDecideWhichOrgsServe(t *testing.T) {
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_records WHERE action = 'platform.org_stopped' AND resource = 'org:org-here'`).Scan(&audits); err != nil {
 			t.Fatal(err)
 		}
-		if got := serving(); got != "[org-staff]" || sessions != 0 || audits != 1 {
+		if got := serving(); got != "[org-staff]" || sessions != 1 || audits != 1 {
 			t.Fatalf("after the move: serving %s, %d sessions, %d audit rows", got, sessions, audits)
 		}
 		if st, err := s.OrgExportable(ctx, "org-leaving"); err != nil || st != OrgStopped {

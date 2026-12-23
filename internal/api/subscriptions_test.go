@@ -16,6 +16,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/feed"
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 // secret stands for the private part of a published link; it must never leave the server.
@@ -218,5 +219,41 @@ func TestSubscriptionReplyOutlivesTheWriteTimeout(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("subscribe: %d", resp.StatusCode)
+	}
+}
+
+// Someone paused while their new calendar's link loads is told so, and the calendar isn't kept.
+func TestAPauseWhileSubscribingLeavesNoCalendar(t *testing.T) {
+	w := newMCPWorld(t)
+	body, err := os.ReadFile("../feed/testdata/m365.ics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	alice, err := w.st.Users().GetUserByUsername(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func(s string) {
+		alice.Status = s
+		if err := w.st.Users().UpdateUser(ctx, alice); err != nil {
+			t.Error(err)
+		}
+	}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		status(store.AccountPaused)
+		_, _ = rw.Write(body)
+	}))
+	defer ts.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(ts.Certificate())
+	api.SetFeedClientForTest(w.srv, feed.NewClient(func(netip.Addr) error { return nil }, pool))
+	calendars := call(t, w.srv, "GET", "/api/calendars", "", w.alice).Body.String()
+	if r := doJSON(t, w.srv, "POST", "/api/subscriptions", w.alice, map[string]string{"url": ts.URL + "/cal.ics", "name": "Work"}); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "org_not_active") {
+		t.Errorf("subscribe: %d %s, want 403 org_not_active", r.Code, r.Body)
+	}
+	status("active")
+	if got := call(t, w.srv, "GET", "/api/calendars", "", w.alice).Body.String(); got != calendars {
+		t.Errorf("calendars are now %s, were %s", got, calendars)
 	}
 }
