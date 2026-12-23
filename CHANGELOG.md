@@ -33,6 +33,10 @@
   organization had been repaired by hand. Stop every server on the old database first; nothing runs
   the step automatically. `-org` with `-past` works as before. No configuration or schema change.
 
+- The log of a running server no longer repeats a database error's own text, which can quote the value
+  the database refused or the address and user of the database server. It names the kind of failure
+  instead, with PostgreSQL's SQLSTATE or SQLite's code. Answers to clients are unchanged.
+
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role
   was repaired, and the account stayed active until then. It now applies at once: the account becomes
