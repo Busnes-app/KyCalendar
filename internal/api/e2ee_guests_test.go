@@ -514,6 +514,18 @@ func TestGuestsOnlyInTheOwnCalendar(t *testing.T) {
 	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "not_organizer") {
 		t.Fatalf("an editor: %d %s", r.Code, r.Body.String())
 	}
+	// Nor silently, nor with an event of their own in it.
+	own := strings.Replace(ev, "ORGANIZER:mailto:alice", "ORGANIZER:mailto:bob", 1)
+	own = strings.Replace(own, "UID:"+w.uid, "UID:uid-editor", 1)
+	for name, r := range map[string]*httptest.ResponseRecorder{
+		"without a message": w.bob.putGuests(w.path(), etag, w.save(ev, nil)),
+		"an event of theirs": w.bob.putGuests("/api/e2ee/v1/calendars/"+w.cal+"/objects/uid-editor.ics", "",
+			w.save(own, nil, w.notTold("dave@example.com"))),
+	} {
+		if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "not_organizer") || w.stored().ETag != etag {
+			t.Fatalf("an editor, %s: %d %s", name, r.Code, r.Body.String())
+		}
+	}
 	h := w.bob.proof("DELETE", w.path())
 	h["If-Match"] = etag
 	if r := e2eeReq(t, w.srv, w.bob.sess, "DELETE", w.path(), nil, h); r.Code != 422 || !strings.Contains(r.Body.String(), "event_has_guests") {
