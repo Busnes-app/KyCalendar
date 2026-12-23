@@ -68,6 +68,7 @@ repository as a copy.
 - `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`): claiming and verifying the
   mail domain as the staff administrator, as the hosted service does (`kypost-server apply-setup` refuses
   installs that keep their settings in PostgreSQL), and making an API token.
+  `staffAtKyPost` first gives the staff administrator KyPost and its `kypost.admin` role.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
@@ -114,7 +115,8 @@ repository as a copy.
 
 ## Local Contracts
 - Nothing here creates, suspends or deletes an org, or enables an app, by any path but
-  KyIdentity's platform API (E5), except S7's `orgs.delete_after` timestamp fast-forward to avoid
+  KyIdentity's platform API (E5), except KyPost for the staff organization, which only KyIdentity's
+  `PUT /api/admin/app-registry/{id}/staff-org` turns on (`staffAtKyPost`), and S7's `orgs.delete_after` timestamp fast-forward to avoid
   waiting out the real deletion grace window. The driver's other SQL writes are two KyNotes time
   and client shortcuts, both named in `kynotes_test.go` or S7: the notebook key envelope a client
   would make, and moving KyNotes' purge fence back past its 20-minute late-PUT window.
