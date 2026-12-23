@@ -524,6 +524,43 @@ func TestSeriesTimes(t *testing.T) {
 	}
 }
 
+// The end a changed occurrence had is the series' own, an RDATE PERIOD's by its own length.
+func TestOriginalEnd(t *testing.T) {
+	event := func(lines string) *ical.Calendar {
+		t.Helper()
+		cal, err := ical.NewDecoder(strings.NewReader("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:p\r\nDTSTAMP:20261001T000000Z\r\n" +
+			lines + "END:VEVENT\r\nEND:VCALENDAR\r\n")).Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cal
+	}
+	timed := event("DTSTART;TZID=Europe/Berlin:20261101T070000\r\nDTEND;TZID=Europe/Berlin:20261101T080000\r\nRRULE:FREQ=DAILY\r\n" +
+		"RDATE;TZID=Europe/Berlin;VALUE=PERIOD:20261101T100000/PT3H,20261102T100000/20261102T103000\r\n")
+	floating := event("DTSTART:20261101T070000\r\nDURATION:PT1H\r\nRDATE;VALUE=PERIOD:20261102T100000/PT3H\r\n")
+	allDay := event("DTSTART;VALUE=DATE:20261101\r\nDTEND;VALUE=DATE:20261103\r\nRRULE:FREQ=WEEKLY\r\n")
+	for _, c := range []struct {
+		cal       *ical.Calendar
+		key, want string
+	}{
+		{timed, "20261105T060000Z", "2026-11-05T07:00:00Z"},
+		{timed, "20261101T090000Z", "2026-11-01T12:00:00Z"},
+		{timed, "20261102T090000Z", "2026-11-02T09:30:00Z"},
+		{floating, "20261102T100000", "2026-11-02T13:00:00Z"},
+		{allDay, "20261108", "2026-11-10T00:00:00Z"},
+	} {
+		if end, ok := OriginalEnd(c.cal, c.key); !ok || end.UTC().Format(time.RFC3339) != c.want {
+			t.Errorf("%s: %v %v, want %s", c.key, end, ok, c.want)
+		}
+	}
+	if _, ok := OriginalEnd(timed, "no time"); ok {
+		t.Error("an unreadable key has an end")
+	}
+	if _, ok := OriginalEnd(event("DTSTART:20261101T060000Z\r\nRECURRENCE-ID:20261101T050000Z\r\n"), "20261101T050000Z"); ok {
+		t.Error("a changed occurrence without its series has an original end")
+	}
+}
+
 // An RDATE PERIOD occurrence keeps its own length, so free/busy and range queries see all of it.
 func TestExpandRDatePeriodKeepsItsLength(t *testing.T) {
 	cal, err := ical.NewDecoder(strings.NewReader("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:p\r\nDTSTAMP:20261001T000000Z\r\n" +

@@ -310,6 +310,16 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   return [...own, ...theirs];
 }
 
+/** The other calendars the server lists for this account: `shared`, whose owner is someone else, and
+ * `own`, the account's own that personalCalendars leaves out. Their names stay sealed to them. */
+export async function otherCalendars(signal: AbortSignal, listed: PersonalCalendar[]) {
+  const body = await get('/api/e2ee/v1/calendars', signal);
+  if (!row(body) || !Array.isArray(body.calendars)) throw new Error('Invalid Calendar collections.');
+  const others = body.calendars.filter((c) => row(c) && !listed.some((l) => l.id === c.id));
+  const own = others.filter((c) => c.role === 'owner').length;
+  return { shared: others.length - own, own };
+}
+
 /** Create an owner-signed collection. `feed` seals the marker that lets a subscription's events open in it. */
 export async function createCollection(session: CalendarSession, id: string, name: string, kind: ItemKind, feed = false) {
   const { body, proof } = await session.personalCollectionRequest(id, name, kind, feed);

@@ -1227,3 +1227,70 @@ func TestStorageReportStatementsGrowWithChunksNotOrgs(t *testing.T) {
 		t.Fatalf("%d grants applied, want %d (%v)", applied, len(due), err)
 	}
 }
+
+func TestAdvanceAllStorageSequences(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		w := poolWorld(t, s)
+		poolGrant(t, s, 1000)
+		const far = int64(1) << 52
+		for _, org := range []OrgID{"org-ahead", "org-fenced", "org-staff"} {
+			poolSQL(t, s, `INSERT INTO orgs (id,status) VALUES (?,'active')`, org)
+			poolSQL(t, s, `INSERT INTO org_usage_buckets (org_id,bucket,bytes) VALUES (?,0,0)`, org)
+		}
+		poolSQL(t, s, `UPDATE orgs SET pool_seq=? WHERE id='org-ahead'`, far)
+		poolSQL(t, s, `UPDATE orgs SET pool_seq=3,pool_inflight=TRUE,pool_stale_seq=? WHERE id='org-fenced'`, far+5)
+		if err := s.Settings().SetSetting(ctx, StaffOrgSetting, "org-staff"); err != nil {
+			t.Fatal(err)
+		}
+
+		before := time.Now().UnixMilli()
+		n, err := s.AdvanceAllStorageSequences(ctx)
+		if err != nil || n != 3 {
+			t.Fatalf("advanced %d orgs: %v", n, err)
+		}
+		if err := w.put(s, "alice", "one", 100); !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatalf("the old grant is still spent: %v", err)
+		}
+		next := map[OrgID]int64{}
+		for _, org := range []OrgID{"org-a", "org-ahead", "org-fenced"} {
+			r, err := s.BeginStorageReport(ctx, org, 1000)
+			if err != nil {
+				t.Fatalf("%s: %v", org, err)
+			}
+			next[org] = r.Seq
+		}
+		if next["org-ahead"] != far+1 || next["org-fenced"] != far+6 {
+			t.Errorf("an org's own larger number is not kept: %v", next)
+		}
+		if a := next["org-a"]; a < before-1000 || a > time.Now().UnixMilli()+1000 {
+			t.Errorf("org-a reports as %d, want about %d", a, before)
+		}
+		for _, org := range []OrgID{DefaultOrg, "org-staff"} {
+			var seq int64
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT pool_seq FROM orgs WHERE id=?`), org).Scan(&seq); err != nil || seq != 0 {
+				t.Errorf("%s, which has no pool: %d %v", org, seq, err)
+			}
+		}
+		records, _, err := s.Audit().ListAuditRecords(ctx, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		audited := 0
+		for _, a := range records {
+			if a.Action == "platform.storage_sequence_advanced" {
+				audited++
+			}
+		}
+		if audited != 3 {
+			t.Errorf("%d orgs audited, want 3", audited)
+		}
+
+		if err := s.Settings().SetSetting(ctx, TenancySetting, "single"); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := s.AdvanceAllStorageSequences(ctx); err != nil || n != 0 {
+			t.Errorf("single mode: %d orgs, %v", n, err)
+		}
+	})
+}

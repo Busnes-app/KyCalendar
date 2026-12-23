@@ -7,12 +7,13 @@ import type { TasksData } from './tasksData';
 import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
 import type { CalendarData, Late } from './calendarData';
-import { createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { createCollection, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
 import { deletePersonalObject, encodeBase64, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type ItemSnapshot,
   type PersonalItem } from './personalItems';
+import { wipe, type CalendarExport, type ExportedCalendar } from './calendarExport';
 import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
@@ -154,7 +155,11 @@ export function taskBody(b: TaskBody) {
 const conflict = () => new ApiError(412, 'conflict', 'This event changed elsewhere. Close and reopen it to see the latest version.');
 
 /** The hosted calendar and its tasks, over one item cache. */
-export type SealedData = CalendarData & { tasks: TasksData };
+export type SealedData = CalendarData & {
+  tasks: TasksData;
+  /** Every calendar and task list this account owns, and nobody else's, opened in this browser for a file. */
+  exportAll(page: AbortSignal, onCalendar: (name: string) => void): Promise<CalendarExport>;
+};
 
 // One source per session, so the cache outlives the page's remounts (another tab, Settings).
 const sources = new WeakMap<CalendarSession, SealedData>();
@@ -523,6 +528,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
 
   // Listings can overtake each other: each half of the list is the newest listing's that has it.
   let listings = 0;
+  let othersListed: Promise<unknown> | undefined;
   const arranged = { own: 0, theirs: 0 };
   function arrange(half: 'own' | 'theirs', listing: number, rows: PersonalCalendar[]) {
     if (listing < arranged[half]) return;
@@ -539,7 +545,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const n = ++listings;
       let ownListed = () => {};
       const own = new Promise<void>((go) => { ownListed = go; });
-      const all = personalCalendars(signal, () => session.guard(), (rows, over) => {
+      const all = othersListed = personalCalendars(signal, () => session.guard(), (rows, over) => {
         arrange('own', n, rows);
         if (n >= arranged.theirs) unopened = over;
         ownListed();
@@ -752,5 +758,81 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     extras: false,
   };
 
-  return Object.assign(calendar, { tasks });
+  // Reads one collection for the export. An item that doesn't open is listed, never dropped; any
+  // other failure ends the export, so a saved file is never quietly short.
+  async function exportCollection(c: PersonalCalendar, items: ItemSnapshot['items'], asOf: Date, page: AbortSignal): Promise<ExportedCalendar> {
+    const out: ExportedCalendar = { name: c.name, kind: c.components[0], ics: [], separate: [], items: [], unreadable: [], asOf };
+    await calendarCrypto.exportBegin();
+    try {
+      for (const item of items.values()) {
+        page.throwIfAborted();
+        signal.throwIfAborted();
+        if (item.unreadable) {
+          out.unreadable.push(item);
+          continue;
+        }
+        try {
+          const { ics, merged } = await calendarCrypto.exportItem(c.snapshot, item.wire);
+          (merged ? out.ics : out.separate).push(ics);
+          out.items.push(item);
+        } catch (error) {
+          if (signal.aborted || !(error instanceof Error) || error.message !== WASM_REFUSAL) throw error;
+          out.unreadable.push(item);
+        }
+      }
+      out.ics.push(await calendarCrypto.exportEnd());
+    } catch (error) {
+      wipe([out]);
+      await calendarCrypto.exportEnd().catch(() => undefined); // the module keeps nothing of a file given up
+      throw error;
+    }
+    return out;
+  }
+
+  let exporting = false;
+  async function exportAll(page: AbortSignal, onCalendar: (name: string) => void): Promise<CalendarExport> {
+    // The module writes one file at a time.
+    if (exporting) throw new Error('An export is already running.');
+    exporting = true;
+    const calendars: ExportedCalendar[] = [], tokens: string[] = [];
+    try {
+      await calendar.listCalendars();
+      const own = collections.filter((c) => !c.shared);
+      const leftOut = await otherCalendars(signal, own);
+      const read = async (c: PersonalCalendar, i: number, again: boolean) => {
+        page.throwIfAborted();
+        if (!again) onCalendar(c.name);
+        if (c.unreadable) {
+          calendars[i] = { name: c.name, kind: c.components[0], closed: true, ics: [], separate: [], items: [], unreadable: [] };
+          return;
+        }
+        const asOf = new Date(), { token, items } = await sync(c);
+        if (token === tokens[i]) {
+          calendars[i].asOf = asOf;
+          return;
+        }
+        if (again) {
+          onCalendar(c.name);
+          if (calendars[i]) wipe([calendars[i]]);
+        }
+        tokens[i] = token;
+        calendars[i] = await exportCollection(c, items, asOf, page);
+      };
+      // A calendar may change while the others are read. Each is looked at once more, and read again
+      // if it did; what comes later is after the time the export names, so a busy one still ends.
+      for (const again of [false, true]) for (const [i, c] of own.entries()) await read(c, i, again);
+      await othersListed; // it has its own time limits
+      page.throwIfAborted();
+      await session.guard();
+      const named = collections.flatMap((c) => (c.shared && !c.unreadable ? [{ name: c.name, owner: c.shared.owner }] : []));
+      return { calendars, leftOut: { ...leftOut, shared: Math.max(0, leftOut.shared - named.length), named } };
+    } catch (error) {
+      wipe(calendars);
+      throw error;
+    } finally {
+      exporting = false;
+    }
+  }
+
+  return Object.assign(calendar, { tasks, exportAll });
 }

@@ -18,7 +18,7 @@ repository as a copy.
   image digest from Buildx metadata and uses it in both `FROM release@sha256:${RELEASE_SHA256}`
   and the named context. Scorecard recognizes the digest in the `FROM` reference. KyNotes commits
   `internal/web/dist`, so its kye2e image is a plain tagged build on the app's distroless runtime.
-- `compose/compose.yml`: the topology. Every service sets `mem_limit` and an equal
+- `compose/compose.yml`: the topology. `front` has a fixed address, which is KyIdentity's `TRUSTED_PROXY_CIDRS`; two runs on one machine need different `E2E_NET` prefixes. Every service sets `mem_limit` and an equal
   `memswap_limit`, together at most 5 GiB (dockerd's containers are outside any `kslot` scope);
   the driver refuses otherwise. Three random loopback ports are published for the driver and
   nothing else: `front` (Caddy), which serves `id`, `cal-x`, `cal-y`, `messages`, `post`, `notes` and
@@ -37,7 +37,7 @@ repository as a copy.
   (`KY_CELLS`) on PostgreSQL and that bucket, its SSO client and
   directory poll fixed by the environment, native archives off.
 - `smoke_test.go`: `start` brings one install up (images, KyIdentity's
-  fresh PostgreSQL initialization, the bootstrap administrator's forced password change, the
+  fresh PostgreSQL initialization, the bootstrap administrator from `kyidentity bootstrap-admin`'s one-time link, the
   `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` bucket, `kycalendar`'s region map `e2e-1` → X,
   `e2e-2` → Y, and the `kypost` `suite_webhook` paired system linked to the `kypost` app
   registry record). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
@@ -47,8 +47,14 @@ repository as a copy.
   refuses a non-`.test` issuer (checked at startup for KyCalendar, KyIdentity, KyMessages, KyNotes, and
   at runtime via `kypost_volumes.documents` `sso.json` for KyPost).
 - `kyidentity_test.go`: the driver's browser, one cookie jar per person over https through
-  `front`, with each app's CSRF double submit, KyIdentity sign-in and step-up (with bounded
-  retry on KyIdentity's step-up rate limit).
+  `front`, with each app's CSRF double submit, KyIdentity sign-in and step-up.
+- `passkey_test.go`: a software passkey for each person. KyIdentity restricts administrators and
+  every member of a hosted organization until they have a second factor, so `signIn` enrolls one on
+  the first sign-in, and later sign-ins and step-ups use it.
+- `opaque_test.go`: the client half of KyIdentity's OPAQUE password registration, sign-in and
+  step-up. KyIdentity takes no passwords. `github.com/bytemare/opaque` stays at the version the
+  pinned KyIdentity uses; the key stretching setting is cheap because the server never checks it.
+  `authPost` waits, bounded, while KyIdentity's rate limits answer 429.
 - `kynotes_test.go`: KyNotes helpers. `notesWrite` makes a member's notebook, page, S3 attachment,
   sealed and page share links and a paired device through KyNotes' API. KyNotes encrypts in the
   client, so the driver stores the notebook's key envelope with SQL, as KyNotes' own tests do
@@ -56,8 +62,9 @@ repository as a copy.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
-  five apps. Runs today: platform mail and the suite mail domain set over the admin API, two
-  platform tokens from KyIdentity's CLI (billing `orgs:*`, portal `members:*`), orgs A, B
+  five apps. Runs today: platform mail set by the deployment (`KYIDENTITY_HOSTED_SMTP_FILE`), the suite mail domain over the admin API, two
+  platform tokens from KyIdentity's CLI (billing `orgs:*`, portal `members:*`; a member write also
+  carries the holder's access token for the `portal` client, `portalToken`), orgs A, B
   (`e2e-1`) and C (`e2e-2`) with holders a1, b1, c1 and member a2, each with a mailbox address
   on `mail.e2e.test`; activation from the mailed link and password sign-in (E8), with one cookie
   jar per person reused for their app sign-ins. The test clients permit all active users of an

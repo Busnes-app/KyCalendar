@@ -43,11 +43,14 @@ type browser struct {
 	t   *testing.T
 	jar *cookiejar.Jar
 	hc  *http.Client
+	// user is the last name to sign in at KyIdentity; passkeys are the run's, by that name.
+	user     string
+	passkeys map[string]*passkey
 }
 
 func (s *suite) browser() *browser {
 	j, _ := cookiejar.New(nil)
-	return &browser{t: s.t, jar: j, hc: &http.Client{Jar: j, Transport: s.web, Timeout: 30 * time.Second,
+	return &browser{t: s.t, jar: j, passkeys: s.passkeys, hc: &http.Client{Jar: j, Transport: s.web, Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
@@ -114,34 +117,53 @@ func (b *browser) must(want int, method, rawURL string, body any, hdr map[string
 	return out
 }
 
-// signIn takes a CSRF token, then signs in at KyIdentity with a password alone (E8).
+// signIn takes a CSRF token, then signs in at KyIdentity. The first sign-in of an account is with
+// the password alone and enrolls its passkey; the session that counts comes after it.
 func (b *browser) signIn(username, password string) {
 	b.t.Helper()
 	b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-	b.must(200, "POST", issuer+"/api/auth/login", map[string]string{"username": username, "password": password}, nil)
+	if code, body := b.login(username, password, ""); code != http.StatusOK {
+		b.t.Fatalf("sign in %s: %d, want 200: %s", username, code, body)
+	}
+	if b.passkeys[username] == nil {
+		b.enroll(password)
+		if code, body := b.login(username, password, ""); code != http.StatusOK {
+			b.t.Fatalf("sign in %s with a passkey: %d, want 200: %s", username, code, body)
+		}
+	}
 }
 
-// stepUp re-proves the password for one exact method and path, as KyIdentity requires for
+// stepUp re-proves the password, and the passkey once there is one, for one exact method and path, as KyIdentity requires for
 // every sensitive admin write, and returns the header that carries it.
 func (b *browser) stepUp(password, method, path string) map[string]string {
 	b.t.Helper()
 	var ans struct {
-		Kind  string `json:"kind"`
-		Token string `json:"stepUpToken"`
+		Kind      string           `json:"kind"`
+		Token     string           `json:"stepUpToken"`
+		Challenge string           `json:"challengeToken"`
+		Passkey   passkeyChallenge `json:"passkey"`
 	}
-	payload := map[string]string{"password": password, "method": "", "operation": method + " " + path}
-	var raw []byte
-	for attempt := 0; attempt < 5; attempt++ {
-		code, body := b.do("POST", issuer+"/api/auth/step-up", payload, nil)
-		if code == http.StatusTooManyRequests {
-			time.Sleep(5 * time.Second)
-			continue
+	p, factor := b.passkeys[b.user], ""
+	if p != nil {
+		factor = "webauthn"
+	}
+	operation := method + " " + path
+	handle, ke3, code, raw := b.prove(password, "/api/auth/step-up/start", map[string]string{"operation": operation})
+	if raw == nil {
+		code, raw = b.authPost("/api/auth/step-up", map[string]string{"handle": handle, "ke3": ke3, "method": factor, "operation": operation})
+	}
+	if code != http.StatusOK {
+		b.t.Fatalf("step-up for %s: %d, want 200: %s", operation, code, raw)
+	}
+	if p != nil {
+		if err := json.Unmarshal(raw, &ans); err != nil || ans.Kind != "challenge" {
+			b.t.Fatalf("step-up for %s: want a passkey challenge: %s", operation, raw)
 		}
+		code, raw = b.authPost("/api/auth/step-up/finish", map[string]any{"challengeToken": ans.Challenge,
+			"assertion": p.assertion(b.t, ans.Passkey.RPID, ans.Passkey.Challenge)})
 		if code != http.StatusOK {
-			b.t.Fatalf("POST %s/api/auth/step-up: %d, want 200: %s", issuer, code, body)
+			b.t.Fatalf("step-up with a passkey for %s: %d, want 200: %s", operation, code, raw)
 		}
-		raw = body
-		break
 	}
 	if err := json.Unmarshal(raw, &ans); err != nil || ans.Kind != "grant" || ans.Token == "" {
 		b.t.Fatalf("step-up for %s %s: %s", method, path, raw)
@@ -157,4 +179,18 @@ func (b *browser) admin(password string, want int, method, rawURL string, body a
 		b.t.Fatal(err)
 	}
 	return b.must(want, method, rawURL, body, b.stepUp(password, method, u.Path))
+}
+
+// staffOrg is the header that names the staff organization, which KyIdentity asks for on every
+// admin route that reads or changes one organization. An empty search finds only that one.
+func (b *browser) staffOrg() map[string]string {
+	b.t.Helper()
+	var ans struct {
+		Orgs []struct{ ID string }
+	}
+	raw := b.must(200, "GET", issuer+"/api/admin/orgs", nil, nil)
+	if err := json.Unmarshal(raw, &ans); err != nil || len(ans.Orgs) != 1 {
+		b.t.Fatalf("want the staff organization alone: %v: %s", err, raw)
+	}
+	return map[string]string{"X-Ky-Org": ans.Orgs[0].ID}
 }

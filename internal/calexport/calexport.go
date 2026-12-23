@@ -1,10 +1,10 @@
-// Package calexport writes a calendar's stored objects as one iCalendar file, for kycalendar
-// export-org and a member's own export (tenancy spec, Export).
+// Package calexport writes a calendar's objects as one iCalendar file, for kycalendar
+// export-org, a member's own export (tenancy spec, Export) and the export a hosted member's
+// browser makes. It reads no store: the browser module links it.
 package calexport
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -13,16 +13,21 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
-	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// ErrSealed is an export of sealed content with no credential to open it: a skeleton is not an
-// export.
-var ErrSealed = errors.New("calexport: the calendar holds sealed content, which this export cannot open")
+// Object is one calendar object as plain iCalendar.
+type Object struct {
+	Name string
+	Data []byte
+}
 
 // ErrTooManyTimezones is returned when a merged calendar exceeds the distinct VTIMEZONE variant
 // limit.
 var ErrTooManyTimezones = errors.New("calexport: calendar exceeds timezone variant limit")
+
+// ErrWrite is a Merger's file that could not be written on: part of an object may be in it, so the
+// Merger is finished and every later call returns the same error.
+var ErrWrite = errors.New("calexport: the file could not be written")
 
 // TooManyTimezonesError is ErrTooManyTimezones from MergeICSStream, with how many distinct
 // definitions the calendar holds: a limit of Needed merges it.
@@ -111,83 +116,151 @@ func (r *zoneRegistry) insert(origID, name string, next int, digest [32]byte, bo
 	}
 }
 
-// CalendarICS is one VCALENDAR holding every stored object of calendar calID, each time zone
-// once, how many objects it holds, and the objects it could not merge: those that do not parse or
-// that go-ical cannot write back. A caller hands those over as stored, so an export is never short.
-func CalendarICS(ctx context.Context, st store.Store, calID string) (body []byte, items int, unmerged []*store.CalendarObject, err error) {
-	objs, err := st.Calendars().ListObjects(ctx, calID)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	// The server never opens sealed objects; refuse rather than exporting a readable skeleton.
-	for _, o := range objs {
-		if o.Sealed != nil {
-			return nil, 0, nil, ErrSealed
-		}
-	}
-	return MergeICS(objs)
+// Merger writes one VCALENDAR an object at a time, each time zone once. The objects' bytes go to
+// the writer as they are added; only the zone definitions stay in memory.
+type Merger struct {
+	zones  *zoneRegistry
+	wrote  bool
+	failed error // an ErrWrite: nothing more is written
 }
 
-// MergeICS is CalendarICS over objects already read, whose Data is plain iCalendar.
-func MergeICS(objs []*store.CalendarObject) (body []byte, items int, unmerged []*store.CalendarObject, err error) {
-	out := ical.NewCalendar()
-	out.Props.SetText(ical.PropVersion, "2.0")
-	out.Props.SetText(ical.PropProductID, "-//Busnes-app//KyCalendar export//EN")
-	zones := newZoneRegistry(DefaultMaxTimezones)
-	for _, o := range objs {
-		cal, err := decodeICalSafe(o.Data)
-		if err == nil {
-			err = ical.NewEncoder(io.Discard).Encode(cal) // what is merged must write back
+// NewMerger starts a file of at most maxZones time zone definitions.
+func NewMerger(maxZones int) *Merger { return &Merger{zones: newZoneRegistry(maxZones)} }
+
+// Add writes data's components to w. An object that does not parse, that go-ical cannot write back
+// or whose time zones pass the limit is refused with nothing written and the merge unchanged: the
+// caller hands it over as it is, so an export is never short. A failed write is an ErrWrite.
+func (m *Merger) Add(data []byte, w io.Writer) error {
+	if m.failed != nil {
+		return m.failed
+	}
+	cal, err := decodeICalSafe(data)
+	if err != nil {
+		return err
+	}
+	if err := ical.NewEncoder(io.Discard).Encode(cal); err != nil { // what is merged must write back
+		return err
+	}
+	type zone struct {
+		child  *ical.Component
+		id     string
+		body   []byte
+		digest [32]byte
+	}
+	renamed := map[string]string{}
+	var fresh []zone
+	var emit, comps []*ical.Component
+	for _, child := range cal.Children {
+		if child.Name != ical.CompTimezone {
+			comps = append(comps, child)
+			continue
 		}
+		id, _ := child.Props.Text(ical.PropTimezoneID)
+		body, err := zoneBytes(child)
 		if err != nil {
+			return err
+		}
+		// One TZID may name different rules in different objects (Outlook's "Customized Time
+		// Zone"): only an identical definition is shared; another gets a TZID of its own.
+		digest := sha256.Sum256(body)
+		if name, reused := m.zones.lookup(id, digest, body); reused {
+			if name != id {
+				renamed[id] = name // point at the already-emitted renamed variant
+			}
+			continue
+		}
+		fresh = append(fresh, zone{child, id, body, digest})
+	}
+	if len(m.zones.used)+len(fresh) > m.zones.maxZones {
+		return fmt.Errorf("%w (%d)", ErrTooManyTimezones, m.zones.maxZones)
+	}
+	for _, z := range fresh {
+		if name, reused := m.zones.lookup(z.id, z.digest, z.body); reused { // the object defines it twice
+			if name != z.id {
+				renamed[z.id] = name
+			}
+			continue
+		}
+		name, next, err := m.zones.allocateName(z.id)
+		if err != nil {
+			return err
+		}
+		if name != z.id {
+			renamed[z.id] = name
+		}
+		z.child.Props.SetText(ical.PropTimezoneID, name)
+		m.zones.insert(z.id, name, next, z.digest, z.body)
+		emit = append(emit, z.child)
+	}
+	for _, c := range comps {
+		renameTZID(c, renamed)
+	}
+	if emit = append(emit, comps...); len(emit) == 0 {
+		return nil
+	}
+	if !m.wrote {
+		if _, err := io.WriteString(w, icsHeader); err != nil {
+			return m.fail(err)
+		}
+		m.wrote = true
+	}
+	if err := writeComponents(w, emit); err != nil {
+		return m.fail(err)
+	}
+	return nil
+}
+
+func (m *Merger) fail(err error) error {
+	m.failed = fmt.Errorf("%w: %w", ErrWrite, err)
+	return m.failed
+}
+
+// Close ends the file; one nothing was added to is an empty calendar.
+func (m *Merger) Close(w io.Writer) error {
+	if m.failed != nil {
+		return m.failed
+	}
+	end := icsFooter
+	if !m.wrote {
+		end = icsEmpty // go-ical refuses a calendar with no components; it is still exported
+	}
+	if _, err := io.WriteString(w, end); err != nil {
+		return m.fail(err)
+	}
+	return nil
+}
+
+// writeComponents writes comps without the VCALENDAR around them.
+func writeComponents(w io.Writer, comps []*ical.Component) error {
+	sw := &stripCalendarWrapperWriter{w: w}
+	if err := ical.NewEncoder(sw).Encode(&ical.Calendar{Component: &ical.Component{
+		Name: ical.CompCalendar,
+		Props: ical.Props{
+			ical.PropVersion:   {{Name: ical.PropVersion, Value: "2.0"}},
+			ical.PropProductID: {{Name: ical.PropProductID, Value: "-//Busnes-app//KyCalendar export//EN"}},
+		},
+		Children: comps,
+	}}); err != nil {
+		return err
+	}
+	return sw.Finish()
+}
+
+// MergeICS is one VCALENDAR holding every object, each time zone once, how many objects it
+// holds, and the ones it could not merge.
+func MergeICS(objs []Object) (body []byte, items int, unmerged []Object, err error) {
+	m := NewMerger(DefaultMaxTimezones)
+	var b bytes.Buffer
+	for _, o := range objs {
+		if err := m.Add(o.Data, &b); errors.Is(err, ErrTooManyTimezones) || errors.Is(err, ErrWrite) {
+			return nil, 0, nil, err
+		} else if err != nil {
 			unmerged = append(unmerged, o)
 			continue
 		}
-		renamed := map[string]string{}
-		var comps []*ical.Component
-		for _, child := range cal.Children {
-			if child.Name != ical.CompTimezone {
-				comps = append(comps, child)
-				continue
-			}
-			id, _ := child.Props.Text(ical.PropTimezoneID)
-			body, err := zoneBytes(child)
-			if err != nil {
-				return nil, 0, nil, err // the whole object encoded, so its zone does too
-			}
-			// One TZID may name different rules in different objects (Outlook's "Customized Time
-			// Zone"): only an identical definition is shared; another gets a TZID of its own.
-			digest := sha256.Sum256(body)
-			if name, reused := zones.lookup(id, digest, body); reused {
-				if name != id {
-					renamed[id] = name // point at the already-emitted renamed variant
-				}
-				continue
-			}
-			name, next, err := zones.allocateName(id)
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			if name != id {
-				renamed[id] = name
-			}
-			child.Props.SetText(ical.PropTimezoneID, name)
-			zones.insert(id, name, next, digest, body)
-			out.Children = append(out.Children, child)
-		}
-		for _, c := range comps {
-			renameTZID(c, renamed)
-		}
-		out.Children = append(out.Children, comps...)
 		items++
 	}
-	var b bytes.Buffer
-	if len(out.Children) == 0 {
-		// go-ical refuses a calendar with no components; an empty calendar is still exported.
-		b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Busnes-app//KyCalendar export//EN\r\nEND:VCALENDAR\r\n")
-		return b.Bytes(), items, unmerged, nil
-	}
-	if err := ical.NewEncoder(&b).Encode(out); err != nil {
+	if err := m.Close(&b); err != nil {
 		return nil, 0, nil, err
 	}
 	return b.Bytes(), items, unmerged, nil
@@ -212,7 +285,7 @@ const (
 // one parsed iCalendar AST is live at once, reserving and releasing active parser and deduplicated
 // VTIMEZONE working-set bytes through hooks. Unmerged objects are returned by Name only so no
 // reference to objs elements survives the call.
-func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks) (items int, unmergedNames []string, err error) {
+func MergeICSStream(objs []Object, w io.Writer, hooks MemoryHooks) (items int, unmergedNames []string, err error) {
 	reserve := hooks.Reserve
 	if reserve == nil {
 		reserve = func(int64) error { return nil }
@@ -350,21 +423,7 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 				}
 				wroteHeader = true
 			}
-			sw := &stripCalendarWrapperWriter{w: w}
-			tmpCal := &ical.Calendar{Component: &ical.Component{
-				Name: ical.CompCalendar,
-				Props: ical.Props{
-					ical.PropVersion:   {{Name: ical.PropVersion, Value: "2.0"}},
-					ical.PropProductID: {{Name: ical.PropProductID, Value: "-//Busnes-app//KyCalendar export//EN"}},
-				},
-				Children: toEmit,
-			}}
-			if err := ical.NewEncoder(sw).Encode(tmpCal); err != nil {
-				cal = nil
-				release(parseMem)
-				return 0, nil, err
-			}
-			if err := sw.Finish(); err != nil {
+			if err := writeComponents(w, toEmit); err != nil {
 				cal = nil
 				release(parseMem)
 				return 0, nil, err
@@ -518,7 +577,6 @@ func countContentLines(data []byte) int64 {
 	return lines
 }
 
-// zoneBytes is z encoded on its own, to compare two definitions.
 // AddZoneDigests adds to seen the digest of each VTIMEZONE definition in data, told apart as the
 // zone registry tells them apart, until seen holds more than limit. Data that does not decode, or a
 // zone that does not encode, adds nothing: the merge would not count it either.
@@ -543,6 +601,7 @@ func AddZoneDigests(data []byte, seen map[[32]byte]bool, limit int) {
 	}
 }
 
+// zoneBytes is z encoded on its own, to compare two definitions.
 func zoneBytes(z *ical.Component) ([]byte, error) {
 	var b bytes.Buffer
 	err := ical.NewEncoder(&b).Encode(&ical.Calendar{Component: &ical.Component{Name: ical.CompCalendar,

@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
-import { confirmMember, createCollection, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { confirmMember, createCollection, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
 import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
 import type { CalendarSession } from './calendarSession';
 
-vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn() }));
+vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn() }));
 vi.mock('./personalItems', () => ({
   syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
   ItemConflict: class ItemConflict extends Error {},
@@ -17,7 +17,7 @@ vi.mock('./personalItems', () => ({
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
-  parseImport: vi.fn(), sealImportedObject: vi.fn(),
+  parseImport: vi.fn(), sealImportedObject: vi.fn(), exportBegin: vi.fn(), exportItem: vi.fn(), exportEnd: vi.fn(),
 } }));
 const sharing = vi.hoisted(() => ({ SHARING: true }));
 vi.mock('./sharing', () => ({ get SHARING() { return sharing.SHARING; } }));
@@ -827,4 +827,127 @@ it('seals an .ics item through the import check, and skips one that does not sea
   expect(vi.mocked(calendarCrypto.sealImportedObject).mock.calls[0].slice(1)).toEqual([{ uid: 'a@x', component: 'VEVENT' }, 'ICS A']);
   expect(vi.mocked(putPersonalObject).mock.calls.map((c) => c[3])).toEqual(['h1.ics']);
   expect(result).toMatchObject({ imported: 1, skipped: [{ row: 2, reason: 'it could not be read as an event' }] });
+});
+
+const piece = (text: string) => new TextEncoder().encode(text);
+/** The unencrypted bytes a mocked export handed out, and whether they are all overwritten. */
+const handed: Uint8Array[] = [];
+const hand = (text: string) => { handed.push(piece(text)); return handed.at(-1)!; };
+const wiped = () => { const all = handed.length > 0 && handed.every((bytes) => bytes.every((b) => b === 0)); handed.length = 0; return all; };
+const pieces = (list: Uint8Array[]) => list.map((p) => new TextDecoder().decode(p));
+
+it('exports every owned collection, item by item, and lists what does not open', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, lists, closed]);
+  vi.mocked(otherCalendars).mockResolvedValue({ shared: 2, own: 0 });
+  vi.mocked(syncPersonalItems).mockImplementation(async (c) => ({ token: 't', items: new Map(c.id === 'work'
+    ? [['a', item('a')], ['b', item('b', { unreadable: true })], ['c', item('c')], ['d', item('d')]] : [['t', item('t')]]) }));
+  vi.mocked(calendarCrypto.exportItem).mockImplementation(async (_, wire) => {
+    const { uid } = wire as { uid: string };
+    if (uid === 'uid-c') throw new Error('Calendar operation failed');
+    return { ics: piece(uid + ';'), merged: uid !== 'uid-d' };
+  });
+  vi.mocked(calendarCrypto.exportEnd).mockResolvedValue(piece('end'));
+  const s = session(), named: string[] = [];
+  const out = await sealedCalendarData(s).exportAll(new AbortController().signal, (name) => named.push(name));
+  expect(named).toEqual(['Work', 'Tasks', closed.name]);
+  expect(out.leftOut).toEqual({ shared: 2, own: 0, named: [] });
+  expect(out.calendars.map((c) => [c.name, c.kind, c.closed, pieces(c.ics), pieces(c.separate), c.items.map((i) => i.name), c.unreadable.map((i) => i.name)])).toEqual([
+    ['Work', 'VEVENT', undefined, ['uid-a;', 'end'], ['uid-d;'], ['a', 'd'], ['b', 'c']],
+    ['Tasks', 'VTODO', undefined, ['uid-t;', 'end'], [], ['t'], []],
+    [closed.name, 'VEVENT', true, [], [], [], []],
+  ]);
+  expect(calendarCrypto.exportBegin).toHaveBeenCalledTimes(2);
+  // Reading only: no write proof, no request of its own.
+  expect(s.writeProof).not.toHaveBeenCalled();
+  expect(secureFetch).not.toHaveBeenCalled();
+});
+
+it('leaves calendars of others out of the export and names those that open here', async () => {
+  let open!: (rows: PersonalCalendar[]) => void;
+  vi.mocked(personalCalendars).mockImplementation((_signal, _guard, ownReady) => { ownReady?.([work], 0); return new Promise((go) => { open = go; }); });
+  vi.mocked(otherCalendars).mockResolvedValue({ shared: 3, own: 0 });
+  vi.mocked(syncPersonalItems).mockImplementation(async (c) => {
+    // The others open only while the export is reading.
+    open([work, theirs, { ...closed, id: 'shut', shared: { owner: '' } }]);
+    return { token: 't', items: new Map([['a', item('a', { title: c.id })]]) };
+  });
+  vi.mocked(calendarCrypto.exportItem).mockResolvedValue({ ics: piece('a;'), merged: true });
+  vi.mocked(calendarCrypto.exportEnd).mockResolvedValue(piece('end'));
+  const data = sealedCalendarData(session());
+  for (let i = 0; i < 2; i++) { // the second time they are listed before it starts
+    const out = await data.exportAll(new AbortController().signal, () => {});
+    expect(out.calendars.map((c) => c.name)).toEqual(['Work']);
+    expect(out.leftOut).toEqual({ shared: 2, own: 0, named: [{ name: 'Garden', owner: 'ann@example.test' }] });
+  }
+  expect(vi.mocked(syncPersonalItems).mock.calls.every(([c]) => !c.shared)).toBe(true);
+  expect(vi.mocked(otherCalendars).mock.calls.map(([, listed]) => listed.map((c) => c.id))).toEqual([['work'], ['work']]);
+});
+
+it('reads a calendar that changed during the export once more, and only once', async () => {
+  vi.useFakeTimers({ now: new Date('2026-12-23T09:00:00Z') });
+  try {
+    vi.mocked(personalCalendars).mockResolvedValue([work, lists]);
+    vi.mocked(otherCalendars).mockResolvedValue({ shared: 0, own: 0 });
+    // Work changes while Tasks is read, and goes on changing: its second reading is the one kept.
+    let reads = 0;
+    vi.mocked(syncPersonalItems).mockImplementation(async (c) => {
+      vi.advanceTimersByTime(60_000);
+      if (c.id !== 'work') return { token: 't', items: new Map([['t', item('t')]]) };
+      reads++;
+      return { token: `w${reads}`, items: new Map(Array.from({ length: reads }, (_, i) => [`e${i}`, item(`e${i}`)])) };
+    });
+    vi.mocked(calendarCrypto.exportItem).mockImplementation(async (_, wire) => {
+      const { uid } = wire as { uid: string };
+      return { ics: (reads === 1 && uid === 'uid-e0' ? hand : piece)(uid + ';'), merged: true };
+    });
+    vi.mocked(calendarCrypto.exportEnd).mockImplementation(async () => piece('end'));
+    const named: string[] = [];
+    const out = await sealedCalendarData(session()).exportAll(new AbortController().signal, (name) => named.push(name));
+    expect(named).toEqual(['Work', 'Tasks', 'Work']);
+    expect(reads).toBe(2);
+    expect(out.calendars.map((c) => [c.name, pieces(c.ics), c.asOf?.toISOString()])).toEqual([
+      ['Work', ['uid-e0;', 'uid-e1;', 'end'], '2026-12-23T09:02:00.000Z'],
+      ['Tasks', ['uid-t;', 'end'], '2026-12-23T09:03:00.000Z'],
+    ]);
+    expect(wiped()).toBe(true); // the first reading
+    expect(calendarCrypto.exportBegin).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('an export that cannot read everything fails whole, one runs at a time, and leaving stops it', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(otherCalendars).mockResolvedValue({ shared: 0, own: 0 });
+  vi.mocked(calendarCrypto.exportEnd).mockResolvedValue(piece('end'));
+  const data = sealedCalendarData(session()), page = new AbortController();
+  vi.mocked(syncPersonalItems).mockRejectedValueOnce(new Error('offline'));
+  await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('offline');
+  // A failure of the module itself is not the item's fault.
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')]]) });
+  vi.mocked(calendarCrypto.exportItem).mockResolvedValueOnce({ ics: hand('a'), merged: true }).mockRejectedValueOnce(new Error('Could not load Calendar encryption.'));
+  await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('Could not load');
+  expect(calendarCrypto.exportEnd).toHaveBeenCalledTimes(1); // the module lets go of the file
+  expect(wiped()).toBe(true);
+  vi.mocked(calendarCrypto.exportItem).mockImplementation(async () => { page.abort(); return { ics: hand('x'), merged: false }; });
+  const running = data.exportAll(page.signal, () => {});
+  await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('already running');
+  await expect(running).rejects.toThrow();
+  expect(calendarCrypto.exportItem).toHaveBeenCalledTimes(3); // two up to the failure, then one before leaving
+  expect(wiped()).toBe(true);
+});
+
+it('an export whose session ended while it was packed gives no file', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  vi.mocked(otherCalendars).mockResolvedValue({ shared: 0, own: 0 });
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')]]) });
+  vi.mocked(calendarCrypto.exportItem).mockResolvedValue({ ics: hand('x'), merged: true });
+  const s = session();
+  // The session ends after the last item was opened: only the check before the file can tell.
+  vi.mocked(calendarCrypto.exportEnd).mockImplementation(async () => {
+    vi.mocked(s.guard).mockRejectedValue(new Error('signed out'));
+    return piece('end');
+  });
+  await expect(sealedCalendarData(s).exportAll(new AbortController().signal, () => {})).rejects.toThrow('signed out');
+  expect(wiped()).toBe(true);
 });
