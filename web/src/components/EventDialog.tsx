@@ -11,6 +11,7 @@ import { timeRange } from '../timeRange';
 import { MOVE_ALL_WARNING } from './ScopeDialog';
 import { names } from '../brand';
 import { useCalendarData } from '../calendarData';
+import { ZoneNotice } from './ZoneNotice';
 
 interface Props {
   calendars: CalendarInfo[];
@@ -276,6 +277,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   return (
     <dialog ref={dialog} aria-labelledby="kc-event-title" className="kc-dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
       <h2 id="kc-event-title">{event ? (readOnly ? form.title || '(no title)' : 'Edit event') : 'New event'}</h2>
+      <ZoneNotice />
       {error && <p role="alert">{error}</p>}
       {event?.cancelled && <p role="note"><strong>Cancelled.</strong> This event was called off.</p>}
       {readOnly ? (

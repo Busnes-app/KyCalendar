@@ -1,5 +1,9 @@
 import { defineConfig } from '@playwright/test';
 
+// Where the machine's zone is UTC or hidden, the app asks whether the time is right (src/components/ZoneNotice.tsx).
+// Abidjan has UTC's times and a name of its own.
+const timezoneId = 'Africa/Abidjan';
+
 export default defineConfig({
   testDir: './browser',
   testMatch: '*.spec.mjs',
@@ -8,7 +12,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   timeout: 45000,
-  use: { baseURL: 'http://127.0.0.1:5391', trace: 'retain-on-failure', screenshot: 'only-on-failure' },
+  use: { baseURL: 'http://127.0.0.1:5391', timezoneId, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: ['light', 'dark'].flatMap(colorScheme => [390, 1280].map(width => ({
     name: `${colorScheme}-${width}`,
     use: { browserName: 'chromium', colorScheme, viewport: { width, height: 900 } },

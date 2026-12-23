@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Some browsers, such as LibreWolf, hide the time zone, and the calendar then showed and saved times in the
+  wrong one without a word. The calendar, the event form and booking pages now say what time it is for the
+  page and ask whether that is right. After a "No" they warn and say how to allow the time zone for this
+  site. Nothing changes in a browser that names its zone. No migration and no configuration change.
+
 - Multi-tenant: groundwork for inviting colleagues to an event, switched off. A new route stores an event
   with guests together with the messages that tell them, so a guest can't be forgotten: for each one the
   client says whether they are told, or that nothing changed for them. Up to 25 people of the same
