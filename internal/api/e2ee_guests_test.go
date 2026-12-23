@@ -208,6 +208,11 @@ func TestGuestsEventAndMessagesAreOneWrite(t *testing.T) {
 	if again.Code != http.StatusOK || again.Header().Get("ETag") != r.Header().Get("ETag") || len(w.due()) != 2 || w.stored().PartsVersion != seq {
 		t.Fatalf("the same request again: %d %s, %d messages", again.Code, again.Body.String(), len(w.due()))
 	}
+	// Two of the same request at once: the second one reaches the write after the first one's.
+	twin := *w.stored()
+	if created, err := w.st.E2EE().PutGuestObject(w.ctx, p5Org, &twin, "", nil, w.due(), store.OwnerLimits{}); created || err != nil || twin.ETag != r.Header().Get("ETag") || len(w.due()) != 2 {
+		t.Fatalf("the same write at once: %v, %v, %d messages", created, err, len(w.due()))
+	}
 	w.deliver()
 	if again := w.alice.putGuests(w.path(), "", body); again.Code != http.StatusOK || len(w.due()) != 0 || len(w.inbox(w.bob.user)) != 1 {
 		t.Fatalf("again after delivery: %d %s", again.Code, again.Body.String())
