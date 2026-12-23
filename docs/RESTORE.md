@@ -450,8 +450,20 @@ After confirming this is the restored instance that should serve, the operator e
 kycalendar advance-storage-sequence -org <org-id> -past <latest-remote-sequence>
 ```
 
-The command is audited and clears the old lease/request. The next report uses a larger sequence;
-it does not grant space itself. Confirm a subsequent report succeeds before treating writes as
-recovered. Never automate adoption of a remote sequence: a stale replica could overwrite the
+After restoring a database with many organizations, repair them all in one step instead. Stop every
+server that still runs on the old database first, then run on the restored one:
+
+```sh
+kycalendar advance-storage-sequence -all
+```
+
+It moves every customer organization past the current time in milliseconds, or past its own number
+where that is larger. Sequences count up by one per report, so no earlier one can be higher. It may
+be repeated. If an organization is still reported as stale afterwards, use `-org` with the sequence
+from the log.
+
+Either form is audited per organization and clears the old lease/request. The next report uses a
+larger sequence; it does not grant space itself. Confirm a subsequent report succeeds before
+treating writes as recovered. Never automate either form: a stale replica could overwrite the
 newer instance's usage. This runbook does not enable multi-tenant startup or waive its remaining
 object-store, admission/renewal, D16 sharing/slug and suite acceptance gates.
