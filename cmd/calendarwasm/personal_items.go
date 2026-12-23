@@ -81,6 +81,9 @@ func writePersonalItem(in [][]byte) (any, error) {
 		return nil, err
 	}
 	var draft itemDraft
+	if !collection.Writable() {
+		return nil, errInput
+	}
 	if json.Unmarshal(in[2], &draft) != nil || strings.TrimSpace(draft.Title) == "" || strings.ContainsAny(draft.Title+draft.Notes, "\r\x00") ||
 		// An edit travels as a patch, whose values are bounded; refuse at create too so every item stays editable.
 		escapedLen(draft.Title) > skeleton.MaxPatchValue || escapedLen(draft.Notes) > skeleton.MaxPatchValue {

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { eventTime, exportFiles, OVERVIEW, overview, safeName, type ExportedCalendar } from './calendarExport';
+import { eventTime, exportFiles, OVERVIEW, overview, safeName, type ExportedCalendar, type LeftOut } from './calendarExport';
 import type { PersonalItem } from './personalItems';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -13,7 +13,7 @@ const calendar = (extra: Partial<ExportedCalendar> = {}): ExportedCalendar =>
   ({ name: 'Work', kind: 'VEVENT', ics: [], separate: [], items: [], unreadable: [], ...extra });
 const none = { shared: 0, own: 0 };
 const when = new Date('2026-12-23T10:00:00Z');
-const page = (calendars: ExportedCalendar[], leftOut = none) => {
+const page = (calendars: ExportedCalendar[], leftOut: LeftOut = none) => {
   const html = overview({ calendars, leftOut }, calendars.map((c) => c.name + '.ics'), 'Calendar', when);
   return { html, doc: new DOMParser().parseFromString(html, 'text/html') };
 };
@@ -126,12 +126,13 @@ it('says first what is missing, and says nothing when nothing is', () => {
   const { doc } = page([
     calendar({ unreadable: [item({ unreadable: true, wire: { uid: 'x', component: 'VEVENT', skeleton: 'BEGIN:VEVENT\r\nDTSTART;TZID=X:20261230T090000\r\n', sealed: '' } }), item({ unreadable: true })] }),
     calendar({ name: 'Locked', closed: true }),
-  ], { shared: 2, own: 1 });
+  ], { shared: 2, own: 1, named: [{ name: '<b>Garden', owner: 'ann@example.test' }] });
   const missing = doc.querySelector('.missing')!.textContent!;
   expect(missing).toMatch(/2 events in “Work” couldn't be opened.*30.*; no date/);
   expect(missing).toContain("couldn't be opened in this browser. None of its items are here.");
   expect(missing).toContain('1 other calendar of yours');
   expect(missing).toContain('2 calendars that other people share with you');
   expect(missing).toContain('Ask their owners');
+  expect(missing).toContain("“<b>Garden”, shared with you by ann@example.test, isn't in this export. Ask the owner for a copy.");
   expect(page([calendar()]).doc.querySelector('.missing')).toBeNull();
 });

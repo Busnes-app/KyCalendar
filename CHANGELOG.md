@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Multi-tenant, in the browser: calendars and task lists other people share with you open under
+  "Shared with you". The first one from a person stays closed until you accept them: you see their
+  address and safety number, and nothing of the calendar before that. You are asked only while that
+  person really shares it with you, and their address is checked again when you accept. From then on
+  a change of their key closes their calendars until you confirm the new number. With view access
+  you can only read; with edit access you can add, change and delete events and tasks, but not
+  rename or share the calendar. A new event goes to your own calendar unless you pick a shared one;
+  without one of your own you choose first. Your own calendars show as soon as they are open. A shared
+  one that can't be read, is damaged or doesn't answer in time says so and hides no other; what was read
+  of it before stays. One that is no longer shared with you leaves the page when you return to it, or
+  within about five minutes. Up to 50
+  shared calendars are opened, with a line that says how many are left. Lists to pick
+  a calendar from show other people's under their address. Sharing a calendar of your own is
+  switched off in the browser until it can also be stopped there, and on the server until the operator
+  sets `KYCALENDAR_SHARING=true` (multi-tenant only; 403 `sharing_unavailable`). Until then a group that
+  a personal calendar is shared with takes no new members through its signed roster either. Lowering or ending
+  access and changing a calendar's key work either way. A new calendar's ID may hold only
+  letters, digits, dots, dashes and underscores (422 `invalid_id`). No
+  migration; single-tenant installs change nothing.
+
 - Multi-tenant: somebody who is disabled in KyIdentity and enabled again can sign in to KyCalendar again.
   Until now KyCalendar kept the account closed. Calendars, shares, groups, keys and booking pages are as
   they were; every browser, phone and app password of before stays signed out. The newer of the two
@@ -13,7 +33,7 @@
 - Hosted: Settings has an Export page. It makes one zip file with an .ics file for each calendar and
   task list the member owns, and a page to read in any browser. Their own browser opens and packs
   everything, because the server can't read it. The file is not encrypted, and the page says so.
-  Anything that couldn't be opened is listed as missing, and calendars other people share are counted
+  Anything that couldn't be opened is listed as missing, and calendars other people share are named
   with a note to ask the owner. Each calendar says as of when its contents are: one that changed
   while the export ran is read once more, and later changes are not in the file. Importing the file into an account that still has the same events
   adds them again. No configuration change and no migration.

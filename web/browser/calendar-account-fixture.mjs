@@ -26,24 +26,72 @@ async function enrollmentBindings() {
   return binary;
 }
 
-// `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
-export async function enrolledBrowserAccount(context, setupPage, { events = [] } = {}) {
-  const rawKey = crypto.getRandomValues(new Uint8Array(32));
-  const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
-  const wasm = await enrollmentBindings();
-  // Version 2: four seeds, then the enrollment identity's fingerprint.
+const json = value => new TextEncoder().encode(JSON.stringify(value));
+function checked(out) {
+  if (out?.error) throw new Error(out.error);
+  return out;
+}
+
+// Seeds and signed enrollment records for one account: version 2, four seeds, then the
+// enrollment identity's fingerprint.
+async function enroll(wasm, who, key) {
   const identitySeeds = crypto.getRandomValues(new Uint8Array(64));
-  const fingerprint = wasm.enrollmentIdentity(identitySeeds);
-  if (fingerprint.error) throw new Error(fingerprint.error);
   const payload = new Uint8Array(161);
   payload.set(crypto.getRandomValues(new Uint8Array(128)), 1);
   payload[0] = 2;
-  payload.set(fingerprint, 129);
-  const wrapped = await sealEnvelope(key, { app: 'kycalendar', orgId: scope.Org, userId: scope.Subject, purpose: 'slot-seed', keyVersion: 1 }, payload);
-  const request = wasm.enrollmentRequest(new TextEncoder().encode(JSON.stringify(scope)), payload,
-    identitySeeds, wrapped, crypto.getRandomValues(new Uint8Array(32)));
-  if (request.error) throw new Error(request.error);
-  const { batch } = JSON.parse(new TextDecoder().decode(request));
+  payload.set(checked(wasm.enrollmentIdentity(identitySeeds)), 129);
+  const wrapped = await sealEnvelope(key, { app: 'kycalendar', orgId: who.Org, userId: who.Subject, purpose: 'slot-seed', keyVersion: 1 }, payload);
+  const request = checked(wasm.enrollmentRequest(json(who), payload, identitySeeds, wrapped, crypto.getRandomValues(new Uint8Array(32))));
+  return { payload, batch: JSON.parse(new TextDecoder().decode(request)).batch };
+}
+
+function unlock(wasm, who, { payload, batch }) {
+  return checked(wasm.unlockAccount(json({
+    Org: who.Org, Account: who.Account, Bundles: [batch.bundle], Devices: [batch.device], Slots: [batch.descriptor],
+    Pins: [{ record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }],
+    AccountWrap: batch.account_wrap, AccountWrapRecord: batch.account_wrap_record, InboxWrap: batch.inbox_wrap,
+  }), payload));
+}
+
+function sealEvents(wasm, snapshot, events, prefix) {
+  return new Map(events.map((event, i) => {
+    const uid = prefix + '-' + i;
+    const out = checked(wasm.writePersonalItem(snapshot, json({ UID: uid, Component: 'VEVENT' }), json(event)));
+    return [uid + '.ics', { name: uid + '.ics', uid, component: 'VEVENT', etag: '"1"', parts_version: 1,
+      skeleton: out.skeleton, sealed: Buffer.from(out.sealed).toString('base64') }];
+  }));
+}
+
+export const ann = { Org: scope.Org, Account: 'ann', Subject: 'ann-subject', Email: 'ann@example.test',
+  Code: 'fixture', PK: 'recipient', CalendarID: 'garden', TaskListID: 'ann-tasks' };
+
+// Ann's calendar "Garden", shared with the member at `role` by the records her browser signs.
+async function sharedByAnn(wasm, key, member, { role, events = [] }) {
+  const own = await enroll(wasm, ann, key);
+  const { safetyNumber } = unlock(wasm, ann, own);
+  const c = own.batch.calendar;
+  const snapshot = { ID: ann.CalendarID, Chain: [c.create], WrapRecord: c.wrap_record, WrappedSeed: c.wrapped_seed, Metadata: c.metadata, Grants: [], Contacts: {} };
+  const metadata = Buffer.from(checked(wasm.sealPersonalMetadata(json(snapshot), new TextEncoder().encode('Garden')))).toString('base64');
+  const items = sealEvents(wasm, json(snapshot), events, 'garden');
+  const { steps } = checked(wasm.shareCalendar(json({
+    Binding: 'a'.repeat(64), Calendar: snapshot, Grants: [], Pins: [{ record: own.batch.pins, sealed: own.batch.pins_sealed, account_key_version: 1 }],
+    Contacts: { [scope.Account]: { Bundles: [member.batch.bundle], Devices: [member.batch.device] } }, Target: scope.Account, Role: role, Email: scope.Email })));
+  wasm.wipeAccount();
+  const [grant, share] = ['/grant', '/calendar'].map(end => JSON.parse(steps.find(step => step.path.endsWith(end)).body));
+  const [wrap] = share.calendar_wraps;
+  return { safetyNumber, items, bundle: own.batch.bundle, device: own.batch.device, collection: { role, metadata, component: 'VEVENT',
+    chain: [c.create, share.record], grants: [grant.record], wrap_record: wrap.wrap_record, wrapped_seed: wrap.wrapped_seed } };
+}
+
+// `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
+// `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
+export async function enrolledBrowserAccount(context, setupPage, { events = [], shared } = {}) {
+  const rawKey = crypto.getRandomValues(new Uint8Array(32));
+  const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
+  const wasm = await enrollmentBindings();
+  const enrolled = await enroll(wasm, scope, key);
+  const { batch } = enrolled;
+  const theirs = shared && await sharedByAnn(wasm, key, enrolled, shared);
   // Collections as the server keeps them: create record, newest wrap, sealed name, kind.
   const collections = new Map([
     ['personal', { create: batch.calendar.create, wrap_record: batch.calendar.wrap_record, wrapped_seed: batch.calendar.wrapped_seed, metadata: batch.calendar.metadata, component: 'VEVENT' }],
@@ -61,27 +109,19 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     await openKeyringStore('calendar').putKek({ kek, scope, key_version: 1, keyring_version: 'fixture' });
   }, { bytes: [...rawKey], scope: [issuer, scope.Org, scope.Subject, 'kycalendar'] });
 
-  const identity = wasm.unlockAccount(new TextEncoder().encode(JSON.stringify({
-    Org: scope.Org, Account: scope.Account, Bundles: [batch.bundle], Devices: [batch.device], Slots: [batch.descriptor],
-    Pins: [{ record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }],
-    AccountWrap: batch.account_wrap, AccountWrapRecord: batch.account_wrap_record, InboxWrap: batch.inbox_wrap,
-  })), payload);
+  const identity = unlock(wasm, scope, enrolled);
   if (!/^\d{5}( \d{5}){5}$/.test(identity.safetyNumber) || identity.defaultCalendarID !== 'personal') throw new Error('Invalid identity safety number.');
-  const json = value => new TextEncoder().encode(JSON.stringify(value));
   const first = collections.get('personal');
   const personal = json({ ID: 'personal', Chain: [first.create], WrapRecord: first.wrap_record,
     WrappedSeed: first.wrapped_seed, Metadata: first.metadata, Grants: [], Contacts: {} });
-  const objects = new Map([['personal', new Map()], ['tasks', new Map()]]);
-  for (const [i, event] of events.entries()) {
-    const uid = 'fixture-' + i;
-    const out = wasm.writePersonalItem(personal, json({ UID: uid, Component: 'VEVENT' }), json(event));
-    if (out.error) throw new Error(out.error);
-    objects.get('personal').set(uid + '.ics', { name: uid + '.ics', uid, component: 'VEVENT', etag: '"1"', parts_version: 1,
-      skeleton: out.skeleton, sealed: Buffer.from(out.sealed).toString('base64') });
+  const objects = new Map([['personal', sealEvents(wasm, personal, events, 'fixture')], ['tasks', new Map()]]);
+  if (theirs) {
+    collections.set(ann.CalendarID, theirs.collection);
+    objects.set(ann.CalendarID, theirs.items);
   }
   wasm.wipeAccount();
   // `objects` and `log` are the store a test reads back; `writes` lists every write request.
-  const session = { revoked: false, safetyNumber: identity.safetyNumber, objects, collections, writes: [] };
+  const session = { revoked: false, safetyNumber: identity.safetyNumber, ownerSafetyNumber: theirs?.safetyNumber, objects, collections, writes: [] };
   const log = [];
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
@@ -95,8 +135,12 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
   for (const [kind, record] of Object.entries({ bundle: batch.bundle, device: batch.device, slot: batch.descriptor })) {
     responses.set(account + '/chains/' + kind, { records: [{ seq: 1, record }] });
   }
+  if (theirs) {
+    responses.set('/api/e2ee/v1/accounts/ann/chains/bundle', { records: [{ seq: 1, record: theirs.bundle }] });
+    responses.set('/api/e2ee/v1/accounts/ann/chains/device', { records: [{ seq: 1, record: theirs.device }] });
+  }
   const calendars = () => ({ calendars: [...collections].map(([id, c]) => ({
-    id, components: [c.component], role: 'owner', kind: 'personal', sealed_metadata: c.metadata, subscribed: c.sub !== undefined })) });
+    id, components: [c.component], role: c.role ?? 'owner', kind: 'personal', sealed_metadata: c.metadata, subscribed: c.sub !== undefined })) });
   // Outside calendars (hosted P6): the server is given only a collection ID and a link. The
   // fixture keeps the link's host and refresh time; a host named fail.example does not load.
   const subscriptions = () => [...collections].filter(([, c]) => c.sub).map(([id, c]) => ({ id, name: '', subscription: c.sub }));
@@ -132,9 +176,9 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     const items = objects.get(id);
     const method = request.method();
     if (!c) return route.fulfill({ status: 404, json: {} });
-    if (rest === '/chains/calendar') return route.fulfill({ json: { records: [{ seq: 1, record: c.create }] } });
+    if (rest === '/chains/calendar') return route.fulfill({ json: { records: (c.chain ?? [c.create]).map((record, i) => ({ seq: i + 1, record })) } });
     // A new personal collection has no grants: the real server answers an empty grant chain.
-    if (rest === '/chains/grant') return route.fulfill({ json: { records: [] } });
+    if (rest === '/chains/grant') return route.fulfill({ json: { records: (c.grants ?? []).map((record, i) => ({ seq: i + 1, record })) } });
     if (rest === '/changes') {
       const since = Number((new URL(request.url()).searchParams.get('sync_token') || '0').split(':').pop());
       const changes = log.filter(e => e.id === id && e.seq > since).map(({ seq, name, deleted }) => ({ seq, name, deleted }));
@@ -151,6 +195,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
     const old = items.get(name);
     if (method === 'GET') return old ? route.fulfill({ json: old }) : route.fulfill({ status: 404, json: {} });
     session.writes.push({ method, path: request.url(), body: request.postData(), headers: request.headers() });
+    if (c.role === 'reader') return route.fulfill({ status: 403, json: {} });
     const match = request.headers()['if-match'];
     if (old ? match !== old.etag : match || request.headers()['if-none-match'] !== '*') return route.fulfill({ status: 412, json: {} });
     if (method === 'DELETE') {
@@ -182,9 +227,18 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [] }
       objects.set(body.id, new Map());
       return route.fulfill({ status: 201, json: { id: body.id } });
     }
+    if (path === '/api/e2ee/v1/accounts/lookup') {
+      return theirs && new URL(request.url()).searchParams.get('email') === ann.Email ? route.fulfill({ json: { user_id: ann.Account } }) : route.fulfill({ status: 404, json: {} });
+    }
     if (path === '/api/e2ee/v1/calendars') return route.fulfill({ json: calendars() });
     if (path === '/api/calendars' || path.startsWith('/api/subscriptions') || /^\/api\/calendars\/[^/]+\/refresh$/.test(path)) {
       return subscription(route, request, path);
+    }
+    if (path === account + '/chains/pins' && request.method() === 'POST') {
+      const { records } = responses.get(path);
+      session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
+      records.push({ seq: records.length + 1, ...request.postDataJSON() });
+      return route.fulfill({ status: 201, json: {} });
     }
     if (path === account + '/wraps') return route.fulfill({ json: wraps() });
     const m = /^\/api\/e2ee\/v1\/calendars\/([^/]+)(\/.*)$/.exec(path);

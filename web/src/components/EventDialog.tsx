@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, type Answer, type CalendarInfo, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
+import { CalendarOptions } from './CalendarOptions';
 import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
 import { linkify } from '../linkify';
@@ -180,6 +181,10 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
 
   function save(e: React.FormEvent) {
     e.preventDefault();
+    if (!event && !form.calendarId) {
+      setError('Choose a calendar.');
+      return;
+    }
     const body = bodyFromForm(form, zone, event ? scope : undefined, event?.recurrence_id);
     if (typeof body === 'string') {
       setError(body);
@@ -367,8 +372,8 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           {!event && (
             <>
               <label htmlFor="kc-calendar">Calendar</label>
-              <select id="kc-calendar" value={form.calendarId} onChange={(e) => set({ calendarId: e.target.value })}>
-                {writable.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              <select id="kc-calendar" value={form.calendarId} required onChange={(e) => set({ calendarId: e.target.value })}>
+                <CalendarOptions calendars={writable} ask={initial.calendarId ? undefined : 'Choose a calendar'} />
               </select>
             </>
           )}

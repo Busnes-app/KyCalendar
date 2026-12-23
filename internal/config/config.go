@@ -44,11 +44,13 @@ type Config struct {
 }
 
 // TenancyConfig is the install's mode. Multi-tenant only: StaffOrg is KYCALENDAR_STAFF_ORG_ID
-// (D7) and Cells is KY_CELLS, the home regions this deployment serves (Cells, C5).
+// (D7) and Cells is KY_CELLS, the home regions this deployment serves (Cells, C5). Sharing is
+// KYCALENDAR_SHARING: whether the server takes new shares of personal calendars.
 type TenancyConfig struct {
 	Multi    bool
 	StaffOrg string
 	Cells    []string
+	Sharing  bool
 }
 
 // multiTenantStartup is the last gate (tenancy spec, Phased build plan, step 6): every
@@ -83,11 +85,11 @@ var (
 // (tenancy spec D1, D2, D7, D15, Cells), naming the setting. Single-tenant refuses the
 // multi-tenant settings, so a stray one never looks like it took effect.
 func tenancy(postgres bool, objects ObjectStorageConfig) (TenancyConfig, error) {
-	staff, rawCells := getEnv("KYCALENDAR_STAFF_ORG_ID", ""), getEnv("KY_CELLS", "")
+	staff, rawCells, sharing := getEnv("KYCALENDAR_STAFF_ORG_ID", ""), getEnv("KY_CELLS", ""), getEnv("KYCALENDAR_SHARING", "")
 	switch mode := getEnv("KYCALENDAR_TENANCY", "single"); mode {
 	case "single":
-		if staff != "" || rawCells != "" {
-			return TenancyConfig{}, errors.New("KYCALENDAR_STAFF_ORG_ID and KY_CELLS apply to KYCALENDAR_TENANCY=multi only")
+		if staff != "" || rawCells != "" || sharing != "" {
+			return TenancyConfig{}, errors.New("KYCALENDAR_STAFF_ORG_ID, KY_CELLS and KYCALENDAR_SHARING apply to KYCALENDAR_TENANCY=multi only")
 		}
 		return TenancyConfig{}, nil
 	case "multi":
@@ -123,7 +125,10 @@ func tenancy(postgres bool, objects ObjectStorageConfig) (TenancyConfig, error) 
 	if len(cells) == 0 || len(cells) > MaxCells {
 		return TenancyConfig{}, fmt.Errorf("KYCALENDAR_TENANCY=multi: KY_CELLS is required: 1 to %d home regions this deployment serves, comma-separated", MaxCells)
 	}
-	return TenancyConfig{Multi: true, StaffOrg: staff, Cells: cells}, nil
+	if sharing != "" && sharing != "true" && sharing != "false" {
+		return TenancyConfig{}, fmt.Errorf("KYCALENDAR_SHARING: true or false, got %q", sharing)
+	}
+	return TenancyConfig{Multi: true, StaffOrg: staff, Cells: cells, Sharing: sharing == "true"}, nil
 }
 
 // ObjectStorageConfig is KYCALENDAR_S3_*: an S3-compatible HTTPS endpoint, its bucket and

@@ -65,6 +65,9 @@ var (
 	// does not hold version, target lacks current grant/membership or is unenrolled, or wrap is
 	// unbound/invalid).
 	ErrShareRefused = errors.New("store: key share refused")
+	// ErrSharingClosed: the roster addition would give someone a personal calendar while the operator
+	// hasn't opened sharing (AppendChainRequest.SharingClosed).
+	ErrSharingClosed = errors.New("store: sharing personal calendars is closed")
 	// ErrUnclosedMeetings refuses an org purge while any video meeting of the org is not closed.
 	ErrUnclosedMeetings = errors.New("org still has unclosed video meetings")
 )

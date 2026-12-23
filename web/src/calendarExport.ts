@@ -16,8 +16,9 @@ export interface ExportedCalendar {
   /** The contents are at least as new as this moment; not set for a closed calendar. */
   asOf?: Date;
 }
-/** Calendars that are not in the export: other people's, and the user's own that don't open here. */
-export interface LeftOut { shared: number; own: number }
+/** Calendars that are not in the export: other people's, by name where one opens here (`named`) and
+ * counted where not (`shared`), and the user's own that don't open here. */
+export interface LeftOut { shared: number; own: number; named?: { name: string; owner: string }[] }
 export interface CalendarExport { calendars: ExportedCalendar[]; leftOut: LeftOut }
 
 /** Overwrites the unencrypted .ics bytes of calendars that are saved or given up. Titles and notes held as text can't be overwritten. */
@@ -152,6 +153,7 @@ export function overview(data: CalendarExport, files: string[], app: string, whe
     }
   });
   if (data.leftOut.own) missing.push(`${plural(data.leftOut.own, 'other calendar')} of yours can't be exported here.`);
+  for (const { name, owner } of data.leftOut.named ?? []) missing.push(`“${name}”, shared with you by ${owner}, isn't in this export. Ask the owner for a copy.`);
   if (data.leftOut.shared) {
     missing.push(`${plural(data.leftOut.shared, 'calendar')} that other people share with you ${data.leftOut.shared === 1 ? "isn't" : "aren't"} in this export. Ask ${data.leftOut.shared === 1 ? 'the owner' : 'their owners'} for a copy.`);
   }

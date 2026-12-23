@@ -19,11 +19,12 @@ function save(blob: Blob, name: string) {
 function missing({ calendars, leftOut }: CalendarExport) {
   const items = calendars.reduce((n, c) => n + c.unreadable.length, 0);
   const closed = calendars.filter((c) => c.closed).length + leftOut.own;
+  const shared = leftOut.shared + (leftOut.named?.length ?? 0);
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   return [
     closed && `${count(closed, 'calendar')} of yours`,
     items && `${count(items, 'item')} this browser couldn't open`,
-    leftOut.shared && `${count(leftOut.shared, 'calendar')} shared with you (ask the owner for a copy)`,
+    shared && `${count(shared, 'calendar')} shared with you (ask the owner for a copy)`,
   ].filter(Boolean).join(', ');
 }
 
