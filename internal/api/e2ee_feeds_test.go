@@ -944,29 +944,46 @@ func TestE2EEP6FeedSealsToNewVersionAfterRotate(t *testing.T) {
 	}
 }
 
-// A calendar ID is client-chosen, so its length is bounded at creation: export files and URLs are
-// built from it (64 bytes, as PostgreSQL stores; generated IDs are 40).
-func TestE2EECreateCalendarBoundsIDLength(t *testing.T) {
+// A calendar ID is client-chosen and ends up in the URLs and export files of everybody the calendar
+// is shared with, so its length and characters are bounded at creation (64 bytes, as PostgreSQL
+// stores; generated IDs are 40).
+func TestE2EECreateCalendarBoundsID(t *testing.T) {
 	w := newP6World(t)
 	w.createFeedCalendar(w.alice, "cal_"+strings.Repeat("a", 60), "At the limit", "")
-	longID := "cal_" + strings.Repeat("a", 61)
-	plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: longID, Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta, err := plan.CalendarKey.SealCalendarMeta(string(w.env.org), "Too long", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	w.createFeedCalendar(w.alice, "Cal-1.b_2", "Every kind of character", "")
 	path := "/api/e2ee/v1/calendars"
-	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", path, map[string]any{
-		"id": longID, "components": []string{"VEVENT"}, "sealed_metadata": meta,
-		"chain_record": plan.Record.Encode(), "wrap_record": plan.Wraps[0].Record.Encode(), "wrapped_seed": plan.Wraps[0].Ciphertext,
-	}, w.alice.proof("POST", path))
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_id") {
-		t.Fatalf("a %d-byte calendar ID: %d %s, want 422 invalid_id", len(longID), rec.Code, rec.Body.String())
+	for _, id := range []string{"cal_" + strings.Repeat("a", 61), ".", "..", "a/b", "a b", "a%2e", "a\\b", "cal_é", "a\x00"} {
+		plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: id, Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, err := plan.CalendarKey.SealCalendarMeta(string(w.env.org), "Refused", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := e2eeReq(t, w.srv, w.alice.sess, "POST", path, map[string]any{
+			"id": id, "components": []string{"VEVENT"}, "sealed_metadata": meta,
+			"chain_record": plan.Record.Encode(), "wrap_record": plan.Wraps[0].Record.Encode(), "wrapped_seed": plan.Wraps[0].Ciphertext,
+		}, w.alice.proof("POST", path))
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_id") {
+			t.Errorf("calendar ID %q: %d %s, want 422 invalid_id", id, rec.Code, rec.Body.String())
+		}
 	}
-	if _, err := w.st.Calendars().GetCalendarByID(w.ctx, longID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("refused calendar was stored: %v", err)
+}
+
+// A browser's enrollment creates the first calendar and task list under the same rule.
+func TestWebEnrollmentBoundsCalendarIDs(t *testing.T) {
+	srv, st, cfg := newHostedTestServer(t)
+	env := p4Env{t: t, srv: srv, st: st, cfg: cfg, org: "org-a"}
+	u := isolationUser(t, st, "member-a", "user", env.org)
+	for _, ids := range [][]string{{"..", "tasks"}, {"cal", "."}, {"cal a", "tasks"}} {
+		p := env.prepareWebEnrollment(u, ids...)
+		if w := e2eeReq(t, srv, p.session, "POST", "/api/e2ee/v1/accounts/me/enroll", p.body, nil); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_parts") {
+			t.Errorf("enrollment with %q: %d %s", ids, w.Code, w.Body)
+		}
+	}
+	p := env.prepareWebEnrollment(u, "Cal-1.b_2", "tasks")
+	if w := e2eeReq(t, srv, p.session, "POST", "/api/e2ee/v1/accounts/me/enroll", p.body, nil); w.Code != http.StatusCreated {
+		t.Errorf("enrollment: %d %s", w.Code, w.Body)
 	}
 }

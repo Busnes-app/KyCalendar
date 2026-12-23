@@ -11,8 +11,9 @@
   rename or share the calendar. A new event goes to your own calendar unless you pick a shared one,
   and a shared calendar that can't be read never hides your own or another shared one. Lists to pick
   a calendar from show other people's under their address. Sharing a calendar of your own is
-  switched off in the browser until it can also be stopped there. No migration, no configuration
-  change.
+  switched off in the browser until it can also be stopped there. A new calendar's ID may hold only
+  letters, digits, dots, dashes and underscores (422 `invalid_id`). No
+  migration, no configuration change.
 
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role

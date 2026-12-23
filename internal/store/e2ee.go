@@ -715,6 +715,13 @@ func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Ca
 	return tx.Commit()
 }
 
+// ValidCalendarID bounds the ID a client picks for a new calendar: URLs and export files are built
+// from it, also by everybody it is shared with. 64 bytes is what PostgreSQL's calendars.id holds;
+// generated IDs are 40. Older rows may break the rule, so both ways to create one check it first.
+func ValidCalendarID(id string) bool {
+	return id != "" && len(id) <= 64 && id != "." && id != ".." && strings.Trim(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
+}
+
 // createSealedCalendarTx uses the caller's org lock and transaction for the
 // collection and its key records. The enrollment caller commits both collections together.
 func (e *e2eeStore) createSealedCalendarTx(ctx context.Context, tx *sql.Tx, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error {
