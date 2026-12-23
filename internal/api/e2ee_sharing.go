@@ -300,6 +300,21 @@ func (s *Server) verifyCandidateGrantAppend(ctx context.Context, org store.OrgID
 	return s.authorizeCandidate(ctx, org, gr, h)
 }
 
+// refuseNewShare answers a hosted grant that would give anyone more access to a personal calendar
+// while the operator hasn't opened sharing (KYCALENDAR_SHARING), and reports whether it did. Taking
+// access away always works: a revoke, or an account's lowered role, which alone carries cutoffs.
+func (s *Server) refuseNewShare(w http.ResponseWriter, r *http.Request, caller *store.User, cal *store.Calendar, grant contentkey.Record) bool {
+	if !s.hosted() || s.config.Tenancy.Sharing || cal.OwnerKind != "user" || string(grant.Field("action")) == "revoke" {
+		return false
+	}
+	if cutoffs, err := contentkey.DecodeCutoffs(grant.Field("cutoffs")); err == nil && len(cutoffs) > 0 && string(grant.Field("target kind")) == "account" {
+		return false
+	}
+	s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "sharing personal calendars is not open")
+	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Sharing personal calendars isn't available yet", "code": "sharing_unavailable"})
+	return true
+}
+
 func (s *Server) verifyCandidateRosterAppend(ctx context.Context, org store.OrgID, groupID string, cand contentkey.Record) (accepted, narrowed bool, err error) {
 	dir := contentkey.Directory{}
 	root, err := s.loadVerifiedOrgRoot(ctx, org, dir)
@@ -482,6 +497,9 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 	gRec, err := contentkey.DecodeRecord(body.GrantRecord)
 	if err != nil || gRec.Type != contentkey.TypeGrant || gRec.Scope != string(org) || string(gRec.Field("calendar ID")) != cal.ID {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid grant record", "code": "invalid_parts"})
+		return
+	}
+	if s.refuseNewShare(w, r, caller, cal, gRec) {
 		return
 	}
 	rSigOK, err := s.verifyRecordSignedByDevice(r.Context(), org, caller.ID, devID, rRec)

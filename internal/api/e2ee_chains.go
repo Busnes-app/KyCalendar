@@ -1022,6 +1022,9 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid grant record", "code": "invalid_parts"})
 			return
 		}
+		if s.refuseNewShare(w, r, caller, cal, rec) {
+			return
+		}
 		accepted, narrowed, verr := s.verifyCandidateGrantAppend(r.Context(), org, cal, rec)
 		if verr != nil {
 			s.writeUnavailable(w, verr)
