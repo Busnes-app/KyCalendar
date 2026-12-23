@@ -63,6 +63,9 @@ interface Exports {
   sealPersonalMetadata(snapshot: Uint8Array, name: Uint8Array): Result<Uint8Array>;
   parseImport(file: Uint8Array, zone: Uint8Array, order: Uint8Array): Result<string>;
   sealImportedObject(snapshot: Uint8Array, item: Uint8Array, ics: Uint8Array): Result<SealedWrite>;
+  exportBegin(): Result<boolean>;
+  exportItem(snapshot: Uint8Array, item: Uint8Array): Result<{ ics: Uint8Array; merged: boolean }>;
+  exportEnd(): Result<Uint8Array>;
   newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
@@ -174,6 +177,11 @@ export const calendarCrypto = {
     invoke(wasm => wasm.parseImport(file, utf8.encode(zone), utf8.encode(order))).then((out) => JSON.parse(out) as ParsedImport),
   sealImportedObject: (snapshot: object, item: object, ics: string) =>
     invoke(wasm => wasm.sealImportedObject(json(snapshot), json(item), utf8.encode(ics))),
+  /** One calendar's .ics: exportBegin, each item in turn (its bytes follow the last one's), then
+   * exportEnd for the rest. One calendar at a time. */
+  exportBegin: () => invoke(wasm => wasm.exportBegin()),
+  exportItem: (snapshot: object, item: object) => invoke(wasm => wasm.exportItem(json(snapshot), json(item))),
+  exportEnd: () => invoke(wasm => wasm.exportEnd()),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),

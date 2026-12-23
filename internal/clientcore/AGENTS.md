@@ -36,6 +36,7 @@ the formats and their checks.
   payload and returns an `UnlockedAccount` (account seed, verified directory, pins; no signing
   seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
   and wrap; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
+  `ExportItem` returns an item's merged iCalendar for the member's own file, without the import key.
   `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
   the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from
   `ItemInputs` is used within one operation (`TestCachedKeysAreWipedWhenDropped`). `ParseItem`

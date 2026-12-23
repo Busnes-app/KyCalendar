@@ -368,3 +368,28 @@ func taskView(raw []byte) map[string]any {
 
 // ImportKeyProp holds an imported .ics item's import key inside its sealed content.
 const ImportKeyProp = "X-KYCALENDAR-IMPORT-KEY"
+
+// ExportItem opens an item and returns it as the plain iCalendar file an export holds: everything
+// in it but the import key, which only this app reads. The caller clears it.
+func (c *Collection) ExportItem(item PersonalItem) ([]byte, error) {
+	opened, err := c.OpenItem(item)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Clear()
+	if !bytes.Contains(opened.Merged.ICal, []byte(ImportKeyProp)) {
+		return bytes.Clone(opened.Merged.ICal), nil
+	}
+	cal, err := decodeCalendar(opened.Merged.ICal)
+	if err != nil {
+		return nil, err
+	}
+	for _, comp := range cal.Children {
+		comp.Props.Del(ImportKeyProp)
+	}
+	var b bytes.Buffer
+	if err := ical.NewEncoder(&b).Encode(cal); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}

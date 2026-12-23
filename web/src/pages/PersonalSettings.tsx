@@ -1,3 +1,5 @@
+import { lazy, Suspense } from 'react';
+import type { CalendarSession } from '../calendarSession';
 import { PageHeader } from '../components/ui';
 import { Appearance } from './Appearance';
 import BookingPages from './BookingPages';
@@ -5,23 +7,29 @@ import { PasswordForm } from './ChangePassword';
 import { StatusSettings } from './StatusSettings';
 import { names, profile } from '../brand';
 
+const ExportCalendars = __KY_HOSTED_WEB__
+  ? lazy(() => import('./ExportCalendars').then((m) => ({ default: m.ExportCalendars })))
+  : () => null;
+
 const SECTIONS = [
   { id: 'account', label: 'Account' },
   { id: 'booking', label: 'Booking pages', everyday: true },
   { id: 'status', label: 'Status', everyday: true },
+  { id: 'export', label: 'Export', hosted: true },
   { id: 'appearance', label: 'Appearance' },
 ];
 
 /** The Settings sections this user has, in tab order. A hosted member's booking pages and status
- * are not served here. */
-export const settingsSections = (user: any, hosted = false) => SECTIONS.filter((s) => !s.everyday || (user.role !== 'admin' && !hosted));
+ * are not served here; the export is theirs alone, because only their browser can open it. */
+export const settingsSections = (user: any, hosted = false) => SECTIONS.filter((s) => (!s.everyday || (user.role !== 'admin' && !hosted)) && (!s.hosted || hosted));
 
 const ROLE: Record<string, string> = { admin: 'Administrator' };
 
 /** Settings: the page head, one tab per section, then the open section. */
-export function PersonalSettings({ section, user, onPasswordChanged, hosted = false, safetyNumber }: {
-  section: string; user: any; onPasswordChanged: () => void; hosted?: boolean; safetyNumber?: string;
+export function PersonalSettings({ section, user, onPasswordChanged, hosted = false, session }: {
+  section: string; user: any; onPasswordChanged: () => void; hosted?: boolean; session?: CalendarSession;
 }) {
+  const safetyNumber = session?.identity?.safetyNumber;
   const sections = settingsSections(user, hosted);
   const open = sections.find((s) => s.id === section) ?? sections[0];
   // A local account's password is its own; an SSO account's belongs to its provider.
@@ -34,11 +42,12 @@ export function PersonalSettings({ section, user, onPasswordChanged, hosted = fa
       : 'Who you are signed in as. Your sign-in provider looks after your password and two-step verification.',
     booking: 'Share a link where people outside your organisation pick a free time with you. Only free times show; nothing else in your calendar does.',
     status: `What colleagues see beside your name in ${names.calendar} and ${names.mail}. It follows your calendar; ${names.chat} keeps it.`,
+    export: 'Take a copy of everything you own here. It is made in this browser, because only you can open your calendars.',
     appearance: 'Pick a palette and how it handles light and dark. Match system switches with your device’s setting; Light or Dark keeps one. Your choice applies straight away and is saved in this browser only.',
   }[open.id];
   return (
     <>
-      <PageHeader title="Settings" lede={sections.length > 2 ? `Your account, your booking pages, your status, and how ${names.calendar} looks.` : `Your account, and how ${names.calendar} looks.`} />
+      <PageHeader title="Settings" lede={sections.some((s) => s.id === 'booking') ? `Your account, your booking pages, your status, and how ${names.calendar} looks.` : `Your account, and how ${names.calendar} looks.`} />
       <nav className="ky-settings-tabs" aria-label="Settings sections">
         {sections.map((s) => (
           <a key={s.id} className="ky-nav-item" href={`#/settings/${s.id}`} aria-current={s === open ? 'page' : undefined}>{s.label}</a>
@@ -75,6 +84,7 @@ export function PersonalSettings({ section, user, onPasswordChanged, hosted = fa
         )}
         {open.id === 'booking' && <BookingPages />}
         {open.id === 'status' && <StatusSettings />}
+        {open.id === 'export' && session && <Suspense fallback={<p className="app-loading">Loading…</p>}><ExportCalendars session={session} /></Suspense>}
         {open.id === 'appearance' && <Appearance />}
       </section>
     </>

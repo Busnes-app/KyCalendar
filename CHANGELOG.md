@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Hosted: Settings has an Export page. It makes one zip file with an .ics file for each calendar and
+  task list the member owns, and a page to read in any browser. Their own browser opens and packs
+  everything, because the server can't read it. The file is not encrypted, and the page says so.
+  Anything that couldn't be opened is listed as missing, and calendars other people share are counted
+  with a note to ask the owner. Importing the file into an account that still has the same events
+  adds them again. No configuration change and no migration.
+
 - Multi-tenant: a suspended organisation comes back as it was. While it is suspended, its deletion is
   scheduled, or KyCalendar is off for it, its people are refused with 403 `org_not_active` in the
   browser and in the apps, and their sign-ins are kept, so everyone goes on without signing in again

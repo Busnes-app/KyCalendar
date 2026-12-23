@@ -94,6 +94,7 @@ func wipeAccount() {
 	activeAccount.Wipe()
 	activeAccount = unlockedAccount{}
 	clear(importChecked)
+	exporting = nil
 }
 
 func unlockAccount(in [][]byte) (any, error) {

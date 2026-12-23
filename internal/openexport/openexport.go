@@ -36,7 +36,6 @@ import (
 	ck "github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
-	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 var (
@@ -1762,7 +1761,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		idx                int
 		keys               map[uint64]*ck.CalendarKey
 		out                Calendar
-		bodies             []*store.CalendarObject
+		bodies             []calexport.Object
 		bodiesBytes        int64
 		handBytes          int64 // HandImports' memory, released once the calendar is handed over
 		suppressedProblems int
@@ -1939,7 +1938,7 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 				return err
 			}
 			st.bodiesBytes += bodyMem
-			st.bodies = append(st.bodies, &store.CalendarObject{Name: o.Name, Data: body})
+			st.bodies = append(st.bodies, calexport.Object{Name: o.Name, Data: body})
 		}
 		return nil
 	}
