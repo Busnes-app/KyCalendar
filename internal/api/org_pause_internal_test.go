@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -32,13 +33,14 @@ type pauseWorld struct {
 	signIns  int    // names the logins: sid-web-1, sid-phone-1
 	revision int
 	events   int
+	versions map[string]int // the directory revision of each event, by ID: a repeat has its first one's
 }
 
 func newPauseWorld(t *testing.T) *pauseWorld {
 	t.Helper()
 	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-staff": "active"})
 	s.config.SSO.Enabled, s.config.SSO.KySignOnHMACSecret = true, directorySecret
-	w := &pauseWorld{T: t, s: s, idp: idp, list: &orgList{}}
+	w := &pauseWorld{T: t, s: s, idp: idp, list: &orgList{}, versions: map[string]int{}}
 	idp.suite = w.list.serve
 	w.kyIdentitySays("active")
 	s.SyncOrgs(t.Context())
@@ -121,9 +123,18 @@ func (w *pauseWorld) ended(when string) { w.Helper(); w.want(when, 401, "", 401,
 // logout is KyIdentity's logout token for alice, of sid or of every login, with ky_reason reason.
 func (w *pauseWorld) logout(sid, reason string) string {
 	w.Helper()
-	claims := map[string]any{"iss": w.idp.URL, "aud": "kc", "sub": "alice", "jti": rand.Text(), "org_id": "org-a",
+	return w.logoutNaming("org-a", sid, reason)
+}
+
+// logoutNaming is that token for an org; "" leaves the claim out.
+func (w *pauseWorld) logoutNaming(org, sid, reason string) string {
+	w.Helper()
+	claims := map[string]any{"iss": w.idp.URL, "aud": "kc", "sub": "alice", "jti": rand.Text(),
 		"iat": w.clock().Unix(), "exp": w.clock().Add(2 * time.Minute).Unix(),
 		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}}
+	if org != "" {
+		claims["org_id"] = org
+	}
 	if sid != "" {
 		claims["sid"] = sid
 	}
@@ -149,13 +160,27 @@ func (w *pauseWorld) update(event string, active bool, reason string) {
 
 func (w *pauseWorld) updateAs(id, event string, active bool, reason string) {
 	w.Helper()
-	body := scimBody("alice", "org-a", active, "alice")
-	if reason != "" {
-		body["ky_reason"] = reason
-	}
+	w.updateNaming("org-a", id, event, active, reason)
+}
+
+func (w *pauseWorld) updateNaming(org, id, event string, active bool, reason string) {
+	w.Helper()
+	body := w.updateBody(org, id, active, reason)
 	if code := directoryEvent(w.T, w.s, event, id, body); code != http.StatusNoContent {
 		w.Fatalf("%s active=%v %s: %d", event, active, reason, code)
 	}
+}
+
+func (w *pauseWorld) updateBody(org, id string, active bool, reason string) map[string]any {
+	body := scimBody("alice", org, active, "alice")
+	if w.versions[id] == 0 {
+		w.versions[id] = len(w.versions) + 1
+	}
+	body["meta"] = map[string]any{"version": fmt.Sprintf(`W/"%d"`, w.versions[id])}
+	if reason != "" {
+		body["ky_reason"] = reason
+	}
+	return body
 }
 
 // A suspended organisation, or one whose deletion is scheduled, is refused as org_not_active and its
@@ -382,6 +407,73 @@ func TestADirectoryUpdatePausesOrEndsAPerson(t *testing.T) {
 	}
 }
 
+// dropped is a replay guard under which a delivery fails right after its ID is recorded, and the ID
+// can't be released either.
+type dropped struct {
+	syncauth.Forgetter
+	fail func()
+}
+
+func (d dropped) Check(id string, at time.Time) error {
+	defer d.fail()
+	return d.Forgetter.Check(id, at)
+}
+
+func (dropped) Forget(string) {}
+
+// A delivery sent again counts as a replay, also when the first one failed after its ID was recorded.
+// It is applied if nothing newer was: a lifted pause isn't lost, and an old update changes nothing.
+func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
+	w := newPauseWorld(t)
+	w.updateAs("off", "user.updated", false, store.ReasonOrgNotActive)
+	guard := w.s.directoryReplay
+	failing, cancel := context.WithCancel(t.Context())
+	w.s.directoryReplay = dropped{guard, cancel}
+	if code := directoryEventIn(failing, t, w.s, "user.updated", "on", w.updateBody("org-a", "on", true, "")); code != http.StatusServiceUnavailable {
+		t.Fatalf("the first delivery: %d", code)
+	}
+	w.s.directoryReplay = guard
+	w.paused("the first delivery failed")
+	w.updateAs("on", "user.updated", true, "")
+	w.works("the same update again")
+
+	w.updateAs("off", "user.updated", false, store.ReasonOrgNotActive)
+	w.works("the old pause again")
+	w.updateAs("off-2", "user.updated", false, store.ReasonOrgNotActive)
+	w.updateAs("on", "user.updated", true, "")
+	w.paused("the old activation again")
+
+	w.versions["paired again"] = 1 // a new connector counts from 1
+	w.updateAs("paired again", "user.updated", true, "")
+	w.works("a new update with a lower revision")
+}
+
+// A stop pauses only the accounts of the organisation it names. One that names another, or none, takes
+// the way every mismatch takes: the logout is refused and changes nothing, the update is a removal, and
+// an activation doesn't lift a pause.
+func TestAStopForAnotherOrgPausesNobody(t *testing.T) {
+	for _, org := range []string{"org-b", ""} {
+		w := newPauseWorld(t)
+		for _, sid := range []string{"", w.sid("phone")} {
+			if r := postLogout(w.s, w.logoutNaming(org, sid, store.ReasonOrgNotActive)); r.Code != http.StatusBadRequest {
+				t.Errorf("logout naming %q: %d %s", org, r.Code, r.Body)
+			}
+		}
+		w.works("a refused logout")
+		w.updateNaming(org, "stop", "user.updated", false, store.ReasonOrgNotActive)
+		w.ended("a stop for another organisation")
+
+		w = newPauseWorld(t)
+		w.update("user.updated", false, store.ReasonOrgNotActive)
+		w.updateNaming(org, "active", "user.updated", true, "")
+		w.paused("another organisation's activation")
+		w.updateNaming(org, "stop", "user.updated", false, store.ReasonOrgNotActive)
+		w.ended("a stop for another organisation while paused")
+		w.update("user.updated", true, "")
+		w.ended("an activation after that")
+	}
+}
+
 // A session that may only export lives while its organisation is leaving: a suspension refuses it, and
 // it ends when the deletion is taken back.
 func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
@@ -398,14 +490,14 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 		w.kyIdentitySays(c.status)
 		w.s.SyncOrgs(t.Context())
 		if c.status == "deletion_scheduled" { // a new export sign-in of someone who is paused as well
-			if err := w.s.store.Users().PauseSSOUser(t.Context(), w.alice.ID); err != nil {
+			if err := w.s.store.Users().PauseSSOUser(t.Context(), w.alice.ID, 1, false); err != nil {
 				t.Fatal(err)
 			}
 			w.idp.extra = map[string]any{"org_id": "org-a", "export_only": true}
 			if r := ssoLoginAt(t, w.s, w.idp, "alice", "sid-export", w.clock()); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "org_not_active") {
 				t.Errorf("export sign-in while paused: %d %s", r.Code, r.Body)
 			}
-			if err := w.s.store.Users().ResumeSSOUser(t.Context(), w.alice.ID); err != nil {
+			if err := w.s.store.Users().ResumeSSOUser(t.Context(), w.alice.ID, 1, false); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -453,13 +545,13 @@ func TestAPauseUnderAWorkerLosesNothing(t *testing.T) {
 	if err != nil || len(rooms) != 1 {
 		t.Fatalf("due rooms: %v %v", rooms, err)
 	}
-	if err := m.s.store.Users().PauseSSOUser(ctx, m.org.ID); err != nil {
+	if err := m.s.store.Users().PauseSSOUser(ctx, m.org.ID, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.s.syncMeeting(ctx, rooms[0]); err != nil || len(m.km.seen()) != 0 {
 		t.Fatalf("paused: %v, calls %+v", err, m.km.seen())
 	}
-	if err := m.s.store.Users().ResumeSSOUser(ctx, m.org.ID); err != nil {
+	if err := m.s.store.Users().ResumeSSOUser(ctx, m.org.ID, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if m.sync(); methods(m.km.seen()) != "PUT" {
@@ -476,13 +568,13 @@ func TestAPauseUnderAWorkerLosesNothing(t *testing.T) {
 	if err != nil || len(pushes) != 1 {
 		t.Fatalf("due statuses: %v %v", pushes, err)
 	}
-	if err := p.s.store.Users().PauseSSOUser(ctx, p.ann.ID); err != nil {
+	if err := p.s.store.Users().PauseSSOUser(ctx, p.ann.ID, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.s.pushPresence(ctx, pushes[0]); err != nil || len(p.calls()) != 0 {
 		t.Fatalf("paused: %v, calls %+v", err, p.calls())
 	}
-	if err := p.s.store.Users().ResumeSSOUser(ctx, p.ann.ID); err != nil {
+	if err := p.s.store.Users().ResumeSSOUser(ctx, p.ann.ID, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if p.s.SyncPresence(ctx); len(p.calls()) != 1 {

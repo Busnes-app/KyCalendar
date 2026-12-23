@@ -30,7 +30,7 @@ func (s pausingStore) Calendars() store.CalendarStore {
 func (c pausingCalendars) DueOutbox(ctx context.Context, now time.Time, limit int) ([]*store.OutboxMessage, error) {
 	due, err := c.CalendarStore.DueOutbox(ctx, now, limit)
 	if err == nil {
-		err = c.s.Users().PauseSSOUser(ctx, c.s.sender)
+		err = c.s.Users().PauseSSOUser(ctx, c.s.sender, 1, false)
 	}
 	return due, err
 }
@@ -73,7 +73,7 @@ func TestAPauseUnderTheOutboxKeepsTheMessage(t *testing.T) {
 	if _, err := (&Scheduler{Store: pausingStore{st, ann.ID}, Now: sched.Now}).DeliverDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Users().ResumeSSOUser(ctx, ann.ID); err != nil {
+	if err := st.Users().ResumeSSOUser(ctx, ann.ID, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	due, err := st.Calendars().DueOutbox(ctx, now, 10)

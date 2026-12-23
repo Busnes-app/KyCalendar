@@ -123,13 +123,13 @@ func TestSuiteGroupLifecycle(t *testing.T) {
 		t.Fatalf("after rename %+v %+v", g, c)
 	}
 	// A paused member stays one.
-	if err := st.Users().PauseSSOUser(ctx, "usr_bob"); err != nil {
+	if err := st.Users().PauseSSOUser(ctx, "usr_bob", 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if ch := reconcile(t, st, store.SuiteGroup{ID: "kg1", Name: "Sales EMEA", Active: true, Subjects: []string{"sub-ann", "sub-bob"}}); ch.Changed() {
 		t.Fatalf("a pause changed the members: %+v", ch)
 	}
-	if err := st.Users().ResumeSSOUser(ctx, "usr_bob"); err != nil {
+	if err := st.Users().ResumeSSOUser(ctx, "usr_bob", 1, false); err != nil {
 		t.Fatal(err)
 	}
 	// Remove a member.

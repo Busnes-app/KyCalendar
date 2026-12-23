@@ -256,9 +256,11 @@ type UserStore interface {
 	// first). It never sets an account active. Local or missing: ErrNotFound.
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
-	// status stays. ResumeSSOUser makes a paused one active and changes no other.
-	PauseSSOUser(ctx context.Context, userID string) error
-	ResumeSSOUser(ctx context.Context, userID string) error
+	// status stays. ResumeSSOUser makes a paused one active and changes no other. Both record the
+	// directory revision they came with. A replay, which may be older than what was applied since,
+	// changes nothing unless its revision is above the recorded one.
+	PauseSSOUser(ctx context.Context, userID string, revision int64, replay bool) error
+	ResumeSSOUser(ctx context.Context, userID string, revision int64, replay bool) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
 	// Any other provider or missing: ErrNotFound.
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error

@@ -71,7 +71,7 @@ func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.store.Users().PauseSSOUser(ctx, daily.ID); err != nil {
+	if err := s.store.Users().PauseSSOUser(ctx, daily.ID, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, roles := range [][]string{{}, {"kycalendar.admin"}} {
@@ -82,7 +82,7 @@ func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
 			t.Fatalf("paused sign-in with roles %v: %d %s, %+v %v", roles, w.Code, w.Body, u, err)
 		}
 	}
-	if err := s.store.Users().ResumeSSOUser(ctx, daily.ID); err != nil {
+	if err := s.store.Users().ResumeSSOUser(ctx, daily.ID, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	// Owned application grants cannot be overwritten by the native sign-in screen.

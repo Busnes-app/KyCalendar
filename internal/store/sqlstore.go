@@ -1451,13 +1451,24 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	return tx.Commit()
 }
 
-func (u *userStore) PauseSSOUser(ctx context.Context, userID string) error {
-	_, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND status = 'active'`), AccountPaused, time.Now().UTC(), userID)
-	return err
+func (u *userStore) PauseSSOUser(ctx context.Context, userID string, revision int64, replay bool) error {
+	return u.movePause(ctx, userID, "active", AccountPaused, revision, replay)
 }
 
-func (u *userStore) ResumeSSOUser(ctx context.Context, userID string) error {
-	_, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = 'active', updated_at = ? WHERE id = ? AND status = ?`), time.Now().UTC(), userID, AccountPaused)
+func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, revision int64, replay bool) error {
+	return u.movePause(ctx, userID, AccountPaused, "active", revision, replay)
+}
+
+// movePause changes the status from one to the other and records revision, in one statement. A new
+// event is not held to the recorded revision: KyIdentity counts per connector, so pairing again starts
+// lower.
+func (u *userStore) movePause(ctx context.Context, userID, from, to string, revision int64, replay bool) error {
+	query := `UPDATE users SET status = CASE WHEN status = ? THEN ? ELSE status END, pause_revision = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local'`
+	args := []any{from, to, revision, time.Now().UTC(), userID}
+	if replay {
+		query, args = query+" AND pause_revision < ?", append(args, revision)
+	}
+	_, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
 	return err
 }
 

@@ -676,8 +676,13 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 		PostgresTx:          scale5kUsageAndIndexes(true),
 		PostgresLockTimeout: "5s",
 	},
-	{Version: 61, Name: "native_tombstone_user", SQLite: nativeTombstoneUserSQLite, Postgres: nativeTombstoneUserPostgres},
+	{Version: 61, Name: "native_tombstone_user", SQLite: usersPauseRevision + nativeTombstoneUserSQLite, Postgres: usersPauseRevision + nativeTombstoneUserPostgres},
 }
+
+// The directory revision that last paused an account or lifted its pause, so a delivery sent again is
+// not taken for a newer one. 0: none yet.
+const usersPauseRevision = `ALTER TABLE users ADD COLUMN pause_revision BIGINT NOT NULL DEFAULT 0;
+`
 
 // The tombstone of a native session names its account, so an ended token's answer can tell a disabled
 // or removed account from a sign-out. One from before this has no account and says only the latter.

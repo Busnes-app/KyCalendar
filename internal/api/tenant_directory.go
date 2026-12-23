@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/syncauth"
@@ -36,17 +38,21 @@ type directoryUser struct {
 		Value   string `json:"value"`
 		Primary bool   `json:"primary"`
 	} `json:"emails"`
+	Meta struct {
+		Version string `json:"version"`
+	} `json:"meta"`
 }
 
 // handleTenantDirectory is a multi-tenant install's directory receiver (tenancy spec, Directory
 // webhook): KyIdentity's syncauth-signed SCIM User bodies under the connector secret. It only
 // takes access away, or lifts a pause. An inactive update whose ky_reason is org_not_active (this
-// app is off for the org or for everyone) pauses the account and revokes nothing. Removals apply
-// whatever the body's org; a profile change applies, and erasure deletes the account's data, only
-// when org_id is the account's own. It never creates an account (the first sign-in does) and never
-// activates one whose access ended. Every event it acts on or ignores answers 204, so KyIdentity
-// stops retrying. A replay applies again everything that takes access away (it is idempotent), so a
-// retry racing a first delivery that then fails loses nothing; only its profile write is skipped.
+// app is off for the org or for everyone) pauses the account and revokes nothing, if org_id is the
+// account's own; else it is a removal. Removals apply whatever the body's org; a profile change
+// applies, and erasure deletes the account's data, only when org_id is the account's own. It never
+// creates an account (the first sign-in does) and never activates one whose access ended. Every event
+// it acts on or ignores answers 204, so KyIdentity stops retrying. A replay applies again everything
+// that takes access away (it is idempotent), so a retry racing a first delivery that then fails loses
+// nothing; its profile write is skipped, and it pauses or lifts a pause only if nothing newer did.
 func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
@@ -124,6 +130,9 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: u.ID, Action: "sso.webhook_org_mismatch", Details: details, IPAddress: s.hashIP(r)})
 	}
+	if pause && !own { // another org's stop is not this account's: a plain removal
+		pause, removal = false, true
+	}
 	users := s.store.Users()
 	switch {
 	case event.Type == "user.erased" && own: // Delete everything
@@ -133,16 +142,16 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	case removal:
 		err = users.RevokeSSOUser(ctx, u.ID, true)
 	case pause:
-		err = users.PauseSSOUser(ctx, u.ID)
+		err = users.PauseSSOUser(ctx, u.ID, in.revision(), replayed)
 	default:
 		// The body cannot see app roles: an administrator re-proves the role at the next sign-in.
 		if u.Role == "admin" {
 			err = users.RevokeSSOUser(ctx, u.ID, false)
 		}
-		if err == nil && own && !replayed { // a replay never rewrites the profile or lifts a pause
-			if err = users.ResumeSSOUser(ctx, u.ID); err != nil {
-				break
-			}
+		if err == nil && own {
+			err = users.ResumeSSOUser(ctx, u.ID, in.revision(), replayed)
+		}
+		if err == nil && own && !replayed { // a replay never rewrites the profile
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}
@@ -164,6 +173,16 @@ func (s *Server) eraseAccount(ctx context.Context, id string) error {
 		return err
 	}
 	return s.store.Users().DeleteUser(ctx, id)
+}
+
+// revision is KyIdentity's number for this change of the person, the same on every delivery of it; 0
+// when the body has none.
+func (in directoryUser) revision() int64 {
+	n, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(in.Meta.Version, `W/"`), `"`), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func (in directoryUser) primaryEmail() string {

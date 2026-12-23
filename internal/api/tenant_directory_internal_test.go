@@ -39,12 +39,17 @@ func directoryWorld(t *testing.T) (*Server, *store.User, *http.Cookie) {
 // directoryEvent posts one signed SCIM User body as KyIdentity's connector does.
 func directoryEvent(t *testing.T, s *Server, event, id string, body map[string]any) int {
 	t.Helper()
+	return directoryEventIn(t.Context(), t, s, event, id, body)
+}
+
+func directoryEventIn(ctx context.Context, t *testing.T, s *Server, event, id string, body map[string]any) int {
+	t.Helper()
 	raw, _ := json.Marshal(body)
 	h, err := syncauth.Sign([]byte(directorySecret), time.Now(), event, id, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/scim+json")
 	h.Apply(r)
 	w := httptest.NewRecorder()
