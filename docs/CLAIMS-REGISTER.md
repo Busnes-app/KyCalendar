@@ -14,8 +14,8 @@ exists and has passed review: owner decision D2, `sealedModeComplete` in
 `internal/config/hosted.go`, opened by the owner on 15 Dec 2026. The server side of sealing is
 built and tested: sealed objects, signed chains, wraps, sharing, scheduling, booking, feeds,
 meetings. The web client covers personal calendars and tasks, calendars other members share and
-sealed booking pages; sharing one's own calendar (built, switched off in the browser until it can be
-stopped there), group calendars and scheduling in the browser, the desktop bridge and the Android app are separate work. Claims below about those parts
+sealed booking pages; sharing one's own calendar (built, switched off in the browser and on hosted servers until it
+can be stopped there), group calendars and scheduling in the browser, the desktop bridge and the Android app are separate work. Claims below about those parts
 describe what the hosted build promises and what its tests pin, not something a hosted user can
 use yet.
 

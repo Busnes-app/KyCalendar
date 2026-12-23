@@ -293,9 +293,10 @@ it('shows the user\'s own events and tasks while a shared calendar does not answ
   const row = (await data.listCalendars()).find((c) => c.id === 'theirs')!;
   const { RowNote } = data;
   const note = () => { cleanup(); render(<>{RowNote && <RowNote calendar={row} onChanged={() => {}} />}</>); return screen.queryByRole('status')?.textContent ?? ''; };
-  let stuck = true, token = 't1';
+  let stuck = true, slow = 0, token = 't1';
   vi.mocked(syncPersonalItems).mockImplementation(async (c) => {
     if (c.shared && stuck) await new Promise(() => {});
+    if (c.shared && slow) await new Promise((go) => { setTimeout(go, slow); });
     return { token, items: new Map([['a.ics', item('a.ics', { wire: { uid: c.id, component: c.components[0], skeleton: c.id, sealed: 'AQ==' } })]]) };
   });
   vi.mocked(calendarCrypto.expandSkeleton).mockResolvedValue([{ uid: 'x', all_day: false, start_ms: 0, end_ms: 1 }]);
@@ -319,6 +320,11 @@ it('shows the user\'s own events and tasks while a shared calendar does not answ
     expect(await after(300, read())).toEqual(['work', 'theirs']);
     expect(note()).not.toMatch(/loading/i);
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(told).toHaveBeenCalledOnce();
+    // A slow read that finds nothing new tells nothing, or the page would ask forever.
+    slow = 1_000;
+    expect(await after(300, read())).toEqual(['work', 'theirs']);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(told).toHaveBeenCalledOnce();
     // Later it hangs again: it shows as last read.
     stuck = true;

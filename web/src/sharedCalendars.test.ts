@@ -98,7 +98,7 @@ it('a malformed shared calendar never keeps the user\'s own from opening', async
   expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['own', false], ['bad', true]]);
   // One without a usable ID shows as closed too, under a key of this browser's; no request carries it.
   const paths = server([collection('bad', 'reader', { components: 'VEVENT' }), collection('', 'reader'), collection('..', 'editor'), { role: 'reader', kind: 'personal' },
-    collection('own', 'owner'), collection('good', 'reader')]);
+    collection('own', 'owner'), collection('good', 'reader'), collection('unusable/0', 'reader', { kind: 'group' })]); // a key for that name changes nothing
   vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false });
   expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['own', false], ['bad', true], ['good', false],
     ['unusable/0', true], ['unusable/1', true], ['unusable/2', true]]);

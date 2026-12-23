@@ -8,12 +8,16 @@
   person really shares it with you, and their address is checked again when you accept. From then on
   a change of their key closes their calendars until you confirm the new number. With view access
   you can only read; with edit access you can add, change and delete events and tasks, but not
-  rename or share the calendar. A new event goes to your own calendar unless you pick a shared one,
-  and a shared calendar that can't be read never hides your own or another shared one. Lists to pick
+  rename or share the calendar. A new event goes to your own calendar unless you pick a shared one;
+  without one of your own you choose first. Your own calendars show as soon as they are open. A shared
+  one that can't be read, is damaged or doesn't answer in time says so and hides no other, and up to 50
+  shared calendars are opened, with a line that says how many are left. Lists to pick
   a calendar from show other people's under their address. Sharing a calendar of your own is
-  switched off in the browser until it can also be stopped there. A new calendar's ID may hold only
+  switched off in the browser until it can also be stopped there, and on the server until the operator
+  sets `KYCALENDAR_SHARING=true` (multi-tenant only; 403 `sharing_unavailable`). Lowering or ending
+  access and changing a calendar's key work either way. A new calendar's ID may hold only
   letters, digits, dots, dashes and underscores (422 `invalid_id`). No
-  migration, no configuration change.
+  migration; single-tenant installs change nothing.
 
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role

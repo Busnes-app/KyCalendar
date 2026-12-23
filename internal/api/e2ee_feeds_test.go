@@ -959,22 +959,27 @@ func TestHostedSharingSwitch(t *testing.T) {
 	}
 	root := w.alice.fetchOrgRoot(w.dir)
 	w.createFeedCalendar(w.alice, calID, "Mine", "")
+	const group = "g_p6_switch"
+	if err := w.st.Groups().CreateGroup(w.ctx, &store.Group{ID: group, DisplayName: "Team", OrgID: w.env.org}); err != nil {
+		t.Fatal(err)
+	}
 	var gc *contentkey.AuthChain
+	rosters := map[string]*contentkey.AuthChain{}
 	post := func(what string, rec contentkey.Record, want int) {
 		t.Helper()
 		got := e2eeReq(t, w.srv, w.alice.sess, "POST", path+"/chains/grant", map[string]any{"record": rec.Encode()}, w.alice.proof("POST", path+"/chains/grant"))
 		if got.Code != want || (want == http.StatusForbidden) != strings.Contains(got.Body.String(), "sharing_unavailable") {
 			t.Fatalf("%s: %d %s, want %d", what, got.Code, got.Body, want)
 		}
-		gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, nil, w.dir)
+		gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, rosters, w.dir)
 	}
 	cut := func() []contentkey.Cutoff {
-		kc := w.alice.fetchCalChain(calID, w.alice.user.ID, gc, nil, w.dir)
+		kc := w.alice.fetchCalChain(calID, w.alice.user.ID, gc, rosters, w.dir)
 		return []contentkey.Cutoff{{ChainID: contentkey.ChainID("calendar", calID), Head: kc.Heads[0], Current: true}}
 	}
 	grant := func(c *p4Client, role string, cutoffs ...contentkey.Cutoff) contentkey.Record {
 		t.Helper()
-		rec, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID, Root: root, Grants: gc,
+		rec, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID, Root: root, Grants: gc, Rosters: rosters,
 			TargetKind: "account", TargetID: c.user.ID, Role: role, Cutoffs: cutoffs})
 		if err != nil {
 			t.Fatal(err)
@@ -993,27 +998,38 @@ func TestHostedSharingSwitch(t *testing.T) {
 	post("another person while closed", grant(w.adm, "reader"), http.StatusForbidden)
 	post("a higher role while closed", grant(w.bob, "manager"), http.StatusForbidden)
 	bundle, _ := w.dir[w.bob.user.ID].Bundles.Head()
-	roster, group, err := contentkey.PlanBootstrapGroupGrant(contentkey.BootstrapGroupGrantIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
-		Root: root, Grants: gc, Dir: w.dir, GroupID: "g_p6_switch", FirstMember: w.bob.user.ID, FirstMemberBundle: bundle, Role: "editor"})
+	roster, groupGrant, err := contentkey.PlanBootstrapGroupGrant(contentkey.BootstrapGroupGrantIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
+		Root: root, Grants: gc, Dir: w.dir, GroupID: group, FirstMember: w.bob.user.ID, FirstMemberBundle: bundle, Role: "editor"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	post("a group while closed", group, http.StatusForbidden)
-	boot := e2eeReq(t, w.srv, w.alice.sess, "POST", path+"/bootstrap-group-grant", map[string]any{"group_id": "g_p6_switch",
-		"roster_record": roster.Encode(), "grant_record": group.Encode()}, w.alice.proof("POST", path+"/bootstrap-group-grant"))
-	if boot.Code != http.StatusForbidden || !strings.Contains(boot.Body.String(), "sharing_unavailable") {
+	post("a group while closed", groupGrant, http.StatusForbidden)
+	bootstrap := func() *httptest.ResponseRecorder {
+		return e2eeReq(t, w.srv, w.alice.sess, "POST", path+"/bootstrap-group-grant", map[string]any{"group_id": group,
+			"roster_record": roster.Encode(), "grant_record": groupGrant.Encode()}, w.alice.proof("POST", path+"/bootstrap-group-grant"))
+	}
+	if boot := bootstrap(); boot.Code != http.StatusForbidden || !strings.Contains(boot.Body.String(), "sharing_unavailable") {
 		t.Fatalf("a new group while closed: %d %s", boot.Code, boot.Body)
 	}
+	w.env.cfg.Tenancy.Sharing = true
+	if boot := bootstrap(); boot.Code != http.StatusCreated {
+		t.Fatalf("a new group while open: %d %s", boot.Code, boot.Body)
+	}
+	w.env.cfg.Tenancy.Sharing = false
+	rosters[group] = w.alice.fetchRoster(group, root, w.dir)
+	gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, rosters, w.dir)
 
 	post("a lower role while closed", grant(w.bob, "reader", cut()...), http.StatusCreated)
-	revoke, err := contentkey.PlanGrantRevoke(contentkey.GrantRevokeIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
-		Grants: gc, Root: root, TargetKind: "account", TargetID: w.bob.user.ID, Cutoffs: cut()})
-	if err != nil {
-		t.Fatal(err)
+	for kind, target := range map[string]string{"account": w.bob.user.ID, "group": group} {
+		revoke, err := contentkey.PlanGrantRevoke(contentkey.GrantRevokeIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
+			Grants: gc, Root: root, Rosters: rosters, TargetKind: kind, TargetID: target, Cutoffs: cut()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		post("stop sharing with the "+kind+" while closed", revoke, http.StatusCreated)
 	}
-	post("stop sharing while closed", revoke, http.StatusCreated)
 	rot, err := contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
-		Chain: w.alice.fetchCalChain(calID, w.alice.user.ID, gc, nil, w.dir), Grants: gc, Dir: w.dir, Pins: w.alice.pins})
+		Chain: w.alice.fetchCalChain(calID, w.alice.user.ID, gc, rosters, w.dir), Grants: gc, Rosters: rosters, Dir: w.dir, Pins: w.alice.pins})
 	if err != nil {
 		t.Fatal(err)
 	}
