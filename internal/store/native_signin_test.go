@@ -156,13 +156,87 @@ func TestNativeSessionTombstones(t *testing.T) {
 	if end("swept", now) != store.NativeSessionExpired {
 		t.Fatal("a swept session reads as revoked")
 	}
+	// The account's state now decides first: only a disabled or removed one has ended.
 	create("cascade", true)
+	for _, c := range []struct {
+		status string
+		want   store.NativeSessionEnd
+	}{{"inactive", store.NativeAccountEnded}, {store.AccountPaused, store.NativeSessionRevoked}, {"active", store.NativeSessionRevoked}} {
+		u.Status = c.status
+		if err := full.Users().UpdateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		if got := end("signout", now); got != c.want {
+			t.Errorf("signed out, account %s: %v, want %v", c.status, got, c.want)
+		}
+	}
 	if err := full.Users().DeleteUser(ctx, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if end("cascade", now) != store.NativeSessionRevoked {
-		t.Fatal("deleting the account left no tombstone")
+	if n, err := store.RowCountForTest(full, "native_session_tombstones", "user_id = 'usr_n'"); err != nil || n != 0 {
+		t.Errorf("%d tombstones still name the deleted account (%v)", n, err)
 	}
+	for _, tok := range []string{"cascade", "signout", "swept"} {
+		if got := end(tok, now); got != store.NativeAccountEnded {
+			t.Errorf("%s after the account was deleted: %v", tok, got)
+		}
+	}
+}
+
+// A switch of the sign-in provider disables its accounts, and a restore brings back old account
+// states. Neither says that a person's account ended, now or after a switch back; one disabled
+// before the switch did end.
+func TestASwitchOrARestoreNeverEndsAnAccount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	full := newTestStore(t)
+	now := time.Now().UTC()
+	people := map[string]*store.User{}
+	for _, name := range []string{"working", "paused", "disabled"} {
+		u := &store.User{ID: "usr_" + name, Username: name, Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: name, SSOIssuer: "kyidentity https://a.example"}
+		seedUsers(t, full, u)
+		people[name] = u
+		for _, tok := range []string{name + "-old", name + "-live"} {
+			if err := full.Sessions().CreateSession(ctx, &store.Session{TokenHash: tok, UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), Native: true}, u.Credentials()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := full.Sessions().DeleteSession(ctx, name+"-old"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := full.Users().PauseSSOUser(ctx, people["paused"].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := full.Users().RevokeSSOUser(ctx, people["disabled"].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	want := func(when string, disabled store.NativeSessionEnd) {
+		t.Helper()
+		for name := range people {
+			end := store.NativeSessionRevoked
+			if name == "disabled" {
+				end = disabled
+			}
+			for _, tok := range []string{name + "-old", name + "-live"} {
+				if got, err := full.Sessions().NativeSessionEnded(ctx, tok, now); err != nil || got != end {
+					t.Errorf("%s: %s: %v %v, want %v", when, tok, got, err, end)
+				}
+			}
+		}
+	}
+	if n, err := full.Users().BindSignIn(ctx, store.System, store.SignInBinding{Disable: []string{"kysignon"}}, map[string]string{"signin_bound": "kyidentity https://b.example"}); err != nil || n != 2 {
+		t.Fatalf("switch: %d %v", n, err)
+	}
+	want("switched", store.NativeAccountEnded)
+	if _, err := full.Users().BindSignIn(ctx, store.System, store.SignInBinding{}, map[string]string{"signin_bound": "kyidentity https://a.example"}); err != nil {
+		t.Fatal(err)
+	}
+	want("switched back", store.NativeAccountEnded)
+	if err := full.ResetAfterRestore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want("restored", store.NativeSessionRevoked)
 }
 
 // Concurrent starts at the cap never overfill it: admission is serialized across the cell.

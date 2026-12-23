@@ -92,6 +92,9 @@ func purgeWorld(t *testing.T, s *SQLStore) (gone, kept []string) {
 		`INSERT INTO calendar_objects (calendar_id, name, uid, etag, data, first_start, modified_at, component, org_id) VALUES ('ca', 'x.ics', 'uid-x', 'e', 'BEGIN:VCALENDAR', 1, CURRENT_TIMESTAMP, 'VEVENT', 'org-a')`,
 		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('sa', 'ua', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		`INSERT INTO groups (id, display_name, created_at, updated_at, org_id) VALUES ('ga', 'A team', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'org-a')`,
+		// Phones: one of each org signed out before the purge, one still signed in.
+		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native) VALUES ('phone-out', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-in', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-a', 'ua', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE)`,
+		`DELETE FROM sessions WHERE token_hash IN ('phone-out', 'phone-a')`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -140,6 +143,12 @@ func TestPurgeLeavesNothingOfTheOrg(t *testing.T) {
 		}
 		if got := refs(t, s, kept); fmt.Sprint(got) != fmt.Sprint(before) {
 			t.Errorf("the other org's rows changed: %v, were %v", got, before)
+		}
+		// A phone that asks only now still learns that its account is gone, though nothing names it.
+		for tok, want := range map[string]NativeSessionEnd{"phone-out": NativeAccountEnded, "phone-in": NativeAccountEnded, "phone-a": NativeSessionRevoked} {
+			if end, err := s.Sessions().NativeSessionEnded(ctx, tok, time.Now()); err != nil || end != want {
+				t.Errorf("%s after the purge: %v %v, want %v", tok, end, err, want)
+			}
 		}
 		if got := values(t, s, `SELECT issuer FROM sso_subject_logouts WHERE subject = 'sub-1'`); fmt.Sprint(got) != "[kyidentity https://other.example]" {
 			t.Errorf("logout fences left: %v", got)

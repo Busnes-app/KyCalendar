@@ -95,7 +95,7 @@ type Store interface {
 	ApplyInstaller(context.Context, applysetup.Common, bool) (applysetup.Report, error)
 	InstallerIdentity(context.Context, string, string) (bool, bool, error)
 	InstallerUserAllowed(context.Context, *User) (bool, error)
-	ApplyInstallerDirectory(context.Context, string, string, string, string, string, bool, bool) error
+	ApplyInstallerDirectory(context.Context, string, string, string, string, string, bool, bool, string) error
 
 	Users() UserStore
 	Sessions() SessionStore
@@ -142,7 +142,7 @@ type Store interface {
 	AdvanceStorageSequence(ctx context.Context, org OrgID, past int64) error
 	// OrgServes reports whether org id is mirrored, active and enabled.
 	OrgServes(ctx context.Context, id OrgID) (bool, error)
-	// OrgState is OrgServing, OrgStopped or OrgUnknown (an answer too old, or a restore).
+	// OrgState is OrgServing, OrgStopped, OrgUnknown (an answer too old, or a restore) or OrgDeleted.
 	OrgState(ctx context.Context, id OrgID) (OrgState, error)
 	// OrgExportable is OrgServing while org id is mirrored deletion_scheduled and enabled.
 	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
@@ -255,6 +255,10 @@ type UserStore interface {
 	// app passwords in one transaction, after setting it inactive when deactivate is true (rows
 	// first). It never sets an account active. Local or missing: ErrNotFound.
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
+	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
+	// status stays. ResumeSSOUser makes a paused one active and changes no other.
+	PauseSSOUser(ctx context.Context, userID string) error
+	ResumeSSOUser(ctx context.Context, userID string) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
 	// Any other provider or missing: ErrNotFound.
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
@@ -304,10 +308,12 @@ type SessionStore interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
 	// credentials were verified before cutoff, and fences that subject's earlier logins until
-	// fenceUntil.
-	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time) error
-	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil.
-	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time) error
+	// fenceUntil. With expire they end as expired, not revoked: a native token answers
+	// session_expired.
+	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, expire bool) error
+	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
+	// expire is EndSSOSubject's.
+	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, expire bool) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
@@ -315,7 +321,7 @@ type SessionStore interface {
 	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
 	CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error)
 	ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error)
-	// NativeSessionEnded says whether a native token's session was revoked or expired.
+	// NativeSessionEnded says whether a native token's session was revoked or expired, or its account ended.
 	NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error)
 	// BindNativeSessionDevice binds a native session to deviceID, once: ErrNotFound when the
 	// session isn't native, or is already bound.

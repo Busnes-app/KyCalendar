@@ -30,6 +30,7 @@ type directoryUser struct {
 	ID          string `json:"id"`
 	Active      *bool  `json:"active"`
 	OrgID       string `json:"org_id"`
+	Reason      string `json:"ky_reason"`
 	DisplayName string `json:"displayName"`
 	Emails      []struct {
 		Value   string `json:"value"`
@@ -39,12 +40,13 @@ type directoryUser struct {
 
 // handleTenantDirectory is a multi-tenant install's directory receiver (tenancy spec, Directory
 // webhook): KyIdentity's syncauth-signed SCIM User bodies under the connector secret. It only
-// takes access away. Removals apply whatever the body's org; a profile change applies, and
-// erasure deletes the account's data, only when org_id is the account's own. It never creates an
-// account (the first sign-in does) and never activates one. Every event it acts on or ignores
-// answers 204, so KyIdentity stops retrying. A replay applies again everything that takes access
-// away (it is idempotent), so a retry racing a first delivery that then fails loses nothing; only
-// its profile write is skipped.
+// takes access away, or lifts a pause. An inactive update whose ky_reason is org_not_active (this
+// app is off for the org or for everyone) pauses the account and revokes nothing. Removals apply
+// whatever the body's org; a profile change applies, and erasure deletes the account's data, only
+// when org_id is the account's own. It never creates an account (the first sign-in does) and never
+// activates one whose access ended. Every event it acts on or ignores answers 204, so KyIdentity
+// stops retrying. A replay applies again everything that takes access away (it is idempotent), so a
+// retry racing a first delivery that then fails loses nothing; only its profile write is skipped.
 func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
@@ -82,7 +84,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "Invalid directory resource")
 		return
 	}
-	removal := false
+	removal, pause := false, false
 	switch event.Type {
 	case "user.deactivated", "user.deleted", "user.erased":
 		removal = true
@@ -91,7 +93,8 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, "Invalid directory resource")
 			return
 		}
-		removal = !*in.Active
+		pause = !*in.Active && in.Reason == store.ReasonOrgNotActive
+		removal = !*in.Active && !pause
 	case "user.mfa_reset":
 	default:
 		fail(http.StatusBadRequest, "Unsupported directory event")
@@ -129,12 +132,17 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		err = users.RevokeSSOUser(ctx, u.ID, false)
 	case removal:
 		err = users.RevokeSSOUser(ctx, u.ID, true)
+	case pause:
+		err = users.PauseSSOUser(ctx, u.ID)
 	default:
 		// The body cannot see app roles: an administrator re-proves the role at the next sign-in.
 		if u.Role == "admin" {
 			err = users.RevokeSSOUser(ctx, u.ID, false)
 		}
-		if err == nil && own && !replayed { // a replay never rewrites the profile
+		if err == nil && own && !replayed { // a replay never rewrites the profile or lifts a pause
+			if err = users.ResumeSSOUser(ctx, u.ID); err != nil {
+				break
+			}
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}

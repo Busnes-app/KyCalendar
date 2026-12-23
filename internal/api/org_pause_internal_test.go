@@ -1,0 +1,491 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/crypto"
+	"github.com/Busnes-app/kycalendar/internal/sso"
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+// pauseWorld is a multi-tenant server where alice of org-a is signed in by browser and by phone,
+// and a KyIdentity whose answer about org-a the test sets.
+type pauseWorld struct {
+	*testing.T
+	s        *Server
+	idp      *signingIdP
+	list     *orgList
+	alice    *store.User
+	web      *http.Cookie
+	phone    string // bearer token
+	signIns  int    // names the logins: sid-web-1, sid-phone-1
+	revision int
+	events   int
+}
+
+func newPauseWorld(t *testing.T) *pauseWorld {
+	t.Helper()
+	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-staff": "active"})
+	s.config.SSO.Enabled, s.config.SSO.KySignOnHMACSecret = true, directorySecret
+	w := &pauseWorld{T: t, s: s, idp: idp, list: &orgList{}}
+	idp.suite = w.list.serve
+	w.kyIdentitySays("active")
+	s.SyncOrgs(t.Context())
+	w.signIn()
+	return w
+}
+
+// clock is ahead by two seconds a sign-in, so that a logout of the logins before does not cover it.
+func (w *pauseWorld) clock() time.Time {
+	return time.Now().Add(time.Duration(2*w.signIns) * time.Second)
+}
+
+// signIn is alice signing in on both.
+func (w *pauseWorld) signIn() {
+	w.Helper()
+	w.signIns++
+	w.idp.extra = map[string]any{"org_id": "org-a"}
+	w.web = ssoSession(ssoLoginAt(w.T, w.s, w.idp, "alice", w.sid("web"), w.clock()))
+	alice, err := w.s.store.Users().GetUserBySSO(w.Context(), "kysignon", "alice")
+	if err != nil || w.web == nil {
+		w.Fatalf("alice: %+v %v", alice, err)
+	}
+	w.alice, w.phone = alice, crypto.RandomHex(32)
+	now := w.clock().UTC()
+	if err := w.s.store.Sessions().CreateSession(w.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(w.phone)), UserID: alice.ID, CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), Native: true, SSOSID: ssoSID(w.s.signin.Load(), w.sid("phone"))}, alice.Credentials()); err != nil {
+		w.Fatal(err)
+	}
+}
+
+// sid names alice's newest login by who ("web" or "phone").
+func (w *pauseWorld) sid(who string) string { return fmt.Sprintf("sid-%s-%d", who, w.signIns) }
+
+// kyIdentitySays makes status KyIdentity's next answer about org-a.
+func (w *pauseWorld) kyIdentitySays(status string) {
+	w.revision++
+	w.list.set(0, fmt.Sprintf(`{"id":"org-a","status":%q,"revision":%d,"enabled":true,"quotas":{}}`, status, w.revision))
+	w.list.mu.Lock()
+	w.list.revision = strconv.Itoa(w.revision)
+	w.list.mu.Unlock()
+}
+
+func (w *pauseWorld) reads() int { return len(w.list.requests()) }
+
+// want checks the browser and the phone on two routes each.
+func (w *pauseWorld) want(when string, web int, webCode string, phone int, phoneCode string) {
+	w.Helper()
+	for _, path := range []string{"/api/calendars", "/api/booking-types"} {
+		browser := httptest.NewRequest(http.MethodGet, path, nil)
+		browser.AddCookie(w.web)
+		bearer := httptest.NewRequest(http.MethodGet, path, nil)
+		bearer.Header.Set("Authorization", "Bearer "+w.phone)
+		for _, c := range []struct {
+			who  string
+			req  *http.Request
+			want int
+			code string
+		}{{"browser", browser, web, webCode}, {"phone", bearer, phone, phoneCode}} {
+			rec := httptest.NewRecorder()
+			w.s.ServeHTTP(rec, c.req)
+			var got struct{ Code string }
+			_ = json.Unmarshal(rec.Body.Bytes(), &got)
+			if rec.Code != c.want || c.code != "" && got.Code != c.code {
+				w.Errorf("%s: the %s on %s: %d %s, want %d %s", when, c.who, path, rec.Code, rec.Body, c.want, c.code)
+			}
+		}
+	}
+}
+
+func (w *pauseWorld) works(when string) { w.Helper(); w.want(when, 200, "", 200, "") }
+func (w *pauseWorld) paused(when string) {
+	w.Helper()
+	w.want(when, 403, "org_not_active", 403, "org_not_active")
+}
+func (w *pauseWorld) revoked(when string) { w.Helper(); w.want(when, 401, "", 401, "session_revoked") }
+
+// ended: the account or its organisation is gone, which alone lets a phone erase.
+func (w *pauseWorld) ended(when string) { w.Helper(); w.want(when, 401, "", 401, "account_revoked") }
+
+// logout is KyIdentity's logout token for alice, of sid or of every login, with ky_reason reason.
+func (w *pauseWorld) logout(sid, reason string) string {
+	w.Helper()
+	claims := map[string]any{"iss": w.idp.URL, "aud": "kc", "sub": "alice", "jti": rand.Text(), "org_id": "org-a",
+		"iat": w.clock().Unix(), "exp": w.clock().Add(2 * time.Minute).Unix(),
+		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}}
+	if sid != "" {
+		claims["sid"] = sid
+	}
+	if reason != "" {
+		claims["ky_reason"] = reason
+	}
+	return w.idp.sign(w.T, "logout+jwt", claims)
+}
+
+func (w *pauseWorld) deliver(token string) {
+	w.Helper()
+	if r := postLogout(w.s, token); r.Code != http.StatusOK {
+		w.Fatalf("logout: %d %s", r.Code, r.Body)
+	}
+}
+
+// update is KyIdentity's directory update for alice.
+func (w *pauseWorld) update(event string, active bool, reason string) {
+	w.Helper()
+	w.events++
+	w.updateAs(fmt.Sprintf("pause-%d", w.events), event, active, reason)
+}
+
+func (w *pauseWorld) updateAs(id, event string, active bool, reason string) {
+	w.Helper()
+	body := scimBody("alice", "org-a", active, "alice")
+	if reason != "" {
+		body["ky_reason"] = reason
+	}
+	if code := directoryEvent(w.T, w.s, event, id, body); code != http.StatusNoContent {
+		w.Fatalf("%s active=%v %s: %d", event, active, reason, code)
+	}
+}
+
+// A suspended organisation, or one whose deletion is scheduled, is refused as org_not_active and its
+// sign-ins work again when it is back. Someone disabled meanwhile, or a deleted organisation, is
+// told that the account ended, which alone tells a phone to erase; signing out everywhere doesn't.
+func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
+	w := newPauseWorld(t)
+	w.works("before")
+	for _, status := range []string{"suspended", "deletion_scheduled"} {
+		w.kyIdentitySays(status)
+		w.s.SyncOrgs(t.Context())
+		w.paused(status)
+		me := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+		me.AddCookie(w.web)
+		if rec := httptest.NewRecorder(); true {
+			w.s.ServeHTTP(rec, me)
+			if rec.Code != http.StatusForbidden || len(rec.Result().Cookies()) != 0 {
+				t.Errorf("%s: /api/auth/me: %d %s, cookies %v", status, rec.Code, rec.Body, rec.Result().Cookies())
+			}
+		}
+		w.kyIdentitySays("active")
+		w.s.SyncOrgs(t.Context())
+		w.works("after " + status)
+	}
+	if got := auditDetails(t, w.s, "platform.org_stopped"); len(got) != 2 {
+		t.Errorf("audit rows of the two stops: %q", got)
+	}
+
+	w.kyIdentitySays("suspended")
+	w.s.SyncOrgs(t.Context())
+	w.update("user.updated", false, "access_ended")
+	w.ended("disabled while suspended")
+
+	d := newPauseWorld(t)
+	d.kyIdentitySays("suspended")
+	d.s.SyncOrgs(t.Context())
+	d.kyIdentitySays("deleted")
+	d.s.SyncOrgs(t.Context())
+	d.ended("deleted")
+	now, late := time.Now().UTC(), crypto.RandomHex(32) // a sign-in whose session was written just after the deletion
+	if err := d.s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(late)), UserID: d.alice.ID, CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), Native: true}, d.alice.Credentials()); err != nil {
+		t.Fatal(err)
+	}
+	d.phone = late
+	d.ended("signed in while it was deleted")
+
+	x := newPauseWorld(t) // disabled by a write that left the session behind
+	x.alice.Status = "inactive"
+	if err := x.s.store.Users().UpdateUser(t.Context(), x.alice); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
+	r.Header.Set("Authorization", "Bearer "+x.phone)
+	rec := httptest.NewRecorder()
+	if x.s.ServeHTTP(rec, r); rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "account_revoked") {
+		t.Errorf("disabled with a session left: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The logouts KyIdentity sends for a suspended organisation end nothing. They wait until this server
+// knows the status, and one that arrives after the resume changes nothing. The same logout without the
+// reason then ends the sign-in it had kept.
+func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
+	w := newPauseWorld(t)
+	first := w.logout(w.sid("phone"), store.ReasonOrgNotActive)
+	w.list.set(http.StatusBadGateway, "")
+	if r := postLogout(w.s, first); r.Code != http.StatusServiceUnavailable || r.Header().Get("Retry-After") == "" {
+		t.Fatalf("status unreadable: %d %s", r.Code, r.Body)
+	}
+	w.works("status unreadable")
+
+	w.kyIdentitySays("suspended")
+	w.deliver(first)
+	w.paused("the same logout, sent again")
+
+	reads := w.reads()
+	w.deliver(w.logout(w.sid("web"), store.ReasonOrgNotActive))
+	if n := w.reads() - reads; n != 0 {
+		t.Errorf("%d reads for an organisation already known as stopped", n)
+	}
+
+	w.kyIdentitySays("active")
+	w.s.SyncOrgs(t.Context())
+	w.deliver(w.logout(w.sid("web"), store.ReasonOrgNotActive))
+	w.deliver(w.logout("", store.ReasonOrgNotActive))
+	w.works("a late logout after the resume")
+
+	w.deliver(w.logout("", ""))
+	w.revoked("the logout without a reason")
+	if err := w.s.store.Users().RevokeSSOUser(t.Context(), w.alice.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	w.ended("signed out first, disabled later")
+	for status, want := range map[string]int{"stale": http.StatusServiceUnavailable, "suspended": http.StatusUnauthorized, "active": http.StatusUnauthorized} {
+		if _, err := rawSQL(t, w.s).Exec(fmt.Sprintf(`UPDATE orgs SET status = '%s' WHERE id = 'org-a'`, status)); err != nil {
+			t.Fatal(err)
+		}
+		code := map[int]string{503: "unavailable", 401: "account_revoked"}[want]
+		w.want("disabled, organisation "+status, 401, "", want, code)
+	}
+	if _, err := rawSQL(t, w.s).Exec(`UPDATE orgs SET status = 'active' WHERE id = 'org-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.store.Users().EnableKyIdentityUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer); err != nil {
+		t.Fatal(err)
+	}
+	w.revoked("enabled again")
+	if err := w.s.store.Users().RevokeSSOUser(t.Context(), w.alice.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawSQL(t, w.s).Exec(`UPDATE native_session_tombstones SET user_id = ''`); err != nil {
+		t.Fatal(err)
+	}
+	w.revoked("a sign-in that ended before the server knew whose it was")
+}
+
+// Many logouts of one suspension share the status read, but never one that was already running when
+// they arrived: its answer may be older than the suspension.
+func TestLogoutsOfAStoppedOrgShareALaterRead(t *testing.T) {
+	w := newPauseWorld(t)
+	reached, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	reads := 0
+	w.idp.suite = func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads++
+		first := reads == 1
+		mu.Unlock()
+		if first { // began before the suspension
+			close(reached)
+			<-release
+			fmt.Fprint(rw, `{"orgs":[]}`)
+			return
+		}
+		fmt.Fprint(rw, `{"orgs":[{"id":"org-a","status":"suspended","revision":9,"enabled":true,"quotas":{}}]}`)
+	}
+	worker := make(chan struct{})
+	go func() { w.s.SyncOrgs(context.Background()); close(worker) }()
+	<-reached
+	var wg sync.WaitGroup
+	for range 20 {
+		token := w.logout("", store.ReasonOrgNotActive)
+		wg.Go(func() {
+			if r := postLogout(w.s, token); r.Code != http.StatusOK {
+				t.Errorf("logout: %d %s", r.Code, r.Body)
+			}
+		})
+	}
+	time.Sleep(200 * time.Millisecond) // let them join the running read; a shorter wait only weakens the test
+	close(release)
+	wg.Wait()
+	<-worker
+	if mu.Lock(); reads != 2 {
+		t.Errorf("%d reads, want the one that ran and one more", reads)
+	}
+	mu.Unlock()
+	w.paused("after the logouts")
+}
+
+// After a restore KyIdentity asks everyone to sign in again: the phone's session ends as expired, so
+// it keeps its data. A reason this server does not know revokes, as none does.
+func TestALogoutThatAsksForANewSignInExpires(t *testing.T) {
+	for _, subject := range []bool{false, true} {
+		w := newPauseWorld(t)
+		sid := func() string {
+			if subject {
+				return "" // every login of alice
+			}
+			return w.sid("phone")
+		}
+		w.deliver(w.logout(w.sid("web"), "sign_in_again"))
+		w.deliver(w.logout(sid(), "sign_in_again"))
+		w.want(fmt.Sprint("subject-wide ", subject), 401, "", 401, "session_expired")
+		w.signIn()
+		w.works("signed in again")
+		w.deliver(w.logout(w.sid("web"), "something_new"))
+		w.deliver(w.logout(sid(), "something_new"))
+		w.revoked("an unknown reason")
+	}
+}
+
+// Turning the app off for an organisation reaches this server as an inactive update of each person.
+// With that reason the person is refused and keeps everything; the next active update lifts it. An
+// update that says their own access ended revokes, also from a pause.
+func TestADirectoryUpdatePausesOrEndsAPerson(t *testing.T) {
+	w := newPauseWorld(t)
+	status := func() string {
+		u, err := w.s.store.Users().GetUserByID(t.Context(), w.alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Status
+	}
+	w.updateAs("off", "user.updated", false, store.ReasonOrgNotActive)
+	w.paused("app off")
+	if status() != store.AccountPaused {
+		t.Fatalf("status %q", status())
+	}
+	if r := ssoLogin(t, w.s, w.idp, "alice", "sid-new"); r.Code != http.StatusForbidden || ssoSession(r) != nil {
+		t.Errorf("sign-in while paused: %d %s", r.Code, r.Body)
+	}
+	if err := w.s.store.Users().EnableKyIdentityUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("an administrator lifted the pause: %v", err)
+	}
+	w.updateAs("on", "user.updated", true, "")
+	w.works("app on")
+	w.update("user.updated", false, store.ReasonOrgNotActive)
+	w.updateAs("on", "user.updated", true, "") // a replay
+	w.paused("a replayed active update")
+	w.update("user.updated", false, "access_ended")
+	w.ended("access ended after the pause")
+	w.update("user.updated", false, store.ReasonOrgNotActive)
+	if status() != "inactive" {
+		t.Errorf("a later pause gave an inactive person status %q", status())
+	}
+
+	for _, c := range []struct {
+		event, reason string
+	}{{"user.updated", ""}, {"user.updated", "something_new"}, {"user.deactivated", store.ReasonOrgNotActive}, {"user.deleted", store.ReasonOrgNotActive}} {
+		w := newPauseWorld(t)
+		w.update(c.event, false, c.reason)
+		w.ended(c.event + " " + c.reason)
+	}
+}
+
+// A session that may only export lives while its organisation is leaving: a suspension refuses it, and
+// it ends when the deletion is taken back.
+func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
+	w := newPauseWorld(t)
+	now, token := time.Now().UTC(), crypto.RandomHex(32)
+	if err := w.s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(token)), UserID: w.alice.ID, CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), ExportOnly: true}, w.alice.Credentials()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		status string
+		want   int
+	}{{"deletion_scheduled", 200}, {"suspended", 403}, {"deletion_scheduled", 200}, {"active", 401}, {"deletion_scheduled", 401}} {
+		w.kyIdentitySays(c.status)
+		w.s.SyncOrgs(t.Context())
+		if c.status == "deletion_scheduled" { // a new export sign-in of someone who is paused as well
+			if err := w.s.store.Users().PauseSSOUser(t.Context(), w.alice.ID); err != nil {
+				t.Fatal(err)
+			}
+			w.idp.extra = map[string]any{"org_id": "org-a", "export_only": true}
+			if r := ssoLoginAt(t, w.s, w.idp, "alice", "sid-export", w.clock()); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "org_not_active") {
+				t.Errorf("export sign-in while paused: %d %s", r.Code, r.Body)
+			}
+			if err := w.s.store.Users().ResumeSSOUser(t.Context(), w.alice.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := httptest.NewRequest(http.MethodGet, "/api/export", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		w.s.ServeHTTP(rec, r)
+		if rec.Code != c.want {
+			t.Errorf("%s: %d %.200s, want %d", c.status, rec.Code, rec.Body, c.want)
+		}
+	}
+}
+
+// A single-tenant server knows no organisation status: the logout ends nothing and reads nothing.
+func TestALogoutForAStoppedOrgInSingleMode(t *testing.T) {
+	s, _ := davInternalServer(t)
+	idp := newSigningIdP(t)
+	idp.roles = nil
+	list := &orgList{}
+	idp.suite = list.serve
+	if _, _, err := s.bindAccounts(t.Context(), kyidentityAt(idp.URL)); err != nil {
+		t.Fatal(err)
+	}
+	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kc", "", idp.Client()))
+	cookie := ssoSession(ssoLogin(t, s, idp, "alice", "sid-1"))
+	w := &pauseWorld{T: t, s: s, idp: idp}
+	w.deliver(w.logout("sid-1", store.ReasonOrgNotActive))
+	if !signedIn(s, cookie) || len(list.requests()) != 0 {
+		t.Fatalf("signed in %v, %d reads", signedIn(s, cookie), len(list.requests()))
+	}
+	w.deliver(w.logout("sid-1", ""))
+	if signedIn(s, cookie) {
+		t.Fatal("still signed in after the logout without a reason")
+	}
+}
+
+// A pause that commits after a worker picked a row neither closes the room nor drops the status: both
+// wait for the return.
+func TestAPauseUnderAWorkerLosesNothing(t *testing.T) {
+	ctx := context.Background()
+	m := newMeetRig(t)
+	m.create(t, map[string]any{"meeting": true})
+	m.clock = m.clock.Add(time.Minute)
+	rooms, err := m.s.store.Calendars().DueMeetings(ctx, meetingNow(), meetingBatch)
+	if err != nil || len(rooms) != 1 {
+		t.Fatalf("due rooms: %v %v", rooms, err)
+	}
+	if err := m.s.store.Users().PauseSSOUser(ctx, m.org.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.s.syncMeeting(ctx, rooms[0]); err != nil || len(m.km.seen()) != 0 {
+		t.Fatalf("paused: %v, calls %+v", err, m.km.seen())
+	}
+	if err := m.s.store.Users().ResumeSSOUser(ctx, m.org.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m.sync(); methods(m.km.seen()) != "PUT" {
+		t.Fatalf("resumed: calls %+v", m.km.seen())
+	}
+
+	p := newPresenceRig(t)
+	p.put(t, "own", time.Hour, 2*time.Hour)
+	if err := p.s.store.Calendars().RefreshPresence(ctx, meetingNow()); err != nil {
+		t.Fatal(err)
+	}
+	p.clock = p.clock.Add(time.Minute)
+	pushes, err := p.s.store.Calendars().DuePresence(ctx, meetingNow(), 10)
+	if err != nil || len(pushes) != 1 {
+		t.Fatalf("due statuses: %v %v", pushes, err)
+	}
+	if err := p.s.store.Users().PauseSSOUser(ctx, p.ann.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.s.pushPresence(ctx, pushes[0]); err != nil || len(p.calls()) != 0 {
+		t.Fatalf("paused: %v, calls %+v", err, p.calls())
+	}
+	if err := p.s.store.Users().ResumeSSOUser(ctx, p.ann.ID); err != nil {
+		t.Fatal(err)
+	}
+	if p.s.SyncPresence(ctx); len(p.calls()) != 1 {
+		t.Fatalf("resumed: calls %+v", p.calls())
+	}
+}

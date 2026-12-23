@@ -107,6 +107,10 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 			return err
 		}
 	}
+	// Account states are as old as the backup too: no app may be told by them that its account ended.
+	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET user_id = ''"); err != nil {
+		return err
+	}
 	// Messages queued before the backup describe an older calendar: never send them.
 	if _, err := tx.ExecContext(ctx, "DELETE FROM scheduling_outbox"); err != nil {
 		return err
@@ -650,6 +654,9 @@ func (u *userStore) deleteUser(ctx context.Context, id, clause string, args ...a
 	if err != nil {
 		return err
 	}
+	if err := forgetGoneAccounts(ctx, tx); err != nil {
+		return err
+	}
 	if err := u.transferCalendars(ctx, tx, id); err != nil {
 		return err
 	}
@@ -890,15 +897,14 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 
 // EndSSOSession commits the fence first, then deletes the sid's sessions (see CreateSession).
 // Expired fences are pruned here.
-func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time) error {
+func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, expire bool) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_logouts (sid, expires_at) VALUES (?, ?) ON CONFLICT (sid) DO UPDATE SET expires_at = excluded.expires_at`), sid, fenceUntil.UTC()); err != nil {
 		return err
 	}
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE sso_sid = ?`), sid)
-	return err
+	return s.end(ctx, expire, `sso_sid = ?`, sid)
 }
 
 func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, error) {
@@ -912,7 +918,7 @@ func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, 
 
 // EndSSOSubject commits the subject's cutoff fence first, then deletes its sessions dated before
 // it (see CreateSession). The fence never moves back; expired ones are pruned here.
-func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time) error {
+func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, expire bool) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_subject_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
@@ -921,7 +927,17 @@ func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string
 ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`), issuer, subject, cutoff.UTC(), fenceUntil.UTC()); err != nil {
 		return err
 	}
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`), cutoff.UTC(), issuer, subject)
+	return s.end(ctx, expire, `created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`, cutoff.UTC(), issuer, subject)
+}
+
+// end ends the sessions that match where: deleted, so a native token answers session_revoked, or
+// with expire past their deadline, so it answers session_expired.
+func (s *sessionStore) end(ctx context.Context, expire bool, where string, args ...any) error {
+	q := `DELETE FROM sessions WHERE ` + where
+	if expire {
+		q, args = `UPDATE sessions SET expires_at = ? WHERE `+where, append([]any{time.Now().UTC().Add(-time.Hour)}, args...)
+	}
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind(q), args...)
 	return err
 }
 
@@ -1083,17 +1099,26 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 	if len(disable) > 0 {
 		in, args := inList(disable)
 		// Rows first, as in changeAccess: the row lock keeps a concurrent sign-in from slipping a grant in after the purge.
-		res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET status = 'inactive', updated_at = ? WHERE status = 'active' AND sso_provider <> 'local' AND sso_provider IN ("+in+")"), append([]any{time.Now().UTC()}, args...)...)
-		if err != nil {
-			return 0, err
-		}
-		if n, err = res.RowsAffected(); err != nil {
+		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET id = id WHERE sso_provider <> 'local' AND sso_provider IN ("+in+")"), args...); err != nil {
 			return 0, err
 		}
 		for _, table := range grantTables {
 			if _, err := tx.ExecContext(ctx, u.store.rebind("DELETE FROM "+table+" WHERE user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN ("+in+"))"), args...); err != nil {
 				return 0, err
 			}
+		}
+		live := "status IN ('active', '" + AccountPaused + "') AND sso_provider <> 'local' AND sso_provider IN (" + in + ")"
+		// These people are only signed out: nobody ended their accounts, so no app of theirs may ever
+		// be told so (NativeAccountEnded), also after a switch back. One disabled before keeps its answer.
+		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET user_id = '' WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET status = 'inactive', updated_at = ? WHERE "+live), append([]any{time.Now().UTC()}, args...)...)
+		if err != nil {
+			return 0, err
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return 0, err
 		}
 		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN (`+in+`))`, args...); err != nil {
 			return 0, err
@@ -1171,7 +1196,7 @@ func (u *userStore) CountSSOAccounts(ctx context.Context, providers []string) (i
 	}
 	in, args := inList(providers)
 	var n int
-	err := u.store.db.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(1) FROM users WHERE status = 'active' AND sso_provider <> 'local' AND sso_provider IN ("+in+")"), args...).Scan(&n)
+	err := u.store.db.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(1) FROM users WHERE status IN ('active', '"+AccountPaused+"') AND sso_provider <> 'local' AND sso_provider IN ("+in+")"), args...).Scan(&n)
 	return n, err
 }
 
@@ -1303,7 +1328,7 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 		return err
 	}
 	demote := expectedRole == "admin" && user.Role != "admin"
-	deactivate := expectedStatus == "active" && user.Status != "active"
+	deactivate := user.Status == "inactive" && (expectedStatus == "active" || expectedStatus == AccountPaused)
 	if demote || deactivate {
 		cutRole, cutStatus := role, status
 		if demote {
@@ -1426,6 +1451,16 @@ func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate
 	return tx.Commit()
 }
 
+func (u *userStore) PauseSSOUser(ctx context.Context, userID string) error {
+	_, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND status = 'active'`), AccountPaused, time.Now().UTC(), userID)
+	return err
+}
+
+func (u *userStore) ResumeSSOUser(ctx context.Context, userID string) error {
+	_, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = 'active', updated_at = ? WHERE id = ? AND status = ?`), time.Now().UTC(), userID, AccountPaused)
+	return err
+}
+
 func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error {
 	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon'`), displayName, email, time.Now().UTC(), userID)
 	if err != nil {
@@ -1453,7 +1488,7 @@ func (u *userStore) EnableKyIdentityUser(ctx context.Context, actor Actor, userI
 		return err
 	}
 	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = 'active', updated_at = ?
- WHERE id = ? AND sso_provider = 'kysignon' AND sso_issuer = ? AND status <> 'active'
+ WHERE id = ? AND sso_provider = 'kysignon' AND sso_issuer = ? AND status NOT IN ('active', '`+AccountPaused+`')
  AND NOT EXISTS (SELECT 1 FROM server_settings z WHERE z.key LIKE 'installer.user.%' AND 'usr_' || substr(z.key,16,24) = users.id)`), time.Now().UTC(), userID, binding)
 	if err != nil {
 		return err

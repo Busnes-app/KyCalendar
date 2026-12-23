@@ -22,6 +22,7 @@ type LogoutClaims struct {
 	SessionID string
 	IssuedAt  time.Time
 	OrgID     string // KyIdentity sends org_id in multi-tenant mode only
+	Reason    string // KyIdentity's ky_reason, "" when the login itself ended
 	// JWTID and ReplayUntil feed the receiver's replay ledger: the token is accepted at most
 	// once, and only until ReplayUntil.
 	JWTID       string
@@ -51,6 +52,7 @@ func (f *oauthFlow) verifyLogout(ctx context.Context, raw string) (*LogoutClaims
 		Nonce  json.RawMessage            `json:"nonce"` // not a pointer: a null nonce is present too
 		Events map[string]json.RawMessage `json:"events"`
 		OrgID  string                     `json:"org_id"`
+		Reason string                     `json:"ky_reason"`
 	}
 	if err := token.Claims(&claims); err != nil || claims.Nonce != nil || claims.IAT == 0 || claims.JTI == "" || (claims.Sub == "" && claims.SID == "") {
 		return nil, ErrInvalidLogoutToken
@@ -67,7 +69,7 @@ func (f *oauthFlow) verifyLogout(ctx context.Context, raw string) (*LogoutClaims
 	if err := json.Unmarshal(claims.Events[backchannelLogoutEvent], &event); err != nil || event == nil {
 		return nil, ErrInvalidLogoutToken
 	}
-	return &LogoutClaims{Subject: claims.Sub, SessionID: claims.SID, IssuedAt: iat.UTC(), OrgID: claims.OrgID, JWTID: claims.JTI, ReplayUntil: until}, nil
+	return &LogoutClaims{Subject: claims.Sub, SessionID: claims.SID, IssuedAt: iat.UTC(), OrgID: claims.OrgID, Reason: claims.Reason, JWTID: claims.JTI, ReplayUntil: until}, nil
 }
 
 // jwtType reads the protected header's typ; call it only after the signature verified.

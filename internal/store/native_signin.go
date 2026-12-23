@@ -130,27 +130,52 @@ const (
 	// tombstone aged out.
 	NativeSessionUnknown NativeSessionEnd = iota
 	// NativeSessionRevoked: the session was deleted while still live (sign-out, back-channel
-	// logout, deactivation, an administrator).
+	// logout, a changed role, an administrator).
 	NativeSessionRevoked
 	// NativeSessionExpired: the session reached its idle or hard cap.
 	NativeSessionExpired
+	// NativeAccountEnded: however the session ended, its account is disabled or removed now, or its
+	// organisation is deleted. Only this may make an app erase its copy.
+	NativeAccountEnded
+	// NativeEndUnknown: the account is disabled, but its organisation's state is OrgUnknown, so what
+	// this server holds about it may be old. The caller answers unavailable.
+	NativeEndUnknown
 )
 
-// NativeSessionEnded reads the tombstone the delete trigger left for tokenHash: revoked unless
-// an expiry path deleted the session, and it stays so after the old deadline passes.
+// NativeSessionEnded reads the tombstone the delete trigger left for tokenHash. NativeAccountEnded
+// goes by the account's state now: gone, inactive, or of a deleted org. For an inactive one whose
+// org's state is unknown it is NativeEndUnknown. Else the session was revoked, unless an expiry path
+// deleted it, and it stays so after the old deadline passes.
 func (s *sessionStore) NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error) {
 	var revoked bool
-	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT revoked FROM native_session_tombstones WHERE token_hash = ?`), tokenHash).Scan(&revoked)
-	if errors.Is(err, sql.ErrNoRows) {
+	var user string
+	var status sql.NullString
+	var org sql.NullInt64
+	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT t.revoked, t.user_id, u.status, CASE WHEN u.id IS NOT NULL THEN `+s.store.orgState("u.org_id")+` END
+FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`), tokenHash).Scan(&revoked, &user, &status, &org)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return NativeSessionUnknown, nil
-	}
-	if err != nil {
+	case err != nil:
 		return NativeSessionUnknown, err
-	}
-	if !revoked {
+	case user != "" && (!status.Valid || OrgState(org.Int64) == OrgDeleted):
+		return NativeAccountEnded, nil
+	case status.String == "inactive" && OrgState(org.Int64) == OrgUnknown:
+		return NativeEndUnknown, nil
+	case status.String == "inactive":
+		return NativeAccountEnded, nil
+	case !revoked:
 		return NativeSessionExpired, nil
 	}
 	return NativeSessionRevoked, nil
+}
+
+// forgetGoneAccounts takes a deleted account's ID off the tombstones of its sign-ins and leaves "-",
+// which is no account's: they still say that the account is gone, and name nobody.
+func forgetGoneAccounts(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `UPDATE native_session_tombstones SET user_id = '-'
+WHERE user_id NOT IN ('', '-') AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id)`)
+	return err
 }
 
 // markExpired records that tokens' sessions ended by expiry, not revocation.

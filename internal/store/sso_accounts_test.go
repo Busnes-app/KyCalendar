@@ -22,6 +22,9 @@ func TestBindSignInDisablesSSOAccounts(t *testing.T) {
 	for _, u := range []*store.User{ky, sc, oi, lo} {
 		seedSession(t, st, u)
 	}
+	if err := st.Users().PauseSSOUser(ctx, sc.ID); err != nil { // a paused person is one of them
+		t.Fatal(err)
+	}
 	if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_ky", OwnerKind: "user", OwnerID: ky.ID, Slug: "default", Name: "Calendar"}, 0); err != nil {
 		t.Fatal(err)
 	}

@@ -165,6 +165,35 @@ func (s *Server) awaitOrg(ctx context.Context, org store.OrgID) {
 	}
 }
 
+// refreshStoppedOrg returns once this server knows the state of org, which KyIdentity just said is
+// not active: at once when it is already stopped here, otherwise after a poll that began later
+// succeeded. Calls that wait together share that poll. In single-tenant mode there is no state.
+func (s *Server) refreshStoppedOrg(ctx context.Context, org store.OrgID) error {
+	ten, err := s.store.Tenancy(ctx)
+	if err != nil || !ten.Multi {
+		return err
+	}
+	if st, err := s.store.OrgState(ctx, org); err != nil || st == store.OrgStopped || st == store.OrgDeleted {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, orgAskWait)
+	defer cancel()
+	for asked := time.Now(); ; {
+		s.orgs.mu.Lock()
+		r := s.pollOrgsLocked()
+		s.orgs.mu.Unlock()
+		select {
+		case <-r.done:
+			if !r.began.Before(asked) {
+				return r.err
+			}
+			// That poll may predate the change: wait for, or start, one more.
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // PurgeDeletedOrg closes every open video meeting of a deleted org in KyMessages (with
 // durable closing state and persisted retry/backoff) and blocks store.PurgeOrg until every
 // DELETE succeeds or KyMessages confirms the room is already closed. Shared by the scheduled

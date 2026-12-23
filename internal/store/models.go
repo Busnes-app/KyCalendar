@@ -11,12 +11,13 @@ type User struct {
 	OrgID        OrgID  `json:"-"` // set at creation, never changed; empty on insert means DefaultOrg
 	OrgActive    bool   `json:"-"` // read with the row: its org is active and enabled (orgServes)
 	OrgUnknown   bool   `json:"-"` // read with the row: its org's state is OrgUnknown; never with OrgActive
+	OrgDeleted   bool   `json:"-"` // read with the row: its org's state is OrgDeleted; never with either
 	Username     string `json:"username"`
 	Email        string `json:"email"`
 	DisplayName  string `json:"display_name"`
 	PasswordHash string `json:"-"`            // Never serialized to JSON
 	Role         string `json:"role"`         // "admin", "user", "manager"
-	Status       string `json:"status"`       // "active", "suspended", "inactive"
+	Status       string `json:"status"`       // "active", "inactive", AccountPaused
 	SSOProvider  string `json:"sso_provider"` // "local", "kysignon", "oidc", "saml", "scim"
 	SSOSubject   string `json:"sso_subject,omitempty"`
 	// SSOIssuer is the sign-in binding ("<kind> <issuer>", setting signin_bound) the account was
@@ -33,6 +34,15 @@ type User struct {
 	UpdatedAt          time.Time  `json:"updated_at"`
 	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
 }
+
+// AccountPaused is the status of a person refused only because this app is off for their
+// organisation or for everyone (ReasonOrgNotActive). They are refused wherever an inactive person
+// is, but nothing of theirs is revoked, and the next active directory update lifts it.
+const AccountPaused = "paused"
+
+// ReasonOrgNotActive is KyIdentity's ky_reason when the organisation, not the person, is why access
+// stopped.
+const ReasonOrgNotActive = "org_not_active"
 
 // Credentials is the sign-in state a session was earned against: the password hash.
 type Credentials struct {
@@ -271,5 +281,5 @@ type CalendarGrant struct {
 }
 
 func (u *User) setOrgState(st OrgState) {
-	u.OrgActive, u.OrgUnknown = st == OrgServing, st == OrgUnknown
+	u.OrgActive, u.OrgUnknown, u.OrgDeleted = st == OrgServing, st == OrgUnknown, st == OrgDeleted
 }

@@ -75,6 +75,16 @@ describe("People", () => {
     expect(disabled.hasAttribute("data-ky-status")).toBe(false);
   });
 
+  it("shows a pause set in KyIdentity and offers no Enable for it", async () => {
+    const bound = { source: "kysignon", bound_to: "kyidentity https://b.example" };
+    mockFetch({ "GET /api/admin/users": () => users(person({ ...bound, status: "paused" }), person({ ...bound, id: "u2", username: "bea", status: "inactive" })) });
+    render(<People me="u0" />);
+    expect(await screen.findByText("Paused")).toBeTruthy();
+    expect(screen.getByText("Disabled")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Enable ann" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Enable bea" })).toBeTruthy();
+  });
+
   it("shows the Email column only when someone has an email", async () => {
     mockFetch({ "GET /api/admin/users": () => users(person({}), person({ id: "u2", username: "bea", email: "bea@example.test" })) });
     render(<People me="u0" />);

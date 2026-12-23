@@ -552,6 +552,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 	case errors.Is(err, auth.ErrExportOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only download your calendars", "code": "export_only"})
+	case errors.Is(err, auth.ErrOrgNotActive):
+		s.writeAPIError(w, errOrgNotServing)
+	case errors.Is(err, auth.ErrAccountRevoked):
+		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "This account has ended", "code": "account_revoked"})
 	case errors.Is(err, auth.ErrSessionRevoked):
 		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
 	case errors.Is(err, store.ErrSessionExpired) && bearerRequest(r):

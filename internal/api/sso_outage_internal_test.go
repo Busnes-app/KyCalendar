@@ -48,11 +48,11 @@ func (d *ssoDown) fails(step string) error {
 func (d *ssoDown) Users() store.UserStore        { return ssoDownUsers{d.Store.Users(), d} }
 func (d *ssoDown) Sessions() store.SessionStore  { return ssoDownSessions{d.Store.Sessions(), d} }
 func (d *ssoDown) Settings() store.SettingsStore { return ssoDownSettings{d.Store.Settings(), d} }
-func (d *ssoDown) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, admin bool) error {
+func (d *ssoDown) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, admin bool, reason string) error {
 	if err := d.fails("apply"); err != nil {
 		return err
 	}
-	return d.Store.ApplyInstallerDirectory(ctx, issuer, subject, event, version, digest, active, admin)
+	return d.Store.ApplyInstallerDirectory(ctx, issuer, subject, event, version, digest, active, admin, reason)
 }
 
 type ssoDownUsers struct {
@@ -79,11 +79,11 @@ type ssoDownSessions struct {
 	d *ssoDown
 }
 
-func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject string, before, fenceUntil time.Time) error {
+func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject string, before, fenceUntil time.Time, expire bool) error {
 	if err := s.d.fails("logout"); err != nil {
 		return err
 	}
-	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil)
+	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil, expire)
 }
 
 func (s ssoDownSessions) ConsumeNativeFlow(ctx context.Context, state string, now time.Time) (*store.NativeFlow, error) {

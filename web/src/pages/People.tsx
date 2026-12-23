@@ -191,7 +191,7 @@ export default function People({ me }: { me: string }) {
                   {withEmail && <td data-label="Email">{p.email || <span className="muted">—</span>}</td>}
                   <td data-label="Status">
                     <span className="badges">
-                      <span className="ky-status" data-ky-status={p.status === "active" ? "success" : undefined}>{p.status === "active" ? "Active" : "Disabled"}</span>
+                      <span className="ky-status" data-ky-status={p.status === "active" ? "success" : undefined}>{p.status === "active" ? "Active" : p.status === "paused" ? "Paused" : "Disabled"}</span>
                     </span>
                   </td>
                   <td data-label="Last sign-in" className="cell-nowrap">
@@ -204,7 +204,7 @@ export default function People({ me }: { me: string }) {
                           Reattach
                         </button>
                       )}
-                      {p.id !== me && p.source === "kysignon" && p.status !== "active" && binding.startsWith("kyidentity ") && p.bound_to === binding && (
+                      {p.id !== me && p.source === "kysignon" && p.status !== "active" && p.status !== "paused" && binding.startsWith("kyidentity ") && p.bound_to === binding && (
                         <button type="button" className="btn-secondary btn-sm" aria-label={`Enable ${p.username}`} onClick={() => toggleStatus(p)}>Enable</button>
                       )}
                       {p.source === "local" && (

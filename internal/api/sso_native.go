@@ -204,7 +204,7 @@ func nativeRefusal(err error) (int, string) {
 		return http.StatusForbidden, "Your sign-in did not name your organisation; ask your administrator"
 	case errors.Is(err, errOrgMismatch):
 		return http.StatusForbidden, "This account belongs to another organisation; ask your administrator"
-	case errors.Is(err, errOrgNotActive):
+	case errors.Is(err, auth.ErrOrgNotActive):
 		return http.StatusForbidden, "Organization is suspended or inactive"
 	case errors.Is(err, errUsernameTaken):
 		return http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it"

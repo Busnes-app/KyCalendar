@@ -35,13 +35,12 @@ var (
 	errOtherIssuer   = errors.New("account belongs to another sign-in provider")
 	// Multi-tenant only (tenancy spec, Identity binding): a token naming no org, an org that does
 	// not serve, or a known account's token naming another org.
-	errNoOrg        = errors.New("sign-in token names no org")
-	errOrgNotActive = errors.New("org is not active")
-	errOrgMismatch  = errors.New("sign-in token names another org")
+	errNoOrg       = errors.New("sign-in token names no org")
+	errOrgMismatch = errors.New("sign-in token names another org")
 )
 
-// errOrgNotServing answers a sign-in, or a DAV or MCP client with the right token, whose org is
-// not active.
+// errOrgNotServing answers a sign-in, or a session, whose org is not active or whose person this
+// app is off for (auth.ErrOrgNotActive).
 var errOrgNotServing = &apiError{status: http.StatusForbidden, code: "org_not_active", msg: "Your organisation is not active on this service"}
 
 // nonceCookieKey derives the HMAC key for ky_nonce_<state> from the shared SessionSecret so
@@ -59,7 +58,7 @@ func (s *Server) nonceCookieMAC(state, value string) string {
 }
 
 // orgAdmits reads org's state, waiting once for a poll if it does not serve: nil when it serves,
-// errOrgNotActive when it stopped, auth.ErrOrgUnknown when its state is still unknown.
+// auth.ErrOrgNotActive when it stopped, auth.ErrOrgUnknown when its state is still unknown.
 func (s *Server) orgAdmits(ctx context.Context, org store.OrgID, state func(context.Context, store.OrgID) (store.OrgState, error)) error {
 	st, err := state(ctx, org)
 	if err == nil && st != store.OrgServing {
@@ -72,7 +71,7 @@ func (s *Server) orgAdmits(ctx context.Context, org store.OrgID, state func(cont
 	case st == store.OrgUnknown:
 		return auth.ErrOrgUnknown
 	case st != store.OrgServing:
-		return errOrgNotActive
+		return auth.ErrOrgNotActive
 	}
 	return nil
 }
@@ -125,6 +124,9 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		if err := sameOrg(user); err != nil {
 			return nil, err
 		}
+		if user.Status == store.AccountPaused {
+			return nil, auth.ErrOrgNotActive
+		}
 		if (user.Role == "admin") != admin {
 			if err = s.store.Users().RevokeSSOUser(ctx, user.ID, true); err != nil {
 				return nil, err
@@ -173,6 +175,9 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if user.Status == store.AccountPaused {
+		return nil, auth.ErrOrgNotActive
 	}
 	if user.Status != "active" {
 		return nil, errAccountInactive
@@ -493,7 +498,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, errOrgMismatch):
 		fail(http.StatusForbidden, "This account belongs to another organisation; ask your administrator")
 		return
-	case errors.Is(err, errOrgNotActive):
+	case errors.Is(err, auth.ErrOrgNotActive):
 		if web {
 			webSSOError(w, r, returnTo, stepUp)
 		} else {
@@ -623,6 +628,8 @@ func (s *Server) exportOnlyUser(ctx context.Context, claims *sso.IdentityClaims,
 	case store.OrgOf(u) != org:
 		s.auditSSORefusal(ctx, u.ID, "reason=org_mismatch export_only org="+string(store.OrgOf(u))+" token_org="+string(org))
 		return nil, errOrgMismatch
+	case u.Status == store.AccountPaused:
+		return nil, auth.ErrOrgNotActive
 	case u.Status != "active":
 		return nil, errAccountInactive
 	}
@@ -699,6 +706,8 @@ func ssoSID(p *sso.Provider, sid string) string {
 
 // handleBackchannelLogout is the OpenID Connect Back-Channel Logout receiver: the live provider
 // POSTs a signed logout_token when a login ends there, and every local session of it ends here.
+// KyIdentity's ky_reason says why: org_not_active ends nothing and waits until this server knows
+// the org's state; sign_in_again ends sessions as expired. None, or an unknown one, revokes.
 func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p := s.signin.Load()
@@ -725,6 +734,15 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	orgStopped := claims.Reason == store.ReasonOrgNotActive
+	if orgStopped {
+		if err := s.refreshStoppedOrg(r.Context(), store.OrgID(claims.OrgID)); err != nil {
+			log.Print("sso: back-channel logout waits: the organisation's status is not known")
+			w.Header().Set("Retry-After", "30")
+			s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The organisation's status is not known yet; send this again", "code": "unavailable"})
+			return
+		}
+	}
 	// The ledger is written before anything changes, so a token is applied at most once.
 	spent := sha256.Sum256([]byte(p.Binding + "\x00" + claims.JWTID))
 	fresh, err := s.store.Coordination().SpendChallenge(r.Context(), "logout:"+base64.RawURLEncoding.EncodeToString(spent[:]), claims.ReplayUntil.UnixMilli())
@@ -738,13 +756,19 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	if orgStopped { // the org or the person's pause decides who is refused; nothing is revoked
+		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session", Details: "reason=" + claims.Reason})
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	fenceUntil := time.Now().Add(ssoLogoutFence)
+	expire := claims.Reason == "sign_in_again" // KyIdentity was restored: nobody lost their access
 	if claims.SessionID != "" {
-		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil)
+		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil, expire)
 	} else {
 		// By this provider's binding, as at login, so another provider's accounts are untouched.
 		// iat has whole-second precision: round up so a login from that second ends too.
-		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil)
+		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil, expire)
 	}
 	if err != nil {
 		log.Print("sso: back-channel logout failed: ending the sessions")

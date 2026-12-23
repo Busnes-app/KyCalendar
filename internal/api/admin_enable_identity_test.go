@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
@@ -30,6 +31,20 @@ func TestAdminEnableLiveKyIdentityOnly(t *testing.T) {
 		t.Fatalf("stale session enabled KyIdentity person: %d", got)
 	}
 	restore()
+	carol.Status = store.AccountPaused
+	if err := st.Users().UpdateUser(ctx, carol); err != nil {
+		t.Fatal(err)
+	}
+	if got := enable(); got != http.StatusConflict {
+		t.Fatalf("KyIdentity's pause lifted here: %d", got)
+	}
+	if w := call(t, srv, "POST", "/api/admin/users/"+carol.ID+"/reattach", `{"binding":"kyidentity https://a.example"}`, admin); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "use Enable") {
+		t.Fatalf("reattach of a paused person: %d %s", w.Code, w.Body)
+	}
+	carol.Status = "inactive"
+	if err := st.Users().UpdateUser(ctx, carol); err != nil {
+		t.Fatal(err)
+	}
 
 	if got := enable(); got != http.StatusOK {
 		t.Fatalf("live binding enable: %d", got)

@@ -156,7 +156,7 @@ func (s *SQLStore) OrgServes(ctx context.Context, id OrgID) (bool, error) {
 // OrgState reads org id's state in one statement (orgState).
 func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
 	var st OrgState
-	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT `+s.orgState("?")), id, id, id).Scan(&st) // orgState names col three times
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT `+s.orgState("?")), id, id, id, id).Scan(&st) // orgState names col four times
 	return st, err
 }
 
@@ -243,7 +243,7 @@ type MirroredOrg struct {
 // ApplyOrgs writes one mirror poll (tenancy spec D6) and its next cursor in one transaction. A
 // row moves only forward in revision, a tombstone never serves again, and the staff and default
 // orgs come from configuration, so a poll never touches them. A new org gets its usage row here,
-// and an org that stops serving loses its sessions. A listing that reached the end (no orgs, or
+// and a deleted org loses its sessions. A listing that reached the end (no orgs, or
 // a cursor at its last revision) vouches for every org, so it stamps them all seen (orgServes).
 func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error {
 	tx, err := s.beginTx(ctx)
@@ -274,17 +274,17 @@ WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o
 		if err := tx.QueryRowContext(ctx, s.rebind(serving), o.ID).Scan(&after); err != nil {
 			return err
 		}
-		// An org that stops serving loses its sessions with the audit row (tenancy spec,
-		// Lifecycle); app passwords stay, so a resume brings DAV and MCP clients back.
+		// An org that stops serving is refused everywhere and keeps its sessions, so a resume
+		// needs no new sign-in (tenancy spec, Lifecycle).
 		if before && !after {
-			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id = ?)`), o.ID); err != nil {
-				return err
-			}
 			if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.org_stopped", Resource: "org:" + string(o.ID), Details: "status=" + o.Status + " enabled=" + strconv.FormatBool(o.Enabled)}); err != nil {
 				return err
 			}
 		}
 		if o.Status == "deleted" {
+			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`), o.ID); err != nil {
+				return err
+			}
 			if err := s.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`, o.ID); err != nil {
 				return err
 			}
@@ -313,7 +313,8 @@ type OrgState int
 
 const (
 	// OrgStopped: KyIdentity's last answer does not serve the org here (not active, not
-	// enabled, another cell, a tombstone, or no row), however old that answer is. Sessions end.
+	// enabled, another cell, or no row), however old that answer is. A request gets 403
+	// org_not_active and keeps its session.
 	OrgStopped OrgState = iota
 	// OrgServing: orgServes.
 	OrgServing
@@ -321,6 +322,8 @@ const (
 	// has not answered yet (status 'stale'). Nothing is decided: a request gets 503 and keeps
 	// its session, and workers wait as for OrgStopped.
 	OrgUnknown
+	// OrgDeleted: a tombstone. Sessions end.
+	OrgDeleted
 )
 
 // orgMaxAhead is how far ahead of the database's clock an answer's time may read, for a clock that
@@ -344,18 +347,27 @@ func (s *SQLStore) orgServes(col string) string {
 }
 
 // orgState is a SQL expression, the OrgState of the org whose ID is col: OrgServing by
-// orgServes, OrgUnknown when only the answer's age (orgActive) or a restore stands in the way.
+// orgServes, OrgUnknown when only the answer's age (orgActive) or a restore stands in the way,
+// OrgDeleted for a tombstone.
 // col is code, never input.
 func (s *SQLStore) orgState(col string) string {
 	return "CASE WHEN " + s.orgServes(col) + " THEN 1 WHEN " + s.orgActive(col) +
-		" OR EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'stale') THEN 2 ELSE 0 END"
+		" OR EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'stale') THEN 2" +
+		" WHEN EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'deleted') THEN 3 ELSE 0 END"
 }
 
 // orgActive is orgServes without the age bound: whether KyIdentity's last answer serves. ApplyOrgs
 // compares it before and after a write, so an org already stale that turns suspended, or that
-// moves to another cell, still loses its sessions.
+// moves to another cell, is still audited as stopped.
 func (s *SQLStore) orgActive(col string) string {
 	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled" + s.inCell() + ")"
+}
+
+// unpaused is a SQL condition: the user whose ID is col is not AccountPaused. A worker that acts
+// for one person picks only such rows, so the work waits as for an org that does not serve.
+// col is code, never input.
+func (s *SQLStore) unpaused(col string) string {
+	return "NOT EXISTS (SELECT 1 FROM users p WHERE p.id = " + col + " AND p.status = '" + AccountPaused + "')"
 }
 
 // inCell is a SQL condition on the orgs row in scope (tenancy spec, Cells, C5): with cells set,

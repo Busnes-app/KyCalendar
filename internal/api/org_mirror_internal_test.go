@@ -17,12 +17,13 @@ import (
 )
 
 // orgList answers /api/suite/orgs with orgs (JSON objects, in revision order) and records each
-// request's since.
+// request's since. A request that already has revision gets none.
 type orgList struct {
-	mu     sync.Mutex
-	status int
-	orgs   string
-	since  []string
+	mu       sync.Mutex
+	status   int
+	orgs     string
+	revision string
+	since    []string
 }
 
 func (l *orgList) serve(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +34,11 @@ func (l *orgList) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(l.status)
 		return
 	}
-	fmt.Fprintf(w, `{"orgs":[%s]}`, l.orgs)
+	orgs := l.orgs
+	if l.revision != "" && l.revision == r.URL.Query().Get("since") {
+		orgs = ""
+	}
+	fmt.Fprintf(w, `{"orgs":[%s]}`, orgs)
 }
 
 func (l *orgList) set(status int, orgs string) {
