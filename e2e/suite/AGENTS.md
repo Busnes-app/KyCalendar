@@ -108,8 +108,8 @@ repository as a copy.
     phone (`phone_test.go`) at each, a KyPost API token, and KyNotes' linked device and sealed
     link. While org B is suspended, KyCalendar X and KyNotes answer b1's sessions and devices
     exactly 403 `org_not_active`, KyMessages and KyPost refuse them, the sealed link is 404, a new
-    sign-in at KyIdentity is 403 `org_suspended`, and a1's all work. No answer may say
-    `revoked` or `wipe`: on those an app erases its data. b1's answers after the resume are logged.
+    sign-in at KyIdentity is 403 `org_suspended`, and a1's all work. No phone may get an
+    answer on which its app erases its data (`erases`). b1's answers after the resume are logged.
   - **S7 (org deletion & purge)**: b1 starts account-holder deletion via `POST /api/user/erase`
     (`deletion_scheduled`), checks `export_only` sign-in on KyCalendar X and KyPost (export
     routes allowed, normal mutations refused), advances `orgs.delete_after` in KyIdentity's DB
