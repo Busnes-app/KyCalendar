@@ -261,6 +261,8 @@ services:
       KYPOST_STAFF_ORG_ID: ${E2E_STAFF_ORG_ID:?}
       KY_CELLS: e2e-1,e2e-2
       KYPOST_NATIVE_MAIL: "true" # multi mode requires it; receiving and SMTP stay off
+      # Phone sign-in is off without the app's published certificate; this one belongs to no app.
+      KY_ANDROID_ASSETLINKS_JSON: '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"org.kysecurity.mail.staging","sha256_cert_fingerprints":["00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"]}}]'
       KYPOST_S3_ENDPOINT: https://s3.e2e.test
       KYPOST_S3_BUCKET: kypost
       KYPOST_S3_REGION: e2e

@@ -206,7 +206,8 @@ func start(t *testing.T) *suite {
 	s.web = frontTransport(t, ca, hostPort(t, s.compose, "front", "443"))
 	s.staff = s.browser()
 	s.adminPass = s.firstAdmin(s.staff)
-	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/backchannel-logout", "https://post.e2e.test/api/auth/oidc/callback")
+	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/backchannel-logout",
+		"https://post.e2e.test/api/auth/oidc/callback", "https://post.e2e.test/auth/android/callback")
 	kypostSysID, kypostPairing := registerSystem(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/sync/webhook")
 	s.kypostSystemID = kypostSysID
 	env = append(env,

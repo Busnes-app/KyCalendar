@@ -25,6 +25,7 @@ var phoneApps = map[string]struct{ start, exchange, read string }{
 	calX:     {"/api/sso/kysignon/native/start", "/api/sso/kysignon/native/exchange", "/api/calendars"},
 	messages: {"/api/sso/kyidentity/native/start", "/api/sso/kyidentity/native/exchange", "/api/v1/rooms"},
 	notes:    {"/api/v1/auth/native/oidc/start", "/api/v1/auth/native/oidc/exchange", "/api/v1/sync/pending"},
+	post:     {"/api/auth/native/oidc/start", "/api/auth/native/oidc/exchange", "/api/notifications/native/pull"},
 }
 
 // native sends one request as an app does: JSON, no cookie and no Origin.
@@ -114,6 +115,9 @@ func (s *suite) phone(t *testing.T, p *person, app string) phone {
 		Token  string `json:"token"`
 		ID     string `json:"device_id"`
 		Secret string `json:"device_secret"`
+		// KyPost's names for the same two.
+		MailID     string `json:"deviceId"`
+		MailSecret string `json:"deviceSecret"`
 	}
 	json.Unmarshal(raw, &got)
 	switch {
@@ -121,6 +125,8 @@ func (s *suite) phone(t *testing.T, p *person, app string) phone {
 		return phone{"Authorization": "Bearer " + got.Token}
 	case code == http.StatusOK && got.ID != "" && got.Secret != "":
 		return phone{"X-Kynotes-Device-Id": got.ID, "X-Kynotes-Device-Secret": got.Secret, "X-Kynotes-Key-Scheme": "shared-v2"}
+	case code == http.StatusOK && got.MailID != "" && got.MailSecret != "":
+		return phone{"X-Kypost-Device-Id": got.MailID, "X-Kypost-Device-Secret": got.MailSecret}
 	case code == http.StatusOK:
 		t.Fatalf("%s's phone at %s: the exchange gave no credential", p.name, app) // the body may hold one: never logged
 	}
@@ -160,17 +166,19 @@ type credentials struct {
 	browsers map[string]*browser
 	phones   map[string]phone
 	notes    notesData
+	apiToken string // KyPost's, the only app with one in hosted mode
 }
 
 func (s *suite) credentials(t *testing.T, p *person, d notesData) credentials {
 	t.Helper()
-	c := credentials{map[string]*browser{}, map[string]phone{}, d}
+	c := credentials{browsers: map[string]*browser{}, phones: map[string]phone{}, notes: d}
 	for _, app := range []string{calX, messages, post, notes} {
 		c.browsers[app] = p.signedIn(t, app)
 	}
 	for app := range phoneApps {
 		c.phones[app] = s.phone(t, p, app)
 	}
+	c.apiToken = c.browsers[post].agentToken(p)
 	return c
 }
 
@@ -192,6 +200,7 @@ func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 	for app, p := range c.phones {
 		out[name(app)+" phone"] = answer(s.native(t, "GET", app+phoneApps[app].read, nil, p))
 	}
+	out["post API token"] = s.agentAnswer(t, c.apiToken)
 	got := s.notesAnswers(c.browsers[notes], c.notes)
 	out["notes linked device"], out["notes sealed link"] = got.device, got.sealed
 	return out

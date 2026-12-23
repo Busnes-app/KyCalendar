@@ -65,6 +65,9 @@ repository as a copy.
 - `phone_test.go`: `phone`, the Android apps' native sign-in (PKCE, a KyIdentity login of its own, the
   App Link's code), and `answers`, what each of a person's credentials gets. The clients are registered
   with the back-channel logout and App Link addresses the hosted cell uses (ky-kubernetes `cell/apps/idp.py`).
+- `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`), its API token, and one
+  administrator API call (verifying the mail domain). Claiming a domain over that API is not tested:
+  the driver claims it with `kypost-server apply-setup`.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
@@ -93,7 +96,7 @@ repository as a copy.
     b1's account, notebook, page, attachment, sealed link, linked device and phone, each counted
     before the deletion, are gone, B's credentials are refused, and A's notebook and objects are intact.
   - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a
-    phone (`phone_test.go`) at KyCalendar X, KyMessages and KyNotes, and KyNotes' linked device and sealed
+    phone (`phone_test.go`) at each, a KyPost API token, and KyNotes' linked device and sealed
     link. While org B is suspended, KyCalendar X and KyNotes answer b1's sessions and devices
     exactly 403 `org_not_active`, KyMessages and KyPost refuse them, the sealed link is 404, a new
     sign-in at KyIdentity is 403 `org_suspended`, and a1's all work. No answer may say
