@@ -411,6 +411,10 @@ func (s *Server) handleEnableUser(w http.ResponseWriter, r *http.Request) {
 		s.writeSelf(w, "enable or disable")
 		return
 	}
+	if u.Status == store.AccountPaused {
+		s.writeManaged(w, "person") // the app is off for them in KyIdentity
+		return
+	}
 	if u.Status != "active" {
 		if err := s.store.Users().EnableKyIdentityUser(r.Context(), actorOf(r.Context()), u.ID, p.Binding); err != nil {
 			s.writeAccessError(w, err)
@@ -443,6 +447,10 @@ func (s *Server) setUserStatus(w http.ResponseWriter, r *http.Request, status, a
 // answerBound answers a reattach of a person already bound to the live sign-in, writing nothing:
 // 200 when active; 409 managed_externally when inactive, since their IdP disabled and restores them.
 func (s *Server) answerBound(w http.ResponseWriter, r *http.Request, u *store.User) {
+	if u.Status == store.AccountPaused {
+		s.writeManaged(w, "person")
+		return
+	}
 	if u.Status != "active" {
 		message := "Your identity provider disabled this person; restore them there"
 		if u.SSOProvider == "kysignon" {

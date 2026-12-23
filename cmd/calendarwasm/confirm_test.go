@@ -52,7 +52,7 @@ func TestConfirmAKeyChange(t *testing.T) {
 	c := o.cals["personal-alice"]
 	shared := c.snap
 	shared.Grants, shared.Contacts = c.grants, map[string]contactChains{"bob": o.contacts["bob"]}
-	if _, err := shared.key(); err == nil {
+	if _, err := activeAccount.OpenCollection(shared); err == nil {
 		t.Fatal("a calendar opened with an unconfirmed member key")
 	}
 
@@ -76,7 +76,7 @@ func TestConfirmAKeyChange(t *testing.T) {
 	if got := status(); len(got) != 0 {
 		t.Fatalf("still changed after confirming: %v", got)
 	}
-	if _, err := shared.key(); err != nil {
+	if _, err := activeAccount.OpenCollection(shared); err != nil {
 		t.Fatalf("the shared calendar stays closed after confirming: %v", err)
 	}
 	if out, s := o.share("tasks-alice", "bob", "reader", -1); out["blocked"] != nil || len(s) == 0 {
@@ -152,7 +152,7 @@ func TestConfirmRefusesASwappedKey(t *testing.T) {
 	if out["error"] == nil || out["steps"] != nil {
 		t.Fatalf("confirmed a key the user never saw: %v", out)
 	}
-	if _, ok := activeAccount.pins.Contact("bob").SealTo(); !ok {
+	if _, ok := activeAccount.Pins.Contact("bob").SealTo(); !ok {
 		t.Fatal("a refused confirmation changed the retained pins")
 	}
 }
@@ -190,18 +190,18 @@ func TestConfirmedChoiceSurvivesAHistoryWithoutIt(t *testing.T) {
 		json.Unmarshal([]byte(st.Body), &body)
 		o.pins = append(o.pins, pinSnapshot{Record: body.Record, Sealed: body.Sealed, AccountKeyVersion: 1})
 	}
-	if err := activeAccount.loadPins(before); err != nil {
+	if err := activeAccount.LoadPins(before); err != nil {
 		t.Fatalf("this session's own choice wasn't folded back in: %v", err)
 	}
 	newHead, _ := contentkey.DecodeRecord(o.contacts["bob"].Bundles[0])
-	if c, ok := activeAccount.pins.Contact("bob").SealTo(); !ok || !bytes.Equal(c.Key, newHead.Field("identity public key")) {
+	if c, ok := activeAccount.Pins.Contact("bob").SealTo(); !ok || !bytes.Equal(c.Key, newHead.Field("identity public key")) {
 		t.Fatal("the confirmation was lost from an older history")
 	}
-	activeAccount.pendingPins = nil // the confirmation now comes from the server, as in another tab
-	if err := activeAccount.loadPins(o.pins); err != nil {
+	activeAccount.PendingPins = nil // the confirmation now comes from the server, as in another tab
+	if err := activeAccount.LoadPins(o.pins); err != nil {
 		t.Fatal(err)
 	}
-	if activeAccount.loadPins(before) == nil {
+	if activeAccount.LoadPins(before) == nil {
 		t.Fatal("accepted a history without the confirmed choice")
 	}
 }

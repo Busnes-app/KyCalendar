@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +37,7 @@ type p6Feed struct {
 	status int
 	etag   string
 	hits   int
+	served func() // runs while a fetch is being answered
 }
 
 func (f *p6Feed) set(title string, status int) {
@@ -48,6 +51,9 @@ func (f *p6Feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hits++
+	if f.served != nil {
+		f.served()
+	}
 	if f.status != http.StatusOK {
 		w.WriteHeader(f.status)
 		return
@@ -72,6 +78,7 @@ type p6World struct {
 	db     config.DatabaseConfig
 	env    *p4Env
 	feed   *p6Feed
+	client *http.Client // fetches from feed
 	link   string
 	adm    *p4Client
 	alice  *p4Client
@@ -127,8 +134,9 @@ func newP6WorldWith(t *testing.T, edit func(*config.Config)) *p6World {
 	t.Cleanup(ts.Close)
 	pool := x509.NewCertPool()
 	pool.AddCert(ts.Certificate())
-	api.SetFeedClientForTest(srv, feed.NewClient(func(netip.Addr) error { return nil }, pool))
-	w := &p6World{t: t, ctx: ctx, srv: srv, st: st, db: db, feed: f, logs: logs,
+	client := feed.NewClient(func(netip.Addr) error { return nil }, pool)
+	api.SetFeedClientForTest(srv, client)
+	w := &p6World{t: t, ctx: ctx, srv: srv, st: st, db: db, feed: f, client: client, logs: logs,
 		link:   ts.URL + "/cal.ics?token=" + secret,
 		env:    &p4Env{t: t, srv: srv, st: st, cfg: cfg, org: "org-a"},
 		calKey: map[uint64]*contentkey.CalendarKey{}}
@@ -441,6 +449,308 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 		t.Errorf("plaintext metadata update: %d %s, want 422", upd.Code, upd.Body.String())
 	}
 	w.noMarker("MARKER-PLAIN", "MARKER-SLUG")
+}
+
+// A paused person's outside calendars wait: a due one isn't fetched, one paused during its fetch
+// writes nothing, and one paused after the loop picked it isn't fetched. The copy and the schedule
+// stay as they were, and the return brings the new version.
+func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
+	w := newP6World(t)
+	owners := map[string]*p4Client{"cal_p6_wait_a": w.alice, "cal_p6_wait_b": w.bob}
+	first, was := map[string]map[string]*store.CalendarObject{}, map[string]*store.Subscription{}
+	for id, c := range owners {
+		w.createFeedCalendar(c, id, "Feed", "")
+		if rec := w.subscribe(c, map[string]any{"calendar_id": id, "url": w.link}); rec.Code != http.StatusCreated {
+			t.Fatalf("subscribe: %d %s", rec.Code, rec.Body.String())
+		}
+		first[id] = w.objects(id)
+	}
+	due := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	for id := range owners {
+		sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub.NextCheckAt = due
+		if err := w.st.Calendars().RecordSubscriptionCheck(w.ctx, sub); err != nil {
+			t.Fatal(err)
+		}
+		if was[id], err = w.st.Calendars().GetSubscription(w.ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var updates int64
+	each := func(change func(context.Context, string, store.DirectoryOrder) error, status string) {
+		t.Helper()
+		updates++
+		for _, c := range owners {
+			if err := change(w.ctx, c.user.ID, store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}); err != nil {
+				t.Error(err)
+			}
+			if u, err := w.st.Users().GetUserByID(w.ctx, c.user.ID); err != nil || u.Status != status {
+				t.Errorf("%+v %v, want %s", u, err, status)
+			}
+		}
+	}
+	run := func(when string, fetches int) {
+		t.Helper()
+		before := w.feed.hits
+		w.srv.RefreshDueSubscriptions(w.ctx)
+		w.feed.mu.Lock() // a fetch that ran out of time may still be answered
+		defer w.feed.mu.Unlock()
+		if got := w.feed.hits - before; got != fetches {
+			t.Errorf("%s: %d fetches, want %d", when, got, fetches)
+		}
+	}
+	waits := func(when string) {
+		t.Helper()
+		for id := range owners {
+			sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
+			if err != nil || !reflect.DeepEqual(sub, was[id]) {
+				t.Errorf("%s: %s is %+v %v, want %+v", when, id, sub, err, was[id])
+			}
+			now := w.objects(id)
+			for name, o := range first[id] {
+				if now[name] == nil || !bytes.Equal(now[name].Sealed, o.Sealed) {
+					t.Errorf("%s: %s/%s changed", when, id, name)
+				}
+			}
+		}
+	}
+
+	users := w.st.Users()
+	pause := func() { each(users.PauseSSOUser, store.AccountPaused) }
+	resume := func() { each(users.ResumeSSOUser, "active") }
+	org := func(status string) {
+		if _, err := w.raw().ExecContext(w.ctx, "UPDATE orgs SET status = '"+status+"' WHERE id = 'org-a'"); err != nil {
+			t.Error(err)
+		}
+	}
+	timeout := w.client.Timeout
+	for _, c := range []struct {
+		answer, title string
+		status        int
+		stop, start   func()
+	}{
+		{"304", "MARKER-FEED-ALPHA", http.StatusOK, pause, resume},
+		{"500", "MARKER-FEED-BRAVO", http.StatusInternalServerError, pause, resume},
+		{"500, organisation unknown", "MARKER-FEED-BRAVO", http.StatusInternalServerError, func() { org("stale") }, func() { org("active") }},
+		{"no answer in time", "MARKER-FEED-BRAVO", http.StatusOK, func() { pause(); time.Sleep(3 * time.Second) }, resume},
+		{"a new version, organisation unknown", "MARKER-FEED-BRAVO", http.StatusOK, func() { org("stale") }, func() { org("active") }},
+		{"a new version", "MARKER-FEED-BRAVO", http.StatusOK, pause, nil},
+	} {
+		w.feed.set(c.title, c.status)
+		if w.client.Timeout = timeout; c.answer == "no answer in time" {
+			w.client.Timeout = 2 * time.Second
+		}
+		w.feed.served = c.stop
+		run("stopped during the first fetch: "+c.answer, 1)
+		waits("stopped during the first fetch: " + c.answer)
+		w.feed.served = nil
+		run("stopped", 0)
+		waits("stopped")
+		if c.start != nil {
+			c.start()
+		}
+	}
+	w.client.Timeout = timeout
+	// They don't fill the batch either.
+	if subs, err := w.st.Calendars().DueSubscriptions(w.ctx, time.Now(), 20); err != nil || len(subs) != 0 {
+		t.Errorf("paused: %d due %v, want none", len(subs), err)
+	}
+
+	resume()
+	run("back", 2)
+	for id := range owners {
+		for name, o := range w.objects(id) {
+			if bytes.Equal(o.Sealed, first[id][name].Sealed) {
+				t.Errorf("back: %s/%s is still the old copy", id, name)
+			}
+		}
+	}
+}
+
+// onRead runs do before the body is first read.
+type onRead struct {
+	io.Reader
+	do func()
+}
+
+func (r *onRead) Read(p []byte) (int, error) {
+	if r.do != nil {
+		r.do()
+		r.do = nil
+	}
+	return r.Reader.Read(p)
+}
+
+// A person stopped while they add an outside calendar, change its link or refresh it is told so. A stop
+// before the fetch prevents it, one during it keeps the result out: no half-made subscription is left.
+func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
+	w := newP6World(t)
+	const id = "cal_p6_stop"
+	w.createFeedCalendar(w.alice, id, "Feed", "")
+	users, cals := w.st.Users(), w.st.Calendars()
+	var updates int64
+	next := func() store.DirectoryOrder {
+		updates++
+		return store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}
+	}
+	pause := func() {
+		if err := users.PauseSSOUser(w.ctx, w.alice.user.ID, next()); err != nil {
+			t.Error(err)
+		}
+	}
+	org := func(status string) {
+		if _, err := w.raw().ExecContext(w.ctx, "UPDATE orgs SET status = '"+status+"' WHERE id = 'org-a'"); err != nil {
+			t.Error(err)
+		}
+	}
+	back := func() {
+		t.Helper()
+		org("active")
+		if err := users.ResumeSSOUser(w.ctx, w.alice.user.ID, next()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stops := []struct {
+		when       string
+		body, feed func()
+		fetches    int
+		want       int
+		code       string
+	}{
+		{"paused while the body is read", pause, nil, 0, http.StatusForbidden, "org_not_active"},
+		{"unknown while the body is read", func() { org("stale") }, nil, 0, http.StatusServiceUnavailable, "unavailable"},
+		{"paused during the fetch", nil, pause, 1, http.StatusForbidden, "org_not_active"},
+		{"unknown during the fetch", nil, func() { org("stale") }, 1, http.StatusServiceUnavailable, "unavailable"},
+	}
+	check := func(when string, rec *httptest.ResponseRecorder, before, fetches, want int, code string) {
+		t.Helper()
+		if n := w.feed.hits - before; rec.Code != want || !strings.Contains(rec.Body.String(), code) || n != fetches {
+			t.Errorf("%s: %d %s after %d fetches, want %d %s after %d", when, rec.Code, rec.Body, n, want, code, fetches)
+		}
+		w.feed.served = nil
+		back()
+	}
+	body := func(do func(), s string) *onRead { return &onRead{strings.NewReader(s), do} }
+
+	for _, c := range stops {
+		before := w.feed.hits
+		w.feed.served = c.feed
+		rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/subscriptions", body(c.body, `{"calendar_id":"`+id+`","url":"`+w.link+`"}`), nil)
+		check("subscribe, "+c.when, rec, before, c.fetches, c.want, c.code)
+		if sub, err := cals.GetSubscription(w.ctx, id); !errors.Is(err, store.ErrNotFound) || len(w.objects(id)) != 0 {
+			t.Errorf("subscribe, %s: %+v %v with %d objects are left", c.when, sub, err, len(w.objects(id)))
+		}
+	}
+
+	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": id, "url": w.link}); rec.Code != http.StatusCreated {
+		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body)
+	}
+	sub, err := cals.GetSubscription(w.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	sub.CheckedAt = &old
+	if err := cals.RecordSubscriptionCheck(w.ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	was, err := cals.GetSubscription(w.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := w.objects(id)
+	w.feed.set("MARKER-FEED-BRAVO", http.StatusOK)
+	unchanged := func(when string) {
+		t.Helper()
+		if sub, err := cals.GetSubscription(w.ctx, id); err != nil || !reflect.DeepEqual(sub, was) {
+			t.Errorf("%s: %+v %v, want %+v", when, sub, err, was)
+		}
+		now := w.objects(id)
+		for name, o := range first {
+			if now[name] == nil || !bytes.Equal(now[name].Sealed, o.Sealed) {
+				t.Errorf("%s: %s changed", when, name)
+			}
+		}
+	}
+	for _, c := range stops {
+		before := w.feed.hits
+		w.feed.served = c.feed
+		rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, body(c.body, `{"url":"`+w.link+`2"}`), nil)
+		check("new link, "+c.when, rec, before, c.fetches, c.want, c.code)
+		unchanged("new link, " + c.when)
+	}
+
+	w.feed.set("MARKER-FEED-BRAVO", http.StatusInternalServerError)
+	before := w.feed.hits
+	w.feed.served = pause
+	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/calendars/"+id+"/refresh", nil, nil)
+	check("refresh", rec, before, 1, http.StatusForbidden, "org_not_active")
+	if was.CheckedAt = nil; true { // the refresh claims its minute before the fetch
+		sub, err := cals.GetSubscription(w.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub.CheckedAt = nil
+		if !reflect.DeepEqual(sub, was) {
+			t.Errorf("refresh: %+v, want %+v", sub, was)
+		}
+	}
+}
+
+// stopAfterEvents is a store under which someone is paused right after an outside calendar's events are stored.
+type stopAfterEvents struct {
+	store.Store
+	stop func()
+}
+
+func (s stopAfterEvents) Calendars() store.CalendarStore {
+	return stopAfterEventsCalendars{s.Store.Calendars(), s.stop}
+}
+
+type stopAfterEventsCalendars struct {
+	store.CalendarStore
+	stop func()
+}
+
+func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap) error {
+	err := c.CalendarStore.ReplaceSealedSubscription(ctx, id, objs, lim, worker)
+	c.stop()
+	return err
+}
+
+// A stop between a new link's events and the link itself keeps the old link. Its validators are gone, so
+// the first check after the return brings its events back.
+func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
+	w := newP6World(t)
+	const id = "cal_p6_half"
+	w.createFeedCalendar(w.alice, id, "Feed", "")
+	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": id, "url": w.link}); rec.Code != http.StatusCreated {
+		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body)
+	}
+	was, err := w.st.Calendars().GetSubscription(w.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.SetStoreForTest(w.srv, stopAfterEvents{w.st, func() {
+		if err := w.st.Users().PauseSSOUser(w.ctx, w.alice.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+			t.Error(err)
+		}
+	}})
+	api.SetFeedClientForTest(w.srv, w.client)
+	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), nil)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_not_active") {
+		t.Errorf("new link: %d %s, want 403 org_not_active", rec.Code, rec.Body)
+	}
+	sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if was.ETag == "" || sub.URLSealed != was.URLSealed || sub.ETag != "" || sub.LastModified != "" {
+		t.Errorf("the subscription is %+v, was %+v; want the old link without validators", sub, was)
+	}
 }
 
 // Outside calendars (owner, 5 Dec): a refresh replaces the sealed copy as one write and nothing

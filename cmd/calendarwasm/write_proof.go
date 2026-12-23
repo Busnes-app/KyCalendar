@@ -20,7 +20,7 @@ var (
 func writeProof(in [][]byte) (any, error) {
 	a := &activeAccount
 	var req struct{ Method, Path, Binding string }
-	if a.account == "" || json.Unmarshal(in[0], &req) != nil {
+	if a.Account == "" || json.Unmarshal(in[0], &req) != nil {
 		return nil, errInput
 	}
 	if b, err := hex.DecodeString(req.Binding); err != nil || len(b) != 32 {

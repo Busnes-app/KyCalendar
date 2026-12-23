@@ -37,6 +37,11 @@ const maxName = 1 << 10
 // run bounds the inputs, maps every failure to errFailed and turns a panic into errFailed, so
 // nothing crashes the app process or carries detail across the boundary.
 func run[T any](in [][]byte, op func() (T, error)) (out T, err error) {
+	return runWithin(clientcore.MaxInput, in, op)
+}
+
+// runWithin is run with another bound on each input.
+func runWithin[T any](limit int, in [][]byte, op func() (T, error)) (out T, err error) {
 	defer func() {
 		if recover() != nil {
 			var zero T
@@ -44,8 +49,10 @@ func run[T any](in [][]byte, op func() (T, error)) (out T, err error) {
 		}
 	}()
 	var zero T
-	if !clientcore.Bounded(in...) {
-		return zero, errFailed
+	for _, b := range in {
+		if len(b) > limit {
+			return zero, errFailed
+		}
 	}
 	out, err = op()
 	if err != nil {

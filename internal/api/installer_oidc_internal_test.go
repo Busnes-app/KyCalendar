@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/store"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
@@ -64,6 +67,25 @@ func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
 			}
 		}
 	}
+	// A paused person is told so, and a role that changed meanwhile ends nothing yet.
+	daily, err := s.store.Users().GetUserBySSO(ctx, "kysignon", "daily")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Users().PauseSSOUser(ctx, daily.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, roles := range [][]string{{}, {"kycalendar.admin"}} {
+		idp.roles = roles
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, idp.login(t, s, "daily"))
+		if u, err := s.store.Users().GetUserByID(ctx, daily.ID); w.Code != 403 || !strings.Contains(w.Body.String(), "org_not_active") || ssoSession(w) != nil || err != nil || u.Status != store.AccountPaused {
+			t.Fatalf("paused sign-in with roles %v: %d %s, %+v %v", roles, w.Code, w.Body, u, err)
+		}
+	}
+	if err := s.store.Users().ResumeSSOUser(ctx, daily.ID, store.DirectoryOrder{Revision: 2, Signed: time.Unix(1, 0)}); err != nil {
+		t.Fatal(err)
+	}
 	// Owned application grants cannot be overwritten by the native sign-in screen.
 	raw, _ := json.Marshal(b)
 	if report, err := s.ApplyInstaller(ctx, raw, true); err != nil || len(report.Pending) != 0 {
@@ -83,7 +105,7 @@ func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
 	}
 	login := httptest.NewRecorder()
 	s.ServeHTTP(login, httptest.NewRequest("GET", "/api/sso/kysignon/login", nil))
-	if login.Code != 502 {
+	if login.Code != 503 {
 		t.Fatal("missing protected credential accepted", login.Code, login.Body)
 	}
 }

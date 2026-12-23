@@ -19,7 +19,7 @@ var errInput = errors.New("invalid Calendar operation input")
 // accountInput bounds operations that carry the account's pin history and its contacts'
 // public chains, which grow with every member shared to. Object operations keep
 // clientcore.MaxInput.
-var accountInput = 32 << 20
+var accountInput = clientcore.MaxAccountInput
 
 // Each operation receives bounded Uint8Arrays. The caller owns the returned JS
 // buffers. Drop the copies in Go once the underlying operation is finished.

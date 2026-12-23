@@ -2,11 +2,14 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 func subscribed(t *testing.T, cs store.CalendarStore, id string) *store.Calendar {
@@ -194,5 +197,138 @@ func TestSubscriptionCheckAndCascade(t *testing.T) {
 	}
 	if _, err := cs.GetSubscription(ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("subscription outlived its calendar: %v", err)
+	}
+}
+
+// A stop of the owner and a write of a check's result never overlap on PostgreSQL: a write that runs
+// into a stop waits for it and stores nothing, and a stop waits for a write past its check.
+func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
+	cfg := testdb.Seeded(t)
+	if cfg.Driver != "postgres" {
+		t.Skip("postgres only: SQLite's single connection serialises the two")
+	}
+	ctx := t.Context()
+	st, err := store.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	raw, err := sql.Open("pgx", cfg.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	seedUsers(t, st, &store.User{ID: "usr_a", Username: "a", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "a"})
+	cs := st.Calendars()
+	c := subscribed(t, cs, "cal_stop")
+	if err := cs.ReplaceSubscriptionObjects(ctx, c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "OLD", 1, i64(2))}, store.OwnerLimits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() (string, store.Subscription) {
+		t.Helper()
+		sub, err := cs.GetSubscription(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names(t, cs, c.ID)["a.ics"], *sub
+	}
+	// settle returns once done has an answer or n transactions wait for a row.
+	settle := func(done chan error, n int) (err error, finished bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			select {
+			case err := <-done:
+				return err, true
+			default:
+			}
+			var waiting int
+			if err := raw.QueryRowContext(ctx, `SELECT COUNT(1) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting >= n {
+				return nil, false
+			}
+		}
+		t.Fatal("neither finished nor waiting")
+		return nil, false
+	}
+	begin := func(query string) *sql.Tx {
+		t.Helper()
+		tx, err := raw.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+
+	var updates int64
+	next := func() store.DirectoryOrder {
+		updates++
+		return store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}
+	}
+	for name, write := range map[string]struct {
+		row string // a row the write needs after its check
+		do  func() error
+	}{
+		"replace": {`SELECT 1 FROM calendars WHERE id = 'cal_stop' FOR UPDATE`, func() error {
+			return cs.ReplaceSubscriptionObjects(ctx, c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "NEW", 1, i64(2))}, store.OwnerLimits{}, nil)
+		}},
+		"link": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
+			return cs.SetSubscriptionSource(ctx, c.ID, "sealed-new", "new.example")
+		}},
+		"check": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
+			_, sub := stored()
+			sub.ETag, sub.Failures = "new", sub.Failures+1
+			return cs.RecordSubscriptionCheck(ctx, &sub)
+		}},
+	} {
+		data, sub := stored()
+
+		// The stop is written but not committed when the write checks the owner.
+		stop := begin(`UPDATE users SET status = '` + store.AccountPaused + `' WHERE id = 'usr_a'`)
+		written := make(chan error, 1)
+		go func() { written <- write.do() }()
+		err, finished := settle(written, 1)
+		if cerr := stop.Commit(); cerr != nil {
+			t.Fatal(cerr)
+		}
+		if !finished {
+			err = <-written
+		}
+		if !errors.Is(err, store.ErrOwnerPaused) {
+			t.Errorf("%s during a stop: %v, want ErrOwnerPaused", name, err)
+		}
+		if d, s := stored(); d != data || !reflect.DeepEqual(s, sub) {
+			t.Errorf("%s during a stop stored %s %+v, had %s %+v", name, d, s, data, sub)
+		}
+		if err := st.Users().ResumeSSOUser(ctx, "usr_a", next()); err != nil {
+			t.Fatal(err)
+		}
+
+		// The write is past its check when the stop comes.
+		held := begin(write.row)
+		go func() { written <- write.do() }()
+		if err, finished := settle(written, 1); finished {
+			t.Fatalf("%s didn't wait for its row: %v", name, err)
+		}
+		stopped := make(chan error, 1)
+		order := next()
+		go func() { stopped <- st.Users().PauseSSOUser(ctx, "usr_a", order) }()
+		if err, finished := settle(stopped, 2); finished {
+			t.Errorf("%s: the stop was committed before the write was: %v", name, err)
+			stopped <- nil
+		}
+		if err := held.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(<-written, <-stopped); err != nil {
+			t.Errorf("%s then stop: %v", name, err)
+		}
+		if err := st.Users().ResumeSSOUser(ctx, "usr_a", next()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

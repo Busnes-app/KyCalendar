@@ -3,6 +3,7 @@ package migrations_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/store/migrations"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // TestMigration60BackfillsOwnerAndShardedOrgUsage verifies Migration 60 backfills owner_usage
@@ -459,14 +461,28 @@ func TestMigration60OnlinePostgresRecoversInvalidIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	buildCtx, cancelBuild := context.WithCancel(ctx)
+	// The build runs on a connection whose backend we know, so the server itself can cancel it.
+	// Cancelling only the client's context returns at once while PostgreSQL keeps building; once
+	// blockerTx rolls back, that build could still finish as a valid index.
+	buildConn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buildConn.Close()
+	var buildPID int
+	if err := buildConn.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&buildPID); err != nil {
+		t.Fatal(err)
+	}
+	buildCtx, stopBuild := context.WithTimeout(ctx, time.Minute)
+	defer stopBuild()
 	buildDone := make(chan error, 1)
 	go func() {
-		_, err := db.ExecContext(buildCtx, `CREATE INDEX CONCURRENTLY `+targetIdx+` ON calendar_objects(org_id, calendar_id, name)`)
+		_, err := buildConn.ExecContext(buildCtx, `CREATE INDEX CONCURRENTLY `+targetIdx+` ON calendar_objects(org_id, calendar_id, name)`)
 		buildDone <- err
 	}()
 
-	// Wait until the index appears in pg_index with indisvalid = false, then cancel the build.
+	// Wait until the index appears in pg_index with indisvalid = false, then cancel the build on
+	// the server and wait for its error: only then has PostgreSQL stopped building.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var valid bool
@@ -476,16 +492,22 @@ JOIN pg_class c ON c.oid = i.indexrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = current_schema() AND c.relname = $1`, targetIdx).Scan(&valid)
 		if err == nil && !valid {
-			cancelBuild()
 			break
 		}
 		if time.Now().After(deadline) {
-			cancelBuild()
+			stopBuild()
 			t.Fatalf("timed out waiting for %s to enter indisvalid=false state (last err=%v)", targetIdx, err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	<-buildDone
+	var cancelled bool
+	if err := db.QueryRowContext(ctx, `SELECT pg_cancel_backend($1)`, buildPID).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the index build: %v (signalled %v)", err, cancelled)
+	}
+	var pgErr *pgconn.PgError
+	if err := <-buildDone; !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("index build ended with %v, want PostgreSQL's query_canceled", err)
+	}
 	_ = blockerTx.Rollback()
 
 	// Confirm the index is genuinely INVALID in PostgreSQL before recovery.

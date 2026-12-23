@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -174,5 +175,42 @@ func TestMergeICSStreamTimezoneVariantDedupAndCap(t *testing.T) {
 	}
 	if live != 0 {
 		t.Fatalf("leaked %d reserved bytes after ErrTooManyTimezones", live)
+	}
+
+	// Past the limit the merge counts every distinct definition left, repeats once, each charged
+	// to the hooks, and names how many the calendar holds.
+	many = append(many, makeObj("m6.ics", "Shared", "V7"), makeObj("m7.ics", "Shared", "V7"), makeObj("m8.ics", "Shared", "V0"))
+	beyond := 0
+	_, _, err = MergeICSStream(many, io.Discard, MemoryHooks{
+		Reserve: func(n int64) error {
+			if n == beyondEntryBytes {
+				beyond++
+			}
+			live += n
+			return nil
+		},
+		Release:      func(n int64) { live -= n },
+		MaxTimezones: 2,
+	})
+	var tz *TooManyTimezonesError
+	if !errors.As(err, &tz) || tz.Limit != 2 || tz.Needed != 7 || beyond != 5 || live != 0 {
+		t.Fatalf("counting past the limit: %v (%+v), %d charged, %d live", err, tz, beyond, live)
+	}
+	// The count stays inside the memory budget: a budget spent while counting ends the merge
+	// with the budget's error, everything released.
+	spent := errors.New("budget spent")
+	_, _, err = MergeICSStream(many, io.Discard, MemoryHooks{
+		Reserve: func(n int64) error {
+			if n == beyondEntryBytes {
+				return spent
+			}
+			live += n
+			return nil
+		},
+		Release:      func(n int64) { live -= n },
+		MaxTimezones: 2,
+	})
+	if !errors.Is(err, spent) || live != 0 {
+		t.Fatalf("budget spent while counting: %v, %d live", err, live)
 	}
 }

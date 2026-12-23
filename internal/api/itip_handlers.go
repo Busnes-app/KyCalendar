@@ -15,6 +15,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/emersion/go-ical"
 
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
@@ -76,7 +77,13 @@ func (s *Server) kypostPeerRequest(w http.ResponseWriter, r *http.Request, event
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body", "code": "bad_body"})
 		return nil, false
 	}
-	u := s.kypostUser(r, who())
+	u, err := s.kypostUser(r, who())
+	if err != nil {
+		// No answer yet: KyPost retries the same event, which must not be a duplicate then.
+		s.retryKyPost(r)
+		s.writeUnavailable(w, err)
+		return nil, false
+	}
 	if u != nil {
 		// D10: in multi-tenant mode the body's org_id must be the account's; a wrong or absent
 		// one answers as an unknown user.
@@ -206,21 +213,31 @@ func (g sharedReplay) Forget(id string) {
 	}
 }
 
-// kypostUser is the one active everyday account bound to who's KyIdentity subject and issuer.
-func (s *Server) kypostUser(r *http.Request, who kypost.User) *store.User {
+// kypostUser is the one active everyday account bound to who's KyIdentity subject and issuer,
+// or nil when there is none. It fails, so KyPost retries, when a lookup fails or when the only
+// such account's org state is unknown (auth.ErrOrgUnknown): neither is a final no_user.
+func (s *Server) kypostUser(r *http.Request, who kypost.User) (*store.User, error) {
 	if who.Sub == "" || who.Issuer == "" {
-		return nil
+		return nil, nil
 	}
+	var unknown error
 	for _, provider := range []string{"kysignon", "scim", "oidc"} {
 		u, err := s.store.Users().GetUserBySSO(r.Context(), provider, who.Sub)
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			continue
+		} else if err != nil {
+			return nil, err
 		}
-		if _, issuer, _ := strings.Cut(u.SSOIssuer, " "); issuer == who.Issuer && u.Role == "user" && u.Status == "active" && u.OrgActive {
-			return u
+		if _, issuer, _ := strings.Cut(u.SSOIssuer, " "); issuer == who.Issuer && u.Role == "user" && u.Status == "active" {
+			if u.OrgActive {
+				return u, nil
+			}
+			if u.OrgUnknown {
+				unknown = auth.ErrOrgUnknown
+			}
 		}
 	}
-	return nil
+	return nil, unknown
 }
 
 // handleITIPInbound applies an iTIP message KyPost found in a user's mailbox.
@@ -306,6 +323,9 @@ func (s *Server) handleITIPRespond(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrPreconditionFailed):
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "The event changed; try again", "code": "conflict"})
 	case errors.Is(err, store.ErrQuotaExceeded):
+		if errors.Is(err, store.ErrStorageGrantUnanswered) {
+			s.retryKyPost(r)
+		}
 		s.writeAPIError(w, quotaAPIError(err))
 	default:
 		s.retryKyPost(r)

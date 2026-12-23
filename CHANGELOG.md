@@ -2,8 +2,94 @@
 
 ## Unreleased
 
+- Multi-tenant: a suspended organisation comes back as it was. While it is suspended, its deletion is
+  scheduled, or KyCalendar is off for it, its people are refused with 403 `org_not_active` in the
+  browser and in the apps, and their sign-ins are kept, so everyone goes on without signing in again
+  once it is active. Until now those sign-ins were ended, and an app could not tell this from a
+  disabled account. A deleted organisation still ends them, and so does disabling or removing a
+  person, also while the organisation is suspended. Sign-out messages and directory updates from
+  KyIdentity can now carry the reason (`ky_reason`): `org_not_active` keeps the sign-ins, or ends them as expired when neither the
+  organisation nor the person is off here yet, `sign_in_again` ends a sign-in as expired
+  instead of revoked, and no reason or an unknown one revokes as before. A person KyCalendar is turned
+  off for shows as "Paused" in People; KyIdentity lifts the pause, not an administrator here. Their
+  waiting mail, meeting rooms and presence go out afterwards, and their outside calendars keep the
+  last copy and are fetched again only then. An administrator signs in again after a pause, as after
+  every change KyIdentity reports for them. Upgrade every replica before turning
+  KyCalendar off for an organisation, and don't go back to an older image while someone is paused: it
+  takes them for disabled. No configuration change.
+
+- An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
+  account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`
+  now means any other end, such as signing out everywhere or a deleted organisation, and
+  `session_expired` a sign-in that ran out. Enabling the account again changes the answer back. A
+  switch of the sign-in provider and a restore only sign people out, and while the organisation's
+  status is unknown the answer is 503. One additive migration (61); sign-ins that ended before it
+  say `session_revoked` or `session_expired`.
+
+- A database that cannot answer during a password sign-in no longer looks like a wrong password. When
+  the counter of failed sign-ins could not be reached (PostgreSQL), an existing account was told
+  "Invalid credentials", and other steps answered 429, 403 or 500. Each now answers 503
+  `unavailable` with `Retry-After`, the same for every name, whether or not the account exists, and
+  spends none of the account's ten attempts. Changing a password and the "sign in again" check for
+  administrators follow the same rule; a failed session lookup there answered 401. So do single
+  sign-on, in the browser (its sign-in page with Try again) and in the app, where preparing the
+  account and writing the session answered 500, and KyIdentity's directory deliveries to a
+  single-tenant server, which answered 401 or 422; a wrong signature is still 401. A
+  delivery is not refused either when the cause is on this server: its own directory record is
+  missing or unreadable, the assigned account is gone or was changed here, another account holds the
+  name, its credential is unusable, or the delivery didn't arrive whole. That is 503 with
+  `Retry-After` too, and the same delivery applies once it is repaired. A disabled account's right
+  password now counts as a failed sign-in, like every other name's. A client credential file this
+  server cannot read is 503 as well: it was 502 when a sign-in started and 401 when it finished; the
+  same sign-in finishes once the file is readable again. The log no longer quotes what the
+  sign-in provider answered: it names the HTTP status and the standard OAuth error code. No schema or
+  configuration change.
+
+- Multi-tenant: people who are signed in keep working for 24 hours when KyIdentity cannot be
+  reached; it was 15 minutes. The limit is the age of KyIdentity's last complete organisation
+  answer, on the database's clock, and is the same for web and app sessions, sign-ins, booking pages
+  and invitations from KyPost. A suspension KyIdentity makes during such an outage therefore takes
+  effect here when it is reachable again, or after 24 hours at the latest; one KyCalendar already
+  knows of still applies at once. An answer dated more than 5 minutes ahead of the database's
+  clock counts as none, and every poll now stamps with that clock. No schema or configuration
+  change.
+
+- Multi-tenant: writes that make an organisation's data grow also go on for 24 hours while
+  KyIdentity cannot be reached, up to the last storage ceiling it gave; they stopped after 15
+  minutes. The 24 hours count from the last storage report KyIdentity answered, on the database's
+  clock, and one dated more than 5 minutes ahead counts as none. A lower or withdrawn ceiling
+  applies at once, and a full one still answers 507. After the 24 hours such a write answers 503
+  `unavailable` with `Retry-After`, while reading, shrinking and deleting go on. An organisation can
+  pass its shared pool a little during an outage.
+
+- Multi-tenant: when KyIdentity cannot be reached for longer than 24 hours, an organisation it
+  last reported as active is now unknown rather than stopped. Its people keep their web and app
+  sessions; requests, sign-ins, export-only sign-ins, booking pages and a guest's confirm and
+  manage links answer 503 `unavailable` with `Retry-After`, and work again once a poll answers. A
+  booking page or link that would not work anyway (turned off, an inactive host, a wrong token)
+  stays 404. Before, the next request deleted the
+  session and the app was told `session_revoked`. The same holds after a restore until the first
+  poll answers. KyPost's inbound routes now answer 503 instead of `404 no_user` for such an
+  organisation and when the account lookup fails, and KyPost's retry under the same event ID is
+  applied rather than answered as a duplicate, so an invitation that arrives during an outage is
+  no longer lost. An organisation KyIdentity last reported as suspended, deleted, disabled or
+  in another cell still ends its sessions, however old that answer is. No schema or configuration
+  change.
+
+- Signing out no longer reports success while the session still works. If the database cannot
+  delete the session, `POST /api/auth/logout` now answers 503 "Not signed out yet" and keeps the
+  cookies, so trying again really ends it (it used to clear the cookie and answer
+  `logged_out: true`, leaving the session valid on the server). A bearer token and a session cookie
+  sent together are now both ended, in one statement; before, only the bearer's session ended. The
+  web app still clears its keys first, then shows "Not signed out yet" with Try again instead of the
+  sign-in page when the server cannot be reached. A CSRF refusal now carries `code: csrf_failed`, so a
+  page that lost its `ky_csrf` cookie reads `/api/auth/me` once (which issues it again) and retries.
+  A 401 to the sign-out counts as signed out only when `/api/auth/me` then says the browser is
+  signed out, so an answer from something in front of the app is not taken for one.
+  No schema or configuration change.
+
 - `kycalendar-open-export` no longer loses recovered calendars because of one bad calendar. A
-  calendar with more than 1,024 distinct time zone definitions, or one whose file cannot be written,
+  calendar with more time zone definitions than its limit, or one whose file cannot be written,
   is skipped on its own and listed under `not_recovered` in that member's `report.json` and on
   standard error; the other calendars are still written and each recovered one is printed with its
   file. A calendar whose key chain does not verify is listed there too for a member who holds a key
@@ -26,7 +112,39 @@
   server-side CalDAV or app passwords, which were removed. The release line is 0.6.2. No server,
   configuration or database changes.
 
+- `export-org` reports an export only once it is durable: it syncs every file and folder of the
+  finished archive, moves it into place with a rename that never replaces anything at `-out` (even
+  an empty folder created meanwhile; `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np` on macOS),
+  and syncs the folder above; elsewhere it first claims `-out` as an empty folder and moves the
+  archive onto that claim, so two exports to one name never both succeed. A failed sync is a
+  failed export that leaves nothing at `-out`, or says `-out` may still be there if it cannot be
+  removed. The syncs run after the database snapshot closes. Time zone definitions per calendar are now a
+  limit like the others: `kycalendar-open-export -max-timezones N` raises the default of 1,024, and
+  a calendar over it is reported with the exact value that opens it (the definitions still count
+  against `-max-memory-bytes`). `export-org` counts the definitions it can see in stored skeletons
+  and, past 1,024, refuses unless `-allow-large`, naming the `-max-timezones` value; sealed zone
+  names can make more definitions distinct than it sees, which the opener then reports. An event
+  whose text has a parameter value over 1 KiB, which current clients never seal, is no longer only
+  reported: `kycalendar-open-export` saves it byte for byte in a `.import-by-hand` folder beside its
+  calendar file and names that file, to check and import by hand. Before purging an org, keep the
+  opener, the public signing key and each member's recovery code apart from the archive, and
+  have a member open it once as a test (`docs/CLIENTS.md`). No configuration or database changes.
+
 - Capacity for shared office addresses: the sign-in screen's email step (`POST /api/auth/signin-route`, single-tenant) allowed 20 a minute per address, so an office behind one NAT address was refused on a sign-in wave. It now uses `KY_RATE_LIMIT_SSO_START_PER_MINUTE` (default 300 a minute per address, IPv6 grouped by /64; Compose passes it from `.env`), and office networks keep their shared budget on top. The step only picks between a password and KyIdentity sign-on; password sign-in keeps 20 a minute. The SSO start and callback have no per-address limit and store nothing on the server. The new setting is a shared replica setting (`MergeFingerprint` records it on first start).
+
+- Background load with many organizations: storage reports to KyIdentity now cost a fixed
+  number of database statements for each batch of 25 organizations (five to report: one lock, one
+  state read, two usage reads, one update, and two more when sponsored cancellation copies exist;
+  three to apply the answers), instead of that many for each organization, with the same
+  per-organization checks and locks. A replica now keeps as many idle database connections as it
+  may open (`KY_DB_MAX_IDLE_CONNS` defaults to `KY_DB_MAX_OPEN_CONNS` instead of 5), so a burst no
+  longer reconnects each time, and closes a connection unused for five minutes. Each database
+  connection attempt now gives up after 5 seconds unless the DSN sets `connect_timeout`, so one
+  attempt the network accepts and never answers no longer holds up every request waiting for a
+  connection for about two minutes, and each connection is replaced at its own time between 80%
+  and 100% of the connection lifetime (`database.conn_max_lifetime`, 15 minutes by default), so
+  connections opened together are not all reopened together. No configuration you set changes,
+  and no database changes.
 
 - Sign-in and password change answer 503 `Authentication temporarily unavailable` with
   `Retry-After: 1` when the server is already running its maximum number of password

@@ -172,7 +172,8 @@ func (s *SQLStore) ApplyInstaller(ctx context.Context, b applysetup.Common, chec
 	return r, nil
 }
 
-// InstallerIdentity verifies owned exact issuer/subject against active local state.
+// InstallerIdentity verifies owned exact issuer/subject against active local state. A paused account
+// passes: the caller refuses it as paused (AccountPaused).
 func (s *SQLStore) InstallerIdentity(ctx context.Context, issuer, subject string) (bool, bool, error) {
 	raw, err := s.Settings().GetSetting(ctx, InstallerConfigKey)
 	if errors.Is(err, ErrNotFound) {
@@ -198,11 +199,11 @@ func (s *SQLStore) InstallerIdentity(ctx context.Context, issuer, subject string
 	}
 	var owned installerIdentity
 	if json.Unmarshal([]byte(value), &owned) != nil || owned.SetupID != cfg.SetupID || owned.Issuer != issuer || owned.Subject != subject {
-		return true, false, errors.New("invalid identity ownership")
+		return true, false, directoryState("identity binding")
 	}
 	u, err := s.Users().GetUserByID(ctx, owned.UserID)
 	if err != nil {
 		return true, false, err
 	}
-	return true, u.SSOProvider == "kysignon" && u.SSOSubject == subject && u.Status == "active" && u.Role == owned.Role && u.SSOIssuer == "kyidentity "+issuer, nil
+	return true, u.SSOProvider == "kysignon" && u.SSOSubject == subject && (u.Status == "active" || u.Status == AccountPaused) && u.Role == owned.Role && u.SSOIssuer == "kyidentity "+issuer, nil
 }

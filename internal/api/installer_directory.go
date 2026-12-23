@@ -4,33 +4,52 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/auth"
+	"github.com/Busnes-app/kycalendar/internal/store"
 	protocol "github.com/elimity-com/scim"
 )
+
+// directoryUnavailable answers a directory delivery this server cannot take now, for a reason of
+// its own: 503, so KyIdentity sends the same one again. why is logged: fixed text, since the cause
+// may name the person.
+func (s *Server) directoryUnavailable(w http.ResponseWriter, why string) {
+	log.Printf("[SSO] directory delivery not applied: %s", why)
+	w.Header().Set("Retry-After", "5")
+	s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Directory unavailable", "code": "unavailable"})
+}
+
+// directoryBodyFailed answers a delivery whose body did not arrive whole: 400 when it is too large,
+// otherwise the connection failed or timed out and it may be sent again.
+func (s *Server) directoryBodyFailed(w http.ResponseWriter, err error, tooLarge string) {
+	var large *http.MaxBytesError
+	if err == nil || errors.As(err, &large) {
+		s.writeError(w, http.StatusBadRequest, tooLarge)
+		return
+	}
+	s.directoryUnavailable(w, "body not received")
+}
 
 func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
-		s.writeError(w, 400, "Invalid directory body")
+		s.directoryBodyFailed(w, err, "Invalid directory body")
 		return
 	}
-	if !s.config.SSO.Enabled || s.config.SSO.KySignOnIssuer == "" {
-		s.writeError(w, 503, "Directory unavailable")
-		return
-	}
-	if s.config.InstallerSSO == nil {
-		s.writeError(w, 503, "Managed directory unavailable")
+	if !s.config.SSO.Enabled || s.config.SSO.KySignOnIssuer == "" || s.config.InstallerSSO == nil {
+		s.directoryUnavailable(w, "setup missing")
 		return
 	}
 	secret, err := applysetup.Secret(s.config.InstallerSSO.DirectorySecretFile)
-	if err != nil {
-		s.writeError(w, 503, "Directory credential unavailable")
+	if err != nil || len(secret) < syncauth.MinKeyBytes {
+		s.directoryUnavailable(w, "credential unavailable")
 		return
 	}
 	event, err := syncauth.Verify([]byte(secret), syncauth.FromRequest(r), raw, syncauth.Options{})
@@ -52,6 +71,7 @@ func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request
 		s.writeError(w, 400, "Invalid directory identity or revision")
 		return
 	}
+	reason, _ := attrs["ky_reason"].(string)
 	admin := false
 	if roles, ok := attrs["roles"].([]any); ok {
 		for _, item := range roles {
@@ -63,8 +83,15 @@ func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request
 	}
 	sum := sha256.Sum256(append([]byte(event.Type+"\x00"), raw...))
 	digest := hex.EncodeToString(sum[:])
-	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin); err != nil {
-		s.writeError(w, 422, "Directory revision or assigned identity refused")
+	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin, reason); err != nil {
+		switch {
+		case errors.Is(err, store.ErrDirectoryRefused):
+			s.writeError(w, 422, "Directory revision or assigned identity refused") // it can never apply
+		case errors.Is(err, store.ErrDirectoryState):
+			s.directoryUnavailable(w, "retained state unreadable")
+		default:
+			s.directoryUnavailable(w, "store failed")
+		}
 		return
 	}
 

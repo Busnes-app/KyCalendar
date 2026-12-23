@@ -24,6 +24,16 @@ var ErrSealed = errors.New("calexport: the calendar holds sealed content, which 
 // limit.
 var ErrTooManyTimezones = errors.New("calexport: calendar exceeds timezone variant limit")
 
+// TooManyTimezonesError is ErrTooManyTimezones from MergeICSStream, with how many distinct
+// definitions the calendar holds: a limit of Needed merges it.
+type TooManyTimezonesError struct{ Limit, Needed int }
+
+func (e *TooManyTimezonesError) Error() string {
+	return fmt.Sprintf("%v (%d; the calendar has %d)", ErrTooManyTimezones, e.Limit, e.Needed)
+}
+
+func (e *TooManyTimezonesError) Unwrap() error { return ErrTooManyTimezones }
+
 // DefaultMaxTimezones bounds the total distinct VTIMEZONE definitions retained while merging one
 // calendar.
 const DefaultMaxTimezones = 1024
@@ -214,6 +224,10 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 
 	zones := newZoneRegistry(hooks.MaxTimezones)
 	var zonesMem, unmergedMem int64
+	// Past the limit nothing more is written: the merge only counts the distinct definitions
+	// left (beyond, by digest, each charged like the rest), so the error can name the limit that
+	// merges the calendar.
+	var beyond map[[32]byte]bool
 	defer func() {
 		zones = nil
 		if zonesMem > 0 {
@@ -276,12 +290,31 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 				release(zMem)
 				continue
 			}
-			name, next, err := zones.allocateName(id)
-			if err != nil {
+			var name string
+			var next int
+			if beyond == nil {
+				name, next, err = zones.allocateName(id)
+				if errors.Is(err, ErrTooManyTimezones) {
+					beyond = map[[32]byte]bool{}
+				} else if err != nil {
+					release(zMem)
+					cal = nil
+					release(parseMem)
+					return 0, nil, err
+				}
+			}
+			if beyond != nil {
 				release(zMem)
-				cal = nil
-				release(parseMem)
-				return 0, nil, err
+				if !beyond[digest] {
+					if err := reserve(beyondEntryBytes); err != nil {
+						cal = nil
+						release(parseMem)
+						return 0, nil, err
+					}
+					zonesMem += beyondEntryBytes
+					beyond[digest] = true
+				}
+				continue
 			}
 			entryMem := int64(len(name)) + int64(len(id)) + 128
 			if err := reserve(entryMem); err != nil {
@@ -297,6 +330,11 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 			zones.insert(id, name, next, digest, body)
 			zonesMem += zMem + entryMem
 			toEmit = append(toEmit, child)
+		}
+		if beyond != nil {
+			cal = nil
+			release(parseMem)
+			continue
 		}
 		for _, c := range comps {
 			renameTZID(c, renamed)
@@ -340,6 +378,9 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 		items++
 	}
 
+	if beyond != nil {
+		return 0, nil, &TooManyTimezonesError{Limit: zones.maxZones, Needed: len(zones.used) + len(beyond)}
+	}
 	if !wroteHeader {
 		if _, err := io.WriteString(w, icsEmpty); err != nil {
 			return 0, nil, err
@@ -356,6 +397,9 @@ func MergeICSStream(objs []*store.CalendarObject, w io.Writer, hooks MemoryHooks
 	}
 	return items, unmergedNames, nil
 }
+
+// beyondEntryBytes is what one definition counted past the limit holds: its digest in a map.
+const beyondEntryBytes = 96
 
 type reserveBuffer struct {
 	buf      bytes.Buffer
@@ -475,6 +519,30 @@ func countContentLines(data []byte) int64 {
 }
 
 // zoneBytes is z encoded on its own, to compare two definitions.
+// AddZoneDigests adds to seen the digest of each VTIMEZONE definition in data, told apart as the
+// zone registry tells them apart, until seen holds more than limit. Data that does not decode, or a
+// zone that does not encode, adds nothing: the merge would not count it either.
+func AddZoneDigests(data []byte, seen map[[32]byte]bool, limit int) {
+	if len(seen) > limit || !bytes.Contains(data, []byte("BEGIN:VTIMEZONE")) {
+		return
+	}
+	cal, err := decodeICalSafe(data)
+	if err != nil {
+		return
+	}
+	for _, child := range cal.Children {
+		if len(seen) > limit {
+			return
+		}
+		if child.Name != ical.CompTimezone {
+			continue
+		}
+		if body, err := zoneBytes(child); err == nil {
+			seen[sha256.Sum256(body)] = true
+		}
+	}
+}
+
 func zoneBytes(z *ical.Component) ([]byte, error) {
 	var b bytes.Buffer
 	err := ical.NewEncoder(&b).Encode(&ical.Calendar{Component: &ical.Component{Name: ical.CompCalendar,

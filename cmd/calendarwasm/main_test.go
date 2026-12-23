@@ -208,11 +208,11 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 			Metadata []byte `json:"sealed_metadata"`
 		}
 		json.Unmarshal([]byte(out.(map[string]any)["body"].(string)), &c)
-		key, err := personalSnapshot{ID: id, Chain: [][]byte{c.Chain}, WrapRecord: c.Wrap, WrappedSeed: c.Seed}.key()
+		collection, err := activeAccount.OpenCollection(personalSnapshot{ID: id, Chain: [][]byte{c.Chain}, WrapRecord: c.Wrap, WrappedSeed: c.Seed, Metadata: c.Metadata})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return feedCollection(key, c.Metadata)
+		return collection.Feed()
 	}
 	if !isFeed("outside", true) || isFeed("inside", false) {
 		t.Fatal("feed marker")
@@ -227,7 +227,7 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if err != nil || json.Unmarshal(proofJSON, &proof) != nil || proof.Device != webDeviceID {
 		t.Fatal("invalid create proof")
 	}
-	pub, ok := activeAccount.directory["local-member"].Devices.DeviceKey(proof.Device)
+	pub, ok := activeAccount.Directory["local-member"].Devices.DeviceKey(proof.Device)
 	if !ok {
 		t.Fatal("no signer")
 	}
@@ -238,12 +238,12 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if check(binding) != nil || check(strings.Repeat("b", 64)) == nil {
 		t.Fatal("collection create proof did not bind its session")
 	}
-	accountSeed := activeAccount.accountSeed
+	accountSeed := activeAccount.AccountSeed
 	if len(accountSeed) != 32 || bytes.Equal(accountSeed, payload[1:33]) {
 		t.Fatal("account and slot seeds must be independent")
 	}
 	wipeAccount()
-	if !bytes.Equal(accountSeed, make([]byte, 32)) || activeAccount.accountSeed != nil {
+	if !bytes.Equal(accountSeed, make([]byte, 32)) || activeAccount.AccountSeed != nil {
 		t.Fatal("account survived wipe")
 	}
 	// Neither a different device nor a substituted account wrap unlocks the snapshot.
@@ -253,7 +253,7 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 		t.Fatal("accepted different device signer")
 	}
 	snapshot.Pins[0].Sealed[0] ^= 1
-	if open(payload) == nil || activeAccount.account != "" {
+	if open(payload) == nil || activeAccount.Account != "" {
 		t.Fatal("unlocked with damaged pin payload")
 	}
 	snapshot.Pins[0].Sealed[0] ^= 1
@@ -261,7 +261,7 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if open(payload) == nil {
 		t.Fatal("accepted changed account wrap")
 	}
-	if activeAccount.org != "" {
+	if activeAccount.Org != "" {
 		t.Fatal("failed unlock retained keys")
 	}
 }

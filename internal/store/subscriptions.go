@@ -91,7 +91,7 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 	if len(c.store.cells) > 0 {
 		order = `ROW_NUMBER() OVER (PARTITION BY c.org_id ORDER BY s.next_check_at, s.calendar_id), s.next_check_at, s.calendar_id`
 	}
-	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.orgServes("c.org_id")+` ORDER BY `+order+` LIMIT ?`), now.UTC(), limit)
+	rows, err := c.store.db.QueryContext(ctx, c.q(subscriptionSelect+`WHERE s.next_check_at <= ? AND `+c.store.ownerServed()+` ORDER BY `+order+` LIMIT ?`), now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -107,16 +107,61 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 	return out, rows.Err()
 }
 
-func (c *calendarStore) SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error {
-	res, err := c.store.db.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET url_sealed = ?, url_host = ?,
-etag = '', last_modified = '', failures = 0, error = '' WHERE calendar_id = ?`), urlSealed, urlHost, calendarID)
+// ownerServed is a SQL condition on the calendars row c: its org serves and its owner is not paused.
+func (s *SQLStore) ownerServed() string {
+	return s.orgServes("c.org_id") + ` AND ` + s.unpaused("c.owner_id")
+}
+
+func (c *calendarStore) SubscriptionPaused(ctx context.Context, calendarID string) (bool, error) {
+	return c.ownerPaused(ctx, c.store.db, calendarID)
+}
+
+func (c *calendarStore) ownerPaused(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, calendarID string) (paused bool, err error) {
+	err = q.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendars c WHERE c.id = ? AND NOT (`+c.store.ownerServed()+`))`), calendarID).Scan(&paused)
+	return paused, err
+}
+
+// holdOwner is ErrOwnerPaused unless calendarID's owner is served, and keeps them from being paused
+// until tx ends. Take it after the advisory locks and before any calendar row, as an erasure does.
+// SQLite's single connection needs no lock.
+func (c *calendarStore) holdOwner(ctx context.Context, tx *sql.Tx, calendarID string) error {
+	if c.store.driver == "postgres" {
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id = (SELECT owner_id FROM calendars WHERE id = $1) FOR SHARE`, calendarID); err != nil {
+			return err
+		}
+	}
+	paused, err := c.ownerPaused(ctx, tx, calendarID)
+	if err == nil && paused {
+		return ErrOwnerPaused
+	}
+	return err
+}
+
+// updateSubscription runs an update of calendarID's subscription while its owner is served.
+func (c *calendarStore) updateSubscription(ctx context.Context, calendarID, query string, args ...any) error {
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := c.holdOwner(ctx, tx, calendarID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, c.q(query), args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
+}
+
+func (c *calendarStore) SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error {
+	return c.updateSubscription(ctx, calendarID, `UPDATE calendar_subscriptions SET url_sealed = ?, url_host = ?,
+etag = '', last_modified = '', failures = 0, error = '' WHERE calendar_id = ?`, urlSealed, urlHost, calendarID)
 }
 
 func (c *calendarStore) ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error) {
@@ -130,16 +175,9 @@ WHERE calendar_id = ? AND (checked_at IS NULL OR checked_at <= ?)`), now.UTC(), 
 }
 
 func (c *calendarStore) RecordSubscriptionCheck(ctx context.Context, s *Subscription) error {
-	res, err := c.store.db.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
-refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHERE calendar_id = ?`),
+	return c.updateSubscription(ctx, s.CalendarID, `UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
+refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHERE calendar_id = ?`,
 		s.ETag, s.LastModified, utcPtr(s.RefreshedAt), utcPtr(s.CheckedAt), s.NextCheckAt.UTC(), s.Failures, s.Error, s.CalendarID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
@@ -219,7 +257,7 @@ func (c *calendarStore) replaceSubscription(ctx context.Context, calendarID stri
 		return err
 	}
 	defer tx.Rollback()
-	// The same lock order as PutObject: org, owner, then the calendar row in bump.
+	// The same lock order as PutObject: org, owner, then the calendar row in bump. holdOwner's comes before that.
 	if err := c.store.lockCalendarOrg(ctx, tx, lim.MaxTotalBytes > 0, calendarID); err != nil {
 		return err
 	}
@@ -233,6 +271,9 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 		return err
 	}
 	if err := c.lockOwner(ctx, tx, ownerKind, ownerID); err != nil {
+		return err
+	}
+	if err := c.holdOwner(ctx, tx, calendarID); err != nil {
 		return err
 	}
 	if worker != nil {

@@ -208,6 +208,12 @@ or throughput claim is made. The design follows ky_server_base pull request #121
     request each hold a connection). Each replica also keeps one connection outside that pool,
     listening for the other replicas' wakes (PostgreSQL `LISTEN`); count it in
     `max_connections`.
+- `KY_DB_MAX_IDLE_CONNS` defaults to `KY_DB_MAX_OPEN_CONNS`: a replica keeps the connections a
+  burst opened instead of reconnecting for the next one, and closes a connection unused for five
+  minutes. Count `KY_DB_MAX_OPEN_CONNS` per replica in `max_connections`, as before.
+- Each connection attempt gives up after 5 seconds unless `KY_DB_DSN` sets a nonzero
+  `connect_timeout`. Each pooled connection is replaced at its own time between 80% and 100% of
+  the connection lifetime (`database.conn_max_lifetime`, 15 minutes by default).
 - `KY_CALENDAR_MAX_BYTES_TOTAL` defaults to 40 MiB on PostgreSQL as on SQLite, so one tenant
   cannot outgrow every capsule. It caps calendar-object bytes only; it does not guarantee that
   the whole database fits in a capsule (the audit log, change history and indexes add to it). An
@@ -218,7 +224,12 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   A capsule still carries at most 256 MiB, and the log warns at 80%.
 - Installer-managed deployments (`apply-setup`) are single-server SQLite; `apply-setup` is
   refused on PostgreSQL (`--check` still inspects).
-- A mixed-version rolling upgrade is not supported: stop every old replica first.
+- A mixed-version rolling upgrade is not supported: stop every old replica first. In particular, turn
+  KyCalendar off for an organization in KyIdentity only when every replica knows the `paused` account
+  state, and let KyIdentity send `ky_reason` only after that. An older image takes a paused person
+  for a disabled one: it ends their sessions and tells their phones to erase. So don't go back to an
+  older image while anyone is paused either: turn the app on again first and check that
+  `SELECT COUNT(*) FROM users WHERE status = 'paused'` returns 0.
 
 ### Shared and per-host settings
 

@@ -149,19 +149,28 @@ func (s *SQLStore) Tenancy(ctx context.Context) (Tenancy, error) {
 }
 
 func (s *SQLStore) OrgServes(ctx context.Context, id OrgID) (bool, error) {
-	var ok bool
-	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT `+s.orgServes("?")), id).Scan(&ok)
-	return ok, err
+	st, err := s.OrgState(ctx, id)
+	return st == OrgServing, err
+}
+
+// OrgState reads org id's state in one statement (orgState).
+func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
+	var st OrgState
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT `+s.orgState("?")), id, id, id, id).Scan(&st) // orgState names col four times
+	return st, err
 }
 
 // OrgExportable reports whether org id is mirrored deletion_scheduled and enabled, with an
-// answer at most OrgFresh old: the only state in which an export_only sign-in is admitted
-// (tenancy spec, Export).
-func (s *SQLStore) OrgExportable(ctx context.Context, id OrgID) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND seen_at >= `+
-		s.dbNow()+` - `+strconv.Itoa(int(OrgFresh.Seconds()))+s.inCell()), id).Scan(&n)
-	return n == 1, err
+// answer at most OrgFresh old (OrgServing): the only state in which an export_only sign-in is
+// admitted (tenancy spec, Export). Such an answer grown older, or a restore's first poll not yet
+// answered, is OrgUnknown; anything else is OrgStopped.
+func (s *SQLStore) OrgExportable(ctx context.Context, id OrgID) (OrgState, error) {
+	var st OrgState
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT CASE
+WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND `+s.fresh()+s.inCell()+`) THEN 1
+WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND (status = 'stale' OR (status = 'deletion_scheduled' AND enabled`+s.inCell()+`))) THEN 2
+ELSE 0 END`), id, id).Scan(&st)
+	return st, err
 }
 
 // ServingOrgs lists the orgs that serve now (orgServes), by ID: those whose suite groups the
@@ -234,7 +243,7 @@ type MirroredOrg struct {
 // ApplyOrgs writes one mirror poll (tenancy spec D6) and its next cursor in one transaction. A
 // row moves only forward in revision, a tombstone never serves again, and the staff and default
 // orgs come from configuration, so a poll never touches them. A new org gets its usage row here,
-// and an org that stops serving loses its sessions. A listing that reached the end (no orgs, or
+// and a deleted org loses its sessions. A listing that reached the end (no orgs, or
 // a cursor at its last revision) vouches for every org, so it stamps them all seen (orgServes).
 func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error {
 	tx, err := s.beginTx(ctx)
@@ -253,10 +262,10 @@ func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOr
 			return err
 		}
 		// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, ?, `+s.dbNow()+`, ?)
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?)
 ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region,
  pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
-WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, now.Unix(), o.HomeRegion); err != nil {
+WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`), o.ID); err != nil {
@@ -265,17 +274,17 @@ WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o
 		if err := tx.QueryRowContext(ctx, s.rebind(serving), o.ID).Scan(&after); err != nil {
 			return err
 		}
-		// An org that stops serving loses its sessions with the audit row (tenancy spec,
-		// Lifecycle); app passwords stay, so a resume brings DAV and MCP clients back.
+		// An org that stops serving is refused everywhere and keeps its sessions, so a resume
+		// needs no new sign-in (tenancy spec, Lifecycle).
 		if before && !after {
-			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id = ?)`), o.ID); err != nil {
-				return err
-			}
 			if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.org_stopped", Resource: "org:" + string(o.ID), Details: "status=" + o.Status + " enabled=" + strconv.FormatBool(o.Enabled)}); err != nil {
 				return err
 			}
 		}
 		if o.Status == "deleted" {
+			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`), o.ID); err != nil {
+				return err
+			}
 			if err := s.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`, o.ID); err != nil {
 				return err
 			}
@@ -293,26 +302,72 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	return tx.Commit()
 }
 
-// OrgFresh is how long a customer org serves on its last poll answer. Past it, with KyIdentity
-// unreachable, every customer org stops serving until a poll reaches the end of the listing
-// (tenancy spec, Suite answers). The default and staff orgs come from configuration and never age.
-const OrgFresh = 15 * time.Minute
+// OrgFresh is how long a customer org serves on its last poll answer: 24 hours in every suite
+// app (owner decision, 2026-12-22). Past it, with KyIdentity unreachable, every customer org is
+// OrgUnknown until a poll reaches the end of the listing (tenancy spec, Suite answers). The default
+// and staff orgs come from configuration and never age.
+const OrgFresh = 24 * time.Hour
+
+// OrgState is what this deployment knows of an org (tenancy spec D6, Suite answers).
+type OrgState int
+
+const (
+	// OrgStopped: KyIdentity's last answer does not serve the org here (not active, not
+	// enabled, another cell, or no row), however old that answer is. A request gets 403
+	// org_not_active and keeps its session.
+	OrgStopped OrgState = iota
+	// OrgServing: orgServes.
+	OrgServing
+	// OrgUnknown: the last answer serves but is older than OrgFresh, or a restore's first poll
+	// has not answered yet (status 'stale'). Nothing is decided: a request gets 503 and keeps
+	// its session, and workers wait as for OrgStopped.
+	OrgUnknown
+	// OrgDeleted: a tombstone. Sessions end.
+	OrgDeleted
+)
+
+// orgMaxAhead is how far ahead of the database's clock an answer's time may read, for a clock that
+// stepped back a little. Further ahead it proves nothing: it would stretch OrgFresh by as much.
+const orgMaxAhead = 5 * time.Minute
+
+// fresh is a SQL condition on the orgs row in scope: a customer org's last answer is at most
+// OrgFresh old, and at most orgMaxAhead ahead, by the database's clock.
+func (s *SQLStore) fresh() string {
+	return "orgs.seen_at BETWEEN " + s.dbNow() + " - " + strconv.Itoa(int(OrgFresh.Seconds())) + " AND " + s.dbNow() + " + " + strconv.Itoa(int(orgMaxAhead.Seconds()))
+}
 
 // orgServes is a SQL condition: the org whose ID is col is active and enabled in the mirror
 // (tenancy spec D6), and a customer org's answer is at most OrgFresh old by the database's clock.
 // col is code, never input. Workers pick only such rows, so a suspended org's work stays queued
 // and never fills a batch.
 func (s *SQLStore) orgServes(col string) string {
-	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled AND (orgs.seen_at >= " +
-		s.dbNow() + " - " + strconv.Itoa(int(OrgFresh.Seconds())) + " OR orgs.id = '" + string(DefaultOrg) +
+	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled AND (" +
+		s.fresh() + " OR orgs.id = '" + string(DefaultOrg) +
 		"' OR orgs.id = (SELECT value FROM server_settings WHERE key = '" + StaffOrgSetting + "'))" + s.inCell() + ")"
+}
+
+// orgState is a SQL expression, the OrgState of the org whose ID is col: OrgServing by
+// orgServes, OrgUnknown when only the answer's age (orgActive) or a restore stands in the way,
+// OrgDeleted for a tombstone.
+// col is code, never input.
+func (s *SQLStore) orgState(col string) string {
+	return "CASE WHEN " + s.orgServes(col) + " THEN 1 WHEN " + s.orgActive(col) +
+		" OR EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'stale') THEN 2" +
+		" WHEN EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'deleted') THEN 3 ELSE 0 END"
 }
 
 // orgActive is orgServes without the age bound: whether KyIdentity's last answer serves. ApplyOrgs
 // compares it before and after a write, so an org already stale that turns suspended, or that
-// moves to another cell, still loses its sessions.
+// moves to another cell, is still audited as stopped.
 func (s *SQLStore) orgActive(col string) string {
 	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled" + s.inCell() + ")"
+}
+
+// unpaused is a SQL condition: the user whose ID is col is not AccountPaused. A worker that acts
+// for one person picks only such rows, so the work waits as for an org that does not serve.
+// col is code, never input.
+func (s *SQLStore) unpaused(col string) string {
+	return "NOT EXISTS (SELECT 1 FROM users p WHERE p.id = " + col + " AND p.status = '" + AccountPaused + "')"
 }
 
 // inCell is a SQL condition on the orgs row in scope (tenancy spec, Cells, C5): with cells set,
@@ -403,7 +458,7 @@ func (o orgStore) GetUser(ctx context.Context, id string) (*User, error) {
 SELECT id, username, email, display_name, password_hash, role, status,
        sso_provider, sso_subject, sso_issuer, totp_secret_enc, totp_enabled,
        recovery_codes_hash, push_device_id, must_change_password,
-       totp_last_counter, created_at, updated_at, last_login_at, org_id, `+o.s.orgServes("users.org_id")+`
+       totp_last_counter, created_at, updated_at, last_login_at, org_id, `+o.s.orgState("users.org_id")+`
 FROM users WHERE id = ? AND org_id = ?`), id, o.id))
 }
 

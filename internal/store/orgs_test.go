@@ -30,7 +30,7 @@ var tableClass = map[string]string{
 	"app_passwords": "d", "mcp_events": "d",
 	"scheduling_outbox": "o", "invitation_byte_budget": "o", "cancellation_reservations": "d",
 	"sso_logouts": "p", "sso_subject_logouts": "p",
-	"native_session_tombstones": "p", // token hashes only (native_signin_flows is notData, never copied)
+	"native_session_tombstones": "p", // token hashes and account IDs only (native_signin_flows is notData, never copied)
 	"video_meetings":            "d", "meeting_guests": "d", "presence_pushes": "d",
 	"booking_types": "d", "bookings": "d",
 	"resources": "off", "resource_groups": "off", "resource_approvers": "off", "resource_bookings": "off", "resource_busy": "off",
@@ -636,8 +636,8 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 		if got := due(); got != "0 0 0 0" {
 			t.Errorf("a suspended org's work is due: %s", got)
 		}
-		if _, err := s.Sessions().GetSession(ctx, "tok_b"); !errors.Is(err, ErrNotFound) {
-			t.Errorf("the session outlived the suspension: %v", err)
+		if _, err := s.Sessions().GetSession(ctx, "tok_b"); err != nil {
+			t.Errorf("the suspension ended the session: %v", err)
 		}
 		if got := audits(); got != "1 false" {
 			t.Errorf("platform.org_stopped rows (count, has org): %s", got)
@@ -653,6 +653,24 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 		}
 		if got := audits(); got != "1 false" {
 			t.Errorf("the resume audited a stop: %s", got)
+		}
+
+		// One paused person's work waits too.
+		for status, want := range map[string]string{AccountPaused: "0 0 0 0", "active": "1 1 1 1"} {
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE users SET status = ? WHERE id = 'ub'`), status); err != nil {
+				t.Fatal(err)
+			}
+			if got := due(); got != want {
+				t.Errorf("%s: due %s, want %s", status, got, want)
+			}
+		}
+
+		poll("deleted", 5)
+		if _, err := s.Sessions().GetSession(ctx, "tok_b"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("the session outlived the deletion: %v", err)
+		}
+		if st, err := s.OrgState(ctx, b); err != nil || st != OrgDeleted {
+			t.Errorf("a deleted org's state: %v %v", st, err)
 		}
 	})
 }
@@ -682,12 +700,13 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		age := func() {
+		seenAgo := func(ago time.Duration) {
 			t.Helper()
-			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET seen_at = seen_at - ?`), int64(OrgFresh.Seconds())+1); err != nil {
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET seen_at = `+s.dbNow()+` - ?`), int64(ago.Seconds())); err != nil {
 				t.Fatal(err)
 			}
 		}
+		age := func() { t.Helper(); seenAgo(24*time.Hour + time.Second) }
 		serving := func() string {
 			t.Helper()
 			ids, err := s.ServingOrgs(ctx)
@@ -724,9 +743,27 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 			t.Fatalf("control: serving %s, ua active %t", got, active("ua"))
 		}
 
+		// The limit is 24 hours, spelled out here so a change of OrgFresh shows.
+		seenAgo(24*time.Hour - time.Minute)
+		if got := serving(); got != want || !active("ua") {
+			t.Errorf("a minute inside 24 hours: serving %s, ua active %t", got, active("ua"))
+		}
+
 		age()
 		if got := serving(); got != fmt.Sprint([]OrgID{DefaultOrg, staff}) || active("ua") || !active("ud") {
 			t.Errorf("past OrgFresh: serving %s, ua active %t, ud active %t", got, active("ua"), active("ud"))
+		}
+		// Up to 5 minutes ahead (the database's clock stepped back) still counts; further is no proof.
+		seenAgo(-5 * time.Minute)
+		if got := serving(); got != want || !active("ua") {
+			t.Errorf("5 minutes ahead: serving %s, ua active %t", got, active("ua"))
+		}
+		seenAgo(-6 * time.Minute)
+		if got := serving(); got != fmt.Sprint([]OrgID{DefaultOrg, staff}) || active("ua") || !active("ud") {
+			t.Errorf("6 minutes ahead: serving %s, ua active %t, ud active %t", got, active("ua"), active("ud"))
+		}
+		if st, err := s.OrgState(ctx, "org-a"); err != nil || st != OrgUnknown {
+			t.Errorf("6 minutes ahead: state %d %v, want unknown", st, err)
 		}
 		poll(nil, 1) // an empty answer that reached the end vouches for org-a
 		if got := serving(); got != want || !active("ua") {
@@ -747,8 +784,11 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 		}
 		poll([]MirroredOrg{{ID: "org-a", Status: "suspended", Revision: 6, Enabled: true, Quotas: `{}`}}, 6)
 		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id = 'ua'`).Scan(&n); err != nil || n != 0 {
-			t.Errorf("a stale org that turned suspended kept %d sessions (%v)", n, err)
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id = 'ua'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("a stale org that turned suspended kept %d sessions, want its 1 (%v)", n, err)
+		}
+		if st, err := s.OrgState(ctx, "org-a"); err != nil || st != OrgStopped {
+			t.Errorf("a stale org that turned suspended: state %d %v, want stopped", st, err)
 		}
 	})
 }
@@ -801,11 +841,11 @@ func TestCellsDecideWhichOrgsServe(t *testing.T) {
 				t.Errorf("%s serves: %t %v, want %t", id, ok, err, want)
 			}
 		}
-		if ok, err := s.OrgExportable(ctx, "org-leaving"); err != nil || !ok {
-			t.Errorf("a served cell's org is not exportable: %t %v", ok, err)
+		if st, err := s.OrgExportable(ctx, "org-leaving"); err != nil || st != OrgServing {
+			t.Errorf("a served cell's org is not exportable: %d %v", st, err)
 		}
 
-		// A move away (C4 forbids it at launch; KyIdentity's record still wins) stops the org.
+		// A move away (C4 forbids it at launch; KyIdentity's record still wins) stops the org and keeps its sessions.
 		u := &User{ID: "uh", Username: "h", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-here"}
 		if err := s.Users().CreateUser(ctx, u); err != nil {
 			t.Fatal(err)
@@ -822,11 +862,11 @@ func TestCellsDecideWhichOrgsServe(t *testing.T) {
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_records WHERE action = 'platform.org_stopped' AND resource = 'org:org-here'`).Scan(&audits); err != nil {
 			t.Fatal(err)
 		}
-		if got := serving(); got != "[org-staff]" || sessions != 0 || audits != 1 {
+		if got := serving(); got != "[org-staff]" || sessions != 1 || audits != 1 {
 			t.Fatalf("after the move: serving %s, %d sessions, %d audit rows", got, sessions, audits)
 		}
-		if ok, err := s.OrgExportable(ctx, "org-leaving"); err != nil || ok {
-			t.Errorf("another cell's org is exportable: %t %v", ok, err)
+		if st, err := s.OrgExportable(ctx, "org-leaving"); err != nil || st != OrgStopped {
+			t.Errorf("another cell's org is exportable: %d %v", st, err)
 		}
 		if err := s.ServeCells([]string{"us-east-2", "US-East"}); err == nil {
 			t.Error("a cell that is not a slug was accepted")
@@ -886,6 +926,84 @@ func TestRecordTenancy(t *testing.T) {
 		}
 		if ten, _ := s.Tenancy(ctx); ten.Multi {
 			t.Fatal("the refused start changed the mode")
+		}
+	})
+}
+
+// OrgState tells an org KyIdentity stopped from one whose state is unknown. An answer that
+// serves but is older than OrgFresh, or a restore's 'stale' row, is OrgUnknown; a stopping answer
+// is OrgStopped however old; another cell stops whatever the age; the staff org never ages.
+// Every user row carries the same state.
+func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
+	t.Parallel()
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		const staff OrgID = "org-staff"
+		old := time.Now().Unix() - int64(OrgFresh.Seconds()) - 1
+		for _, r := range []struct {
+			id, status, region string
+			enabled            bool
+			seen               int64
+		}{
+			{"org-fresh", "active", "us-east-2", true, time.Now().Unix()},
+			{"org-old", "active", "us-east-2", true, old},
+			{"org-old-off", "active", "us-east-2", false, old},
+			{"org-old-suspended", "suspended", "us-east-2", true, old},
+			{"org-old-elsewhere", "active", "us-east-1", true, old},
+			{"org-restored", "stale", "us-east-2", true, time.Now().Unix()},
+			{"org-leaving", "deletion_scheduled", "us-east-2", true, time.Now().Unix()},
+			{"org-old-leaving", "deletion_scheduled", "us-east-2", true, old},
+			{"org-ahead-leaving", "deletion_scheduled", "us-east-2", true, time.Now().Add(6 * time.Minute).Unix()},
+			{string(staff), "active", "", true, old},
+		} {
+			if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, enabled, seen_at, home_region) VALUES (?, ?, ?, ?, ?)`), r.id, r.status, r.enabled, r.seen, r.region); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Settings().SetSetting(ctx, StaffOrgSetting, string(staff)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ServeCells([]string{"us-east-2"}); err != nil {
+			t.Fatal(err)
+		}
+		want := map[OrgID]OrgState{
+			"org-fresh": OrgServing, "org-old": OrgUnknown, "org-old-off": OrgStopped, "org-old-suspended": OrgStopped,
+			"org-old-elsewhere": OrgStopped, "org-restored": OrgUnknown, "org-leaving": OrgStopped, "org-old-leaving": OrgStopped,
+			"org-missing": OrgStopped, staff: OrgServing,
+		}
+		now := time.Now().UTC()
+		for id, w := range want {
+			if got, err := s.OrgState(ctx, id); err != nil || got != w {
+				t.Errorf("OrgState(%s) = %d %v, want %d", id, got, err, w)
+			}
+			if id == "org-missing" {
+				continue
+			}
+			u := &User{ID: "u-" + string(id), Username: "u-" + string(id), Role: "user", Status: "active", SSOProvider: "local", OrgID: id}
+			if err := s.Users().CreateUser(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Sessions().CreateSession(ctx, &Session{TokenHash: "tok-" + string(id), UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, u.Credentials()); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Users().GetUserByID(ctx, u.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, joined, _, err := s.GetSessionWithUser(ctx, "tok-"+string(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for how, u := range map[string]*User{"by ID": got, "with its session": joined} {
+				if u.OrgActive != (w == OrgServing) || u.OrgUnknown != (w == OrgUnknown) {
+					t.Errorf("user of %s %s: active %t unknown %t, want state %d", id, how, u.OrgActive, u.OrgUnknown, w)
+				}
+			}
+		}
+		for id, w := range map[OrgID]OrgState{"org-leaving": OrgServing, "org-old-leaving": OrgUnknown, "org-ahead-leaving": OrgUnknown, "org-restored": OrgUnknown, "org-fresh": OrgStopped, "org-old": OrgStopped} {
+			if got, err := s.OrgExportable(ctx, id); err != nil || got != w {
+				t.Errorf("OrgExportable(%s) = %d %v, want %d", id, got, err, w)
+			}
 		}
 	})
 }

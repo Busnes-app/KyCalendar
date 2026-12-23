@@ -19,6 +19,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 	"github.com/Busnes-app/ky-primitives/ssoroute"
 	"github.com/Busnes-app/kycalendar/internal/access"
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/sso"
@@ -34,13 +35,12 @@ var (
 	errOtherIssuer   = errors.New("account belongs to another sign-in provider")
 	// Multi-tenant only (tenancy spec, Identity binding): a token naming no org, an org that does
 	// not serve, or a known account's token naming another org.
-	errNoOrg        = errors.New("sign-in token names no org")
-	errOrgNotActive = errors.New("org is not active")
-	errOrgMismatch  = errors.New("sign-in token names another org")
+	errNoOrg       = errors.New("sign-in token names no org")
+	errOrgMismatch = errors.New("sign-in token names another org")
 )
 
-// errOrgNotServing answers a sign-in, or a DAV or MCP client with the right token, whose org is
-// not active.
+// errOrgNotServing answers a sign-in, or a session, whose org is not active or whose person this
+// app is off for (auth.ErrOrgNotActive).
 var errOrgNotServing = &apiError{status: http.StatusForbidden, code: "org_not_active", msg: "Your organisation is not active on this service"}
 
 // nonceCookieKey derives the HMAC key for ky_nonce_<state> from the shared SessionSecret so
@@ -55,6 +55,25 @@ func (s *Server) nonceCookieKey() string {
 
 func (s *Server) nonceCookieMAC(state, value string) string {
 	return crypto.ComputeHMACSHA256([]byte(state+"|"+value), s.nonceCookieKey())
+}
+
+// orgAdmits reads org's state, waiting once for a poll if it does not serve: nil when it serves,
+// auth.ErrOrgNotActive when it stopped, auth.ErrOrgUnknown when its state is still unknown.
+func (s *Server) orgAdmits(ctx context.Context, org store.OrgID, state func(context.Context, store.OrgID) (store.OrgState, error)) error {
+	st, err := state(ctx, org)
+	if err == nil && st != store.OrgServing {
+		s.awaitOrg(ctx, org)
+		st, err = state(ctx, org)
+	}
+	switch {
+	case err != nil:
+		return err
+	case st == store.OrgUnknown:
+		return auth.ErrOrgUnknown
+	case st != store.OrgServing:
+		return auth.ErrOrgNotActive
+	}
+	return nil
 }
 
 // upsertSSOUser maps a verified login through the provider bound as binding onto a local user,
@@ -72,15 +91,8 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 			s.auditSSORefusal(ctx, "", "reason=no_org") // no subject: audits carry no personal identifier
 			return nil, errNoOrg
 		}
-		ok, err := s.store.OrgServes(ctx, org)
-		if err == nil && !ok {
-			s.awaitOrg(ctx, org)
-			ok, err = s.store.OrgServes(ctx, org)
-		}
-		if err != nil {
+		if err := s.orgAdmits(ctx, org, s.store.OrgState); err != nil {
 			return nil, err
-		} else if !ok {
-			return nil, errOrgNotActive
 		}
 	}
 	// The org comes only from the verified token, and never moves an account (users.org_id is
@@ -111,6 +123,9 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		}
 		if err := sameOrg(user); err != nil {
 			return nil, err
+		}
+		if user.Status == store.AccountPaused {
+			return nil, auth.ErrOrgNotActive
 		}
 		if (user.Role == "admin") != admin {
 			if err = s.store.Users().RevokeSSOUser(ctx, user.ID, true); err != nil {
@@ -161,6 +176,9 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 	if err != nil {
 		return nil, err
 	}
+	if user.Status == store.AccountPaused {
+		return nil, auth.ErrOrgNotActive
+	}
 	if user.Status != "active" {
 		return nil, errAccountInactive
 	}
@@ -196,7 +214,7 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		// A demotion fails closed: the role stays, but the administrator's grants do not.
 		if user.Role == "admin" {
 			if rerr := s.store.Users().RevokeSSOUser(ctx, user.ID, false); rerr != nil {
-				log.Printf("sso: revoking %s after a failed demotion: %v", user.ID, rerr)
+				log.Printf("sso: revoking %s after a failed demotion failed", user.ID)
 			}
 		}
 		return nil, err
@@ -289,9 +307,13 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 	// credentials again; the callback then needs an auth_time from after this request.
 	authURL, err := p.AuthURL(r.Context(), redirectURI, state, verifier, nonce, stepUp, loginHint)
 	if err != nil {
-		log.Printf("sso: %s authorization URL failed: %v", p.Kind, err)
+		log.Printf("sso: %s authorization URL failed: %s", p.Kind, sso.Cause(err))
 		if web && !keyedStart {
 			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
+		if errors.Is(err, sso.ErrCredential) {
+			s.writeUnavailable(w, sso.ErrCredential)
 			return
 		}
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
@@ -359,6 +381,17 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		s.writeError(w, status, msg)
 	}
+	// unavailable answers a step this server failed: 503, or the browser flow's page with Try again.
+	// why is logged: fixed text, since the cause may name the account.
+	unavailable := func(why string) {
+		err := errors.New(why)
+		if web {
+			log.Printf("[API] unavailable: %v", err)
+			webSSOError(w, r, returnTo, stepUp)
+			return
+		}
+		s.writeUnavailable(w, err)
+	}
 	cookie, err := r.Cookie("ky_pkce_" + state)
 	if err != nil || cookie.Value == "" {
 		fail(http.StatusBadRequest, "Invalid or expired SSO state")
@@ -403,9 +436,12 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	redirectURI := fmt.Sprintf("%s/api/sso/kysignon/callback", s.config.Server.AppURL)
 	claims, err := p.Exchange(r.Context(), code, verifier, redirectURI, nonce)
+	if errors.Is(err, sso.ErrCredential) {
+		unavailable(sso.ErrCredential.Error())
+		return
+	}
 	if err != nil {
-		// The error can carry the token endpoint's response or a refused address: logged only.
-		log.Printf("sso: %s code exchange failed: %v", p.Kind, err)
+		log.Printf("sso: %s code exchange failed: %s", p.Kind, sso.Cause(err))
 		fail(http.StatusUnauthorized, "Sign-in failed")
 		return
 	}
@@ -453,7 +489,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusForbidden, "Account is not active")
 		return
 	case errors.Is(err, errOtherIssuer):
-		log.Printf("sso: sign-in for subject %s refused: the account belongs to another sign-in provider", claims.Subject)
+		log.Print("sso: sign-in refused: the account belongs to another sign-in provider") // a subject can be a name or an address
 		fail(http.StatusForbidden, "This account belongs to a previous sign-in provider")
 		return
 	case errors.Is(err, errNoOrg):
@@ -462,20 +498,26 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, errOrgMismatch):
 		fail(http.StatusForbidden, "This account belongs to another organisation; ask your administrator")
 		return
-	case errors.Is(err, errOrgNotActive):
+	case errors.Is(err, auth.ErrOrgNotActive):
 		if web {
 			webSSOError(w, r, returnTo, stepUp)
 		} else {
 			s.writeAPIError(w, errOrgNotServing)
 		}
 		return
+	case errors.Is(err, auth.ErrOrgUnknown):
+		if web {
+			webSSOError(w, r, returnTo, stepUp)
+		} else {
+			s.writeUnavailable(w, err)
+		}
+		return
 	case errors.Is(err, errUsernameTaken):
-		log.Printf("sso: sign-in for subject %s refused: username belongs to another account", claims.Subject)
+		log.Print("sso: sign-in refused: username belongs to another account")
 		fail(http.StatusConflict, "Another KyCalendar account already uses this username; an administrator must rename it on the People screen")
 		return
 	case err != nil:
-		log.Printf("sso: provisioning subject %s failed: %v", claims.Subject, err)
-		fail(http.StatusInternalServerError, "Failed to provision SSO user")
+		unavailable("sso: provisioning failed")
 		return
 	}
 
@@ -493,7 +535,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		// The cookie's five minutes are the browser's to keep: a start older than that, from a
 		// signed cookie kept back, is refused here too.
 		if err != nil || time.Since(time.Unix(start, 0)) > 5*time.Minute || claims.AuthTime.IsZero() || claims.AuthTime.Before(time.Unix(start, 0).Add(-time.Minute)) {
-			log.Printf("sso: step-up for subject %s refused: the provider did not report a fresh sign-in (auth_time %v)", claims.Subject, claims.AuthTime)
+			log.Printf("sso: step-up refused: the provider did not report a fresh sign-in (auth_time %v)", claims.AuthTime)
 			fail(http.StatusUnauthorized, "Your sign-in provider did not ask for your password again, so this sign-in cannot confirm it is you")
 			return
 		}
@@ -527,7 +569,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		fail(http.StatusInternalServerError, "Session creation failed")
+		unavailable("sso: session creation failed")
 		return
 	}
 
@@ -564,15 +606,8 @@ func (s *Server) exportOnlyUser(ctx context.Context, claims *sso.IdentityClaims,
 		s.auditSSORefusal(ctx, "", "reason=no_org export_only")
 		return nil, errNoOrg
 	}
-	ok, err := s.store.OrgExportable(ctx, org)
-	if err == nil && !ok {
-		s.awaitOrg(ctx, org)
-		ok, err = s.store.OrgExportable(ctx, org)
-	}
-	if err != nil {
+	if err := s.orgAdmits(ctx, org, s.store.OrgExportable); err != nil {
 		return nil, err
-	} else if !ok {
-		return nil, errOrgNotActive
 	}
 	var u *store.User
 	for _, provider := range []string{"kysignon", "scim"} { // KyIdentity's SCIM externalId is this sub
@@ -593,6 +628,8 @@ func (s *Server) exportOnlyUser(ctx context.Context, claims *sso.IdentityClaims,
 	case store.OrgOf(u) != org:
 		s.auditSSORefusal(ctx, u.ID, "reason=org_mismatch export_only org="+string(store.OrgOf(u))+" token_org="+string(org))
 		return nil, errOrgMismatch
+	case u.Status == store.AccountPaused:
+		return nil, auth.ErrOrgNotActive
 	case u.Status != "active":
 		return nil, errAccountInactive
 	}
@@ -606,7 +643,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 	}
 
 	if ten, err := s.store.Tenancy(r.Context()); err != nil {
-		s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
+		s.directoryUnavailable(w, "store failed")
 		return
 	} else if ten.Multi {
 		s.handleTenantDirectory(w, r)
@@ -617,27 +654,37 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 		sig = r.Header.Get("X-Signature-SHA256")
 	}
 
-	if _, err := s.store.Settings().GetSetting(r.Context(), store.InstallerConfigKey); err == nil {
+	// The running configuration says so too: without its record the event is still a managed one.
+	if _, err := s.store.Settings().GetSetting(r.Context(), store.InstallerConfigKey); err == nil || (errors.Is(err, store.ErrNotFound) && s.config.InstallerSSO != nil) {
 		s.handleInstallerDirectory(w, r)
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
-		s.writeError(w, 503, "Directory unavailable")
+		s.directoryUnavailable(w, "store failed")
 		return
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, "Failed to read request body")
+		s.directoryBodyFailed(w, err, "Failed to read request body")
 		return
 	}
 
 	if err := s.kysignon.HandleSyncWebhook(r.Context(), body, sig); err != nil {
 		var refused kymessages.Refused
 		if errors.Is(err, kymessages.ErrRetry) || errors.Is(err, kymessages.ErrNotConnected) || errors.As(err, &refused) {
-			log.Printf("[SSO] sync webhook meeting cleanup failed: %v", err)
-			s.writeError(w, http.StatusServiceUnavailable, "Directory unavailable")
+			s.directoryUnavailable(w, "meeting clean-up failed")
 			return
 		}
-		s.writeError(w, http.StatusUnauthorized, err.Error())
+		// Anything but a refusal is this server's: the same delivery may apply when sent again.
+		switch {
+		case errors.Is(err, sso.ErrWebhookRefused):
+			s.writeError(w, http.StatusUnauthorized, err.Error())
+		case errors.Is(err, sso.ErrWebhookCredential):
+			s.directoryUnavailable(w, "credential unavailable")
+		case errors.Is(err, store.ErrAlreadyExists):
+			s.directoryUnavailable(w, "name held by another account here")
+		default:
+			s.directoryUnavailable(w, "store failed")
+		}
 		return
 	}
 
@@ -659,6 +706,9 @@ func ssoSID(p *sso.Provider, sid string) string {
 
 // handleBackchannelLogout is the OpenID Connect Back-Channel Logout receiver: the live provider
 // POSTs a signed logout_token when a login ends there, and every local session of it ends here.
+// KyIdentity's ky_reason says why: org_not_active waits until this server knows the org's state, then
+// ends nothing if the org or the person is off here, else it ends sessions as expired, as
+// sign_in_again does. None, or an unknown one, revokes.
 func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p := s.signin.Load()
@@ -673,23 +723,36 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		log.Printf("sso: %s back-channel logout: provider unusable: %v", p.Kind, err)
+		log.Printf("sso: %s back-channel logout: provider unusable: %s", p.Kind, sso.Cause(err))
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
 	if refused, err := s.logoutOrgRefused(r.Context(), s.hashIP(r), p, claims); err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: organisation check")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	} else if refused {
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	keep := claims.Reason == store.ReasonOrgNotActive
+	if keep {
+		err := s.refreshStoppedOrg(r.Context(), store.OrgID(claims.OrgID))
+		if err == nil {
+			keep, err = s.logoutAlreadyRefused(r.Context(), p, claims)
+		}
+		if err != nil {
+			log.Print("sso: back-channel logout waits: the organisation's status is not known")
+			w.Header().Set("Retry-After", "30")
+			s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The organisation's status is not known yet; send this again", "code": "unavailable"})
+			return
+		}
+	}
 	// The ledger is written before anything changes, so a token is applied at most once.
 	spent := sha256.Sum256([]byte(p.Binding + "\x00" + claims.JWTID))
 	fresh, err := s.store.Coordination().SpendChallenge(r.Context(), "logout:"+base64.RawURLEncoding.EncodeToString(spent[:]), claims.ReplayUntil.UnixMilli())
 	if err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: replay check")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	}
@@ -698,21 +761,75 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	if keep { // the org or the person's pause decides who is refused; nothing is revoked
+		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session", Details: "reason=" + claims.Reason})
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	fenceUntil := time.Now().Add(ssoLogoutFence)
+	// Expired, not revoked, so no app erases: KyIdentity was restored, or its stop is not known here.
+	expire := claims.Reason == "sign_in_again" || claims.Reason == store.ReasonOrgNotActive
 	if claims.SessionID != "" {
-		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil)
+		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil, expire)
 	} else {
 		// By this provider's binding, as at login, so another provider's accounts are untouched.
 		// iat has whole-second precision: round up so a login from that second ends too.
-		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil)
+		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil, expire)
 	}
 	if err != nil {
-		log.Printf("sso: back-channel logout failed: %v", err)
+		log.Print("sso: back-channel logout failed: ending the sessions")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
 	}
 	_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session"})
 	w.WriteHeader(http.StatusOK)
+}
+
+// logoutAlreadyRefused reports whether the org or the person an org_not_active logout names is refused
+// here anyway, so their sign-ins can wait for the return. If both still look active, the person's own
+// update is late or lost, and keeping the sign-in would keep it working.
+//
+// A limit the owner accepted on 23 Dec 2026: a sign-in kept because the org is stopped works again when
+// the org returns, even if the person lost KyCalendar meanwhile (it was turned off for everyone, or for
+// them) and that update has not arrived. Turned off for the org, the org itself stays stopped. The delay
+// is that of any directory update: KyIdentity sends one within seconds, or about a minute when its worker
+// finds the change, and repeats a failed one after 30 seconds, then at doubling intervals of at most 30
+// minutes, until it is delivered. One it can't deliver, refused for good or its connector held, waits for
+// its administrator. A mark on the person would not do: KyIdentity sends no update per person when an org
+// stops or returns, so nothing would lift it, and an ordinary suspension would lock everybody out.
+func (s *Server) logoutAlreadyRefused(ctx context.Context, p *sso.Provider, claims *sso.LogoutClaims) (bool, error) {
+	ten, err := s.store.Tenancy(ctx)
+	if err != nil {
+		return false, err
+	}
+	if ten.Multi {
+		switch st, err := s.store.OrgState(ctx, store.OrgID(claims.OrgID)); {
+		case err != nil:
+			return false, err
+		case st == store.OrgUnknown:
+			return false, errors.New("organisation status unknown")
+		case st != store.OrgServing:
+			return true, nil
+		}
+	}
+	var u *store.User
+	if claims.SessionID != "" {
+		id, err := s.store.Sessions().SSOSessionUser(ctx, ssoSID(p, claims.SessionID))
+		if err != nil {
+			return false, err
+		}
+		if id != "" {
+			if u, err = s.store.Users().GetUserByID(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return false, err
+			}
+		}
+	}
+	if u == nil && claims.Subject != "" {
+		if u, err = s.directoryAccount(ctx, p.Binding, claims.Subject); err != nil {
+			return false, err
+		}
+	}
+	return u != nil && u.Status != "active", nil
 }
 
 // logoutOrgRefused, in multi-tenant mode, refuses a logout token whose org_id is missing or is

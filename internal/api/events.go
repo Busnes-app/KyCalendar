@@ -214,11 +214,15 @@ type apiError struct {
 	status    int
 	msg, code string
 	quota     *store.QuotaError
+	retry     string // Retry-After, if any
 }
 
 func (e *apiError) Error() string { return e.msg }
 
 func (s *Server) writeAPIError(w http.ResponseWriter, e *apiError) {
+	if e.retry != "" {
+		w.Header().Set("Retry-After", e.retry)
+	}
 	if e.code == "" {
 		s.writeError(w, e.status, e.msg)
 		return

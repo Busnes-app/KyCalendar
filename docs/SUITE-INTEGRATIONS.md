@@ -460,6 +460,7 @@ is written the way `kypost.itip.respond` writes it.
 | 404 | `no_user` | No active everyday account for `(sub, issuer)`; administrator identities included |
 | 429 | `rate_limited` | 60 per user per hour, its own budget (not invitations') |
 | 507 | `quota` | The calendar is full |
+| 503 | `unavailable` | Multi-tenant: KyIdentity has not answered for the organisation, or for its storage, for 24 hours. Retry under the same event ID |
 | 500 | `error` | Retry under the same event ID; KyCalendar forgets it |
 | 200 | `{"outcome":"applied"\|"stale"}` | Done, or an older revision |
 

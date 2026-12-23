@@ -320,5 +320,17 @@ func TestOrgUsedCountsReservationsAndGrowth(t *testing.T) {
 		if want := stored + pending + 700 + growth["usr_alice"]; used != want {
 			t.Fatalf("org-a used %d, want %d stored + %d pending + 700 reserved + %d growth", used, stored, pending, growth["usr_alice"])
 		}
+		// Counted together, each org gets its own senders' growth and nothing of the other's.
+		both, err := c.orgsUsed(ctx, tx, []OrgID{DefaultOrg, "org-a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		carol, err := c.orgUsed(ctx, tx, DefaultOrg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if both["org-a"] != used || both[DefaultOrg] != carol {
+			t.Fatalf("counted together: %v, want org-a %d and %s %d", both, used, DefaultOrg, carol)
+		}
 	})
 }

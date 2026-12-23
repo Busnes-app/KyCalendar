@@ -50,6 +50,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	maxDecodedBytes := fs.Int64("max-decoded-bytes", 0, "override archive-wide cumulative decoded output byte limit (0 = default)")
 	maxMemberDecodedBytes := fs.Int64("max-member-decoded-bytes", 0, "override per-member decoded output byte limit (0 = default)")
 	maxMemoryBytes := fs.Int64("max-memory-bytes", 0, "override archive-wide live decoded memory byte limit (0 = default)")
+	maxTimezones := fs.Int("max-timezones", 0, "override distinct time zone definitions per calendar (0 = default); a calendar over it is reported with the value that opens it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -58,7 +59,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	}
 	if *maxFileBytes < 0 || *maxTotalBytes < 0 || *maxFiles < 0 || *maxMembers < 0 || *maxCalendars < 0 ||
 		*maxChunksPerCal < 0 || *maxTotalChunks < 0 || *maxObjsPerCal < 0 || *maxTotalObjs < 0 ||
-		*maxDecodedBytes < 0 || *maxMemberDecodedBytes < 0 || *maxMemoryBytes < 0 {
+		*maxDecodedBytes < 0 || *maxMemberDecodedBytes < 0 || *maxMemoryBytes < 0 || *maxTimezones < 0 {
 		return fmt.Errorf("resource limits must be non-negative")
 	}
 	pub, err := sealedexport.LoadPublicKey(*exportKeyPath)
@@ -97,6 +98,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			MaxDecodedOutputBytes:       *maxDecodedBytes,
 			MaxMemberDecodedOutputBytes: *maxMemberDecodedBytes,
 			MaxMemoryBytes:              *maxMemoryBytes,
+			MaxTimezones:                *maxTimezones,
 		},
 	}
 	return streamOpenAndWrite(*in, *out, secret, opts, stdout, stderr)
@@ -160,6 +162,15 @@ type reportCalendar struct {
 	Status   string   `json:"status"`
 	Missing  int      `json:"missing,omitempty"`
 	Problems []string `json:"problems,omitempty"`
+	// ImportByHand lists objects that opened but could not go into File, each saved as its own
+	// file to check and import by hand. They are also counted in Missing.
+	ImportByHand []reportHandImport `json:"import_by_hand,omitempty"`
+}
+
+type reportHandImport struct {
+	Object string `json:"object"`
+	File   string `json:"file"` // relative to the member's folder
+	Note   string `json:"note"`
 }
 
 const (
@@ -384,6 +395,11 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		}
 		file := ms.files.unique(safeName(c.ID, "calendar"), ".ics")
 		werr := writeNewInRoot(userRoot, file, c.ICS)
+		var hand []reportHandImport
+		var handProblems []string
+		if werr == nil && len(c.HandImports) > 0 {
+			hand, handProblems = writeHandImports(userRoot, ms.files.unique(strings.TrimSuffix(file, ".ics")+".import-by-hand", ""), c.HandImports)
+		}
 		cerr := userRoot.Close()
 		if cerr != nil {
 			return cerr
@@ -409,8 +425,11 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 		status, missing := calendarStatus(c)
 		ms.calendars = append(ms.calendars, reportCalendar{
 			ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items,
-			Status: status, Missing: missing, Problems: probs,
+			Status: status, Missing: missing, Problems: append(probs, handProblems...), ImportByHand: hand,
 		})
+		for _, h := range hand {
+			fmt.Fprintf(stderr, "! %s: %s: object %s did not go into %s; saved as %s/%s to check and import by hand (%s)\n", userID, c.ID, h.Object, file, ms.folderName, h.File, h.Note)
+		}
 		return nil
 	})
 	if err != nil {
@@ -482,88 +501,39 @@ func streamOpenAndWrite(in, out string, secret []byte, opts openexport.Options, 
 	return nil
 }
 
-// write puts each opened calendar in <out>/<user>/<calendar>.ics, 0600 in 0700 folders, beside a
-// report.json that lists org, export time, and what did not open: an export is never silently
-// short. Every directory is created and opened through pinned os.Root directory handles and every
-// file through userRoot.OpenFile with O_EXCL, so swapping a parent directory with a symlink cannot
-// redirect writes outside the directory we created.
-func write(out string, arch *openexport.Archive, stdout, stderr io.Writer) error {
-	cleanOut := filepath.Clean(out)
-	baseName := filepath.Base(cleanOut)
-	if out == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
-		return fmt.Errorf("invalid output directory %q", out)
+// writeHandImports saves each object in its own .ics file in a new folder of the member's folder,
+// named after the calendar file, and lists what it saved. An object it cannot save is reported
+// as a problem instead; the others are still saved.
+func writeHandImports(userRoot *os.Root, folder string, objs []openexport.HandImport) ([]reportHandImport, []string) {
+	fail := func(name string, err error) string {
+		return fmt.Sprintf("%s: could not be saved to import by hand: %v", name, err)
 	}
-	parentRoot, err := os.OpenRoot(filepath.Dir(cleanOut))
+	var problems []string
+	if err := userRoot.Mkdir(folder, 0o700); err != nil {
+		for _, o := range objs {
+			problems = append(problems, fail(o.Name, err))
+		}
+		return nil, problems
+	}
+	dir, err := userRoot.OpenRoot(folder)
 	if err != nil {
-		return fmt.Errorf("open output parent directory: %w", err)
-	}
-	defer parentRoot.Close()
-	if err := parentRoot.Mkdir(baseName, 0o700); err != nil {
-		return fmt.Errorf("the output directory must be new: %w", err)
-	}
-	outRoot, err := parentRoot.OpenRoot(baseName)
-	if err != nil {
-		return fmt.Errorf("open output directory without following symlinks: %w", err)
-	}
-	defer outRoot.Close()
-	if afterOutRootOpen != nil {
-		afterOutRootOpen()
-	}
-
-	folders := names{}
-	for _, r := range arch.Members {
-		rep := report{
-			OrgID:        arch.OrgID,
-			ExportedAt:   arch.ExportedAt,
-			SignerKeyID:  arch.SignerKeyID,
-			UserID:       r.UserID,
-			NotRecovered: r.NotRecovered,
-			Unopened:     r.Unopened,
+		for _, o := range objs {
+			problems = append(problems, fail(o.Name, err))
 		}
-		folderName := folders.unique(safeName(r.UserID, "user"), "")
-		if err := outRoot.Mkdir(folderName, 0o700); err != nil {
-			return err
-		}
-		if afterUserDirMkdir != nil {
-			afterUserDirMkdir(folderName)
-		}
-		userRoot, err := outRoot.OpenRoot(folderName)
-		if err != nil {
-			return fmt.Errorf("open member output directory %s without following symlinks: %w", folderName, err)
-		}
-		if err := writeMemberDir(userRoot, folderName, r, &rep, stderr); err != nil {
-			userRoot.Close()
-			return err
-		}
-		if err := userRoot.Close(); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "%s: %d calendars opened, %d not opened\n", r.UserID, len(r.Calendars), len(r.Unopened))
+		return nil, problems
 	}
-	return nil
-}
-
-func writeMemberDir(userRoot *os.Root, folderName string, r openexport.Result, rep *report, stderr io.Writer) error {
-	if afterUserRootOpen != nil {
-		afterUserRootOpen(folderName)
-	}
-	files := names{"report.json": true}
-	for _, c := range r.Calendars {
-		file := files.unique(safeName(c.ID, "calendar"), ".ics")
-		if err := writeNewInRoot(userRoot, file, c.ICS); err != nil {
-			return err
+	defer dir.Close()
+	files := names{}
+	var saved []reportHandImport
+	for _, o := range objs {
+		f := files.unique(safeName(strings.TrimSuffix(o.Name, ".ics"), "object"), ".ics")
+		if err := writeNewInRoot(dir, f, o.ICal); err != nil {
+			problems = append(problems, fail(o.Name, err))
+			continue
 		}
-		status, missing := calendarStatus(c)
-		rep.Calendars = append(rep.Calendars, reportCalendar{ID: c.ID, Name: c.Name, Description: c.Description, File: file, Items: c.Items, Status: status, Missing: missing, Problems: c.Problems})
-		if len(c.Problems) > 0 {
-			fmt.Fprintf(stderr, "! %s: %d objects did not open (see report.json)\n", c.ID, len(c.Problems))
-		}
+		saved = append(saved, reportHandImport{Object: o.Name, File: folder + "/" + f, Note: o.Note})
 	}
-	b, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeNewInRoot(userRoot, "report.json", append(b, '\n'))
+	return saved, problems
 }
 
 // names hands out names no earlier one equals, ignoring case.
