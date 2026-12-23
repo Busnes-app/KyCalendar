@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -850,7 +851,7 @@ func TestE2EEP6FeedRefreshSealedBackoff(t *testing.T) {
 // Read-only covers content only: the owner shares the subscribed calendar with Bob, removes Bob
 // and rotates, and the next refresh seals to the new version, which Bob's keys don't open.
 func TestE2EEP6FeedSealsToNewVersionAfterRotate(t *testing.T) {
-	w := newP6World(t)
+	w := newP6WorldWith(t, func(c *config.Config) { c.Tenancy.Sharing = true })
 	const calID = "cal_p6_rotate"
 	gen, err := contentkey.PlanOrgRootGenesis(w.adm.dev, w.dir[w.adm.user.ID].Bundles, "confirm", 0, nil)
 	if err != nil {
@@ -944,29 +945,209 @@ func TestE2EEP6FeedSealsToNewVersionAfterRotate(t *testing.T) {
 	}
 }
 
-// A calendar ID is client-chosen, so its length is bounded at creation: export files and URLs are
-// built from it (64 bytes, as PostgreSQL stores; generated IDs are 40).
-func TestE2EECreateCalendarBoundsIDLength(t *testing.T) {
+// Until the operator opens sharing, a hosted server takes no grant that gives anyone more access to a
+// personal calendar, whatever client signs it. Taking access away and changing the key still work.
+func TestHostedSharingSwitch(t *testing.T) {
+	w := newP6World(t)
+	const calID = "cal_p6_switch"
+	path := "/api/e2ee/v1/calendars/" + calID
+	gen, err := contentkey.PlanOrgRootGenesis(w.adm.dev, w.dir[w.adm.user.ID].Bundles, "confirm", 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := w.adm.postOrgRoot(gen); res.StatusCode != http.StatusCreated {
+		t.Fatalf("org root: %d", res.StatusCode)
+	}
+	root := w.alice.fetchOrgRoot(w.dir)
+	w.createFeedCalendar(w.alice, calID, "Mine", "")
+	const group = "g_p6_switch"
+	if err := w.st.Groups().CreateGroup(w.ctx, &store.Group{ID: group, DisplayName: "Team", OrgID: w.env.org}); err != nil {
+		t.Fatal(err)
+	}
+	var gc *contentkey.AuthChain
+	rosters := map[string]*contentkey.AuthChain{}
+	post := func(what string, rec contentkey.Record, want int) {
+		t.Helper()
+		got := e2eeReq(t, w.srv, w.alice.sess, "POST", path+"/chains/grant", map[string]any{"record": rec.Encode()}, w.alice.proof("POST", path+"/chains/grant"))
+		if got.Code != want || (want == http.StatusForbidden) != strings.Contains(got.Body.String(), "sharing_unavailable") {
+			t.Fatalf("%s: %d %s, want %d", what, got.Code, got.Body, want)
+		}
+		gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, rosters, w.dir)
+	}
+	cut := func() []contentkey.Cutoff {
+		kc := w.alice.fetchCalChain(calID, w.alice.user.ID, gc, rosters, w.dir)
+		return []contentkey.Cutoff{{ChainID: contentkey.ChainID("calendar", calID), Head: kc.Heads[0], Current: true}}
+	}
+	grant := func(c *p4Client, role string, cutoffs ...contentkey.Cutoff) contentkey.Record {
+		t.Helper()
+		rec, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID, Root: root, Grants: gc, Rosters: rosters,
+			TargetKind: "account", TargetID: c.user.ID, Role: role, Cutoffs: cutoffs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	post("first share while closed", grant(w.bob, "reader"), http.StatusForbidden)
+	if gc != nil {
+		t.Fatal("a refused share was stored")
+	}
+
+	w.env.cfg.Tenancy.Sharing = true
+	post("share while open", grant(w.bob, "editor"), http.StatusCreated)
+	w.env.cfg.Tenancy.Sharing = false
+
+	post("another person while closed", grant(w.adm, "reader"), http.StatusForbidden)
+	post("a higher role while closed", grant(w.bob, "manager"), http.StatusForbidden)
+	// Cutoffs mark a lowered role, which passes the switch: on anything else the chain refuses them.
+	for what, rec := range map[string]contentkey.Record{"a first share": grant(w.adm, "reader"), "a higher role": grant(w.bob, "manager")} {
+		raw, err := contentkey.EncodeCutoffs(cut()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := slices.Clone(rec.Fields)
+		fields[len(fields)-2] = raw // the state comes last
+		rec, err = contentkey.NewRecord(rec.Type, rec.Scope, fields...)
+		if err != nil || !bytes.Equal(rec.Field("cutoffs"), raw) {
+			t.Fatal(err)
+		}
+		if err := rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: w.alice.user.ID, Version: w.alice.dev.DeviceID}, w.alice.dev.DeviceSign); err != nil {
+			t.Fatal(err)
+		}
+		if got := e2eeReq(t, w.srv, w.alice.sess, "POST", path+"/chains/grant", map[string]any{"record": rec.Encode()}, w.alice.proof("POST", path+"/chains/grant")); got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), "grant_refused") {
+			t.Fatalf("%s with cutoffs: %d %s", what, got.Code, got.Body)
+		}
+	}
+	bundle, _ := w.dir[w.bob.user.ID].Bundles.Head()
+	roster, groupGrant, err := contentkey.PlanBootstrapGroupGrant(contentkey.BootstrapGroupGrantIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
+		Root: root, Grants: gc, Dir: w.dir, GroupID: group, FirstMember: w.bob.user.ID, FirstMemberBundle: bundle, Role: "editor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("a group while closed", groupGrant, http.StatusForbidden)
+	bootstrap := func() *httptest.ResponseRecorder {
+		return e2eeReq(t, w.srv, w.alice.sess, "POST", path+"/bootstrap-group-grant", map[string]any{"group_id": group,
+			"roster_record": roster.Encode(), "grant_record": groupGrant.Encode()}, w.alice.proof("POST", path+"/bootstrap-group-grant"))
+	}
+	if boot := bootstrap(); boot.Code != http.StatusForbidden || !strings.Contains(boot.Body.String(), "sharing_unavailable") {
+		t.Fatalf("a new group while closed: %d %s", boot.Code, boot.Body)
+	}
+	w.env.cfg.Tenancy.Sharing = true
+	if boot := bootstrap(); boot.Code != http.StatusCreated {
+		t.Fatalf("a new group while open: %d %s", boot.Code, boot.Body)
+	}
+	// Whoever joins a group gets what it was granted, so its roster takes nobody new either.
+	admBundle, _ := w.dir[w.adm.user.ID].Bundles.Head()
+	join := func(what, id string, by *p4Client, want int) {
+		t.Helper()
+		var roster *contentkey.AuthChain
+		if by == w.bob {
+			roster = by.fetchRoster(id, root, w.dir)
+		}
+		member, b := w.adm, admBundle
+		if by == w.adm {
+			member, b = w.bob, bundle
+		}
+		rec, err := contentkey.PlanRosterAdd(contentkey.RosterAddIn{Dev: by.dev, GroupID: id, Roster: roster, Root: root, Dir: w.dir, MemberAccount: member.user.ID, MemberBundle: b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := "/api/e2ee/v1/groups/" + id + "/chains/roster"
+		got := e2eeReq(t, w.srv, by.sess, "POST", at, map[string]any{"record": rec.Encode()}, by.proof("POST", at))
+		if got.Code != want || (want == http.StatusForbidden) != strings.Contains(got.Body.String(), "sharing_unavailable") {
+			t.Fatalf("%s: %d %s, want %d", what, got.Code, got.Body, want)
+		}
+		in, err := w.st.Groups().GetUserGroups(w.ctx, member.user.ID)
+		if err != nil || slices.ContainsFunc(in, func(g *store.Group) bool { return g.ID == id }) != (want == http.StatusCreated) {
+			t.Fatalf("%s: groups %v, %v", what, in, err)
+		}
+	}
+	w.env.cfg.Tenancy.Sharing = false
+	join("into a group with a grant while closed", group, w.bob, http.StatusForbidden)
+	w.env.cfg.Tenancy.Sharing = true
+	join("into a group with a grant while open", group, w.bob, http.StatusCreated)
+	w.env.cfg.Tenancy.Sharing = false
+	if err := w.st.Groups().CreateGroup(w.ctx, &store.Group{ID: "g_p6_plain", DisplayName: "Nothing shared", OrgID: w.env.org}); err != nil {
+		t.Fatal(err)
+	}
+	join("into a group without a grant while closed", "g_p6_plain", w.adm, http.StatusCreated)
+	rosters[group] = w.alice.fetchRoster(group, root, w.dir)
+	gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, rosters, w.dir)
+	kc := w.alice.fetchCalChain(calID, w.alice.user.ID, gc, rosters, w.dir)
+	leave, err := contentkey.RequiredRosterRemoveCutoffs(group, nil, root.Policy(), map[string]contentkey.CalendarCutoffHeads{
+		calID: {CalendarHead: kc.Heads[0], HasCalHead: true, GrantHead: gc.Heads[0], HasGrantHead: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := contentkey.PlanRosterRemove(contentkey.RosterRemoveIn{Dev: w.bob.dev, GroupID: group, Roster: rosters[group], Root: root, MemberAccount: w.adm.user.ID, Cutoffs: leave})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := w.bob.postRoster(group, out); res.StatusCode != http.StatusCreated {
+		t.Fatalf("out of a group while closed: %d", res.StatusCode)
+	}
+	join("back into it while closed", group, w.bob, http.StatusForbidden)
+	rosters[group] = w.alice.fetchRoster(group, root, w.dir)
+	gc = w.alice.fetchGrants(calID, w.alice.user.ID, root, rosters, w.dir)
+
+	post("a lower role while closed", grant(w.bob, "reader", cut()...), http.StatusCreated)
+	for kind, target := range map[string]string{"account": w.bob.user.ID, "group": group} {
+		revoke, err := contentkey.PlanGrantRevoke(contentkey.GrantRevokeIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
+			Grants: gc, Root: root, Rosters: rosters, TargetKind: kind, TargetID: target, Cutoffs: cut()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		post("stop sharing with the "+kind+" while closed", revoke, http.StatusCreated)
+	}
+	rot, err := contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: calID, Owner: w.alice.user.ID,
+		Chain: w.alice.fetchCalChain(calID, w.alice.user.ID, gc, rosters, w.dir), Grants: gc, Rosters: rosters, Dir: w.dir, Pins: w.alice.pins})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := w.alice.postCalPlan(calID, rot); res.StatusCode != http.StatusCreated {
+		t.Fatalf("a new key while closed: %d", res.StatusCode)
+	}
+}
+
+// A calendar ID is client-chosen and ends up in the URLs and export files of everybody the calendar
+// is shared with, so its length and characters are bounded at creation (64 bytes, as PostgreSQL
+// stores; generated IDs are 40).
+func TestE2EECreateCalendarBoundsID(t *testing.T) {
 	w := newP6World(t)
 	w.createFeedCalendar(w.alice, "cal_"+strings.Repeat("a", 60), "At the limit", "")
-	longID := "cal_" + strings.Repeat("a", 61)
-	plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: longID, Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta, err := plan.CalendarKey.SealCalendarMeta(string(w.env.org), "Too long", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	w.createFeedCalendar(w.alice, "Cal-1.b_2", "Every kind of character", "")
 	path := "/api/e2ee/v1/calendars"
-	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", path, map[string]any{
-		"id": longID, "components": []string{"VEVENT"}, "sealed_metadata": meta,
-		"chain_record": plan.Record.Encode(), "wrap_record": plan.Wraps[0].Record.Encode(), "wrapped_seed": plan.Wraps[0].Ciphertext,
-	}, w.alice.proof("POST", path))
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_id") {
-		t.Fatalf("a %d-byte calendar ID: %d %s, want 422 invalid_id", len(longID), rec.Code, rec.Body.String())
+	for _, id := range []string{"cal_" + strings.Repeat("a", 61), ".", "..", "a/b", "a b", "a%2e", "a\\b", "cal_é", "a\x00"} {
+		plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: id, Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, err := plan.CalendarKey.SealCalendarMeta(string(w.env.org), "Refused", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := e2eeReq(t, w.srv, w.alice.sess, "POST", path, map[string]any{
+			"id": id, "components": []string{"VEVENT"}, "sealed_metadata": meta,
+			"chain_record": plan.Record.Encode(), "wrap_record": plan.Wraps[0].Record.Encode(), "wrapped_seed": plan.Wraps[0].Ciphertext,
+		}, w.alice.proof("POST", path))
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_id") {
+			t.Errorf("calendar ID %q: %d %s, want 422 invalid_id", id, rec.Code, rec.Body.String())
+		}
 	}
-	if _, err := w.st.Calendars().GetCalendarByID(w.ctx, longID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("refused calendar was stored: %v", err)
+}
+
+// A browser's enrollment creates the first calendar and task list under the same rule.
+func TestWebEnrollmentBoundsCalendarIDs(t *testing.T) {
+	srv, st, cfg := newHostedTestServer(t)
+	env := p4Env{t: t, srv: srv, st: st, cfg: cfg, org: "org-a"}
+	u := isolationUser(t, st, "member-a", "user", env.org)
+	for _, ids := range [][]string{{"..", "tasks"}, {"cal", "."}, {"cal a", "tasks"}} {
+		p := env.prepareWebEnrollment(u, ids...)
+		if w := e2eeReq(t, srv, p.session, "POST", "/api/e2ee/v1/accounts/me/enroll", p.body, nil); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_parts") {
+			t.Errorf("enrollment with %q: %d %s", ids, w.Code, w.Body)
+		}
+	}
+	p := env.prepareWebEnrollment(u, "Cal-1.b_2", "tasks")
+	if w := e2eeReq(t, srv, p.session, "POST", "/api/e2ee/v1/accounts/me/enroll", p.body, nil); w.Code != http.StatusCreated {
+		t.Errorf("enrollment: %d %s", w.Code, w.Body)
 	}
 }

@@ -13,9 +13,9 @@ page is its published form.
 exists and has passed review: owner decision D2, `sealedModeComplete` in
 `internal/config/hosted.go`, opened by the owner on 15 Dec 2026. The server side of sealing is
 built and tested: sealed objects, signed chains, wraps, sharing, scheduling, booking, feeds,
-meetings. The web client covers personal calendars and tasks, sharing with members and sealed
-booking pages; the view of calendars shared with you, group calendars and scheduling in the
-browser, the desktop bridge and the Android app are separate work. Claims below about those parts
+meetings. The web client covers personal calendars and tasks, calendars other members share and
+sealed booking pages; sharing one's own calendar (built, switched off in the browser and on hosted servers until it
+can be stopped there), group calendars and scheduling in the browser, the desktop bridge and the Android app are separate work. Claims below about those parts
 describe what the hosted build promises and what its tests pin, not something a hosted user can
 use yet.
 
@@ -76,9 +76,14 @@ Each claim says what it covers, what it does not, and where it is tested.
    session, app-password, MCP or transition slot). *Tests:* `TestHostedMuxAllowlist`,
    `TestV2SlotChainSigners`.
 4. **Sharing is client to client and membership is signed.** The server cannot add a holder no
-   authorised member signed for, hand a holder a seed it knows, or grant itself admin authority.
+   authorised member signed for, hand a holder a seed it knows, or grant itself admin authority. A
+   calendar shared with a member opens in the browser only with its owner's signed chain, a grant the
+   owner signed for that member and an identity of the owner the member accepted; the owner and the
+   right to write come from those signatures, not from the server's list. *Tests:*
+   `TestSharedCalendarOpensForItsMember`, `TestSharedCalendarRefusesTampering`.
 5. **Keys are trusted on first sight and pinned.** A later change to a pinned identity key blocks
-   sharing and sealing to that account until the user confirms the new safety number. Comparing
+   sharing and sealing to that account, and opening calendars it shares, until the user confirms the
+   new safety number (`TestSharedCalendarOwnerKeyChange`). Comparing
    safety numbers is optional; business admins compare when they approve a member.
 6. **Verified clients and unverified web sessions differ.** The bridge, the native apps and Krotri
    Verify-pinned sessions run code that was checked. An unverified web session trusts the code the

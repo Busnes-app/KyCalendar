@@ -281,7 +281,7 @@ func (h *userResourceHandler) Delete(r *http.Request, id string) error {
 			return scimStoreError(err, id)
 		}
 		if err := h.beforeDelete(r.Context(), id); err != nil {
-			log.Printf("[SCIM] closing meetings for %q before delete: %v", id, err)
+			log.Printf("[SCIM] closing meetings for %q before delete: %s", id, store.LogText(err))
 			return protocolErrors.ScimErrorInternal
 		}
 	}
@@ -693,7 +693,7 @@ func refused(r *http.Request, st store.Store, hashIP func(*http.Request) string,
 	log.Printf("[SCIM] %s id=%q %s", rec.Action, rec.Resource, rec.Details)
 	// Detached: a client that hangs up never drops the audit row.
 	if aerr := st.Audit().LogAudit(context.WithoutCancel(r.Context()), rec); aerr != nil {
-		log.Printf("[SCIM] audit of %s failed: %v", rec.Action, aerr)
+		log.Printf("[SCIM] audit of %s failed: %s", rec.Action, store.Cause(aerr))
 	}
 	return err
 }

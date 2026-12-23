@@ -67,18 +67,18 @@ func (s *Server) meetingsFor(u *store.User) bool {
 // the meetings job. It reports whether anything was due or the pass failed.
 func (s *Server) SyncMeetings(ctx context.Context) (busy bool) {
 	if err := s.store.Calendars().RefreshMeetings(ctx, meetingNow()); err != nil {
-		log.Printf("[KYMESSAGES] refreshing guest windows failed: %v", err)
+		log.Printf("[KYMESSAGES] refreshing guest windows failed: %s", store.Cause(err))
 		busy = true
 	}
 	for ctx.Err() == nil {
 		due, err := s.store.Calendars().DueMeetings(ctx, meetingNow(), meetingBatch)
 		if err != nil {
-			log.Printf("[KYMESSAGES] listing due meetings failed: %v", err)
+			log.Printf("[KYMESSAGES] listing due meetings failed: %s", store.Cause(err))
 			return true
 		}
 		for _, m := range due {
 			if err := s.syncMeeting(ctx, m); err != nil {
-				log.Printf("[KYMESSAGES] meeting %s: recording the result failed: %v", m.ID, err)
+				log.Printf("[KYMESSAGES] meeting %s: recording the result failed: %s", m.ID, store.Cause(err))
 				return true
 			}
 		}

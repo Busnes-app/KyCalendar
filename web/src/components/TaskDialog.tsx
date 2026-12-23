@@ -3,6 +3,7 @@ import { ExternalLink, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { Modal } from './ui';
 import { pickFromDrive } from '../drivePicker';
 import type { CalendarInfo } from '../calendarApi';
+import { CalendarOptions } from './CalendarOptions';
 import { useTasksData } from '../tasksData';
 import { imageURL, type FileLink, type Reminder, type Status, type Task, type TaskBody } from '../tasksApi';
 import { dateOnly, localRFC3339 } from '../taskParse';
@@ -120,6 +121,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) { setError('A task needs a title.'); return; }
+    if (!task && !list) { setError('Choose a list.'); return; }
     const ok = await act(() => (task ? (Object.keys(body).length ? data.patchTask(task, body) : Promise.resolve()) : data.createTask(list, { ...initial, ...body, title: title.trim() })));
     if (ok) onClose();
   }
@@ -140,8 +142,8 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
         {!task && (
           <>
             <label htmlFor="tk-list">List</label>
-            <select id="tk-list" value={list} onChange={(e) => setList(e.target.value)}>
-              {writable.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <select id="tk-list" value={list} required onChange={(e) => setList(e.target.value)}>
+              <CalendarOptions calendars={writable} ask={defaultList ? undefined : 'Choose a list'} />
             </select>
           </>
         )}

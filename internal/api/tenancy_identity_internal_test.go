@@ -352,10 +352,10 @@ func TestExportOnlySignInReachesOnlyTheExport(t *testing.T) {
 	}
 
 	// A calendar that fails before the download starts is an error, never an empty zip.
-	defer func(f func(context.Context, store.Store, string) ([]byte, int, []*store.CalendarObject, error)) {
+	defer func(f func(context.Context, store.Store, string) ([]byte, int, []calexport.Object, error)) {
 		calendarICS = f
 	}(calendarICS)
-	calendarICS = func(context.Context, store.Store, string) ([]byte, int, []*store.CalendarObject, error) {
+	calendarICS = func(context.Context, store.Store, string) ([]byte, int, []calexport.Object, error) {
 		return nil, 0, nil, errors.New("database unavailable")
 	}
 	if w := get(c, "/api/export"); w.Code != http.StatusServiceUnavailable || w.Header().Get("Content-Disposition") != "" {
@@ -367,7 +367,7 @@ func TestExportOnlySignInReachesOnlyTheExport(t *testing.T) {
 	if _, err := rawSQL(t, s).Exec(fmt.Sprintf(`UPDATE orgs SET seen_at = seen_at - %d WHERE id = 'org-a'`, int(store.OrgFresh.Seconds())+1)); err != nil {
 		t.Fatal(err)
 	}
-	calendarICS = calexport.CalendarICS
+	calendarICS = storedCalendarICS
 	if w := get(c, "/api/export"); w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("export with a stale org answer: %d", w.Code)
 	}
