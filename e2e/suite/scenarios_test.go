@@ -170,7 +170,8 @@ func TestScenarios(t *testing.T) {
 	})
 
 	t.Run("S3 encrypted event in the shipped web app", func(t *testing.T) {
-		s.startBrowser(t)
+		s.buildBrowser(t)
+		s.startCalendarWeb(t)
 		start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Hour)
 		title := "S3 " + random(8)
 		// busy is whether who sees a1 busy in the event's hour.
@@ -197,7 +198,7 @@ func TestScenarios(t *testing.T) {
 		}
 
 		const local = "2006-01-02T15:04" // the browser's time zone is UTC
-		s.visit(t, people["a1"],
+		s.visit(t, people["a1"], calX,
 			visitStep{Do: "create", Title: title, Start: start.Format(local), End: start.Add(time.Hour).Format(local)}, visitStep{Do: "see", Title: title})
 		if !busy("a2") {
 			t.Error("a2 does not see a1 busy in the event's hour")
@@ -205,7 +206,7 @@ func TestScenarios(t *testing.T) {
 		if busy("b1") {
 			t.Error("b1, in another org, sees a1 busy")
 		}
-		s.visit(t, people["a2"], visitStep{Do: "miss", Title: title})
+		s.visit(t, people["a2"], calX, visitStep{Do: "miss", Title: title})
 
 		// Nothing the server stores holds the title, as text or in a bytea column's hex. a1's address,
 		// which the server does keep, shows that the dump holds this cell's rows.
@@ -217,12 +218,54 @@ func TestScenarios(t *testing.T) {
 			t.Error("the event's title is readable in KyCalendar's database")
 		}
 
-		s.visit(t, people["a1"], visitStep{Do: "delete", Title: title})
+		s.visit(t, people["a1"], calX, visitStep{Do: "delete", Title: title})
 		if busy("a2") {
 			t.Error("a2 still sees a1 busy after the event was deleted")
 		}
 		notRun(t, "inviting a2, the meeting room at KyMessages, and a cancellation freeing a2's hour: the pinned hosted web app refuses people and meetings (web/src/sealedCalendarData.tsx, eventFields)")
 		notRun(t, "invitations by mail to and from people outside: native receiving and SMTP are off")
+	})
+
+	t.Run("S4 encrypted mail between two members", func(t *testing.T) {
+		s.buildBrowser(t)
+		a1, a2, b1 := people["a1"], people["a2"], people["b1"]
+		title, text, early, draft := "S4 "+random(8), "words "+random(8), "S4 early "+random(8), "S4 draft "+random(8)
+
+		// a2 has not set up encryption yet: a message must not go out readable.
+		said := s.visit(t, a1, post, visitStep{Do: "attempt", To: a2.mailbox(), Title: early, Text: text})
+		if !strings.Contains(said, "REFUSED") {
+			t.Errorf("a1's message to a2, who can't receive encrypted mail yet, was not refused (expected until KyPost #1042 and #1043)")
+		}
+
+		s.visit(t, a2, post, visitStep{Do: "none", Title: title, Folder: "Inbox"}) // sets up a2's encryption
+		s.visit(t, a1, post, visitStep{Do: "write", To: a2.mailbox(), Title: title, Text: text})
+		sent := time.Now()
+		s.visit(t, a2, post, visitStep{Do: "read", Title: title, Text: text, Folder: "Inbox"})
+		t.Logf("sent, delivered, found, opened and opened again after a reload within %s", time.Since(sent).Round(time.Second))
+		s.visit(t, a1, post, visitStep{Do: "read", Title: title, Text: text, Folder: "Sent"},
+			visitStep{Do: "draft", To: a2.mailbox(), Title: draft, Text: text})
+		s.visit(t, b1, post, visitStep{Do: "none", Title: title, Folder: "Inbox"})
+
+		// Neither the message nor a1's copy nor the draft is readable in the database or the files.
+		dump, err := s.compose("exec", "-T", "postgres", "pg_dump", "-U", "postgres", "--data-only", "kypost")
+		if err != nil || !strings.Contains(dump, a1.mailbox()) {
+			t.Fatalf("no usable dump of kypost: %v", err)
+		}
+		// First that they are there, as OpenPGP: a2's copy, a1's Sent copy and the draft.
+		if n := strings.Count(dump, hex.EncodeToString([]byte("application/pgp-encrypted"))); n < 3 {
+			t.Errorf("KyPost stores %d encrypted messages, want at least 3", n)
+		}
+		for what, secret := range map[string]string{"text": text, "subject": title, "draft's subject": draft} {
+			for _, form := range []string{secret, hex.EncodeToString([]byte(secret)), strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(secret)), "=")} {
+				if strings.Contains(dump, form) {
+					t.Errorf("the %s is readable in KyPost's database", what)
+					break
+				}
+			}
+			if out, _ := s.compose("exec", "-T", "s3", "grep", "-rlF", secret, "/data"); strings.Contains(out, "/data") {
+				t.Errorf("the %s is readable in KyPost's files: %s", what, out)
+			}
+		}
 	})
 
 	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.

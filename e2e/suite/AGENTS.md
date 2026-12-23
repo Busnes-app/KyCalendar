@@ -92,10 +92,15 @@ repository as a copy.
   exercises:
   - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost.
   - **S3**: a1 makes, sees and deletes an event in the hosted Calendar with Chromium
-    (`browser_test.go`, `images/browser/calendar.mjs`): the shipped web apps and their WebAssembly, KyIdentity's
+    (`browser_test.go`, `images/browser/visit.mjs`): the shipped web apps and their WebAssembly, KyIdentity's
     keyring page included. a2 sees a1 busy in that hour, b1 (another org) learns nothing, a2's own
     calendar doesn't show it, and a dump of KyCalendar's database doesn't hold the title. Inviting
     people and meeting rooms are `NOT RUN`: the pinned hosted web app refuses them.
+  - **S4**: mail between two members in Chromium, encrypted: a1 writes to a2, a2 finds it with the lock, reads it and
+    reads it again after a reload; so does a1 with the Sent copy, and a draft survives a reload. b1 sees nothing. KyPost's
+    database holds the messages as OpenPGP, and neither it nor the files hold a readable word. KyPost delivers between
+    members itself, so receiving and SMTP stay off. A message to somebody who has not set up encryption
+    must be refused.
   - **KyNotes** (S1, S2, isolation, S6, S7): a1, a2 and b1 sign in at KyNotes and c1 (cell `e2e-2`)
     is refused `org_not_active`; KyNotes' storage reports for A and B reach KyIdentity's
     `org_storage` and grow with B's writes, and none is made for C. a1 and b1 each make data;

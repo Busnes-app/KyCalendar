@@ -3,7 +3,7 @@ FROM mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795
 WORKDIR /suite
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY calendar.mjs ./
+COPY visit.mjs ./
 RUN install -d -o pwuser -g pwuser -m 700 /profile
 USER pwuser
-ENTRYPOINT ["node", "/suite/calendar.mjs"]
+ENTRYPOINT ["node", "/suite/visit.mjs"]

@@ -15,28 +15,40 @@ import (
 // artifacts holds a screenshot of each visit that failed; the workflow keeps it.
 const artifacts = "artifacts"
 
-// visitStep is one thing a person does in the hosted Calendar (images/browser/calendar.mjs).
+// visitStep is one thing a person does in a hosted app (images/browser/visit.mjs).
 type visitStep struct {
-	Do    string `json:"do"` // create, see, miss or delete
+	Do    string `json:"do"` // Calendar: create, see, miss, delete; Mail: write, attempt, read, none, draft
 	Title string `json:"title"`
-	Start string `json:"start,omitempty"`
-	End   string `json:"end,omitempty"`
+	To    string `json:"to,omitempty"`
+	Text  string `json:"text,omitempty"`
+	// Folder is Mail's folder to look in.
+	Folder string `json:"folder,omitempty"`
+	Start  string `json:"start,omitempty"`
+	End    string `json:"end,omitempty"`
 }
 
-// startBrowser builds Chromium's image and starts the hosted web app of the pinned KyCalendar.
-func (s *suite) startBrowser(t *testing.T) {
+// buildBrowser builds Chromium's image.
+func (s *suite) buildBrowser(t *testing.T) {
+	t.Helper()
+	build(t, "kye2e/browser:"+s.pins["kycalendar"].sha, "images/browser")
+}
+
+// startCalendarWeb starts the hosted web app of the pinned KyCalendar.
+func (s *suite) startCalendarWeb(t *testing.T) {
 	t.Helper()
 	pin := s.pins["kycalendar"]
 	build(t, "kye2e/calendar-web:"+pin.sha, "-f", "images/calendar-web.Dockerfile", "--build-arg", "REPO="+pin.repo, "--build-arg", "SHA="+pin.sha, "images")
-	build(t, "kye2e/browser:"+pin.sha, "images/browser")
 	if out, err := s.compose("--profile", "browser", "up", "-d", "--no-deps", "calendar-web"); err != nil {
 		t.Fatalf("the hosted Calendar web app did not start: %v\n%s", err, out)
 	}
 }
 
-// visit opens KyCalendar X as p in Chromium and does the steps there. p's browser profile, with the
-// keys the web apps keep in it, lasts from one visit to the next.
-func (s *suite) visit(t *testing.T, p *person, steps ...visitStep) {
+// ready is the button that shows that an app is open in Chromium.
+var ready = map[string]string{calX: "New event", post: "New email"}
+
+// visit opens app as p in Chromium and does the steps there. p's browser profile, with the
+// keys the web apps keep in it, lasts from one visit to the next. It returns what the script printed.
+func (s *suite) visit(t *testing.T, p *person, app string, steps ...visitStep) string {
 	t.Helper()
 	key := s.passkeys[p.email]
 	if key == nil {
@@ -47,7 +59,7 @@ func (s *suite) visit(t *testing.T, p *person, steps ...visitStep) {
 		t.Fatal(err)
 	}
 	key.count += 1000 // past anything used so far; Chromium counts on from here
-	in, err := json.Marshal(map[string]any{"origin": calX, "issuer": issuer, "username": p.email, "password": p.password, "spki": s.spki, "steps": steps, "profile": p.name,
+	in, err := json.Marshal(map[string]any{"origin": app, "ready": ready[app], "issuer": issuer, "username": p.email, "password": p.password, "spki": s.spki, "steps": steps, "profile": p.name,
 		"passkey": map[string]any{"id": base64.StdEncoding.EncodeToString(key.id), "key": base64.StdEncoding.EncodeToString(der), "count": key.count}})
 	if err != nil {
 		t.Fatal(err)
@@ -63,10 +75,11 @@ func (s *suite) visit(t *testing.T, p *person, steps ...visitStep) {
 	os.Chmod(out, 0o777) // Chromium runs as another user
 	said, err := s.composeIn(bytes.NewReader(in), "--profile", "browser", "run", "--rm", "--no-deps", "-T",
 		"-v", out+":/out", "browser")
-	t.Logf("%s in the hosted Calendar:\n%s", p.name, said)
+	t.Logf("%s in %s:\n%s", p.name, appName(app), said)
 	if err != nil {
-		t.Fatalf("%s in the hosted Calendar: %v", p.name, err)
+		t.Fatalf("%s in %s: %v", p.name, appName(app), err)
 	}
+	return said
 }
 
 // spki is the certificate's public key pin, as Chromium takes it.
