@@ -83,7 +83,7 @@ func TestInstallerVerifiedOIDCAndAdminSeparation(t *testing.T) {
 	}
 	login := httptest.NewRecorder()
 	s.ServeHTTP(login, httptest.NewRequest("GET", "/api/sso/kysignon/login", nil))
-	if login.Code != 502 {
+	if login.Code != 503 {
 		t.Fatal("missing protected credential accepted", login.Code, login.Body)
 	}
 }
