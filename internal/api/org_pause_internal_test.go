@@ -117,6 +117,12 @@ func (w *pauseWorld) paused(when string) {
 }
 func (w *pauseWorld) revoked(when string) { w.Helper(); w.want(when, 401, "", 401, "session_revoked") }
 
+// expired: the sign-ins are over, but a phone keeps its copy and asks for a new one.
+func (w *pauseWorld) expired(when string) {
+	w.Helper()
+	w.want(when, 401, "", 401, "session_expired")
+}
+
 // ended: the account is disabled or gone, which alone lets a phone erase.
 func (w *pauseWorld) ended(when string) { w.Helper(); w.want(when, 401, "", 401, "account_revoked") }
 
@@ -256,8 +262,8 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 }
 
 // The logouts KyIdentity sends for a suspended organisation end nothing. They wait until this server
-// knows the status, and one that arrives after the resume changes nothing. The same logout without the
-// reason then ends the sign-in it had kept.
+// knows the status. One that arrives after the resume finds nothing off and ends the sign-in as
+// expired. The same logout without the reason revokes what was kept.
 func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
 	w := newPauseWorld(t)
 	first := w.logout(w.sid("phone"), store.ReasonOrgNotActive)
@@ -280,9 +286,12 @@ func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
 	w.kyIdentitySays("active")
 	w.s.SyncOrgs(t.Context())
 	w.deliver(w.logout(w.sid("web"), store.ReasonOrgNotActive))
+	w.want("a late logout after the resume", 401, "", 200, "")
 	w.deliver(w.logout("", store.ReasonOrgNotActive))
-	w.works("a late logout after the resume")
+	w.expired("a late logout of every sign-in after the resume")
 
+	w.signIn()
+	w.works("signed in again")
 	w.deliver(w.logout("", ""))
 	w.revoked("the logout without a reason")
 	if err := w.s.store.Users().RevokeSSOUser(t.Context(), w.alice.ID, true); err != nil {
@@ -353,6 +362,58 @@ func TestLogoutsOfAStoppedOrgShareALaterRead(t *testing.T) {
 	}
 	mu.Unlock()
 	w.paused("after the logouts")
+}
+
+// The app is turned off for a person, and their own update is late or lost: the organisation and the
+// person still look active here. The logout then ends the sign-in it names, as expired, so that nothing
+// goes on working and no phone erases its copy.
+func TestAStopNotKnownHereExpiresTheSignIn(t *testing.T) {
+	for _, subject := range []bool{false, true} {
+		stop := func(w *pauseWorld) {
+			w.Helper()
+			if subject {
+				w.deliver(w.logout("", store.ReasonOrgNotActive))
+				return
+			}
+			w.deliver(w.logout(w.sid("web"), store.ReasonOrgNotActive))
+			w.deliver(w.logout(w.sid("phone"), store.ReasonOrgNotActive))
+		}
+		w := newPauseWorld(t)
+		sid := w.sid("web")
+		stop(w)
+		w.expired(fmt.Sprint("the person's update is missing, subject-wide ", subject))
+		if r := ssoLogin(t, w.s, w.idp, "alice", sid); !subject && ssoSession(r) != nil {
+			t.Error("a callback of the ended sign-in still signed in")
+		}
+		w.update("user.updated", false, store.ReasonOrgNotActive)
+		w.expired("the late update")
+		w.update("user.updated", true, "")
+		w.expired("the old sign-ins after the return")
+
+		w = newPauseWorld(t) // the update came first: everything is kept
+		w.update("user.updated", false, store.ReasonOrgNotActive)
+		stop(w)
+		w.paused("the logout after the update")
+		w.update("user.updated", true, "")
+		w.works("resumed")
+	}
+	// A token may name the sid alone. A status that can't be judged yet is no stop.
+	w := newPauseWorld(t)
+	p := w.s.signin.Load()
+	bySID := &sso.LogoutClaims{SessionID: w.sid("phone"), OrgID: "org-a"}
+	if keep, err := w.s.logoutAlreadyRefused(t.Context(), p, bySID); keep || err != nil {
+		t.Errorf("active, by sid: keep %t, %v", keep, err)
+	}
+	w.update("user.updated", false, store.ReasonOrgNotActive)
+	if keep, err := w.s.logoutAlreadyRefused(t.Context(), p, bySID); !keep || err != nil {
+		t.Errorf("paused, by sid: keep %t, %v", keep, err)
+	}
+	if _, err := rawSQL(t, w.s).Exec(`UPDATE orgs SET status = 'stale' WHERE id = 'org-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if keep, err := w.s.logoutAlreadyRefused(t.Context(), p, bySID); keep || err == nil {
+		t.Errorf("status unknown: keep %t, %v", keep, err)
+	}
 }
 
 // After a restore KyIdentity asks everyone to sign in again: the phone's session ends as expired, so
@@ -638,7 +699,7 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 	}
 }
 
-// A single-tenant server knows no organisation status: the logout ends nothing and reads nothing.
+// A single-tenant server knows no organisation status and reads none: only the person decides.
 func TestALogoutForAStoppedOrgInSingleMode(t *testing.T) {
 	s, _ := davInternalServer(t)
 	idp := newSigningIdP(t)
@@ -651,13 +712,25 @@ func TestALogoutForAStoppedOrgInSingleMode(t *testing.T) {
 	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kc", "", idp.Client()))
 	cookie := ssoSession(ssoLogin(t, s, idp, "alice", "sid-1"))
 	w := &pauseWorld{T: t, s: s, idp: idp}
-	w.deliver(w.logout("sid-1", store.ReasonOrgNotActive))
-	if !signedIn(s, cookie) || len(list.requests()) != 0 {
-		t.Fatalf("signed in %v, %d reads", signedIn(s, cookie), len(list.requests()))
+	alice, err := s.store.Users().GetUserBySSO(t.Context(), "kysignon", "alice")
+	if err != nil {
+		t.Fatal(err)
 	}
-	w.deliver(w.logout("sid-1", ""))
-	if signedIn(s, cookie) {
-		t.Fatal("still signed in after the logout without a reason")
+	status := func(to string) {
+		t.Helper()
+		if _, err := rawSQL(t, s).Exec(`UPDATE users SET status = '` + to + `' WHERE id = '` + alice.ID + `'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status(store.AccountPaused)
+	w.deliver(w.logout("sid-1", store.ReasonOrgNotActive))
+	status("active")
+	if !signedIn(s, cookie) {
+		t.Fatal("the sign-in of a paused person was not kept")
+	}
+	w.deliver(w.logout("sid-1", store.ReasonOrgNotActive))
+	if signedIn(s, cookie) || len(list.requests()) != 0 {
+		t.Fatalf("nobody is paused: signed in %v, %d reads", signedIn(s, cookie), len(list.requests()))
 	}
 }
 

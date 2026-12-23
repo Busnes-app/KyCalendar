@@ -455,10 +455,11 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
 - Its `jti` is spent once in `spent_challenges` (keyed by issuer and `jti`, hashed) until the
   token can no longer be accepted. A replay is refused and audited `auth.sso_logout_replayed`.
   KyIdentity sends a fresh token for each delivery attempt.
-- `ky_reason` in the token says why. `org_not_active` ends nothing: KyCalendar reads the org's status
-  first, if it doesn't already know it as stopped, and answers `503` when it can't, before the `jti`
-  is spent. `sign_in_again` expires the sessions instead of revoking them. No reason, or an unknown
-  one, ends them as above.
+- `ky_reason` in the token says why. For `org_not_active` KyCalendar reads the org's status first, if it
+  doesn't already know it as stopped, and answers `503` when it can't, before the `jti` is spent. If the
+  org or the person is off here, it ends nothing. If both still look active, the person's own update is
+  late or lost, and it expires the sessions. `sign_in_again` expires them too, instead of revoking them.
+  No reason, or an unknown one, ends them as above.
 
 ### Suite answers
 

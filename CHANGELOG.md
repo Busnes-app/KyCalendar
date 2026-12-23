@@ -7,8 +7,9 @@
   browser and in the apps, and their sign-ins are kept, so everyone goes on without signing in again
   once it is active. Until now those sign-ins were ended, and an app could not tell this from a
   disabled account. A deleted organisation still ends them, and so does disabling or removing a
-  person, also while the organisation is suspended. Sign-out messages and directory updates from KyIdentity can now carry the
-  reason (`ky_reason`): `org_not_active` ends nothing, `sign_in_again` ends a sign-in as expired
+  person, also while the organisation is suspended. Sign-out messages and directory updates from
+  KyIdentity can now carry the reason (`ky_reason`): `org_not_active` keeps the sign-ins, or ends them as expired when neither the
+  organisation nor the person is off here yet, `sign_in_again` ends a sign-in as expired
   instead of revoked, and no reason or an unknown one revokes as before. A person KyCalendar is turned
   off for shows as "Paused" in People; KyIdentity lifts the pause, not an administrator here. Their
   waiting mail, meeting rooms and presence go out afterwards, and their outside calendars keep the

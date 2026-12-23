@@ -706,8 +706,9 @@ func ssoSID(p *sso.Provider, sid string) string {
 
 // handleBackchannelLogout is the OpenID Connect Back-Channel Logout receiver: the live provider
 // POSTs a signed logout_token when a login ends there, and every local session of it ends here.
-// KyIdentity's ky_reason says why: org_not_active ends nothing and waits until this server knows
-// the org's state; sign_in_again ends sessions as expired. None, or an unknown one, revokes.
+// KyIdentity's ky_reason says why: org_not_active waits until this server knows the org's state, then
+// ends nothing if the org or the person is off here, else it ends sessions as expired, as
+// sign_in_again does. None, or an unknown one, revokes.
 func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p := s.signin.Load()
@@ -734,9 +735,13 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	orgStopped := claims.Reason == store.ReasonOrgNotActive
-	if orgStopped {
-		if err := s.refreshStoppedOrg(r.Context(), store.OrgID(claims.OrgID)); err != nil {
+	keep := claims.Reason == store.ReasonOrgNotActive
+	if keep {
+		err := s.refreshStoppedOrg(r.Context(), store.OrgID(claims.OrgID))
+		if err == nil {
+			keep, err = s.logoutAlreadyRefused(r.Context(), p, claims)
+		}
+		if err != nil {
 			log.Print("sso: back-channel logout waits: the organisation's status is not known")
 			w.Header().Set("Retry-After", "30")
 			s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The organisation's status is not known yet; send this again", "code": "unavailable"})
@@ -756,13 +761,14 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if orgStopped { // the org or the person's pause decides who is refused; nothing is revoked
+	if keep { // the org or the person's pause decides who is refused; nothing is revoked
 		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session", Details: "reason=" + claims.Reason})
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	fenceUntil := time.Now().Add(ssoLogoutFence)
-	expire := claims.Reason == "sign_in_again" // KyIdentity was restored: nobody lost their access
+	// Expired, not revoked, so no app erases: KyIdentity was restored, or its stop is not known here.
+	expire := claims.Reason == "sign_in_again" || claims.Reason == store.ReasonOrgNotActive
 	if claims.SessionID != "" {
 		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil, expire)
 	} else {
@@ -777,6 +783,44 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 	}
 	_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session"})
 	w.WriteHeader(http.StatusOK)
+}
+
+// logoutAlreadyRefused reports whether the org or the person an org_not_active logout names is refused
+// here anyway, so their sign-ins can wait for the return. If both still look active, the person's own
+// update is late or lost, and keeping the sign-in would keep it working.
+func (s *Server) logoutAlreadyRefused(ctx context.Context, p *sso.Provider, claims *sso.LogoutClaims) (bool, error) {
+	ten, err := s.store.Tenancy(ctx)
+	if err != nil {
+		return false, err
+	}
+	if ten.Multi {
+		switch st, err := s.store.OrgState(ctx, store.OrgID(claims.OrgID)); {
+		case err != nil:
+			return false, err
+		case st == store.OrgUnknown:
+			return false, errors.New("organisation status unknown")
+		case st != store.OrgServing:
+			return true, nil
+		}
+	}
+	var u *store.User
+	if claims.SessionID != "" {
+		id, err := s.store.Sessions().SSOSessionUser(ctx, ssoSID(p, claims.SessionID))
+		if err != nil {
+			return false, err
+		}
+		if id != "" {
+			if u, err = s.store.Users().GetUserByID(ctx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return false, err
+			}
+		}
+	}
+	if u == nil && claims.Subject != "" {
+		if u, err = s.directoryAccount(ctx, p.Binding, claims.Subject); err != nil {
+			return false, err
+		}
+	}
+	return u != nil && u.Status != "active", nil
 }
 
 // logoutOrgRefused, in multi-tenant mode, refuses a logout token whose org_id is missing or is
