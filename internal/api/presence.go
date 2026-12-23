@@ -31,17 +31,17 @@ func (s *Server) SyncPresence(ctx context.Context) bool {
 	}
 	cals := s.store.Calendars()
 	if err := cals.RefreshPresence(ctx, meetingNow()); err != nil {
-		log.Printf("[KYMESSAGES] refreshing status pushes failed: %v", err)
+		log.Printf("[KYMESSAGES] refreshing status pushes failed: %s", store.Cause(err))
 		return true
 	}
 	due, err := cals.DuePresence(ctx, meetingNow(), presenceBatch)
 	if err != nil {
-		log.Printf("[KYMESSAGES] listing status pushes failed: %v", err)
+		log.Printf("[KYMESSAGES] listing status pushes failed: %s", store.Cause(err))
 		return true
 	}
 	for _, p := range due {
 		if err := s.pushPresence(ctx, p); err != nil {
-			log.Printf("[KYMESSAGES] status push for %s: recording the result failed: %v", p.UserID, err)
+			log.Printf("[KYMESSAGES] status push for %s: recording the result failed: %s", p.UserID, store.Cause(err))
 			return true
 		}
 	}
@@ -66,7 +66,7 @@ func (s *Server) pushPresence(ctx context.Context, p store.PresencePush) error {
 	}
 	busy, err := scheduling.MeetingBlocks(ctx, s.store, u, now, now.Add(kymessages.BusyAhead))
 	if err != nil {
-		log.Printf("[KYMESSAGES] status push for %s: %v", u.ID, err)
+		log.Printf("[KYMESSAGES] status push for %s: %s", u.ID, store.Cause(err))
 		return cals.RetryPresence(ctx, p.UserID, now.Add(meetingWait(p.Attempts)))
 	}
 	who, err := s.kymUser(ctx, u)

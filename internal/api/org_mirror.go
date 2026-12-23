@@ -44,7 +44,7 @@ func (s *Server) SyncOrgs(ctx context.Context) {
 	case <-r.done:
 		if r.err != nil {
 			// suitedir errors carry neither the credentials nor the response body.
-			log.Printf("suite: orgs: %v", r.err)
+			log.Printf("suite: orgs: %s", store.LogText(r.err))
 		} else {
 			s.SyncStoragePool(ctx)
 		}
@@ -228,7 +228,7 @@ func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 	}
 	due, err := s.store.OrgsToPurge(ctx)
 	if err != nil {
-		log.Printf("orgs: listing deleted orgs: %v", err)
+		log.Printf("orgs: listing deleted orgs: %s", store.Cause(err))
 		return
 	}
 	for _, org := range due {
@@ -236,7 +236,7 @@ func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 			return
 		}
 		if err := s.PurgeDeletedOrg(ctx, org); err != nil {
-			log.Printf("orgs: purge of %s stopped, resumes next run: %v", org, err)
+			log.Printf("orgs: purge of %s stopped, resumes next run: %s", org, store.LogText(err))
 			continue
 		}
 		log.Printf("orgs: purged %s", org)

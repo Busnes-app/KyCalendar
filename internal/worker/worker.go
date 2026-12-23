@@ -6,6 +6,8 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 // Job is one periodic task. Every job runs on its own goroutine, so a slow one never
@@ -74,9 +76,9 @@ func Run(ctx context.Context, locks Locker, o Options, jobs []Job) {
 			return
 		}
 		if won {
-			log.Printf("[WORKER] stopped running scheduled jobs: %v", err)
+			log.Printf("[WORKER] stopped running scheduled jobs: %s", store.Cause(err))
 		} else if err != nil {
-			log.Printf("[WORKER] election unavailable: %v", err)
+			log.Printf("[WORKER] election unavailable: %s", store.Cause(err))
 		}
 		select {
 		case <-ctx.Done():

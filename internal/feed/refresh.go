@@ -193,7 +193,7 @@ func (r *Refresher) mirror(ctx context.Context, admit func() error, sub *store.S
 func (r *Refresher) RunDue(ctx context.Context, now time.Time) {
 	subs, err := r.Store.Calendars().DueSubscriptions(ctx, now, 20)
 	if err != nil {
-		log.Printf("[FEED] listing due subscriptions failed: %v", err)
+		log.Printf("[FEED] listing due subscriptions failed: %s", store.Cause(err))
 		return
 	}
 	for _, sub := range subs {

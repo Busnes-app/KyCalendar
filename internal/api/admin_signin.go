@@ -284,7 +284,7 @@ func (s *Server) handleSaveSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if err != nil {
 		s.setSignIn(nil)
-		log.Printf("[SSO] sign-in save failed: %v", err)
+		log.Printf("[SSO] sign-in save failed: %s", store.Cause(err))
 		s.auditActionFailure(ctx, r, "admin.signin_save", st.Provider.Value, "outcome=failure step=commit")
 		s.writeError(w, http.StatusInternalServerError, "Sign-in is closed: the settings could not be saved; nothing changed, save again")
 		return

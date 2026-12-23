@@ -43,7 +43,7 @@ func (s *Server) SyncSuiteGroups(ctx context.Context) {
 	}
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil {
-		log.Printf("suite: groups: tenancy: %v", err)
+		log.Printf("suite: groups: tenancy: %s", store.Cause(err))
 		return
 	}
 	scope := store.SCIMScope{Issuer: p.Binding, Providers: sso.AccountProviders(p.Kind)}
@@ -53,7 +53,7 @@ func (s *Server) SyncSuiteGroups(ctx context.Context) {
 	}
 	orgs, err := s.store.ServingOrgs(ctx)
 	if err != nil {
-		log.Printf("suite: groups: orgs: %v", err)
+		log.Printf("suite: groups: orgs: %s", store.Cause(err))
 		return
 	}
 	orgs = slices.DeleteFunc(orgs, func(o store.OrgID) bool { return o == store.DefaultOrg }) // D4: KyIdentity has no such org
@@ -116,7 +116,7 @@ func (s *Server) syncOrgSuiteGroups(ctx context.Context, scope store.SCIMScope, 
 		}
 		ch, err := s.store.Org(org).ReconcileSuiteGroup(ctx, scope, store.SuiteGroup{ID: g.ID, Name: name, Active: g.State == suitedir.GroupActive, Subjects: g.Members})
 		if err != nil {
-			log.Printf("suite: group %s: reconcile failed: %v", g.ID, err)
+			log.Printf("suite: group %s: reconcile failed: %s", g.ID, store.Cause(err))
 			continue
 		}
 		if ch.Changed() {
