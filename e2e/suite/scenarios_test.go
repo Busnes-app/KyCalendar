@@ -75,7 +75,7 @@ func TestScenarios(t *testing.T) {
 	ans := portal.must(201, "POST", "/orgs/"+orgs["A"].id+"/members", map[string]any{"email": a2.email, "name": a2.name, "mailbox_address": a2.mailbox()})
 	a2.userID = str(t, ans, "user_id")
 
-	// Each person activates from the mailed link and signs in with a password alone (E8).
+	// Each person activates from the mailed link and signs in, enrolling a passkey.
 	for _, p := range people {
 		b := s.browser()
 		b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)

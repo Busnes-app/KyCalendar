@@ -109,15 +109,16 @@ func (b *browser) prove(password, startPath string, fields map[string]string) (h
 	return start.Handle, opaqueB64.EncodeToString(proof), code, nil
 }
 
-// login is one password sign-in at KyIdentity, for an authorization interaction unless it is "".
+// login is one sign-in at KyIdentity, with the passkey once the account has one, for an authorization interaction unless it is "".
 // It returns the final answer, or the start's refusal.
 func (b *browser) login(username, password, interaction string) (int, []byte) {
 	b.t.Helper()
+	b.user = username
 	handle, ke3, code, refusal := b.prove(password, "/api/auth/opaque/login/start", map[string]string{"username": username})
 	if refusal != nil {
 		return code, refusal
 	}
-	return b.authPost("/api/auth/opaque/login/finish", map[string]string{"handle": handle, "ke3": ke3, "interaction": interaction})
+	return b.secondFactor(b.authPost("/api/auth/opaque/login/finish", map[string]string{"handle": handle, "ke3": ke3, "interaction": interaction}))
 }
 
 func unb64(t *testing.T, s string) []byte {

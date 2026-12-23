@@ -48,6 +48,9 @@ repository as a copy.
   at runtime via `kypost_volumes.documents` `sso.json` for KyPost).
 - `kyidentity_test.go`: the driver's browser, one cookie jar per person over https through
   `front`, with each app's CSRF double submit, KyIdentity sign-in and step-up.
+- `passkey_test.go`: a software passkey for each person. KyIdentity restricts administrators and
+  every member of a hosted organization until they have a second factor, so `signIn` enrolls one on
+  the first sign-in, and later sign-ins and step-ups use it.
 - `opaque_test.go`: the client half of KyIdentity's OPAQUE password registration, sign-in and
   step-up. KyIdentity takes no passwords. `github.com/bytemare/opaque` stays at the version the
   pinned KyIdentity uses; the key stretching setting is cheap because the server never checks it.

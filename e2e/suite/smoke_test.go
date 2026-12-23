@@ -129,6 +129,7 @@ type suite struct {
 	staff          *browser
 	kypostSecret   string
 	kypostSystemID string
+	passkeys       map[string]*passkey // by KyIdentity sign-in name
 }
 
 // start builds the pinned images and brings the install up. The stack is removed when t ends.
@@ -137,7 +138,7 @@ func start(t *testing.T) *suite {
 	if !suiteEnabled {
 		t.Skip("run e2e/suite/run.sh to start the suite")
 	}
-	s := &suite{t: t, pins: lock(t)}
+	s := &suite{t: t, pins: lock(t), passkeys: map[string]*passkey{}}
 	ca, cert, key := tlsFiles(t)
 	env := append(os.Environ(), "E2E_CA="+ca, "E2E_TLS_CERT="+cert, "E2E_TLS_KEY="+key,
 		"E2E_PROJECT="+fmt.Sprintf("kye2e-%d-%s", os.Getpid(), strings.ToLower(t.Name())), "E2E_STAFF_ORG_ID="+staffOrgID,
