@@ -785,6 +785,7 @@ func TestStreamOpenSavesOlderKeyContentApart(t *testing.T) {
 		{ID: "cal", Name: "Team", ICS: []byte("new"), Items: 1, Older: &openexport.Older{Name: "Old team", ICS: []byte("old"), Items: 2}},
 		{ID: "cal.older-key", ICS: []byte("other"), Items: 1},
 		{ID: "named", ICS: []byte("named"), Items: 1, Older: &openexport.Older{Name: "Old name"}},
+		{ID: "described", ICS: []byte("described"), Items: 1, Older: &openexport.Older{Description: "Old text"}},
 	}}}}, &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
@@ -812,7 +813,47 @@ func TestStreamOpenSavesOlderKeyContentApart(t *testing.T) {
 	if c := rep.Calendars[2]; c.Name != "" || c.OlderKey == nil || *c.OlderKey != (reportOlderKey{Name: "Old name", Note: olderKeyNote}) {
 		t.Fatalf("report %+v, older %+v", c, c.OlderKey)
 	}
-	for _, want := range []string{"! u: cal: 2 items are not in cal.ics; saved as u/cal.older-key.ics. ", "! u: named: its name is under older_key in report.json. "} {
+	for _, want := range []string{"! u: cal: 2 items are not in cal.ics; saved as u/cal.older-key.ics. ", "! u: cal: an older name is under older_key in report.json. ", "! u: named: an older name is under older_key in report.json. ", "! u: described: an older description is under older_key in report.json. "} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// A calendar over a limit whose older content fits is saved with that alone: the report says that the
+// calendar itself is missing and the command fails.
+func TestStreamOpenSavesOlderKeyContentOfAnUnrecoveredCalendar(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "opened")
+	var stdout, stderr bytes.Buffer
+	err := openArchive(t, out, &openexport.Archive{OrgID: "org", Members: []openexport.Result{{UserID: "u",
+		Calendars:    []openexport.Calendar{{ID: "cal", Name: "Team", NotMerged: true, Older: &openexport.Older{ICS: []byte("old"), Items: 2}}},
+		NotRecovered: []string{"cal: too many time zones"},
+	}}}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "1 calendar(s) not recovered and 0 partly") {
+		t.Fatalf("err %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "u", "cal.older-key.ics")); err != nil || string(b) != "old" {
+		t.Fatalf("cal.older-key.ics: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "u", "cal.ics")); !os.IsNotExist(err) {
+		t.Fatalf("an empty calendar file was written: %v", err)
+	}
+	var rep report
+	rb, err := os.ReadFile(filepath.Join(out, "u", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if c := rep.Calendars[0]; c.Name != "Team" || c.File != "" || c.Items != 0 || c.Status != statusNotRecovered || c.OlderKey == nil ||
+		c.OlderKey.File != "cal.older-key.ics" || c.OlderKey.Items != 2 || len(rep.NotRecovered) != 1 {
+		t.Fatalf("report %+v, older %+v, not recovered %q", c, c.OlderKey, rep.NotRecovered)
+	}
+	if !strings.Contains(stdout.String(), "u: 0 calendars recovered, 0 partly recovered, 1 not recovered") || strings.Contains(stdout.String(), "recovered cal ->") {
+		t.Fatalf("stdout:\n%s", stdout.String())
+	}
+	for _, want := range []string{"! u: cal: 2 items are not in the calendar's file; saved as u/cal.older-key.ics. ", "! u: not recovered: cal: too many time zones"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("stderr lacks %q:\n%s", want, stderr.String())
 		}

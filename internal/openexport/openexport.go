@@ -195,6 +195,9 @@ type Calendar struct {
 	ID, Name, Description string
 	ICS                   []byte
 	Items                 int
+	// NotMerged marks a calendar whose own part is over a limit and named in Result.NotRecovered: ICS
+	// is empty, and the calendar is here for what Older holds.
+	NotMerged bool
 	// Problems are objects that did not open or merge, by object name, with the reason. A calendar
 	// with problems is never reported as whole.
 	Problems []string
@@ -2027,8 +2030,9 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 
 		ics, items, icsLen, ok, err := merge(st, st.bodies, "")
 		var older []byte
-		if ok && len(st.older) > 0 {
-			// Over a limit it is reported by itself, and the rest is still recovered.
+		if err == nil && len(st.older) > 0 {
+			// The two are merged independently: one over a limit is reported by itself, and the other
+			// is still recovered.
 			var n int
 			var mem int64
 			var merged bool
@@ -2049,10 +2053,11 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 			b.releaseMemory(icsLen)
 			return err
 		}
-		if !ok {
+		if !ok && st.out.Older == nil {
 			b.releaseMemory(icsLen)
 			continue
 		}
+		st.out.NotMerged = !ok
 		if st.suppressedProblems > 0 {
 			summary := fmt.Sprintf("... and %d additional problem(s) omitted", st.suppressedProblems)
 			sumMem := int64(len(summary)) + sealedexport.DiagnosticOverheadBytes

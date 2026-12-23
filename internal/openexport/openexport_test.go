@@ -1882,6 +1882,38 @@ func TestOpenTimezoneLimitOnOlderContentKeepsTheCalendar(t *testing.T) {
 	}
 }
 
+// The other way round: when the calendar's own part is over the limit, the older content is still
+// recovered and the calendar is marked as not merged.
+func TestOpenTimezoneLimitOnTheCalendarKeepsOlderContent(t *testing.T) {
+	fx := buildRotatedArchive(t, true, func(org string, old, cur *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{
+			makeSealedObject(t, org, old, "obj-old-v1", "uid-v1", "Before the key change"),
+			makeTZObject(t, org, cur, 1, "ONE"), makeTZObject(t, org, cur, 2, "TWO"), makeTZObject(t, org, cur, 3, "THREE"),
+		}
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub, Limits: Limits{MaxTimezones: 2}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	m := arch.Members[0]
+	if len(m.Calendars) != 1 || !m.Calendars[0].NotMerged || m.Calendars[0].Items != 0 || len(m.Calendars[0].ICS) != 0 {
+		t.Fatalf("calendars %+v", m.Calendars)
+	}
+	if o := m.Calendars[0].Older; o == nil || o.Items != 1 || !strings.Contains(string(o.ICS), "Before the key change") {
+		t.Fatalf("older %+v", o)
+	}
+	if len(m.NotRecovered) != 1 || strings.Contains(m.NotRecovered[0], "earlier key") || !strings.Contains(m.NotRecovered[0], "-max-timezones 3") {
+		t.Fatalf("not recovered %q", m.NotRecovered)
+	}
+	arch, err = Open(fx.dir, fx.secret, Options{ExportKey: fx.pub, Limits: Limits{MaxTimezones: 3}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if c := arch.Members[0].Calendars[0]; c.NotMerged || c.Items != 3 || c.Older == nil || len(arch.Members[0].NotRecovered) != 0 {
+		t.Fatalf("calendar %+v, not recovered %q", c, arch.Members[0].NotRecovered)
+	}
+}
+
 // Streaming commitment decoding must reject an unauthenticated commitment.json whose collection
 // counts exceed limits (or whose entries exceed the commitment memory budget) with ErrLimitExceeded
 // without allocating memory proportional to the whole file.

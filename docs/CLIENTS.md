@@ -143,7 +143,9 @@ ended, are kept apart: the events in their own file named after the calendar fil
 added, the name under `older_key` in `report.json`, both with a note there and on standard error.
 Whoever had access at that time could have changed them or brought them back later, and an archive
 can't show whether they did, so check them with the member before importing them. They don't count as
-missing. Content under a key version the member doesn't hold is listed as a problem with that version
+missing. If only the calendar's own events are over the time zone limit, the older ones are still
+saved: the calendar then has the status `not_recovered` and no file, the reason is under the member's
+`not_recovered`, and the command exits non-zero. Content under a key version the member doesn't hold is listed as a problem with that version
 and does count.
 
 The tool prints the verified org ID and export timestamp and
