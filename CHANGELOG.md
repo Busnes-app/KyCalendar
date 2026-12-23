@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- A database that cannot answer during a password sign-in no longer looks like a wrong password. When
+  the counter of failed sign-ins could not be reached (PostgreSQL), an existing account was told
+  "Invalid credentials", and other steps answered 429, 403 or 500. Each now answers 503
+  `unavailable` with `Retry-After`, the same for every name, whether or not the account exists, and
+  spends none of the account's ten attempts. Changing a password and the "sign in again" check for
+  administrators follow the same rule; a failed session lookup there answered 401. So do single
+  sign-on, in the browser (its sign-in page with Try again) and in the app, where preparing the
+  account and writing the session answered 500, and KyIdentity's directory deliveries to a
+  single-tenant server, which answered 401 or 422; a wrong signature is still 401. A
+  delivery is not refused either when the cause is on this server: its own directory record is
+  missing or unreadable, the assigned account is gone or was changed here, another account holds the
+  name, its credential is unusable, or the delivery didn't arrive whole. That is 503 with
+  `Retry-After` too, and the same delivery applies once it is repaired. A disabled account's right
+  password now counts as a failed sign-in, like every other name's. A client credential file this
+  server cannot read is 503 as well: it was 502 when a sign-in started and 401 when it finished; the
+  same sign-in finishes once the file is readable again. The log no longer quotes what the
+  sign-in provider answered: it names the HTTP status and the standard OAuth error code. No schema or
+  configuration change.
+
 - Multi-tenant: people who are signed in keep working for 24 hours when KyIdentity cannot be
   reached; it was 15 minutes. The limit is the age of KyIdentity's last complete organisation
   answer, on the database's clock, and is the same for web and app sessions, sign-ins, booking pages

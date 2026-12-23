@@ -208,7 +208,7 @@ func (f *oauthFlow) exchange(ctx context.Context, code, verifier, redirectURI, e
 	if err != nil {
 		var re *oauth2.RetrieveError
 		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" {
-			return nil, fmt.Errorf("%w: %v", ErrCodeExpired, err)
+			return nil, fmt.Errorf("%w: %w", ErrCodeExpired, err)
 		}
 		return nil, err
 	}

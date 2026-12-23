@@ -7,36 +7,70 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"strconv"
 	"time"
 )
+
+// ErrDirectoryRefused is an event ApplyInstallerDirectory can never apply as sent. Any other error is
+// this server's, so the event may be sent again.
+var ErrDirectoryRefused = errors.New("directory event refused")
+
+func refuseDirectory(why string) error { return fmt.Errorf("%w: %s", ErrDirectoryRefused, why) }
+
+// ErrDirectoryState is this server's own record for the event, its configuration, an identity's
+// binding or account or the last event applied, missing, unreadable or changed here. The event is
+// not at fault: once the record is repaired it applies as sent.
+var ErrDirectoryState = errors.New("retained directory state unreadable")
+
+func directoryState(why string) error { return fmt.Errorf("%w: %s", ErrDirectoryState, why) }
 
 // ApplyInstallerDirectory receives authenticated, narrowed directory desired state.
 // It updates only an owned subject and preserves role, local credentials and calendar content.
 func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, administrator bool) error {
 	revision, err := strconv.ParseUint(version, 10, 64)
 	if err != nil || revision == 0 || strconv.FormatUint(revision, 10) != version {
-		return errors.New("invalid directory revision")
+		return refuseDirectory("invalid directory revision")
 	}
 	rawConfig, e := s.Settings().GetSetting(ctx, InstallerConfigKey)
 	var config applysetup.Common
+	if e != nil && !errors.Is(e, ErrNotFound) {
+		return e
+	}
 	if e != nil || applysetup.DecodeRaw([]byte(rawConfig), &config) != nil || config.SSO == nil || config.SSO.IssuerURL != issuer {
-		return errors.New("directory issuer not configured")
+		return directoryState("configuration")
 	}
 	managed, _, err := s.InstallerIdentity(ctx, issuer, subject)
-	if err != nil || !managed {
-		return errors.New("directory issuer not configured")
+	if errors.Is(err, ErrNotFound) {
+		return directoryState("assigned account")
+	}
+	if err != nil {
+		return err
+	}
+	if !managed {
+		return directoryState("configuration")
 	}
 	hash := sha256.Sum256([]byte(issuer + "\x00" + subject))
 	key := "installer.user." + hex.EncodeToString(hash[:])
 	value, err := s.Settings().GetSetting(ctx, key)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	if err != nil {
-		return errors.New("directory identity is not assigned")
+		// An account of this identity was assigned once: its record is lost, not the event wrong.
+		var accounts int
+		if err := s.db.QueryRowContext(ctx, s.rebind("SELECT COUNT(*) FROM users WHERE sso_provider=? AND sso_subject=? AND sso_issuer=?"), "kysignon", subject, "kyidentity "+issuer).Scan(&accounts); err != nil {
+			return err
+		}
+		if accounts > 0 {
+			return directoryState("identity binding")
+		}
+		return refuseDirectory("directory identity is not assigned")
 	}
 	var owned installerIdentity
 	if json.Unmarshal([]byte(value), &owned) != nil || owned.Issuer != issuer || owned.Subject != subject {
-		return errors.New("directory identity binding invalid")
+		return directoryState("identity binding")
 	}
 	status := "inactive"
 	switch event {
@@ -46,7 +80,7 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		}
 	case "user.deactivated", "user.deleted":
 	default:
-		return errors.New("unsupported directory event")
+		return refuseDirectory("unsupported directory event")
 	}
 	tx, err := s.lockedTx(ctx, "local-admins")
 	if err != nil {
@@ -61,15 +95,15 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 			Revision uint64
 			Digest   string
 		}
-		if json.Unmarshal([]byte(prior), &prev) != nil {
-			return errors.New("invalid retained directory state")
+		if json.Unmarshal([]byte(prior), &prev) != nil || prev.Revision == 0 || prev.Digest == "" {
+			return directoryState("last event")
 		}
 		if prev.Revision > revision {
-			return errors.New("stale directory event")
+			return refuseDirectory("stale directory event")
 		}
 		if prev.Revision == revision {
 			if prev.Digest != digest {
-				return errors.New("conflicting directory revision")
+				return refuseDirectory("conflicting directory revision")
 			}
 			return nil
 		}
@@ -85,8 +119,8 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 	if err != nil {
 		return err
 	}
-	if n != 1 {
-		return errors.New("directory identity drifted")
+	if n != 1 { // gone since the check above, or its role or sign-in was changed here
+		return directoryState("assigned account")
 	}
 	if status != "active" || event == "user.mfa_reset" {
 		for _, table := range grantTables {

@@ -842,7 +842,8 @@ func (s *SQLStore) withLockedUser(ctx context.Context, where string, args []any,
 
 // CreateSession also records the sign-in, now, as the user's last_login_at (CreatedAt can be
 // older: an SSO session is dated from when the provider last checked the credentials). A session of an SSO login
-// whose sid, or whose subject's earlier logins, are fenced is deleted again: ErrSSOSessionEnded.
+// whose sid, or whose subject's earlier logins, are fenced is deleted again: ErrSSOSessionEnded. If the fences can't be read and that delete fails too, the
+// row stays until it expires, but the caller answers the error and the token never leaves the server.
 func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expected Credentials) error {
 	hardExpires := sess.HardExpiresAt.UTC()
 	if sess.HardExpiresAt.IsZero() {

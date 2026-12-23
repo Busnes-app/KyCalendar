@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"testing"
@@ -47,14 +48,20 @@ func TestInstallerAtomicOwnershipAndDirectoryFence(t *testing.T) {
 	if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, "owner", "user.deactivated", "2", "digest-off", false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, "owner", "user.updated", "1", "digest-on", true, true); err == nil {
+	// A database that cannot answer is not a refused event, so it may be sent again.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if err = st.ApplyInstallerDirectory(gone, b.SSO.IssuerURL, "owner", "user.deactivated", "3", "digest-off", false, false); err == nil || errors.Is(err, store.ErrDirectoryRefused) {
+		t.Fatalf("a failing database reads as a refusal: %v", err)
+	}
+	if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, "owner", "user.updated", "1", "digest-on", true, true); !errors.Is(err, store.ErrDirectoryRefused) {
 		t.Fatal("stale activation accepted")
 	}
-	if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, "owner", "user.updated", "2", "digest-other", true, true); err == nil {
+	if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, "owner", "user.updated", "2", "digest-other", true, true); !errors.Is(err, store.ErrDirectoryRefused) {
 		t.Fatal("conflicting revision accepted")
 	}
-	if err = st.ApplyInstallerDirectory(ctx, "https://foreign.example", "owner", "user.updated", "3", "digest-on", true, true); err == nil {
-		t.Fatal("foreign issuer accepted")
+	if err = st.ApplyInstallerDirectory(ctx, "https://foreign.example", "owner", "user.updated", "3", "digest-on", true, true); !errors.Is(err, store.ErrDirectoryState) {
+		t.Fatal("an issuer other than the recorded one is this server's configuration, not the event", err)
 	}
 	if _, err = st.ApplyInstaller(ctx, b, false); err == nil {
 		t.Fatal("setup reactivated revoked account")

@@ -19,23 +19,29 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	user, _, err := s.sessions.AuthenticateRequest(r)
-	if err != nil {
-		s.writeError(w, http.StatusUnauthorized, "Authentication required")
+	user, _ := s.authenticate(w, r)
+	if user == nil {
 		return
 	}
 	if user.SSOProvider != "local" {
 		s.writeError(w, http.StatusConflict, "Your sign-in provider looks after your password")
 		return
 	}
-	if !s.allowPerIP(r, "password-change", 10, time.Minute) {
+	if ok, err := s.tryPerIP(r, "password-change", 10, time.Minute); err != nil {
+		s.writeUnavailable(w, err)
+		return
+	} else if !ok {
 		s.writeError(w, http.StatusTooManyRequests, "Too many password change attempts")
 		return
 	}
 	// The per-user window is refunded when verification is shed (as sign-in does), so a busy
 	// server cannot spend a user's attempts on passwords it never checked. The per-IP window
 	// stays charged.
-	refund, allowed := s.takeAccountAttempt(r.Context(), "password-change:"+user.ID, 5, time.Minute)
+	refund, allowed, err := s.tryAccountAttempt(r.Context(), "password-change:"+user.ID, 5, time.Minute)
+	if err != nil {
+		s.writeUnavailable(w, err)
+		return
+	}
 	if !allowed {
 		s.writeError(w, http.StatusTooManyRequests, "Too many password change attempts")
 		return
@@ -80,7 +86,8 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusConflict, "Account changed; sign in again")
 			return
 		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to change password")
+		refund() // the current password was right and nothing changed
+		s.writeUnavailable(w, err)
 		return
 	}
 	_ = s.sessions.RevokeSession(r.Context(), w, r)

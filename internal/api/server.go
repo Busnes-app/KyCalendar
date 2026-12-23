@@ -787,14 +787,14 @@ func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
 	s.writeJSON(w, status, map[string]string{"error": message})
 }
 
-// writeUnavailable answers a request the store could not serve: 503, never 401, so a browser
+// writeUnavailable answers a request this server, usually its store, could not serve: 503, never 401, so a browser
 // keeps its session and a client its credentials. The cause is logged, never sent. An org whose
 // state is unknown (auth.ErrOrgUnknown) waits for a mirror poll: a longer Retry-After, no log.
 func (s *Server) writeUnavailable(w http.ResponseWriter, err error) {
 	if errors.Is(err, auth.ErrOrgUnknown) {
 		w.Header().Set("Retry-After", "30")
 	} else {
-		log.Printf("[API] store unavailable: %v", err)
+		log.Printf("[API] unavailable: %v", err)
 		w.Header().Set("Retry-After", "5")
 	}
 	s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": s.config.Server.AppName + " is temporarily unavailable; try again", "code": "unavailable"})
