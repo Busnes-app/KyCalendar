@@ -154,16 +154,6 @@ func TestScenarios(t *testing.T) {
 		notRun(t, "mail to and from KyPost's mailboxes: native receiving and SMTP are off in this run")
 	})
 
-	// The driver claimed the mail domain with KyPost's setup command. The hosted service does it over
-	// the administrator API, behind a fresh confirmation: that path checks the same proof once here.
-	t.Run("KyPost administrator API with step-up", func(t *testing.T) {
-		staff := &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
-		if code, body := staff.signedIn(t, post).confirmed(staff, "POST", "/api/admin/mail-domains/"+suiteMail+"/verify", map[string]any{}); code != http.StatusOK {
-			t.Errorf("verifying %s over the administrator API: %s", suiteMail, answer(code, body))
-		}
-		notRun(t, "claiming a new mail domain over KyPost's administrator API: the driver claims it with kypost-server apply-setup")
-	})
-
 	t.Run("S2 cells", func(t *testing.T) {
 		// Refused as an org the deployment does not serve: KyCalendar's org gate answer.
 		for _, c := range []struct{ app, who string }{{calX, "c1"}, {calY, "a1"}, {calY, "b1"}, {notes, "c1"}} {

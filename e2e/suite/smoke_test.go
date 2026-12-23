@@ -238,29 +238,8 @@ func start(t *testing.T) *suite {
 		t.Fatalf("a kye2e image did not start in multi mode: %v\n%s", err, out)
 	}
 	s.setKyPostSSO(issuer)
-	env = append(env, "E2E_MAIL_PROOF="+s.kypostDomain())
-	if out, err := s.compose("up", "-d", "--no-deps", "--wait", "dns"); err != nil {
-		t.Fatalf("the suite's DNS server did not start: %v\n%s", err, out)
-	}
+	s.claimMailDomain(t, func(proof string) { env = append(env, "E2E_MAIL_PROOF="+proof) })
 	return s
-}
-
-// kypostDomain claims the suite mail domain with KyPost's own setup command, as an operator does,
-// and returns the TXT value that proves it. KyPost looks the record up itself before it creates an
-// account; the driver marks nothing as proven.
-func (s *suite) kypostDomain() string {
-	s.t.Helper()
-	out, err := s.compose("exec", "-T", "-u", "1000", "kypost", "sh", "-c",
-		`echo '{"version":1,"domains":["`+suiteMail+`"]}' | kypost-server apply-setup --file -`)
-	var report struct {
-		DNS []struct{ Domain, Name, Value string }
-	}
-	_, line, _ := strings.Cut("\n"+out, "\n{")
-	if err != nil || json.Unmarshal([]byte("{"+line), &report) != nil || len(report.DNS) != 1 ||
-		report.DNS[0].Name != "_kypost-mail."+suiteMail || report.DNS[0].Value == "" {
-		s.t.Fatalf("KyPost apply-setup for %s: %v\n%s", suiteMail, err, out)
-	}
-	return report.DNS[0].Value
 }
 
 // bucket creates a versioned S3 bucket, retrying while SeaweedFS starts.

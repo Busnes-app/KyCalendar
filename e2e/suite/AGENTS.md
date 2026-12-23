@@ -42,8 +42,8 @@ repository as a copy.
   fresh PostgreSQL initialization, the bootstrap administrator from `kyidentity bootstrap-admin`'s one-time link, the
   `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` and `kypost` buckets, `kycalendar`'s region map `e2e-1` → X,
   `e2e-2` → Y, and the `kypost` `suite_webhook` paired system linked to the `kypost` app
-  registry record, and the mail domain claimed with KyPost's own `apply-setup`, whose TXT value
-  `dns` then serves; `kypostDomain`). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
+  registry record, and the mail domain claimed and verified over KyPost's administrator API, whose TXT value
+  `dns` serves; `claimMailDomain`). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
   in multi mode against the `.test` issuer (KyCalendar X as two replicas on one database in cell
   `e2e-1`, Y in `e2e-2`; KyIdentity; KyMessages serving both cells; KyPost serving both cells
   over HTTPS; KyNotes in `e2e-1`), the release image at the same commit refuses at the last gate, and the test image
@@ -65,9 +65,9 @@ repository as a copy.
 - `phone_test.go`: `phone`, the Android apps' native sign-in (PKCE, a KyIdentity login of its own, the
   App Link's code), and `answers`, what each of a person's credentials gets. The clients are registered
   with the back-channel logout and App Link addresses the hosted cell uses (ky-kubernetes `cell/apps/idp.py`).
-- `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`), its API token, and one
-  administrator API call (verifying the mail domain). Claiming a domain over that API is not tested:
-  the driver claims it with `kypost-server apply-setup`.
+- `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`): claiming and verifying the
+  mail domain as the staff administrator, as the hosted service does (`kypost-server apply-setup` refuses
+  installs that keep their settings in PostgreSQL), and making an API token.
 - `browser_test.go`: `visit`, one person's visit to the hosted Calendar. The kye2e server can't carry the
   hosted web app (KyCalendar refuses kye2e with kyhosted), so `calendar-web` serves the pinned commit's
   own beside it and `front` sends it every page. `calendar-web` and `browser` are in the `browser` profile:

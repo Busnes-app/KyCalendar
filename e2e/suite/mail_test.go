@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 )
 
 // confirmed sends one KyPost request that needs a fresh confirmation, as its web client does: the
@@ -48,6 +49,38 @@ func (b *browser) confirmed(p *person, method, path string, body any) (int, []by
 		b.t.Fatalf("%s's confirmation at KyPost did not end: last answer %d", p.name, status)
 	}
 	return b.do(method, post+path, body, map[string]string{"X-Kypost-Step-Up": ask.Challenge})
+}
+
+// claimMailDomain claims the suite mail domain as the hosted service does: the staff administrator
+// signs in at KyPost and uses its administrator API, each write behind a fresh confirmation. The
+// suite's DNS then serves the proof KyPost asks for, and KyPost looks it up itself.
+func (s *suite) claimMailDomain(t *testing.T, serve func(proof string)) {
+	t.Helper()
+	// KyPost learns of accounts, the staff administrator's too, only from KyIdentity's directory.
+	s.staff.must(200, "POST", issuer+"/api/admin/systems/"+s.kypostSystemID+"/resync", nil, nil)
+	staff := &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
+	var b *browser
+	var r signIn
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(3 * time.Second) {
+		if b, r = staff.signInToApp(t, post); r.signedIn {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the staff administrator can't sign in at KyPost: %+v", r)
+		}
+	}
+	code, raw := b.confirmed(staff, "POST", "/api/admin/mail-domains", map[string]string{"domain": suiteMail})
+	var claim struct{ RecordName, RecordValue string }
+	if json.Unmarshal(raw, &claim); code != http.StatusOK || claim.RecordName != "_kypost-mail."+suiteMail || claim.RecordValue == "" {
+		t.Fatalf("claiming %s at KyPost: %d %.300s", suiteMail, code, raw)
+	}
+	serve(claim.RecordValue)
+	if out, err := s.compose("up", "-d", "--no-deps", "--wait", "dns"); err != nil {
+		t.Fatalf("the suite's DNS server did not start: %v\n%s", err, out)
+	}
+	if code, raw := b.confirmed(staff, "POST", "/api/admin/mail-domains/"+suiteMail+"/verify", map[string]any{}); code != http.StatusOK {
+		t.Fatalf("verifying %s at KyPost: %d %.300s", suiteMail, code, raw)
+	}
 }
 
 // agentToken makes a read-only KyPost API token for p. It is never logged.
