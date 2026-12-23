@@ -29,6 +29,7 @@ func directoryState(why string) error { return fmt.Errorf("%w: %s", ErrDirectory
 // ApplyInstallerDirectory receives authenticated, narrowed directory desired state.
 // An inactive user.* update whose reason is ReasonOrgNotActive pauses an active account and revokes
 // nothing. It updates only an owned subject and preserves role, local credentials and calendar content.
+// Taking access away needs that subject alone; giving it also needs the role setup assigned.
 func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, administrator bool, reason string) error {
 	revision, err := strconv.ParseUint(version, 10, 64)
 	if err != nil || revision == 0 || strconv.FormatUint(revision, 10) != version {
@@ -118,7 +119,7 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		set = "CASE WHEN status='active' THEN ? ELSE status END" // access that ended stays ended
 		status = AccountPaused
 	}
-	result, err := tx.ExecContext(ctx, s.rebind("UPDATE users SET status="+set+",updated_at=? WHERE id=? AND sso_provider=? AND sso_subject=? AND role=? AND sso_issuer=?"), status, now, owned.UserID, "kysignon", subject, owned.Role, "kyidentity "+issuer)
+	result, err := tx.ExecContext(ctx, s.rebind("UPDATE users SET status="+set+",updated_at=? WHERE id=? AND sso_provider=? AND sso_subject=? AND sso_issuer=? AND (? <> 'active' OR role=?)"), status, now, owned.UserID, "kysignon", subject, "kyidentity "+issuer, status, owned.Role)
 	if err != nil {
 		return err
 	}
@@ -126,7 +127,7 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 	if err != nil {
 		return err
 	}
-	if n != 1 { // gone since the check above, or its role or sign-in was changed here
+	if n != 1 { // gone since the check above, or its sign-in, or the role to give access to, was changed here
 		return directoryState("assigned account")
 	}
 	if status == "inactive" || event == "user.mfa_reset" {

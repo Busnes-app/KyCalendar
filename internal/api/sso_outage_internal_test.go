@@ -453,10 +453,10 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	down := &ssoDown{Store: base.store}
 	s := NewServer(&cfg, down)
 	t.Cleanup(s.Close)
-	person := "daily"
+	person, active := "daily", false
 	deliver := func(secret, revision string) int {
 		t.Helper()
-		raw := []byte(`{"id":"` + person + `","active":false,"meta":{"version":"W/\"` + revision + `\""}}`)
+		raw := []byte(`{"id":"` + person + `","active":` + strconv.FormatBool(active) + `,"meta":{"version":"W/\"` + revision + `\""}}`)
 		h, err := syncauth.Sign([]byte(secret), time.Now(), "user.updated", "evt-"+revision, raw)
 		if err != nil {
 			t.Fatal(err)
@@ -548,7 +548,7 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	if u, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily"); err != nil || u.Status == "active" {
 		t.Errorf("the account after that removal: %+v %v", u, err)
 	}
-	// So is their account when it is gone, or its role was changed here, and the whole setup record.
+	// So is their account when it is gone, or its sign-in was changed here, and the whole setup record.
 	record, err := settings.GetSetting(ctx, "installer.user."+own)
 	if err != nil {
 		t.Fatal(err)
@@ -568,7 +568,7 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 		damage, repair func()
 	}{
 		{"the assigned account is gone", func() { set("installer.user."+own, strings.Replace(record, account.ID, "usr_gone", 1)) }, func() { set("installer.user."+own, record) }},
-		{"its role was changed here", func() { run(`UPDATE users SET role='admin' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET role=? WHERE id=?`, account.Role, account.ID) }},
+		{"its sign-in was changed here", func() { run(`UPDATE users SET sso_issuer='other' WHERE id=?`, account.ID) }, func() { run(`UPDATE users SET sso_issuer=? WHERE id=?`, account.SSOIssuer, account.ID) }},
 		{"the setup record is gone", func() { rename(store.InstallerConfigKey, "kept") }, func() { rename("kept", store.InstallerConfigKey) }},
 	} {
 		run(`UPDATE users SET status='active' WHERE id=?`, account.ID)
@@ -585,11 +585,41 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 			t.Errorf("%s, repaired: the account %+v %v", c.what, u, err)
 		}
 	}
+	// Taking access away needs only the person: with another role here the removal applies at once and
+	// ends their sessions. Giving it back needs the role setup assigned.
+	status := func() string {
+		t.Helper()
+		u, err := base.store.Users().GetUserByID(ctx, account.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Status
+	}
+	run(`UPDATE users SET status='active' WHERE id=?`, account.ID)
+	if err := base.store.Sessions().CreateSession(ctx, &store.Session{TokenHash: "drifted", UserID: account.ID, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC()}, account.Credentials()); err != nil {
+		t.Fatal(err)
+	}
+	run(`UPDATE users SET role='admin' WHERE id=?`, account.ID)
+	if got := deliver(key, "20"); got != http.StatusNoContent || status() != "inactive" {
+		t.Errorf("a removal after a role change here: %d, account %s", got, status())
+	}
+	if _, err := base.store.Sessions().GetSession(ctx, "drifted"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the session after that removal: %v", err)
+	}
+	active = true
+	if got := deliver(key, "21"); got != http.StatusServiceUnavailable || status() != "inactive" {
+		t.Errorf("access given back to another role: %d, account %s, want 503 and nothing changed", got, status())
+	}
+	run(`UPDATE users SET role=? WHERE id=?`, account.Role, account.ID)
+	if got := deliver(key, "21"); got != http.StatusNoContent || status() != "active" {
+		t.Errorf("the role repaired: %d, account %s, want the same event applied", got, status())
+	}
+	active = false
 	for what, content := range map[string]string{"a credential too short": "short", "an empty credential": ""} {
 		if err := os.WriteFile(directory, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := deliver(key, "20"); got != http.StatusServiceUnavailable {
+		if got := deliver(key, "22"); got != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d, want 503", what, got)
 		}
 	}
