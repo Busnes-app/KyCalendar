@@ -24,6 +24,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/auth"
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
@@ -1453,6 +1454,26 @@ func TestLegacyEditRefusesSealedObject(t *testing.T) {
 	taskBefore, err := st.Calendars().GetObject(ctx, calID, "task-sealed.ics")
 	if err != nil {
 		t.Fatalf("GetObject task: %v", err)
+	}
+
+	// The server's JSON escapes "<" to six bytes, so an accepted object is served larger than any
+	// write; the phone's limit must still take it.
+	wide, err := json.Marshal(map[string]any{"skeleton": e2eeV2Skel("ev-wide-uid"), "sealed": evKCP2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written as a browser writes it, with each "<" as one byte.
+	w = e2eeReq(t, srv, sess, "PUT", "/api/e2ee/v1/calendars/"+calID+"/objects/ev-wide.ics",
+		strings.Replace(string(wide), "-//KyCalendar//E2EE//EN", strings.Repeat("<", 1000<<10), 1), nil)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("PUT wide event: got %d %s", w.Code, w.Body.String())
+	}
+	w = e2eeReq(t, srv, sess, "GET", "/api/e2ee/v1/calendars/"+calID+"/objects/ev-wide.ics", nil, nil)
+	if served := w.Body.Len(); w.Code != http.StatusOK || served <= 2<<20+256<<10 || served > clientcore.MaxObjectInput {
+		t.Fatalf("GET wide event: %d, %d bytes, want over a write's 2.25 MiB and at most %d", w.Code, served, clientcore.MaxObjectInput)
+	}
+	if _, err := clientcore.ParseItem(w.Body.Bytes()); err != nil {
+		t.Fatalf("the client refused the served event: %v", err)
 	}
 
 	// Legacy list endpoints must skip KCP2 sealed rows instead of returning title-less skeletons.
