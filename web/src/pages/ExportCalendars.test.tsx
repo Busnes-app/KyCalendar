@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { CalendarExport } from '../calendarExport';
 import type { CalendarSession } from '../calendarSession';
 import { sealedCalendarDataFor } from '../sealedCalendarData';
@@ -36,6 +36,19 @@ it('says what is not in the file', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Export' }));
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain("1 calendar of yours, 2 items this browser couldn't open, 1 calendar shared with you");
+});
+
+it.each(['left', 'locked'])('saves nothing when the page is %s just before the export finishes', async (how) => {
+  let finish!: (data: CalendarExport) => void;
+  exportAll.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const s = session();
+  const view = render(<ExportCalendars session={s} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+  if (how === 'left') view.unmount();
+  else s.lifetime.abort();
+  await act(async () => { finish({ calendars: [work], leftOut: { shared: 0, own: 0 } }); });
+  expect(saved).toEqual([]);
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
 });
 
 it('saves nothing when the export fails, and nothing after the page is left', async () => {

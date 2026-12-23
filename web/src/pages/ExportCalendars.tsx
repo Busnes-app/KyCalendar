@@ -49,7 +49,11 @@ export function ExportCalendars({ session }: { session: CalendarSession }) {
       const now = new Date();
       const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
       const file = `${names.calendar} ${date}.zip`;
-      save(zip(exportFiles(data, names.calendar, now), now), file);
+      const packed = zip(exportFiles(data, names.calendar, now), now);
+      // Someone who left the page or signed out gets no unencrypted file afterwards.
+      signal.throwIfAborted();
+      session.lifetime.signal.throwIfAborted();
+      save(packed, file);
       setDone({ file, missing: missing(data) });
     } catch (e) {
       if (signal.aborted || session.lifetime.signal.aborted) return;
