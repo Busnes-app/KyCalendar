@@ -118,7 +118,9 @@ func (b *browser) must(want int, method, rawURL string, body any, hdr map[string
 func (b *browser) signIn(username, password string) {
 	b.t.Helper()
 	b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-	b.must(200, "POST", issuer+"/api/auth/login", map[string]string{"username": username, "password": password}, nil)
+	if code, body := b.login(username, password, ""); code != http.StatusOK {
+		b.t.Fatalf("sign in %s: %d, want 200: %s", username, code, body)
+	}
 }
 
 // stepUp re-proves the password for one exact method and path, as KyIdentity requires for
@@ -129,19 +131,13 @@ func (b *browser) stepUp(password, method, path string) map[string]string {
 		Kind  string `json:"kind"`
 		Token string `json:"stepUpToken"`
 	}
-	payload := map[string]string{"password": password, "method": "", "operation": method + " " + path}
-	var raw []byte
-	for attempt := 0; attempt < 5; attempt++ {
-		code, body := b.do("POST", issuer+"/api/auth/step-up", payload, nil)
-		if code == http.StatusTooManyRequests {
-			time.Sleep(5 * time.Second)
-			continue
-		}
-		if code != http.StatusOK {
-			b.t.Fatalf("POST %s/api/auth/step-up: %d, want 200: %s", issuer, code, body)
-		}
-		raw = body
-		break
+	operation := method + " " + path
+	handle, ke3, code, raw := b.prove(password, "/api/auth/step-up/start", map[string]string{"operation": operation})
+	if raw == nil {
+		code, raw = b.authPost("/api/auth/step-up", map[string]string{"handle": handle, "ke3": ke3, "method": "", "operation": operation})
+	}
+	if code != http.StatusOK {
+		b.t.Fatalf("step-up for %s: %d, want 200: %s", operation, code, raw)
 	}
 	if err := json.Unmarshal(raw, &ans); err != nil || ans.Kind != "grant" || ans.Token == "" {
 		b.t.Fatalf("step-up for %s %s: %s", method, path, raw)

@@ -79,7 +79,7 @@ func TestScenarios(t *testing.T) {
 	for _, p := range people {
 		b := s.browser()
 		b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-		b.must(200, "POST", issuer+"/api/auth/activate", map[string]string{"token": sink.activation(p.email), "password": p.password}, nil)
+		b.register(sink.activation(p.email), p.password)
 		b.signIn(p.email, p.password)
 		p.browser = b
 	}
@@ -287,7 +287,7 @@ func TestScenarios(t *testing.T) {
 		}
 		freshB1 := s.browser()
 		freshB1.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-		if code, body := freshB1.do("POST", issuer+"/api/auth/login", map[string]string{"username": people["b1"].email, "password": people["b1"].password}, nil); code == http.StatusOK {
+		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code == http.StatusOK {
 			t.Errorf("b1 signed into KyIdentity while org B suspended: %d %s", code, body)
 		}
 		if code, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
@@ -632,7 +632,9 @@ func (b *browser) appSignIn(app string, p *person) signIn {
 		case loc.Host == "id.e2e.test" && loc.Path == "/login":
 			in := loc.Query().Get("interaction")
 			b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-			b.must(200, "POST", issuer+"/api/auth/login", map[string]string{"interaction": in, "username": p.email, "password": p.password}, nil)
+			if code, body := b.login(p.email, p.password, in); code != http.StatusOK {
+				b.t.Fatalf("sign in %s for an app: %d, want 200: %s", p.name, code, body)
+			}
 			next = issuer + "/oauth/authorize?interaction=" + url.QueryEscape(in)
 			continue
 		case loc.Host != "id.e2e.test" && loc.Query().Get("error") != "":

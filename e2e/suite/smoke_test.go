@@ -139,10 +139,9 @@ func start(t *testing.T) *suite {
 	}
 	s := &suite{t: t, pins: lock(t)}
 	ca, cert, key := tlsFiles(t)
-	adminPass := "Aa1!" + random(12)
 	env := append(os.Environ(), "E2E_CA="+ca, "E2E_TLS_CERT="+cert, "E2E_TLS_KEY="+key,
 		"E2E_PROJECT="+fmt.Sprintf("kye2e-%d-%s", os.Getpid(), strings.ToLower(t.Name())), "E2E_STAFF_ORG_ID="+staffOrgID,
-		"E2E_SESSION_SECRET="+random(32), "E2E_ENCRYPTION_KEY="+random(32), "E2E_ADMIN_PASSWORD="+adminPass,
+		"E2E_SESSION_SECRET="+random(32), "E2E_ENCRYPTION_KEY="+random(32), "E2E_ADMIN_PASSWORD="+"Aa1!"+random(12),
 		"E2E_POSTGRES_PASSWORD="+random(16), "E2E_S3_SECRET="+random(16), "E2E_KYIDENTITY_SECRET_KEY="+random(32),
 		"E2E_KYIDENTITY_RSA="+rsaKey(t), "E2E_KYIDENTITY_VAPID="+vapidKey(t), "E2E_KYMESSAGES_SEAL="+random(32),
 		"E2E_MEETING_PAIR="+random(32), "E2E_KYPOST_KEYS="+kypostKeys(t), "E2E_KYPOST_VAPID="+ecKey(t),
@@ -202,7 +201,7 @@ func start(t *testing.T) *suite {
 	s.bucket("kynotes")
 	s.web = frontTransport(t, ca, hostPort(t, s.compose, "front", "443"))
 	s.staff = s.browser()
-	s.adminPass = firstAdminSignIn(s.staff, adminPass)
+	s.adminPass = s.firstAdmin(s.staff)
 	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/callback")
 	kypostSysID, kypostPairing := registerSystem(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/sync/webhook")
 	s.kypostSystemID = kypostSysID
@@ -376,17 +375,6 @@ func hostPort(t *testing.T, compose func(...string) (string, error), svc, port s
 	}
 	lines := strings.Fields(out)
 	return lines[len(lines)-1]
-}
-
-// firstAdminSignIn signs the bootstrap administrator in and makes the password change
-// KyIdentity forces on it, returning the new password.
-func firstAdminSignIn(b *browser, pass string) string {
-	b.t.Helper()
-	b.signIn("admin", pass)
-	next := "Aa1!" + random(12)
-	b.admin(pass, 200, "POST", issuer+"/api/user/password", map[string]string{"newPassword": next})
-	b.signIn("admin", next)
-	return next
 }
 
 // registerClient registers a confidential OIDC client and returns its secret, shown once.

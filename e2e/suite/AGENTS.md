@@ -37,7 +37,7 @@ repository as a copy.
   (`KY_CELLS`) on PostgreSQL and that bucket, its SSO client and
   directory poll fixed by the environment, native archives off.
 - `smoke_test.go`: `start` brings one install up (images, KyIdentity's
-  fresh PostgreSQL initialization, the bootstrap administrator's forced password change, the
+  fresh PostgreSQL initialization, the bootstrap administrator from `kyidentity bootstrap-admin`'s one-time link, the
   `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` bucket, `kycalendar`'s region map `e2e-1` → X,
   `e2e-2` → Y, and the `kypost` `suite_webhook` paired system linked to the `kypost` app
   registry record). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
@@ -47,8 +47,11 @@ repository as a copy.
   refuses a non-`.test` issuer (checked at startup for KyCalendar, KyIdentity, KyMessages, KyNotes, and
   at runtime via `kypost_volumes.documents` `sso.json` for KyPost).
 - `kyidentity_test.go`: the driver's browser, one cookie jar per person over https through
-  `front`, with each app's CSRF double submit, KyIdentity sign-in and step-up (with bounded
-  retry on KyIdentity's step-up rate limit).
+  `front`, with each app's CSRF double submit, KyIdentity sign-in and step-up.
+- `opaque_test.go`: the client half of KyIdentity's OPAQUE password registration, sign-in and
+  step-up. KyIdentity takes no passwords. `github.com/bytemare/opaque` stays at the version the
+  pinned KyIdentity uses; the key stretching setting is cheap because the server never checks it.
+  `authPost` waits, bounded, while KyIdentity's rate limits answer 429.
 - `kynotes_test.go`: KyNotes helpers. `notesWrite` makes a member's notebook, page, S3 attachment,
   sealed and page share links and a paired device through KyNotes' API. KyNotes encrypts in the
   client, so the driver stores the notebook's key envelope with SQL, as KyNotes' own tests do
