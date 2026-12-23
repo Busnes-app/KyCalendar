@@ -1898,6 +1898,8 @@ func (a *archive) openCalendarForMembers(root *os.Root, committedFiles map[strin
 		return checkUnopenedCalendar(root, committedFiles, verifiedFiles, b, lc, cc)
 	}
 
+	// By ID alone: each worker run makes a key with a random ID and wraps it once, for one key version.
+	// The server stores one row an ID (its primary key) and never wraps a key again.
 	workers := map[string][]byte{}
 	for _, w := range cal.Workers {
 		workers[w.ID] = w.Wrapped

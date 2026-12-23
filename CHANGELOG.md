@@ -2,13 +2,11 @@
 
 ## Unreleased
 
-- `kycalendar-open-export` now also saves the events of a calendar that are sealed under a key it no
-  longer uses, such as those from before somebody's access ended. Until now it only listed them as
-  problems. They go to a file of their own, `<calendar>.older-key.ics`, and an older name to
-  `older_key` in `report.json`, because an archive can't show whether somebody who had access then
-  changed them later: check them before importing them. They no longer count as missing, so the
-  command exits 0 when nothing else is. What the member holds no key for is listed with its key
-  version. No configuration or database changes.
+- Multi-tenant: `kycalendar advance-storage-sequence -all` repairs the storage reports of every
+  organization in one step after a database restore. KyIdentity ignores reports numbered lower than
+  the last ones it saw, so a restored server could not save anything that needs more space until each
+  organization had been repaired by hand. Stop every server on the old database first; nothing runs
+  the step automatically. `-org` with `-past` works as before. No configuration or schema change.
 
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role
@@ -31,6 +29,14 @@
   every change KyIdentity reports for them. Upgrade every replica before turning
   KyCalendar off for an organisation, and don't go back to an older image while someone is paused: it
   takes them for disabled. No configuration change.
+
+- `kycalendar-open-export` now also saves the events of a calendar that are sealed under a key it no
+  longer uses, such as those from before somebody's access ended. Until now it only listed them as
+  problems. They go to a file of their own, `<calendar>.older-key.ics`, and an older name to
+  `older_key` in `report.json`, because an archive can't show whether somebody who had access then
+  changed them later: check them before importing them. They no longer count as missing, so the
+  command exits 0 when nothing else is. What the member holds no key for is listed with its key
+  version. No configuration or database changes.
 
 - An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
   account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`

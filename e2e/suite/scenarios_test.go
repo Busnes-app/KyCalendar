@@ -2,6 +2,8 @@ package suite
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,14 +44,12 @@ func (p *person) mailbox() string { return p.name + "@" + suiteMail }
 func TestScenarios(t *testing.T) {
 	s := start(t)
 	sink := mailSink{t, "http://" + hostPort(t, s.compose, "mail", "8025")}
-	// Platform mail and the suite mail domain: the administrator's HTTP settings.
-	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/mail", map[string]any{
-		"host": "smtp.e2e.test", "port": 1025, "security": "starttls", "from": "id@e2e.test"})
+	// The suite mail domain is the administrator's HTTP setting; mail itself the deployment's.
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/suite-settings/email-domains",
 		map[string]any{"domains": []string{suiteMail}})
 	base := "http://" + hostPort(t, s.compose, "kyidentity", "5868")
-	billing := platform{t, base, s.platformToken("e2e-billing", "orgs:read,orgs:write,orgs:delete")}
-	portal := platform{t, base, s.platformToken("e2e-portal", "members:read,members:write")}
+	billing := platform{t: t, base: base, token: s.platformToken("e2e-billing", "orgs:read,orgs:write,orgs:delete")}
+	portal := platform{t: t, base: base, token: s.platformToken("e2e-portal", "members:read,members:write")}
 
 	orgs := map[string]*org{"A": {name: "A", cell: "e2e-1"}, "B": {name: "B", cell: "e2e-1"}, "C": {name: "C", cell: "e2e-2"}}
 	people := map[string]*person{
@@ -71,17 +71,24 @@ func TestScenarios(t *testing.T) {
 			t.Fatalf("org %s: %v", key, ans)
 		}
 	}
+	// Each person activates from the mailed link and signs in, enrolling a passkey.
+	activate := func(p *person) {
+		b := s.browser()
+		b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
+		b.register(sink.activation(p.email), p.password)
+		b.signIn(p.email, p.password)
+		p.browser = b
+	}
+	// A holder adds a member while signed in to the billing portal, which must be on for the org.
+	enableApps(billing, map[string]*org{"A": orgs["A"]}, "portal")
+	activate(people["a1"])
+	portal.holder = s.portalToken(people["a1"].browser)
 	a2 := people["a2"]
 	ans := portal.must(201, "POST", "/orgs/"+orgs["A"].id+"/members", map[string]any{"email": a2.email, "name": a2.name, "mailbox_address": a2.mailbox()})
 	a2.userID = str(t, ans, "user_id")
 
-	// Each person activates from the mailed link and signs in with a password alone (E8).
-	for _, p := range people {
-		b := s.browser()
-		b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-		b.must(200, "POST", issuer+"/api/auth/activate", map[string]string{"token": sink.activation(p.email), "password": p.password}, nil)
-		b.signIn(p.email, p.password)
-		p.browser = b
+	for _, name := range []string{"a2", "b1", "c1"} {
+		activate(people[name])
 	}
 	for _, key := range []string{"A", "B", "C"} {
 		members := portal.must(200, "GET", "/orgs/"+orgs[key].id+"/members", nil)
@@ -95,7 +102,7 @@ func TestScenarios(t *testing.T) {
 		t.Errorf("a1 at X before app enablement: %+v", r)
 	}
 
-	enableApps(billing, orgs)
+	enableApps(billing, orgs, suiteApps...)
 	// KyMessages polls every five minutes and KyPost every minute; restarting both runs their
 	// startup full org sync immediately so S1 can proceed without waiting for a poll tick.
 	s.restartServices("kymessages", "kypost", "kynotes")
@@ -287,7 +294,7 @@ func TestScenarios(t *testing.T) {
 		}
 		freshB1 := s.browser()
 		freshB1.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-		if code, body := freshB1.do("POST", issuer+"/api/auth/login", map[string]string{"username": people["b1"].email, "password": people["b1"].password}, nil); code == http.StatusOK {
+		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code == http.StatusOK {
 			t.Errorf("b1 signed into KyIdentity while org B suspended: %d %s", code, body)
 		}
 		if code, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
@@ -525,14 +532,16 @@ func meeting(t *testing.T, a1b *browser, people map[string]*person, at time.Time
 	}
 }
 
-// enableApps enables every app for every org through the platform API.
-func enableApps(billing platform, orgs map[string]*org) {
+var suiteApps = []string{"kycalendar", "kymessages", "kypost", "kynotes"}
+
+// enableApps enables these apps for every org through the platform API.
+func enableApps(billing platform, orgs map[string]*org, apps ...string) {
+	on := map[string]any{}
+	for _, a := range apps {
+		on[a] = map[string]any{"enabled": true, "quotas": map[string]any{}}
+	}
 	for _, o := range orgs {
-		billing.must(http.StatusOK, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision + 1, "apps": map[string]any{
-			"kycalendar": map[string]any{"enabled": true, "quotas": map[string]any{}},
-			"kymessages": map[string]any{"enabled": true, "quotas": map[string]any{}},
-			"kypost":     map[string]any{"enabled": true, "quotas": map[string]any{}},
-			"kynotes":    map[string]any{"enabled": true, "quotas": map[string]any{}}}})
+		billing.must(http.StatusOK, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision + 1, "apps": on})
 		o.revision++
 	}
 }
@@ -593,6 +602,34 @@ func (s *suite) platformToken(name, scopes string) string {
 	return ""
 }
 
+const portalCallback = "https://portal.e2e.test/callback"
+
+// portalToken signs b's person in to the billing portal, as its backend does, and returns the
+// access token. It is never logged.
+func (s *suite) portalToken(b *browser) string {
+	b.t.Helper()
+	verifier := random(32)
+	sum := sha256.Sum256([]byte(verifier))
+	state := random(16)
+	res, body := b.send("GET", issuer+"/oauth/authorize?"+url.Values{"client_id": {"portal"}, "redirect_uri": {portalCallback},
+		"response_type": {"code"}, "scope": {"openid profile email"}, "state": {state}, "nonce": {random(16)},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode(), nil, nil)
+	at, err := url.Parse(res.Header.Get("Location"))
+	if err != nil || at.Host != "portal.e2e.test" || at.Query().Get("state") != state || at.Query().Get("code") == "" {
+		b.t.Fatalf("portal sign-in: %d, sent to %s%s with error %q: %.300s", res.StatusCode, at.Host, at.Path, at.Query().Get("error"), body)
+	}
+	code, raw := b.do("POST", issuer+"/oauth/token", []byte(url.Values{"grant_type": {"authorization_code"}, "code": {at.Query().Get("code")},
+		"client_id": {"portal"}, "client_secret": {s.portalSecret}, "redirect_uri": {portalCallback}, "code_verifier": {verifier}}.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	var ans struct {
+		Token string `json:"access_token"`
+	}
+	if err := json.Unmarshal(raw, &ans); code != http.StatusOK || err != nil || ans.Token == "" {
+		b.t.Fatalf("portal token: %d and no token", code) // the body may hold one: never logged
+	}
+	return ans.Token
+}
+
 // signIn is the result of one OIDC sign-in at an app.
 type signIn struct {
 	signedIn bool
@@ -632,7 +669,9 @@ func (b *browser) appSignIn(app string, p *person) signIn {
 		case loc.Host == "id.e2e.test" && loc.Path == "/login":
 			in := loc.Query().Get("interaction")
 			b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-			b.must(200, "POST", issuer+"/api/auth/login", map[string]string{"interaction": in, "username": p.email, "password": p.password}, nil)
+			if code, body := b.login(p.email, p.password, in); code != http.StatusOK {
+				b.t.Fatalf("sign in %s for an app: %d, want 200: %s", p.name, code, body)
+			}
 			next = issuer + "/oauth/authorize?interaction=" + url.QueryEscape(in)
 			continue
 		case loc.Host != "id.e2e.test" && loc.Query().Get("error") != "":
@@ -686,6 +725,8 @@ type platform struct {
 	t     *testing.T
 	base  string
 	token string
+	// holder is the account holder's access token for the billing portal, which member writes need.
+	holder string
 }
 
 // call sends one platform request; every write carries a fresh Idempotency-Key.
@@ -704,6 +745,9 @@ func (p platform) call(method, path string, body any) (int, map[string]any) {
 	req.Header.Set("Content-Type", "application/json")
 	if method != "GET" {
 		req.Header.Set("Idempotency-Key", random(16))
+	}
+	if p.holder != "" {
+		req.Header.Set("KyIdentity-Holder-Token", p.holder)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
