@@ -6,7 +6,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -140,6 +142,13 @@ func (w *guestWorld) save(event string, messages []map[string]any, notTold ...ma
 	return map[string]any{"skeleton": event, "sealed": e2eeMustKCP2(w.t, part), "messages": messages, "not_told": notTold}
 }
 
+// unchanged is save for a change that is nothing new to the guests.
+func (w *guestWorld) unchanged(event string, messages []map[string]any) map[string]any {
+	body := w.save(event, messages)
+	body["guests_unchanged"] = true
+	return body
+}
+
 // ok is r's ETag, for a change that must have been stored.
 func (w *guestWorld) ok(r *httptest.ResponseRecorder) string {
 	w.t.Helper()
@@ -213,6 +222,33 @@ func TestGuestsEventAndMessagesAreOneWrite(t *testing.T) {
 	if created, err := w.st.E2EE().PutGuestObject(w.ctx, p5Org, &twin, "", nil, w.due(), store.OwnerLimits{}); created || err != nil || twin.ETag != r.Header().Get("ETag") || len(w.due()) != 2 {
 		t.Fatalf("the same write at once: %v, %v, %d messages", created, err, len(w.due()))
 	}
+	// The same event again, but one message says something else under its old ID: that one was never
+	// queued, so it is no success. Also when both arrive at once.
+	for what, edit := range map[string]func(map[string]any){
+		"other text":     func(m map[string]any) { m["sealed"] = []byte("other") },
+		"other times":    func(m map[string]any) { m["skeleton"] = strings.Replace(ev, "SEQUENCE:0", "SEQUENCE:1", 1) },
+		"other record":   func(m map[string]any) { m["envelope_record"] = []byte("other") },
+		"another method": func(m map[string]any) { m["method"] = "CANCEL" },
+		"another guest":  func(m map[string]any) { m["recipient"] = "mailto:carol@example.com" },
+	} {
+		other := maps.Clone(toBob)
+		edit(other)
+		req := maps.Clone(body)
+		req["messages"] = []map[string]any{other, toDave}
+		if r := w.alice.putGuests(w.path(), "", req); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "message_id_used") || len(w.due()) != 2 {
+			t.Fatalf("the same ID, %s: %d %s", what, r.Code, r.Body.String())
+		}
+	}
+	req := maps.Clone(body)
+	req["messages"], req["not_told"] = []map[string]any{toDave}, []map[string]any{{"recipient": toBob["recipient"], "message_id": toBob["message_id"]}}
+	if r := w.alice.putGuests(w.path(), "", req); r.Code != http.StatusConflict {
+		t.Fatalf("the same ID, not told now: %d %s", r.Code, r.Body.String())
+	}
+	changed := w.due()
+	changed[0].Sealed = []byte("other")
+	if _, err := w.st.E2EE().PutGuestObject(w.ctx, p5Org, &twin, "", nil, changed, store.OwnerLimits{}); !errors.Is(err, store.ErrMessageIDUsed) {
+		t.Fatalf("another message at once: %v", err)
+	}
 	w.deliver()
 	if again := w.alice.putGuests(w.path(), "", body); again.Code != http.StatusOK || len(w.due()) != 0 || len(w.inbox(w.bob.user)) != 1 {
 		t.Fatalf("again after delivery: %d %s", again.Code, again.Body.String())
@@ -240,8 +276,8 @@ func TestGuestsEventAndMessagesAreOneWrite(t *testing.T) {
 	before := w.stored().ETag
 	ev = w.event(1, guests, "T090000Z\r\nDTEND=>T070000Z\r\nDTEND")
 	m := w.message(w.alice, guests[0], w.bob, "REQUEST", ev, 1)
-	before = w.ok(w.alice.putGuests(w.path(), before, w.save(ev, []map[string]any{m})))
-	if r := w.alice.putGuests(w.path(), before, w.save(ev, []map[string]any{m})); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "message_id_used") || w.stored().ETag != before {
+	before = w.ok(w.alice.putGuests(w.path(), before, w.unchanged(ev, []map[string]any{m})))
+	if r := w.alice.putGuests(w.path(), before, w.unchanged(ev, []map[string]any{m})); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "message_id_used") || w.stored().ETag != before {
 		t.Fatalf("a message ID used before: %d %s", r.Code, r.Body.String())
 	}
 
@@ -332,10 +368,17 @@ func TestGuestsEveryoneIsAccountedFor(t *testing.T) {
 	if n := len(w.inbox(w.dave.user)); n != 1 {
 		t.Fatalf("dave has %d messages, want only the first", n)
 	}
-	// An answer filed, or a message sent again, tells only whom it names.
+	// An answer filed, or a message sent again, tells only whom it names. The organizer's side says so:
+	// a new title or text looks just the same to the server. It can't be said of a change the server sees.
+	refused("other text, and no word about the guests", w.save(moved, nil), 422, "guest_missing", bob, dave)
+	again := w.event(2, []string{bob, dave}, "DTSTART:20261214T09=>DTSTART:20261214T08")
+	for name, ev := range map[string]string{"a new version": again, "another time": w.event(1, []string{bob, dave}), "a guest removed": alone, "called off": strings.Replace(moved, "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)} {
+		about := []string{bob, dave}
+		refused(name+", said to be unchanged", w.unchanged(ev, nil), 422, "guest_missing", about...)
+	}
 	answered := strings.Replace(moved, "NEEDS-ACTION:mailto:bob", "ACCEPTED:mailto:bob", 1)
-	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(answered, nil)))
-	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(answered, []map[string]any{req(answered, 1, dave, w.dave)})))
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.unchanged(answered, nil)))
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.unchanged(answered, []map[string]any{req(answered, 1, dave, w.dave)})))
 	w.deliver()
 	if n := len(w.inbox(w.dave.user)); n != 2 {
 		t.Fatalf("dave has %d messages after sending again", n)
@@ -343,7 +386,7 @@ func TestGuestsEveryoneIsAccountedFor(t *testing.T) {
 	// Removing dave cancels for him; the cancellation can be sent again though he is no guest now.
 	alone = w.event(2, []string{bob}, "DTSTART:20261214T09=>DTSTART:20261214T08")
 	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(alone, []map[string]any{req(alone, 2, bob, w.bob), w.message(w.alice, dave, w.dave, "CANCEL", alone, 2)})))
-	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(alone, []map[string]any{w.message(w.alice, dave, w.dave, "CANCEL", alone, 2)})))
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.unchanged(alone, []map[string]any{w.message(w.alice, dave, w.dave, "CANCEL", alone, 2)})))
 	// Calling it off: everyone gets a cancellation, and the event stays. Then only its mark is left.
 	off := strings.Replace(w.event(3, []string{bob}, "DTSTART:20261214T09=>DTSTART:20261214T08"), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
 	refused("an invitation to a cancelled event", w.save(off, []map[string]any{req(off, 3, bob, w.bob)}), 422, "bad_message", bob)
@@ -663,7 +706,18 @@ func TestGuestsLimits(t *testing.T) {
 	// nobody again.
 	etag := w.ok(w.alice.putGuests(w.path(), "", body))
 	moved := w.event(1, []string{bob, dave}, "DTSTART:20261214T09=>DTSTART:20261214T08")
-	w.ok(w.alice.putGuests(w.path(), etag, w.save(moved, []map[string]any{w.message(w.alice, bob, w.bob, "REQUEST", moved, 1), w.message(w.alice, dave, w.dave, "REQUEST", moved, 1)})))
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(moved, []map[string]any{w.message(w.alice, bob, w.bob, "REQUEST", moved, 1), w.message(w.alice, dave, w.dave, "REQUEST", moved, 1)})))
+
+	// Leaving people out has a day's limit too, also when nothing about the event has changed.
+	if _, err := db.Exec(fmt.Sprintf(`INSERT INTO security_windows(key,hits,expires_at) VALUES ('not-told:usr_alice',%d,%d)`, store.NotToldLimit-3, time.Now().Add(time.Hour).UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	etag = w.ok(w.alice.putGuests(w.path(), etag, w.save(moved, nil, w.notTold(bob), w.notTold(dave))))
+	r := w.alice.putGuests(w.path(), etag, w.save(moved, nil, w.notTold(bob), w.notTold(dave)))
+	if r.Code != http.StatusTooManyRequests || !strings.Contains(r.Body.String(), "not_told_limit") || w.stored().ETag != etag {
+		t.Fatalf("one more person left out than the day allows: %d %s", r.Code, r.Body.String())
+	}
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(moved, []map[string]any{w.message(w.alice, dave, w.dave, "REQUEST", moved, 1)}, w.notTold(bob))))
 }
 
 // A full guest list with 40 KB of text for each guest fits one request.
@@ -739,10 +793,11 @@ func TestGuestsFreeBusyFollowsTheAnswer(t *testing.T) {
 }
 
 // An invitation still in the inbox is unanswered, whatever answer its sender wrote into it for the
-// guest, and also if it doesn't name the guest at all.
+// guest, and also if it doesn't name the guest at all. One to an event that takes no time takes
+// none only after an answer.
 func TestAnUnansweredInvitationIsTentative(t *testing.T) {
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	for _, edit := range []string{"NEEDS-ACTION=>DECLINED", "NEEDS-ACTION=>ACCEPTED", "NEEDS-ACTION=>TENTATIVE", "mailto:bob@=>mailto:rob@"} {
+	for _, edit := range []string{"NEEDS-ACTION=>DECLINED", "NEEDS-ACTION=>ACCEPTED", "NEEDS-ACTION=>TENTATIVE", "mailto:bob@=>mailto:rob@", "ORGANIZER:=>TRANSP:TRANSPARENT\r\nORGANIZER:"} {
 		w := newGuestWorld(t)
 		ev := w.event(0, []string{"bob@example.com"}, edit)
 		if r := w.submit(w.alice, w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0)); r.Code != http.StatusAccepted {
@@ -752,6 +807,26 @@ func TestAnUnansweredInvitationIsTentative(t *testing.T) {
 		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
 		if err != nil || len(busy) != 1 || busy[0].Type != scheduling.FreeBusyTentative {
 			t.Errorf("%s: %+v, %v, want one tentative period", edit, busy, err)
+		}
+		if !strings.Contains(edit, "TRANSPARENT") {
+			continue
+		}
+		w.bob.createPersonalCalendar(bobCal, w.bob.fetchDir(w.alice, w.bob))
+		etag := ""
+		for i, answer := range []string{"NEEDS-ACTION", "ACCEPTED", "TENTATIVE", "DECLINED"} {
+			periods := max(1-i, 0) // only the first is no answer
+			copied := w.event(0, []string{"bob@example.com"}, edit, "NEEDS-ACTION=>"+answer)
+			body := w.save(copied, nil)
+			if answer != "NEEDS-ACTION" {
+				body = w.save(copied, []map[string]any{w.reply(w.bob, answer, 0)})
+			} else {
+				body["fold_inbox_id"] = w.inbox(w.bob.user)[0].ID
+			}
+			etag = w.ok(w.bob.putGuests(w.bobPath(), etag, body))
+			busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
+			if err != nil || len(busy) != periods {
+				t.Errorf("a free event, %s: %+v, %v, want %d", answer, busy, err, periods)
+			}
 		}
 	}
 }

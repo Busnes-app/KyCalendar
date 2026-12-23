@@ -113,6 +113,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Message ID already used", "code": "message_id_used"})
 	case errors.As(err, new(store.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "invite_limit"})
+	case errors.As(err, new(store.NotToldLimitError)):
+		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "not_told_limit"})
 	case errors.Is(err, store.ErrShareRefused):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Key share refused", "code": "share_refused"})
 	case errors.Is(err, store.ErrSharingClosed):

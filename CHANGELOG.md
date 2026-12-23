@@ -2,16 +2,18 @@
 
 ## Unreleased
 
-- Multi-tenant: groundwork for inviting colleagues to an event, switched off. A new route stores an
-  event with guests together with the messages that tell them, so a guest can't be forgotten: for each
-  one the client says whether they are told. Up to 25 people of the same organization, one event at a
-  time, no repeating events yet. The ordinary save and delete routes now refuse events that have guests
-  (422 `event_has_guests`), also while invitations are off; an event with guests that already exists can't
-  be changed in the browser until it uses the new route. Free/busy follows a person's own answer: an
-  invitation they haven't answered shows as tentative, whatever its sender wrote into it, a declined one
-  as free. While invitations are off the outbox route refuses them too (403 `invitations_unavailable`).
-  Booking pages can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on every
-  replica; leave it off for now. No migration; single-tenant installs change nothing.
+- Multi-tenant: groundwork for inviting colleagues to an event, switched off. A new route stores an event
+  with guests together with the messages that tell them, so a guest can't be forgotten: for each one the
+  client says whether they are told, or that nothing changed for them. Up to 25 people of the same
+  organization, one event at a time, no repeating events yet. The ordinary save and delete routes now
+  refuse events that have guests (422 `event_has_guests`), also while invitations are off; an event with
+  guests that already exists can't be changed in the browser until it uses the new route. Free/busy
+  follows a person's own answer: an invitation they haven't answered shows as tentative, whatever its
+  sender wrote into it (also when it says that it takes no time), a declined one as free. While
+  invitations are off the outbox route refuses them too (403 `invitations_unavailable`). Booking pages
+  can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on
+  every replica; leave it off for now. Migration 62 adds one column to the message queue; servers of the
+  version before keep working beside it. Single-tenant installs change nothing.
 
 - Multi-tenant, in the browser: calendars and task lists other people share with you open under
   "Shared with you". The first one from a person stays closed until you accept them: you see their

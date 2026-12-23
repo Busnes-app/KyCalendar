@@ -30,6 +30,7 @@ type GuestWrite struct {
 	Messages   []GuestMessage
 	NotTold    []itip.Address // left out by the writer's own choice
 	Filing     bool           // the write files a message from the writer's scheduling inbox
+	Unchanged  bool           // the organizer says that nothing changed for the guests
 }
 
 // GuestRefusal is why a GuestWrite is refused, and which people it is about.
@@ -48,7 +49,8 @@ func refuse(code, msg string, about ...itip.Address) error {
 //
 // The organizer accounts for every guest, before and after the change, removed ones included: an
 // invitation, a cancellation, or NotTold. Only a save that changes nothing a guest can see (an answer
-// filed, a message sent again) may leave people out. Anyone else changes only their own copy, and
+// filed, a message sent again) may leave people out, and it says so (Unchanged), because a title or a
+// text can change without anything the server reads. Anyone else changes only their own copy, and
 // tells the organizer their answer or says that they don't.
 func (w GuestWrite) Check() (added []itip.Address, err error) {
 	if err := single(w.Next); err != nil {
@@ -128,7 +130,7 @@ func (w GuestWrite) checkOrganizer(after []itip.Address, told map[itip.Address]b
 			return nil, refuse("bad_guest", "Not a guest of this event", a)
 		}
 	}
-	if w.Prev == nil || itip.Sequence(w.Prev) != itip.Sequence(w.Next) || !slices.Equal(before, after) || itip.Significant(w.Prev, w.Next) {
+	if !w.Unchanged || w.Prev == nil || itip.Sequence(w.Prev) != itip.Sequence(w.Next) || !slices.Equal(before, after) || itip.Significant(w.Prev, w.Next) {
 		var missing []itip.Address
 		for _, a := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(before, after)))) {
 			if !told[a] {

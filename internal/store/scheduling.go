@@ -3,7 +3,10 @@ package store
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"time"
@@ -64,6 +67,18 @@ type OutboxState struct {
 	MessageID, Recipient, Method, Kind string
 	Status                             string // pending, delivered, failed, expired or OutboxNotTold
 	Reason                             string // the worker's fixed code for the last failure
+	Digest                             string // OutboxMessage.digest of a message about an event with guests
+}
+
+// digest is everything a client's message says and to whom. Its row keeps it when the content is
+// cleared; it can't be used to guess the content, because the signature in the record is part of it.
+func (m *OutboxMessage) digest() string {
+	h := sha256.New()
+	for _, b := range [][]byte{[]byte(m.Method), []byte(m.Recipient), m.Body, m.Sealed, m.EnvelopeRecord} {
+		_ = binary.Write(h, binary.BigEndian, uint64(len(b)))
+		h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // pendingOutboxBytes is a scalar subquery: the bytes of every pending message. Every instance-cap
@@ -89,6 +104,7 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 
 	now := time.Now().UTC()
 	var inviteBytes, adding int64
+	var notTold int
 	var fresh []*OutboxMessage
 	seen, invitees := map[string]bool{}, map[string]bool{}
 	// The senders' org write locks serialize their producers. Resolve dedupe and reserve quotas before
@@ -120,12 +136,18 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 		if m.CountInviteBytes {
 			inviteBytes += sz
 		}
+		if m.Status == OutboxNotTold {
+			notTold++
+		}
 		if m.NewInvitee {
 			invitees[m.Recipient] = true
 		}
 	}
 
 	if err := c.admitInvitees(ctx, tx, rows[0].SenderID, len(invitees)); err != nil {
+		return err
+	}
+	if err := c.admitNotTold(ctx, tx, rows[0].SenderID, notTold); err != nil {
 		return err
 	}
 	if err := c.admitInviteBytes(ctx, tx, rows[0].SenderID, inviteBytes, now); err != nil {
@@ -151,14 +173,18 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 	// Several rows a statement: the sender's org waits on this transaction, and a meeting has a row
 	// for each guest.
 	for chunk := range slices.Chunk(fresh, outboxInsertRows) {
-		args := make([]any, 0, len(chunk)*17)
+		args := make([]any, 0, len(chunk)*18)
 		for _, m := range chunk {
+			digest := ""
+			if m.MustBeNew {
+				digest = m.digest()
+			}
 			args = append(args, m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt),
-				m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), cmp.Or(m.Status, "pending"), now, now, m.SenderID)
+				m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), cmp.Or(m.Status, "pending"), now, now, digest, m.SenderID)
 		}
-		row := `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'',?,` + userOrg + `)`
+		row := `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'',?,?,` + userOrg + `)`
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO scheduling_outbox
- (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,org_id)
+ (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,digest,org_id)
  VALUES `+strings.TrimSuffix(strings.Repeat(row+",", len(chunk)), ",")+` ON CONFLICT (dedupe_key) DO NOTHING`), args...); err != nil {
 			return err
 		}

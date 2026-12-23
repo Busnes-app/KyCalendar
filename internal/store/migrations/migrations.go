@@ -677,7 +677,12 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 		PostgresLockTimeout: "5s",
 	},
 	{Version: 61, Name: "native_tombstone_user", SQLite: usersPauseOrder + nativeTombstoneUserSQLite, Postgres: usersPauseOrder + nativeTombstoneUserPostgres},
+	{Version: 62, Name: "outbox_digest", SQLite: outboxDigest, Postgres: outboxDigest},
 }
+
+// What a message about an event with guests was, kept after its content is gone, so that its ID used
+// again for another message is noticed. Empty for every other row.
+const outboxDigest = `ALTER TABLE scheduling_outbox ADD COLUMN digest TEXT NOT NULL DEFAULT '';`
 
 // The directory revision that last paused an account or lifted its pause, and when that delivery was
 // signed (unix seconds), so one sent again is not taken for a newer one. 0: none yet.

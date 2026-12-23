@@ -38,6 +38,7 @@ type e2eePutGuestsRequest struct {
 	FoldInboxID        string              `json:"fold_inbox_id,omitempty"`
 	Messages           []e2eeOutboxRequest `json:"messages,omitempty"`
 	NotTold            []e2eeNotTold       `json:"not_told,omitempty"`
+	GuestsUnchanged    bool                `json:"guests_unchanged,omitempty"` // the organizer's word: nothing in it is new to a guest
 }
 
 type e2eeNotTold struct {
@@ -85,7 +86,7 @@ func (s *Server) handleE2EEPutGuests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	self, _ := itip.ParseAddress("mailto:" + user.Email)
-	write := scheduling.GuestWrite{Self: self, Next: next, Filing: obj.FoldInboxID != ""}
+	write := scheduling.GuestWrite{Self: self, Next: next, Filing: obj.FoldInboxID != "", Unchanged: req.GuestsUnchanged}
 	msgs, err := guestRows(user, &req, &write, time.Now().UTC())
 	if err != nil {
 		s.writeGuestError(w, err)
@@ -172,7 +173,7 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 		if err != nil {
 			return nil, outboxRefused("plaintext_refused", "Skeleton failed EE3 allowlist validation")
 		}
-		m.Method, m.Sealed, m.ExpiresAt = q.Method, q.Sealed, &exp
+		m.Method, m.Body, m.Sealed, m.EnvelopeRecord, m.ExpiresAt = q.Method, []byte(q.Skeleton), q.Sealed, q.EnvelopeRecord, &exp
 		write.Messages = append(write.Messages, scheduling.GuestMessage{To: to, Method: q.Method, Calendar: cal})
 	}
 	for _, n := range req.NotTold {

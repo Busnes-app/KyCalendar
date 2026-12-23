@@ -41,7 +41,8 @@ func (e *e2eeStore) PutGuestObject(ctx context.Context, org OrgID, o *CalendarOb
 }
 
 // GuestObjectStored reports whether o is stored exactly as it is and each of messages was queued or
-// recorded: whether this very PutGuestObject has happened. It then completes o as that did.
+// recorded: whether this very PutGuestObject has happened. It then completes o as that did. The same
+// event with another message under an ID used before is ErrMessageIDUsed: that message was never queued.
 func (e *e2eeStore) GuestObjectStored(ctx context.Context, org OrgID, o *CalendarObject, messages []*OutboxMessage) (bool, error) {
 	stored, err := e.GetSealedObject(ctx, org, o.CalendarID, o.Name)
 	if errors.Is(err, ErrNotFound) || (err == nil && stored.ETag != objectETag(o.Data, o.Sealed)) {
@@ -55,9 +56,11 @@ func (e *e2eeStore) GuestObjectStored(ctx context.Context, org OrgID, o *Calenda
 		if err != nil {
 			return false, err
 		}
-		if len(states) != 1 || states[0].Recipient != m.Recipient || states[0].Method != m.Method ||
-			(states[0].Status == OutboxNotTold) != (m.Status == OutboxNotTold) {
+		if len(states) != 1 {
 			return false, nil
+		}
+		if states[0].Digest != m.digest() {
+			return false, ErrMessageIDUsed
 		}
 	}
 	o.ETag, o.PartsVersion = stored.ETag, stored.PartsVersion
@@ -78,14 +81,14 @@ func (e *e2eeStore) OutboxStates(ctx context.Context, senderID string, messageID
 			keys[i] = OutboxKey(senderID, id)
 		}
 		in, args := inList(keys)
-		rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT message_id, recipient, method, kind, status, last_error FROM scheduling_outbox
+		rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT message_id, recipient, method, kind, status, last_error, digest FROM scheduling_outbox
 WHERE sender_id = ? AND dedupe_key IN (`+in+`) ORDER BY created_at, id`), append([]any{senderID}, args...)...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var s OutboxState
-			if err := rows.Scan(&s.MessageID, &s.Recipient, &s.Method, &s.Kind, &s.Status, &s.Reason); err != nil {
+			if err := rows.Scan(&s.MessageID, &s.Recipient, &s.Method, &s.Kind, &s.Status, &s.Reason, &s.Digest); err != nil {
 				rows.Close()
 				return nil, err
 			}
