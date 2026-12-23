@@ -140,6 +140,10 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		authURL, err = keyringhandoff.WithKeyringPK(authURL, req.KeyringPK)
 	}
+	if errors.Is(err, sso.ErrCredential) {
+		s.writeUnavailable(w, sso.ErrCredential)
+		return
+	}
 	if err != nil || !sameOrigin(authURL, p.CalendarKeyringIssuer()) {
 		// Provider errors can quote its response; logs carry only the category.
 		log.Printf("sso: native authorization URL unavailable")
@@ -236,6 +240,10 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "Invalid sign-in exchange request")
 		return
 	}
+	if p.CheckCredential() != nil { // before the flow is spent, so the same exchange works later
+		s.writeUnavailable(w, sso.ErrCredential)
+		return
+	}
 	flow, err := s.store.Sessions().ConsumeNativeFlow(r.Context(), crypto.SHA256Hex([]byte(req.State)), time.Now().UTC())
 	if errors.Is(err, store.ErrNotFound) {
 		s.writeError(w, http.StatusNotFound, "Invalid or expired sign-in state")
@@ -255,6 +263,10 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, sso.ErrCodeExpired) {
 		// KyMessages' answer, so the app's copied keyring code branches alike.
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Authorization code expired; try again", "code": "code_expired"})
+		return
+	}
+	if errors.Is(err, sso.ErrCredential) {
+		s.writeUnavailable(w, sso.ErrCredential)
 		return
 	}
 	if err != nil {

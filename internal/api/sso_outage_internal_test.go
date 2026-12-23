@@ -34,7 +34,8 @@ var errDown = errors.New("injected store failure")
 // ssoDown is a store that fails one step of a single sign-on or a directory delivery.
 type ssoDown struct {
 	store.Store
-	step string
+	step  string
+	spent func() // runs once a native flow was spent
 }
 
 func (d *ssoDown) fails(step string) error {
@@ -83,6 +84,13 @@ func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject stri
 		return err
 	}
 	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil)
+}
+
+func (s ssoDownSessions) ConsumeNativeFlow(ctx context.Context, state string, now time.Time) (*store.NativeFlow, error) {
+	if s.d.spent != nil {
+		defer s.d.spent()
+	}
+	return s.SessionStore.ConsumeNativeFlow(ctx, state, now)
 }
 
 func (s ssoDownSessions) CreateSession(ctx context.Context, sess *store.Session, c store.Credentials) error {
@@ -593,5 +601,105 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	}
 	if got := deliver("another-credential-of-at-least-32-bytes", "30"); got != http.StatusUnauthorized {
 		t.Errorf("a wrong secret: %d, want 401", got)
+	}
+}
+
+// A client credential file this server can't read is its own fault: every step that needs it is 503, or
+// the browser flow's page with Try again, never a provider failure or a refusal, and nothing is
+// spent. Once the file is back the same sign-in finishes.
+func TestAnUnreadableClientCredentialIsUnavailable(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "client.secret")
+	set := func(there bool) {
+		t.Helper()
+		err := os.Remove(secret)
+		if there {
+			err = os.WriteFile(secret, []byte("disposable-private-credential"), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	managed := func(s *Server, idp *signingIdP, client string) {
+		p := sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, client, "", idp.Client())
+		p.CredentialFile = secret
+		s.signin.Store(p)
+	}
+	set(true)
+
+	h := newNativeHarness(t)
+	down := &ssoDown{Store: h.st}
+	h.s = NewServer(h.s.config, down)
+	t.Cleanup(h.s.Close)
+	managed(h.s, h.idp, "kycalendar")
+	pk, verifier := keyringKey(t), strings.Repeat("v", 43)
+	start := func() *httptest.ResponseRecorder {
+		return h.do("POST", "/api/sso/kysignon/native/start", map[string]any{"keyring_pk": pk, "code_challenge": s256Challenge(verifier), "code_challenge_method": "S256"}, nil)
+	}
+	st := h.start(false)
+	h.signIn(st, "alice", nil, time.Now())
+	set(false)
+	isUnavailable(t, "native start", start())
+	isUnavailable(t, "native exchange", h.exchange(st, st.verifier, st.pk))
+	set(true)
+	if w := start(); w.Code != 200 {
+		t.Errorf("native start once repaired: %d %s", w.Code, w.Body)
+	}
+	if w := h.exchange(st, st.verifier, st.pk); w.Code != 200 {
+		t.Errorf("the same native exchange once repaired: %d %s", w.Code, w.Body)
+	}
+	st = h.start(false)
+	h.signIn(st, "alice", nil, time.Now())
+	down.spent = func() { set(false) }
+	isUnavailable(t, "native exchange, the file gone after its first check", h.exchange(st, st.verifier, st.pk))
+	set(true)
+
+	s, _ := davInternalServer(t)
+	idp := newSigningIdP(t)
+	if _, _, err := s.bindAccounts(t.Context(), kyidentityAt(idp.URL)); err != nil {
+		t.Fatal(err)
+	}
+	managed(s, idp, "kc")
+	get := func(req *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w
+	}
+	login := func(query string) *httptest.ResponseRecorder {
+		return get(httptest.NewRequest(http.MethodGet, "/api/sso/kysignon/login"+query, nil))
+	}
+	const web = "?return_to=%2F&retry=1"
+	callback := idp.login(t, s, "bob")
+	apiNonce := idp.nonce
+	begun := login(web)
+	u, err := url.Parse(begun.Header().Get("Location"))
+	if err != nil || u.Path != "/authorize" {
+		t.Fatalf("start: %d %q", begun.Code, begun.Header().Get("Location"))
+	}
+	page := httptest.NewRequest(http.MethodGet, "/api/sso/kysignon/callback?code=c&state="+u.Query().Get("state"), nil)
+	for _, c := range begun.Result().Cookies() {
+		page.AddCookie(c)
+	}
+	tryAgain := func(what string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if at := w.Header().Get("Location"); w.Code != http.StatusFound || !strings.HasPrefix(at, "/login?") || !strings.Contains(at, "sso_error=1") || ssoSession(w) != nil {
+			t.Errorf("%s: %d %q, want the sign-in page with Try again", what, w.Code, at)
+		}
+	}
+	set(false)
+	isUnavailable(t, "start", login(""))
+	isUnavailable(t, "callback", get(callback))
+	tryAgain("browser start", login(web))
+	tryAgain("browser callback", get(page))
+	set(true)
+	if w := login(""); w.Code != http.StatusFound {
+		t.Errorf("start once repaired: %d %s", w.Code, w.Body)
+	}
+	idp.nonce = apiNonce
+	if w := get(callback); ssoSession(w) == nil {
+		t.Errorf("the same callback once repaired: %d %s", w.Code, w.Body)
+	}
+	idp.nonce = u.Query().Get("nonce")
+	if w := get(page); ssoSession(w) == nil {
+		t.Errorf("the same browser callback once repaired: %d %q", w.Code, w.Header().Get("Location"))
 	}
 }

@@ -48,7 +48,7 @@ func TestCauseIsFixedText(t *testing.T) {
 	}
 	managed := NewProvider(KindOIDC, "Acme", srv.URL, "kc", "", srv.Client())
 	managed.CredentialFile = filepath.Join(t.TempDir(), "missing")
-	if _, err := managed.Exchange(ctx, "c", "v", "https://app.example/cb", "n"); Cause(err) != errCredential.Error() {
+	if _, err := managed.Exchange(ctx, "c", "v", "https://app.example/cb", "n"); Cause(err) != ErrCredential.Error() {
 		t.Errorf("an unreadable credential: %q (%v)", Cause(err), err)
 	}
 }

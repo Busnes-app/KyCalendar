@@ -10,7 +10,9 @@ import (
 	"golang.org/x/oauth2"
 )
 
-var errCredential = errors.New("the client credential could not be read")
+// ErrCredential: this server can't read its own client credential file. Nothing reached the provider,
+// so the same step may be sent again.
+var ErrCredential = errors.New("the client credential could not be read")
 
 // oauthCodes are the token endpoint's error codes (RFC 6749 section 5.2) and the two that
 // providers borrow from section 4.1.2.1. Any other code is the provider's own text.
@@ -29,7 +31,7 @@ func Cause(err error) string {
 		}
 		return cause
 	}
-	for _, known := range []error{errCredential, ErrProviderDisabled, ErrInvalidIDToken, ErrAddressRefused, errRedirect, errNotHTTPS, context.DeadlineExceeded} {
+	for _, known := range []error{ErrCredential, ErrProviderDisabled, ErrInvalidIDToken, ErrAddressRefused, errRedirect, errNotHTTPS, context.DeadlineExceeded} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

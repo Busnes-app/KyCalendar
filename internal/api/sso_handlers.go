@@ -307,6 +307,10 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 			webSSOError(w, r, returnTo, stepUp)
 			return
 		}
+		if errors.Is(err, sso.ErrCredential) {
+			s.writeUnavailable(w, sso.ErrCredential)
+			return
+		}
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
@@ -372,12 +376,12 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		s.writeError(w, status, msg)
 	}
-	// unavailable answers a step the database failed: 503, or the browser flow's page with Try again.
+	// unavailable answers a step this server failed: 503, or the browser flow's page with Try again.
 	// why is logged: fixed text, since the cause may name the account.
 	unavailable := func(why string) {
 		err := errors.New(why)
 		if web {
-			log.Printf("[API] store unavailable: %v", err)
+			log.Printf("[API] unavailable: %v", err)
 			webSSOError(w, r, returnTo, stepUp)
 			return
 		}
@@ -427,6 +431,10 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	redirectURI := fmt.Sprintf("%s/api/sso/kysignon/callback", s.config.Server.AppURL)
 	claims, err := p.Exchange(r.Context(), code, verifier, redirectURI, nonce)
+	if errors.Is(err, sso.ErrCredential) {
+		unavailable(sso.ErrCredential.Error())
+		return
+	}
 	if err != nil {
 		log.Printf("sso: %s code exchange failed: %s", p.Kind, sso.Cause(err))
 		fail(http.StatusUnauthorized, "Sign-in failed")

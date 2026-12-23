@@ -113,13 +113,19 @@ func (p *Provider) accountProvider() string {
 	return "oidc"
 }
 
+// CheckCredential is ErrCredential when the managed credential file can't be read now.
+func (p *Provider) CheckCredential() error {
+	_, err := p.currentFlow()
+	return err
+}
+
 func (p *Provider) currentFlow() (*oauthFlow, error) {
 	if p.CredentialFile == "" {
 		return p.flow, nil
 	}
 	secret, err := applysetup.Secret(p.CredentialFile)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errCredential, err)
+		return nil, fmt.Errorf("%w: %w", ErrCredential, err)
 	}
 	return p.flow.withSecret(secret), nil
 }

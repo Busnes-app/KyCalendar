@@ -15,7 +15,9 @@
   missing or unreadable, the assigned account is gone or was changed here, another account holds the
   name, its credential is unusable, or the delivery didn't arrive whole. That is 503 with
   `Retry-After` too, and the same delivery applies once it is repaired. A disabled account's right
-  password now counts as a failed sign-in, like every other name's. The log no longer quotes what the
+  password now counts as a failed sign-in, like every other name's. A client credential file this
+  server cannot read is 503 as well: it was 502 when a sign-in started and 401 when it finished; the
+  same sign-in finishes once the file is readable again. The log no longer quotes what the
   sign-in provider answered: it names the HTTP status and the standard OAuth error code. No schema or
   configuration change.
 
