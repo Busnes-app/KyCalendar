@@ -203,7 +203,7 @@ func (s *Server) handleRenameGroup(w http.ResponseWriter, r *http.Request) {
 	// A new name frees the old one, resolving a SCIM clash on it; a case-only rename still clashes.
 	if !strings.EqualFold(from, name) {
 		if err := s.store.Settings().DeleteSetting(r.Context(), scim.ConflictKey(from)); err != nil {
-			log.Printf("groups: SCIM conflict flag for %s not cleared: %v", g.ID, err)
+			log.Printf("groups: SCIM conflict flag for %s not cleared: %s", g.ID, store.Cause(err))
 		}
 	}
 	s.auditAction(r.Context(), r, "admin.group_rename", g.ID, "")
@@ -287,7 +287,7 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.Settings().DeleteSetting(r.Context(), scim.ConflictKey(g.DisplayName)); err != nil {
-		log.Printf("groups: SCIM conflict flag for %s not cleared: %v", g.ID, err)
+		log.Printf("groups: SCIM conflict flag for %s not cleared: %s", g.ID, store.Cause(err))
 	}
 	s.auditAction(r.Context(), r, "admin.group_delete", g.ID, "calendars="+strconv.Itoa(counts[g.ID]))
 	w.WriteHeader(http.StatusNoContent)

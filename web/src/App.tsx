@@ -282,7 +282,7 @@ export const App: React.FC = () => {
         {activeTab === 'tasks' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><TasksPage drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {capturing && !__KY_HOSTED_WEB__ && <Suspense fallback={null}><CaptureBox onClose={() => setCapturing(false)} /></Suspense>}
         {activeTab.startsWith('settings/') && (
-          <PersonalSettings section={activeTab.slice('settings/'.length)} user={user} onPasswordChanged={passwordChanged} hosted={!!sealed} safetyNumber={sealed?.identity?.safetyNumber} />
+          <PersonalSettings section={activeTab.slice('settings/'.length)} user={user} onPasswordChanged={passwordChanged} hosted={!!sealed} session={sealed ?? undefined} />
         )}
         {activeTab === 'dashboard' && <Dashboard settings={settings} user={user} onNavigate={go} />}
         {activeTab === 'people' && <People me={user.id} />}

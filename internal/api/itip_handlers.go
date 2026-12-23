@@ -195,9 +195,9 @@ func (g sharedReplay) Check(id string, at time.Time) error {
 		undo, cancelUndo := context.WithTimeout(context.Background(), windowTimeout)
 		defer cancelUndo()
 		if uerr := g.shared.UndoReplay(undo, id, attempt); uerr != nil {
-			log.Printf("[KYPOST] replay record not undone; KyPost's retry may be answered as a duplicate: %v", uerr)
+			log.Printf("[KYPOST] replay record not undone; KyPost's retry may be answered as a duplicate: %s", store.Cause(uerr))
 		}
-		log.Printf("[KYPOST] replay guard unavailable, refusing: %v", err)
+		log.Printf("[KYPOST] replay guard unavailable, refusing: %s", store.Cause(err))
 		return fmt.Errorf("%w: %v", syncauth.ErrReplayGuardFull, err)
 	case !fresh:
 		return syncauth.ErrReplay
@@ -209,7 +209,7 @@ func (g sharedReplay) Forget(id string) {
 	c, cancel := context.WithTimeout(context.Background(), windowTimeout)
 	defer cancel()
 	if err := g.shared.ForgetReplay(c, id); err != nil {
-		log.Printf("[KYPOST] replay record not released; KyPost's retry is answered as a duplicate: %v", err)
+		log.Printf("[KYPOST] replay record not released; KyPost's retry is answered as a duplicate: %s", store.Cause(err))
 	}
 }
 

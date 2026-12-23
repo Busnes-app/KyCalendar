@@ -26,8 +26,9 @@ export interface PersonalItemView {
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
-  // A changed occurrence's own text, by occurrence key.
-  overrides?: Record<string, { title: string; notes: string; location: string }>;
+  // A changed occurrence's own text, its own times where they read, and the end the series gave it, by occurrence key.
+  overrides?: Record<string, { title: string; notes: string; location: string;
+    start?: string; end?: string; all_day?: boolean; zone?: string; floating?: boolean; was_end?: string }>;
   // An imported item's import key (a digest of its source form), kept sealed with it.
   import_key?: string;
   /** A task's fields as the Tasks API answers them (times UTC); absent when it does not read. */
@@ -47,7 +48,8 @@ export interface ImportRow { row: number; uid: string; name: string; component: 
 export type ParsedImport = { rows: ImportRow[]; skipped: { row: number; reason: string }[]; refused?: undefined } |
   { refused: 'not_calendar' | 'too_many_rows' | 'too_large' | 'too_complex' };
 
-export interface ChangedMember { account: string; email: string; safetyNumber: string; head: string }
+/** `newEmail`: the address their new key claims, when it isn't the one accepted before (`email`). */
+export interface ChangedMember { account: string; email: string; newEmail?: string; safetyNumber: string; head: string }
 export interface ShareStep { path: string; body: string; proof: string }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
 export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; mismatch?: undefined; safetyNumber: string; steps: ShareStep[] };
@@ -63,16 +65,22 @@ interface Exports {
   sealPersonalMetadata(snapshot: Uint8Array, name: Uint8Array): Result<Uint8Array>;
   parseImport(file: Uint8Array, zone: Uint8Array, order: Uint8Array): Result<string>;
   sealImportedObject(snapshot: Uint8Array, item: Uint8Array, ics: Uint8Array): Result<SealedWrite>;
+  exportBegin(): Result<boolean>;
+  exportItem(snapshot: Uint8Array, item: Uint8Array): Result<{ ics: Uint8Array; merged: boolean }>;
+  exportEnd(): Result<Uint8Array>;
   newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
   personalMetadata(snapshot: Uint8Array): Result<string>;
+  sharedMetadata(snapshot: Uint8Array): Result<SharedMetadata>;
+  chainOwner(chain: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
   writeProof(request: Uint8Array): Result<string>;
   grantTargets(grants: Uint8Array): Result<string>;
   loadPins(pins: Uint8Array): Result<boolean>;
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
-  confirmContact(request: Uint8Array): Result<{ steps: ShareStep[]; safetyNumber: string }>;
+  newSharedOwner(snapshot: Uint8Array): Result<ChangedMember | null>;
+  confirmContact(request: Uint8Array): Result<ConfirmResult>;
   unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
   wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
@@ -87,6 +95,12 @@ interface Exports {
   bookingPrepare(request: Uint8Array): Result<{ hold: string; link: string } | { unavailable: true }>;
   bookingRemail(request: Uint8Array): Result<{ mail: string; mail_key_version: number } | { unavailable: true }>;
 }
+
+/** A calendar somebody else shares with this account, as its owner signed it: the name, the
+ * owner's address and whether this account may write. */
+export type SharedMetadata = { name: string; owner: string; writable: boolean };
+/** `mismatch`: another confirmed member already has that address. `full`: too many contacts. */
+export type ConfirmResult = { steps?: ShareStep[]; safetyNumber?: string; mismatch?: true; full?: true };
 
 type GoRuntime = { importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void> };
 const runtime = globalThis as typeof globalThis & { Go: new () => GoRuntime; calendarWasm?: Exports };
@@ -174,12 +188,20 @@ export const calendarCrypto = {
     invoke(wasm => wasm.parseImport(file, utf8.encode(zone), utf8.encode(order))).then((out) => JSON.parse(out) as ParsedImport),
   sealImportedObject: (snapshot: object, item: object, ics: string) =>
     invoke(wasm => wasm.sealImportedObject(json(snapshot), json(item), utf8.encode(ics))),
+  /** One calendar's .ics: exportBegin, each item in turn (its bytes follow the last one's), then
+   * exportEnd for the rest. One calendar at a time. */
+  exportBegin: () => invoke(wasm => wasm.exportBegin()),
+  exportItem: (snapshot: object, item: object) => invoke(wasm => wasm.exportItem(json(snapshot), json(item))),
+  exportEnd: () => invoke(wasm => wasm.exportEnd()),
   personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
+  sharedMetadata: (snapshot: object) => invoke(wasm => wasm.sharedMetadata(json(snapshot))),
+  chainOwner: (chain: string[]) => invoke(wasm => wasm.chainOwner(json(chain))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
   writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
+  newSharedOwner: (snapshot: object) => invoke(wasm => wasm.newSharedOwner(json(snapshot))),
   grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))
     .then(ids => ids ? ids.split('\n') : []),
   enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),

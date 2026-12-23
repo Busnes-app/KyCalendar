@@ -1639,10 +1639,17 @@ func TestOpenExportContainsHostileICal(t *testing.T) {
 	}
 }
 
-// Without trustworthy client-authenticated arrival/rotation ordering evidence, an offline export
-// opener must report and exclude parts sealed under a superseded calendar key version once the
-// calendar's verified key chain has rotated past that version.
-func TestOpenRejectsSupersededCalendarKeyPart(t *testing.T) {
+type rotatedArchive struct {
+	dir    string
+	secret []byte
+	pub    *hybridsig.PublicKey
+}
+
+// buildRotatedArchive is a one-member archive of a calendar whose key was replaced once, with the
+// objects objs seals under the old and the current key. holdsOld says whether the member still has
+// the old key.
+func buildRotatedArchive(t *testing.T, holdsOld bool, objs func(org string, old, cur *ck.CalendarKey) []sealedexport.Object) rotatedArchive {
+	t.Helper()
 	org := "org-superseded"
 	userID := "usr_alice"
 	calID := "cal_rotated"
@@ -1688,9 +1695,12 @@ func TestOpenRejectsSupersededCalendarKeyPart(t *testing.T) {
 	}
 	sc := ck.VerifySlotChain(org, userID, bc.Identities, dc, slotRecs)
 
-	wraps := []sealedexport.Wrap{{
-		ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
-	}}
+	var wraps []sealedexport.Wrap
+	if holdsOld {
+		wraps = append(wraps, sealedexport.Wrap{
+			ScopeID: calID, Version: 1, Sealed: res.PersonalCalendar.SelfWrapBytes, Record: res.PersonalCalendar.SelfWrapRecord.Encode(),
+		})
+	}
 	for _, w := range rot.Wraps {
 		if w.TargetID == userID {
 			wraps = append(wraps, sealedexport.Wrap{
@@ -1717,10 +1727,7 @@ func TestOpenRejectsSupersededCalendarKeyPart(t *testing.T) {
 		UserID: userID, Username: "alice", Email: "alice@example.com", Slots: slots, CalendarWraps: wraps,
 	})
 	writeTestJSON(t, dir, chunkFile, sealedexport.ObjectChunk{
-		Objects: []sealedexport.Object{
-			makeSealedObject(t, org, res.PersonalCalendar.Key, "obj-stale-v1", "uid-v1", "Stale pre-rotation secret"),
-			makeSealedObject(t, org, rot.CalendarKey, "obj-current-v2", "uid-v2", "Current post-rotation secret"),
-		},
+		Objects: objs(org, res.PersonalCalendar.Key, rot.CalendarKey),
 	})
 	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
 		ID: calID, OwnerKind: "user", OwnerID: userID,
@@ -1738,29 +1745,172 @@ func TestOpenRejectsSupersededCalendarKeyPart(t *testing.T) {
 		},
 	})
 
-	arch, err := Open(dir, res.RecoverySecret, Options{ExportKey: signer.Public()})
+	return rotatedArchive{dir: dir, secret: res.RecoverySecret, pub: signer.Public()}
+}
+
+func staleAndCurrent(t *testing.T) func(org string, old, cur *ck.CalendarKey) []sealedexport.Object {
+	return func(org string, old, cur *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{
+			makeSealedObject(t, org, old, "obj-stale-v1", "uid-v1", "Before the key change"),
+			makeSealedObject(t, org, cur, "obj-current-v2", "uid-v2", "After the key change"),
+		}
+	}
+}
+
+// An offline archive can't show when a part under a replaced calendar key was written, so what is
+// sealed that way opens apart from the calendar's own file: neither mixed in nor lost.
+func TestOpenKeepsSupersededCalendarKeyPartApart(t *testing.T) {
+	fx := buildRotatedArchive(t, true, staleAndCurrent(t))
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	cal := arch.Members[0].Calendars[0]
-	if cal.Items != 1 {
-		t.Fatalf("expected only current v2 object to merge (items=1), got items=%d problems=%v", cal.Items, cal.Problems)
+	if cal.Items != 1 || strings.Contains(string(cal.ICS), "Before the key change") || !strings.Contains(string(cal.ICS), "SUMMARY:After the key change") {
+		t.Fatalf("calendar file: %d items\n%s", cal.Items, cal.ICS)
 	}
-	if strings.Contains(string(cal.ICS), "Stale pre-rotation secret") {
-		t.Fatalf("superseded v1 object leaked into merged ICS: %s", string(cal.ICS))
+	if cal.Older == nil || cal.Older.Items != 1 || !strings.Contains(string(cal.Older.ICS), "SUMMARY:Before the key change") || strings.Contains(string(cal.Older.ICS), "After the key change") {
+		t.Fatalf("older content: %+v", cal.Older)
 	}
-	if !strings.Contains(string(cal.ICS), "SUMMARY:Current post-rotation secret") {
-		t.Fatalf("current v2 object missing from merged ICS: %s", string(cal.ICS))
+	if cal.Missing != 0 || len(cal.Problems) != 0 {
+		t.Fatalf("missing %d, problems %q", cal.Missing, cal.Problems)
 	}
-	foundProblem := false
-	for _, p := range cal.Problems {
-		if strings.HasPrefix(p, "obj-stale-v1:") {
-			foundProblem = true
-			break
+}
+
+// Content under a key version the member doesn't hold is missing, and is named with that version.
+func TestOpenNamesTheKeyVersionThatIsNotHeld(t *testing.T) {
+	fx := buildRotatedArchive(t, false, staleAndCurrent(t))
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	cal := arch.Members[0].Calendars[0]
+	if cal.Items != 1 || cal.Older != nil || cal.Missing != 1 || len(cal.Problems) != 1 ||
+		!strings.HasPrefix(cal.Problems[0], "obj-stale-v1: ") || !strings.Contains(cal.Problems[0], "key version 1") {
+		t.Fatalf("items %d, older %+v, missing %d, problems %q", cal.Items, cal.Older, cal.Missing, cal.Problems)
+	}
+}
+
+// One part under a replaced key is enough to set an object apart, whichever part it is.
+func TestOpenSetsMixedKeyObjectsApart(t *testing.T) {
+	fx := buildRotatedArchive(t, true, func(org string, old, cur *ck.CalendarKey) []sealedexport.Object {
+		mixed := func(name, uid string, base, patch *ck.CalendarKey) sealedexport.Object {
+			o := makeSealedObject(t, org, base, name, uid, "First title")
+			parts, err := ck.DecodePartsV2(o.Sealed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain, err := skeleton.EncodePatchV2([]skeleton.Op{{Op: "set", Component: "VEVENT", Property: "SUMMARY", Values: []skeleton.PropValue{{Value: "Changed " + name}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := patch.SealV2(org, ck.PartV2{Kind: ck.PartPatch, Seq: 2, Provenance: "client", Label: "set SUMMARY VEVENT"}, uid, plain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.Sealed, err = ck.EncodePartsV2(append(parts, p)); err != nil {
+				t.Fatal(err)
+			}
+			return o
 		}
+		return []sealedexport.Object{
+			mixed("old-base", "uid-1", old, cur),
+			mixed("old-patch", "uid-2", cur, old),
+			mixed("all-new", "uid-3", cur, cur),
+		}
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
 	}
-	if !foundProblem {
-		t.Fatalf("expected superseded v1 object to be reported in Problems, got: %v", cal.Problems)
+	cal := arch.Members[0].Calendars[0]
+	if cal.Items != 1 || !strings.Contains(string(cal.ICS), "Changed all-new") || cal.Missing != 0 {
+		t.Fatalf("items %d, problems %q\n%s", cal.Items, cal.Problems, cal.ICS)
+	}
+	if cal.Older == nil || cal.Older.Items != 2 || !strings.Contains(string(cal.Older.ICS), "Changed old-base") || !strings.Contains(string(cal.Older.ICS), "Changed old-patch") {
+		t.Fatalf("older content: %+v", cal.Older)
+	}
+}
+
+// An object under a replaced key that only a person can import says so in its note.
+func TestOpenMarksHandImportsUnderAnEarlierKey(t *testing.T) {
+	fx := buildRotatedArchive(t, true, func(org string, old, cur *ck.CalendarKey) []sealedexport.Object {
+		long := func(name, uid string, key *ck.CalendarKey) sealedexport.Object {
+			o := makeSealedObject(t, org, key, name, uid, "Long")
+			o.Skeleton = bytes.Replace(o.Skeleton, []byte("DTSTART:"), []byte("DTSTART;X-LONG="+strings.Repeat("a", calendar.MaxParamValue+1)+":"), 1)
+			return o
+		}
+		return []sealedexport.Object{long("cur-long", "uid-1", cur), long("old-long", "uid-2", old)}
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	hand := arch.Members[0].Calendars[0].HandImports
+	const note = "sealed under an earlier version of the calendar's key"
+	if len(hand) != 2 || strings.Contains(hand[0].Note, note) || !strings.Contains(hand[1].Note, note) {
+		t.Fatalf("hand imports %+v", hand)
+	}
+}
+
+// The time zone limit counts each file by itself: over it, the older content is reported with the
+// value that opens it and the calendar's own file is still recovered.
+func TestOpenTimezoneLimitOnOlderContentKeepsTheCalendar(t *testing.T) {
+	fx := buildRotatedArchive(t, true, func(org string, old, cur *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{
+			makeSealedObject(t, org, cur, "obj-current-v2", "uid-v2", "After the key change"),
+			makeTZObject(t, org, old, 1, "ONE"), makeTZObject(t, org, old, 2, "TWO"), makeTZObject(t, org, old, 3, "THREE"),
+		}
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub, Limits: Limits{MaxTimezones: 2}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	m := arch.Members[0]
+	if len(m.Calendars) != 1 || m.Calendars[0].Items != 1 || m.Calendars[0].Older != nil {
+		t.Fatalf("calendars %+v", m.Calendars)
+	}
+	if len(m.NotRecovered) != 1 || !strings.Contains(m.NotRecovered[0], "content under an earlier key") || !strings.Contains(m.NotRecovered[0], "-max-timezones 3") {
+		t.Fatalf("not recovered %q", m.NotRecovered)
+	}
+	arch, err = Open(fx.dir, fx.secret, Options{ExportKey: fx.pub, Limits: Limits{MaxTimezones: 3}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if o := arch.Members[0].Calendars[0].Older; o == nil || o.Items != 3 || len(arch.Members[0].NotRecovered) != 0 {
+		t.Fatalf("older %+v, not recovered %q", o, arch.Members[0].NotRecovered)
+	}
+}
+
+// The other way round: when the calendar's own part is over the limit, the older content is still
+// recovered and the calendar is marked as not merged.
+func TestOpenTimezoneLimitOnTheCalendarKeepsOlderContent(t *testing.T) {
+	fx := buildRotatedArchive(t, true, func(org string, old, cur *ck.CalendarKey) []sealedexport.Object {
+		return []sealedexport.Object{
+			makeSealedObject(t, org, old, "obj-old-v1", "uid-v1", "Before the key change"),
+			makeTZObject(t, org, cur, 1, "ONE"), makeTZObject(t, org, cur, 2, "TWO"), makeTZObject(t, org, cur, 3, "THREE"),
+		}
+	})
+	arch, err := Open(fx.dir, fx.secret, Options{ExportKey: fx.pub, Limits: Limits{MaxTimezones: 2}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	m := arch.Members[0]
+	if len(m.Calendars) != 1 || !m.Calendars[0].NotMerged || m.Calendars[0].Items != 0 || len(m.Calendars[0].ICS) != 0 {
+		t.Fatalf("calendars %+v", m.Calendars)
+	}
+	if o := m.Calendars[0].Older; o == nil || o.Items != 1 || !strings.Contains(string(o.ICS), "Before the key change") {
+		t.Fatalf("older %+v", o)
+	}
+	if len(m.NotRecovered) != 1 || strings.Contains(m.NotRecovered[0], "earlier key") || !strings.Contains(m.NotRecovered[0], "-max-timezones 3") {
+		t.Fatalf("not recovered %q", m.NotRecovered)
+	}
+	arch, err = Open(fx.dir, fx.secret, Options{ExportKey: fx.pub, Limits: Limits{MaxTimezones: 3}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if c := arch.Members[0].Calendars[0]; c.NotMerged || c.Items != 3 || c.Older == nil || len(arch.Members[0].NotRecovered) != 0 {
+		t.Fatalf("calendar %+v, not recovered %q", c, arch.Members[0].NotRecovered)
 	}
 }
 
@@ -1844,10 +1994,9 @@ func TestOpenCommitmentStreamMemoryLimitHelper(t *testing.T) {
 	}
 }
 
-// Sealed calendar metadata encrypted under a superseded calendar key version must not be decrypted
-// or presented when the verified calendar key chain has rotated to a newer head version; instead it
-// must be reported as a metadata problem while current-key content still opens cleanly.
-func TestOpenRejectsSupersededCalendarMetadata(t *testing.T) {
+// Calendar metadata sealed under a replaced calendar key version is not the calendar's name: it is
+// given apart, and current-key content still opens cleanly.
+func TestOpenKeepsSupersededCalendarMetadataApart(t *testing.T) {
 	org := "org_superseded_meta"
 	userID := "usr_alice"
 	calID := "cal_alice"
@@ -1947,7 +2096,7 @@ func TestOpenRejectsSupersededCalendarMetadata(t *testing.T) {
 		ID: calID, File: calFile, ObjectFiles: []string{chunkFile}, KeyHeads: sealedexport.FormatHeads(kcV2.Heads),
 	}}
 
-	// Case 1: v1 SealedMetadata under verified v2 calendar key chain must be rejected and reported.
+	// Case 1: v1 SealedMetadata under verified v2 calendar key chain is given apart.
 	writeTestJSON(t, dir, calFile, sealedexport.Calendar{
 		ID: calID, OwnerKind: "user", OwnerID: userID, SealedMetadata: v1Meta,
 		Key: [][]byte{res.PersonalCalendar.CreateRecord.Encode(), rot.Record.Encode()}, ObjectFiles: []string{chunkFile}, ExportedAt: now,
@@ -1963,20 +2112,13 @@ func TestOpenRejectsSupersededCalendarMetadata(t *testing.T) {
 	}
 	cal := arch.Members[0].Calendars[0]
 	if cal.Name != "" || cal.Description != "" {
-		t.Fatalf("superseded v1 calendar metadata was decrypted: name=%q desc=%q", cal.Name, cal.Description)
+		t.Fatalf("superseded v1 metadata became the calendar's name: name=%q desc=%q", cal.Name, cal.Description)
 	}
 	if cal.Items != 1 || !strings.Contains(string(cal.ICS), "Current post-rotation secret") {
 		t.Fatalf("current v2 event did not open cleanly: items=%d ics=%s", cal.Items, cal.ICS)
 	}
-	foundMetaProblem := false
-	for _, p := range cal.Problems {
-		if strings.HasPrefix(p, "name and description:") && strings.Contains(p, "superseded") {
-			foundMetaProblem = true
-			break
-		}
-	}
-	if !foundMetaProblem {
-		t.Fatalf("expected superseded metadata problem in Problems, got: %v", cal.Problems)
+	if o := cal.Older; o == nil || o.Name != "Rolled-Back Name" || o.Description != "Rolled-Back Description" || o.ICS != nil || cal.Missing != 0 {
+		t.Fatalf("older %+v, missing %d, problems %q", o, cal.Missing, cal.Problems)
 	}
 
 	// Case 2: fresh v2 SealedMetadata under the same v2 calendar chain opens cleanly.
@@ -1991,7 +2133,7 @@ func TestOpenRejectsSupersededCalendarMetadata(t *testing.T) {
 		t.Fatalf("Open(current v2 metadata): %v", err)
 	}
 	cal2 := arch2.Members[0].Calendars[0]
-	if cal2.Name != "Current v2 Name" || cal2.Description != "Current v2 Description" || len(cal2.Problems) != 0 {
+	if cal2.Name != "Current v2 Name" || cal2.Description != "Current v2 Description" || cal2.Older != nil || len(cal2.Problems) != 0 {
 		t.Fatalf("current v2 metadata did not open cleanly: name=%q desc=%q problems=%v", cal2.Name, cal2.Description, cal2.Problems)
 	}
 }
@@ -2263,7 +2405,7 @@ func TestOpenExportBoundsTimezoneVariants(t *testing.T) {
 // Worker-key parts whose wrapping calendar key version has been superseded by a newer verified
 // key-chain head must be rejected and reported as problems rather than opened and merged, while
 // current-version worker-key parts and current calendar-key parts still open cleanly.
-func TestOpenRejectsSupersededWorkerKeyPart(t *testing.T) {
+func TestOpenKeepsSupersededWorkerKeyPartApart(t *testing.T) {
 	org := "org_superseded_worker"
 	userID := "usr_alice"
 	calID := "cal_alice"
@@ -2412,15 +2554,8 @@ func TestOpenRejectsSupersededWorkerKeyPart(t *testing.T) {
 	if !strings.Contains(ics, "Current v2 worker feed") || !strings.Contains(ics, "Current post-rotation secret") {
 		t.Fatalf("missing current v2 items in merged ICS:\n%s", ics)
 	}
-	foundProblem := false
-	for _, p := range cal.Problems {
-		if strings.HasPrefix(p, "obj-stale-worker-v1:") && strings.Contains(p, "superseded") {
-			foundProblem = true
-			break
-		}
-	}
-	if !foundProblem {
-		t.Fatalf("expected superseded v1 worker-key object reported in Problems, got: %v", cal.Problems)
+	if o := cal.Older; o == nil || o.Items != 1 || !strings.Contains(string(o.ICS), "Stale v1 worker injection") || cal.Missing != 0 {
+		t.Fatalf("older %+v, missing %d, problems %q", o, cal.Missing, cal.Problems)
 	}
 }
 

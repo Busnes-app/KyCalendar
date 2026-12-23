@@ -29,6 +29,6 @@ it('a blocked share offers to confirm the new key, then shares', async () => {
   finish();
   await waitFor(() => expect(screen.getByText(/^Shared\./)).toBeTruthy());
   expect(changed).toHaveBeenCalledOnce();
-  expect(confirmMember).toHaveBeenCalledWith(session, 'usr_bob', 'ab12');
+  expect(confirmMember).toHaveBeenCalledWith(session, 'usr_bob', 'ab12', { address: undefined });
   expect(shareCalendar).toHaveBeenCalledTimes(2);
 });

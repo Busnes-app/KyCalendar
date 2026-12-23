@@ -2,11 +2,43 @@
 
 ## Unreleased
 
+- Multi-tenant, in the browser: calendars and task lists other people share with you open under
+  "Shared with you". The first one from a person stays closed until you accept them: you see their
+  address and safety number, and nothing of the calendar before that. You are asked only while that
+  person really shares it with you, and their address is checked again when you accept. From then on
+  a change of their key closes their calendars until you confirm the new number. With view access
+  you can only read; with edit access you can add, change and delete events and tasks, but not
+  rename or share the calendar. A new event goes to your own calendar unless you pick a shared one;
+  without one of your own you choose first. Your own calendars show as soon as they are open. A shared
+  one that can't be read, is damaged or doesn't answer in time says so and hides no other; what was read
+  of it before stays. One that is no longer shared with you leaves the page when you return to it, or
+  within about five minutes. Up to 50
+  shared calendars are opened, with a line that says how many are left. Lists to pick
+  a calendar from show other people's under their address. Sharing a calendar of your own is
+  switched off in the browser until it can also be stopped there, and on the server until the operator
+  sets `KYCALENDAR_SHARING=true` (multi-tenant only; 403 `sharing_unavailable`). Until then a group that
+  a personal calendar is shared with takes no new members through its signed roster either. Lowering or ending
+  access and changing a calendar's key work either way. A new calendar's ID may hold only
+  letters, digits, dots, dashes and underscores (422 `invalid_id`). No
+  migration; single-tenant installs change nothing.
+
+- Hosted: Settings has an Export page. It makes one zip file with an .ics file for each calendar and
+  task list the member owns, and a page to read in any browser. Their own browser opens and packs
+  everything, because the server can't read it. The file is not encrypted, and the page says so.
+  Anything that couldn't be opened is listed as missing, and calendars other people share are named
+  with a note to ask the owner. Each calendar says as of when its contents are: one that changed
+  while the export ran is read once more, and later changes are not in the file. Importing the file into an account that still has the same events
+  adds them again. No configuration change and no migration.
+
 - Multi-tenant: `kycalendar advance-storage-sequence -all` repairs the storage reports of every
   organization in one step after a database restore. KyIdentity ignores reports numbered lower than
   the last ones it saw, so a restored server could not save anything that needs more space until each
   organization had been repaired by hand. Stop every server on the old database first; nothing runs
   the step automatically. `-org` with `-past` works as before. No configuration or schema change.
+
+- The log of a running server no longer repeats a database error's own text, which can quote the value
+  the database refused or the address and user of the database server. It names the kind of failure
+  instead, with PostgreSQL's SQLSTATE or SQLite's code. Answers to clients are unchanged.
 
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role
@@ -29,6 +61,14 @@
   every change KyIdentity reports for them. Upgrade every replica before turning
   KyCalendar off for an organisation, and don't go back to an older image while someone is paused: it
   takes them for disabled. No configuration change.
+
+- `kycalendar-open-export` now also saves the events of a calendar that are sealed under a key it no
+  longer uses, such as those from before somebody's access ended. Until now it only listed them as
+  problems. They go to a file of their own, `<calendar>.older-key.ics`, and an older name to
+  `older_key` in `report.json`, because an archive can't show whether somebody who had access then
+  changed them later: check them before importing them. They no longer count as missing, so the
+  command exits 0 when nothing else is. What the member holds no key for is listed with its key
+  version. No configuration or database changes.
 
 - An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
   account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`

@@ -22,6 +22,9 @@ import (
 
 // sealEvent splits raw and seals its base as part seq, keeping the scheduling state.
 func sealEvent(c *clientcore.Collection, uid string, seq uint64, raw, state []byte) (any, error) {
+	if !c.Writable() {
+		return nil, errInput
+	}
 	sk, b, err := skeleton.SplitV2(raw, skeleton.Holder)
 	if err != nil {
 		return nil, err
@@ -120,6 +123,9 @@ func sealPersonalMetadata(in [][]byte) (any, error) {
 	collection, err := activeAccount.OpenCollection(row)
 	if err != nil {
 		return nil, err
+	}
+	if collection.Owner != activeAccount.Account {
+		return nil, errInput // only the owner names a calendar
 	}
 	// The description stays as it was (a subscription's marker among others).
 	_, description, err := collection.Metadata()
