@@ -25,8 +25,8 @@
 - Multi-tenant: somebody who is disabled in KyIdentity and enabled again can sign in to KyCalendar again.
   Until now KyCalendar kept the account closed. Calendars, shares, groups, keys and booking pages are as
   they were; every browser, phone and app password of before stays signed out. The newer of the two
-  changes decides in whatever order they arrive, and an erased account never comes back. One additive
-  migration (62). Somebody who was disabled before this update comes back once KyIdentity disables and
+  changes decides in whatever order they arrive, and an erased account never comes back,
+  nor does one that SCIM ended. One additive migration (62). Somebody who was disabled before this update comes back once KyIdentity disables and
   enables them again. Upgrade every replica: an older one still leaves such an account closed. No
   configuration change.
 

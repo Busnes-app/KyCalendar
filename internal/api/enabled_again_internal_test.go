@@ -308,6 +308,54 @@ func TestAnActivationIsNoWayRoundTheBinding(t *testing.T) {
 	}
 }
 
+// Whom SCIM ended, no activation gives back, whether the directory's removal came before or after it. Once
+// SCIM made the account active again, the directory decides about its own removals as for anyone.
+func TestAnActivationGivesNothingBackThatSCIMEnded(t *testing.T) {
+	for _, c := range []struct {
+		steps []string
+		want  string
+	}{
+		{[]string{"revoke", "removal"}, "inactive"},
+		{[]string{"removal", "revoke"}, "inactive"},
+		{[]string{"update inactive", "removal"}, "inactive"},
+		{[]string{"removal", "update inactive"}, "inactive"},
+		{[]string{"create inactive", "removal"}, "inactive"},
+		{[]string{"update inactive", "update active", "removal"}, "active"},
+		{[]string{"removal"}, "active"},
+	} {
+		t.Run(strings.Join(c.steps, ", "), func(t *testing.T) {
+			w := newPauseWorld(t)
+			users, scope := w.s.store.Users(), store.SCIMScope{Issuer: w.alice.SSOIssuer, Providers: []string{"kysignon", "scim"}}
+			for _, step := range c.steps {
+				var err error
+				switch what, status, _ := strings.Cut(step, " "); what {
+				case "revoke":
+					err = users.RevokeSCIMUser(t.Context(), scope, w.alice.ID)
+				case "update":
+					u, was := *w.alice, w.status()
+					u.Status = status
+					err = users.UpdateSCIMUser(t.Context(), scope, &u, u.Role, was)
+				case "create":
+					if _, err := rawSQL(t, w.s).Exec(`UPDATE users SET sso_subject = 'other' WHERE id = '` + w.alice.ID + `'`); err != nil {
+						t.Fatal(err)
+					}
+					w.alice = &store.User{ID: "usr_new", Username: "new", Role: "user", Status: status, SSOProvider: "scim", SSOSubject: "alice", SSOIssuer: w.alice.SSOIssuer, OrgID: "org-a"}
+					err = users.CreateUser(t.Context(), w.alice)
+				case "removal":
+					w.update("user.updated", false, "")
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+			}
+			w.update("user.updated", true, "")
+			if got := w.status(); got != c.want {
+				t.Errorf("then an activation: account %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 // An account given back in an organisation that is stopped or gone is refused like everybody else there.
 func TestAnActivationOpensNoStoppedOrg(t *testing.T) {
 	w := newPauseWorld(t)

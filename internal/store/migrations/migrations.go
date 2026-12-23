@@ -687,8 +687,10 @@ ALTER TABLE users ADD COLUMN pause_signed BIGINT NOT NULL DEFAULT 0;
 `
 
 // What ended an inactive account's access: 'directory' for a removal KyIdentity's directory may take back
-// (EndSSOUser, ResumeSSOUser), 'final' for one it may not, such as an erasure (RevokeSSOUser). Empty: neither.
+// (EndSSOUser, ResumeSSOUser), 'final' for one it may not, such as an erasure (RevokeSSOUser) or SCIM's. Empty:
+// neither. An inactive account that SCIM made counts as ended by it.
 const usersEndedBy = `ALTER TABLE users ADD COLUMN ended_by TEXT NOT NULL DEFAULT '';
+UPDATE users SET ended_by = 'final' WHERE sso_provider = 'scim' AND status = 'inactive';
 `
 
 // A change of the sign-in provider is final for every account it leaves inactive, one the directory removed

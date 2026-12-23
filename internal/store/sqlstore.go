@@ -454,9 +454,13 @@ INSERT INTO users (
     id, username, email, display_name, password_hash, role, status,
     sso_provider, sso_subject, sso_issuer, totp_secret_enc, totp_enabled,
     recovery_codes_hash, push_device_id, must_change_password,
-    created_at, updated_at, last_login_at, org_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    created_at, updated_at, last_login_at, org_id, ended_by
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `)
+	endedBy := ""
+	if user.SSOProvider == "scim" {
+		endedBy = endedBySCIM(user.Status)
+	}
 
 	var lastLogin sql.NullTime
 	if user.LastLoginAt != nil {
@@ -498,7 +502,7 @@ INSERT INTO users (
 		user.Role, user.Status, user.SSOProvider, user.SSOSubject, user.SSOIssuer,
 		user.TOTPSecretEnc, user.TOTPEnabled, user.RecoveryCodesHash,
 		user.PushDeviceID, user.MustChangePassword,
-		user.CreatedAt, user.UpdatedAt, lastLogin, user.OrgID,
+		user.CreatedAt, user.UpdatedAt, lastLogin, user.OrgID, endedBy,
 	); err != nil {
 		if isUniqueViolation(err) {
 			return ErrAlreadyExists
@@ -1291,13 +1295,22 @@ func (u *userStore) lockSSOAccess(ctx context.Context, tx *sql.Tx, scope SCIMSco
 	return role, status, err
 }
 
+// endedBySCIM is users.ended_by for what SCIM says of an account: an inactive one the directory never
+// gives back, also when the directory had ended it before.
+func endedBySCIM(status string) string {
+	if status == "inactive" {
+		return "final"
+	}
+	return ""
+}
+
 // setSSOAccess writes role and status on a row tx has locked and, when they changed, revokes its grants.
 func (u *userStore) setSSOAccess(ctx context.Context, tx *sql.Tx, id, oldRole, oldStatus, role, status string) error {
+	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET role = ?, status = ?, ended_by = ? WHERE id = ?`), role, status, endedBySCIM(status), id); err != nil {
+		return err
+	}
 	if role == oldRole && status == oldStatus {
 		return nil
-	}
-	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET role = ?, status = ? WHERE id = ?`), role, status, id); err != nil {
-		return err
 	}
 	if err := u.revokeGrants(ctx, tx, id); err != nil {
 		return err
