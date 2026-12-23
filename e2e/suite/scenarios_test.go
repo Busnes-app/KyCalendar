@@ -386,8 +386,12 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		away := s.asked(t, lost)
 		t.Logf("phones a2 signed out before all this: %v", away)
 		for app, both := range away {
-			if !erasesOn(app, both[0]) || !erasesOn(app, both[1]) {
-				t.Errorf("%s phone that a2 signed out hears %v, want %v on both: a lost phone keeps its data", app, both, erases[app])
+			want, note := erases[app][0], ""
+			if app == "cal-x" {
+				want, note = "device_revoked", " (expected until KyCalendar's server change)"
+			}
+			if !strings.Contains(both[0], want) || !strings.Contains(both[1], want) {
+				t.Errorf("%s phone that a2 signed out hears %v, want %s on both: a lost phone keeps its data%s", app, both, want, note)
 			}
 		}
 		back := s.asked(t, offline)
