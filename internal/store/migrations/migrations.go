@@ -677,7 +677,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 		PostgresLockTimeout: "5s",
 	},
 	{Version: 61, Name: "native_tombstone_user", SQLite: usersPauseOrder + nativeTombstoneUserSQLite, Postgres: usersPauseOrder + nativeTombstoneUserPostgres},
-	{Version: 62, Name: "users_ended_by", SQLite: usersEndedBy, Postgres: usersEndedBy},
+	{Version: 62, Name: "users_ended_by", SQLite: usersEndedBy + bindingEndsAccountsSQLite, Postgres: usersEndedBy + bindingEndsAccountsPostgres},
 }
 
 // The directory revision that last paused an account or lifted its pause, and when that delivery was
@@ -688,7 +688,25 @@ ALTER TABLE users ADD COLUMN pause_signed BIGINT NOT NULL DEFAULT 0;
 
 // What ended an inactive account's access: 'directory' for a removal KyIdentity's directory may take back
 // (EndSSOUser, ResumeSSOUser), 'final' for one it may not, such as an erasure (RevokeSSOUser). Empty: neither.
-const usersEndedBy = `ALTER TABLE users ADD COLUMN ended_by TEXT NOT NULL DEFAULT '';`
+const usersEndedBy = `ALTER TABLE users ADD COLUMN ended_by TEXT NOT NULL DEFAULT '';
+`
+
+// A change of the sign-in provider is final for every account it leaves inactive, one the directory removed
+// earlier included: only an administrator gives it back, also after a change back. The database sees to it, so
+// that it holds as well for a change made by an older server, which doesn't know ended_by.
+const bindingEndsAccountsSQLite = `CREATE TRIGGER signin_binding_ends_accounts AFTER UPDATE OF value ON server_settings
+WHEN NEW.key = 'signin_bound' AND NEW.value <> OLD.value
+BEGIN
+ UPDATE users SET ended_by = 'final' WHERE sso_provider <> 'local' AND status = 'inactive';
+END;`
+
+const bindingEndsAccountsPostgres = `CREATE FUNCTION signin_binding_ends_accounts() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE users SET ended_by = 'final' WHERE sso_provider <> 'local' AND status = 'inactive';
+    RETURN NULL;
+END $$;
+CREATE TRIGGER signin_binding_ends_accounts AFTER UPDATE OF value ON server_settings
+FOR EACH ROW WHEN (NEW.key = 'signin_bound' AND NEW.value <> OLD.value) EXECUTE FUNCTION signin_binding_ends_accounts();`
 
 // The tombstone of a native session names its account, so an ended token's answer can tell a disabled
 // or removed account from a sign-out. One from before this has no account and says only the latter.

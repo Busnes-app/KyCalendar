@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -250,14 +251,30 @@ func TestAnActivationIsNoWayRoundTheBinding(t *testing.T) {
 
 	// The provider changes and changes back. Whoever was here then, however their access stood, comes back
 	// only by an administrator: no activation does it, nor a removal and an activation after it.
+	change := func(w *pauseWorld) {
+		for _, url := range []string{"https://other.example.com", w.idp.URL} {
+			if _, _, err := w.s.bindAccounts(t.Context(), kyidentityAt(url)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// What a server from before migration 62 writes for somebody already removed: only the binding.
+	changeOnOlderServer := func(w *pauseWorld) {
+		for _, url := range []string{"https://other.example.com", w.idp.URL} {
+			if _, err := rawSQL(t, w.s).Exec(`UPDATE server_settings SET value = '` + sso.KindKyIdentity + ` ` + url + `' WHERE key = '` + sso.KeyBound + `'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	enable := func(w *pauseWorld) error {
 		return w.s.store.Users().EnableKyIdentityUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer)
 	}
 	for name, before := range map[string]func(*pauseWorld){
-		"active":     func(*pauseWorld) {},
-		"paused":     func(w *pauseWorld) { w.update("user.updated", false, store.ReasonOrgNotActive) },
-		"removed":    func(w *pauseWorld) { w.update("user.updated", false, "") },
-		"given back": func(w *pauseWorld) { w.update("user.updated", false, ""); w.update("user.updated", true, "") },
+		"active":                                 func(*pauseWorld) {},
+		"paused":                                 func(w *pauseWorld) { w.update("user.updated", false, store.ReasonOrgNotActive) },
+		"removed":                                func(w *pauseWorld) { w.update("user.updated", false, "") },
+		"removed, the change on an older server": func(w *pauseWorld) { w.update("user.updated", false, "") },
+		"given back":                             func(w *pauseWorld) { w.update("user.updated", false, ""); w.update("user.updated", true, "") },
 		"enabled by an administrator": func(w *pauseWorld) {
 			w.update("user.updated", false, "")
 			if err := enable(w); err != nil || w.status() != "active" {
@@ -268,10 +285,10 @@ func TestAnActivationIsNoWayRoundTheBinding(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newPauseWorld(t)
 			before(w)
-			for _, url := range []string{"https://other.example.com", w.idp.URL} {
-				if _, _, err := w.s.bindAccounts(t.Context(), kyidentityAt(url)); err != nil {
-					t.Fatal(err)
-				}
+			if name == "removed, the change on an older server" {
+				changeOnOlderServer(w)
+			} else {
+				change(w)
 			}
 			for _, active := range []bool{true, false, true} {
 				w.update("user.updated", active, "")

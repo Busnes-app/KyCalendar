@@ -1121,11 +1121,6 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 		if n, err = res.RowsAffected(); err != nil {
 			return 0, err
 		}
-		// Whoever this leaves inactive, one the directory removed earlier included, only an administrator
-		// gives back: no activation does, also after a switch back (heldByDirectory).
-		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET ended_by = 'final' WHERE sso_provider <> 'local' AND sso_provider IN ("+in+")"), args...); err != nil {
-			return 0, err
-		}
 		if err := u.store.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_provider IN (`+in+`))`, args...); err != nil {
 			return 0, err
 		}
