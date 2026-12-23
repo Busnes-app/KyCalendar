@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- The log of a running server no longer repeats a database error's own text, which can quote the value the database refused
-  or the address and user of the database server; it names the kind of failure instead, with
-  PostgreSQL's SQLSTATE or SQLite's code. Answers to clients are unchanged.
+- The log of a running server no longer repeats a database error's own text, which can quote the value
+  the database refused or the address and user of the database server. It names the kind of failure
+  instead, with PostgreSQL's SQLSTATE or SQLite's code. Answers to clients are unchanged.
 
 - A removal or deactivation from KyIdentity applies whatever role the account has here. On an
   installer-managed server, one for an account whose role had been changed here waited until the role
