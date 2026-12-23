@@ -26,11 +26,12 @@ func (k ksf) options() *opaque.ClientOptions {
 }
 
 // authPost posts to KyIdentity, waiting while it answers 429: its limits per address and account
-// refill every few seconds, and this one driver is every person in the run.
+// refill every few seconds, a spent one on an account's confirmations every 90, and this one driver
+// is every person in the run.
 func (b *browser) authPost(path string, body any) (int, []byte) {
 	b.t.Helper()
 	code, out := b.do("POST", issuer+path, body, nil)
-	for attempt := 0; code == http.StatusTooManyRequests && attempt < 8; attempt++ {
+	for attempt := 0; code == http.StatusTooManyRequests && attempt < 20; attempt++ {
 		time.Sleep(5 * time.Second)
 		code, out = b.do("POST", issuer+path, body, nil)
 	}
