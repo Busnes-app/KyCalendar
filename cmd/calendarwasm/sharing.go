@@ -119,12 +119,8 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err := clientcore.ConfirmContacts(dir, state, a.Account, req.Target); err != nil {
 		return nil, err
 	}
-	for id, bundles := range state.ContactBundles() {
-		if id != req.Target && slices.ContainsFunc(bundles, func(b contentkey.Record) bool {
-			return strings.EqualFold(string(b.Field("email")), strings.TrimSpace(req.Email))
-		}) {
-			return map[string]any{"mismatch": true}, nil
-		}
+	if addressTaken(state, req.Target, strings.TrimSpace(req.Email)) {
+		return map[string]any{"mismatch": true}, nil
 	}
 	steps := []any{}
 	for _, row := range pins.Resend {
@@ -193,7 +189,7 @@ func shareCalendar(in [][]byte) (any, error) {
 			return nil, errInput
 		}
 	}
-	key, chain, err := a.OpenCalendarChain(req.Calendar, dir, grants)
+	key, chain, err := a.OpenCalendarChain(a.Account, req.Calendar, dir, grants)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +267,16 @@ func loadPins(in [][]byte) (any, error) {
 		return nil, errInput
 	}
 	return true, activeAccount.LoadPins(rows)
+}
+
+// chainOwner names the account a served calendar chain starts with, unverified: it only chooses
+// whose public chains to fetch.
+func chainOwner(in [][]byte) (any, error) {
+	var rows [][]byte
+	if json.Unmarshal(in[0], &rows) != nil {
+		return nil, errInput
+	}
+	return clientcore.ChainOwner(rows)
 }
 
 // grantTargets lists the accounts a calendar's grant records name. The IDs are unverified:

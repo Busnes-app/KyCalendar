@@ -1,0 +1,247 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"syscall/js"
+	"testing"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+)
+
+// received is a calendar as its owner's committed share leaves it for one member.
+type received struct {
+	snap personalSnapshot
+	pins []pinSnapshot // the member's own
+	who  *member
+}
+
+// shareWith makes alice share her calendar with a freshly enrolled member, and returns what the
+// server then serves that member.
+func shareWith(t *testing.T, o *owner, id, role string) *received {
+	t.Helper()
+	who := enrollMember(t, id)
+	o.contacts[id] = who.chains()
+	_, all := o.share("personal-alice", id, role, -1)
+	var body struct {
+		Wraps []struct {
+			UserID      string `json:"user_id"`
+			WrappedSeed []byte `json:"wrapped_seed"`
+			WrapRecord  []byte `json:"wrap_record"`
+		} `json:"calendar_wraps"`
+	}
+	json.Unmarshal([]byte(all[len(all)-1].Body), &body)
+	if len(body.Wraps) != 1 || body.Wraps[0].UserID != id {
+		t.Fatalf("wraps: %+v", body.Wraps)
+	}
+	c := o.cals["personal-alice"]
+	return &received{who: who, pins: []pinSnapshot{{Record: who.batch.Pins, Sealed: who.batch.PinsSealed, AccountKeyVersion: 1}},
+		snap: personalSnapshot{ID: "personal-alice", Chain: c.snap.Chain, WrapRecord: body.Wraps[0].WrapRecord, WrappedSeed: body.Wraps[0].WrappedSeed,
+			Metadata: o.m.batch.Calendar.Metadata, Grants: slices.Clone(c.grants), Contacts: map[string]contactChains{"alice": o.m.chains()}}}
+}
+
+func listed(t *testing.T, fn func([][]byte) (any, error), contacts map[string]contactChains) []any {
+	t.Helper()
+	out, err := fn([][]byte{mustJSON(t, contacts)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.([]any)
+}
+
+// accept confirms the served owner the way the page does after showing the safety number.
+func (r *received) accept(t *testing.T, isNew bool) map[string]any {
+	t.Helper()
+	out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("e", 64), Pins: r.pins, Account: "alice",
+		Contact: r.snap.Contacts["alice"], Head: servedHead(t, r.snap.Contacts["alice"]), New: isNew}))
+	if out["steps"] != nil {
+		for _, s := range steps(t, out) {
+			var body struct{ Record, Sealed []byte }
+			json.Unmarshal([]byte(s.Body), &body)
+			r.pins = append(r.pins, pinSnapshot{Record: body.Record, Sealed: body.Sealed, AccountKeyVersion: 1})
+		}
+	}
+	return out
+}
+
+func sealed(t *testing.T, v any) []byte {
+	return wasmBytes(t, v.(map[string]any)["sealed"].(js.Value))
+}
+
+// A member opens a calendar shared with them once they accepted the owner's identity, reads what
+// the owner wrote and, as an editor, writes what the owner reads. A reader writes nothing.
+func TestSharedCalendarOpensForItsMember(t *testing.T) {
+	defer wipeAccount()
+	for _, role := range []string{"reader", "editor"} {
+		t.Run(role, func(t *testing.T) {
+			o := newOwner(t)
+			r := shareWith(t, o, "bob", role)
+			own := o.cals["personal-alice"].snap
+			own.Grants, own.Contacts = r.snap.Grants, map[string]contactChains{"bob": o.contacts["bob"]}
+			draft := mustJSON(t, itemDraft{Title: "Planning", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+			item := personalItem{UID: "u1", Component: "VEVENT"}
+			out, err := writePersonalItem([][]byte{mustJSON(t, own), mustJSON(t, item), draft})
+			if err != nil {
+				t.Fatal(err)
+			}
+			item.Skeleton, item.Sealed = out.(map[string]any)["skeleton"].(string), sealed(t, out)
+
+			r.who.unlock(t)
+			snap := mustJSON(t, r.snap)
+			if owner, err := chainOwner([][]byte{mustJSON(t, r.snap.Chain)}); err != nil || owner != "alice" {
+				t.Fatalf("chain owner: %v %v", owner, err)
+			}
+			if _, err := sharedMetadata([][]byte{snap}); err == nil {
+				t.Fatal("opened before the owner's identity was accepted")
+			}
+			news := listed(t, newOwners, r.snap.Contacts)
+			head, _ := contentkey.DecodeRecord(o.m.batch.Bundle)
+			number, _ := safetyNumberOf("org-a", "alice", head)
+			if len(news) != 1 || news[0].(map[string]any)["email"] != "alice@example.test" || news[0].(map[string]any)["safetyNumber"] != number {
+				t.Fatalf("new owners: %v", news)
+			}
+			if got := listed(t, contactStatus, r.snap.Contacts); len(got) != 0 {
+				t.Fatalf("a first contact shown as a key change: %v", got)
+			}
+			if out := r.accept(t, false); out["error"] == nil {
+				t.Fatal("a first contact went through as a key change")
+			}
+			if out := r.accept(t, true); out["error"] != nil || len(steps(t, out)) != 1 {
+				t.Fatalf("accept: %v", out)
+			}
+			if out := r.accept(t, true); out["error"] != nil || len(steps(t, out)) != 0 {
+				t.Fatalf("a repeat: %v", out)
+			}
+			if got := listed(t, newOwners, r.snap.Contacts); len(got) != 0 {
+				t.Fatalf("still new: %v", got)
+			}
+			meta, err := sharedMetadata([][]byte{snap})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m := meta.(map[string]any); m["owner"] != "alice@example.test" || m["writable"] != (role == "editor") || m["name"] == "" {
+				t.Fatalf("metadata: %v", m)
+			}
+			if _, err := personalMetadata([][]byte{snap}); err == nil {
+				t.Fatal("somebody else's calendar opened as the member's own")
+			}
+			view, err := readPersonalItem([][]byte{snap, mustJSON(t, item)})
+			if err != nil || view.(map[string]any)["title"] != "Planning" {
+				t.Fatalf("read: %v %v", view, err)
+			}
+
+			edited, editErr := writePersonalItem([][]byte{snap, mustJSON(t, item), mustJSON(t, itemDraft{Title: "Moved"})})
+			fields := []byte(`{"title":"New","start":"2026-12-21T12:00:00Z","end":"2026-12-21T13:00:00Z","all_day":false,"zone":"UTC","repeat":{"freq":""}}`)
+			_, newErr := newPersonalEvent([][]byte{snap, mustJSON(t, personalItem{UID: "u2", Component: "VEVENT"}), fields})
+			if _, err := sealPersonalMetadata([][]byte{snap, []byte("Renamed")}); err == nil {
+				t.Fatal("a member renamed the owner's calendar")
+			}
+			if role == "reader" {
+				if editErr == nil || newErr == nil {
+					t.Fatalf("a reader wrote: edit %v, new %v", editErr, newErr)
+				}
+				return
+			}
+			if editErr != nil || newErr != nil {
+				t.Fatalf("an editor can't write: edit %v, new %v", editErr, newErr)
+			}
+			item.Skeleton, item.Sealed = edited.(map[string]any)["skeleton"].(string), sealed(t, edited)
+			if !o.unlocks() {
+				t.Fatal("unlock")
+			}
+			if view, err := readPersonalItem([][]byte{mustJSON(t, own), mustJSON(t, item)}); err != nil || view.(map[string]any)["title"] != "Moved" {
+				t.Fatalf("the owner reads the editor's write: %v %v", view, err)
+			}
+		})
+	}
+}
+
+// Whatever the server serves in place of a real share stays closed.
+func TestSharedCalendarRefusesTampering(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	r := shareWith(t, o, "bob", "editor")
+	carol := shareWith(t, o, "carol", "reader")
+	mallory := enrollMember(t, "mallory")
+	r.who.unlock(t)
+	if out := r.accept(t, true); out["error"] != nil {
+		t.Fatalf("accept: %v", out)
+	}
+	open := func(s personalSnapshot) error {
+		_, err := sharedMetadata([][]byte{mustJSON(t, s)})
+		return err
+	}
+	if err := open(r.snap); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*personalSnapshot){
+		"no grants":             func(s *personalSnapshot) { s.Grants = nil },
+		"a changed grant":       func(s *personalSnapshot) { s.Grants[0][len(s.Grants[0])-1] ^= 1 },
+		"another member's wrap": func(s *personalSnapshot) { s.WrapRecord, s.WrappedSeed = carol.snap.WrapRecord, carol.snap.WrappedSeed },
+		"the owner's wrap": func(s *personalSnapshot) {
+			s.WrapRecord, s.WrappedSeed = o.m.batch.Calendar.WrapRecord, o.m.batch.Calendar.WrappedSeed
+		},
+		"no owner":               func(s *personalSnapshot) { s.Contacts = nil },
+		"another owner":          func(s *personalSnapshot) { s.Contacts = map[string]contactChains{"mallory": mallory.chains()} },
+		"a stranger besides":     func(s *personalSnapshot) { s.Contacts["mallory"] = mallory.chains() },
+		"a swapped owner's key":  func(s *personalSnapshot) { s.Contacts["alice"] = enrollMember(t, "alice").chains() },
+		"another owner's chain":  func(s *personalSnapshot) { s.Chain = [][]byte{mallory.batch.Calendar.Create} },
+		"a cut chain":            func(s *personalSnapshot) { s.Chain = s.Chain[:1] },
+		"another calendar's ID":  func(s *personalSnapshot) { s.ID = "tasks-alice" },
+		"another name's sealing": func(s *personalSnapshot) { s.Metadata = o.m.batch.Tasks.Metadata },
+	} {
+		s := r.snap
+		s.Grants = nil
+		for _, g := range r.snap.Grants {
+			s.Grants = append(s.Grants, slices.Clone(g))
+		}
+		s.Contacts = map[string]contactChains{"alice": r.snap.Contacts["alice"]}
+		change(&s)
+		if open(s) == nil {
+			t.Errorf("%s: opened", name)
+		}
+	}
+	// A calendar shared with others but not with bob has no grant for him.
+	other := carol.snap
+	other.Grants = [][]byte{}
+	for _, g := range carol.snap.Grants {
+		if rec, _ := contentkey.DecodeRecord(g); string(rec.Field("target ID")) != "bob" {
+			other.Grants = append(other.Grants, g)
+		}
+	}
+	if open(other) == nil {
+		t.Error("opened without a grant for this account")
+	}
+}
+
+// The owner's key change closes the calendar and is never taken for a first contact.
+func TestSharedCalendarOwnerKeyChange(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	r := shareWith(t, o, "bob", "reader")
+	r.who.unlock(t)
+	r.accept(t, true)
+	r.snap.Contacts = map[string]contactChains{"alice": enrollMember(t, "alice").chains()}
+	if got := listed(t, newOwners, r.snap.Contacts); len(got) != 0 {
+		t.Fatalf("a changed key shown as new: %v", got)
+	}
+	if got := listed(t, contactStatus, r.snap.Contacts); len(got) != 1 {
+		t.Fatalf("contactStatus: %v", got)
+	}
+	if out := r.accept(t, true); out["error"] == nil {
+		t.Fatal("a changed key was accepted as a first contact")
+	}
+	if out := r.accept(t, false); out["error"] != nil || len(steps(t, out)) != 2 {
+		t.Fatalf("confirming the change: %v", out)
+	}
+	// An address one pinned member has can't be claimed by another account.
+	twin := enrollMemberAs(t, "twin", "Alice@example.test")
+	out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("e", 64), Pins: r.pins, Account: "twin",
+		Contact: twin.chains(), Head: servedHead(t, twin.chains()), New: true}))
+	if out["mismatch"] != true || out["steps"] != nil {
+		t.Fatalf("an address taken twice: %v", out)
+	}
+}

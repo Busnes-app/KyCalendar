@@ -29,14 +29,21 @@ func safetyNumberOf(org, account string, head contentkey.Record) (string, error)
 // with the new safety number, the served head it covers (passed back to confirmContact) and the
 // address from the bundle pinned before. A member never pinned isn't a key change and isn't
 // listed: first use happens only when sharing. Unverifiable chains are left out.
-func contactStatus(in [][]byte) (any, error) {
+func contactStatus(in [][]byte) (any, error) { return members(in, "changed") }
+
+// newOwners lists the served members this account has never pinned, as contactStatus lists
+// changed ones: the owners of calendars shared with this account, which open once the user
+// accepts the identity shown (confirmContact with New).
+func newOwners(in [][]byte) (any, error) { return members(in, "new") }
+
+func members(in [][]byte, want string) (any, error) {
 	a := &activeAccount
 	var served map[string]contactChains
 	if a.Account == "" || json.Unmarshal(in[0], &served) != nil {
 		return nil, errInput
 	}
 	dir, _ := a.Contacts(served)
-	changed := []any{}
+	listed := []any{}
 	for _, id := range slices.Sorted(func(yield func(string) bool) {
 		for id := range dir {
 			if !yield(id) {
@@ -50,10 +57,18 @@ func contactStatus(in [][]byte) (any, error) {
 		head, _ := dir[id].Bundles.Head()
 		trust := a.Pins.Contact(id)
 		pinned := a.Pins.ContactBundles()[id]
-		if len(trust.Candidates) == 0 || len(pinned) == 0 {
+		state, email := "changed", string(head.Field("email"))
+		if len(trust.Candidates) == 0 {
+			state = "new"
+		} else if len(pinned) == 0 {
+			continue
+		} else {
+			email = string(pinned[0].Field("email"))
+		}
+		if state != want {
 			continue
 		}
-		if c, ok := trust.SealTo(); ok && c.Version == head.FieldInt("identity key version") && bytes.Equal(c.Key, head.Field("identity public key")) {
+		if sameIdentity(a.Pins, id, head) {
 			continue
 		}
 		safety, err := safetyNumberOf(a.Org, id, head)
@@ -61,9 +76,27 @@ func contactStatus(in [][]byte) (any, error) {
 			return nil, err
 		}
 		h := head.Hash()
-		changed = append(changed, map[string]any{"account": id, "email": string(pinned[0].Field("email")), "safetyNumber": safety, "head": hex.EncodeToString(h[:])})
+		listed = append(listed, map[string]any{"account": id, "email": email, "safetyNumber": safety, "head": hex.EncodeToString(h[:])})
 	}
-	return changed, nil
+	return listed, nil
+}
+
+// sameIdentity reports whether head carries the identity the pins seal to for account.
+func sameIdentity(pins *contentkey.PinState, account string, head contentkey.Record) bool {
+	c, ok := pins.Contact(account).SealTo()
+	return ok && c.Version == head.FieldInt("identity key version") && bytes.Equal(c.Key, head.Field("identity public key"))
+}
+
+// addressTaken reports whether another pinned member already has the address.
+func addressTaken(pins *contentkey.PinState, account, email string) bool {
+	for id, bundles := range pins.ContactBundles() {
+		if id != account && slices.ContainsFunc(bundles, func(b contentkey.Record) bool {
+			return strings.EqualFold(string(b.Field("email")), email)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 type confirmRequest struct {
@@ -73,11 +106,14 @@ type confirmRequest struct {
 	Contact contactChains
 	// Head is the bundle head whose safety number the user compared (hex): only it is pinned.
 	Head string
+	// New accepts a member never pinned before: the owner of a calendar shared with this account.
+	New bool
 }
 
 // confirmContact records the user's confirmation of a member's served identity after a key
 // change: it pins that identity if it is new and chooses it, signed by this account, so the
-// member seals to it again. The trust is retained at once, as a share's is.
+// member seals to it again. With New it is the first use of a calendar owner's identity, under
+// the same limits as sharing's. The trust is retained at once, as a share's is.
 func confirmContact(in [][]byte) (any, error) {
 	a := &activeAccount
 	var req confirmRequest
@@ -113,9 +149,19 @@ func confirmContact(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Only a member this account already pinned has a key to change.
-	if len(state.Contact(req.Account).Candidates) == 0 {
+	// Only a member this account already pinned has a key to change, and only one it never
+	// pinned is new: a key change is never accepted as a first contact.
+	first := len(state.Contact(req.Account).Candidates) == 0
+	if first && !req.New || !first && req.New && !sameIdentity(state, req.Account, head) {
 		return nil, errInput
+	}
+	if first {
+		if addressTaken(state, req.Account, string(head.Field("email"))) {
+			return map[string]any{"mismatch": true}, nil
+		}
+		if len(state.ContactBundles()) >= maxContacts {
+			return map[string]any{"full": true}, nil
+		}
 	}
 	a.Remember(pins)
 	steps := []any{}
@@ -149,8 +195,11 @@ func confirmContact(in [][]byte) (any, error) {
 		Account: req.Account, Version: ver, Key: key})); err != nil {
 		return nil, err
 	}
-	if c, ok := state.Contact(req.Account).SealTo(); !ok || c.Version != ver || !bytes.Equal(c.Key, key) {
+	if !sameIdentity(state, req.Account, head) {
 		return nil, errInput
+	}
+	if first && !withinBudget(len(in[0]), steps) {
+		return map[string]any{"full": true}, nil
 	}
 	if a.PendingPins == nil {
 		a.PendingPins = map[[32]byte]pinSnapshot{}

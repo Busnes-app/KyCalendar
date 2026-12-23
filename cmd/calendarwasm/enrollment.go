@@ -115,6 +115,34 @@ func personalMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer collection.Wipe()
+	if collection.Owner != activeAccount.Account {
+		return nil, errInput // never listed as the user's own (sharedMetadata)
+	}
 	name, _, err := collection.Metadata()
 	return name, err
+}
+
+// sharedMetadata opens a calendar somebody else shares with this account: its name, and the
+// owner's address and this account's role as the owner signed them.
+func sharedMetadata(in [][]byte) (any, error) {
+	var row personalSnapshot
+	if json.Unmarshal(in[0], &row) != nil {
+		return nil, errInput
+	}
+	collection, err := activeAccount.OpenCollection(row)
+	if err != nil {
+		return nil, err
+	}
+	defer collection.Wipe()
+	if collection.Owner == activeAccount.Account {
+		return nil, errInput
+	}
+	name, _, err := collection.Metadata()
+	if err != nil {
+		return nil, err
+	}
+	dir, _ := activeAccount.Contacts(row.Contacts)
+	head, _ := dir[collection.Owner].Bundles.Head()
+	return map[string]any{"name": name, "owner": string(head.Field("email")), "writable": collection.Writable()}, nil
 }
