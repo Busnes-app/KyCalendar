@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/emersion/go-ical"
 
@@ -169,18 +170,16 @@ func (m *Merger) Add(data []byte, w io.Writer) error {
 			}
 			continue
 		}
+		// An object may define the same zone twice: one definition, counted and written once.
+		if slices.ContainsFunc(fresh, func(z zone) bool { return z.id == id && bytes.Equal(z.body, body) }) {
+			continue
+		}
 		fresh = append(fresh, zone{child, id, body, digest})
 	}
 	if len(m.zones.used)+len(fresh) > m.zones.maxZones {
 		return fmt.Errorf("%w (%d)", ErrTooManyTimezones, m.zones.maxZones)
 	}
 	for _, z := range fresh {
-		if name, reused := m.zones.lookup(z.id, z.digest, z.body); reused { // the object defines it twice
-			if name != z.id {
-				renamed[z.id] = name
-			}
-			continue
-		}
 		name, next, err := m.zones.allocateName(z.id)
 		if err != nil {
 			return err
