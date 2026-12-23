@@ -363,9 +363,10 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	down := &ssoDown{Store: base.store}
 	s := NewServer(&cfg, down)
 	t.Cleanup(s.Close)
+	person := "daily"
 	deliver := func(secret, revision string) int {
 		t.Helper()
-		raw := []byte(`{"id":"daily","active":false,"meta":{"version":"W/\"` + revision + `\""}}`)
+		raw := []byte(`{"id":"` + person + `","active":false,"meta":{"version":"W/\"` + revision + `\""}}`)
 		h, err := syncauth.Sign([]byte(secret), time.Now(), "user.updated", "evt-"+revision, raw)
 		if err != nil {
 			t.Fatal(err)
@@ -429,6 +430,33 @@ func TestInstallerDirectoryWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+	// The record that assigns the person is gone while their account is active. Someone never assigned
+	// is refused all the same.
+	if _, err := raw.Exec(`UPDATE users SET status='active' WHERE sso_subject='daily'`); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := raw.Exec(`UPDATE server_settings SET key=? WHERE key=?`, to, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("installer.user."+own, "kept")
+	if got := deliver(key, "15"); got != http.StatusServiceUnavailable {
+		t.Errorf("no record of the person: %d, want 503", got)
+	}
+	person = "stranger"
+	if got := deliver(key, "15"); got != http.StatusUnprocessableEntity {
+		t.Errorf("an unassigned person: %d, want 422", got)
+	}
+	person = "daily"
+	rename("kept", "installer.user."+own)
+	if got := deliver(key, "15"); got != http.StatusNoContent {
+		t.Errorf("the record is back: %d, want the same removal applied", got)
+	}
+	if u, err := base.store.Users().GetUserBySSO(ctx, "kysignon", "daily"); err != nil || u.Status == "active" {
+		t.Errorf("the account after that removal: %+v %v", u, err)
 	}
 	for what, content := range map[string]string{"a credential too short": "short", "an empty credential": ""} {
 		if err := os.WriteFile(directory, []byte(content), 0o600); err != nil {

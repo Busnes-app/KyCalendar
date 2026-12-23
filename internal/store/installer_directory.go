@@ -55,6 +55,14 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		return err
 	}
 	if err != nil {
+		// An account of this identity was assigned once: its record is lost, not the event wrong.
+		var accounts int
+		if err := s.db.QueryRowContext(ctx, s.rebind("SELECT COUNT(*) FROM users WHERE sso_provider=? AND sso_subject=? AND sso_issuer=?"), "kysignon", subject, "kyidentity "+issuer).Scan(&accounts); err != nil {
+			return err
+		}
+		if accounts > 0 {
+			return directoryState("identity binding")
+		}
 		return refuseDirectory("directory identity is not assigned")
 	}
 	var owned installerIdentity
