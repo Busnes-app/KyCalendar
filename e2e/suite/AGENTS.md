@@ -116,7 +116,8 @@ repository as a copy.
   - **S8 (a member disabled and enabled)**, before S6: the account holder disables a2 over the platform API.
     Within seconds every app refuses a2's browser, phone and KyPost API token, the phones hear their
     erasing answer on both endpoints, and a1 works on. Enabled again, a2 signs in everywhere, the old
-    sign-ins stay ended, and a phone that was off meanwhile must not be told to erase.
+    sign-ins stay ended, and a phone that was off meanwhile must not be told to erase
+    (a known limit in KyMessages and KyPost). A phone a2 had signed out themselves before must still be told to erase.
   - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a
     phone (`phone_test.go`) at each, a KyPost API token, and KyNotes' linked device and sealed
     link. While org B is suspended every app answers b1's exactly 403 `org_not_active` and the sealed
