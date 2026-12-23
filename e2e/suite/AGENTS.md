@@ -75,7 +75,8 @@ repository as a copy.
   started in S3 only, 48 MiB and 1 GiB on top of the 5 GiB `checkMemory` allows, and no two visits at once.
   The script finds controls by role and name; a failed visit prints what the page showed and leaves
   a screenshot in `artifacts/`, without keys, typed text or tokens. It uses each person's passkey, whose
-  counter rises from then on.
+  counter rises from then on. The driver's own sign-ins use the key stretching KyIdentity asks for (`ksf`), so both sign
+  in with the same password, and the kye2e KyIdentity image builds the WebAssembly its keyring pages load.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all

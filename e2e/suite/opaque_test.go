@@ -17,10 +17,12 @@ import (
 // opaqueB64 is how KyIdentity's JSON carries OPAQUE messages.
 var opaqueB64 = base64.RawURLEncoding
 
-// clientOptions is a cheap key stretching setting. The server never runs or checks it, and every
-// account here is registered by this driver, so 64 MiB of Argon2id per sign-in buys nothing.
-func clientOptions() *opaque.ClientOptions {
-	return &opaque.ClientOptions{KSFParameters: []uint64{1, 8, 1}, KSFSalt: make([]byte, 16), KSFLength: 64}
+// ksf is the key stretching KyIdentity asks its sign-in page for (Argon2id). The driver uses it too:
+// Chromium signs the same people in (S3), and another setting would be another password.
+type ksf struct{ MemoryKiB, Time, Threads uint64 }
+
+func (k ksf) options() *opaque.ClientOptions {
+	return &opaque.ClientOptions{KSFParameters: []uint64{k.Time, k.MemoryKiB, k.Threads}, KSFSalt: make([]byte, 16), KSFLength: 64}
 }
 
 // authPost posts to KyIdentity, waiting while it answers 429: its limits per address and account
@@ -52,6 +54,7 @@ func (b *browser) register(token, password string) {
 	var start struct {
 		Response string `json:"registrationResponse"`
 		Context  string `json:"registrationContext"`
+		KSF      ksf    `json:"ksf"`
 	}
 	if err := json.Unmarshal(raw, &start); code != http.StatusOK || err != nil {
 		b.t.Fatalf("register/start: %d, want 200: %s", code, raw)
@@ -60,7 +63,7 @@ func (b *browser) register(token, password string) {
 	if err != nil {
 		b.t.Fatalf("register/start answer: %v", err)
 	}
-	record, _, err := client.RegistrationFinalize(response, nil, nil, clientOptions())
+	record, _, err := client.RegistrationFinalize(response, nil, nil, start.KSF.options())
 	if err != nil {
 		b.t.Fatalf("OPAQUE registration: %v", err)
 	}
@@ -94,6 +97,7 @@ func (b *browser) prove(password, startPath string, fields map[string]string) (h
 	var start struct {
 		Handle string `json:"handle"`
 		KE2    string `json:"ke2"`
+		KSF    ksf    `json:"ksf"`
 	}
 	if err := json.Unmarshal(raw, &start); err != nil {
 		b.t.Fatalf("%s answer: %v", startPath, err)
@@ -103,7 +107,7 @@ func (b *browser) prove(password, startPath string, fields map[string]string) (h
 		b.t.Fatalf("%s KE2: %v", startPath, err)
 	}
 	proof := make([]byte, 64)
-	if m, _, _, err := client.GenerateKE3(ke2, nil, nil, clientOptions()); err == nil {
+	if m, _, _, err := client.GenerateKE3(ke2, nil, nil, start.KSF.options()); err == nil {
 		proof = m.Serialize()
 	}
 	return start.Handle, opaqueB64.EncodeToString(proof), code, nil

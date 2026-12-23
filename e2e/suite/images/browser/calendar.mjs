@@ -70,8 +70,12 @@ async function open() {
     return true;
   };
   const end = Date.now() + 180_000;
+  let failing = 0; // since when the page has shown an error
   while (Date.now() < end) {
     await page.waitForTimeout(400);
+    const alert = page.getByRole('alert').filter({ visible: true, hasText: /\S/ });
+    failing = (await shown(alert)) ? failing || Date.now() : 0;
+    if (failing && Date.now() - failing > 15_000) throw new Error(`the page shows an error ${await onPage()}`);
     if (page.url().startsWith(visit.origin)) {
       if (await shown(button('New event'))) return;
       await press(/^Unlock with /);
@@ -93,10 +97,10 @@ async function open() {
     }
     const confirm = page.getByLabel('Confirm Emergency Kit');
     if (await shown(confirm)) {
-      const kit = (await page.locator('code').first().textContent())?.trim() ?? '';
-      if (!/^KYR1-/.test(kit)) throw new Error(`no Emergency Kit code ${await onPage()}`);
-      secrets.push(kit);
-      await confirm.fill(kit);
+      const kit = (await page.locator('code').first().textContent({ timeout: 1_000 }).catch(() => ''))?.trim() ?? '';
+      if (!/^KYR1-/.test(kit)) continue; // the page has moved on, or is not ready
+      if (!secrets.includes(kit)) secrets.push(kit);
+      await confirm.fill(kit, { timeout: 5_000 }).catch(() => {});
       await press(/^Save keyring/);
       continue;
     }
