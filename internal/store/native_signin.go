@@ -134,8 +134,8 @@ const (
 	NativeSessionRevoked
 	// NativeSessionExpired: the session reached its idle or hard cap.
 	NativeSessionExpired
-	// NativeAccountEnded: however the session ended, its account is disabled or removed now, or its
-	// organisation is deleted. Only this may make an app erase its copy.
+	// NativeAccountEnded: however the session ended, its account is disabled or removed now. Only this
+	// may make an app erase its copy. The end of a whole organisation is not it.
 	NativeAccountEnded
 	// NativeEndUnknown: the account is disabled, but its organisation's state is OrgUnknown, so what
 	// this server holds about it may be old. The caller answers unavailable.
@@ -143,7 +143,7 @@ const (
 )
 
 // NativeSessionEnded reads the tombstone the delete trigger left for tokenHash. NativeAccountEnded
-// goes by the account's state now: gone, inactive, or of a deleted org. For an inactive one whose
+// goes by the account's state now: gone or inactive. For an inactive one whose
 // org's state is unknown it is NativeEndUnknown. Else the session was revoked, unless an expiry path
 // deleted it, and it stays so after the old deadline passes.
 func (s *sessionStore) NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error) {
@@ -158,7 +158,7 @@ FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.t
 		return NativeSessionUnknown, nil
 	case err != nil:
 		return NativeSessionUnknown, err
-	case user != "" && (!status.Valid || OrgState(org.Int64) == OrgDeleted):
+	case user != "" && !status.Valid:
 		return NativeAccountEnded, nil
 	case status.String == "inactive" && OrgState(org.Int64) == OrgUnknown:
 		return NativeEndUnknown, nil

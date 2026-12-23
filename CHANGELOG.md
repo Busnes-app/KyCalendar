@@ -18,8 +18,8 @@
   takes them for disabled. No configuration change.
 
 - An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
-  account is disabled or removed, or its organisation is deleted. Only that answer may make an app
-  erase its copy. `session_revoked` now means any other end, such as signing out everywhere, and
+  account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`
+  now means any other end, such as signing out everywhere or a deleted organisation, and
   `session_expired` a sign-in that ran out. Enabling the account again changes the answer back. A
   switch of the sign-in provider and a restore only sign people out, and while the organisation's
   status is unknown the answer is 503. One additive migration (61); sign-ins that ended before it

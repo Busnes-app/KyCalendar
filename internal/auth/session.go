@@ -94,8 +94,8 @@ var ErrDeviceRevoked = errors.New("session device revoked")
 // keeps its device and signs in again (Android design §3.3 Tier 2).
 var ErrSessionRevoked = errors.New("session revoked")
 
-// ErrAccountRevoked: a native bearer token whose account is disabled or removed, or whose org is
-// deleted (store.NativeAccountEnded). It is the only answer an app may erase its copy for.
+// ErrAccountRevoked: a native bearer token whose account is disabled or removed
+// (store.NativeAccountEnded). It is the only answer an app may erase its copy for.
 var ErrAccountRevoked = errors.New("account revoked")
 
 // IssueNativeSession mints a bearer session for the native Android exchange (C-1). It sets no

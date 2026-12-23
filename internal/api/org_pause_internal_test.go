@@ -117,7 +117,7 @@ func (w *pauseWorld) paused(when string) {
 }
 func (w *pauseWorld) revoked(when string) { w.Helper(); w.want(when, 401, "", 401, "session_revoked") }
 
-// ended: the account or its organisation is gone, which alone lets a phone erase.
+// ended: the account is disabled or gone, which alone lets a phone erase.
 func (w *pauseWorld) ended(when string) { w.Helper(); w.want(when, 401, "", 401, "account_revoked") }
 
 // logout is KyIdentity's logout token for alice, of sid or of every login, with ky_reason reason.
@@ -184,8 +184,9 @@ func (w *pauseWorld) updateBody(org, id string, active bool, reason string) map[
 }
 
 // A suspended organisation, or one whose deletion is scheduled, is refused as org_not_active and its
-// sign-ins work again when it is back. Someone disabled meanwhile, or a deleted organisation, is
-// told that the account ended, which alone tells a phone to erase; signing out everywhere doesn't.
+// sign-ins work again when it is back. Someone disabled meanwhile is told that the account ended, which
+// alone tells a phone to erase. A deleted organisation only signs its people out, before and after its
+// data is purged.
 func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	w := newPauseWorld(t)
 	w.works("before")
@@ -219,14 +220,27 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	d.s.SyncOrgs(t.Context())
 	d.kyIdentitySays("deleted")
 	d.s.SyncOrgs(t.Context())
-	d.ended("deleted")
+	d.revoked("deleted")
+	first := d.phone
 	now, late := time.Now().UTC(), crypto.RandomHex(32) // a sign-in whose session was written just after the deletion
 	if err := d.s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(late)), UserID: d.alice.ID, CreatedAt: now,
 		ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), Native: true}, d.alice.Credentials()); err != nil {
 		t.Fatal(err)
 	}
 	d.phone = late
-	d.ended("signed in while it was deleted")
+	d.revoked("signed in while it was deleted")
+	d.update("user.updated", false, "access_ended")
+	d.ended("disabled in a deleted organisation")
+	d.alice.Status = "active"
+	if err := d.s.store.Users().UpdateUser(t.Context(), d.alice); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.s.store.PurgeOrg(t.Context(), "org-staff", "org-a"); err != nil {
+		t.Fatal(err)
+	}
+	d.revoked("purged")
+	d.phone = first
+	d.revoked("purged, signed out before")
 
 	x := newPauseWorld(t) // disabled by a write that left the session behind
 	x.alice.Status = "inactive"

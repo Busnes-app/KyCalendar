@@ -230,6 +230,14 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM owner_usage WHERE owner_kind = 'user' AND owner_id IN (SELECT id FROM users WHERE org_id = ?)`), org); err != nil {
 		return err
 	}
+	// The purge ends no account by itself: the sign-ins stay revoked and forget whose they were, but for
+	// someone disabled before (forgetGoneAccounts).
+	for _, q := range []string{`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id = ?)`,
+		`UPDATE native_session_tombstones SET user_id = '' WHERE user_id IN (SELECT id FROM users WHERE org_id = ? AND status <> 'inactive')`} {
+		if _, err := tx.ExecContext(ctx, s.rebind(q), org); err != nil {
+			return err
+		}
+	}
 	for _, table := range purgeTables {
 		res, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM `+table+` WHERE org_id = ?`), org)
 		if err != nil {
