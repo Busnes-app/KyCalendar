@@ -35,7 +35,8 @@ the formats and their checks.
 - Account reads: `Unlock(served, payload)` verifies the served account records against a keyring
   payload and returns an `UnlockedAccount` (account seed, verified directory, pins; no signing
   seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
-  and wrap; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
+  and wrap, for the account's own calendars and for one another account owns and shares with it
+  (`Collection.Owner`, `Role`, `Writable`: from the owner's signed records, the owner pinned); `SharedBy` names the owner of a calendar whose grants give this account a role before that owner is pinned; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
   `ExportItem` returns an item's merged iCalendar for the member's own file, without the import key. `ReadItem`'s `overrides` hold a changed occurrence's text, its own times and the end the series gave it (`was_end`).
   `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
   the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from

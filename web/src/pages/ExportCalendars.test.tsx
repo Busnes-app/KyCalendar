@@ -45,12 +45,12 @@ it('overwrites the unencrypted bytes once the zip has its own copy', async () =>
 });
 
 it('says what is not in the file', async () => {
-  exportAll.mockResolvedValue({ calendars: [{ ...work, closed: true }, { ...work, unreadable: [{}, {}] }], leftOut: { shared: 1, own: 0 } });
+  exportAll.mockResolvedValue({ calendars: [{ ...work, closed: true }, { ...work, unreadable: [{}, {}] }], leftOut: { shared: 1, own: 0, named: [{ name: 'Garden', owner: 'ann@example.test' }] } });
   vi.spyOn(await import('../calendarExport'), 'exportFiles').mockReturnValue([]);
   render(<ExportCalendars session={session()} />);
   fireEvent.click(screen.getByRole('button', { name: 'Export' }));
   const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toContain("1 calendar of yours, 2 items this browser couldn't open, 1 calendar shared with you");
+  expect(alert.textContent).toContain("1 calendar of yours, 2 items this browser couldn't open, 2 calendars shared with you");
 });
 
 it.each(['left', 'locked'])('saves nothing when the page is %s just before the export finishes', async (how) => {

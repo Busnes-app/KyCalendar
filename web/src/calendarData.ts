@@ -6,6 +6,7 @@ import { listTasks, type Task } from './tasksApi';
 /** What the calendar views read and write. Self-hosted reads the calendar routes; the hosted build
  * reads sealed collections through the browser's keys (`sealedCalendarData.ts`). An operation left
  * out hides its control, so a source offers only what it can do. */
+export type Late = 'calendars' | 'items';
 export interface CalendarData {
   listCalendars(): Promise<CalendarInfo[]>;
   /** Instances over [start, end) in the viewer's zone, for the given calendars. */
@@ -38,6 +39,11 @@ export interface CalendarData {
   /** Extra controls on a calendar's row, and a line under it (hosted sharing and key changes). */
   RowActions?: ComponentType<{ calendar: CalendarInfo; onChanged: () => void }>;
   RowNote?: ComponentType<{ calendar: CalendarInfo; onChanged: () => void }>;
+  /** What holds for the calendars of others as a whole, under their list. */
+  SharedNote?: ComponentType;
+  /** Tells when calendars of others, or what they hold, arrived after a listing had answered without
+   * them. Returns what ends it. */
+  onLate?: (tell: (what: Late) => void) => () => void;
 }
 
 export const apiCalendarData: CalendarData = {

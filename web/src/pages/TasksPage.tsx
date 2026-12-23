@@ -19,6 +19,7 @@ import {
 import { dateOnly, parseQuick } from '../taskParse';
 import { describe, dueLabel, priorityName } from '../taskRepeat';
 import { useNarrow } from '../useNarrow';
+import { useWithdrawn, withdrawnNote } from '../useWithdrawn';
 import '../styles/calendar.css';
 import '../styles/tasks.css';
 import '../styles/tasks-day.css';
@@ -101,6 +102,8 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
   const [selected, setSelected] = useState(0);
   const [dialog, setDialog] = useState<{ task: Task | null; initial?: TaskBody } | null>(null);
   const [error, setError] = useState('');
+  // Why a task or list on the screen closed by itself, until another view or task opens.
+  const [notice, setNotice] = useState('');
   const [picker, setPicker] = useState(false);
   const [managing, setManaging] = useState(false);
   const [naming, setNaming] = useState<'list' | 'view' | null>(null);
@@ -178,7 +181,16 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     window.addEventListener(TASKS_CHANGED, changed);
     return () => window.removeEventListener(TASKS_CHANGED, changed);
   }, [load, loadMeta]);
+  useEffect(() => data.onLate?.((what) => { if (what === 'calendars') void loadMeta(); void load(); }), [data, load, loadMeta]);
   useEffect(() => { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); setSelected(0); }, [view]);
+  useWithdrawn(calendars, (gone) => {
+    const task = gone.find((c) => c.id === dialog?.task?.calendar_id);
+    const list = gone.find((c) => view.kind === 'list' && c.id === view.id);
+    if (task) setDialog(null);
+    if (list) go({ kind: 'smart', id: 'today' });
+    if (task || list) setNotice(withdrawnNote((task ?? list)!));
+  });
+  useEffect(() => { if (dialog) setNotice(''); }, [dialog]);
   // The chosen view's row stays in sight in the sidebar, without moving it when it already fits.
   useEffect(() => { document.querySelector('.tk-sidebar .tk-nav[aria-current="page"]')?.scrollIntoView({ block: 'nearest' }); }, [view]);
 
@@ -228,7 +240,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     : view.kind === 'list' ? listName(view.id) : view.kind === 'area' ? areas.find((a) => a.id === view.id)?.name ?? 'Area'
       : views.find((v) => v.id === view.id)?.name ?? 'View';
   const writable = lists.filter((c) => c.role !== 'reader' && !c.subscription);
-  const targetList = view.kind === 'list' && writable.some((c) => c.id === view.id) ? view.id : inboxId || writable[0]?.id || '';
+  const targetList = view.kind === 'list' && writable.some((c) => c.id === view.id) ? view.id : inboxId || writable.find((c) => c.shared_by === undefined)?.id || '';
   const currentList = view.kind === 'list' ? lists.find((c) => c.id === view.id) : undefined;
 
   async function toggle(t: Task) {
@@ -278,7 +290,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
   }, [view, counts]); // counts widen the tabs once they load
   const named = lists.map((c) => (c.id === inboxId ? { ...c, name: 'Inbox' } : c));
 
-  const go = (v: TaskView) => { setView(v); setQ(''); setFilter({}); setPicker(false); setPlanning(false); };
+  const go = (v: TaskView) => { setView(v); setNotice(''); setQ(''); setFilter({}); setPicker(false); setPlanning(false); };
   const navItem = (v: TaskView, label: string, Icon: typeof Sun, count?: number, extra?: string) => {
     const current = v.kind === view.kind && (v.id === view.id || (v.kind === 'smart' && row?.id === v.id));
     return (
@@ -292,7 +304,9 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
       </li>
     );
   };
-  const personal = lists.filter((c) => c.kind === 'personal' && c.id !== inboxId);
+  // A group's list, or one another person shares.
+  const isShared = (c: CalendarInfo) => c.kind === 'group' || c.shared_by !== undefined;
+  const personal = lists.filter((c) => !isShared(c) && c.id !== inboxId);
   const inArea = new Set(areas.flatMap((a) => a.lists));
   const sidebarBody = (
     <nav className="kc-sidebar tk-sidebar" aria-label="Task lists">
@@ -324,12 +338,13 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
           <ul className="tk-navlist">{personal.filter((c) => !inArea.has(c.id)).map((c) => navItem({ kind: 'list', id: c.id }, c.name, ListTodo, counts[c.id]))}</ul>
         </div>
       )}
-      {lists.some((c) => c.kind === 'group' && !inArea.has(c.id)) && (
+      {lists.some((c) => isShared(c) && !inArea.has(c.id)) && (
         <div className="tk-group">
           <h3>Shared</h3>
-          <ul className="tk-navlist">{lists.filter((c) => c.kind === 'group' && !inArea.has(c.id)).map((c) => navItem({ kind: 'list', id: c.id }, c.name, ListTodo, counts[c.id], c.role === 'reader' ? 'Read-only' : undefined))}</ul>
+          <ul className="tk-navlist">{lists.filter((c) => isShared(c) && !inArea.has(c.id)).map((c) => navItem({ kind: 'list', id: c.id }, c.name, ListTodo, counts[c.id], c.role === 'reader' ? 'Read-only' : undefined))}</ul>
         </div>
       )}
+      {data.SharedNote && <data.SharedNote />}
       {views.length > 0 && (
         <div className="tk-group">
           <h3>Saved views</h3>
@@ -373,7 +388,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
           {!isToday && !review && (
             <p className="tk-meta">
               {(() => { const n = topLevel(board ? shown ?? [] : rows).filter((t) => view.kind === 'smart' && view.id === 'completed' ? true : isOpen(t)).length; const word = view.kind === 'smart' && view.id === 'completed' ? 'done' : 'open'; return `${n} ${word} task${n === 1 ? '' : 's'}`; })()}
-              {currentList?.kind === 'group' && ` · shared list${currentList.role === 'reader' ? ', read-only' : ''}`}
+              {currentList && isShared(currentList) && ` · shared list${currentList.role === 'reader' ? ', read-only' : ''}`}
             </p>
           )}
         </div>
@@ -471,6 +486,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
       )}
 
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="alert">{notice}</p>}
       {isToday && day.error && <p role="alert">{day.error}</p>}
       {isToday && model && day.data && (planning
         ? <PlanView m={model} now={day.now} listName={listName} isNarrow={isNarrow} onOpen={(t) => setDialog({ task: t })} onDone={() => setPlanning(false)} reload={() => void load()} />

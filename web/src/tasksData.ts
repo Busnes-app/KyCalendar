@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import * as calendarApi from './calendarApi';
 import type { CalendarInfo } from './calendarApi';
+import type { CalendarData } from './calendarData';
 import * as api from './tasksApi';
 import type { Area, SavedView, Task, TaskBody, TaskFilter } from './tasksApi';
 
@@ -21,6 +22,9 @@ export interface TasksData {
   deleteList?(id: string): Promise<unknown>;
   areas?: { list(): Promise<Area[]>; save(a: Area[]): Promise<Area[]> };
   views?: { list(): Promise<SavedView[]>; create(name: string, q: TaskFilter): Promise<SavedView>; remove(id: string): Promise<unknown> };
+  /** As the calendar's: a note on the lists of others, and what arrives after the user's own. */
+  SharedNote?: CalendarData['SharedNote'];
+  onLate?: CalendarData['onLate'];
   /** Flagged from mail (KyPost) and its settings. */
   flagged: boolean;
   /** Progress: habits, goals and insights, which the server computes. */
