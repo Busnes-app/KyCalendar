@@ -63,7 +63,8 @@ repository as a copy.
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
   five apps. Runs today: platform mail set by the deployment (`KYIDENTITY_HOSTED_SMTP_FILE`), the suite mail domain over the admin API, two
-  platform tokens from KyIdentity's CLI (billing `orgs:*`, portal `members:*`), orgs A, B
+  platform tokens from KyIdentity's CLI (billing `orgs:*`, portal `members:*`; a member write also
+  carries the holder's access token for the `portal` client, `portalToken`), orgs A, B
   (`e2e-1`) and C (`e2e-2`) with holders a1, b1, c1 and member a2, each with a mailbox address
   on `mail.e2e.test`; activation from the mailed link and password sign-in (E8), with one cookie
   jar per person reused for their app sign-ins. The test clients permit all active users of an

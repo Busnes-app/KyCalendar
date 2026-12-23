@@ -112,6 +112,7 @@ services:
       KYIDENTITY_VAPID_KEY_PATH: /data/kyidentity_vapid
       KYIDENTITY_HOSTED_SMTP_FILE: /data/kyidentity_smtp # mail is set by the deployment, not over the admin API
       KYIDENTITY_PLATFORM_LISTEN: 0.0.0.0:5868
+      KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID: portal # member writes carry the holder's sign-in at this client
       KYIDENTITY_POW: "off" # the sign-in puzzle slows guessing; the driver signs in many times
       KYIDENTITY_ALLOW_PRIVATE_CALLBACKS: "true"
       TRUSTED_PROXY_CIDRS: ${E2E_NET:-10.213.77}.250/32 # front, and nothing else

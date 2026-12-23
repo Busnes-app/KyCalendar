@@ -128,6 +128,7 @@ type suite struct {
 	adminPass      string
 	staff          *browser
 	kypostSecret   string
+	portalSecret   string
 	kypostSystemID string
 	passkeys       map[string]*passkey // by KyIdentity sign-in name
 }
@@ -213,6 +214,8 @@ func start(t *testing.T) *suite {
 			"https://cal-x.e2e.test/api/sso/kysignon/callback", "https://cal-y.e2e.test/api/sso/kysignon/callback"),
 		"E2E_KYPOST_PAIRING_SECRET="+kypostPairing,
 		"E2E_KYNOTES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kynotes", "https://notes.e2e.test/api/v1/auth/oidc/callback"))
+	// The billing portal has no server here: the driver signs a holder in to it as its backend would.
+	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", portalCallback)
 	// One client, two deployments: KyIdentity sends each org's members to its cell's origin.
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/clients/kycalendar/regions",
 		map[string]any{"regions": map[string]string{"e2e-1": "https://cal-x.e2e.test", "e2e-2": "https://cal-y.e2e.test"}})
