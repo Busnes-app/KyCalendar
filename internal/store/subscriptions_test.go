@@ -264,6 +264,11 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 		return tx
 	}
 
+	var updates int64
+	next := func() store.DirectoryOrder {
+		updates++
+		return store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}
+	}
 	for name, write := range map[string]struct {
 		row string // a row the write needs after its check
 		do  func() error
@@ -299,7 +304,7 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 		if d, s := stored(); d != data || !reflect.DeepEqual(s, sub) {
 			t.Errorf("%s during a stop stored %s %+v, had %s %+v", name, d, s, data, sub)
 		}
-		if err := st.Users().ResumeSSOUser(ctx, "usr_a", store.DirectoryOrder{Revision: 1}); err != nil {
+		if err := st.Users().ResumeSSOUser(ctx, "usr_a", next()); err != nil {
 			t.Fatal(err)
 		}
 
@@ -310,7 +315,8 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 			t.Fatalf("%s didn't wait for its row: %v", name, err)
 		}
 		stopped := make(chan error, 1)
-		go func() { stopped <- st.Users().PauseSSOUser(ctx, "usr_a", store.DirectoryOrder{Revision: 1}) }()
+		order := next()
+		go func() { stopped <- st.Users().PauseSSOUser(ctx, "usr_a", order) }()
 		if err, finished := settle(stopped, 2); finished {
 			t.Errorf("%s: the stop was committed before the write was: %v", name, err)
 			stopped <- nil
@@ -321,7 +327,7 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 		if err := errors.Join(<-written, <-stopped); err != nil {
 			t.Errorf("%s then stop: %v", name, err)
 		}
-		if err := st.Users().ResumeSSOUser(ctx, "usr_a", store.DirectoryOrder{Revision: 1}); err != nil {
+		if err := st.Users().ResumeSSOUser(ctx, "usr_a", next()); err != nil {
 			t.Fatal(err)
 		}
 	}

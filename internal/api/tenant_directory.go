@@ -50,8 +50,8 @@ type directoryUser struct {
 // account's own; else it is a removal. Removals apply whatever the body's org; a profile change
 // applies, and erasure deletes the account's data, only when org_id is the account's own. It never
 // creates an account (the first sign-in does) and never activates one whose access ended. Every event
-// it acts on or ignores answers 204, so KyIdentity stops retrying; an activation signed before the last
-// pause but numbered after it answers 503, as only a current one is sent again, signed anew. A replay
+// it acts on or ignores answers 204, so KyIdentity stops retrying; an activation numbered after the last
+// update but not signed in a later second answers 503, as only a current one is sent again, signed anew. A replay
 // applies again everything that takes access away (it is idempotent), so a retry racing a first delivery
 // that then fails loses nothing; its profile write is skipped, and it pauses or lifts a pause only if
 // nothing newer did.
@@ -159,9 +159,9 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}
-	if errors.Is(err, store.ErrSignedEarlier) {
+	if errors.Is(err, store.ErrNotSignedLater) {
 		forget()
-		s.directoryUnavailable(w, "signed before the last one") // a current one is sent again, signed anew
+		s.directoryUnavailable(w, "not signed after the last one") // a current one is sent again, signed anew
 		return
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

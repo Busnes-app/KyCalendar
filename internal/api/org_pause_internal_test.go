@@ -35,6 +35,7 @@ type pauseWorld struct {
 	signIns  int    // names the logins: sid-web-1, sid-phone-1
 	revision int
 	events   int
+	signed   time.Time      // when the last directory update was signed
 	versions map[string]int // the directory revision of each event, by ID: a repeat has its first one's
 }
 
@@ -159,6 +160,15 @@ func (w *pauseWorld) deliver(token string) {
 	}
 }
 
+// sign is when KyIdentity signs its next directory update: at least a second after the last one.
+func (w *pauseWorld) sign() time.Time {
+	w.signed = w.signed.Add(time.Second)
+	if now := time.Now(); now.After(w.signed) {
+		w.signed = now
+	}
+	return w.signed
+}
+
 // update is KyIdentity's directory update for alice.
 func (w *pauseWorld) update(event string, active bool, reason string) {
 	w.Helper()
@@ -174,7 +184,7 @@ func (w *pauseWorld) updateAs(id, event string, active bool, reason string) {
 func (w *pauseWorld) updateNaming(org, id, event string, active bool, reason string) {
 	w.Helper()
 	body := w.updateBody(org, id, active, reason)
-	if code := directoryEvent(w.T, w.s, event, id, body); code != http.StatusNoContent {
+	if code := directoryEventAt(w.Context(), w.T, w.s, w.sign(), event, id, body); code != http.StatusNoContent {
 		w.Fatalf("%s active=%v %s: %d", event, active, reason, code)
 	}
 }
@@ -536,7 +546,7 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	guard := w.s.directoryReplay
 	failing, cancel := context.WithCancel(t.Context())
 	w.s.directoryReplay = dropped{guard, cancel}
-	if code := directoryEventIn(failing, t, w.s, "user.updated", "on", w.updateBody("org-a", "on", true, "")); code != http.StatusServiceUnavailable {
+	if code := directoryEventAt(failing, t, w.s, w.sign(), "user.updated", "on", w.updateBody("org-a", "on", true, "")); code != http.StatusServiceUnavailable {
 		t.Fatalf("the first delivery: %d", code)
 	}
 	w.s.directoryReplay = guard
@@ -551,7 +561,7 @@ func TestAPauseFollowsTheNewestUpdate(t *testing.T) {
 	w.paused("the old activation again")
 
 	w.versions["paired again"] = 1 // a new connector counts from 1, and signs later
-	if code := directoryEventAt(t.Context(), t, w.s, time.Now().Add(2*time.Second), "user.updated", "paired again", w.updateBody("org-a", "paired again", true, "")); code != http.StatusNoContent {
+	if code := directoryEventAt(t.Context(), t, w.s, w.sign(), "user.updated", "paired again", w.updateBody("org-a", "paired again", true, "")); code != http.StatusNoContent {
 		t.Fatalf("the new connector's update: %d", code)
 	}
 	w.works("a new update with a lower revision")
@@ -583,7 +593,6 @@ func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 	send(now.Add(-time.Minute), "off", false, store.ReasonOrgNotActive)
 	w.works("a copy of the old pause")
 
-	// KyIdentity signs each retry anew, at least 30 seconds later: one in the same second counts too.
 	send(now, "off again", false, store.ReasonOrgNotActive)
 	guard := w.s.directoryReplay
 	failing, cancel := context.WithCancel(t.Context())
@@ -592,19 +601,22 @@ func TestACopyFromBeforeARestoreChangesNothing(t *testing.T) {
 		t.Fatalf("the first delivery: %d", code)
 	}
 	w.s.directoryReplay = guard
-	if code := directoryEventAt(t.Context(), t, w.s, now.Add(-time.Second), "user.updated", "on again", w.updateBody("org-a", "on again", true, "")); code != http.StatusServiceUnavailable {
-		t.Fatalf("a copy signed before the pause: %d, want 503", code)
+	for _, at := range []time.Duration{-time.Second, 0} {
+		if code := directoryEventAt(t.Context(), t, w.s, now.Add(at), "user.updated", "on again", w.updateBody("org-a", "on again", true, "")); code != http.StatusServiceUnavailable {
+			t.Fatalf("a copy signed %s from the pause: %d, want 503", at, code)
+		}
+		w.paused(fmt.Sprintf("a copy signed %s from the pause", at))
 	}
-	w.paused("a copy signed before the pause")
-	send(now, "on again", true, "")
+	send(now.Add(30*time.Second), "on again", true, "") // KyIdentity signs each retry anew
 	w.works("the retry")
 }
 
 // KyIdentity counts from a lower number after a restore, so an activation from before it that arrives late
-// can have the higher revision. It was signed before the pause, and doesn't lift it. The answer is 503:
-// the late one never comes again, and an activation from a replica of KyIdentity whose clock is behind is
-// signed anew at the next attempt, at least 30 seconds later.
-func TestALiftIsSignedNoEarlierThanThePause(t *testing.T) {
+// can have the higher revision. It was signed before the pause, or in the same second, and doesn't lift it.
+// The answer is 503: the late one never comes again, and a current activation, from a replica of KyIdentity
+// whose clock is behind or right after the pause, is signed anew at the next attempt, at least 30 seconds
+// later.
+func TestALiftIsSignedLaterThanThePause(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	w := newPauseWorld(t)
 	send := func(id string, revision int, at time.Duration, active bool, want int) {
@@ -631,6 +643,8 @@ func TestALiftIsSignedNoEarlierThanThePause(t *testing.T) {
 	send("off", 3, -time.Minute, false, applied) // restored, and counting from lower
 	send("late on", 91, -2*time.Minute, true, again)
 	w.paused("a late activation from before the restore")
+	send("late on", 91, -time.Minute, true, again)
+	w.paused("a late activation signed in the pause's second")
 	named("Alice before")
 
 	send("late off", 90, -3*time.Minute, false, applied) // a late pause doesn't make way for it either
@@ -647,6 +661,12 @@ func TestALiftIsSignedNoEarlierThanThePause(t *testing.T) {
 	send("on again", 6, 25*time.Second, true, applied) // the next attempt
 	w.works("the same lift, signed anew")
 	named("Alice on again")
+
+	send("off at once", 7, 30*time.Second, false, applied)
+	send("on at once", 8, 30*time.Second, true, again)
+	w.paused("a return in the pause's second")
+	send("on at once", 8, 60*time.Second, true, applied)
+	w.works("the same return, signed anew")
 }
 
 // The first delivery of an update can arrive after a newer one: KyIdentity drops an attempt it got no
@@ -667,7 +687,6 @@ func TestALateFirstDeliveryChangesNothing(t *testing.T) {
 		{"an activation signed and numbered before", event{12, 0, false}, event{11, -time.Minute, true}, false},
 		{"a pause numbered before in the same second", event{12, 0, true}, event{11, 0, false}, false},
 		{"an activation numbered before in the same second", event{12, 0, false}, event{11, 0, true}, false},
-		{"an activation numbered after in the same second", event{11, 0, false}, event{12, 0, true}, true},
 		{"a pause numbered after in the same second", event{11, 0, true}, event{12, 0, false}, true},
 		{"a pause signed after a new pairing began at 1", event{90, -time.Minute, true}, event{1, 0, false}, true},
 		{"an activation signed after a new pairing began at 1", event{90, -time.Minute, false}, event{1, 0, true}, true},
@@ -754,21 +773,21 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 		ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), ExportOnly: true}, w.alice.Credentials()); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct {
+	for i, c := range []struct {
 		status string
 		want   int
 	}{{"deletion_scheduled", 200}, {"suspended", 403}, {"deletion_scheduled", 200}, {"active", 401}, {"deletion_scheduled", 401}} {
 		w.kyIdentitySays(c.status)
 		w.s.SyncOrgs(t.Context())
 		if c.status == "deletion_scheduled" { // a new export sign-in of someone who is paused as well
-			if err := w.s.store.Users().PauseSSOUser(t.Context(), w.alice.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+			if err := w.s.store.Users().PauseSSOUser(t.Context(), w.alice.ID, store.DirectoryOrder{Revision: int64(2*i + 1), Signed: time.Unix(int64(2*i+1), 0)}); err != nil {
 				t.Fatal(err)
 			}
 			w.idp.extra = map[string]any{"org_id": "org-a", "export_only": true}
 			if r := ssoLoginAt(t, w.s, w.idp, "alice", "sid-export", w.clock()); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "org_not_active") {
 				t.Errorf("export sign-in while paused: %d %s", r.Code, r.Body)
 			}
-			if err := w.s.store.Users().ResumeSSOUser(t.Context(), w.alice.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+			if err := w.s.store.Users().ResumeSSOUser(t.Context(), w.alice.ID, store.DirectoryOrder{Revision: int64(2*i + 2), Signed: time.Unix(int64(2*i+2), 0)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -834,7 +853,7 @@ func TestAPauseUnderAWorkerLosesNothing(t *testing.T) {
 	if err := m.s.syncMeeting(ctx, rooms[0]); err != nil || len(m.km.seen()) != 0 {
 		t.Fatalf("paused: %v, calls %+v", err, m.km.seen())
 	}
-	if err := m.s.store.Users().ResumeSSOUser(ctx, m.org.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+	if err := m.s.store.Users().ResumeSSOUser(ctx, m.org.ID, store.DirectoryOrder{Revision: 2, Signed: time.Unix(1, 0)}); err != nil {
 		t.Fatal(err)
 	}
 	if m.sync(); methods(m.km.seen()) != "PUT" {
@@ -857,7 +876,7 @@ func TestAPauseUnderAWorkerLosesNothing(t *testing.T) {
 	if err := p.s.pushPresence(ctx, pushes[0]); err != nil || len(p.calls()) != 0 {
 		t.Fatalf("paused: %v, calls %+v", err, p.calls())
 	}
-	if err := p.s.store.Users().ResumeSSOUser(ctx, p.ann.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+	if err := p.s.store.Users().ResumeSSOUser(ctx, p.ann.ID, store.DirectoryOrder{Revision: 2, Signed: time.Unix(1, 0)}); err != nil {
 		t.Fatal(err)
 	}
 	if p.s.SyncPresence(ctx); len(p.calls()) != 1 {

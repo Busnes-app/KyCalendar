@@ -73,7 +73,7 @@ func TestAPauseUnderTheOutboxKeepsTheMessage(t *testing.T) {
 	if _, err := (&Scheduler{Store: pausingStore{st, ann.ID}, Now: sched.Now}).DeliverDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Users().ResumeSSOUser(ctx, ann.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+	if err := st.Users().ResumeSSOUser(ctx, ann.ID, store.DirectoryOrder{Revision: 2, Signed: time.Unix(1, 0)}); err != nil {
 		t.Fatal(err)
 	}
 	due, err := st.Calendars().DueOutbox(ctx, now, 10)

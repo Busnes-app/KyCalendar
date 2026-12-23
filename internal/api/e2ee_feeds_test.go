@@ -479,10 +479,12 @@ func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var updates int64
 	each := func(change func(context.Context, string, store.DirectoryOrder) error, status string) {
 		t.Helper()
+		updates++
 		for _, c := range owners {
-			if err := change(w.ctx, c.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+			if err := change(w.ctx, c.user.ID, store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}); err != nil {
 				t.Error(err)
 			}
 			if u, err := w.st.Users().GetUserByID(w.ctx, c.user.ID); err != nil || u.Status != status {
@@ -589,8 +591,13 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	const id = "cal_p6_stop"
 	w.createFeedCalendar(w.alice, id, "Feed", "")
 	users, cals := w.st.Users(), w.st.Calendars()
+	var updates int64
+	next := func() store.DirectoryOrder {
+		updates++
+		return store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}
+	}
 	pause := func() {
-		if err := users.PauseSSOUser(w.ctx, w.alice.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+		if err := users.PauseSSOUser(w.ctx, w.alice.user.ID, next()); err != nil {
 			t.Error(err)
 		}
 	}
@@ -602,7 +609,7 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	back := func() {
 		t.Helper()
 		org("active")
-		if err := users.ResumeSSOUser(w.ctx, w.alice.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
+		if err := users.ResumeSSOUser(w.ctx, w.alice.user.ID, next()); err != nil {
 			t.Fatal(err)
 		}
 	}
