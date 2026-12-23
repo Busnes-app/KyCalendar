@@ -115,6 +115,7 @@ func newP5World(t *testing.T, opts ...func(*config.Config)) *p5World {
 	srv, st, cfg := newHostedTestServer(t, append([]func(*config.Config){func(c *config.Config) {
 		c.Calendar.KyPostURL = "https://kypost.example"
 		c.Calendar.KyPostSecret = kypostSecret
+		c.Tenancy.Invitations = config.InvitationsPlan
 	}}, opts...)...)
 	kp := &sealedKyPost{}
 	ts := httptest.NewTLSServer(kp)

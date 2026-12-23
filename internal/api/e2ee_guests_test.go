@@ -443,6 +443,43 @@ func TestGuestsSwitch(t *testing.T) {
 	w.ok(w.alice.putGuests(w.path(), etag, w.save(off, []map[string]any{w.message(w.alice, bob, w.bob, "CANCEL", off, 1), w.message(w.alice, dave, w.dave, "CANCEL", off, 1)})))
 }
 
+// The outbox takes no invitation while invitations are off, to a colleague or by mail, in any spelling.
+// What a client may still have to say, an answer or that an event is called off, goes out.
+func TestOutboxTakesNoInvitationWhileOff(t *testing.T) {
+	w := newGuestWorld(t)
+	w.env.cfg.Tenancy.Invitations = config.InvitationsOff
+	const bob = "bob@example.com"
+	ev := w.event(0, []string{bob})
+	spelled := w.message(w.alice, bob, w.bob, "REQUEST", ev, 0)
+	spelled["method"] = " request"
+	for name, body := range map[string]map[string]any{
+		"a colleague":              w.message(w.alice, bob, w.bob, "REQUEST", ev, 0),
+		"another spelling":         spelled,
+		"a colleague without keys": w.message(w.alice, "carol@example.com", nil, "REQUEST", ev, 0),
+		"by mail":                  kypostBody("pat@partner.example", p5MessageID(t), time.Now().Add(time.Hour)),
+	} {
+		if r := w.submit(w.alice, body); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), `"invitations_unavailable"`) {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+	}
+	w.deliver()
+	if n := len(w.inbox(w.bob.user)) + len(w.due()); n != 0 {
+		t.Fatalf("%d messages went out", n)
+	}
+	for name, r := range map[string]*httptest.ResponseRecorder{
+		"an answer":  w.submit(w.bob, w.reply(w.bob, "ACCEPTED", 0)),
+		"called off": w.submit(w.alice, w.message(w.alice, bob, w.bob, "CANCEL", ev, 1)),
+	} {
+		if r.Code != http.StatusAccepted {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+	}
+	w.deliver()
+	if a, b := w.inbox(w.alice.user), w.inbox(w.bob.user); len(a) != 1 || a[0].Method != "REPLY" || len(b) != 1 || b[0].Method != "CANCEL" {
+		t.Errorf("alice has %d messages, bob %d, want the answer and the cancellation", len(a), len(b))
+	}
+}
+
 const bobCal = "cal-bob-guests"
 
 func (w *guestWorld) bobPath() string {
@@ -699,6 +736,24 @@ func TestGuestsFreeBusyFollowsTheAnswer(t *testing.T) {
 	w.deliver()
 	is("invited again after removing it", w.bob.user)
 	is("dave, never answered", w.dave.user, scheduling.FreeBusyTentative)
+}
+
+// An invitation still in the inbox is unanswered, whatever answer its sender wrote into it for the
+// guest, and also if it doesn't name the guest at all.
+func TestAnUnansweredInvitationIsTentative(t *testing.T) {
+	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	for _, edit := range []string{"NEEDS-ACTION=>DECLINED", "NEEDS-ACTION=>ACCEPTED", "NEEDS-ACTION=>TENTATIVE", "mailto:bob@=>mailto:rob@"} {
+		w := newGuestWorld(t)
+		ev := w.event(0, []string{"bob@example.com"}, edit)
+		if r := w.submit(w.alice, w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0)); r.Code != http.StatusAccepted {
+			t.Fatalf("%s: %d %s", edit, r.Code, r.Body.String())
+		}
+		w.deliver()
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
+		if err != nil || len(busy) != 1 || busy[0].Type != scheduling.FreeBusyTentative {
+			t.Errorf("%s: %+v, %v, want one tentative period", edit, busy, err)
+		}
+	}
 }
 
 // The inbox answer carries what a client needs to open mail and to say whose it is.

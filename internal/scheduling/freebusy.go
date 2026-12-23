@@ -155,7 +155,7 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted boo
 		if removed[uidOrganizer{it.UID, org}] {
 			continue // it asks again; the time is free until u says yes
 		}
-		countAnswer(cal, self)
+		countAnswer(cal, self, false)
 		if out, err = appendBusy(out, cal, start, end); err != nil {
 			return nil, err
 		}
@@ -311,7 +311,7 @@ func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, 
 			if keep != nil && !keep(o, cal) {
 				continue
 			}
-			countAnswer(cal, self)
+			countAnswer(cal, self, true)
 			if out, err = appendBusy(out, cal, start, end); err != nil {
 				return nil, err
 			}
@@ -321,9 +321,10 @@ func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, 
 }
 
 // countAnswer rewrites cal, for free/busy only, by self's answer to each event somebody else
-// organizes: a declined one leaves the time free, and one without a yes is tentative. An empty self
-// changes nothing.
-func countAnswer(cal *ical.Calendar, self itip.Address) {
+// organizes: a declined one leaves the time free, and one without a yes is tentative. Only self's own
+// stored copy holds an answer: a message still in the inbox is tentative, whatever answer its sender
+// wrote into it. An empty self changes nothing.
+func countAnswer(cal *ical.Calendar, self itip.Address, own bool) {
 	if org := OrganizerOf(cal); self == "" || org == "" || org == string(self) {
 		return
 	}
@@ -331,14 +332,20 @@ func countAnswer(cal *ical.Calendar, self itip.Address) {
 		if ev.Name != ical.CompEvent {
 			continue
 		}
-		for _, a := range itip.AttendeesOf(ev) {
-			if a.Address != self {
-				continue
+		answers := []string{""}
+		if own {
+			answers = nil
+			for _, a := range itip.AttendeesOf(ev) {
+				if a.Address == self {
+					answers = append(answers, a.Status)
+				}
 			}
+		}
+		for _, answer := range answers {
 			switch st := ev.Props.Get(ical.PropStatus); {
-			case a.Status == "DECLINED":
+			case answer == "DECLINED":
 				ev.Props.SetText(ical.PropTransparency, "TRANSPARENT")
-			case a.Status != "ACCEPTED" && (st == nil || !strings.EqualFold(st.Value, "CANCELLED")):
+			case answer != "ACCEPTED" && (st == nil || !strings.EqualFold(st.Value, "CANCELLED")):
 				ev.Props.SetText(ical.PropStatus, "TENTATIVE")
 			}
 		}

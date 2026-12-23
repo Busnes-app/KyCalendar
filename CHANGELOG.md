@@ -8,8 +8,9 @@
   time, no repeating events yet. The ordinary save and delete routes now refuse events that have guests
   (422 `event_has_guests`), also while invitations are off; an event with guests that already exists can't
   be changed in the browser until it uses the new route. Free/busy follows a person's own answer: an
-  invitation they haven't answered shows as tentative, a declined one as free. Booking pages can't be
-  turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on every
+  invitation they haven't answered shows as tentative, whatever its sender wrote into it, a declined one
+  as free. While invitations are off the outbox route refuses them too (403 `invitations_unavailable`).
+  Booking pages can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on every
   replica; leave it off for now. No migration; single-tenant installs change nothing.
 
 - Multi-tenant, in the browser: calendars and task lists other people share with you open under

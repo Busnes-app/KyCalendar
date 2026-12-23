@@ -186,6 +186,9 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 	return rows, nil
 }
 
+// errInvitationsOff: KYCALENDAR_INVITATIONS lets nobody new be invited.
+var errInvitationsOff = &scheduling.GuestRefusal{Code: "invitations_unavailable", Msg: "Inviting people isn't available yet"}
+
 // checkGuests is everything a change must meet before it is stored: who is told (GuestWrite.Check),
 // whom this server lets people invite, and that each message is what its signed record says.
 func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.User, req *e2eePutGuestsRequest, write scheduling.GuestWrite, rows []*store.OutboxMessage) error {
@@ -197,7 +200,7 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 	// guests appears. What a colleague sent before they were turned off can still be filed.
 	fromFile := write.Prev == nil && !write.Filing
 	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile) {
-		return &scheduling.GuestRefusal{Code: "invitations_unavailable", Msg: "Inviting people isn't available yet"}
+		return errInvitationsOff
 	}
 	if err := s.mayInvite(ctx, org, added); err != nil {
 		return err
