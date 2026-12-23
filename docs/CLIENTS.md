@@ -138,7 +138,19 @@ into the calendar file. It is saved byte for byte in its own `.ics` file, in a f
 the calendar file with `.import-by-hand` added, and listed under `import_by_hand` in `report.json`
 and on standard error with its file and what it leaves out. Check it with the member and import it
 by hand. The calendar is marked `partly_recovered` and the command exits non-zero, whatever flags
-are given. The tool prints the verified org ID and export timestamp and
+are given.
+
+Events and names sealed under a key the calendar no longer uses, for example since somebody's access
+ended, are kept apart: the events in their own file named after the calendar file with `.older-key`
+added, the name under `older_key` in `report.json`, both with a note there and on standard error.
+Whoever had access at that time could have changed them or brought them back later, and an archive
+can't show whether they did, so check them with the member before importing them. They don't count as
+missing. If only the calendar's own events are over the time zone limit, the older ones are still
+saved: the calendar then has the status `not_recovered` and no file, the reason is under the member's
+`not_recovered`, and the command exits non-zero. Content under a key version the member doesn't hold is listed as a problem with that version
+and does count.
+
+The tool prints the verified org ID and export timestamp and
 records them in `report.json`; objects that do not open are listed in `report.json`, never left out
 silently. It prints each calendar it recovered and where it wrote it. A calendar in which some
 events or its name did not open is written with everything that did, marked `partly_recovered` in
