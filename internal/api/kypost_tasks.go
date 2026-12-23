@@ -210,7 +210,7 @@ func (s *Server) tellKyPost(ctx context.Context, u *store.User, t *tasks.Task, d
 	userID := u.ID
 	org, err := store.PeerOrg(ctx, s.store, u)
 	if err != nil {
-		log.Printf("[KYPOST] task state for %s not sent: %v", u.ID, err)
+		log.Printf("[KYPOST] task state for %s not sent: %s", u.ID, store.Cause(err))
 		return
 	}
 	req := kypost.TaskStateRequest{User: kypost.User{Sub: u.SSOSubject, Issuer: issuer, OrgID: org}, Ref: t.Ref, Done: done}

@@ -104,14 +104,14 @@ func (s *Server) takeShared(ctx context.Context, key string, limit int, window t
 	defer cancel()
 	gen, _, ok, err := s.shared.TakeAttempt(c, key, limit, window)
 	if err != nil {
-		log.Printf("[SECURITY] rate window unavailable, denying: %v", err)
+		log.Printf("[SECURITY] rate window unavailable, denying: %s", store.Cause(err))
 		return noRefund, false, err
 	}
 	return func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowTimeout)
 		defer cancel()
 		if err := s.shared.ReleaseAttempt(c, key, gen); err != nil {
-			log.Printf("[SECURITY] rate window refund not recorded: %v", err)
+			log.Printf("[SECURITY] rate window refund not recorded: %s", store.Cause(err))
 		}
 	}, ok, nil
 }
@@ -199,7 +199,7 @@ func (p sharedSpender) Spend(salt string, expiresAt int64) bool {
 	defer cancel()
 	ok, err := p.shared.SpendChallenge(c, salt, expiresAt*1000)
 	if err != nil {
-		log.Printf("[SECURITY] CAPTCHA spend unavailable, refusing: %v", err)
+		log.Printf("[SECURITY] CAPTCHA spend unavailable, refusing: %s", store.Cause(err))
 		*p.failed = err
 	}
 	return ok && err == nil

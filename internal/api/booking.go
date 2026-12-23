@@ -116,7 +116,7 @@ func (s *Server) handleSetBookingAdmin(w http.ResponseWriter, r *http.Request) {
 	if was != *req.Allowed {
 		if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: sessionUser(r.Context()).ID, Action: "admin.booking_pages",
 			Resource: "settings", Details: fmt.Sprintf("from=%t to=%t", was, *req.Allowed)}); err != nil {
-			log.Printf("[SECURITY] audit admin.booking_pages not recorded: %v", err)
+			log.Printf("[SECURITY] audit admin.booking_pages not recorded: %s", store.Cause(err))
 		}
 	}
 	s.handleGetBookingAdmin(w, r)
@@ -645,7 +645,7 @@ func (s *Server) placeHold(w http.ResponseWriter, r *http.Request, h *bookingHos
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "This address already has bookings waiting for confirmation; check your mail", "code": "too_many_holds"})
 		return
 	case err != nil:
-		log.Printf("booking hold for type %s failed: %v", h.t.ID, err)
+		log.Printf("booking hold for type %s failed: %s", h.t.ID, store.Cause(err))
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The time cannot be held right now; try again later", "code": "unavailable"})
 		return
 	}
@@ -864,7 +864,7 @@ func (s *Server) bookingWriteFailed(w http.ResponseWriter, err error, id string)
 	case errors.As(err, new(scheduling.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "This calendar cannot send invitations right now; try later", "code": "unavailable"})
 	default:
-		log.Printf("booking %s write failed: %v", id, err)
+		log.Printf("booking %s write failed: %s", id, store.Cause(err))
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The booking cannot be saved right now; try again later", "code": "unavailable"})
 	}
 	return true
@@ -988,6 +988,6 @@ func (s *Server) handleBookingReschedule(w http.ResponseWriter, r *http.Request)
 func (s *Server) PruneBookings(ctx context.Context) {
 	now := time.Now()
 	if err := s.store.Bookings().Prune(ctx, now.Unix(), now.Add(-30*24*time.Hour).Unix()); err != nil {
-		log.Printf("booking prune failed: %v", err)
+		log.Printf("booking prune failed: %s", store.Cause(err))
 	}
 }

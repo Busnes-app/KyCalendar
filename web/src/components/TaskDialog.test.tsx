@@ -47,6 +47,20 @@ describe('TaskDialog', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 
+  it('asks for the list when the user has none of their own', async () => {
+    const calls = capture();
+    render(<TaskDialog task={null} lists={[{ ...lists[0], role: 'editor', shared_by: 'ann@example.test' }]} defaultList="" subtasks={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
+    const select = screen.getByLabelText('List') as HTMLSelectElement;
+    expect([select.value, select.selectedOptions[0].textContent, select.required]).toEqual(['', 'Choose a list', true]);
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Milk' } });
+    fireEvent.submit(select.form!); // past the browser's own check
+    expect((await screen.findByRole('alert')).textContent).toBe('Choose a list.');
+    expect(calls).toEqual([]);
+    fireEvent.change(select, { target: { value: 'cal_t' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+  });
+
   it('creates in a writable list only', async () => {
     const calls = capture();
     render(<TaskDialog task={null} lists={lists} defaultList="cal_t" subtasks={[]} onClose={vi.fn()} onChanged={vi.fn()} />);

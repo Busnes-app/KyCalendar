@@ -471,6 +471,76 @@ test('a hosted member creates, edits, moves and deletes a sealed event', async (
   expectSealed(store.writes.at(-1), 'object');
 });
 
+for (const role of ['reader', 'editor']) {
+  test(`a hosted member opens a calendar shared with them as ${role} once they accept its owner`, async ({ page, context }, testInfo) => {
+    const title = 'Private garden day', start = new Date();
+    start.setHours(12, 0, 0, 0);
+    const store = await enrolledBrowserAccount(context, page, { shared: { role, events: [{ Title: title, Notes: '',
+      Start: start.toISOString(), End: new Date(start.getTime() + 3_600_000).toISOString() }] } });
+    const phone = testInfo.project.use.viewport.width <= 720;
+    const calendars = async () => { if (phone) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click(); };
+    const event = page.locator('.fc-event, .fc-list-event', { hasText: title });
+    await page.goto('/');
+    await calendars();
+    await expect(page.getByText('ann@example.test shared this with you.')).toBeVisible();
+    // Before the person decides: nothing of it is read or written, and none of its text shows.
+    await expect(event).toHaveCount(0);
+    await expect(page.getByText('Garden')).toHaveCount(0);
+    expect(store.writes).toEqual([]);
+    await page.getByRole('button', { name: 'Review and open' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText(store.ownerSafetyNumber)).toBeVisible();
+    // Should Ann stop sharing it while the question is open, nothing is accepted.
+    const served = store.collections.get('garden'), { grants } = served;
+    served.grants = [];
+    await dialog.getByRole('button', { name: 'Open calendar' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('They no longer share this with you');
+    expect(store.writes).toEqual([]);
+    served.grants = grants;
+    await dialog.getByRole('button', { name: 'Open calendar' }).click();
+    const list = page.getByRole('list', { name: 'Shared with you' });
+    await expect(list.getByText('Garden')).toBeVisible();
+    await expect(list.getByText(role === 'reader' ? 'From ann@example.test · view only' : 'From ann@example.test')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^(Edit|Delete) Garden/ })).toHaveCount(0);
+    // Sharing stays off in the shipped page (src/sharing.ts), for the user's own calendars too.
+    await expect(page.getByRole('button', { name: /^Share / })).toHaveCount(0);
+    expect(store.writes.map(w => new URL(w.path, 'http://x').pathname)).toEqual(Array(store.writes.length).fill('/api/e2ee/v1/accounts/me/chains/pins'));
+    expect(store.writes.length).toBeGreaterThan(0);
+
+    // The choice is kept: after a reload it opens without asking.
+    await page.reload();
+    await expect(event.first()).toBeVisible();
+    const pins = store.writes.length;
+    await event.first().click();
+    if (role === 'reader') {
+      await expect(dialog.getByText(title)).toBeVisible();
+      await expect(dialog.getByRole('button', { name: /^(Save|Delete)$/ })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'New event' }).click();
+      await expect(dialog.getByLabel('Calendar', { exact: true }).locator('option')).toHaveCount(1); // only their own
+      return;
+    }
+    await dialog.getByLabel('Title', { exact: true }).fill('Private garden evening');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.fc-event, .fc-list-event', { hasText: 'Private garden evening' }).first()).toBeVisible();
+    // A new event goes to the user's own calendar unless they pick the shared one.
+    await page.getByRole('button', { name: 'New event' }).click();
+    const target = dialog.getByLabel('Calendar', { exact: true });
+    await expect(target).toHaveValue('personal');
+    await expect(target.locator('optgroup[label="Shared by ann@example.test"] > option')).toHaveText(['Garden']);
+    await target.selectOption({ label: 'Garden' });
+    await dialog.getByLabel('Title', { exact: true }).fill('Private planting');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect([store.objects.get('personal').size, store.objects.get('garden').size]).toEqual([0, 2]);
+    const writes = store.writes.slice(pins);
+    expect(writes).toHaveLength(2);
+    for (const write of writes) expectSealed(write, 'object');
+    expectSigned(writes);
+  });
+}
+
 test('a hosted member creates and renames a sealed calendar; its colour stays in the browser', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
   await page.goto('/');
@@ -641,6 +711,41 @@ test('a hosted member imports a CSV and an .ics file in the browser, each event 
   await expect(dialog.getByRole('status')).toContainText('Imported 1 event.');
   await expect(dialog).not.toContainText('Reload the page');
   expect(store.objects.get(created.id).size).toBe(3);
+});
+
+test('a hosted member exports every calendar as a file made in the browser', async ({ page, context }) => {
+  const store = await enrolledBrowserAccount(context, page, { events: [
+    { Title: 'Private exported <b>review</b>', Notes: 'Private agenda', Start: '2026-12-14T08:00:00Z', End: '2026-12-14T09:00:00Z' },
+    { Title: 'Private damaged', Notes: '', Start: '2026-12-15T08:00:00Z', End: '2026-12-15T09:00:00Z' },
+  ] });
+  // The second event's ciphertext is damaged: the export names it as missing and still finishes.
+  const damaged = store.objects.get('personal').get('fixture-1.ics');
+  const sealed = Buffer.from(damaged.sealed, 'base64');
+  sealed[sealed.length - 1] ^= 1;
+  damaged.sealed = sealed.toString('base64');
+  await page.goto('/#/settings/export');
+  const requests = [];
+  page.on('request', request => requests.push(request));
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export', exact: true }).click()]);
+  expect(download.suggestedFilename()).toMatch(/^Krotri Calendar \d{4}-\d{2}-\d{2}\.zip$/);
+  await expect(page.getByRole('status')).toContainText('Your browser is now saving Krotri Calendar');
+  await expect(page.getByRole('alert')).toContainText("1 item this browser couldn't open");
+  // The zip stores its files uncompressed, so their text is in it as written.
+  const zip = (await readFile(await download.path())).toString('utf8');
+  expect(zip).toContain('Overview.html');
+  expect(zip).toContain('SUMMARY:Private exported <b>review</b>');
+  expect(zip).toContain('DESCRIPTION:Private agenda');
+  expect(zip).toContain('Private exported &lt;b&gt;review&lt;/b&gt;');
+  expect(zip).toContain('1 event, in Calendar.ics');
+  expect(zip).toMatch(/Contents as of /);
+  expect(zip).not.toContain('Private damaged');
+  // Nothing is written, and nothing readable goes out: only the reads that also show a calendar.
+  expect(store.writes).toHaveLength(0);
+  expect(requests.length).toBeGreaterThan(0);
+  for (const request of requests) {
+    expect(request.method()).toBe('GET');
+    expect(decodeURIComponent(request.url())).not.toMatch(/Private/);
+  }
 });
 
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {

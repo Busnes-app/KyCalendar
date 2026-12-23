@@ -410,7 +410,7 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 		// org is suspended or its delivery paused; one UPDATE a minute.
 		{Name: "outbox-expiry", Every: time.Minute, Run: func(ctx context.Context) {
 			if _, err := st.Calendars().ExpireOutbox(ctx, time.Now()); err != nil {
-				log.Printf("expired scheduling outbox payloads not wiped: %v", err)
+				log.Printf("expired scheduling outbox payloads not wiped: %s", store.Cause(err))
 			}
 		}},
 		{Name: "deliveries", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeOutbox), Poll: srv.DeliverScheduled},
@@ -426,7 +426,7 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 		// so a spread of addresses cannot grow the table for a day.
 		{Name: "coordination-cleanup", Every: 10 * time.Minute, AtStart: true, Run: func(ctx context.Context) {
 			if err := st.Coordination().CleanExpired(ctx); err != nil {
-				log.Printf("expired rate windows, CAPTCHA salts and KyPost event IDs not removed: %v", err)
+				log.Printf("expired rate windows, CAPTCHA salts and KyPost event IDs not removed: %s", store.Cause(err))
 			}
 		}},
 	}
@@ -442,19 +442,19 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 // prune is the daily housekeeping.
 func prune(ctx context.Context, st store.Store) {
 	if err := st.Calendars().PruneChanges(ctx, time.Now().Add(-90*24*time.Hour)); err != nil {
-		log.Printf("calendar change prune failed: %v", err)
+		log.Printf("calendar change prune failed: %s", store.Cause(err))
 	}
 	// A year of audit: covers an annual access review and a late-found incident.
 	if err := st.Audit().PruneAudit(ctx, time.Now().Add(-365*24*time.Hour)); err != nil {
-		log.Printf("audit prune failed: %v", err)
+		log.Printf("audit prune failed: %s", store.Cause(err))
 	}
 	// Finished scheduling messages keep their dedupe keys for 30 days, never their bodies.
 	if err := st.Calendars().PruneOutbox(ctx, time.Now().Add(-30*24*time.Hour)); err != nil {
-		log.Printf("scheduling outbox prune failed: %v", err)
+		log.Printf("scheduling outbox prune failed: %s", store.Cause(err))
 	}
 	// The completion log feeds streaks and insights (12 weeks); search rows of deleted lists go too.
 	if err := st.Tasks().PruneTasks(ctx, time.Now().Add(-400*24*time.Hour)); err != nil {
-		log.Printf("task log prune failed: %v", err)
+		log.Printf("task log prune failed: %s", store.Cause(err))
 	}
 }
 

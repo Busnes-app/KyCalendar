@@ -222,6 +222,8 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 	return skeleton.SameTimesV2([]byte(skel), b.ICal)
 }
 
+// overrideTexts is each changed occurrence's own text and, where they read, its own times
+// and the end the series gave it (was_end).
 func overrideTexts(raw []byte, uid string) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
@@ -237,7 +239,24 @@ func overrideTexts(raw []byte, uid string) map[string]any {
 		title, _ := c.Props.Text(ical.PropSummary)
 		notes, _ := c.Props.Text(ical.PropDescription)
 		location, _ := c.Props.Text(ical.PropLocation)
-		out[key] = map[string]any{"title": title, "notes": notes, "location": location}
+		own := map[string]any{"title": title, "notes": notes, "location": location}
+		if start, end, allDay, err := calendar.SeriesTimes(c, time.UTC); err == nil {
+			p, layout := c.Props.Get(ical.PropDateTimeStart), time.RFC3339
+			if allDay {
+				layout = time.DateOnly
+			}
+			zone := p.Params.Get(ical.ParamTimezoneID)
+			own["start"], own["end"], own["all_day"], own["zone"] = start.Format(layout), end.Format(layout), allDay, zone
+			own["floating"] = !allDay && zone == "" && !strings.HasSuffix(p.Value, "Z")
+		}
+		if end, ok := calendar.OriginalEnd(cal, key); ok {
+			layout := time.RFC3339
+			if len(key) == len("20060102") {
+				layout = time.DateOnly
+			}
+			own["was_end"] = end.Format(layout)
+		}
+		out[key] = own
 	}
 	return out
 }
@@ -300,7 +319,7 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 		if p := top.Props.Get(ical.PropDateTimeStart); p != nil {
 			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
 		}
-		// Each changed occurrence's own text, by occurrence key (calendar.OccurrenceKey), so the
+		// Each changed occurrence's own text and times, by occurrence key (calendar.OccurrenceKey), so the
 		// form shows and keeps it rather than the series' text.
 		if overrides := overrideTexts(opened.Merged.ICal, item.UID); len(overrides) > 0 {
 			view["overrides"] = overrides
@@ -368,3 +387,28 @@ func taskView(raw []byte) map[string]any {
 
 // ImportKeyProp holds an imported .ics item's import key inside its sealed content.
 const ImportKeyProp = "X-KYCALENDAR-IMPORT-KEY"
+
+// ExportItem opens an item and returns it as the plain iCalendar file an export holds: everything
+// in it but the import key, which only this app reads. The caller clears it.
+func (c *Collection) ExportItem(item PersonalItem) ([]byte, error) {
+	opened, err := c.OpenItem(item)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Clear()
+	if !bytes.Contains(opened.Merged.ICal, []byte(ImportKeyProp)) {
+		return bytes.Clone(opened.Merged.ICal), nil
+	}
+	cal, err := decodeCalendar(opened.Merged.ICal)
+	if err != nil {
+		return nil, err
+	}
+	for _, comp := range cal.Children {
+		comp.Props.Del(ImportKeyProp)
+	}
+	var b bytes.Buffer
+	if err := ical.NewEncoder(&b).Encode(cal); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}

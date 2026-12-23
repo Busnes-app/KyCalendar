@@ -24,8 +24,9 @@ type preparedWebEnrollment struct {
 	deviceID     string
 }
 
-// Prepare the same delivered handoff and signed commitment as a newly signed-in browser.
-func (e *p4Env) prepareWebEnrollment(u *store.User) preparedWebEnrollment {
+// Prepare the same delivered handoff and signed commitment as a newly signed-in browser. ids are the
+// calendar's and the task list's, unless they are the usual ones.
+func (e *p4Env) prepareWebEnrollment(u *store.User, ids ...string) preparedWebEnrollment {
 	t := e.t
 	t.Helper()
 	recipient, err := xwing.Generate()
@@ -68,6 +69,9 @@ func (e *p4Env) prepareWebEnrollment(u *store.User) preparedWebEnrollment {
 	in := contentkey.WebEnrollmentInput{Org: string(e.org), Account: u.ID, Email: u.Email, Device: contentkey.Device{ID: "web-" + u.ID, Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: sign.Public().Bytes()}, SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, make([]byte, 64)...)}
 	in.CalendarID = "cal-init-" + u.ID
 	in.TaskListID = "tasks-init-" + u.ID
+	if len(ids) == 2 {
+		in.CalendarID, in.TaskListID = ids[0], ids[1]
+	}
 	batch, err := contentkey.BuildWebEnrollment(in, identity)
 	if err != nil {
 		t.Fatal(err)

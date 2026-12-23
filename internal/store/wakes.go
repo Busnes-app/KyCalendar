@@ -75,7 +75,7 @@ func (s *SQLStore) ListenWakes(ctx context.Context) {
 	}
 	for ctx.Err() == nil {
 		if err := s.listenWakes(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("[STORE] wake listener: %v; polling until it reconnects", err)
+			log.Printf("[STORE] wake listener: %s; polling until it reconnects", LogText(err))
 		}
 		select {
 		case <-ctx.Done():

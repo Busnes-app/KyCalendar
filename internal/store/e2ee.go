@@ -195,6 +195,9 @@ type AppendChainRequest struct {
 	// Narrowed is true when a grant or roster record was verified as narrowed (EE6/EE17):
 	// the record is appended for audit/history, but its addition side effects are not applied.
 	Narrowed bool
+	// SharingClosed refuses a roster addition (ErrSharingClosed) to a group that a personal calendar
+	// is granted to: its new member would get that calendar.
+	SharingClosed bool
 	// RevokedDevices (device chain only) are devices this append leaves inactive without naming
 	// them in a revoke, such as ones a re-anchor drops. They are recorded in revoked_devices in
 	// the append's own transaction, so a refused append marks nothing.
@@ -713,6 +716,13 @@ func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Ca
 		return err
 	}
 	return tx.Commit()
+}
+
+// ValidCalendarID bounds the ID a client picks for a new calendar: URLs and export files are built
+// from it, also by everybody it is shared with. 64 bytes is what PostgreSQL's calendars.id holds;
+// generated IDs are 40. Older rows may break the rule, so both ways to create one check it first.
+func ValidCalendarID(id string) bool {
+	return id != "" && len(id) <= 64 && id != "." && id != ".." && strings.Trim(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
 }
 
 // createSealedCalendarTx uses the caller's org lock and transaction for the
@@ -1440,6 +1450,16 @@ ON CONFLICT (group_id, version) DO NOTHING`), req.ScopeID, req.GroupKey.Version,
 		}
 	}
 	if req.ChainKind == "roster" {
+		if req.SharingClosed && string(rec.Field("action")) == "add" {
+			var n int
+			if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(1) FROM calendar_grants cg JOIN calendars c ON c.id = cg.calendar_id
+WHERE cg.group_id = ? AND c.org_id = ? AND c.owner_kind = 'user'`), req.ScopeID, org).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrSharingClosed
+			}
+		}
 		if err := e.applyRosterSideEffectsTx(ctx, tx, org, req.ScopeID, req.ActorUserID, rec, req.Narrowed, now); err != nil {
 			return err
 		}

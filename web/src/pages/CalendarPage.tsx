@@ -11,13 +11,14 @@ import listPlugin from '@fullcalendar/list';
 import interactionPlugin from '@fullcalendar/interaction';
 import type { DatesSetArg, DateSelectArg, EventClickArg, EventDropArg, EventInput } from '@fullcalendar/core';
 import type { EventResizeDoneArg } from '@fullcalendar/interaction';
-import { ApiError, browserZone, canAddEvents, type CalendarInfo, type EventInfo } from '../calendarApi';
+import { ApiError, browserZone, canAddEvents, defaultTarget, type CalendarInfo, type EventInfo } from '../calendarApi';
 import { calendarColors, textOn } from '../calendarColors';
 import { CalendarSidebar } from '../components/CalendarSidebar';
 import { EventDialog } from '../components/EventDialog';
 import { MiniMonth } from '../components/MiniMonth';
 import { useScrollCue } from '../components/AppHeader';
 import { ScopeDialog } from '../components/ScopeDialog';
+import { useWithdrawn, withdrawnNote } from '../useWithdrawn';
 import { isWeekGrid, loadView, saveView, WORK_WEEK } from '../calendarViews';
 import { NEW_LINK_KEY, WEEKDAYS, addDays, bodyFromForm, emptyForm, formFromEvent, localDate, localDateTime, parseLocal, parseNewLink, seriesAllDay, validZone, type FormState } from '../eventForm';
 import '../styles/calendar.css';
@@ -143,6 +144,8 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
   const [hidden, setHidden] = useState<Set<string>>(loadHidden);
   const [error, setError] = useState<string | null>(null);
+  // Why an event on the screen closed by itself, until the next one opens.
+  const [notice, setNotice] = useState('');
   // Event fetch state, so an empty view never claims "no events" while loading or after a failure.
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [eventsFailed, setEventsFailed] = useState(false);
@@ -210,12 +213,20 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   }, [loadCalendars]);
 
   const refetch = () => ref.current?.getApi().refetchEvents();
+  useEffect(() => data.onLate?.((what) => { if (what === 'calendars') void loadCalendars(); else refetch(); }), [data, loadCalendars]);
   // Refetch on every close: after a 412 the cached etag is stale and reopening would conflict again.
   const closeDialog = () => {
     focusAfterReload.current = dialog?.event ? eventId(dialog.event) : null;
     setDialog(null);
     refetch();
   };
+
+  useWithdrawn(calendars, (gone) => {
+    const c = gone.find((g) => g.id === dialog?.event?.calendar_id);
+    if (!c) return;
+    closeDialog();
+    setNotice(withdrawnNote(c));
+  });
 
   // Refetch replaces event nodes. Restore the same logical event after rendering, or New event
   // after deletion, instead of focusing the dialog's detached original opener.
@@ -278,8 +289,8 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   const openCreate = (start: Date, end: Date, allDay: boolean) => {
     if (writable.length === 0) return;
     focusAfterReload.current = null;
-    const target = writable.find((c) => !hidden.has(c.id)) ?? writable[0];
-    setDialog({ key: ++opens.current, initial: emptyForm(start, end, allDay, target.id) });
+    setNotice('');
+    setDialog({ key: ++opens.current, initial: emptyForm(start, end, allDay, defaultTarget(writable, hidden)) });
   };
   // A "New meeting" link (main.tsx kept its query): open the editor prefilled, once, as soon as
   // there is a calendar to save to. Nothing is saved until the user saves.
@@ -291,12 +302,12 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
     const s = new Date();
     s.setMinutes(0, 0, 0);
     s.setHours(s.getHours() + 1);
-    const target = writable.find((c) => !hidden.has(c.id)) ?? writable[0];
-    const initial = { ...emptyForm(s, new Date(s.getTime() + 3600_000), false, target.id), title: link.title, description: link.description };
+    const initial = { ...emptyForm(s, new Date(s.getTime() + 3600_000), false, defaultTarget(writable, hidden)), title: link.title, description: link.description };
     setDialog({ key: ++opens.current, initial, people: link.attendees });
   });
   const openEvent = (ev: EventInfo) => {
     focusAfterReload.current = null;
+    setNotice('');
     setDialog({ key: ++opens.current, event: ev, initial: formFromEvent(ev, 'this') });
   };
 
@@ -416,6 +427,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
     <section className="kc-layout">
       <div className="kc-calendar" ref={calendarElement}>
         {error && <p role="alert">{error}</p>}
+        {notice && <p role="alert">{notice}</p>}
         {/* No visible head: the active nav row names the page and the grid's corner names the zone. */}
         <h1 className="sr-only">Calendar</h1>
         <p className="sr-only">Times shown in {browserZone()}<span role="status">{loadingEvents ? ' · Loading events…' : ''}</span></p>

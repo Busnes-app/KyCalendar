@@ -8,6 +8,8 @@ export interface CalendarInfo {
   kind: 'personal' | 'group'; role: 'owner' | 'manager' | 'editor' | 'reader';
   components: Component[]; // fixed at creation
   subscription?: SubscriptionInfo;
+  // Shared by another person, by address ('' while unknown); never set on the user's own calendar.
+  shared_by?: string;
 }
 export type Component = 'VEVENT' | 'VTODO';
 // HOLDS are the component sets a calendar can be created with.
@@ -19,6 +21,15 @@ export const HOLDS = {
 export type Holds = keyof typeof HOLDS;
 export const holdsOf = (v: string): Holds => (v === 'tasks' || v === 'both' ? v : 'events');
 export const canAddEvents = (c: CalendarInfo) => c.role !== 'reader' && !c.subscription && c.components.includes('VEVENT');
+/** Where a new event goes until the user picks: a shown calendar of their own. Without one it is '',
+ * which the dialog asks about: an event never lands in somebody else's calendar unasked. */
+export function defaultTarget(writable: CalendarInfo[], hidden: Set<string>): string {
+  const own = writable.filter((c) => c.shared_by === undefined);
+  return (own.find((c) => !hidden.has(c.id)) ?? own[0])?.id ?? '';
+}
+/** Text somebody else may have chosen, without the invisible characters that turn the direction of
+ * what follows, so a name can't rearrange the text around it. */
+export const shownText = (text: string) => text.replace(/\p{Bidi_Control}/gu, '');
 export type Freq = '' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
 export interface RepeatInfo { freq: Freq; weekdays?: string[] }
 export interface EventInfo {
