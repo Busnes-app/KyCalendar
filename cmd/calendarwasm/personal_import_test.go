@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/csvimport"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
@@ -142,7 +143,7 @@ func TestImportICS(t *testing.T) {
 	// The file's UIDs stay sealed: each item is a new object under a random UID and name, and
 	// its key, in this browser only, is a digest of the source item, sealed inside the object.
 	key := strings.TrimPrefix(ev.Key, "ics\x00")
-	if again, _, _ := importRows(t, ics, "UTC", ""); again[0].UID == ev.UID || again[0].Key != ev.Key || len(key) != 64 || strings.Count(ev.ICS, importKeyProp+";VALUE=TEXT:"+key) != 2 {
+	if again, _, _ := importRows(t, ics, "UTC", ""); again[0].UID == ev.UID || again[0].Key != ev.Key || len(key) != 64 || strings.Count(ev.ICS, clientcore.ImportKeyProp+";VALUE=TEXT:"+key) != 2 {
 		t.Fatalf("UIDs %q %q keys %q %q", ev.UID, again[0].UID, ev.Key, again[0].Key)
 	}
 	if !strings.HasPrefix(ev.UID, "ics-") || ev.Name != ev.UID+".ics" || strings.Count(ev.ICS, "UID:"+ev.UID) != 2 || strings.Contains(ev.ICS, "weekly@x") ||
@@ -297,18 +298,18 @@ func TestFeedItemsOpenOnlyInSubscribedCollections(t *testing.T) {
 	collection := itemSetup(t)
 	var row personalSnapshot
 	json.Unmarshal(collection, &row)
-	key, err := row.key()
+	key, err := activeAccount.OpenCollection(row)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The holder made the collection for a subscription: its sealed metadata says so.
 	withMeta := func(name, description string) []byte {
-		row.Metadata, _ = key.SealCalendarMeta("org-a", name, description)
+		row.Metadata, _ = key.Key.SealCalendarMeta("org-a", name, description)
 		b, _ := json.Marshal(row)
 		return b
 	}
 	private := withMeta("Private", "")
-	collection = withMeta("Holidays", feedMarker)
+	collection = withMeta("Holidays", clientcore.FeedMarker)
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:feed-1\r\nDTSTAMP:19700101T000000Z\r\n" +
 		"DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:From the feed\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	// Split claiming the holder's trust, as a hostile server could: the browser's own label decides.
@@ -324,16 +325,16 @@ func TestFeedItemsOpenOnlyInSubscribedCollections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapped, err := wk.WrapForV2("org-a", row.ID, key.Version(), key.PublicKey())
+	wrapped, err := wk.WrapForV2("org-a", row.ID, key.Key.Version(), key.Key.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	part, err := wk.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "feed"}, row.ID, key.Version(), "feed-1", plain)
+	part, err := wk.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "feed"}, row.ID, key.Key.Version(), "feed-1", plain)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wire, _ := contentkey.EncodePartsV2([]contentkey.PartV2{part})
-	keys := []workerKeyWire{{ID: wk.ID, KeyVersion: uint64(key.Version()), Wrapped: wrapped}}
+	keys := []workerKeyWire{{ID: wk.ID, KeyVersion: uint64(key.Key.Version()), Wrapped: wrapped}}
 	item := personalItem{UID: "feed-1", Component: ical.CompEvent, Skeleton: string(sk), Sealed: wire, Feed: true, WorkerKeys: keys}
 	v, err := readItem(t, collection, item)
 	if err != nil || v["title"] != "From the feed" || v["editable"] != false {
@@ -369,11 +370,11 @@ func TestFeedItemsOpenOnlyInSubscribedCollections(t *testing.T) {
 		t.Fatal("opened a worker part without its wrap")
 	}
 	otherVersion := item
-	otherVersion.WorkerKeys = []workerKeyWire{{ID: wk.ID, KeyVersion: uint64(key.Version()) + 1, Wrapped: wrapped}}
+	otherVersion.WorkerKeys = []workerKeyWire{{ID: wk.ID, KeyVersion: uint64(key.Key.Version()) + 1, Wrapped: wrapped}}
 	if _, err := readItem(t, collection, otherVersion); err == nil {
 		t.Fatal("opened a worker part through a wrap for another key version")
 	}
-	mail, err := wk.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "mail"}, row.ID, key.Version(), "feed-1", plain)
+	mail, err := wk.SealV2("org-a", contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "mail"}, row.ID, key.Key.Version(), "feed-1", plain)
 	if err != nil {
 		t.Fatal(err)
 	}

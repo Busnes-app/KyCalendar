@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/csvimport"
 	"github.com/emersion/go-ical"
 	"golang.org/x/text/encoding/charmap"
@@ -27,7 +28,7 @@ import (
 // object name: the readable skeleton carries the UID, and one derived from the file would say
 // something about its content. A row's Key, which stays in the browser, finds items already in
 // the calendar: a CSV row by everything it holds, an .ics item by a digest of its source form
-// (source UID and content), which is kept only inside the sealed object (importKeyProp). A CSV
+// (source UID and content), which is kept only inside the sealed object (clientcore.ImportKeyProp). A CSV
 // follows the self-hosted import's rules (csvimport, the same skip reasons); an .ics is split by
 // UID with the CalDAV write checks. Both stop at csvimport.MaxRows items, as the server's import
 // and feeds do.
@@ -38,9 +39,6 @@ var (
 	errTooLarge    = errors.New("too_large")
 	errTooComplex  = errors.New("too_complex")
 )
-
-// importKeyProp holds an imported .ics item's import key inside its sealed content.
-const importKeyProp = "X-KYCALENDAR-IMPORT-KEY"
 
 // importWork bounds the recurrence steps one .ics import spends checking its items, kept or not
 // (calendar.InspectWithin), and importDeadline the time it takes: each item has its own bound,
@@ -299,7 +297,7 @@ func icsObject(uid, id string, comps []*ical.Component, zones map[string]*ical.C
 	key = hex.EncodeToString(sum[:])
 	for _, c := range cal.Children {
 		if c.Name != ical.CompTimezone {
-			c.Props.SetText(importKeyProp, key)
+			c.Props.SetText(clientcore.ImportKeyProp, key)
 		}
 	}
 	buf = &capped{max: limit}
@@ -330,7 +328,7 @@ func (c *capped) Write(p []byte) (int, error) {
 // bytes an import here checked (importChecked), and only as a single-UID event or task under
 // item's UID and kind, within the object size.
 func sealImportedObject(in [][]byte) (any, error) {
-	key, item, err := personalInputs(in)
+	collection, item, err := personalInputs(in)
 	if err != nil || len(item.Sealed) != 0 || item.Skeleton != "" || len(in[2]) > calendar.MaxObjectSize || calendar.LongParams(in[2]) {
 		return nil, errInput
 	}
@@ -350,7 +348,7 @@ func sealImportedObject(in [][]byte) (any, error) {
 			return nil, errInput
 		}
 	}
-	return sealEvent(key, item.UID, 1, in[2], nil)
+	return sealEvent(collection, item.UID, 1, in[2], nil)
 }
 
 func decodeImported(raw []byte) (cal *ical.Calendar, err error) {

@@ -33,7 +33,7 @@ func taskFields(raw []byte) (tasks.Fields, error) {
 // newPersonalTask builds a task under the caller's draft UID (so a retried create cannot add it
 // twice): in[2] is a tasks.Fields with a title.
 func newPersonalTask(in [][]byte) (any, error) {
-	key, item, err := personalInputs(in)
+	collection, item, err := personalInputs(in)
 	if err != nil || item.Component != ical.CompToDo || len(item.Sealed) != 0 || item.Skeleton != "" || len(item.UID) > 255 || strings.ContainsAny(item.UID, "\r\n") {
 		return nil, errInput
 	}
@@ -57,7 +57,7 @@ func newPersonalTask(in [][]byte) (any, error) {
 	if raw.Len() > calendar.MaxObjectSize {
 		return nil, errInput
 	}
-	return sealEvent(key, item.UID, 1, raw.Bytes(), nil)
+	return sealEvent(collection, item.UID, 1, raw.Bytes(), nil)
 }
 
 // editPersonalTask: in[2] is {"body": tasks.Fields, "zone": the viewer's IANA zone}, the zone a
@@ -76,52 +76,4 @@ func editPersonalTask(in [][]byte) (any, error) {
 	return editOpened(in, ical.CompToDo, func(raw []byte) ([]byte, error) {
 		return clientcore.EditTask(raw, req.Body, req.Zone, time.Now())
 	})
-}
-
-func formatMoment(m *tasks.Moment) string {
-	if m == nil {
-		return ""
-	}
-	if m.AllDay {
-		return m.T.Format(time.DateOnly)
-	}
-	return m.T.UTC().Format(time.RFC3339)
-}
-
-func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
-}
-
-// taskView is the Tasks page's task, as the Tasks API answers it (times in UTC).
-func taskView(raw []byte) map[string]any {
-	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
-	if err != nil {
-		return nil
-	}
-	t, err := tasks.Read(cal, time.UTC)
-	if err != nil {
-		return nil
-	}
-	reminders := []any{}
-	for _, r := range t.Reminders {
-		if r.At.IsZero() {
-			reminders = append(reminders, map[string]any{"before_min": int(r.Before / time.Minute)})
-		} else {
-			reminders = append(reminders, map[string]any{"at": formatTime(r.At)})
-		}
-	}
-	tags := []any{}
-	for _, tag := range t.Tags {
-		tags = append(tags, tag)
-	}
-	return map[string]any{
-		"status": t.Status, "completed_at": formatTime(t.CompletedAt), "percent": t.Percent, "priority": t.Priority,
-		"due": formatMoment(t.Due), "start": formatMoment(t.Start), "duration_min": int(t.Duration / time.Minute),
-		"estimate_min": int(t.Estimate / time.Minute), "tags": tags, "parent": t.Parent, "rrule": t.RRule,
-		"repeat_from_completion": t.FromCompletion, "habit": t.Habit, "reminders": reminders,
-		"created": formatTime(t.Created), "modified": formatTime(t.Modified),
-	}
 }

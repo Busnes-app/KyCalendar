@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
@@ -17,7 +18,7 @@ import (
 // identity's fingerprint, as the page builds it.
 func keyringPayload(t *testing.T, identity []byte) []byte {
 	t.Helper()
-	p := make([]byte, payloadLen)
+	p := make([]byte, clientcore.PayloadLen)
 	p[0] = 2
 	rand.Read(p[1:129])
 	fp, err := enrollmentIdentity([][]byte{identity})
@@ -36,7 +37,7 @@ func TestUnlockRefusesASubstitutedIdentity(t *testing.T) {
 	identity := make([]byte, 64)
 	rand.Read(identity)
 	payload := keyringPayload(t, identity)
-	slot, device, signer, err := browserKeys(payload)
+	slot, device, signer, err := clientcore.BrowserKeys(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +66,12 @@ func TestUnlockRefusesASubstitutedIdentity(t *testing.T) {
 		t.Fatalf("the enrolled identity does not unlock: %v", err)
 	}
 	other, _ := hybridsig.Generate()
-	if err := unlock(enroll(other)); err == nil || activeAccount.account != "" {
+	if err := unlock(enroll(other)); err == nil || activeAccount.Account != "" {
 		t.Fatal("unlocked records signed by a substituted identity")
 	}
 	// Enrollment refuses a payload whose fingerprint isn't the identity it signs with.
 	wrong := bytes.Clone(payload)
-	wrong[payloadLen-1] ^= 1
+	wrong[clientcore.PayloadLen-1] ^= 1
 	scope := []byte(`{"org":"org-a","account":"member","email":"member@example.test","subject":"m","code":"c","pk":"p","calendarID":"personal","taskListID":"tasks"}`)
 	if _, err := enrollmentRequest([][]byte{scope, wrong, identity, []byte{1}, make([]byte, 32)}); err == nil {
 		t.Fatal("enrolled with a payload pinning another identity")

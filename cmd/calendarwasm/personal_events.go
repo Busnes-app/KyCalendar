@@ -21,7 +21,7 @@ import (
 // on the opened object and seal the result as one new holder base under the collection key.
 
 // sealEvent splits raw and seals its base as part seq, keeping the scheduling state.
-func sealEvent(key *contentkey.CalendarKey, uid string, seq uint64, raw, state []byte) (any, error) {
+func sealEvent(c *clientcore.Collection, uid string, seq uint64, raw, state []byte) (any, error) {
 	sk, b, err := skeleton.SplitV2(raw, skeleton.Holder)
 	if err != nil {
 		return nil, err
@@ -33,7 +33,7 @@ func sealEvent(key *contentkey.CalendarKey, uid string, seq uint64, raw, state [
 	}
 	defer clear(plain)
 	clear(b.ICal)
-	part, err := key.SealV2(activeAccount.org, contentkey.PartV2{Kind: contentkey.PartBase, Seq: seq, Provenance: "client"}, uid, plain)
+	part, err := c.Key.SealV2(c.Org, contentkey.PartV2{Kind: contentkey.PartBase, Seq: seq, Provenance: "client"}, uid, plain)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func sealEvent(key *contentkey.CalendarKey, uid string, seq uint64, raw, state [
 // newPersonalEvent builds a new event under the caller's draft UID, so a retry names the same
 // object: in[2] is the editor's fields (calendar.EventFields).
 func newPersonalEvent(in [][]byte) (any, error) {
-	key, item, err := personalInputs(in)
+	collection, item, err := personalInputs(in)
 	if err != nil || item.Component != ical.CompEvent || len(item.Sealed) != 0 || item.Skeleton != "" || len(item.UID) > 255 || strings.ContainsAny(item.UID, "\r\n") {
 		return nil, errInput
 	}
@@ -66,25 +66,25 @@ func newPersonalEvent(in [][]byte) (any, error) {
 		return nil, err
 	}
 	defer clear(raw.Bytes())
-	return sealEvent(key, item.UID, 1, raw.Bytes(), nil)
+	return sealEvent(collection, item.UID, 1, raw.Bytes(), nil)
 }
 
 // editOpened applies change to an opened event the holder alone wrote. A deletion of its last
 // occurrence comes back as {"delete": true}: the caller deletes the object.
 func editOpened(in [][]byte, component string, change func(raw []byte) ([]byte, error)) (any, error) {
-	key, item, err := personalInputs(in)
+	collection, item, err := personalInputs(in)
 	if err != nil || item.Component != component {
 		return nil, errInput
 	}
-	opened, err := openPersonalItem(key, item)
+	opened, err := collection.OpenItem(item)
 	if err != nil {
 		return nil, err
 	}
-	defer opened.clear()
-	if !opened.holderOnly() || opened.lastSeq == ^uint64(0) {
+	defer opened.Clear()
+	if !opened.HolderOnly() || opened.LastSeq == ^uint64(0) {
 		return nil, errInput
 	}
-	raw := bytes.Clone(opened.merged.ICal)
+	raw := bytes.Clone(opened.Merged.ICal)
 	defer clear(raw)
 	out, err := change(raw)
 	if errors.Is(err, clientcore.ErrDeleteWhole) {
@@ -97,7 +97,7 @@ func editOpened(in [][]byte, component string, change func(raw []byte) ([]byte, 
 	if len(out) > calendar.MaxObjectSize {
 		return nil, errInput
 	}
-	return sealEvent(key, item.UID, opened.lastSeq+1, out, opened.merged.State)
+	return sealEvent(collection, item.UID, opened.LastSeq+1, out, opened.Merged.State)
 }
 
 // editPersonalEvent: in[2] is clientcore.EventEdit.
@@ -117,16 +117,16 @@ func sealPersonalMetadata(in [][]byte) (any, error) {
 	if json.Unmarshal(in[0], &row) != nil || strings.TrimSpace(name) == "" || len(name) > 255 || strings.ContainsAny(name, "\r\n\x00") {
 		return nil, errInput
 	}
-	key, err := row.key()
+	collection, err := activeAccount.OpenCollection(row)
 	if err != nil {
 		return nil, err
 	}
 	// The description stays as it was (a subscription's marker among others).
-	_, description, err := key.OpenCalendarMeta(activeAccount.org, row.Metadata)
+	_, description, err := collection.Metadata()
 	if err != nil {
 		return nil, err
 	}
-	meta, err := key.SealCalendarMeta(activeAccount.org, name, description)
+	meta, err := collection.Key.SealCalendarMeta(collection.Org, name, description)
 	if err != nil {
 		return nil, err
 	}

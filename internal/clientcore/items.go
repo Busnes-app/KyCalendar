@@ -1,0 +1,364 @@
+package clientcore
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/Busnes-app/kycalendar/internal/tasks"
+	"github.com/emersion/go-ical"
+)
+
+// PersonalItem is one object's encrypted state as the server serves it (JSON). A client passes
+// only signed collection records and this; the key is resolved against the live account.
+type PersonalItem struct {
+	UID, Component, Skeleton string
+	Sealed                   []byte
+	// Feed is set by the client only for a subscribed collection: there alone a feed's base,
+	// sealed by the server's refresh under a worker key wrapped to the collection (EE15), is
+	// opened, as read-only content of source "feed". WorkerKeys are the wraps the server served.
+	Feed       bool        `json:"feed"`
+	WorkerKeys []WorkerKey `json:"worker_keys"`
+}
+
+// MaxWorkerKeys bounds the wraps served with one item, as the web page does before it calls in
+// (web/src/personalItems.ts).
+const MaxWorkerKeys = 16
+
+// maxCollections bounds the cached collection keys.
+const maxCollections = 32
+
+// WorkerKey is one served wrap of a worker key to the collection key.
+type WorkerKey struct {
+	ID         string `json:"id"`
+	KeyVersion uint64 `json:"key_version"`
+	Wrapped    []byte `json:"wrapped"`
+}
+
+// feedSource is the trust of a subscribed calendar's content: never the holder's.
+const feedSource = skeleton.Source("feed")
+
+// workerWrap finds worker key id's wrap for key version v among those served with the item.
+func (item PersonalItem) workerWrap(v uint64) func(id string) ([]byte, error) {
+	return func(id string) ([]byte, error) {
+		for _, w := range item.WorkerKeys {
+			if w.ID == id && w.KeyVersion == v {
+				return w.Wrapped, nil
+			}
+		}
+		return nil, contentkey.ErrOpen
+	}
+}
+
+// ItemInputs opens the collection and item a read or edit names (JSON CollectionSnapshot and
+// PersonalItem). The collection is cached by the exact snapshot bytes; use it before the next
+// call on the account, which may wipe it.
+func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, PersonalItem, error) {
+	var row CollectionSnapshot
+	if json.Unmarshal(snapshot, &row) != nil {
+		return nil, PersonalItem{}, errInput
+	}
+	item, err := ParseItem(raw)
+	if err != nil {
+		return nil, item, err
+	}
+	h := sha256.Sum256(snapshot)
+	c := a.Collections[h]
+	if c == nil || a.Account == "" {
+		if c, err = a.OpenCollection(row); err != nil {
+			return nil, item, err
+		}
+		if len(a.Collections) >= maxCollections {
+			a.dropCollections()
+		}
+		if a.Collections == nil {
+			a.Collections = map[[32]byte]*Collection{}
+		}
+		a.Collections[h] = c
+	}
+	return c, item, nil
+}
+
+// ParseItem decodes one served item (JSON PersonalItem).
+func ParseItem(raw []byte) (PersonalItem, error) {
+	var item PersonalItem
+	if json.Unmarshal(raw, &item) != nil || item.UID == "" || len(item.WorkerKeys) > MaxWorkerKeys ||
+		(item.Component != ical.CompEvent && item.Component != ical.CompToDo) {
+		return item, errInput
+	}
+	return item, nil
+}
+
+func master(raw []byte, item PersonalItem) (*ical.Component, error) {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cal.Children {
+		id, _ := c.Props.Text(ical.PropUID)
+		if c.Name == item.Component && id == item.UID && c.Props.Get(ical.PropRecurrenceID) == nil {
+			return c, nil
+		}
+	}
+	return nil, errInput
+}
+
+// OpenedItem is an item's opened layers and their merge. Clear it once used.
+type OpenedItem struct {
+	Layers  []skeleton.LayerV2
+	Merged  skeleton.Merged
+	Master  *ical.Component
+	LastSeq uint64
+}
+
+// Clear zeroes the opened plaintext.
+func (o *OpenedItem) Clear() {
+	for _, layer := range o.Layers {
+		clear(layer.Plaintext)
+	}
+	clear(o.Merged.ICal)
+}
+
+// HolderOnly reports whether every item came from the holder's own writes: only those are
+// edited here, so an invitation's organizer-sourced items never change trust silently.
+func (o *OpenedItem) HolderOnly() bool {
+	for _, src := range o.Merged.Trust {
+		if src != skeleton.Holder {
+			return false
+		}
+	}
+	return true
+}
+
+// OpenItem opens every part of an item with the collection's key and merges them.
+func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
+	// The client marks a subscribed collection's items; the holder's sealed marker must agree.
+	item.Feed = item.Feed && c.Feed()
+	parts, err := contentkey.DecodePartsV2(item.Sealed)
+	if err != nil || len(parts) == 0 {
+		return nil, errInput
+	}
+	o := &OpenedItem{}
+	seen := make(map[uint64]bool, len(parts))
+	ok := false
+	defer func() {
+		if !ok {
+			o.Clear()
+		}
+	}()
+	for _, p := range parts {
+		// A feed object is exactly one worker-sealed base, and only in a subscribed collection.
+		feed := p.Ref == contentkey.RefWorker && item.Feed && len(parts) == 1 && p.Kind == contentkey.PartBase && p.Provenance == "feed"
+		if (p.Ref != contentkey.RefCalendar || p.Provenance != "client") && !feed || p.Seq == 0 || seen[p.Seq] {
+			return nil, errInput
+		}
+		seen[p.Seq] = true
+		o.LastSeq = max(o.LastSeq, p.Seq)
+		plain, err := c.Key.OpenV2(c.Org, p, item.UID, item.workerWrap(p.KeyVersion))
+		if err != nil {
+			return nil, err
+		}
+		layer := skeleton.LayerV2{Layer: skeleton.Layer{Base: p.Kind == contentkey.PartBase, KeepAlarms: p.KeepAlarms, Seq: p.Seq, Plaintext: plain}}
+		if feed {
+			layer.Source = feedSource
+		}
+		if p.Kind == contentkey.PartPatch {
+			layer.Source = skeleton.Holder
+			ops, err := skeleton.DecodePatchV2(plain)
+			if err != nil || skeleton.Label(ops) != p.Label {
+				clear(plain)
+				return nil, errInput
+			}
+		}
+		o.Layers = append(o.Layers, layer)
+	}
+	m, err := skeleton.MergeV2([]byte(item.Skeleton), o.Layers, nil)
+	if err != nil || len(m.Flags) != 0 {
+		clear(m.ICal)
+		return nil, errInput
+	}
+	// Times come from the readable skeleton: show them only where the sealed base agrees.
+	if !sameTimes(item.Skeleton, o.Layers) {
+		clear(m.ICal)
+		return nil, errInput
+	}
+	top, err := master(m.ICal, item)
+	if err != nil {
+		clear(m.ICal)
+		return nil, err
+	}
+	o.Merged, o.Master = m, top
+	ok = true
+	return o, nil
+}
+
+// sameTimes checks the skeleton against the newest base among layers.
+func sameTimes(skel string, layers []skeleton.LayerV2) bool {
+	var newest *skeleton.LayerV2
+	for i := range layers {
+		if layers[i].Base && (newest == nil || layers[i].Seq > newest.Seq) {
+			newest = &layers[i]
+		}
+	}
+	if newest == nil {
+		return false
+	}
+	b, err := skeleton.DecodeBase(newest.Plaintext)
+	if err != nil {
+		return false
+	}
+	// b.ICal shares the layer's plaintext, which the caller clears.
+	return skeleton.SameTimesV2([]byte(skel), b.ICal)
+}
+
+func overrideTexts(raw []byte, uid string) map[string]any {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil
+	}
+	out := map[string]any{}
+	for _, c := range cal.Children {
+		id, _ := c.Props.Text(ical.PropUID)
+		key, ok := calendar.OccurrenceKey(cal, c.Props.Get(ical.PropRecurrenceID))
+		if c.Name != ical.CompEvent || id != uid || !ok {
+			continue
+		}
+		title, _ := c.Props.Text(ical.PropSummary)
+		notes, _ := c.Props.Text(ical.PropDescription)
+		location, _ := c.Props.Text(ical.PropLocation)
+		out[key] = map[string]any{"title": title, "notes": notes, "location": location}
+	}
+	return out
+}
+
+// ReadPersonalItem opens one item of a served collection and returns ReadItem's view.
+func (a *UnlockedAccount) ReadPersonalItem(snapshot, raw []byte) (map[string]any, error) {
+	c, item, err := a.ItemInputs(snapshot, raw)
+	if err != nil {
+		return nil, err
+	}
+	return c.ReadItem(item)
+}
+
+// ReadItem opens an item and returns what a client shows and its editor needs, as plain maps,
+// slices and values both adapters can pass on.
+func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
+	opened, err := c.OpenItem(item)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Clear()
+	top := opened.Master
+	title, _ := top.Props.Text(ical.PropSummary)
+	notes, _ := top.Props.Text(ical.PropDescription)
+	date := ""
+	prop := ical.PropDateTimeStart
+	if item.Component == ical.CompToDo {
+		prop = ical.PropDue
+	}
+	if p := top.Props.Get(prop); p != nil {
+		date = p.Value
+		if t, err := p.DateTime(time.UTC); err == nil {
+			if len(p.Value) == 8 {
+				date = t.Format(time.DateOnly)
+			} else if strings.HasSuffix(p.Value, "Z") {
+				date = t.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	view := map[string]any{"title": title, "notes": notes, "date": date}
+	// An imported item's import key, sealed with it, finds it again when the same item is imported.
+	if key, _ := top.Props.Text(ImportKeyProp); key != "" {
+		view["import_key"] = key
+	}
+	if item.Component == ical.CompToDo {
+		// What the Tasks page needs, read by the Tasks API's own rules.
+		view["task"] = taskView(opened.Merged.ICal)
+		view["editable"] = opened.HolderOnly()
+	}
+	if item.Component == ical.CompEvent {
+		// What the event form needs: the series' own times, rule and zone.
+		view["location"], _ = top.Props.Text(ical.PropLocation)
+		view["editable"] = opened.HolderOnly()
+		repeat := calendar.RepeatOf(top)
+		days := []any{}
+		for _, d := range repeat.Weekdays {
+			days = append(days, weekdayCodes[d])
+		}
+		view["repeat"] = map[string]any{"freq": repeat.Freq, "weekdays": days}
+		if p := top.Props.Get(ical.PropDateTimeStart); p != nil {
+			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
+		}
+		// Each changed occurrence's own text, by occurrence key (calendar.OccurrenceKey), so the
+		// form shows and keeps it rather than the series' text.
+		if overrides := overrideTexts(opened.Merged.ICal, item.UID); len(overrides) > 0 {
+			view["overrides"] = overrides
+		}
+		if start, end, allDay, err := calendar.SeriesTimes(top, time.UTC); err == nil {
+			layout := time.RFC3339
+			if allDay {
+				layout = time.DateOnly
+			}
+			view["series_start"], view["series_end"], view["all_day"] = start.Format(layout), end.Format(layout), allDay
+		}
+	}
+	return view, nil
+}
+
+var weekdayCodes = []string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
+
+func formatMoment(m *tasks.Moment) string {
+	if m == nil {
+		return ""
+	}
+	if m.AllDay {
+		return m.T.Format(time.DateOnly)
+	}
+	return m.T.UTC().Format(time.RFC3339)
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// taskView is the Tasks page's task, as the Tasks API answers it (times in UTC).
+func taskView(raw []byte) map[string]any {
+	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+	if err != nil {
+		return nil
+	}
+	t, err := tasks.Read(cal, time.UTC)
+	if err != nil {
+		return nil
+	}
+	reminders := []any{}
+	for _, r := range t.Reminders {
+		if r.At.IsZero() {
+			reminders = append(reminders, map[string]any{"before_min": int(r.Before / time.Minute)})
+		} else {
+			reminders = append(reminders, map[string]any{"at": formatTime(r.At)})
+		}
+	}
+	tags := []any{}
+	for _, tag := range t.Tags {
+		tags = append(tags, tag)
+	}
+	return map[string]any{
+		"status": t.Status, "completed_at": formatTime(t.CompletedAt), "percent": t.Percent, "priority": t.Priority,
+		"due": formatMoment(t.Due), "start": formatMoment(t.Start), "duration_min": int(t.Duration / time.Minute),
+		"estimate_min": int(t.Estimate / time.Minute), "tags": tags, "parent": t.Parent, "rrule": t.RRule,
+		"repeat_from_completion": t.FromCompletion, "habit": t.Habit, "reminders": reminders,
+		"created": formatTime(t.Created), "modified": formatTime(t.Modified),
+	}
+}
+
+// ImportKeyProp holds an imported .ics item's import key inside its sealed content.
+const ImportKeyProp = "X-KYCALENDAR-IMPORT-KEY"

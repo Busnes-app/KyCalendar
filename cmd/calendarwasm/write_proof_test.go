@@ -47,7 +47,7 @@ func TestWriteProof(t *testing.T) {
 		if json.Unmarshal(raw, &p) != nil || p.DeviceID != webDeviceID {
 			t.Fatalf("%v: proof %s", c, raw)
 		}
-		msg := contentkey.DeviceProofMessage(activeAccount.org, activeAccount.account, webDeviceID, c[0], c[1], binding, p.TS, p.Nonce)
+		msg := contentkey.DeviceProofMessage(activeAccount.Org, activeAccount.Account, webDeviceID, c[0], c[1], binding, p.TS, p.Nonce)
 		if err := dev.DeviceSign.Public().Verify(contentkey.DeviceProofLabel, msg, p.Sig); err != nil {
 			t.Errorf("%v: %v", c, err)
 		}
