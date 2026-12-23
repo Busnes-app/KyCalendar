@@ -2,12 +2,15 @@ package feed
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 // slowFeed is MaxObjects small events, each with an hourly rule whose expansion uses up
@@ -29,6 +32,36 @@ func TestParseStopsAtItsDeadline(t *testing.T) {
 	_, _, err := Parse(context.Background(), "c", []byte(slowFeed()))
 	if Message(err) != string(errTooLarge) || time.Since(start) > 2*time.Second {
 		t.Fatalf("recurrence-heavy feed: %v after %v; want too large within about a second", err, time.Since(start))
+	}
+}
+
+// unread can't say whether the owner is paused.
+type unread struct {
+	store.Store
+	store.CalendarStore
+	t *testing.T
+}
+
+func (u unread) Calendars() store.CalendarStore { return u }
+func (unread) SubscriptionPaused(context.Context, string) (bool, error) {
+	return false, context.DeadlineExceeded
+}
+func (u unread) RecordSubscriptionCheck(_ context.Context, s *store.Subscription) error {
+	u.t.Errorf("recorded %+v", s)
+	return nil
+}
+
+// While the owner's state can't be read nothing is fetched, and no failure of the link is recorded.
+func TestCheckRecordsNothingWhileTheOwnerIsUnread(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("fetched") }))
+	defer ts.Close()
+	r := &Refresher{Store: unread{t: t}, Key: make([]byte, 32), Client: tlsClient(ts, allowAll)}
+	sealed, err := Seal(r.Key, ts.URL+"/cal.ics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Check(context.Background(), &store.Subscription{CalendarID: "c", URLSealed: sealed}, time.Now()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Check: %v, want the store's error", err)
 	}
 }
 
