@@ -199,7 +199,7 @@ func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 	}
 	due, err := s.store.OrgsToPurge(ctx)
 	if err != nil {
-		log.Printf("orgs: listing deleted orgs: %v", err)
+		log.Printf("orgs: listing deleted orgs: %s", store.Cause(err))
 		return
 	}
 	for _, org := range due {

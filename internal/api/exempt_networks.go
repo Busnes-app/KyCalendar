@@ -136,7 +136,7 @@ func (s *Server) handleSetExemptNetworks(w http.ResponseWriter, r *http.Request)
 		Resource: "settings",
 		Details:  fmt.Sprintf("from=%q to=%q", previous, stored),
 	}); err != nil {
-		log.Printf("[SECURITY] audit admin.rate_limit_networks not recorded: %v", err)
+		log.Printf("[SECURITY] audit admin.rate_limit_networks not recorded: %s", store.Cause(err))
 	}
 	s.writeJSON(w, http.StatusOK, s.exemptNetworksStatus(stored))
 }

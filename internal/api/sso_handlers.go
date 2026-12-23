@@ -308,7 +308,7 @@ func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, sso.ErrCredential) {
-			s.writeUnavailable(w, sso.ErrCredential)
+			s.writeUnavailableFor(w, sso.ErrCredential.Error())
 			return
 		}
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
@@ -379,13 +379,12 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	// unavailable answers a step this server failed: 503, or the browser flow's page with Try again.
 	// why is logged: fixed text, since the cause may name the account.
 	unavailable := func(why string) {
-		err := errors.New(why)
 		if web {
-			log.Printf("[API] unavailable: %v", err)
+			log.Printf("[API] unavailable: %s", why)
 			webSSOError(w, r, returnTo, stepUp)
 			return
 		}
-		s.writeUnavailable(w, err)
+		s.writeUnavailableFor(w, why)
 	}
 	cookie, err := r.Cookie("ky_pkce_" + state)
 	if err != nil || cookie.Value == "" {
@@ -827,6 +826,6 @@ func auditIPHashFrom(ctx context.Context) string {
 // when there is none (a platform row).
 func (s *Server) auditSSORefusal(ctx context.Context, userID, details string) {
 	if err := s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: userID, Action: "auth.sso_refused", Resource: "user", Details: details, IPAddress: auditIPHashFrom(ctx)}); err != nil {
-		log.Printf("sso: auditing a refused sign-in: %v", err)
+		log.Printf("sso: auditing a refused sign-in: %s", store.Cause(err))
 	}
 }

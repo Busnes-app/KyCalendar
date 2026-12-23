@@ -141,7 +141,7 @@ func (s *Server) handleNativeStart(w http.ResponseWriter, r *http.Request) {
 		authURL, err = keyringhandoff.WithKeyringPK(authURL, req.KeyringPK)
 	}
 	if errors.Is(err, sso.ErrCredential) {
-		s.writeUnavailable(w, sso.ErrCredential)
+		s.writeUnavailableFor(w, sso.ErrCredential.Error())
 		return
 	}
 	if err != nil || !sameOrigin(authURL, p.CalendarKeyringIssuer()) {
@@ -241,7 +241,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.CheckCredential() != nil { // before the flow is spent, so the same exchange works later
-		s.writeUnavailable(w, sso.ErrCredential)
+		s.writeUnavailableFor(w, sso.ErrCredential.Error())
 		return
 	}
 	flow, err := s.store.Sessions().ConsumeNativeFlow(r.Context(), crypto.SHA256Hex([]byte(req.State)), time.Now().UTC())
@@ -266,7 +266,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, sso.ErrCredential) {
-		s.writeUnavailable(w, sso.ErrCredential)
+		s.writeUnavailableFor(w, sso.ErrCredential.Error())
 		return
 	}
 	if err != nil {
@@ -309,7 +309,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status, msg := nativeRefusal(err)
 		if status == 0 {
-			s.writeUnavailable(w, errors.New("sso: native provisioning failed")) // the cause may name the account
+			s.writeUnavailableFor(w, "sso: native provisioning failed") // the cause may name the account
 			return
 		}
 		s.writeError(w, status, msg)
@@ -349,12 +349,12 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusUnauthorized, "This sign-in was ended at the provider; start again")
 		return
 	case err != nil:
-		s.writeUnavailable(w, errors.New("sso: native session creation failed"))
+		s.writeUnavailableFor(w, "sso: native session creation failed")
 		return
 	}
 	// No address: a success audit names the account only (hosted IP privacy).
 	if err := s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: user.ID, Action: "sso.native_login", Resource: "session"}); err != nil {
-		log.Printf("sso: auditing a native sign-in: %v", err)
+		log.Printf("sso: auditing a native sign-in: %s", store.Cause(err))
 	}
 	proofBinding, err := s.webProofBinding(sess.TokenHash)
 	if err != nil {

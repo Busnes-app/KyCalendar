@@ -209,7 +209,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.sessions.RevokeSession(r.Context(), w, r); err != nil {
 		// Every presented session still works: no cookie changed, and this is no sign-out.
-		log.Printf("[API] logout: store unavailable: %v", err)
+		log.Printf("[API] logout: store unavailable: %s", store.Cause(err))
 		w.Header().Set("Retry-After", "5")
 		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Not signed out yet: " + s.config.Server.AppName + " is temporarily unavailable; try again", "code": "unavailable"})
 		return

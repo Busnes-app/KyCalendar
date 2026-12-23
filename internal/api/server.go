@@ -788,15 +788,25 @@ func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
 }
 
 // writeUnavailable answers a request this server, usually its store, could not serve: 503, never 401, so a browser
-// keeps its session and a client its credentials. The cause is logged, never sent. An org whose
-// state is unknown (auth.ErrOrgUnknown) waits for a mirror poll: a longer Retry-After, no log.
+// keeps its session and a client its credentials. store.Cause is logged, never the error, and nothing
+// of it is sent. An org whose state is unknown (auth.ErrOrgUnknown) waits for a mirror poll: a longer
+// Retry-After, no log.
 func (s *Server) writeUnavailable(w http.ResponseWriter, err error) {
 	if errors.Is(err, auth.ErrOrgUnknown) {
-		w.Header().Set("Retry-After", "30")
-	} else {
-		log.Printf("[API] unavailable: %v", err)
-		w.Header().Set("Retry-After", "5")
+		s.answerUnavailable(w, "30")
+		return
 	}
+	s.writeUnavailableFor(w, store.Cause(err))
+}
+
+// writeUnavailableFor is writeUnavailable for a cause that is no store error. why is logged: fixed text.
+func (s *Server) writeUnavailableFor(w http.ResponseWriter, why string) {
+	log.Printf("[API] unavailable: %s", why)
+	s.answerUnavailable(w, "5")
+}
+
+func (s *Server) answerUnavailable(w http.ResponseWriter, retryAfter string) {
+	w.Header().Set("Retry-After", retryAfter)
 	s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": s.config.Server.AppName + " is temporarily unavailable; try again", "code": "unavailable"})
 }
 
@@ -806,7 +816,7 @@ func (s *Server) DeliverScheduled(ctx context.Context) (busy bool) {
 	for s.sched != nil && ctx.Err() == nil {
 		n, err := s.sched.DeliverDue(ctx)
 		if err != nil {
-			log.Printf("[SCHED] delivery failed: %v", err)
+			log.Printf("[SCHED] delivery failed: %s", store.Cause(err))
 			return true
 		}
 		if n == 0 {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The log no longer repeats a database error's own text, which can quote the value the database refused
+  or the address and user of the database server. It names the kind of failure instead, with
+  PostgreSQL's SQLSTATE or SQLite's code. Answers to clients are unchanged.
 - A database that cannot answer during a password sign-in no longer looks like a wrong password. When
   the counter of failed sign-ins could not be reached (PostgreSQL), an existing account was told
   "Invalid credentials", and other steps answered 429, 403 or 500. Each now answers 503
