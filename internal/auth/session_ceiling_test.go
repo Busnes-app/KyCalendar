@@ -11,6 +11,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
@@ -411,5 +412,29 @@ func TestHostedSessionConcurrentExtendNotDeletedAtBoundary(t *testing.T) {
 	// Row must still exist in the store.
 	if _, err := st.Sessions().GetSession(ctx, sess.TokenHash); err != nil {
 		t.Fatalf("extended session row missing from store: %v", err)
+	}
+}
+
+// The account is disabled, which deletes the session, while a request that has read it finds it expired.
+// The phone hears how it ended, not only that there is no session.
+func TestAnAccountDisabledAtTheDeadlineIsToldSo(t *testing.T) {
+	t.Parallel()
+	_, st, u, clock := setupSessionTest(t, config.SecurityConfig{})
+	ctx := context.Background()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: crypto.SHA256Hex([]byte("phone")), UserID: u.ID, CreatedAt: *clock,
+		ExpiresAt: clock.Add(time.Hour), HardExpiresAt: clock.Add(time.Hour), Native: true}, u.Credentials()); err != nil {
+		t.Fatal(err)
+	}
+	racy := &racyExtendSessions{SessionStore: st.Sessions(), onFirst: func() {
+		if err := st.Users().RevokeSSOUser(ctx, u.ID, true); err != nil {
+			t.Error(err)
+		}
+	}}
+	sm := auth.NewSessionManager(&racyExtendStore{Store: st, sessions: racy}, config.SecurityConfig{})
+	sm.Now = func() time.Time { return clock.Add(time.Hour) }
+	r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
+	r.Header.Set("Authorization", "Bearer phone")
+	if _, _, err := sm.AuthenticateRequest(r); !errors.Is(err, auth.ErrAccountRevoked) {
+		t.Fatalf("got %v, want ErrAccountRevoked", err)
 	}
 }

@@ -273,6 +273,40 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	}
 }
 
+// Disabling an account ends an expired sign-in too: whether the phone was told of the expiry before or
+// not, and also when the cleanup had removed the session, it then hears that the account ended.
+func TestAnExpiredSignInOfADisabledAccountEnds(t *testing.T) {
+	for _, before := range []string{"no request", "a request", "the cleanup"} {
+		w := newPauseWorld(t)
+		phone := crypto.RandomHex(32)
+		past := time.Now().UTC().Add(-time.Minute)
+		if err := w.s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(phone)), UserID: w.alice.ID, CreatedAt: past.Add(-time.Hour),
+			ExpiresAt: past, HardExpiresAt: past, Native: true, SSOSID: ssoSID(w.s.signin.Load(), "sid-expired")}, w.alice.Credentials()); err != nil {
+			t.Fatal(err)
+		}
+		answers := func(code string) {
+			t.Helper()
+			r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
+			r.Header.Set("Authorization", "Bearer "+phone)
+			rec := httptest.NewRecorder()
+			var got struct{ Code string }
+			if w.s.ServeHTTP(rec, r); rec.Code != http.StatusUnauthorized || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Code != code {
+				t.Errorf("%s: %d %s, want 401 %s", before, rec.Code, rec.Body, code)
+			}
+		}
+		switch before {
+		case "a request":
+			answers("session_expired")
+		case "the cleanup":
+			if err := w.s.store.Sessions().CleanExpiredSessions(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.update("user.updated", false, "access_ended")
+		answers("account_revoked")
+	}
+}
+
 // The logouts KyIdentity sends for a suspended organisation end nothing. They wait until this server
 // knows the status. One that arrives after the resume finds nothing off and ends the sign-in as
 // expired. The same logout without the reason revokes what was kept.

@@ -1110,6 +1110,7 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 		live := "status IN ('active', '" + AccountPaused + "') AND sso_provider <> 'local' AND sso_provider IN (" + in + ")"
 		// These people are only signed out: nobody ended their accounts, so no app of theirs may ever
 		// be told so (NativeAccountEnded), also after a switch back. One disabled before keeps its answer.
+		// This stands after the deletion above, whose trigger has just written these sign-ins' tombstones.
 		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET user_id = '' WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
 			return 0, err
 		}

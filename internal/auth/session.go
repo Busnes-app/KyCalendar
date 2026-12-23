@@ -426,6 +426,9 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 		} else {
 			sess, err = sm.store.Sessions().GetSession(r.Context(), tokenHash)
 		}
+		if errors.Is(err, store.ErrNotFound) { // ended meanwhile
+			return nil, nil, sm.nativeEnd(r.Context(), tokenHash, err)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
