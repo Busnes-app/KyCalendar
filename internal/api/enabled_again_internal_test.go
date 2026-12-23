@@ -130,9 +130,6 @@ func sqlNamed(q, alice string) string {
 // Whatever order a removal and an activation arrive in, the newer one decides. An activation counts only
 // if it is newer both by its number and by the second it was signed in; else it is to be sent again.
 func TestTheNewerOfARemovalAndAnActivationDecides(t *testing.T) {
-	at := func(seconds int) time.Time {
-		return time.Now().Truncate(time.Second).Add(time.Duration(seconds) * time.Second)
-	}
 	type step struct {
 		id     string
 		number int
@@ -159,13 +156,14 @@ func TestTheNewerOfARemovalAndAnActivationDecides(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newPauseWorld(t)
+			base := time.Now().Truncate(time.Second) // once: the steps' seconds are relative to each other
 			for i, st := range steps {
 				w.versions[st.id] = st.number
 				body := w.updateBody("org-a", st.id, st.active, "")
 				if st.number == 0 {
 					body["meta"] = map[string]any{}
 				}
-				code := directoryEventAt(t.Context(), t, w.s, at(st.signed), "user.updated", st.id, body)
+				code := directoryEventAt(t.Context(), t, w.s, base.Add(time.Duration(st.signed)*time.Second), "user.updated", st.id, body)
 				if got := w.status(); code != st.code || got != st.status {
 					t.Fatalf("step %d, %s: %d, account %s; want %d, %s", i+1, st.id, code, got, st.code, st.status)
 				}
@@ -265,6 +263,37 @@ func TestAnActivationIsNoWayRoundTheBinding(t *testing.T) {
 	w.update("user.updated", true, "")
 	if got := w.status(); got != "inactive" {
 		t.Errorf("an activation after the provider changed twice: %s", got)
+	}
+
+	// Given back by an administrator, not by the directory: the removal before it no longer counts.
+	for name, enable := range map[string]func(*pauseWorld) error{
+		"enabled": func(w *pauseWorld) error {
+			return w.s.store.Users().EnableKyIdentityUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer)
+		},
+		"reattached": func(w *pauseWorld) error {
+			_, err := w.s.store.Users().ReattachSSOUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer)
+			return err
+		},
+	} {
+		w := newPauseWorld(t)
+		w.update("user.updated", false, "")
+		if name == "reattached" {
+			if _, err := rawSQL(t, w.s).Exec(`UPDATE users SET sso_issuer = 'kyidentity https://earlier.example.com'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := enable(w); err != nil || w.status() != "active" {
+			t.Fatalf("%s: %v, account %s", name, err, w.status())
+		}
+		for _, url := range []string{"https://other.example.com", w.idp.URL} {
+			if _, _, err := w.s.bindAccounts(t.Context(), kyidentityAt(url)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.update("user.updated", true, "")
+		if got := w.status(); got != "inactive" {
+			t.Errorf("%s, then the provider changed twice: an activation made the account %s", name, got)
+		}
 	}
 }
 
