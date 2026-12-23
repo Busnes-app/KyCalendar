@@ -1,9 +1,14 @@
 package suite
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"slices"
 	"testing"
 	"time"
 )
@@ -79,9 +84,31 @@ func (s *suite) claimMailDomain(t *testing.T, serve func(proof string)) {
 	if out, err := s.compose("up", "-d", "--no-deps", "--wait", "dns"); err != nil {
 		t.Fatalf("the suite's DNS server did not start: %v\n%s", err, out)
 	}
+	awaitTXT(t, claim.RecordName, claim.RecordValue)
 	if code, raw := b.confirmed(staff, "POST", "/api/admin/mail-domains/"+suiteMail+"/verify", map[string]any{}); code != http.StatusOK {
 		t.Fatalf("verifying %s at KyPost: %d %.300s", suiteMail, code, raw)
 	}
+}
+
+// awaitTXT waits until the suite's DNS serves the record: Compose calls a container up before its
+// server listens, and KyPost asks only once. The driver reaches it over the run's own network.
+func awaitTXT(t *testing.T, name, want string) {
+	t.Helper()
+	subnet := cmp.Or(os.Getenv("E2E_NET"), "10.213.77")
+	dns := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, subnet+".251:53")
+	}}
+	var got []string
+	var err error
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		got, err = dns.LookupTXT(ctx, name+".")
+		cancel()
+		if err == nil && slices.Equal(got, []string{want}) {
+			return
+		}
+	}
+	t.Fatalf("the suite's DNS serves %s as %q, want %q: %v", name, got, want, err)
 }
 
 // staffAtKyPost makes the staff administrator one at KyPost too, as the hosted runbook does: KyPost is

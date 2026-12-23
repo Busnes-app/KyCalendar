@@ -206,6 +206,8 @@ func start(t *testing.T) *suite {
 	s.web = frontTransport(t, ca, hostPort(t, s.compose, "front", "443"))
 	s.staff = s.browser()
 	s.adminPass = s.firstAdmin(s.staff)
+	// The apps start with the staff organization KyIdentity made, as a hosted cell configures them.
+	env = append(env, "E2E_STAFF_ORG_ID="+s.staff.staffOrg()["X-Ky-Org"])
 	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/backchannel-logout",
 		"https://post.e2e.test/api/auth/oidc/callback", "https://post.e2e.test/auth/android/callback")
 	kypostSysID, kypostPairing := registerSystem(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/sync/webhook")
