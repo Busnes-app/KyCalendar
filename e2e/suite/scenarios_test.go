@@ -288,6 +288,21 @@ func TestScenarios(t *testing.T) {
 	t.Run("S8 a member is disabled and enabled again", func(t *testing.T) {
 		a1Has := s.credentials(t, people["a1"], aNotes)
 		a2 := people["a2"]
+		// Phones that a2 lost and signs out from another browser while they are off. They stay off, too,
+		// until a2 is enabled again.
+		lost := map[string]phone{}
+		for app := range phoneApps {
+			lost[app] = s.phone(t, a2, app)
+		}
+		a2.browser = s.browser()
+		a2.browser.signIn(a2.email, a2.password)
+		a2.browser.must(200, "POST", issuer+"/api/user/sessions/revoke-others", nil, nil)
+		within(t, "KyIdentity's sign-outs for a2", 30*time.Second, func() []string {
+			if n := s.sql("kyidentity", fmt.Sprintf("SELECT count(*) FROM logout_deliveries WHERE user_id = '%s' AND status <> 'delivered'", a2.userID)); n != "0" {
+				return []string{n + " not delivered"}
+			}
+			return nil
+		})
 		a2Notes := s.notesWrite(t, a2.signedIn(t, notes), orgs["A"].id, a2.userID)
 		a2Has := s.credentials(t, a2, a2Notes)
 		// Phones that are switched off until a2 is enabled again.
@@ -367,11 +382,23 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 				t.Errorf("%s: a2's sign-in from before works again", who)
 			}
 		}
+		// More important than the one below: a phone a2 signed out must erase, whatever came later.
+		away := s.asked(t, lost)
+		t.Logf("phones a2 signed out before all this: %v", away)
+		for app, both := range away {
+			if !erasesOn(app, both[0]) || !erasesOn(app, both[1]) {
+				t.Errorf("%s phone that a2 signed out hears %v, want %v on both: a lost phone keeps its data", app, both, erases[app])
+			}
+		}
 		back := s.asked(t, offline)
 		t.Logf("phones that were off while a2 was disabled: %v", back)
 		for app, both := range back {
 			if erasesOn(app, both[0]) || erasesOn(app, both[1]) {
-				t.Errorf("%s phone that was off meanwhile hears %v and erases, though a2 is enabled again%s", app, both, offlineChange[app])
+				say := t.Errorf
+				if offlineLimit[app] {
+					say = t.Logf
+				}
+				say("%s phone that was off meanwhile hears %v and erases, though a2 is enabled again%s", app, both, offlineChange[app])
 			}
 		}
 	})

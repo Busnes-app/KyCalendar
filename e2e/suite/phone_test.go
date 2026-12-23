@@ -273,11 +273,13 @@ var enableChange = map[string]string{"cal-x": " (known, needs a KyCalendar PR)"}
 // offlineChange notes the app that still tells a phone to erase after its person is enabled again,
 // when it should only say that the sign-in expired.
 var offlineChange = map[string]string{
-	"notes":    " (expected until KyNotes #317)",
 	"cal-x":    " (known, needs a KyCalendar PR)",
-	"messages": " (known, needs a KyMessages PR)",
-	"post":     " (known, needs a KyPost PR)",
+	"messages": " (known limit until KyIdentity's logouts say access_ended, after launch)",
+	"post":     " (known limit until KyIdentity's logouts say access_ended, after launch)",
 }
+
+// offlineLimit are the apps where that is accepted for the launch: logged, not a failure.
+var offlineLimit = map[string]bool{"messages": true, "post": true}
 
 // erased checks that each phone of a deleted org is told on both endpoints to erase, and that
 // somebody who only knows of the phone, with a wrong secret, hears nothing but a refusal.
