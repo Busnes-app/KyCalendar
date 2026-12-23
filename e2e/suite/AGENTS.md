@@ -95,7 +95,9 @@ repository as a copy.
     window, no `org_id` column names B but `erased_subjects` (b1's subject, kept so a restore
     re-erases), no object key holds `orgs/<B>/` (bare or after `cells/<cell>/`), KyIdentity holds no usage for B from KyNotes,
     b1's account, notebook, page, attachment, sealed link, linked device and phone, each counted
-    before the deletion, are gone, B's credentials are refused, and A's notebook and objects are intact.
+    before the deletion, are gone, b1's phones are told to erase on both endpoints their app asks
+    (`erased`; never while the deletion is only scheduled or the org suspended, `kept`) and a wrong
+    secret gets a plain 401, B's credentials are refused, and A's notebook and objects are intact.
   - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a
     phone (`phone_test.go`) at each, a KyPost API token, and KyNotes' linked device and sealed
     link. While org B is suspended every app answers b1's exactly 403 `org_not_active` and the sealed
