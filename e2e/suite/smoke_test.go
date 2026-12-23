@@ -206,17 +206,19 @@ func start(t *testing.T) *suite {
 	s.web = frontTransport(t, ca, hostPort(t, s.compose, "front", "443"))
 	s.staff = s.browser()
 	s.adminPass = s.firstAdmin(s.staff)
-	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/callback")
+	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/backchannel-logout", "https://post.e2e.test/api/auth/oidc/callback")
 	kypostSysID, kypostPairing := registerSystem(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/sync/webhook")
 	s.kypostSystemID = kypostSysID
 	env = append(env,
-		"E2E_KYMESSAGES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kymessages", "https://messages.e2e.test/api/sso/kyidentity/callback"),
-		"E2E_KYCALENDAR_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kycalendar",
-			"https://cal-x.e2e.test/api/sso/kysignon/callback", "https://cal-y.e2e.test/api/sso/kysignon/callback"),
+		"E2E_KYMESSAGES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kymessages", "https://messages.e2e.test/api/sso/kyidentity/logout",
+			"https://messages.e2e.test/api/sso/kyidentity/callback", "https://messages.e2e.test/auth/android/callback"),
+		"E2E_KYCALENDAR_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kycalendar", "https://cal-x.e2e.test/api/sso/kysignon/backchannel-logout",
+			"https://cal-x.e2e.test/auth/android/callback", "https://cal-x.e2e.test/api/sso/kysignon/callback", "https://cal-y.e2e.test/api/sso/kysignon/callback"),
 		"E2E_KYPOST_PAIRING_SECRET="+kypostPairing,
-		"E2E_KYNOTES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kynotes", "https://notes.e2e.test/api/v1/auth/oidc/callback"))
+		"E2E_KYNOTES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kynotes", "https://notes.e2e.test/api/v1/auth/oidc/backchannel-logout",
+			"https://notes.e2e.test/api/v1/auth/oidc/callback", "https://notes.e2e.test/auth/android/callback"))
 	// The billing portal has no server here: the driver signs a holder in to it as its backend would.
-	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", portalCallback)
+	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", "", portalCallback)
 	// One client, two deployments: KyIdentity sends each org's members to its cell's origin.
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/clients/kycalendar/regions",
 		map[string]any{"regions": map[string]string{"e2e-1": "https://cal-x.e2e.test", "e2e-2": "https://cal-y.e2e.test"}})
@@ -406,11 +408,12 @@ func hostPort(t *testing.T, compose func(...string) (string, error), svc, port s
 }
 
 // registerClient registers a confidential OIDC client and returns its secret, shown once.
-func registerClient(b *browser, adminPass, id string, redirects ...string) string {
+// logout is its back-channel logout address, "" for none.
+func registerClient(b *browser, adminPass, id, logout string, redirects ...string) string {
 	b.t.Helper()
 	const path = "/api/admin/clients"
 	code, raw := b.do("POST", issuer+path, map[string]any{"clientId": id, "clientName": id, "clientType": "confidential",
-		"redirectUris": redirects}, b.stepUp(adminPass, "POST", path))
+		"redirectUris": redirects, "backchannelLogoutUri": logout}, b.stepUp(adminPass, "POST", path))
 	var ans struct {
 		Secret string `json:"clientSecret"`
 	}

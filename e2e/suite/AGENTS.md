@@ -62,6 +62,9 @@ repository as a copy.
   sealed and page share links and a paired device through KyNotes' API. KyNotes encrypts in the
   client, so the driver stores the notebook's key envelope with SQL, as KyNotes' own tests do
   (`keyForTest`); a documented shortcut, like S7's. `notesOrgRows` reads every `org_id` column.
+- `phone_test.go`: `phone`, the Android apps' native sign-in (PKCE, a KyIdentity login of its own, the
+  App Link's code), and `answers`, what each of a person's credentials gets. The clients are registered
+  with the back-channel logout and App Link addresses the hosted cell uses (ky-kubernetes `cell/apps/idp.py`).
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
@@ -75,24 +78,26 @@ repository as a copy.
   The scenario enables `kycalendar`, `kymessages`, `kypost` and `kynotes` with `PATCH /platform/v1/orgs/{id}`,
   resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
   exercises:
-  - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost; S3's
+  - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost. S3 is skipped
+    (`NOT RUN`) until the driver can write encrypted entries, the only ones a hosted KyCalendar takes; it is a
     direct same-org invitation and meeting link (contract B, KyMessages #58) under
     `meeting_pair`.
   - **KyNotes** (S1, S2, isolation, S6, S7): a1, a2 and b1 sign in at KyNotes and c1 (cell `e2e-2`)
     is refused `org_not_active`; KyNotes' storage reports for A and B reach KyIdentity's
     `org_storage` and grow with B's writes, and none is made for C. a1 and b1 each make data;
     neither's session, nor b1's device, reads the other org's page, and b1's notebook list does
-    not hold A's. S6: while B is suspended, b1's session and device answer 401 and both links
-    404, a1's keep working; after resume the links serve again, while the session and the SSO-derived
-    device stay ended. S7: KyNotes purges B: after its purge fence is moved past the late-PUT
+    not hold A's. The readable link to one page is gone (KyNotes 3db4f3de): its route answers 405 to
+    the owner and to another org. S7: KyNotes purges B: after its purge fence is moved past the late-PUT
     window, no `org_id` column names B but `erased_subjects` (b1's subject, kept so a restore
     re-erases), no object key holds `orgs/<B>/` (bare or after `cells/<cell>/`), KyIdentity holds no usage for B from KyNotes,
-    b1's account is gone, B's credentials are refused, and A's notebook and objects are intact.
-  - **S6 (org suspension & resume)**: suspends org B via the platform API (`PATCH /v1/orgs/{id}`
-    `{"status":"suspended"}`), verifies KyIdentity refuses b1 (`org_suspended`), KyCalendar X
-    revokes b1's session, KyMessages revokes b1's session,
-    and KyPost revokes b1's session, while org A stays active; resumes org B and verifies
-    revoked sessions require fresh sign-in across all apps.
+    b1's account, notebook, page, attachment, sealed link, linked device and phone, each counted
+    before the deletion, are gone, B's credentials are refused, and A's notebook and objects are intact.
+  - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a
+    phone (`phone_test.go`) at KyCalendar X, KyMessages and KyNotes, and KyNotes' linked device and sealed
+    link. While org B is suspended, KyCalendar X and KyNotes answer b1's sessions and devices
+    exactly 403 `org_not_active`, KyMessages and KyPost refuse them, the sealed link is 404, a new
+    sign-in at KyIdentity is 403 `org_suspended`, and a1's all work. No answer may say
+    `revoked` or `wipe`: on those an app erases its data. b1's answers after the resume are logged.
   - **S7 (org deletion & purge)**: b1 starts account-holder deletion via `POST /api/user/erase`
     (`deletion_scheduled`), checks `export_only` sign-in on KyCalendar X and KyPost (export
     routes allowed, normal mutations refused), advances `orgs.delete_after` in KyIdentity's DB
