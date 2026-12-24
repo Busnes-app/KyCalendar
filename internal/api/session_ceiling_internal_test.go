@@ -24,7 +24,7 @@ func TestHostedVsSingleSessionCeilingHTTP(t *testing.T) {
 
 	newEnv := func(t *testing.T, multi bool) (*Server, *signingIdP, *time.Time) {
 		t.Helper()
-		st, err := store.Open(ctx, testdb.Config(t))
+		st, err := store.Open(ctx, testdb.Seeded(t))
 		if err != nil {
 			t.Fatalf("store.Open: %v", err)
 		}
