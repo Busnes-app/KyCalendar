@@ -110,7 +110,7 @@ From version 20 on, one SQL text serves both, apart from column types and the ta
 | `scheduling_outbox` | `mig.go:500` / `:514` | O | `sender_id` has no FK, and a queued message must be found by org on suspension and purge. `dedupe_key UNIQUE` stays global: it is a hash over the sender ID (`internal/davbackend/scheduling.go:242-243`). |
 | `sso_logouts` | `mig.go:536` / `:542` | P | A fence keyed by `binding + sid`. Rows expire. |
 | `sso_subject_logouts` | `mig.go:552` / `:559` | P | A fence keyed by `(issuer, subject)`. KyIdentity subjects are opaque and global. The purge deletes the org's subjects' rows. |
-| `sso_ended_subjects` | migration 66 | P | The directory's last word about a person without an account, keyed by `(issuer, subject)`. Its `org_id` is what the event named and may be unknown here, so it has no FK. The purge deletes the org's rows, and an org deleted here gets no new one. |
+| `sso_ended_subjects` | migration 66 | P | The directory's last word about a person without an account, keyed by `(issuer, subject)`. Its `org_id` is what the event named and may be unknown here, so it has no FK. The purge deletes the org's rows and those of its people, and an org deleted here gets no new one. A new account takes its row over, and another sign-in provider drops the rows of the one before. |
 | `invitation_byte_budget` | `mig.go:864` | O | `sender_id` has no FK |
 | `cancellation_reservations` | `mig.go:851` | D | `sender_id` FK and `calendar_objects` FK |
 | `video_meetings` | `mig.go:759` | D | `user_id` FK, cascade |
@@ -700,7 +700,7 @@ batches, on the elected worker:
    its grants and subscription. Other orgs' writes wait for at most one batch. The 500 and 4 MiB
    are starting values, measured in PR 4.
 3. One final transaction:
-   - delete the org's `sso_ended_subjects` rows;
+   - delete the org's `sso_ended_subjects` rows, and those of its people under any org;
    - delete `sso_subject_logouts` rows whose `subject` is one of the org's users'
      `sso_subject`, before the users (the table is P with no `org_id`, so the users rows are its only
      map to the org);

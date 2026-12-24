@@ -42,6 +42,79 @@ func TestSCIMCreateAfterARemoval(t *testing.T) {
 	}
 }
 
+// Removed before they had an account, created inactive by SCIM, activated and deleted again: the account went
+// on from the old end, which keeps nobody out any more once the account is gone.
+func TestSCIMDeletionAfterAnOldRemoval(t *testing.T) {
+	h, st, token := scimWithStore(t)
+	scope, err := scim.Scope(t.Context(), st.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Users().EndUnknownSubject(t.Context(), scope.Issuer, "ann", store.DefaultOrg, false, store.DirectoryOrder{Revision: 1, Signed: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func() error {
+		return st.Users().CreateUser(t.Context(), &store.User{ID: "usr_ann", Username: "ann", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "ann", SSOIssuer: scope.Issuer})
+	}
+	if err := signIn(); !errors.Is(err, store.ErrSubjectEnded) {
+		t.Fatal(err)
+	}
+	do := func(method, path, body string, want int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, "/scim/v2/Users"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/scim+json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	const person = `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"ann","externalId":"ann","active":`
+	do(http.MethodPost, "", person+`false}`, http.StatusCreated)
+	u, err := st.Users().GetUserBySSO(t.Context(), "scim", "ann")
+	if err != nil {
+		t.Fatal(err)
+	}
+	do(http.MethodPut, "/"+u.ID, person+`true}`, http.StatusOK)
+	do(http.MethodDelete, "/"+u.ID, "", http.StatusNoContent)
+	if err := signIn(); err != nil {
+		t.Fatalf("after SCIM deleted the account: %v", err)
+	}
+}
+
+// A deleted person's account that is still here: SCIM can neither create them again nor activate it.
+func TestSCIMNeverGivesADeletedPersonBack(t *testing.T) {
+	h, st, token := scimWithStore(t)
+	scope, err := scim.Scope(t.Context(), st.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(st.Users().CreateUser(t.Context(), &store.User{ID: "usr_ann", Username: "ann", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "ann", SSOIssuer: scope.Issuer}),
+		st.Users().EndSSOUser(t.Context(), "usr_ann", store.DirectoryOrder{Revision: 1, Signed: time.Now(), Deleted: true})); err != nil {
+		t.Fatal(err)
+	}
+	const schema = `{"schemas":["urn:ietf:params:scim:`
+	const person = schema + `schemas:core:2.0:User"],"userName":"ann","externalId":"ann","active":true}`
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "", person}, {http.MethodPut, "/usr_ann", person},
+		{http.MethodPatch, "/usr_ann", schema + `api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":true}]}`},
+	} {
+		r := httptest.NewRequest(tc.method, "/scim/v2/Users"+tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/scim+json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "The directory deleted this person") {
+			t.Errorf("%s: %d %s", tc.method, w.Code, w.Body)
+		}
+	}
+	if u, err := st.Users().GetUserByID(t.Context(), "usr_ann"); err != nil || u.Status != "inactive" || u.Username != "removed:usr_ann" {
+		t.Fatalf("%+v %v", u, err)
+	}
+}
+
 // fasterSignIn makes the account of a first sign-in under way just before the directory's own write about
 // somebody without one.
 type fasterSignIn struct {

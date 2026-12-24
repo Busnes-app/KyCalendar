@@ -8,14 +8,19 @@
   everything of a person is to be deleted, their name, address, inbox and queued messages go first, also
   when the rest can't be deleted yet. A deletion is final: no later update enables that account again.
   Disabling somebody, or turning Calendar off for them, still keeps everything. Usernames that begin with
-  `removed:` are reserved for deleted accounts. Update every replica first: an older one keeps the name of
-  a person deleted meanwhile. No configuration change.
+  `removed:` are reserved for deleted accounts, and neither SCIM nor an administrator can enable one: the
+  answer is "The directory deleted this person". No configuration change. Stop every old server first, as
+  the next entry says.
 
 - Somebody removed in KyIdentity while they sign in for the first time gets no account any more. KyCalendar
   keeps the removal, with the person's ID there and nothing that names them, until they are enabled again;
   a deletion for good. This also covers the directory webhook of a server without tenants. Two first
   sign-ins at the same moment, or one beside the directory, now give one account, and nobody is told that
-  their own username is taken. Update every replica first. One additive migration (66).
+  their own username is taken. One additive migration (66). **Stop every old server before the first new one
+  starts.** Beside an old one, a removal of somebody without an account can be lost, so that a sign-in under
+  way still makes one; a deletion isn't final and leaves the username taken; the deletion of an organisation
+  can leave rows of `sso_ended_subjects` behind; and a backup that the old server takes after migration 66
+  fails.
 
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its

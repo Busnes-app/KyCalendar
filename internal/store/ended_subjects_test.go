@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -103,6 +104,15 @@ func TestAnEndInADeletedOrgIsNotKept(t *testing.T) {
 		if got := fmt.Sprint(values(t, s, `SELECT subject FROM sso_ended_subjects ORDER BY subject`)); got != "[1 2]" {
 			t.Fatal(got)
 		}
+		// So with what was kept before the org was known, whatever names it now.
+		at := DirectoryOrder{Revision: 2, Signed: time.Now()}
+		if err := errors.Join(s.Users().EndUnknownSubject(ctx, "iss", "3", "", false, DirectoryOrder{Revision: 1}), s.Users().ReviveUnknownSubject(ctx, "iss", "3", "org-gone", at),
+			s.Users().EndUnknownSubject(ctx, "iss", "2", "org-gone", true, at)); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(values(t, s, `SELECT subject FROM sso_ended_subjects ORDER BY subject`)); got != "[1]" {
+			t.Fatal(got)
+		}
 	})
 }
 
@@ -175,6 +185,9 @@ func TestAnAccountKnowsTheOrderFromBeforeIt(t *testing.T) {
 			users.CreateUser(ctx, ssoPerson("ann", "ann", "active"))); err != nil {
 			t.Fatal(err)
 		}
+		if got := values(t, s, `SELECT subject FROM sso_ended_subjects`); len(got) != 0 {
+			t.Fatalf("still kept beside the account: %v", got)
+		}
 		if err := users.EndSSOUser(ctx, "ann", at(6)); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("a late copy: %v", err)
 		}
@@ -214,6 +227,12 @@ func TestAnEndBelongsToItsOrg(t *testing.T) {
 			t.Fatal(err)
 		}
 		kept("their own", "[ann:org-a:0 ben:org-b:0]")
+		// An activation names the org too, for its purge; also of what is final, which it doesn't take back.
+		if err := errors.Join(users.EndUnknownSubject(ctx, "iss", "cleo", "", false, at(1)), users.ReviveUnknownSubject(ctx, "iss", "cleo", "org-b", at(9)),
+			users.EndUnknownSubject(ctx, "iss", "dora", "", true, at(1)), users.ReviveUnknownSubject(ctx, "iss", "dora", "org-b", at(9))); err != nil {
+			t.Fatal(err)
+		}
+		kept("the first to name an org", "[ann:org-a:0 ben:org-b:0 cleo:org-b:0 dora:org-b:2]")
 	})
 }
 
@@ -278,8 +297,9 @@ func TestARestoreForgetsWhoWasDisabled(t *testing.T) {
 	})
 }
 
-// What an erasure takes from the queue: a message by address alone is the erased person's unless a newer
-// account of their organisation had the address when it was queued. Their inbox goes, nobody else's.
+// What an erasure takes from the queue: a message by address alone is the erased person's if it was queued
+// since they have their account, before a newer account of their organisation had the address, and while no
+// account in use there has it. Their inbox goes, nobody else's.
 func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx, users := t.Context(), s.Users()
@@ -292,24 +312,29 @@ func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 		exec(`INSERT INTO orgs (id, status) VALUES ('org-a', 'active'), ('org-b', 'active'), ('org-c', 'active')`)
 		now := time.Now().UTC().Truncate(time.Second)
 		for i, u := range []struct {
-			id  string
-			org OrgID
-		}{{"older", "org-a"}, {"ann", "org-a"}, {"ben", "org-b"}, {"newer", "org-a"}, {"cleo", "org-c"}} {
-			p := ssoPerson(u.id, u.id, "active")
+			id, status string
+			org        OrgID
+		}{{"older", "inactive", "org-a"}, {"ann", "active", "org-a"}, {"ben", "active", "org-b"}, {"newer", "inactive", "org-a"}, {"cleo", "active", "org-c"}, {"dora", "active", "org-b"}} {
+			p := ssoPerson(u.id, u.id, u.status)
 			p.OrgID, p.Email, p.CreatedAt = u.org, "ann@example.com", now.Add(time.Duration(i)*time.Hour)
 			if err := users.CreateUser(ctx, p); err != nil {
 				t.Fatal(err)
 			}
 			exec(`INSERT INTO scheduling_inbox (id, user_id, method, uid, message_id, skeleton, envelope_record, provenance, created_at) VALUES (?, ?, 'REQUEST', 'u', 'm', ?, ?, 'mail', ?)`, "in-"+u.id, u.id, []byte("x"), []byte("x"), now)
 		}
-		for id, hours := range map[string]float64{"before": 1.5, "beside-ben": 2.5, "to-newer": 3.5} {
-			exec(`INSERT INTO scheduling_outbox (id, dedupe_key, sender_id, method, recipient, body, status, next_attempt_at, created_at, recipient_id, org_id) VALUES (?, ?, 'somebody', 'REQUEST', 'mailto:Ann@example.com', ?, 'pending', ?, ?, '', 'org-a')`,
-				id, id, []byte("x"), now, now.Add(time.Duration(hours*float64(time.Hour))))
+		for _, m := range []struct {
+			id    string
+			org   OrgID
+			hours float64
+		}{{"to-older", "org-a", 0.5}, {"to-ann", "org-a", 1.5}, {"beside-ben", "org-a", 2.5}, {"to-newer", "org-a", 3.5}, {"to-ben-or-dora", "org-b", 6}} {
+			exec(`INSERT INTO scheduling_outbox (id, dedupe_key, sender_id, method, recipient, body, status, next_attempt_at, created_at, recipient_id, org_id) VALUES (?, ?, 'somebody', 'REQUEST', 'mailto:Ann@example.com', ?, 'pending', ?, ?, '', ?)`,
+				m.id, m.id, []byte("x"), now, now.Add(time.Duration(m.hours*float64(time.Hour))), m.org)
 		}
-		if err := users.RevokeErasedSSOUser(ctx, "ann"); err != nil {
+		// Two accounts in use share org-b's address: neither erasure takes what may be the other's.
+		if err := errors.Join(users.RevokeErasedSSOUser(ctx, "ann"), users.RevokeErasedSSOUser(ctx, "dora")); err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprint(values(t, s, `SELECT id FROM scheduling_outbox ORDER BY id`)); got != "[to-newer]" {
+		if got := fmt.Sprint(values(t, s, `SELECT id FROM scheduling_outbox ORDER BY id`)); got != "[to-ben-or-dora to-newer to-older]" {
 			t.Errorf("the queue: %s", got)
 		}
 		if got := fmt.Sprint(values(t, s, `SELECT user_id FROM scheduling_inbox ORDER BY user_id`)); got != "[ben cleo newer older]" {
@@ -367,27 +392,8 @@ func erasureBesideThePurge(t *testing.T, held string, purgeFirst bool) {
 			t.Fatal(err)
 		}
 		defer hold.Rollback()
-		var holder int
 		if _, err := hold.ExecContext(ctx, held); err != nil {
 			t.Fatal(err)
-		}
-		if err := hold.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
-			t.Fatal(err)
-		}
-		waiting := func(want int) { // for the holder, or for somebody who does
-			t.Helper()
-			for range 500 {
-				var n int
-				if err := a.db.QueryRowContext(ctx, `WITH RECURSIVE held(pid) AS (SELECT $1::int UNION
- SELECT a.pid FROM pg_stat_activity a JOIN held h ON h.pid = ANY(pg_blocking_pids(a.pid)) WHERE a.datname = current_database()) SELECT COUNT(*) - 1 FROM held`, holder).Scan(&n); err != nil {
-					t.Fatal(err)
-				}
-				if n >= want {
-					return
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			t.Fatalf("fewer than %d wait", want)
 		}
 		erased, purged := make(chan error, 1), make(chan error, 1)
 		both := []func(){
@@ -399,7 +405,7 @@ func erasureBesideThePurge(t *testing.T, held string, purgeFirst bool) {
 		}
 		for i, start := range both {
 			go start()
-			waiting(i + 1)
+			waitForBlocked(t, a, hold, i+1)
 		}
 		if err := hold.Rollback(); err != nil {
 			t.Fatal(err)
@@ -410,6 +416,189 @@ func erasureBesideThePurge(t *testing.T, held string, purgeFirst bool) {
 		}
 		if got := values(t, a, `SELECT id FROM users WHERE org_id = 'org-gone'`); len(got) != 0 {
 			t.Fatal(got)
+		}
+	})
+}
+
+// waitForBlocked waits until want others wait for the transaction hold, or for somebody who does.
+func waitForBlocked(t *testing.T, s *SQLStore, hold *sql.Tx, want int) {
+	t.Helper()
+	var holder, n int
+	if err := hold.QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	for range 500 {
+		if err := s.db.QueryRowContext(t.Context(), `WITH RECURSIVE held(pid) AS (SELECT $1::int UNION
+ SELECT a.pid FROM pg_stat_activity a JOIN held h ON h.pid = ANY(pg_blocking_pids(a.pid)) WHERE a.datname = current_database()) SELECT COUNT(*) - 1 FROM held`, holder).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%d wait, want %d", n, want)
+}
+
+// Two people of one organisation who wrote to each other are erased at once: both lock the messages in one
+// order, so neither waits for the other in a circle. The test holds ann's last message until both wait.
+func TestTwoErasuresAtOnce(t *testing.T) {
+	onPostgres(t)
+	eachDialectPair(t, func(t *testing.T, a, b *SQLStore) {
+		if a.driver != "postgres" {
+			t.Skip("SQLite has one writer")
+		}
+		ctx, now := t.Context(), time.Now().UTC()
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := a.db.ExecContext(ctx, q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`INSERT INTO orgs (id, status) VALUES ('org-a', 'active')`)
+		for _, id := range []string{"ann", "ben"} {
+			p := ssoPerson(id, id, "active")
+			p.OrgID, p.Email, p.CreatedAt = "org-a", id+"@example.com", now.Add(-time.Hour)
+			if err := a.Users().CreateUser(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The first is ann's by its address alone: found apart from the others, it would come last.
+		message := func(id, sender, to, toID string) {
+			exec(`INSERT INTO scheduling_outbox (id, dedupe_key, sender_id, method, recipient, body, status, next_attempt_at, created_at, recipient_id, org_id) VALUES ($1, $1, $2, 'REQUEST', $3, $4, 'pending', $5, $5, $6, 'org-a')`,
+				id, sender, "mailto:"+to+"@example.com", []byte("x"), now, toID)
+		}
+		message("m0", "ben", "ann", "")
+		message("m1", "ann", "ben", "ben")
+		message("m2", "ann", "ben", "ben")
+		hold, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback()
+		if _, err := hold.ExecContext(ctx, `UPDATE scheduling_outbox SET status = status WHERE id = 'm2'`); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 2)
+		for i, f := range []func() error{
+			func() error { return a.Users().RevokeErasedSSOUser(ctx, "ann") },
+			func() error { return b.Users().RevokeErasedSSOUser(ctx, "ben") },
+		} {
+			go func() { done <- f() }()
+			waitForBlocked(t, a, hold, i+1)
+		}
+		if err := hold.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(<-done, <-done); err != nil {
+			t.Fatal(err)
+		}
+		if got := values(t, a, `SELECT id FROM scheduling_outbox`); len(got) != 0 {
+			t.Fatal(got)
+		}
+	})
+}
+
+// An invitation that arrives while its recipient is erased: nothing is in the inbox afterwards.
+func TestNoInvitationArrivesAfterAnErasure(t *testing.T) {
+	onPostgres(t)
+	eachDialectPair(t, func(t *testing.T, a, b *SQLStore) {
+		if a.driver != "postgres" {
+			t.Skip("SQLite has one writer")
+		}
+		ctx := t.Context()
+		if err := a.Users().CreateUser(ctx, ssoPerson("ann", "ann", "active")); err != nil {
+			t.Fatal(err)
+		}
+		// What RevokeErasedSSOUser does, up to its commit.
+		hold, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback()
+		if _, err := hold.ExecContext(ctx, `UPDATE users SET status = 'inactive', username = 'removed:' || id WHERE id = 'ann'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hold.ExecContext(ctx, `DELETE FROM scheduling_inbox WHERE user_id = 'ann'`); err != nil {
+			t.Fatal(err)
+		}
+		put := make(chan error, 1)
+		go func() {
+			put <- b.E2EE().PutSchedulingInbox(ctx, DefaultOrg, &SchedulingInboxItem{ID: "in", UserID: "ann", Method: "REPLY", UID: "u", MessageID: "m", Provenance: "mail",
+				Skeleton: []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20261224T100000Z\r\nDTSTART:20261224T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")})
+		}()
+		waitForBlocked(t, a, hold, 1)
+		if err := hold.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-put; !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		if got := values(t, a, `SELECT id FROM scheduling_inbox`); len(got) != 0 {
+			t.Fatal(got)
+		}
+	})
+}
+
+// With another sign-in provider nobody signs in at the one before: what was kept of its people goes, also
+// what was final. Any other setting keeps everything.
+func TestAChangeOfTheProviderForgetsWhoWasRemovedThere(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx, users := t.Context(), s.Users()
+		for _, issuer := range []string{"old", "new"} {
+			if err := errors.Join(users.EndUnknownSubject(ctx, issuer, "off", "org-a", false, DirectoryOrder{Revision: 1}), users.EndUnknownSubject(ctx, issuer, "deleted", "org-a", true, DirectoryOrder{Revision: 1})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tc := range []struct {
+			settings map[string]string
+			want     string
+		}{{map[string]string{"signin_label": "x"}, "[new:deleted new:off old:deleted old:off]"}, {map[string]string{"signin_bound": "new"}, "[new:deleted new:off]"}} {
+			if _, err := users.BindSignIn(ctx, System, SignInBinding{}, tc.settings); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprint(values(t, s, `SELECT issuer || ':' || subject FROM sso_ended_subjects ORDER BY issuer, subject`)); got != tc.want {
+				t.Errorf("%v: %s, want %s", tc.settings, got, tc.want)
+			}
+		}
+	})
+}
+
+// The account of a deleted person whose data couldn't be deleted yet: neither SCIM nor an administrator
+// gives it back, and SCIM's word that they are gone changes nothing of it.
+func TestNobodyGivesADeletedPersonsAccountBack(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx, users := t.Context(), s.Users()
+		scope := SCIMScope{Issuer: "iss", Providers: []string{"kysignon", "scim"}}
+		for name, end := range map[string]func(string) error{
+			"deleted": func(id string) error {
+				return users.EndSSOUser(ctx, id, DirectoryOrder{Revision: 2, Signed: time.Now(), Deleted: true})
+			},
+			"erased": func(id string) error { return users.RevokeErasedSSOUser(ctx, id) },
+		} {
+			if err := errors.Join(users.CreateUser(ctx, ssoPerson(name, name, "active")), end(name)); err != nil {
+				t.Fatal(err)
+			}
+			scim := func(status string) error {
+				u := ssoPerson(name, name, status)
+				u.Username, u.DisplayName, u.Email = name, "Back", "back@example.com"
+				return users.UpdateSCIMUser(ctx, scope, u, "user", "inactive")
+			}
+			_, reattached := users.ReattachSSOUser(ctx, System, name, "another")
+			for what, err := range map[string]error{"SCIM": scim("active"), "Enable": users.EnableKyIdentityUser(ctx, System, name, "iss"), "Reattach": reattached} {
+				if !errors.Is(err, ErrSubjectEnded) {
+					t.Errorf("%s, %s: %v", name, what, err)
+				}
+			}
+			if err := scim("inactive"); err != nil {
+				t.Errorf("%s, SCIM says so too: %v", name, err)
+			}
+			if u, err := users.GetUserByID(ctx, name); err != nil || u.Status != "inactive" || u.Username != "removed:"+name || u.DisplayName == "Back" || u.Email != "" || u.SSOIssuer != "iss" {
+				t.Errorf("%s: %+v %v", name, u, err)
+			}
+			if err := users.DeleteSCIMUser(ctx, scope, name); err != nil {
+				t.Errorf("%s, deleted by SCIM: %v", name, err)
+			}
 		}
 	})
 }

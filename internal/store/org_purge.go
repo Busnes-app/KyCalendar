@@ -288,6 +288,11 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 	}
 	n, _ := res.RowsAffected()
 	counts = append(counts, fmt.Sprintf("sso_subject_logouts=%d", n))
+	// So with what is kept of the org's people under no org or another one; purgeTables has the rest.
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sso_ended_subjects WHERE org_id <> ? AND EXISTS (SELECT 1 FROM users u
+WHERE u.org_id = ? AND u.sso_issuer = sso_ended_subjects.issuer AND u.sso_subject = sso_ended_subjects.subject)`), org, org); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM owner_usage WHERE owner_kind = 'user' AND owner_id IN (SELECT id FROM users WHERE org_id = ?)`), org); err != nil {
 		return err
 	}

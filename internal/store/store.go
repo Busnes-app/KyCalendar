@@ -252,6 +252,7 @@ type UserStore interface {
 	// ErrActorRevoked, checked in the same transaction before the write.
 	SetRole(ctx context.Context, actor Actor, userID, role string) error
 	SetStatus(ctx context.Context, actor Actor, userID, status string) error
+	// EnableKyIdentityUser: a person the directory deleted is ErrSubjectEnded, as in ReattachSSOUser.
 	EnableKyIdentityUser(ctx context.Context, actor Actor, userID, binding string) error
 	// SetSSORole sets the role of an active SSO account and nothing else, so a login never writes
 	// back a status it read before a concurrent deactivation, and in the same transaction (row
@@ -265,7 +266,8 @@ type UserStore interface {
 	// its own row-first transaction. A grant (activation, promotion) lands only together with the
 	// profile write and only if the stored value still equals what SCIM read, else
 	// ErrAccessChanged and nothing more is written. Outside scope or missing: ErrNotFound; a
-	// username another row holds exactly: ErrAlreadyExists.
+	// username another row holds exactly: ErrAlreadyExists. The account of a person the directory deleted
+	// never changes: ErrSubjectEnded, or nil if u is inactive.
 	UpdateSCIMUser(ctx context.Context, scope SCIMScope, u *User, expectedRole, expectedStatus string) error
 	// DeleteSCIMUser is DeleteUser for an account in scope; outside scope or missing: ErrNotFound.
 	DeleteSCIMUser(ctx context.Context, scope SCIMScope, id string) error
@@ -300,7 +302,8 @@ type UserStore interface {
 	// EndUnknownSubject and ReviveUnknownSubject are EndSSOUser and ResumeSSOUser for somebody who has no
 	// account here yet: while an end stands, CreateUser and its siblings answer ErrSubjectEnded for an
 	// active account with that issuer and subject, and for any account once the end is final. All of them
-	// answer ErrSubjectExists (an ErrAlreadyExists) for somebody who has an account by now.
+	// answer ErrSubjectExists (an ErrAlreadyExists) for somebody who has an account by now. A new account goes
+	// on from the end's order, and what was kept is deleted with its creation.
 	EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error
 	// An end is taken back only for the org it was kept for.
 	ReviveUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, at DirectoryOrder) error
@@ -313,7 +316,8 @@ type UserStore interface {
 	// and the sessions, MFA challenges, device pairings and app passwords of every account of
 	// those providers are deleted; then b.Stamp, when set, becomes the sso_issuer of every
 	// unstamped account of b.StampProviders; then settings are written, an empty value deleting
-	// its key. It returns how many accounts it deactivated. Any failure writes nothing.
+	// its key. A new signin_bound also deletes what EndUnknownSubject kept for any other issuer. It returns
+	// how many accounts it deactivated. Any failure writes nothing.
 	BindSignIn(ctx context.Context, actor Actor, b SignInBinding, settings map[string]string) (int, error)
 	// ReattachSSOUser is the admin's one write on an SSO account, under the local-admins lock:
 	// ErrActorRevoked unless actor is still an active administrator with a live session; then the

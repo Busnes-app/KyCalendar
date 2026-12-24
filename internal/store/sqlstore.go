@@ -531,7 +531,8 @@ INSERT INTO users (
 		return err
 	}
 	// Again after the insert: an erasure that deletes the person's account meanwhile has committed its record
-	// first. The account goes on from the order kept, so a late copy of the old end is late for it too.
+	// first. The account goes on from the order kept, so a late copy of the old end is late for it too, and
+	// what was kept without an account goes: the account has the directory's word from here on.
 	if subject {
 		kept, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
 		if err != nil {
@@ -541,10 +542,8 @@ INSERT INTO users (
 		if err != nil {
 			return err
 		}
-		if now != kept {
-			if err := u.reviveSubject(ctx, tx, user.SSOIssuer, user.SSOSubject, now); err != nil {
-				return err
-			}
+		if err := u.forgetSubjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject); err != nil {
+			return err
 		}
 		if now.revision != 0 || now.signed != 0 {
 			if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET pause_revision = ?, pause_signed = ? WHERE id = ?`), now.revision, now.signed, user.ID); err != nil {
@@ -560,6 +559,23 @@ INSERT INTO users (
 // username, and then the deletion could never be applied.
 func reservedUsername(name string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "removed:")
+}
+
+// refuseDeleted is ErrSubjectEnded for the account of somebody the directory deleted that is still here: its
+// calendars may not be gone yet, and nobody gives it back. It holds the row, so that no deletion comes between.
+func (u *userStore) refuseDeleted(ctx context.Context, tx *sql.Tx, userID string) error {
+	q := `SELECT username = 'removed:' || id FROM users WHERE id = ?`
+	if u.store.driver == "postgres" {
+		q += ` FOR UPDATE`
+	}
+	var deleted bool
+	if err := tx.QueryRowContext(ctx, u.store.rebind(q), userID).Scan(&deleted); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if deleted {
+		return ErrSubjectEnded
+	}
+	return nil
 }
 
 // refuseTwin is ErrAlreadyExists when an account other than id holds name in any case, or name is reserved. The
@@ -1191,6 +1207,11 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 			return 0, err
 		}
 	}
+	if bound, ok := settings["signin_bound"]; ok { // nobody signs in at the provider before any more
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM sso_ended_subjects WHERE issuer <> ?`), bound); err != nil {
+			return 0, err
+		}
+	}
 	if err := u.store.wake(ctx, tx, WakeSignIn); err != nil {
 		return 0, err
 	}
@@ -1212,6 +1233,9 @@ func (u *userStore) ReattachSSOUser(ctx context.Context, actor Actor, userID, bi
 	}
 
 	if err := u.checkActor(ctx, tx, actor); err != nil {
+		return "", err
+	}
+	if err := u.refuseDeleted(ctx, tx, userID); err != nil {
 		return "", err
 	}
 	var from string
@@ -1373,7 +1397,8 @@ var betweenSCIMWrites = func() {}
 // overwrites a concurrent change. A removal (active to inactive, admin to user) always lands, in
 // its own row-first transaction with the revocation. A grant (inactive to active, user to admin)
 // lands only with the profile write and only if the stored value still equals what SCIM read;
-// otherwise nothing more is written and the result is ErrAccessChanged.
+// otherwise nothing more is written and the result is ErrAccessChanged. A deleted person's account that is
+// still here is never changed: ErrSubjectEnded, or nil if the request leaves it inactive.
 func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *User, expectedRole, expectedStatus string) error {
 	user.UpdatedAt = time.Now().UTC()
 	tx, err := u.store.beginTx(ctx)
@@ -1409,6 +1434,12 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 		if role, status, err = u.lockSSOAccess(ctx, tx, scope, user.ID, user.UpdatedAt); err != nil {
 			return err
 		}
+	}
+	// The account of somebody the directory deleted stays as it is until it is gone.
+	if err := u.refuseDeleted(ctx, tx, user.ID); errors.Is(err, ErrSubjectEnded) && user.Status == "inactive" {
+		return nil
+	} else if err != nil {
+		return err
 	}
 	newRole, newStatus := role, status
 	promote := expectedRole != "admin" && user.Role == "admin"
@@ -1581,18 +1612,23 @@ ON CONFLICT (issuer, subject) DO UPDATE SET `+keepSubjectOrg+`, state = excluded
 
 // forgetMessages deletes the messages an erased person sent or was sent, and what waits in their inbox: they
 // name them, and none is delivered any more. A message that names no account is known by its address alone,
-// email. That may be the next person's by now, so what was queued since a newer account of the organisation
-// has it stays until PruneOutbox.
+// email, and may be somebody else's: one from before the person's account stays, one queued since a newer
+// account of the organisation has the address, and every one while a colleague's account that is in use has
+// it. PruneOutbox deletes those later. The rows are locked in the order of their IDs, so that two people who
+// wrote to each other can be erased at once.
 func (u *userStore) forgetMessages(ctx context.Context, tx *sql.Tx, userID, email string) error {
-	if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE sender_id = ? OR recipient_id = ?`), userID, userID); err != nil {
+	lock := ""
+	if u.store.driver == "postgres" {
+		lock = " FOR UPDATE OF o"
+	}
+	if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE id IN (SELECT o.id FROM scheduling_outbox o
+ WHERE o.sender_id = ? OR o.recipient_id = ? OR o.recipient_id = '' AND ? <> '' AND LOWER(o.recipient) = LOWER(?) AND EXISTS (SELECT 1 FROM users e
+ WHERE e.id = ? AND e.org_id = o.org_id AND e.created_at <= o.created_at AND NOT EXISTS (SELECT 1 FROM users v
+ WHERE v.id <> e.id AND v.org_id = e.org_id AND LOWER(v.email) = LOWER(?) AND (v.status <> 'inactive' OR v.created_at > e.created_at AND v.created_at <= o.created_at)))
+ ORDER BY o.id`+lock+`)`), userID, userID, email, "mailto:"+email, userID, email); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_inbox WHERE user_id = ?`), userID); err != nil || email == "" {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE recipient_id = '' AND LOWER(recipient) = LOWER(?) AND EXISTS (SELECT 1 FROM users e
- WHERE e.id = ? AND e.org_id = scheduling_outbox.org_id AND NOT EXISTS (SELECT 1 FROM users v WHERE v.org_id = e.org_id AND LOWER(v.email) = LOWER(?)
- AND v.created_at > e.created_at AND v.created_at <= scheduling_outbox.created_at))`), "mailto:"+email, userID, email)
+	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_inbox WHERE user_id = ?`), userID)
 	return err
 }
 
@@ -1730,6 +1766,9 @@ func (u *userStore) EnableKyIdentityUser(ctx context.Context, actor Actor, userI
 	}
 	defer tx.Rollback()
 	if err := u.checkActor(ctx, tx, actor); err != nil {
+		return err
+	}
+	if err := u.refuseDeleted(ctx, tx, userID); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = 'active', updated_at = ?

@@ -63,16 +63,10 @@ func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject strin
 	if err := u.refuseSubject(ctx, tx, "kysignon", issuer, subject); err != nil {
 		return err
 	}
-	q := `SELECT status FROM orgs WHERE id = ?`
-	if u.store.driver == "postgres" {
-		q += ` FOR SHARE` // purgeRest updates the row first
-	}
-	var status string
-	if err := tx.QueryRowContext(ctx, u.store.rebind(q), org).Scan(&status); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if gone, err := u.subjectOrgGone(ctx, tx, issuer, subject, org); err != nil {
 		return err
-	}
-	if status == "deleted" {
-		return nil
+	} else if gone {
+		return tx.Commit()
 	}
 	kept, err := u.subjectEnd(ctx, tx, issuer, subject)
 	if err != nil {
@@ -80,6 +74,8 @@ func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject strin
 	}
 	next := subjectEnded
 	switch {
+	case kept.state == subjectFinal && kept.org != "":
+		return nil
 	case final || kept.state == subjectFinal:
 		next = subjectFinal
 	case kept.state == subjectActive && at.Revision > 0 && kept.revision > at.Revision && kept.signed >= at.signed():
@@ -93,6 +89,24 @@ ON CONFLICT (issuer, subject) DO UPDATE SET `+keepSubjectOrg+`, state = excluded
 		return err
 	}
 	return tx.Commit()
+}
+
+// subjectOrgGone says that org is deleted here, and forgets what was kept of the subject before its org was
+// known: the purge finds that row by its org alone.
+func (u *userStore) subjectOrgGone(ctx context.Context, tx *sql.Tx, issuer, subject string, org OrgID) (bool, error) {
+	q := `SELECT status FROM orgs WHERE id = ?`
+	if u.store.driver == "postgres" {
+		q += ` FOR SHARE` // purgeRest updates the row first
+	}
+	var status string
+	if err := tx.QueryRowContext(ctx, u.store.rebind(q), org).Scan(&status); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if status != "deleted" {
+		return false, nil
+	}
+	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM sso_ended_subjects WHERE issuer = ? AND subject = ? AND org_id IN ('', ?)`), issuer, subject, org)
+	return true, err
 }
 
 const keepSubjectOrg = `org_id = CASE WHEN sso_ended_subjects.org_id = '' THEN excluded.org_id ELSE sso_ended_subjects.org_id END`
@@ -112,21 +126,30 @@ func (u *userStore) ReviveUnknownSubject(ctx context.Context, issuer, subject st
 	if err != nil || org == "" || kept.org != "" && kept.org != org {
 		return err
 	}
+	if gone, err := u.subjectOrgGone(ctx, tx, issuer, subject, org); err != nil {
+		return err
+	} else if gone {
+		return tx.Commit()
+	}
 	now, err := kept.revivedBy(at)
-	if err != nil || now == kept {
+	if err != nil {
 		return err
 	}
-	if err := u.reviveSubject(ctx, tx, issuer, subject, now); err != nil {
+	now.org = org // from here on the purge of the org finds it
+	if now == kept {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE sso_ended_subjects SET org_id = ?, state = ?, revision = ?, signed = ? WHERE issuer = ? AND subject = ? AND (state <> ? OR state = ?)`),
+		now.org, now.state, now.revision, now.signed, issuer, subject, subjectFinal, now.state); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// reviveSubject writes that an end is taken back. ErrSubjectEnded: an erasure made it final meanwhile.
-// Nothing is written for somebody nothing is kept of.
-func (u *userStore) reviveSubject(ctx context.Context, tx *sql.Tx, issuer, subject string, now subjectEnd) error {
-	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE sso_ended_subjects SET state = ?, revision = ?, signed = ? WHERE issuer = ? AND subject = ? AND state <> ?`),
-		now.state, now.revision, now.signed, issuer, subject, subjectFinal)
+// forgetSubjectEnd deletes what was kept of somebody who gets an account now. ErrSubjectEnded: an erasure
+// made it final meanwhile.
+func (u *userStore) forgetSubjectEnd(ctx context.Context, tx *sql.Tx, issuer, subject string) error {
+	res, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM sso_ended_subjects WHERE issuer = ? AND subject = ? AND state <> ?`), issuer, subject, subjectFinal)
 	if err != nil {
 		return err
 	}
