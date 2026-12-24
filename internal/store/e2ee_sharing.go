@@ -466,7 +466,7 @@ func checkWrapRecordMeta(org OrgID, scope, scopeID string, version uint64, targe
 	if len(wrappedSeed) == 0 || len(wrapRec) == 0 {
 		return ErrShareRefused
 	}
-	if err := keySize(wrappedSeed, wrapRec); err != nil {
+	if err := wrapSize(wrappedSeed, wrapRec); err != nil {
 		return err
 	}
 	wr, err := contentkey.DecodeRecord(wrapRec)
@@ -1013,7 +1013,7 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 		return ErrChainConflict
 	}
 	now := time.Now().UTC()
-	rRec, err := e.insertChainRecordTx(ctx, tx, org, "roster", groupID, rosterRaw, nil, 0, now)
+	rRec, err := e.insertChainRecordTx(ctx, tx, org, "roster", groupID, rosterRaw, nil, 0, usesMore, now)
 	if err != nil {
 		return err
 	}
@@ -1027,13 +1027,16 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 	if err := e.checkCutoffsTx(ctx, tx, org, gRec); err != nil {
 		return err
 	}
-	if _, err := e.insertChainRecordTx(ctx, tx, org, "grant", calID, grantRaw, nil, 0, now); err != nil {
+	if _, err := e.insertChainRecordTx(ctx, tx, org, "grant", calID, grantRaw, nil, 0, usesMore, now); err != nil {
 		return err
 	}
 	if err := e.applyRosterSideEffectsTx(ctx, tx, org, groupID, actorID, rRec, false, now); err != nil {
 		return err
 	}
 	if err := e.applyGrantSideEffectsTx(ctx, tx, org, calID, actorID, gRec, false, now); err != nil {
+		return err
+	}
+	if err := e.keyRoom(ctx, tx, "grant", calID, usesMore); err != nil {
 		return err
 	}
 	return tx.Commit()
