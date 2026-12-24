@@ -158,6 +158,21 @@ func (w *guestWorld) ok(r *httptest.ResponseRecorder) string {
 	return r.Header().Get("ETag")
 }
 
+// db is the world's database, for what the API can't set.
+func (w *guestWorld) db() *sql.DB {
+	w.t.Helper()
+	driver := "sqlite"
+	if w.env.cfg.Database.Driver == "postgres" {
+		driver = "pgx"
+	}
+	db, err := sql.Open(driver, w.env.cfg.Database.DSN)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { db.Close() })
+	return db
+}
+
 // invite stores a new event with bob and dave, both told, and returns its ETag.
 func (w *guestWorld) invite() string {
 	w.t.Helper()
@@ -792,6 +807,20 @@ func TestGuestsMessageNeverReachesTheNextOwnerOfAnAddress(t *testing.T) {
 		moves(w, w.alice.user, w.carol)
 		final(w, w.bob, answer["message_id"], w.alice.user, w.carol)
 	})
+	t.Run("a row that names no account", func(t *testing.T) { // from before migration 63
+		w := newGuestWorld(t)
+		ev := w.event(0, []string{"bob@example.com", "dave@example.com"})
+		toBob, toDave := w.message(w.alice, "bob@example.com", nil, "REQUEST", ev, 0), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", ev, 0)
+		w.ok(w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{toBob, toDave})))
+		db := w.db()
+		if _, err := db.Exec(`UPDATE scheduling_outbox SET recipient_id = ''`); err != nil {
+			t.Fatal(err)
+		}
+		final(w, w.alice, toBob["message_id"], w.bob.user)
+		if n := len(w.inbox(w.dave.user)); n != 1 { // the record itself names dave's account
+			t.Fatalf("dave got %d messages", n)
+		}
+	})
 	t.Run("disabled between the lookup and the delivery", func(t *testing.T) {
 		w := newGuestWorld(t)
 		w.invite()
@@ -805,18 +834,101 @@ func TestGuestsMessageNeverReachesTheNextOwnerOfAnAddress(t *testing.T) {
 	})
 }
 
+// A pause and its end reach each account on their own, so a message can be due while only its
+// recipient is paused. It waits for them; an account the pause turns into a disabled one gets nothing.
+func TestGuestsMessageWaitsForAPausedRecipient(t *testing.T) {
+	for _, next := range []string{"active", "suspended"} {
+		t.Run(next, func(t *testing.T) {
+			w := newGuestWorld(t)
+			w.invite()
+			due := w.due()
+			id := due[slices.IndexFunc(due, func(m *store.OutboxMessage) bool { return strings.Contains(m.Recipient, "bob@") })].MessageID
+			set := func(status string) {
+				t.Helper()
+				u, err := w.st.Users().GetUserByID(w.ctx, w.bob.user.ID)
+				if err == nil {
+					u.Status = status
+					err = w.st.Users().UpdateUser(w.ctx, u)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			set(store.AccountPaused)
+			w.deliver()
+			if got := w.states(w.alice, id)[id]; !strings.HasPrefix(got, "pending") {
+				t.Fatalf("the message to a paused account: %q", got)
+			}
+			due, err := w.st.Calendars().DueOutbox(w.ctx, time.Now().Add(time.Hour), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(due, func(m *store.OutboxMessage) bool { return m.MessageID == id })
+			if i < 0 || due[i].LastError != "recipient_paused" || len(due[i].Sealed) == 0 {
+				t.Fatalf("what waits: %+v", due)
+			}
+			set(next)
+			if err := w.st.Calendars().FinishOutbox(w.ctx, due[i].ID, "pending", time.Now().Add(-time.Second), ""); err != nil {
+				t.Fatal(err)
+			}
+			w.deliver()
+			got, n := w.states(w.alice, id)[id], len(w.inbox(w.bob.user))
+			if next == "active" && (got != "delivered" || n != 1) || next != "active" && (got != "failed unknown_recipient" || n != 0) {
+				t.Fatalf("after the pause: %q, %d messages", got, n)
+			}
+		})
+	}
+}
+
+// lateStore gives an account a new status once a delivery has looked it up.
+type lateStore struct {
+	store.Store
+	status string
+}
+
+type lateUsers struct {
+	store.UserStore
+	status string
+}
+
+func (s lateStore) Users() store.UserStore { return lateUsers{s.Store.Users(), s.status} }
+
+func (u lateUsers) CalendarUser(ctx context.Context, org store.OrgID, email string) (*store.User, error) {
+	found, err := u.UserStore.CalendarUser(ctx, org, email)
+	if err != nil {
+		return nil, err
+	}
+	now := *found
+	now.Status = u.status
+	return found, u.UserStore.UpdateUser(ctx, &now)
+}
+
+// The same, when the recipient stops between the lookup and the insert.
+func TestGuestsMessageToARecipientWhoStopsDuringDelivery(t *testing.T) {
+	for status, want := range map[string]string{store.AccountPaused: "pending recipient_paused", "suspended": "failed unknown_recipient"} {
+		t.Run(status, func(t *testing.T) {
+			w := newGuestWorld(t)
+			w.invite()
+			ids := []any{w.due()[0].MessageID, w.due()[1].MessageID}
+			if _, err := (&scheduling.Scheduler{Store: lateStore{w.st, status}, Hosted: true}).DeliverDue(w.ctx); err != nil {
+				t.Fatal(err)
+			}
+			for id, got := range w.states(w.alice, ids...) {
+				if got != want {
+					t.Errorf("%s: %q, want %q", id, got, want)
+				}
+			}
+			if n := len(w.inbox(w.bob.user)) + len(w.inbox(w.dave.user)); n != 0 {
+				t.Errorf("%d messages arrived", n)
+			}
+		})
+	}
+}
+
 // A refused change leaves nothing: no event, no message, nothing spent of the hour's budget.
 func TestGuestsLimits(t *testing.T) {
 	w := newGuestWorld(t)
-	driver := "sqlite"
-	if w.env.cfg.Database.Driver == "postgres" {
-		driver = "pgx"
-	}
-	db, err := sql.Open(driver, w.env.cfg.Database.DSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := w.db()
 	const bob, dave = "bob@example.com", "dave@example.com"
 	ev := w.event(0, []string{bob, dave})
 	body := w.save(ev, []map[string]any{w.message(w.alice, bob, w.bob, "REQUEST", ev, 0), w.message(w.alice, dave, w.dave, "REQUEST", ev, 0)})

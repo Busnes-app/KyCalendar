@@ -18,8 +18,8 @@
   invitations are off the outbox route refuses them too (403 `invitations_unavailable`). Booking pages
   can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on
   every replica; leave it off for now, and never set it to `plan` before every server runs this version. A waiting message
-  goes only to the account it was written for, also when its address belongs to someone else by then, and
-  an invitation is filed only as its organizer's event. Migration 63 adds two columns to the message queue; servers of the
+  goes only to the account it was written for, also when its address belongs to someone else by then; for
+  an account that is only paused it waits, for up to a day. An invitation is filed only as its organizer's event. Migration 63 adds two columns to the message queue; servers of the
   version before keep working beside it. Single-tenant installs change nothing.
 
 - Multi-tenant, in the browser: calendars and task lists other people share with you open under
