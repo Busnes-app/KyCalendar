@@ -97,6 +97,8 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 		// KyDrive refuses every write until its storage pool has reported the org and applied
 		// KyIdentity's answer (pool.go, "No grant refuses growth"). S5 follows straight on, so wait
 		// for the grant first, or the first upload races the cold pool and gets a bare 413.
+		// TEMPORARY: remove this wait once KyDrive answers "no grant yet" with 503 Retry-After (the
+		// builder has it); then S5 must pass without it, the app waiting the first upload out itself.
 		since := time.Now()
 		waitUntil(t, 90*time.Second, "KyDrive has a storage grant for "+o.name, func() bool {
 			return s.sql("kydrive", "SELECT grant_ceiling IS NOT NULL AND grant_expires > EXTRACT(EPOCH FROM now())::bigint FROM drive_orgs WHERE id = '"+o.id+"'") == "t"
