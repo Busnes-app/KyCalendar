@@ -286,10 +286,17 @@ func TestTenantDirectoryFailedErasureStillRevokes(t *testing.T) {
 		t.Fatal("erased account kept its session after handover failure")
 	}
 	u, err := original.Users().GetUserByID(context.Background(), alice.ID)
-	if err != nil || u.Status != "inactive" {
-		t.Fatalf("account not kept inactive: %+v %v", u, err)
+	if err != nil || u.Status != "inactive" || u.Username != "removed:"+alice.ID || u.DisplayName != "" || u.Email != "" {
+		t.Fatalf("account not kept, inactive and without a name: %+v %v", u, err)
 	}
 	s.store = original
+	// Neither access nor the name comes back with an event that arrives before the retry.
+	if code := directoryEvent(t, s, "user.updated", "late", scimBody("alice", "org-a", true, "alice")); code != http.StatusNoContent {
+		t.Fatalf("a late update: %d", code)
+	}
+	if u, err = original.Users().GetUserByID(context.Background(), alice.ID); err != nil || u.Status != "inactive" || u.Username != "removed:"+alice.ID || u.DisplayName != "" || u.Email != "" {
+		t.Fatalf("a late update changed the account: %+v %v", u, err)
+	}
 	if code := directoryEvent(t, s, "user.erased", "erase-retry", scimBody("alice", "org-a", false, "alice")); code != http.StatusNoContent {
 		t.Fatalf("retry: %d", code)
 	}

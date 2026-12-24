@@ -124,6 +124,17 @@ type userResourceHandler struct {
 }
 
 func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAttributes) (protocol.Resource, error) {
+	res, err := h.adoptOrCreate(r, attrs)
+	if errors.Is(err, store.ErrSubjectExists) { // a first sign-in was faster: adopt its account
+		res, err = h.adoptOrCreate(r, attrs)
+	}
+	if errors.Is(err, store.ErrSubjectExists) { // SCIM made it before
+		return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, "", "name_taken", protocolErrors.ScimErrorUniqueness)
+	}
+	return res, err
+}
+
+func (h *userResourceHandler) adoptOrCreate(r *http.Request, attrs protocol.ResourceAttributes) (protocol.Resource, error) {
 	username, _ := attrs["userName"].(string)
 	// A new row belongs to the current binding; replace and patch never move it to another.
 	scope, err := Scope(r.Context(), h.store.Settings())
@@ -149,7 +160,10 @@ func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAtt
 		}
 	}
 	user := &store.User{ID: "usr_" + crypto.RandomHex(12), Username: username, Email: primaryValue(attrs["emails"]), DisplayName: stringValue(attrs, "displayName", username), Role: roleFromSCIM(attrs["roles"]), Status: statusFromActive(attrs), SSOProvider: "scim", SSOSubject: stringValue(attrs, "externalId", ""), SSOIssuer: scope.Issuer}
-	if err := h.store.Users().CreateUser(r.Context(), user); err != nil {
+	if err := h.store.Users().CreateDirectoryUser(r.Context(), user, nil); err != nil {
+		if errors.Is(err, store.ErrSubjectExists) {
+			return protocol.Resource{}, err
+		}
 		if errors.Is(err, store.ErrAlreadyExists) {
 			return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, "", "name_taken", protocolErrors.ScimErrorUniqueness)
 		}
@@ -707,6 +721,9 @@ func scimStoreError(err error, id string) error {
 	}
 	if errors.Is(err, store.ErrAlreadyExists) {
 		return protocolErrors.ScimErrorUniqueness
+	}
+	if errors.Is(err, store.ErrSubjectEnded) {
+		return protocolErrors.ScimError{Status: http.StatusForbidden, Detail: "The directory deleted this person"}
 	}
 	if errors.Is(err, store.ErrAccessChanged) { // RFC 7644 3.14: the resource changed; retry from a fresh read
 		return protocolErrors.ScimError{Status: http.StatusPreconditionFailed, Detail: "The account changed since it was read; retry the request"}

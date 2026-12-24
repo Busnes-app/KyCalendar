@@ -53,6 +53,18 @@ func TestUpdateSCIMUserComparesAccessBeforeGranting(t *testing.T) {
 			t.Fatalf("want the demotion kept and no profile write: %+v", u)
 		}
 	})
+	t.Run("a deleted person's name", func(t *testing.T) {
+		di := &store.User{ID: "usr_di", Username: "di", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "d1"}
+		seedUsers(t, st, di)
+		req := *di
+		req.Username, req.Status = "Removed:usr_1", "inactive"
+		if err := st.Users().UpdateSCIMUser(ctx, unbound, &req, "user", "active"); !errors.Is(err, store.ErrAlreadyExists) {
+			t.Fatalf("%v, want ErrAlreadyExists", err)
+		}
+		if u, _ := st.Users().GetUserByID(ctx, di.ID); u.Username != "di" || u.Status != "inactive" {
+			t.Fatalf("want the removal kept and the name refused: %+v", u)
+		}
+	})
 	t.Run("deactivation of a paused person", func(t *testing.T) {
 		cy := &store.User{ID: "usr_cy", Username: "cy", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "c1"}
 		seedUsers(t, st, cy)

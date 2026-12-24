@@ -506,7 +506,9 @@ Contract: KyIdentity-server `docs/SUITE-DIRECTORY.md` (`GET /api/suite/groups`) 
 - **Poll.** `Server.SyncSuiteGroups` (`internal/api/suite_groups.go`) runs at start and every
   60 s from `cmd/server`, only while the live sign-in provider is KyIdentity, under KyCalendar's
   own client credentials. Not in multi-tenant mode: a group calendar's name is readable to the
-  server, and members' calendars there are sealed. Any error from the list changes nothing;
+  server, and members' calendars there are sealed. Those an earlier version made there stay until an operator
+  runs `kycalendar remove-group-calendars`: it lists them by ID, and with `-confirm` deletes the ones of
+  customer organizations that hold no event, no sealed name and no key. Any error from the list changes nothing;
   a group missing from the list is never archived. A removed member leaves at the next pass, at most about a minute.
 - **One calendar per group, keyed on the KyIdentity group ID** (`suite_group_calendars`,
   migration 31), never the name or slug, so a recreated namesake gets a new calendar. The

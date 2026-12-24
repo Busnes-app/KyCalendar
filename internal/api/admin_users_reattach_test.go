@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
@@ -226,5 +227,25 @@ func TestReattachRacingAnotherKeepsTheIdPsDeactivation(t *testing.T) {
 	}
 	if rows := auditRows(t, st, "admin.user_reattach"); len(rows) != 0 {
 		t.Errorf("a skipped reattach was audited: %+v", rows)
+	}
+}
+
+// A deleted person whose account is still here: the administrator is told so, whichever way they try.
+func TestADeletedPersonIsNotEnabled(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	admin := loginAs(t, srv, st, "root", "admin")
+	carol := carolOf(t, st)
+	if err := st.Users().EndSSOUser(t.Context(), carol.ID, store.DirectoryOrder{Revision: 1, Signed: time.Now(), Deleted: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ issuer, path, body string }{{"https://a.example", "/enable", ""}, {"https://b.example", "/reattach", `{"binding":"` + bindingB + `"}`}} {
+		liveAt(srv, tc.issuer)
+		w := call(t, srv, "POST", "/api/admin/users/"+carol.ID+tc.path, tc.body, admin)
+		if c := codeOf(t, w.Body.Bytes()); w.Code != http.StatusConflict || c != "person_deleted" {
+			t.Errorf("%s: %d %s", tc.path, w.Code, w.Body)
+		}
+	}
+	if u, err := st.Users().GetUserByID(t.Context(), carol.ID); err != nil || u.Status != "inactive" || u.SSOIssuer != bindingA {
+		t.Fatalf("%+v %v", u, err)
 	}
 }

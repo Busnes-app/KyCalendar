@@ -75,6 +75,14 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		return nil
 	}
 
+	err = k.applySync(ctx, bound, payload)
+	if errors.Is(err, store.ErrSubjectExists) { // a first sign-in made the account meanwhile: apply it to that
+		err = k.applySync(ctx, bound, payload)
+	}
+	return err
+}
+
+func (k *KySignOnClient) applySync(ctx context.Context, bound string, payload KySignOnSyncPayload) error {
 	// The webhook only takes access away: it never sets an existing row active, so neither a stale
 	// secret nor a write racing BindSignIn can restore a row the binding disabled. Every write is
 	// column-scoped; the whole-row UpdateUser is never called here.
@@ -86,6 +94,7 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		log.Printf("[SSO] directory webhook %q for user %s ignored: the account belongs to another sign-in binding", payload.Event, existing.ID)
 		return nil
 	}
+	order := store.DirectoryOrder{Revision: payload.Timestamp, Signed: time.Unix(payload.Timestamp, 0)}
 	switch payload.Event {
 	case "user.created", "user.updated":
 		if errors.Is(err, store.ErrNotFound) {
@@ -93,7 +102,7 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 			if payload.Status != "" && payload.Status != "active" {
 				status = "inactive"
 			}
-			return users.CreateUser(ctx, &store.User{
+			err := users.CreateDirectoryUser(ctx, &store.User{
 				ID:          fmt.Sprintf("usr_%s", crypto.RandomHex(12)),
 				Username:    payload.Username,
 				Email:       payload.Email,
@@ -103,7 +112,11 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 				SSOProvider: "kysignon",
 				SSOSubject:  payload.ID,
 				SSOIssuer:   bound,
-			})
+			}, &order)
+			if errors.Is(err, store.ErrSubjectEnded) { // deleted: no later event makes an account
+				return nil
+			}
+			return err
 		}
 		if err != nil {
 			return err
@@ -121,11 +134,14 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		if existing.SSOProvider == "scim" {
 			return nil
 		}
-		return users.UpdateKySignOnProfile(ctx, existing.ID, payload.DisplayName, payload.Email)
+		if err := users.UpdateKySignOnProfile(ctx, existing.ID, payload.DisplayName, payload.Email); !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return nil // deleted: the account goes with the deletion's next delivery
 
 	case "user.deactivated", "user.deleted":
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
+		if errors.Is(err, store.ErrNotFound) { // a first sign-in may be under way
+			return users.EndUnknownSubject(ctx, bound, payload.ID, store.DefaultOrg, payload.Event == "user.deleted", order)
 		}
 		if err != nil {
 			return err
@@ -133,7 +149,7 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		// Deleting a user deletes their personal calendars; for a SCIM-owned user that is
 		// SCIM's decision, so the webhook only takes their access away.
 		if payload.Event == "user.deleted" && existing.SSOProvider != "scim" {
-			if err := users.RevokeSSOUser(ctx, existing.ID, true); err != nil {
+			if err := users.RevokeErasedSSOUser(ctx, existing.ID); err != nil { // no sign-in under way makes it anew
 				return err
 			}
 			if k.BeforeDelete != nil {
