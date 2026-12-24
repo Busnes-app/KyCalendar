@@ -51,12 +51,18 @@ func (w *exportWorld) org(set string) {
 // delivered: what an export-only sign-in may do with it is this server's to hold.
 func (w *exportWorld) signIn(sub string, exportOnly bool) (*httptest.ResponseRecorder, xwing.PrivateKey) {
 	w.t.Helper()
+	return w.signInAs(sub, exportOnly, false)
+}
+
+// signInAs with stepUp is the sign-in a browser starts after signing out.
+func (w *exportWorld) signInAs(sub string, exportOnly, stepUp bool) (*httptest.ResponseRecorder, xwing.PrivateKey) {
+	w.t.Helper()
 	key, err := xwing.Generate()
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	w.pk = base64.RawURLEncoding.EncodeToString(key.Public().Bytes())
-	body, _ := json.Marshal(map[string]any{"return_to": "/calendar", "keyring_pk": w.pk, "auto": false})
+	body, _ := json.Marshal(map[string]any{"return_to": "/calendar", "keyring_pk": w.pk, "auto": false, "step_up": stepUp})
 	start := httptest.NewRequest("POST", "/api/sso/kysignon/login", bytes.NewReader(body))
 	start.Header.Set("Content-Type", "application/json")
 	login := httptest.NewRecorder()
@@ -385,6 +391,17 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 	got, err := read[calID].ExportItem(item)
 	if err != nil || string(got) != exportedEvent {
 		t.Fatalf("exported %q, %v", got, err)
+	}
+
+	// Signing out and in again opens the same session, which still only reads.
+	if got := w.as(out, "POST", "/api/auth/logout", ""); got.Code != 200 {
+		t.Fatalf("sign-out: %d", got.Code)
+	}
+	if out, _ = w.signInAs("alice", true, true); ssoSession(out) == nil {
+		t.Fatalf("signing in again after a sign-out: %d %s", out.Code, out.Header().Get("Location"))
+	}
+	if b := w.claim(out); !b.ExportOnly || b.Delivered || b.Cap != "" {
+		t.Fatalf("handoff after signing in again: %+v", b)
 	}
 
 	before := w.rows()

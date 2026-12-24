@@ -8,6 +8,7 @@ import { driveOrigin } from './drivePicker';
 import { Dashboard } from './pages/Dashboard';
 import { Login, WebSSO } from './pages/Login';
 import { CalendarKeyScreen } from './pages/CalendarKeyScreen';
+import { OrgStopped } from './pages/OrgStopped';
 import { useCalendarUnlock } from './useCalendarUnlock';
 import { ChangePassword } from './pages/ChangePassword';
 import { Backup } from './pages/Backup';
@@ -27,7 +28,7 @@ import './ky-ui/navigation.css';
 import './ky-ui/shell.css';
 import './ky-ui/appearance.css';
 import './ky-ui/appearance-themes.css';
-import { endServerSession } from './api';
+import { ORG_NOT_ACTIVE, endServerSession, orgNotActive } from './api';
 import { names, profile } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
@@ -85,6 +86,13 @@ export const App: React.FC = () => {
   // A retry keeps the unavailable view until it is answered. The busy button is aria-disabled,
   // not disabled: disabling the focused button would drop keyboard focus to the page.
   const [retrying, setRetrying] = useState(false);
+  // This browser's sign-in is from before the organisation stopped: said so, not shown as a sign-out.
+  const [stopped, setStopped] = useState(false);
+  useEffect(() => {
+    const stop = () => { setUser(null); setStopped(true); };
+    window.addEventListener(ORG_NOT_ACTIVE, stop);
+    return () => window.removeEventListener(ORG_NOT_ACTIVE, stop);
+  }, []);
   const checkAuth = async (retry = false) => {
     if (retry) setRetrying(true);
     else setLoading(true);
@@ -98,6 +106,10 @@ export const App: React.FC = () => {
       // The hosted build only runs on sealed calendars: settings that say otherwise are refused.
       if ((__KY_HOSTED_WEB__ && s?.sso_required !== true) || authResp.status >= 500 || authResp.status === 429) {
         down = true;
+        return;
+      }
+      if (await orgNotActive(authResp)) {
+        setStopped(true);
         return;
       }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
@@ -215,6 +227,8 @@ export const App: React.FC = () => {
     );
   }
 
+  if (stopped) return <OrgStopped signIn={() => setStopped(false)} />;
+
   if (!user) {
     const hosted = settings?.sso_required === true;
     const failedSSO = location.pathname === '/login' && new URLSearchParams(location.search).get('sso_error') === '1';
@@ -252,7 +266,7 @@ export const App: React.FC = () => {
 
   if (keyringUser && keyring.state !== 'open') {
     return shown(<CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
-      checking={keyring.state === 'checking'} />);
+      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} />);
   }
 
   // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking

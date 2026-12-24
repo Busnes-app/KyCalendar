@@ -469,10 +469,6 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	upsert := s.upsertSSOUser
 	if claims.ExportOnly {
-		if stepUp {
-			fail(http.StatusForbidden, "This sign-in can only download your calendars")
-			return
-		}
 		upsert = s.exportOnlyUser
 	}
 	user, err := upsert(withAuditIPHash(r.Context(), s.hashIP(r)), claims, p.Binding)
