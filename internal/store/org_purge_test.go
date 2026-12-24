@@ -256,7 +256,7 @@ func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
 			var user, org string
 			var revoked, erased bool
 			var expires, hard time.Time
-			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id || sid_hash || device_id, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id || sid_hash || device_id || CASE WHEN created_at IS NULL THEN '' ELSE 'when' END, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
 				user != "" || org != "" || !erased || !revoked || !expires.Equal(day.Add(24*time.Hour)) || !hard.Equal(expires) {
 				t.Errorf("%s: %q %q %v %v %v (%v)", tok, user, org, revoked, expires, hard, err)
 			}
@@ -284,8 +284,59 @@ func TestADeletedAccountsPhonesNameNobody(t *testing.T) {
 		if got := refs(t, s, []string{"ua"}); got["native_session_tombstones"] != 0 {
 			t.Errorf("the ended sign-ins still name the account, its login or its phone: %v", got)
 		}
+		if n, err := RowCountForTest(s, "native_session_tombstones", "token_hash = 'phone-a' AND created_at IS NULL"); err != nil || n != 1 {
+			t.Errorf("the ended sign-in still says when it began (%v)", err)
+		}
 		if end, err := s.Sessions().NativeSessionEnded(ctx, "phone-a", time.Now()); err != nil || end != NativeAccountEnded {
 			t.Errorf("the phone is told %v (%v)", end, err)
+		}
+	})
+}
+
+// What only counts together with the account goes when its ended sign-ins stop naming it. Nothing would clear
+// it later. Only a restore keeps the login's hash: the provider may still end that login.
+func TestEndedSignInsKeepNoLooseIDs(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		row := func(tok string) (got string) {
+			t.Helper()
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id || '|' || device_id || '|' || sid_hash || '|' || CASE WHEN created_at IS NULL THEN '' ELSE 'when' END FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		purgeWorld(t, s)
+		if _, err := s.db.ExecContext(ctx, `UPDATE users SET sso_provider = CASE id WHEN 'u1' THEN 'kysignon' ELSE 'local' END`); err != nil {
+			t.Fatal(err)
+		}
+		if got := row("phone-out"); got != "u1|u1|u1|when" {
+			t.Fatalf("an ended sign-in keeps %q", got)
+		}
+		if _, err := s.Users().BindSignIn(ctx, System, SignInBinding{Disable: []string{"kysignon"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for tok, want := range map[string]string{"phone-out": "|||", "phone-in": "|||", "phone-a": "ua|ua|ua|when"} {
+			if got := row(tok); got != want {
+				t.Errorf("another sign-in provider: %s keeps %q, want %q", tok, got, want)
+			}
+		}
+		if err := s.ResetAfterRestore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := row("phone-a"); got != "||ua|" {
+			t.Errorf("a restore: %q", got)
+		}
+	})
+	eachDialect(t, func(t *testing.T, s *SQLStore) { // an operator's purge, which tells no phone to erase
+		purgeWorld(t, s)
+		if _, err := s.db.ExecContext(t.Context(), `UPDATE orgs SET status = 'deleted' WHERE id = '`+string(DefaultOrg)+`'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.purgeOrg(t.Context(), DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := RowCountForTest(s, "native_session_tombstones", "token_hash = 'phone-out' AND NOT org_erased AND user_id || device_id || sid_hash = '' AND created_at IS NULL"); err != nil || n != 1 {
+			t.Errorf("an operator's purge leaves more than the hash (%v)", err)
 		}
 	})
 }
