@@ -194,7 +194,7 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 	return rows, nil
 }
 
-// errInvitationsOff: KYCALENDAR_INVITATIONS lets nobody new be invited.
+// errInvitationsOff: KYCALENDAR_INVITATIONS lets no invitation out.
 var errInvitationsOff = &scheduling.GuestRefusal{Code: "invitations_unavailable", Msg: "Inviting people isn't available yet"}
 
 // checkGuests is everything a change must meet before it is stored: who is told (GuestWrite.Check),
@@ -204,12 +204,14 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 	if err != nil {
 		return err
 	}
-	// A file's copy of somebody's event counts like a new guest: with invitations off nothing with
-	// guests appears, nor takes an ordinary event's place. What an organizer sent can still be filed:
-	// their invitation, or their cancellation as a called-off event.
+	// With invitations off no REQUEST goes out, to a guest of before either: they are known by address,
+	// and the message goes to the account that has the address now. A file's copy of somebody's event
+	// counts like a new guest: nothing with guests appears, nor takes an ordinary event's place. What an
+	// organizer sent can still be filed: their invitation, or their cancellation as a called-off event.
 	filed := write.Filed == itip.MethodRequest || (write.Filed == itip.MethodCancel && itip.Ended(write.Next))
+	invites := slices.ContainsFunc(write.Messages, func(m scheduling.GuestMessage) bool { return m.Method == itip.MethodRequest })
 	fromFile := (write.Prev == nil || !itip.Shared(write.Prev)) && !filed
-	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile) {
+	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile || invites) {
 		return errInvitationsOff
 	}
 	if err := s.mayInvite(ctx, org, added); err != nil {
@@ -221,6 +223,8 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 		}
 		if rows[i].Method == itip.MethodRequest {
 			rows[i].CountInviteBytes = true
+			// Counted by address: one that moved to another account counts as told before. That is at
+			// most one per moved address, and no sender can move one.
 			rows[i].NewInvitee = slices.Contains(added, write.Messages[i].To)
 		}
 	}

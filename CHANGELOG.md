@@ -15,7 +15,8 @@
   guests that already exists can't be changed in the browser until it uses the new route. Free/busy
   follows a person's own answer: an invitation they haven't answered shows as tentative, whatever its
   sender wrote into it (also when it says that it takes no time), a declined one as free. While
-  invitations are off the outbox route refuses them too (403 `invitations_unavailable`). Booking pages
+  invitations are off no invitation goes out by either route, a changed one for an earlier guest included
+  (403 `invitations_unavailable`); such an event can still be changed without telling them, or called off. Booking pages
   can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on
   every replica; leave it off for now, and never set it to `plan` before every server runs this version. A waiting message
   goes only to the account it was written for, also when its address belongs to someone else by then; for

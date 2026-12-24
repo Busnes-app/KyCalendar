@@ -469,7 +469,7 @@ func TestGuestsOldRoutesRefuse(t *testing.T) {
 	refused("a new event with guests, invitations off", put("", w.event(0, guests)), "")
 }
 
-// With invitations off nobody new is invited, but what exists can still be changed and called off.
+// With invitations off nobody is invited, but what exists can still be called off and answered.
 func TestGuestsSwitch(t *testing.T) {
 	w := newGuestWorld(t)
 	etag := w.invite()
@@ -543,6 +543,48 @@ func TestGuestsSwitch(t *testing.T) {
 		if r := w.dave.putGuests("/api/e2ee/v1/calendars/"+daveCal+"/objects/"+w.uid+".ics", "", body); r.Code != c.code {
 			t.Fatalf("a cancellation filed: %d %s, want %d", r.Code, r.Body.String(), c.code)
 		}
+	}
+}
+
+// With invitations off a changed time goes to nobody, a guest of before or whoever has their address
+// now. The organizer can still save it and say that the guests aren't told.
+func TestGuestsNoRequestWhileOff(t *testing.T) {
+	w := newGuestWorld(t)
+	etag := w.invite()
+	w.deliver()
+	w.env.cfg.Tenancy.Invitations = config.InvitationsOff
+	const bob, dave = "bob@example.com", "dave@example.com"
+	later := w.event(1, []string{bob, dave}, "20261214T090000Z=>20261214T093000Z")
+	refused := func(name string, to *p4Client) {
+		t.Helper()
+		r := w.alice.putGuests(w.path(), etag, w.save(later, []map[string]any{w.message(w.alice, bob, to, "REQUEST", later, 1)}, w.notTold(dave)))
+		if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "invitations_unavailable") {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+		if o := w.stored(); o == nil || o.ETag != etag {
+			t.Errorf("%s: the event changed", name)
+		}
+	}
+	refused("a guest of before", w.bob)
+	for _, m := range []struct{ id, email string }{{w.bob.user.ID, "earlier-" + bob}, {w.carol.ID, bob}} {
+		u, err := w.st.Users().GetUserByID(w.ctx, m.id)
+		if err == nil {
+			u.Email = m.email
+			err = w.st.Users().UpdateUser(w.ctx, u)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused("the address's next owner", nil)
+	w.deliver()
+	if b, c := len(w.inbox(w.bob.user)), len(w.inbox(w.carol)); b != 1 || c != 0 {
+		t.Errorf("bob has %d messages, carol %d, want the first invitation and none", b, c)
+	}
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(later, nil, w.notTold(bob), w.notTold(dave))))
+	w.deliver()
+	if n := len(w.inbox(w.carol)); n != 0 {
+		t.Errorf("carol got %d messages", n)
 	}
 }
 

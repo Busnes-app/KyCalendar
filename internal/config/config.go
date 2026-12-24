@@ -57,8 +57,9 @@ type TenancyConfig struct {
 	Invitations string
 }
 
-// Whom a multi-tenant server's members may invite to an event. With InvitationsOff nobody new;
-// events that have guests can still be changed and cancelled.
+// Whom a multi-tenant server's members may invite to an event. With InvitationsOff no invitation goes
+// out, to a guest of before either; an event that has guests can still be changed without telling
+// them, and cancelled.
 const (
 	InvitationsOff  = "off"
 	InvitationsPlan = "plan" // members of the same organization
