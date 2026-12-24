@@ -114,32 +114,8 @@ func awaitTXT(t *testing.T, name, want string) {
 // staffAtKyPost makes the staff administrator one at KyPost too, as the hosted runbook does: KyPost is
 // turned on for the staff organization, and the administrator holds KyPost's administrator role.
 func (s *suite) staffAtKyPost() {
-	b := *s.staff
-	var registry struct {
-		Records []struct{ ID, ClientID string }
-	}
-	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
-		b.t.Fatal(err)
-	}
-	app := ""
-	for _, r := range registry.Records {
-		if r.ClientID == "kypost" {
-			app = issuer + "/api/admin/app-registry/" + r.ID
-		}
-	}
-	if app == "" {
-		b.t.Fatal("no app registry record for kypost")
-	}
-	var made struct{ Role struct{ ID string } }
-	raw := b.admin(s.adminPass, 200, "POST", app+"/roles", map[string]string{"name": "kypost.admin", "description": "KyPost administrator"})
-	if json.Unmarshal(raw, &made) != nil || made.Role.ID == "" {
-		b.t.Fatalf("KyPost's administrator role: %s", raw)
-	}
-	b.org = b.staffOrg()["X-Ky-Org"]
-	b.admin(s.adminPass, 200, "PUT", app+"/staff-org", map[string]bool{"enabled": true})
-	admin := "/assignments/users/" + s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'")
-	b.admin(s.adminPass, 200, "PUT", app+admin, nil)
-	b.admin(s.adminPass, 200, "PUT", app+"/roles/"+made.Role.ID+admin, nil)
+	id := s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'")
+	s.appRole(s.t, "kypost", "kypost.admin", id)
 }
 
 // agentToken makes a read-only KyPost API token for p. It is never logged.
