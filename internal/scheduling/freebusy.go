@@ -323,8 +323,9 @@ func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, 
 // countAnswer rewrites cal, for free/busy only, by self's answer to each event somebody else
 // organizes: a declined one leaves the time free, and one without a yes is tentative. Only self's own
 // stored copy holds an answer: a message still in the inbox is tentative, whatever answer its sender
-// wrote into it. What its sender says about the time (TRANSP:TRANSPARENT) counts
-// only once there is an answer. An empty self changes nothing.
+// wrote into it, and also if it calls itself cancelled: only a cancellation does that, and an item one
+// follows isn't counted. What its sender says about the time (TRANSP:TRANSPARENT) counts only once
+// there is an answer. An empty self changes nothing.
 func countAnswer(cal *ical.Calendar, self itip.Address, own bool) {
 	if org := OrganizerOf(cal); self == "" || org == "" || org == string(self) {
 		return
@@ -346,7 +347,7 @@ func countAnswer(cal *ical.Calendar, self itip.Address, own bool) {
 			switch st := ev.Props.Get(ical.PropStatus); {
 			case answer == "DECLINED":
 				ev.Props.SetText(ical.PropTransparency, "TRANSPARENT")
-			case answer != "ACCEPTED" && (st == nil || !strings.EqualFold(st.Value, "CANCELLED")):
+			case answer != "ACCEPTED" && (!own || st == nil || !strings.EqualFold(st.Value, "CANCELLED")):
 				ev.Props.SetText(ical.PropStatus, "TENTATIVE")
 				if answer != "TENTATIVE" {
 					ev.Props.SetText(ical.PropTransparency, "OPAQUE")

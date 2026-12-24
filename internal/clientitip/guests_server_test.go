@@ -12,7 +12,7 @@ import (
 
 // What a client plans is what the server's check takes, from the readable halves alone.
 func init() {
-	serverCheck = func(t *testing.T, self string, prev []byte, plan *GuestPlan, filing bool) {
+	serverCheck = func(t *testing.T, self string, prev []byte, plan *GuestPlan, filed string) {
 		t.Helper()
 		half := func(raw []byte) []byte {
 			sk, _, err := skeleton.SplitV2(raw, skeleton.Holder)
@@ -21,7 +21,7 @@ func init() {
 			}
 			return sk
 		}
-		w := scheduling.GuestWrite{Filing: filing, Unchanged: plan.Unchanged}
+		w := scheduling.GuestWrite{Filed: filed, Unchanged: plan.Unchanged}
 		w.Self, _ = itip.ParseAddress("mailto:" + self)
 		var err error
 		if w.Next, err = itip.Decode(half(plan.Object)); err != nil {

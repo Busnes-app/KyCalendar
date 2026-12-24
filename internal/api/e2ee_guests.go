@@ -86,7 +86,7 @@ func (s *Server) handleE2EEPutGuests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	self, _ := itip.ParseAddress("mailto:" + user.Email)
-	write := scheduling.GuestWrite{Self: self, Next: next, Filing: obj.FoldInboxID != "", Unchanged: req.GuestsUnchanged}
+	write := scheduling.GuestWrite{Self: self, Next: next, Unchanged: req.GuestsUnchanged}
 	msgs, err := guestRows(user, &req, &write, time.Now().UTC())
 	if err != nil {
 		s.writeGuestError(w, err)
@@ -108,6 +108,13 @@ func (s *Server) handleE2EEPutGuests(w http.ResponseWriter, r *http.Request) {
 		if stored {
 			if write.Prev, _, err = skeleton.ParseAndValidateV2(prev.Data); err != nil {
 				s.writeE2EEStoreError(w, store.ErrInvalidSkeleton)
+				return
+			}
+		}
+		if obj.FoldInboxID != "" {
+			// An item's method never changes, and the write refuses one that is gone by then.
+			if write.Filed, err = s.store.E2EE().InboxMethod(r.Context(), user.ID, obj.FoldInboxID); err != nil {
+				s.writeE2EEStoreError(w, err)
 				return
 			}
 		}
@@ -198,9 +205,11 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 		return err
 	}
 	// A file's copy of somebody's event counts like a new guest: with invitations off nothing with
-	// guests appears. What a colleague sent before they were turned off can still be filed, and the mark
-	// of an ended event moves when its calendar is deleted.
-	fromFile := write.Prev == nil && !write.Filing && !itip.Mark(write.Next)
+	// guests appears, nor takes the place of an ordinary event or of a mark. What an organizer sent can
+	// still be filed: their invitation, or their cancellation as a called-off event. A mark moves with
+	// its calendar.
+	filed := write.Filed == itip.MethodRequest || (write.Filed == itip.MethodCancel && itip.Ended(write.Next))
+	fromFile := (write.Prev == nil || !itip.Shared(write.Prev) || itip.Mark(write.Prev)) && !itip.Mark(write.Next) && !filed
 	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile) {
 		return errInvitationsOff
 	}

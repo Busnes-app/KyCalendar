@@ -25,7 +25,7 @@ type GuestWrite struct {
 	Prev, Next *ical.Calendar // Prev is nil for a new event
 	Messages   []GuestMessage
 	NotTold    []itip.Address // left out by the writer's own choice
-	Filing     bool           // the write files a message from the writer's scheduling inbox
+	Filed      string         // the method of the message from the writer's scheduling inbox it files, "" for none
 	Unchanged  bool           // the organizer says that nothing changed for the guests
 }
 
@@ -141,11 +141,12 @@ func (w GuestWrite) checkOrganizer(after []itip.Address, told map[itip.Address]b
 }
 
 // checkAnswer checks a write to a copy of organizer's event: at most one REPLY, theirs alone, that
-// says what the copy says. Removing the event (its mark) answers DECLINED.
+// says what the copy says. Removing the event (its mark), or calling a copy off that its organizer
+// didn't, answers DECLINED.
 func (w GuestWrite) checkAnswer(organizer itip.Address) error {
 	answer := itip.Answer(w.Next, w.Self)
-	gone := itip.Ended(w.Next) && (w.Filing || (w.Prev != nil && itip.Ended(w.Prev))) // the organizer called it off
-	if itip.Mark(w.Next) && !gone {
+	gone := itip.Ended(w.Next) && (w.Filed == itip.MethodCancel || (w.Prev != nil && itip.Ended(w.Prev))) // the organizer called it off
+	if itip.Ended(w.Next) && !gone {
 		answer = "DECLINED"
 	}
 	if len(w.NotTold) > 0 && w.NotTold[0] != organizer {
@@ -170,7 +171,7 @@ func (w GuestWrite) checkAnswer(organizer itip.Address) error {
 	was := answer // a copy that is new and not from the inbox is a file's, and nobody waits for it
 	if w.Prev != nil {
 		was = itip.Answer(w.Prev, w.Self)
-	} else if w.Filing {
+	} else if w.Filed != "" {
 		was = "NEEDS-ACTION"
 	}
 	if was != answer {

@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 // serverCheck runs the server's own check over a plan; nil where it doesn't build (WebAssembly).
-var serverCheck func(t *testing.T, self string, prev []byte, plan *GuestPlan, filing bool)
+var serverCheck func(t *testing.T, self string, prev []byte, plan *GuestPlan, filed string)
 
 // desk is one colleague's browser with their copy of the event.
 type desk struct {
@@ -53,8 +54,8 @@ func (o *office) env(p *person, ps *contentkey.PinState) *Env {
 	return e
 }
 
-// keep checks a plan against the server's rule and makes it the stored copy.
-func (d *desk) keep(plan *GuestPlan, err error, filing bool) *GuestPlan {
+// keep checks a plan, which files a message of method filed ("" for none), against the server's rule and makes it the stored copy.
+func (d *desk) keep(plan *GuestPlan, err error, filed string) *GuestPlan {
 	d.t.Helper()
 	if err != nil {
 		d.t.Fatal(err)
@@ -63,7 +64,7 @@ func (d *desk) keep(plan *GuestPlan, err error, filing bool) *GuestPlan {
 		d.t.Fatalf("refused: %v", plan.Refused)
 	}
 	if serverCheck != nil {
-		serverCheck(d.t, d.p.email, d.copy.Base, plan, filing)
+		serverCheck(d.t, d.p.email, d.copy.Base, plan, filed)
 	}
 	// What is stored is what a reload reads.
 	sb, err := skeleton.EncodeState(plan.State)
@@ -88,7 +89,7 @@ func (d *desk) keep(plan *GuestPlan, err error, filing bool) *GuestPlan {
 func (d *desk) save(ics []byte, notTold []string, guests ...string) *GuestPlan {
 	d.t.Helper()
 	plan, err := d.env.PlanGuests(GuestEdit{Old: d.copy.Base, New: ics, Guests: mails(guests), NotTold: mails(notTold), State: d.copy.State})
-	return d.keep(plan, err, false)
+	return d.keep(plan, err, "")
 }
 
 func mails(ids []string) []string {
@@ -108,11 +109,19 @@ func (d *desk) open(m Message) *Invitation {
 	return inv
 }
 
+// filedAs is the method of the message inv was opened from.
+func filedAs(inv *Invitation) string {
+	if inv.Outcome == InvitationCancel {
+		return itip.MethodCancel
+	}
+	return itip.MethodRequest
+}
+
 // answer files an opened invitation with an answer and returns the REPLY.
 func (d *desk) answer(inv *Invitation, partstat string) Message {
 	d.t.Helper()
 	plan, err := d.env.PlanAnswer(AnswerEdit{Object: inv.Object, State: inv.State, Answer: partstat})
-	d.keep(plan, err, true)
+	d.keep(plan, err, filedAs(inv))
 	if len(plan.Messages) != 1 {
 		d.t.Fatalf("an answer sent %d messages", len(plan.Messages))
 	}
@@ -123,7 +132,7 @@ func (d *desk) answer(inv *Invitation, partstat string) Message {
 func (d *desk) take(inv *Invitation) {
 	d.t.Helper()
 	plan, err := d.env.PlanAnswer(AnswerEdit{Object: inv.Object, State: inv.State})
-	d.keep(plan, err, true)
+	d.keep(plan, err, filedAs(inv))
 }
 
 func (d *desk) reply(m Message, from string) *FiledReply {
@@ -132,7 +141,7 @@ func (d *desk) reply(m Message, from string) *FiledReply {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	d.keep(&GuestPlan{Object: r.Object, State: r.State, Unchanged: true}, nil, true)
+	d.keep(&GuestPlan{Object: r.Object, State: r.State, Unchanged: true}, nil, itip.MethodReply)
 	return r
 }
 
@@ -312,7 +321,7 @@ func TestCalledOffStaysOff(t *testing.T) {
 	if err == nil && (len(d.Messages) != 0 || bytes.Contains(d.Object, []byte(secret)) || bytes.Contains(d.Object, []byte("bob"))) {
 		t.Fatalf("alice's mark: %s", d.Object)
 	}
-	alice.keep(d, err, false)
+	alice.keep(d, err, "")
 }
 
 func TestRemovedAndInvitedAgain(t *testing.T) {
@@ -339,7 +348,7 @@ func TestRemovedAndInvitedAgain(t *testing.T) {
 	}
 	// Bob removes the event himself: declined, and only a mark stays.
 	plan, err := bob.env.PlanAnswer(AnswerEdit{Object: bob.copy.Base, State: bob.copy.State, Remove: true})
-	bob.keep(plan, err, false)
+	bob.keep(plan, err, "")
 	if bytes.Contains(plan.Object, []byte(secret)) || len(plan.Messages) != 1 {
 		t.Fatalf("bob removes it: %s", plan.Object)
 	}
@@ -374,7 +383,7 @@ func TestLeftOutThenTold(t *testing.T) {
 		t.Fatalf("carol is behind in %q", c.Behind)
 	}
 	re, err := alice.env.Remind(alice.copy.Base, alice.copy.State, mails([]string{"bob"}))
-	alice.keep(re, err, false)
+	alice.keep(re, err, "")
 	if g := alice.guest("bob"); g.Behind != "" {
 		t.Fatalf("bob was told: %+v", g)
 	}
@@ -422,7 +431,7 @@ func TestGuestWithoutAKeyGetsTheTimes(t *testing.T) {
 	cd.answer(inv, "ACCEPTED")
 	alice.env.Pins = pins(t, alice.p, []*person{o.desk["bob"].p, carol})
 	re, err := alice.env.Remind(alice.copy.Base, alice.copy.State, mails([]string{"carol"}))
-	alice.keep(re, err, false)
+	alice.keep(re, err, "")
 	inv = cd.open(msgTo(t, re, "carol"))
 	if inv.Outcome != InvitationUpdate || inv.TimesOnly || !bytes.Contains(inv.Object, []byte(secret)) || answerOf(inv.Object, "carol@acme.example") != "ACCEPTED" {
 		t.Fatalf("the details: %s %s", inv.Outcome, inv.Object)

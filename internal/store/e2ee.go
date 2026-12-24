@@ -252,6 +252,8 @@ type E2EEStore interface {
 	ListPendingShares(ctx context.Context, org OrgID, userID string) (E2EEPendingShares, error)
 
 	ListSchedulingInbox(ctx context.Context, org OrgID, userID string, limit int) ([]SchedulingInboxItem, error)
+	// InboxMethod is the method of userID's inbox item id, ErrPreconditionFailed when it isn't there.
+	InboxMethod(ctx context.Context, userID, id string) (string, error)
 	PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error
 	// InboxUIDs and InboxSkeletons are what free/busy reads of an account's scheduling inbox.
 	InboxUIDs(ctx context.Context, userID string) ([]string, error)
@@ -2009,6 +2011,14 @@ func (e *e2eeStore) ListSchedulingInbox(ctx context.Context, org OrgID, userID s
 	return e.listInbox(ctx, userID, limit)
 }
 
+func (e *e2eeStore) InboxMethod(ctx context.Context, userID, id string) (method string, err error) {
+	err = e.store.db.QueryRowContext(ctx, e.q(`SELECT method FROM scheduling_inbox WHERE id = ? AND user_id = ?`), id, userID).Scan(&method)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrPreconditionFailed
+	}
+	return method, err
+}
+
 func (e *e2eeStore) listInbox(ctx context.Context, userID string, limit int) ([]SchedulingInboxItem, error) {
 	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version
 FROM scheduling_inbox WHERE user_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`), userID, limit)
@@ -2086,7 +2096,7 @@ ORDER BY created_at ASC, id ASC LIMIT ?`), args...)
 // PutSchedulingInbox files one message in an account's scheduling inbox. A client message carries
 // its envelope or reply record; a mailed invitation (provenance "mail") carries none, but names
 // its sender and the inbox key version it is sealed to. A repeated message ID is a no-op; a full
-// inbox is ErrQuotaExceeded.
+// inbox is ErrQuotaExceeded, an account that isn't active ErrNotFound.
 func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error {
 	if err := skeleton.ValidateV2(item.Skeleton); err != nil {
 		return ErrInvalidSkeleton
@@ -2127,6 +2137,12 @@ func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *Sch
 		}
 		if err := e.store.calendars.lockOwner(ctx, tx, "user", item.UserID); err != nil {
 			return struct{}{}, err
+		}
+		var active int
+		if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM users WHERE id = ? AND status = 'active' AND role <> 'admin'`), item.UserID).Scan(&active); err != nil {
+			return struct{}{}, err
+		} else if active == 0 {
+			return struct{}{}, ErrNotFound
 		}
 		var dup int
 		switch err := tx.QueryRowContext(ctx, e.q(`SELECT 1 FROM scheduling_inbox WHERE user_id = ? AND message_id = ?`),

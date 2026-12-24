@@ -28,6 +28,7 @@ type OutboxMessage struct {
 	SenderID    string // the user the message speaks for
 	Method      string
 	Recipient   string // calendar user address; internal or external is decided at delivery
+	RecipientID string // the account a client-sealed message was checked for; "" for others, and in rows from before migration 63
 	Body        []byte
 	Status      string // pending, delivered, failed, expired or OutboxNotTold
 	Attempts    int
@@ -173,18 +174,18 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 	// Several rows a statement: the sender's org waits on this transaction, and a meeting has a row
 	// for each guest.
 	for chunk := range slices.Chunk(fresh, outboxInsertRows) {
-		args := make([]any, 0, len(chunk)*18)
+		args := make([]any, 0, len(chunk)*19)
 		for _, m := range chunk {
 			digest := ""
 			if m.MustBeNew {
 				digest = m.digest()
 			}
 			args = append(args, m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt),
-				m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), cmp.Or(m.Status, "pending"), now, now, digest, m.SenderID)
+				m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), cmp.Or(m.Status, "pending"), now, now, digest, m.RecipientID, m.SenderID)
 		}
-		row := `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'',?,?,` + userOrg + `)`
+		row := `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'',?,?,?,` + userOrg + `)`
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO scheduling_outbox
- (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,digest,org_id)
+ (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,digest,recipient_id,org_id)
  VALUES `+strings.TrimSuffix(strings.Repeat(row+",", len(chunk)), ",")+` ON CONFLICT (dedupe_key) DO NOTHING`), args...); err != nil {
 			return err
 		}
@@ -253,7 +254,7 @@ func validateHostedOutbox(m *OutboxMessage) error {
 
 func (c *calendarStore) DueOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error) {
 	utcNow := now.UTC()
-	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, kind, message_id, cell, key_version, status, attempts, next_attempt_at, last_error, created_at
+	rows, err := c.store.db.QueryContext(ctx, c.q(`SELECT id, dedupe_key, sender_id, method, recipient, body, sealed, envelope_record, expires_at, kind, message_id, cell, key_version, status, attempts, next_attempt_at, last_error, created_at, recipient_id
 FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (expires_at IS NULL OR expires_at > ?) AND `+c.store.orgServes("scheduling_outbox.org_id")+` AND `+c.store.unpaused("scheduling_outbox.sender_id")+` ORDER BY created_at, id LIMIT ?`), utcNow, utcNow, limit)
 	if err != nil {
 		return nil, err
@@ -265,7 +266,7 @@ FROM scheduling_outbox WHERE status = 'pending' AND next_attempt_at <= ? AND (ex
 		var exp sql.NullTime
 		var kv int64
 		if err := rows.Scan(&m.ID, &m.DedupeKey, &m.SenderID, &m.Method, &m.Recipient, &m.Body, &m.Sealed, &m.EnvelopeRecord, &exp,
-			&m.Kind, &m.MessageID, &m.Cell, &kv, &m.Status, &m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt); err != nil {
+			&m.Kind, &m.MessageID, &m.Cell, &kv, &m.Status, &m.Attempts, &m.NextAttempt, &m.LastError, &m.CreatedAt, &m.RecipientID); err != nil {
 			return nil, err
 		}
 		m.KeyVersion = uint64(kv)
