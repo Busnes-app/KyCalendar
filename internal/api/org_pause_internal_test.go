@@ -588,6 +588,27 @@ func TestAPhoneSignedOutByHandIsTold(t *testing.T) {
 	w.revoked("the phone's own sign-out")
 }
 
+// Only KyIdentity says why a login ended. Another provider's logout, which never does, may as well be a timeout.
+func TestOnlyKyIdentitysLogoutMeansByHand(t *testing.T) {
+	for kind, told := range map[string]string{sso.KindKyIdentity: "device_revoked", sso.KindOIDC: "session_revoked"} {
+		for _, subject := range []bool{false, true} {
+			w := newPauseWorld(t)
+			live := w.s.signin.Load()
+			p := sso.NewProvider(kind, "Acme", w.idp.URL, "kc", "", w.idp.Client())
+			p.Binding = live.Binding // the same logins
+			w.s.signin.Store(p)
+			sid := w.sid("phone")
+			if subject {
+				sid = ""
+			}
+			w.deliver(w.logout(sid, ""))
+			if code, got := w.asks("/api/calendars"); code != 401 || got != told {
+				t.Errorf("%s, subject-wide %t: %d %s, want %s", kind, subject, code, got, told)
+			}
+		}
+	}
+}
+
 // asks is what the phone hears on path.
 func (w *pauseWorld) asks(path string) (int, string) {
 	w.Helper()

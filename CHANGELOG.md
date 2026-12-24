@@ -12,8 +12,8 @@
 
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
-  sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a
-  restore, a switch of the sign-in provider and sign-ins that ended before this version. The server keeps
+  sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a
+  sign-out at any other sign-in provider, a changed role, a restore, a switch of the sign-in provider and sign-ins that ended before this version. The server keeps
   a hash of the sign-in's ID, the phone's device ID and when the sign-in began with the ended sign-in, and
   removes them with the account. Upgrade every replica: an older one still answers `session_revoked`. One additive migration (65).
 
