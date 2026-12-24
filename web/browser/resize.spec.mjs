@@ -36,7 +36,8 @@ test('calendar list keeps its drafts across the phone breakpoint', async ({ brow
     expect(await list.evaluate((el) => ({ probe: el.dataset.probe, inShell: !!el.closest('.ky-sidebar') }))).toEqual({ probe: 'same node', inShell: true });
     await expect(rename).toBeVisible();
     await expect(rename).toHaveValue('Draft rename');
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // The page draws its new layout after the resize.
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   };
   // Typing in the list keeps the disclosure open when the screen narrows, and back.
   for (const w of [other, width]) {
@@ -46,6 +47,7 @@ test('calendar list keeps its drafts across the phone breakpoint', async ({ brow
 
   // On a phone the disclosure closes (Escape returns focus to it) and reopens with the drafts.
   await page.setViewportSize({ width: 390, height });
+  await expect(page.locator('.kc-mini')).toHaveCount(0); // the app has noticed: Escape means the disclosure now
   await rename.focus();
   await page.keyboard.press('Escape');
   await expect(list).toBeHidden();
