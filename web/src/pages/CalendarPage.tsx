@@ -378,7 +378,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
       start: allDay ? localDate(start) : localDateTime(start),
       end: allDay ? localDate(addDays(end, -1)) : localDateTime(end),
     };
-    const body = bodyFromForm(form, zone, ev.recurring ? scope : 'all', ev.recurrence_id);
+    const body = bodyFromForm(form, zone, ev.recurring || ev.alone ? scope : 'all', ev.recurrence_id);
     if (typeof body === 'string') {
       fail(body);
       return;
@@ -396,8 +396,9 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   }
 
   const onMove = (arg: MoveArg) => {
-    if ((arg.event.extendedProps.info as EventInfo).recurring) setPending(arg);
-    else void saveMove(arg, 'all');
+    const ev = arg.event.extendedProps.info as EventInfo;
+    if (ev.recurring) setPending(arg);
+    else void saveMove(arg, ev.alone ? 'this' : 'all');
   };
 
   // One portal target at every width, so crossing the breakpoint never remounts the list and its

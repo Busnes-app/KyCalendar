@@ -39,7 +39,9 @@ it('writes one file per calendar, in order, under names that are safe and never 
 
 it('shows an event in its own time zone, a floating one in none, and an all-day one by its last day', () => {
   expect(eventTime(item())).toMatch(/9:00.*10:00.*\(Europe\/Berlin\)$/);
-  const floating = eventTime(item({ zone: '' }));
+  // A floating time was read in this browser's zone, so it shows as the time it was written as.
+  const wall = (time: string) => new Date(time).toISOString();
+  const floating = eventTime(item({ zone: '', series_start: wall('2026-12-14T08:00:00'), series_end: wall('2026-12-14T09:00:00') }));
   expect(floating).toMatch(/8:00.*9:00/);
   expect(floating).not.toContain('(');
   expect(eventTime(item({ zone: '', date: '2026-12-14T08:00:00Z' }))).toContain(`(${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
@@ -98,8 +100,10 @@ it('shows a moved occurrence with the time it had and the one it has', () => {
   const day = { all_day: true, series_start: '2026-12-14', series_end: '2026-12-15', zone: '', date: '2026-12-14' };
   expect(lines({ ...day, overrides: { '20261221': { ...own, start: '2026-12-23', end: '2026-12-25', was_end: '2026-12-22', all_day: true } } }).slice(1, 3))
     .toEqual([expect.stringMatching(/^Was: .*21, 2026$/), expect.stringMatching(/^Now: .*23, 2026 to .*24, 2026$/)]);
-  const floating = lines({ zone: '', overrides: { '20261221T080000': { ...timed('2026-12-21T12:00:00Z', '2026-12-21T13:00:00Z', '2026-12-21T09:00:00Z', ''), floating: true } } });
-  expect(floating[1]).toMatch(/8:00.* to .*9:00/);
+  const wall = (time: string) => new Date(time).toISOString();
+  const floating = lines({ zone: '', overrides: { '20261221T080000': { ...timed(wall('2026-12-21T12:00:00'), wall('2026-12-21T13:00:00'), wall('2026-12-21T09:00:00'), ''), floating: true } } });
+  expect(floating[1]).toMatch(/21.*8:00.* to .*9:00/);
+  expect(floating[2]).toMatch(/12:00.* to .*1:00/);
   expect(floating.join()).not.toContain('(');
   // A time that doesn't read is not passed off as the old one.
   expect(lines({ overrides: { '20261221T080000Z': own } })[2]).toBe('Now: Time not readable here; see the .ics file');

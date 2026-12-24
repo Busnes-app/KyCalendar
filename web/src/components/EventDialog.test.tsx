@@ -123,6 +123,25 @@ describe('EventDialog', () => {
     expect(calls[0].url).toBe('/api/events/cal_p/u1?scope=this&recurrence_id=20261012T070000Z');
   });
 
+  it('edits and deletes a changed occurrence without its series as that occurrence', async () => {
+    const calls = capture();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    // series_start is the first of several such occurrences, not this one.
+    const alone: EventInfo = { ...recurring, recurring: false, alone: true, repeat: { freq: '' } };
+    render(<EventDialog calendars={cals} event={alone} initial={formFromEvent(alone, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByLabelText('All events')).toBeNull();
+    expect(screen.queryByLabelText('Repeat')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const body = calls[0].body as { start: string };
+    expect(body).toMatchObject({ scope: 'this', recurrence_id: '20261012T070000Z' });
+    expect(new Date(body.start).toISOString()).toBe('2026-10-12T07:00:00.000Z');
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(window.confirm).toHaveBeenCalledWith('Delete this event?');
+    expect(calls[1].url).toBe('/api/events/cal_p/u1?scope=this&recurrence_id=20261012T070000Z');
+  });
+
   it('reports a conflict and asks to reload', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ error: 'changed', code: 'conflict' }), { status: 412 }));
     const onDone = vi.fn();

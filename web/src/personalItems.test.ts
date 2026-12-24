@@ -95,8 +95,9 @@ it('hands the served worker keys to the browser only for a subscribed collection
   await syncPersonalItems(calendar, session, new AbortController().signal);
   await syncPersonalItems({ ...calendar, readOnly: true, subscribed: true }, session, new AbortController().signal);
   const wires = vi.mocked(calendarCrypto.readPersonalItem).mock.calls.map((c) => c[1]);
-  expect(wires[0]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==' });
-  expect(wires[1]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==', feed: true, worker_keys: obj.worker_keys });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  expect(wires[0]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==', zone });
+  expect(wires[1]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==', feed: true, worker_keys: obj.worker_keys, zone });
 });
 
 it('says which error refused a write', async () => {
