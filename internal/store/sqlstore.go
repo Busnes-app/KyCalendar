@@ -108,9 +108,9 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 		}
 	}
 	// Account states are as old as the backup too: no app may be told by them that its account ended.
-	// What only counts together with the account goes too. The org stays: if KyIdentity reports it deleted, its
+	// What only counts together with the account goes too, but a phone removed before the backup is still told so. The org stays: if KyIdentity reports it deleted, its
 	// purge still tells these phones. So does the login's hash: somebody may yet end that login on purpose.
-	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET user_id = '', device_id = '', created_at = NULL"); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET "+keepRemovedPhone+"user_id = '', device_id = '', created_at = NULL"); err != nil {
 		return err
 	}
 	// Messages queued before the backup describe an older calendar: never send them.
@@ -1118,7 +1118,7 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 		// These people are only signed out: nobody ended their accounts, so no app of theirs may ever
 		// be told so (NativeAccountEnded), also after a switch back. One disabled before keeps its answer.
 		// This stands after the deletion above, whose trigger has just written these sign-ins' tombstones.
-		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET user_id = '', sid_hash = '', device_id = '', created_at = NULL WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
+		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET "+keepRemovedPhone+"user_id = '', sid_hash = '', device_id = '', created_at = NULL WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
 			return 0, err
 		}
 		res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET status = 'inactive', updated_at = ? WHERE "+live), append([]any{time.Now().UTC()}, args...)...)

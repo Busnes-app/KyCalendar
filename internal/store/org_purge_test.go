@@ -341,6 +341,63 @@ func TestEndedSignInsKeepNoLooseIDs(t *testing.T) {
 	})
 }
 
+// A removed phone is told so also when it asks only after the server forgot whose it was, whether its sign-in
+// had ended before or ended with that. The answer of a phone nobody removed doesn't change.
+func TestARemovedPhoneIsToldAfterItsAccountIsForgotten(t *testing.T) {
+	for name, forget := range map[string]func(context.Context, *SQLStore) error{
+		"a restore": func(ctx context.Context, s *SQLStore) error { return s.ResetAfterRestore(ctx) },
+		"another sign-in provider": func(ctx context.Context, s *SQLStore) error {
+			_, err := s.Users().BindSignIn(ctx, System, SignInBinding{Disable: []string{"kysignon"}}, nil)
+			return err
+		},
+		"an operator's purge": func(ctx context.Context, s *SQLStore) error {
+			if _, err := s.db.ExecContext(ctx, `UPDATE orgs SET status = 'deleted' WHERE id = '`+string(DefaultOrg)+`'`); err != nil {
+				return err
+			}
+			return s.purgeOrg(ctx, DefaultOrg)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachDialect(t, func(t *testing.T, s *SQLStore) {
+				ctx := context.Background()
+				purgeWorld(t, s)
+				now := time.Now().UTC()
+				exec := func(q string, args ...any) {
+					t.Helper()
+					if _, err := s.db.ExecContext(ctx, s.rebind(q), args...); err != nil {
+						t.Fatalf("%s: %v", q, err)
+					}
+				}
+				exec(`UPDATE users SET sso_provider = 'kysignon' WHERE id = 'u1'`)
+				for _, tok := range []string{"lost ended", "lost live", "lost expired", "kept ended", "kept live", "kept expired"} {
+					exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native, device_id) VALUES (?, 'u1', ?, ?, ?, TRUE, ?)`, tok, now, now.Add(time.Hour), now.Add(time.Hour), "dev "+tok)
+				}
+				exec(`DELETE FROM sessions WHERE token_hash LIKE '% ended' OR token_hash LIKE '% expired'`)
+				if err := s.sessions.markExpired(ctx, s.db, []string{"lost expired", "kept expired"}); err != nil {
+					t.Fatal(err)
+				}
+				for _, tok := range []string{"lost ended", "lost live", "lost expired"} {
+					exec(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES ('u1', ?, ?)`, "dev "+tok, now)
+				}
+				if err := forget(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+				for tok, want := range map[string]NativeSessionEnd{
+					"lost ended": NativeSignedOutByHand, "lost live": NativeSignedOutByHand, "lost expired": NativeSignedOutByHand,
+					"kept ended": NativeSessionRevoked, "kept live": NativeSessionRevoked, "kept expired": NativeSessionExpired,
+				} {
+					if end, err := s.Sessions().NativeSessionEnded(ctx, tok, now); err != nil || end != want {
+						t.Errorf("%s: %v %v, want %v", tok, end, err, want)
+					}
+				}
+				if n, err := RowCountForTest(s, "native_session_tombstones", "user_id = 'u1' OR token_hash LIKE 'lost %' AND user_id || device_id <> ''"); err != nil || n != 0 {
+					t.Errorf("%d ended sign-ins still name the account or the phone (%v)", n, err)
+				}
+			})
+		})
+	}
+}
+
 // TestRestoreMakesCustomerOrgsStale is the tenancy spec's restore test at the store: after
 // ResetAfterRestore every customer org but a tombstone is stale, refused with every account,
 // and the poll cursor is gone; the staff org is untouched. A full poll then brings back the
