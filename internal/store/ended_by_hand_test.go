@@ -82,6 +82,7 @@ func TestOnlyASignInEndedByHandIsToldSo(t *testing.T) {
 	must(st.ResetAfterRestore(ctx))
 	told("a restore", "backup", store.NativeSessionRevoked)
 	told("ended by hand before the backup", "old", store.NativeSignedOutByHand)
+	told("removed before the backup", "removed", store.NativeSignedOutByHand)
 	must(st.Sessions().EndSSOSession(ctx, "sid-backup", "", now.Add(time.Minute), store.EndByHand))
 	told("ended by hand after the restore", "backup", store.NativeSignedOutByHand)
 }

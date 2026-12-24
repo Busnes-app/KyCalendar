@@ -294,7 +294,7 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 WHERE org_id = ? AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND erase_phones = ?)`), dayEnd, dayEnd, org, org, erasePhonesNow); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET org_id = '', sid_hash = '', device_id = '', created_at = NULL,
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET `+keepRemovedPhone+`org_id = '', sid_hash = '', device_id = '', created_at = NULL,
  user_id = CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id AND u.status <> 'inactive') THEN '' ELSE user_id END
 WHERE org_id = ?`), org); err != nil {
 		return err
