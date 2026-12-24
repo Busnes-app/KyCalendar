@@ -1432,24 +1432,21 @@ func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id stri
 }
 
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
-	return u.revokeSSOUser(ctx, userID, deactivate, nil, "")
+	return u.revokeSSOUser(ctx, userID, deactivate, nil, false)
 }
 
 func (u *userStore) RevokeErasedSSOUser(ctx context.Context, userID string) error {
-	return u.revokeSSOUser(ctx, userID, true, nil, ", username = 'removed:' || id")
+	return u.revokeSSOUser(ctx, userID, true, nil, true)
 }
 
 func (u *userStore) EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	rename := ""
-	if at.Deleted { // people still see the name they knew
-		rename = ", display_name = CASE WHEN display_name = '' THEN username ELSE display_name END, username = 'removed:' || id"
-	}
-	return u.revokeSSOUser(ctx, userID, true, &at, rename)
+	return u.revokeSSOUser(ctx, userID, true, &at, false)
 }
 
-// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates. rename is SQL
-// that frees a deleted person's username: the directory gives it to the next person at once.
-func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, rename string) error {
+// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates; erased is
+// RevokeErasedSSOUser. A deletion or an erasure frees the username: the directory gives it to the next
+// person at once.
+func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, erased bool) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -1464,13 +1461,22 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	case deactivate:
 		set += ", status = 'inactive', ended_by = 'final'"
 	}
+	switch {
+	case erased:
+		if err := u.forgetOutbox(ctx, tx, userID); err != nil {
+			return err
+		}
+		set += ", username = 'removed:' || id, display_name = '', email = ''"
+	case at != nil && at.Deleted: // people still see the name they knew
+		set += ", display_name = CASE WHEN display_name = '' THEN username ELSE display_name END, username = 'removed:' || id"
+	}
 	args = append(args, userID)
 	if at != nil && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
 		where += " AND NOT (status = 'active' AND pause_revision > ? AND pause_signed >= ?)"
 		args = append(args, at.Revision, at.signed())
 	}
 	// Row first, as in changeAccess: the row lock keeps a concurrent sign-in from slipping a grant in after the purge.
-	res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET "+set+rename+" WHERE "+where), args...)
+	res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET "+set+" WHERE "+where), args...)
 	if err != nil {
 		return err
 	}
@@ -1507,6 +1513,18 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		}
 	}
 	return tx.Commit()
+}
+
+// forgetOutbox deletes the messages an erased person sent or was sent: they name them, and none is
+// delivered any more. A message that names no account is known by its address alone. That may be the next
+// person's by now, so what was queued since they came stays until PruneOutbox.
+func (u *userStore) forgetOutbox(ctx context.Context, tx *sql.Tx, userID string) error {
+	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE sender_id = ? OR recipient_id = ?
+OR (recipient_id = '' AND EXISTS (SELECT 1 FROM users e WHERE e.id = ? AND e.email <> '' AND e.org_id = scheduling_outbox.org_id
+ AND LOWER(scheduling_outbox.recipient) = 'mailto:' || LOWER(e.email)
+ AND NOT EXISTS (SELECT 1 FROM users v WHERE v.id <> e.id AND LOWER(v.email) = LOWER(e.email) AND v.created_at <= scheduling_outbox.created_at)))`),
+		userID, userID, userID)
+	return err
 }
 
 // nativeSessions is the token hashes of userID's native sessions.

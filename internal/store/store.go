@@ -274,8 +274,9 @@ type UserStore interface {
 	// first). It never sets an account active, nor does ResumeSSOUser one that it set inactive. Local
 	// or missing: ErrNotFound.
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
-	// RevokeErasedSSOUser is RevokeSSOUser with deactivate for an erased person whose row stays: it also
-	// sets the username to "removed:" and the account's ID, so that the name is free for the next account.
+	// RevokeErasedSSOUser is RevokeSSOUser with deactivate for an erased person: it also sets the username
+	// to "removed:" and the account's ID, so that the name is free for the next account, and removes the
+	// display name, the address and the outgoing messages from and to them.
 	RevokeErasedSSOUser(ctx context.Context, userID string) error
 	// EndSSOUser is RevokeSSOUser with deactivate for a removal by the directory: a later ResumeSSOUser
 	// may give the account back, and its native sign-ins count as expired then. It applies whatever its

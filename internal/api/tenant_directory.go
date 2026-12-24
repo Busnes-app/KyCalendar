@@ -179,10 +179,10 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 }
 
 // eraseAccount first ends access durably and closes the account's KyMessages video meetings
-// before deleting the user row. A failed close or handover must not leave an erased identity
+// before deleting the user row. Name, address and queued messages go with the access. A failed close or handover must not leave an erased identity
 // signed in or drop unclosed rooms while KyIdentity retries the erasure.
 func (s *Server) eraseAccount(ctx context.Context, id string) error {
-	if err := s.store.Users().RevokeSSOUser(ctx, id, true); err != nil {
+	if err := s.store.Users().RevokeErasedSSOUser(ctx, id); err != nil {
 		return err
 	}
 	if err := s.closeUserMeetings(ctx, id); err != nil {

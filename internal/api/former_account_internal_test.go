@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +28,7 @@ func TestADeletedPersonsUsernameIsFree(t *testing.T) {
 		{"user.deleted", "org-b", "org-a", "", name}, // a removal applies whatever its organization
 		{"user.erased", "org-a", "org-a", "Anna", "-"},
 		{"user.erased", "org-a", "org-b", "", "-"},
-		{"user.erased", "org-b", "org-a", "Anna", "Anna"}, // another organization's deletes no data
+		{"user.erased", "org-b", "org-a", "Anna", ""}, // another organization's deletes no calendars
 		{"user.erased", "org-b", "org-b", "", ""},
 	} {
 		t.Run(fmt.Sprintf("%s for %s, back in %s, named %q", tc.kind, tc.eventOrg, tc.org, tc.displayName), func(t *testing.T) {
@@ -149,6 +150,131 @@ func TestADeletedPersonsUsernameIsFree(t *testing.T) {
 			}
 			if ssoSession(signIn("anna-1", "org-a", "Anna")) != nil && tc.shown != "-" {
 				t.Fatal("the deleted account signs in again")
+			}
+		})
+	}
+}
+
+// Of an erased person neither name nor address is left, also when the erasure comes long after the
+// deletion and somebody else has both by then. What belongs to the new account stays.
+func TestAnErasedPersonLeavesNoNameOrAddress(t *testing.T) {
+	const address = "anna@example.com"
+	for _, tc := range []struct{ name, eventOrg string }{{"their own organization's", "org-a"}, {"another organization's", "org-b"}, {"no organization's", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-b": "active", "org-staff": "active"})
+			s.config.SSO.Enabled = true
+			s.config.SSO.KySignOnHMACSecret = directorySecret
+			db := rawSQL(t, s)
+			signIn := func(sub, name string) *store.User {
+				t.Helper()
+				idp.extra = map[string]any{"org_id": "org-a", "preferred_username": name, "email": name, "email_verified": true}
+				if ssoSession(ssoLogin(t, s, idp, sub, "sid-"+sub)) == nil {
+					t.Fatalf("%s cannot sign in", sub)
+				}
+				u, err := s.store.Users().GetUserBySSO(ctx, "kysignon", sub)
+				if err != nil || u.Email != name {
+					t.Fatalf("%s: %+v %v", sub, u, err)
+				}
+				return u
+			}
+			at := time.Now().UTC().Add(-48 * time.Hour)
+			message := func(id, sender, recipient, recipientID, status, body string) {
+				t.Helper()
+				q := `INSERT INTO scheduling_outbox (id, dedupe_key, sender_id, method, recipient, body, status, next_attempt_at, created_at, recipient_id, org_id) VALUES ($1, $1, $2, 'REQUEST', $3, $4, $5, $6, $6, $7, 'org-a')`
+				if _, err := db.Exec(q, id, sender, recipient, []byte(body), status, at, recipientID); err != nil {
+					t.Fatalf("%s: %v", id, err)
+				}
+			}
+			// left is every place in the database that has the address, as "table.column" with the row's id.
+			left := func() []string {
+				t.Helper()
+				q := `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`
+				if s.config.Database.Driver == "postgres" {
+					q = `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`
+				}
+				var tables, out []string
+				names, err := db.Query(q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for names.Next() {
+					var name string
+					if err := names.Scan(&name); err != nil {
+						t.Fatal(err)
+					}
+					tables = append(tables, name)
+				}
+				if err := names.Err(); err != nil {
+					t.Fatal(err)
+				}
+				for _, table := range tables {
+					rows, err := db.Query(`SELECT * FROM "` + table + `"`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					columns, _ := rows.Columns()
+					for rows.Next() {
+						values, to := make([]any, len(columns)), make([]any, len(columns))
+						for i := range values {
+							to[i] = &values[i]
+						}
+						if err := rows.Scan(to...); err != nil {
+							t.Fatal(err)
+						}
+						for i, v := range values {
+							if b, ok := v.([]byte); ok {
+								v = string(b)
+							}
+							if strings.Contains(strings.ToLower(fmt.Sprint(v)), address) {
+								id := any("")
+								if at := slices.Index(columns, "id"); at >= 0 {
+									id = values[at]
+								}
+								out = append(out, fmt.Sprintf("%s.%s %v", table, columns[i], id))
+							}
+						}
+					}
+					if err := rows.Err(); err != nil {
+						t.Fatal(err)
+					}
+					rows.Close()
+				}
+				slices.Sort(out)
+				return out
+			}
+
+			old, ben := signIn("anna-1", address), signIn("ben", "ben@example.com")
+			message("sent", old.ID, "mailto:ben@example.com", ben.ID, "pending", "ORGANIZER:mailto:"+address)
+			message("received", ben.ID, "mailto:"+address, old.ID, "delivered", "")
+			message("by-address", ben.ID, "mailto:Anna@example.com", "", "failed", "")
+			message("bens", old.ID+"x", "mailto:"+address, ben.ID, "delivered", "") // Ben had this address then
+			message("other", ben.ID, "mailto:cleo@example.com", "", "delivered", "")
+			if code := directoryEvent(t, s, "user.deleted", "e1", scimBody("anna-1", "org-a", false, "")); code != http.StatusNoContent {
+				t.Fatalf("the deletion: %d", code)
+			}
+			if u, err := s.store.Users().GetUserByID(ctx, old.ID); err != nil || u.DisplayName != address || u.Email != address {
+				t.Fatalf("a deletion keeps the shown name and the address: %+v %v", u, err)
+			}
+
+			back := signIn("anna-2", address)
+			at = time.Now().UTC().Add(time.Second)
+			message("new-received", ben.ID, "mailto:"+address, back.ID, "delivered", "")
+			message("new-by-address", ben.ID, "mailto:"+address, "", "delivered", "")
+			if code := directoryEventAt(ctx, t, s, time.Now().Add(time.Second), "user.erased", "e2", scimBody("anna-1", tc.eventOrg, false, "")); code != http.StatusNoContent {
+				t.Fatalf("the erasure: %d", code)
+			}
+			want := []string{"scheduling_outbox.recipient bens", "scheduling_outbox.recipient new-by-address", "scheduling_outbox.recipient new-received", "users.email " + back.ID, "users.username " + back.ID}
+			if got := left(); !slices.Equal(got, want) {
+				t.Errorf("the address is left in %q, want %q", got, want)
+			}
+			if u, err := s.store.Users().GetUserByID(ctx, old.ID); tc.eventOrg == "org-a" && !errors.Is(err, store.ErrNotFound) ||
+				tc.eventOrg != "org-a" && (err != nil || u.Username != "removed:"+old.ID || u.DisplayName != "" || u.Email != "") {
+				t.Errorf("the erased account: %+v %v", u, err)
+			}
+			var others int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM scheduling_outbox WHERE id = 'other'`).Scan(&others); err != nil || others != 1 {
+				t.Errorf("somebody else's message is gone (%v)", err)
 			}
 		})
 	}

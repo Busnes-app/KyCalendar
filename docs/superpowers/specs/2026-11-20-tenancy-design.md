@@ -395,7 +395,8 @@ user carries the org. No request header, path or form field ever names an org fo
 > - It never creates an account. Sign-in auto-provisions (D2), so a skipped create loses nothing,
 >   and the mirror poll the create rule waits on comes with PR 4.
 > - `user.deleted` keeps the data whatever the org: KyIdentity now sends `user.erased` for
->   Delete everything. Only `user.erased` naming the account's own org deletes the account.
+>   Delete everything. Only `user.erased` naming the account's own org deletes the account; any other
+>   one still removes the person's name, address and queued messages.
 > - `user.mfa_reset` ends sessions and keeps the account active.
 > - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
 >   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,

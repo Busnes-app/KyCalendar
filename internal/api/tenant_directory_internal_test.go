@@ -286,8 +286,8 @@ func TestTenantDirectoryFailedErasureStillRevokes(t *testing.T) {
 		t.Fatal("erased account kept its session after handover failure")
 	}
 	u, err := original.Users().GetUserByID(context.Background(), alice.ID)
-	if err != nil || u.Status != "inactive" {
-		t.Fatalf("account not kept inactive: %+v %v", u, err)
+	if err != nil || u.Status != "inactive" || u.Username != "removed:"+alice.ID || u.DisplayName != "" || u.Email != "" {
+		t.Fatalf("account not kept, inactive and without a name: %+v %v", u, err)
 	}
 	s.store = original
 	if code := directoryEvent(t, s, "user.erased", "erase-retry", scimBody("alice", "org-a", false, "alice")); code != http.StatusNoContent {
