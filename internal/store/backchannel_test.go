@@ -33,7 +33,7 @@ func TestSSOSessionFence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.Sessions().EndSSOSession(ctx, "sid-a", now.Add(time.Minute), false); err != nil {
+	if err := st.Sessions().EndSSOSession(ctx, "sid-a", "", now.Add(time.Minute), store.EndRevoked); err != nil {
 		t.Fatal(err)
 	}
 	if live("a") || !live("b") {
@@ -43,7 +43,7 @@ func TestSSOSessionFence(t *testing.T) {
 		t.Fatalf("fenced create: %v, row left %v", err, live("a2"))
 	}
 	// An expired fence no longer refuses.
-	if err := st.Sessions().EndSSOSession(ctx, "sid-old", now.Add(-time.Second), false); err != nil {
+	if err := st.Sessions().EndSSOSession(ctx, "sid-old", "", now.Add(-time.Second), store.EndRevoked); err != nil {
 		t.Fatal(err)
 	}
 	if err := create("old", "sid-old", now); err != nil {
@@ -56,7 +56,7 @@ func TestSSOSessionFence(t *testing.T) {
 	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "g", UserID: other.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, other.Credentials()); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Sessions().EndSSOSubject(ctx, "idp", "f", now.Add(time.Second), now.Add(time.Minute), false); err != nil {
+	if err := st.Sessions().EndSSOSubject(ctx, "idp", "f", "", now.Add(time.Second), now.Add(time.Minute), store.EndRevoked); err != nil {
 		t.Fatal(err)
 	}
 	if live("b") || live("old") || !live("late") || !live("g") {
@@ -66,7 +66,7 @@ func TestSSOSessionFence(t *testing.T) {
 	if err := create("early", "sid-e", now); !errors.Is(err, store.ErrSSOSessionEnded) || live("early") {
 		t.Fatalf("login before the cutoff: %v, row left %v", err, live("early"))
 	}
-	if err := st.Sessions().EndSSOSubject(ctx, "idp", "f", now.Add(-time.Hour), now.Add(time.Minute), false); err != nil {
+	if err := st.Sessions().EndSSOSubject(ctx, "idp", "f", "", now.Add(-time.Hour), now.Add(time.Minute), store.EndRevoked); err != nil {
 		t.Fatal(err)
 	}
 	if err := create("early2", "sid-e2", now); !errors.Is(err, store.ErrSSOSessionEnded) {
@@ -104,7 +104,7 @@ func TestMigration19AddsTheSubjectFence(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	now := time.Now().UTC()
-	if err := st.Sessions().EndSSOSubject(ctx, "idp", "s", now, now.Add(time.Minute), false); err != nil {
+	if err := st.Sessions().EndSSOSubject(ctx, "idp", "s", "", now, now.Add(time.Minute), store.EndRevoked); err != nil {
 		t.Fatalf("subject fence after migration 19: %v", err)
 	}
 }

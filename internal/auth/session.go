@@ -60,7 +60,7 @@ func exportOnlyRoute(r *http.Request) bool {
 // SignedOut reports whether an AuthenticateRequest error means no valid session. Any other
 // error is the store failing to answer, which must never read as signed out.
 func SignedOut(err error) bool {
-	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrAccountRevoked) ||
+	return errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrAccountRevoked) || errors.Is(err, ErrSignedOutByHand) ||
 		errors.Is(err, ErrNativeWriteRefused) || errors.Is(err, ErrDeviceRevoked) // no session for this request; authenticate answers 403
 }
 
@@ -95,8 +95,12 @@ var ErrDeviceRevoked = errors.New("session device revoked")
 var ErrSessionRevoked = errors.New("session revoked")
 
 // ErrAccountRevoked: a native bearer token whose account is disabled or removed, or whose organisation is
-// gone for good (store.NativeAccountEnded). It is the only answer an app may erase its copy for.
+// gone for good (store.NativeAccountEnded). An app may erase its copy for this and ErrSignedOutByHand only.
 var ErrAccountRevoked = errors.New("account revoked")
+
+// ErrSignedOutByHand: a native bearer token whose login somebody ended on purpose, or whose phone was
+// removed (store.NativeSignedOutByHand).
+var ErrSignedOutByHand = errors.New("signed out by hand")
 
 // IssueNativeSession mints a bearer session for the native Android exchange (C-1). It sets no
 // cookie: the raw token goes to the app in the exchange response. The session has the native
@@ -133,6 +137,8 @@ func (sm *SessionManager) nativeEnd(ctx context.Context, tokenHash string, unkno
 		return err
 	case end == store.NativeAccountEnded:
 		return ErrAccountRevoked
+	case end == store.NativeSignedOutByHand:
+		return ErrSignedOutByHand
 	case end == store.NativeEndUnknown:
 		return ErrOrgUnknown
 	case end == store.NativeSessionRevoked:

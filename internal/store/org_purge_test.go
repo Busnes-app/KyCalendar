@@ -97,6 +97,7 @@ func purgeWorld(t *testing.T, s *SQLStore) (gone, kept []string) {
 		// disabled before.
 		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native) VALUES ('phone-out', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-in', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-a', 'ua', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE),
 ('off-out', 'u-off', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('off-in', 'u-off', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE)`,
+		`UPDATE sessions SET sid_hash = user_id, device_id = user_id WHERE native`, // stand for the login and the device
 		`DELETE FROM sessions WHERE token_hash IN ('phone-out', 'phone-a', 'off-out')`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -255,7 +256,7 @@ func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
 			var user, org string
 			var revoked, erased bool
 			var expires, hard time.Time
-			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id || sid_hash || device_id || CASE WHEN created_at IS NULL THEN '' ELSE 'when' END, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
 				user != "" || org != "" || !erased || !revoked || !expires.Equal(day.Add(24*time.Hour)) || !hard.Equal(expires) {
 				t.Errorf("%s: %q %q %v %v %v (%v)", tok, user, org, revoked, expires, hard, err)
 			}
@@ -270,6 +271,131 @@ func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
 		}
 		ends("after 100 days", map[string]NativeSessionEnd{"phone-out": NativeSessionUnknown, "off-in": NativeSessionUnknown})
 	})
+}
+
+// A deleted account's phones still learn that it is gone, from rows that name nobody.
+func TestADeletedAccountsPhonesNameNobody(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		purgeWorld(t, s)
+		if err := s.Users().DeleteUser(ctx, "ua"); err != nil {
+			t.Fatal(err)
+		}
+		if got := refs(t, s, []string{"ua"}); got["native_session_tombstones"] != 0 {
+			t.Errorf("the ended sign-ins still name the account, its login or its phone: %v", got)
+		}
+		if n, err := RowCountForTest(s, "native_session_tombstones", "token_hash = 'phone-a' AND created_at IS NULL"); err != nil || n != 1 {
+			t.Errorf("the ended sign-in still says when it began (%v)", err)
+		}
+		if end, err := s.Sessions().NativeSessionEnded(ctx, "phone-a", time.Now()); err != nil || end != NativeAccountEnded {
+			t.Errorf("the phone is told %v (%v)", end, err)
+		}
+	})
+}
+
+// What only counts together with the account goes when its ended sign-ins stop naming it. Nothing would clear
+// it later. Only a restore keeps the login's hash: the provider may still end that login.
+func TestEndedSignInsKeepNoLooseIDs(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		row := func(tok string) (got string) {
+			t.Helper()
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id || '|' || device_id || '|' || sid_hash || '|' || CASE WHEN created_at IS NULL THEN '' ELSE 'when' END FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		purgeWorld(t, s)
+		if _, err := s.db.ExecContext(ctx, `UPDATE users SET sso_provider = CASE id WHEN 'u1' THEN 'kysignon' ELSE 'local' END`); err != nil {
+			t.Fatal(err)
+		}
+		if got := row("phone-out"); got != "u1|u1|u1|when" {
+			t.Fatalf("an ended sign-in keeps %q", got)
+		}
+		if _, err := s.Users().BindSignIn(ctx, System, SignInBinding{Disable: []string{"kysignon"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for tok, want := range map[string]string{"phone-out": "|||", "phone-in": "|||", "phone-a": "ua|ua|ua|when"} {
+			if got := row(tok); got != want {
+				t.Errorf("another sign-in provider: %s keeps %q, want %q", tok, got, want)
+			}
+		}
+		if err := s.ResetAfterRestore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := row("phone-a"); got != "||ua|" {
+			t.Errorf("a restore: %q", got)
+		}
+	})
+	eachDialect(t, func(t *testing.T, s *SQLStore) { // an operator's purge, which tells no phone to erase
+		purgeWorld(t, s)
+		if _, err := s.db.ExecContext(t.Context(), `UPDATE orgs SET status = 'deleted' WHERE id = '`+string(DefaultOrg)+`'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.purgeOrg(t.Context(), DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := RowCountForTest(s, "native_session_tombstones", "token_hash = 'phone-out' AND NOT org_erased AND user_id || device_id || sid_hash = '' AND created_at IS NULL"); err != nil || n != 1 {
+			t.Errorf("an operator's purge leaves more than the hash (%v)", err)
+		}
+	})
+}
+
+// A removed phone is told so also when it asks only after the server forgot whose it was, whether its sign-in
+// had ended before or ended with that. The answer of a phone nobody removed doesn't change.
+func TestARemovedPhoneIsToldAfterItsAccountIsForgotten(t *testing.T) {
+	for name, forget := range map[string]func(context.Context, *SQLStore) error{
+		"a restore": func(ctx context.Context, s *SQLStore) error { return s.ResetAfterRestore(ctx) },
+		"another sign-in provider": func(ctx context.Context, s *SQLStore) error {
+			_, err := s.Users().BindSignIn(ctx, System, SignInBinding{Disable: []string{"kysignon"}}, nil)
+			return err
+		},
+		"an operator's purge": func(ctx context.Context, s *SQLStore) error {
+			if _, err := s.db.ExecContext(ctx, `UPDATE orgs SET status = 'deleted' WHERE id = '`+string(DefaultOrg)+`'`); err != nil {
+				return err
+			}
+			return s.purgeOrg(ctx, DefaultOrg)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachDialect(t, func(t *testing.T, s *SQLStore) {
+				ctx := context.Background()
+				purgeWorld(t, s)
+				now := time.Now().UTC()
+				exec := func(q string, args ...any) {
+					t.Helper()
+					if _, err := s.db.ExecContext(ctx, s.rebind(q), args...); err != nil {
+						t.Fatalf("%s: %v", q, err)
+					}
+				}
+				exec(`UPDATE users SET sso_provider = 'kysignon' WHERE id = 'u1'`)
+				for _, tok := range []string{"lost ended", "lost live", "lost expired", "kept ended", "kept live", "kept expired"} {
+					exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native, device_id) VALUES (?, 'u1', ?, ?, ?, TRUE, ?)`, tok, now, now.Add(time.Hour), now.Add(time.Hour), "dev "+tok)
+				}
+				exec(`DELETE FROM sessions WHERE token_hash LIKE '% ended' OR token_hash LIKE '% expired'`)
+				if err := s.sessions.markExpired(ctx, s.db, []string{"lost expired", "kept expired"}); err != nil {
+					t.Fatal(err)
+				}
+				for _, tok := range []string{"lost ended", "lost live", "lost expired"} {
+					exec(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES ('u1', ?, ?)`, "dev "+tok, now)
+				}
+				if err := forget(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+				for tok, want := range map[string]NativeSessionEnd{
+					"lost ended": NativeSignedOutByHand, "lost live": NativeSignedOutByHand, "lost expired": NativeSignedOutByHand,
+					"kept ended": NativeSessionRevoked, "kept live": NativeSessionRevoked, "kept expired": NativeSessionExpired,
+				} {
+					if end, err := s.Sessions().NativeSessionEnded(ctx, tok, now); err != nil || end != want {
+						t.Errorf("%s: %v %v, want %v", tok, end, err, want)
+					}
+				}
+				if n, err := RowCountForTest(s, "native_session_tombstones", "user_id = 'u1' OR token_hash LIKE 'lost %' AND user_id || device_id <> ''"); err != nil || n != 0 {
+					t.Errorf("%d ended sign-ins still name the account or the phone (%v)", n, err)
+				}
+			})
+		})
+	}
 }
 
 // TestRestoreMakesCustomerOrgsStale is the tenancy spec's restore test at the store: after

@@ -680,6 +680,10 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 62, Name: "users_ended_by", SQLite: usersEndedBy + bindingEndsAccountsSQLite, Postgres: usersEndedBy + bindingEndsAccountsPostgres},
 	{Version: 63, Name: "outbox_digest", SQLite: outboxDigest, Postgres: outboxDigest},
 	{Version: 64, Name: "org_erase_phones", SQLite: orgErasePhones + nativeTombstoneOrgSQLite, Postgres: orgErasePhones + nativeTombstoneOrgPostgres},
+	{Version: 65, Name: "native_ended_by_hand", SQLite: nativeEndedByHand + `ALTER TABLE native_session_tombstones ADD COLUMN created_at DATETIME;
+` + nativeTombstoneByHandSQLite,
+		Postgres: nativeEndedByHand + `ALTER TABLE native_session_tombstones ADD COLUMN created_at TIMESTAMPTZ;
+` + nativeTombstoneByHandPostgres},
 }
 
 // digest is what a message about an event with guests was, kept after its content is gone, so that its
@@ -763,6 +767,37 @@ BEGIN
         INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id, org_id)
         VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), TRUE, OLD.user_id, COALESCE((SELECT org_id FROM users WHERE id = OLD.user_id), ''))
         ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at, revoked = TRUE, user_id = EXCLUDED.user_id, org_id = EXCLUDED.org_id;
+    END IF;
+    RETURN OLD;
+END $$;`
+
+// What tells a phone that was signed out on purpose from one whose sign-in only ended. by_hand: the login
+// was ended by hand, by the person or an administrator (store.EndByHand). sid_hash is the login's
+// (store.sidHash), so that such an end still finds a sign-in that ended before it. device_id is the phone's,
+// looked up in revoked_devices. created_at is when the provider checked the credentials, as in sessions: what
+// a logout of the whole account goes by. A sign-in that ended before this has none of the three, so no logout
+// or removal ever finds it and its answer stays. A session made by an older server has no sid_hash.
+const nativeEndedByHand = `ALTER TABLE sessions ADD COLUMN sid_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE native_session_tombstones ADD COLUMN by_hand BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE native_session_tombstones ADD COLUMN sid_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE native_session_tombstones ADD COLUMN device_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX native_session_tombstones_sid ON native_session_tombstones(sid_hash) WHERE sid_hash <> '';
+CREATE INDEX native_session_tombstones_user ON native_session_tombstones(user_id) WHERE user_id <> '';
+`
+
+const nativeTombstoneByHandSQLite = `DROP TRIGGER native_session_tombstone;
+CREATE TRIGGER native_session_tombstone AFTER DELETE ON sessions WHEN OLD.native
+BEGIN
+ INSERT OR REPLACE INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id, org_id, sid_hash, device_id, created_at)
+ VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), 1, OLD.user_id, COALESCE((SELECT org_id FROM users WHERE id = OLD.user_id), ''), OLD.sid_hash, OLD.device_id, OLD.created_at);
+END;`
+
+const nativeTombstoneByHandPostgres = `CREATE OR REPLACE FUNCTION native_session_tombstone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.native THEN
+        INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id, org_id, sid_hash, device_id, created_at)
+        VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), TRUE, OLD.user_id, COALESCE((SELECT org_id FROM users WHERE id = OLD.user_id), ''), OLD.sid_hash, OLD.device_id, OLD.created_at)
+        ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at, revoked = TRUE, user_id = EXCLUDED.user_id, org_id = EXCLUDED.org_id, sid_hash = EXCLUDED.sid_hash, device_id = EXCLUDED.device_id, created_at = EXCLUDED.created_at;
     END IF;
     RETURN OLD;
 END $$;`

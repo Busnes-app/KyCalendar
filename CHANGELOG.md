@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
+  KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
+  sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a
+  restore, a switch of the sign-in provider and sign-ins that ended before this version. The server keeps
+  a hash of the sign-in's ID, the phone's device ID and when the sign-in began with the ended sign-in, and
+  removes them with the account. Upgrade every replica: an older one still answers `session_revoked`. One additive migration (65).
+
 - Multi-tenant: a phone learns later that its account was erased, also when its whole organisation was
   deleted: 401 `account_revoked`, from the start of the final deletion on and for 100 days, never while a
   deletion is only scheduled. Between the deletion and that moment it gets 503 and asks again later. The
@@ -115,8 +122,7 @@
   version. No configuration or database changes.
 
 - An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
-  account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`
-  now means any other end, such as signing out everywhere, and
+  account is disabled or removed. `session_revoked` now means any other end, such as a changed role, and
   `session_expired` a sign-in that ran out. Enabling the account again changes the answer back. A
   switch of the sign-in provider and a restore only sign people out, and while the organisation's
   status is unknown the answer is 503. One additive migration (61); sign-ins that ended before it
