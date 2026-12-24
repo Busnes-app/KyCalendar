@@ -14,16 +14,19 @@ import (
 const maxKeyRecord = 128 << 10
 
 // keyLimits bound what one account keeps in key material on a hosted server, where it counts for no
-// storage quota. A chain past the API's maxChainLoad (4096) could not be read at all.
+// storage quota. A chain past contentkey.MaxChainRecords (1024), or for pins and slots past the API's
+// maxChainLoad (4096), could not be read at all.
 type keyLimits struct {
-	Records, HardRecords int64 // in one chain
+	Records, HardRecords int64 // in an account's pins or slot chain; one share adds a record to the pins
+	Chain, HardChain     int64 // in any other chain; one share adds a record to the calendar's grants
 	Bytes, HardBytes     int64 // in an account's own chains, slots and previous keys, and its calendars' chains and wraps
 	Slots, PreviousKeys  int64 // of one account; neither is ever removed
 }
 
 // Sharing a calendar with one person once takes about 28 KB in 3 records. The hard limits leave room
 // to take access away, change a key or start again after the others are reached (growsKeys).
-var hostedKeyLimits = keyLimits{Records: 3000, HardRecords: 4000, Bytes: 64 << 20, HardBytes: 96 << 20, Slots: 64, PreviousKeys: 256}
+var hostedKeyLimits = keyLimits{Records: 3000, HardRecords: 4000, Chain: 750, HardChain: 1000,
+	Bytes: 64 << 20, HardBytes: 96 << 20, Slots: 64, PreviousKeys: 256}
 
 // growsKeys reports whether a record gives somebody or something access. Every other one takes access
 // away, replaces a key or keeps the chains in step with that.
@@ -49,17 +52,22 @@ func keySize(parts ...[]byte) error {
 	return nil
 }
 
-// chainRoom refuses rec as its chain's seq-th record. Chains have no gaps, so seq is the length.
-func (e *e2eeStore) chainRoom(rec contentkey.Record, seq uint64) error {
+// chainRoom refuses a record of type typ as its chain's seq-th; grows is growsKeys of it. Chains have no gaps, so seq is the length.
+func (e *e2eeStore) chainRoom(typ string, grows bool, seq uint64) error {
 	if !e.store.requireSealed.Load() {
 		return nil
 	}
-	limit := e.store.keyLimits.HardRecords
-	if growsKeys(rec) {
-		limit = e.store.keyLimits.Records
+	l := e.store.keyLimits
+	soft, hard := l.Chain, l.HardChain
+	if typ == contentkey.TypePins || typ == contentkey.TypeSlot {
+		soft, hard = l.Records, l.HardRecords
+	}
+	limit := hard
+	if grows {
+		limit = soft
 	}
 	if seq > uint64(limit) {
-		return countQuota(QuotaUserCap, "key records", int(limit), int(seq)-1, 1)
+		return countQuota(QuotaUserCap, unitKeyRecords, int(limit), int(seq)-1, 1)
 	}
 	return nil
 }
@@ -102,11 +110,11 @@ FROM users u WHERE u.id = ?`), user).Scan(&bytes, &slots, &previous)
 	}
 	switch {
 	case bytes > limit:
-		return byteQuota(QuotaUserCap, limit, bytes, 0)
+		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyBytes, Limit: limit, Used: bytes}
 	case slots > l.Slots:
-		return countQuota(QuotaUserCap, "key slots", int(l.Slots), int(slots)-1, 1)
+		return countQuota(QuotaUserCap, unitKeySlots, int(l.Slots), int(slots)-1, 1)
 	case previous > l.PreviousKeys:
-		return countQuota(QuotaUserCap, "previous keys", int(l.PreviousKeys), int(previous)-1, 1)
+		return countQuota(QuotaUserCap, unitPreviousKeys, int(l.PreviousKeys), int(previous)-1, 1)
 	}
 	return nil
 }

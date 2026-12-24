@@ -81,6 +81,14 @@ func (s *Server) orgAdmits(ctx context.Context, org store.OrgID, state func(cont
 // follows the token's `roles` claim on every login; any other provider's users are everyday. A
 // change revokes every grant in the role write's own transaction (SetSSORole).
 func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, binding string) (*store.User, error) {
+	user, err := s.findOrCreateSSOUser(ctx, claims, binding)
+	if errors.Is(err, store.ErrSubjectExists) { // made meanwhile, by another sign-in or the directory
+		user, err = s.findOrCreateSSOUser(ctx, claims, binding)
+	}
+	return user, err
+}
+
+func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityClaims, binding string) (*store.User, error) {
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil {
 		return nil, err
@@ -166,8 +174,10 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		if s.shared != nil { // PostgreSQL: another server may have saved a new binding since the check
 			create = s.store.Users().CreateSSOUser
 		}
-		if err := create(ctx, user); errors.Is(err, store.ErrAlreadyExists) {
+		if err := create(ctx, user); errors.Is(err, store.ErrAlreadyExists) && !errors.Is(err, store.ErrSubjectExists) {
 			return nil, errUsernameTaken
+		} else if errors.Is(err, store.ErrSubjectEnded) {
+			return nil, errAccountInactive
 		} else if err != nil {
 			return nil, err
 		}
@@ -701,8 +711,8 @@ func ssoSID(p *sso.Provider, sid string) string {
 // POSTs a signed logout_token when a login ends there, and every local session of it ends here.
 // KyIdentity's ky_reason says why: org_not_active waits until this server knows the org's state, then
 // ends nothing if the org or the person is off here, else it ends sessions as expired, as
-// sign_in_again does. An unknown one revokes. None: somebody ended the login on purpose, and its phone is
-// told so (store.EndByHand).
+// sign_in_again does. An unknown one revokes. None from KyIdentity: somebody ended the login on purpose, and its
+// phone is told so (store.EndByHand); none from another provider says nothing, and revokes.
 func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p := s.signin.Load()
@@ -765,7 +775,9 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 	how := store.EndRevoked
 	switch claims.Reason {
 	case "":
-		how = store.EndByHand
+		if p.Kind == sso.KindKyIdentity { // another provider never says why, also when a login only timed out
+			how = store.EndByHand
+		}
 	case "sign_in_again", store.ReasonOrgNotActive: // KyIdentity was restored, or its stop is not known here
 		how = store.EndExpired
 	case "access_revoked": // somebody ended the login on purpose, in words

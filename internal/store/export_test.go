@@ -70,5 +70,5 @@ func DBForTest(st Store) (*sql.DB, func(string) string) {
 // SetKeyLimitsForTest replaces st's hosted limits on key material: records of one chain, bytes of one
 // account (each the ordinary and the hard one), slots and previous keys.
 func SetKeyLimitsForTest(st Store, records, hardRecords, bytes, hardBytes, slots, previous int64) {
-	st.(*SQLStore).keyLimits = keyLimits{records, hardRecords, bytes, hardBytes, slots, previous}
+	st.(*SQLStore).keyLimits = keyLimits{records, hardRecords, records, hardRecords, bytes, hardBytes, slots, previous}
 }

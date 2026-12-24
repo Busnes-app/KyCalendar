@@ -35,7 +35,11 @@ func quotaAPIError(err error) *apiError {
 		return &apiError{status: http.StatusServiceUnavailable, msg: "Changes that need more storage can't be saved right now; try again later", code: "unavailable", retry: "30"}
 	}
 	q := store.QuotaDetails(err)
-	return &apiError{status: http.StatusInsufficientStorage, msg: "Calendar storage is full", code: "quota", quota: q}
+	msg := "Calendar storage is full"
+	if q.KeyMaterial() {
+		msg = q.Message()
+	}
+	return &apiError{status: http.StatusInsufficientStorage, msg: msg, code: "quota", quota: q}
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
