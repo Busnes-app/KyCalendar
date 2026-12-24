@@ -1036,7 +1036,7 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 	if err := e.applyGrantSideEffectsTx(ctx, tx, org, calID, actorID, gRec, false, now); err != nil {
 		return err
 	}
-	if err := e.keyRoom(ctx, tx, "grant", calID, usesMore); err != nil {
+	if err := errors.Join(e.keyRoom(ctx, tx, "grant", calID, usesMore, false), e.keyRoom(ctx, tx, "roster", groupID, usesMore, false)); err != nil {
 		return err
 	}
 	return tx.Commit()
