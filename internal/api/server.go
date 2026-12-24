@@ -247,6 +247,7 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 	s := &Server{
 		config:   cfg,
 		store:    st,
+		ready:    readiness{started: time.Now()},
 		sessions: sessions,
 		kysignon: kysignon,
 		saml:     saml,
@@ -556,6 +557,8 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 		s.writeAPIError(w, errOrgNotServing)
 	case errors.Is(err, auth.ErrAccountRevoked):
 		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "This account has ended", "code": "account_revoked"})
+	case errors.Is(err, auth.ErrSignedOutByHand):
+		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "This device was signed out", "code": "device_revoked"})
 	case errors.Is(err, auth.ErrSessionRevoked):
 		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
 	case errors.Is(err, store.ErrSessionExpired) && bearerRequest(r):

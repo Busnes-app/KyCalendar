@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 // readinessTTL caps database load from probes: concurrent probes share one ping a second.
@@ -19,8 +21,10 @@ const readinessPingTimeout = time.Second
 // probes waits for one result instead of starting one ping each.
 type readiness struct {
 	mu      sync.Mutex
+	started time.Time // of this server
 	checked time.Time
 	ready   bool
+	late    bool // hosted: no poll of KyIdentity's organisations finished lately (store.OrgsSyncLate)
 }
 
 // StartDraining turns /readyz to 503 and refuses new deposits, drills and exports, while
@@ -38,36 +42,50 @@ func (s *Server) handleLivez(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleReadyz says whether to route requests here: not while draining, and not when the
-// database does not answer a ping within readinessPingTimeout. Status word only.
+// database does not answer a ping within readinessPingTimeout. Status words only. A hosted server
+// whose organisations are not kept in step any more stays ready, since everybody can still work until
+// store.OrgFresh runs out, and says tenancy_sync "failing" for whoever watches it. A server that just
+// started, new or restored, first gets the time a poll may take.
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.draining.Load() && s.storeReady(r.Context()) {
-		s.writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	if ready, late := s.storeReady(r.Context()); ready && !s.draining.Load() {
+		body := map[string]string{"status": "ready"}
+		if late {
+			body["tenancy_sync"] = "failing"
+		}
+		s.writeJSON(w, http.StatusOK, body)
 		return
 	}
 	s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unready"})
 }
 
-func (s *Server) storeReady(ctx context.Context) bool {
+func (s *Server) storeReady(ctx context.Context) (ready, late bool) {
 	s.ready.mu.Lock()
 	defer s.ready.mu.Unlock()
 	if !s.ready.checked.IsZero() && time.Since(s.ready.checked) < readinessTTL {
-		return s.ready.ready
+		return s.ready.ready, s.ready.late
 	}
 	// Detached from the probe so one probe hanging up does not mark the server unready. The
 	// ping runs on its own goroutine: the timeout decides, not the driver's own give-up.
 	ping, cancel := context.WithTimeout(context.WithoutCancel(ctx), readinessPingTimeout)
 	defer cancel()
-	res := make(chan error, 1)
-	go func() { res <- s.store.Ping(ping) }()
-	select {
-	case err := <-res:
-		s.ready.ready = err == nil
-	case <-ping.Done():
-		s.ready.ready = false
+	within := func(ask func() bool) bool {
+		res := make(chan bool, 1)
+		go func() { res <- ask() }()
+		select {
+		case ok := <-res:
+			return ok
+		case <-ping.Done():
+			return false
+		}
 	}
+	s.ready.ready = within(func() bool { return s.store.Ping(ping) == nil })
+	s.ready.late = s.ready.ready && s.hosted() && time.Since(s.ready.started) >= store.OrgsSyncLateAfter && !within(func() bool {
+		late, err := s.store.OrgsSyncLate(ping)
+		return err == nil && !late
+	})
 	s.ready.checked = time.Now()
-	return s.ready.ready
+	return s.ready.ready, s.ready.late
 }
 
 // requestDeadline bounds every ordinary request, below the listener's 15 s WriteTimeout so

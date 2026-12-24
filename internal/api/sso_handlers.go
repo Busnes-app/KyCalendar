@@ -707,7 +707,8 @@ func ssoSID(p *sso.Provider, sid string) string {
 // POSTs a signed logout_token when a login ends there, and every local session of it ends here.
 // KyIdentity's ky_reason says why: org_not_active waits until this server knows the org's state, then
 // ends nothing if the org or the person is off here, else it ends sessions as expired, as
-// sign_in_again does. None, or an unknown one, revokes.
+// sign_in_again does. An unknown one revokes. None: somebody ended the login on purpose, and its phone is
+// told so (store.EndByHand).
 func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	p := s.signin.Load()
@@ -766,14 +767,19 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	fenceUntil := time.Now().Add(ssoLogoutFence)
-	// Expired, not revoked, so no app erases: KyIdentity was restored, or its stop is not known here.
-	expire := claims.Reason == "sign_in_again" || claims.Reason == store.ReasonOrgNotActive
+	how := store.EndRevoked
+	switch claims.Reason {
+	case "":
+		how = store.EndByHand
+	case "sign_in_again", store.ReasonOrgNotActive: // KyIdentity was restored, or its stop is not known here
+		how = store.EndExpired
+	}
 	if claims.SessionID != "" {
-		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil, expire)
+		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil, how)
 	} else {
 		// By this provider's binding, as at login, so another provider's accounts are untouched.
 		// iat has whole-second precision: round up so a login from that second ends too.
-		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil, expire)
+		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil, how)
 	}
 	if err != nil {
 		log.Print("sso: back-channel logout failed: ending the sessions")

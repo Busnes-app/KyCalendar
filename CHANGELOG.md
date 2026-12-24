@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
+  KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
+  sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a
+  restore, a switch of the sign-in provider and sign-ins that ended before this version. The server keeps
+  a hash of the sign-in's ID and the phone's device ID with the ended sign-in, and removes both with the
+  account. Upgrade every replica: an older one still answers `session_revoked`. One additive migration (65).
+
+- Multi-tenant: a phone learns later that its account was erased, also when its whole organisation was
+  deleted: 401 `account_revoked`, from the start of the final deletion on and for 100 days, never while a
+  deletion is only scheduled. Between the deletion and that moment it gets 503 and asks again later. The
+  server asks KyIdentity once more right before it begins. For the later answer the server keeps the hash of the phone's sign-in and the day, and
+  nothing that names a person or an organisation. After `kycalendar purge-org` for an organisation that
+  KyIdentity has not reported deleted, phones are only signed out and keep their copy; the command says
+  which of the two it was. For one it has reported, the command also asks KyIdentity once more and deletes
+  nothing without its answer. Upgrade every replica before deleting an organisation. One additive migration (64).
+
+- Multi-tenant: `GET /readyz` adds `"tenancy_sync":"failing"` once no server has finished reading
+  KyIdentity's organisations for five minutes, or none has in the five minutes since this one started. The answer stays 200: everybody can
+  still work until 24 hours have passed, so there is time to repair it. Watch for this field. No
+  configuration change and no migration.
+
 - Some browsers, such as LibreWolf, hide the time zone, and the calendar then showed and saved times in the
   wrong one without a word. The calendar, the event form and booking pages now say what time it is for the
   page and ask whether that is right. After a "No" they warn and say how to allow the time zone for this
@@ -109,8 +130,7 @@
   version. No configuration or database changes.
 
 - An app whose sign-in has ended learns whether the account itself has: 401 `account_revoked` while the
-  account is disabled or removed. Only that answer may make an app erase its copy. `session_revoked`
-  now means any other end, such as signing out everywhere or a deleted organisation, and
+  account is disabled or removed. `session_revoked` now means any other end, such as a changed role, and
   `session_expired` a sign-in that ran out. Enabling the account again changes the answer back. A
   switch of the sign-in provider and a restore only sign people out, and while the organisation's
   status is unknown the answer is 503. One additive migration (61); sign-ins that ended before it

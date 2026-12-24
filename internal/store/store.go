@@ -158,6 +158,8 @@ type Store interface {
 	OrgServes(ctx context.Context, id OrgID) (bool, error)
 	// OrgState is OrgServing, OrgStopped, OrgUnknown (an answer too old, or a restore) or OrgDeleted.
 	OrgState(ctx context.Context, id OrgID) (OrgState, error)
+	// OrgsSyncLate reports that no server has finished a mirror poll for five minutes, or none ever has.
+	OrgsSyncLate(ctx context.Context) (bool, error)
 	// OrgExportable is OrgServing while org id is mirrored deletion_scheduled and enabled.
 	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
 	// ServingOrgs lists the orgs that are active and enabled now.
@@ -174,9 +176,9 @@ type Store interface {
 	// ApplyOrgs writes one /api/suite/orgs poll and the cursor after it (orgs.go).
 	ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error
 	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data (org_purge.go).
-	OrgsToPurge(ctx context.Context) ([]OrgID, error)
+	OrgsToPurge(ctx context.Context) ([]OrgToPurge, error)
 	PurgeOrg(ctx context.Context, staff, org OrgID) error
-	TombstoneOrg(ctx context.Context, staff, org OrgID) error
+	TombstoneOrg(ctx context.Context, staff, org OrgID) (phonesErase bool, err error)
 
 	// SnapshotToSQLite writes a verified SQLite copy of this PostgreSQL database to path
 	// (snapshot.go). SQLite stores refuse: VACUUM INTO is their snapshot.
@@ -332,12 +334,11 @@ type SessionStore interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
 	// credentials were verified before cutoff, and fences that subject's earlier logins until
-	// fenceUntil. With expire they end as expired, not revoked: a native token answers
-	// session_expired.
-	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, expire bool) error
+	// fenceUntil. how is what their native tokens are told.
+	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, how LoginEnd) error
 	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
-	// expire is EndSSOSubject's.
-	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, expire bool) error
+	// how is EndSSOSubject's.
+	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, how LoginEnd) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
@@ -345,7 +346,8 @@ type SessionStore interface {
 	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
 	CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error)
 	ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error)
-	// NativeSessionEnded says whether a native token's session was revoked or expired, or its account ended.
+	// NativeSessionEnded says whether a native token's session was revoked, expired or signed out by hand,
+	// or its account ended.
 	NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error)
 	// BindNativeSessionDevice binds a native session to deviceID, once: ErrNotFound when the
 	// session isn't native, or is already bound.

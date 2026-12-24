@@ -57,12 +57,20 @@ func (s *Server) ResolveKyMessagesOnce(ctx context.Context) {
 	if s.kymessages.Peer() != nil {
 		return
 	}
-	if s.signin.Load() == nil {
-		if st, err := s.signInSettings(ctx); err == nil {
-			s.signin.Store(s.buildProvider(st))
-		}
-	}
+	_ = s.signInOnce(ctx) // without a provider the lookup below says so
 	s.resolveKyMessages(ctx)
+}
+
+// signInOnce loads the sign-in provider for a one-shot command. Unlike LoadSignIn it binds nothing.
+func (s *Server) signInOnce(ctx context.Context) error {
+	if s.signin.Load() != nil {
+		return nil
+	}
+	st, err := s.signInSettings(ctx)
+	if err == nil {
+		s.signin.Store(s.buildProvider(st))
+	}
+	return err
 }
 
 // resolveKyMessages is resolveKyPost for the kymessage client ID. The secret is never logged.

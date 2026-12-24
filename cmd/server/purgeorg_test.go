@@ -16,6 +16,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -25,10 +26,14 @@ import (
 func TestPurgeOrgOnlyPurgesAStaleOrg(t *testing.T) {
 	st := openBootstrapStore(t)
 	ctx := context.Background()
-	purge := func(org store.OrgID) error {
-		return purgeOrg(ctx, st, org, nil, func(ctx context.Context, id store.OrgID) error {
+	idp := newKyIdentityOrgs(t)
+	srv := idp.command(st)
+	var erase bool
+	purge := func(org store.OrgID) (err error) {
+		erase, err = purgeOrg(ctx, st, org, srv.ConfirmDeletion, nil, func(ctx context.Context, id store.OrgID) error {
 			return api.PurgeDeletedOrg(ctx, st, nil, id)
 		})
+		return err
 	}
 	if err := purge("org-b"); err == nil {
 		t.Fatal("single-tenant purge-org succeeded")
@@ -49,6 +54,10 @@ func TestPurgeOrgOnlyPurgesAStaleOrg(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "ub", Username: "b", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-b"}); err != nil {
 		t.Fatal(err)
 	}
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "phone-b", UserID: "ub", CreatedAt: now, ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), Native: true}, store.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ResetAfterRestore(ctx); err != nil { // both stale
 		t.Fatal(err)
 	}
@@ -65,6 +74,143 @@ func TestPurgeOrgOnlyPurgesAStaleOrg(t *testing.T) {
 	if _, err := st.Users().GetUserByID(ctx, "ub"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("org-b's account after purge-org: %v", err)
 	}
+	// Nobody at KyIdentity said that org-b is gone: its phones are only signed out, and the command says so.
+	if end, err := st.Sessions().NativeSessionEnded(ctx, "phone-b", now); err != nil || end != store.NativeSessionRevoked || erase || !strings.Contains(purgedPhones(erase), "only signed out and keep their copy") {
+		t.Errorf("org-b's phone after purge-org: %v %v, erase %v", end, err, erase)
+	}
+	poll(store.MirroredOrg{ID: "org-c", Status: "deleted", Revision: 3, Quotas: `{}`})
+	idp.says(http.StatusOK, `{"id":"org-c","status":"deleted","revision":3,"enabled":false,"quotas":{}}`)
+	if err := purge("org-c"); err != nil || !erase || !strings.Contains(purgedPhones(erase), "told to erase") {
+		t.Errorf("purge-org of an org KyIdentity deleted: %v, erase %v", err, erase)
+	}
+}
+
+// An org KyIdentity reported deleted is purged by the command only while KyIdentity still says so: one
+// restored to before the deletion, or away, stops it, with nothing deleted and no phone told. An org
+// only the operator gives up isn't asked about.
+func TestPurgeOrgAsksKyIdentityOnceMore(t *testing.T) {
+	st := openBootstrapStore(t)
+	ctx := t.Context()
+	for k, v := range map[string]string{store.TenancySetting: "multi", store.StaffOrgSetting: "org-staff"} {
+		if err := st.Settings().SetSetting(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	idp := newKyIdentityOrgs(t)
+	purge := func(org store.OrgID) (bool, error) {
+		srv := idp.command(st) // each run of the command is a new process
+		return purgeOrg(ctx, st, org, srv.ConfirmDeletion, nil, srv.PurgeDeletedOrg)
+	}
+	hears := func(when, phone string, want store.NativeSessionEnd) {
+		t.Helper()
+		if end, err := st.Sessions().NativeSessionEnded(ctx, phone, now); err != nil || end != want {
+			t.Errorf("%s: %s hears %v (%v), want %v", when, phone, end, err, want)
+		}
+	}
+	account := func(org store.OrgID) {
+		t.Helper()
+		phone := "phone-" + string(org)
+		if err := st.Users().CreateUser(ctx, &store.User{ID: "u-" + string(org), Username: "u-" + string(org), Role: "user", Status: "active", SSOProvider: "local", OrgID: org}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: phone, UserID: "u-" + string(org), CreatedAt: now, ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), Native: true}, store.Credentials{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply := func(orgs ...store.MirroredOrg) {
+		t.Helper()
+		if err := st.ApplyOrgs(ctx, "org-staff", orgs, orgs[len(orgs)-1].Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(store.MirroredOrg{ID: "org-a", Status: "active", Revision: 1, Enabled: true, Quotas: `{}`}, store.MirroredOrg{ID: "org-b", Status: "active", Revision: 2, Enabled: true, Quotas: `{}`})
+	account("org-a")
+	account("org-b")
+	apply(store.MirroredOrg{ID: "org-a", Status: "deleted", Revision: 3, Quotas: `{}`})
+	hears("reported deleted", "phone-org-a", store.NativeEndUnknown)
+
+	for _, c := range []struct {
+		when, orgs string
+		status     int
+	}{
+		{"listed as active again", `{"id":"org-a","status":"active","revision":3,"enabled":true,"quotas":{}}`, http.StatusOK},
+		{"no longer listed", ``, http.StatusOK},
+		{"its cursor refused", ``, http.StatusConflict},
+		{"KyIdentity away", ``, http.StatusBadGateway},
+	} {
+		idp.says(c.status, c.orgs)
+		if _, err := purge("org-a"); err == nil || !strings.Contains(err.Error(), "nothing was deleted") {
+			t.Errorf("%s: %v", c.when, err)
+		}
+		if _, err := st.Users().GetUserByID(ctx, "u-org-a"); err != nil {
+			t.Fatalf("%s: the account: %v", c.when, err)
+		}
+		hears(c.when, "phone-org-a", store.NativeEndUnknown)
+	}
+	// Confirmed, it is purged; the command run once more has nothing left to ask.
+	idp.says(http.StatusOK, `{"id":"org-a","status":"deleted","revision":3,"enabled":false,"quotas":{}}`)
+	if erase, err := purge("org-a"); err != nil || !erase {
+		t.Fatalf("confirmed: %v %v", erase, err)
+	}
+	idp.says(http.StatusBadGateway, ``)
+	if erase, err := purge("org-a"); err != nil || !erase {
+		t.Errorf("the second run: %v %v", erase, err)
+	}
+	hears("purged", "phone-org-a", store.NativeAccountEnded)
+
+	// org-b is given up by the operator while KyIdentity is away. That org-c waits for an answer is nothing to it.
+	if err := st.ResetAfterRestore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	apply(store.MirroredOrg{ID: "org-c", Status: "active", Revision: 4, Enabled: true, Quotas: `{}`})
+	apply(store.MirroredOrg{ID: "org-c", Status: "deleted", Revision: 5, Quotas: `{}`})
+	if erase, err := purge("org-b"); err != nil || erase {
+		t.Errorf("the operator's own purge: %v %v", erase, err)
+	}
+	hears("purged by the operator", "phone-org-b", store.NativeSessionRevoked)
+}
+
+// kyIdentityOrgs is a KyIdentity that answers /api/suite/orgs with what a test says.
+type kyIdentityOrgs struct {
+	t      *testing.T
+	url    string
+	mu     sync.Mutex
+	status int
+	orgs   string
+}
+
+func newKyIdentityOrgs(t *testing.T) *kyIdentityOrgs {
+	k := &kyIdentityOrgs{t: t, status: http.StatusBadGateway}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if r.URL.Path != "/api/suite/orgs" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(k.status)
+		_, _ = io.WriteString(w, `{"orgs":[`+k.orgs+`]}`)
+	}))
+	t.Cleanup(srv.Close)
+	k.url = srv.URL
+	return k
+}
+
+func (k *kyIdentityOrgs) says(status int, orgs string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.status, k.orgs = status, orgs
+}
+
+// command is the server purge-org builds, with this KyIdentity in its environment.
+func (k *kyIdentityOrgs) command(st store.Store) *api.Server {
+	k.t.Helper()
+	cfg := serverConfig(k.t, config.DatabaseConfig{DataDir: k.t.TempDir()})
+	cfg.SSO = config.SSOConfig{Enabled: true, KySignOnIssuer: k.url, KySignOnClientID: "kycalendar", KySignOnSecret: "s"}
+	srv := api.NewServer(cfg, st)
+	k.t.Cleanup(srv.StopDetached)
+	return srv
 }
 
 // CLI purge-org goes through the same api.PurgeDeletedOrg close-before-purge path: it sends
@@ -165,10 +311,12 @@ func TestPurgeOrgCLIClosesMeetingsBlocksOnOutageAndResumes(t *testing.T) {
 
 	link := &kymessages.Link{HTTP: kmSrv.Client()}
 	link.Set(&kymessages.Peer{URL: kmSrv.URL, Secret: secret, Source: kymessages.SourceEnvironment})
+	srv := newKyIdentityOrgs(t).command(st)
 	runCLI := func(org store.OrgID) error {
-		return purgeOrg(ctx, st, org, nil, func(ctx context.Context, id store.OrgID) error {
+		_, err := purgeOrg(ctx, st, org, srv.ConfirmDeletion, nil, func(ctx context.Context, id store.OrgID) error {
 			return api.PurgeDeletedOrg(ctx, st, link, id)
 		})
+		return err
 	}
 
 	// First CLI run: roomA1 closes, roomA2 hits 503 -> purge is blocked and org-a data stays.

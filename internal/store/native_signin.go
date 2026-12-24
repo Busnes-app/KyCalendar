@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 )
 
 // Native Android sign-in (Calendar Android design C-1, the Wave 3 Chat pattern).
@@ -130,37 +132,49 @@ const (
 	// tombstone aged out.
 	NativeSessionUnknown NativeSessionEnd = iota
 	// NativeSessionRevoked: the session was deleted while still live (sign-out, back-channel
-	// logout, a changed role, an administrator).
+	// logout for a reason, a changed role, a restore, another sign-in provider). The app keeps its copy.
 	NativeSessionRevoked
 	// NativeSessionExpired: the session reached its idle or hard cap.
 	NativeSessionExpired
-	// NativeAccountEnded: however the session ended, its account is disabled or removed now. Only this
-	// may make an app erase its copy. The end of a whole organisation is not it.
+	// NativeAccountEnded: however the session ended, its account is disabled or removed now, or its
+	// organisation is gone for good: KyIdentity reported it deleted and its purge has begun. This and
+	// NativeSignedOutByHand may make an app erase its copy, nothing else.
 	NativeAccountEnded
+	// NativeSignedOutByHand: the person or an administrator ended this login on purpose (EndByHand) or
+	// removed the phone, before the session ended or after. So a lost phone is told.
+	NativeSignedOutByHand
 	// NativeEndUnknown: the account is disabled, but its organisation's state is OrgUnknown, so what
-	// this server holds about it may be old. The caller answers unavailable.
+	// this server holds about it may be old; or KyIdentity reported the organisation deleted and its
+	// purge has not begun. The caller answers unavailable, so the app keeps its token and asks again.
 	NativeEndUnknown
 )
 
 // NativeSessionEnded reads the tombstone the delete trigger left for tokenHash. NativeAccountEnded
-// goes by the account's state now: gone or inactive. For an inactive one whose
-// org's state is unknown it is NativeEndUnknown. Else the session was revoked, unless an expiry path
-// deleted it, and it stays so after the old deadline passes.
+// goes by the organisation's purge, however old the last poll is, and by the account's state now: gone or
+// inactive. It is NativeEndUnknown for an inactive one whose org's state is unknown, and while the purge of
+// an org KyIdentity deleted has yet to begin: an app told now that its session ended would never ask again.
+// Else a sign-in ended by hand is NativeSignedOutByHand, however its session ended first. Else the session
+// was revoked, unless an expiry path deleted it, and it stays so after the old deadline passes.
 func (s *sessionStore) NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error) {
-	var revoked bool
+	var revoked, orgErased, byHand bool
 	var user string
 	var status sql.NullString
 	var org sql.NullInt64
-	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT t.revoked, t.user_id, u.status, CASE WHEN u.id IS NOT NULL THEN `+s.store.orgState("u.org_id")+` END
-FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`), tokenHash).Scan(&revoked, &user, &status, &org)
+	var erase int
+	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT t.revoked, t.user_id, u.status, CASE WHEN u.id IS NOT NULL THEN `+s.store.orgState("u.org_id")+` END,
+ t.org_erased, COALESCE((SELECT g.erase_phones FROM orgs g WHERE g.id = t.org_id), 0),
+ t.by_hand OR EXISTS (SELECT 1 FROM revoked_devices d WHERE d.user_id = t.user_id AND d.device_id = t.device_id)
+FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`), tokenHash).Scan(&revoked, &user, &status, &org, &orgErased, &erase, &byHand)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return NativeSessionUnknown, nil
 	case err != nil:
 		return NativeSessionUnknown, err
-	case user != "" && !status.Valid:
+	case orgErased, erase == erasePhonesNow, user != "" && !status.Valid:
 		return NativeAccountEnded, nil
-	case status.String == "inactive" && OrgState(org.Int64) == OrgUnknown:
+	case byHand && status.String != "inactive": // an ended account is told as such, once that is certain
+		return NativeSignedOutByHand, nil
+	case erase == erasePhonesOncePurging && status.String != "inactive", status.String == "inactive" && OrgState(org.Int64) == OrgUnknown:
 		return NativeEndUnknown, nil
 	case status.String == "inactive":
 		return NativeAccountEnded, nil
@@ -173,9 +187,70 @@ FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.t
 // forgetGoneAccounts takes a deleted account's ID off the tombstones of its sign-ins and leaves "-",
 // which is no account's: they still say that the account is gone, and name nobody.
 func forgetGoneAccounts(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `UPDATE native_session_tombstones SET user_id = '-'
+	_, err := tx.ExecContext(ctx, `UPDATE native_session_tombstones SET user_id = '-', sid_hash = '', device_id = ''
 WHERE user_id NOT IN ('', '-') AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id)`)
 	return err
+}
+
+// LoginEnd is what a provider's logout tells the native tokens of the login it ends.
+type LoginEnd int
+
+const (
+	EndRevoked LoginEnd = iota // NativeSessionRevoked
+	EndExpired                 // NativeSessionExpired
+	EndByHand                  // NativeSignedOutByHand
+)
+
+// end ends the sessions that match where: deleted, or with EndExpired put past their deadline. EndByHand
+// also counts for the sign-ins that had ended before, the tombstones that match earlier: a lost phone's may
+// have expired. Nothing takes it back.
+func (s *sessionStore) end(ctx context.Context, how LoginEnd, where string, args []any, earlier string, earlierArgs ...any) error {
+	switch how {
+	case EndExpired:
+		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ? WHERE `+where), append([]any{time.Now().UTC().Add(-time.Hour)}, args...)...)
+		return err
+	case EndRevoked:
+		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where), args...)
+		return err
+	}
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where+` RETURNING token_hash`), args...)
+	if err != nil {
+		return err
+	}
+	tokens, err := scanStrings(rows)
+	if err != nil {
+		return err
+	}
+	const mark = `UPDATE native_session_tombstones SET by_hand = TRUE WHERE `
+	for _, t := range tokens { // also a session from before sid_hash
+		if _, err := tx.ExecContext(ctx, s.store.rebind(mark+`token_hash = ?`), t); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, s.store.rebind(mark+earlier), earlierArgs...); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sidHash is what sess's tombstone keeps of its login's sid; "" for a session that leaves none.
+func sidHash(sess *Session) string {
+	if !sess.Native {
+		return ""
+	}
+	return hashSID(sess.SSOSID)
+}
+
+func hashSID(sid string) string {
+	if sid == "" {
+		return ""
+	}
+	return crypto.SHA256Hex([]byte(sid))
 }
 
 // markExpired records that tokens' sessions ended by expiry, not revocation.

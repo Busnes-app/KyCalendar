@@ -123,6 +123,7 @@ func deleteCalls(calls []meetCall) []meetCall {
 
 func (r *orgPurgeMeetingRig) markOrgDeleted(t *testing.T, org store.OrgID) {
 	t.Helper()
+	r.idp.suite = (&orgList{orgs: fmt.Sprintf(`{"id":%q,"status":"deleted","revision":2,"enabled":false,"quotas":{}}`, org)}).serve
 	if err := r.s.store.ApplyOrgs(context.Background(), "org-staff", []store.MirroredOrg{
 		{ID: org, Status: "deleted", Revision: 2, Enabled: false, Quotas: `{}`},
 	}, 2); err != nil {
@@ -134,6 +135,7 @@ func (r *orgPurgeMeetingRig) restartServer(t *testing.T) *Server {
 	t.Helper()
 	next := NewServer(r.s.config, r.s.store)
 	t.Cleanup(next.StopDetached)
+	next.signin.Store(r.s.signin.Load())
 	next.kymessages.HTTP = r.km.Client()
 	next.kymessages.Set(&kymessages.Peer{URL: r.km.URL, Secret: meetSecret, Source: kymessages.SourceEnvironment})
 	return next
