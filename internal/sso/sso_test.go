@@ -552,3 +552,72 @@ func TestKySignOnWebhookRemovalBeforeTheAccount(t *testing.T) {
 		t.Fatalf("%d accounts %v", n, err)
 	}
 }
+
+// fasterSignIn makes the account of a first sign-in under way just before the directory's own write about
+// somebody without one.
+type fasterSignIn struct {
+	store.Store
+	account *store.User
+}
+type fasterSignInUsers struct {
+	store.UserStore
+	f *fasterSignIn
+}
+
+func (f *fasterSignIn) Users() store.UserStore { return fasterSignInUsers{f.Store.Users(), f} }
+
+func (u fasterSignInUsers) signIn(ctx context.Context) error {
+	if u.f.account == nil {
+		return nil
+	}
+	account := u.f.account
+	u.f.account = nil
+	return u.UserStore.CreateUser(ctx, account)
+}
+
+func (u fasterSignInUsers) CreateUser(ctx context.Context, user *store.User) error {
+	return errors.Join(u.signIn(ctx), u.UserStore.CreateUser(ctx, user))
+}
+
+func (u fasterSignInUsers) EndUnknownSubject(ctx context.Context, issuer, subject string, org store.OrgID, final bool, at store.DirectoryOrder) error {
+	return errors.Join(u.signIn(ctx), u.UserStore.EndUnknownSubject(ctx, issuer, subject, org, final, at))
+}
+
+func (u fasterSignInUsers) ReviveUnknownSubject(ctx context.Context, issuer, subject string, at store.DirectoryOrder) error {
+	return errors.Join(u.signIn(ctx), u.UserStore.ReviveUnknownSubject(ctx, issuer, subject, at))
+}
+
+// An event beside the person's first sign-in is applied to that sign-in's account, in the same delivery.
+func TestKySignOnWebhookBesideAFirstSignIn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	secret := "webhook-secret-999"
+	for _, tc := range []struct{ kind, status, want string }{
+		{"user.created", "active", "active"},
+		{"user.updated", "active", "active"},
+		{"user.updated", "inactive", "inactive"},
+		{"user.deactivated", "", "inactive"},
+		{"user.deleted", "", ""},
+	} {
+		st, err := boundStore(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		faster := &fasterSignIn{Store: st, account: &store.User{ID: "usr_ann", Username: "ann", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "ann-1", SSOIssuer: idpBinding}}
+		body, _ := json.Marshal(map[string]any{"event": tc.kind, "id": "ann-1", "username": "ann", "display_name": "Ann", "status": tc.status, "timestamp": time.Now().Unix()})
+		if err := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, faster).HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
+			t.Fatalf("%s %s: %v", tc.kind, tc.status, err)
+		}
+		u, err := st.Users().GetUserBySSO(ctx, "kysignon", "ann-1")
+		if tc.want == "" {
+			if !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("%s: %+v %v", tc.kind, u, err)
+			}
+			continue
+		}
+		if err != nil || u.ID != "usr_ann" || u.Status != tc.want || tc.kind != "user.deactivated" && u.DisplayName != "Ann" {
+			t.Fatalf("%s %s: %+v %v", tc.kind, tc.status, u, err)
+		}
+	}
+}

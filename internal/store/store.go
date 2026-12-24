@@ -294,7 +294,8 @@ type UserStore interface {
 	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// EndUnknownSubject and ReviveUnknownSubject are EndSSOUser and ResumeSSOUser for somebody who has no
 	// account here yet: while an end stands, CreateUser and its siblings answer ErrSubjectEnded for an
-	// active account with that issuer and subject, and for any account once the end is final.
+	// active account with that issuer and subject, and for any account once the end is final. All of them
+	// answer ErrSubjectExists (an ErrAlreadyExists) for somebody who has an account by now.
 	EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error
 	ReviveUnknownSubject(ctx context.Context, issuer, subject string, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.

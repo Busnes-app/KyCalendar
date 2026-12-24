@@ -147,9 +147,56 @@ type fasterSignInUsers struct {
 
 func (f fasterSignIn) Users() store.UserStore { return fasterSignInUsers{f.Store.Users(), f.signIn} }
 
+func (f fasterSignInUsers) CreateUser(ctx context.Context, u *store.User) error {
+	f.signIn()
+	return f.UserStore.CreateUser(ctx, u)
+}
+
+func (f fasterSignInUsers) CreateSSOUser(ctx context.Context, u *store.User) error { // PostgreSQL's
+	f.signIn()
+	return f.UserStore.CreateSSOUser(ctx, u)
+}
+
+func (f fasterSignInUsers) ReviveUnknownSubject(ctx context.Context, issuer, subject string, at store.DirectoryOrder) error {
+	f.signIn()
+	return f.UserStore.ReviveUnknownSubject(ctx, issuer, subject, at)
+}
+
 func (f fasterSignInUsers) EndUnknownSubject(ctx context.Context, issuer, subject string, org store.OrgID, final bool, at store.DirectoryOrder) error {
 	f.signIn()
 	return f.UserStore.EndUnknownSubject(ctx, issuer, subject, org, final, at)
+}
+
+// Somebody's first two sign-ins at once, and an activation beside a first sign-in: one account, everybody
+// is signed in, and the event is applied in the same delivery.
+func TestAFirstSignInBesideAnother(t *testing.T) {
+	for _, other := range []string{"sign-in", "user.created", "user.updated"} {
+		t.Run(other, func(t *testing.T) {
+			s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
+			s.config.SSO.Enabled, s.config.SSO.KySignOnHMACSecret = true, directorySecret
+			idp.extra = map[string]any{"org_id": "org-a", "preferred_username": "ben"}
+			plain := s.store
+			var c *http.Cookie
+			s.store = fasterSignIn{plain, func() { s.store = plain; c = ssoSession(ssoLogin(t, s, idp, "ben", "sid-1")) }}
+			if other == "sign-in" {
+				if w := ssoLogin(t, s, idp, "ben", "sid-2"); ssoSession(w) == nil {
+					t.Fatalf("the slower sign-in: %d %s", w.Code, w.Body)
+				}
+			} else if code := directoryEvent(t, s, other, "e1", scimBody("ben", "org-a", true, "Ben from the directory")); code != http.StatusNoContent {
+				t.Fatal(code)
+			}
+			if c == nil || !signedIn(s, c) {
+				t.Fatal("the faster sign-in is not signed in")
+			}
+			var n int
+			if err := rawSQL(t, s).QueryRow(`SELECT COUNT(*) FROM users WHERE sso_subject = 'ben'`).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("%d accounts %v", n, err)
+			}
+			if u, err := plain.Users().GetUserBySSO(t.Context(), "kysignon", "ben"); err != nil || other != "sign-in" && u.DisplayName != "Ben from the directory" {
+				t.Fatalf("%+v %v", u, err)
+			}
+		})
+	}
 }
 
 func TestARemovalFindsTheAccountMadeMeanwhile(t *testing.T) {

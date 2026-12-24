@@ -496,6 +496,11 @@ INSERT INTO users (
 	if err := u.checkActor(ctx, tx, actor); err != nil {
 		return err
 	}
+	if user.SSOProvider != "local" && user.SSOSubject != "" { // before the name: it is their own account's
+		if err := u.refuseSubject(ctx, tx, user.SSOProvider, user.SSOIssuer, user.SSOSubject); err != nil {
+			return err
+		}
+	}
 	if err := u.refuseTwin(ctx, tx, user.ID, user.Username); err != nil {
 		return err
 	}

@@ -75,6 +75,14 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		return nil
 	}
 
+	err = k.applySync(ctx, bound, payload)
+	if errors.Is(err, store.ErrSubjectExists) { // a first sign-in made the account meanwhile: apply it to that
+		err = k.applySync(ctx, bound, payload)
+	}
+	return err
+}
+
+func (k *KySignOnClient) applySync(ctx context.Context, bound string, payload KySignOnSyncPayload) error {
 	// The webhook only takes access away: it never sets an existing row active, so neither a stale
 	// secret nor a write racing BindSignIn can restore a row the binding disabled. Every write is
 	// column-scoped; the whole-row UpdateUser is never called here.

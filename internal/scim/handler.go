@@ -124,6 +124,17 @@ type userResourceHandler struct {
 }
 
 func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAttributes) (protocol.Resource, error) {
+	res, err := h.adoptOrCreate(r, attrs)
+	if errors.Is(err, store.ErrSubjectExists) { // a first sign-in was faster: adopt its account
+		res, err = h.adoptOrCreate(r, attrs)
+	}
+	if errors.Is(err, store.ErrSubjectExists) { // SCIM made it before
+		return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, "", "name_taken", protocolErrors.ScimErrorUniqueness)
+	}
+	return res, err
+}
+
+func (h *userResourceHandler) adoptOrCreate(r *http.Request, attrs protocol.ResourceAttributes) (protocol.Resource, error) {
 	username, _ := attrs["userName"].(string)
 	// A new row belongs to the current binding; replace and patch never move it to another.
 	scope, err := Scope(r.Context(), h.store.Settings())
@@ -156,6 +167,9 @@ func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAtt
 		}
 	}
 	if err := h.store.Users().CreateUser(r.Context(), user); err != nil {
+		if errors.Is(err, store.ErrSubjectExists) {
+			return protocol.Resource{}, err
+		}
 		if errors.Is(err, store.ErrAlreadyExists) {
 			return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, "", "name_taken", protocolErrors.ScimErrorUniqueness)
 		}

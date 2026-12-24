@@ -140,7 +140,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrOutOfOrder):
 			outOfOrder()
 			return
-		case errors.Is(err, store.ErrAlreadyExists): // that sign-in was faster
+		case errors.Is(err, store.ErrSubjectExists): // that sign-in was faster
 			u, err = s.directoryAccount(ctx, bound, in.ID)
 		}
 	}
