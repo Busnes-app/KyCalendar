@@ -453,10 +453,10 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 	w.noMarker("MARKER-PLAIN", "MARKER-SLUG")
 }
 
-// A paused person's outside calendars wait: a due one isn't fetched, one paused during its fetch
-// writes nothing, and one paused after the loop picked it isn't fetched. The copy and the schedule
+// A paused, disabled or removed person's outside calendars wait: a due one isn't fetched, one stopped during
+// its fetch writes nothing, and one stopped after the loop picked it isn't fetched. The copy and the schedule
 // stay as they were, and the return brings the new version.
-func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
+func TestAStoppedPersonsOutsideCalendarsWait(t *testing.T) {
 	w := newP6World(t)
 	owners := map[string]*p4Client{api.CalendarIDForTest("cal_p6_wait_a"): w.alice, api.CalendarIDForTest("cal_p6_wait_b"): w.bob}
 	first, was := map[string]map[string]*store.CalendarObject{}, map[string]*store.Subscription{}
@@ -523,6 +523,21 @@ func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
 	users := w.st.Users()
 	pause := func() { each(users.PauseSSOUser, store.AccountPaused) }
 	resume := func() { each(users.ResumeSSOUser, "active") }
+	disable := func() { each(users.EndSSOUser, "inactive") }
+	remove := func() {
+		each(func(ctx context.Context, id string, _ store.DirectoryOrder) error {
+			return users.RevokeSSOUser(ctx, id, true)
+		}, "inactive")
+	}
+	enable := func() {
+		each(func(ctx context.Context, id string, _ store.DirectoryOrder) error {
+			u, err := users.GetUserByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			return users.EnableKyIdentityUser(ctx, store.System, id, u.SSOIssuer)
+		}, "active")
+	}
 	org := func(status string) {
 		if _, err := w.raw().ExecContext(w.ctx, "UPDATE orgs SET status = '"+status+"' WHERE id = 'org-a'"); err != nil {
 			t.Error(err)
@@ -539,6 +554,9 @@ func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
 		{"500, organisation unknown", "MARKER-FEED-BRAVO", http.StatusInternalServerError, func() { org("stale") }, func() { org("active") }},
 		{"no answer in time", "MARKER-FEED-BRAVO", http.StatusOK, func() { pause(); time.Sleep(3 * time.Second) }, resume},
 		{"a new version, organisation unknown", "MARKER-FEED-BRAVO", http.StatusOK, func() { org("stale") }, func() { org("active") }},
+		{"a new version, person disabled", "MARKER-FEED-BRAVO", http.StatusOK, disable, resume},
+		{"500, person removed", "MARKER-FEED-BRAVO", http.StatusInternalServerError, remove, enable},
+		{"a new version, person removed", "MARKER-FEED-BRAVO", http.StatusOK, remove, enable},
 		{"a new version", "MARKER-FEED-BRAVO", http.StatusOK, pause, nil},
 	} {
 		w.feed.set(c.title, c.status)

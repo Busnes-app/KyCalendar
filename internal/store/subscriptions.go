@@ -107,9 +107,10 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 	return out, rows.Err()
 }
 
-// ownerServed is a SQL condition on the calendars row c: its org serves and its owner is not paused.
+// ownerServed is a SQL condition on the calendars row c: its org serves and its owner, always a person
+// for a subscribed calendar, is active: not paused, disabled or removed.
 func (s *SQLStore) ownerServed() string {
-	return s.orgServes("c.org_id") + ` AND ` + s.unpaused("c.owner_id")
+	return s.orgServes("c.org_id") + ` AND EXISTS (SELECT 1 FROM users p WHERE p.id = c.owner_id AND p.status = 'active')`
 }
 
 func (c *calendarStore) SubscriptionPaused(ctx context.Context, calendarID string) (bool, error) {
@@ -123,7 +124,7 @@ func (c *calendarStore) ownerPaused(ctx context.Context, q interface {
 	return paused, err
 }
 
-// holdOwner is ErrOwnerPaused unless calendarID's owner is served, and keeps them from being paused
+// holdOwner is ErrOwnerPaused unless calendarID's owner is served, and keeps them from being stopped
 // until tx ends. Take it after the advisory locks and before any calendar row, as an erasure does.
 // SQLite's single connection needs no lock.
 func (c *calendarStore) holdOwner(ctx context.Context, tx *sql.Tx, calendarID string) error {

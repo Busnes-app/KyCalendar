@@ -12,6 +12,9 @@
   history. An outside calendar can be removed again: Unsubscribe in the calendar list, which also removes its events
   and their history. Each one is written once more after the upgrade. One additive migration (67).
 
+- The outside calendars of a person who is disabled, removed or has lost access to KyCalendar are no longer fetched
+  or written. The copy stays as it was, also for people it is shared with, and the refresh goes on once the person is back.
+
 - Multi-tenant: groups from KyIdentity no longer get a group calendar, because its name would be readable
   to the server. Those that exist stay unchanged. Self-hosted servers keep them.
 

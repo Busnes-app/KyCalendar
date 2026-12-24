@@ -20,6 +20,7 @@ func calStore(t *testing.T) (store.CalendarStore, *store.Calendar) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	seedUsers(t, st, &store.User{ID: "usr_a", Username: "a", Role: "user", Status: "active"})
 	c := &store.Calendar{ID: "cal_1", OwnerKind: "user", OwnerID: "usr_a", Slug: "default", Name: "Calendar"}
 	if err := st.Calendars().CreateCalendar(context.Background(), c, 0); err != nil {
 		t.Fatal(err)
