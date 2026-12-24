@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 // readinessTTL caps database load from probes: concurrent probes share one ping a second.
@@ -19,6 +21,7 @@ const readinessPingTimeout = time.Second
 // probes waits for one result instead of starting one ping each.
 type readiness struct {
 	mu      sync.Mutex
+	started time.Time // of this server
 	checked time.Time
 	ready   bool
 	late    bool // hosted: no poll of KyIdentity's organisations finished lately (store.OrgsSyncLate)
@@ -41,7 +44,8 @@ func (s *Server) handleLivez(w http.ResponseWriter, _ *http.Request) {
 // handleReadyz says whether to route requests here: not while draining, and not when the
 // database does not answer a ping within readinessPingTimeout. Status words only. A hosted server
 // whose organisations are not kept in step any more stays ready, since everybody can still work until
-// store.OrgFresh runs out, and says tenancy_sync "failing" for whoever watches it.
+// store.OrgFresh runs out, and says tenancy_sync "failing" for whoever watches it. A server that just
+// started, new or restored, first gets the time a poll may take.
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if ready, late := s.storeReady(r.Context()); ready && !s.draining.Load() {
@@ -76,7 +80,7 @@ func (s *Server) storeReady(ctx context.Context) (ready, late bool) {
 		}
 	}
 	s.ready.ready = within(func() bool { return s.store.Ping(ping) == nil })
-	s.ready.late = s.ready.ready && s.hosted() && !within(func() bool {
+	s.ready.late = s.ready.ready && s.hosted() && time.Since(s.ready.started) >= store.OrgsSyncLateAfter && !within(func() bool {
 		late, err := s.store.OrgsSyncLate(ping)
 		return err == nil && !late
 	})

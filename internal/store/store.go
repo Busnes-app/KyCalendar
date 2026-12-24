@@ -170,7 +170,7 @@ type Store interface {
 	// ApplyOrgs writes one /api/suite/orgs poll and the cursor after it (orgs.go).
 	ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error
 	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data (org_purge.go).
-	OrgsToPurge(ctx context.Context) ([]OrgID, error)
+	OrgsToPurge(ctx context.Context) ([]OrgToPurge, error)
 	PurgeOrg(ctx context.Context, staff, org OrgID) error
 	TombstoneOrg(ctx context.Context, staff, org OrgID) (phonesErase bool, err error)
 

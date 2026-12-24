@@ -237,7 +237,7 @@ func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
 				}
 			}
 		}
-		ends("deleted", map[string]NativeSessionEnd{"phone-out": NativeSessionRevoked, "phone-a": NativeSessionRevoked, "off-out": NativeAccountEnded})
+		ends("deleted", map[string]NativeSessionEnd{"phone-out": NativeEndUnknown, "phone-a": NativeSessionRevoked, "off-out": NativeAccountEnded})
 		if err := s.startPurge(ctx, DefaultOrg); err != nil {
 			t.Fatal(err)
 		}
@@ -253,10 +253,10 @@ func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
 		ends("purged", told)
 		for tok := range told {
 			var user, org string
-			var revoked bool
+			var revoked, erased bool
 			var expires, hard time.Time
-			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id, org_id, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &revoked, &expires, &hard); err != nil ||
-				user != "" || org != "-" || !revoked || !expires.Equal(day.Add(24*time.Hour)) || !hard.Equal(expires) {
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
+				user != "" || org != "" || !erased || !revoked || !expires.Equal(day.Add(24*time.Hour)) || !hard.Equal(expires) {
 				t.Errorf("%s: %q %q %v %v %v (%v)", tok, user, org, revoked, expires, hard, err)
 			}
 		}
@@ -336,7 +336,7 @@ func TestRestoreMakesCustomerOrgsStale(t *testing.T) {
 			t.Fatal(err)
 		}
 		due, err := s.OrgsToPurge(ctx)
-		if err != nil || fmt.Sprint(due) != "[org-b]" {
+		if err != nil || len(due) != 1 || due[0] != (OrgToPurge{ID: "org-b", Revision: 6, Confirm: true}) {
 			t.Fatalf("orgs to purge %v %v", due, err)
 		}
 		if err := s.PurgeOrg(ctx, staff, "org-b"); err != nil {

@@ -715,8 +715,10 @@ in PR 4 (open question 4).
 > on `(issuer, subject)`, not the subject alone, so another binding's fence for the same subject
 > stays. The phones of an org KyIdentity itself reported `deleted` hear 401 `account_revoked` once
 > the purge has committed its `platform.org_purge_started` row, and for 100 days after the purge;
-> before that, and after a purge by an operator, `session_revoked`, on which an app keeps its copy
-> (migration 62). **Measured** on PostgreSQL 17 (Major, `TestMeasurePurge`): 50,000 objects of 2,000 bytes
+> between that report and the row 503, so that an app keeps its token and asks again; after a purge by
+> an operator `session_revoked`, on which an app keeps its copy. The job begins a purge only after
+> KyIdentity has said `deleted` once more; if it doesn't (restored to before the deletion, or away),
+> nothing is deleted, the job asks again on its next run, and staff can still use `purge-org`. **Measured** on PostgreSQL 17 (Major, `TestMeasurePurge`): 50,000 objects of 2,000 bytes
 > took 100 batches of 500 rows, the slowest 109 ms, 8.8 s in all. So another org's write waits at
 > most about 0.1 s, far inside the 14 s deadline, and 500 rows and 4 MiB stay.
 

@@ -4,13 +4,14 @@
 
 - Multi-tenant: a phone learns later that its account was erased, also when its whole organisation was
   deleted: 401 `account_revoked`, from the start of the final deletion on and for 100 days, never while a
-  deletion is only scheduled. For that the server keeps the hash of the phone's sign-in and the day, and
+  deletion is only scheduled. Between the deletion and that moment it gets 503 and asks again later. The
+  server asks KyIdentity once more right before it begins. For the later answer the server keeps the hash of the phone's sign-in and the day, and
   nothing that names a person or an organisation. After `kycalendar purge-org` for an organisation that
   KyIdentity has not reported deleted, phones are only signed out and keep their copy; the command says
   which of the two it was. Upgrade every replica before deleting an organisation. One additive migration (63).
 
 - Multi-tenant: `GET /readyz` adds `"tenancy_sync":"failing"` once no server has finished reading
-  KyIdentity's organisations for five minutes, or none ever has. The answer stays 200: everybody can
+  KyIdentity's organisations for five minutes, or none has in the five minutes since this one started. The answer stays 200: everybody can
   still work until 24 hours have passed, so there is time to repair it. Watch for this field. No
   configuration change and no migration.
 

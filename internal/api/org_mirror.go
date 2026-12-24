@@ -220,7 +220,8 @@ func (s *Server) PurgeDeletedOrg(ctx context.Context, org store.OrgID) error {
 
 // PurgeDeletedOrgs deletes the data of every org KyIdentity reported deleted (tenancy spec D12),
 // in multi-tenant mode, closing each org's video meetings first. A purge cut short or held by a
-// KyMessages outage resumes on the next run.
+// KyMessages outage resumes on the next run. One begins only while KyIdentity still says deleted: it
+// can't be undone, neither here nor on the phones it reaches.
 func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil || !ten.Multi {
@@ -235,10 +236,41 @@ func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.PurgeDeletedOrg(ctx, org); err != nil {
-			log.Printf("orgs: purge of %s stopped, resumes next run: %s", org, store.LogText(err))
+		if org.Confirm {
+			if err := s.stillDeleted(ctx, org); err != nil {
+				log.Printf("orgs: purge of %s not started, asks again next run: %s", org.ID, store.LogText(err))
+				continue
+			}
+		}
+		if err := s.PurgeDeletedOrg(ctx, org.ID); err != nil {
+			log.Printf("orgs: purge of %s stopped, resumes next run: %s", org.ID, store.LogText(err))
 			continue
 		}
-		log.Printf("orgs: purged %s", org)
+		log.Printf("orgs: purged %s", org.ID)
 	}
+}
+
+// stillDeleted asks KyIdentity for org once more: one listing from just before the revision that deleted
+// it. A KyIdentity restored since then lists it with its older state, or refuses a cursor from before.
+func (s *Server) stillDeleted(ctx context.Context, org store.OrgToPurge) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	p := s.signin.Load()
+	if p == nil || p.Kind != sso.KindKyIdentity {
+		return errors.New("no KyIdentity to confirm the deletion")
+	}
+	dir, err := p.SuiteDirectory()
+	if err != nil {
+		return err
+	}
+	orgs, _, err := dir.Orgs(ctx, max(org.Revision-1, 0))
+	if err != nil {
+		return err
+	}
+	for _, o := range orgs {
+		if store.OrgID(o.ID) == org.ID && o.Status == "deleted" {
+			return nil
+		}
+	}
+	return errors.New("KyIdentity does not list it as deleted now")
 }

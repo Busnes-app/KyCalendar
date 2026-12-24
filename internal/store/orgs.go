@@ -227,11 +227,11 @@ const OrgsCursorSetting = "tenancy_orgs_since"
 // orgsSyncedSetting is when a mirror poll last reached the end of the listing, by the database's clock.
 const orgsSyncedSetting = "tenancy_orgs_synced_at"
 
-// orgsSyncLateAfter is several missed polls (one a minute), long before OrgFresh runs out.
-const orgsSyncLateAfter = 5 * time.Minute
+// OrgsSyncLateAfter is several missed polls (one a minute), long before OrgFresh runs out.
+const OrgsSyncLateAfter = 5 * time.Minute
 
 // OrgsSyncLate reports whether no server of this deployment has finished a mirror poll for
-// orgsSyncLateAfter, or none ever has. A time further ahead than orgMaxAhead proves none.
+// OrgsSyncLateAfter, or none ever has. A time further ahead than orgMaxAhead proves none.
 func (s *SQLStore) OrgsSyncLate(ctx context.Context) (bool, error) {
 	var at string
 	var now int64
@@ -242,7 +242,7 @@ func (s *SQLStore) OrgsSyncLate(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	synced, err := strconv.ParseInt(at, 10, 64)
-	return synced < now-int64(orgsSyncLateAfter.Seconds()) || synced > now+int64(orgMaxAhead.Seconds()), err
+	return synced < now-int64(OrgsSyncLateAfter.Seconds()) || synced > now+int64(orgMaxAhead.Seconds()), err
 }
 
 // ErasedPendingSetting is set by ResetAfterRestore in multi-tenant mode: the next mirror poll
@@ -282,15 +282,11 @@ func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOr
 		if err := tx.QueryRowContext(ctx, s.rebind(serving), o.ID).Scan(&before); err != nil {
 			return err
 		}
-		erase := 0
-		if o.Status == "deleted" { // final, and KyIdentity's own word: the only deletion phones are told of
-			erase = erasePhonesOncePurging
-		}
 		// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region, erase_phones) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?, ?)
-ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region, erase_phones = excluded.erase_phones,
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?)
+ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region,
  pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
-WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion, erase); err != nil {
+WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`), o.ID); err != nil {
@@ -307,6 +303,11 @@ WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o
 			}
 		}
 		if o.Status == "deleted" {
+			// KyIdentity's own word, the only deletion phones are told of, also if an operator deleted the
+			// org here first (TombstoneOrg).
+			if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = ? WHERE id = ? AND status = 'deleted' AND erase_phones = 0 AND purged_at IS NULL`), erasePhonesOncePurging, o.ID); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`), o.ID); err != nil {
 				return err
 			}

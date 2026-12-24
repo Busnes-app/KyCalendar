@@ -733,10 +733,11 @@ BEGIN
 END $$;`
 
 // Whether the phones of a deleted org are told to erase: 0 no, 1 once its purge has begun, 2 now. An org
-// deleted before this, whoever deleted it, stays 0. A native session's tombstone names its org for that; "-"
-// is an org that was purged with its phones told (store.purgeRest).
+// deleted before this, whoever deleted it, starts at 0. A native session's tombstone names its org for that;
+// org_erased is an org that was purged with its phones told, whose ID is no longer kept (store.purgeRest).
 const orgErasePhones = `ALTER TABLE orgs ADD COLUMN erase_phones INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE native_session_tombstones ADD COLUMN org_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE native_session_tombstones ADD COLUMN org_erased BOOLEAN NOT NULL DEFAULT FALSE;
 UPDATE native_session_tombstones SET org_id = COALESCE((SELECT u.org_id FROM users u WHERE u.id = native_session_tombstones.user_id), '');
 `
 

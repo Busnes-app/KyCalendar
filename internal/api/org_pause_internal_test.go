@@ -131,6 +131,9 @@ func (w *pauseWorld) expired(when string) {
 	w.want(when, 401, "", 401, "session_expired")
 }
 
+// waiting: the organisation is deleted and its purge has yet to begin, so a phone keeps its token and asks again.
+func (w *pauseWorld) waiting(when string) { w.Helper(); w.want(when, 401, "", 503, "") }
+
 // ended: the account is disabled or gone, which alone lets a phone erase.
 func (w *pauseWorld) ended(when string) { w.Helper(); w.want(when, 401, "", 401, "account_revoked") }
 
@@ -208,7 +211,7 @@ func (w *pauseWorld) updateBody(org, id string, active bool, reason string) map[
 
 // A suspended organisation, or one whose deletion is scheduled, is refused as org_not_active and its
 // sign-ins work again when it is back. Someone disabled meanwhile is told that the account ended, which
-// alone tells a phone to erase. A deleted organisation only signs its people out until its purge begins
+// alone tells a phone to erase. A deleted organisation's phones hear nothing final until its purge begins
 // (TestAPhoneLearnsOnlyFromTheFinalPurge).
 func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	w := newPauseWorld(t)
@@ -243,7 +246,7 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	d.s.SyncOrgs(t.Context())
 	d.kyIdentitySays("deleted")
 	d.s.SyncOrgs(t.Context())
-	d.revoked("deleted")
+	d.waiting("deleted")
 	first := d.phone
 	now, late := time.Now().UTC(), crypto.RandomHex(32) // a sign-in whose session was written just after the deletion
 	if err := d.s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(late)), UserID: d.alice.ID, CreatedAt: now,
@@ -251,7 +254,7 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.phone = late
-	d.revoked("signed in while it was deleted")
+	d.waiting("signed in while it was deleted")
 	d.update("user.updated", false, "access_ended")
 	d.ended("disabled in a deleted organisation")
 	d.alice.Status = "active"
@@ -279,7 +282,8 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 }
 
 // Nothing before an organisation's final purge tells a phone to erase: not a scheduled deletion, not its
-// cancellation, not the deletion itself. Once the purge has recorded that it began, it hears
+// cancellation, not the deletion itself, which it can't be told of either: signed out now, it would never
+// ask again. Once the purge has recorded that it began, it hears
 // account_revoked, whatever is listed later and wherever the purge stops.
 func TestAPhoneLearnsOnlyFromTheFinalPurge(t *testing.T) {
 	w := newPauseWorld(t)
@@ -309,9 +313,9 @@ func TestAPhoneLearnsOnlyFromTheFinalPurge(t *testing.T) {
 	w.works("cancelled")
 	poll("deletion_scheduled")
 	poll("deleted")
-	w.revoked("deleted")
+	w.waiting("deleted")
 	without("audit_records")
-	w.revoked("a purge that could not begin")
+	w.waiting("a purge that could not begin")
 	without("calendars")
 	w.ended("purge begun")
 	poll("active")
@@ -358,7 +362,11 @@ func TestARestoredServersPurgeTellsPhonesOnlyForKyIdentity(t *testing.T) {
 		} else if erase, err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil || erase {
 			t.Fatalf("tombstone: %v %v", erase, err)
 		}
-		w.want(who+": deleted", 401, "", 401, "session_revoked")
+		if who == "KyIdentity" {
+			w.waiting(who + ": deleted")
+		} else {
+			w.revoked(who + ": deleted")
+		}
 		if err := w.s.store.PurgeOrg(t.Context(), "org-staff", "org-a"); err != nil {
 			t.Fatal(err)
 		}
@@ -367,6 +375,68 @@ func TestARestoredServersPurgeTellsPhonesOnlyForKyIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.want(who+": purged and restored again", 401, "", 401, want)
+	}
+}
+
+// An operator deletes the organisation here before KyIdentity has reported it. If KyIdentity does so before
+// the data is purged, its phones are told after all.
+func TestKyIdentitysDeletionCountsAfterAnOperators(t *testing.T) {
+	w := newPauseWorld(t)
+	if err := w.s.store.ResetAfterRestore(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if erase, err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil || erase {
+		t.Fatalf("tombstone: %v %v", erase, err)
+	}
+	w.revoked("deleted by an operator")
+	if err := w.s.store.ApplyOrgs(t.Context(), "org-staff", []store.MirroredOrg{{ID: "org-a", Status: "active", Revision: 99, Enabled: true, Quotas: `{}`}}, 99); err != nil {
+		t.Fatal(err)
+	}
+	w.revoked("and listed as active")
+	if err := w.s.store.ApplyOrgs(t.Context(), "org-staff", []store.MirroredOrg{{ID: "org-a", Status: "deleted", Revision: 100, Quotas: `{}`}}, 100); err != nil {
+		t.Fatal(err)
+	}
+	w.waiting("reported deleted")
+	if erase, err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil || !erase {
+		t.Fatalf("tombstone again: %v %v", erase, err)
+	}
+	if err := w.s.store.PurgeOrg(t.Context(), "org-staff", "org-a"); err != nil {
+		t.Fatal(err)
+	}
+	w.ended("purged")
+}
+
+// A purge begins only while KyIdentity still says deleted: one restored to before the deletion, one that
+// refuses a cursor from before its restore and one that is away all stop it, and no phone is told.
+func TestAPurgeAsksKyIdentityOnceMore(t *testing.T) {
+	w := newPauseWorld(t)
+	w.kyIdentitySays("deleted")
+	w.s.SyncOrgs(t.Context())
+	w.waiting("deleted")
+	held := func(when string) {
+		t.Helper()
+		w.s.PurgeDeletedOrgs(t.Context())
+		w.waiting(when)
+		if _, err := w.s.store.Users().GetUserByID(t.Context(), w.alice.ID); err != nil {
+			t.Fatalf("%s: alice's account: %v", when, err)
+		}
+	}
+	deleted := w.list.orgs
+	w.list.revision = ""
+	w.list.set(http.StatusConflict, deleted)
+	held("the cursor is refused")
+	w.list.set(0, "")
+	held("no longer listed")
+	w.list.set(0, strings.Replace(deleted, `"deleted"`, `"suspended"`, 1))
+	held("suspended, as after a restore")
+	signin := w.s.signin.Swap(nil)
+	held("no KyIdentity")
+	w.s.signin.Store(signin)
+	w.list.set(0, deleted)
+	w.s.PurgeDeletedOrgs(t.Context())
+	w.ended("still deleted")
+	if n, err := strconv.Atoi(w.list.requests()[w.reads()-1]); err != nil || n != w.revision-1 {
+		t.Errorf("asked from revision %d (%v), want %d", n, err, w.revision-1)
 	}
 }
 
@@ -1140,6 +1210,10 @@ func TestReadyzNamesALateOrgSync(t *testing.T) {
 	}
 	const well, failing = `{"status":"ready"}`, `{"status":"ready","tenancy_sync":"failing"}`
 	w.s.config.Tenancy.Multi = true
+	forget(`DELETE FROM server_settings WHERE key = 'tenancy_orgs_synced_at'`)
+	want("just started, before the first listing", well)
+	w.s.SyncOrgs(t.Context())
+	w.s.ready.started = time.Now().Add(-store.OrgsSyncLateAfter)
 	want("fresh", well)
 	forget(`UPDATE server_settings SET value = '1' WHERE key = 'tenancy_orgs_synced_at'`)
 	want("late", failing)
