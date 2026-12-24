@@ -494,11 +494,56 @@ func TestGuestsSwitch(t *testing.T) {
 			t.Fatalf("%s: %d %s", name, r.Code, r.Body.String())
 		}
 	}
+	// Nor in place of an ordinary event.
+	theirs := strings.Replace(fresh.event(0, []string{"alice@example.com"}), "ORGANIZER:mailto:alice", "ORGANIZER:mailto:bob", 1)
+	plain := strings.Replace(fresh.event(0, nil), "ORGANIZER:mailto:alice@example.com\r\n", "", 1)
+	h := w.alice.proof("PUT", fresh.path())
+	h["If-None-Match"] = "*"
+	was := w.ok(e2eeReq(t, w.srv, w.alice.sess, "PUT", fresh.path(), map[string]any{"skeleton": plain, "sealed": w.save(plain, nil)["sealed"]}, h))
+	r = w.alice.putGuests(fresh.path(), was, w.save(theirs, nil))
+	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "invitations_unavailable") {
+		t.Fatalf("in place of an ordinary event: %d %s", r.Code, r.Body.String())
+	}
+	if now, err := w.st.E2EE().GetSealedObject(t.Context(), p5Org, w.cal, fresh.uid+".ics"); err != nil || now.ETag != was {
+		t.Fatalf("the ordinary event changed: %v %v", now, err)
+	}
 	// bob files and accepts what alice sent before.
 	b := w.bobFiles("ACCEPTED", w.reply(w.bob, "ACCEPTED", 0))
 	w.ok(b)
+	// His answer files into alice's event, and makes no new copy of anything.
+	w.deliver()
+	answer := w.inbox(w.alice.user)
+	if len(answer) != 1 || answer[0].Method != "REPLY" {
+		t.Fatalf("alice's inbox: %+v", answer)
+	}
+	body := w.save(strings.Replace(theirs, "uid-new", "uid-other", 1), nil)
+	body["fold_inbox_id"] = answer[0].ID
+	fresh.uid = "uid-other"
+	r = w.alice.putGuests(fresh.path(), "", body)
+	if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "invitations_unavailable") {
+		t.Fatalf("a new copy that files an answer: %d %s", r.Code, r.Body.String())
+	}
 	off := strings.Replace(w.event(1, []string{bob, dave}), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1)
 	w.ok(w.alice.putGuests(w.path(), etag, w.save(off, []map[string]any{w.message(w.alice, bob, w.bob, "CANCEL", off, 1), w.message(w.alice, dave, w.dave, "CANCEL", off, 1)})))
+	// Dave, who never filed the event, files that it is off, and not the event itself.
+	w.deliver()
+	const daveCal = "cal-dave-guests"
+	w.dave.createPersonalCalendar(daveCal, w.dave.fetchDir(w.alice, w.dave))
+	items := w.inbox(w.dave.user)
+	i := slices.IndexFunc(items, func(it store.SchedulingInboxItem) bool { return it.Method == "CANCEL" })
+	if i < 0 {
+		t.Fatalf("dave's inbox: %+v", items)
+	}
+	for _, c := range []struct {
+		event string
+		code  int
+	}{{w.event(1, []string{bob, dave}), http.StatusForbidden}, {off, http.StatusCreated}} {
+		body := w.save(c.event, nil)
+		body["fold_inbox_id"] = items[i].ID
+		if r := w.dave.putGuests("/api/e2ee/v1/calendars/"+daveCal+"/objects/"+w.uid+".ics", "", body); r.Code != c.code {
+			t.Fatalf("a cancellation filed: %d %s, want %d", r.Code, r.Body.String(), c.code)
+		}
+	}
 }
 
 // The outbox takes no invitation while invitations are off, to a colleague or by mail, in any spelling.

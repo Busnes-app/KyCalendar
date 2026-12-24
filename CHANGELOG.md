@@ -20,7 +20,8 @@
   every replica; leave it off for now, and never set it to `plan` before every server runs this version. A waiting message
   goes only to the account it was written for, also when its address belongs to someone else by then; for
   an account that is only paused it waits, for up to a day. An invitation is filed only as its organizer's event. Migration 63 adds two columns to the message queue; servers of the
-  version before keep working beside it. Single-tenant installs change nothing.
+  version before keep working beside it, except that a message without content which such a server queued is
+  not delivered (no released app sends one). Single-tenant installs change nothing.
 
 - Multi-tenant, in the browser: calendars and task lists other people share with you open under
   "Shared with you". The first one from a person stays closed until you accept them: you see their
