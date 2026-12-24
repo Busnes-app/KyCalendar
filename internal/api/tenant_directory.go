@@ -44,17 +44,22 @@ type directoryUser struct {
 }
 
 // handleTenantDirectory is a multi-tenant install's directory receiver (tenancy spec, Directory
-// webhook): KyIdentity's syncauth-signed SCIM User bodies under the connector secret. It only
-// takes access away, or lifts a pause. An inactive update whose ky_reason is org_not_active (this
-// app is off for the org or for everyone) pauses the account and revokes nothing, if org_id is the
-// account's own; else it is a removal. Removals apply whatever the body's org; a profile change
-// applies, and erasure deletes the account's data, only when org_id is the account's own. It never
-// creates an account (the first sign-in does) and never activates one whose access ended. Every event
-// it acts on or ignores answers 204, so KyIdentity stops retrying; an activation that is after
-// a pause by its number or by the second it was signed in, but not by both, answers 503, as only a current
-// one is sent again. A replay applies again everything that takes access away (it is idempotent), so a retry racing a first delivery
-// that then fails loses nothing; its profile write is skipped, and it pauses or lifts a pause only if
-// nothing newer did.
+// webhook): KyIdentity's syncauth-signed SCIM User bodies under the connector secret. It takes
+// access away, and gives back only what it took: an activation lifts a pause, or returns an account
+// a removal ended, with its calendars and shares and without its old sign-ins.
+//
+// An inactive update whose ky_reason is org_not_active (this app is off for the org or for everyone)
+// pauses the account and revokes nothing, if org_id is the account's own; else it is a removal.
+// Removals apply whatever the body's org; a profile change applies, and erasure deletes the account's
+// data, only when org_id is the account's own. It never creates an account (the first sign-in does) and
+// never activates one that something other than its removals ended, an erasure included.
+//
+// Every event it acts on or ignores answers 204, so KyIdentity stops retrying. An activation that is
+// after a pause or a removal by its number or by the second it was signed in, but not by both, answers
+// 503, as only a current one is sent again. A replay takes access away again (it is idempotent), so a
+// retry racing a first delivery that then fails loses nothing; but no removal from before the activation
+// in force applies, a replay's profile write is skipped, and it pauses or lifts a pause only if nothing
+// newer did.
 func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
@@ -143,8 +148,10 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		err = s.eraseAccount(ctx, u.ID)
 	case event.Type == "user.mfa_reset":
 		err = users.RevokeSSOUser(ctx, u.ID, false)
-	case removal:
+	case event.Type == "user.erased": // another org's, or none: the data stays, but no activation gives it back
 		err = users.RevokeSSOUser(ctx, u.ID, true)
+	case removal:
+		err = users.EndSSOUser(ctx, u.ID, order)
 	case pause:
 		err = users.PauseSSOUser(ctx, u.ID, order)
 	default:

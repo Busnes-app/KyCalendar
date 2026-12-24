@@ -245,12 +245,14 @@ func TestTenantDirectoryNeverGrants(t *testing.T) {
 	if _, err := s.store.Users().GetUserBySSO(ctx, "kysignon", "bob"); err == nil {
 		t.Error("the directory created an account")
 	}
-	directoryEvent(t, s, "user.deactivated", "e3", scimBody("alice", "org-a", false, "alice"))
+	if err := s.store.Users().RevokeSSOUser(ctx, alice.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	if code := directoryEvent(t, s, "user.updated", "e4", scimBody("alice", "org-a", true, "alice")); code != http.StatusNoContent {
 		t.Fatal(code)
 	}
 	if u, _ := s.store.Users().GetUserByID(ctx, alice.ID); u.Status != "inactive" {
-		t.Errorf("the directory activated an account: %+v", u)
+		t.Errorf("the directory activated an account that it had not ended: %+v", u)
 	}
 
 	raw, _ := json.Marshal(scimBody("alice", "org-a", false, "alice"))
