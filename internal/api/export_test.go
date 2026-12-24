@@ -206,14 +206,21 @@ func RegisterHostedRouteForTest(s *Server, pattern string, h http.Handler) {
 // ImportAttemptsForTest is one user's import budget per window.
 const ImportAttemptsForTest = importAttempts
 
-// FloodAttemptsForTest takes n fresh per-IP windows, as unauthenticated traffic would; false
-// when the windows live in the database (nothing there is evicted).
-func FloodAttemptsForTest(s *Server, n int) bool {
+// FloodAttemptsForTest leaves the per-IP windows as a long flood of unauthenticated traffic
+// does: full, with every earlier window evicted. It then takes a few more, each of which evicts
+// one. False when the windows live in the database (nothing there is evicted).
+func FloodAttemptsForTest(s *Server) bool {
 	if s.shared != nil {
 		return false
 	}
-	for i := range n {
-		s.allowAttempt(context.Background(), fmt.Sprintf("flood:%d", i), 1, time.Hour)
+	s.attemptsMu.Lock()
+	clear(s.attempts)
+	for i := range attemptsCap {
+		s.attempts[fmt.Sprintf("flood:%d", i)] = attemptWindow{count: 1, reset: time.Now().Add(time.Hour)}
+	}
+	s.attemptsMu.Unlock()
+	for i := range 20 {
+		s.allowAttempt(context.Background(), fmt.Sprintf("flood:new-%d", i), 1, time.Hour)
 	}
 	return true
 }

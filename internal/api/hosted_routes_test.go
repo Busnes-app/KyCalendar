@@ -34,7 +34,7 @@ func newHostedTestServer(t *testing.T, opt ...func(*config.Config)) (*api.Server
 	for _, fn := range opt {
 		fn(cfg)
 	}
-	cfg.Database = testdb.Config(t)
+	cfg.Database = testdb.Seeded(t) // the migrations once per process, not per test
 	st, err := store.Open(context.Background(), cfg.Database)
 	if err != nil {
 		t.Fatal(err)
