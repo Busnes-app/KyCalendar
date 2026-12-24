@@ -123,6 +123,8 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 	nowMs := time.Now().UnixMilli()
 	for _, q := range []string{
 		"DELETE FROM server_settings WHERE key = 'replica_config_fingerprint'",
+		// As old as the backup, like the account states: who was enabled since would stay out.
+		"DELETE FROM sso_ended_subjects WHERE state <> " + strconv.Itoa(subjectFinal),
 		"DELETE FROM security_windows",
 		"DELETE FROM spent_challenges WHERE expires_at < " + strconv.FormatInt(nowMs, 10),
 		"DELETE FROM kypost_replay WHERE expires_at < " + strconv.FormatInt(nowMs, 10),
@@ -407,18 +409,22 @@ type userStore struct {
 }
 
 func (u *userStore) CreateUser(ctx context.Context, user *User) error {
-	return u.createUser(ctx, System, user)
+	return u.createUser(ctx, System, user, newAccount{})
 }
 
 func (u *userStore) CreateUserAs(ctx context.Context, actor Actor, user *User) error {
-	return u.createUser(ctx, actor, user)
+	return u.createUser(ctx, actor, user, newAccount{})
 }
 
 func (u *userStore) CreateSSOUser(ctx context.Context, user *User) error {
 	if user.SSOProvider == "local" || user.SSOIssuer == "" {
 		return errors.New("store: CreateSSOUser needs a bound SSO account")
 	}
-	return u.createUser(ctx, ssoBinding, user)
+	return u.createUser(ctx, ssoBinding, user, newAccount{})
+}
+
+func (u *userStore) CreateDirectoryUser(ctx context.Context, user *User, at *DirectoryOrder) error {
+	return u.createUser(ctx, System, user, newAccount{directory: true, at: at})
 }
 
 // ssoBinding is the Actor of a sign-in's own account creation: no administrator to recheck,
@@ -436,7 +442,7 @@ func checkBinding(ctx context.Context, tx *sql.Tx, rebind func(string) string, b
 	return err
 }
 
-func (u *userStore) createUser(ctx context.Context, actor Actor, user *User) error {
+func (u *userStore) createUser(ctx context.Context, actor Actor, user *User, by newAccount) error {
 	now := time.Now().UTC()
 	if user.CreatedAt.IsZero() {
 		user.CreatedAt = now
@@ -496,8 +502,16 @@ INSERT INTO users (
 	if err := u.checkActor(ctx, tx, actor); err != nil {
 		return err
 	}
-	if user.SSOProvider != "local" && user.SSOSubject != "" { // before the name: it is their own account's
+	subject := user.SSOProvider != "local" && user.SSOSubject != ""
+	if subject { // before the name: it may be their own account's, and nobody who was removed learns who has it
 		if err := u.refuseSubject(ctx, tx, user.SSOProvider, user.SSOIssuer, user.SSOSubject); err != nil {
+			return err
+		}
+		kept, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
+		if err != nil {
+			return err
+		}
+		if _, err := by.admit(kept, user); err != nil {
 			return err
 		}
 	}
@@ -516,14 +530,26 @@ INSERT INTO users (
 		}
 		return err
 	}
-	// After the insert: an erasure that deletes the person's account meanwhile has committed its record first.
-	if user.SSOProvider != "local" && user.SSOSubject != "" {
-		state, _, _, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
+	// Again after the insert: an erasure that deletes the person's account meanwhile has committed its record
+	// first. The account goes on from the order kept, so a late copy of the old end is late for it too.
+	if subject {
+		kept, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
 		if err != nil {
 			return err
 		}
-		if state == subjectFinal || state == subjectEnded && user.Status == "active" {
-			return ErrSubjectEnded
+		now, err := by.admit(kept, user)
+		if err != nil {
+			return err
+		}
+		if now != kept {
+			if err := u.reviveSubject(ctx, tx, user.SSOIssuer, user.SSOSubject, now); err != nil {
+				return err
+			}
+		}
+		if now.revision != 0 || now.signed != 0 {
+			if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET pause_revision = ?, pause_signed = ? WHERE id = ?`), now.revision, now.signed, user.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -1467,9 +1493,24 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		return err
 	}
 	defer tx.Rollback()
+	var email string
+	if erased { // the update takes it away
+		q := `SELECT email FROM users WHERE id = ?`
+		if u.store.driver == "postgres" {
+			q += ` FOR UPDATE` // the person's row first, here and in purgeRest
+		}
+		if err := tx.QueryRowContext(ctx, u.store.rebind(q), userID).Scan(&email); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+	}
 	set, args := "updated_at = ?", []any{time.Now().UTC()}
 	where := "id = ? AND sso_provider <> 'local'"
 	switch {
+	case at != nil && at.Deleted: // the person never comes back under this subject
+		set += ", status = 'inactive', ended_by = 'final', " + recordOrder
+		args = append(args, at.Revision, at.Revision, at.signed(), at.signed())
 	case at != nil: // what is final stays so
 		set += ", status = 'inactive', ended_by = CASE WHEN status = 'inactive' AND ended_by = 'final' THEN 'final' ELSE 'directory' END, " + recordOrder
 		args = append(args, at.Revision, at.Revision, at.signed(), at.signed())
@@ -1478,21 +1519,12 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	}
 	switch {
 	case erased:
-		if err := u.forgetOutbox(ctx, tx, userID); err != nil {
-			return err
-		}
-		// The account may go next, and a sign-in under way would make it anew.
-		if _, err := tx.ExecContext(ctx, u.store.rebind(`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed)
-SELECT sso_issuer, sso_subject, org_id, ?, 0, 0 FROM users WHERE id = ? AND sso_provider <> 'local' AND sso_subject <> ''
-ON CONFLICT (issuer, subject) DO UPDATE SET org_id = excluded.org_id, state = excluded.state`), subjectFinal, userID); err != nil {
-			return err
-		}
 		set += ", username = 'removed:' || id, display_name = '', email = ''"
 	case at != nil && at.Deleted: // people still see the name they knew
-		set += ", display_name = CASE WHEN display_name = '' THEN username ELSE display_name END, username = 'removed:' || id"
+		set += ", display_name = CASE WHEN display_name = '' AND username <> 'removed:' || id THEN username ELSE display_name END, username = 'removed:' || id"
 	}
 	args = append(args, userID)
-	if at != nil && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
+	if at != nil && !at.Deleted && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
 		where += " AND NOT (status = 'active' AND pause_revision > ? AND pause_signed >= ?)"
 		args = append(args, at.Revision, at.signed())
 	}
@@ -1524,6 +1556,17 @@ ON CONFLICT (issuer, subject) DO UPDATE SET org_id = excluded.org_id, state = ex
 			return err
 		}
 	}
+	if erased {
+		if err := u.forgetMessages(ctx, tx, userID, email); err != nil {
+			return err
+		}
+		// The account may go next, and a sign-in under way would make it anew.
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed)
+SELECT sso_issuer, sso_subject, org_id, ?, 0, 0 FROM users WHERE id = ? AND sso_provider <> 'local' AND sso_subject <> ''
+ON CONFLICT (issuer, subject) DO UPDATE SET `+keepSubjectOrg+`, state = excluded.state`), subjectFinal, userID); err != nil {
+			return err
+		}
+	}
 	var managed int
 	if err = tx.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(*) FROM server_settings z WHERE z.key LIKE 'installer.user.%' AND 'usr_' || substr(z.key,16,24) = ?"), userID).Scan(&managed); err != nil {
 		return err
@@ -1536,15 +1579,20 @@ ON CONFLICT (issuer, subject) DO UPDATE SET org_id = excluded.org_id, state = ex
 	return tx.Commit()
 }
 
-// forgetOutbox deletes the messages an erased person sent or was sent: they name them, and none is
-// delivered any more. A message that names no account is known by its address alone. That may be the next
-// person's by now, so what was queued since they came stays until PruneOutbox.
-func (u *userStore) forgetOutbox(ctx context.Context, tx *sql.Tx, userID string) error {
-	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE sender_id = ? OR recipient_id = ?
-OR (recipient_id = '' AND EXISTS (SELECT 1 FROM users e WHERE e.id = ? AND e.email <> '' AND e.org_id = scheduling_outbox.org_id
- AND LOWER(scheduling_outbox.recipient) = 'mailto:' || LOWER(e.email)
- AND NOT EXISTS (SELECT 1 FROM users v WHERE v.id <> e.id AND LOWER(v.email) = LOWER(e.email) AND v.created_at <= scheduling_outbox.created_at)))`),
-		userID, userID, userID)
+// forgetMessages deletes the messages an erased person sent or was sent, and what waits in their inbox: they
+// name them, and none is delivered any more. A message that names no account is known by its address alone,
+// email. That may be the next person's by now, so what was queued since a newer account of the organisation
+// has it stays until PruneOutbox.
+func (u *userStore) forgetMessages(ctx context.Context, tx *sql.Tx, userID, email string) error {
+	if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE sender_id = ? OR recipient_id = ?`), userID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_inbox WHERE user_id = ?`), userID); err != nil || email == "" {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE recipient_id = '' AND LOWER(recipient) = LOWER(?) AND EXISTS (SELECT 1 FROM users e
+ WHERE e.id = ? AND e.org_id = scheduling_outbox.org_id AND NOT EXISTS (SELECT 1 FROM users v WHERE v.org_id = e.org_id AND LOWER(v.email) = LOWER(?)
+ AND v.created_at > e.created_at AND v.created_at <= scheduling_outbox.created_at))`), "mailto:"+email, userID, email)
 	return err
 }
 
@@ -1659,7 +1707,7 @@ func (u *userStore) movePause(ctx context.Context, userID, from, to string, at D
 }
 
 func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error {
-	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon'`), displayName, email, time.Now().UTC(), userID)
+	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`), displayName, email, time.Now().UTC(), userID)
 	if err != nil {
 		return err
 	}

@@ -89,16 +89,16 @@ A member's phone shows every group calendar they can read under the same app pas
 ## Erasing a person
 
 This applies to multi-tenant servers, when KyIdentity reports that a person was deleted with all their
-data. KyCalendar then ends their access, removes their username, display name, email address and queued
-messages, and deletes their account with their calendars. A calendar others can
+data. KyCalendar then ends their access, removes their username, display name, email address, queued
+messages and waiting invitations, and deletes their account with their calendars. A calendar others can
 read is not deleted: it passes to one of them, a manager first, then an editor, then a reader.
 
 Two things can still name the person afterwards:
 
 - **Events in other people's calendars**, handed-over ones included, keep the address of everybody who
   organized or was invited to them. They are the data of the people whose calendars they are in.
-- **A queued message that names only an address**, if that address already belongs to somebody else when
-  the erasure arrives. The daily clean-up removes it, after about 30 days at the latest.
+- **A queued message that names only an address**, if that address already belonged to a newer account of the
+  same organization when the message was queued. The daily clean-up removes it, after about 30 days at the latest.
 
 What KyCalendar keeps is the person's ID at KyIdentity, a random string, so that a sign-in that was under
 way doesn't make the account anew. It goes when the organization is deleted.

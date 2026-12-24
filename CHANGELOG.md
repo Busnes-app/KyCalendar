@@ -5,8 +5,8 @@
 - Multi-tenant: when KyIdentity deletes a person, their username is free at once, so somebody who comes back
   with a new account can sign in under the old name; until now that was refused. The new account starts
   empty. The deleted person's data and shown name stay as they were. Once KyIdentity says that everything of
-  a person is to be deleted, their name, address and queued messages go first, also when the rest can't be
-  deleted yet. Disabling somebody, or turning Calendar off for them, still keeps everything. Usernames that
+  a person is to be deleted, their name, address, inbox and queued messages go first, also when the rest can't be
+  deleted yet. A deletion is final: no later update enables that account again. Disabling somebody, or turning Calendar off for them, still keeps everything. Usernames that
   begin with `removed:` are reserved for deleted accounts. Update every replica first: an older one keeps
   the name of a person deleted meanwhile. No configuration change.
 

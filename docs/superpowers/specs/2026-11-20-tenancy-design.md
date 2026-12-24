@@ -397,7 +397,7 @@ user carries the org. No request header, path or form field ever names an org fo
 >   and the mirror poll the create rule waits on comes with PR 4.
 > - `user.deleted` keeps the data whatever the org: KyIdentity now sends `user.erased` for
 >   Delete everything. Only `user.erased` naming the account's own org deletes the account; any other
->   one still removes the person's name, address and queued messages.
+>   one still removes the person's name, address, inbox and queued messages.
 > - `user.mfa_reset` ends sessions and keeps the account active.
 > - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
 >   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,
@@ -415,7 +415,8 @@ user carries the org. No request header, path or form field ever names an org fo
 >   still decides whether anybody gets in.
 > - An account of another binding counts as unknown. A removal or a pause of an unknown person is kept
 >   (`sso_ended_subjects`, since migration 66), so that a first sign-in under way makes no account. A later
->   `active: true` takes it back, by the rule for a pause; nothing takes back a deletion or an erasure.
+>   `active: true` that names the same org takes it back, by the rule for a pause; nothing takes back a
+>   deletion or an erasure, for an account neither, and no order makes one late.
 >   Every other event about an unknown person answers `204` and keeps nothing.
 
 `/api/sso/kysignon/sync` (`internal/api/server.go:312`) verifies an HMAC-SHA256 of the raw body

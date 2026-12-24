@@ -155,6 +155,39 @@ func TestADeletedPersonsUsernameIsFree(t *testing.T) {
 	}
 }
 
+// A deletion ends an account for good and at once, also one that arrives after an activation from later: the
+// person never comes back under that ID. The name people see never becomes the freed username.
+func TestADeletionIsFinalForAnAccount(t *testing.T) {
+	s, alice, cookie := directoryWorld(t)
+	now := time.Now().Truncate(time.Second).Add(-time.Minute)
+	send := func(kind, org string, version int, active bool) {
+		t.Helper()
+		b := scimBody("alice", org, active, "")
+		b["meta"] = map[string]any{"version": fmt.Sprintf(`W/"%d"`, version)}
+		if code := directoryEventAt(t.Context(), t, s, now.Add(time.Duration(version)*time.Second), kind, fmt.Sprintf("%s-%d", kind, version), b); code != http.StatusNoContent {
+			t.Fatalf("%s v%d: %d", kind, version, code)
+		}
+	}
+	is := func(when, shown string) {
+		t.Helper()
+		u, err := s.store.Users().GetUserByID(t.Context(), alice.ID)
+		if err != nil || u.Status != "inactive" || u.Username != "removed:"+alice.ID || u.DisplayName != shown || signedIn(s, cookie) {
+			t.Fatalf("%s: %+v %v, want it ended and shown as %q", when, u, err, shown)
+		}
+	}
+	if err := s.store.Users().UpdateKySignOnProfile(t.Context(), alice.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	send("user.updated", "org-a", 9, true)
+	send("user.deleted", "org-a", 3, false)
+	is("deleted, late", alice.Username)
+	send("user.updated", "org-a", 20, true)
+	is("an activation after it", alice.Username)
+	send("user.erased", "org-elsewhere", 21, false)
+	send("user.deleted", "org-a", 22, false)
+	is("deleted again without a name", "")
+}
+
 // Of an erased person neither name nor address is left, also when the erasure comes long after the
 // deletion and somebody else has both by then. What belongs to the new account stays.
 func TestAnErasedPersonLeavesNoNameOrAddress(t *testing.T) {

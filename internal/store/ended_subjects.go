@@ -20,10 +20,40 @@ const (
 	subjectFinal // deleted or erased: nothing takes it back
 )
 
+// subjectEnd is what is kept of the directory's last word about somebody without an account; the zero value
+// is nothing.
+type subjectEnd struct {
+	org              OrgID
+	state            int
+	revision, signed int64
+}
+
+// revivedBy is the end after an activation at at, by the rules of ResumeSSOUser: unchanged if at is older,
+// ErrOutOfOrder if at is after the end by its revision or by the second it was signed in, but not by both.
+// Nothing changes a final one.
+func (e subjectEnd) revivedBy(at DirectoryOrder) (subjectEnd, error) {
+	if e.state == subjectFinal {
+		return e, nil
+	}
+	higher, later := at.Revision > e.revision, at.signed() > e.signed
+	if at.Replay { // its ID was answered before
+		later = later && higher
+	}
+	if later && at.Revision >= e.revision {
+		e.state, e.revision, e.signed = subjectActive, at.Revision, at.signed()
+		return e, nil
+	}
+	if e.state == subjectEnded && (higher || later) {
+		return e, ErrOutOfOrder
+	}
+	return e, nil
+}
+
 // EndUnknownSubject keeps that the directory removed somebody who has no account here, so that a first
 // sign-in under way makes none (createUser). final is a deletion or an erasure. ErrSubjectExists: they have
 // an account by now, and nothing was written. An end older than the activation in force changes nothing, as
 // in EndSSOUser. An org that is deleted here gets no row: nobody signs in to it, and its purge may be over.
+// The org is the first one named, whatever a later end says.
 func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error {
 	tx, err := u.store.lockedTx(ctx, "user-names") // createUser holds it too
 	if err != nil {
@@ -44,31 +74,32 @@ func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject strin
 	if status == "deleted" {
 		return nil
 	}
-	state, revision, signed, err := u.subjectEnd(ctx, tx, issuer, subject)
+	kept, err := u.subjectEnd(ctx, tx, issuer, subject)
 	if err != nil {
 		return err
 	}
 	next := subjectEnded
 	switch {
-	case final || state == subjectFinal:
+	case final || kept.state == subjectFinal:
 		next = subjectFinal
-	case state == subjectActive && revision > at.Revision && signed >= at.signed():
+	case kept.state == subjectActive && at.Revision > 0 && kept.revision > at.Revision && kept.signed >= at.signed():
 		return nil
-	case state == subjectActive:
-		revision = 0 // the end counts, whatever its number
+	case kept.state == subjectActive:
+		kept.revision = 0 // the end counts, whatever its number
 	}
 	if _, err := tx.ExecContext(ctx, u.store.rebind(`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed) VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (issuer, subject) DO UPDATE SET org_id = excluded.org_id, state = excluded.state, revision = excluded.revision, signed = excluded.signed`),
-		issuer, subject, org, next, max(revision, at.Revision), max(signed, at.signed())); err != nil {
+ON CONFLICT (issuer, subject) DO UPDATE SET `+keepSubjectOrg+`, state = excluded.state, revision = excluded.revision, signed = excluded.signed`),
+		issuer, subject, org, next, max(kept.revision, at.Revision), max(kept.signed, at.signed())); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// ReviveUnknownSubject takes an end back that isn't final, by the rules of ResumeSSOUser: ErrOutOfOrder if
-// at is after the end by its revision or by the second it was signed in, but not by both. An older one, and
-// one about somebody who was never removed, changes nothing. ErrSubjectExists as for EndUnknownSubject.
-func (u *userStore) ReviveUnknownSubject(ctx context.Context, issuer, subject string, at DirectoryOrder) error {
+const keepSubjectOrg = `org_id = CASE WHEN sso_ended_subjects.org_id = '' THEN excluded.org_id ELSE sso_ended_subjects.org_id END`
+
+// ReviveUnknownSubject takes an end back that isn't final (revivedBy), if org is the one it is kept for. One
+// about somebody who was never removed changes nothing. ErrSubjectExists as for EndUnknownSubject.
+func (u *userStore) ReviveUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, at DirectoryOrder) error {
 	tx, err := u.store.lockedTx(ctx, "user-names")
 	if err != nil {
 		return err
@@ -77,25 +108,61 @@ func (u *userStore) ReviveUnknownSubject(ctx context.Context, issuer, subject st
 	if err := u.refuseSubject(ctx, tx, "kysignon", issuer, subject); err != nil {
 		return err
 	}
-	state, revision, signed, err := u.subjectEnd(ctx, tx, issuer, subject)
-	if err != nil || state == subjectFinal {
+	kept, err := u.subjectEnd(ctx, tx, issuer, subject)
+	if err != nil || org == "" || kept.org != "" && kept.org != org {
 		return err
 	}
-	higher, later := at.Revision > revision, at.signed() > signed
-	if at.Replay { // its ID was answered before
-		later = later && higher
+	now, err := kept.revivedBy(at)
+	if err != nil || now == kept {
+		return err
 	}
-	if !later || at.Revision < revision {
-		if state == subjectEnded && (higher || later) {
-			return ErrOutOfOrder
-		}
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE sso_ended_subjects SET state = ?, revision = ?, signed = ? WHERE issuer = ? AND subject = ?`),
-		subjectActive, at.Revision, at.signed(), issuer, subject); err != nil {
+	if err := u.reviveSubject(ctx, tx, issuer, subject, now); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// reviveSubject writes that an end is taken back. ErrSubjectEnded: an erasure made it final meanwhile.
+// Nothing is written for somebody nothing is kept of.
+func (u *userStore) reviveSubject(ctx context.Context, tx *sql.Tx, issuer, subject string, now subjectEnd) error {
+	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE sso_ended_subjects SET state = ?, revision = ?, signed = ? WHERE issuer = ? AND subject = ? AND state <> ?`),
+		now.state, now.revision, now.signed, issuer, subject, subjectFinal)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	if kept, err := u.subjectEnd(ctx, tx, issuer, subject); err != nil || kept.state != subjectFinal {
+		return err
+	}
+	return ErrSubjectEnded
+}
+
+// newAccount is on whose word createUser makes an account: a sign-in's or an administrator's, or the
+// directory's, which takes an end back that isn't final. With at it does so in order; SCIM, which says how
+// somebody is now, has none.
+type newAccount struct {
+	directory bool
+	at        *DirectoryOrder
+}
+
+// admit is what will be kept of user's subject once the account is made; ErrSubjectEnded if it may not be.
+func (n newAccount) admit(kept subjectEnd, user *User) (subjectEnd, error) {
+	switch {
+	case kept.state == subjectFinal, kept.state == subjectEnded && user.Status == "active" && !n.directory:
+		return kept, ErrSubjectEnded
+	case user.Status != "active" || !n.directory:
+		return kept, nil
+	case n.at == nil:
+		kept.state = subjectActive
+		return kept, nil
+	}
+	now, err := kept.revivedBy(*n.at)
+	if err == nil && now.state == subjectEnded {
+		err = ErrOutOfOrder
+	}
+	return now, err
 }
 
 // refuseSubject is ErrSubjectExists when the person has an account. The caller holds the user-names lock, as
@@ -112,11 +179,11 @@ func (u *userStore) refuseSubject(ctx context.Context, tx *sql.Tx, provider, iss
 	return nil
 }
 
-// subjectEnd is what is kept of the directory's last word about a subject; all zero for nothing.
-func (u *userStore) subjectEnd(ctx context.Context, tx *sql.Tx, issuer, subject string) (state int, revision, signed int64, err error) {
-	err = tx.QueryRowContext(ctx, u.store.rebind(`SELECT state, revision, signed FROM sso_ended_subjects WHERE issuer = ? AND subject = ?`), issuer, subject).Scan(&state, &revision, &signed)
+// subjectEnd reads what is kept about a subject.
+func (u *userStore) subjectEnd(ctx context.Context, tx *sql.Tx, issuer, subject string) (kept subjectEnd, err error) {
+	err = tx.QueryRowContext(ctx, u.store.rebind(`SELECT org_id, state, revision, signed FROM sso_ended_subjects WHERE issuer = ? AND subject = ?`), issuer, subject).Scan(&kept.org, &kept.state, &kept.revision, &kept.signed)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
-	return state, revision, signed, err
+	return kept, err
 }

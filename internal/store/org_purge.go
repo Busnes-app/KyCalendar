@@ -270,6 +270,15 @@ pool_expires_at = 0, pool_inflight = FALSE, pool_since = 0, erase_phones = CASE 
 	} else if hasOpen {
 		return ErrUnclosedMeetings
 	}
+	if s.driver == "postgres" { // the people's rows first, as an erasure does (revokeSSOUser)
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM users WHERE org_id = $1 ORDER BY id FOR UPDATE`, org)
+		if err != nil {
+			return err
+		}
+		if _, err := scanStrings(rows); err != nil {
+			return err
+		}
+	}
 	counts := []string{fmt.Sprintf("calendar_objects=%d calendars=%d", objects, cals)}
 	// sso_subject_logouts is platform-wide: the org's users are its only map to the org.
 	res, err = tx.ExecContext(ctx, s.rebind(`DELETE FROM sso_subject_logouts WHERE EXISTS (SELECT 1 FROM users u
