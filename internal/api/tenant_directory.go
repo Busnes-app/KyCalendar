@@ -162,7 +162,9 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		if err == nil && own {
 			err = users.ResumeSSOUser(ctx, u.ID, order)
 		}
-		if err == nil && own && !replayed { // neither a replay nor an update older than the last one rewrites the profile
+		// Neither a replay nor an update older than the last one rewrites the profile, and nothing gives a
+		// deleted person's account its name back.
+		if err == nil && own && !replayed && u.Username != "removed:"+u.ID {
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}
