@@ -1,0 +1,312 @@
+package skeleton
+
+import (
+	"slices"
+	"strconv"
+)
+
+// What the organizer's copy remembers about each guest, held in its base header after the
+// scheduling state. An event without guests has none, and keeps the older three-field header; a
+// client that knows only that one refuses the base instead of dropping what it can't read.
+
+// GuestVersion is one version of the event sent to a guest.
+type GuestVersion struct {
+	Sequence uint64
+	// Since is the version from which time and place are what this one says: an answer to it, or to
+	// anything after it, is an answer to this version too.
+	Since     uint64
+	MessageID string
+	Arrived   bool // known to have arrived
+	TimesOnly bool // sent without title and text: the guest had no key
+	Cancel    bool // a CANCEL: the guest isn't invited any more
+}
+
+// Who gave a GuestAnswer, when it isn't the guest with a signature their organizer could check.
+const (
+	AnswerUnconfirmed = "unconfirmed" // no valid signature
+	AnswerMail        = "mail"        // by ordinary mail
+	AnswerOrganizer   = "organizer"   // set by the organizer
+)
+
+// GuestAnswer is one answer and the version it is about.
+type GuestAnswer struct {
+	PartStat string
+	Sequence uint64
+	Named    bool   // false: the answer named no version, and Sequence is 0
+	By       string // "" for the guest's own signed answer
+}
+
+// GuestState is one guest on the organizer's copy.
+type GuestState struct {
+	Address  string // normalized as for account lookup
+	Removed  bool   // no longer invited
+	Versions []GuestVersion
+	Answer   *GuestAnswer // what counts for the version the guest has
+	Earlier  *GuestAnswer // the last one that doesn't
+}
+
+// maxGuestVersions bounds the versions kept per guest; the oldest go first.
+const maxGuestVersions = 8
+
+// Newest is the last version sent to the guest, nil when they were told nothing.
+func (g *GuestState) Newest() *GuestVersion {
+	if len(g.Versions) == 0 {
+		return nil
+	}
+	return &g.Versions[len(g.Versions)-1]
+}
+
+// Sent records v, sent now. The same version sent again replaces the one before.
+func (g *GuestState) Sent(v GuestVersion) {
+	if n := g.Newest(); n != nil && n.Sequence == v.Sequence {
+		v.Arrived = n.Arrived && n.TimesOnly == v.TimesOnly
+		*n = v
+		return
+	}
+	g.Versions = append(g.Versions, v)
+	if n := len(g.Versions) - maxGuestVersions; n > 0 {
+		g.Versions = slices.Delete(g.Versions, 0, n)
+	}
+}
+
+// arrived records that version i reached the guest: older ones no longer matter, and an answer to
+// a time it changed becomes an earlier one.
+func (g *GuestState) arrived(i int) {
+	g.Versions[i].Arrived = true
+	if a := g.Answer; a != nil && a.Sequence < g.Versions[i].Since {
+		g.Earlier, g.Answer = a, nil
+	}
+	g.Versions = slices.Delete(g.Versions, 0, i)
+}
+
+// Settle records what became of messages: the ones that arrived and the ones that never will.
+func (g *GuestState) Settle(delivered, failed []string) {
+	g.Versions = slices.DeleteFunc(g.Versions, func(v GuestVersion) bool {
+		return !v.Arrived && slices.Contains(failed, v.MessageID)
+	})
+	for i := len(g.Versions) - 1; i >= 0; i-- {
+		if slices.Contains(delivered, g.Versions[i].MessageID) {
+			g.arrived(i)
+			return
+		}
+	}
+}
+
+// Answered files a, an answer that came in, and reports whether it counts for the newest version:
+// the rest is about an earlier time, or can't be trusted, and is only kept to be shown.
+func (g *GuestState) Answered(a GuestAnswer) bool {
+	if a.Named && (a.By == "" || a.By == AnswerMail) { // it proves which version arrived
+		if i := slices.IndexFunc(g.Versions, func(v GuestVersion) bool { return v.Sequence == a.Sequence }); i >= 0 {
+			g.arrived(i)
+		}
+	}
+	n := g.Newest()
+	if n == nil || !a.Named || a.By == AnswerUnconfirmed || g.Removed || a.Sequence > n.Sequence {
+		g.Earlier = &a
+		return false
+	}
+	has := n
+	for i := range g.Versions {
+		if g.Versions[i].Arrived {
+			has = &g.Versions[i] // at most one: arrived drops the older ones
+		}
+	}
+	if a.Sequence < has.Since {
+		g.Earlier = &a
+		return false
+	}
+	g.Answer = &a
+	return a.Sequence >= n.Since
+}
+
+// Guest is the guest at address on in, added if new.
+func (in *InstanceState) Guest(address string) *GuestState {
+	address = NormalizeAddress(address)
+	i := slices.IndexFunc(in.Guests, func(g GuestState) bool { return g.Address == address })
+	if i < 0 {
+		in.Guests = append(in.Guests, GuestState{Address: address})
+		i = len(in.Guests) - 1
+	}
+	return &in.Guests[i]
+}
+
+func (g GuestState) clone() GuestState {
+	g.Versions = slices.Clone(g.Versions)
+	return g // an answer is replaced, never written to
+}
+
+func encUint(n uint64) []byte { return strconv.AppendUint(nil, n, 10) }
+
+func decUint(b []byte) (uint64, error) {
+	n, err := strconv.ParseUint(string(b), 10, 64)
+	if err != nil || strconv.FormatUint(n, 10) != string(b) {
+		return 0, ErrState
+	}
+	return n, nil
+}
+
+func encFlag(on bool) []byte {
+	if on {
+		return []byte("1")
+	}
+	return nil
+}
+
+func decFlag(b []byte) (bool, error) {
+	if len(b) != 0 && string(b) != "1" {
+		return false, ErrState
+	}
+	return len(b) != 0, nil
+}
+
+func encAnswer(a *GuestAnswer) []byte {
+	if a == nil {
+		return nil
+	}
+	var seq []byte
+	if a.Named {
+		seq = encUint(a.Sequence)
+	}
+	return bindB([]byte(a.PartStat), seq, []byte(a.By))
+}
+
+func decAnswer(b []byte) (*GuestAnswer, error) {
+	if len(b) == 0 {
+		return nil, nil
+	}
+	f, err := unbindN(b, 3)
+	if err != nil {
+		return nil, ErrState
+	}
+	a := &GuestAnswer{PartStat: string(f[0]), By: string(f[2])}
+	switch a.PartStat {
+	case "ACCEPTED", "TENTATIVE", "DECLINED":
+	default:
+		return nil, ErrState
+	}
+	switch a.By {
+	case "", AnswerUnconfirmed, AnswerMail, AnswerOrganizer:
+	default:
+		return nil, ErrState
+	}
+	if len(f[1]) > 0 {
+		if a.Sequence, err = decUint(f[1]); err != nil {
+			return nil, err
+		}
+		a.Named = true
+	}
+	return a, nil
+}
+
+// EncodeGuests is s's guests: the sorted list of bind(RECURRENCE-ID, moved, guests) over the
+// instances that have any, guests the sorted list of bind(address, removed, versions, answer,
+// earlier) and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
+// order. It is nil when there are none.
+func EncodeGuests(s State) ([]byte, error) {
+	var el [][]byte
+	for _, in := range s {
+		if len(in.Guests) == 0 {
+			continue
+		}
+		var gs [][]byte
+		for _, g := range in.Guests {
+			var vs [][]byte
+			for _, v := range g.Versions {
+				vs = append(vs, bindB(encUint(v.Sequence), encUint(v.Since), []byte(v.MessageID), encFlag(v.Arrived), encFlag(v.TimesOnly), encFlag(v.Cancel)))
+			}
+			gs = append(gs, bindB([]byte(g.Address), encFlag(g.Removed), bindB(vs...), encAnswer(g.Answer), encAnswer(g.Earlier)))
+		}
+		gl, err := sortedList(gs)
+		if err != nil {
+			return nil, ErrState
+		}
+		el = append(el, bindB([]byte(in.RecurrenceID), encUint(in.Moved), gl))
+	}
+	if len(el) == 0 {
+		return nil, nil
+	}
+	b, err := sortedList(el)
+	if err != nil {
+		return nil, ErrState
+	}
+	return b, nil
+}
+
+// DecodeGuests reads EncodeGuests' bytes strictly into s, the state they were stored with.
+func DecodeGuests(b []byte, s *State) error {
+	if len(b) == 0 {
+		return nil
+	}
+	el, err := decSorted(b)
+	if err != nil || len(el) == 0 {
+		return ErrState
+	}
+	rids := map[string]bool{}
+	for _, e := range el {
+		f, err := unbindN(e, 3)
+		if err != nil || rids[string(f[0])] {
+			return ErrState
+		}
+		rids[string(f[0])] = true
+		in := s.Instance(string(f[0]))
+		if in.Moved, err = decUint(f[1]); err != nil {
+			return err
+		}
+		gl, err := decSorted(f[2])
+		if err != nil || len(gl) == 0 {
+			return ErrState
+		}
+		seen := map[string]bool{}
+		for _, ge := range gl {
+			g, err := decGuest(ge)
+			if err != nil || seen[g.Address] {
+				return ErrState
+			}
+			seen[g.Address] = true
+			in.Guests = append(in.Guests, g)
+		}
+	}
+	return nil
+}
+
+func decGuest(b []byte) (GuestState, error) {
+	f, err := unbindN(b, 5)
+	if err != nil || len(f[0]) == 0 {
+		return GuestState{}, ErrState
+	}
+	g := GuestState{Address: string(f[0])}
+	if g.Removed, err = decFlag(f[1]); err != nil {
+		return g, err
+	}
+	vs, err := unbindN(f[2], -1)
+	if err != nil || len(vs) > maxGuestVersions {
+		return g, ErrState
+	}
+	for i, ve := range vs {
+		t, err := unbindN(ve, 6)
+		if err != nil || len(t[2]) == 0 {
+			return g, ErrState
+		}
+		v := GuestVersion{MessageID: string(t[2])}
+		var errs [5]error
+		v.Sequence, errs[0] = decUint(t[0])
+		v.Since, errs[1] = decUint(t[1])
+		v.Arrived, errs[2] = decFlag(t[3])
+		v.TimesOnly, errs[3] = decFlag(t[4])
+		v.Cancel, errs[4] = decFlag(t[5])
+		for _, err := range errs {
+			if err != nil {
+				return g, err
+			}
+		}
+		if v.Since > v.Sequence || (i > 0 && v.Sequence <= g.Versions[i-1].Sequence) {
+			return g, ErrState
+		}
+		g.Versions = append(g.Versions, v)
+	}
+	if g.Answer, err = decAnswer(f[3]); err != nil {
+		return g, err
+	}
+	g.Earlier, err = decAnswer(f[4])
+	return g, err
+}

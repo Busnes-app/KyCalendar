@@ -68,6 +68,10 @@ type InstanceState struct {
 	Sent             *Pair    // the last message this account sent
 	Replies          []ReplyState
 	Awaiting         []Awaiting
+	// On the organizer's copy of a hosted event with guests (EncodeGuests): the version since which
+	// time and place are what they are, and each guest.
+	Moved  uint64
+	Guests []GuestState
 }
 
 // State is a copy's scheduling state, one entry per RECURRENCE-ID.
@@ -83,6 +87,10 @@ func (s State) Clone() State {
 	for i, in := range s {
 		in.Replies = slices.Clone(in.Replies)
 		in.Awaiting = slices.Clone(in.Awaiting)
+		in.Guests = slices.Clone(in.Guests)
+		for j, g := range in.Guests {
+			in.Guests[j] = g.clone()
+		}
 		out[i] = in
 	}
 	return out
@@ -144,7 +152,8 @@ func decMessage(b []byte) (*Message, error) {
 }
 
 // EncodeState is the sorted list of bind(RECURRENCE-ID, signed, unsigned, sent, replies,
-// awaiting), each absent message or pair zero bytes and each empty list bind("0") (EE8).
+// awaiting), each absent message or pair zero bytes and each empty list bind("0") (EE8). The
+// guests are EncodeGuests'.
 func EncodeState(s State) ([]byte, error) {
 	var el [][]byte
 	for _, in := range s {

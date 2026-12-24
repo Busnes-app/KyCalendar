@@ -35,7 +35,10 @@ type Env struct {
 	InboxKeys map[uint64]*contentkey.KeyPair
 	// KyPost is the release's pin set; nil means contentkey.ReleaseKyPostPins().
 	KyPost *contentkey.KyPostPins
-	Now    func() time.Time
+	// Colleagues: only people of this org are written to, and the server refuses anyone else. An
+	// address nobody here has a key for is then a colleague who hasn't set up encryption.
+	Colleagues bool
+	Now        func() time.Time
 }
 
 func (e *Env) now() time.Time {
@@ -211,7 +214,7 @@ func (e *Env) Classify(address string) Recipient {
 			named = true
 		}
 	}
-	internal := slices.Contains(doms, dom) ||
+	internal := e.Colleagues || slices.Contains(doms, dom) ||
 		(a != nil && e.orgAccount(acct, addr, dom, doms)) ||
 		(len(doms) == 0 && dom != "" && !e.platform(dom) && dom == domainOf(e.Address))
 	if len(ids) > 1 && (internal || slices.ContainsFunc(ids, func(id string) bool {

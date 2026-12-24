@@ -22,7 +22,7 @@ import (
 const (
 	// maxGuestEntries is how many people one change may account for: a full guest list exchanged for
 	// another one.
-	maxGuestEntries = 2 * scheduling.MaxGuests
+	maxGuestEntries = 2 * itip.MaxGuests
 	// maxGuestMessage is the sealed size of one message: 40 KB of text, and room for the event's other
 	// properties and the sealing. A full guest list then fits e2eeMaxBody.
 	maxGuestMessage = 44 << 10

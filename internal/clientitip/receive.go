@@ -268,6 +268,8 @@ type ReplyResult struct {
 	// Flagged: a signed PARTSTAT that differs from the skeleton's (tampering). An unsigned
 	// reply's skeleton PARTSTAT is never flagged: it is shown as "answered from mail".
 	Flagged bool
+	// PartStat is the answer: a signed reply's record, an unsigned one's skeleton.
+	PartStat string
 	// Comment is the opened COMMENT. It belongs in the organizer's own account-sealed store,
 	// never in a part or base of a calendar other holders read (EE8).
 	Comment []byte
@@ -309,7 +311,7 @@ func (e *Env) ReceiveReply(in ReplyIn, cp Copy) (*ReplyResult, error) {
 		if err != nil {
 			return nil, ErrEnvelope
 		}
-		out.Flagged = !match
+		out.Flagged, out.PartStat = !match, string(rec.Field("PARTSTAT"))
 		if len(in.Comment) > 0 {
 			kp := e.inboxKey(rec.FieldInt("organizer inbox key version"))
 			if kp == nil {

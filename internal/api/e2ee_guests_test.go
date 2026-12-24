@@ -18,6 +18,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -723,7 +724,7 @@ func TestGuestsLimits(t *testing.T) {
 // A full guest list with 40 KB of text for each guest fits one request.
 func TestGuestsFullListFitsOneRequest(t *testing.T) {
 	w := newGuestWorld(t)
-	guests := make([]string, scheduling.MaxGuests)
+	guests := make([]string, itip.MaxGuests)
 	for i := range guests {
 		guests[i] = fmt.Sprintf("guest-%02d@example.com", i)
 		p5User(t, w.st, fmt.Sprintf("guest-%02d", i))
