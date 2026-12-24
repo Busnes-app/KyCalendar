@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Sign-ins that ran out are now removed from the database once a day; until now they stayed. What a phone still
+  has to hear about its own sign-in is kept for 100 days after the last thing that happened to it: the end of
+  the sign-in, a sign-out at KyIdentity whatever its reason, the removal of the phone, or the disabling or
+  deletion of the account. No configuration change and no migration.
+
+- Multi-tenant: when a sign-in ended while no KyCalendar page was open, the browser now drops what it kept of
+  that sign-in before the sign-in page shows. Signing in works as before.
+
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
   sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a

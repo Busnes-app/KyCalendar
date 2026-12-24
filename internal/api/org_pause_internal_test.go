@@ -91,6 +91,9 @@ func (w *pauseWorld) reads() int { return len(w.list.requests()) }
 // want checks the browser and the phone on two routes each.
 func (w *pauseWorld) want(when string, web int, webCode string, phone int, phoneCode string) {
 	w.Helper()
+	if web == http.StatusUnauthorized && w.s.hosted() {
+		webCode = "session_revoked" // whatever ended it: the page drops its cached key on this code only
+	}
 	// The app goes by the two E2EE routes before it erases anything; a working sign-in needs a device there.
 	paths := []string{"/api/calendars", "/api/booking-types"}
 	if phone != 200 {
