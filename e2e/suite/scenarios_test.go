@@ -537,6 +537,16 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 	})
 
 	t.Run("S7 org deletion and purge", func(t *testing.T) {
+		// After the resume in S6, KyNotes refuses a write until its pool grant for org B is fresh
+		// again ("No grant refuses growth", internal/storage/charged.go). The write below follows
+		// straight on, so wait for the grant first, or it races the stale pool and gets 413.
+		since := time.Now()
+		waitUntil(t, 90*time.Second, "KyNotes has a fresh storage grant for org B after the resume", func() bool {
+			exp := s.sql("kynotes", "SELECT expires_at FROM org_pool WHERE org_id = '"+orgs["B"].id+"'")
+			until, err := time.Parse(time.RFC3339Nano, exp)
+			return err == nil && time.Now().Before(until)
+		})
+		t.Logf("KyNotes' grant for org B was fresh %s after the resume", time.Since(since).Round(time.Second))
 		// Org B holds real data and live credentials when it is deleted.
 		last := s.notesWrite(t, people["b1"].signedIn(t, notes), orgs["B"].id, people["b1"].userID)
 		b1Has := s.credentials(t, people["b1"], last)

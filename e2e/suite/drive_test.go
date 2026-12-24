@@ -94,6 +94,14 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 		})
 		// A shortcut: KyDrive allows public links from a week after an org's first payment.
 		s.sql("kydrive", fmt.Sprintf("UPDATE drive_orgs SET first_payment_completed_at = %d WHERE id = '%s'", time.Now().Add(-8*24*time.Hour).Unix(), o.id))
+		// KyDrive refuses every write until its storage pool has reported the org and applied
+		// KyIdentity's answer (pool.go, "No grant refuses growth"). S5 follows straight on, so wait
+		// for the grant first, or the first upload races the cold pool and gets a bare 413.
+		since := time.Now()
+		waitUntil(t, 90*time.Second, "KyDrive has a storage grant for "+o.name, func() bool {
+			return s.sql("kydrive", "SELECT grant_ceiling IS NOT NULL AND grant_expires > EXTRACT(EPOCH FROM now())::bigint FROM drive_orgs WHERE id = '"+o.id+"'") == "t"
+		})
+		t.Logf("KyDrive's first storage grant for %s arrived %s after startup", o.name, time.Since(since).Round(time.Second))
 	}
 	notRun(t, "an org's first payment reaching KyDrive: the driver writes its date")
 	s.driveUp = true
