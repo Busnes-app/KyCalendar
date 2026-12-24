@@ -28,13 +28,18 @@ jobs:
   # without duplicating the -race overhead. The required check names below are gates that pass
   # only when every leg did.
   sqlite:
-    name: SQLite (normal)
+    name: SQLite (normal, ${{ matrix.leg }})
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [api-1, api-2, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: image and attestation coordinates match this repository
+        if: matrix.leg == 'rest'
         run: |
           set -euo pipefail
           img="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -118,9 +123,11 @@ jobs:
       # WebAssembly, so each must build for js/wasm and pass its own tests there, every stored
       # vector included.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.leg == 'rest'
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Client crypto as WebAssembly
+        if: matrix.leg == 'rest'
         env:
           GOOS: js
           GOARCH: wasm
@@ -128,7 +135,24 @@ jobs:
         run: go test -count=1 -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./internal/contentkey/ ./internal/skeleton/ ./internal/clientitip/ ./internal/clientbooking/ ./internal/clientcore/ ./cmd/calendarwasm/
 
       - name: Tests with race detector and coverage
-        run: go test -race -timeout 20m -covermode=atomic -coverprofile=coverage.out ./...
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          set -euo pipefail
+          case "$LEG" in
+            api-*)
+              scripts/test-pkg-shard.sh ./internal/api "${LEG#api-}" 2 -timeout 20m -covermode=atomic -coverprofile=coverage.out
+              ;;
+            rest)
+              mapfile -t rest < <(go list ./... | grep -vx 'github\.com/Busnes-app/kycalendar/internal/api')
+              [ "${#rest[@]}" -gt 0 ] || { echo "no rest packages found"; exit 1; }
+              go test -race -timeout 20m -covermode=atomic -coverprofile=coverage.out "${rest[@]}"
+              ;;
+            *)
+              echo "unknown leg: $LEG" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Coverage summary
         run: |
@@ -136,7 +160,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage
+          name: coverage-${{ matrix.leg }}
           path: coverage.out
 
   sqlite-fips:
@@ -223,11 +247,15 @@ jobs:
     steps:
       - run: test "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}" = true
 
-  postgres:
-    name: Go tests (PostgreSQL)
+  postgres-tests:
+    name: Go tests (PostgreSQL, ${{ matrix.leg }})
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [api-1, api-2, rest]
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
@@ -299,12 +327,26 @@ jobs:
           KY_TEST_S3_BUCKET: kycal
           KY_TEST_S3_ACCESS_KEY: kycal-ci
           KY_TEST_S3_SECRET_KEY: kycal-ci-fixture-secret
+          LEG: ${{ matrix.leg }}
         run: |
           set -euo pipefail
-          mapfile -t pkgs < "$RUNNER_TEMP/pg-pkgs.txt"
-          go test -race -timeout 20m -count=1 "${pkgs[@]}"
+          case "$LEG" in
+            api-*)
+              scripts/test-pkg-shard.sh ./internal/api "${LEG#api-}" 2 -timeout 20m
+              ;;
+            rest)
+              mapfile -t pkgs < <(grep -vx 'github\.com/Busnes-app/kycalendar/internal/api' "$RUNNER_TEMP/pg-pkgs.txt")
+              [ "${#pkgs[@]}" -gt 0 ] || { echo "no non-api PostgreSQL/S3 packages found"; exit 1; }
+              go test -race -timeout 20m -count=1 "${pkgs[@]}"
+              ;;
+            *)
+              echo "unknown leg: $LEG" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Strong-key profile (PostgreSQL)
+        if: matrix.leg == 'rest'
         env:
           KY_TEST_POSTGRES_DSN: postgres://ci:ci@127.0.0.1:5432/ci_test?sslmode=disable
           KY_TEST_S3_ENDPOINT: http://127.0.0.1:8333
@@ -316,6 +358,16 @@ jobs:
           set -euo pipefail
           mapfile -t pkgs < "$RUNNER_TEMP/pg-pkgs.txt"
           go test -timeout 20m -count=1 "${pkgs[@]}"
+
+  # Keep the required check name stable while PostgreSQL legs run in parallel.
+  postgres:
+    name: Go tests (PostgreSQL)
+    needs: [postgres-tests]
+    if: (always()) && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: test "${{ needs.postgres-tests.result }}" = success
 
   web:
     name: Frontend typecheck & build
