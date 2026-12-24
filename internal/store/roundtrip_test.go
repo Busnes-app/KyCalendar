@@ -57,6 +57,7 @@ var fixture = []struct {
 	{`INSERT INTO cancellation_reservations (calendar_id, name, sender_id, bytes) VALUES ('c1', 'a.ics', 'u1', 99)`, nil},
 	{`INSERT INTO sso_logouts (sid, expires_at) VALUES ('sid', ?)`, []any{fixtureTime}},
 	{`INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES ('iss', 'sub', ?, ?)`, []any{fixtureTime, fixtureTime}},
+	{`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed) VALUES ('iss', 'gone', '` + string(DefaultOrg) + `', 2, 1700000000123, 1700000000)`, nil},
 	{`INSERT INTO video_meetings (id, user_id, calendar_id, name, state, rev, done_rev, next_attempt_at, created_at, refresh_at) VALUES ('v1', 'u1', 'c1', 'a.ics', 'open', 3, 2, ?, ?, ?)`, []any{fixtureTime, fixtureTime, fixtureTime}},
 	{`INSERT INTO meeting_guests (meeting_id, email, guest_key) VALUES ('v1', 'g@example.test', 'k')`, nil},
 	{`INSERT INTO presence_pushes (user_id, rev, done_rev, next_attempt_at) VALUES ('u1', 4, 1, ?)`, []any{fixtureTime}},

@@ -29,7 +29,7 @@ var tableClass = map[string]string{
 	"calendar_grants": "o", "calendar_account_grants": "d", "calendar_subscriptions": "d",
 	"app_passwords": "d", "mcp_events": "d",
 	"scheduling_outbox": "o", "invitation_byte_budget": "o", "cancellation_reservations": "d",
-	"sso_logouts": "p", "sso_subject_logouts": "p",
+	"sso_logouts": "p", "sso_subject_logouts": "p", "sso_ended_subjects": "p", // its org may be unknown here
 	"native_session_tombstones": "p", // token hashes and account IDs only (native_signin_flows is notData, never copied)
 	"video_meetings":            "d", "meeting_guests": "d", "presence_pushes": "d",
 	"booking_types": "d", "bookings": "d",

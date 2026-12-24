@@ -73,6 +73,19 @@ func TestInstallerAtomicOwnershipAndDirectoryFence(t *testing.T) {
 		t.Fatalf("duplicate audit %d %v", n, err)
 	}
 }
+func TestInstallerRefusesAReservedUsername(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	b := calendarBundle()
+	b.Everyday[0].Username = "Removed:usr_1"
+	if _, err := st.ApplyInstaller(context.Background(), b, false); err == nil {
+		t.Fatal("made an account with a deleted person's name")
+	}
+	if n, _ := st.Users().CountUsers(context.Background()); n != 0 {
+		t.Fatal("partial creation survived")
+	}
+}
+
 func TestInstallerForeignCollisionRollsBack(t *testing.T) {
 	t.Parallel()
 	st := newTestStore(t)

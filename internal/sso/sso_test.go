@@ -506,3 +506,160 @@ func TestKySignOnWebhookIgnoresAnotherIssuersRow(t *testing.T) {
 		_ = st.Close()
 	}
 }
+
+// Without tenants too: a removal that comes before the account, or that deletes it, holds for a first
+// sign-in that is under way. An enabling takes a disabling back, nothing a deletion.
+func TestKySignOnWebhookRemovalBeforeTheAccount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := boundStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	secret := "webhook-secret-999"
+	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	now := time.Now().Unix() - 60
+	event := func(kind, id, status string) {
+		t.Helper()
+		now++
+		body, _ := json.Marshal(map[string]any{"event": kind, "id": id, "username": id, "status": status, "timestamp": now})
+		if err := client.HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
+			t.Fatalf("%s %s: %v", kind, id, err)
+		}
+	}
+	signIn := func(id string) error { // as upsertSSOUser makes an account
+		return st.Users().CreateUser(ctx, &store.User{ID: "usr_late_" + id, Username: id, Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: id, SSOIssuer: idpBinding})
+	}
+	event("user.deactivated", "ann", "")
+	if err := signIn("ann"); !errors.Is(err, store.ErrSubjectEnded) {
+		t.Fatalf("disabled meanwhile: %v", err)
+	}
+	event("user.updated", "ann", "active")
+	if u, err := st.Users().GetUserBySSO(ctx, "kysignon", "ann"); err != nil || u.Status != "active" {
+		t.Fatalf("enabled again: %+v %v", u, err)
+	}
+	event("user.deleted", "ben", "") // no account yet
+	event("user.deleted", "ann", "") // the account goes
+	for _, id := range []string{"ann", "ben"} {
+		if err := signIn(id); !errors.Is(err, store.ErrSubjectEnded) {
+			t.Fatalf("%s, deleted meanwhile: %v", id, err)
+		}
+		event("user.created", id, "active")
+		event("user.updated", id, "inactive")
+	}
+	if n, err := st.Users().CountUsers(ctx); err != nil || n != 0 {
+		t.Fatalf("%d accounts %v", n, err)
+	}
+}
+
+// fasterSignIn makes the account of a first sign-in under way just before the directory's own write about
+// somebody without one.
+type fasterSignIn struct {
+	store.Store
+	account *store.User
+}
+type fasterSignInUsers struct {
+	store.UserStore
+	f *fasterSignIn
+}
+
+func (f *fasterSignIn) Users() store.UserStore { return fasterSignInUsers{f.Store.Users(), f} }
+
+func (u fasterSignInUsers) signIn(ctx context.Context) error {
+	if u.f.account == nil {
+		return nil
+	}
+	account := u.f.account
+	u.f.account = nil
+	return u.UserStore.CreateUser(ctx, account)
+}
+
+func (u fasterSignInUsers) CreateDirectoryUser(ctx context.Context, user *store.User, at *store.DirectoryOrder) error {
+	return errors.Join(u.signIn(ctx), u.UserStore.CreateDirectoryUser(ctx, user, at))
+}
+
+func (u fasterSignInUsers) EndUnknownSubject(ctx context.Context, issuer, subject string, org store.OrgID, final bool, at store.DirectoryOrder) error {
+	return errors.Join(u.signIn(ctx), u.UserStore.EndUnknownSubject(ctx, issuer, subject, org, final, at))
+}
+
+// An event beside the person's first sign-in is applied to that sign-in's account, in the same delivery.
+func TestKySignOnWebhookBesideAFirstSignIn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	secret := "webhook-secret-999"
+	for _, tc := range []struct{ kind, status, want string }{
+		{"user.created", "active", "active"},
+		{"user.updated", "active", "active"},
+		{"user.updated", "inactive", "inactive"},
+		{"user.deactivated", "", "inactive"},
+		{"user.deleted", "", ""},
+	} {
+		st, err := boundStore(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		faster := &fasterSignIn{Store: st, account: &store.User{ID: "usr_ann", Username: "ann", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "ann-1", SSOIssuer: idpBinding}}
+		body, _ := json.Marshal(map[string]any{"event": tc.kind, "id": "ann-1", "username": "ann", "display_name": "Ann", "status": tc.status, "timestamp": time.Now().Unix()})
+		if err := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, faster).HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
+			t.Fatalf("%s %s: %v", tc.kind, tc.status, err)
+		}
+		u, err := st.Users().GetUserBySSO(ctx, "kysignon", "ann-1")
+		if tc.want == "" {
+			if !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("%s: %+v %v", tc.kind, u, err)
+			}
+			continue
+		}
+		if err != nil || u.ID != "usr_ann" || u.Status != tc.want || tc.kind != "user.deactivated" && u.DisplayName != "Ann" {
+			t.Fatalf("%s %s: %+v %v", tc.kind, tc.status, u, err)
+		}
+	}
+}
+
+// Without tenants the order is the timestamp's. An activation that isn't after the removal is refused for
+// now, not swallowed: KyIdentity sends it again, signed anew. And an update for somebody whose deletion
+// could not be finished yet is answered, but gives nothing back.
+func TestKySignOnWebhookAsksForAnotherTry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := boundStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	secret := "webhook-secret-999"
+	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	now := time.Now().Unix() - 60
+	event := func(kind, status string, at int64) error {
+		body, _ := json.Marshal(map[string]any{"event": kind, "id": "ann-1", "username": "ann", "display_name": "Ann", "email": "ann@example.com", "status": status, "timestamp": at})
+		return client.HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret))
+	}
+	if err := event("user.deactivated", "", now); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []int64{now - 1, now} {
+		if err := event("user.updated", "active", at); !errors.Is(err, store.ErrOutOfOrder) {
+			t.Fatalf("an activation at %+d: %v", at-now, err)
+		}
+	}
+	if err := event("user.updated", "active", now+1); err != nil {
+		t.Fatal(err)
+	}
+	ann, err := st.Users().GetUserBySSO(ctx, "kysignon", "ann-1")
+	if err != nil || ann.Status != "active" {
+		t.Fatalf("%+v %v", ann, err)
+	}
+
+	client.BeforeDelete = func(context.Context, string) error { return errors.New("not yet") }
+	if err := event("user.deleted", "", now+2); err == nil {
+		t.Fatal("an unfinished deletion was acknowledged")
+	}
+	if err := event("user.updated", "active", now+3); err != nil {
+		t.Fatalf("an update after it: %v", err)
+	}
+	if u, err := st.Users().GetUserByID(ctx, ann.ID); err != nil || u.Status != "inactive" || u.DisplayName != "" || u.Email != "" {
+		t.Fatalf("%+v %v", u, err)
+	}
+}

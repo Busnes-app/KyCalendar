@@ -24,12 +24,33 @@
   calendars together about 2000 times. The page then says that the limit is reached; taking access away and changing a
   key stay possible for longer. The 128 KiB also hold on a self-hosted server.
 
+- Multi-tenant: when KyIdentity deletes a person, their username is free at once, so somebody who comes
+  back with a new account can sign in under the old name; until now that was refused. The new account
+  starts empty. The deleted person's data and shown name stay as they were. Once KyIdentity says that
+  everything of a person is to be deleted, their name, address, inbox and queued messages go first, also
+  when the rest can't be deleted yet. A deletion is final: no later update enables that account again.
+  Disabling somebody, or turning Calendar off for them, still keeps everything. Usernames that begin with
+  `removed:` are reserved for deleted accounts, and neither SCIM nor an administrator can enable one: the
+  answer is "The directory deleted this person". No configuration change. Stop every old server first, as
+  the next entry says.
+
+- Somebody removed in KyIdentity while they sign in for the first time gets no account any more. KyCalendar
+  keeps the removal, with the person's ID there and nothing that names them, until they are enabled again;
+  a deletion for good. This also covers the directory webhook of a server without tenants. Two first
+  sign-ins at the same moment, or one beside the directory, now give one account, and nobody is told that
+  their own username is taken. One additive migration (66). **Stop every old server before the first new one
+  starts.** Beside an old one, a removal of somebody without an account can be lost, so that a sign-in under
+  way still makes one; a deletion isn't final and leaves the username taken; the deletion of an organisation
+  can leave rows of `sso_ended_subjects` behind; and a backup that the old server takes after migration 66
+  fails.
+
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
-  sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a
-  restore, a switch of the sign-in provider and sign-ins that ended before this version. The server keeps
-  a hash of the sign-in's ID, the phone's device ID and when the sign-in began with the ended sign-in, and
-  removes them with the account. Upgrade every replica: an older one still answers `session_revoked`. One additive migration (65).
+  sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a sign-out at any
+  other sign-in provider, a changed role, a restore, a switch of the sign-in provider and sign-ins that
+  ended before this version. The server keeps a hash of the sign-in's ID, the phone's device ID and when
+  the sign-in began with the ended sign-in, and removes them with the account. Upgrade every replica: an
+  older one still answers `session_revoked`. One additive migration (65).
 
 - KyCalendar knows KyIdentity's new sign-out reason `access_revoked` and treats it like a sign-out without a
   reason. Each sign-out also keeps the record of the phone's ended sign-in for at least 100 more days, so that

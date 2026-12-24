@@ -29,7 +29,7 @@ var migrationTables = []string{
 	"calendar_grants", "calendar_account_grants", "calendar_subscriptions",
 	"app_passwords", "mcp_events",
 	"scheduling_outbox", "invitation_byte_budget", "cancellation_reservations",
-	"sso_logouts", "sso_subject_logouts",
+	"sso_logouts", "sso_subject_logouts", "sso_ended_subjects",
 	"video_meetings", "meeting_guests", "presence_pushes",
 	"booking_types", "bookings",
 	"resources", "resource_groups", "resource_approvers", "resource_bookings", "resource_busy",

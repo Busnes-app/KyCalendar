@@ -332,6 +332,8 @@ func (s *Server) writeAccessError(w http.ResponseWriter, err error) {
 		s.writeError(w, http.StatusNotFound, "No such person")
 	case errors.Is(err, store.ErrActorRevoked):
 		s.writeActorRevoked(w)
+	case errors.Is(err, store.ErrSubjectEnded):
+		s.writeDeletedPerson(w)
 	default:
 		s.writeError(w, http.StatusInternalServerError, "Failed to change the person")
 	}
@@ -340,6 +342,12 @@ func (s *Server) writeAccessError(w http.ResponseWriter, err error) {
 // writeActorRevoked answers a write whose administrator lost the role or the session mid-request.
 func (s *Server) writeActorRevoked(w http.ResponseWriter) {
 	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Your administrator access ended; sign in again", "code": "actor_revoked"})
+}
+
+// writeDeletedPerson answers a change to an account its directory deleted, which is here only until the rest
+// of it can be deleted.
+func (s *Server) writeDeletedPerson(w http.ResponseWriter) {
+	s.writeJSON(w, http.StatusConflict, map[string]string{"error": "The directory deleted this person", "code": "person_deleted"})
 }
 
 func (s *Server) writeSelf(w http.ResponseWriter, what string) {
@@ -527,6 +535,9 @@ func (s *Server) handleReattachUser(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, store.ErrActorRevoked):
 		s.writeActorRevoked(w)
+		return
+	case errors.Is(err, store.ErrSubjectEnded):
+		s.writeDeletedPerson(w)
 		return
 	case err != nil:
 		s.writeError(w, http.StatusInternalServerError, "Failed to reattach the person")
