@@ -67,7 +67,7 @@ func (e *e2eeStore) chainRoom(typ string, grows bool, seq uint64) error {
 		limit = soft
 	}
 	if seq > uint64(limit) {
-		return countQuota(QuotaUserCap, unitKeyRecords, int(limit), int(seq)-1, 1)
+		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyRecords, Limit: limit, Used: limit, Adding: 1} // Used: at least
 	}
 	return nil
 }
