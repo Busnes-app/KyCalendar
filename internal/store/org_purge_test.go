@@ -97,6 +97,7 @@ func purgeWorld(t *testing.T, s *SQLStore) (gone, kept []string) {
 		// disabled before.
 		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native) VALUES ('phone-out', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-in', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('phone-a', 'ua', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE),
 ('off-out', 'u-off', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE), ('off-in', 'u-off', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE)`,
+		`UPDATE sessions SET sid_hash = user_id, device_id = user_id WHERE native`, // stand for the login and the device
 		`DELETE FROM sessions WHERE token_hash IN ('phone-out', 'phone-a', 'off-out')`,
 	} {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -255,7 +256,7 @@ func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
 			var user, org string
 			var revoked, erased bool
 			var expires, hard time.Time
-			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id || sid_hash || device_id, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
 				user != "" || org != "" || !erased || !revoked || !expires.Equal(day.Add(24*time.Hour)) || !hard.Equal(expires) {
 				t.Errorf("%s: %q %q %v %v %v (%v)", tok, user, org, revoked, expires, hard, err)
 			}
@@ -269,6 +270,23 @@ func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
 			t.Fatal(err)
 		}
 		ends("after 100 days", map[string]NativeSessionEnd{"phone-out": NativeSessionUnknown, "off-in": NativeSessionUnknown})
+	})
+}
+
+// A deleted account's phones still learn that it is gone, from rows that name nobody.
+func TestADeletedAccountsPhonesNameNobody(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		purgeWorld(t, s)
+		if err := s.Users().DeleteUser(ctx, "ua"); err != nil {
+			t.Fatal(err)
+		}
+		if got := refs(t, s, []string{"ua"}); got["native_session_tombstones"] != 0 {
+			t.Errorf("the ended sign-ins still name the account, its login or its phone: %v", got)
+		}
+		if end, err := s.Sessions().NativeSessionEnded(ctx, "phone-a", time.Now()); err != nil || end != NativeAccountEnded {
+			t.Errorf("the phone is told %v (%v)", end, err)
+		}
 	})
 }
 

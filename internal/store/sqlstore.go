@@ -868,7 +868,7 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 	sess.ExpiresAt = expiresAt
 	sess.HardExpiresAt = hardExpires
 	err := s.store.withCredentials(ctx, sess.UserID, expected, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, unproven, export_only, native, mfa_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sess.Unproven, sess.ExportOnly, sess.Native, nullTime(sess.MFAAt)); err != nil {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, sid_hash, unproven, export_only, native, mfa_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sidHash(sess), sess.Unproven, sess.ExportOnly, sess.Native, nullTime(sess.MFAAt)); err != nil {
 			return err
 		}
 		if sess.Handoff != nil {
@@ -902,14 +902,14 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 
 // EndSSOSession commits the fence first, then deletes the sid's sessions (see CreateSession).
 // Expired fences are pruned here.
-func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, expire bool) error {
+func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, how LoginEnd) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_logouts (sid, expires_at) VALUES (?, ?) ON CONFLICT (sid) DO UPDATE SET expires_at = excluded.expires_at`), sid, fenceUntil.UTC()); err != nil {
 		return err
 	}
-	return s.end(ctx, expire, `sso_sid = ?`, sid)
+	return s.end(ctx, how, `sso_sid = ?`, []any{sid}, `sid_hash <> '' AND sid_hash = ?`, hashSID(sid))
 }
 
 func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, error) {
@@ -923,7 +923,7 @@ func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, 
 
 // EndSSOSubject commits the subject's cutoff fence first, then deletes its sessions dated before
 // it (see CreateSession). The fence never moves back; expired ones are pruned here.
-func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, expire bool) error {
+func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, how LoginEnd) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_subject_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
@@ -932,18 +932,10 @@ func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string
 ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`), issuer, subject, cutoff.UTC(), fenceUntil.UTC()); err != nil {
 		return err
 	}
-	return s.end(ctx, expire, `created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`, cutoff.UTC(), issuer, subject)
-}
-
-// end ends the sessions that match where: deleted, so a native token answers session_revoked, or
-// with expire past their deadline, so it answers session_expired.
-func (s *sessionStore) end(ctx context.Context, expire bool, where string, args ...any) error {
-	q := `DELETE FROM sessions WHERE ` + where
-	if expire {
-		q, args = `UPDATE sessions SET expires_at = ? WHERE `+where, append([]any{time.Now().UTC().Add(-time.Hour)}, args...)
-	}
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(q), args...)
-	return err
+	const theirs = `user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`
+	// A tombstone doesn't say when its sign-in began, but its hard deadline is NativeSessionTTL after that.
+	return s.end(ctx, how, `created_at < ? AND `+theirs, []any{cutoff.UTC(), issuer, subject},
+		`hard_expires_at < ? AND `+theirs, cutoff.UTC().Add(NativeSessionTTL), issuer, subject)
 }
 
 func (u *userStore) CompletePasswordChange(ctx context.Context, userID, oldHash, newHash, ip string) error {
@@ -1501,14 +1493,19 @@ func (u *userStore) nativeSessions(ctx context.Context, tx *sql.Tx, userID strin
 	if err != nil {
 		return nil, err
 	}
+	return scanStrings(rows)
+}
+
+// scanStrings reads rows of one string each and closes them.
+func scanStrings(rows *sql.Rows) ([]string, error) {
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
-		var token string
-		if err := rows.Scan(&token); err != nil {
+		var v string
+		if err := rows.Scan(&v); err != nil {
 			return nil, err
 		}
-		out = append(out, token)
+		out = append(out, v)
 	}
 	return out, rows.Err()
 }

@@ -134,7 +134,10 @@ func (w *pauseWorld) expired(when string) {
 // waiting: the organisation is deleted and its purge has yet to begin, so a phone keeps its token and asks again.
 func (w *pauseWorld) waiting(when string) { w.Helper(); w.want(when, 401, "", 503, "") }
 
-// ended: the account is disabled or gone, which alone lets a phone erase.
+// signedOut: somebody ended the phone's sign-in on purpose, so it may erase, as in ended.
+func (w *pauseWorld) signedOut(when string) { w.Helper(); w.want(when, 401, "", 401, "device_revoked") }
+
+// ended: the account is disabled or gone.
 func (w *pauseWorld) ended(when string) { w.Helper(); w.want(when, 401, "", 401, "account_revoked") }
 
 // logout is KyIdentity's logout token for alice, of sid or of every login, with ky_reason reason.
@@ -210,8 +213,8 @@ func (w *pauseWorld) updateBody(org, id string, active bool, reason string) map[
 }
 
 // A suspended organisation, or one whose deletion is scheduled, is refused as org_not_active and its
-// sign-ins work again when it is back. Someone disabled meanwhile is told that the account ended, which
-// alone tells a phone to erase. A deleted organisation's phones hear nothing final until its purge begins
+// sign-ins work again when it is back. Someone disabled meanwhile is told that the account ended, and
+// a phone may erase. A deleted organisation's phones hear nothing final until its purge begins
 // (TestAPhoneLearnsOnlyFromTheFinalPurge).
 func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	w := newPauseWorld(t)
@@ -476,7 +479,7 @@ func TestAnExpiredSignInOfADisabledAccountEnds(t *testing.T) {
 
 // The logouts KyIdentity sends for a suspended organisation end nothing. They wait until this server
 // knows the status. One that arrives after the resume finds nothing off and ends the sign-in as
-// expired. The same logout without the reason revokes what was kept.
+// expired. The same logout without the reason ends what was kept, as done by hand.
 func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
 	w := newPauseWorld(t)
 	first := w.logout(w.sid("phone"), store.ReasonOrgNotActive)
@@ -506,7 +509,7 @@ func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
 	w.signIn()
 	w.works("signed in again")
 	w.deliver(w.logout("", ""))
-	w.revoked("the logout without a reason")
+	w.signedOut("the logout without a reason")
 	if err := w.s.store.Users().RevokeSSOUser(t.Context(), w.alice.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -524,14 +527,65 @@ func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
 	if err := w.s.store.Users().EnableKyIdentityUser(t.Context(), store.System, w.alice.ID, w.alice.SSOIssuer); err != nil {
 		t.Fatal(err)
 	}
-	w.revoked("enabled again")
+	w.signedOut("enabled again") // known limit: the disabling itself may have sent that logout
 	if err := w.s.store.Users().RevokeSSOUser(t.Context(), w.alice.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rawSQL(t, w.s).Exec(`UPDATE native_session_tombstones SET user_id = ''`); err != nil {
 		t.Fatal(err)
 	}
-	w.revoked("a sign-in that ended before the server knew whose it was")
+	w.signedOut("a sign-in that ended before the server knew whose it was")
+}
+
+// A login that somebody ended on purpose, a lost phone's for example, is told as that, also when its session
+// had ended for another reason before, and nothing later takes it back.
+func TestAPhoneSignedOutByHandIsTold(t *testing.T) {
+	for _, subject := range []bool{false, true} {
+		for _, before := range []string{"nothing", "an expiry the phone was told", "an expiry the cleanup found", "an unknown reason"} {
+			w := newPauseWorld(t)
+			end := func(reason string) {
+				w.Helper()
+				if subject {
+					w.deliver(w.logout("", reason))
+					return
+				}
+				w.deliver(w.logout(w.sid("web"), reason))
+				w.deliver(w.logout(w.sid("phone"), reason))
+			}
+			name := fmt.Sprintf("%s before, subject-wide %t", before, subject)
+			switch before {
+			case "an expiry the phone was told":
+				end("sign_in_again")
+				w.expired(name)
+			case "an expiry the cleanup found":
+				end("sign_in_again")
+				if err := w.s.store.Sessions().CleanExpiredSessions(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			case "an unknown reason":
+				end("something_new")
+				w.revoked(name)
+			}
+			end("")
+			w.signedOut(name)
+			end("sign_in_again")
+			end("something_new")
+			w.update("user.updated", true, "")
+			w.signedOut(name + ", and a later reason")
+			w.update("user.updated", false, "")
+			w.ended(name + ", then disabled")
+		}
+	}
+	w := newPauseWorld(t) // another login's logout, and the phone's own
+	w.deliver(w.logout(w.sid("web"), ""))
+	w.want("the browser signed out", 401, "", 200, "")
+	r := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	r.Header.Set("Authorization", "Bearer "+w.phone)
+	rec := httptest.NewRecorder()
+	if w.s.ServeHTTP(rec, r); rec.Code != http.StatusOK {
+		t.Fatalf("the phone signs out: %d %s", rec.Code, rec.Body)
+	}
+	w.revoked("the phone's own sign-out")
 }
 
 // waiting returns once n calls of the function wait in its select.
@@ -660,7 +714,7 @@ func TestAStopNotKnownHereExpiresTheSignIn(t *testing.T) {
 }
 
 // After a restore KyIdentity asks everyone to sign in again: the phone's session ends as expired, so
-// it keeps its data. A reason this server does not know revokes, as none does.
+// it keeps its data. A reason this server does not know revokes.
 func TestALogoutThatAsksForANewSignInExpires(t *testing.T) {
 	for _, subject := range []bool{false, true} {
 		w := newPauseWorld(t)

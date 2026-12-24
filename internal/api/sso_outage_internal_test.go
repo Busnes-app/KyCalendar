@@ -79,11 +79,11 @@ type ssoDownSessions struct {
 	d *ssoDown
 }
 
-func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject string, before, fenceUntil time.Time, expire bool) error {
+func (s ssoDownSessions) EndSSOSubject(ctx context.Context, issuer, subject string, before, fenceUntil time.Time, how store.LoginEnd) error {
 	if err := s.d.fails("logout"); err != nil {
 		return err
 	}
-	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil, expire)
+	return s.SessionStore.EndSSOSubject(ctx, issuer, subject, before, fenceUntil, how)
 }
 
 func (s ssoDownSessions) ConsumeNativeFlow(ctx context.Context, state string, now time.Time) (*store.NativeFlow, error) {

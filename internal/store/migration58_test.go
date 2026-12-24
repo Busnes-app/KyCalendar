@@ -40,7 +40,11 @@ func TestMigration58LeavesExistingSessionsUnbound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"ALTER TABLE sessions DROP COLUMN device_id", "DELETE FROM schema_migrations WHERE version = 58"} {
+	back := []string{"ALTER TABLE sessions DROP COLUMN device_id", "DELETE FROM schema_migrations WHERE version = 58"}
+	if cfg.Driver == "sqlite" { // the trigger of migration 65 reads the column
+		back = append([]string{"DROP TRIGGER native_session_tombstone"}, back...)
+	}
+	for _, q := range back {
 		if _, err := raw.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}

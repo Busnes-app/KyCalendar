@@ -334,12 +334,11 @@ type SessionStore interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
 	// credentials were verified before cutoff, and fences that subject's earlier logins until
-	// fenceUntil. With expire they end as expired, not revoked: a native token answers
-	// session_expired.
-	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, expire bool) error
+	// fenceUntil. how is what their native tokens are told.
+	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, how LoginEnd) error
 	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
-	// expire is EndSSOSubject's.
-	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, expire bool) error
+	// how is EndSSOSubject's.
+	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, how LoginEnd) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
@@ -347,7 +346,8 @@ type SessionStore interface {
 	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
 	CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error)
 	ConsumeNativeFlow(ctx context.Context, stateHash string, now time.Time) (*NativeFlow, error)
-	// NativeSessionEnded says whether a native token's session was revoked or expired, or its account ended.
+	// NativeSessionEnded says whether a native token's session was revoked, expired or signed out by hand,
+	// or its account ended.
 	NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error)
 	// BindNativeSessionDevice binds a native session to deviceID, once: ErrNotFound when the
 	// session isn't native, or is already bound.
