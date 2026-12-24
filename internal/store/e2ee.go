@@ -1433,11 +1433,20 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 	}
 
 	now := time.Now().UTC()
+	if err := removalSize(req.Record, rec); err != nil {
+		return err
+	}
 	use := useOf(rec)
 	if other, err := e.byOther(ctx, tx, req.ChainKind, req.ScopeID, req.ActorUserID); err != nil {
 		return err
 	} else if other {
 		use = usesOther
+	} else if use == usesSame {
+		if due, err := e.afterRemoval(ctx, tx, req); err != nil {
+			return err
+		} else if due {
+			use = usesLess
+		}
 	}
 	if _, err := e.insertChainRecordTx(ctx, tx, org, req.ChainKind, req.ScopeID, req.Record, req.Sealed, req.AccountKeyVersion, use, now); err != nil {
 		return err
@@ -1532,7 +1541,7 @@ WHERE cg.group_id = ? AND c.org_id = ? AND c.owner_kind = 'user'`), req.ScopeID,
 			}
 		}
 	}
-	if err := e.keyRoom(ctx, tx, req.ChainKind, req.ScopeID, use, len(req.SlotUpserts) > 0 || req.PreviousKey != nil); err != nil {
+	if err := e.keyRoom(ctx, tx, req.ChainKind, req.ScopeID, req.ActorUserID, use, len(req.SlotUpserts) > 0 || req.PreviousKey != nil); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1641,7 +1650,7 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 			return err
 		}
 	}
-	if err := e.keyRoom(ctx, tx, "bundle", userID, usesLess, true); err != nil {
+	if err := e.keyRoom(ctx, tx, "bundle", userID, userID, usesLess, true); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1788,7 +1797,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		}
 		return err
 	}
-	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, usesMore, true); err != nil {
+	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, slot.UserID, usesMore, true); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1806,7 +1815,7 @@ func (e *e2eeStore) UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2
 	if err := e.upsertSlotTx(ctx, tx, org, slot, time.Now().UTC()); err != nil {
 		return err
 	}
-	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, usesMore, true); err != nil {
+	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, slot.UserID, usesMore, true); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1845,7 +1854,7 @@ func (e *e2eeStore) PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2E
 	if err := e.putPreviousKeyTx(ctx, tx, org, &pk); err != nil {
 		return err
 	}
-	if err := e.keyRoom(ctx, tx, "slot", pk.UserID, usesSame, true); err != nil {
+	if err := e.keyRoom(ctx, tx, "slot", pk.UserID, pk.UserID, usesSame, true); err != nil {
 		return err
 	}
 	return tx.Commit()
