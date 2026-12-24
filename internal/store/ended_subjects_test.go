@@ -69,6 +69,17 @@ func TestTheDirectorysLastWordAboutAnUnknownPerson(t *testing.T) {
 					if refused := tc.state == final || tc.state == ended && status == "active"; refused != errors.Is(err, ErrSubjectEnded) || !refused && err != nil {
 						t.Fatalf("%s account: %v", status, err)
 					}
+					if err == nil && status == "active" { // one person, one account
+						if err := users.CreateUser(ctx, ssoPerson("u-again", "sub", status)); !errors.Is(err, ErrSubjectExists) {
+							t.Fatalf("a second account: %v", err)
+						}
+						generic := ssoPerson("u-oidc", "sub", status) // a generic OIDC login's is its own
+						generic.SSOProvider = "oidc"
+						if err := users.CreateUser(ctx, generic); err != nil {
+							t.Fatalf("a generic OIDC account: %v", err)
+						}
+						break
+					}
 				}
 			})
 		})
@@ -116,8 +127,18 @@ func TestAnEndAndACreateAtOnce(t *testing.T) {
 			atOnce(func() {
 				ended = a.Users().EndUnknownSubject(ctx, "iss", sub, "org-new", false, DirectoryOrder{Revision: 1})
 			}, func() { created = b.Users().CreateUser(ctx, ssoPerson("u-"+sub, sub, "active")) })
-			if !(ended == nil && errors.Is(created, ErrSubjectEnded)) && !(errors.Is(ended, ErrAlreadyExists) && created == nil) {
+			if !(ended == nil && errors.Is(created, ErrSubjectEnded)) && !(errors.Is(ended, ErrSubjectExists) && created == nil) {
 				t.Fatalf("round %d: the end: %v, the account: %v", round, ended, created)
+			}
+
+			// Two sign-ins, or one beside the directory, with different usernames: one account.
+			twin := ssoPerson("twin-"+sub, "both-"+sub, "active")
+			twin.SSOProvider = "scim"
+			var first, second error
+			atOnce(func() { first = a.Users().CreateUser(ctx, ssoPerson("both-"+sub, "both-"+sub, "active")) },
+				func() { second = b.Users().CreateUser(ctx, twin) })
+			if !(first == nil && errors.Is(second, ErrSubjectExists)) && !(errors.Is(first, ErrSubjectExists) && second == nil) {
+				t.Fatalf("round %d: %v and %v", round, first, second)
 			}
 
 			old := ssoPerson("old-"+sub, "old-"+sub, "active")

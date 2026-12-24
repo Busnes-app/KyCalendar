@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 // ErrSubjectEnded: the directory removed this person before they had an account here, so none is made.
 var ErrSubjectEnded = errors.New("store: the directory removed this person")
+
+// ErrSubjectExists: this person has an account by now, made meanwhile. The caller finds it and goes on with it.
+var ErrSubjectExists = fmt.Errorf("store: the person has an account already: %w", ErrAlreadyExists)
 
 // The states of a row in sso_ended_subjects, in the order an end may raise them.
 const (
@@ -17,7 +21,7 @@ const (
 )
 
 // EndUnknownSubject keeps that the directory removed somebody who has no account here, so that a first
-// sign-in under way makes none (createUser). final is a deletion or an erasure. ErrAlreadyExists: they have
+// sign-in under way makes none (createUser). final is a deletion or an erasure. ErrSubjectExists: they have
 // an account by now, and nothing was written. An end older than the activation in force changes nothing, as
 // in EndSSOUser. An org that is deleted here gets no row: nobody signs in to it, and its purge may be over.
 func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error {
@@ -26,12 +30,8 @@ func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject strin
 		return err
 	}
 	defer tx.Rollback()
-	var accounts int
-	if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?`), issuer, subject).Scan(&accounts); err != nil {
+	if err := u.refuseSubject(ctx, tx, "kysignon", issuer, subject); err != nil {
 		return err
-	}
-	if accounts > 0 {
-		return ErrAlreadyExists
 	}
 	q := `SELECT status FROM orgs WHERE id = ?`
 	if u.store.driver == "postgres" {
@@ -67,13 +67,16 @@ ON CONFLICT (issuer, subject) DO UPDATE SET org_id = excluded.org_id, state = ex
 
 // ReviveUnknownSubject takes an end back that isn't final, by the rules of ResumeSSOUser: ErrOutOfOrder if
 // at is after the end by its revision or by the second it was signed in, but not by both. An older one, and
-// one about somebody who was never removed, changes nothing.
+// one about somebody who was never removed, changes nothing. ErrSubjectExists as for EndUnknownSubject.
 func (u *userStore) ReviveUnknownSubject(ctx context.Context, issuer, subject string, at DirectoryOrder) error {
 	tx, err := u.store.lockedTx(ctx, "user-names")
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := u.refuseSubject(ctx, tx, "kysignon", issuer, subject); err != nil {
+		return err
+	}
 	state, revision, signed, err := u.subjectEnd(ctx, tx, issuer, subject)
 	if err != nil || state == subjectFinal {
 		return err
@@ -93,6 +96,20 @@ func (u *userStore) ReviveUnknownSubject(ctx context.Context, issuer, subject st
 		return err
 	}
 	return tx.Commit()
+}
+
+// refuseSubject is ErrSubjectExists when the person has an account. The caller holds the user-names lock, as
+// everything that makes an account does, so one person never gets two. A generic OIDC account is never the
+// person SCIM or KyIdentity means by the same ID (sso.AccountProviders).
+func (u *userStore) refuseSubject(ctx context.Context, tx *sql.Tx, provider, issuer, subject string) error {
+	var accounts int
+	if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE sso_provider <> 'local' AND (sso_provider = 'oidc') = (? = 'oidc') AND sso_issuer = ? AND sso_subject = ?`), provider, issuer, subject).Scan(&accounts); err != nil {
+		return err
+	}
+	if accounts > 0 {
+		return ErrSubjectExists
+	}
+	return nil
 }
 
 // subjectEnd is what is kept of the directory's last word about a subject; all zero for nothing.

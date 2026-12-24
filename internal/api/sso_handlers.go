@@ -81,6 +81,14 @@ func (s *Server) orgAdmits(ctx context.Context, org store.OrgID, state func(cont
 // follows the token's `roles` claim on every login; any other provider's users are everyday. A
 // change revokes every grant in the role write's own transaction (SetSSORole).
 func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, binding string) (*store.User, error) {
+	user, err := s.findOrCreateSSOUser(ctx, claims, binding)
+	if errors.Is(err, store.ErrSubjectExists) { // made meanwhile, by another sign-in or the directory
+		user, err = s.findOrCreateSSOUser(ctx, claims, binding)
+	}
+	return user, err
+}
+
+func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityClaims, binding string) (*store.User, error) {
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil {
 		return nil, err
@@ -166,7 +174,7 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		if s.shared != nil { // PostgreSQL: another server may have saved a new binding since the check
 			create = s.store.Users().CreateSSOUser
 		}
-		if err := create(ctx, user); errors.Is(err, store.ErrAlreadyExists) {
+		if err := create(ctx, user); errors.Is(err, store.ErrAlreadyExists) && !errors.Is(err, store.ErrSubjectExists) {
 			return nil, errUsernameTaken
 		} else if errors.Is(err, store.ErrSubjectEnded) {
 			return nil, errAccountInactive
