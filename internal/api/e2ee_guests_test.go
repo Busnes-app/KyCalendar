@@ -600,6 +600,60 @@ func TestGuestsAnswerFromTheirOwnCopy(t *testing.T) {
 	w.ok(w.bob.putGuests(w.bobPath(), etag, w.save(mark, []map[string]any{w.reply(w.bob, "DECLINED", 0)})))
 }
 
+// An invitation filed as removed, or as called off, is an answer that the organizer gets or that its
+// writer says they don't get. Filing the organizer's own cancellation needs none.
+func TestGuestsFilingAnInvitationAsRemoved(t *testing.T) {
+	w := newGuestWorld(t)
+	etag := w.invite()
+	w.deliver()
+	w.bob.createPersonalCalendar(bobCal, w.bob.fetchDir(w.alice, w.bob))
+	guests := []string{"bob@example.com", "dave@example.com"}
+	const off = "ORGANIZER:=>STATUS:CANCELLED\r\nORGANIZER:"
+	mark, item := w.event(0, nil, off), w.inbox(w.bob.user)[0].ID
+	file := func(event, item string, messages []map[string]any, notTold ...map[string]any) *httptest.ResponseRecorder {
+		body := w.save(event, messages, notTold...)
+		body["fold_inbox_id"] = item
+		return w.bob.putGuests(w.bobPath(), "", body)
+	}
+	for name, event := range map[string]string{"as removed": mark, "as called off": w.event(0, guests, off)} {
+		if r := file(event, item, nil); r.Code != 422 || !strings.Contains(r.Body.String(), "guest_missing") || len(w.inbox(w.bob.user)) != 1 {
+			t.Fatalf("filed %s, without a word: %d %s", name, r.Code, r.Body.String())
+		}
+	}
+	if r := file(mark, "inb-none", nil); r.Code != http.StatusPreconditionFailed {
+		t.Fatalf("no such message: %d %s", r.Code, r.Body.String())
+	}
+	if r := file(mark, w.inbox(w.dave.user)[0].ID, nil); r.Code != http.StatusPreconditionFailed {
+		t.Fatalf("dave's message: %d %s", r.Code, r.Body.String())
+	}
+	called := w.event(1, nil, off)
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(called, []map[string]any{w.message(w.alice, guests[0], w.bob, "CANCEL", called, 1), w.message(w.alice, guests[1], w.dave, "CANCEL", called, 1)})))
+	w.deliver()
+	in := w.inbox(w.bob.user)
+	if len(in) != 2 || in[1].Method != "CANCEL" {
+		t.Fatalf("bob's inbox: %+v", in)
+	}
+	w.ok(file(called, in[1].ID, nil))
+	if n := len(w.inbox(w.bob.user)); n != 1 {
+		t.Fatalf("%d messages left after filing the cancellation", n)
+	}
+
+	w = newGuestWorld(t)
+	w.invite()
+	w.deliver()
+	w.bob.createPersonalCalendar(bobCal, w.bob.fetchDir(w.alice, w.bob))
+	w.ok(file(mark, w.inbox(w.bob.user)[0].ID, []map[string]any{w.reply(w.bob, "DECLINED", 0)}))
+	w.deliver()
+	if in := w.inbox(w.alice.user); len(in) != 1 || in[0].Method != "REPLY" {
+		t.Fatalf("alice's inbox: %+v", in)
+	}
+	w = newGuestWorld(t)
+	w.invite()
+	w.deliver()
+	w.bob.createPersonalCalendar(bobCal, w.bob.fetchDir(w.alice, w.bob))
+	w.ok(file(mark, w.inbox(w.bob.user)[0].ID, nil, w.notTold("alice@example.com")))
+}
+
 // Sharing a calendar shares no right to speak for its owner: an editor changes no event with guests.
 func TestGuestsOnlyInTheOwnCalendar(t *testing.T) {
 	w := newGuestWorld(t, func(c *config.Config) { c.Tenancy.Sharing = true })
@@ -881,11 +935,11 @@ func TestGuestsFreeBusyFollowsTheAnswer(t *testing.T) {
 }
 
 // An invitation still in the inbox is unanswered, whatever answer its sender wrote into it for the
-// guest, and also if it doesn't name the guest at all. One to an event that takes no time takes
+// guest, and also if it doesn't name the guest at all or calls itself cancelled. One to an event that takes no time takes
 // none only after an answer.
 func TestAnUnansweredInvitationIsTentative(t *testing.T) {
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	for _, edit := range []string{"NEEDS-ACTION=>DECLINED", "NEEDS-ACTION=>ACCEPTED", "NEEDS-ACTION=>TENTATIVE", "mailto:bob@=>mailto:rob@", "ORGANIZER:=>TRANSP:TRANSPARENT\r\nORGANIZER:"} {
+	for _, edit := range []string{"NEEDS-ACTION=>DECLINED", "NEEDS-ACTION=>ACCEPTED", "NEEDS-ACTION=>TENTATIVE", "mailto:bob@=>mailto:rob@", "ORGANIZER:=>TRANSP:TRANSPARENT\r\nORGANIZER:", "ORGANIZER:=>STATUS:CANCELLED\r\nORGANIZER:"} {
 		w := newGuestWorld(t)
 		ev := w.event(0, []string{"bob@example.com"}, edit)
 		if r := w.submit(w.alice, w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0)); r.Code != http.StatusAccepted {

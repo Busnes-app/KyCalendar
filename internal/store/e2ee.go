@@ -252,6 +252,8 @@ type E2EEStore interface {
 	ListPendingShares(ctx context.Context, org OrgID, userID string) (E2EEPendingShares, error)
 
 	ListSchedulingInbox(ctx context.Context, org OrgID, userID string, limit int) ([]SchedulingInboxItem, error)
+	// InboxMethod is the method of userID's inbox item id, ErrPreconditionFailed when it isn't there.
+	InboxMethod(ctx context.Context, userID, id string) (string, error)
 	PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error
 	// InboxUIDs and InboxSkeletons are what free/busy reads of an account's scheduling inbox.
 	InboxUIDs(ctx context.Context, userID string) ([]string, error)
@@ -2007,6 +2009,14 @@ func (e *e2eeStore) ListSchedulingInbox(ctx context.Context, org OrgID, userID s
 	}
 	limit = clampLimit(limit)
 	return e.listInbox(ctx, userID, limit)
+}
+
+func (e *e2eeStore) InboxMethod(ctx context.Context, userID, id string) (method string, err error) {
+	err = e.store.db.QueryRowContext(ctx, e.q(`SELECT method FROM scheduling_inbox WHERE id = ? AND user_id = ?`), id, userID).Scan(&method)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrPreconditionFailed
+	}
+	return method, err
 }
 
 func (e *e2eeStore) listInbox(ctx context.Context, userID string, limit int) ([]SchedulingInboxItem, error) {

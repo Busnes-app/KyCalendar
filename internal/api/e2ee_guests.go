@@ -86,7 +86,7 @@ func (s *Server) handleE2EEPutGuests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	self, _ := itip.ParseAddress("mailto:" + user.Email)
-	write := scheduling.GuestWrite{Self: self, Next: next, Filing: obj.FoldInboxID != "", Unchanged: req.GuestsUnchanged}
+	write := scheduling.GuestWrite{Self: self, Next: next, Unchanged: req.GuestsUnchanged}
 	msgs, err := guestRows(user, &req, &write, time.Now().UTC())
 	if err != nil {
 		s.writeGuestError(w, err)
@@ -108,6 +108,13 @@ func (s *Server) handleE2EEPutGuests(w http.ResponseWriter, r *http.Request) {
 		if stored {
 			if write.Prev, _, err = skeleton.ParseAndValidateV2(prev.Data); err != nil {
 				s.writeE2EEStoreError(w, store.ErrInvalidSkeleton)
+				return
+			}
+		}
+		if obj.FoldInboxID != "" {
+			// An item's method never changes, and the write refuses one that is gone by then.
+			if write.Filed, err = s.store.E2EE().InboxMethod(r.Context(), user.ID, obj.FoldInboxID); err != nil {
+				s.writeE2EEStoreError(w, err)
 				return
 			}
 		}
@@ -199,7 +206,7 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 	}
 	// A file's copy of somebody's event counts like a new guest: with invitations off nothing with
 	// guests appears. What a colleague sent before they were turned off can still be filed.
-	fromFile := write.Prev == nil && !write.Filing
+	fromFile := write.Prev == nil && write.Filed == ""
 	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile) {
 		return errInvitationsOff
 	}
