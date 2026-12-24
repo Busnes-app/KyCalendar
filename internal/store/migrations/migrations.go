@@ -684,7 +684,17 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 ` + nativeTombstoneByHandSQLite,
 		Postgres: nativeEndedByHand + `ALTER TABLE native_session_tombstones ADD COLUMN created_at TIMESTAMPTZ;
 ` + nativeTombstoneByHandPostgres},
+	{Version: 66, Name: "sso_ended_subjects", SQLite: endedSubjects, Postgres: endedSubjects},
 }
+
+// Whom the directory removed while they had no account here, so that a first sign-in under way makes none.
+// Opaque IDs only. No reference to orgs: the directory may name one that nobody has signed in to yet.
+// state is the store's (ended_subjects.go), revision and signed are as users.pause_*.
+const endedSubjects = `CREATE TABLE sso_ended_subjects (
+ issuer TEXT NOT NULL, subject TEXT NOT NULL, org_id TEXT NOT NULL,
+ state INTEGER NOT NULL, revision BIGINT NOT NULL, signed BIGINT NOT NULL,
+ PRIMARY KEY (issuer, subject));
+CREATE INDEX sso_ended_subjects_org ON sso_ended_subjects(org_id);`
 
 // digest is what a message about an event with guests was, kept after its content is gone, so that its
 // ID used again for another message is noticed. Empty for every other row, and such a row never passes

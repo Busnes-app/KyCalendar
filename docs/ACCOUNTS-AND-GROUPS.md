@@ -86,6 +86,38 @@ A member's phone shows every group calendar they can read under the same app pas
 - SCIM is off until you set `KY_SCIM_TOKEN` (at least 32 characters) in `.env`; that token is the bearer your identity provider's SCIM connector uses. The SCIM screen shows whether one is set, never the token.
 - SCIM never sees local accounts, OpenID Connect accounts or accounts of an earlier provider binding: it cannot list, change, disable or delete them, cannot create a synced account with a local account's username (in any case), and cannot add a local account to a synced group.
 
+## Erasing a person
+
+This applies to multi-tenant servers, when KyIdentity reports that a person was deleted with all their
+data. KyCalendar then ends their access, removes their username, display name, email address, queued
+messages and waiting invitations, and deletes their account with their calendars. A calendar shared with a
+group is not deleted: it passes to one of the group's members, a manager first, then an editor, then a
+reader. A calendar that is shared only with people directly, not through a group, is deleted.
+
+These can still name the person afterwards:
+
+- **Events in other people's calendars**, handed-over ones included, keep the address of everybody who
+  organized or was invited to them. They are the data of the people whose calendars they are in.
+- **Invitations and answers in other people's inboxes** that the person sent or that name them, until those
+  people deal with them.
+- **Messages queued in other organizations** to the person's address, and messages between other people about
+  an event the person was invited to. The daily clean-up removes them, after about 30 days at the latest.
+- **The guests of other people's video meetings**, as long as the meeting is kept.
+- **Booking requests** the person sent through somebody else's booking page.
+- **A queued message that names only an address**, if it is older than the person's account, or if another
+  account of the same organization, newer or in use, had that address when the message was queued. The daily
+  clean-up removes it too.
+
+What KyCalendar keeps is the person's ID at KyIdentity, a random string, so that a sign-in that was under
+way doesn't make the account anew. It goes when the organization is deleted, or when another sign-in provider
+is set up.
+
+If the account can't be deleted yet, for example while KyMessages can't close a video meeting, it stays
+disabled without a name until KyIdentity's next try. Neither SCIM nor an administrator can enable it.
+
+A person who was only deleted in KyIdentity, without their data, keeps their calendars, display name and
+email address here; only the username is freed.
+
 ## Sign-in
 
 On a self-hosted install without single sign-on, sign in with your local username and password.

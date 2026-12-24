@@ -45,6 +45,9 @@ func TestUsernameCaseTwinsAreRefused(t *testing.T) {
 	if err := st.Users().RenameUser(ctx, "usr_admin", "usr_bob", "Ann"); !errors.Is(err, store.ErrAlreadyExists) {
 		t.Errorf("rename onto a case twin: %v, want ErrAlreadyExists", err)
 	}
+	if err := st.Users().RenameUser(ctx, "usr_admin", "usr_bob", "Removed:usr_1"); !errors.Is(err, store.ErrAlreadyExists) {
+		t.Errorf("rename to a deleted person's name: %v, want ErrAlreadyExists", err)
+	}
 	if err := st.Users().RenameUser(ctx, "usr_admin", "usr_ann", "Ann"); err != nil {
 		t.Errorf("a case-only rename of the same account: %v", err)
 	}
