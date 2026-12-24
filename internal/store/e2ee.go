@@ -1436,7 +1436,7 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 	use := useOf(rec)
 	if other, err := e.byOther(ctx, tx, req.ChainKind, req.ScopeID, req.ActorUserID); err != nil {
 		return err
-	} else if other && use != usesLess {
+	} else if other {
 		use = usesOther
 	}
 	if _, err := e.insertChainRecordTx(ctx, tx, org, req.ChainKind, req.ScopeID, req.Record, req.Sealed, req.AccountKeyVersion, use, now); err != nil {

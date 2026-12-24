@@ -40,7 +40,7 @@ const (
 	usesMore  keyUse = iota // gives somebody or something access: the ordinary limits
 	usesSame                // replaces a key, or keeps the chains in step: the hard ones, in a chain halfway to it
 	usesLess                // takes access away, or starts an identity again: no limit on bytes, so nothing stored before can prevent it
-	usesOther               // another person's record on somebody's calendar: half the ordinary ones, the rest is the owner's
+	usesOther               // any record of another person on somebody's calendar: half the ordinary ones, the rest is the owner's
 )
 
 func useOf(rec contentkey.Record) keyUse {
@@ -83,10 +83,10 @@ func (l keyLimits) limits(typ string, use keyUse) (records, bytes int64) {
 	return (soft + hard) / 2, l.HardBytes // the last records of a chain only take access away
 }
 
-// byOther reports whether actor writes to the key chain of somebody else's calendar, as everybody who may
-// edit it can. Its grants take records from the owner only. actor is "" for the server's own writes.
+// byOther reports whether actor writes to a chain of somebody else's calendar, as everybody who may edit it
+// can: clients refuse some of those grants, the server does not. actor is "" for the server's own writes.
 func (e *e2eeStore) byOther(ctx context.Context, tx *sql.Tx, kind, scopeID, actor string) (other bool, err error) {
-	if actor == "" || kind != "calendar" {
+	if actor == "" || kind != "calendar" && kind != "grant" {
 		return false, nil
 	}
 	err = tx.QueryRowContext(ctx, e.q(`SELECT EXISTS (SELECT 1 FROM calendars WHERE id = ? AND owner_kind = 'user' AND owner_id <> ?)`), scopeID, actor).Scan(&other)

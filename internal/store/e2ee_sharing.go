@@ -1027,7 +1027,13 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 	if err := e.checkCutoffsTx(ctx, tx, org, gRec); err != nil {
 		return err
 	}
-	if _, err := e.insertChainRecordTx(ctx, tx, org, "grant", calID, grantRaw, nil, 0, usesMore, now); err != nil {
+	use := usesMore
+	if other, err := e.byOther(ctx, tx, "grant", calID, actorID); err != nil {
+		return err
+	} else if other {
+		use = usesOther
+	}
+	if _, err := e.insertChainRecordTx(ctx, tx, org, "grant", calID, grantRaw, nil, 0, use, now); err != nil {
 		return err
 	}
 	if err := e.applyRosterSideEffectsTx(ctx, tx, org, groupID, actorID, rRec, false, now); err != nil {
@@ -1036,7 +1042,7 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 	if err := e.applyGrantSideEffectsTx(ctx, tx, org, calID, actorID, gRec, false, now); err != nil {
 		return err
 	}
-	if err := errors.Join(e.keyRoom(ctx, tx, "grant", calID, usesMore, false), e.keyRoom(ctx, tx, "roster", groupID, usesMore, false)); err != nil {
+	if err := errors.Join(e.keyRoom(ctx, tx, "grant", calID, use, false), e.keyRoom(ctx, tx, "roster", groupID, usesMore, false)); err != nil {
 		return err
 	}
 	return tx.Commit()
