@@ -17,6 +17,10 @@ const readinessTTL = time.Second
 // readinessPingTimeout is how long a ping may take before the server reports unready.
 const readinessPingTimeout = time.Second
 
+// orgsSyncAnswerTimeout is how long /readyz waits for store.OrgsSyncLate after the ping. It is short:
+// the answer adds a word to the 200 and must not hold the 200 back until a load balancer gives up.
+const orgsSyncAnswerTimeout = 250 * time.Millisecond
+
 // readiness caches the last store ping. The mutex is held across the ping, so a burst of
 // probes waits for one result instead of starting one ping each.
 type readiness struct {
@@ -24,7 +28,7 @@ type readiness struct {
 	started time.Time // of this server
 	checked time.Time
 	ready   bool
-	late    bool // hosted: no poll of KyIdentity's organisations finished lately (store.OrgsSyncLate)
+	late    bool // hosted: the last answer of store.OrgsSyncLate, false before the first
 }
 
 // StartDraining turns /readyz to 503 and refuses new deposits, drills and exports, while
@@ -65,27 +69,44 @@ func (s *Server) storeReady(ctx context.Context) (ready, late bool) {
 	if !s.ready.checked.IsZero() && time.Since(s.ready.checked) < readinessTTL {
 		return s.ready.ready, s.ready.late
 	}
-	// Detached from the probe so one probe hanging up does not mark the server unready. The
-	// ping runs on its own goroutine: the timeout decides, not the driver's own give-up.
-	ping, cancel := context.WithTimeout(context.WithoutCancel(ctx), readinessPingTimeout)
-	defer cancel()
-	within := func(ask func() bool) bool {
-		res := make(chan bool, 1)
-		go func() { res <- ask() }()
-		select {
-		case ok := <-res:
-			return ok
-		case <-ping.Done():
-			return false
+	_, s.ready.ready = answerWithin(ctx, readinessPingTimeout, func(ctx context.Context) (bool, error) {
+		return true, s.store.Ping(ctx)
+	})
+	if !s.hosted() || time.Since(s.ready.started) < store.OrgsSyncLateAfter {
+		s.ready.late = false
+	} else if s.ready.ready {
+		// Only the database's own word changes the answer. A question that fails or takes too long says
+		// nothing about the polls: taken for "late" it would report a slow database as a stopped sync,
+		// taken for "in step" it would hide a stopped one for as long as the database stays slow.
+		if late, ok := answerWithin(ctx, orgsSyncAnswerTimeout, s.store.OrgsSyncLate); ok {
+			s.ready.late = late
 		}
 	}
-	s.ready.ready = within(func() bool { return s.store.Ping(ping) == nil })
-	s.ready.late = s.ready.ready && s.hosted() && time.Since(s.ready.started) >= store.OrgsSyncLateAfter && !within(func() bool {
-		late, err := s.store.OrgsSyncLate(ping)
-		return err == nil && !late
-	})
 	s.ready.checked = time.Now()
 	return s.ready.ready, s.ready.late
+}
+
+// answerWithin asks the store and reports whether it answered without an error within d. It is
+// detached from the probe, so one probe hanging up decides nothing, and runs on its own goroutine:
+// the timeout decides, not the driver's own give-up.
+func answerWithin(ctx context.Context, d time.Duration, ask func(context.Context) (bool, error)) (answer, ok bool) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d)
+	defer cancel()
+	type result struct {
+		answer bool
+		err    error
+	}
+	res := make(chan result, 1)
+	go func() {
+		answer, err := ask(ctx)
+		res <- result{answer, err}
+	}()
+	select {
+	case r := <-res:
+		return r.answer, r.err == nil
+	case <-ctx.Done():
+		return false, false
+	}
 }
 
 // requestDeadline bounds every ordinary request, below the listener's 15 s WriteTimeout so
