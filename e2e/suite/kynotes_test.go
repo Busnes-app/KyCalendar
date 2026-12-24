@@ -43,13 +43,19 @@ func notesID(prefix string) string {
 // (keyForTest), a documented shortcut. Every other write goes through the HTTP API.
 func (s *suite) notesWrite(t *testing.T, b *browser, org, subject string) notesData {
 	t.Helper()
+	return s.notesWriteBy(t, b.must, org, subject)
+}
+
+// notesWriteBy is notesWrite with each request made by must, which fails the test on another answer.
+func (s *suite) notesWriteBy(t *testing.T, must func(want int, method, rawURL string, body any, hdr map[string]string) []byte, org, subject string) notesData {
+	t.Helper()
 	var d notesData
 	d.user = s.sql("kynotes", fmt.Sprintf("SELECT id FROM users WHERE org_id = '%s' AND sso_subject = '%s'", org, subject))
 	if d.user == "" || strings.Contains(d.user, "\n") {
 		t.Fatalf("kynotes users of org %s with subject %s: %q", org, subject, d.user)
 	}
 	var c struct{ ID string }
-	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/containers", map[string]string{"kind": "workbook", "metaCiphertext": ""}, notesHdr), &c)
+	json.Unmarshal(must(200, "POST", notes+"/api/v1/containers", map[string]string{"kind": "workbook", "metaCiphertext": ""}, notesHdr), &c)
 	d.cid = c.ID
 	dev := notesID("dev")
 	gen := s.sql("kynotes", fmt.Sprintf("WITH k AS (UPDATE containers SET shared_generation = key_generation WHERE id = '%s' RETURNING key_generation) SELECT key_generation FROM k", d.cid))
@@ -69,36 +75,77 @@ func (s *suite) notesWrite(t *testing.T, b *browser, org, subject string) notesD
 		notesID("env"), d.cid, dev, g))
 	d.generation = g
 	var o struct{ ID string }
-	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/containers/"+d.cid+"/objects", map[string]string{"kind": "note"}, notesHdr), &o)
+	json.Unmarshal(must(200, "POST", notes+"/api/v1/containers/"+d.cid+"/objects", map[string]string{"kind": "note"}, notesHdr), &o)
 	d.oid = o.ID
 	base := s.sql("kynotes", fmt.Sprintf("SELECT current_version FROM objects WHERE id = '%s'", d.oid))
-	b.must(200, "PUT", notes+"/api/v1/objects/"+d.oid, []byte("ciphertext-"+random(8)), map[string]string{
+	must(200, "PUT", notes+"/api/v1/objects/"+d.oid, []byte("ciphertext-"+random(8)), map[string]string{
 		"X-Kynotes-Key-Scheme": "shared-v2", "X-Kynotes-Key-Generation": strconv.FormatInt(g, 10), "X-Kynotes-Base-Version": base})
 	data := randomBytes(64)
 	sum := sha256.Sum256(data)
 	var up struct{ UploadID string }
-	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/containers/"+d.cid+"/uploads", map[string]any{
+	json.Unmarshal(must(200, "POST", notes+"/api/v1/containers/"+d.cid+"/uploads", map[string]any{
 		"declaredBytes": len(data), "expectedDigest": hex.EncodeToString(sum[:]), "kind": "attachment"}, notesHdr), &up)
-	b.must(200, "PATCH", notes+"/api/v1/uploads/"+up.UploadID, data, map[string]string{"X-Kynotes-Key-Scheme": "shared-v2", "X-Kynotes-Chunk-Index": "0"})
-	b.must(200, "POST", notes+"/api/v1/uploads/"+up.UploadID+"/finalize", map[string]any{"metadataCiphertext": "", "keyGeneration": g}, notesHdr)
+	must(200, "PATCH", notes+"/api/v1/uploads/"+up.UploadID, data, map[string]string{"X-Kynotes-Key-Scheme": "shared-v2", "X-Kynotes-Chunk-Index": "0"})
+	must(200, "POST", notes+"/api/v1/uploads/"+up.UploadID+"/finalize", map[string]any{"metadataCiphertext": "", "keyGeneration": g}, notesHdr)
 	expires := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 	var link struct{ Token string }
-	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/share-links", map[string]string{
+	json.Unmarshal(must(200, "POST", notes+"/api/v1/share-links", map[string]string{
 		"ciphertext": base64.RawURLEncoding.EncodeToString(randomBytes(32)), "expiresAt": expires}, notesHdr), &link)
 	d.sealed = link.Token
 	var pair struct{ Token string }
-	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/devices/pairing-token", nil, notesHdr), &pair)
+	json.Unmarshal(must(200, "POST", notes+"/api/v1/devices/pairing-token", nil, notesHdr), &pair)
 	var reg struct {
 		ID     string `json:"deviceId"`
 		Secret string `json:"deviceSecret"`
 	}
-	json.Unmarshal(b.must(200, "POST", notes+"/api/v1/devices/register", map[string]string{"pairingToken": pair.Token,
+	json.Unmarshal(must(200, "POST", notes+"/api/v1/devices/register", map[string]string{"pairingToken": pair.Token,
 		"publicKey": base64.StdEncoding.EncodeToString(randomBytes(32)), "platform": "unknown", "labelCiphertext": ""}, nil), &reg)
 	d.deviceID, d.deviceSecret = reg.ID, reg.Secret
 	if d.oid == "" || d.sealed == "" || d.deviceID == "" || d.deviceSecret == "" {
 		t.Fatalf("kynotes credentials for org %s incomplete: page %t, link %t, device %t", org, d.oid != "", d.sealed != "", d.deviceID != "")
 	}
 	return d
+}
+
+// afterResume is browser.must for the first write after org's resume. KyNotes may answer it 503
+// "unavailable" with Retry-After while it asks KyIdentity for the org's storage again: that one
+// answer is retried once, after at most one report round. A 413 (full) or a second 503 fails at once.
+func (s *suite) afterResume(t *testing.T, b *browser, org string, resumed time.Time) func(int, string, string, any, map[string]string) []byte {
+	pool := func() string {
+		return s.sql("kynotes", "SELECT concat_ws('|', ceiling_bytes, granted_bytes, reported_bytes, org_used_bytes, seq, answered_seq, granted_at) FROM org_pool WHERE org_id = '"+org+"'")
+	}
+	log := func(what string) {
+		at := time.Since(resumed).Round(100 * time.Millisecond)
+		t.Logf("%s after the resume: %s; KyNotes' pool row (ceiling|granted|KyNotes used|org used|seq|answered seq|granted at): %s", at, what, pool())
+	}
+	log("before the write")
+	t.Logf("KyIdentity's figures for org B (app|used|ceiling): %s", strings.ReplaceAll(s.sql("kyidentity",
+		"SELECT concat_ws('|', r.client_id, o.used_bytes, o.ceiling_bytes) FROM org_storage o JOIN app_registry r ON r.id = o.app_id WHERE o.org_id = '"+org+"' ORDER BY 1"), "\n", ", "))
+	retried := false
+	return func(want int, method, rawURL string, body any, hdr map[string]string) []byte {
+		t.Helper()
+		res, out := b.send(method, rawURL, body, hdr)
+		log(fmt.Sprintf("%s %s: %d", method, strings.TrimPrefix(rawURL, notes), res.StatusCode))
+		var refusal struct{ Error struct{ Code string } }
+		json.Unmarshal(out, &refusal)
+		after, err := strconv.Atoi(res.Header.Get("Retry-After"))
+		if res.StatusCode == 503 && refusal.Error.Code == "unavailable" && err == nil && !retried {
+			retried = true
+			time.Sleep(time.Duration(min(after, 75)) * time.Second)
+			for end := time.Now().Add(time.Duration(75-min(after, 75)) * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
+				if s.sql("kynotes", "SELECT seq = answered_seq AND granted_at > 0 FROM org_pool WHERE org_id = '"+org+"'") == "t" {
+					break
+				}
+			}
+			log(fmt.Sprintf("retrying once; Retry-After was %d s", after))
+			res, out = b.send(method, rawURL, body, hdr)
+			log(fmt.Sprintf("%s %s again: %d", method, strings.TrimPrefix(rawURL, notes), res.StatusCode))
+		}
+		if res.StatusCode != want {
+			t.Fatalf("%s %s after the resume: %d, want %d: %s", method, rawURL, res.StatusCode, want, out)
+		}
+		return out
+	}
 }
 
 // notesAnswer is what each of one notesData's credentials gets, as answer writes it.

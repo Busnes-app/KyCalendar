@@ -81,7 +81,8 @@ repository as a copy.
   while the suite runs (profile `drive`, 560 MiB on top of `checkMemory`'s 5 GiB). It makes the keys with the witness
   program itself, registers the client and the directory connection as a second staff administrator (`secondAdmin`:
   KyIdentity limits one account's password confirmations), and turns the app on for orgs A and B. It writes their first
-  payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool; S7 waits the same way for KyNotes after S6's resume. KyDrive and the witness run as the user who runs
+  payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool. S7's first KyNotes write after S6's resume doesn't wait: one 503 with
+  `Retry-After` is retried once, and a 413 fails (`afterResume`). KyDrive and the witness run as the user who runs
   the suite: they accept only key files and folders that are that user's alone.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).

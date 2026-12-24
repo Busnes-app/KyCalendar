@@ -457,6 +457,7 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		}
 	})
 
+	var resumedAt time.Time // org B's resume in S6; S7 writes after it
 	t.Run("S6 org suspension and resume", func(t *testing.T) {
 		b1Old := people["b1"].browser
 		a1Has, b1Has := s.credentials(t, people["a1"], aNotes), s.credentials(t, people["b1"], bNotes)
@@ -513,6 +514,7 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		// Resume org B through the platform API.
 		orgs["B"].revision++
 		billing.must(200, "POST", "/orgs/"+orgs["B"].id+"/resume", map[string]any{"revision": orgs["B"].revision})
+		resumedAt = time.Now()
 		s.restartServices("kymessages")
 		orgB("active")
 		resumed := s.answers(t, b1Has)
@@ -537,33 +539,10 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 	})
 
 	t.Run("S7 org deletion and purge", func(t *testing.T) {
-		// After the resume in S6, KyNotes refuses a write (413 quota_exceeded, charged.go poolRefuses,
-		// used > ceiling - n) until its pool grant has ROOM again, not merely a future expiry: a
-		// resume leaves the ceiling ~0 for a moment until KyNotes re-reports and KyIdentity restores
-		// it. Wait for real headroom, logging ceiling/used/expiry on every change so the log is proof.
-		// TEMPORARY: KyNotes' own report overwrites the last good ceiling (migration 0046 fixes it:
-		// a write in that window must be 503 "wait", not 413 "full", last ceiling kept 24 h). Remove
-		// this wait once 0046 lands; then S7 must pass without it, and add the outage step below.
-		since, lastRow := time.Now(), ""
-		waitUntil(t, 120*time.Second, "KyNotes' pool grant for org B has room after the resume", func() bool {
-			row := s.sql("kynotes", "SELECT ceiling_bytes || '|' || org_used_bytes || '|' || expires_at FROM org_pool WHERE org_id = '"+orgs["B"].id+"'")
-			if row != lastRow {
-				t.Logf("KyNotes org B pool (ceiling|used|expires): %q after %s", row, time.Since(since).Round(time.Second))
-				lastRow = row
-			}
-			f := strings.SplitN(row, "|", 3)
-			if len(f) != 3 {
-				return false
-			}
-			ceiling, _ := strconv.ParseInt(f[0], 10, 64)
-			used, _ := strconv.ParseInt(f[1], 10, 64)
-			until, err := time.Parse(time.RFC3339Nano, f[2])
-			return err == nil && time.Now().Before(until) && ceiling-used >= 1<<20 // room for the small write
-		})
-		t.Logf("KyNotes' grant for org B had room %s after the resume", time.Since(since).Round(time.Second))
-		notRun(t, "KyIdentity stopped longer than a grant, each app still saves up to its last ceiling (owner's 24-hour rule): add once KyNotes' grant-outage fix is in, shortening the grant in the test")
+		notRun(t, "KyIdentity stopped longer than a grant, each app still saves up to its last ceiling (owner's 24-hour rule): KyNotes has it since #319; the step isn't written yet")
 		// Org B holds real data and live credentials when it is deleted.
-		last := s.notesWrite(t, people["b1"].signedIn(t, notes), orgs["B"].id, people["b1"].userID)
+		b1n := people["b1"].signedIn(t, notes)
+		last := s.notesWriteBy(t, s.afterResume(t, b1n, orgs["B"].id, resumedAt), orgs["B"].id, people["b1"].userID)
 		b1Has := s.credentials(t, people["b1"], last)
 		held := s.notesHeld(orgs["B"].id, last)
 		t.Logf("KyNotes holds of org B before its deletion: %v", held)
