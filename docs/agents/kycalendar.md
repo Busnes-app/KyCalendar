@@ -304,7 +304,8 @@ Spec `docs/superpowers/specs/2026-10-07-kycalendar-standalone-admin-design.md`.
 Spec `docs/superpowers/specs/2026-10-15-kycalendar-ics-subscriptions-design.md`.
 
 - A user subscribes a personal calendar to a published ICS link (`https://` or `webcal://`, such as an Outlook "Publish a calendar" link). The server refreshes it every 15 minutes (`cmd/server` loop, `internal/feed`) and serves it to the web, CalDAV and MCP.
-- Subscribed calendars are read-only for everyone: the store refuses event writes there (`ErrReadOnly`), CalDAV advertises read-only privileges, events are never `editable` and MCP lists them `read_only`. The owner still renames, recolours and deletes the calendar.
+- Subscribed calendars are read-only for everyone: the store refuses event writes there (`ErrReadOnly`), CalDAV advertises read-only privileges, events are never `editable` and MCP lists them `read_only`. The owner still renames, recolours and deletes the calendar; on a hosted server deleting it is Unsubscribe (`DELETE /api/subscriptions/{id}`), the only way a sealed calendar goes.
+- An unchanged feed writes nothing: no object, no change row (`internal/feed/AGENTS.md`, `FeedMark`, for a hosted server).
 - The link is a bearer secret: sealed under a derived key, never returned, logged or audited (only the calendar ID is logged or audited; the owner's own calendar view shows the host).
 - The server fetches public addresses only (`feed.RefusePrivate`, checked at dial time on every redirect hop); 10 link tries per user per 15 minutes; 10 subscriptions per user, counted in the calendar cap and the storage quota.
 

@@ -151,6 +151,8 @@ export type PersonalCalendar = {
   // Somebody else's calendar, shared with this account: who owns it, by the address their verified
   // identity carries ('' while that isn't known).
   shared?: { owner: string };
+  // The sync token the server listed the collection with: its change history up to then is not needed.
+  head?: string;
   // The owner of an unreadable shared calendar, not accepted by this account yet.
   newOwner?: ChangedMember;
   snapshot: {
@@ -261,6 +263,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
       const name = shownText(meta ? meta.name : await calendarCrypto.personalMetadata(snapshot)) || (shared ? 'Shared calendar' : '');
       return { id, name, snapshot, components,
+        ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
         readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false,
         ...(meta ? { shared: { owner: shownText(meta.owner) } } : {}), ...(calendar.subscribed === true ? { subscribed: true as const } : {}) };
     } catch (error) {

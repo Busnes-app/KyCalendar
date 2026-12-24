@@ -1170,3 +1170,56 @@ func TestWebEnrollmentBoundsCalendarIDs(t *testing.T) {
 		t.Errorf("enrollment: %d %s", w.Code, w.Body)
 	}
 }
+
+// Unsubscribing removes the calendar with its events, history and keys. Only its owner can, and only
+// a subscribed calendar goes this way.
+func TestE2EEUnsubscribe(t *testing.T) {
+	w := newP6World(t)
+	calID, own := api.CalendarIDForTest("unsub"), api.CalendarIDForTest("own")
+	w.createFeedCalendar(w.alice, calID, "Feed", "")
+	w.createFeedCalendar(w.alice, own, "Mine", "")
+	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != http.StatusCreated {
+		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body)
+	}
+	del := func(c *p4Client, id string) int {
+		t.Helper()
+		return e2eeReq(t, w.srv, c.sess, "DELETE", "/api/subscriptions/"+id, nil, nil).Code
+	}
+	rows := func() (n int) {
+		t.Helper()
+		for _, table := range []string{"calendar_subscriptions", "calendar_objects", "calendar_changes", "worker_keys", "calendar_keys", "calendar_chain_records"} {
+			var one int
+			if err := w.raw().QueryRowContext(w.ctx, `SELECT COUNT(*) FROM `+table+` WHERE calendar_id = '`+calID+`'`).Scan(&one); err != nil {
+				t.Fatal(err)
+			}
+			if n += one; one == 0 {
+				t.Logf("%s holds nothing of the calendar", table)
+			}
+		}
+		return n
+	}
+	if rows() == 0 {
+		t.Fatal("nothing stored for the subscription")
+	}
+	if got := del(w.bob, calID); got != http.StatusNotFound {
+		t.Errorf("somebody else's: %d, want 404", got)
+	}
+	if got := del(w.alice, own); got != http.StatusNotFound {
+		t.Errorf("a calendar of one's own: %d, want 404", got)
+	}
+	if _, err := w.st.Calendars().GetSubscription(w.ctx, calID); err != nil {
+		t.Fatalf("a refused request removed it: %v", err)
+	}
+	if got := del(w.alice, calID); got != http.StatusNoContent {
+		t.Fatalf("unsubscribe: %d", got)
+	}
+	if n := rows(); n != 0 {
+		t.Errorf("%d rows of the calendar are left", n)
+	}
+	if list := e2eeReq(t, w.srv, w.alice.sess, "GET", "/api/e2ee/v1/calendars", nil, nil).Body.String(); strings.Contains(list, calID) || !strings.Contains(list, own) {
+		t.Errorf("calendars after unsubscribing: %s", list)
+	}
+	if got := del(w.alice, calID); got != http.StatusNotFound {
+		t.Errorf("a second time: %d, want 404", got)
+	}
+}
