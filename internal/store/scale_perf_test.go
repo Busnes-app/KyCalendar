@@ -633,6 +633,18 @@ func TestMigration60QueryPlansUseIndexes(t *testing.T) {
 	}
 }
 
+// expireReplay ends a recorded event's window, however long the calls before it took.
+func expireReplay(t *testing.T, s *SQLStore, id string) {
+	t.Helper()
+	res, err := s.db.ExecContext(t.Context(), s.rebind(`UPDATE kypost_replay SET expires_at = 1 WHERE event_id = ?`), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("expired %d records (%v), want 1", n, err)
+	}
+}
+
 // TestRecordReplaySynchronousCommitAndDurableRejection verifies RecordReplay enforces freshness,
 // duplicate refusal, and expired takeover on both dialects, and on PostgreSQL preserves durable
 // synchronous commit (never flipping synchronous_commit to off even transaction-locally) while
@@ -643,7 +655,7 @@ func TestRecordReplaySynchronousCommitAndDurableRejection(t *testing.T) {
 		ctx := context.Background()
 		c := s.Coordination()
 
-		fresh, err := c.RecordReplay(ctx, "dpop:sync-1", "a1", 50*time.Millisecond)
+		fresh, err := c.RecordReplay(ctx, "dpop:sync-1", "a1", time.Minute)
 		if err != nil || !fresh {
 			t.Fatalf("first RecordReplay: fresh=%v err=%v", fresh, err)
 		}
@@ -651,7 +663,7 @@ func TestRecordReplaySynchronousCommitAndDurableRejection(t *testing.T) {
 		if err != nil || fresh {
 			t.Fatalf("duplicate RecordReplay: fresh=%v err=%v, want false, nil", fresh, err)
 		}
-		time.Sleep(80 * time.Millisecond)
+		expireReplay(t, s, "dpop:sync-1")
 		fresh, err = c.RecordReplay(ctx, "dpop:sync-1", "a3", time.Minute)
 		if err != nil || !fresh {
 			t.Fatalf("expired takeover RecordReplay: fresh=%v err=%v, want true, nil", fresh, err)
@@ -695,19 +707,19 @@ func TestRecordReplaySynchronousCommitAndDurableRejection(t *testing.T) {
 			END;
 			$$ LANGUAGE plpgsql;
 			CREATE TRIGGER trg_audit_replay_sync_commit
-			AFTER INSERT OR UPDATE ON kypost_replay
+			AFTER INSERT OR UPDATE OF attempt ON kypost_replay -- not expireReplay's
 			FOR EACH ROW EXECUTE FUNCTION audit_replay_sync_commit();
 		`); err != nil {
 			t.Fatal(err)
 		}
 
-		if fresh, err := stA.Coordination().RecordReplay(ctx, "dpop:durable-1", "a1", 80*time.Millisecond); err != nil || !fresh {
+		if fresh, err := stA.Coordination().RecordReplay(ctx, "dpop:durable-1", "a1", time.Minute); err != nil || !fresh {
 			t.Fatalf("first RecordReplay: fresh=%v err=%v", fresh, err)
 		}
 		if fresh, err := stB.Coordination().RecordReplay(ctx, "dpop:durable-1", "a2", time.Minute); err != nil || fresh {
 			t.Fatalf("cross-store duplicate RecordReplay: fresh=%v err=%v, want false, nil", fresh, err)
 		}
-		time.Sleep(110 * time.Millisecond)
+		expireReplay(t, sA, "dpop:durable-1")
 		if fresh, err := stB.Coordination().RecordReplay(ctx, "dpop:durable-1", "a3", time.Minute); err != nil || !fresh {
 			t.Fatalf("expired takeover RecordReplay: fresh=%v err=%v, want true, nil", fresh, err)
 		}
