@@ -9,6 +9,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
 // webFixture is testdata/web-account.json, sealed by the browser module's own operations
@@ -54,6 +55,20 @@ func (f *webFixture) unlock(t *testing.T) *UnlockedAccount {
 	return a
 }
 
+// Content from several people has no single author.
+func TestOpenedItemSource(t *testing.T) {
+	a, b := skeleton.Item{Name: "SUMMARY"}, skeleton.Item{Name: "LOCATION"}
+	for want, trust := range map[skeleton.Source]skeleton.TrustMap{
+		skeleton.Holder:          {},
+		skeleton.Signed("alice"): {a: skeleton.Signed("alice"), b: skeleton.Signed("alice")},
+		skeleton.Source("mail"):  {a: skeleton.Signed("alice"), b: skeleton.Holder},
+	} {
+		if got := (&OpenedItem{Merged: skeleton.Merged{Trust: trust}}).Source(); got != want {
+			t.Errorf("source %q, want %q", got, want)
+		}
+	}
+}
+
 func flipLast(b []byte) { b[len(b)-1] ^= 1 }
 
 func TestWebAccountOpens(t *testing.T) {
@@ -83,14 +98,17 @@ func TestWebAccountOpens(t *testing.T) {
 		t.Fatalf("task: %v %v", view, err)
 	}
 
-	seed, cached := a.AccountSeed, a.Collections
+	seed, inbox, cached := a.AccountSeed, a.InboxSeed, a.Collections
+	if len(inbox) != 32 || bytes.Equal(inbox, make([]byte, 32)) || a.InboxVersion != 1 {
+		t.Fatal("no inbox key after unlock")
+	}
 	keys := []*contentkey.CalendarKey{}
 	for _, c := range cached {
 		keys = append(keys, c.Key)
 	}
 	a.Wipe()
-	if !bytes.Equal(seed, make([]byte, 32)) || a.AccountSeed != nil || a.Collections != nil {
-		t.Fatal("wipe kept the account key")
+	if !bytes.Equal(seed, make([]byte, 32)) || !bytes.Equal(inbox, make([]byte, 32)) || a.AccountSeed != nil || a.InboxSeed != nil || a.Collections != nil {
+		t.Fatal("wipe kept the account or inbox key")
 	}
 	if len(keys) != 2 {
 		t.Fatalf("%d cached collections", len(keys))

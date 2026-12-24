@@ -119,7 +119,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err := clientcore.ConfirmContacts(dir, state, a.Account, req.Target); err != nil {
 		return nil, err
 	}
-	if addressTaken(state, req.Target, strings.TrimSpace(req.Email)) {
+	if clientcore.AddressTaken(state, req.Target, strings.TrimSpace(req.Email)) {
 		return map[string]any{"mismatch": true}, nil
 	}
 	steps := []any{}

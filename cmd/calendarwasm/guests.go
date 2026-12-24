@@ -1,0 +1,616 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-ical"
+
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
+	"github.com/Busnes-app/kycalendar/internal/clientitip"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+)
+
+// Events with guests. Every operation takes the calendar's snapshot, the item as served (sealed and
+// skeleton empty for none yet) and a guestRequest, and writes nothing itself. Its answer is one of
+//
+//	{steps, body, notSetUp}  the pin writes, sent first and in order, then body as the PUT of
+//	                         …/objects/<name>/guests. A retry sends the same body, byte for byte
+//	{refused}                these people can't be written to: their security key changed
+//	{full}                   no room for another person in the pins
+//	{problem}                a code from guestProblem
+//	{ask}                    the person decides first (fileInboxItem)
+//	{drop}, {beside}         nothing to file: an old message, or one that is only shown
+
+type guestRequest struct {
+	Binding  string
+	Pins     []pinSnapshot
+	Contacts map[string]contactChains // of everybody the operation is about, as served
+	// ExpectPartsVersion is passed on; Delivered and Failed are the message IDs the server says that about.
+	ExpectPartsVersion *int64
+	Delivered, Failed  []string
+
+	// saveGuests: Fields make a new event (calendar.EventFields), Edit changes the stored one
+	// (clientcore.EventEdit; none if only the guests change), Cancel calls it off.
+	Fields, Edit    json.RawMessage `json:",omitempty"`
+	Cancel          bool
+	Guests, NotTold []string
+	// remindGuests
+	To []string
+	// answerGuests and fileInboxItem (clientitip.AnswerEdit)
+	Answer        string
+	Remove, Quiet bool
+
+	Inbox inboxItem
+	// Auto: no person asked for it. Unconfirmed: they did, knowing that nobody can say who sent it.
+	Auto, Unconfirmed bool
+}
+
+// inboxItem is a scheduling-inbox row as the server lists it.
+type inboxItem struct {
+	ID       string `json:"id"`
+	Method   string `json:"method"`
+	Skeleton string `json:"skeleton"`
+	Record   []byte `json:"envelope_record"`
+	Sealed   []byte `json:"sealed"`
+	MailFrom string `json:"mail_from"`
+}
+
+// guestWork is one operation's opened inputs.
+type guestWork struct {
+	*pinWriter
+	col    *clientcore.Collection
+	item   personalItem
+	opened *clientcore.OpenedItem // nil for no copy yet
+	copy   clientitip.Copy
+	req    guestRequest
+	size   int
+	dir    contentkey.Directory // everybody served, changed identities too
+	env    *clientitip.Env
+}
+
+func openGuests(in [][]byte) (*guestWork, error) {
+	a := &activeAccount
+	w := &guestWork{size: len(in[0]) + len(in[2])}
+	if json.Unmarshal(in[2], &w.req) != nil {
+		return nil, errInput
+	}
+	if b, err := hex.DecodeString(w.req.Binding); err != nil || len(b) != 32 {
+		return nil, errInput
+	}
+	var err error
+	if w.col, w.item, err = personalInputs(in); err != nil || w.col.Owner != a.Account || w.item.Component != ical.CompEvent ||
+		len(w.item.UID) > 255 || strings.ContainsAny(w.item.UID, "\r\n") {
+		return nil, errInput
+	}
+	if len(w.item.Sealed) != 0 || w.item.Skeleton != "" {
+		if w.opened, err = w.col.OpenItem(w.item); err != nil {
+			return nil, err
+		}
+		if w.copy, err = w.opened.Copy(); err != nil {
+			w.opened.Clear()
+			return nil, err
+		}
+		w.copy.State = clientitip.Settle(w.copy.State, w.req.Delivered, w.req.Failed)
+	}
+	w.pinWriter = &pinWriter{a: a, binding: w.req.Binding}
+	if err := w.openPins(); err != nil {
+		w.close()
+		return nil, err
+	}
+	return w, nil
+}
+
+func (w *guestWork) openPins() (err error) {
+	if w.dev, err = w.a.device(); err != nil {
+		return err
+	}
+	w.dir, w.chains = w.a.Contacts(w.req.Contacts)
+	if w.store, err = w.a.NewPinStore(w.req.Pins); err != nil {
+		return err
+	}
+	if w.state, w.parents, w.seq, err = w.a.FoldPins(w.store, w.chains); err != nil {
+		return err
+	}
+	w.a.Remember(w.store)
+	if err := w.resend(); err != nil {
+		return err
+	}
+	return w.look()
+}
+
+// look makes the scheduling rules' view from the pins as they are now.
+func (w *guestWork) look() (err error) {
+	w.env, err = w.a.GuestEnv(w.dev, w.dir, w.state, time.Now)
+	return err
+}
+
+func (w *guestWork) close() {
+	if w.opened != nil {
+		w.opened.Clear()
+	}
+	clear(w.copy.Base)
+}
+
+// accountAt is the served account whose bundle names addr, "" for none or several.
+func (w *guestWork) accountAt(addr itip.Address) string {
+	found := ""
+	for id, ac := range w.dir {
+		if head, ok := ac.Bundles.Head(); ok && id != w.a.Account && strings.EqualFold(string(head.Field("email")), addr.Email()) {
+			if found != "" {
+				return ""
+			}
+			found = id
+		}
+	}
+	return found
+}
+
+var errFull = errors.New("no room for another contact")
+
+// meet remembers the identities of the people at addrs that this account sees for the first time.
+func (w *guestWork) meet(addrs []itip.Address) error {
+	var heads []contentkey.Record
+	for _, addr := range addrs {
+		id := w.accountAt(addr)
+		if id == "" {
+			continue
+		}
+		head, _ := w.dir[id].Bundles.Head()
+		if clientcore.Trust(w.state, id, head) == clientcore.TrustNew && !slices.ContainsFunc(heads, func(h contentkey.Record) bool { return h.Hash() == head.Hash() }) {
+			heads = append(heads, head)
+		}
+	}
+	if len(heads) == 0 {
+		return nil
+	}
+	if len(w.state.ContactBundles())+len(heads) > maxContacts {
+		return errFull
+	}
+	if err := w.firstUse(heads...); err != nil {
+		return err
+	}
+	return w.look()
+}
+
+func (w *guestWork) person(id string) (map[string]any, error) {
+	head, _ := w.dir[id].Bundles.Head()
+	m, err := shownMember(w.a.Org, id, string(head.Field("email")), head)
+	if err != nil {
+		return nil, err
+	}
+	m["trust"] = clientcore.Trust(w.state, id, head)
+	return m, nil
+}
+
+func (w *guestWork) refused(addrs []string) (any, error) {
+	out := []any{}
+	for _, s := range addrs {
+		addr, _ := itip.ParseAddress(s)
+		who := map[string]any{"email": addr.Email()}
+		if id := w.accountAt(addr); id != "" {
+			var err error
+			if who, err = w.person(id); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, who)
+	}
+	return map[string]any{"refused": out}, nil
+}
+
+func guestProblem(err error) (any, error) {
+	for code, is := range map[string]error{"too_many_guests": clientitip.ErrTooManyGuests, "text_too_long": clientitip.ErrTextTooLong,
+		"event_repeats": clientitip.ErrRepeats, "event_ended": clientitip.ErrEnded, "not_invited": clientitip.ErrNotInvited,
+		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken} {
+		if errors.Is(err, is) {
+			return map[string]any{"problem": code}, nil
+		}
+	}
+	if errors.Is(err, errFull) {
+		return map[string]any{"full": true}, nil
+	}
+	return nil, err
+}
+
+type wireMessage struct {
+	Recipient      string `json:"recipient"`
+	Method         string `json:"method"`
+	UID            string `json:"uid"`
+	MessageID      string `json:"message_id"`
+	Skeleton       string `json:"skeleton"`
+	EnvelopeRecord []byte `json:"envelope_record"`
+	Sealed         []byte `json:"sealed,omitempty"`
+}
+
+type wireUntold struct {
+	Recipient string `json:"recipient"`
+	MessageID string `json:"message_id"`
+}
+
+// guestBody is the body of PUT …/objects/<name>/guests (internal/api e2eePutGuestsRequest).
+type guestBody struct {
+	Skeleton           string        `json:"skeleton"`
+	Sealed             []byte        `json:"sealed"`
+	ExpectPartsVersion *int64        `json:"expect_parts_version,omitempty"`
+	FoldInboxID        string        `json:"fold_inbox_id,omitempty"`
+	Messages           []wireMessage `json:"messages,omitempty"`
+	NotTold            []wireUntold  `json:"not_told,omitempty"`
+	GuestsUnchanged    bool          `json:"guests_unchanged,omitempty"`
+}
+
+// finish seals plan's event as src's and puts everything into one request. The pins hold from now on.
+func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err error) (any, error) {
+	if err != nil {
+		return guestProblem(err)
+	}
+	if len(plan.Refused) > 0 {
+		return w.refused(plan.Refused)
+	}
+	defer clear(plan.Object)
+	body, err := sealGuests(w.col, w.item.UID, w.opened, plan, src)
+	if err != nil {
+		return nil, err
+	}
+	body.ExpectPartsVersion, body.FoldInboxID = w.req.ExpectPartsVersion, w.req.Inbox.ID
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	if len(w.signed) > 0 && !withinBudget(w.size, w.steps) {
+		return guestProblem(errFull)
+	}
+	notSetUp := []any{}
+	for _, addr := range plan.NotSetUp {
+		notSetUp = append(notSetUp, strings.TrimPrefix(addr, "mailto:"))
+	}
+	w.keep() // last: it wipes the calendar's key
+	return map[string]any{"steps": w.steps, "body": string(raw), "notSetUp": notSetUp}, nil
+}
+
+func sealGuests(col *clientcore.Collection, uid string, opened *clientcore.OpenedItem, plan *clientitip.GuestPlan, src skeleton.Source) (*guestBody, error) {
+	seq := uint64(1)
+	if opened != nil {
+		if seq = opened.LastSeq + 1; seq == 0 {
+			return nil, errInput
+		}
+	}
+	state, err := skeleton.EncodeState(plan.State)
+	if err != nil {
+		return nil, err
+	}
+	guests, err := skeleton.EncodeGuests(plan.State)
+	if err != nil {
+		return nil, err
+	}
+	sk, sealed, err := sealBaseFrom(col, uid, seq, plan.Object, src, state, guests)
+	if err != nil {
+		return nil, err
+	}
+	body := &guestBody{Skeleton: string(sk), Sealed: sealed, GuestsUnchanged: plan.Unchanged}
+	for _, m := range plan.Messages {
+		body.Messages = append(body.Messages, wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
+			Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed})
+	}
+	for _, u := range plan.NotTold {
+		body.NotTold = append(body.NotTold, wireUntold{u.Address, u.MessageID})
+	}
+	return body, nil
+}
+
+// saveGuests saves the account's own event with its guests, and tells them.
+func saveGuests(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	r := &w.req
+	edit := clientitip.GuestEdit{Old: w.copy.Base, Guests: r.Guests, NotTold: r.NotTold, State: w.copy.State}
+	switch {
+	case w.opened == nil && len(r.Fields) > 0 && !r.Cancel:
+		edit.New, err = newEventObject(w.item.UID, r.Fields)
+	case w.opened == nil || len(r.Fields) > 0 || !w.opened.HolderOnly():
+		err = errInput
+	case r.Cancel:
+	case len(r.Edit) > 0:
+		edit.New, err = clientcore.EditEvent(bytes.Clone(w.copy.Base), r.Edit, time.Now())
+	default:
+		edit.New = bytes.Clone(w.copy.Base)
+	}
+	if err != nil {
+		return nil, errInput
+	}
+	defer clear(edit.New)
+	var tell []itip.Address
+	for _, s := range r.Guests {
+		if a, ok := guestAddress(s); ok {
+			tell = append(tell, a)
+		}
+	}
+	if w.copy.Base != nil {
+		tell = append(tell, guestsOf(w.copy.Base)...)
+	}
+	tell = slices.DeleteFunc(tell, func(a itip.Address) bool {
+		return slices.ContainsFunc(r.NotTold, func(s string) bool { n, _ := guestAddress(s); return n == a })
+	})
+	if err := w.meet(tell); err != nil {
+		return guestProblem(err)
+	}
+	plan, err := w.env.PlanGuests(edit)
+	return w.finish(plan, skeleton.Holder, err)
+}
+
+func guestAddress(s string) (itip.Address, bool) {
+	if s = strings.TrimSpace(s); !strings.Contains(s, ":") {
+		s = "mailto:" + s
+	}
+	return itip.ParseAddress(s)
+}
+
+func guestsOf(object []byte) []itip.Address {
+	cal, err := itip.Decode(object)
+	if err != nil {
+		return nil
+	}
+	guests, _ := itip.Guests(cal)
+	return guests
+}
+
+func organizerOf(object []byte) itip.Address {
+	cal, err := itip.Decode(object)
+	if err != nil {
+		return ""
+	}
+	org, _ := itip.Organizer(cal)
+	return org
+}
+
+// remindGuests sends To the account's own event as it is now, once more.
+func remindGuests(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	if w.opened == nil || !w.opened.HolderOnly() {
+		return nil, errInput
+	}
+	var to []itip.Address
+	for _, s := range w.req.To {
+		if a, ok := guestAddress(s); ok {
+			to = append(to, a)
+		}
+	}
+	if err := w.meet(to); err != nil {
+		return guestProblem(err)
+	}
+	plan, err := w.env.Remind(bytes.Clone(w.copy.Base), w.copy.State, w.req.To)
+	return w.finish(plan, skeleton.Holder, err)
+}
+
+// discardGuests puts a mark in place of the account's own event that was called off.
+func discardGuests(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	if w.opened == nil || !w.opened.HolderOnly() {
+		return nil, errInput
+	}
+	plan, err := w.env.Discard(w.copy.Base, w.copy.State)
+	return w.finish(plan, skeleton.Holder, err)
+}
+
+// answerGuests answers with, or removes, the account's stored copy of somebody else's event.
+func answerGuests(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	if w.opened == nil || (w.req.Answer == "" && !w.req.Remove) {
+		return nil, errInput
+	}
+	return w.answer(w.copy.Base, w.copy.State, w.opened.Source(), false)
+}
+
+// answer plans an answer to object's organizer, whom it remembers when something goes to them or, with
+// signed, when what they signed is filed.
+func (w *guestWork) answer(object []byte, state skeleton.State, src skeleton.Source, signed bool) (any, error) {
+	r := &w.req
+	if signed || ((r.Answer != "" || r.Remove) && !r.Quiet) {
+		if err := w.meet([]itip.Address{organizerOf(object)}); err != nil {
+			return guestProblem(err)
+		}
+	}
+	plan, err := w.env.PlanAnswer(clientitip.AnswerEdit{Object: object, State: state, Answer: r.Answer, Remove: r.Remove, Quiet: r.Quiet})
+	return w.finish(plan, src, err)
+}
+
+// inboxMessage is an inbox item, opened and nothing done with it.
+type inboxMessage struct {
+	invitation *clientitip.Invitation
+	reply      *clientitip.FiledReply
+	attendee   itip.Address
+	signer     string // the account that signed it, "" for nobody this browser can name
+	changed    bool   // signed with another key than the one remembered: signer isn't who they were
+}
+
+func (w *guestWork) message() (*inboxMessage, error) {
+	r := &w.req.Inbox
+	if r.ID == "" || r.MailFrom != "" {
+		return nil, errInput // mail from outside: work order 1b
+	}
+	about, err := itip.Decode([]byte(r.Skeleton))
+	if err != nil || slices.ContainsFunc(about.Events(), func(ev ical.Event) bool { uid, _ := ev.Props.Text(ical.PropUID); return uid != w.item.UID }) {
+		return nil, errInput // it is about another event than the one served with it
+	}
+	m := &inboxMessage{}
+	open := func(env *clientitip.Env) (string, error) {
+		if r.Method == itip.MethodReply {
+			guests := guestsOf([]byte(r.Skeleton))
+			if len(guests) != 1 {
+				return "", clientitip.ErrEnvelope
+			}
+			m.attendee = guests[0]
+			var err error
+			// The signing device must still be on the list now: when it signed can't be known.
+			if m.reply, err = env.FileReply(clientitip.ReplyIn{Record: r.Record, Comment: r.Sealed, Skeleton: []byte(r.Skeleton),
+				Attendee: string(m.attendee), ReceivedAfterEnding: true}, w.copy, true); err != nil || !m.reply.Signed {
+				return "", err
+			}
+			return w.accountAt(m.attendee), nil
+		}
+		var err error
+		if m.invitation, err = env.OpenInvitation(clientitip.Inbound{Record: r.Record, Sealed: r.Sealed, Skeleton: []byte(r.Skeleton), ReceivedAfterEnding: true}, w.copy); err != nil {
+			return "", err
+		}
+		return m.invitation.Signer, nil
+	}
+	// Whoever's identity changed isn't in env, so what they signed is opened as unsigned.
+	if everybody := *w.env; len(w.dir) != len(w.env.Dir) {
+		everybody.Dir = w.dir
+		if who, err := open(&everybody); err == nil && who != "" && w.env.Dir[who] == nil {
+			m.signer, m.changed = who, true
+		}
+	}
+	who, err := open(w.env)
+	if err != nil {
+		return nil, err
+	}
+	if !m.changed {
+		m.signer = who
+	}
+	return m, nil
+}
+
+func (w *guestWork) trust(m *inboxMessage) string {
+	if m.signer == "" {
+		return "unconfirmed"
+	}
+	head, _ := w.dir[m.signer].Bundles.Head()
+	return clientcore.Trust(w.state, m.signer, head)
+}
+
+// openInboxItem returns what a client shows of a message in the scheduling inbox: kind (invitation or
+// answer), trust (a clientcore.Trust… or "unconfirmed"), from (who signed it, with their safety number),
+// and for an invitation outcome (a clientitip.Invitation…), the event and whether only its times came.
+func openInboxItem(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	m, err := w.message()
+	if err != nil {
+		return guestProblem(err)
+	}
+	out := map[string]any{"trust": w.trust(m)}
+	if m.signer != "" {
+		if out["from"], err = w.person(m.signer); err != nil {
+			return nil, err
+		}
+	}
+	if m.reply != nil {
+		out["kind"], out["guest"], out["answer"], out["old"] = "answer", m.attendee.Email(), m.reply.Answer, m.reply.Old
+		return out, nil
+	}
+	inv := m.invitation
+	out["kind"], out["outcome"], out["organizer"], out["timesOnly"] = "invitation", inv.Outcome, strings.TrimPrefix(inv.Organizer, "mailto:"), inv.TimesOnly
+	if inv.Shown != nil {
+		if out["event"], err = clientcore.EventView(w.item.UID, inv.Shown); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// fileInboxItem files a message from the scheduling inbox in this calendar: a guest's answer on the
+// account's own event, or somebody's invitation or cancellation, with an answer if there is one. It does
+// by itself (Auto) only what a remembered person signed, and never brings back what ended.
+func fileInboxItem(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	if w.req.Auto && (w.req.Answer != "" || w.req.Remove || w.req.Unconfirmed) {
+		return nil, errInput // a person's decisions
+	}
+	m, err := w.message()
+	if err != nil {
+		return guestProblem(err)
+	}
+	if m.invitation != nil && m.invitation.Outcome == clientitip.InvitationOld || m.reply != nil && m.reply.Old {
+		return map[string]any{"drop": true}, nil
+	}
+	if m.invitation != nil && m.invitation.Outcome == clientitip.InvitationBeside {
+		return map[string]any{"beside": true}, nil
+	}
+	switch trust := w.trust(m); {
+	case trust == clientcore.TrustChanged:
+		who, err := w.person(m.signer)
+		return map[string]any{"refused": []any{who}}, err
+	case trust == "unconfirmed" && !w.req.Unconfirmed, w.req.Auto && trust != clientcore.TrustKnown && trust != clientcore.TrustVerified,
+		w.req.Auto && m.invitation != nil && m.invitation.Outcome == clientitip.InvitationAgain:
+		return map[string]any{"ask": true}, nil
+	}
+	if m.reply != nil {
+		if m.reply.Signed {
+			if err := w.meet([]itip.Address{m.attendee}); err != nil {
+				return guestProblem(err)
+			}
+		}
+		return w.finish(&clientitip.GuestPlan{Object: bytes.Clone(m.reply.Object), State: m.reply.State, Unchanged: true}, skeleton.Holder, nil)
+	}
+	inv := m.invitation
+	// Not where somebody else could read it: the server chose nothing here, but neither did the person.
+	if err := w.env.FoldTarget(w.col.Chain.ID, w.col.Chain, inv.Organizer, w.item.UID); err != nil {
+		return nil, err
+	}
+	return w.answer(inv.Object, inv.State, inv.Source, inv.Signer != "")
+}
+
+// moveMark seals the mark of an ended event (itip.Mark) again for another calendar of the account's own,
+// before the one it is in is deleted: in[2] is that calendar's snapshot. The answer is {body}.
+func moveMark(in [][]byte) (any, error) {
+	from, item, err := personalInputs(in)
+	if err != nil || from.Owner != activeAccount.Account || item.Component != ical.CompEvent {
+		return nil, errInput
+	}
+	opened, err := from.OpenItem(item)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Clear()
+	cal, err := itip.Decode(opened.Merged.ICal)
+	if err != nil || !itip.Mark(cal) {
+		return nil, errInput
+	}
+	cp, err := opened.Copy()
+	if err != nil {
+		return nil, err
+	}
+	src := opened.Source()
+	to, _, err := activeAccount.ItemInputs(in[2], in[1]) // may wipe from
+	if err != nil || to.Owner != activeAccount.Account {
+		return nil, errInput
+	}
+	body, err := sealGuests(to, item.UID, nil, &clientitip.GuestPlan{Object: cp.Base, State: cp.State}, src)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(body)
+	return map[string]any{"body": string(raw)}, err
+}

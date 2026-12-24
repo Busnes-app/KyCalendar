@@ -14,6 +14,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/xwing"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/tasks"
 	"github.com/emersion/go-ical"
@@ -106,6 +107,9 @@ func ExpandSkeleton(skel []byte, from, to time.Time, zone string) ([]byte, error
 	cal, err := decodeCalendar(skel)
 	if err != nil {
 		return nil, err
+	}
+	if itip.Mark(cal) {
+		return []byte("[]"), nil // what stays of a meeting that ended is no event to show
 	}
 	insts, err := calendar.Expand(cal, from, to, viewer, MaxInstances)
 	if err != nil {

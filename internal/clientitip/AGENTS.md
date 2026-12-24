@@ -11,7 +11,9 @@ KyCalendar's side `docs/KYPOST-SEALED-SCHEDULING.md`.
 ## Ownership
 Owns `Env` (what the client verified), `Classify`/`DroppedDomains` (EE23, EE22), `PlanEdit`
 (EE8, EE10), `Complete`/`Resend` (EE8, EE23), `Receive`/`ReceiveReply`/`OpenMail`/`ReceiveMail` (EE8,
-EE23) and `FoldTarget` (EE8). Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering state are
+EE23) and `FoldTarget` (EE8), and hosted events with guests: `PlanGuests`, `Remind`, `Settle`, `Guests`
+(`guests.go`, the organizer) and `OpenInvitation`, `PlanAnswer`, `FileReply`, `Discard` (`invitation.go`).
+Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering state are
 `internal/skeleton`'s; the pure iTIP rules are `internal/itip.Outgoing`'s. No I/O, no store, no HTTP.
 
 ## Local Contracts
@@ -48,6 +50,16 @@ EE23) and `FoldTarget` (EE8). Cryptography is `internal/contentkey`'s; the skele
   counts.
 - A reply's COMMENT is sealed to the organizer's inbox key; `ReceiveReply` returns it for the
   organizer's own account-sealed store, never for a calendar part or base.
+- Hosted events with guests (`Env.Colleagues`: an address without keys is a colleague who hasn't set them
+  up, and gets the times only):
+  - A plan says for every guest, before and after the change, what they are told or that the organizer left
+    them out, as `scheduling.GuestWrite.Check` asks (`guests_server_test.go` runs its plans through it). One
+    guest with a changed key stops the whole save (`Refused`), and nothing is sealed.
+  - A guest gets only `guestProps`, a CANCEL no text and nobody else's address. The same filter is applied to
+    what arrives. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`; a repeating event is refused.
+  - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
+    counts. Nothing unsigned counts or changes a signed copy.
+  - What was called off or removed doesn't come back by itself: `InvitationAgain` is the person's decision.
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 
 ## Verification

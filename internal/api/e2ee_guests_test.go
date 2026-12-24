@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -480,6 +481,8 @@ func TestGuestsSwitch(t *testing.T) {
 			t.Fatalf("%s: %d %s", name, r.Code, r.Body.String())
 		}
 	}
+	// The mark of an ended event moves with its calendar.
+	w.ok(w.alice.putGuests(fresh.path(), "", fresh.save(strings.Replace(fresh.event(1, nil), "ORGANIZER:", "STATUS:CANCELLED\r\nORGANIZER:", 1), nil)))
 	// bob files and accepts what alice sent before.
 	b := w.bobFiles("ACCEPTED", w.reply(w.bob, "ACCEPTED", 0))
 	w.ok(b)
@@ -487,40 +490,45 @@ func TestGuestsSwitch(t *testing.T) {
 	w.ok(w.alice.putGuests(w.path(), etag, w.save(off, []map[string]any{w.message(w.alice, bob, w.bob, "CANCEL", off, 1), w.message(w.alice, dave, w.dave, "CANCEL", off, 1)})))
 }
 
-// The outbox takes no invitation while invitations are off, to a colleague or by mail, in any spelling.
-// What a client may still have to say, an answer or that an event is called off, goes out.
-func TestOutboxTakesNoInvitationWhileOff(t *testing.T) {
+// A hosted server's outbox takes nothing an organizer says to guests, to a colleague or by mail, in any
+// spelling and whether or not invitations are on: that goes only with the event, where every guest is
+// accounted for. An answer goes out.
+func TestOutboxTakesNoOrganizersMessage(t *testing.T) {
 	w := newGuestWorld(t)
-	w.env.cfg.Tenancy.Invitations = config.InvitationsOff
 	const bob = "bob@example.com"
 	ev := w.event(0, []string{bob})
 	spelled := w.message(w.alice, bob, w.bob, "REQUEST", ev, 0)
 	spelled["method"] = " request"
-	for name, body := range map[string]map[string]any{
-		"a colleague":              w.message(w.alice, bob, w.bob, "REQUEST", ev, 0),
-		"another spelling":         spelled,
-		"a colleague without keys": w.message(w.alice, "carol@example.com", nil, "REQUEST", ev, 0),
-		"by mail":                  kypostBody("pat@partner.example", p5MessageID(t), time.Now().Add(time.Hour)),
-	} {
-		if r := w.submit(w.alice, body); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), `"invitations_unavailable"`) {
-			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+	mail := func(method string) map[string]any {
+		b := kypostBody("pat@partner.example", p5MessageID(t), time.Now().Add(time.Hour))
+		b["method"] = method
+		return b
+	}
+	for _, plan := range []string{config.InvitationsPlan, config.InvitationsOff} {
+		w.env.cfg.Tenancy.Invitations = plan
+		for name, body := range map[string]map[string]any{
+			"a colleague":              w.message(w.alice, bob, w.bob, "REQUEST", ev, 0),
+			"another spelling":         spelled,
+			"a colleague without keys": w.message(w.alice, "carol@example.com", nil, "REQUEST", ev, 0),
+			"called off":               w.message(w.alice, bob, w.bob, "CANCEL", ev, 1),
+			"by mail":                  mail("REQUEST"),
+			"called off by mail":       mail("CANCEL"),
+		} {
+			if r := w.submit(w.alice, body); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), `"guests_route"`) {
+				t.Errorf("invitations %q, %s: %d %s", plan, name, r.Code, r.Body.String())
+			}
+		}
+		w.deliver()
+		if n := len(w.inbox(w.bob.user)) + len(w.due()); n != 0 {
+			t.Fatalf("%d messages went out", n)
+		}
+		if r := w.submit(w.bob, w.reply(w.bob, "ACCEPTED", 0)); r.Code != http.StatusAccepted {
+			t.Errorf("an answer: %d %s", r.Code, r.Body.String())
 		}
 	}
 	w.deliver()
-	if n := len(w.inbox(w.bob.user)) + len(w.due()); n != 0 {
-		t.Fatalf("%d messages went out", n)
-	}
-	for name, r := range map[string]*httptest.ResponseRecorder{
-		"an answer":  w.submit(w.bob, w.reply(w.bob, "ACCEPTED", 0)),
-		"called off": w.submit(w.alice, w.message(w.alice, bob, w.bob, "CANCEL", ev, 1)),
-	} {
-		if r.Code != http.StatusAccepted {
-			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
-		}
-	}
-	w.deliver()
-	if a, b := w.inbox(w.alice.user), w.inbox(w.bob.user); len(a) != 1 || a[0].Method != "REPLY" || len(b) != 1 || b[0].Method != "CANCEL" {
-		t.Errorf("alice has %d messages, bob %d, want the answer and the cancellation", len(a), len(b))
+	if a := w.inbox(w.alice.user); len(a) != 2 || a[0].Method != "REPLY" {
+		t.Errorf("alice has %d messages, want bob's answers", len(a))
 	}
 }
 
@@ -801,7 +809,7 @@ func TestAnUnansweredInvitationIsTentative(t *testing.T) {
 	for _, edit := range []string{"NEEDS-ACTION=>DECLINED", "NEEDS-ACTION=>ACCEPTED", "NEEDS-ACTION=>TENTATIVE", "mailto:bob@=>mailto:rob@", "ORGANIZER:=>TRANSP:TRANSPARENT\r\nORGANIZER:"} {
 		w := newGuestWorld(t)
 		ev := w.event(0, []string{"bob@example.com"}, edit)
-		if r := w.submit(w.alice, w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0)); r.Code != http.StatusAccepted {
+		if r := w.queue(w.alice, w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0)); r.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s", edit, r.Code, r.Body.String())
 		}
 		w.deliver()
@@ -849,5 +857,48 @@ func TestInboxNamesTheMailSenderAndKey(t *testing.T) {
 	}
 	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil || len(got.Items) != 1 || got.Items[0].MailFrom != "pat@partner.example" || got.Items[0].Key != w.bob.dev.InboxVer {
 		t.Fatalf("inbox: %d %s", r.Code, r.Body.String())
+	}
+}
+
+// The requests are the browser module's own (cmd/calendarwasm TestGuestsFixture -update-fixture): alice
+// invites bob, bob accepts, alice files that and calls the event off.
+func TestGuestsRequestsOfTheBrowser(t *testing.T) {
+	raw, err := os.ReadFile("testdata/web-guests.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodies []map[string]any
+	if err := json.Unmarshal(raw, &bodies); err != nil || len(bodies) != 4 {
+		t.Fatalf("%d requests, %v", len(bodies), err)
+	}
+	w := newP5World(t, inviting)
+	people := map[string]*p4Client{}
+	etags := map[string]string{}
+	for _, name := range []string{"alice", "bob", "dave"} {
+		u := &store.User{ID: name, Username: name + "-web", Email: name + "@example.test", Role: "user", Status: "active",
+			SSOProvider: "kysignon", SSOSubject: "web-" + name, SSOIssuer: "kyidentity https://id.example", OrgID: p5Org}
+		if err := w.st.Users().CreateUser(w.ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		if name == "dave" {
+			continue // not told, so no key of theirs is needed
+		}
+		people[name] = w.env.enrollUser(u)
+		people[name].createPersonalCalendar("cal-web-"+name, people[name].fetchDir(people[name]))
+	}
+	for i, name := range []string{"alice", "bob", "alice", "alice"} {
+		c := people[name]
+		if bodies[i]["fold_inbox_id"] != nil {
+			bodies[i]["fold_inbox_id"] = w.inbox(c.user)[0].ID
+		}
+		r := c.putGuests("/api/e2ee/v1/calendars/cal-web-"+name+"/objects/lunch.ics", etags[name], bodies[i])
+		if r.Code != http.StatusOK && r.Code != http.StatusCreated {
+			t.Fatalf("request %d, %s: %d %s", i, name, r.Code, r.Body.String())
+		}
+		etags[name] = r.Header().Get("ETag")
+		w.deliver()
+	}
+	if in := w.inbox(people["bob"].user); len(in) != 1 || in[0].Method != "CANCEL" || len(in[0].Sealed) == 0 || len(w.inbox(people["alice"].user)) != 0 {
+		t.Fatalf("bob's inbox: %+v", in)
 	}
 }

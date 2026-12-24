@@ -248,6 +248,73 @@ func TestPlanPinChoiceResolvesAKeyChange(t *testing.T) {
 	}
 }
 
+// Comparing a safety number marks exactly the identity the pins seal to, once, and the mark is gone when
+// that contact's key changes.
+func TestPlanPinVerified(t *testing.T) {
+	dev, acct, genesis, genesisSealed := webSigner(t, "alice")
+	chains := newMemPinChains()
+	sealed := map[[32]byte][]byte{genesis.Hash(): genesisSealed}
+	recs := []Record{genesis}
+	in := func(b Record) PinChoiceIn {
+		t.Helper()
+		states, refused := VerifyPinChain(tOrg, "alice", acct, recs, func(r Record) (*PinPayload, error) {
+			return OpenPins(r, dev.AccountKey, 1, sealed[r.Hash()])
+		}, chains)
+		if len(refused) != 0 {
+			t.Fatalf("pins refused: %v", refused)
+		}
+		head := recs[len(recs)-1].Hash()
+		return PinChoiceIn{Dev: dev, State: states[head], Parents: [][32]byte{head}, Seq: uint64(len(recs) + 1), Account: "bob",
+			Version: b.FieldInt("identity key version"), Key: b.Field("identity public key")}
+	}
+	add := func(p *PinContactsPlan, err error) {
+		t.Helper()
+		if err != nil || p == nil {
+			t.Fatalf("plan: %v", err)
+		}
+		recs, sealed[p.Record.Hash()] = append(recs, p.Record), p.Sealed
+	}
+	pin := func(b Record) {
+		t.Helper()
+		i := in(b)
+		add(PlanPinContacts(PinContactsIn{Dev: dev, State: i.State, Parents: i.Parents, Seq: i.Seq, Bundles: []Record{b}}))
+	}
+	bob, bob2 := contactBundle(t, "bob"), contactBundle(t, "bob")
+	chains.add(ChainID("bundle", "bob"), bob, bob2)
+	refused := func(what string, i PinChoiceIn) {
+		t.Helper()
+		if p, err := PlanPinVerified(i); !errors.Is(err, ErrLifecycle) {
+			t.Errorf("%s: %v %v", what, p, err)
+		}
+	}
+	refused("nobody pinned", in(bob))
+	pin(bob)
+	self := in(bob)
+	self.Account = "alice"
+	refused("the account itself", self)
+	refused("another identity than the pinned one", in(bob2))
+	if in(bob).State.Contact("bob").Verified {
+		t.Fatal("a first use counts as compared")
+	}
+	add(PlanPinVerified(in(bob)))
+	if !in(bob).State.Contact("bob").Verified {
+		t.Fatal("not marked as compared")
+	}
+	if p, err := PlanPinVerified(in(bob)); p != nil || err != nil {
+		t.Fatalf("comparing again: %v %v", p, err)
+	}
+	pin(bob2)
+	refused("while the key change isn't confirmed", in(bob2))
+	add(PlanPinChoice(in(bob2)))
+	if in(bob2).State.Contact("bob").Verified {
+		t.Fatal("the new key counts as compared")
+	}
+	add(PlanPinVerified(in(bob2)))
+	if !in(bob2).State.Contact("bob").Verified {
+		t.Fatal("the new key isn't marked as compared")
+	}
+}
+
 // A reader ignores a malformed choice: one with two choice evidence items, or bound to another
 // observed root. The contact stays blocked.
 func TestVerifyPinChainIgnoresMalformedChoices(t *testing.T) {

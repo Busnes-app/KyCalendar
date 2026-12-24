@@ -198,8 +198,9 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 		return err
 	}
 	// A file's copy of somebody's event counts like a new guest: with invitations off nothing with
-	// guests appears. What a colleague sent before they were turned off can still be filed.
-	fromFile := write.Prev == nil && !write.Filing
+	// guests appears. What a colleague sent before they were turned off can still be filed, and the mark
+	// of an ended event moves when its calendar is deleted.
+	fromFile := write.Prev == nil && !write.Filing && !itip.Mark(write.Next)
 	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile) {
 		return errInvitationsOff
 	}

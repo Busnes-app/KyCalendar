@@ -216,6 +216,14 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   `EMAIL` alarm, a `VJOURNAL`) is content whole and keeps its addresses' parameters in the base.
 - The **scheduling state** is EE8's sorted list of `bind(RECURRENCE-ID, signed, unsigned, sent,
   replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`).
+- The **guests** are a fourth header field that only the organizer's copy of a hosted event with guests
+  has: `bind(trust map, sidecars, scheduling state, guests)`, the sorted list of `bind(RECURRENCE-ID,
+  moved, guests)`. `moved` is the SEQUENCE since which time and place are what they are; a guest is
+  `bind(address, removed, versions, answer, earlier)`, a version `bind(sequence, since, message ID,
+  arrived, times only, cancel)`, at most 8 per guest, and an answer `bind(PARTSTAT, sequence, named, by)`
+  or zero bytes. A base without guests keeps the three-field header, byte for byte. A reader that knows
+  only three fields refuses a base with four, so it can't drop what it doesn't know. The field follows the
+  scheduling state's rules in a merge and a fold.
 
 **v2 merge** (EE4(6), `MergeV2`, `FoldV2`):
 - Readable properties and scheduling parameters come from the skeleton. Content, the set of

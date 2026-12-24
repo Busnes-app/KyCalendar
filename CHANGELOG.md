@@ -7,6 +7,14 @@
   page and ask whether that is right. After a "No" they warn and say how to allow the time zone for this
   site. Nothing changes in a browser that names its zone. No migration and no configuration change.
 
+- Multi-tenant, in the browser module: the second half of the groundwork for inviting colleagues, which no
+  page uses yet. It plans and seals invitations, changes, cancellations and answers, opens the ones that
+  arrive, and keeps for each guest what they were told and answered. The outbox route takes no invitations
+  or cancellations any more, whether or not they are on (422 `guests_route`): they are stored with their
+  event. A person whose safety number was compared is remembered as such. Events with guests keep one more
+  sealed field, which an older browser module refuses to open rather than lose; all other events keep their
+  format. No migration and no configuration change.
+
 - Multi-tenant: groundwork for inviting colleagues to an event, switched off. A new route stores an event
   with guests together with the messages that tell them, so a guest can't be forgotten: for each one the
   client says whether they are told, or that nothing changed for them. Up to 25 people of the same
@@ -15,7 +23,7 @@
   guests that already exists can't be changed in the browser until it uses the new route. Free/busy
   follows a person's own answer: an invitation they haven't answered shows as tentative, whatever its
   sender wrote into it (also when it says that it takes no time), a declined one as free. While
-  invitations are off the outbox route refuses them too (403 `invitations_unavailable`). Booking pages
+  invitations are off nobody new can be invited (403 `invitations_unavailable`). Booking pages
   can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on
   every replica; leave it off for now. Migration 63 adds one column to the message queue; servers of the
   version before keep working beside it. Single-tenant installs change nothing.

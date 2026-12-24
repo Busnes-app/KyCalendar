@@ -1,6 +1,9 @@
 package clientcore
 
-import "github.com/Busnes-app/kycalendar/internal/contentkey"
+import (
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
+)
 
 // CollectionSnapshot is one calendar's signed records, wrap and sealed metadata as the server
 // serves them (JSON). OpenCollection verifies it.
@@ -21,7 +24,11 @@ type Collection struct {
 	// Owner is the account whose signature starts the calendar's chain. Role is what the owner's
 	// signed grants give this account: owner, manager, editor or reader. Neither is the server's word.
 	Owner, Role string
-	metadata    []byte
+	// Chain is the calendar's verified key chain: it says whether an invitation may be filed here
+	// (clientitip.FoldTarget).
+	Chain    *contentkey.KeyChain
+	metadata []byte
+	self     itip.Address // the account that opened it
 }
 
 // Metadata opens the collection's sealed name and description.
@@ -87,11 +94,11 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 	if err != nil {
 		return nil, err
 	}
-	key, _, err := a.OpenCalendarChain(owner, row, dir, grants)
+	key, chain, err := a.OpenCalendarChain(owner, row, dir, grants)
 	if err != nil {
 		return nil, err
 	}
-	return &Collection{Org: a.Org, Key: key, Owner: owner, Role: role, metadata: row.Metadata}, nil
+	return &Collection{Org: a.Org, Key: key, Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, self: a.Address()}, nil
 }
 
 // grants verifies the calendar's grant records as owner's and returns the role they give this
