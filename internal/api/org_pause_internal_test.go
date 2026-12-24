@@ -91,7 +91,12 @@ func (w *pauseWorld) reads() int { return len(w.list.requests()) }
 // want checks the browser and the phone on two routes each.
 func (w *pauseWorld) want(when string, web int, webCode string, phone int, phoneCode string) {
 	w.Helper()
-	for _, path := range []string{"/api/calendars", "/api/booking-types"} {
+	// The app goes by the two E2EE routes before it erases anything; a working sign-in needs a device there.
+	paths := []string{"/api/calendars", "/api/booking-types"}
+	if phone != 200 {
+		paths = append(paths, "/api/e2ee/v1/calendars", "/api/e2ee/v1/accounts/me/wraps")
+	}
+	for _, path := range paths {
 		browser := httptest.NewRequest(http.MethodGet, path, nil)
 		browser.AddCookie(w.web)
 		bearer := httptest.NewRequest(http.MethodGet, path, nil)
@@ -203,8 +208,8 @@ func (w *pauseWorld) updateBody(org, id string, active bool, reason string) map[
 
 // A suspended organisation, or one whose deletion is scheduled, is refused as org_not_active and its
 // sign-ins work again when it is back. Someone disabled meanwhile is told that the account ended, which
-// alone tells a phone to erase. A deleted organisation only signs its people out, before and after its
-// data is purged.
+// alone tells a phone to erase. A deleted organisation only signs its people out until its purge begins
+// (TestAPhoneLearnsOnlyFromTheFinalPurge).
 func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	w := newPauseWorld(t)
 	w.works("before")
@@ -256,9 +261,9 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	if err := d.s.store.PurgeOrg(t.Context(), "org-staff", "org-a"); err != nil {
 		t.Fatal(err)
 	}
-	d.revoked("purged")
+	d.ended("purged")
 	d.phone = first
-	d.revoked("purged, signed out before")
+	d.ended("purged, signed out before")
 
 	x := newPauseWorld(t) // disabled by a write that left the session behind
 	x.alice.Status = "inactive"
@@ -270,6 +275,98 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 	rec := httptest.NewRecorder()
 	if x.s.ServeHTTP(rec, r); rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "account_revoked") {
 		t.Errorf("disabled with a session left: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Nothing before an organisation's final purge tells a phone to erase: not a scheduled deletion, not its
+// cancellation, not the deletion itself. Once the purge has recorded that it began, it hears
+// account_revoked, whatever is listed later and wherever the purge stops.
+func TestAPhoneLearnsOnlyFromTheFinalPurge(t *testing.T) {
+	w := newPauseWorld(t)
+	poll := func(status string) {
+		w.kyIdentitySays(status)
+		w.s.SyncOrgs(t.Context())
+	}
+	purge := func() error { return w.s.store.PurgeOrg(t.Context(), "org-staff", "org-a") }
+	without := func(table string) { // a purge that fails at table
+		t.Helper()
+		db := rawSQL(t, w.s)
+		if _, err := db.Exec(`ALTER TABLE ` + table + ` RENAME TO away`); err != nil {
+			t.Fatal(err)
+		}
+		if err := purge(); err == nil {
+			t.Fatalf("purged without %s", table)
+		}
+		if _, err := db.Exec(`ALTER TABLE away RENAME TO ` + table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll("deletion_scheduled")
+	w.paused("scheduled")
+	w.s.PurgeDeletedOrgs(t.Context())
+	w.paused("scheduled, after a purge run")
+	poll("active")
+	w.works("cancelled")
+	poll("deletion_scheduled")
+	poll("deleted")
+	w.revoked("deleted")
+	without("audit_records")
+	w.revoked("a purge that could not begin")
+	without("calendars")
+	w.ended("purge begun")
+	poll("active")
+	w.ended("listed as active during the purge")
+	if err := purge(); err != nil {
+		t.Fatal(err)
+	}
+	w.ended("purged")
+	w.phone = crypto.RandomHex(32)
+	w.want("another token", 401, "", 401, "")
+	r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
+	r.Header.Set("Authorization", "Bearer "+w.phone)
+	rec := httptest.NewRecorder()
+	if w.s.ServeHTTP(rec, r); strings.Contains(rec.Body.String(), "account_revoked") {
+		t.Errorf("a token nobody was given: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A restored server forgets whose an ended sign-in was, but not of which organisation: when KyIdentity
+// reports it deleted, the purge tells its phones. An operator's own purge never does, also if KyIdentity had
+// only scheduled the deletion.
+func TestARestoredServersPurgeTellsPhonesOnlyForKyIdentity(t *testing.T) {
+	for who, want := range map[string]string{"KyIdentity": "account_revoked", "operator": "session_revoked",
+		"operator, deletion scheduled before": "session_revoked"} {
+		w := newPauseWorld(t)
+		w.idp.suite = func(rw http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/suite/erased" { // read before the orgs after a restore: nobody
+				fmt.Fprint(rw, `{"subjects":[]}`)
+				return
+			}
+			w.list.serve(rw, r)
+		}
+		if strings.Contains(who, "scheduled") {
+			w.kyIdentitySays("deletion_scheduled")
+			w.s.SyncOrgs(t.Context())
+		}
+		if err := w.s.store.ResetAfterRestore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		w.want(who+": restored", 401, "", 401, "session_revoked")
+		if who == "KyIdentity" {
+			w.kyIdentitySays("deleted")
+			w.s.SyncOrgs(t.Context())
+		} else if erase, err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil || erase {
+			t.Fatalf("tombstone: %v %v", erase, err)
+		}
+		w.want(who+": deleted", 401, "", 401, "session_revoked")
+		if err := w.s.store.PurgeOrg(t.Context(), "org-staff", "org-a"); err != nil {
+			t.Fatal(err)
+		}
+		w.want(who+": purged", 401, "", 401, want)
+		if err := w.s.store.ResetAfterRestore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		w.want(who+": purged and restored again", 401, "", 401, want)
 	}
 }
 
@@ -972,4 +1069,84 @@ func TestAPauseUnderAWorkerLosesNothing(t *testing.T) {
 	if p.s.SyncPresence(ctx); len(p.calls()) != 1 {
 		t.Fatalf("resumed: calls %+v", p.calls())
 	}
+}
+
+// A pause keeps the sign-ins it names. After a restore of KyIdentity the same ones can be told to sign in
+// again: they end as expired, by their sid or as one of all, whether the person or the whole organisation
+// is paused, so the phone keeps its copy.
+func TestAPausedSignInCanBeAskedToSignInAgain(t *testing.T) {
+	for name, pause := range map[string]func(*pauseWorld){
+		"person": func(w *pauseWorld) { w.update("user.updated", false, store.ReasonOrgNotActive) },
+		"organisation": func(w *pauseWorld) {
+			w.kyIdentitySays("suspended")
+			w.s.SyncOrgs(w.Context())
+		},
+	} {
+		for _, subject := range []bool{false, true} {
+			t.Run(fmt.Sprint(name, ", subject-wide ", subject), func(t *testing.T) {
+				w := newPauseWorld(t)
+				pause(w)
+				w.deliver(w.logout(w.sid("web"), store.ReasonOrgNotActive))
+				w.deliver(w.logout(w.sid("phone"), store.ReasonOrgNotActive))
+				w.paused("paused, sign-ins kept")
+				if subject {
+					w.deliver(w.logout("", "sign_in_again"))
+				} else {
+					w.deliver(w.logout(w.sid("web"), "sign_in_again"))
+					w.deliver(w.logout(w.sid("phone"), "sign_in_again"))
+				}
+				w.expired("asked to sign in again while paused")
+				w.kyIdentitySays("active")
+				w.s.SyncOrgs(t.Context())
+				w.update("user.updated", true, "")
+				w.expired("and after the pause")
+				w.signIn()
+				w.works("signed in again")
+			})
+		}
+	}
+}
+
+// A hosted server stays ready while its organisations are not kept in step, and says so.
+func TestReadyzNamesALateOrgSync(t *testing.T) {
+	w := newPauseWorld(t)
+	ask := func() string {
+		w.s.ready.mu.Lock()
+		w.s.ready.checked = time.Time{}
+		w.s.ready.mu.Unlock()
+		rec := httptest.NewRecorder()
+		w.s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return fmt.Sprint(rec.Code, " ", strings.TrimSpace(rec.Body.String()))
+	}
+	want := func(when, body string) {
+		t.Helper()
+		for _, cached := range []bool{false, true} {
+			got := ask()
+			if cached {
+				rec := httptest.NewRecorder()
+				w.s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+				got = fmt.Sprint(rec.Code, " ", strings.TrimSpace(rec.Body.String()))
+			}
+			if got != "200 "+body {
+				t.Errorf("%s (cached %t): %s, want 200 %s", when, cached, got, body)
+			}
+		}
+	}
+	forget := func(q string) {
+		t.Helper()
+		if _, err := rawSQL(t, w.s).Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const well, failing = `{"status":"ready"}`, `{"status":"ready","tenancy_sync":"failing"}`
+	w.s.config.Tenancy.Multi = true
+	want("fresh", well)
+	forget(`UPDATE server_settings SET value = '1' WHERE key = 'tenancy_orgs_synced_at'`)
+	want("late", failing)
+	w.s.SyncOrgs(t.Context())
+	want("in step again", well)
+	forget(`DELETE FROM server_settings WHERE key = 'tenancy_orgs_synced_at'`)
+	want("never", failing)
+	w.s.config.Tenancy.Multi = false
+	want("self-hosted", well)
 }

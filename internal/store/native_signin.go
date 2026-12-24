@@ -134,8 +134,9 @@ const (
 	NativeSessionRevoked
 	// NativeSessionExpired: the session reached its idle or hard cap.
 	NativeSessionExpired
-	// NativeAccountEnded: however the session ended, its account is disabled or removed now. Only this
-	// may make an app erase its copy. The end of a whole organisation is not it.
+	// NativeAccountEnded: however the session ended, its account is disabled or removed now, or its
+	// organisation is gone for good: KyIdentity reported it deleted and its purge has begun. Only this
+	// may make an app erase its copy.
 	NativeAccountEnded
 	// NativeEndUnknown: the account is disabled, but its organisation's state is OrgUnknown, so what
 	// this server holds about it may be old. The caller answers unavailable.
@@ -143,22 +144,23 @@ const (
 )
 
 // NativeSessionEnded reads the tombstone the delete trigger left for tokenHash. NativeAccountEnded
-// goes by the account's state now: gone or inactive. For an inactive one whose
-// org's state is unknown it is NativeEndUnknown. Else the session was revoked, unless an expiry path
+// goes by the organisation's purge, however old the last poll is, and by the account's state now: gone or
+// inactive. For an inactive one whose org's state is unknown it is NativeEndUnknown. Else the session was revoked, unless an expiry path
 // deleted it, and it stays so after the old deadline passes.
 func (s *sessionStore) NativeSessionEnded(ctx context.Context, tokenHash string, now time.Time) (NativeSessionEnd, error) {
-	var revoked bool
+	var revoked, orgGone bool
 	var user string
 	var status sql.NullString
 	var org sql.NullInt64
-	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT t.revoked, t.user_id, u.status, CASE WHEN u.id IS NOT NULL THEN `+s.store.orgState("u.org_id")+` END
-FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`), tokenHash).Scan(&revoked, &user, &status, &org)
+	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT t.revoked, t.user_id, u.status, CASE WHEN u.id IS NOT NULL THEN `+s.store.orgState("u.org_id")+` END,
+ t.org_id = '-' OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = t.org_id AND g.erase_phones = ?)
+FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`), erasePhonesNow, tokenHash).Scan(&revoked, &user, &status, &org, &orgGone)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return NativeSessionUnknown, nil
 	case err != nil:
 		return NativeSessionUnknown, err
-	case user != "" && !status.Valid:
+	case orgGone, user != "" && !status.Valid:
 		return NativeAccountEnded, nil
 	case status.String == "inactive" && OrgState(org.Int64) == OrgUnknown:
 		return NativeEndUnknown, nil

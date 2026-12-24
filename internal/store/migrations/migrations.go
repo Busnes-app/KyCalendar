@@ -678,6 +678,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	},
 	{Version: 61, Name: "native_tombstone_user", SQLite: usersPauseOrder + nativeTombstoneUserSQLite, Postgres: usersPauseOrder + nativeTombstoneUserPostgres},
 	{Version: 62, Name: "users_ended_by", SQLite: usersEndedBy + bindingEndsAccountsSQLite, Postgres: usersEndedBy + bindingEndsAccountsPostgres},
+	{Version: 63, Name: "org_erase_phones", SQLite: orgErasePhones + nativeTombstoneOrgSQLite, Postgres: orgErasePhones + nativeTombstoneOrgPostgres},
 }
 
 // The directory revision that last paused an account or lifted its pause, and when that delivery was
@@ -727,6 +728,31 @@ BEGIN
         INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id)
         VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), TRUE, OLD.user_id)
         ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at, revoked = TRUE, user_id = EXCLUDED.user_id;
+    END IF;
+    RETURN OLD;
+END $$;`
+
+// Whether the phones of a deleted org are told to erase: 0 no, 1 once its purge has begun, 2 now. An org
+// deleted before this, whoever deleted it, stays 0. A native session's tombstone names its org for that; "-"
+// is an org that was purged with its phones told (store.purgeRest).
+const orgErasePhones = `ALTER TABLE orgs ADD COLUMN erase_phones INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE native_session_tombstones ADD COLUMN org_id TEXT NOT NULL DEFAULT '';
+UPDATE native_session_tombstones SET org_id = COALESCE((SELECT u.org_id FROM users u WHERE u.id = native_session_tombstones.user_id), '');
+`
+
+const nativeTombstoneOrgSQLite = `DROP TRIGGER native_session_tombstone;
+CREATE TRIGGER native_session_tombstone AFTER DELETE ON sessions WHEN OLD.native
+BEGIN
+ INSERT OR REPLACE INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id, org_id)
+ VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), 1, OLD.user_id, COALESCE((SELECT org_id FROM users WHERE id = OLD.user_id), ''));
+END;`
+
+const nativeTombstoneOrgPostgres = `CREATE OR REPLACE FUNCTION native_session_tombstone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.native THEN
+        INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id, org_id)
+        VALUES (OLD.token_hash, OLD.expires_at, COALESCE(OLD.hard_expires_at, OLD.expires_at), TRUE, OLD.user_id, COALESCE((SELECT org_id FROM users WHERE id = OLD.user_id), ''))
+        ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, hard_expires_at = EXCLUDED.hard_expires_at, revoked = TRUE, user_id = EXCLUDED.user_id, org_id = EXCLUDED.org_id;
     END IF;
     RETURN OLD;
 END $$;`

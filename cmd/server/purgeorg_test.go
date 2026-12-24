@@ -25,10 +25,12 @@ import (
 func TestPurgeOrgOnlyPurgesAStaleOrg(t *testing.T) {
 	st := openBootstrapStore(t)
 	ctx := context.Background()
-	purge := func(org store.OrgID) error {
-		return purgeOrg(ctx, st, org, nil, func(ctx context.Context, id store.OrgID) error {
+	var erase bool
+	purge := func(org store.OrgID) (err error) {
+		erase, err = purgeOrg(ctx, st, org, nil, func(ctx context.Context, id store.OrgID) error {
 			return api.PurgeDeletedOrg(ctx, st, nil, id)
 		})
+		return err
 	}
 	if err := purge("org-b"); err == nil {
 		t.Fatal("single-tenant purge-org succeeded")
@@ -49,6 +51,10 @@ func TestPurgeOrgOnlyPurgesAStaleOrg(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "ub", Username: "b", Role: "user", Status: "active", SSOProvider: "local", OrgID: "org-b"}); err != nil {
 		t.Fatal(err)
 	}
+	now := time.Now().UTC()
+	if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "phone-b", UserID: "ub", CreatedAt: now, ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), Native: true}, store.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ResetAfterRestore(ctx); err != nil { // both stale
 		t.Fatal(err)
 	}
@@ -64,6 +70,14 @@ func TestPurgeOrgOnlyPurgesAStaleOrg(t *testing.T) {
 	}
 	if _, err := st.Users().GetUserByID(ctx, "ub"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("org-b's account after purge-org: %v", err)
+	}
+	// Nobody at KyIdentity said that org-b is gone: its phones are only signed out, and the command says so.
+	if end, err := st.Sessions().NativeSessionEnded(ctx, "phone-b", now); err != nil || end != store.NativeSessionRevoked || erase || !strings.Contains(purgedPhones(erase), "only signed out and keep their copy") {
+		t.Errorf("org-b's phone after purge-org: %v %v, erase %v", end, err, erase)
+	}
+	poll(store.MirroredOrg{ID: "org-c", Status: "deleted", Revision: 3, Quotas: `{}`})
+	if err := purge("org-c"); err != nil || !erase || !strings.Contains(purgedPhones(erase), "told to erase") {
+		t.Errorf("purge-org of an org KyIdentity deleted: %v, erase %v", err, erase)
 	}
 }
 
@@ -166,9 +180,10 @@ func TestPurgeOrgCLIClosesMeetingsBlocksOnOutageAndResumes(t *testing.T) {
 	link := &kymessages.Link{HTTP: kmSrv.Client()}
 	link.Set(&kymessages.Peer{URL: kmSrv.URL, Secret: secret, Source: kymessages.SourceEnvironment})
 	runCLI := func(org store.OrgID) error {
-		return purgeOrg(ctx, st, org, nil, func(ctx context.Context, id store.OrgID) error {
+		_, err := purgeOrg(ctx, st, org, nil, func(ctx context.Context, id store.OrgID) error {
 			return api.PurgeDeletedOrg(ctx, st, link, id)
 		})
+		return err
 	}
 
 	// First CLI run: roomA1 closes, roomA2 hits 503 -> purge is blocked and org-a data stays.

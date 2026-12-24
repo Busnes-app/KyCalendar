@@ -23,6 +23,14 @@ var ErrNotPurgeable = errors.New("org is not deleted, or is the staff or default
 // (TestPurgeLeavesNothingOfTheOrg).
 var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records", "org_root_records"}
 
+// orgs.erase_phones: whether a deleted org's phones are told to erase their copy (NativeAccountEnded).
+// 0 is no: the org isn't deleted, or an operator deleted it here (TombstoneOrg), which only KyIdentity's
+// own answer may turn into an erasure.
+const (
+	erasePhonesOncePurging = 1 // KyIdentity reported it deleted; its purge has not begun
+	erasePhonesNow         = 2 // set with the audit row of the purge's start, before anything is deleted
+)
+
 // OrgsToPurge lists the deleted orgs whose data is not purged yet.
 func (s *SQLStore) OrgsToPurge(ctx context.Context) ([]OrgID, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM orgs WHERE status = 'deleted' AND purged_at IS NULL ORDER BY id`)
@@ -43,27 +51,28 @@ func (s *SQLStore) OrgsToPurge(ctx context.Context) ([]OrgID, error) {
 
 // TombstoneOrg marks a stale org deleted, for an operator who confirmed in KyIdentity that it
 // is gone (kycalendar purge-org). A poll never purges on absence; only this or KyIdentity's
-// own deleted answer does.
-func (s *SQLStore) TombstoneOrg(ctx context.Context, staff, org OrgID) error {
+// own deleted answer does. phonesErase says whether that answer had come: only then are the org's phones
+// told to erase their copy. After an operator's own purge they hear that their sign-in has ended.
+func (s *SQLStore) TombstoneOrg(ctx context.Context, staff, org OrgID) (phonesErase bool, err error) {
 	if org == staff || org == DefaultOrg {
-		return ErrNotPurgeable
+		return false, ErrNotPurgeable
 	}
 	tx, err := s.beginTx(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted')`), org)
-	if err != nil {
-		return err
+	err = tx.QueryRowContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted') RETURNING erase_phones <> 0`), org).Scan(&phonesErase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotPurgeable
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotPurgeable
+	if err != nil {
+		return false, err
 	}
 	if err := s.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE org_id = ?)`, org); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return phonesErase, tx.Commit()
 }
 
 func (s *SQLStore) orgHasUnclosedMeetings(ctx context.Context, q interface {
@@ -105,15 +114,8 @@ func (s *SQLStore) purgeOrg(ctx context.Context, org OrgID) error {
 	} else if hasOpen {
 		return ErrUnclosedMeetings
 	}
-	// One start row per org, however often a failing purge is retried; none, none deleted.
-	var started int
-	if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM audit_records WHERE action = 'platform.org_purge_started' AND resource = ?`), "org:"+string(org)).Scan(&started); err != nil {
+	if err := s.startPurge(ctx, org); err != nil {
 		return err
-	}
-	if started == 0 {
-		if err := s.insertAudit(ctx, s.db, AuditRecord{Action: "platform.org_purge_started", Resource: "org:" + string(org)}); err != nil {
-			return err
-		}
 	}
 	objects := 0
 	for {
@@ -131,6 +133,32 @@ func (s *SQLStore) purgeOrg(ctx context.Context, org OrgID) error {
 		return err
 	}
 	return s.purgeRest(ctx, org, objects, cals)
+}
+
+// startPurge records that org's purge begins: one start row per org, however often a failing purge is
+// retried, and with it that the phones of an org KyIdentity deleted are told from now on. Without it
+// nothing is deleted and no phone is told.
+func (s *SQLStore) startPurge(ctx context.Context, org OrgID) error {
+	tx, err := s.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The row lock lets one purge at a time look for the start row.
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = CASE WHEN erase_phones = ? THEN ? ELSE erase_phones END WHERE id = ? AND status = 'deleted'`),
+		erasePhonesOncePurging, erasePhonesNow, org); err != nil {
+		return err
+	}
+	var started int
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM audit_records WHERE action = 'platform.org_purge_started' AND resource = ?`), "org:"+string(org)).Scan(&started); err != nil {
+		return err
+	}
+	if started == 0 {
+		if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.org_purge_started", Resource: "org:" + string(org)}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // purgeObjectBatch deletes up to purgeBatchRows of org's objects, stopping past purgeBatchBytes;
@@ -230,13 +258,22 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM owner_usage WHERE owner_kind = 'user' AND owner_id IN (SELECT id FROM users WHERE org_id = ?)`), org); err != nil {
 		return err
 	}
-	// The purge ends no account by itself: the sign-ins stay revoked and forget whose they were, but for
-	// someone disabled before (forgetGoneAccounts).
-	for _, q := range []string{`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id = ?)`,
-		`UPDATE native_session_tombstones SET user_id = '' WHERE user_id IN (SELECT id FROM users WHERE org_id = ? AND status <> 'inactive')`} {
-		if _, err := tx.ExecContext(ctx, s.rebind(q), org); err != nil {
-			return err
-		}
+	// Every ended sign-in of the org forgets whose it was. If its phones are told to erase, "-" for the org
+	// keeps that answer, and of its times only the day of the purge stays: the sweeper drops the row
+	// NativeTombstoneTTL after that day. Otherwise the sign-ins stay revoked, but for someone disabled
+	// before (forgetGoneAccounts).
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id = ?)`), org); err != nil {
+		return err
+	}
+	dayEnd := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET user_id = '', org_id = '-', revoked = TRUE, expires_at = ?, hard_expires_at = ?
+WHERE org_id = ? AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND erase_phones = ?)`), dayEnd, dayEnd, org, org, erasePhonesNow); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET org_id = '',
+ user_id = CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id AND u.status <> 'inactive') THEN '' ELSE user_id END
+WHERE org_id = ?`), org); err != nil {
+		return err
 	}
 	for _, table := range purgeTables {
 		res, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM `+table+` WHERE org_id = ?`), org)

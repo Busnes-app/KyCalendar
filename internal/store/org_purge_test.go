@@ -219,6 +219,59 @@ func TestPurgeIsBoundedAndFailsClosed(t *testing.T) {
 	})
 }
 
+// TestPurgeToldPhonesLeaveAHashAndADay: the purge of an org KyIdentity deleted keeps, for each phone,
+// its token's hash and the day of the purge, and nothing that names a person or an org. The sweeper drops
+// it 100 days after that day.
+func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		purgeWorld(t, s)
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = 1 WHERE id = ?`), DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		ends := func(when string, want map[string]NativeSessionEnd) {
+			t.Helper()
+			for tok, w := range want {
+				if end, err := s.Sessions().NativeSessionEnded(ctx, tok, time.Now()); err != nil || end != w {
+					t.Errorf("%s: %s: %v %v, want %v", when, tok, end, err, w)
+				}
+			}
+		}
+		ends("deleted", map[string]NativeSessionEnd{"phone-out": NativeSessionRevoked, "phone-a": NativeSessionRevoked, "off-out": NativeAccountEnded})
+		if err := s.startPurge(ctx, DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		ends("begun", map[string]NativeSessionEnd{"phone-out": NativeAccountEnded, "phone-a": NativeSessionRevoked})
+		day := time.Now().UTC().Truncate(24 * time.Hour)
+		if err := s.purgeOrg(ctx, DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().UTC().Truncate(24*time.Hour) != day {
+			t.Skip("the day changed during the purge")
+		}
+		told := map[string]NativeSessionEnd{"phone-out": NativeAccountEnded, "phone-in": NativeAccountEnded, "off-out": NativeAccountEnded, "off-in": NativeAccountEnded}
+		ends("purged", told)
+		for tok := range told {
+			var user, org string
+			var revoked bool
+			var expires, hard time.Time
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id, org_id, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &revoked, &expires, &hard); err != nil ||
+				user != "" || org != "-" || !revoked || !expires.Equal(day.Add(24*time.Hour)) || !hard.Equal(expires) {
+				t.Errorf("%s: %q %q %v %v %v (%v)", tok, user, org, revoked, expires, hard, err)
+			}
+		}
+		end := day.Add(24*time.Hour + NativeTombstoneTTL)
+		if err := s.sessions.cleanNativeSignin(ctx, end.Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		ends("on the last day", told)
+		if err := s.sessions.cleanNativeSignin(ctx, end); err != nil {
+			t.Fatal(err)
+		}
+		ends("after 100 days", map[string]NativeSessionEnd{"phone-out": NativeSessionUnknown, "off-in": NativeSessionUnknown})
+	})
+}
+
 // TestRestoreMakesCustomerOrgsStale is the tenancy spec's restore test at the store: after
 // ResetAfterRestore every customer org but a tombstone is stale, refused with every account,
 // and the poll cursor is gone; the staff org is untouched. A full poll then brings back the
@@ -520,8 +573,8 @@ func TestPurgeOrgRefusesUnclosedMeetingsAndCloseOrgMeetingsGuards(t *testing.T) 
 		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'stale' WHERE id = 'org-c'`)); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
-			t.Fatalf("TombstoneOrg(org-c): %v", err)
+		if erase, err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil || erase {
+			t.Fatalf("TombstoneOrg(org-c): %v %v", erase, err)
 		}
 		unclosedC, err := s.Calendars().UnclosedOrgMeetings(ctx, "org-c")
 		if err != nil || len(unclosedC) != 1 || unclosedC[0].ID != "meet_org_c_open_0001" || unclosedC[0].State != "closing" {

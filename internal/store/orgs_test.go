@@ -1007,3 +1007,48 @@ func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
 		}
 	})
 }
+
+// The readiness answer warns long before OrgFresh runs out: late is five minutes without a poll that
+// reached the end, by the database's clock, or no such poll ever. A restore forgets the last one.
+func TestOrgsSyncIsLateAfterFiveMinutes(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		late := func(when string, want bool) {
+			t.Helper()
+			if got, err := s.OrgsSyncLate(ctx); err != nil || got != want {
+				t.Errorf("%s: late %t (%v), want %t", when, got, err, want)
+			}
+		}
+		poll := func(next int64, orgs ...MirroredOrg) {
+			t.Helper()
+			if err := s.ApplyOrgs(ctx, "org-staff", orgs, next); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ago := func(d time.Duration) {
+			t.Helper()
+			if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE server_settings SET value = CAST(`+s.dbNow()+` - `+strconv.Itoa(int(d.Seconds()))+` AS TEXT) WHERE key = ?`), orgsSyncedSetting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		late("never", true)
+		poll(4, MirroredOrg{ID: "org-a", Status: "active", Revision: 5, Enabled: true, Quotas: `{}`})
+		late("a listing cut short", true)
+		poll(5)
+		late("fresh, and nothing had changed", false)
+		ago(5*time.Minute - 10*time.Second)
+		late("almost five minutes", false)
+		ago(5*time.Minute + time.Second)
+		late("more than five minutes", true)
+		poll(4, MirroredOrg{ID: "org-a", Status: "active", Revision: 5, Enabled: true, Quotas: `{}`})
+		late("a listing cut short after it", true)
+		ago(-6 * time.Minute)
+		late("a time ahead", true)
+		poll(6, MirroredOrg{ID: "org-a", Status: "active", Revision: 6, Enabled: true, Quotas: `{}`})
+		late("fresh again", false)
+		if err := s.ResetAfterRestore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		late("after a restore", true)
+	})
+}

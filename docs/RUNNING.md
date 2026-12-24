@@ -290,6 +290,9 @@ sealing finishes that step before it stops.
   does not answer within a second, with only a status word. `GET /livez` answers 200 whenever the
   process serves and never touches the database; restart on it, never on `/readyz`.
   `/healthz` stays the KyPulse health check.
+- Multi-tenant: `/readyz` adds `"tenancy_sync":"failing"` to its 200 once no replica has finished
+  reading KyIdentity's organizations for five minutes, or none ever has. Keep routing requests, but
+  raise an alarm: after 24 hours without an answer every customer is refused.
 - Retry only idempotent requests whose connection failed, never after a timeout.
 - Upstream timeout about 15 seconds for ordinary requests, which end at 14 seconds with 503
   `request_timeout`. That 503 does not prove the request had no effect: check before retrying.
