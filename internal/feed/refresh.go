@@ -143,7 +143,7 @@ func backoff(n int) time.Duration {
 
 // Check fetches sub's link once and mirrors it. The outcome is recorded on sub and in the
 // store whether it succeeds or not; the error returned is the failure, recorded if it is the fetch's. If the
-// owner is paused, before the fetch or during it, it is store.ErrOwnerPaused; then, and when that
+// owner isn't active, before the fetch or during it, it is store.ErrOwnerPaused; then, and when that
 // can't be read, the stored subscription stays as it was, and due.
 func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time.Time) error {
 	var unread error // the owner's state
@@ -176,7 +176,7 @@ func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time
 		sub.NextCheckAt = now.Add(Interval + rand.N(2*time.Minute))
 	}
 	if rerr := r.Store.Calendars().RecordSubscriptionCheck(ctx, sub); rerr != nil {
-		return rerr // the fetch's error is not on record: paused meanwhile, or not stored
+		return rerr // the fetch's error is not on record: owner stopped meanwhile, or not stored
 	}
 	return err
 }
