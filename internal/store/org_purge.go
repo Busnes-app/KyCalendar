@@ -308,7 +308,7 @@ WHERE org_id = ?`), org); err != nil {
 			counts = append(counts, fmt.Sprintf("%s=%d", table, n))
 		}
 	}
-	if err := forgetGoneAccounts(ctx, tx); err != nil {
+	if err := s.forgetGoneAccounts(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM org_usage_buckets WHERE org_id = ?`), org); err != nil {

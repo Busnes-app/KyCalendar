@@ -660,7 +660,7 @@ func (u *userStore) deleteUser(ctx context.Context, id, clause string, args ...a
 	if err != nil {
 		return err
 	}
-	if err := forgetGoneAccounts(ctx, tx); err != nil {
+	if err := u.store.forgetGoneAccounts(ctx, tx); err != nil {
 		return err
 	}
 	if err := u.transferCalendars(ctx, tx, id); err != nil {

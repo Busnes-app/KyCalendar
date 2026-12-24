@@ -190,11 +190,16 @@ const keepRemovedPhone = `by_hand = by_hand OR EXISTS (SELECT 1 FROM revoked_dev
 
 // forgetGoneAccounts takes a deleted account's ID off the tombstones of its sign-ins and leaves "-",
 // which is no account's: they still say that the account is gone, whatever else they said, and name nobody.
-func forgetGoneAccounts(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `UPDATE native_session_tombstones SET user_id = '-', sid_hash = '', device_id = '', created_at = NULL
-WHERE user_id NOT IN ('', '-') AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id)`)
+// They say so for NativeTombstoneTTL from the end of this day at least.
+func (s *SQLStore) forgetGoneAccounts(ctx context.Context, tx *sql.Tx) error {
+	dayEnd := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	_, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET user_id = '-', sid_hash = '', device_id = '', created_at = NULL, `+keepLonger+`
+WHERE user_id NOT IN ('', '-') AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id)`), dayEnd, dayEnd)
 	return err
 }
+
+// keepLonger starts a tombstone's NativeTombstoneTTL again at the time given twice, and never moves it back.
+const keepLonger = `hard_expires_at = CASE WHEN hard_expires_at < ? THEN ? ELSE hard_expires_at END`
 
 // LoginEnd is what a provider's logout tells the native tokens of the login it ends.
 type LoginEnd int
@@ -207,46 +212,43 @@ const (
 
 // end ends the sessions that match where: deleted, or with EndExpired put past their deadline. EndByHand
 // also counts for the sign-ins that had ended before, the tombstones that match earlier: a lost phone's may
-// have expired; only org's, if it is not "". Nothing takes it back. The tombstones that EndExpired and EndByHand
-// match are kept for NativeTombstoneTTL from now at least: another logout may follow, and the phone has to ask.
+// have expired; only org's, if it is not "". Nothing takes it back. However the login ends, those tombstones
+// are kept for NativeTombstoneTTL from now at least: another logout may follow, and the phone has to ask.
 func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where string, args []any, earlier string, earlierArgs ...any) error {
-	if how == EndRevoked {
-		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where), args...)
-		return err
-	}
 	tx, err := s.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := time.Now().UTC()
-	const keep = `UPDATE native_session_tombstones SET hard_expires_at = CASE WHEN hard_expires_at < ? THEN ? ELSE hard_expires_at END`
-	ended := earlier + ` AND (? = '' OR org_id = ?)`
-	endedArgs := append(append([]any{now, now}, earlierArgs...), string(org), string(org))
-	if how == EndExpired {
+	keep := `UPDATE native_session_tombstones SET ` + keepLonger
+	switch how {
+	case EndExpired:
 		if _, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ? WHERE `+where), append([]any{now.Add(-time.Hour)}, args...)...); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE `+ended), endedArgs...); err != nil {
+	case EndByHand:
+		keep += `, by_hand = TRUE`
+		rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where+` RETURNING token_hash`), args...)
+		if err != nil {
 			return err
 		}
-		return tx.Commit()
-	}
-	rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where+` RETURNING token_hash`), args...)
-	if err != nil {
-		return err
-	}
-	tokens, err := scanStrings(rows)
-	if err != nil {
-		return err
-	}
-	const mark = keep + `, by_hand = TRUE WHERE `
-	for _, t := range tokens { // also a session from before sid_hash
-		if _, err := tx.ExecContext(ctx, s.store.rebind(mark+`token_hash = ?`), now, now, t); err != nil {
+		tokens, err := scanStrings(rows)
+		if err != nil {
+			return err
+		}
+		for _, t := range tokens { // also a session from before sid_hash
+			if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE token_hash = ?`), now, now, t); err != nil {
+				return err
+			}
+		}
+	default:
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where), args...); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, s.store.rebind(mark+ended), endedArgs...); err != nil {
+	endedArgs := append(append([]any{now, now}, earlierArgs...), string(org), string(org))
+	if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE `+earlier+` AND (? = '' OR org_id = ?)`), endedArgs...); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -279,11 +281,18 @@ func (s *sessionStore) markExpired(ctx context.Context, ex interface {
 	return nil
 }
 
+// cleanNativeSignin drops pending flows past their time, and the tombstones a phone has had NativeTombstoneTTL
+// to ask about: since the sign-in's own end, the last logout (end), the removal of the phone and the last
+// change to a disabled account, and never while its deleted organisation waits for the purge.
 func (s *sessionStore) cleanNativeSignin(ctx context.Context, now time.Time) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE expires_ms <= ?`), now.UnixMilli()); err != nil {
 		return err
 	}
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM native_session_tombstones WHERE hard_expires_at <= ?`), now.Add(-NativeTombstoneTTL))
+	before := now.Add(-NativeTombstoneTTL)
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM native_session_tombstones WHERE hard_expires_at <= ?
+ AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id AND u.status = 'inactive' AND u.updated_at > ?)
+ AND NOT EXISTS (SELECT 1 FROM revoked_devices d WHERE d.user_id = native_session_tombstones.user_id AND d.device_id = native_session_tombstones.device_id AND d.revoked_at > ?)
+ AND NOT EXISTS (SELECT 1 FROM orgs g WHERE g.id = native_session_tombstones.org_id AND g.erase_phones = ?)`), before, before, before, erasePhonesOncePurging)
 	return err
 }
 

@@ -456,12 +456,14 @@ func TestAnExpiredSignInOfADisabledAccountEnds(t *testing.T) {
 		}
 		answers := func(code string) {
 			t.Helper()
-			r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
-			r.Header.Set("Authorization", "Bearer "+phone)
-			rec := httptest.NewRecorder()
-			var got struct{ Code string }
-			if w.s.ServeHTTP(rec, r); rec.Code != http.StatusUnauthorized || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Code != code {
-				t.Errorf("%s: %d %s, want 401 %s", before, rec.Code, rec.Body, code)
+			for _, path := range []string{"/api/calendars", "/api/booking-types"} {
+				r := httptest.NewRequest(http.MethodGet, path, nil)
+				r.Header.Set("Authorization", "Bearer "+phone)
+				rec := httptest.NewRecorder()
+				var got struct{ Code string }
+				if w.s.ServeHTTP(rec, r); rec.Code != http.StatusUnauthorized || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Code != code {
+					t.Errorf("%s: %s: %d %s, want 401 %s", before, path, rec.Code, rec.Body, code)
+				}
 			}
 		}
 		switch before {
