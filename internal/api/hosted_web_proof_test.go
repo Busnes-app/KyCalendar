@@ -260,3 +260,52 @@ func checkTenantSigningAuthority(t *testing.T, transport string) {
 		}
 	}
 }
+
+// An account may write 300 records, slots and keys an hour, counted over all their routes together.
+// Reading goes on, and nobody else is held up.
+func TestHostedKeyWritesPerHour(t *testing.T) {
+	t.Parallel()
+	srv, st, cfg := newHostedTestServer(t)
+	const device = "phone"
+	keys := map[string]*hybridsig.PrivateKey{}
+	member := func(id string) e2eeSession {
+		u := &store.User{ID: id, Username: id, Email: id + "@example.test", Role: "user", Status: "active", OrgID: "org-a"}
+		if err := st.Users().CreateUser(t.Context(), u); err != nil {
+			t.Fatal(err)
+		}
+		c := makeE2EESession(t, st, cfg, u)
+		keys[id] = seedProofDevice(t, st, c, device, "bridge")
+		if err := st.E2EE().CreateAccountKeySlot(t.Context(), c.org, store.E2EEKeySlot{UserID: id, SlotID: "keyring", Kind: "keyring", Wrapped: []byte("sealed")}); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// Bodies no route accepts: what counts is the attempt, so nothing has to be sealed here.
+	send := func(c e2eeSession, r [2]string) (code int, limited bool) {
+		header := map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, c, device, keys[c.user.ID], r[0], r[1])}
+		w := e2eeReq(t, srv, c, r[0], r[1], "[]", header)
+		return w.Code, w.Code == http.StatusTooManyRequests && strings.Contains(w.Body.String(), "rate_limited") && w.Header().Get("Retry-After") != ""
+	}
+	routes := [][2]string{
+		{"POST", "/api/e2ee/v1/calendars"}, {"POST", "/api/e2ee/v1/accounts/me/chains/pins"}, {"POST", "/api/e2ee/v1/accounts/me/reset"},
+		{"PUT", "/api/e2ee/v1/accounts/me/slots/keyring"}, {"PUT", "/api/e2ee/v1/accounts/me/previous-keys/1"},
+		{"POST", "/api/e2ee/v1/calendars/x/chains/calendar"}, {"POST", "/api/e2ee/v1/groups/x/chains/group"},
+	}
+	alice, bob := member("alice"), member("bob")
+	for i := range 300 {
+		if code, _ := send(alice, routes[i%len(routes)]); code != 400 && code != 404 {
+			t.Fatalf("write %d %v: %d", i+1, routes[i%len(routes)], code)
+		}
+	}
+	for _, r := range routes {
+		if code, limited := send(alice, r); !limited {
+			t.Errorf("%v past the limit: %d, want 429 rate_limited", r, code)
+		}
+	}
+	if code, _ := send(bob, routes[0]); code != 400 {
+		t.Errorf("somebody else: %d", code)
+	}
+	if w := e2eeReq(t, srv, alice, "GET", "/api/e2ee/v1/calendars", nil, nil); w.Code != http.StatusOK {
+		t.Errorf("reading past the limit: %d", w.Code)
+	}
+}
