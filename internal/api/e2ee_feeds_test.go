@@ -29,6 +29,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
+	"github.com/google/uuid"
 )
 
 // p6Feed is an outside calendar's server: its body, status and validators change under the test.
@@ -344,7 +345,7 @@ func (w *p6World) refresh(calID string) *store.Subscription {
 // calendar the caller doesn't own, is refused; client object writes into it are refused.
 func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 	w := newP6World(t)
-	const calID = "cal_p6_feed"
+	calID := api.CalendarIDForTest("cal_p6_feed")
 	ck := w.createFeedCalendar(w.alice, calID, "MARKER-CALNAME-Holidays", "MARKER-CALDESC-school")
 
 	for name, body := range map[string]map[string]any{
@@ -359,7 +360,7 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 	if rec := w.subscribe(w.bob, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != http.StatusNotFound {
 		t.Errorf("bob subscribing alice's calendar: %d, want 404", rec.Code)
 	}
-	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": "cal-init-" + w.bob.user.ID, "url": w.link}); rec.Code != http.StatusNotFound {
+	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": api.CalendarIDForTest("cal-init-" + w.bob.user.ID), "url": w.link}); rec.Code != http.StatusNotFound {
 		t.Errorf("alice subscribing bob's calendar: %d, want 404", rec.Code)
 	}
 	if w.feed.hits != 0 {
@@ -430,7 +431,7 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 	w.noMarker("MARKER-CALNAME", "MARKER-CALDESC", "MARKER-FEED-ALPHA", secret)
 
 	// A sealed name must be a calendar-level part: plaintext bytes and a stray slug are refused.
-	plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: "cal_p6_plain", Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
+	plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: api.CalendarIDForTest("cal_p6_plain"), Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +440,7 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 		"plaintext metadata": {"sealed_metadata": []byte(`{"name":"MARKER-PLAIN"}`)},
 		"readable slug":      {"sealed_metadata": good, "slug": "MARKER-SLUG"},
 	} {
-		body["id"], body["chain_record"], body["wrap_record"], body["wrapped_seed"] = "cal_p6_plain", plan.Record.Encode(), plan.Wraps[0].Record.Encode(), plan.Wraps[0].Ciphertext
+		body["id"], body["chain_record"], body["wrap_record"], body["wrapped_seed"] = api.CalendarIDForTest("cal_p6_plain"), plan.Record.Encode(), plan.Wraps[0].Record.Encode(), plan.Wraps[0].Ciphertext
 		rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/e2ee/v1/calendars", body, w.alice.proof("POST", "/api/e2ee/v1/calendars"))
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d %s, want 422", name, rec.Code, rec.Body.String())
@@ -457,7 +458,7 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 // stay as they were, and the return brings the new version.
 func TestAPausedPersonsOutsideCalendarsWait(t *testing.T) {
 	w := newP6World(t)
-	owners := map[string]*p4Client{"cal_p6_wait_a": w.alice, "cal_p6_wait_b": w.bob}
+	owners := map[string]*p4Client{api.CalendarIDForTest("cal_p6_wait_a"): w.alice, api.CalendarIDForTest("cal_p6_wait_b"): w.bob}
 	first, was := map[string]map[string]*store.CalendarObject{}, map[string]*store.Subscription{}
 	for id, c := range owners {
 		w.createFeedCalendar(c, id, "Feed", "")
@@ -589,7 +590,7 @@ func (r *onRead) Read(p []byte) (int, error) {
 // before the fetch prevents it, one during it keeps the result out: no half-made subscription is left.
 func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	w := newP6World(t)
-	const id = "cal_p6_stop"
+	id := api.CalendarIDForTest("cal_p6_stop")
 	w.createFeedCalendar(w.alice, id, "Feed", "")
 	users, cals := w.st.Users(), w.st.Calendars()
 	var updates int64
@@ -726,7 +727,7 @@ func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context,
 // the first check after the return brings its events back.
 func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
 	w := newP6World(t)
-	const id = "cal_p6_half"
+	id := api.CalendarIDForTest("cal_p6_half")
 	w.createFeedCalendar(w.alice, id, "Feed", "")
 	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": id, "url": w.link}); rec.Code != http.StatusCreated {
 		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body)
@@ -760,7 +761,7 @@ func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
 // minutes, 1 hour, then 6 hours; a success returns to every 15 minutes plus jitter.
 func TestE2EEP6FeedRefreshSealedBackoff(t *testing.T) {
 	w := newP6World(t)
-	const calID = "cal_p6_refresh"
+	calID := api.CalendarIDForTest("cal_p6_refresh")
 	ck := w.createFeedCalendar(w.alice, calID, "Feed", "")
 	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != http.StatusCreated {
 		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body.String())
@@ -852,7 +853,7 @@ func TestE2EEP6FeedRefreshSealedBackoff(t *testing.T) {
 // and rotates, and the next refresh seals to the new version, which Bob's keys don't open.
 func TestE2EEP6FeedSealsToNewVersionAfterRotate(t *testing.T) {
 	w := newP6WorldWith(t, func(c *config.Config) { c.Tenancy.Sharing = true })
-	const calID = "cal_p6_rotate"
+	calID := api.CalendarIDForTest("cal_p6_rotate")
 	gen, err := contentkey.PlanOrgRootGenesis(w.adm.dev, w.dir[w.adm.user.ID].Bundles, "confirm", 0, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -949,7 +950,7 @@ func TestE2EEP6FeedSealsToNewVersionAfterRotate(t *testing.T) {
 // personal calendar, whatever client signs it. Taking access away and changing the key still work.
 func TestHostedSharingSwitch(t *testing.T) {
 	w := newP6World(t)
-	const calID = "cal_p6_switch"
+	calID := api.CalendarIDForTest("cal_p6_switch")
 	path := "/api/e2ee/v1/calendars/" + calID
 	gen, err := contentkey.PlanOrgRootGenesis(w.adm.dev, w.dir[w.adm.user.ID].Bundles, "confirm", 0, nil)
 	if err != nil {
@@ -1110,13 +1111,16 @@ func TestHostedSharingSwitch(t *testing.T) {
 
 // A calendar ID is client-chosen and ends up in the URLs and export files of everybody the calendar
 // is shared with, so its length and characters are bounded at creation (64 bytes, as PostgreSQL
-// stores; generated IDs are 40).
+// stores; generated IDs are 40). A hosted server takes only a random UUID, so no name another
+// organization could use, or learn the use of, is accepted there.
 func TestE2EECreateCalendarBoundsID(t *testing.T) {
 	w := newP6World(t)
-	w.createFeedCalendar(w.alice, "cal_"+strings.Repeat("a", 60), "At the limit", "")
-	w.createFeedCalendar(w.alice, "Cal-1.b_2", "Every kind of character", "")
+	w.createFeedCalendar(w.alice, uuid.NewString(), "As the web page makes it", "")
+	w.createFeedCalendar(w.alice, "cal_"+uuid.NewString(), "As the server makes it", "")
+	v7 := uuid.Must(uuid.NewV7()).String()
 	path := "/api/e2ee/v1/calendars"
-	for _, id := range []string{"cal_" + strings.Repeat("a", 61), ".", "..", "a/b", "a b", "a%2e", "a\\b", "cal_é", "a\x00"} {
+	for _, id := range []string{"cal_board", "Cal-1.b_2", v7, strings.ToUpper(uuid.NewString()), "cal_cal_" + uuid.NewString(), "tasks_" + uuid.NewString(),
+		"cal_" + strings.Repeat("a", 61), ".", "..", "a/b", "a b", "a%2e", "a\\b", "cal_é", "a\x00"} {
 		plan, err := contentkey.PlanCalendarCreate(contentkey.CalendarChainIn{Dev: w.alice.dev, CalendarID: id, Owner: w.alice.user.ID, Dir: w.dir, Pins: w.alice.pins})
 		if err != nil {
 			t.Fatal(err)
@@ -1140,13 +1144,13 @@ func TestWebEnrollmentBoundsCalendarIDs(t *testing.T) {
 	srv, st, cfg := newHostedTestServer(t)
 	env := p4Env{t: t, srv: srv, st: st, cfg: cfg, org: "org-a"}
 	u := isolationUser(t, st, "member-a", "user", env.org)
-	for _, ids := range [][]string{{"..", "tasks"}, {"cal", "."}, {"cal a", "tasks"}} {
+	for _, ids := range [][]string{{"..", uuid.NewString()}, {uuid.NewString(), "."}, {"cal a", uuid.NewString()}, {uuid.NewString(), "tasks"}} {
 		p := env.prepareWebEnrollment(u, ids...)
 		if w := e2eeReq(t, srv, p.session, "POST", "/api/e2ee/v1/accounts/me/enroll", p.body, nil); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_parts") {
 			t.Errorf("enrollment with %q: %d %s", ids, w.Code, w.Body)
 		}
 	}
-	p := env.prepareWebEnrollment(u, "Cal-1.b_2", "tasks")
+	p := env.prepareWebEnrollment(u, uuid.NewString(), "cal_"+uuid.NewString())
 	if w := e2eeReq(t, srv, p.session, "POST", "/api/e2ee/v1/accounts/me/enroll", p.body, nil); w.Code != http.StatusCreated {
 		t.Errorf("enrollment: %d %s", w.Code, w.Body)
 	}

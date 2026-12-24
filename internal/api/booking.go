@@ -176,8 +176,26 @@ func (s *Server) bookingTypeView(t *store.BookingType) bookingTypeView {
 
 func between(v, lo, hi int) bool { return v >= lo && v <= hi }
 
-// applyBookingType validates b at the boundary and writes it into t.
+// bookingUnavailable refuses u while booking pages are not available to them, nil while they are.
+func (s *Server) bookingUnavailable(ctx context.Context, u *store.User) *apiError {
+	reason, err := s.bookingReason(ctx, u)
+	if err != nil {
+		return &apiError{status: http.StatusInternalServerError, msg: "Failed to check booking pages"}
+	}
+	if reason != "" {
+		return &apiError{status: http.StatusConflict, msg: "Booking pages are not available to you: " + bookingWords(reason), code: reason}
+	}
+	return nil
+}
+
+// applyBookingType validates b at the boundary and writes it into t. A page's title, zone and hours are
+// readable to the server, so a hosted one stores none, not even turned off, while pages are unavailable.
 func (s *Server) applyBookingType(ctx context.Context, u *store.User, b bookingTypeBody, t *store.BookingType) *apiError {
+	if s.hosted() || b.Enabled {
+		if apiErr := s.bookingUnavailable(ctx, u); apiErr != nil {
+			return apiErr
+		}
+	}
 	bad := func(msg string) *apiError {
 		return &apiError{status: http.StatusBadRequest, msg: msg, code: "invalid"}
 	}
@@ -216,15 +234,6 @@ func (s *Server) applyBookingType(ctx context.Context, u *store.User, b bookingT
 	c, err := s.store.Calendars().GetCalendarByID(ctx, b.CalendarID)
 	if err != nil || c.OwnerKind != "user" || c.OwnerID != u.ID || c.Subscribed || !c.Holds(ical.CompEvent) {
 		return bad("Choose one of your own event calendars")
-	}
-	if b.Enabled {
-		reason, err := s.bookingReason(ctx, u)
-		if err != nil {
-			return &apiError{status: http.StatusInternalServerError, msg: "Failed to check booking pages"}
-		}
-		if reason != "" {
-			return &apiError{status: http.StatusConflict, msg: "Booking pages are not available to you: " + bookingWords(reason), code: reason}
-		}
 	}
 	ws, _ := json.Marshal(b.Windows)
 	t.Enabled, t.Title, t.DurationMin, t.Zone, t.Windows = b.Enabled, title, b.DurationMin, b.Zone, string(ws)
@@ -334,6 +343,12 @@ func (s *Server) handleUpdateBookingType(w http.ResponseWriter, r *http.Request)
 // handleRotateBookingType gives the page a new address; the old one is dead at once.
 func (s *Server) handleRotateBookingType(w http.ResponseWriter, r *http.Request) {
 	if t := s.ownBookingType(w, r); t != nil {
+		if s.hosted() {
+			if apiErr := s.bookingUnavailable(r.Context(), sessionUser(r.Context())); apiErr != nil {
+				s.writeAPIError(w, apiErr)
+				return
+			}
+		}
 		t.Slug = crypto.RandomHex(16)
 		s.saveBookingType(w, r, t)
 	}

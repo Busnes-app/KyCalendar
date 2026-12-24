@@ -198,8 +198,8 @@ func verifyHostedEnrollment(t *testing.T, s *Server, u *store.User, capability [
 	}
 	org := string(store.OrgOf(u))
 	in := contentkey.WebEnrollmentInput{Org: org, Account: u.ID, Email: u.Email, Device: contentkey.Device{ID: "browser", Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: signing.Public().Bytes()}, SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{7}, 64)...)}
-	in.CalendarID = "cal-" + u.ID
-	in.TaskListID = "tasks-" + u.ID
+	in.CalendarID = CalendarIDForTest("cal-" + u.ID)
+	in.TaskListID = CalendarIDForTest("tasks-" + u.ID)
 	batch, err := contentkey.BuildWebEnrollment(in, idKey)
 	if err != nil {
 		t.Fatal(err)

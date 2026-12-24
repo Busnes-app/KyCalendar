@@ -291,6 +291,10 @@ func (s *Server) handleE2EECreateCalendar(w http.ResponseWriter, r *http.Request
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "A calendar ID is 1 to 64 letters, digits, dots, dashes and underscores", "code": "invalid_id"})
 		return
 	}
+	if s.hosted() && !store.RandomCalendarID(id) {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "A calendar ID is a random UUID", "code": "invalid_id"})
+		return
+	}
 	// EE3: only the sealed part names the calendar; a readable slug would be a second name.
 	if slug := strings.TrimSpace(req.Slug); slug != "" && slug != id {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "A calendar's slug is its ID; its name is sealed", "code": "plaintext_refused"})

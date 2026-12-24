@@ -62,7 +62,7 @@ func newP6Booking(t *testing.T) *p6Booking {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &p6Booking{p6World: w, fake: fake, kypost: key, calID: "cal_p6_book"}
+	b := &p6Booking{p6World: w, fake: fake, kypost: key, calID: api.CalendarIDForTest("cal_p6_book")}
 	b.ck1 = w.createFeedCalendar(w.alice, b.calID, "Bookings", "")
 	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/booking-types", map[string]any{
 		"enabled": true, "title": "Intro call", "duration_min": 60, "zone": "UTC", "notice_min": 60, "horizon_days": 3,
@@ -382,4 +382,71 @@ func mustTime(t *testing.T, s string) time.Time {
 		t.Fatal(err)
 	}
 	return at
+}
+
+// While booking pages are off on a hosted server, no route of theirs stores anything: a page's
+// title, zone and hours are readable to the server, turned on or not. Only deleting works. The
+// routes come from the hosted list, so a new one has to be named here.
+func TestHostedBookingRoutesStoreNothingWhileOff(t *testing.T) {
+	b := newP6Booking(t)
+	var id string
+	if err := b.raw().QueryRowContext(b.ctx, `SELECT id FROM booking_types`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.st.Settings().SetSetting(b.ctx, "booking_pages_allowed", "false"); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() string {
+		t.Helper()
+		var out string
+		var types, bookings int
+		if err := b.raw().QueryRowContext(b.ctx, `SELECT slug || '|' || title || '|' || zone || '|' || windows FROM booking_types WHERE id = '`+id+`'`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.raw().QueryRowContext(b.ctx, `SELECT (SELECT COUNT(*) FROM booking_types), (SELECT COUNT(*) FROM bookings)`).Scan(&types, &bookings); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(out, types, bookings)
+	}
+	before := stored()
+	page := map[string]any{"enabled": false, "title": "MARKER-TITLE", "duration_min": 30, "zone": "Europe/Oslo", "notice_min": 60, "horizon_days": 3,
+		"windows": []map[string]any{{"day": 1, "start": "09:00", "end": "17:00"}}, "calendar_id": b.calID}
+	link := map[string]any{"id": "x", "token": "y"}
+	bodies := map[string]any{
+		"POST /api/booking-types": page, "PUT /api/booking-types/{id}": page, "POST /api/booking-types/{id}/rotate": nil,
+		"POST /api/book/{slug}/hold":  map[string]any{"start": "2030-01-01T10:00:00Z", "name": "Carol", "email": "carol@example.net"},
+		"POST /api/book/confirm/view": link, "POST /api/book/confirm": link, "POST /api/book/manage": link,
+		"POST /api/book/manage/cancel": link, "POST /api/book/manage/reschedule": link,
+	}
+	seen := 0
+	for route := range api.HostedRouteAllowlistForTest() {
+		method, path, _ := strings.Cut(route, " ")
+		if !strings.HasPrefix(path, "/api/book") || method == "GET" || method == "DELETE" {
+			continue
+		}
+		body, ok := bodies[route]
+		if !ok {
+			t.Errorf("%s is on the hosted list and not in this test", route)
+			continue
+		}
+		seen++
+		path = strings.NewReplacer("{id}", id, "{slug}", b.slug).Replace(path)
+		var rec *httptest.ResponseRecorder
+		if strings.HasPrefix(path, "/api/booking-types") {
+			if rec = e2eeReq(t, b.srv, b.alice.sess, method, path, body, nil); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"off"`) {
+				t.Errorf("%s: %d %s, want 409 off", route, rec.Code, rec.Body)
+			}
+		} else if rec = b.visit(newVisitor(), method, path, body); rec.Code < 400 || rec.Code >= 500 {
+			t.Errorf("%s: %d %s, want a refusal", route, rec.Code, rec.Body)
+		}
+		if now := stored(); now != before {
+			t.Fatalf("%s stored something: %s, was %s", route, now, before)
+		}
+	}
+	if seen != len(bodies) {
+		t.Errorf("%d of %d routes are on the hosted list", seen, len(bodies))
+	}
+	if rec := e2eeReq(t, b.srv, b.alice.sess, "DELETE", "/api/booking-types/"+id, nil, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete while off: %d %s", rec.Code, rec.Body)
+	}
 }

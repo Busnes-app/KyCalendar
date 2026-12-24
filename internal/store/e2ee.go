@@ -14,6 +14,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/google/uuid"
 )
 
 // E2EEMaxPageSize caps paged sync and chain reads (EE13).
@@ -331,11 +332,11 @@ func (e *e2eeStore) Snapshot(ctx context.Context, fn func(E2EEExportReader) erro
 	if e.tx != nil {
 		return fn(e)
 	}
-	opts := &sql.TxOptions{ReadOnly: true}
-	if e.store.driver == "postgres" {
-		opts.Isolation = sql.LevelRepeatableRead
+	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+	if e.store.driver != "postgres" {
+		opts.Isolation = sql.LevelDefault
 	}
-	tx, err := e.store.db.BeginTx(ctx, opts)
+	tx, err := e.store.beginTxOpts(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -728,6 +729,14 @@ func (e *e2eeStore) CreateSealedCalendar(ctx context.Context, org OrgID, cal *Ca
 // generated IDs are 40. Older rows may break the rule, so both ways to create one check it first.
 func ValidCalendarID(id string) bool {
 	return id != "" && len(id) <= 64 && id != "." && id != ".." && strings.Trim(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
+}
+
+// RandomCalendarID reports whether id is a random UUID as the web page makes it, or with the
+// server's own "cal_" before it. IDs are shared by all organizations, so on a hosted server a chosen
+// one could occupy, or by a refusal find, another's; a random one can't be guessed.
+func RandomCalendarID(id string) bool {
+	u, err := uuid.Parse(strings.TrimPrefix(id, "cal_"))
+	return err == nil && u.Version() == 4 && u.String() == strings.TrimPrefix(id, "cal_")
 }
 
 // createSealedCalendarTx uses the caller's org lock and transaction for the

@@ -36,7 +36,7 @@ func (s *SQLStore) ApplyInstaller(ctx context.Context, b applysetup.Common, chec
 	var tx *sql.Tx
 	var err error
 	if check {
-		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		tx, err = s.beginTxOpts(ctx, &sql.TxOptions{ReadOnly: true})
 	} else {
 		tx, err = s.lockedTx(ctx, "local-admins", "user-names")
 	}

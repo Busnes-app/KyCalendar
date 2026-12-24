@@ -72,7 +72,8 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const calID, uid = "cal_p6_meet", "meet-1@example.com"
+	const uid = "meet-1@example.com"
+	calID := api.CalendarIDForTest("cal_p6_meet")
 	ck := w.createFeedCalendar(w.alice, calID, "Work", "")
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\n" +
 		"DTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:MARKER-MEETING-TITLE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"

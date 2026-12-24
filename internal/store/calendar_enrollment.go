@@ -79,7 +79,7 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 	}
 
 	keys, err := batch.Verify(string(org), userID, email)
-	if err != nil || !ValidCalendarID(keys.CalendarID) || !ValidCalendarID(keys.TaskListID) {
+	if err != nil || !RandomCalendarID(keys.CalendarID) || !RandomCalendarID(keys.TaskListID) {
 		return ErrInvalidParts
 	}
 	slot := E2EEKeySlot{UserID: userID, SlotID: "keyring", Kind: "keyring", Wrapped: batch.Wrapped, Params: base64.RawURLEncoding.EncodeToString(batch.InboxWrap), PublicKey: keys.Slot, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, AccountKeyVersion: 1}
