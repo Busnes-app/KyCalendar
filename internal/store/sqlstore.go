@@ -1612,9 +1612,8 @@ ON CONFLICT (issuer, subject) DO UPDATE SET `+keepSubjectOrg+`, state = excluded
 
 // forgetMessages deletes the messages an erased person sent or was sent, and what waits in their inbox: they
 // name them, and none is delivered any more. A message that names no account is known by its address alone,
-// email, and may be somebody else's: one from before the person's account stays, one queued since a newer
-// account of the organisation has the address, and every one while a colleague's account that is in use has
-// it. PruneOutbox deletes those later. The rows are locked in the order of their IDs, so that two people who
+// email, and may be somebody else's: one from before the person's account stays, and one queued when another
+// account of the organisation had the address, if that is newer or in use. PruneOutbox deletes those later. The rows are locked in the order of their IDs, so that two people who
 // wrote to each other can be erased at once.
 func (u *userStore) forgetMessages(ctx context.Context, tx *sql.Tx, userID, email string) error {
 	lock := ""
@@ -1624,7 +1623,7 @@ func (u *userStore) forgetMessages(ctx context.Context, tx *sql.Tx, userID, emai
 	if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE id IN (SELECT o.id FROM scheduling_outbox o
  WHERE o.sender_id = ? OR o.recipient_id = ? OR o.recipient_id = '' AND ? <> '' AND LOWER(o.recipient) = LOWER(?) AND EXISTS (SELECT 1 FROM users e
  WHERE e.id = ? AND e.org_id = o.org_id AND e.created_at <= o.created_at AND NOT EXISTS (SELECT 1 FROM users v
- WHERE v.id <> e.id AND v.org_id = e.org_id AND LOWER(v.email) = LOWER(?) AND (v.status <> 'inactive' OR v.created_at > e.created_at AND v.created_at <= o.created_at)))
+ WHERE v.id <> e.id AND v.org_id = e.org_id AND LOWER(v.email) = LOWER(?) AND v.created_at <= o.created_at AND (v.status <> 'inactive' OR v.created_at > e.created_at)))
  ORDER BY o.id`+lock+`)`), userID, userID, email, "mailto:"+email, userID, email); err != nil {
 		return err
 	}

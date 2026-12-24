@@ -104,9 +104,9 @@ These can still name the person afterwards:
   an event the person was invited to. The daily clean-up removes them, after about 30 days at the latest.
 - **The guests of other people's video meetings**, as long as the meeting is kept.
 - **Booking requests** the person sent through somebody else's booking page.
-- **A queued message that names only an address**, if it is older than the person's account, if another active
-  account of the same organization has that address, or if a newer account there already had it when the message
-  was queued. The daily clean-up removes it too.
+- **A queued message that names only an address**, if it is older than the person's account, or if another
+  account of the same organization, newer or in use, had that address when the message was queued. The daily
+  clean-up removes it too.
 
 What KyCalendar keeps is the person's ID at KyIdentity, a random string, so that a sign-in that was under
 way doesn't make the account anew. It goes when the organization is deleted, or when another sign-in provider

@@ -298,8 +298,8 @@ func TestARestoreForgetsWhoWasDisabled(t *testing.T) {
 }
 
 // What an erasure takes from the queue: a message by address alone is the erased person's if it was queued
-// since they have their account, before a newer account of their organisation had the address, and while no
-// account in use there has it. Their inbox goes, nobody else's.
+// since they have their account and no other account of their organisation, newer or in use, had the address
+// then. Their inbox goes, nobody else's.
 func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx, users := t.Context(), s.Users()
@@ -314,7 +314,7 @@ func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 		for i, u := range []struct {
 			id, status string
 			org        OrgID
-		}{{"older", "inactive", "org-a"}, {"ann", "active", "org-a"}, {"ben", "active", "org-b"}, {"newer", "inactive", "org-a"}, {"cleo", "active", "org-c"}, {"dora", "active", "org-b"}} {
+		}{{"older", "inactive", "org-a"}, {"ann", "active", "org-a"}, {"ben", "active", "org-b"}, {"newer", "inactive", "org-a"}, {"back", "active", "org-a"}, {"cleo", "active", "org-c"}, {"dora", "active", "org-b"}} {
 			p := ssoPerson(u.id, u.id, u.status)
 			p.OrgID, p.Email, p.CreatedAt = u.org, "ann@example.com", now.Add(time.Duration(i)*time.Hour)
 			if err := users.CreateUser(ctx, p); err != nil {
@@ -326,7 +326,7 @@ func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 			id    string
 			org   OrgID
 			hours float64
-		}{{"to-older", "org-a", 0.5}, {"to-ann", "org-a", 1.5}, {"beside-ben", "org-a", 2.5}, {"to-newer", "org-a", 3.5}, {"to-ben-or-dora", "org-b", 6}} {
+		}{{"to-older", "org-a", 0.5}, {"to-ann", "org-a", 1.5}, {"beside-ben", "org-a", 2.5}, {"to-newer", "org-a", 3.5}, {"to-ben-or-dora", "org-b", 7}} {
 			exec(`INSERT INTO scheduling_outbox (id, dedupe_key, sender_id, method, recipient, body, status, next_attempt_at, created_at, recipient_id, org_id) VALUES (?, ?, 'somebody', 'REQUEST', 'mailto:Ann@example.com', ?, 'pending', ?, ?, '', ?)`,
 				m.id, m.id, []byte("x"), now, now.Add(time.Duration(m.hours*float64(time.Hour))), m.org)
 		}
@@ -337,7 +337,7 @@ func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 		if got := fmt.Sprint(values(t, s, `SELECT id FROM scheduling_outbox ORDER BY id`)); got != "[to-ben-or-dora to-newer to-older]" {
 			t.Errorf("the queue: %s", got)
 		}
-		if got := fmt.Sprint(values(t, s, `SELECT user_id FROM scheduling_inbox ORDER BY user_id`)); got != "[ben cleo newer older]" {
+		if got := fmt.Sprint(values(t, s, `SELECT user_id FROM scheduling_inbox ORDER BY user_id`)); got != "[back ben cleo newer older]" {
 			t.Errorf("inboxes: %s", got)
 		}
 		if err := users.UpdateKySignOnProfile(ctx, "ann", "Ann", "ann@example.com"); !errors.Is(err, ErrNotFound) {

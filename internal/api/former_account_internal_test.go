@@ -211,7 +211,7 @@ func TestAnErasedPersonLeavesNoNameOrAddress(t *testing.T) {
 				}
 				return u
 			}
-			at := time.Now().UTC().Add(-48 * time.Hour)
+			var at time.Time
 			message := func(id, sender, recipient, recipientID, status, body string) {
 				t.Helper()
 				q := `INSERT INTO scheduling_outbox (id, dedupe_key, sender_id, method, recipient, body, status, next_attempt_at, created_at, recipient_id, org_id) VALUES ($1, $1, $2, 'REQUEST', $3, $4, $5, $6, $6, $7, 'org-a')`
@@ -278,6 +278,7 @@ func TestAnErasedPersonLeavesNoNameOrAddress(t *testing.T) {
 			}
 
 			old, ben := signIn("anna-1", address), signIn("ben", "ben@example.com")
+			at = time.Now().UTC() // what is older than her account wouldn't be known as hers
 			message("sent", old.ID, "mailto:ben@example.com", ben.ID, "pending", "ORGANIZER:mailto:"+address)
 			message("received", ben.ID, "mailto:"+address, old.ID, "delivered", "")
 			message("by-address", ben.ID, "mailto:Anna@example.com", "", "failed", "")
