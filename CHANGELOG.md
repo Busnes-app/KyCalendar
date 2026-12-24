@@ -15,7 +15,8 @@
   server asks KyIdentity once more right before it begins. For the later answer the server keeps the hash of the phone's sign-in and the day, and
   nothing that names a person or an organisation. After `kycalendar purge-org` for an organisation that
   KyIdentity has not reported deleted, phones are only signed out and keep their copy; the command says
-  which of the two it was. Upgrade every replica before deleting an organisation. One additive migration (64).
+  which of the two it was. For one it has reported, the command also asks KyIdentity once more and deletes
+  nothing without its answer. Upgrade every replica before deleting an organisation. One additive migration (64).
 
 - Multi-tenant: `GET /readyz` adds `"tenancy_sync":"failing"` once no server has finished reading
   KyIdentity's organisations for five minutes, or none has in the five minutes since this one started. The answer stays 200: everybody can

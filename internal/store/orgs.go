@@ -304,8 +304,8 @@ WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o
 		}
 		if o.Status == "deleted" {
 			// KyIdentity's own word, the only deletion phones are told of, also if an operator deleted the
-			// org here first (TombstoneOrg).
-			if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = ? WHERE id = ? AND status = 'deleted' AND erase_phones = 0 AND purged_at IS NULL`), erasePhonesOncePurging, o.ID); err != nil {
+			// org here first (TombstoneOrg). Its revision is where the purge asks for the word again.
+			if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = ?, revision = ? WHERE id = ? AND status = 'deleted' AND erase_phones <> ? AND purged_at IS NULL`), erasePhonesOncePurging, o.Revision, o.ID, erasePhonesNow); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`), o.ID); err != nil {

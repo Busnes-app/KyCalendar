@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strconv"
 	"sync"
@@ -248,6 +249,27 @@ func (s *Server) PurgeDeletedOrgs(ctx context.Context) {
 		}
 		log.Printf("orgs: purged %s", org.ID)
 	}
+}
+
+// ConfirmDeletion asks KyIdentity once more before purge-org begins the purge of an org that its answer
+// deleted, as PurgeDeletedOrgs does. An org it has not reported is the operator's own decision.
+func (s *Server) ConfirmDeletion(ctx context.Context, org store.OrgID) error {
+	due, err := s.store.OrgsToPurge(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range due {
+		if o.ID != org || !o.Confirm {
+			continue
+		}
+		if err := s.signInOnce(ctx); err != nil {
+			return err
+		}
+		if err := s.stillDeleted(ctx, o); err != nil {
+			return fmt.Errorf("nothing was deleted: KyIdentity reported org %s deleted and must confirm it now, because its people's phones erase their copy: %w", org, err)
+		}
+	}
+	return nil
 }
 
 // stillDeleted asks KyIdentity for org once more: one listing from just before the revision that deleted

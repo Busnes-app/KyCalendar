@@ -38,7 +38,7 @@ func runPurgeOrg(args []string) error {
 	}
 	srv := api.NewServer(cfg, st)
 	defer srv.StopDetached()
-	phonesErase, err := purgeOrg(ctx, st, store.OrgID(*org), srv.ResolveKyMessagesOnce, srv.PurgeDeletedOrg)
+	phonesErase, err := purgeOrg(ctx, st, store.OrgID(*org), srv.ConfirmDeletion, srv.ResolveKyMessagesOnce, srv.PurgeDeletedOrg)
 	if err != nil {
 		return err
 	}
@@ -54,16 +54,19 @@ func purgedPhones(erase bool) string {
 	return "KyIdentity has not reported it deleted, so its people's phones are only signed out and keep their copy"
 }
 
-// purgeOrg tombstones org if it is stale or deleted, then closes its video meetings and purges
+// purgeOrg tombstones org if it is stale or deleted and confirm agrees, then closes its video meetings and purges
 // it through the same api.PurgeDeletedOrg path the scheduled org-purge worker uses.
 // Multi-tenant installs only. phonesErase is TombstoneOrg's.
-func purgeOrg(ctx context.Context, st store.Store, org store.OrgID, resolve func(context.Context), purge func(context.Context, store.OrgID) error) (phonesErase bool, err error) {
+func purgeOrg(ctx context.Context, st store.Store, org store.OrgID, confirm func(context.Context, store.OrgID) error, resolve func(context.Context), purge func(context.Context, store.OrgID) error) (phonesErase bool, err error) {
 	ten, err := st.Tenancy(ctx)
 	if err != nil {
 		return false, err
 	}
 	if !ten.Multi {
 		return false, errors.New("a single-tenant install has one org; nothing to purge")
+	}
+	if err := confirm(ctx, org); err != nil {
+		return false, err
 	}
 	if phonesErase, err = st.TombstoneOrg(ctx, ten.Staff, org); err != nil {
 		return false, err
