@@ -467,7 +467,8 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
   doesn't already know it as stopped, and answers `503` when it can't, before the `jti` is spent. If the
   org or the person is off here, it ends nothing. If both still look active, the person's own update is
   late or lost, and it expires the sessions. `sign_in_again` expires them too, instead of revoking them.
-  No reason, or an unknown one, ends them as above.
+  No reason, `access_revoked` or an unknown one ends them as above; the first two also tell the phone that
+  somebody ended its sign-in on purpose.
 
 ### Suite answers
 

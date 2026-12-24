@@ -538,42 +538,52 @@ func TestALogoutForAStoppedOrgEndsNothing(t *testing.T) {
 }
 
 // A login that somebody ended on purpose, a lost phone's for example, is told as that, also when its session
-// had ended for another reason before, and nothing later takes it back.
+// had ended for another reason before, and nothing later takes it back. KyIdentity says so with "access_revoked" or
+// without a reason.
 func TestAPhoneSignedOutByHandIsTold(t *testing.T) {
-	for _, subject := range []bool{false, true} {
-		for _, before := range []string{"nothing", "an expiry the phone was told", "an expiry the cleanup found", "an unknown reason"} {
-			w := newPauseWorld(t)
-			end := func(reason string) {
-				w.Helper()
-				if subject {
-					w.deliver(w.logout("", reason))
-					return
+	for _, hand := range []string{"", "access_revoked"} {
+		for _, subject := range []bool{false, true} {
+			for _, before := range []string{"nothing", "an expiry the phone was told", "an expiry the cleanup found", "a stop", "a stop not known here", "an unknown reason"} {
+				w := newPauseWorld(t)
+				end := func(reason string) {
+					w.Helper()
+					if subject {
+						w.deliver(w.logout("", reason))
+						return
+					}
+					w.deliver(w.logout(w.sid("web"), reason))
+					w.deliver(w.logout(w.sid("phone"), reason))
 				}
-				w.deliver(w.logout(w.sid("web"), reason))
-				w.deliver(w.logout(w.sid("phone"), reason))
-			}
-			name := fmt.Sprintf("%s before, subject-wide %t", before, subject)
-			switch before {
-			case "an expiry the phone was told":
-				end("sign_in_again")
-				w.expired(name)
-			case "an expiry the cleanup found":
-				end("sign_in_again")
-				if err := w.s.store.Sessions().CleanExpiredSessions(t.Context()); err != nil {
-					t.Fatal(err)
+				name := fmt.Sprintf("%q after %s, subject-wide %t", hand, before, subject)
+				switch before {
+				case "an expiry the phone was told":
+					end("sign_in_again")
+					w.expired(name)
+				case "an expiry the cleanup found":
+					end("sign_in_again")
+					if err := w.s.store.Sessions().CleanExpiredSessions(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				case "a stop":
+					w.kyIdentitySays("suspended")
+					end(store.ReasonOrgNotActive)
+					w.paused(name)
+				case "a stop not known here":
+					end(store.ReasonOrgNotActive)
+					w.expired(name)
+				case "an unknown reason":
+					end("something_new")
+					w.revoked(name)
 				}
-			case "an unknown reason":
+				end(hand)
+				w.signedOut(name)
+				end("sign_in_again")
 				end("something_new")
-				w.revoked(name)
+				w.update("user.updated", true, "")
+				w.signedOut(name + ", and a later reason")
+				w.update("user.updated", false, "")
+				w.ended(name + ", then disabled")
 			}
-			end("")
-			w.signedOut(name)
-			end("sign_in_again")
-			end("something_new")
-			w.update("user.updated", true, "")
-			w.signedOut(name + ", and a later reason")
-			w.update("user.updated", false, "")
-			w.ended(name + ", then disabled")
 		}
 	}
 	w := newPauseWorld(t) // another login's logout, and the phone's own

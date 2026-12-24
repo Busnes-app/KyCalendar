@@ -230,6 +230,7 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   for a disabled one: it ends their sessions and tells their phones to erase. So don't go back to an
   older image while anyone is paused either: turn the app on again first and check that
   `SELECT COUNT(*) FROM users WHERE status = 'paused'` returns 0.
+  Update every KyCalendar replica before a KyIdentity that sends the sign-out reason `access_revoked`.
 - On a multi-tenant server, set `KYCALENDAR_INVITATIONS=plan` only after **every** server runs a version
   that knows the setting: first update them all with it unset (or `off`), then change it as a shared
   setting ([below](#shared-and-per-host-settings)). An older server beside them would still save and

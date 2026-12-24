@@ -207,13 +207,10 @@ const (
 
 // end ends the sessions that match where: deleted, or with EndExpired put past their deadline. EndByHand
 // also counts for the sign-ins that had ended before, the tombstones that match earlier: a lost phone's may
-// have expired; only org's, if it is not "". Nothing takes it back.
+// have expired; only org's, if it is not "". Nothing takes it back. The tombstones that EndExpired and EndByHand
+// match are kept for NativeTombstoneTTL from now at least: another logout may follow, and the phone has to ask.
 func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where string, args []any, earlier string, earlierArgs ...any) error {
-	switch how {
-	case EndExpired:
-		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ? WHERE `+where), append([]any{time.Now().UTC().Add(-time.Hour)}, args...)...)
-		return err
-	case EndRevoked:
+	if how == EndRevoked {
 		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where), args...)
 		return err
 	}
@@ -222,6 +219,19 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where s
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC()
+	const keep = `UPDATE native_session_tombstones SET hard_expires_at = CASE WHEN hard_expires_at < ? THEN ? ELSE hard_expires_at END`
+	ended := earlier + ` AND (? = '' OR org_id = ?)`
+	endedArgs := append(append([]any{now, now}, earlierArgs...), string(org), string(org))
+	if how == EndExpired {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ? WHERE `+where), append([]any{now.Add(-time.Hour)}, args...)...); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE `+ended), endedArgs...); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where+` RETURNING token_hash`), args...)
 	if err != nil {
 		return err
@@ -230,13 +240,13 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where s
 	if err != nil {
 		return err
 	}
-	const mark = `UPDATE native_session_tombstones SET by_hand = TRUE WHERE `
+	const mark = keep + `, by_hand = TRUE WHERE `
 	for _, t := range tokens { // also a session from before sid_hash
-		if _, err := tx.ExecContext(ctx, s.store.rebind(mark+`token_hash = ?`), t); err != nil {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(mark+`token_hash = ?`), now, now, t); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, s.store.rebind(mark+earlier+` AND (? = '' OR org_id = ?)`), append(earlierArgs, string(org), string(org))...); err != nil {
+	if _, err := tx.ExecContext(ctx, s.store.rebind(mark+ended), endedArgs...); err != nil {
 		return err
 	}
 	return tx.Commit()
