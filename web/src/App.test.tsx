@@ -123,6 +123,27 @@ describe('Settings', () => {
   });
 });
 
+describe('App when the organisation stopped', () => {
+  it('says so instead of showing a sign-out, and signs in again on request', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => String(input) === '/api/auth/me'
+      ? Response.json({ error: 'x', code: 'org_not_active' }, { status: 403 }) : Response.json({}));
+    render(<App />);
+    expect(await screen.findByText(/isn’t active/)).toBeTruthy();
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    expect(await screen.findByLabelText(/password/i)).toBeTruthy();
+  });
+
+  it('replaces the open app when a request is refused for it', async () => {
+    signedInAs('admin');
+    render(<App />);
+    await screen.findByRole('navigation', { name: 'Primary' });
+    fireEvent(window, new Event('ky-calendar-org-not-active'));
+    expect(await screen.findByText(/isn’t active/)).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
+});
+
 describe('App when the server cannot answer', () => {
   it.each([
     ['a 503', () => new Response('{"error":"unavailable","code":"unavailable"}', { status: 503 })],

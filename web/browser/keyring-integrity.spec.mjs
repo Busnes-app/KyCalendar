@@ -770,6 +770,26 @@ test('a sign-in for an organisation due for deletion shows the export and nothin
   await expect(page.getByText('is due to be deleted')).toHaveCount(0);
 });
 
+test('a browser signed in before the organisation stopped is told so and offered a new sign-in', async ({ page, context }, testInfo) => {
+  const store = await enrolledBrowserAccount(context, page, { events: [
+    { Title: 'Private review', Notes: '', Start: '2026-12-14T08:00:00Z', End: '2026-12-14T09:00:00Z' },
+  ] });
+  await page.goto('/#/tasks');
+  await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
+  store.stopped = true;
+  // The open page learns it from its next request, one opened later from the first.
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Calendar' }).click();
+  const again = page.getByRole('button', { name: 'Sign in again' });
+  await expect(again).toBeVisible();
+  await expect(page.getByRole('navigation')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText('sign in again to export your calendars')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('org-stopped.png') });
+  const started = page.waitForRequest(r => r.url().endsWith('/api/sso/kysignon/login') && r.method() === 'POST');
+  await again.click();
+  expect((await started).postDataJSON().step_up).toBe(false);
+});
+
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
   const items = store.objects.get('tasks');
