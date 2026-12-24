@@ -125,9 +125,10 @@ var replicaFields = map[string]replicaField{
 	"Calendar.KyMessagesSecret":       {"KYCALENDAR_KYMESSAGES_SECRET_FILE", func(c *Config) string { return digest(c.Calendar.KyMessagesSecret) }},
 	"Calendar.KyMessagesAllowPrivate": {"KYCALENDAR_KYMESSAGES_ALLOW_PRIVATE", func(c *Config) string { return strconv.FormatBool(c.Calendar.KyMessagesAllowPrivate) }},
 
-	"Tenancy.Multi":    {"KYCALENDAR_TENANCY", func(c *Config) string { return strconv.FormatBool(c.Tenancy.Multi) }},
-	"Tenancy.StaffOrg": {"KYCALENDAR_STAFF_ORG_ID", func(c *Config) string { return c.Tenancy.StaffOrg }},
-	"Tenancy.Sharing":  {"KYCALENDAR_SHARING", func(c *Config) string { return strconv.FormatBool(c.Tenancy.Sharing) }},
+	"Tenancy.Multi":       {"KYCALENDAR_TENANCY", func(c *Config) string { return strconv.FormatBool(c.Tenancy.Multi) }},
+	"Tenancy.StaffOrg":    {"KYCALENDAR_STAFF_ORG_ID", func(c *Config) string { return c.Tenancy.StaffOrg }},
+	"Tenancy.Sharing":     {"KYCALENDAR_SHARING", func(c *Config) string { return strconv.FormatBool(c.Tenancy.Sharing) }},
+	"Tenancy.Invitations": {"KYCALENDAR_INVITATIONS", func(c *Config) string { return c.Tenancy.Invitations }},
 	// Cells compare as a set: another order is the same setting.
 	"Tenancy.Cells": {"KY_CELLS", func(c *Config) string {
 		b, _ := json.Marshal(slices.Sorted(slices.Values(c.Tenancy.Cells)))

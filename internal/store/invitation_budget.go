@@ -23,33 +23,60 @@ func (e InviteLimitError) Error() string {
 		InviteLimit, e.Until.UTC().Format("15:04"))
 }
 
-// admitInvitees counts n new invitees in sender's window, a security_windows row on database
-// time, in the write's own transaction: every replica counts against one limit, a write that
-// fails spends nothing, and no second connection is taken while the org write lock is held.
+// NotToldLimit is how many times a day one sender may leave a guest untold (OutboxNotTold): each is a
+// row kept for a month, and carries no bytes for the other limits to count.
+const NotToldLimit = 1000
+
+// NotToldLimitError refuses a write with more such decisions than NotToldLimit today.
+type NotToldLimitError struct{ Until time.Time }
+
+func (e NotToldLimitError) Error() string {
+	return fmt.Sprintf("You have left out guests more than %d times today. You can do that again at %s UTC, or tell them now.",
+		NotToldLimit, e.Until.UTC().Format("15:04"))
+}
+
 func (c *calendarStore) admitInvitees(ctx context.Context, tx *sql.Tx, sender string, n int) error {
+	until, err := c.admitWindow(ctx, tx, "invites:"+sender, n, InviteLimit, time.Hour)
+	if err == nil && !until.IsZero() {
+		return InviteLimitError{Until: until}
+	}
+	return err
+}
+
+func (c *calendarStore) admitNotTold(ctx context.Context, tx *sql.Tx, sender string, n int) error {
+	until, err := c.admitWindow(ctx, tx, "not-told:"+sender, n, NotToldLimit, 24*time.Hour)
+	if err == nil && !until.IsZero() {
+		return NotToldLimitError{Until: until}
+	}
+	return err
+}
+
+// admitWindow counts n against limit in key's window, a security_windows row on database time, in the
+// write's own transaction: every replica counts against one limit, a write that fails spends nothing,
+// and no second connection is taken while the org write lock is held. Over the limit it says until when.
+func (c *calendarStore) admitWindow(ctx context.Context, tx *sql.Tx, key string, n, limit int, window time.Duration) (until time.Time, err error) {
 	if n == 0 {
-		return nil
+		return until, nil
 	}
 	now := (&coordinationStore{c.store}).nowMillis()
-	key := "invites:" + sender
-	if n <= InviteLimit {
+	if n <= limit {
 		res, err := tx.ExecContext(ctx, c.q(`INSERT INTO security_windows (key, hits, expires_at) VALUES (?, ?, `+now+` + ?)
 ON CONFLICT (key) DO UPDATE SET
 hits = CASE WHEN security_windows.expires_at <= `+now+` THEN excluded.hits ELSE security_windows.hits + excluded.hits END,
 expires_at = CASE WHEN security_windows.expires_at <= `+now+` THEN excluded.expires_at ELSE security_windows.expires_at END
-WHERE security_windows.expires_at <= `+now+` OR security_windows.hits + excluded.hits <= ?`), key, n, time.Hour.Milliseconds(), InviteLimit)
+WHERE security_windows.expires_at <= `+now+` OR security_windows.hits + excluded.hits <= ?`), key, n, window.Milliseconds(), limit)
 		if err != nil {
-			return err
+			return until, err
 		}
 		if k, err := res.RowsAffected(); err != nil || k == 1 {
-			return err
+			return until, err
 		}
 	}
-	left := time.Hour.Milliseconds()
+	left := window.Milliseconds()
 	if err := tx.QueryRowContext(ctx, c.q(`SELECT expires_at - `+now+` FROM security_windows WHERE key = ? AND expires_at > `+now), key).Scan(&left); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return until, err
 	}
-	return InviteLimitError{Until: time.Now().Add(time.Duration(left) * time.Millisecond)}
+	return time.Now().Add(time.Duration(left) * time.Millisecond), nil
 }
 
 type InviteByteLimitError struct{ Until time.Time }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
@@ -34,6 +35,8 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(s.hosted(), s.handleE2EEUpdateCalendarMetadata))
 	handle("GET /api/e2ee/v1/calendars/{id}/changes", s.requireE2EE(false, s.handleE2EECalendarChanges))
 	if s.hosted() {
+		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(true, s.handleE2EEPutGuests))
+		handle("POST /api/e2ee/v1/outbox/states", s.requireE2EE(false, s.handleE2EEOutboxStates))
 		handle("GET /api/e2ee/v1/calendars/{id}/objects", s.requireE2EE(false, s.handleE2EEListObjects))
 	}
 	handle("GET /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEGetObject))
@@ -104,6 +107,14 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		})
 	case errors.Is(err, store.ErrDeviceRevoked):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
+	case errors.Is(err, store.ErrEventHasGuests):
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "This event has guests: change it where they can be told", "code": "event_has_guests"})
+	case errors.Is(err, store.ErrMessageIDUsed):
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Message ID already used", "code": "message_id_used"})
+	case errors.As(err, new(store.InviteLimitError)), errors.As(err, new(store.InviteByteLimitError)):
+		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "invite_limit"})
+	case errors.As(err, new(store.NotToldLimitError)):
+		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "not_told_limit"})
 	case errors.Is(err, store.ErrShareRefused):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Key share refused", "code": "share_refused"})
 	case errors.Is(err, store.ErrSharingClosed):
@@ -533,6 +544,40 @@ type e2eePutObjectRequest struct {
 	Meeting *bool `json:"meeting,omitempty"`
 }
 
+// sealedObject is req as the row user's client asks to store, with its decoded skeleton; nil once it
+// has answered why not.
+func (s *Server) sealedObject(w http.ResponseWriter, calendarID, name string, user *store.User, req *e2eePutObjectRequest) (*store.CalendarObject, *ical.Calendar) {
+	if len(req.Sealed) == 0 || bytes.HasPrefix(req.Sealed, []byte("KCP1")) {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Format v2 sealed payload required", "code": "plaintext_refused"})
+		return nil, nil
+	}
+	skelBytes := []byte(req.Skeleton)
+	parsed, overrides, err := skeleton.ParseAndValidateV2(skelBytes)
+	if err != nil {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Skeleton failed EE3 allowlist validation", "code": "plaintext_refused"})
+		return nil, nil
+	}
+	parts, err := contentkey.DecodePartsV2(req.Sealed)
+	if err != nil {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KCP2 part list", "code": "invalid_parts"})
+		return nil, nil
+	}
+	obj, err := scheduling.Prepare(calendarID, name, parsed, skelBytes)
+	if err != nil {
+		if errors.Is(err, scheduling.ErrTooLarge) {
+			s.writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Object exceeds maximum size", "code": "too_large"})
+			return nil, nil
+		}
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Invalid iCalendar skeleton", "code": "invalid_skeleton"})
+		return nil, nil
+	}
+	obj.Sealed = req.Sealed
+	obj.PreValidatedV2 = store.NewPreValidatedV2(obj.Data, obj.Sealed, overrides, parts)
+	obj.WriterID = user.ID
+	obj.FoldInboxID = strings.TrimSpace(req.FoldInboxID)
+	return obj, parsed
+}
+
 func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	user := sessionUser(r.Context())
 	if user.Role == "admin" {
@@ -563,34 +608,11 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	if !decodeE2EEJSON(w, r, &req) {
 		return
 	}
-	if len(req.Sealed) == 0 || bytes.HasPrefix(req.Sealed, []byte("KCP1")) {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Format v2 sealed payload required", "code": "plaintext_refused"})
+	obj, parsed := s.sealedObject(w, cal.ID, name, user, &req)
+	if obj == nil {
 		return
 	}
-	skelBytes := []byte(req.Skeleton)
-	parsed, overrides, err := skeleton.ParseAndValidateV2(skelBytes)
-	if err != nil {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Skeleton failed EE3 allowlist validation", "code": "plaintext_refused"})
-		return
-	}
-	parts, err := contentkey.DecodePartsV2(req.Sealed)
-	if err != nil {
-		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid KCP2 part list", "code": "invalid_parts"})
-		return
-	}
-	obj, err := scheduling.Prepare(cal.ID, name, parsed, skelBytes)
-	if err != nil {
-		if errors.Is(err, scheduling.ErrTooLarge) {
-			s.writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Object exceeds maximum size", "code": "too_large"})
-			return
-		}
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Invalid iCalendar skeleton", "code": "invalid_skeleton"})
-		return
-	}
-	obj.Sealed = req.Sealed
-	obj.PreValidatedV2 = store.NewPreValidatedV2(obj.Data, obj.Sealed, overrides, parts)
-	obj.WriterID = user.ID
-	obj.FoldInboxID = strings.TrimSpace(req.FoldInboxID)
+	obj.RefuseGuests = s.hosted()
 	if req.Meeting != nil {
 		if obj.Component != ical.CompEvent {
 			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an event takes a video meeting", "code": "meetings_off"})
@@ -691,6 +713,10 @@ type e2eeInboxView struct {
 	Sealed         []byte    `json:"sealed,omitempty"`
 	Provenance     string    `json:"provenance"`
 	CreatedAt      time.Time `json:"created_at"`
+	// MailFrom and InboxKeyVersion are a mailed message's: the sender the mail proved, and the inbox
+	// key version it is sealed to. A client needs both to open it and to say whose it is.
+	MailFrom        string `json:"mail_from,omitempty"`
+	InboxKeyVersion uint64 `json:"inbox_key_version,omitempty"`
 }
 
 func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
@@ -719,6 +745,9 @@ func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
 			Sealed:         it.Sealed,
 			Provenance:     it.Provenance,
 			CreatedAt:      it.CreatedAt,
+
+			MailFrom:        it.MailFrom,
+			InboxKeyVersion: it.InboxKeyVersion,
 		}
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"items": out})
@@ -862,6 +891,33 @@ func (s *Server) checkOutboxRecord(ctx context.Context, org store.OrgID, caller 
 	return "", nil, outboxRefused("bad_record", "Only envelopes and replies go through the outbox")
 }
 
+// envelopeMessage checks a client-signed envelope or reply and completes msg with it: its kind,
+// readable skeleton and record.
+func (s *Server) envelopeMessage(ctx context.Context, org store.OrgID, caller *store.User, req *e2eeOutboxRequest, msg *store.OutboxMessage) error {
+	if req.Skeleton == "" || len(req.EnvelopeRecord) == 0 {
+		return outboxRefused("plaintext_refused", "A skeleton and its signed record are required")
+	}
+	skel := []byte(req.Skeleton)
+	if err := skeleton.ValidateV2(skel); err != nil {
+		return outboxRefused("plaintext_refused", "Skeleton failed EE3 allowlist validation")
+	}
+	kind, recipient, err := s.checkOutboxRecord(ctx, org, caller, req, skel)
+	if err != nil {
+		return err
+	}
+	msg.Kind, msg.RecipientID, msg.Body, msg.EnvelopeRecord, msg.SkeletonOnly = kind, recipient.ID, skel, req.EnvelopeRecord, len(req.Sealed) == 0
+	return nil
+}
+
+func (s *Server) writeOutboxError(w http.ResponseWriter, err error) {
+	var oe *e2eeOutboxError
+	if errors.As(err, &oe) {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": oe.msg, "code": oe.code})
+		return
+	}
+	s.writeE2EEStoreError(w, err)
+}
+
 // handleE2EESubmitOutbox queues one client-sealed scheduling message (E2EE P5, EE8, EE10, EE23):
 // an envelope or reply to an account in the org, delivered to its scheduling inbox, or external
 // mail sealed to KyPost's pinned sending key, handed to KyPost. The client's random message ID
@@ -888,11 +944,15 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message_id must be the client's random ID: 22 to 64 base64url characters, and the dedupe key", "code": "bad_message_id"})
 		return
 	}
+	if req.Method == itip.MethodRequest && s.hosted() && s.config.Tenancy.Invitations != config.InvitationsPlan {
+		s.writeGuestError(w, errInvitationsOff) // by this route too, whoever it is for
+		return
+	}
 	now := time.Now().UTC()
 	exp := now.Add(store.E2EEOutboxTTL)
 	msg := &store.OutboxMessage{
 		ID:          "out_" + uuid.NewString(),
-		DedupeKey:   user.ID + "/" + req.MessageID, // a sender's IDs never collide with another's
+		DedupeKey:   store.OutboxKey(user.ID, req.MessageID),
 		SenderID:    user.ID,
 		Recipient:   req.Recipient,
 		Method:      req.Method,
@@ -906,26 +966,10 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	} else {
-		if req.Skeleton == "" || len(req.EnvelopeRecord) == 0 {
-			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "A skeleton and its signed record are required", "code": "plaintext_refused"})
+		if err := s.envelopeMessage(r.Context(), org, user, &req, msg); err != nil {
+			s.writeOutboxError(w, err)
 			return
 		}
-		skelBytes := []byte(req.Skeleton)
-		if err := skeleton.ValidateV2(skelBytes); err != nil {
-			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Skeleton failed EE3 allowlist validation", "code": "plaintext_refused"})
-			return
-		}
-		kind, _, err := s.checkOutboxRecord(r.Context(), org, user, &req, skelBytes)
-		if err != nil {
-			var oe *e2eeOutboxError
-			if errors.As(err, &oe) {
-				s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": oe.msg, "code": oe.code})
-				return
-			}
-			s.writeE2EEStoreError(w, err)
-			return
-		}
-		msg.Kind, msg.Body, msg.EnvelopeRecord, msg.SkeletonOnly = kind, skelBytes, req.EnvelopeRecord, len(req.Sealed) == 0
 	}
 	if err := s.store.E2EE().SubmitSealedOutbox(r.Context(), org, msg, s.objectLimits()); err != nil {
 		s.writeE2EEStoreError(w, err)

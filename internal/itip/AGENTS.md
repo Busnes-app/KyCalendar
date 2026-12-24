@@ -26,6 +26,10 @@ Delivery, queues, credentials and storage belong to their callers; nothing here 
     nothing.
   - **Anyone else, or no ORGANIZER:** nothing.
   - **Never scheduled by the server:** attendees with `SCHEDULE-AGENT` other than SERVER.
+- A **mark** (`Mark`) is what stays in place of a meeting that ended or was removed: one cancelled
+  event with its ORGANIZER and no ATTENDEE. `Shared` is an event with attendees or a mark. `Guests`
+  lists everyone but the organizer, whatever their SCHEDULE-AGENT, and reports a doubled or
+  unreadable attendee.
 - Messages never carry VALARMs or the SCHEDULE-AGENT, SCHEDULE-STATUS and SCHEDULE-FORCE-SEND
   parameters. A REPLY carries only UID, RECURRENCE-ID, DTSTART, SEQUENCE, ORGANIZER, DTSTAMP and
   self's ATTENDEE, so other attendees and the text never leave in a reply. Building a message

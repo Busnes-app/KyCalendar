@@ -115,6 +115,7 @@ func newP5World(t *testing.T, opts ...func(*config.Config)) *p5World {
 	srv, st, cfg := newHostedTestServer(t, append([]func(*config.Config){func(c *config.Config) {
 		c.Calendar.KyPostURL = "https://kypost.example"
 		c.Calendar.KyPostSecret = kypostSecret
+		c.Tenancy.Invitations = config.InvitationsPlan
 	}}, opts...)...)
 	kp := &sealedKyPost{}
 	ts := httptest.NewTLSServer(kp)
@@ -287,7 +288,7 @@ func TestE2EEScheduleDeliversToInboxesAndFreeBusy(t *testing.T) {
 	// Free/busy shows the meeting for both, before either has a device online for it.
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	for _, u := range []*store.User{w.bob.user, w.carol} {
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, u, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, u, true, start, end, time.Now())
 		if err != nil || len(busy) != 1 || !busy[0].Start.Equal(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)) {
 			t.Fatalf("%s's free/busy: %+v, %v", u.Username, busy, err)
 		}
@@ -298,7 +299,7 @@ func TestE2EEScheduleDeliversToInboxesAndFreeBusy(t *testing.T) {
 		t.Fatalf("cancel: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
-	if busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.carol, start, end, time.Now()); err != nil || len(busy) != 0 {
+	if busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.carol, true, start, end, time.Now()); err != nil || len(busy) != 0 {
 		t.Fatalf("carol's free/busy after the CANCEL: %+v, %v", busy, err)
 	}
 }
@@ -783,35 +784,36 @@ func TestE2EEFoldKeepsTheSenderCharged(t *testing.T) {
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.pinContacts(dir, w.alice)
 	w.bob.createPersonalCalendar(bobCal, dir)
-	put := func(c *p4Client, name, skel, fold string) *httptest.ResponseRecorder {
+	put := func(name, skel, fold, etag string, notTold ...map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client",
 			Sealed: bytes.Repeat([]byte{0x5a}, 200)}
-		body := map[string]any{"skeleton": skel, "sealed": e2eeMustKCP2(t, part)}
-		if fold != "" {
-			body["fold_inbox_id"] = fold
-		}
 		path := "/api/e2ee/v1/calendars/" + bobCal + "/objects/" + name
-		return e2eeReq(t, w.srv, c.sess, "PUT", path, body, c.proof("PUT", path))
+		body := map[string]any{"skeleton": skel, "sealed": e2eeMustKCP2(t, part)}
+		if !strings.Contains(skel, "ATTENDEE") {
+			return e2eeReq(t, w.srv, w.bob.sess, "PUT", path, body, w.bob.proof("PUT", path))
+		}
+		body["fold_inbox_id"], body["not_told"] = fold, notTold
+		return w.bob.putGuests(path, etag, body)
 	}
 	folded := strings.Replace(p5Skeleton("REQUEST", "uid-7", 0, "20261209T090000Z", "bob@example.com", "carol@example.com"), "METHOD:REQUEST\r\n", "", 1)
-	if r := put(w.bob, "uid-8.ics", strings.Replace(folded, "UID:uid-7", "UID:uid-8", 1), item.ID); r.Code != http.StatusPreconditionFailed {
+	if r := put("uid-8.ics", strings.Replace(folded, "UID:uid-7", "UID:uid-8", 1), item.ID, ""); r.Code != http.StatusPreconditionFailed {
 		t.Fatalf("a fold into another UID: %d %s", r.Code, r.Body.String())
 	}
-	if r := put(w.bob, "uid-7.ics", folded, aliceItem.ID); r.Code != http.StatusPreconditionFailed {
+	if r := put("uid-7.ics", folded, aliceItem.ID, ""); r.Code != http.StatusPreconditionFailed {
 		t.Fatalf("bob filed alice's inbox item: %d %s", r.Code, r.Body.String())
 	}
 	// Bob's own events fill his quota.
 	quota := 0
 	for i := 0; i < 200 && quota == 0; i++ {
-		if r := put(w.bob, fmt.Sprintf("filler-%d.ics", i), e2eeV2Skel(fmt.Sprintf("filler-%d", i)), ""); r.Code != http.StatusCreated {
+		if r := put(fmt.Sprintf("filler-%d.ics", i), e2eeV2Skel(fmt.Sprintf("filler-%d", i)), "", ""); r.Code != http.StatusCreated {
 			quota = r.Code
 		}
 	}
 	if quota != http.StatusInsufficientStorage {
 		t.Fatalf("filling bob's quota: %d", quota)
 	}
-	if r := put(w.bob, "uid-7.ics", folded, item.ID); r.Code != http.StatusCreated {
+	if r := put("uid-7.ics", folded, item.ID, ""); r.Code != http.StatusCreated {
 		t.Fatalf("bob folds with his quota full: %d %s", r.Code, r.Body.String())
 	}
 	o, err := w.st.Calendars().GetObject(w.ctx, bobCal, "uid-7.ics")
@@ -823,7 +825,7 @@ func TestE2EEFoldKeepsTheSenderCharged(t *testing.T) {
 	}
 	// Bob's own answer moves the copy to him: with his quota full, it is refused.
 	answered := strings.Replace(folded, "PARTSTAT=NEEDS-ACTION:mailto:bob@example.com", "PARTSTAT=ACCEPTED:mailto:bob@example.com", 1)
-	if r := put(w.bob, "uid-7.ics", answered, ""); r.Code != http.StatusInsufficientStorage {
+	if r := put("uid-7.ics", answered, "", o.ETag, map[string]any{"recipient": "mailto:alice@example.com", "message_id": p5MessageID(t)}); r.Code != http.StatusInsufficientStorage {
 		t.Fatalf("bob's answer over quota: %d %s", r.Code, r.Body.String())
 	}
 }
@@ -856,14 +858,13 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")}
 	folded := strings.Replace(p5Skeleton("REQUEST", "uid-fb", 0, "20261209T090000Z", "bob@example.com"), "METHOD:REQUEST\r\n", "", 1)
 	path := "/api/e2ee/v1/calendars/" + bobCal + "/objects/uid-fb.ics"
-	if r := e2eeReq(t, w.srv, w.bob.sess, "PUT", path, map[string]any{"skeleton": folded, "sealed": e2eeMustKCP2(t, part),
-		"fold_inbox_id": item.ID}, w.bob.proof("PUT", path)); r.Code != http.StatusCreated {
+	if r := w.bob.putGuests(path, "", map[string]any{"skeleton": folded, "sealed": e2eeMustKCP2(t, part), "fold_inbox_id": item.ID}); r.Code != http.StatusCreated {
 		t.Fatalf("fold: %d %s", r.Code, r.Body.String())
 	}
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	busyAt := func(want ...int) {
 		t.Helper()
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
 		if err != nil || len(busy) != len(want) {
 			t.Fatalf("bob's free/busy: %+v, %v, want hours %v", busy, err, want)
 		}
@@ -964,11 +965,11 @@ func TestE2EEFullInboxRetriesEnvelopes(t *testing.T) {
 // pending. An outside sender's REQUEST for a meeting bob doesn't hold marks no time; once bob
 // holds that organizer's copy, the organizer's mail moves it.
 func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
-	w := newP5World(t)
+	w := newP5World(t, inviting)
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	busyAt := func(want ...int) {
 		t.Helper()
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
 		if err != nil || len(busy) != len(want) {
 			t.Fatalf("bob's free/busy: %+v, %v, want hours %v", busy, err, want)
 		}
@@ -1000,8 +1001,7 @@ func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
 	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")}
 	held := strings.Replace(fromPat("REQUEST", 0, "20261209T090000Z", "20261214T080000Z"), "METHOD:REQUEST\r\n", "", 1)
 	path := "/api/e2ee/v1/calendars/" + bobCal + "/objects/uid-pat.ics"
-	if r := e2eeReq(t, w.srv, w.bob.sess, "PUT", path, map[string]any{"skeleton": held, "sealed": e2eeMustKCP2(t, part)},
-		w.bob.proof("PUT", path)); r.Code != http.StatusCreated {
+	if r := w.bob.putGuests(path, "", map[string]any{"skeleton": held, "sealed": e2eeMustKCP2(t, part)}); r.Code != http.StatusCreated {
 		t.Fatalf("file: %d %s", r.Code, r.Body.String())
 	}
 	busyAt(9) // pat's newer mail supersedes the copy
@@ -1013,11 +1013,11 @@ func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
 // on 20 December, outside the queried day. pat's mail moving it into the day counts; a
 // colleague's envelope naming another organizer for that UID doesn't.
 func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
-	w := newP5World(t)
+	w := newP5World(t, inviting)
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	busyAt := func(want ...int) {
 		t.Helper()
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
 		if err != nil || len(busy) != len(want) {
 			t.Fatalf("bob's free/busy: %+v, %v, want hours %v", busy, err, want)
 		}
@@ -1038,8 +1038,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")}
 	held := strings.Replace(skel("REQUEST", "pat@partner.example", 0, "20261209T090000Z", "20261220T080000Z"), "METHOD:REQUEST\r\n", "", 1)
 	path := "/api/e2ee/v1/calendars/" + bobCal + "/objects/uid-far.ics"
-	if r := e2eeReq(t, w.srv, w.bob.sess, "PUT", path, map[string]any{"skeleton": held, "sealed": e2eeMustKCP2(t, part)},
-		w.bob.proof("PUT", path)); r.Code != http.StatusCreated {
+	if r := w.bob.putGuests(path, "", map[string]any{"skeleton": held, "sealed": e2eeMustKCP2(t, part)}); r.Code != http.StatusCreated {
 		t.Fatalf("file: %d %s", r.Code, r.Body.String())
 	}
 	busyAt()
@@ -1069,8 +1068,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	held2 := strings.ReplaceAll(strings.Replace(skel("REQUEST", "pat@partner.example", 2, "20261209T120000Z", "20261220T080000Z"),
 		"METHOD:REQUEST\r\n", "", 1), "uid-far", "uid-far2")
 	path2 := "/api/e2ee/v1/calendars/" + bobCal + "/objects/uid-far2.ics"
-	if r := e2eeReq(t, w.srv, w.bob.sess, "PUT", path2, map[string]any{"skeleton": held2, "sealed": e2eeMustKCP2(t, part)},
-		w.bob.proof("PUT", path2)); r.Code != http.StatusCreated {
+	if r := w.bob.putGuests(path2, "", map[string]any{"skeleton": held2, "sealed": e2eeMustKCP2(t, part)}); r.Code != http.StatusCreated {
 		t.Fatalf("file: %d %s", r.Code, r.Body.String())
 	}
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-far2-stale", UserID: w.bob.user.ID,

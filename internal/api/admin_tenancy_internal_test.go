@@ -87,6 +87,11 @@ func TestMultiTenantAdminSurface(t *testing.T) {
 			t.Errorf("%s %s: %d %s", rt[0], rt[1], w.Code, w.Body.String())
 		}
 	}
+	s.config.Tenancy.Multi = true
+	if w := staffCall(t, s, "tok-staff", "PUT", "/api/admin/booking", `{"allowed":true}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "not_available") || s.bookingAllowed(context.Background()) {
+		t.Errorf("booking pages on a multi-tenant server: %d %s", w.Code, w.Body.String())
+	}
+	s.config.Tenancy.Multi = false
 	if w := staffCall(t, s, "tok-staff", "GET", "/api/admin/signin", ""); w.Code != http.StatusOK {
 		t.Errorf("reading the sign-in provider: %d", w.Code)
 	}

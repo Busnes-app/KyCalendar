@@ -271,12 +271,14 @@ func sameDeliveryBindings(before, next *ical.Calendar) bool {
 
 // foldInbox files the writer's own scheduling-inbox item into the write (E2EE P5). Only the
 // account the item was delivered to files it, only into a calendar it owns, and only into an
-// object with the item's UID. A new copy of a REQUEST stays the sender's charge, as a delivered
+// object with the item's UID and, but for an answer, its ORGANIZER: nobody files one person's
+// invitation as another's event. A new copy of a REQUEST stays the sender's charge, as a delivered
 // copy does, until the recipient answers; the item is deleted in the same transaction.
 func (c *calendarStore) foldInbox(ctx context.Context, tx *sql.Tx, o *CalendarObject, exists bool) error {
 	var user, sender, method, uid string
+	var skel []byte
 	var delivered int64
-	err := tx.QueryRowContext(ctx, c.q(`SELECT user_id, sender_id, method, uid, `+inboxBytes+` FROM scheduling_inbox WHERE id = ?`), o.FoldInboxID).Scan(&user, &sender, &method, &uid, &delivered)
+	err := tx.QueryRowContext(ctx, c.q(`SELECT user_id, sender_id, method, uid, skeleton, `+inboxBytes+` FROM scheduling_inbox WHERE id = ?`), o.FoldInboxID).Scan(&user, &sender, &method, &uid, &skel, &delivered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrPreconditionFailed
 	}
@@ -293,6 +295,11 @@ func (c *calendarStore) foldInbox(ctx context.Context, tx *sql.Tx, o *CalendarOb
 	if o.WriterID == "" || user != o.WriterID || ownerKind != "user" || ownerID != user || uid != o.UID {
 		return ErrPreconditionFailed
 	}
+	if method != itip.MethodReply { // an answer is filed in the writer's own event and charges nobody
+		if by := oneOrganizer(skel); by == "" || by != oneOrganizer(o.Data) {
+			return ErrPreconditionFailed
+		}
+	}
 	// The sender pays for the copy only up to what they delivered (plus re-sealing overhead):
 	// a recipient can't file a larger object at the sender's cost.
 	if !exists && o.InvitationRecipient == "" && method == itip.MethodRequest && sender != "" && sender != user &&
@@ -303,4 +310,28 @@ func (c *calendarStore) foldInbox(ctx context.Context, tx *sql.Tx, o *CalendarOb
 	}
 	_, err = tx.ExecContext(ctx, c.q(`DELETE FROM scheduling_inbox WHERE id = ?`), o.FoldInboxID)
 	return err
+}
+
+// oneOrganizer is the ORGANIZER every VEVENT of data names, "" when they name none or several.
+func oneOrganizer(data []byte) itip.Address {
+	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
+	if err != nil {
+		return ""
+	}
+	var by itip.Address
+	for _, ev := range cal.Children {
+		if ev.Name != ical.CompEvent {
+			continue
+		}
+		p := ev.Props.Get(ical.PropOrganizer)
+		if p == nil {
+			return ""
+		}
+		a, ok := itip.ParseAddress(p.Value)
+		if !ok || (by != "" && a != by) {
+			return ""
+		}
+		by = a
+	}
+	return by
 }
