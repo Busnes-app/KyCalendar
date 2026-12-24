@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1345,11 +1347,15 @@ func TestHostedKeyLimits(t *testing.T) {
 		slot   func(id string, size int) error
 		prev   func(version uint64) error
 		rotate func(actor string) error // the calendar's key
-		grant  func(action, role string) error
+		grant  func(actor, action, role string) error
 		reset  func() error
+		group  func(actor string) error // shares the calendar with a new group
 	}
 	setup := func(t *testing.T) world {
 		st, u, cal := setupE2EEStore(t)
+		if err := st.Users().CreateUser(ctx, &store.User{ID: "u_bob", Username: "bob", Email: "bob@example.com", Role: "user", Status: "active", SSOProvider: "local", OrgID: store.DefaultOrg}); err != nil {
+			t.Fatal(err)
+		}
 		if err := st.Settings().SetSetting(ctx, store.TenancySetting, "multi"); err != nil {
 			t.Fatal(err)
 		}
@@ -1408,7 +1414,7 @@ func TestHostedKeyLimits(t *testing.T) {
 					bindList(bindFields(seq, []byte("account"), []byte(actor), hash)), nil, nil)
 				return st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{ChainKind: "calendar", ScopeID: cal.ID, Record: raw, ActorUserID: actor})
 			},
-			grant: func(action, role string) error {
+			grant: func(actor, action, role string) error {
 				t.Helper()
 				seq, prev, _ := next("grant", cal.ID)
 				var as, cut []byte = nil, cutoffs()
@@ -1418,9 +1424,24 @@ func TestHostedKeyLimits(t *testing.T) {
 						cut = emptyV2List(t)
 					}
 				}
-				_, raw := mustSignRec(t, contentkey.TypeGrant, string(store.DefaultOrg), contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: u.ID, Version: "d"}, key,
+				_, raw := mustSignRec(t, contentkey.TypeGrant, string(store.DefaultOrg), contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: actor, Version: "d"}, key,
 					[]byte(cal.ID), seq, prev, []byte(action), []byte("account"), []byte("u_bob"), as, nil, cut, emptyV2List(t))
-				return st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{ChainKind: "grant", ScopeID: cal.ID, Record: raw, ActorUserID: u.ID})
+				return st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{ChainKind: "grant", ScopeID: cal.ID, Record: raw, ActorUserID: actor})
+			},
+			group: func(actor string) error {
+				t.Helper()
+				g := &store.Group{ID: "grp_" + actor, DisplayName: actor, Source: store.GroupSourceLocal, OrgID: store.DefaultOrg}
+				if err := st.Groups().CreateGroup(ctx, g); err != nil {
+					t.Fatal(err)
+				}
+				signer, bundle := contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: actor, Version: "d"}, sum32([]byte("x"))
+				first, roster := mustSignRec(t, contentkey.TypeRoster, string(store.DefaultOrg), signer, key,
+					[]byte(g.ID), []byte("1"), emptyV2List(t), []byte("add"), []byte("u_bob"), bundle, []byte("yes"), emptyV2List(t), emptyV2List(t))
+				hash := first.Hash()
+				seq, prev, _ := next("grant", cal.ID)
+				_, raw := mustSignRec(t, contentkey.TypeGrant, string(store.DefaultOrg), signer, key,
+					[]byte(cal.ID), seq, prev, []byte("grant"), []byte("group"), []byte(g.ID), []byte("editor"), hash[:], emptyV2List(t), emptyV2List(t))
+				return st.E2EE().BootstrapGroupGrant(ctx, store.DefaultOrg, cal.ID, g.ID, roster, raw, actor, false)
 			},
 			reset: func() error {
 				t.Helper()
@@ -1467,40 +1488,107 @@ func TestHostedKeyLimits(t *testing.T) {
 		full(t, "past the hard limit, a previous key", w.prev(2))
 		ok(t, "past the hard limit, a revoke", w.device("revoke", "d1"))
 	})
-	// Somebody a calendar is shared with can add keys to it, and all of that counts for its owner. It must
-	// not use up what the owner needs to share, let alone to take the access away again.
+	// Somebody a calendar is shared with can write to its chains, and all of that counts for its owner. It
+	// must not use up what the owner needs to share, let alone to take the access away again.
 	t.Run("an editor leaves the owner room", func(t *testing.T) {
 		w := setup(t)
-		if err := w.st.Users().CreateUser(ctx, &store.User{ID: "u_bob", Username: "bob", Email: "bob@example.com", Role: "user", Status: "active", SSOProvider: "local", OrgID: store.DefaultOrg}); err != nil {
-			t.Fatal(err)
-		}
-		ok(t, "share", w.grant("grant", "editor"))
+		ok(t, "share", w.grant("u_alice", "grant", "editor"))
 		store.SetKeyLimitsForTest(w.st, 6, 8, roomy, roomy, 9, 9) // records: half of 6
 		ok(t, "bob's 2nd", w.rotate("u_bob"))
 		ok(t, "bob's 3rd", w.rotate("u_bob"))
 		full(t, "bob's 4th", w.rotate("u_bob"))
 		ok(t, "the owner's 4th", w.rotate("u_alice"))
-		store.SetKeyLimitsForTest(w.st, 99, 99, 80_000, 80_000, 9, 9) // bytes: half of 80,000
+		ok(t, "bob's 2nd grant", w.grant("u_bob", "grant", "reader"))
+		ok(t, "bob's 3rd grant", w.grant("u_bob", "revoke", ""))
+		full(t, "bob's 4th grant, a share", w.grant("u_bob", "grant", "editor"))
+		full(t, "bob's 4th grant, a lowered role", w.grant("u_bob", "grant", "reader"))
+		full(t, "bob's 4th grant, a revoke", w.grant("u_bob", "revoke", ""))
+		full(t, "bob's 4th grant, with a new group", w.group("u_bob"))
+		ok(t, "the owner's share", w.grant("u_alice", "grant", "editor"))
+		ok(t, "the owner's revoke", w.grant("u_alice", "revoke", ""))
+		ok(t, "the owner's next key", w.rotate("u_alice"))
+		ok(t, "the owner's share with a new group", w.group("u_alice"))
+		store.SetKeyLimitsForTest(w.st, 99, 99, 120_000, 120_000, 9, 9) // bytes: half of 120,000
 		n := 0
 		for ; w.rotate("u_bob") == nil; n++ {
 		}
 		if n == 0 || n > 10 {
 			t.Fatalf("bob wrote %d records of about 4 KB", n)
 		}
+		for n = 0; w.grant("u_bob", "revoke", "") == nil; n++ {
+		}
+		if n > 5 {
+			t.Fatalf("bob wrote %d more grants", n)
+		}
 		ok(t, "the owner's next device", w.device("add", "d1"))
 		ok(t, "the owner's next key", w.rotate("u_alice"))
 		store.SetKeyLimitsForTest(w.st, 99, 99, 100, 100, 1, 1) // everything is over the hard limit
 		full(t, "the owner's next key", w.rotate("u_alice"))
-		full(t, "a share", w.grant("grant", "editor"))
-		ok(t, "a lowered role", w.grant("grant", "reader"))
-		ok(t, "a revoke", w.grant("revoke", ""))
+		full(t, "a share", w.grant("u_alice", "grant", "editor"))
+		ok(t, "a lowered role", w.grant("u_alice", "grant", "reader"))
+		ok(t, "a revoke", w.grant("u_alice", "revoke", ""))
 		ok(t, "a device revoke", w.device("revoke", "d1"))
 		ok(t, "a new identity", w.reset())
 		ok(t, "and another, with its slot", w.reset())
 	})
+	t.Run("the last records only take access away", func(t *testing.T) {
+		w := setup(t)
+		store.SetKeyLimitsForTest(w.st, 2, 6, roomy, roomy, 9, 9)
+		for range 3 {
+			ok(t, "the calendar's next key", w.rotate("u_alice"))
+		}
+		full(t, "the 5th of 6 records, another key", w.rotate("u_alice"))
+		ok(t, "share", w.grant("u_alice", "grant", "editor"))
+		for range 5 {
+			ok(t, "revoke", w.grant("u_alice", "revoke", ""))
+		}
+		full(t, "past the hard limit", w.grant("u_alice", "revoke", ""))
+	})
+	// Slots and previous keys never go away, so nobody may get past their number, not with two writes at once
+	// either. Whoever is over it all the same can still take access away.
+	t.Run("slots written at once", func(t *testing.T) {
+		w := setup(t)
+		ok(t, "a device", w.device("add", "d1"))
+		store.SetKeyLimitsForTest(w.st, 99, 99, roomy, roomy, 3, 3)
+		release := func() {}
+		if os.Getenv("KY_TEST_POSTGRES_DSN") != "" {
+			// Every write waits for the account's row, so that they all go on at the same moment.
+			db, q := store.DBForTest(w.st)
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, q(`SELECT 1 FROM users WHERE id = ? FOR UPDATE`), "u_alice"); err != nil {
+				t.Fatal(err)
+			}
+			release = func() { time.Sleep(300 * time.Millisecond); tx.Rollback() }
+		}
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				s := store.E2EEKeySlot{UserID: "u_alice", SlotID: "s" + strconv.Itoa(i), Kind: "device", Wrapped: []byte{1}}
+				if i%2 == 0 {
+					w.st.E2EE().UpsertAccountKeySlot(ctx, store.DefaultOrg, s)
+				} else {
+					w.st.E2EE().CreateAccountKeySlot(ctx, store.DefaultOrg, s)
+				}
+			})
+			wg.Go(func() { w.prev(uint64(i + 1)) })
+		}
+		release()
+		wg.Wait()
+		for _, table := range []string{"key_slots", "account_previous_keys"} {
+			if n, err := store.RowCountForTest(w.st, table, "user_id = 'u_alice'"); err != nil || n != 3 {
+				t.Errorf("%s: %d rows %v, want 3", table, n, err)
+			}
+		}
+		store.SetKeyLimitsForTest(w.st, 99, 99, roomy, roomy, 1, 1)
+		ok(t, "a revoke with three times the slots", w.device("revoke", "d1"))
+	})
 	t.Run("a group's wraps count", func(t *testing.T) {
 		w := setup(t)
-		g := &store.Group{DisplayName: "g", Source: store.GroupSourceLocal, OrgID: store.DefaultOrg}
+		g := &store.Group{ID: "grp", DisplayName: "g", Source: store.GroupSourceLocal, OrgID: store.DefaultOrg}
 		if err := w.st.Groups().CreateGroup(ctx, g); err != nil {
 			t.Fatal(err)
 		}
@@ -1512,6 +1600,17 @@ func TestHostedKeyLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 		full(t, "a small slot", w.slot("s2", 10))
+
+		// A group's own keys count for the group.
+		key, hash := mustHybridKey(t), sum32([]byte("x"))
+		_, raw := mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg), contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: "u_alice", Version: "d"}, key,
+			[]byte("group"), []byte(g.ID), []byte("1"), []byte("1"), emptyV2List(t), []byte("create"), mustKemPub(t, 3), bindList(bindFields([]byte("account"), []byte("u_alice"), hash, []byte("no"))),
+			bindList(bindFields([]byte("1"), []byte("account"), []byte("u_alice"), hash)), nil, nil)
+		first := store.AppendChainRequest{ChainKind: "group", ScopeID: g.ID, Record: raw, ActorUserID: "u_alice"}
+		store.SetKeyLimitsForTest(w.st, 99, 99, 1000, 1000, 9, 9)
+		full(t, "a group's key", w.st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, first))
+		store.SetKeyLimitsForTest(w.st, 99, 99, 40_000, 40_000, 9, 9)
+		ok(t, "a group's key", w.st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, first))
 	})
 	t.Run("the calendars' records and wraps count", func(t *testing.T) {
 		w := setup(t)
@@ -1528,6 +1627,14 @@ func TestHostedKeyLimits(t *testing.T) {
 		ok(t, "a previous key", w.prev(1))
 		full(t, "a second", w.prev(2))
 		ok(t, "the first again", w.prev(1))
+		// A new identity may bring one more. A write that adds neither still works.
+		ok(t, "a new identity", w.reset())
+		ok(t, "the calendar's next key", w.rotate("u_alice"))
+		ok(t, "a device", w.device("add", "d1"))
+		full(t, "another slot", w.slot("s3", 10))
+		store.SetKeyLimitsForTest(w.st, 99, 99, roomy, roomy, 9, 0)
+		ok(t, "the calendar's next key, past the previous keys", w.rotate("u_alice"))
+		full(t, "another previous key", w.prev(2))
 	})
 	t.Run("size", func(t *testing.T) {
 		w := setup(t)
