@@ -1,6 +1,7 @@
 package scheduling
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,8 +54,8 @@ func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, s
 	if err != nil {
 		return err
 	}
-	if store.OrgOf(recipient) != org || recipient.Role == "admin" {
-		return errPermanent{"unknown_recipient"}
+	if store.OrgOf(recipient) != org || recipient.Role == "admin" || recipient.ID != recipientAccount(m, rec, to, recipient) {
+		return errPermanent{"unknown_recipient"} // or the address is another account's now
 	}
 	item := &store.SchedulingInboxItem{
 		ID: "inb_" + uuid.NewString(), UserID: recipient.ID, SenderID: sender.ID, Method: m.Method,
@@ -65,6 +66,9 @@ func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, s
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		return fmt.Errorf("inbox_full: %w", err) // retried until the payload's expiry
 	}
+	if errors.Is(err, store.ErrNotFound) {
+		return errPermanent{"unknown_recipient"} // gone or disabled since
+	}
 	if errors.Is(err, store.ErrInvalidSkeleton) || errors.Is(err, store.ErrInvalidParts) {
 		return errPermanent{"bad_record"}
 	}
@@ -72,6 +76,20 @@ func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, s
 		s.autoTentativeSealed(ctx, recipient, item)
 	}
 	return err
+}
+
+// recipientAccount is the account m is for, whoever holds its address to now: the one its record
+// names. A message without content, to a colleague without an inbox key, names only the address;
+// its row says whom it was checked for (a row from before migration 63 says nothing).
+func recipientAccount(m *store.OutboxMessage, rec contentkey.Record, to itip.Address, holder *store.User) string {
+	field := "recipient account"
+	if rec.Type == contentkey.TypeReply {
+		field = "organizer account"
+	}
+	if id := string(rec.Field(field)); id != string(to) {
+		return id
+	}
+	return cmp.Or(m.RecipientID, holder.ID)
 }
 
 // sendSealed hands KyPost the sealed payload with the fields the client bound: the sender's own

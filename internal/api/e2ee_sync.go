@@ -901,11 +901,11 @@ func (s *Server) envelopeMessage(ctx context.Context, org store.OrgID, caller *s
 	if err := skeleton.ValidateV2(skel); err != nil {
 		return outboxRefused("plaintext_refused", "Skeleton failed EE3 allowlist validation")
 	}
-	kind, _, err := s.checkOutboxRecord(ctx, org, caller, req, skel)
+	kind, recipient, err := s.checkOutboxRecord(ctx, org, caller, req, skel)
 	if err != nil {
 		return err
 	}
-	msg.Kind, msg.Body, msg.EnvelopeRecord, msg.SkeletonOnly = kind, skel, req.EnvelopeRecord, len(req.Sealed) == 0
+	msg.Kind, msg.RecipientID, msg.Body, msg.EnvelopeRecord, msg.SkeletonOnly = kind, recipient.ID, skel, req.EnvelopeRecord, len(req.Sealed) == 0
 	return nil
 }
 

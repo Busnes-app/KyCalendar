@@ -544,17 +544,37 @@ func TestGuestsAnswerFromTheirOwnCopy(t *testing.T) {
 	w.invite()
 	w.deliver()
 	guests := []string{"bob@example.com", "dave@example.com"}
+	filed := w.inbox(w.bob.user)[0]
 	if r := w.bobFiles("ACCEPTED"); r.Code != 422 || !strings.Contains(r.Body.String(), "guest_missing") || !strings.Contains(r.Body.String(), "alice@example.com") {
 		t.Fatalf("an answer alice isn't told: %d %s", r.Code, r.Body.String())
 	}
 	copyOf := func(answer string, edits ...string) string {
 		return w.event(0, guests, append([]string{"NEEDS-ACTION:mailto:bob=>" + answer + ":mailto:bob"}, edits...)...)
 	}
-	body := w.save(copyOf("NEEDS-ACTION"), nil)
+	// Alice's invitation is filed as hers, or not at all.
+	body := w.save(copyOf("NEEDS-ACTION", "ORGANIZER:mailto:alice=>ORGANIZER:mailto:dave"), nil)
+	body["fold_inbox_id"] = w.inbox(w.bob.user)[0].ID
+	if r := w.bob.putGuests(w.bobPath(), "", body); r.Code != http.StatusPreconditionFailed || len(w.inbox(w.bob.user)) != 1 {
+		t.Fatalf("alice's invitation as dave's event: %d %s", r.Code, r.Body.String())
+	}
+	body = w.save(copyOf("NEEDS-ACTION"), nil)
 	body["fold_inbox_id"] = w.inbox(w.bob.user)[0].ID
 	etag := w.ok(w.bob.putGuests(w.bobPath(), "", body))
 	if again := w.bob.putGuests(w.bobPath(), "", body); again.Code != http.StatusOK {
 		t.Fatalf("filed twice: %d %s", again.Code, again.Body.String())
+	}
+	// The same event naming another message that still waits: that one was never filed.
+	waiting := filed
+	waiting.ID, waiting.MessageID = "inb-second", "second"
+	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &waiting); err != nil {
+		t.Fatal(err)
+	}
+	body["fold_inbox_id"] = waiting.ID
+	if r := w.bob.putGuests(w.bobPath(), "", body); r.Code != http.StatusPreconditionFailed || len(w.inbox(w.bob.user)) != 1 {
+		t.Fatalf("a message never filed: %d %s", r.Code, r.Body.String())
+	}
+	if err := w.st.E2EE().DeleteSchedulingInbox(w.ctx, p5Org, w.bob.user.ID, waiting.ID); err != nil {
+		t.Fatal(err)
 	}
 	refused := func(name string, body map[string]any, status int, code string) {
 		t.Helper()
@@ -661,6 +681,74 @@ func TestGuestsSenderStopsWithMessagesWaiting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A message is for the account it was checked for, not for whoever has its address by the time it is
+// delivered, and an account that is no longer active gets nothing.
+func TestGuestsMessageNeverReachesTheNextOwnerOfAnAddress(t *testing.T) {
+	account := func(w *guestWorld, id string, edit func(*store.User)) {
+		t.Helper()
+		u, err := w.st.Users().GetUserByID(w.ctx, id)
+		if err == nil {
+			edit(u)
+			err = w.st.Users().UpdateUser(w.ctx, u)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	moves := func(w *guestWorld, from, to *store.User) {
+		t.Helper()
+		addr := from.Email
+		account(w, from.ID, func(u *store.User) { u.Email = "earlier-" + addr })
+		account(w, to.ID, func(u *store.User) { u.Email = addr })
+	}
+	final := func(w *guestWorld, sender *p4Client, id any, others ...*store.User) {
+		t.Helper()
+		w.deliver()
+		if got := w.states(sender, id)[id.(string)]; got != "failed unknown_recipient" {
+			t.Fatalf("the message: %q", got)
+		}
+		for _, u := range others {
+			if n := len(w.inbox(u)); n != 0 {
+				t.Fatalf("%s got %d messages", u.ID, n)
+			}
+		}
+	}
+	for name, sealed := range map[string]bool{"with its text": true, "times only": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newGuestWorld(t)
+			to := w.bob
+			if !sealed {
+				to = nil
+			}
+			ev := w.event(0, []string{"bob@example.com"})
+			m := w.message(w.alice, "bob@example.com", to, "REQUEST", ev, 0)
+			w.ok(w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{m})))
+			moves(w, w.bob.user, w.dave.user)
+			final(w, w.alice, m["message_id"], w.bob.user, w.dave.user)
+		})
+	}
+	t.Run("an answer", func(t *testing.T) {
+		w := newGuestWorld(t)
+		w.invite()
+		w.deliver()
+		answer := w.reply(w.bob, "ACCEPTED", 0)
+		w.ok(w.bobFiles("ACCEPTED", answer))
+		moves(w, w.alice.user, w.carol)
+		final(w, w.bob, answer["message_id"], w.alice.user, w.carol)
+	})
+	t.Run("disabled between the lookup and the delivery", func(t *testing.T) {
+		w := newGuestWorld(t)
+		w.invite()
+		w.deliver()
+		item := w.inbox(w.bob.user)[0]
+		item.ID, item.MessageID = "inb-late", "late"
+		account(w, w.bob.user.ID, func(u *store.User) { u.Status = "suspended" })
+		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &item); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a message for a disabled account: %v", err)
+		}
+	})
 }
 
 // A refused change leaves nothing: no event, no message, nothing spent of the hour's budget.

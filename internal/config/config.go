@@ -46,7 +46,8 @@ type Config struct {
 // TenancyConfig is the install's mode. Multi-tenant only: StaffOrg is KYCALENDAR_STAFF_ORG_ID
 // (D7) and Cells is KY_CELLS, the home regions this deployment serves (Cells, C5). Sharing is
 // KYCALENDAR_SHARING: whether the server takes new shares of personal calendars. Invitations is
-// KYCALENDAR_INVITATIONS: whom members may invite (InvitationsOff, InvitationsPlan).
+// KYCALENDAR_INVITATIONS: whom members may invite (InvitationsOff, InvitationsPlan); plan only after
+// every server runs a version that knows it, because an older one ignores the rules for guests.
 type TenancyConfig struct {
 	Multi    bool
 	StaffOrg string

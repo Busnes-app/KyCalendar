@@ -40,9 +40,10 @@ func (e *e2eeStore) PutGuestObject(ctx context.Context, org OrgID, o *CalendarOb
 	return false, nil
 }
 
-// GuestObjectStored reports whether o is stored exactly as it is and each of messages was queued or
-// recorded: whether this very PutGuestObject has happened. It then completes o as that did. The same
-// event with another message under an ID used before is ErrMessageIDUsed: that message was never queued.
+// GuestObjectStored reports whether o is stored exactly as it is, each of messages was queued or
+// recorded and the inbox item it files is gone: whether this very PutGuestObject has happened. It then
+// completes o as that did. The same event with another message under an ID used before is
+// ErrMessageIDUsed: that message was never queued.
 func (e *e2eeStore) GuestObjectStored(ctx context.Context, org OrgID, o *CalendarObject, messages []*OutboxMessage) (bool, error) {
 	stored, err := e.GetSealedObject(ctx, org, o.CalendarID, o.Name)
 	if errors.Is(err, ErrNotFound) || (err == nil && stored.ETag != objectETag(o.Data, o.Sealed)) {
@@ -50,6 +51,13 @@ func (e *e2eeStore) GuestObjectStored(ctx context.Context, org OrgID, o *Calenda
 	}
 	if err != nil {
 		return false, err
+	}
+	if o.FoldInboxID != "" {
+		// The write deletes the item it files: one still there was never filed.
+		var waiting int
+		if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM scheduling_inbox WHERE id = ? AND user_id = ?`), o.FoldInboxID, o.WriterID).Scan(&waiting); err != nil || waiting != 0 {
+			return false, err
+		}
 	}
 	for _, m := range messages {
 		states, err := e.OutboxStates(ctx, m.SenderID, []string{m.MessageID})
