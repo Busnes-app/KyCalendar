@@ -158,6 +158,8 @@ type Store interface {
 	OrgServes(ctx context.Context, id OrgID) (bool, error)
 	// OrgState is OrgServing, OrgStopped, OrgUnknown (an answer too old, or a restore) or OrgDeleted.
 	OrgState(ctx context.Context, id OrgID) (OrgState, error)
+	// OrgsSyncLate reports that no server has finished a mirror poll for five minutes, or none ever has.
+	OrgsSyncLate(ctx context.Context) (bool, error)
 	// OrgExportable is OrgServing while org id is mirrored deletion_scheduled and enabled.
 	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
 	// ServingOrgs lists the orgs that are active and enabled now.
@@ -173,10 +175,12 @@ type Store interface {
 	ListMirroredOrgs(ctx context.Context) ([]MirroredOrgView, error)
 	// ApplyOrgs writes one /api/suite/orgs poll and the cursor after it (orgs.go).
 	ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error
-	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data (org_purge.go).
-	OrgsToPurge(ctx context.Context) ([]OrgID, error)
+	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data, and PurgedPhonesErase says
+	// what its phones hear afterwards (org_purge.go).
+	OrgsToPurge(ctx context.Context) ([]OrgToPurge, error)
 	PurgeOrg(ctx context.Context, staff, org OrgID) error
 	TombstoneOrg(ctx context.Context, staff, org OrgID) error
+	PurgedPhonesErase(ctx context.Context, org OrgID) (bool, error)
 
 	// SnapshotToSQLite writes a verified SQLite copy of this PostgreSQL database to path
 	// (snapshot.go). SQLite stores refuse: VACUUM INTO is their snapshot.

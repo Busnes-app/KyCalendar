@@ -713,7 +713,16 @@ in PR 4 (open question 4).
 > org row cascades from them or from the calendars deleted before, which
 > `TestPurgeLeavesNothingOfTheOrg` proves against a row in every table. Logout fences are matched
 > on `(issuer, subject)`, not the subject alone, so another binding's fence for the same subject
-> stays. **Measured** on PostgreSQL 17 (Major, `TestMeasurePurge`): 50,000 objects of 2,000 bytes
+> stays. The phones of an org KyIdentity itself reported `deleted` hear 401 `account_revoked` once
+> the purge has committed its `platform.org_purge_started` row, and for 100 days after the purge;
+> between that report and the row 503, so that an app keeps its token and asks again; after a purge by
+> an operator `session_revoked`, on which an app keeps its copy. The job begins a purge only after
+> KyIdentity has said `deleted` once more; if it doesn't (restored to before the deletion, or away),
+> nothing is deleted and the job asks again on its next run. `purge-org` asks the same for an org
+> KyIdentity has reported deleted, and refuses without that answer; an org it has not reported is
+> staff's own decision and is purged without asking. A report that arrives while such a purge runs
+> counts up to the final transaction, which raises the org's mark under its row lock; after it, no row
+> says whose phones they were, so they stay signed out and keep their copy. **Measured** on PostgreSQL 17 (Major, `TestMeasurePurge`): 50,000 objects of 2,000 bytes
 > took 100 batches of 500 rows, the slowest 109 ms, 8.8 s in all. So another org's write waits at
 > most about 0.1 s, far inside the 14 s deadline, and 500 rows and 4 MiB stay.
 
@@ -764,7 +773,9 @@ Open question 9 asks KyIdentity to state the listing rule.
 Until it does, KyCalendar never purges on absence. A customer org missing from a complete full
 listing stays `stale`. It is unserved, its data is kept, and it is flagged on `GET /api/admin/orgs`
 for staff. Staff confirm the org's state in KyIdentity, then run `kycalendar purge-org -org <id>`,
-which runs the same purge. Absence can also mean "KyCalendar not enabled" or a KyIdentity bug, so a
+which runs the same purge. It doesn't tell anyone's phone to erase: only KyIdentity's own `deleted`
+does, so after this purge the phones are signed out and keep their copy, and the command says so.
+Absence can also mean "KyCalendar not enabled" or a KyIdentity bug, so a
 deletion on absence alone would be a destructive guess.
 If the poll keeps failing after a restore, the restored orgs stay `stale` and unserved. That is the fail-closed choice: KyIdentity
 is down then anyway, so nobody can sign in. The staff org is not touched, so staff can still reach

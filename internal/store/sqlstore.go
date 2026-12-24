@@ -108,6 +108,7 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 		}
 	}
 	// Account states are as old as the backup too: no app may be told by them that its account ended.
+	// The org stays: if KyIdentity reports it deleted, its purge still tells these phones.
 	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET user_id = ''"); err != nil {
 		return err
 	}
@@ -145,7 +146,7 @@ WHERE status <> 'deleted' AND id <> ? AND id <> COALESCE((SELECT value FROM serv
 AND COALESCE((SELECT value FROM server_settings WHERE key = ?), '') <> 'single'`), DefaultOrg, StaffOrgSetting, TenancySetting); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM server_settings WHERE key = ?`), OrgsCursorSetting); err != nil {
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM server_settings WHERE key IN (?, ?)`), OrgsCursorSetting, orgsSyncedSetting); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO server_settings (key, value, updated_at)

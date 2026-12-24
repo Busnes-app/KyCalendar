@@ -219,6 +219,59 @@ func TestPurgeIsBoundedAndFailsClosed(t *testing.T) {
 	})
 }
 
+// TestPurgeToldPhonesLeaveAHashAndADay: the purge of an org KyIdentity deleted keeps, for each phone,
+// its token's hash and the day of the purge, and nothing that names a person or an org. The sweeper drops
+// it 100 days after that day.
+func TestPurgeToldPhonesLeaveAHashAndADay(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		purgeWorld(t, s)
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = 1 WHERE id = ?`), DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		ends := func(when string, want map[string]NativeSessionEnd) {
+			t.Helper()
+			for tok, w := range want {
+				if end, err := s.Sessions().NativeSessionEnded(ctx, tok, time.Now()); err != nil || end != w {
+					t.Errorf("%s: %s: %v %v, want %v", when, tok, end, err, w)
+				}
+			}
+		}
+		ends("deleted", map[string]NativeSessionEnd{"phone-out": NativeEndUnknown, "phone-a": NativeSessionRevoked, "off-out": NativeAccountEnded})
+		if err := s.startPurge(ctx, DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		ends("begun", map[string]NativeSessionEnd{"phone-out": NativeAccountEnded, "phone-a": NativeSessionRevoked})
+		day := time.Now().UTC().Truncate(24 * time.Hour)
+		if err := s.purgeOrg(ctx, DefaultOrg); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().UTC().Truncate(24*time.Hour) != day {
+			t.Skip("the day changed during the purge")
+		}
+		told := map[string]NativeSessionEnd{"phone-out": NativeAccountEnded, "phone-in": NativeAccountEnded, "off-out": NativeAccountEnded, "off-in": NativeAccountEnded}
+		ends("purged", told)
+		for tok := range told {
+			var user, org string
+			var revoked, erased bool
+			var expires, hard time.Time
+			if err := s.db.QueryRowContext(ctx, s.rebind(`SELECT user_id, org_id, org_erased, revoked, expires_at, hard_expires_at FROM native_session_tombstones WHERE token_hash = ?`), tok).Scan(&user, &org, &erased, &revoked, &expires, &hard); err != nil ||
+				user != "" || org != "" || !erased || !revoked || !expires.Equal(day.Add(24*time.Hour)) || !hard.Equal(expires) {
+				t.Errorf("%s: %q %q %v %v %v (%v)", tok, user, org, revoked, expires, hard, err)
+			}
+		}
+		end := day.Add(24*time.Hour + NativeTombstoneTTL)
+		if err := s.sessions.cleanNativeSignin(ctx, end.Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		ends("on the last day", told)
+		if err := s.sessions.cleanNativeSignin(ctx, end); err != nil {
+			t.Fatal(err)
+		}
+		ends("after 100 days", map[string]NativeSessionEnd{"phone-out": NativeSessionUnknown, "off-in": NativeSessionUnknown})
+	})
+}
+
 // TestRestoreMakesCustomerOrgsStale is the tenancy spec's restore test at the store: after
 // ResetAfterRestore every customer org but a tombstone is stale, refused with every account,
 // and the poll cursor is gone; the staff org is untouched. A full poll then brings back the
@@ -283,7 +336,7 @@ func TestRestoreMakesCustomerOrgsStale(t *testing.T) {
 			t.Fatal(err)
 		}
 		due, err := s.OrgsToPurge(ctx)
-		if err != nil || fmt.Sprint(due) != "[org-b]" {
+		if err != nil || len(due) != 1 || due[0] != (OrgToPurge{ID: "org-b", Revision: 6, Confirm: true}) {
 			t.Fatalf("orgs to purge %v %v", due, err)
 		}
 		if err := s.PurgeOrg(ctx, staff, "org-b"); err != nil {
@@ -297,6 +350,20 @@ func TestRestoreMakesCustomerOrgsStale(t *testing.T) {
 		}
 		if u, err := s.Users().GetUserByID(ctx, "u-org-a"); err != nil || !u.OrgActive {
 			t.Errorf("org-a does not serve after the poll: %+v %v", u, err)
+		}
+
+		// An operator gave org-c up before KyIdentity reports it deleted: the purge asks for that report
+		// again, so it needs the newest one's revision, also from a KyIdentity that was restored.
+		if err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []int64{9, 8} {
+			if err := s.ApplyOrgs(ctx, staff, []MirroredOrg{{ID: "org-c", Status: "deleted", Revision: want, Quotas: `{}`}}, want); err != nil {
+				t.Fatal(err)
+			}
+			if due, err := s.OrgsToPurge(ctx); err != nil || len(due) != 1 || due[0] != (OrgToPurge{ID: "org-c", Revision: want, Confirm: true}) {
+				t.Errorf("reported at %d: to purge %v %v", want, due, err)
+			}
 		}
 	})
 }
@@ -521,7 +588,7 @@ func TestPurgeOrgRefusesUnclosedMeetingsAndCloseOrgMeetingsGuards(t *testing.T) 
 			t.Fatal(err)
 		}
 		if err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
-			t.Fatalf("TombstoneOrg(org-c): %v", err)
+			t.Fatal(err)
 		}
 		unclosedC, err := s.Calendars().UnclosedOrgMeetings(ctx, "org-c")
 		if err != nil || len(unclosedC) != 1 || unclosedC[0].ID != "meet_org_c_open_0001" || unclosedC[0].State != "closing" {
@@ -532,6 +599,118 @@ func TestPurgeOrgRefusesUnclosedMeetingsAndCloseOrgMeetingsGuards(t *testing.T) 
 		}
 		if m, err := s.Calendars().OpenMeeting(ctx, calB.ID, "b1.ics"); err != nil || m.State != "open" {
 			t.Fatalf("org-b meeting affected by org-c tombstone: %+v %v", m, err)
+		}
+	})
+}
+
+// KyIdentity reports an org deleted while an operator's purge of it runs. Up to the purge's last
+// transaction its phones are told to erase, also when that transaction was already waiting for the
+// report; after it they stay signed out with their copy, and the late report changes nothing.
+func TestAReportDuringAnOperatorsPurge(t *testing.T) {
+	eachDialectPair(t, func(t *testing.T, a, b *SQLStore) {
+		ctx := t.Context()
+		pg := a.driver == "postgres"
+		purgeWorld(t, a)
+		report := func(s *SQLStore, org OrgID) error {
+			return s.ApplyOrgs(ctx, "org-staff", []MirroredOrg{{ID: org, Status: "deleted", Revision: 9, Quotas: "{}"}}, 9)
+		}
+		// waits until a statement of the other store waits for a lock (PostgreSQL).
+		waits := func() {
+			for range 500 {
+				var n int
+				if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity p ON p.pid = l.pid WHERE NOT l.granted AND p.datname = current_database()`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n > 0 {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatal("nothing waited")
+		}
+		for name, c := range map[string]struct {
+			pgOnly bool
+			run    func(org OrgID) error // the report and the purge's last transaction
+			want   NativeSessionEnd
+			mark   int
+		}{
+			"before": {false, func(org OrgID) error { return errors.Join(report(b, org), a.purgeRest(ctx, org, 0, 0)) }, NativeAccountEnded, erasePhonesNow},
+			"after":  {false, func(org OrgID) error { return errors.Join(a.purgeRest(ctx, org, 0, 0), report(b, org)) }, NativeSessionRevoked, 0},
+			"the purge waits for the report": {true, func(org OrgID) error {
+				tx, err := b.beginTx(ctx)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, b.rebind(`UPDATE orgs SET erase_phones = 1 WHERE id = ? AND purged_at IS NULL`), org); err != nil {
+					return err
+				}
+				done := make(chan error, 1)
+				go func() { done <- a.purgeRest(ctx, org, 0, 0) }()
+				waits()
+				return errors.Join(tx.Commit(), <-done)
+			}, NativeAccountEnded, erasePhonesNow},
+			"the report waits for the purge": {true, func(org OrgID) error {
+				hold, err := b.db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer hold.Rollback()
+				if _, err := hold.ExecContext(ctx, `LOCK TABLE sso_subject_logouts IN ACCESS EXCLUSIVE MODE`); err != nil {
+					return err
+				}
+				purged, reported := make(chan error, 1), make(chan error, 1)
+				go func() { purged <- a.purgeRest(ctx, org, 0, 0) }() // has its row, waits for that table
+				waits()
+				go func() { reported <- report(b, org) }()
+				time.Sleep(200 * time.Millisecond)
+				select {
+				case err := <-reported:
+					return errors.Join(errors.New("the report did not wait"), err)
+				default:
+				}
+				return errors.Join(hold.Commit(), <-purged, <-reported)
+			}, NativeSessionRevoked, 0},
+		} {
+			t.Run(name, func(t *testing.T) {
+				if c.pgOnly && !pg {
+					t.Skip("SQLite has one writer at a time")
+				}
+				id := strings.ReplaceAll(name, " ", "-")
+				org, phone := OrgID("org-"+id), "phone-"+id
+				for _, q := range []string{
+					`INSERT INTO orgs (id, status) VALUES (?1, 'stale')`,
+					`INSERT INTO users (id, username, created_at, updated_at, org_id) VALUES (?2, ?2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?1)`,
+					`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native) VALUES (?2, ?2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE)`,
+				} {
+					q = strings.NewReplacer("?1", "'"+string(org)+"'", "?2", "'"+phone+"'").Replace(q)
+					if _, err := a.db.ExecContext(ctx, q); err != nil {
+						t.Fatalf("%s: %v", q, err)
+					}
+				}
+				if err := a.TombstoneOrg(ctx, "org-staff", org); err != nil {
+					t.Fatal(err)
+				}
+				if err := a.startPurge(ctx, org); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := a.PurgedPhonesErase(ctx, org); !errors.Is(err, ErrNotFound) {
+					t.Errorf("what the phones hear is settled before the end: %v", err)
+				}
+				if err := c.run(org); err != nil {
+					t.Fatal(err)
+				}
+				var mark int
+				if err := a.db.QueryRowContext(ctx, a.rebind(`SELECT erase_phones FROM orgs WHERE id = ? AND purged_at IS NOT NULL`), org).Scan(&mark); err != nil || mark != c.mark {
+					t.Errorf("mark %d (%v), want %d", mark, err, c.mark)
+				}
+				if erase, err := a.PurgedPhonesErase(ctx, org); err != nil || erase != (c.want == NativeAccountEnded) {
+					t.Errorf("the command is told %v (%v)", erase, err)
+				}
+				if end, err := a.Sessions().NativeSessionEnded(ctx, phone, time.Now()); err != nil || end != c.want {
+					t.Errorf("the phone hears %v (%v), want %v", end, err, c.want)
+				}
+			})
 		}
 	})
 }

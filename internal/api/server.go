@@ -247,6 +247,7 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 	s := &Server{
 		config:   cfg,
 		store:    st,
+		ready:    readiness{started: time.Now()},
 		sessions: sessions,
 		kysignon: kysignon,
 		saml:     saml,
