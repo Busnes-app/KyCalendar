@@ -78,6 +78,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "remove-group-calendars":
+			if err := runRemoveGroupCalendars(os.Args[2:]); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
+				fmt.Fprintln(os.Stderr, "remove-group-calendars:", err)
+				os.Exit(1)
+			}
+			return
 		case "advance-storage-sequence":
 			if err := runAdvanceStorageSequence(os.Args[2:]); err != nil {
 				if errors.Is(err, flag.ErrHelp) {

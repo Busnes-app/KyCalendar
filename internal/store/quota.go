@@ -11,6 +11,14 @@ const (
 	QuotaCancellationReservation = "cancellation_reservation"
 )
 
+// Units of the limits on key material (keyLimits).
+const (
+	unitKeyRecords   = "key records"
+	unitKeySlots     = "key slots"
+	unitPreviousKeys = "previous keys"
+	unitKeyBytes     = "key bytes"
+)
+
 // QuotaError holds only the values from the failing admission check, never content or identities.
 // Used excludes replaced data wherever the check credits its space back to the write.
 type QuotaError struct {
@@ -44,11 +52,19 @@ func QuotaDetails(err error) *QuotaError {
 	return &QuotaError{Reason: "unknown", Unit: "unknown", Limit: -1, Used: -1, Adding: -1}
 }
 
+// KeyMaterial reports whether the limit is one on key records, slots or previous keys.
+func (e *QuotaError) KeyMaterial() bool {
+	return e.Unit == unitKeyRecords || e.Unit == unitKeySlots || e.Unit == unitPreviousKeys || e.Unit == unitKeyBytes
+}
+
 func (e *QuotaError) Message() string {
 	switch e.Reason {
 	case QuotaCalendarCap:
 		return "You have reached the limit on the number of calendars."
 	case QuotaUserCap:
+		if e.KeyMaterial() {
+			return "The limit on key changes is reached, so no person and no device can be added here."
+		}
 		if e.Unit == "objects" {
 			return "The calendar owner has reached their limit on events and tasks."
 		}

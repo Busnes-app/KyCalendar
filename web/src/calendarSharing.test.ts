@@ -14,7 +14,7 @@ function session(result: object) {
   return { lifetime: new AbortController(), guard: vi.fn(async () => {}), shareRequest: vi.fn(async () => result) } as unknown as CalendarSession;
 }
 
-function server(fail?: string) {
+function server(fail?: string, refusal = () => new Response(null, { status: 403 })) {
   const posts: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path.startsWith('/api/e2ee/v1/accounts/lookup?email=')) return Response.json({ user_id: 'usr_bob' });
@@ -22,7 +22,7 @@ function server(fail?: string) {
     if (path.includes('/chains/') && init?.method !== 'POST') return Response.json({ records: [] });
     if (init?.method === 'POST') {
       posts.push(path + ' ' + new Headers(init.headers).get('X-Ky-Device-Proof'));
-      return new Response(null, { status: path === fail ? 403 : 201 });
+      return path === fail ? refusal() : new Response(null, { status: 201 });
     }
     throw new Error('unexpected ' + path);
   }));
@@ -42,6 +42,13 @@ it('stops at the first refused write', async () => {
   const posts = server(steps[1].path);
   await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/stopped/);
   expect(posts).toHaveLength(2);
+});
+
+it('says which limit is reached instead of asking to try again', async () => {
+  server(steps[1].path, () => Response.json({ error: 'The limit on key changes is reached.', code: 'quota' }, { status: 507 }));
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow('The limit on key changes is reached.');
+  server(steps[1].path, () => new Response('full', { status: 507 }));
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/stopped/);
 });
 
 it('writes nothing for a member under a key-change block', async () => {

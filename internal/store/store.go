@@ -180,6 +180,11 @@ type Store interface {
 	OrgsToPurge(ctx context.Context) ([]OrgToPurge, error)
 	PurgeOrg(ctx context.Context, staff, org OrgID) error
 	TombstoneOrg(ctx context.Context, staff, org OrgID) error
+	// ListGroupCalendars lists every calendar made for a KyIdentity group, by organization.
+	ListGroupCalendars(ctx context.Context, staff OrgID) ([]GroupCalendar, error)
+	// DeleteEmptyGroupCalendar deletes such a calendar if it is still Removable in the transaction that
+	// deletes it, and reports whether it did.
+	DeleteEmptyGroupCalendar(ctx context.Context, staff OrgID, id string) (bool, error)
 	PurgedPhonesErase(ctx context.Context, org OrgID) (bool, error)
 
 	// SnapshotToSQLite writes a verified SQLite copy of this PostgreSQL database to path

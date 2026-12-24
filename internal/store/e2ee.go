@@ -1221,7 +1221,7 @@ func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org Org
 			return contentkey.Record{}, ErrChainConflict
 		}
 	}
-	if err := e.chainRoom(rec, seq); err != nil {
+	if err := e.chainRoom(rec.Type, growsKeys(rec), seq); err != nil {
 		return contentkey.Record{}, err
 	}
 	h := rec.Hash()

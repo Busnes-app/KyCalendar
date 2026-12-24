@@ -11,16 +11,18 @@
   or written. The copy stays as it was, also for people it is shared with, and the refresh goes on once the person is back.
 
 - Multi-tenant: groups from KyIdentity no longer get a group calendar, because its name would be readable
-  to the server. Those that exist stay unchanged. Self-hosted servers keep them.
+  to the server. Self-hosted servers keep them. Those that exist stay unchanged until an operator runs
+  `kycalendar remove-group-calendars`: it lists them, and with `-confirm` deletes the empty ones.
 
 - Multi-tenant: while booking pages are not available, their settings are not stored either. The ID of a new
   calendar has to be a random UUID, as the web page makes it. Every wait for the database now has an end: at most 5 s
   for a lock and 60 s for a statement, also behind a connection pooler. The server sets these limits itself
   after connecting and needs session pooling, as before. No configuration change.
 
-- Multi-tenant: key records, slots and previous keys have limits: 128 KiB for each, 3000 records in one chain, 64 MiB for
-  one account with its calendars, and 300 such writes an hour. Enough to share calendars about 2000 times. Taking access
-  away and changing a key stay possible beyond that. The 128 KiB also hold on a self-hosted server.
+- Multi-tenant: key records, slots and previous keys have limits: 128 KiB for each, 64 MiB for
+  one account with its calendars, and 300 such writes an hour. A calendar can be shared about 750 times, an account's
+  calendars together about 2000 times. The page then says that the limit is reached; taking access away and changing a
+  key stay possible for longer. The 128 KiB also hold on a self-hosted server.
 
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
