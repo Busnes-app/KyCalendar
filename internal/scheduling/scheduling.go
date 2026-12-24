@@ -245,6 +245,8 @@ func reason(err error) string {
 		return "no_transport"
 	case errors.Is(err, errGuestPending):
 		return "guest_pending"
+	case errors.Is(err, errRecipientPaused):
+		return "recipient_paused"
 	case errors.Is(err, store.ErrPreconditionFailed):
 		return "conflict"
 	case errors.Is(err, store.ErrQuotaExceeded):

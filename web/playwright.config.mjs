@@ -1,8 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
-// On a machine that runs in UTC (CI) the app asks whether the time is right (src/components/ZoneNotice.tsx).
-// This zone has the same clock and isn't asked.
-const timezoneId = Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC' ? 'Africa/Abidjan' : undefined;
+// Where the machine's zone is UTC or hidden, the app asks whether the time is right (src/components/ZoneNotice.tsx).
+// Abidjan has UTC's times and a name of its own.
+const timezoneId = 'Africa/Abidjan';
 
 export default defineConfig({
   testDir: './browser',

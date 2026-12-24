@@ -9,15 +9,15 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
-// TestMigration63NamesTheOrgOfEndedSignIns: an ended sign-in whose account is known gets its org, and so
+// TestMigration64NamesTheOrgOfEndedSignIns: an ended sign-in whose account is known gets its org, and so
 // does every later one; no org deleted before has its phones told to erase.
-func TestMigration63NamesTheOrgOfEndedSignIns(t *testing.T) {
+func TestMigration64NamesTheOrgOfEndedSignIns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	cfg := testdb.Config(t)
 	db := rawOpen(t, cfg.Driver, cfg.DSN)
 	defer db.Close()
-	if err := migrations.RunUntil(ctx, db, cfg.Driver, 62); err != nil {
+	if err := migrations.RunUntil(ctx, db, cfg.Driver, 63); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -32,7 +32,7 @@ func TestMigration63NamesTheOrgOfEndedSignIns(t *testing.T) {
 	for tok, user := range map[string]string{"known": "u1", "signed-out": "", "gone": "-"} {
 		exec(`INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id) VALUES (?, ?, ?, TRUE, ?)`, tok, now, now, user)
 	}
-	if err := migrations.RunUntil(ctx, db, cfg.Driver, 63); err != nil {
+	if err := migrations.RunUntil(ctx, db, cfg.Driver, 64); err != nil {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native) VALUES ('later', 'u1', ?, ?, ?, TRUE)`, now, now, now)

@@ -23,6 +23,9 @@ type SealedSender interface {
 // here: the row is retried, its payload untouched, until it expires.
 var errBookingRoute = errors.New("kypost booking-mail route not available")
 
+// errRecipientPaused: the recipient is paused (store.AccountPaused); the row is retried.
+var errRecipientPaused = errors.New("recipient_paused")
+
 // deliverSealed delivers a client-sealed row (E2EE P5). The server reads its skeleton and record
 // fields, never its content:
 //   - an envelope or reply goes to the recipient account's scheduling inbox in the sender's org,
@@ -48,13 +51,13 @@ func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, s
 	org := store.OrgOf(sender)
 	recipient, err := s.Store.Users().CalendarUser(ctx, org, to.Email())
 	if errors.Is(err, store.ErrNotFound) {
-		return errPermanent{"unknown_recipient"} // an envelope never becomes mail
+		return s.notReceiving(ctx, m, rec, to, org) // an envelope never becomes mail
 	}
 	if err != nil {
 		return err
 	}
-	if store.OrgOf(recipient) != org || recipient.Role == "admin" {
-		return errPermanent{"unknown_recipient"}
+	if store.OrgOf(recipient) != org || recipient.Role == "admin" || recipient.ID != recipientAccount(m, rec, to) {
+		return errPermanent{"unknown_recipient"} // or the address is another account's now
 	}
 	item := &store.SchedulingInboxItem{
 		ID: "inb_" + uuid.NewString(), UserID: recipient.ID, SenderID: sender.ID, Method: m.Method,
@@ -65,6 +68,9 @@ func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, s
 	if errors.Is(err, store.ErrQuotaExceeded) {
 		return fmt.Errorf("inbox_full: %w", err) // retried until the payload's expiry
 	}
+	if errors.Is(err, store.ErrNotFound) {
+		return s.notReceiving(ctx, m, rec, to, org)
+	}
 	if errors.Is(err, store.ErrInvalidSkeleton) || errors.Is(err, store.ErrInvalidParts) {
 		return errPermanent{"bad_record"}
 	}
@@ -72,6 +78,34 @@ func (s *Scheduler) deliverSealed(ctx context.Context, m *store.OutboxMessage, s
 		s.autoTentativeSealed(ctx, recipient, item)
 	}
 	return err
+}
+
+// notReceiving is the outcome for a message whose recipient isn't active. An account that is only
+// paused gets it later, within the payload's lifetime: a pause and its end reach each account of an
+// organization on their own, so the sender's may be over first. Anything else is final.
+func (s *Scheduler) notReceiving(ctx context.Context, m *store.OutboxMessage, rec contentkey.Record, to itip.Address, org store.OrgID) error {
+	u, err := s.Store.Users().GetUserByID(ctx, recipientAccount(m, rec, to))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err == nil && u.Status == store.AccountPaused && store.OrgOf(u) == org {
+		return errRecipientPaused
+	}
+	return errPermanent{"unknown_recipient"}
+}
+
+// recipientAccount is the account m is for, whoever holds its address: the one its record names, or,
+// if that names only the address (a message without content, to a colleague without an inbox key),
+// the one its row says it was checked for. It is "", so nobody, for such a row from before migration 63.
+func recipientAccount(m *store.OutboxMessage, rec contentkey.Record, to itip.Address) string {
+	field := "recipient account"
+	if rec.Type == contentkey.TypeReply {
+		field = "organizer account"
+	}
+	if id := string(rec.Field(field)); id != string(to) {
+		return id
+	}
+	return m.RecipientID
 }
 
 // sendSealed hands KyPost the sealed payload with the fields the client bound: the sender's own

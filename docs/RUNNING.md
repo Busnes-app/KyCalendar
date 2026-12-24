@@ -230,6 +230,11 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   for a disabled one: it ends their sessions and tells their phones to erase. So don't go back to an
   older image while anyone is paused either: turn the app on again first and check that
   `SELECT COUNT(*) FROM users WHERE status = 'paused'` returns 0.
+- On a multi-tenant server, set `KYCALENDAR_INVITATIONS=plan` only after **every** server runs a version
+  that knows the setting: first update them all with it unset (or `off`), then change it as a shared
+  setting ([below](#shared-and-per-host-settings)). An older server beside them would still save and
+  delete events that have guests without telling anybody. Don't go back to an older version either while
+  it is `plan`: set it to `off` first.
 
 ### Shared and per-host settings
 
@@ -240,7 +245,7 @@ never their values. A different encryption key is reported alone and is never ac
 
 - **Shared:** `KY_APP_URL`, `KY_APP_NAME`, `KY_ENV`, `KY_SESSION_SECRET`, the encryption key,
   `KY_COOKIE_SECURE`, `KY_COOKIE_DOMAIN`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, the CAPTCHA settings,
-  SCIM, `KY_SSO_ENABLED`, `KY_KYSIGNON_*`, the SAML settings, `KYCALENDAR_SCHEDULING`, the KyPost
+  SCIM, `KY_SSO_ENABLED`, `KY_KYSIGNON_*`, the SAML settings, `KYCALENDAR_SCHEDULING`, `KYCALENDAR_INVITATIONS`, the KyPost
   and KyMessages URL, secret-file contents and allow-private switches, `KYCALENDAR_BACKUP_DEPOSIT_INTERVAL`,
   `KYCALENDAR_BACKUP_ALLOW_PRIVATE_RECOVERY`, every `KY_CALENDAR_MAX_*` cap.
 - **Per host:** `KY_HOST`, `KY_PORT`, `KY_DATA_DIR`, `KY_DB_DSN`, the pool sizes,

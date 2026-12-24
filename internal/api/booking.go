@@ -35,6 +35,7 @@ const (
 	bookingNoAddress  = "no_address"
 	bookingNoIdentity = "no_kypost_account"
 	bookingOrgOff     = "org_off"
+	bookingLater      = "not_available" // a hosted server, whoever asks
 )
 
 func (s *Server) bookingAllowed(ctx context.Context) bool {
@@ -97,6 +98,10 @@ func (s *Server) handleSetBookingAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Allowed == nil {
 		s.writeError(w, http.StatusBadRequest, "Give allowed: true or false")
+		return
+	}
+	if s.hosted() && *req.Allowed {
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Booking pages aren't available yet", "code": bookingLater})
 		return
 	}
 	if p := s.bookingPrereq(); *req.Allowed && p != "" {

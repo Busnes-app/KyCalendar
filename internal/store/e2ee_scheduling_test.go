@@ -140,6 +140,67 @@ func TestFoldOnlyTheWritersOwnItem(t *testing.T) {
 	}
 }
 
+// Only the event an invitation is about files it: with another organizer, or several, it is refused,
+// its sender is charged nothing and the item stays. The same for a cancellation into a stored copy.
+func TestFoldOnlyAsItsOrganizersEvent(t *testing.T) {
+	t.Parallel()
+	st, u, cal := setupE2EEStore(t)
+	ctx := context.Background()
+	bob := &store.User{ID: "u_bob", Username: "bob", Email: "bob@example.com", Role: "user", Status: "active", SSOProvider: "local", OrgID: store.DefaultOrg}
+	if err := st.Users().CreateUser(ctx, bob); err != nil {
+		t.Fatal(err)
+	}
+	_, rec := mustSignRec(t, contentkey.TypeWrap, string(store.DefaultOrg),
+		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, mustHybridKey(t),
+		[]byte("calendar"), []byte("cal_x"), []byte("1"), []byte("account"), []byte(u.ID), []byte("1"), sum32([]byte("b")), sum32([]byte("w")))
+	const byBob, byDave = "ORGANIZER:mailto:bob@example.com", "ORGANIZER:mailto:dave@example.com"
+	item := func(id, method string, organizer ...string) {
+		t.Helper()
+		if err := st.E2EE().PutSchedulingInbox(ctx, store.DefaultOrg, &store.SchedulingInboxItem{ID: id, UserID: u.ID, SenderID: bob.ID,
+			MessageID: id, Method: method, UID: "f-org", Skeleton: v2Skel("f-org", organizer...), EnvelopeRecord: rec, Provenance: "client"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kcp2 := mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")})
+	put := func(fold, etag string, data []byte) (string, error) {
+		o := &store.CalendarObject{CalendarID: cal.ID, Name: "f-org.ics", Component: "VEVENT", UID: "f-org", Data: data, Sealed: kcp2, WriterID: u.ID, FoldInboxID: fold}
+		_, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, o, etag, etag == "", nil, store.OwnerLimits{})
+		return o.ETag, err
+	}
+	refused := func(name, fold, etag string, data []byte) {
+		t.Helper()
+		if _, err := put(fold, etag, data); !errors.Is(err, store.ErrPreconditionFailed) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10); err != nil || len(items) != 1 {
+			t.Fatalf("%s: the inbox holds %d items, %v", name, len(items), err)
+		}
+	}
+	two := v2Skel("f-org", byDave)
+	event := two[bytes.Index(two, []byte("BEGIN:VEVENT")):bytes.Index(two, []byte("END:VCALENDAR"))]
+	second := bytes.Replace(event, []byte(byDave), []byte(byBob+"\r\nRECURRENCE-ID:20261214T090000Z"), 1)
+	two = bytes.Replace(two, []byte("END:VCALENDAR"), append(second, []byte("END:VCALENDAR")...), 1)
+
+	item("i-none", "REQUEST")
+	refused("nobody's invitation", "i-none", "", v2Skel("f-org"))
+	if err := st.E2EE().DeleteSchedulingInbox(ctx, store.DefaultOrg, u.ID, "i-none"); err != nil {
+		t.Fatal(err)
+	}
+	item("i-req", "REQUEST", byBob)
+	refused("another organizer", "i-req", "", v2Skel("f-org", byDave))
+	refused("no organizer", "i-req", "", v2Skel("f-org"))
+	refused("two organizers", "i-req", "", two)
+	etag, err := put("i-req", "", v2Skel("f-org", byBob))
+	if err != nil {
+		t.Fatalf("bob's invitation as his event: %v", err)
+	}
+	if etag, err = put("", etag, v2Skel("f-org", byDave)); err != nil {
+		t.Fatal(err)
+	}
+	item("i-cancel", "CANCEL", byBob)
+	refused("bob cancels dave's event", "i-cancel", etag, v2Skel("f-org", byDave))
+}
+
 // E2EE P5: filing an invitation charges its sender only for what they delivered. A recipient
 // who files a larger object, or enlarges a sponsored copy with a later item, pays for it.
 func TestFoldChargesTheSenderOnlyWhatTheySent(t *testing.T) {

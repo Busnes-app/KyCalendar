@@ -8,7 +8,7 @@
   server asks KyIdentity once more right before it begins. For the later answer the server keeps the hash of the phone's sign-in and the day, and
   nothing that names a person or an organisation. After `kycalendar purge-org` for an organisation that
   KyIdentity has not reported deleted, phones are only signed out and keep their copy; the command says
-  which of the two it was. Upgrade every replica before deleting an organisation. One additive migration (63).
+  which of the two it was. Upgrade every replica before deleting an organisation. One additive migration (64).
 
 - Multi-tenant: `GET /readyz` adds `"tenancy_sync":"failing"` once no server has finished reading
   KyIdentity's organisations for five minutes, or none has in the five minutes since this one started. The answer stays 200: everybody can
@@ -19,6 +19,23 @@
   wrong one without a word. The calendar, the event form and booking pages now say what time it is for the
   page and ask whether that is right. After a "No" they warn and say how to allow the time zone for this
   site. Nothing changes in a browser that names its zone. No migration and no configuration change.
+
+- Multi-tenant: groundwork for inviting colleagues to an event, switched off. A new route stores an event
+  with guests together with the messages that tell them, so a guest can't be forgotten: for each one the
+  client says whether they are told, or that nothing changed for them. Up to 25 people of the same
+  organization, one event at a time, no repeating events yet. The ordinary save and delete routes now
+  refuse events that have guests (422 `event_has_guests`), also while invitations are off; an event with
+  guests that already exists can't be changed in the browser until it uses the new route. Free/busy
+  follows a person's own answer: an invitation they haven't answered shows as tentative, whatever its
+  sender wrote into it (also when it says that it takes no time), a declined one as free. While
+  invitations are off no invitation goes out by either route, a changed one for an earlier guest included
+  (403 `invitations_unavailable`); such an event can still be changed without telling them, or called off. Booking pages
+  can't be turned on. New setting `KYCALENDAR_INVITATIONS` (`off` by default, or `plan`), the same on
+  every replica; leave it off for now, and never set it to `plan` before every server runs this version. A waiting message
+  goes only to the account it was written for, also when its address belongs to someone else by then; for
+  an account that is only paused it waits, for up to a day. An invitation is filed only as its organizer's event. Migration 63 adds two columns to the message queue; servers of the
+  version before keep working beside it, except that a message without content which such a server queued is
+  not delivered (no released app sends one). Single-tenant installs change nothing.
 
 - Multi-tenant, in the browser: calendars and task lists other people share with you open under
   "Shared with you". The first one from a person stays closed until you accept them: you see their

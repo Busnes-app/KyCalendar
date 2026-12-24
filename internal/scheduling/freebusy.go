@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-ical"
@@ -49,7 +50,10 @@ var ErrFreeBusyTooBig = errors.New("scheduling: free-busy range too large: ask f
 // calendars and from the invitations in their scheduling inbox that no device has filed yet
 // (E2EE EE23: free/busy works before any of the account's devices is online), bounded by
 // maxFreeBusyInstances and maxFreeBusyTime (ErrFreeBusyTooBig past it).
-func PersonalBusy(ctx context.Context, st store.Store, u *store.User, start, end, begun time.Time) ([]FreeBusyPeriod, error) {
+//
+// On a hosted server u's own answer decides how a meeting of someone else counts (countAnswer), and a
+// meeting u removed blocks nothing, whatever newer invitation to it waits in the inbox.
+func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted bool, start, end, begun time.Time) ([]FreeBusyPeriod, error) {
 	own, err := st.Calendars().ListCalendarsByOwner(ctx, ownerUser, u.ID)
 	if err != nil {
 		return nil, err
@@ -67,6 +71,11 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, start, end
 		return nil, err
 	}
 	stored := map[string]map[string]msgPair{}
+	removed := map[uidOrganizer]bool{}
+	self, _ := emailAddress(u)
+	if !hosted {
+		self = ""
+	}
 	if len(uids) > 0 && len(cals) > 0 {
 		ids := make([]string, len(cals))
 		for i, c := range cals {
@@ -85,6 +94,9 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, start, end
 				continue // busyIn reports a stored object that doesn't parse
 			}
 			org := OrganizerOf(cal)
+			if hosted && itip.Mark(cal) {
+				removed[uidOrganizer{o.UID, org}] = true
+			}
 			if stored[o.UID] == nil {
 				stored[o.UID] = map[string]msgPair{}
 			}
@@ -121,7 +133,7 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, start, end
 		in, ok := latest[uidOrganizer{o.UID, org}]
 		return !ok || org == "" || !pairOf(cal).less(in.pair)
 	}
-	out, err := busyIn(ctx, st, cals, start, end, begun, keep)
+	out, err := busyIn(ctx, st, cals, start, end, begun, self, keep)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +152,10 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, start, end
 		if in != nil && (in.filed || in.cancel || (it.RecurrenceID == "" && in.item != it.ID)) {
 			continue // filed, cancelled, or superseded by a later message for the series
 		}
+		if removed[uidOrganizer{it.UID, org}] {
+			continue // it asks again; the time is free until u says yes
+		}
+		countAnswer(cal, self, false)
 		if out, err = appendBusy(out, cal, start, end); err != nil {
 			return nil, err
 		}
@@ -277,7 +293,7 @@ func latestInbox(items []parsedItem) map[uidOrganizer]*inboxLatest {
 // busyIn is the busy periods of cals' events in [start, end) that keep (nil: all) admits,
 // unsorted: at most maxFreeBusyInstances in all and maxFreeBusyTime from begun, else
 // ErrFreeBusyTooBig.
-func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, end, begun time.Time, keep func(*store.CalendarObject, *ical.Calendar) bool) ([]FreeBusyPeriod, error) {
+func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, end, begun time.Time, self itip.Address, keep func(*store.CalendarObject, *ical.Calendar) bool) ([]FreeBusyPeriod, error) {
 	var out []FreeBusyPeriod
 	for _, c := range cals {
 		objs, err := st.Calendars().ListObjectsInRange(ctx, c.ID, ical.CompEvent, start.Unix(), end.Unix())
@@ -295,12 +311,50 @@ func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, 
 			if keep != nil && !keep(o, cal) {
 				continue
 			}
+			countAnswer(cal, self, true)
 			if out, err = appendBusy(out, cal, start, end); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return out, nil
+}
+
+// countAnswer rewrites cal, for free/busy only, by self's answer to each event somebody else
+// organizes: a declined one leaves the time free, and one without a yes is tentative. Only self's own
+// stored copy holds an answer: a message still in the inbox is tentative, whatever answer its sender
+// wrote into it, and also if it calls itself cancelled: only a cancellation does that, and an item one
+// follows isn't counted. What its sender says about the time (TRANSP:TRANSPARENT) counts only once
+// there is an answer. An empty self changes nothing.
+func countAnswer(cal *ical.Calendar, self itip.Address, own bool) {
+	if org := OrganizerOf(cal); self == "" || org == "" || org == string(self) {
+		return
+	}
+	for _, ev := range cal.Children {
+		if ev.Name != ical.CompEvent {
+			continue
+		}
+		answers := []string{""}
+		if own {
+			answers = nil
+			for _, a := range itip.AttendeesOf(ev) {
+				if a.Address == self {
+					answers = append(answers, a.Status)
+				}
+			}
+		}
+		for _, answer := range answers {
+			switch st := ev.Props.Get(ical.PropStatus); {
+			case answer == "DECLINED":
+				ev.Props.SetText(ical.PropTransparency, "TRANSPARENT")
+			case answer != "ACCEPTED" && (!own || st == nil || !strings.EqualFold(st.Value, "CANCELLED")):
+				ev.Props.SetText(ical.PropStatus, "TENTATIVE")
+				if answer != "TENTATIVE" {
+					ev.Props.SetText(ical.PropTransparency, "OPAQUE")
+				}
+			}
+		}
+	}
 }
 
 // appendBusy adds cal's busy periods in [start, end) to out, within maxFreeBusyInstances.
