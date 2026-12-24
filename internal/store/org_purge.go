@@ -24,8 +24,8 @@ var ErrNotPurgeable = errors.New("org is not deleted, or is the staff or default
 var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records", "org_root_records"}
 
 // orgs.erase_phones: whether a deleted org's phones are told to erase their copy (NativeAccountEnded).
-// 0 is no: the org isn't deleted, or an operator deleted it here (TombstoneOrg), which only KyIdentity's
-// own answer may turn into an erasure.
+// 0 is no: the org isn't deleted, or an operator deleted it here before KyIdentity reported it
+// (TombstoneOrg). Then it stays 0 for good, the safe side: ApplyOrgs never changes a deleted org.
 const (
 	erasePhonesOncePurging = 1 // KyIdentity reported it deleted; its purge has not begun
 	erasePhonesNow         = 2 // set with the audit row of the purge's start, before anything is deleted
