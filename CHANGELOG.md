@@ -14,8 +14,8 @@
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
   sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a
   restore, a switch of the sign-in provider and sign-ins that ended before this version. The server keeps
-  a hash of the sign-in's ID and the phone's device ID with the ended sign-in, and removes both with the
-  account. Upgrade every replica: an older one still answers `session_revoked`. One additive migration (65).
+  a hash of the sign-in's ID, the phone's device ID and when the sign-in began with the ended sign-in, and
+  removes them with the account. Upgrade every replica: an older one still answers `session_revoked`. One additive migration (65).
 
 - Multi-tenant: a phone learns later that its account was erased, also when its whole organisation was
   deleted: 401 `account_revoked`, from the start of the final deletion on and for 100 days, never while a

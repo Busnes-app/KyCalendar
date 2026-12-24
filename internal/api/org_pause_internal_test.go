@@ -588,6 +588,126 @@ func TestAPhoneSignedOutByHandIsTold(t *testing.T) {
 	w.revoked("the phone's own sign-out")
 }
 
+// asks is what the phone hears on path.
+func (w *pauseWorld) asks(path string) (int, string) {
+	w.Helper()
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	r.Header.Set("Authorization", "Bearer "+w.phone)
+	rec := httptest.NewRecorder()
+	w.s.ServeHTTP(rec, r)
+	var got struct{ Code string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	return rec.Code, got.Code
+}
+
+// A logout of the whole account goes by when the provider checked the credentials, also for a sign-in that
+// reached this server only after the logout was issued and had ended before the logout came.
+func TestALogoutReachesASignInThatEndedBeforeIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		verified time.Duration // from the logout's issue
+		told     string
+	}{"checked before": {-5 * time.Hour, "device_revoked"}, "checked after": {5 * time.Second, "session_revoked"}} {
+		w := newPauseWorld(t)
+		issued := time.Now().Add(-time.Minute).Truncate(time.Second)
+		w.phone = crypto.RandomHex(32)
+		token, now := crypto.SHA256Hex([]byte(w.phone)), time.Now().UTC()
+		if err := w.s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: token, UserID: w.alice.ID, CreatedAt: issued.Add(c.verified).UTC(),
+			ExpiresAt: now.Add(store.NativeSessionIdleTTL), HardExpiresAt: now.Add(store.NativeSessionTTL), Native: true}, w.alice.Credentials()); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.s.store.Sessions().DeleteSession(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+		w.deliver(w.idp.sign(t, "logout+jwt", map[string]any{"iss": w.idp.URL, "aud": "kc", "sub": "alice", "org_id": "org-a", "jti": rand.Text(),
+			"iat": issued.Unix(), "exp": issued.Add(2 * time.Minute).Unix(), "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}}))
+		if code, told := w.asks("/api/calendars"); code != 401 || told != c.told {
+			t.Errorf("%s the logout: %d %s, want %s", name, code, told, c.told)
+		}
+	}
+}
+
+// An ended sign-in is told only by a logout that names its organisation, and one from before the server
+// recorded whose it was and when it began is never told: its phone keeps its copy.
+func TestALogoutReachesOnlyEndedSignInsItKnows(t *testing.T) {
+	w := newPauseWorld(t)
+	sid := w.sid("phone")
+	w.deliver(w.logout("", "sign_in_again"))
+	w.expired("a harmless logout")
+	naming := func(org string) string {
+		now := time.Now()
+		return w.idp.sign(t, "logout+jwt", map[string]any{"iss": w.idp.URL, "aud": "kc", "sid": sid, "org_id": org, "jti": rand.Text(), "iat": now.Unix(),
+			"exp": now.Add(time.Minute).Unix(), "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}})
+	}
+	w.deliver(naming("org-staff"))
+	w.expired("a logout for another organisation")
+	w.deliver(naming("org-a"))
+	w.signedOut("a logout for theirs")
+
+	for _, c := range []struct {
+		before string
+		clear  string
+		told   func(string)
+	}{
+		{"migration 65", "sid_hash = '', device_id = '', created_at = NULL", w.expired},
+		{"migration 61", "user_id = '', sid_hash = '', device_id = '', created_at = NULL, revoked = TRUE", w.revoked},
+	} {
+		w.signIn()
+		w.deliver(w.logout("", "sign_in_again"))
+		w.expired("before " + c.before)
+		if _, err := rawSQL(t, w.s).Exec(`UPDATE native_session_tombstones SET by_hand = FALSE, ` + c.clear); err != nil {
+			t.Fatal(err)
+		}
+		w.deliver(w.logout(w.sid("phone"), ""))
+		w.deliver(w.logout("", ""))
+		if err := w.s.store.E2EE().MarkDeviceRevoked(t.Context(), store.OrgOf(w.alice), w.alice.ID, "phone"); err != nil {
+			t.Fatal(err)
+		}
+		c.told("ended before " + c.before)
+	}
+}
+
+// A removed phone is refused while its session lives and told the same once it has ended. The browser's
+// question who is signed in names no ended sign-in.
+func TestARemovedPhoneIsToldAlsoAfterItsSession(t *testing.T) {
+	w := newPauseWorld(t)
+	want := func(when, path string, code int, told string) {
+		t.Helper()
+		if c, got := w.asks(path); c != code || got != told {
+			t.Errorf("%s: %s: %d %q, want %d %q", when, path, c, got, code, told)
+		}
+	}
+	if err := w.s.store.Sessions().BindNativeSessionDevice(t.Context(), crypto.SHA256Hex([]byte(w.phone)), "phone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.store.E2EE().MarkDeviceRevoked(t.Context(), store.OrgOf(w.alice), w.alice.ID, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	want("removed", "/api/calendars", 403, "device_revoked")
+	want("removed", "/api/auth/me", 403, "device_revoked")
+	w.deliver(w.logout(w.sid("phone"), "something_new"))
+	want("removed, then ended", "/api/calendars", 401, "device_revoked")
+	want("removed, then ended", "/api/auth/me", 200, "")
+}
+
+// A logout whose sign-ins could not be ended is spent. KyIdentity signs a new token for each attempt, and
+// that one ends them.
+func TestALogoutThatFailedIsRepeatedWithANewToken(t *testing.T) {
+	w := newPauseWorld(t)
+	down := &ssoDown{Store: w.s.store, step: "logout"}
+	w.s.store = down
+	first := w.logout(w.sid("phone"), "")
+	for _, want := range []int{http.StatusInternalServerError, http.StatusBadRequest} {
+		if r := postLogout(w.s, first); r.Code != want {
+			t.Fatalf("%d %s, want %d", r.Code, r.Body, want)
+		}
+	}
+	down.step = ""
+	w.deliver(w.logout(w.sid("phone"), ""))
+	if code, told := w.asks("/api/calendars"); code != 401 || told != "device_revoked" {
+		t.Errorf("after the repeat: %d %s", code, told)
+	}
+}
+
 // waiting returns once n calls of the function wait in its select.
 func waiting(t *testing.T, n int, function string) {
 	t.Helper()

@@ -727,7 +727,8 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadGateway, "The sign-in provider could not be reached")
 		return
 	}
-	if refused, err := s.logoutOrgRefused(r.Context(), s.hashIP(r), p, claims); err != nil {
+	org, refused, err := s.logoutOrgRefused(r.Context(), s.hashIP(r), p, claims)
+	if err != nil {
 		log.Print("sso: back-channel logout failed: organisation check")
 		s.writeError(w, http.StatusInternalServerError, "logout failed")
 		return
@@ -775,11 +776,11 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		how = store.EndExpired
 	}
 	if claims.SessionID != "" {
-		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), fenceUntil, how)
+		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), org, fenceUntil, how)
 	} else {
 		// By this provider's binding, as at login, so another provider's accounts are untouched.
 		// iat has whole-second precision: round up so a login from that second ends too.
-		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), fenceUntil, how)
+		err = s.store.Sessions().EndSSOSubject(r.Context(), p.Binding, claims.Subject, org, claims.IssuedAt.Add(time.Second), fenceUntil, how)
 	}
 	if err != nil {
 		log.Print("sso: back-channel logout failed: ending the sessions")
@@ -840,15 +841,16 @@ func (s *Server) logoutAlreadyRefused(ctx context.Context, p *sso.Provider, clai
 // logoutOrgRefused, in multi-tenant mode, refuses a logout token whose org_id is missing or is
 // not the org of an account it names, by sub or by a live session's sid, before anything
 // changes; the refusal is audited auth.sso_org_mismatch. A token naming no local account ends
-// nothing but its fences, so it passes.
-func (s *Server) logoutOrgRefused(ctx context.Context, ipHash string, p *sso.Provider, claims *sso.LogoutClaims) (bool, error) {
+// nothing but its fences, so it passes. The org is the one whose ended sign-ins the logout may still reach,
+// "" for any in single-tenant mode.
+func (s *Server) logoutOrgRefused(ctx context.Context, ipHash string, p *sso.Provider, claims *sso.LogoutClaims) (store.OrgID, bool, error) {
 	ten, err := s.store.Tenancy(ctx)
 	if err != nil || !ten.Multi {
-		return false, err
+		return "", false, err
 	}
-	refuse := func(userID, details string) (bool, error) {
+	refuse := func(userID, details string) (store.OrgID, bool, error) {
 		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: userID, Action: "auth.sso_org_mismatch", Resource: "session", Details: details, IPAddress: ipHash})
-		return true, nil
+		return "", true, nil
 	}
 	if claims.OrgID == "" {
 		return refuse("", "reason=no_org")
@@ -857,7 +859,7 @@ func (s *Server) logoutOrgRefused(ctx context.Context, ipHash string, p *sso.Pro
 	if claims.Subject != "" {
 		u, err := s.store.Users().GetUserBySSO(ctx, "kysignon", claims.Subject)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return false, err
+			return "", false, err
 		}
 		if u != nil {
 			named = append(named, u)
@@ -866,12 +868,12 @@ func (s *Server) logoutOrgRefused(ctx context.Context, ipHash string, p *sso.Pro
 	if claims.SessionID != "" {
 		id, err := s.store.Sessions().SSOSessionUser(ctx, ssoSID(p, claims.SessionID))
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
 		if id != "" {
 			u, err := s.store.Users().GetUserByID(ctx, id)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return false, err
+				return "", false, err
 			}
 			if u != nil {
 				named = append(named, u)
@@ -883,7 +885,7 @@ func (s *Server) logoutOrgRefused(ctx context.Context, ipHash string, p *sso.Pro
 			return refuse(u.ID, "org="+string(store.OrgOf(u))+" token_org="+claims.OrgID)
 		}
 	}
-	return false, nil
+	return store.OrgID(claims.OrgID), false, nil
 }
 
 func (s *Server) handleSAMLMetadata(w http.ResponseWriter, r *http.Request) {

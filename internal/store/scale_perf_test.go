@@ -609,6 +609,18 @@ func TestMigration60QueryPlansUseIndexes(t *testing.T) {
 			args:      []any{time.Now().UTC()},
 			wantIndex: "idx_presence_pushes_due",
 		},
+		{
+			name:      "ended sign-ins of a login",
+			query:     `UPDATE native_session_tombstones SET by_hand = TRUE WHERE sid_hash <> '' AND sid_hash = ? AND ('' = '' OR org_id = '')`,
+			args:      []any{"hash"},
+			wantIndex: "native_session_tombstones_sid",
+		},
+		{
+			name:      "ended sign-ins of an account",
+			query:     `UPDATE native_session_tombstones SET by_hand = TRUE WHERE user_id <> '' AND created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = 'i' AND sso_subject = 's')`,
+			args:      []any{time.Now().UTC()},
+			wantIndex: "native_session_tombstones_user",
+		},
 	}
 	for _, tc := range cases {
 		rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+tc.query, tc.args...)

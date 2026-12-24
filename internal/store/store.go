@@ -341,11 +341,12 @@ type SessionStore interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
 	// credentials were verified before cutoff, and fences that subject's earlier logins until
-	// fenceUntil. how is what their native tokens are told.
-	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, how LoginEnd) error
+	// fenceUntil. how is what their native tokens are told. EndByHand also tells those of sign-ins that ended
+	// before, in org only if it is not "": the caller checks the org of live sessions.
+	EndSSOSubject(ctx context.Context, issuer, subject string, org OrgID, cutoff, fenceUntil time.Time, how LoginEnd) error
 	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
-	// how is EndSSOSubject's.
-	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, how LoginEnd) error
+	// org and how are EndSSOSubject's.
+	EndSSOSession(ctx context.Context, sid string, org OrgID, fenceUntil time.Time, how LoginEnd) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
