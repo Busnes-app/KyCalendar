@@ -1231,6 +1231,19 @@ func TestAPausedSignInCanBeAskedToSignInAgain(t *testing.T) {
 	}
 }
 
+// syncQuestionStore asks answer, when set, whether the organisations are kept in step.
+type syncQuestionStore struct {
+	store.Store
+	answer atomic.Pointer[func() (bool, error)]
+}
+
+func (s *syncQuestionStore) OrgsSyncLate(ctx context.Context) (bool, error) {
+	if answer := s.answer.Load(); answer != nil {
+		return (*answer)()
+	}
+	return s.Store.OrgsSyncLate(ctx)
+}
+
 // A hosted server stays ready while its organisations are not kept in step, and says so.
 func TestReadyzNamesALateOrgSync(t *testing.T) {
 	w := newPauseWorld(t)
@@ -1266,12 +1279,30 @@ func TestReadyzNamesALateOrgSync(t *testing.T) {
 	w.s.config.Tenancy.Multi = true
 	forget(`DELETE FROM server_settings WHERE key = 'tenancy_orgs_synced_at'`)
 	want("just started, before the first listing", well)
-	w.s.SyncOrgs(t.Context())
 	w.s.ready.started = time.Now().Add(-store.OrgsSyncLateAfter)
+	// The question has no answer: never a word of its own, and never a change of the last one.
+	question := &syncQuestionStore{Store: w.s.store}
+	w.s.store = question
+	release := make(chan struct{})
+	defer close(release)
+	fails := func() (bool, error) { return true, errors.New("fixture") }
+	hangs := func() (bool, error) { <-release; return false, nil } // whatever its context says
+	unanswered := func(when, body string) {
+		t.Helper()
+		question.answer.Store(&fails)
+		want(when+", the question fails", body)
+		question.answer.Store(&hangs)
+		want(when+", the question hangs", body)
+		question.answer.Store(nil)
+	}
+	unanswered("nothing known yet", well) // though it is late
+	w.s.SyncOrgs(t.Context())
 	want("fresh", well)
 	forget(`UPDATE server_settings SET value = '1' WHERE key = 'tenancy_orgs_synced_at'`)
+	unanswered("known as fresh", well)
 	want("late", failing)
 	w.s.SyncOrgs(t.Context())
+	unanswered("known as late", failing) // though it is in step again
 	want("in step again", well)
 	forget(`DELETE FROM server_settings WHERE key = 'tenancy_orgs_synced_at'`)
 	want("never", failing)
