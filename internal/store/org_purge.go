@@ -27,8 +27,8 @@ var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budge
 // 0 is no: the org isn't deleted, or an operator deleted it here (TombstoneOrg) and KyIdentity has not
 // reported it. Only KyIdentity's own answer raises it (ApplyOrgs), also after an operator's deletion.
 const (
-	erasePhonesOncePurging = 1 // KyIdentity reported it deleted; its purge has not begun
-	erasePhonesNow         = 2 // set with the audit row of the purge's start, before anything is deleted
+	erasePhonesOncePurging = 1 // KyIdentity reported it deleted; its purge has not begun, or an operator's runs
+	erasePhonesNow         = 2 // set with the audit row of the purge's start, before anything is deleted, or at its end
 )
 
 // OrgToPurge is a deleted org whose data is not purged yet.
@@ -241,9 +241,12 @@ func (s *SQLStore) purgeRest(ctx context.Context, org OrgID, objects, cals int) 
 	}
 	defer tx.Rollback()
 	// Claim the finish first: a concurrent purge (the worker beside purge-org) that finished
-	// already leaves nothing to do, and this row lock holds the other back until commit.
+	// already leaves nothing to do, and this row lock holds the other back until commit. KyIdentity may
+	// have reported the org deleted since an operator's purge began: its word counts up to here
+	// (startPurge). After purged_at it changes nothing: no row says any more whose phones they were.
 	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET purged_at = ?, pool_ceiling = NULL,
-pool_expires_at = 0, pool_inflight = FALSE, pool_since = 0 WHERE id = ? AND purged_at IS NULL`), time.Now().Unix(), org)
+pool_expires_at = 0, pool_inflight = FALSE, pool_since = 0, erase_phones = CASE WHEN erase_phones = ? THEN ? ELSE erase_phones END WHERE id = ? AND purged_at IS NULL`),
+		time.Now().Unix(), erasePhonesOncePurging, erasePhonesNow, org)
 	if err != nil {
 		return err
 	}
