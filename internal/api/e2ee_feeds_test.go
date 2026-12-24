@@ -1224,3 +1224,42 @@ func TestE2EEUnsubscribe(t *testing.T) {
 		t.Errorf("a second time: %d, want 404", got)
 	}
 }
+
+// An account may write 300 records, slots and keys an hour, counted over all their routes. Reading
+// and writing events go on, and nobody else is held up.
+func TestHostedKeyWritesPerHour(t *testing.T) {
+	w := newP6World(t)
+	routes := [][2]string{
+		{"POST", "/api/e2ee/v1/calendars"}, {"POST", "/api/e2ee/v1/accounts/me/chains/pins"}, {"POST", "/api/e2ee/v1/accounts/me/reset"},
+		{"PUT", "/api/e2ee/v1/accounts/me/slots/keyring"}, {"PUT", "/api/e2ee/v1/accounts/me/previous-keys/1"},
+		{"POST", "/api/e2ee/v1/calendars/x/chains/calendar"}, {"POST", "/api/e2ee/v1/groups/x/chains/group"},
+	}
+	send := func(c *p4Client, r [2]string) *httptest.ResponseRecorder {
+		return e2eeReq(t, w.srv, c.sess, r[0], r[1], map[string]any{"no such field": 1}, c.proof(r[0], r[1]))
+	}
+	limited := func(rec *httptest.ResponseRecorder) bool {
+		return rec.Code == http.StatusTooManyRequests && strings.Contains(rec.Body.String(), "rate_limited") && rec.Header().Get("Retry-After") != ""
+	}
+	n := 0
+	for ; n < 400; n++ {
+		if rec := send(w.alice, routes[n%len(routes)]); limited(rec) {
+			break
+		} else if rec.Code < 400 || rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("request %d %v: %d %s", n+1, routes[n%len(routes)], rec.Code, rec.Body)
+		}
+	}
+	if n < 290 || n > 300 { // the enrollment's own calendars may have counted
+		t.Fatalf("%d writes went through, want 300", n)
+	}
+	for _, r := range routes {
+		if rec := send(w.alice, r); !limited(rec) {
+			t.Errorf("%v past the limit: %d %s, want 429 rate_limited", r, rec.Code, rec.Body)
+		}
+	}
+	if rec := send(w.bob, routes[0]); limited(rec) {
+		t.Error("somebody else is held up")
+	}
+	if rec := e2eeReq(t, w.srv, w.alice.sess, "GET", "/api/e2ee/v1/calendars", nil, nil); rec.Code != http.StatusOK {
+		t.Errorf("reading past the limit: %d", rec.Code)
+	}
+}

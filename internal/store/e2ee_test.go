@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1330,4 +1331,116 @@ func TestKeySlotKindsFollowTenancy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Key material counts for no storage quota, so a hosted server bounds it. Past the ordinary limit
+// nothing gives anybody access any more, while a device can still be revoked, up to the hard one.
+func TestHostedKeyLimits(t *testing.T) {
+	t.Parallel()
+	const roomy = 1 << 30
+	ctx := context.Background()
+	type world struct {
+		st     store.Store
+		device func(action, id string) error
+		slot   func(id string, size int) error
+		prev   func(version uint64) error
+	}
+	setup := func(t *testing.T) world {
+		st, u, cal := setupE2EEStore(t)
+		if err := st.Settings().SetSetting(ctx, store.TenancySetting, "multi"); err != nil {
+			t.Fatal(err)
+		}
+		recs, err := st.E2EE().ListChainRecords(ctx, store.DefaultOrg, "calendar", cal.ID, 0, 1)
+		if err != nil || len(recs) != 1 {
+			t.Fatal(recs, err)
+		}
+		cutoffs := cutoffList(t, contentkey.Cutoff{ChainID: contentkey.ChainID("calendar", cal.ID), Head: [32]byte(recs[0].Hash), Current: true})
+		key, seq, parents := mustHybridKey(t), 0, emptyV2List(t)
+		return world{st: st,
+			device: func(action, id string) error {
+				t.Helper()
+				var kem, sign, kind []byte
+				cut := cutoffs
+				if action == "add" {
+					kem, sign, kind, cut = mustKemPub(t, 2), key.Public().Bytes(), []byte("bridge"), emptyV2List(t)
+				}
+				rec, raw := mustSignRec(t, contentkey.TypeDevice, string(store.DefaultOrg), contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: u.ID, Version: "1"}, key,
+					[]byte(u.ID), []byte(strconv.Itoa(seq+1)), parents, []byte(action), []byte(id), kem, sign, kind, cut, emptyV2List(t))
+				err := st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{ChainKind: "device", ScopeID: u.ID, Record: raw})
+				if err == nil {
+					seq, parents = seq+1, hashList(t, rec.Hash())
+				}
+				return err
+			},
+			slot: func(id string, size int) error {
+				s := store.E2EEKeySlot{UserID: u.ID, SlotID: id, Kind: "device", Wrapped: bytes.Repeat([]byte{1}, size)}
+				err := st.E2EE().UpsertAccountKeySlot(ctx, store.DefaultOrg, s)
+				s.SlotID += "-new"
+				if cerr := st.E2EE().CreateAccountKeySlot(ctx, store.DefaultOrg, s); err != nil && !errors.Is(cerr, store.ErrQuotaExceeded) && !errors.Is(cerr, store.ErrObjectTooLarge) {
+					t.Errorf("creating a slot: %v, writing one: %v", cerr, err)
+				}
+				return err
+			},
+			prev: func(version uint64) error {
+				return st.E2EE().PutAccountPreviousKey(ctx, store.DefaultOrg, store.E2EEPreviousKey{UserID: u.ID, KeyVersion: version, SealedSeed: []byte("sealed"), Record: []byte("signed")})
+			}}
+	}
+	ok := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	full := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if !errors.Is(err, store.ErrQuotaExceeded) {
+			t.Fatalf("%s: %v, want ErrQuotaExceeded", what, err)
+		}
+	}
+	t.Run("records", func(t *testing.T) {
+		w := setup(t)
+		store.SetKeyLimitsForTest(w.st, 2, 4, roomy, roomy, 9, 9)
+		ok(t, "1", w.device("add", "d1"))
+		ok(t, "2", w.device("add", "d2"))
+		full(t, "a third device", w.device("add", "d3"))
+		ok(t, "revoke d1", w.device("revoke", "d1"))
+		ok(t, "revoke d2", w.device("revoke", "d2"))
+		full(t, "past the hard limit", w.device("revoke", "d2"))
+		w.st.RequireSealed(false)
+		ok(t, "not hosted", w.device("add", "d3"))
+	})
+	t.Run("bytes", func(t *testing.T) {
+		w := setup(t)
+		ok(t, "1", w.device("add", "d1"))
+		store.SetKeyLimitsForTest(w.st, 99, 99, 100, 1<<20, 9, 9)
+		full(t, "a second device", w.device("add", "d2"))
+		full(t, "a slot", w.slot("s1", 10))
+		ok(t, "revoke d1", w.device("revoke", "d1"))
+		ok(t, "a previous key, which a new key needs", w.prev(1))
+		store.SetKeyLimitsForTest(w.st, 99, 99, 100, 100, 9, 9)
+		full(t, "past the hard limit", w.device("revoke", "d1"))
+	})
+	t.Run("the calendars' records and wraps count", func(t *testing.T) {
+		w := setup(t)
+		// setupE2EEStore made one calendar: its records alone are over this limit, an empty account is not.
+		store.SetKeyLimitsForTest(w.st, 99, 99, 3000, 3000, 9, 9)
+		full(t, "a small slot", w.slot("s1", 10))
+	})
+	t.Run("slots and previous keys", func(t *testing.T) {
+		w := setup(t)
+		store.SetKeyLimitsForTest(w.st, 99, 99, roomy, roomy, 2, 1)
+		ok(t, "two slots", w.slot("s1", 10))
+		full(t, "a third", w.slot("s2", 10))
+		ok(t, "the first again", w.slot("s1", 20))
+		ok(t, "a previous key", w.prev(1))
+		full(t, "a second", w.prev(2))
+		ok(t, "the first again", w.prev(1))
+	})
+	t.Run("size", func(t *testing.T) {
+		w := setup(t)
+		ok(t, "128 KiB with its ID", w.slot("s1", 128<<10-2))
+		if err := w.slot("s2", 128<<10-1); !errors.Is(err, store.ErrObjectTooLarge) {
+			t.Fatalf("one byte more: %v, want ErrObjectTooLarge", err)
+		}
+	})
 }

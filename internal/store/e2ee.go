@@ -752,6 +752,9 @@ func (e *e2eeStore) createSealedCalendarTx(ctx context.Context, tx *sql.Tx, org 
 	if v, ok := contentkey.CalendarMetaVersion(sealedMetadata); !ok || v != 1 {
 		return ErrPlaintextRefused
 	}
+	if err := errors.Join(keySize(chainRec), keySize(wrapRec, wrappedSeed)); err != nil {
+		return err
+	}
 	cr, err := contentkey.DecodeRecord(chainRec)
 	if err != nil || cr.Type != contentkey.TypeChain || cr.Scope != string(org) ||
 		string(cr.Field("scope")) != "calendar" || string(cr.Field("scope ID")) != cal.ID ||
@@ -1187,6 +1190,9 @@ func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org Org
 	if !ok {
 		return contentkey.Record{}, ErrNotFound
 	}
+	if err := keySize(raw, sealed); err != nil {
+		return contentkey.Record{}, err
+	}
 	rec, err := contentkey.DecodeRecord(raw)
 	if err != nil || rec.Type != wantType || rec.Scope != string(org) || !recordScopeMatch(kind, scopeID, rec) {
 		return contentkey.Record{}, ErrChainConflict
@@ -1215,6 +1221,9 @@ func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org Org
 			return contentkey.Record{}, ErrChainConflict
 		}
 	}
+	if err := e.chainRoom(rec, seq); err != nil {
+		return contentkey.Record{}, err
+	}
 	h := rec.Hash()
 	if kind == "pins" {
 		if len(sealed) == 0 || akv == 0 {
@@ -1242,6 +1251,9 @@ VALUES (?, 'pins', ?, ?, ?, ?, ?, ?)`), scopeID, seq, h[:], raw, sealed, akv, no
 // validateSlotWrite is shared by insert-only setup and all slot/chain upserts.
 func (e *e2eeStore) validateSlotWrite(ctx context.Context, tx *sql.Tx, org OrgID, slot E2EEKeySlot) error {
 	if err := e.checkUserOrg(ctx, tx, org, slot.UserID); err != nil {
+		return err
+	}
+	if err := keySize([]byte(slot.SlotID), slot.Wrapped, []byte(slot.Params), slot.PublicKey, slot.AccountWrap, slot.AccountWrapRecord); err != nil {
 		return err
 	}
 	var mode string
@@ -1303,6 +1315,9 @@ func (e *e2eeStore) putPreviousKeyTx(ctx context.Context, tx *sql.Tx, org OrgID,
 		return nil
 	}
 	if err := e.checkUserOrg(ctx, tx, org, pk.UserID); err != nil {
+		return err
+	}
+	if err := keySize(pk.SealedSeed, pk.Record); err != nil {
 		return err
 	}
 	// Single-tenant installs retain the legacy replacement semantics. A hosted
@@ -1511,6 +1526,9 @@ WHERE cg.group_id = ? AND c.org_id = ? AND c.owner_kind = 'user'`), req.ScopeID,
 			}
 		}
 	}
+	if err := e.keyRoom(ctx, tx, req.ChainKind, req.ScopeID, growsKeys(rec)); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -1616,6 +1634,9 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 		if err := e.queueResetPendingSharesTx(ctx, tx, userID, now); err != nil {
 			return err
 		}
+	}
+	if err := e.keyRoom(ctx, tx, "bundle", userID, false); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -1758,6 +1779,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		}
 		return err
 	}
+	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, true); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -1768,6 +1792,9 @@ func (e *e2eeStore) UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2
 	}
 	defer tx.Rollback()
 	if err := e.upsertSlotTx(ctx, tx, org, slot, time.Now().UTC()); err != nil {
+		return err
+	}
+	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, true); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1801,6 +1828,9 @@ func (e *e2eeStore) PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2E
 	}
 	defer tx.Rollback()
 	if err := e.putPreviousKeyTx(ctx, tx, org, &pk); err != nil {
+		return err
+	}
+	if err := e.keyRoom(ctx, tx, "slot", pk.UserID, false); err != nil {
 		return err
 	}
 	return tx.Commit()

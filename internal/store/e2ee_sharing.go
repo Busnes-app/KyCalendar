@@ -466,6 +466,9 @@ func checkWrapRecordMeta(org OrgID, scope, scopeID string, version uint64, targe
 	if len(wrappedSeed) == 0 || len(wrapRec) == 0 {
 		return ErrShareRefused
 	}
+	if err := keySize(wrappedSeed, wrapRec); err != nil {
+		return err
+	}
 	wr, err := contentkey.DecodeRecord(wrapRec)
 	if err != nil || wr.Type != contentkey.TypeWrap || wr.Scope != string(org) ||
 		string(wr.Field("scope")) != scope || string(wr.Field("scope ID")) != scopeID ||

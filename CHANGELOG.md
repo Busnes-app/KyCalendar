@@ -15,6 +15,10 @@
   for a lock and 60 s for a statement, also behind a connection pooler. The server sets these limits itself
   after connecting and needs session pooling, as before. No configuration change.
 
+- Multi-tenant: key records, slots and previous keys have limits: 128 KiB for each, 3000 records in one chain, 64 MiB for
+  one account with its calendars, and 300 such writes an hour. Enough to share calendars about 2000 times. Taking access
+  away and changing a key stay possible beyond that. The 128 KiB also hold on a self-hosted server.
+
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
   sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a

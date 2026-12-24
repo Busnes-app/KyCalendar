@@ -23,13 +23,28 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
+// keyWritesPerHour is how many records, slots and keys an account may write on a hosted server. Moving
+// to a new device or sharing a calendar takes a handful; what may add up is bounded in the store (keyLimits).
+const keyWritesPerHour = 300
+
+func (s *Server) keyWrite(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.hosted() && !s.allowAccountAttempt(r.Context(), "e2ee-keys:"+sessionUser(r.Context()).ID, keyWritesPerHour, time.Hour) {
+			w.Header().Set("Retry-After", "600")
+			s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many key changes; try again later", "code": "rate_limited"})
+			return
+		}
+		h(w, r)
+	}
+}
+
 // registerE2EERoutes mounts the /api/e2ee/v1/ sealed sync, chain, wrap, inbox and outbox API
 // (EE13). Every route enforces session authentication, active org and served cell (KY_CELLS),
 // rejects XML request bodies, and checks X-Ky-Device-Proof when required or present.
 func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	// Calendars, change feeds, and sealed objects.
 	handle("GET /api/e2ee/v1/calendars", s.requireE2EE(false, s.handleE2EEListCalendars))
-	handle("POST /api/e2ee/v1/calendars", s.requireE2EE(false, s.handleE2EECreateCalendar))
+	handle("POST /api/e2ee/v1/calendars", s.requireE2EE(false, s.keyWrite(s.handleE2EECreateCalendar)))
 	// Hosted object and metadata writes are signed by a verified device: a session alone can't
 	// replace or delete what members sealed.
 	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(s.hosted(), s.handleE2EEUpdateCalendarMetadata))
@@ -51,12 +66,12 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	// Account chains, identity reset, slots, previous keys, wraps, pending shares.
 	handle("GET /api/e2ee/v1/accounts/lookup", s.requireE2EE(false, s.handleE2EEAccountLookup))
 	handle("GET /api/e2ee/v1/accounts/{userId}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetAccountChain))
-	handle("POST /api/e2ee/v1/accounts/me/chains/{kind}", s.requireE2EE(false, s.handleE2EEAppendAccountChain))
-	handle("POST /api/e2ee/v1/accounts/me/reset", s.requireE2EE(false, s.handleE2EEIdentityReset))
+	handle("POST /api/e2ee/v1/accounts/me/chains/{kind}", s.requireE2EE(false, s.keyWrite(s.handleE2EEAppendAccountChain)))
+	handle("POST /api/e2ee/v1/accounts/me/reset", s.requireE2EE(false, s.keyWrite(s.handleE2EEIdentityReset)))
 	handle("GET /api/e2ee/v1/accounts/me/slots", s.requireE2EE(false, s.handleE2EEListSlots))
-	handle("PUT /api/e2ee/v1/accounts/me/slots/{slotId}", s.requireE2EE(false, s.handleE2EEUpsertSlot))
+	handle("PUT /api/e2ee/v1/accounts/me/slots/{slotId}", s.requireE2EE(false, s.keyWrite(s.handleE2EEUpsertSlot)))
 	handle("GET /api/e2ee/v1/accounts/me/previous-keys", s.requireE2EE(false, s.handleE2EEListPreviousKeys))
-	handle("PUT /api/e2ee/v1/accounts/me/previous-keys/{version}", s.requireE2EE(true, s.handleE2EEPutPreviousKey))
+	handle("PUT /api/e2ee/v1/accounts/me/previous-keys/{version}", s.requireE2EE(true, s.keyWrite(s.handleE2EEPutPreviousKey)))
 	handle("GET /api/e2ee/v1/accounts/me/wraps", s.requireE2EE(false, s.handleE2EEListWraps))
 	handle("GET /api/e2ee/v1/accounts/me/pending-shares", s.requireE2EE(false, s.handleE2EEListPendingShares))
 
@@ -67,11 +82,11 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 
 	// Calendar and group chains (verified device required for writes, P2 L1507-1510, P4 / CE5).
 	handle("GET /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetCalendarChain))
-	handle("POST /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(true, s.handleE2EEAppendCalendarChain))
+	handle("POST /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(true, s.keyWrite(s.handleE2EEAppendCalendarChain)))
 	handle("POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant", s.requireE2EE(true, s.handleE2EEBootstrapGroupGrant))
 	handle("GET /api/e2ee/v1/calendars/{id}/audit", s.requireE2EE(false, s.handleE2EEGetCalendarAudit))
 	handle("GET /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetGroupChain))
-	handle("POST /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(true, s.handleE2EEAppendGroupChain))
+	handle("POST /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(true, s.keyWrite(s.handleE2EEAppendGroupChain)))
 }
 
 func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {

@@ -45,6 +45,7 @@ type SQLStore struct {
 	hostedTimeoutsDefault bool
 	// limitSessions, once set, gives every connection of the pool the limits of limitSession.
 	limitSessions *atomic.Bool
+	keyLimits     keyLimits
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -63,6 +64,8 @@ func newSQLStore(ctx context.Context, db *sql.DB, driver, lockPath string) (*SQL
 		driver:   driver,
 		lockPath: lockPath,
 		wakes:    newWakes(),
+
+		keyLimits: hostedKeyLimits,
 	}
 	if err := s.ensureOrgs(ctx); err != nil {
 		return nil, fmt.Errorf("org setup: %w", err)
