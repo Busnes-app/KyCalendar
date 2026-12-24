@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Multi-tenant: when KyIdentity deletes a person, their username is free at once, so somebody who comes back
+  with a new account can sign in under the old name; until now that was refused. The new account starts
+  empty. The deleted person's data and shown name stay as they were. Disabling somebody, or turning Calendar
+  off for them, still keeps everything. Usernames that begin with `removed:` are reserved for deleted
+  accounts. No migration and no configuration change.
+
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
   sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a

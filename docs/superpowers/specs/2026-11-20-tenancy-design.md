@@ -440,7 +440,8 @@ logout (below): **removal is always applied, additions never are.**
 - `user.deleted` ends access in the same way but **does not delete the account**. Today it deletes
   the row and its calendars (`internal/sso/kysignon.go:117-130`), and a deletion on an
   unconfirmed org would be a destructive guess. The account stays deactivated with its data, and
-  the org's purge or a correct `user.deleted` removes it later.
+  the org's purge or a correct `user.deleted` removes it later. Its username becomes `removed:` and
+  its ID, which no person can have as a name, since the directory gives the name to the next person at once.
 - Profile changes (name, email) are not applied.
 - Each is audited `sso.webhook_org_mismatch` with both org IDs, or `reason=no_org`.
 

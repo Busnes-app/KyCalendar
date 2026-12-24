@@ -513,9 +513,19 @@ INSERT INTO users (
 	return tx.Commit()
 }
 
-// refuseTwin is ErrAlreadyExists when an account other than id holds name in any case. The
+// reservedUsername says that no person may have name: it is what a deleted person's account gets
+// (revokeSSOUser). Their bare ID would not do: others can see it, so somebody could be given it as a
+// username, and then the deletion could never be applied.
+func reservedUsername(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "removed:")
+}
+
+// refuseTwin is ErrAlreadyExists when an account other than id holds name in any case, or name is reserved. The
 // unique index is case-sensitive; this is what keeps "ann" and "ANN" from both existing.
 func (u *userStore) refuseTwin(ctx context.Context, tx *sql.Tx, id, name string) error {
+	if reservedUsername(name) {
+		return ErrAlreadyExists
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(1) FROM users WHERE LOWER(username) = LOWER(?) AND id <> ?"), name, id).Scan(&n); err != nil {
 		return err
@@ -1384,6 +1394,9 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 	if err := u.setSSOAccess(ctx, tx, user.ID, role, status, newRole, newStatus); err != nil {
 		return err
 	}
+	if reservedUsername(user.Username) {
+		return ErrAlreadyExists
+	}
 	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET username = ?, email = ?, display_name = ? WHERE id = ?`),
 		user.Username, user.Email, user.DisplayName, user.ID); err != nil {
 		if isUniqueViolation(err) {
@@ -1419,15 +1432,24 @@ func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id stri
 }
 
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
-	return u.revokeSSOUser(ctx, userID, deactivate, nil)
+	return u.revokeSSOUser(ctx, userID, deactivate, nil, "")
+}
+
+func (u *userStore) RevokeErasedSSOUser(ctx context.Context, userID string) error {
+	return u.revokeSSOUser(ctx, userID, true, nil, ", username = 'removed:' || id")
 }
 
 func (u *userStore) EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.revokeSSOUser(ctx, userID, true, &at)
+	rename := ""
+	if at.Deleted { // people still see the name they knew
+		rename = ", display_name = CASE WHEN display_name = '' THEN username ELSE display_name END, username = 'removed:' || id"
+	}
+	return u.revokeSSOUser(ctx, userID, true, &at, rename)
 }
 
-// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates.
-func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder) error {
+// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates. rename is SQL
+// that frees a deleted person's username: the directory gives it to the next person at once.
+func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, rename string) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -1448,7 +1470,7 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		args = append(args, at.Revision, at.signed())
 	}
 	// Row first, as in changeAccess: the row lock keeps a concurrent sign-in from slipping a grant in after the purge.
-	res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET "+set+" WHERE "+where), args...)
+	res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET "+set+rename+" WHERE "+where), args...)
 	if err != nil {
 		return err
 	}
@@ -1569,6 +1591,7 @@ type DirectoryOrder struct {
 	Revision int64
 	Signed   time.Time
 	Replay   bool
+	Deleted  bool // EndSSOUser: the person was deleted, not only disabled, so their username is free
 }
 
 // signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.

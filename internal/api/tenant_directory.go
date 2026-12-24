@@ -142,14 +142,14 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		pause, removal = false, true
 	}
 	users := s.store.Users()
-	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed}
+	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed, Deleted: event.Type == "user.deleted"}
 	switch {
 	case event.Type == "user.erased" && own: // Delete everything
 		err = s.eraseAccount(ctx, u.ID)
 	case event.Type == "user.mfa_reset":
 		err = users.RevokeSSOUser(ctx, u.ID, false)
 	case event.Type == "user.erased": // another org's, or none: the data stays, but no activation gives it back
-		err = users.RevokeSSOUser(ctx, u.ID, true)
+		err = users.RevokeErasedSSOUser(ctx, u.ID)
 	case removal:
 		err = users.EndSSOUser(ctx, u.ID, order)
 	case pause:
