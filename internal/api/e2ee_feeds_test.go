@@ -742,6 +742,7 @@ func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
 		}
 	}})
 	api.SetFeedClientForTest(w.srv, w.client)
+	w.feed.set("MARKER-FEED-NEW", http.StatusOK) // the same content would write nothing
 	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), nil)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_not_active") {
 		t.Errorf("new link: %d %s, want 403 org_not_active", rec.Code, rec.Body)

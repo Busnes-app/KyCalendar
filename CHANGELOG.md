@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Multi-tenant: an outside calendar whose content has not changed is no longer written again at every
+  refresh, and the web page starts reading a calendar where it is now instead of from the beginning of its
+  history. An outside calendar can be removed again: Unsubscribe in the calendar list, which also removes its events
+  and their history. Each one is written once more after the upgrade. One additive migration (67).
+
+- Multi-tenant: groups from KyIdentity no longer get a group calendar, because its name would be readable
+  to the server. Those that exist stay unchanged. Self-hosted servers keep them.
+
+- Multi-tenant: while booking pages are not available, their settings are not stored either. The ID of a new
+  calendar has to be a random UUID, as the web page makes it. Every wait for the database now has an end: at most 5 s
+  for a lock and 60 s for a statement, also behind a connection pooler. The server sets these limits itself
+  after connecting and needs session pooling, as before. No configuration change.
+
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its
   sign-in had already run out. `session_revoked` stays the answer for its own sign-out, a changed role, a
