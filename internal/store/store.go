@@ -555,8 +555,9 @@ type CalendarStore interface {
 	SubscriptionSealTarget(ctx context.Context, calendarID string) (org OrgID, version uint64, publicKey []byte, err error)
 	// ReplaceSealedSubscription is ReplaceSubscriptionObjects for a hosted refresh: every part
 	// is under worker, which replaces the calendar's other worker keys in the same transaction.
-	// ErrRotateRequired when worker's version is no longer the calendar's newest.
-	ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap) error
+	// ErrRotateRequired when worker's version is no longer the calendar's newest. mark is stored
+	// with them as the subscription's FeedMark.
+	ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap, mark string) error
 	// WorkerWraps are calendarID's worker key wraps by ID, for the IDs that exist.
 	WorkerWraps(ctx context.Context, calendarID string, ids []string) (map[string]WorkerWrap, error)
 }

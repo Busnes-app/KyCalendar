@@ -2,10 +2,16 @@ package feed
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -36,18 +42,46 @@ func (r *Refresher) Replace(ctx context.Context, calendarID string, objs []*stor
 		})
 	}
 	for attempt := 0; ; attempt++ {
+		sub, err := r.Store.Calendars().GetSubscription(ctx, calendarID)
+		if err != nil {
+			return err
+		}
+		_, version, _, err := r.Store.Calendars().SubscriptionSealTarget(ctx, calendarID)
+		if err != nil {
+			return err
+		}
+		// Sealing gives new ciphertext every time, which every client would fetch again.
+		if sub.FeedMark == r.mark(calendarID, version, objs) {
+			return nil
+		}
 		sealed, wrap, err := r.seal(ctx, calendarID, objs)
 		if err != nil {
 			return err
 		}
 		err = store.RetryStorageRefresh(ctx, func() error {
-			return r.Store.Calendars().ReplaceSealedSubscription(ctx, calendarID, sealed, r.Limits, wrap)
+			return r.Store.Calendars().ReplaceSealedSubscription(ctx, calendarID, sealed, r.Limits, wrap, r.mark(calendarID, wrap.Version, objs))
 		})
 		if errors.Is(err, store.ErrRotateRequired) && attempt == 0 {
 			continue
 		}
 		return err
 	}
+}
+
+// mark is a fingerprint of a feed's parsed content as it is sealed to a version of calendarID's key,
+// keyed so that the database tells nothing about the content. Its label changes with what seal stores.
+func (r *Refresher) mark(calendarID string, version uint64, objs []*store.CalendarObject) string {
+	h := hmac.New(sha256.New, ChangeKey(r.Key))
+	field := func(b string) { fmt.Fprintf(h, "%d:%s", len(b), b) }
+	field("feed-mark-v1")
+	field(calendarID)
+	fmt.Fprintf(h, "%d:", version)
+	for _, o := range slices.SortedFunc(slices.Values(objs), func(a, b *store.CalendarObject) int { return strings.Compare(a.Name, b.Name) }) {
+		field(o.Name)
+		field(o.UID)
+		field(string(o.Data))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // seal splits each object into its readable skeleton (EE3) and a base sealed under one fresh

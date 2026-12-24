@@ -684,7 +684,12 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 ` + nativeTombstoneByHandSQLite,
 		Postgres: nativeEndedByHand + `ALTER TABLE native_session_tombstones ADD COLUMN created_at TIMESTAMPTZ;
 ` + nativeTombstoneByHandPostgres},
+	{Version: 67, Name: "subscription_feed_mark", SQLite: subscriptionFeedMark, Postgres: subscriptionFeedMark},
 }
+
+// feed_mark says what a hosted refresh stored last (Subscription.FeedMark), so that an unchanged feed
+// writes nothing. Existing subscriptions are written once more.
+const subscriptionFeedMark = `ALTER TABLE calendar_subscriptions ADD COLUMN feed_mark TEXT NOT NULL DEFAULT '';`
 
 // digest is what a message about an event with guests was, kept after its content is gone, so that its
 // ID used again for another message is noticed. Empty for every other row, and such a row never passes

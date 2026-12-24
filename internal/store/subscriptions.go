@@ -62,14 +62,14 @@ func utcPtr(t *time.Time) any {
 }
 
 const subscriptionSelect = `SELECT s.calendar_id, c.owner_id, s.url_sealed, s.url_host, s.etag, s.last_modified,
-s.refreshed_at, s.checked_at, s.next_check_at, s.failures, s.error
+s.refreshed_at, s.checked_at, s.next_check_at, s.failures, s.error, s.feed_mark
 FROM calendar_subscriptions s JOIN calendars c ON c.id = s.calendar_id `
 
 func scanSubscription(row interface{ Scan(...any) error }) (*Subscription, error) {
 	var s Subscription
 	var refreshed, checked sql.NullTime
 	err := row.Scan(&s.CalendarID, &s.OwnerID, &s.URLSealed, &s.URLHost, &s.ETag, &s.LastModified,
-		&refreshed, &checked, &s.NextCheckAt, &s.Failures, &s.Error)
+		&refreshed, &checked, &s.NextCheckAt, &s.Failures, &s.Error, &s.FeedMark)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -181,11 +181,11 @@ refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHE
 }
 
 func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
-	return c.replaceSubscription(ctx, calendarID, objs, lim, nil)
+	return c.replaceSubscription(ctx, calendarID, objs, lim, nil, "")
 }
 
-func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap) error {
-	return c.replaceSubscription(ctx, calendarID, objs, lim, &worker)
+func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap, mark string) error {
+	return c.replaceSubscription(ctx, calendarID, objs, lim, &worker, mark)
 }
 
 // partsUnder reports whether sealed names worker key id at version in at least one part.
@@ -218,7 +218,7 @@ func underWorker(objs []*CalendarObject, worker *WorkerWrap) bool {
 	return true
 }
 
-func (c *calendarStore) replaceSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker *WorkerWrap) error {
+func (c *calendarStore) replaceSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker *WorkerWrap, mark string) error {
 	now := time.Now().UTC()
 	hosted := c.store.requireSealed.Load()
 	var newBytes int64
@@ -290,6 +290,9 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 		}
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO worker_keys (id, calendar_id, wrapped, created_at, key_version) VALUES (?, ?, ?, ?, ?)`),
 			worker.ID, calendarID, worker.Wrapped, now, int64(worker.Version)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET feed_mark = ? WHERE calendar_id = ?`), mark, calendarID); err != nil {
 			return err
 		}
 	}

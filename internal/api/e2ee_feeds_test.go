@@ -717,8 +717,8 @@ type stopAfterEventsCalendars struct {
 	stop func()
 }
 
-func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap) error {
-	err := c.CalendarStore.ReplaceSealedSubscription(ctx, id, objs, lim, worker)
+func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap, mark string) error {
+	err := c.CalendarStore.ReplaceSealedSubscription(ctx, id, objs, lim, worker, mark)
 	c.stop()
 	return err
 }
@@ -810,6 +810,21 @@ func TestE2EEP6FeedRefreshSealedBackoff(t *testing.T) {
 	}
 	if seqAfter != seqBefore {
 		t.Errorf("304 moved the change feed from %d to %d", seqBefore, seqAfter)
+	}
+
+	// The same content sent whole again (most publishers have no validators, or new ones each time).
+	if _, err := w.raw().ExecContext(w.ctx, `UPDATE calendar_subscriptions SET etag = '', last_modified = ''`); err != nil {
+		t.Fatal(err)
+	}
+	sub = w.refresh(calID)
+	_, seqAfter, _, _ = w.st.E2EE().ChangesSincePaged(w.ctx, w.env.org, calID, 0, 1000)
+	if sub.Error != "" || sub.ETag == "" || seqAfter != seqBefore {
+		t.Errorf("unchanged content: %+v, change feed from %d to %d", sub, seqBefore, seqAfter)
+	}
+	for name, o := range w.objects(calID) {
+		if !bytes.Equal(o.Sealed, second[name].Sealed) {
+			t.Errorf("unchanged content replaced %s", name)
+		}
 	}
 
 	// Failures keep the last good copy and back off 15 min, 1 h, 6 h, 6 h.
