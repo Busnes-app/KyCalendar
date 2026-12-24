@@ -372,7 +372,7 @@ func TestRestoreMakesCustomerOrgsStale(t *testing.T) {
 
 		// An operator gave org-c up before KyIdentity reports it deleted: the purge asks for that report
 		// again, so it needs the newest one's revision, also from a KyIdentity that was restored.
-		if _, err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
+		if err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
 			t.Fatal(err)
 		}
 		for _, want := range []int64{9, 8} {
@@ -605,8 +605,8 @@ func TestPurgeOrgRefusesUnclosedMeetingsAndCloseOrgMeetingsGuards(t *testing.T) 
 		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'stale' WHERE id = 'org-c'`)); err != nil {
 			t.Fatal(err)
 		}
-		if erase, err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil || erase {
-			t.Fatalf("TombstoneOrg(org-c): %v %v", erase, err)
+		if err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
+			t.Fatal(err)
 		}
 		unclosedC, err := s.Calendars().UnclosedOrgMeetings(ctx, "org-c")
 		if err != nil || len(unclosedC) != 1 || unclosedC[0].ID != "meet_org_c_open_0001" || unclosedC[0].State != "closing" {
@@ -706,11 +706,14 @@ func TestAReportDuringAnOperatorsPurge(t *testing.T) {
 						t.Fatalf("%s: %v", q, err)
 					}
 				}
-				if erase, err := a.TombstoneOrg(ctx, "org-staff", org); err != nil || erase {
-					t.Fatalf("tombstone: %v %v", erase, err)
+				if err := a.TombstoneOrg(ctx, "org-staff", org); err != nil {
+					t.Fatal(err)
 				}
 				if err := a.startPurge(ctx, org); err != nil {
 					t.Fatal(err)
+				}
+				if _, err := a.PurgedPhonesErase(ctx, org); !errors.Is(err, ErrNotFound) {
+					t.Errorf("what the phones hear is settled before the end: %v", err)
 				}
 				if err := c.run(org); err != nil {
 					t.Fatal(err)
@@ -718,6 +721,9 @@ func TestAReportDuringAnOperatorsPurge(t *testing.T) {
 				var mark int
 				if err := a.db.QueryRowContext(ctx, a.rebind(`SELECT erase_phones FROM orgs WHERE id = ? AND purged_at IS NOT NULL`), org).Scan(&mark); err != nil || mark != c.mark {
 					t.Errorf("mark %d (%v), want %d", mark, err, c.mark)
+				}
+				if erase, err := a.PurgedPhonesErase(ctx, org); err != nil || erase != (c.want == NativeAccountEnded) {
+					t.Errorf("the command is told %v (%v)", erase, err)
 				}
 				if end, err := a.Sessions().NativeSessionEnded(ctx, phone, time.Now()); err != nil || end != c.want {
 					t.Errorf("the phone hears %v (%v), want %v", end, err, c.want)

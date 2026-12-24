@@ -362,8 +362,8 @@ func TestARestoredServersPurgeTellsPhonesOnlyForKyIdentity(t *testing.T) {
 		if who == "KyIdentity" {
 			w.kyIdentitySays("deleted")
 			w.s.SyncOrgs(t.Context())
-		} else if erase, err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil || erase {
-			t.Fatalf("tombstone: %v %v", erase, err)
+		} else if err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil {
+			t.Fatal(err)
 		}
 		if who == "KyIdentity" {
 			w.waiting(who + ": deleted")
@@ -388,8 +388,8 @@ func TestKyIdentitysDeletionCountsAfterAnOperators(t *testing.T) {
 	if err := w.s.store.ResetAfterRestore(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if erase, err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil || erase {
-		t.Fatalf("tombstone: %v %v", erase, err)
+	if err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil {
+		t.Fatal(err)
 	}
 	w.revoked("deleted by an operator")
 	if err := w.s.store.ApplyOrgs(t.Context(), "org-staff", []store.MirroredOrg{{ID: "org-a", Status: "active", Revision: 99, Enabled: true, Quotas: `{}`}}, 99); err != nil {
@@ -400,8 +400,8 @@ func TestKyIdentitysDeletionCountsAfterAnOperators(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.waiting("reported deleted")
-	if erase, err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil || !erase {
-		t.Fatalf("tombstone again: %v %v", erase, err)
+	if err := w.s.store.TombstoneOrg(t.Context(), "org-staff", "org-a"); err != nil {
+		t.Fatal(err)
 	}
 	if err := w.s.store.PurgeOrg(t.Context(), "org-staff", "org-a"); err != nil {
 		t.Fatal(err)
