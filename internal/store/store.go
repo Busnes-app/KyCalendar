@@ -175,10 +175,12 @@ type Store interface {
 	ListMirroredOrgs(ctx context.Context) ([]MirroredOrgView, error)
 	// ApplyOrgs writes one /api/suite/orgs poll and the cursor after it (orgs.go).
 	ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error
-	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data (org_purge.go).
+	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data, and PurgedPhonesErase says
+	// what its phones hear afterwards (org_purge.go).
 	OrgsToPurge(ctx context.Context) ([]OrgToPurge, error)
 	PurgeOrg(ctx context.Context, staff, org OrgID) error
-	TombstoneOrg(ctx context.Context, staff, org OrgID) (phonesErase bool, err error)
+	TombstoneOrg(ctx context.Context, staff, org OrgID) error
+	PurgedPhonesErase(ctx context.Context, org OrgID) (bool, error)
 
 	// SnapshotToSQLite writes a verified SQLite copy of this PostgreSQL database to path
 	// (snapshot.go). SQLite stores refuse: VACUUM INTO is their snapshot.

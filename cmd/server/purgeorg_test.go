@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,6 +170,31 @@ func TestPurgeOrgAsksKyIdentityOnceMore(t *testing.T) {
 		t.Errorf("the operator's own purge: %v %v", erase, err)
 	}
 	hears("purged by the operator", "phone-org-b", store.NativeSessionRevoked)
+
+	// KyIdentity's report arrives after the command has begun: before its own purge, or before that of the
+	// worker, which finishes first. The command says what the phones then hear.
+	for i, workerFirst := range []bool{false, true} {
+		org, revision := store.OrgID(fmt.Sprintf("org-late-%d", i)), int64(10+2*i)
+		apply(store.MirroredOrg{ID: org, Status: "active", Revision: revision, Enabled: true, Quotas: `{}`})
+		account(org)
+		if err := st.ResetAfterRestore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		srv := idp.command(st)
+		erase, err := purgeOrg(ctx, st, org, srv.ConfirmDeletion, nil, func(ctx context.Context, id store.OrgID) error {
+			apply(store.MirroredOrg{ID: org, Status: "deleted", Revision: revision + 1, Quotas: `{}`})
+			if workerFirst {
+				if err := srv.PurgeDeletedOrg(ctx, id); err != nil {
+					return err
+				}
+			}
+			return srv.PurgeDeletedOrg(ctx, id)
+		})
+		if err != nil || !erase {
+			t.Errorf("reported during the purge, worker first %v: %v %v", workerFirst, erase, err)
+		}
+		hears("reported during the purge", "phone-"+string(org), store.NativeAccountEnded)
+	}
 }
 
 // kyIdentityOrgs is a KyIdentity that answers /api/suite/orgs with what a test says.

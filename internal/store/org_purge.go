@@ -60,28 +60,40 @@ func (s *SQLStore) OrgsToPurge(ctx context.Context) ([]OrgToPurge, error) {
 
 // TombstoneOrg marks a stale org deleted, for an operator who confirmed in KyIdentity that it
 // is gone (kycalendar purge-org). A poll never purges on absence; only this or KyIdentity's
-// own deleted answer does. phonesErase says whether that answer had come: only then are the org's phones
-// told to erase their copy. After an operator's own purge they hear that their sign-in has ended.
-func (s *SQLStore) TombstoneOrg(ctx context.Context, staff, org OrgID) (phonesErase bool, err error) {
+// own deleted answer does.
+func (s *SQLStore) TombstoneOrg(ctx context.Context, staff, org OrgID) error {
 	if org == staff || org == DefaultOrg {
-		return false, ErrNotPurgeable
+		return ErrNotPurgeable
 	}
 	tx, err := s.beginTx(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted') RETURNING erase_phones <> 0`), org).Scan(&phonesErase)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNotPurgeable
-	}
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted')`), org)
 	if err != nil {
-		return false, err
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotPurgeable
 	}
 	if err := s.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE org_id = ?)`, org); err != nil {
-		return false, err
+		return err
 	}
-	return phonesErase, tx.Commit()
+	return tx.Commit()
+}
+
+// PurgedPhonesErase says of a purged org whether its phones are told to erase their copy: only when
+// KyIdentity reported it deleted before the purge's last transaction. Otherwise they hear that their
+// sign-in has ended. The answer is final; before the purge has finished there is none (ErrNotFound).
+func (s *SQLStore) PurgedPhonesErase(ctx context.Context, org OrgID) (erase bool, err error) {
+	err = s.db.QueryRowContext(ctx, s.rebind(`SELECT erase_phones = ? FROM orgs WHERE id = ? AND purged_at IS NOT NULL`), erasePhonesNow, org).Scan(&erase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return erase, err
 }
 
 func (s *SQLStore) orgHasUnclosedMeetings(ctx context.Context, q interface {
