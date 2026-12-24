@@ -242,7 +242,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 	me := map[string]any{"authenticated": true, "user": user}
 	if sess.ExportOnly {
-		me["exportOnly"] = true // this sign-in may only download (GET /api/export)
+		me["exportOnly"] = true // this sign-in may only read, for an export (auth.exportOnlyRoutes)
 	}
 	s.writeJSON(w, http.StatusOK, me)
 }

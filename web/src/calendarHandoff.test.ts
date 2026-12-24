@@ -110,3 +110,12 @@ it('requires server-confirmed delivery before opening an enrollment capability',
   expect(useKey).not.toHaveBeenCalled();
   expect(await f.store.getSeed(f.binding.keyring_pk)).toBeUndefined();
 });
+
+it('opens the key of an export-only sign-in, which confirms no delivery', async () => {
+  const f = fixture();
+  const useKey = vi.fn();
+  const { enrollment_cap_sealed: _, ...binding } = f.binding;
+  await withCalendarHandoff(f.session, { ...binding, delivered: false, export_only: true }, f.fragment, f.adapter, f.store, useKey);
+  expect(useKey).toHaveBeenCalledOnce();
+  expect(useKey.mock.calls[0][1]).toBeUndefined(); // no leave to set anything up
+});

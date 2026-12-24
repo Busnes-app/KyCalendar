@@ -748,6 +748,28 @@ test('a hosted member exports every calendar as a file made in the browser', asy
   }
 });
 
+test('a sign-in for an organisation due for deletion shows the export and nothing else', async ({ page, context }, testInfo) => {
+  const store = await enrolledBrowserAccount(context, page, { exportOnly: true, shared: { role: 'editor' }, events: [
+    { Title: 'Private leaving review', Notes: 'Private agenda', Start: '2026-12-14T08:00:00Z', End: '2026-12-14T09:00:00Z' },
+  ] });
+  await page.goto('/#/calendar'); // an old bookmark leads to the same page
+  await expect(page.getByText('is due to be deleted')).toBeVisible();
+  await expect(page.getByRole('navigation')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'New event' })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('export-only.png') });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export', exact: true }).click()]);
+  const zip = (await readFile(await download.path())).toString('utf8');
+  expect(zip).toContain('SUMMARY:Private leaving review');
+  expect(zip).toContain('DESCRIPTION:Private agenda');
+  // What isn't in it is said, on the page and in the file.
+  await expect(page.getByRole('alert')).toContainText('1 calendar shared with you (ask the owner for a copy)');
+  expect(zip).toContain('What is not in this export');
+  expect(store.writes).toHaveLength(0);
+  expect(store.refused.filter(r => !r.startsWith('GET '))).toEqual([]);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByText('is due to be deleted')).toHaveCount(0);
+});
+
 test('a hosted member adds, completes, edits and deletes sealed tasks', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
   const items = store.objects.get('tasks');

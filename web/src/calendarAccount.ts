@@ -71,6 +71,13 @@ export function readPins(signal: AbortSignal) {
   });
 }
 
+/** The account has no encrypted calendar, and this sign-in brought no leave to set one up. */
+export class CalendarNotSetUp extends Error {
+  constructor() { super('Sign in with your encryption key to set up Calendar.'); this.name = 'CalendarNotSetUp'; }
+}
+
+export async function isCalendarSetUp(signal: AbortSignal) { return await readSlot(signal) !== null; }
+
 /** Read enrollment state before any write. A dropped response and a conflict both
  * lead through the committed slot and signed chains; a failed read never restarts setup. */
 export async function openCalendarAccount(account: Account, kek: CachedKek, allowance: Allowance | undefined,
@@ -80,7 +87,7 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
   await check();
   let slot = await readSlot(signal);
   if (!slot) {
-    if (!allowance) throw new Error('Sign in with your encryption key to set up Calendar.');
+    if (!allowance) throw new CalendarNotSetUp();
     const identity = crypto.getRandomValues(new Uint8Array(64));
     // Version 2: four seeds, then the enrollment identity's fingerprint, which unlock requires.
     const payload = new Uint8Array(161);

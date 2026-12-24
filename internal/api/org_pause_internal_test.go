@@ -1232,7 +1232,7 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		r := httptest.NewRequest(http.MethodGet, "/api/export", nil)
+		r := httptest.NewRequest(http.MethodGet, "/api/e2ee/v1/calendars", nil)
 		r.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		w.s.ServeHTTP(rec, r)

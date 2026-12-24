@@ -51,10 +51,29 @@ func touchInterval(idleTTL time.Duration) time.Duration {
 	return SessionTouchInterval
 }
 
-// exportOnlyRoute is a route an export-only session may reach: who am I, sign out, and the export itself.
+// exportOnlyRoutes are the mounted patterns an export-only session may reach, each only by its own
+// method: who am I, sign out, taking over the key the sign-in brought, and what a browser reads to
+// open and export the member's calendars. Everything else is refused, every write above all.
+var exportOnlyRoutes = map[string]string{
+	"/api/auth/me":                       http.MethodGet,
+	"/api/auth/logout":                   http.MethodPost,
+	"GET /api/auth/session":              http.MethodGet,
+	"POST /api/auth/sso/keyring-binding": http.MethodPost,
+
+	"GET /api/e2ee/v1/calendars":                       http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/changes":          http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/objects":          http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/objects/{name}":   http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/chains/{kind}":    http.MethodGet,
+	"GET /api/e2ee/v1/accounts/me/slots":               http.MethodGet,
+	"GET /api/e2ee/v1/accounts/me/wraps":               http.MethodGet,
+	"GET /api/e2ee/v1/accounts/{userId}/chains/{kind}": http.MethodGet,
+}
+
+// exportOnlyRoute goes by the pattern the mux matched, so a route is closed until it is named above.
 func exportOnlyRoute(r *http.Request) bool {
-	return r.Method == http.MethodGet && (r.URL.Path == "/api/auth/me" || r.URL.Path == "/api/export") ||
-		r.Method == http.MethodPost && r.URL.Path == "/api/auth/logout"
+	method, ok := exportOnlyRoutes[r.Pattern]
+	return ok && r.Method == method
 }
 
 // SignedOut reports whether an AuthenticateRequest error means no valid session. Any other

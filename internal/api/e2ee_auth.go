@@ -165,6 +165,9 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 		if user == nil {
 			return
 		}
+		if sess.ExportOnly {
+			r = r.WithContext(store.ForExportOnly(r.Context()))
+		}
 		org := store.OrgOf(user)
 		if s.hosted() && string(org) == s.config.Tenancy.StaffOrg {
 			s.writeError(w, http.StatusForbidden, "This account cannot use this Calendar route")

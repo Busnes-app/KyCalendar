@@ -34,6 +34,9 @@ import { names, profile } from './brand';
 const HostedCalendarPage = __KY_HOSTED_WEB__
   ? lazy(() => import('./pages/HostedCalendarPage').then(m => ({ default: m.HostedCalendarPage })))
   : () => null;
+const ExportOnly = __KY_HOSTED_WEB__
+  ? lazy(() => import('./pages/ExportOnly').then(m => ({ default: m.ExportOnly })))
+  : () => null;
 const HostedTasksPage = __KY_HOSTED_WEB__
   ? lazy(() => import('./pages/HostedTasksPage').then(m => ({ default: m.HostedTasksPage })))
   : () => null;
@@ -99,7 +102,7 @@ export const App: React.FC = () => {
       }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
       if (a.authenticated) {
-        setUser(a.user);
+        setUser(a.exportOnly === true ? { ...a.user, exportOnly: true } : a.user);
       } else if (!setResp?.ok) {
         // Without install settings we don't know whether this browser may show a password form.
         down = true;
@@ -119,7 +122,7 @@ export const App: React.FC = () => {
   }, []);
 
   // The app rail: once per signed-in user, never for a pending password change.
-  const railUser = user && !user.must_change_password ? user.id : null;
+  const railUser = user && !user.must_change_password && !user.exportOnly ? user.id : null;
   useEffect(() => {
     setApps([]);
     if (!railUser) return;
@@ -238,6 +241,13 @@ export const App: React.FC = () => {
   };
   if (user.must_change_password) {
     return shown(<ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />);
+  }
+
+  // A sign-in while the organisation waits for its deletion: the export, and nothing else.
+  if (keyringUser?.exportOnly && (keyring.state === 'unused' || keyring.session.current && keyring.state === 'open')) {
+    return shown(<Suspense fallback={<p className="app-loading">Loading…</p>}>
+      <ExportOnly session={keyring.state === 'open' ? keyring.session.current ?? undefined : undefined} signOut={handleLogout} />
+    </Suspense>);
   }
 
   if (keyringUser && keyring.state !== 'open') {

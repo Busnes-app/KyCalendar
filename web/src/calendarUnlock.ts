@@ -1,7 +1,7 @@
 import { pendingHandoffKey } from './calendarLogin';
 import { secureFetch } from './api';
 import { withCalendarHandoff, type CalendarBinding } from './calendarHandoff';
-import { openCalendarAccount } from './calendarAccount';
+import { CalendarNotSetUp, isCalendarSetUp, openCalendarAccount } from './calendarAccount';
 import { CalendarSession } from './calendarSession';
 import { calendarXWing } from './calendarWasm';
 import { captureFragment, loadCachedKek, restoreReturnHash, type RawFragment } from './ky-ui/keyring';
@@ -17,6 +17,7 @@ export type CalendarAccountUser = { id: string; email: string };
 function parseBinding(row: unknown): CalendarBinding {
   if (!row || typeof row !== 'object' || !('handoff_expected' in row) || typeof row.handoff_expected !== 'boolean' ||
       !('delivered' in row) || typeof row.delivered !== 'boolean' ||
+      ('export_only' in row && typeof row.export_only !== 'boolean') ||
       ('enrollment_cap_sealed' in row && typeof row.enrollment_cap_sealed !== 'string')) throw new Error('Invalid Calendar handoff.');
   for (const key of ['issuer', 'org_id', 'user_id', 'client_id', 'redirect_uri', 'code', 'nonce', 'keyring_pk']) {
     if (typeof Reflect.get(row, key) !== 'string' || !Reflect.get(row, key)) throw new Error('Invalid Calendar handoff.');
@@ -52,7 +53,9 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
   signal.throwIfAborted();
   if (reply.ok) {
     const binding = parseBinding(await reply.json());
-    if (!captured || !binding.handoff_expected || !binding.delivered) {
+    // KyIdentity brings no key to an export for somebody who never had one.
+    if (binding.export_only && !(await isCalendarSetUp(signal))) throw new CalendarNotSetUp();
+    if (!captured || !binding.handoff_expected || !(binding.delivered || binding.export_only)) {
       await session.revoke();
       throw new Error('Calendar encryption key was not delivered.');
     }

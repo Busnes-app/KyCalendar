@@ -207,6 +207,9 @@ func (s *SQLStore) rebind(query string) string {
 // lock sees writes committed before it; a server default of REPEATABLE READ would freeze the
 // snapshot first. SQLite takes the default.
 func (s *SQLStore) beginTx(ctx context.Context) (*sql.Tx, error) {
+	if exportOnly(ctx) {
+		return nil, errExportOnlyWrite
+	}
 	if s.driver != "postgres" {
 		return s.db.BeginTx(ctx, nil)
 	}

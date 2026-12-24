@@ -222,6 +222,8 @@ Owns HTTP routing, request parsing, session cookie validation, CORS headers, and
 
 Hosted E2EE mutations and device-signed reads reject mixed bearer and session-cookie credentials before session lookup. A setup commitment is usable only under its issuing live session, organization and unexpired allowance.
 
+- An export-only sign-in (org `deletion_scheduled`) expects the keyring handoff like any other, `delivered` is never true for it, and it lands on `/`. `requireE2EE` marks its requests with `store.ForExportOnly`, so the read routes answer while the org is exportable and nobody else is served. A new route is closed to it until `auth.exportOnlyRoutes` names it; `TestExportOnlySignInReadsEverythingAndWritesNothing` walks every hosted route.
+
 Hosted `POST /api/e2ee/v1/accounts/me/enroll` accepts a typed batch and its handoff-bound proof and signature. A verified member batch creates a personal calendar and task list. The KyPost enrollment notification runs after the member transaction commits. Hosted out-of-office requests require enrollment before recording a revision.
 
 - Native Android sign-in (`sso_native.go`, Calendar Android design §3.2, C-1), hosted only and for the app only (no `Origin`, `Sec-Fetch-Site` or session cookie):

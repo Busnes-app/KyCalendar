@@ -620,16 +620,36 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+type exportOnlyKey struct{}
+
+var errExportOnlyWrite = errors.New("store: an export-only session writes nothing")
+
+// ForExportOnly marks ctx as a request of an export-only session: E2EE() reads for it while its org
+// is exportable (OrgExportable), when it answers nobody else, and starts no transaction that could write.
+func ForExportOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, exportOnlyKey{}, true)
+}
+
+func exportOnly(ctx context.Context) bool { return ctx.Value(exportOnlyKey{}) != nil }
+
+// gate is the SQL condition on the org (its one parameter) under which this view answers.
+func (e *e2eeStore) gate(ctx context.Context) string {
+	switch {
+	case e.export:
+		return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
+	case exportOnly(ctx):
+		return e.store.orgExportable("?", e.store.fresh())
+	}
+	return e.store.orgServes("?")
+}
+
 // checkOrgActive verifies org is active, enabled and inside this deployment's served KY_CELLS.
 func (e *e2eeStore) checkOrgActive(ctx context.Context, q rowQuerier, org OrgID) error {
 	if org == "" {
 		return ErrNotFound
 	}
 	var ok bool
-	gate := e.store.orgServes("?")
-	if e.export {
-		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
-	}
+	gate := e.gate(ctx)
 	if err := q.QueryRowContext(ctx, e.q(`SELECT `+gate), org).Scan(&ok); err != nil {
 		return err
 	}
@@ -1661,10 +1681,7 @@ func (e *e2eeStore) IsDeviceRevoked(ctx context.Context, org OrgID, userID, devi
 	if org == "" {
 		return false, ErrNotFound
 	}
-	gate := e.store.orgServes("?")
-	if e.export {
-		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
-	}
+	gate := e.gate(ctx)
 	var active, member, revoked bool
 	if err := e.store.db.QueryRowContext(ctx, e.q(`SELECT `+gate+`,
 EXISTS (SELECT 1 FROM users WHERE id = ? AND org_id = ?),
@@ -1695,10 +1712,7 @@ func (e *e2eeStore) AccountAuthState(ctx context.Context, org OrgID, userID, dev
 	if org == "" {
 		return AccountAuthState{}, nil
 	}
-	gate := e.store.orgServes("?")
-	if e.export {
-		gate = "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = ?)"
-	}
+	gate := e.gate(ctx)
 	var st AccountAuthState
 	var bSeq, dSeq int64
 	err := e.store.db.QueryRowContext(ctx, e.q(`SELECT `+gate+`,

@@ -22,6 +22,7 @@ Owns session issuance and verification and client-side PoW verification. There i
 
 - Cookie/Bearer authentication rechecks installer-owned identity authority on each request. `TrustedPeer` exposes the same peer allowlist decision used by `ClientIP` for the installer's public network self-check.
 
+- An export-only session reaches only `exportOnlyRoutes`, keyed by the mounted pattern and one method each: reads for an export, the keyring binding, who am I and sign out. Never add a route that writes account or calendar data.
 - A hosted keyed SSO callback commits its one-use handoff in the session transaction before issuing cookies. Deleting a session deletes its handoff and initial setup grant.
 
 ## Verification

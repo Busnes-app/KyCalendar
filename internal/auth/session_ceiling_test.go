@@ -60,6 +60,7 @@ func cookieByName(w *httptest.ResponseRecorder, name string) *http.Cookie {
 func reqWithCookie(c *http.Cookie, path string) *http.Request {
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.AddCookie(c)
+	req.Pattern = path // as the mux sets it for a route without parameters
 	return req
 }
 
@@ -234,7 +235,7 @@ func TestHostedExportOnlyRemainsOneHourFixed(t *testing.T) {
 
 	// Active request at +30m does NOT slide export-only past 1 h.
 	*clock = t0.Add(30 * time.Minute)
-	_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/export"))
+	_, got, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/auth/me"))
 	if err != nil {
 		t.Fatalf("export_only auth at +30m: %v", err)
 	}
@@ -244,7 +245,7 @@ func TestHostedExportOnlyRemainsOneHourFixed(t *testing.T) {
 
 	// Exact 1 h boundary -> expired.
 	*clock = t0.Add(auth.ExportOnlyTTL)
-	if _, _, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/export")); !errors.Is(err, store.ErrSessionExpired) {
+	if _, _, err := sm.AuthenticateRequest(reqWithCookie(sc, "/api/auth/me")); !errors.Is(err, store.ErrSessionExpired) {
 		t.Fatalf("export_only at +1h: got %v, want ErrSessionExpired", err)
 	}
 }

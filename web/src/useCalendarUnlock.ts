@@ -3,7 +3,7 @@ import type { CalendarSession } from './calendarSession';
 import type { CalendarAccountUser } from './calendarUnlock';
 
 export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: string) {
-  const [state, setState] = useState<'checking' | 'locked' | 'open'>('checking');
+  const [state, setState] = useState<'checking' | 'locked' | 'open' | 'unused'>('checking');
   const session = useRef<CalendarSession | null>(null);
   const id = user?.id;
   const email = user?.email;
@@ -29,8 +29,8 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
         if (!issuer) throw new Error('Calendar keyring is unavailable.');
         await unlockCalendar(current, { id, email: email ?? '' }, issuer);
         if (!cancelled && !current.lifetime.signal.aborted) setState('open');
-      } catch {
-        if (!cancelled) setState('locked');
+      } catch (error) {
+        if (!cancelled) setState(error instanceof Error && error.name === 'CalendarNotSetUp' ? 'unused' : 'locked');
       }
     });
     return () => {
