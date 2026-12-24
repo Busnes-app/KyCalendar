@@ -752,7 +752,7 @@ func (e *e2eeStore) createSealedCalendarTx(ctx context.Context, tx *sql.Tx, org 
 	if v, ok := contentkey.CalendarMetaVersion(sealedMetadata); !ok || v != 1 {
 		return ErrPlaintextRefused
 	}
-	if err := errors.Join(keySize(chainRec), keySize(wrapRec, wrappedSeed)); err != nil {
+	if err := errors.Join(keySize(chainRec), wrapSize(wrappedSeed, wrapRec)); err != nil {
 		return err
 	}
 	cr, err := contentkey.DecodeRecord(chainRec)
@@ -1185,7 +1185,7 @@ func (e *e2eeStore) ListChainRecords(ctx context.Context, org OrgID, kind, scope
 	return out, rows.Err()
 }
 
-func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org OrgID, kind, scopeID string, raw, sealed []byte, akv uint64, now time.Time) (contentkey.Record, error) {
+func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org OrgID, kind, scopeID string, raw, sealed []byte, akv uint64, use keyUse, now time.Time) (contentkey.Record, error) {
 	table, col, wantType, ok := chainTable(kind)
 	if !ok {
 		return contentkey.Record{}, ErrNotFound
@@ -1221,7 +1221,7 @@ func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org Org
 			return contentkey.Record{}, ErrChainConflict
 		}
 	}
-	if err := e.chainRoom(rec.Type, growsKeys(rec), seq); err != nil {
+	if err := e.chainRoom(rec.Type, use, seq); err != nil {
 		return contentkey.Record{}, err
 	}
 	h := rec.Hash()
@@ -1433,11 +1433,17 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 	}
 
 	now := time.Now().UTC()
-	if _, err := e.insertChainRecordTx(ctx, tx, org, req.ChainKind, req.ScopeID, req.Record, req.Sealed, req.AccountKeyVersion, now); err != nil {
+	use := useOf(rec)
+	if other, err := e.byOther(ctx, tx, req.ChainKind, req.ScopeID, req.ActorUserID); err != nil {
+		return err
+	} else if other && use != usesLess {
+		use = usesOther
+	}
+	if _, err := e.insertChainRecordTx(ctx, tx, org, req.ChainKind, req.ScopeID, req.Record, req.Sealed, req.AccountKeyVersion, use, now); err != nil {
 		return err
 	}
 	if req.PinsUpdate != nil {
-		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", req.ScopeID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, now); err != nil {
+		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", req.ScopeID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, usesSame, now); err != nil {
 			return err
 		}
 	}
@@ -1526,7 +1532,7 @@ WHERE cg.group_id = ? AND c.org_id = ? AND c.owner_kind = 'user'`), req.ScopeID,
 			}
 		}
 	}
-	if err := e.keyRoom(ctx, tx, req.ChainKind, req.ScopeID, growsKeys(rec)); err != nil {
+	if err := e.keyRoom(ctx, tx, req.ChainKind, req.ScopeID, use); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1566,7 +1572,7 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 	now := time.Now().UTC()
 	var lastDevHash, lastSlotHash []byte
 	for _, raw := range req.DeviceRecords {
-		r, err := e.insertChainRecordTx(ctx, tx, org, "device", userID, raw, nil, 0, now)
+		r, err := e.insertChainRecordTx(ctx, tx, org, "device", userID, raw, nil, 0, usesLess, now)
 		if err != nil {
 			return err
 		}
@@ -1574,7 +1580,7 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 		lastDevHash = h[:]
 	}
 	for _, raw := range req.SlotRecords {
-		r, err := e.insertChainRecordTx(ctx, tx, org, "slot", userID, raw, nil, 0, now)
+		r, err := e.insertChainRecordTx(ctx, tx, org, "slot", userID, raw, nil, 0, usesLess, now)
 		if err != nil {
 			return err
 		}
@@ -1602,7 +1608,7 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 	if req.PinsUpdate != nil && req.PinsUpdate.UserID != userID {
 		return ErrChainConflict
 	}
-	if _, err := e.insertChainRecordTx(ctx, tx, org, "bundle", userID, req.BundleRecord, nil, 0, now); err != nil {
+	if _, err := e.insertChainRecordTx(ctx, tx, org, "bundle", userID, req.BundleRecord, nil, 0, usesLess, now); err != nil {
 		return err
 	}
 	if err := e.upsertAccountKeyTx(ctx, tx, org, req.AccountKey, now); err != nil {
@@ -1617,7 +1623,7 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 		return err
 	}
 	if req.PinsUpdate != nil {
-		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", userID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, now); err != nil {
+		if _, err := e.insertChainRecordTx(ctx, tx, org, "pins", userID, req.PinsUpdate.Record, req.PinsUpdate.Sealed, req.PinsUpdate.AccountKeyVersion, usesSame, now); err != nil {
 			return err
 		}
 	}
@@ -1635,7 +1641,7 @@ func (e *e2eeStore) CommitIdentityReset(ctx context.Context, org OrgID, userID s
 			return err
 		}
 	}
-	if err := e.keyRoom(ctx, tx, "bundle", userID, false); err != nil {
+	if err := e.keyRoom(ctx, tx, "bundle", userID, usesLess); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1779,7 +1785,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		}
 		return err
 	}
-	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, true); err != nil {
+	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, usesMore); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1794,7 +1800,7 @@ func (e *e2eeStore) UpsertAccountKeySlot(ctx context.Context, org OrgID, slot E2
 	if err := e.upsertSlotTx(ctx, tx, org, slot, time.Now().UTC()); err != nil {
 		return err
 	}
-	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, true); err != nil {
+	if err := e.keyRoom(ctx, tx, "slot", slot.UserID, usesMore); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1830,7 +1836,7 @@ func (e *e2eeStore) PutAccountPreviousKey(ctx context.Context, org OrgID, pk E2E
 	if err := e.putPreviousKeyTx(ctx, tx, org, &pk); err != nil {
 		return err
 	}
-	if err := e.keyRoom(ctx, tx, "slot", pk.UserID, false); err != nil {
+	if err := e.keyRoom(ctx, tx, "slot", pk.UserID, usesSame); err != nil {
 		return err
 	}
 	return tx.Commit()

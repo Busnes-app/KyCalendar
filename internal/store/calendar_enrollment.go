@@ -95,7 +95,7 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 	}{
 		{"device", batch.Device, nil}, {"slot", batch.Descriptor, nil}, {"bundle", batch.Bundle, nil}, {"pins", batch.Pins, batch.PinsSealed},
 	} {
-		if _, err = e.insertChainRecordTx(ctx, tx, org, row.kind, userID, row.record, row.sealed, 1, now); err != nil {
+		if _, err = e.insertChainRecordTx(ctx, tx, org, row.kind, userID, row.record, row.sealed, 1, usesMore, now); err != nil {
 			return err
 		}
 	}

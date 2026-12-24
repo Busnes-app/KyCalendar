@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
@@ -12,6 +13,10 @@ import (
 // The largest is a new key version's record, which names every holder in about 200 bytes. A request
 // (maxE2EEBody) has room for some 320 holders' wraps, so for a record of 64 KiB.
 const maxKeyRecord = 128 << 10
+
+// A key wrapped for one person, group or device is 1169 bytes and its signed record about 3.7 KB. A chain
+// record can bring hundreds of them.
+const maxWrappedSeed, maxWrapRecord = 4 << 10, 8 << 10
 
 // keyLimits bound what one account keeps in key material on a hosted server, where it counts for no
 // storage quota. A chain past contentkey.MaxChainRecords (1024), or for pins and slots past the API's
@@ -24,21 +29,68 @@ type keyLimits struct {
 }
 
 // Sharing a calendar with one person once takes about 28 KB in 3 records. The hard limits leave room
-// to take access away, change a key or start again after the others are reached (growsKeys).
+// to change a key or start again after the others are reached (keyUse).
 var hostedKeyLimits = keyLimits{Records: 3000, HardRecords: 4000, Chain: 750, HardChain: 1000,
 	Bytes: 64 << 20, HardBytes: 96 << 20, Slots: 64, PreviousKeys: 256}
 
-// growsKeys reports whether a record gives somebody or something access. Every other one takes access
-// away, replaces a key or keeps the chains in step with that.
-func growsKeys(rec contentkey.Record) bool {
+// keyUse is what a record does to the access somebody has. It decides which limit holds.
+type keyUse int
+
+const (
+	usesMore  keyUse = iota // gives somebody or something access: the ordinary limits
+	usesSame                // replaces a key, or keeps the chains in step: the hard ones
+	usesLess                // takes access away, or starts an identity again: no limit on bytes, so nothing stored before can prevent it
+	usesOther               // another person's record on somebody's calendar: half the ordinary ones, the rest is the owner's
+)
+
+func useOf(rec contentkey.Record) keyUse {
 	switch rec.Type {
 	case contentkey.TypeOrgRoot, contentkey.TypeDevice, contentkey.TypeSlot, contentkey.TypeRoster, contentkey.TypeGrant:
-		action := string(rec.Field("action"))
-		return action == "add" || action == "grant" || action == "add-admin"
+		switch string(rec.Field("action")) {
+		case "add", "grant", "add-admin":
+			if rec.Type == contentkey.TypeGrant && string(rec.Field("target kind")) == "account" {
+				// Only a lowered role has cutoffs (contentkey.VerifyGrants).
+				if cutoffs, err := contentkey.DecodeCutoffs(rec.Field("cutoffs")); err == nil && len(cutoffs) > 0 {
+					return usesLess
+				}
+			}
+			return usesMore
+		case "revoke", "remove", "remove-admin":
+			return usesLess
+		}
 	case contentkey.TypeChain:
-		return string(rec.Field("reason")) == "share"
+		if string(rec.Field("reason")) == "share" {
+			return usesMore
+		}
 	}
-	return false
+	return usesSame
+}
+
+// limits are the most records in a chain of typ and the most bytes of an account for use.
+func (l keyLimits) limits(typ string, use keyUse) (records, bytes int64) {
+	soft, hard := l.Chain, l.HardChain
+	if typ == contentkey.TypePins || typ == contentkey.TypeSlot {
+		soft, hard = l.Records, l.HardRecords
+	}
+	switch use {
+	case usesMore:
+		return soft, l.Bytes
+	case usesOther:
+		return soft / 2, l.Bytes / 2
+	case usesLess:
+		return hard, math.MaxInt64
+	}
+	return hard, l.HardBytes
+}
+
+// byOther reports whether actor writes to the key chain of somebody else's calendar, as everybody who may
+// edit it can. Its grants take records from the owner only. actor is "" for the server's own writes.
+func (e *e2eeStore) byOther(ctx context.Context, tx *sql.Tx, kind, scopeID, actor string) (other bool, err error) {
+	if actor == "" || kind != "calendar" {
+		return false, nil
+	}
+	err = tx.QueryRowContext(ctx, e.q(`SELECT EXISTS (SELECT 1 FROM calendars WHERE id = ? AND owner_kind = 'user' AND owner_id <> ?)`), scopeID, actor).Scan(&other)
+	return other, err
 }
 
 func keySize(parts ...[]byte) error {
@@ -52,21 +104,19 @@ func keySize(parts ...[]byte) error {
 	return nil
 }
 
-// chainRoom refuses a record of type typ as its chain's seq-th; grows is growsKeys of it. Chains have no gaps, so seq is the length.
-func (e *e2eeStore) chainRoom(typ string, grows bool, seq uint64) error {
+func wrapSize(seed, rec []byte) error {
+	if len(seed) > maxWrappedSeed || len(rec) > maxWrapRecord {
+		return ErrObjectTooLarge
+	}
+	return nil
+}
+
+// chainRoom refuses a record of type typ as its chain's seq-th. Chains have no gaps, so seq is the length.
+func (e *e2eeStore) chainRoom(typ string, use keyUse, seq uint64) error {
 	if !e.store.requireSealed.Load() {
 		return nil
 	}
-	l := e.store.keyLimits
-	soft, hard := l.Chain, l.HardChain
-	if typ == contentkey.TypePins || typ == contentkey.TypeSlot {
-		soft, hard = l.Records, l.HardRecords
-	}
-	limit := hard
-	if grows {
-		limit = soft
-	}
-	if seq > uint64(limit) {
+	if limit, _ := e.store.keyLimits.limits(typ, use); seq > uint64(limit) {
 		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyRecords, Limit: limit, Used: limit, Adding: 1} // Used: at least
 	}
 	return nil
@@ -74,7 +124,7 @@ func (e *e2eeStore) chainRoom(typ string, grows bool, seq uint64) error {
 
 // keyRoom is checked after a write to scopeID's chain of kind, in its transaction: what the account it
 // belongs to now keeps. A group's or an organization's chain belongs to no account.
-func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID string, grows bool) error {
+func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID string, use keyUse) error {
 	if !e.store.requireSealed.Load() {
 		return nil
 	}
@@ -97,16 +147,17 @@ func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID strin
  + COALESCE((SELECT SUM(LENGTH(wrapped) + LENGTH(params) + COALESCE(LENGTH(account_wrap), 0) + COALESCE(LENGTH(account_wrap_record), 0)) FROM key_slots WHERE user_id = u.id), 0)
  + COALESCE((SELECT SUM(LENGTH(sealed_seed) + COALESCE(LENGTH(record), 0)) FROM account_previous_keys WHERE user_id = u.id), 0)
  + COALESCE((SELECT SUM(LENGTH(r.record)) FROM calendars c JOIN calendar_chain_records r ON r.calendar_id = c.id WHERE c.owner_kind = 'user' AND c.owner_id = u.id), 0)
- + COALESCE((SELECT SUM(LENGTH(h.wrapped_seed) + COALESCE(LENGTH(h.wrap_record), 0)) FROM calendars c JOIN calendar_key_holders h ON h.calendar_id = c.id WHERE c.owner_kind = 'user' AND c.owner_id = u.id), 0),
+ + COALESCE((SELECT SUM(LENGTH(h.wrapped_seed) + COALESCE(LENGTH(h.wrap_record), 0)) FROM calendars c JOIN calendar_key_holders h ON h.calendar_id = c.id WHERE c.owner_kind = 'user' AND c.owner_id = u.id), 0)
+ + COALESCE((SELECT SUM(LENGTH(h.wrapped_seed) + COALESCE(LENGTH(h.wrap_record), 0)) FROM calendars c JOIN calendar_group_key_holders h ON h.calendar_id = c.id WHERE c.owner_kind = 'user' AND c.owner_id = u.id), 0),
  (SELECT COUNT(*) FROM key_slots WHERE user_id = u.id), (SELECT COUNT(*) FROM account_previous_keys WHERE user_id = u.id)
 FROM users u WHERE u.id = ?`), user).Scan(&bytes, &slots, &previous)
 	if err != nil {
 		return err
 	}
 	l := e.store.keyLimits
-	limit := l.HardBytes
-	if grows {
-		limit = l.Bytes
+	_, limit := l.limits("", use)
+	if use == usesLess { // a removed device or a new identity can bring a new key with it
+		l.Slots, l.PreviousKeys = 2*l.Slots, 2*l.PreviousKeys
 	}
 	switch {
 	case bytes > limit:

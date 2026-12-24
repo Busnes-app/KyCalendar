@@ -19,10 +19,11 @@
   for a lock and 60 s for a statement, also behind a connection pooler. The server sets these limits itself
   after connecting and needs session pooling, as before. No configuration change.
 
-- Multi-tenant: key records, slots and previous keys have limits: 128 KiB for each, 64 MiB for
-  one account with its calendars, and 300 such writes an hour. A calendar can be shared about 750 times, an account's
-  calendars together about 2000 times. The page then says that the limit is reached; taking access away and changing a
-  key stay possible for longer. The 128 KiB also hold on a self-hosted server.
+- Multi-tenant: key records, slots and previous keys have limits: 128 KiB for each, 64 MiB for one account with
+  its calendars, and 300 such writes an hour. People a calendar is shared with can use at most half of its owner's
+  room. A calendar can be shared about 750 times, an account's calendars together about 2000 times. The page then
+  says that the limit is reached. Changing a key stays possible for longer, and stored key data never keeps
+  anybody from taking access away. The 128 KiB also hold on a self-hosted server.
 
 - Multi-tenant: when KyIdentity deletes a person, their username is free at once, so somebody who comes
   back with a new account can sign in under the old name; until now that was refused. The new account
