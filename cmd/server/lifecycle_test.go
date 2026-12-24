@@ -415,9 +415,11 @@ func TestTakeoverNeverOverlapsDeposits(t *testing.T) {
 		t.Cleanup(func() { cancel(); <-done }) // the workers stop before their stores close
 	}
 	run(cfgA, stA)
+	// Each deposit first builds a SQLite snapshot, every migration included: many seconds on a
+	// busy machine. Both waits end with the deposit itself.
 	select {
 	case <-dep.first:
-	case <-time.After(15 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("A never started its deposit")
 	}
 	run(cfgB, stB)
@@ -431,7 +433,7 @@ func TestTakeoverNeverOverlapsDeposits(t *testing.T) {
 	if _, err := pgDB(t, cfgB.Database.DSN).Exec(`DELETE FROM server_settings WHERE key = 'backup_last_attempt'`); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		dep.mu.Lock()
 		n := len(dep.spans)
 		done := n >= 2 && !dep.spans[1][1].IsZero()

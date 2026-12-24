@@ -203,6 +203,10 @@ type UserStore interface {
 	// sign-in save holds, and only while the stored signin_bound is u.SSOIssuer
 	// (ErrBindingChanged otherwise).
 	CreateSSOUser(ctx context.Context, u *User) error
+	// CreateDirectoryUser is CreateUser for the directory: an active account takes back an end kept for its
+	// subject, unless that is final (ErrSubjectEnded). With at it does so as ReviveUnknownSubject does, but
+	// answers ErrOutOfOrder whenever the end stands; without at, whatever the end's order.
+	CreateDirectoryUser(ctx context.Context, u *User, at *DirectoryOrder) error
 	// CreateUserAs is CreateUser by actor: ErrActorRevoked unless actor is still an active
 	// administrator with a live session, checked under the local-admins lock.
 	CreateUserAs(ctx context.Context, actor Actor, u *User) error
@@ -248,6 +252,7 @@ type UserStore interface {
 	// ErrActorRevoked, checked in the same transaction before the write.
 	SetRole(ctx context.Context, actor Actor, userID, role string) error
 	SetStatus(ctx context.Context, actor Actor, userID, status string) error
+	// EnableKyIdentityUser: a person the directory deleted is ErrSubjectEnded, as in ReattachSSOUser.
 	EnableKyIdentityUser(ctx context.Context, actor Actor, userID, binding string) error
 	// SetSSORole sets the role of an active SSO account and nothing else, so a login never writes
 	// back a status it read before a concurrent deactivation, and in the same transaction (row
@@ -261,7 +266,8 @@ type UserStore interface {
 	// its own row-first transaction. A grant (activation, promotion) lands only together with the
 	// profile write and only if the stored value still equals what SCIM read, else
 	// ErrAccessChanged and nothing more is written. Outside scope or missing: ErrNotFound; a
-	// username another row holds exactly: ErrAlreadyExists.
+	// username another row holds exactly: ErrAlreadyExists. The account of a person the directory deleted
+	// never changes: ErrSubjectEnded, or nil if u is inactive.
 	UpdateSCIMUser(ctx context.Context, scope SCIMScope, u *User, expectedRole, expectedStatus string) error
 	// DeleteSCIMUser is DeleteUser for an account in scope; outside scope or missing: ErrNotFound.
 	DeleteSCIMUser(ctx context.Context, scope SCIMScope, id string) error
@@ -276,13 +282,14 @@ type UserStore interface {
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
 	// RevokeErasedSSOUser is RevokeSSOUser with deactivate for an erased person: it also sets the username
 	// to "removed:" and the account's ID, so that the name is free for the next account, and removes the
-	// display name, the address and the outgoing messages from and to them.
+	// display name, the address, the outgoing messages from and to them and their inbox.
 	RevokeErasedSSOUser(ctx context.Context, userID string) error
 	// EndSSOUser is RevokeSSOUser with deactivate for a removal by the directory: a later ResumeSSOUser
 	// may give the account back, and its native sign-ins count as expired then. It applies whatever its
 	// order, unless the account is active by an update with a higher revision that was not signed in an
-	// earlier second. What RevokeSSOUser ended before stays ended for good. With at.Deleted it also frees
-	// the username (as RevokeErasedSSOUser), which an empty display name takes first.
+	// earlier second. What RevokeSSOUser ended before stays ended for good. With at.Deleted it applies
+	// always and for good, and frees the username (as RevokeErasedSSOUser), which an empty display name
+	// takes first.
 	EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
 	// status stays. ResumeSSOUser makes one active that is paused or that EndSSOUser ended, and changes no other. Both record the
@@ -295,11 +302,13 @@ type UserStore interface {
 	// EndUnknownSubject and ReviveUnknownSubject are EndSSOUser and ResumeSSOUser for somebody who has no
 	// account here yet: while an end stands, CreateUser and its siblings answer ErrSubjectEnded for an
 	// active account with that issuer and subject, and for any account once the end is final. All of them
-	// answer ErrSubjectExists (an ErrAlreadyExists) for somebody who has an account by now.
+	// answer ErrSubjectExists (an ErrAlreadyExists) for somebody who has an account by now. A new account goes
+	// on from the end's order, and what was kept is deleted with its creation.
 	EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error
-	ReviveUnknownSubject(ctx context.Context, issuer, subject string, at DirectoryOrder) error
+	// An end is taken back only for the org it was kept for.
+	ReviveUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
-	// Any other provider or missing: ErrNotFound.
+	// Any other provider or missing, or a deleted person's (its username is "removed:" and the ID): ErrNotFound.
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
 	// BindSignIn is one transaction under the local-admins lock: ErrActorRevoked unless actor is
 	// System or still an active administrator with a live session; then every active account
@@ -307,7 +316,8 @@ type UserStore interface {
 	// and the sessions, MFA challenges, device pairings and app passwords of every account of
 	// those providers are deleted; then b.Stamp, when set, becomes the sso_issuer of every
 	// unstamped account of b.StampProviders; then settings are written, an empty value deleting
-	// its key. It returns how many accounts it deactivated. Any failure writes nothing.
+	// its key. A new signin_bound also deletes what EndUnknownSubject kept for any other issuer. It returns
+	// how many accounts it deactivated. Any failure writes nothing.
 	BindSignIn(ctx context.Context, actor Actor, b SignInBinding, settings map[string]string) (int, error)
 	// ReattachSSOUser is the admin's one write on an SSO account, under the local-admins lock:
 	// ErrActorRevoked unless actor is still an active administrator with a live session; then the

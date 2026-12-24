@@ -110,7 +110,7 @@ From version 20 on, one SQL text serves both, apart from column types and the ta
 | `scheduling_outbox` | `mig.go:500` / `:514` | O | `sender_id` has no FK, and a queued message must be found by org on suspension and purge. `dedupe_key UNIQUE` stays global: it is a hash over the sender ID (`internal/davbackend/scheduling.go:242-243`). |
 | `sso_logouts` | `mig.go:536` / `:542` | P | A fence keyed by `binding + sid`. Rows expire. |
 | `sso_subject_logouts` | `mig.go:552` / `:559` | P | A fence keyed by `(issuer, subject)`. KyIdentity subjects are opaque and global. The purge deletes the org's subjects' rows. |
-| `sso_ended_subjects` | migration 66 | P | The directory's last word about a person without an account, keyed by `(issuer, subject)`. Its `org_id` is what the event named and may be unknown here, so it has no FK. The purge deletes the org's rows, and an org deleted here gets no new one. |
+| `sso_ended_subjects` | migration 66 | P | The directory's last word about a person without an account, keyed by `(issuer, subject)`. Its `org_id` is what the event named and may be unknown here, so it has no FK. The purge deletes the org's rows and those of its people, and an org deleted here gets no new one. A new account takes its row over, and another sign-in provider drops the rows of the one before. |
 | `invitation_byte_budget` | `mig.go:864` | O | `sender_id` has no FK |
 | `cancellation_reservations` | `mig.go:851` | D | `sender_id` FK and `calendar_objects` FK |
 | `video_meetings` | `mig.go:759` | D | `user_id` FK, cascade |
@@ -397,7 +397,7 @@ user carries the org. No request header, path or form field ever names an org fo
 >   and the mirror poll the create rule waits on comes with PR 4.
 > - `user.deleted` keeps the data whatever the org: KyIdentity now sends `user.erased` for
 >   Delete everything. Only `user.erased` naming the account's own org deletes the account; any other
->   one still removes the person's name, address and queued messages.
+>   one still removes the person's name, address, inbox and queued messages.
 > - `user.mfa_reset` ends sessions and keeps the account active.
 > - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
 >   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,
@@ -415,7 +415,8 @@ user carries the org. No request header, path or form field ever names an org fo
 >   still decides whether anybody gets in.
 > - An account of another binding counts as unknown. A removal or a pause of an unknown person is kept
 >   (`sso_ended_subjects`, since migration 66), so that a first sign-in under way makes no account. A later
->   `active: true` takes it back, by the rule for a pause; nothing takes back a deletion or an erasure.
+>   `active: true` that names the same org takes it back, by the rule for a pause; nothing takes back a
+>   deletion or an erasure, for an account neither, and no order makes one late.
 >   Every other event about an unknown person answers `204` and keeps nothing.
 
 `/api/sso/kysignon/sync` (`internal/api/server.go:312`) verifies an HMAC-SHA256 of the raw body
@@ -473,7 +474,8 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
   doesn't already know it as stopped, and answers `503` when it can't, before the `jti` is spent. If the
   org or the person is off here, it ends nothing. If both still look active, the person's own update is
   late or lost, and it expires the sessions. `sign_in_again` expires them too, instead of revoking them.
-  No reason, or an unknown one, ends them as above.
+  No reason, `access_revoked` or an unknown one ends them as above; the first two also tell the phone that
+  somebody ended its sign-in on purpose.
 
 ### Suite answers
 
@@ -698,7 +700,7 @@ batches, on the elected worker:
    its grants and subscription. Other orgs' writes wait for at most one batch. The 500 and 4 MiB
    are starting values, measured in PR 4.
 3. One final transaction:
-   - delete the org's `sso_ended_subjects` rows;
+   - delete the org's `sso_ended_subjects` rows, and those of its people under any org;
    - delete `sso_subject_logouts` rows whose `subject` is one of the org's users'
      `sso_subject`, before the users (the table is P with no `org_id`, so the users rows are its only
      map to the org);

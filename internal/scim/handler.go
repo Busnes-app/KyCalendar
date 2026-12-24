@@ -160,13 +160,7 @@ func (h *userResourceHandler) adoptOrCreate(r *http.Request, attrs protocol.Reso
 		}
 	}
 	user := &store.User{ID: "usr_" + crypto.RandomHex(12), Username: username, Email: primaryValue(attrs["emails"]), DisplayName: stringValue(attrs, "displayName", username), Role: roleFromSCIM(attrs["roles"]), Status: statusFromActive(attrs), SSOProvider: "scim", SSOSubject: stringValue(attrs, "externalId", ""), SSOIssuer: scope.Issuer}
-	if user.Status == "active" && user.SSOSubject != "" { // what SCIM says now is newer than any removal
-		now := time.Now()
-		if err := h.store.Users().ReviveUnknownSubject(r.Context(), scope.Issuer, user.SSOSubject, store.DirectoryOrder{Revision: now.Unix(), Signed: now}); err != nil {
-			return protocol.Resource{}, err
-		}
-	}
-	if err := h.store.Users().CreateUser(r.Context(), user); err != nil {
+	if err := h.store.Users().CreateDirectoryUser(r.Context(), user, nil); err != nil {
 		if errors.Is(err, store.ErrSubjectExists) {
 			return protocol.Resource{}, err
 		}

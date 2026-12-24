@@ -2135,14 +2135,20 @@ func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *Sch
 		if err := e.checkUserOrg(ctx, tx, org, item.UserID); err != nil {
 			return struct{}{}, err
 		}
-		if err := e.store.calendars.lockOwner(ctx, tx, "user", item.UserID); err != nil {
-			return struct{}{}, err
+		// Their row until the commit, before the owner lock as in deleteUser: nothing arrives after an
+		// erasure cleared the inbox.
+		q := `SELECT 1 FROM users WHERE id = ? AND status = 'active' AND role <> 'admin'`
+		if e.store.driver == "postgres" {
+			q += ` FOR SHARE`
 		}
 		var active int
-		if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM users WHERE id = ? AND status = 'active' AND role <> 'admin'`), item.UserID).Scan(&active); err != nil {
-			return struct{}{}, err
-		} else if active == 0 {
+		if err := tx.QueryRowContext(ctx, e.q(q), item.UserID).Scan(&active); errors.Is(err, sql.ErrNoRows) {
 			return struct{}{}, ErrNotFound
+		} else if err != nil {
+			return struct{}{}, err
+		}
+		if err := e.store.calendars.lockOwner(ctx, tx, "user", item.UserID); err != nil {
+			return struct{}{}, err
 		}
 		var dup int
 		switch err := tx.QueryRowContext(ctx, e.q(`SELECT 1 FROM scheduling_inbox WHERE user_id = ? AND message_id = ?`),

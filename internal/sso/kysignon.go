@@ -102,12 +102,7 @@ func (k *KySignOnClient) applySync(ctx context.Context, bound string, payload Ky
 			if payload.Status != "" && payload.Status != "active" {
 				status = "inactive"
 			}
-			if status == "active" {
-				if err := users.ReviveUnknownSubject(ctx, bound, payload.ID, order); err != nil {
-					return err
-				}
-			}
-			err := users.CreateUser(ctx, &store.User{
+			err := users.CreateDirectoryUser(ctx, &store.User{
 				ID:          fmt.Sprintf("usr_%s", crypto.RandomHex(12)),
 				Username:    payload.Username,
 				Email:       payload.Email,
@@ -117,7 +112,7 @@ func (k *KySignOnClient) applySync(ctx context.Context, bound string, payload Ky
 				SSOProvider: "kysignon",
 				SSOSubject:  payload.ID,
 				SSOIssuer:   bound,
-			})
+			}, &order)
 			if errors.Is(err, store.ErrSubjectEnded) { // deleted: no later event makes an account
 				return nil
 			}
@@ -139,7 +134,10 @@ func (k *KySignOnClient) applySync(ctx context.Context, bound string, payload Ky
 		if existing.SSOProvider == "scim" {
 			return nil
 		}
-		return users.UpdateKySignOnProfile(ctx, existing.ID, payload.DisplayName, payload.Email)
+		if err := users.UpdateKySignOnProfile(ctx, existing.ID, payload.DisplayName, payload.Email); !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return nil // deleted: the account goes with the deletion's next delivery
 
 	case "user.deactivated", "user.deleted":
 		if errors.Is(err, store.ErrNotFound) { // a first sign-in may be under way

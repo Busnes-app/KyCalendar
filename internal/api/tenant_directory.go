@@ -131,7 +131,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		case removal || pause:
 			err = users.EndUnknownSubject(ctx, bound, in.ID, store.OrgID(in.OrgID), event.Type == "user.deleted" || event.Type == "user.erased", order)
 		case event.Type != "user.mfa_reset":
-			err = users.ReviveUnknownSubject(ctx, bound, in.ID, order)
+			err = users.ReviveUnknownSubject(ctx, bound, in.ID, store.OrgID(in.OrgID), order)
 		}
 		switch {
 		case err == nil:
@@ -178,9 +178,9 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		if err == nil && own {
 			err = users.ResumeSSOUser(ctx, u.ID, order)
 		}
-		// Neither a replay nor an update older than the last one rewrites the profile, and nothing gives a
+		// Neither a replay nor an update older than the last one rewrites the profile, and the store gives no
 		// deleted person's account its name back.
-		if err == nil && own && !replayed && u.Username != "removed:"+u.ID {
+		if err == nil && own && !replayed {
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}

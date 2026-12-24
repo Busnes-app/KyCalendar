@@ -60,7 +60,11 @@ func TestARemovalDuringAFirstSignIn(t *testing.T) {
 				now := time.Now().Truncate(time.Second).Add(-time.Minute)
 				event := func(kind string, version int, active bool, reason string) {
 					t.Helper()
-					b := scimBody("anna-1", tc.org, active, "Anna")
+					org := tc.org
+					if active { // an activation counts only for the organization the removal was kept for
+						org = "org-a"
+					}
+					b := scimBody("anna-1", org, active, "Anna")
 					b["userName"], b["meta"] = name, map[string]any{"version": fmt.Sprintf(`W/"%d"`, version)}
 					if reason != "" {
 						b["ky_reason"] = reason
@@ -157,9 +161,9 @@ func (f fasterSignInUsers) CreateSSOUser(ctx context.Context, u *store.User) err
 	return f.UserStore.CreateSSOUser(ctx, u)
 }
 
-func (f fasterSignInUsers) ReviveUnknownSubject(ctx context.Context, issuer, subject string, at store.DirectoryOrder) error {
+func (f fasterSignInUsers) ReviveUnknownSubject(ctx context.Context, issuer, subject string, org store.OrgID, at store.DirectoryOrder) error {
 	f.signIn()
-	return f.UserStore.ReviveUnknownSubject(ctx, issuer, subject, at)
+	return f.UserStore.ReviveUnknownSubject(ctx, issuer, subject, org, at)
 }
 
 func (f fasterSignInUsers) EndUnknownSubject(ctx context.Context, issuer, subject string, org store.OrgID, final bool, at store.DirectoryOrder) error {

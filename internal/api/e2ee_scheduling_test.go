@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -957,13 +958,26 @@ func TestE2EEFullInboxRetriesEnvelopes(t *testing.T) {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	rec := body["envelope_record"].([]byte)
-	for i := 0; i < store.MaxSchedulingInbox; i++ {
-		it := &store.SchedulingInboxItem{ID: fmt.Sprintf("inb-fill-%d", i), UserID: w.bob.user.ID, SenderID: w.alice.user.ID,
-			MessageID: fmt.Sprintf("fill-%d", i), Method: "REQUEST", UID: "uid-f", Skeleton: []byte(body["skeleton"].(string)),
-			EnvelopeRecord: rec, Provenance: "client"}
-		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, it); err != nil {
-			t.Fatalf("fill %d: %v", i, err)
-		}
+	fill := func(id string) error {
+		return w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: id, UserID: w.bob.user.ID, SenderID: w.alice.user.ID,
+			MessageID: id, Method: "REQUEST", UID: "uid-f", Skeleton: []byte(body["skeleton"].(string)), EnvelopeRecord: rec, Provenance: "client"})
+	}
+	if err := fill("first"); err != nil {
+		t.Fatal(err)
+	}
+	// Copies of it up to one below the limit, in one statement: storing 2000 one by one takes
+	// most of a minute under -race, and the store's own test does that.
+	if _, err := w.env.db().Exec(fmt.Sprintf(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < %d)
+INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version)
+SELECT 'fill-' || i, user_id, sender_id, method, uid, recurrence_id, 'fill-' || i, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version
+FROM scheduling_inbox, n WHERE id = 'first'`, store.MaxSchedulingInbox-2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := fill("last"); err != nil {
+		t.Fatalf("one below the limit: %v", err)
+	}
+	if err := fill("over"); !errors.Is(err, store.ErrQuotaExceeded) {
+		t.Fatalf("the inbox is not full: %v", err)
 	}
 	w.deliver()
 	if rows := w.due(); len(rows) != 1 || rows[0].MessageID != body["message_id"] {

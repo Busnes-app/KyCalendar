@@ -118,7 +118,7 @@ func TestImportBudgetSurvivesPruning(t *testing.T) {
 	for range api.ImportAttemptsForTest {
 		importInto(t, srv, cookie, cal, "?tz=UTC", importCSV)
 	}
-	if !api.FloodAttemptsForTest(srv, 6*api.AttemptsCapForTest) {
+	if !api.FloodAttemptsForTest(srv) {
 		t.Skip("windows live in the database, which evicts nothing")
 	}
 	if w := call(t, srv, "POST", "/api/calendars/"+cal+"/import?tz=UTC", importCSV, cookie); w.Code != http.StatusTooManyRequests {

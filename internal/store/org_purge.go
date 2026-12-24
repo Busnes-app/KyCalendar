@@ -270,6 +270,15 @@ pool_expires_at = 0, pool_inflight = FALSE, pool_since = 0, erase_phones = CASE 
 	} else if hasOpen {
 		return ErrUnclosedMeetings
 	}
+	if s.driver == "postgres" { // the people's rows first, as an erasure does (revokeSSOUser)
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM users WHERE org_id = $1 ORDER BY id FOR UPDATE`, org)
+		if err != nil {
+			return err
+		}
+		if _, err := scanStrings(rows); err != nil {
+			return err
+		}
+	}
 	counts := []string{fmt.Sprintf("calendar_objects=%d calendars=%d", objects, cals)}
 	// sso_subject_logouts is platform-wide: the org's users are its only map to the org.
 	res, err = tx.ExecContext(ctx, s.rebind(`DELETE FROM sso_subject_logouts WHERE EXISTS (SELECT 1 FROM users u
@@ -279,6 +288,11 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 	}
 	n, _ := res.RowsAffected()
 	counts = append(counts, fmt.Sprintf("sso_subject_logouts=%d", n))
+	// So with what is kept of the org's people under no org or another one; purgeTables has the rest.
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sso_ended_subjects WHERE org_id <> ? AND EXISTS (SELECT 1 FROM users u
+WHERE u.org_id = ? AND u.sso_issuer = sso_ended_subjects.issuer AND u.sso_subject = sso_ended_subjects.subject)`), org, org); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM owner_usage WHERE owner_kind = 'user' AND owner_id IN (SELECT id FROM users WHERE org_id = ?)`), org); err != nil {
 		return err
 	}

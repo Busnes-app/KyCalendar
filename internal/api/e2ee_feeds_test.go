@@ -110,7 +110,7 @@ func newP6WorldWith(t *testing.T, edit func(*config.Config)) *p6World {
 	if edit != nil {
 		edit(cfg)
 	}
-	db := testdb.Config(t)
+	db := testdb.Seeded(t)
 	st, err := store.Open(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
