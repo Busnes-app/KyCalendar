@@ -100,6 +100,9 @@ Two things can still name the person afterwards:
 - **A queued message that names only an address**, if that address already belongs to somebody else when
   the erasure arrives. The daily clean-up removes it, after about 30 days at the latest.
 
+What KyCalendar keeps is the person's ID at KyIdentity, a random string, so that a sign-in that was under
+way doesn't make the account anew. It goes when the organization is deleted.
+
 A person who was only deleted in KyIdentity, without their data, keeps their calendars, display name and
 email address here; only the username is freed.
 

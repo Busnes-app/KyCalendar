@@ -8,7 +8,12 @@
   a person is to be deleted, their name, address and queued messages go first, also when the rest can't be
   deleted yet. Disabling somebody, or turning Calendar off for them, still keeps everything. Usernames that
   begin with `removed:` are reserved for deleted accounts. Update every replica first: an older one keeps
-  the name of a person deleted meanwhile. No migration and no configuration change.
+  the name of a person deleted meanwhile. No configuration change.
+
+- Somebody removed in KyIdentity while they sign in for the first time gets no account any more. KyCalendar
+  keeps the removal, with the person's ID there and nothing that names them, until they are enabled again;
+  a deletion for good. This also covers the directory webhook of a server without tenants. Update every
+  replica first. One additive migration (66).
 
 - A phone learns that somebody signed it out on purpose: 401 `device_revoked` after a sign-out at
   KyIdentity that gives no other reason, or once the phone was removed in KyCalendar, also when its

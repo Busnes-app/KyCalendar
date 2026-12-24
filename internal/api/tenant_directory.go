@@ -93,6 +93,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	}
 	fail := func(status int, msg string) { forget(); s.writeError(w, status, msg) }
 	unavailable := func() { forget(); s.directoryUnavailable(w, "store failed") }
+	outOfOrder := func() { forget(); s.directoryUnavailable(w, "directory update out of order") } // a current one is sent again, signed anew
 	var in directoryUser
 	if json.Unmarshal(raw, &in) != nil || in.ID == "" || len(in.ID) > 256 {
 		fail(http.StatusBadRequest, "Invalid directory resource")
@@ -121,13 +122,30 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		unavailable()
 		return
 	}
+	users := s.store.Users()
+	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed, Deleted: event.Type == "user.deleted"}
 	u, err := s.directoryAccount(ctx, bound, in.ID)
-	if err != nil {
-		unavailable()
-		return
+	if err == nil && u == nil {
+		// No account here yet, but a first sign-in may be under way: it must not make one.
+		switch {
+		case removal || pause:
+			err = users.EndUnknownSubject(ctx, bound, in.ID, store.OrgID(in.OrgID), event.Type == "user.deleted" || event.Type == "user.erased", order)
+		case event.Type != "user.mfa_reset":
+			err = users.ReviveUnknownSubject(ctx, bound, in.ID, order)
+		}
+		switch {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case errors.Is(err, store.ErrOutOfOrder):
+			outOfOrder()
+			return
+		case errors.Is(err, store.ErrAlreadyExists): // that sign-in was faster
+			u, err = s.directoryAccount(ctx, bound, in.ID)
+		}
 	}
-	if u == nil {
-		w.WriteHeader(http.StatusNoContent) // not this directory's account: nothing to take away
+	if err != nil || u == nil {
+		unavailable()
 		return
 	}
 	own := in.OrgID != "" && in.OrgID == string(store.OrgOf(u))
@@ -141,8 +159,6 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	if pause && !own { // another org's stop is not this account's: a plain removal
 		pause, removal = false, true
 	}
-	users := s.store.Users()
-	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed, Deleted: event.Type == "user.deleted"}
 	switch {
 	case event.Type == "user.erased" && own: // Delete everything
 		err = s.eraseAccount(ctx, u.ID)
@@ -169,8 +185,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, store.ErrOutOfOrder) {
-		forget()
-		s.directoryUnavailable(w, "directory update out of order") // a current one is sent again, signed anew
+		outOfOrder()
 		return
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

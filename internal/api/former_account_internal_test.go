@@ -148,8 +148,8 @@ func TestADeletedPersonsUsernameIsFree(t *testing.T) {
 			if u := row("anna-2"); u.Username != name || u.Status != "active" || !signedIn(s, c) {
 				t.Fatalf("a repeated deletion changed the new account: %+v", u)
 			}
-			if ssoSession(signIn("anna-1", "org-a", "Anna")) != nil && tc.shown != "-" {
-				t.Fatal("the deleted account signs in again")
+			if ssoSession(signIn("anna-1", "org-a", "Anna")) != nil {
+				t.Fatal("the deleted person signs in again")
 			}
 		})
 	}

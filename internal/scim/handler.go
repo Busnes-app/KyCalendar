@@ -149,6 +149,12 @@ func (h *userResourceHandler) Create(r *http.Request, attrs protocol.ResourceAtt
 		}
 	}
 	user := &store.User{ID: "usr_" + crypto.RandomHex(12), Username: username, Email: primaryValue(attrs["emails"]), DisplayName: stringValue(attrs, "displayName", username), Role: roleFromSCIM(attrs["roles"]), Status: statusFromActive(attrs), SSOProvider: "scim", SSOSubject: stringValue(attrs, "externalId", ""), SSOIssuer: scope.Issuer}
+	if user.Status == "active" && user.SSOSubject != "" { // what SCIM says now is newer than any removal
+		now := time.Now()
+		if err := h.store.Users().ReviveUnknownSubject(r.Context(), scope.Issuer, user.SSOSubject, store.DirectoryOrder{Revision: now.Unix(), Signed: now}); err != nil {
+			return protocol.Resource{}, err
+		}
+	}
 	if err := h.store.Users().CreateUser(r.Context(), user); err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
 			return protocol.Resource{}, refusedUser(r, h.store, h.hashIP, "", "name_taken", protocolErrors.ScimErrorUniqueness)
@@ -707,6 +713,9 @@ func scimStoreError(err error, id string) error {
 	}
 	if errors.Is(err, store.ErrAlreadyExists) {
 		return protocolErrors.ScimErrorUniqueness
+	}
+	if errors.Is(err, store.ErrSubjectEnded) {
+		return protocolErrors.ScimError{Status: http.StatusForbidden, Detail: "The directory deleted this person"}
 	}
 	if errors.Is(err, store.ErrAccessChanged) { // RFC 7644 3.14: the resource changed; retry from a fresh read
 		return protocolErrors.ScimError{Status: http.StatusPreconditionFailed, Detail: "The account changed since it was read; retry the request"}

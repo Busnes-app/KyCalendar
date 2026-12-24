@@ -21,7 +21,7 @@ var ErrNotPurgeable = errors.New("org is not deleted, or is the staff or default
 // org-owned ones, and org_root_records, whose parent is the org row the purge keeps); every
 // other row of the org cascades from them or from its calendars, deleted before
 // (TestPurgeLeavesNothingOfTheOrg).
-var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records", "org_root_records"}
+var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records", "org_root_records", "sso_ended_subjects"}
 
 // orgs.erase_phones: whether a deleted org's phones are told to erase their copy (NativeAccountEnded).
 // 0 is no: the org isn't deleted, or an operator deleted it here (TombstoneOrg) and KyIdentity has not

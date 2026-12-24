@@ -88,6 +88,7 @@ func purgeWorld(t *testing.T, s *SQLStore) (gone, kept []string) {
 		`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES ('org-a', 0, 0)`,
 		`INSERT INTO users (id, username, sso_provider, sso_subject, sso_issuer, created_at, updated_at, org_id) VALUES ('ua', 'a', 'kysignon', 'sub-1', 'kyidentity https://other.example', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'org-a')`,
 		`INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES ('kyidentity https://other.example', 'sub-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed) VALUES ('kyidentity https://id.example', 'gone-a', 'org-a', 1, 1, 1)`,
 		`INSERT INTO calendars (id, owner_kind, owner_id, slug, name, created_at, org_id) VALUES ('ca', 'user', 'ua', 'default', 'A', CURRENT_TIMESTAMP, 'org-a')`,
 		`INSERT INTO calendar_objects (calendar_id, name, uid, etag, data, first_start, modified_at, component, org_id) VALUES ('ca', 'x.ics', 'uid-x', 'e', 'BEGIN:VCALENDAR', 1, CURRENT_TIMESTAMP, 'VEVENT', 'org-a')`,
 		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ('sa', 'ua', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,

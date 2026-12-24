@@ -511,6 +511,16 @@ INSERT INTO users (
 		}
 		return err
 	}
+	// After the insert: an erasure that deletes the person's account meanwhile has committed its record first.
+	if user.SSOProvider != "local" && user.SSOSubject != "" {
+		state, _, _, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
+		if err != nil {
+			return err
+		}
+		if state == subjectFinal || state == subjectEnded && user.Status == "active" {
+			return ErrSubjectEnded
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1464,6 +1474,12 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	switch {
 	case erased:
 		if err := u.forgetOutbox(ctx, tx, userID); err != nil {
+			return err
+		}
+		// The account may go next, and a sign-in under way would make it anew.
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed)
+SELECT sso_issuer, sso_subject, org_id, ?, 0, 0 FROM users WHERE id = ? AND sso_provider <> 'local' AND sso_subject <> ''
+ON CONFLICT (issuer, subject) DO UPDATE SET org_id = excluded.org_id, state = excluded.state`), subjectFinal, userID); err != nil {
 			return err
 		}
 		set += ", username = 'removed:' || id, display_name = '', email = ''"

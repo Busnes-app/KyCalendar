@@ -506,3 +506,49 @@ func TestKySignOnWebhookIgnoresAnotherIssuersRow(t *testing.T) {
 		_ = st.Close()
 	}
 }
+
+// Without tenants too: a removal that comes before the account, or that deletes it, holds for a first
+// sign-in that is under way. An enabling takes a disabling back, nothing a deletion.
+func TestKySignOnWebhookRemovalBeforeTheAccount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := boundStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	secret := "webhook-secret-999"
+	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	now := time.Now().Unix() - 60
+	event := func(kind, id, status string) {
+		t.Helper()
+		now++
+		body, _ := json.Marshal(map[string]any{"event": kind, "id": id, "username": id, "status": status, "timestamp": now})
+		if err := client.HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
+			t.Fatalf("%s %s: %v", kind, id, err)
+		}
+	}
+	signIn := func(id string) error { // as upsertSSOUser makes an account
+		return st.Users().CreateUser(ctx, &store.User{ID: "usr_late_" + id, Username: id, Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: id, SSOIssuer: idpBinding})
+	}
+	event("user.deactivated", "ann", "")
+	if err := signIn("ann"); !errors.Is(err, store.ErrSubjectEnded) {
+		t.Fatalf("disabled meanwhile: %v", err)
+	}
+	event("user.updated", "ann", "active")
+	if u, err := st.Users().GetUserBySSO(ctx, "kysignon", "ann"); err != nil || u.Status != "active" {
+		t.Fatalf("enabled again: %+v %v", u, err)
+	}
+	event("user.deleted", "ben", "") // no account yet
+	event("user.deleted", "ann", "") // the account goes
+	for _, id := range []string{"ann", "ben"} {
+		if err := signIn(id); !errors.Is(err, store.ErrSubjectEnded) {
+			t.Fatalf("%s, deleted meanwhile: %v", id, err)
+		}
+		event("user.created", id, "active")
+		event("user.updated", id, "inactive")
+	}
+	if n, err := st.Users().CountUsers(ctx); err != nil || n != 0 {
+		t.Fatalf("%d accounts %v", n, err)
+	}
+}

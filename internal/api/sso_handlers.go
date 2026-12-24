@@ -168,6 +168,8 @@ func (s *Server) upsertSSOUser(ctx context.Context, claims *sso.IdentityClaims, 
 		}
 		if err := create(ctx, user); errors.Is(err, store.ErrAlreadyExists) {
 			return nil, errUsernameTaken
+		} else if errors.Is(err, store.ErrSubjectEnded) {
+			return nil, errAccountInactive
 		} else if err != nil {
 			return nil, err
 		}
