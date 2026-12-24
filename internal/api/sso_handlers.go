@@ -786,6 +786,8 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		}
 	case "sign_in_again", store.ReasonOrgNotActive: // KyIdentity was restored, or its stop is not known here
 		how = store.EndExpired
+	case "access_revoked": // somebody ended the login on purpose, in words
+		how = store.EndByHand
 	}
 	if claims.SessionID != "" {
 		err = s.store.Sessions().EndSSOSession(r.Context(), ssoSID(p, claims.SessionID), org, fenceUntil, how)

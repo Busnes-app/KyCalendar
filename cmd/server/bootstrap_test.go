@@ -25,7 +25,7 @@ func (s countFails) Users() store.UserStore { return failingCount{s.Store.Users(
 
 func openBootstrapStore(t *testing.T) store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Config(t))
+	st, err := store.Open(context.Background(), testdb.Seeded(t))
 	if err != nil {
 		t.Fatal(err)
 	}

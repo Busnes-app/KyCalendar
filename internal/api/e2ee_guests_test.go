@@ -158,18 +158,20 @@ func (w *guestWorld) ok(r *httptest.ResponseRecorder) string {
 	return r.Header().Get("ETag")
 }
 
-// db is the world's database, for what the API can't set.
-func (w *guestWorld) db() *sql.DB {
-	w.t.Helper()
+func (w *guestWorld) db() *sql.DB { return w.env.db() }
+
+// db is the server's database, for what the API can't set.
+func (e *p4Env) db() *sql.DB {
+	e.t.Helper()
 	driver := "sqlite"
-	if w.env.cfg.Database.Driver == "postgres" {
+	if e.cfg.Database.Driver == "postgres" {
 		driver = "pgx"
 	}
-	db, err := sql.Open(driver, w.env.cfg.Database.DSN)
+	db, err := sql.Open(driver, e.cfg.Database.DSN)
 	if err != nil {
-		w.t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	w.t.Cleanup(func() { db.Close() })
+	e.t.Cleanup(func() { db.Close() })
 	return db
 }
 
