@@ -346,7 +346,6 @@ jobs:
           esac
 
       - name: Strong-key profile (PostgreSQL)
-        if: matrix.leg == 'rest'
         env:
           KY_TEST_POSTGRES_DSN: postgres://ci:ci@127.0.0.1:5432/ci_test?sslmode=disable
           KY_TEST_S3_ENDPOINT: http://127.0.0.1:8333
@@ -354,10 +353,23 @@ jobs:
           KY_TEST_S3_ACCESS_KEY: kycal-ci
           KY_TEST_S3_SECRET_KEY: kycal-ci-fixture-secret
           GODEBUG: fips140=on
+          LEG: ${{ matrix.leg }}
         run: |
           set -euo pipefail
-          mapfile -t pkgs < "$RUNNER_TEMP/pg-pkgs.txt"
-          go test -timeout 20m -count=1 "${pkgs[@]}"
+          case "$LEG" in
+            api-*)
+              scripts/test-pkg-shard.sh --no-race ./internal/api "${LEG#api-}" 2 -timeout 20m
+              ;;
+            rest)
+              mapfile -t pkgs < <(grep -vx 'github\.com/Busnes-app/kycalendar/internal/api' "$RUNNER_TEMP/pg-pkgs.txt")
+              [ "${#pkgs[@]}" -gt 0 ] || { echo "no non-api PostgreSQL/S3 packages found"; exit 1; }
+              go test -timeout 20m -count=1 "${pkgs[@]}"
+              ;;
+            *)
+              echo "unknown leg: $LEG" >&2
+              exit 1
+              ;;
+          esac
 
   # Keep the required check name stable while PostgreSQL legs run in parallel.
   postgres:

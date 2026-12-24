@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Runs one shard of a Go package's tests:
-#   scripts/test-pkg-shard.sh PKG SHARD SHARDS [go test flags...]
+#   scripts/test-pkg-shard.sh [--no-race] PKG SHARD SHARDS [go test flags...]
 # Top-level tests are listed from the test binary, sorted and dealt round-robin,
 # so a new test lands in a shard by itself. Before running, every shard's -run
 # pattern is resolved by the same binary; together they must select each listed
 # test exactly once.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+race_flag=(-race)
+if [[ ${1:-} == "--no-race" ]]; then
+  race_flag=()
+  shift
+fi
 
 pkg=${1:?package path} shard=${2:?shard number} shards=${3:?shard count}
 shift 3
@@ -19,7 +25,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export LC_ALL=C
 
-go test -race -c -o "$tmp/pkg.test" "$pkg"
+go test "${race_flag[@]}" -c -o "$tmp/pkg.test" "$pkg"
 names() { "$tmp/pkg.test" -test.list "$1" >"$tmp/out" && awk '/^(Test|Example|Fuzz)/' "$tmp/out"; }
 pattern() { awk -v s="$1" -v n="$shards" 'NR % n == s % n' "$tmp/all" | paste -sd'|' - | sed 's/.*/^(&)$/'; }
 
@@ -37,4 +43,4 @@ diff "$tmp/all" "$tmp/sum" || {
   exit 1
 }
 
-go test -race -count=1 "$@" -run "$(pattern "$shard")" "$pkg"
+go test "${race_flag[@]}" -count=1 "$@" -run "$(pattern "$shard")" "$pkg"
