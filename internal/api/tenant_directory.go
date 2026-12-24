@@ -93,6 +93,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	}
 	fail := func(status int, msg string) { forget(); s.writeError(w, status, msg) }
 	unavailable := func() { forget(); s.directoryUnavailable(w, "store failed") }
+	outOfOrder := func() { forget(); s.directoryUnavailable(w, "directory update out of order") } // a current one is sent again, signed anew
 	var in directoryUser
 	if json.Unmarshal(raw, &in) != nil || in.ID == "" || len(in.ID) > 256 {
 		fail(http.StatusBadRequest, "Invalid directory resource")
@@ -121,13 +122,30 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		unavailable()
 		return
 	}
+	users := s.store.Users()
+	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed, Deleted: event.Type == "user.deleted"}
 	u, err := s.directoryAccount(ctx, bound, in.ID)
-	if err != nil {
-		unavailable()
-		return
+	if err == nil && u == nil {
+		// No account here yet, but a first sign-in may be under way: it must not make one.
+		switch {
+		case removal || pause:
+			err = users.EndUnknownSubject(ctx, bound, in.ID, store.OrgID(in.OrgID), event.Type == "user.deleted" || event.Type == "user.erased", order)
+		case event.Type != "user.mfa_reset":
+			err = users.ReviveUnknownSubject(ctx, bound, in.ID, order)
+		}
+		switch {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case errors.Is(err, store.ErrOutOfOrder):
+			outOfOrder()
+			return
+		case errors.Is(err, store.ErrAlreadyExists): // that sign-in was faster
+			u, err = s.directoryAccount(ctx, bound, in.ID)
+		}
 	}
-	if u == nil {
-		w.WriteHeader(http.StatusNoContent) // not this directory's account: nothing to take away
+	if err != nil || u == nil {
+		unavailable()
 		return
 	}
 	own := in.OrgID != "" && in.OrgID == string(store.OrgOf(u))
@@ -141,15 +159,13 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	if pause && !own { // another org's stop is not this account's: a plain removal
 		pause, removal = false, true
 	}
-	users := s.store.Users()
-	order := store.DirectoryOrder{Revision: in.revision(), Signed: event.At, Replay: replayed}
 	switch {
 	case event.Type == "user.erased" && own: // Delete everything
 		err = s.eraseAccount(ctx, u.ID)
 	case event.Type == "user.mfa_reset":
 		err = users.RevokeSSOUser(ctx, u.ID, false)
 	case event.Type == "user.erased": // another org's, or none: the data stays, but no activation gives it back
-		err = users.RevokeSSOUser(ctx, u.ID, true)
+		err = users.RevokeErasedSSOUser(ctx, u.ID)
 	case removal:
 		err = users.EndSSOUser(ctx, u.ID, order)
 	case pause:
@@ -162,13 +178,14 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		if err == nil && own {
 			err = users.ResumeSSOUser(ctx, u.ID, order)
 		}
-		if err == nil && own && !replayed { // neither a replay nor an update older than the last one rewrites the profile
+		// Neither a replay nor an update older than the last one rewrites the profile, and nothing gives a
+		// deleted person's account its name back.
+		if err == nil && own && !replayed && u.Username != "removed:"+u.ID {
 			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
 		}
 	}
 	if errors.Is(err, store.ErrOutOfOrder) {
-		forget()
-		s.directoryUnavailable(w, "directory update out of order") // a current one is sent again, signed anew
+		outOfOrder()
 		return
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -179,10 +196,10 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 }
 
 // eraseAccount first ends access durably and closes the account's KyMessages video meetings
-// before deleting the user row. A failed close or handover must not leave an erased identity
+// before deleting the user row. Name, address and queued messages go with the access. A failed close or handover must not leave an erased identity
 // signed in or drop unclosed rooms while KyIdentity retries the erasure.
 func (s *Server) eraseAccount(ctx context.Context, id string) error {
-	if err := s.store.Users().RevokeSSOUser(ctx, id, true); err != nil {
+	if err := s.store.Users().RevokeErasedSSOUser(ctx, id); err != nil {
 		return err
 	}
 	if err := s.closeUserMeetings(ctx, id); err != nil {

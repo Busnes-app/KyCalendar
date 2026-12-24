@@ -85,6 +85,19 @@ func TestVerifyLogoutToken(t *testing.T) {
 		}
 	}
 
+	for name, c := range map[string]struct {
+		claim any
+		want  string
+	}{"a reason": {"access_ended", "access_ended"}, "null": {nil, "unknown"}, "empty": {"", "unknown"}, "a number": {1, "unknown"}, "none": {}} {
+		claims := valid()
+		if name != "none" {
+			claims["ky_reason"] = c.claim
+		}
+		if got, err := p.VerifyLogout(ctx, signJWT(t, key, typed(), claims)); err != nil || got.Reason != c.want {
+			t.Errorf("%s: %+v %v, want the reason %q", name, got, err, c.want)
+		}
+	}
+
 	type mutation func(h map[string]string, c map[string]any) *rsa.PrivateKey
 	cases := map[string]mutation{
 		"foreign key":    func(h map[string]string, c map[string]any) *rsa.PrivateKey { return other },

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"time"
 
@@ -56,7 +57,8 @@ func purgedPhones(erase bool) string {
 
 // purgeOrg tombstones org if it is stale or deleted and confirm agrees, then closes its video meetings and purges
 // it through the same api.PurgeDeletedOrg path the scheduled org-purge worker uses.
-// Multi-tenant installs only. phonesErase is TombstoneOrg's.
+// Multi-tenant installs only. phonesErase is read once the purge is over: KyIdentity may report the
+// org deleted while it runs, and the worker may finish it first.
 func purgeOrg(ctx context.Context, st store.Store, org store.OrgID, confirm func(context.Context, store.OrgID) error, resolve func(context.Context), purge func(context.Context, store.OrgID) error) (phonesErase bool, err error) {
 	ten, err := st.Tenancy(ctx)
 	if err != nil {
@@ -68,7 +70,7 @@ func purgeOrg(ctx context.Context, st store.Store, org store.OrgID, confirm func
 	if err := confirm(ctx, org); err != nil {
 		return false, err
 	}
-	if phonesErase, err = st.TombstoneOrg(ctx, ten.Staff, org); err != nil {
+	if err := st.TombstoneOrg(ctx, ten.Staff, org); err != nil {
 		return false, err
 	}
 	if resolve != nil {
@@ -82,5 +84,11 @@ func purgeOrg(ctx context.Context, st store.Store, org store.OrgID, confirm func
 			cancel()
 		}
 	}
-	return phonesErase, purge(ctx, org)
+	if err := purge(ctx, org); err != nil {
+		return false, err
+	}
+	if phonesErase, err = st.PurgedPhonesErase(ctx, org); err != nil {
+		return false, fmt.Errorf("org %s is purged, but what its people's phones are told could not be read, run the command again: %w", org, err)
+	}
+	return phonesErase, nil
 }

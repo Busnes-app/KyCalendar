@@ -86,6 +86,7 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		log.Printf("[SSO] directory webhook %q for user %s ignored: the account belongs to another sign-in binding", payload.Event, existing.ID)
 		return nil
 	}
+	order := store.DirectoryOrder{Revision: payload.Timestamp, Signed: time.Unix(payload.Timestamp, 0)}
 	switch payload.Event {
 	case "user.created", "user.updated":
 		if errors.Is(err, store.ErrNotFound) {
@@ -93,7 +94,12 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 			if payload.Status != "" && payload.Status != "active" {
 				status = "inactive"
 			}
-			return users.CreateUser(ctx, &store.User{
+			if status == "active" {
+				if err := users.ReviveUnknownSubject(ctx, bound, payload.ID, order); err != nil {
+					return err
+				}
+			}
+			err := users.CreateUser(ctx, &store.User{
 				ID:          fmt.Sprintf("usr_%s", crypto.RandomHex(12)),
 				Username:    payload.Username,
 				Email:       payload.Email,
@@ -104,6 +110,10 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 				SSOSubject:  payload.ID,
 				SSOIssuer:   bound,
 			})
+			if errors.Is(err, store.ErrSubjectEnded) { // deleted: no later event makes an account
+				return nil
+			}
+			return err
 		}
 		if err != nil {
 			return err
@@ -124,8 +134,8 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		return users.UpdateKySignOnProfile(ctx, existing.ID, payload.DisplayName, payload.Email)
 
 	case "user.deactivated", "user.deleted":
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
+		if errors.Is(err, store.ErrNotFound) { // a first sign-in may be under way
+			return users.EndUnknownSubject(ctx, bound, payload.ID, store.DefaultOrg, payload.Event == "user.deleted", order)
 		}
 		if err != nil {
 			return err
@@ -133,7 +143,7 @@ func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, sig
 		// Deleting a user deletes their personal calendars; for a SCIM-owned user that is
 		// SCIM's decision, so the webhook only takes their access away.
 		if payload.Event == "user.deleted" && existing.SSOProvider != "scim" {
-			if err := users.RevokeSSOUser(ctx, existing.ID, true); err != nil {
+			if err := users.RevokeErasedSSOUser(ctx, existing.ID); err != nil { // no sign-in under way makes it anew
 				return err
 			}
 			if k.BeforeDelete != nil {

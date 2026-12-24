@@ -108,8 +108,9 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 		}
 	}
 	// Account states are as old as the backup too: no app may be told by them that its account ended.
-	// The org stays: if KyIdentity reports it deleted, its purge still tells these phones.
-	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET user_id = ''"); err != nil {
+	// What only counts together with the account goes too, but a phone removed before the backup is still told so. The org stays: if KyIdentity reports it deleted, its
+	// purge still tells these phones. So does the login's hash: somebody may yet end that login on purpose.
+	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET "+keepRemovedPhone+"user_id = '', device_id = '', created_at = NULL"); err != nil {
 		return err
 	}
 	// Messages queued before the backup describe an older calendar: never send them.
@@ -510,12 +511,32 @@ INSERT INTO users (
 		}
 		return err
 	}
+	// After the insert: an erasure that deletes the person's account meanwhile has committed its record first.
+	if user.SSOProvider != "local" && user.SSOSubject != "" {
+		state, _, _, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
+		if err != nil {
+			return err
+		}
+		if state == subjectFinal || state == subjectEnded && user.Status == "active" {
+			return ErrSubjectEnded
+		}
+	}
 	return tx.Commit()
 }
 
-// refuseTwin is ErrAlreadyExists when an account other than id holds name in any case. The
+// reservedUsername says that no person may have name: it is what a deleted person's account gets
+// (revokeSSOUser). Their bare ID would not do: others can see it, so somebody could be given it as a
+// username, and then the deletion could never be applied.
+func reservedUsername(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "removed:")
+}
+
+// refuseTwin is ErrAlreadyExists when an account other than id holds name in any case, or name is reserved. The
 // unique index is case-sensitive; this is what keeps "ann" and "ANN" from both existing.
 func (u *userStore) refuseTwin(ctx context.Context, tx *sql.Tx, id, name string) error {
+	if reservedUsername(name) {
+		return ErrAlreadyExists
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(1) FROM users WHERE LOWER(username) = LOWER(?) AND id <> ?"), name, id).Scan(&n); err != nil {
 		return err
@@ -902,14 +923,14 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 
 // EndSSOSession commits the fence first, then deletes the sid's sessions (see CreateSession).
 // Expired fences are pruned here.
-func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, how LoginEnd) error {
+func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, org OrgID, fenceUntil time.Time, how LoginEnd) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_logouts (sid, expires_at) VALUES (?, ?) ON CONFLICT (sid) DO UPDATE SET expires_at = excluded.expires_at`), sid, fenceUntil.UTC()); err != nil {
 		return err
 	}
-	return s.end(ctx, how, `sso_sid = ?`, []any{sid}, `sid_hash <> '' AND sid_hash = ?`, hashSID(sid))
+	return s.end(ctx, how, org, `sso_sid = ?`, []any{sid}, `sid_hash <> '' AND sid_hash = ?`, hashSID(sid))
 }
 
 func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, error) {
@@ -923,7 +944,7 @@ func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, 
 
 // EndSSOSubject commits the subject's cutoff fence first, then deletes its sessions dated before
 // it (see CreateSession). The fence never moves back; expired ones are pruned here.
-func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, how LoginEnd) error {
+func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, org OrgID, cutoff, fenceUntil time.Time, how LoginEnd) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_subject_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
@@ -932,10 +953,9 @@ func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string
 ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`), issuer, subject, cutoff.UTC(), fenceUntil.UTC()); err != nil {
 		return err
 	}
-	const theirs = `user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`
-	// A tombstone doesn't say when its sign-in began, but its hard deadline is NativeSessionTTL after that.
-	return s.end(ctx, how, `created_at < ? AND `+theirs, []any{cutoff.UTC(), issuer, subject},
-		`hard_expires_at < ? AND `+theirs, cutoff.UTC().Add(NativeSessionTTL), issuer, subject)
+	const theirs = `created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`
+	args := []any{cutoff.UTC(), issuer, subject}
+	return s.end(ctx, how, org, theirs, args, `user_id <> '' AND `+theirs, args...) // <> '': the partial index
 }
 
 func (u *userStore) CompletePasswordChange(ctx context.Context, userID, oldHash, newHash, ip string) error {
@@ -1108,7 +1128,7 @@ func (u *userStore) BindSignIn(ctx context.Context, actor Actor, b SignInBinding
 		// These people are only signed out: nobody ended their accounts, so no app of theirs may ever
 		// be told so (NativeAccountEnded), also after a switch back. One disabled before keeps its answer.
 		// This stands after the deletion above, whose trigger has just written these sign-ins' tombstones.
-		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET user_id = '' WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
+		if _, err := tx.ExecContext(ctx, u.store.rebind("UPDATE native_session_tombstones SET "+keepRemovedPhone+"user_id = '', sid_hash = '', device_id = '', created_at = NULL WHERE user_id IN (SELECT id FROM users WHERE "+live+")"), args...); err != nil {
 			return 0, err
 		}
 		res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET status = 'inactive', updated_at = ? WHERE "+live), append([]any{time.Now().UTC()}, args...)...)
@@ -1384,6 +1404,9 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 	if err := u.setSSOAccess(ctx, tx, user.ID, role, status, newRole, newStatus); err != nil {
 		return err
 	}
+	if reservedUsername(user.Username) {
+		return ErrAlreadyExists
+	}
 	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET username = ?, email = ?, display_name = ? WHERE id = ?`),
 		user.Username, user.Email, user.DisplayName, user.ID); err != nil {
 		if isUniqueViolation(err) {
@@ -1419,15 +1442,21 @@ func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id stri
 }
 
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
-	return u.revokeSSOUser(ctx, userID, deactivate, nil)
+	return u.revokeSSOUser(ctx, userID, deactivate, nil, false)
+}
+
+func (u *userStore) RevokeErasedSSOUser(ctx context.Context, userID string) error {
+	return u.revokeSSOUser(ctx, userID, true, nil, true)
 }
 
 func (u *userStore) EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.revokeSSOUser(ctx, userID, true, &at)
+	return u.revokeSSOUser(ctx, userID, true, &at, false)
 }
 
-// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates.
-func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder) error {
+// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates; erased is
+// RevokeErasedSSOUser. A deletion or an erasure frees the username: the directory gives it to the next
+// person at once.
+func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, erased bool) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -1441,6 +1470,21 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		args = append(args, at.Revision, at.Revision, at.signed(), at.signed())
 	case deactivate:
 		set += ", status = 'inactive', ended_by = 'final'"
+	}
+	switch {
+	case erased:
+		if err := u.forgetOutbox(ctx, tx, userID); err != nil {
+			return err
+		}
+		// The account may go next, and a sign-in under way would make it anew.
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed)
+SELECT sso_issuer, sso_subject, org_id, ?, 0, 0 FROM users WHERE id = ? AND sso_provider <> 'local' AND sso_subject <> ''
+ON CONFLICT (issuer, subject) DO UPDATE SET org_id = excluded.org_id, state = excluded.state`), subjectFinal, userID); err != nil {
+			return err
+		}
+		set += ", username = 'removed:' || id, display_name = '', email = ''"
+	case at != nil && at.Deleted: // people still see the name they knew
+		set += ", display_name = CASE WHEN display_name = '' THEN username ELSE display_name END, username = 'removed:' || id"
 	}
 	args = append(args, userID)
 	if at != nil && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
@@ -1485,6 +1529,18 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		}
 	}
 	return tx.Commit()
+}
+
+// forgetOutbox deletes the messages an erased person sent or was sent: they name them, and none is
+// delivered any more. A message that names no account is known by its address alone. That may be the next
+// person's by now, so what was queued since they came stays until PruneOutbox.
+func (u *userStore) forgetOutbox(ctx context.Context, tx *sql.Tx, userID string) error {
+	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE sender_id = ? OR recipient_id = ?
+OR (recipient_id = '' AND EXISTS (SELECT 1 FROM users e WHERE e.id = ? AND e.email <> '' AND e.org_id = scheduling_outbox.org_id
+ AND LOWER(scheduling_outbox.recipient) = 'mailto:' || LOWER(e.email)
+ AND NOT EXISTS (SELECT 1 FROM users v WHERE v.id <> e.id AND LOWER(v.email) = LOWER(e.email) AND v.created_at <= scheduling_outbox.created_at)))`),
+		userID, userID, userID)
+	return err
 }
 
 // nativeSessions is the token hashes of userID's native sessions.
@@ -1569,6 +1625,7 @@ type DirectoryOrder struct {
 	Revision int64
 	Signed   time.Time
 	Replay   bool
+	Deleted  bool // EndSSOUser: the person was deleted, not only disabled, so their username is free
 }
 
 // signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.

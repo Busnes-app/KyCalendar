@@ -21,7 +21,7 @@ var ErrNotPurgeable = errors.New("org is not deleted, or is the staff or default
 // org-owned ones, and org_root_records, whose parent is the org row the purge keeps); every
 // other row of the org cascades from them or from its calendars, deleted before
 // (TestPurgeLeavesNothingOfTheOrg).
-var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records", "org_root_records"}
+var purgeTables = []string{"groups", "scheduling_outbox", "invitation_byte_budget", "device_pairings", "users", "audit_records", "org_root_records", "sso_ended_subjects"}
 
 // orgs.erase_phones: whether a deleted org's phones are told to erase their copy (NativeAccountEnded).
 // 0 is no: the org isn't deleted, or an operator deleted it here (TombstoneOrg) and KyIdentity has not
@@ -60,28 +60,40 @@ func (s *SQLStore) OrgsToPurge(ctx context.Context) ([]OrgToPurge, error) {
 
 // TombstoneOrg marks a stale org deleted, for an operator who confirmed in KyIdentity that it
 // is gone (kycalendar purge-org). A poll never purges on absence; only this or KyIdentity's
-// own deleted answer does. phonesErase says whether that answer had come: only then are the org's phones
-// told to erase their copy. After an operator's own purge they hear that their sign-in has ended.
-func (s *SQLStore) TombstoneOrg(ctx context.Context, staff, org OrgID) (phonesErase bool, err error) {
+// own deleted answer does.
+func (s *SQLStore) TombstoneOrg(ctx context.Context, staff, org OrgID) error {
 	if org == staff || org == DefaultOrg {
-		return false, ErrNotPurgeable
+		return ErrNotPurgeable
 	}
 	tx, err := s.beginTx(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted') RETURNING erase_phones <> 0`), org).Scan(&phonesErase)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNotPurgeable
-	}
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'deleted' WHERE id = ? AND status IN ('stale', 'deleted')`), org)
 	if err != nil {
-		return false, err
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotPurgeable
 	}
 	if err := s.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT id FROM users WHERE org_id = ?)`, org); err != nil {
-		return false, err
+		return err
 	}
-	return phonesErase, tx.Commit()
+	return tx.Commit()
+}
+
+// PurgedPhonesErase says of a purged org whether its phones are told to erase their copy: only when
+// KyIdentity reported it deleted before the purge's last transaction. Otherwise they hear that their
+// sign-in has ended. The answer is final; before the purge has finished there is none (ErrNotFound).
+func (s *SQLStore) PurgedPhonesErase(ctx context.Context, org OrgID) (erase bool, err error) {
+	err = s.db.QueryRowContext(ctx, s.rebind(`SELECT erase_phones = ? FROM orgs WHERE id = ? AND purged_at IS NOT NULL`), erasePhonesNow, org).Scan(&erase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return erase, err
 }
 
 func (s *SQLStore) orgHasUnclosedMeetings(ctx context.Context, q interface {
@@ -278,11 +290,11 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_subject_logouts.issuer AND u.sso_subje
 		return err
 	}
 	dayEnd := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET user_id = '', org_id = '', sid_hash = '', device_id = '', org_erased = TRUE, revoked = TRUE, expires_at = ?, hard_expires_at = ?
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET user_id = '', org_id = '', sid_hash = '', device_id = '', created_at = NULL, org_erased = TRUE, revoked = TRUE, expires_at = ?, hard_expires_at = ?
 WHERE org_id = ? AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND erase_phones = ?)`), dayEnd, dayEnd, org, org, erasePhonesNow); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET org_id = '', sid_hash = '', device_id = '',
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET `+keepRemovedPhone+`org_id = '', sid_hash = '', device_id = '', created_at = NULL,
  user_id = CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id AND u.status <> 'inactive') THEN '' ELSE user_id END
 WHERE org_id = ?`), org); err != nil {
 		return err

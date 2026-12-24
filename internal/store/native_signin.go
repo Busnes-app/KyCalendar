@@ -184,10 +184,14 @@ FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.t
 	return NativeSessionRevoked, nil
 }
 
+// keepRemovedPhone goes first in the SET of every statement that clears a tombstone's user_id or device_id
+// but keeps its answer: that somebody removed the phone is known only through both.
+const keepRemovedPhone = `by_hand = by_hand OR EXISTS (SELECT 1 FROM revoked_devices d WHERE d.user_id = native_session_tombstones.user_id AND d.device_id = native_session_tombstones.device_id), `
+
 // forgetGoneAccounts takes a deleted account's ID off the tombstones of its sign-ins and leaves "-",
-// which is no account's: they still say that the account is gone, and name nobody.
+// which is no account's: they still say that the account is gone, whatever else they said, and name nobody.
 func forgetGoneAccounts(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `UPDATE native_session_tombstones SET user_id = '-', sid_hash = '', device_id = ''
+	_, err := tx.ExecContext(ctx, `UPDATE native_session_tombstones SET user_id = '-', sid_hash = '', device_id = '', created_at = NULL
 WHERE user_id NOT IN ('', '-') AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id)`)
 	return err
 }
@@ -203,8 +207,8 @@ const (
 
 // end ends the sessions that match where: deleted, or with EndExpired put past their deadline. EndByHand
 // also counts for the sign-ins that had ended before, the tombstones that match earlier: a lost phone's may
-// have expired. Nothing takes it back.
-func (s *sessionStore) end(ctx context.Context, how LoginEnd, where string, args []any, earlier string, earlierArgs ...any) error {
+// have expired; only org's, if it is not "". Nothing takes it back.
+func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where string, args []any, earlier string, earlierArgs ...any) error {
 	switch how {
 	case EndExpired:
 		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ? WHERE `+where), append([]any{time.Now().UTC().Add(-time.Hour)}, args...)...)
@@ -213,7 +217,7 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, where string, args
 		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where), args...)
 		return err
 	}
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -232,7 +236,7 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, where string, args
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, s.store.rebind(mark+earlier), earlierArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, s.store.rebind(mark+earlier+` AND (? = '' OR org_id = ?)`), append(earlierArgs, string(org), string(org))...); err != nil {
 		return err
 	}
 	return tx.Commit()

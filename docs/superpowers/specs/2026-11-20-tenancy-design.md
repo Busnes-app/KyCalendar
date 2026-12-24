@@ -110,6 +110,7 @@ From version 20 on, one SQL text serves both, apart from column types and the ta
 | `scheduling_outbox` | `mig.go:500` / `:514` | O | `sender_id` has no FK, and a queued message must be found by org on suspension and purge. `dedupe_key UNIQUE` stays global: it is a hash over the sender ID (`internal/davbackend/scheduling.go:242-243`). |
 | `sso_logouts` | `mig.go:536` / `:542` | P | A fence keyed by `binding + sid`. Rows expire. |
 | `sso_subject_logouts` | `mig.go:552` / `:559` | P | A fence keyed by `(issuer, subject)`. KyIdentity subjects are opaque and global. The purge deletes the org's subjects' rows. |
+| `sso_ended_subjects` | migration 66 | P | The directory's last word about a person without an account, keyed by `(issuer, subject)`. Its `org_id` is what the event named and may be unknown here, so it has no FK. The purge deletes the org's rows, and an org deleted here gets no new one. |
 | `invitation_byte_budget` | `mig.go:864` | O | `sender_id` has no FK |
 | `cancellation_reservations` | `mig.go:851` | D | `sender_id` FK and `calendar_objects` FK |
 | `video_meetings` | `mig.go:759` | D | `user_id` FK, cascade |
@@ -395,7 +396,8 @@ user carries the org. No request header, path or form field ever names an org fo
 > - It never creates an account. Sign-in auto-provisions (D2), so a skipped create loses nothing,
 >   and the mirror poll the create rule waits on comes with PR 4.
 > - `user.deleted` keeps the data whatever the org: KyIdentity now sends `user.erased` for
->   Delete everything. Only `user.erased` naming the account's own org deletes the account.
+>   Delete everything. Only `user.erased` naming the account's own org deletes the account; any other
+>   one still removes the person's name, address and queued messages.
 > - `user.mfa_reset` ends sessions and keeps the account active.
 > - An update with `active: false` and `ky_reason: org_not_active` pauses the person: refused as in a
 >   suspended org, nothing revoked, lifted by the next `active: true`. Any other reason, or none,
@@ -411,7 +413,10 @@ user carries the org. No request header, path or form field ever names an org fo
 >   stay ended. A removal older than the activation in force changes nothing. An erasure, whatever org it
 >   names, and an end by anything else than this directory are never undone, and the org's own state
 >   still decides whether anybody gets in.
-> - Unknown accounts and accounts of another binding answer `204`, as removals already gone.
+> - An account of another binding counts as unknown. A removal or a pause of an unknown person is kept
+>   (`sso_ended_subjects`, since migration 66), so that a first sign-in under way makes no account. A later
+>   `active: true` takes it back, by the rule for a pause; nothing takes back a deletion or an erasure.
+>   Every other event about an unknown person answers `204` and keeps nothing.
 
 `/api/sso/kysignon/sync` (`internal/api/server.go:312`) verifies an HMAC-SHA256 of the raw body
 (`internal/sso/kysignon.go:39-56`, `internal/crypto/crypto.go:87-97`), so a field T adds to the
@@ -440,7 +445,8 @@ logout (below): **removal is always applied, additions never are.**
 - `user.deleted` ends access in the same way but **does not delete the account**. Today it deletes
   the row and its calendars (`internal/sso/kysignon.go:117-130`), and a deletion on an
   unconfirmed org would be a destructive guess. The account stays deactivated with its data, and
-  the org's purge or a correct `user.deleted` removes it later.
+  the org's purge or a correct `user.deleted` removes it later. Its username becomes `removed:` and
+  its ID, which no person can have as a name, since the directory gives the name to the next person at once.
 - Profile changes (name, email) are not applied.
 - Each is audited `sso.webhook_org_mismatch` with both org IDs, or `reason=no_org`.
 
@@ -692,6 +698,7 @@ batches, on the elected worker:
    its grants and subscription. Other orgs' writes wait for at most one batch. The 500 and 4 MiB
    are starting values, measured in PR 4.
 3. One final transaction:
+   - delete the org's `sso_ended_subjects` rows;
    - delete `sso_subject_logouts` rows whose `subject` is one of the org's users'
      `sso_subject`, before the users (the table is P with no `org_id`, so the users rows are its only
      map to the org);

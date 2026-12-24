@@ -175,10 +175,12 @@ type Store interface {
 	ListMirroredOrgs(ctx context.Context) ([]MirroredOrgView, error)
 	// ApplyOrgs writes one /api/suite/orgs poll and the cursor after it (orgs.go).
 	ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error
-	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data (org_purge.go).
+	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data, and PurgedPhonesErase says
+	// what its phones hear afterwards (org_purge.go).
 	OrgsToPurge(ctx context.Context) ([]OrgToPurge, error)
 	PurgeOrg(ctx context.Context, staff, org OrgID) error
-	TombstoneOrg(ctx context.Context, staff, org OrgID) (phonesErase bool, err error)
+	TombstoneOrg(ctx context.Context, staff, org OrgID) error
+	PurgedPhonesErase(ctx context.Context, org OrgID) (bool, error)
 
 	// SnapshotToSQLite writes a verified SQLite copy of this PostgreSQL database to path
 	// (snapshot.go). SQLite stores refuse: VACUUM INTO is their snapshot.
@@ -272,10 +274,15 @@ type UserStore interface {
 	// first). It never sets an account active, nor does ResumeSSOUser one that it set inactive. Local
 	// or missing: ErrNotFound.
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
+	// RevokeErasedSSOUser is RevokeSSOUser with deactivate for an erased person: it also sets the username
+	// to "removed:" and the account's ID, so that the name is free for the next account, and removes the
+	// display name, the address and the outgoing messages from and to them.
+	RevokeErasedSSOUser(ctx context.Context, userID string) error
 	// EndSSOUser is RevokeSSOUser with deactivate for a removal by the directory: a later ResumeSSOUser
 	// may give the account back, and its native sign-ins count as expired then. It applies whatever its
 	// order, unless the account is active by an update with a higher revision that was not signed in an
-	// earlier second. What RevokeSSOUser ended before stays ended for good.
+	// earlier second. What RevokeSSOUser ended before stays ended for good. With at.Deleted it also frees
+	// the username (as RevokeErasedSSOUser), which an empty display name takes first.
 	EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
 	// status stays. ResumeSSOUser makes one active that is paused or that EndSSOUser ended, and changes no other. Both record the
@@ -285,6 +292,11 @@ type UserStore interface {
 	// anew. An account that is neither takes one with a lower revision that was signed later.
 	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
+	// EndUnknownSubject and ReviveUnknownSubject are EndSSOUser and ResumeSSOUser for somebody who has no
+	// account here yet: while an end stands, CreateUser and its siblings answer ErrSubjectEnded for an
+	// active account with that issuer and subject, and for any account once the end is final.
+	EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error
+	ReviveUnknownSubject(ctx context.Context, issuer, subject string, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
 	// Any other provider or missing: ErrNotFound.
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
@@ -334,11 +346,12 @@ type SessionStore interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
 	// credentials were verified before cutoff, and fences that subject's earlier logins until
-	// fenceUntil. how is what their native tokens are told.
-	EndSSOSubject(ctx context.Context, issuer, subject string, cutoff, fenceUntil time.Time, how LoginEnd) error
+	// fenceUntil. how is what their native tokens are told. EndByHand also tells those of sign-ins that ended
+	// before, in org only if it is not "": the caller checks the org of live sessions.
+	EndSSOSubject(ctx context.Context, issuer, subject string, org OrgID, cutoff, fenceUntil time.Time, how LoginEnd) error
 	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
-	// how is EndSSOSubject's.
-	EndSSOSession(ctx context.Context, sid string, fenceUntil time.Time, how LoginEnd) error
+	// org and how are EndSSOSubject's.
+	EndSSOSession(ctx context.Context, sid string, org OrgID, fenceUntil time.Time, how LoginEnd) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
