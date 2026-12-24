@@ -9,6 +9,11 @@
   a hash of the sign-in's ID, the phone's device ID and when the sign-in began with the ended sign-in, and
   removes them with the account. Upgrade every replica: an older one still answers `session_revoked`. One additive migration (65).
 
+- KyCalendar knows KyIdentity's new sign-out reason `access_revoked` and treats it like a sign-out without a
+  reason. Each sign-out also keeps the record of the phone's ended sign-in for at least 100 more days, so that
+  a phone that was off for long still gets its answer. Update every KyCalendar replica before a KyIdentity that
+  sends the new reason. No configuration change and no migration.
+
 - Multi-tenant: a phone learns later that its account was erased, also when its whole organisation was
   deleted: 401 `account_revoked`, from the start of the final deletion on and for 100 days, never while a
   deletion is only scheduled. Between the deletion and that moment it gets 503 and asks again later. The
