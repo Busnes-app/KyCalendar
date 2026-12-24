@@ -351,6 +351,20 @@ func TestRestoreMakesCustomerOrgsStale(t *testing.T) {
 		if u, err := s.Users().GetUserByID(ctx, "u-org-a"); err != nil || !u.OrgActive {
 			t.Errorf("org-a does not serve after the poll: %+v %v", u, err)
 		}
+
+		// An operator gave org-c up before KyIdentity reports it deleted: the purge asks for that report
+		// again, so it needs the newest one's revision, also from a KyIdentity that was restored.
+		if _, err := s.TombstoneOrg(ctx, staff, "org-c"); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []int64{9, 8} {
+			if err := s.ApplyOrgs(ctx, staff, []MirroredOrg{{ID: "org-c", Status: "deleted", Revision: want, Quotas: `{}`}}, want); err != nil {
+				t.Fatal(err)
+			}
+			if due, err := s.OrgsToPurge(ctx); err != nil || len(due) != 1 || due[0] != (OrgToPurge{ID: "org-c", Revision: want, Confirm: true}) {
+				t.Errorf("reported at %d: to purge %v %v", want, due, err)
+			}
+		}
 	})
 }
 
