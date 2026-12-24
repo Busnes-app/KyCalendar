@@ -98,6 +98,12 @@ export const App: React.FC = () => {
         return;
       }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
+      if (__KY_HOSTED_WEB__ && !a.authenticated) {
+        // The sign-in may have ended while no page was open to hear it. Whoever opens this browser next must not
+        // find the key it kept, so that goes before the sign-in page shows.
+        const { clearCachedKek, openKeyringStore } = await import('./ky-ui/keyring');
+        await clearCachedKek(openKeyringStore('calendar')).catch(() => {});
+      }
       if (a.authenticated) {
         setUser(a.user);
       } else if (!setResp?.ok) {

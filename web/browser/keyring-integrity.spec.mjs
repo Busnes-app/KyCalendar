@@ -820,6 +820,32 @@ test.describe('in a named time zone', () => {
   });
 });
 
+test('a key kept for a sign-in that ended while no page was open is gone before the sign-in page shows', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  const keptKeys = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('ky-calendar-keyring');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const count = req.result.transaction('kek').objectStore('kek').count();
+      count.onsuccess = () => { req.result.close(); resolve(count.result); };
+      count.onerror = () => reject(count.error);
+    };
+  }));
+  await page.goto('/');
+  await expect(shown(page).first()).toBeAttached();
+  await page.goto('about:blank');
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { authenticated: false } }));
+  // The sign-in page asks for a sign-in by itself, so what is left at that request is what it found.
+  let left;
+  await page.route('**/api/sso/kysignon/login*', async route => {
+    left ??= await keptKeys();
+    await route.fulfill({ status: 503, json: {} });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  expect(left).toBe(0);
+});
+
 test('an unlocked tab that missed both wipe events checks the epoch before reading a collection', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
   // This tab misses both notifications as a suspended tab might.
