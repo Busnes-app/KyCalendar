@@ -123,6 +123,8 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 	nowMs := time.Now().UnixMilli()
 	for _, q := range []string{
 		"DELETE FROM server_settings WHERE key = 'replica_config_fingerprint'",
+		// As old as the backup, like the account states: who was enabled since would stay out.
+		"DELETE FROM sso_ended_subjects WHERE state <> " + strconv.Itoa(subjectFinal),
 		"DELETE FROM security_windows",
 		"DELETE FROM spent_challenges WHERE expires_at < " + strconv.FormatInt(nowMs, 10),
 		"DELETE FROM kypost_replay WHERE expires_at < " + strconv.FormatInt(nowMs, 10),
@@ -407,18 +409,22 @@ type userStore struct {
 }
 
 func (u *userStore) CreateUser(ctx context.Context, user *User) error {
-	return u.createUser(ctx, System, user)
+	return u.createUser(ctx, System, user, newAccount{})
 }
 
 func (u *userStore) CreateUserAs(ctx context.Context, actor Actor, user *User) error {
-	return u.createUser(ctx, actor, user)
+	return u.createUser(ctx, actor, user, newAccount{})
 }
 
 func (u *userStore) CreateSSOUser(ctx context.Context, user *User) error {
 	if user.SSOProvider == "local" || user.SSOIssuer == "" {
 		return errors.New("store: CreateSSOUser needs a bound SSO account")
 	}
-	return u.createUser(ctx, ssoBinding, user)
+	return u.createUser(ctx, ssoBinding, user, newAccount{})
+}
+
+func (u *userStore) CreateDirectoryUser(ctx context.Context, user *User, at *DirectoryOrder) error {
+	return u.createUser(ctx, System, user, newAccount{directory: true, at: at})
 }
 
 // ssoBinding is the Actor of a sign-in's own account creation: no administrator to recheck,
@@ -436,7 +442,7 @@ func checkBinding(ctx context.Context, tx *sql.Tx, rebind func(string) string, b
 	return err
 }
 
-func (u *userStore) createUser(ctx context.Context, actor Actor, user *User) error {
+func (u *userStore) createUser(ctx context.Context, actor Actor, user *User, by newAccount) error {
 	now := time.Now().UTC()
 	if user.CreatedAt.IsZero() {
 		user.CreatedAt = now
@@ -496,6 +502,19 @@ INSERT INTO users (
 	if err := u.checkActor(ctx, tx, actor); err != nil {
 		return err
 	}
+	subject := user.SSOProvider != "local" && user.SSOSubject != ""
+	if subject { // before the name: it may be their own account's, and nobody who was removed learns who has it
+		if err := u.refuseSubject(ctx, tx, user.SSOProvider, user.SSOIssuer, user.SSOSubject); err != nil {
+			return err
+		}
+		kept, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
+		if err != nil {
+			return err
+		}
+		if _, err := by.admit(kept, user); err != nil {
+			return err
+		}
+	}
 	if err := u.refuseTwin(ctx, tx, user.ID, user.Username); err != nil {
 		return err
 	}
@@ -511,12 +530,60 @@ INSERT INTO users (
 		}
 		return err
 	}
+	// Again after the insert: an erasure that deletes the person's account meanwhile has committed its record
+	// first. The account goes on from the order kept, so a late copy of the old end is late for it too, and
+	// what was kept without an account goes: the account has the directory's word from here on.
+	if subject {
+		kept, err := u.subjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject)
+		if err != nil {
+			return err
+		}
+		now, err := by.admit(kept, user)
+		if err != nil {
+			return err
+		}
+		if err := u.forgetSubjectEnd(ctx, tx, user.SSOIssuer, user.SSOSubject); err != nil {
+			return err
+		}
+		if now.revision != 0 || now.signed != 0 {
+			if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET pause_revision = ?, pause_signed = ? WHERE id = ?`), now.revision, now.signed, user.ID); err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Commit()
 }
 
-// refuseTwin is ErrAlreadyExists when an account other than id holds name in any case. The
+// reservedUsername says that no person may have name: it is what a deleted person's account gets
+// (revokeSSOUser). Their bare ID would not do: others can see it, so somebody could be given it as a
+// username, and then the deletion could never be applied.
+func reservedUsername(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "removed:")
+}
+
+// refuseDeleted is ErrSubjectEnded for the account of somebody the directory deleted that is still here: its
+// calendars may not be gone yet, and nobody gives it back. It holds the row, so that no deletion comes between.
+func (u *userStore) refuseDeleted(ctx context.Context, tx *sql.Tx, userID string) error {
+	q := `SELECT username = 'removed:' || id FROM users WHERE id = ?`
+	if u.store.driver == "postgres" {
+		q += ` FOR UPDATE`
+	}
+	var deleted bool
+	if err := tx.QueryRowContext(ctx, u.store.rebind(q), userID).Scan(&deleted); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if deleted {
+		return ErrSubjectEnded
+	}
+	return nil
+}
+
+// refuseTwin is ErrAlreadyExists when an account other than id holds name in any case, or name is reserved. The
 // unique index is case-sensitive; this is what keeps "ann" and "ANN" from both existing.
 func (u *userStore) refuseTwin(ctx context.Context, tx *sql.Tx, id, name string) error {
+	if reservedUsername(name) {
+		return ErrAlreadyExists
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(1) FROM users WHERE LOWER(username) = LOWER(?) AND id <> ?"), name, id).Scan(&n); err != nil {
 		return err
@@ -1140,6 +1207,11 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 			return 0, err
 		}
 	}
+	if bound, ok := settings["signin_bound"]; ok { // nobody signs in at the provider before any more
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM sso_ended_subjects WHERE issuer <> ?`), bound); err != nil {
+			return 0, err
+		}
+	}
 	if err := u.store.wake(ctx, tx, WakeSignIn); err != nil {
 		return 0, err
 	}
@@ -1161,6 +1233,9 @@ func (u *userStore) ReattachSSOUser(ctx context.Context, actor Actor, userID, bi
 	}
 
 	if err := u.checkActor(ctx, tx, actor); err != nil {
+		return "", err
+	}
+	if err := u.refuseDeleted(ctx, tx, userID); err != nil {
 		return "", err
 	}
 	var from string
@@ -1322,7 +1397,8 @@ var betweenSCIMWrites = func() {}
 // overwrites a concurrent change. A removal (active to inactive, admin to user) always lands, in
 // its own row-first transaction with the revocation. A grant (inactive to active, user to admin)
 // lands only with the profile write and only if the stored value still equals what SCIM read;
-// otherwise nothing more is written and the result is ErrAccessChanged.
+// otherwise nothing more is written and the result is ErrAccessChanged. A deleted person's account that is
+// still here is never changed: ErrSubjectEnded, or nil if the request leaves it inactive.
 func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *User, expectedRole, expectedStatus string) error {
 	user.UpdatedAt = time.Now().UTC()
 	tx, err := u.store.beginTx(ctx)
@@ -1359,6 +1435,12 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 			return err
 		}
 	}
+	// The account of somebody the directory deleted stays as it is until it is gone.
+	if err := u.refuseDeleted(ctx, tx, user.ID); errors.Is(err, ErrSubjectEnded) && user.Status == "inactive" {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	newRole, newStatus := role, status
 	promote := expectedRole != "admin" && user.Role == "admin"
 	activate := expectedStatus != "active" && user.Status == "active"
@@ -1383,6 +1465,9 @@ func (u *userStore) UpdateSCIMUser(ctx context.Context, scope SCIMScope, user *U
 	}
 	if err := u.setSSOAccess(ctx, tx, user.ID, role, status, newRole, newStatus); err != nil {
 		return err
+	}
+	if reservedUsername(user.Username) {
+		return ErrAlreadyExists
 	}
 	if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET username = ?, email = ?, display_name = ? WHERE id = ?`),
 		user.Username, user.Email, user.DisplayName, user.ID); err != nil {
@@ -1419,31 +1504,58 @@ func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id stri
 }
 
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
-	return u.revokeSSOUser(ctx, userID, deactivate, nil)
+	return u.revokeSSOUser(ctx, userID, deactivate, nil, false)
+}
+
+func (u *userStore) RevokeErasedSSOUser(ctx context.Context, userID string) error {
+	return u.revokeSSOUser(ctx, userID, true, nil, true)
 }
 
 func (u *userStore) EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.revokeSSOUser(ctx, userID, true, &at)
+	return u.revokeSSOUser(ctx, userID, true, &at, false)
 }
 
-// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates.
-func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder) error {
+// revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates; erased is
+// RevokeErasedSSOUser. A deletion or an erasure frees the username: the directory gives it to the next
+// person at once.
+func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, erased bool) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var email string
+	if erased { // the update takes it away
+		q := `SELECT email FROM users WHERE id = ?`
+		if u.store.driver == "postgres" {
+			q += ` FOR UPDATE` // the person's row first, here and in purgeRest
+		}
+		if err := tx.QueryRowContext(ctx, u.store.rebind(q), userID).Scan(&email); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+	}
 	set, args := "updated_at = ?", []any{time.Now().UTC()}
 	where := "id = ? AND sso_provider <> 'local'"
 	switch {
+	case at != nil && at.Deleted: // the person never comes back under this subject
+		set += ", status = 'inactive', ended_by = 'final', " + recordOrder
+		args = append(args, at.Revision, at.Revision, at.signed(), at.signed())
 	case at != nil: // what is final stays so
 		set += ", status = 'inactive', ended_by = CASE WHEN status = 'inactive' AND ended_by = 'final' THEN 'final' ELSE 'directory' END, " + recordOrder
 		args = append(args, at.Revision, at.Revision, at.signed(), at.signed())
 	case deactivate:
 		set += ", status = 'inactive', ended_by = 'final'"
 	}
+	switch {
+	case erased:
+		set += ", username = 'removed:' || id, display_name = '', email = ''"
+	case at != nil && at.Deleted: // people still see the name they knew
+		set += ", display_name = CASE WHEN display_name = '' AND username <> 'removed:' || id THEN username ELSE display_name END, username = 'removed:' || id"
+	}
 	args = append(args, userID)
-	if at != nil && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
+	if at != nil && !at.Deleted && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
 		where += " AND NOT (status = 'active' AND pause_revision > ? AND pause_signed >= ?)"
 		args = append(args, at.Revision, at.signed())
 	}
@@ -1475,6 +1587,17 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 			return err
 		}
 	}
+	if erased {
+		if err := u.forgetMessages(ctx, tx, userID, email); err != nil {
+			return err
+		}
+		// The account may go next, and a sign-in under way would make it anew.
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`INSERT INTO sso_ended_subjects (issuer, subject, org_id, state, revision, signed)
+SELECT sso_issuer, sso_subject, org_id, ?, 0, 0 FROM users WHERE id = ? AND sso_provider <> 'local' AND sso_subject <> ''
+ON CONFLICT (issuer, subject) DO UPDATE SET `+keepSubjectOrg+`, state = excluded.state`), subjectFinal, userID); err != nil {
+			return err
+		}
+	}
 	var managed int
 	if err = tx.QueryRowContext(ctx, u.store.rebind("SELECT COUNT(*) FROM server_settings z WHERE z.key LIKE 'installer.user.%' AND 'usr_' || substr(z.key,16,24) = ?"), userID).Scan(&managed); err != nil {
 		return err
@@ -1485,6 +1608,27 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		}
 	}
 	return tx.Commit()
+}
+
+// forgetMessages deletes the messages an erased person sent or was sent, and what waits in their inbox: they
+// name them, and none is delivered any more. A message that names no account is known by its address alone,
+// email, and may be somebody else's: one from before the person's account stays, and one queued when another
+// account of the organisation had the address, if that is newer or in use. PruneOutbox deletes those later. The rows are locked in the order of their IDs, so that two people who
+// wrote to each other can be erased at once.
+func (u *userStore) forgetMessages(ctx context.Context, tx *sql.Tx, userID, email string) error {
+	lock := ""
+	if u.store.driver == "postgres" {
+		lock = " FOR UPDATE OF o"
+	}
+	if _, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_outbox WHERE id IN (SELECT o.id FROM scheduling_outbox o
+ WHERE o.sender_id = ? OR o.recipient_id = ? OR o.recipient_id = '' AND ? <> '' AND LOWER(o.recipient) = LOWER(?) AND EXISTS (SELECT 1 FROM users e
+ WHERE e.id = ? AND e.org_id = o.org_id AND e.created_at <= o.created_at AND NOT EXISTS (SELECT 1 FROM users v
+ WHERE v.id <> e.id AND v.org_id = e.org_id AND LOWER(v.email) = LOWER(?) AND v.created_at <= o.created_at AND (v.status <> 'inactive' OR v.created_at > e.created_at)))
+ ORDER BY o.id`+lock+`)`), userID, userID, email, "mailto:"+email, userID, email); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, u.store.rebind(`DELETE FROM scheduling_inbox WHERE user_id = ?`), userID)
+	return err
 }
 
 // nativeSessions is the token hashes of userID's native sessions.
@@ -1569,6 +1713,7 @@ type DirectoryOrder struct {
 	Revision int64
 	Signed   time.Time
 	Replay   bool
+	Deleted  bool // EndSSOUser: the person was deleted, not only disabled, so their username is free
 }
 
 // signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
@@ -1597,7 +1742,7 @@ func (u *userStore) movePause(ctx context.Context, userID, from, to string, at D
 }
 
 func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error {
-	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon'`), displayName, email, time.Now().UTC(), userID)
+	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`), displayName, email, time.Now().UTC(), userID)
 	if err != nil {
 		return err
 	}
@@ -1620,6 +1765,9 @@ func (u *userStore) EnableKyIdentityUser(ctx context.Context, actor Actor, userI
 	}
 	defer tx.Rollback()
 	if err := u.checkActor(ctx, tx, actor); err != nil {
+		return err
+	}
+	if err := u.refuseDeleted(ctx, tx, userID); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET status = 'active', updated_at = ?

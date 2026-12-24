@@ -429,6 +429,52 @@ func TestRestoreDeletesErasedSubjectsBeforeServing(t *testing.T) {
 	}
 }
 
+// Erased since the backup, with no account in it: a sign-in under way makes none afterwards, and the account
+// of one that is faster than the read goes too.
+func TestARestoreKeepsTheErasedOut(t *testing.T) {
+	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active"})
+	idp.suite = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/suite/erased" {
+			fmt.Fprint(w, `{"subjects":[{"sub":"ben","org_id":"org-a","revision":1},{"sub":"cleo","org_id":"org-a","revision":2}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"orgs":[{"id":"org-a","status":"active","revision":1,"enabled":true,"quotas":{}}]}`)
+	}
+	ctx := t.Context()
+	bound, err := sso.Bound(ctx, s.store.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.ResetAfterRestore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	real := s.store
+	person := func(sub string) *store.User {
+		return &store.User{ID: "usr_" + sub, Username: sub, Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: sub, SSOIssuer: bound, OrgID: "org-a"}
+	}
+	reads := 0
+	s.store = fasterSignIn{real, func() {
+		if reads++; reads == 2 {
+			if err := real.Users().CreateUser(ctx, person("cleo")); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	s.SyncOrgs(ctx)
+	s.store = real
+	if !serves(t, s, "org-a") {
+		t.Fatal("the restored org doesn't serve")
+	}
+	for _, sub := range []string{"ben", "cleo"} {
+		if u, err := s.directoryAccount(ctx, bound, sub); err != nil || u != nil {
+			t.Errorf("%s: %+v %v", sub, u, err)
+		}
+		if err := s.store.Users().CreateUser(ctx, person(sub)); !errors.Is(err, store.ErrSubjectEnded) {
+			t.Errorf("%s, a sign-in under way: %v", sub, err)
+		}
+	}
+}
+
 // A malformed erased answer fails the whole read: nothing is deleted and the restored orgs stay
 // unserved.
 func TestAMalformedErasedAnswerDeletesNothing(t *testing.T) {

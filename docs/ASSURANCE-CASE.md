@@ -29,6 +29,7 @@ Its security requirements:
 3. **Access ends when it should.** A password reset, disable, role change or sign-out revokes the
    credentials that depend on it. Multi-tenant account erasure revokes access before attempting
    shared-calendar handover; a failed handover preserves data for retry with access still revoked.
+   [What an erasure removes](ACCOUNTS-AND-GROUPS.md#erasing-a-person) names what stays.
 4. **The server cannot be turned against the network it sits in** through calendar subscription
    links, identity-provider settings or the KyPost connection.
 5. **Secrets at rest stay secret**: identity-provider client secrets and subscription links are

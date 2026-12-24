@@ -112,7 +112,8 @@ func loopbackHost(host string) bool {
 }
 
 // eraseAfterRestore deletes every account KyIdentity lists as erased, as user.erased does for
-// one (an account of another org than the entry's is left alone), then clears the pending mark.
+// one (an account of another org than the entry's is left alone), and keeps the deletion of whoever has
+// none here, then clears the pending mark.
 // Any failure leaves the mark, so the restored orgs stay unserved and the next poll tries again.
 func (s *Server) eraseAfterRestore(ctx context.Context, dir *suitedir.Client) error {
 	subjects, err := suiteErased(ctx, dir)
@@ -125,8 +126,14 @@ func (s *Server) eraseAfterRestore(ctx context.Context, dir *suitedir.Client) er
 	}
 	for _, e := range subjects {
 		u, err := s.directoryAccount(ctx, bound, e.Sub)
+		if u == nil && err == nil { // none in the backup: a sign-in under way makes none either
+			err = s.store.Users().EndUnknownSubject(ctx, bound, e.Sub, store.OrgID(e.OrgID), true, store.DirectoryOrder{})
+			if errors.Is(err, store.ErrSubjectExists) { // made since we looked
+				u, err = s.directoryAccount(ctx, bound, e.Sub)
+			}
+		}
 		if err != nil {
-			return err
+			return fmt.Errorf("erased subject at revision %d: %w", e.Revision, err)
 		}
 		if u == nil || store.OrgOf(u) != store.OrgID(e.OrgID) {
 			continue
