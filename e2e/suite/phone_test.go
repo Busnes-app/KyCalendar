@@ -178,6 +178,7 @@ type credentials struct {
 	phones   map[string]phone
 	notes    notesData
 	apiToken string // KyPost's, the only app with one in hosted mode
+	drive    *drivePhone
 }
 
 func (s *suite) credentials(t *testing.T, p *person, d notesData) credentials {
@@ -217,6 +218,9 @@ func (s *suite) answers(t *testing.T, c credentials) map[string]string {
 		token = "200" // KyPost took the token; it then wants the mail encryption a person sets up in a browser
 	}
 	out["post API token"] = token
+	if c.drive != nil {
+		out["drive phone"] = s.driveAnswer(t, c.drive)
+	}
 	got := s.notesAnswers(c.browsers[notes], c.notes)
 	out["notes linked device"], out["notes sealed link"] = got.device, got.sealed
 	return out

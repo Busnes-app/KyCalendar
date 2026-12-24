@@ -27,14 +27,21 @@ func (b *browser) confirmed(p *person, method, path string, body any) (int, []by
 		URL string `json:"authorizeUrl"`
 	}
 	json.Unmarshal(b.must(200, "POST", post+"/api/auth/oidc/step-up", map[string]string{"challenge": ask.Challenge}, nil), &start)
-	next, status := start.URL, 0
+	if status, out := b.reauth(p, start.URL); status != http.StatusOK {
+		b.t.Fatalf("%s's confirmation at KyPost: %d %.300s", p.name, status, out)
+	}
+	return b.do(method, post+path, body, map[string]string{"X-Kypost-Step-Up": ask.Challenge})
+}
+
+// reauth follows an app's confirmation from start: p signs in again at KyIdentity, which sends the
+// browser back to the app. It returns the last answer.
+func (b *browser) reauth(p *person, start string) (int, []byte) {
+	b.t.Helper()
+	next := start
 	for hop := 0; hop < 8; hop++ {
 		res, out := b.send("GET", next, nil, nil)
-		if status = res.StatusCode; status/100 != 3 {
-			if status != http.StatusOK {
-				b.t.Fatalf("%s's confirmation at KyPost: %d %.300s", p.name, status, out)
-			}
-			break
+		if res.StatusCode/100 != 3 {
+			return res.StatusCode, out
 		}
 		loc, err := res.Request.URL.Parse(res.Header.Get("Location"))
 		if err != nil {
@@ -50,10 +57,8 @@ func (b *browser) confirmed(p *person, method, path string, body any) (int, []by
 			next = issuer + "/oauth/authorize?interaction=" + url.QueryEscape(in)
 		}
 	}
-	if status != http.StatusOK {
-		b.t.Fatalf("%s's confirmation at KyPost did not end: last answer %d", p.name, status)
-	}
-	return b.do(method, post+path, body, map[string]string{"X-Kypost-Step-Up": ask.Challenge})
+	b.t.Fatalf("%s's confirmation did not end", p.name)
+	return 0, nil
 }
 
 // claimMailDomain claims the suite mail domain as the hosted service does: the staff administrator
@@ -115,7 +120,7 @@ func awaitTXT(t *testing.T, name, want string) {
 // turned on for the staff organization, and the administrator holds KyPost's administrator role.
 func (s *suite) staffAtKyPost() {
 	id := s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'")
-	s.appRole(s.t, "kypost", "kypost.admin", id)
+	s.appRole(s.t, s.firstStaff(), "kypost", "kypost.admin", id)
 }
 
 // agentToken makes a read-only KyPost API token for p. It is never logged.

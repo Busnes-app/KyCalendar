@@ -64,7 +64,7 @@ func TestScenarios(t *testing.T) {
 	for _, key := range []string{"A", "B", "C"} {
 		o, h := orgs[key], people[strings.ToLower(key)+"1"]
 		ans := billing.must(201, "POST", "/orgs", map[string]any{"name": "Org " + key, "home_region": o.cell, "plan": "e2e",
-			"max_seats": 5, "storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": h.email, "holder_name": h.name,
+			"max_seats": 20, "storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": h.email, "holder_name": h.name,
 			"holder_mailbox_address": h.mailbox(), "apps": appsOn(append(suiteApps, "portal")...), "billing_ref": "e2e-" + key + "-" + random(4), "revision": 1})
 		o.id, o.revision, h.userID = str(t, ans, "id"), 1, str(t, ans, "account_holder_user_id")
 		if ans["home_region"] != o.cell || ans["status"] != "active" {
@@ -129,6 +129,7 @@ func TestScenarios(t *testing.T) {
 	})
 
 	t.Run("S1 two orgs", func(t *testing.T) {
+		defer s.delivered(t)
 		for _, c := range []struct {
 			app string
 			who []string
@@ -158,6 +159,7 @@ func TestScenarios(t *testing.T) {
 	})
 
 	t.Run("S2 cells", func(t *testing.T) {
+		defer s.delivered(t)
 		// Refused as an org the deployment does not serve: KyCalendar's org gate answer.
 		for _, c := range []struct{ app, who string }{{calX, "c1"}, {calY, "a1"}, {calY, "b1"}, {notes, "c1"}} {
 			_, r := people[c.who].signInToApp(t, c.app)
@@ -170,6 +172,7 @@ func TestScenarios(t *testing.T) {
 	})
 
 	t.Run("S3 encrypted event in the shipped web app", func(t *testing.T) {
+		defer s.delivered(t)
 		s.buildBrowser(t)
 		s.startCalendarWeb(t)
 		start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Hour)
@@ -227,6 +230,7 @@ func TestScenarios(t *testing.T) {
 	})
 
 	t.Run("S4 encrypted mail between two members", func(t *testing.T) {
+		defer s.delivered(t)
 		s.buildBrowser(t)
 		a1, a2, b1 := people["a1"], people["a2"], people["b1"]
 		title, text, early, draft := "S4 "+random(8), "words "+random(8), "S4 early "+random(8), "S4 draft "+random(8)
@@ -268,11 +272,39 @@ func TestScenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("S5 encrypted files in Drive", func(t *testing.T) { s.driveFiles(t, billing, sink, orgs, people) })
+	var admin2, admin3 *person
+	t.Run("S5 encrypted files in Drive", func(t *testing.T) {
+		defer s.delivered(t)
+		admin2 = s.driveFiles(t, billing, sink, orgs, people)
+	})
+	t.Run("Staff administrators by role", func(t *testing.T) {
+		defer s.delivered(t)
+		if admin2 == nil {
+			t.Fatal("S5 left no second staff administrator")
+		}
+		// KyIdentity limits one account's password confirmations, so each app's come from another one.
+		admin3 = s.staffPerson(t, sink, admin2, "admin3", "admin")
+		operator := s.staffPerson(t, sink, admin2, "operator", "user")
+		for i, a := range staffApps {
+			t.Run(a.client, func(t *testing.T) {
+				s.staffByRole(t, a, []*person{admin2, admin3}[i], operator, people["a2"], orgs["A"].id)
+			})
+		}
+	})
+	var orgD *org
+	var d1 *person
+	t.Run("A new organization while Drive runs", func(t *testing.T) {
+		if !s.driveUp {
+			t.Fatal("S5 did not start KyDrive")
+		}
+		defer s.delivered(t)
+		orgD, d1 = s.newOrgWhileRunning(t, billing, portal, sink)
+	})
 
 	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
 	var aNotes, bNotes notesData
 	t.Run("KyNotes cross-org isolation on every credential", func(t *testing.T) {
+		defer s.delivered(t)
 		a1n, b1n := people["a1"].signedIn(t, notes), people["b1"].signedIn(t, notes)
 		waitUntil(t, 90*time.Second, "KyNotes holds pool grants for A and B", func() bool {
 			return s.sql("kynotes", fmt.Sprintf("SELECT count(*) FROM org_pool WHERE org_id IN ('%s','%s')", orgs["A"].id, orgs["B"].id)) == "2"
@@ -331,6 +363,7 @@ func TestScenarios(t *testing.T) {
 	})
 
 	t.Run("S8 a member is disabled and enabled again", func(t *testing.T) {
+		defer s.delivered(t)
 		a1Has := s.credentials(t, people["a1"], aNotes)
 		a2 := people["a2"]
 		// Phones that a2 lost and signs out from another browser while they are off. They stay off, too,
@@ -354,6 +387,7 @@ func TestScenarios(t *testing.T) {
 		if s.driveUp {
 			apps = append(apps, drive)
 			a1Has.browsers[drive], a2Has.browsers[drive] = people["a1"].signedIn(t, drive), a2.signedIn(t, drive)
+			a2Has.drive = s.linkDrive(t, a2, a2Has.browsers[drive])
 		}
 		// Phones that are switched off until a2 is enabled again.
 		offline := map[string]phone{}
@@ -392,6 +426,11 @@ func TestScenarios(t *testing.T) {
 			}
 			return bad
 		})
+		if a2Has.drive != nil {
+			if got := s.driveAnswer(t, a2Has.drive); got != "401 device_revoked wipe" {
+				t.Errorf("a2's Drive phone while a2 is disabled: %s, want 401 device_revoked wipe", got)
+			}
+		}
 		t.Logf("a2 while disabled: %v; phones %v", s.answers(t, a2Has), s.asked(t, a2Has.phones))
 		b := s.browser()
 		b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
@@ -457,8 +496,40 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		}
 	})
 
+	t.Run("Second factors are reset", func(t *testing.T) {
+		if admin3 == nil || orgD == nil {
+			t.Fatal("the steps before left no third staff administrator or no organization D")
+		}
+		t.Run("and the member is disabled and enabled", func(t *testing.T) {
+			defer s.delivered(t)
+			a2, member := people["a2"], "/orgs/"+orgs["A"].id+"/members/"+people["a2"].userID
+			s.factorsReset(t, admin2, admin3, a2, orgs["A"].id, func() {
+				portal.holder = s.portalToken(people["a1"].browser)
+				portal.must(200, "POST", member+"/disable", nil)
+				time.Sleep(10 * time.Second) // KyIdentity tells the apps within a few seconds
+				portal.must(200, "POST", member+"/enable", nil)
+			})
+		})
+		t.Run("and the organization is suspended and resumed", func(t *testing.T) {
+			defer s.delivered(t)
+			s.factorsReset(t, admin2, admin3, d1, orgD.id, func() {
+				for _, c := range []struct {
+					path, status string
+					body         map[string]any
+				}{{"/suspend", "suspended", map[string]any{"reason": "payment"}}, {"/resume", "active", map[string]any{}}} {
+					orgD.revision++
+					c.body["revision"] = orgD.revision
+					billing.must(200, "POST", "/orgs/"+orgD.id+c.path, c.body)
+					s.restartServices("kymessages")
+					s.awaitOrg(t, orgD.id, c.status, c.status)
+				}
+			})
+		})
+	})
+
 	var resumedAt time.Time // org B's resume in S6; S7 writes after it
 	t.Run("S6 org suspension and resume", func(t *testing.T) {
+		defer s.delivered(t)
 		b1Old := people["b1"].browser
 		a1Has, b1Has := s.credentials(t, people["a1"], aNotes), s.credentials(t, people["b1"], bNotes)
 		// serves checks that every credential works.
@@ -515,6 +586,7 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		orgs["B"].revision++
 		billing.must(200, "POST", "/orgs/"+orgs["B"].id+"/resume", map[string]any{"revision": orgs["B"].revision})
 		resumedAt = time.Now()
+		s.savesFromResume(t, b1Has.browsers[notes], orgs["B"].id, bNotes, resumedAt) // first: the window is seconds long
 		s.restartServices("kymessages")
 		orgB("active")
 		resumed := s.answers(t, b1Has)
@@ -539,6 +611,7 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 	})
 
 	t.Run("S7 org deletion and purge", func(t *testing.T) {
+		defer s.delivered(t)
 		notRun(t, "KyIdentity stopped longer than a grant, each app still saves up to its last ceiling (owner's 24-hour rule): KyNotes has it since #319; the step isn't written yet")
 		// Org B holds real data and live credentials when it is deleted.
 		b1n := people["b1"].signedIn(t, notes)
@@ -825,16 +898,19 @@ func (p *person) signInToApp(t *testing.T, app string) (*browser, signIn) {
 	return &b, b.appSignIn(app, p)
 }
 
+// signInPaths is where each app starts a browser sign-in.
+var signInPaths = map[string]string{
+	calX:     "/api/sso/kysignon/login",
+	calY:     "/api/sso/kysignon/login",
+	messages: "/api/sso/kyidentity/login",
+	post:     "/api/auth/oidc/login",
+	notes:    "/api/v1/auth/oidc/login",
+	drive:    "/api/sso/kysignon/login",
+}
+
 func (b *browser) appSignIn(app string, p *person) signIn {
 	b.t.Helper()
-	start := map[string]string{
-		calX:     "/api/sso/kysignon/login",
-		calY:     "/api/sso/kysignon/login",
-		messages: "/api/sso/kyidentity/login",
-		post:     "/api/auth/oidc/login",
-		notes:    "/api/v1/auth/oidc/login",
-		drive:    "/api/sso/kysignon/login",
-	}[app]
+	start := signInPaths[app]
 	next, r := app+start, signIn{}
 	for hop := 0; hop < 12; hop++ {
 		res, body := b.send("GET", next, nil, nil)

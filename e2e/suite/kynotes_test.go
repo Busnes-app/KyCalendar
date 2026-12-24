@@ -107,6 +107,66 @@ func (s *suite) notesWriteBy(t *testing.T, must func(want int, method, rawURL st
 	return d
 }
 
+// savesFromResume saves d's page about once a second from org's resume until KyNotes has KyIdentity's
+// answer to a storage report sent after it. Until KyNotes hears of the resume it answers 403
+// org_not_active; from then on a save is 200, or 503 "unavailable" with Retry-After, never 413. The
+// save after that answer must be 200.
+func (s *suite) savesFromResume(t *testing.T, b *browser, org string, d notesData, resumed time.Time) {
+	t.Helper()
+	base := s.sql("kynotes", "SELECT current_version FROM objects WHERE id = '"+d.oid+"'")
+	seen, last, heard := map[string]int{}, "", time.Time{}
+	save := func() string {
+		res, out := b.send("PUT", notes+"/api/v1/objects/"+d.oid, []byte("ciphertext-"+random(8)), map[string]string{
+			"X-Kynotes-Key-Scheme": "shared-v2", "X-Kynotes-Key-Generation": strconv.FormatInt(d.generation, 10), "X-Kynotes-Base-Version": base})
+		at := time.Since(resumed).Round(100 * time.Millisecond)
+		got := answer(res.StatusCode, out)
+		if after := res.Header.Get("Retry-After"); after != "" {
+			got += ", Retry-After " + after
+		}
+		if res.StatusCode == 200 {
+			var saved struct{ Version int64 }
+			json.Unmarshal(out, &saved)
+			base = strconv.FormatInt(saved.Version, 10)
+		}
+		seen[got]++
+		if got != last {
+			t.Logf("%s after the resume, a save at KyNotes: %s; pool row (ceiling|granted|KyNotes used|org used|seq|answered seq|granted at): %s", at, got,
+				s.sql("kynotes", "SELECT concat_ws('|', ceiling_bytes, granted_bytes, reported_bytes, org_used_bytes, seq, answered_seq, granted_at) FROM org_pool WHERE org_id = '"+org+"'"))
+			last = got
+		}
+		if heard.IsZero() && got != "403 org_not_active" {
+			heard = time.Now()
+		}
+		if !heard.IsZero() && got != "200" && !strings.HasPrefix(got, "503 unavailable, Retry-After ") {
+			t.Errorf("a save at KyNotes %s after the resume: %s, want 200 or 503 with Retry-After", at, got)
+		}
+		return got
+	}
+	// A report sent while the org was stopped leaves granted_at 0; two seconds allow for its rounding.
+	answered := fmt.Sprintf("SELECT seq = answered_seq AND granted_at >= %d FROM org_pool WHERE org_id = '%s'", resumed.Unix()-2, org)
+	for {
+		save()
+		if !heard.IsZero() && s.sql("kynotes", answered) == "t" {
+			break
+		}
+		if heard.IsZero() && time.Since(resumed) > 90*time.Second {
+			t.Fatalf("KyNotes still refuses org B %s after the resume: %v", time.Since(resumed).Round(time.Second), seen)
+		}
+		if !heard.IsZero() && time.Since(heard) > 75*time.Second {
+			t.Errorf("KyNotes has no answer to a storage report %s after it heard of the resume", time.Since(heard).Round(time.Second))
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if got := save(); got != "200" {
+		t.Errorf("a save after KyNotes' first storage report since the resume: %s, want 200", got)
+	}
+	t.Logf("saves at KyNotes from the resume to its storage answer: %v", seen)
+	if !strings.Contains(fmt.Sprint(seen), "503 unavailable") {
+		notRun(t, "KyNotes' 503 while it asks for the storage again: no save met it this time")
+	}
+}
+
 // afterResume is browser.must for the first write after org's resume. KyNotes may answer it 503
 // "unavailable" with Retry-After while it asks KyIdentity for the org's storage again: that one
 // answer is retried once, after at most one report round. A 413 (full) or a second 503 fails at once.

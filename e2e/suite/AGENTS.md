@@ -82,8 +82,14 @@ repository as a copy.
   program itself, registers the client and the directory connection as a second staff administrator (`secondAdmin`:
   KyIdentity limits one account's password confirmations), and turns the app on for orgs A and B. It writes their first
   payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool. S7's first KyNotes write after S6's resume doesn't wait: one 503 with
-  `Retry-After` is retried once, and a 413 fails (`afterResume`). KyDrive and the witness run as the user who runs
+  `Retry-After` is retried once, and a 413 fails (`afterResume`). S6 saves a page from the moment of the resume (`savesFromResume`): 200 or that 503, never 413. KyDrive and the witness run as the user who runs
   the suite: they accept only key files and folders that are that user's alone.
+- `staff_role_test.go`: `staffByRole`, KyDrive's and KyNotes' administrators: only somebody of the staff organization
+  with the role `kydrive.admin` or `kynotes.admin` in KyIdentity, each change behind a confirmation, and refused once
+  the role or their sessions are gone; password routes answer 404. `delivered`, deferred by every scenario, fails when a message from
+  KyIdentity to an app is still open; `newOrgWhileRunning` turns KyDrive on for an organization it never heard of;
+  `factorsReset` resets a person's second factors and expects every app to take the message and to let them in after a
+  disable and enable, and after a suspension. `linkDrive` (`drive_test.go`) links a Drive phone, which S8 expects to be wiped.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all

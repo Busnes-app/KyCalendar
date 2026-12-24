@@ -1,11 +1,17 @@
 package suite
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,23 +120,36 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 // start spends the first administrator's.
 func (s *suite) secondAdmin(t *testing.T, sink mailSink) *person {
 	t.Helper()
-	p := &person{name: "admin2", email: "admin2@people.e2e.test", password: "Aa1!" + random(12), browser: s.browser()}
-	first := *s.staff
-	first.t, first.org = t, s.staff.staffOrg()["X-Ky-Org"]
+	return s.staffPerson(t, sink, s.firstStaff(), "admin2", "admin")
+}
+
+// firstStaff is the staff administrator the install began with.
+func (s *suite) firstStaff() *person {
+	return &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
+}
+
+// staffPerson adds somebody to the staff organization, as the staff administrator by, with KyIdentity's
+// own role admin or user, and signs them in.
+func (s *suite) staffPerson(t *testing.T, sink mailSink, by *person, name, role string) *person {
+	t.Helper()
+	p := &person{name: name, email: name + "@people.e2e.test", password: "Aa1!" + random(12), browser: s.browser()}
+	staff := *by.browser
+	staff.t, staff.org = t, s.staff.staffOrg()["X-Ky-Org"]
 	var made struct{ User struct{ ID string } }
-	raw := first.admin(s.adminPass, 200, "POST", issuer+"/api/admin/users", map[string]string{"username": p.email, "email": p.email, "displayName": p.name, "role": "admin"})
+	raw := staff.admin(by.password, 200, "POST", issuer+"/api/admin/users", map[string]string{"username": p.email, "email": p.email, "displayName": p.name, "role": role})
 	if json.Unmarshal(raw, &made) != nil || made.User.ID == "" {
-		t.Fatalf("second administrator: %s", raw)
+		t.Fatalf("staff account %s: %s", name, raw)
 	}
-	first.admin(s.adminPass, 200, "POST", issuer+"/api/admin/users/"+made.User.ID+"/activation-link", map[string]bool{"send": true})
+	p.userID = made.User.ID
+	staff.admin(by.password, 200, "POST", issuer+"/api/admin/users/"+p.userID+"/activation-link", map[string]bool{"send": true})
 	p.browser.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
 	p.browser.register(sink.activation(p.email), p.password)
 	p.browser.signIn(p.email, p.password)
 	return p
 }
 
-// driveFiles is S5: a1's encrypted file and its public link.
-func (s *suite) driveFiles(t *testing.T, billing platform, sink mailSink, orgs map[string]*org, people map[string]*person) {
+// driveFiles is S5: a1's encrypted file and its public link. It returns the second staff administrator.
+func (s *suite) driveFiles(t *testing.T, billing platform, sink mailSink, orgs map[string]*org, people map[string]*person) *person {
 	s.buildBrowser(t)
 	admin := s.secondAdmin(t, sink)
 	s.startDrive(t, admin, billing, orgs["A"], orgs["B"])
@@ -163,4 +182,59 @@ func (s *suite) driveFiles(t *testing.T, billing platform, sink mailSink, orgs m
 			t.Errorf("the file's name or content (%d) is readable in KyDrive's objects: %s", i, out)
 		}
 	}
+	return admin
+}
+
+// drivePhone is a phone or computer linked to somebody's KyDrive: its token works only on requests
+// it signs with its own key.
+type drivePhone struct {
+	token string
+	key   *ecdsa.PrivateKey
+}
+
+// linkDrive links a phone to p's KyDrive, signed in in b, with the code its app scans.
+func (s *suite) linkDrive(t *testing.T, p *person, b *browser) *drivePhone {
+	t.Helper()
+	b.driveConfirm(p)
+	var made struct{ Link string }
+	json.Unmarshal(b.must(200, "POST", drive+"/api/devices/phone-code", map[string]string{}, nil), &made)
+	link, err := url.Parse(made.Link)
+	if err != nil || link.Query().Get("code") == "" {
+		t.Fatal("KyDrive's link for a phone holds no code") // the link is a credential: never logged
+	}
+	d := &drivePhone{}
+	if d.key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := x509.MarshalPKIXPublicKey(&d.key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"grant": {"qr"}, "code": {link.Query().Get("code")}, "name": {"suite phone"}, "platform": {"android"},
+		"publicKey": {base64.StdEncoding.EncodeToString(pub)}}
+	phone := s.browser() // the app has none of the browser's cookies
+	phone.t = t
+	var got struct{ Token string }
+	json.Unmarshal(phone.must(200, "POST", drive+"/api/devices/token", []byte(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"}), &got)
+	if got.Token == "" {
+		t.Fatal("KyDrive gave the phone no token")
+	}
+	d.token = got.Token
+	return d
+}
+
+// driveAnswer is what KyDrive tells d about its account, asked as its app does (KyDrive's devicesig.go).
+func (s *suite) driveAnswer(t *testing.T, d *drivePhone) string {
+	t.Helper()
+	const path = "/api/drive/device"
+	none := sha256.Sum256(nil) // neither a signed header nor a body
+	empty := hex.EncodeToString(none[:])
+	date, nonce := strconv.FormatInt(time.Now().UnixMilli(), 10), base64.RawURLEncoding.EncodeToString(randomBytes(16))
+	sum := sha256.Sum256([]byte(strings.Join([]string{"kydrive-request-v1", drive, "GET", path, date, nonce, empty, empty}, "|")))
+	sig, err := ecdsa.SignASN1(rand.Reader, d.key, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer(s.native(t, "GET", drive+path, nil, map[string]string{"Authorization": "Bearer " + d.token, "KyDrive-Date": date,
+		"KyDrive-Nonce": nonce, "KyDrive-Content-SHA256": empty, "KyDrive-Signature": base64.StdEncoding.EncodeToString(sig)}))
 }

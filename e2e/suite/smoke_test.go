@@ -130,7 +130,8 @@ type suite struct {
 	spki           string               // the run certificate's key pin, for Chromium
 	web            *http.Transport      // reaches every *.e2e.test name through front, trusting the run's CA
 	adminPass      string
-	driveUp        bool // S5 started KyDrive
+	driveUp        bool            // S5 started KyDrive
+	held           map[string]bool // messages that `delivered` has reported
 	staff          *browser
 	kypostSecret   string
 	portalSecret   string
@@ -145,7 +146,7 @@ func start(t *testing.T) *suite {
 	if !suiteEnabled {
 		t.Skip("run e2e/suite/run.sh to start the suite")
 	}
-	s := &suite{t: t, pins: lock(t), passkeys: map[string]*passkey{}}
+	s := &suite{t: t, pins: lock(t), passkeys: map[string]*passkey{}, held: map[string]bool{}}
 	ca, cert, key := tlsFiles(t)
 	env := append(os.Environ(), "E2E_CA="+ca, "E2E_TLS_CERT="+cert, "E2E_TLS_KEY="+key,
 		"E2E_PROJECT="+fmt.Sprintf("kye2e-%d-%s", os.Getpid(), strings.ToLower(t.Name())), "E2E_STAFF_ORG_ID="+staffOrgID,
