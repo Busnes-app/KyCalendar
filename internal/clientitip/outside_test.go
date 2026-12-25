@@ -1,6 +1,7 @@
 package clientitip
 
 import (
+	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ import (
 const patAddr = "pat@partner.example"
 
 // withPat is alice's and bob's office, where pat is outside.
-func withPat(t *testing.T) (alice, bob *desk, read func(Message) string) {
+func withPat(t *testing.T) (alice, bob *desk, read func(Message) (ics, record string)) {
 	t.Helper()
 	o := newOffice(t, "alice", "bob")
 	kp := newTestKyPost(t, tCell, tNow)
@@ -23,17 +24,23 @@ func withPat(t *testing.T) (alice, bob *desk, read func(Message) string) {
 	for _, d := range o.desk {
 		d.env.KyPost, d.env.Outside = kp.pins, []string{"Pat@Partner.example"}
 	}
-	return alice, bob, func(m Message) string {
+	return alice, bob, func(m Message) (string, string) {
 		t.Helper()
 		if m.Kind != KindKyPost || m.Skeleton != nil || m.Record != nil {
 			t.Fatalf("not mail: %+v", m)
 		}
 		noMarker(t, m)
-		ics, err := xwing.Open(xwingPriv(t, kp.next), []byte("kycalendar/e2ee/v3/kypost-mail"), m.KyPost.AAD(), m.Sealed)
+		body, err := xwing.Open(xwingPriv(t, kp.next), []byte("kycalendar/e2ee/v3/kypost-mail"), m.KyPost.AAD(), m.Sealed)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(ics)
+		cut := func() string { // the contract's bind(object, record)
+			n := binary.BigEndian.Uint32(body)
+			f := body[4 : 4+n]
+			body = body[4+n:]
+			return string(f)
+		}
+		return cut(), cut()
 	}
 }
 
@@ -70,7 +77,7 @@ func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
 		t.Fatalf("messages: %+v", first.Messages)
 	}
 	mail := only(t, &Plan{Messages: first.Messages}, patAddr)
-	ics := read(mail)
+	ics, record := read(mail)
 	if strings.Contains(ics, "bob") || strings.Count(ics, "ATTENDEE") != 1 || !strings.Contains(ics, "ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:"+patAddr) {
 		t.Fatalf("the mail:\n%s", ics)
 	}
@@ -78,7 +85,7 @@ func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
 	if code != calpart.None {
 		t.Fatalf("KyPost refuses it: %s", code)
 	}
-	if subject, text := out.Text(true); subject != shown.Subject || text != shown.Text {
+	if subject, text := out.Text(false); record != "" || subject != shown.Subject || text != shown.Text {
 		t.Fatalf("KyPost writes %q %q, shown %q %q", subject, text, shown.Subject, shown.Text)
 	}
 	if g, _ := Guests(alice.copy.Base, alice.copy.State); len(g) != 2 || g[1].Address != patAddr || g[1].Told != skeleton.ToldOutside || g[0].Told != skeleton.ToldInside {
@@ -91,13 +98,19 @@ func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
 	if again := alice.plan(moved, both, patAddr); len(again.Mail) != 1 || len(again.Messages) != 0 || again.Mail[0].Text == shown.Text {
 		t.Fatalf("a changed event went out unseen: %+v", again)
 	}
-	_, shown = alice.approved(moved, both, patAddr)
-	if !strings.Contains(strings.ToLower(shown.Subject), "update") && !strings.Contains(strings.ToLower(shown.Subject), "change") {
-		t.Fatalf("a change reads like an invitation: %q", shown.Subject)
+	second, shown := alice.approved(moved, both, patAddr)
+	ics, record = read(only(t, &Plan{Messages: second.Messages}, patAddr))
+	out, _ = calpart.CheckOutgoing([]byte(ics), "REQUEST", "alice@acme.example", patAddr)
+	if subject, text := out.Text(true); record != "changed" || subject != shown.Subject || text != shown.Text {
+		t.Fatalf("the change, %q: KyPost writes %q, shown %q", record, subject, shown.Subject)
 	}
 	off, shown := alice.approved(alice.copy.Base, both)
-	if len(off.Messages) != 1 || off.Messages[0].Method != itip.MethodCancel || !strings.Contains(read(off.Messages[0]), "STATUS:CANCELLED") || shown.WasInside {
-		t.Fatalf("pat isn't invited any more: %+v", off.Messages)
+	end := only(t, &Plan{Messages: off.Messages}, patAddr)
+	if end.Method != itip.MethodCancel || shown.WasInside {
+		t.Fatalf("pat isn't invited any more: %+v", end)
+	}
+	if ics, _ = read(end); !strings.Contains(ics, "STATUS:CANCELLED") {
+		t.Fatalf("the cancellation:\n%s", ics)
 	}
 }
 
@@ -106,10 +119,10 @@ func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
 func TestNoMailToColleagues(t *testing.T) {
 	alice, _, _ := withPat(t)
 	alice.env.Outside = []string{"bob@acme.example"}
-	if r := alice.env.Classify("bob@acme.example"); r.Class != Internal {
+	if r := alice.env.Classify("mailto:bob@acme.example"); r.Class != Internal {
 		t.Fatalf("bob, called outside by the server: %+v", r)
 	}
-	if r := alice.env.Classify("dora@acme.example"); r.Class != Unenrolled {
+	if r := alice.env.Classify("mailto:dora@acme.example"); r.Class != Unenrolled {
 		t.Fatalf("a colleague without a key: %+v", r)
 	}
 	plan := alice.keep(alice.plan(lunch(), patAddr), nil, "")
@@ -154,9 +167,9 @@ func TestAnswerToAnOrganizerOutside(t *testing.T) {
 	if err != nil || len(plan.Messages) != 1 {
 		t.Fatalf("the answer: %+v, %v", plan, err)
 	}
-	ics := read(plan.Messages[0])
-	if out, code := calpart.CheckOutgoing([]byte(ics), "REPLY", "bob@acme.example", patAddr); code != calpart.None || out.Sequence() != 3 ||
-		!strings.Contains(ics, "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@acme.example") || strings.Contains(ics, "carol") || strings.Contains(ics, secret) {
+	ics, _ := read(plan.Messages[0])
+	if out, code := calpart.CheckOutgoing([]byte(ics), "REPLY", "bob@acme.example", patAddr); code != calpart.None || out.UID != "uid-pat" || !strings.Contains(ics, "SEQUENCE:3\r\n") ||
+		!strings.Contains(ics, "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@acme.example") || strings.Contains(ics, "carol") || strings.Contains(ics, "agenda") {
 		t.Fatalf("the reply, %s:\n%s", code, ics)
 	}
 	st = plan.State.Clone()

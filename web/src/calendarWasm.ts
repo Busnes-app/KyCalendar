@@ -49,6 +49,8 @@ export interface PersonalItemView {
 export interface SealedGuest {
   address: string; answer?: string; answer_by?: string; answer_is_old?: boolean; earlier?: string; earlier_by?: string;
   message_id?: string; delivered?: boolean; times_only?: boolean; removed?: boolean; behind?: '' | 'never' | 'removed' | 'time' | 'text';
+  /** How they were told last: in their calendar, or by ordinary mail. */
+  told?: 'inside' | 'krotri' | 'outside';
 }
 /** What an event with guests shows beside its text. `mark` is what stays of one that ended: never shown. */
 export interface SealedInvite {
@@ -60,12 +62,14 @@ export interface GuestPerson { account: string; email: string; safetyNumber: str
   knownEmail?: string;
   /** Set when somebody else is remembered under this address: comparing the number doesn't settle that. */
   taken?: true }
+/** The mail somebody outside would get, word for word. `was_inside`: until now it went to them encrypted. */
+export interface MailPreview { address: string; subject: string; text: string; was_inside?: boolean }
 export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'discardGuests' | 'fileInboxItem' | 'openInboxItem' | 'guestPeople';
 /** What a guest operation answers (cmd/calendarwasm guests.go): `steps` go first, in order, then `body` byte for byte. */
 export type GuestResult = {
   steps?: ShareStep[]; body?: string; notSetUp?: string[];
-  /** `gone`: the server knows nobody with this address any more. */
-  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true })[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
+  /** `gone`: the server knows nobody with this address any more. `krotri`: it is in another organization. */
+  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true; krotri?: true })[]; mail?: MailPreview[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
   people?: GuestPerson[];
   kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed'; from?: GuestPerson;
   outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside'; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;

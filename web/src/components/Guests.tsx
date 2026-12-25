@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Mail } from 'lucide-react';
 import { browserZone, shownText, type Answer, type EventBody, type EventInfo } from '../calendarApi';
-import type { GuestPerson, SealedGuest } from '../calendarWasm';
-import { GuestsRefused, MAX_GUESTS, invited, type Delivery, type GuestData, type Waiting } from '../guestsData';
+import type { GuestPerson, MailPreview, SealedGuest } from '../calendarWasm';
+import { GuestsRefused, MAX_GUESTS, MailUnseen, invited, type Delivery, type GuestData, type Mailing, type Waiting } from '../guestsData';
 import { WEEKDAYS, addDays, parseLocal } from '../eventForm';
 import { timeRange } from '../timeRange';
 import { Modal } from './ui';
@@ -55,6 +55,23 @@ export function answerWords(g: SealedGuest): string {
   return now + (g.earlier_by === 'unconfirmed' ? `. An answer that can't be confirmed said ${before}` : `. Said ${before} before`);
 }
 
+/** Whether people may be invited, and whether people outside Krotri too. */
+export type Invitations = boolean | 'outside';
+
+// Why Krotri Mail didn't send, for what the user can do something about or has to know.
+const NOT_SENT: Record<string, string> = {
+  unknown_recipient: 'nobody has this address any more',
+  kypost_suppressed: "mail to this address didn't arrive before",
+  kypost_refused_by_server: 'their mail server refused it',
+  kypost_encryption_required: "they use Krotri now, and people in another organization can't be invited yet",
+  kypost_krotri_no_key: "they use Krotri now, and people in another organization can't be invited yet",
+  kypost_external_send_blocked: "your organization can't send mail to people outside yet",
+  kypost_sending_off: 'calendar mail is switched off in your mail settings',
+  kypost_too_many_open: 'you have too many open invitations to people outside',
+  kypost_too_many_changes: 'this invitation was changed too often. Let them know yourself',
+  kypost_address_limit: 'this address gets too many invitations at the moment',
+};
+
 const unsent = (d?: Delivery) => d?.state === 'failed' || d?.state === 'expired' || d?.state === 'unknown';
 
 /** Whether a guest doesn't have the event as it is now, and nothing is on its way to them. */
@@ -62,7 +79,7 @@ export const behind = (g: SealedGuest, d?: Delivery) => unsent(d) || !!g.behind;
 
 export function deliveryWords(g: SealedGuest, d?: Delivery): string {
   if (d?.state === 'expired') return "Not sent: it couldn't be delivered within a day";
-  if (d?.state === 'failed') return d.reason === 'unknown_recipient' ? 'Not sent: nobody has this address any more' : 'Not sent';
+  if (d?.state === 'failed') return d.reason === 'kypost_uncertain' ? "Delivery couldn't be confirmed" : NOT_SENT[d.reason] ? 'Not sent: ' + NOT_SENT[d.reason] : 'Not sent';
   if (d?.state === 'unknown' && !g.behind) return "Delivery couldn't be confirmed";
   switch (g.behind) {
     case 'never': return 'Not told';
@@ -70,9 +87,10 @@ export function deliveryWords(g: SealedGuest, d?: Delivery): string {
     case 'time': return 'Not told about the new time';
     case 'text': return 'Not told about the last change';
   }
-  if (d?.state === 'pending') return 'Waiting';
+  if (d?.state === 'pending' && d.reason === 'kypost_invite_limit') return "Waiting: today's limit for mail to people outside is reached";
+  if (d?.state === 'pending' || d?.state === 'with_mail') return 'Waiting';
   if (g.times_only) return "Times only: they haven't set up encryption yet";
-  return g.delivered || d?.state === 'delivered' ? 'Delivered to Calendar' : '';
+  return g.delivered || d?.state === 'delivered' ? (g.told === 'outside' ? 'Handed to their mail provider' : 'Delivered to Calendar') : '';
 }
 
 /** A guest row: who, what they said, whether they know. */
@@ -131,7 +149,7 @@ function Refused({ data, refused, onCompared }: { data: GuestData; refused: Gues
     <div role="alert" className="stack">
       <p>{refused.message}</p>
       {refused.people.map((p) => p.account === undefined
-        ? <p key={p.email}>{p.gone ? <>Nobody in your organization uses <bdi>{shownText(p.email)}</bdi> any more.</>
+        ? <p key={p.email}>{p.krotri ? <><bdi>{shownText(p.email)}</bdi> uses Krotri in another organization. They can't be invited yet.</> : p.gone ? <>Nobody in your organization uses <bdi>{shownText(p.email)}</bdi> any more.</>
           : <>It isn't clear who uses <bdi>{shownText(p.email)}</bdi> now, so nothing goes to that address.</>}</p>
         : done.includes(p.account) ? <p key={p.account}>Confirmed: <bdi>{shownText(p.email)}</bdi></p>
           : <Compare key={p.account} data={data} person={p} onCompared={async () => { setDone((d) => [...d, p.account]); await onCompared(); }} />)}
@@ -156,7 +174,7 @@ function Identities({ data, event }: { data: GuestData; event: EventInfo }) {
     }
   };
   const invite = event.invite!;
-  const about = invite.mine ? invited(invite) : [invite.organizer];
+  const about = invite.mine ? invited({ ...invite, guests: invite.guests.filter((g) => g.told !== 'outside') }) : [invite.organizer];
   if (about.length === 0) return null;
   return (
     <details className="kc-identities" onToggle={(e) => { if (e.currentTarget.open && !found) void load(); }}>
@@ -196,7 +214,7 @@ function useDeliveries(data: GuestData, event?: EventInfo) {
 /** Runs one action at a time and says what went wrong. Busy buttons keep the focus. */
 function useAct() {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ text?: string; refused?: GuestsRefused }>({});
+  const [error, setError] = useState<{ text?: string; refused?: GuestsRefused; mails?: MailPreview[] }>({});
   async function act(work: () => Promise<unknown>, fallback: string) {
     if (busy) return;
     setBusy(true);
@@ -204,7 +222,7 @@ function useAct() {
     try {
       await work();
     } catch (e) {
-      setError(e instanceof GuestsRefused ? { refused: e } : { text: words(e, fallback) });
+      setError(e instanceof GuestsRefused ? { refused: e } : e instanceof MailUnseen ? { mails: e.mails } : { text: words(e, fallback) });
     } finally {
       setBusy(false);
     }
@@ -218,6 +236,26 @@ function Trouble({ data, act, onCompared }: { data: GuestData; act: ReturnType<t
 }
 /** The button that failed may be far up in a list of guests. */
 const reveal = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'center' });
+
+/** What people outside get, word for word, before it goes. */
+function Mails({ mails }: { mails: MailPreview[] }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  return (
+    <div className="kc-mails">
+      <h3 ref={heading} tabIndex={-1} className="kc-label">{mails.length === 1 ? 'This mail' : `These ${mails.length} mails`} will be sent</h3>
+      <p className="kc-hint">It is ordinary mail, not end-to-end encrypted. Your guest's mail provider, for example Google or Microsoft, can read the whole invitation: title, time, place, notes, your name and address, and theirs. It doesn't see your other guests.</p>
+      {mails.map((m) => (
+        <section key={m.address} aria-label={`Mail to ${shownText(m.address)}`} className="kc-mail">
+          <p>To <bdi>{shownText(m.address)}</bdi></p>
+          {m.was_inside && <p role="note"><strong>Until now this event went to them encrypted.</strong> From now on it goes by ordinary mail.</p>}
+          <p><strong><bdi>{shownText(m.subject)}</bdi></strong></p>
+          <pre>{shownText(m.text)}</pre>
+        </section>
+      ))}
+    </div>
+  );
+}
 
 /** Said after somebody without encryption got the times only. */
 const timesOnly = (addresses: string[]) =>
@@ -236,7 +274,7 @@ export function Sent({ note, onDone }: { note: string; onDone: () => void }) {
   );
 }
 
-interface Sending { data: GuestData; event?: EventInfo; invitations: boolean; dirty: boolean; onSent: (note: string) => void; onDone: () => void }
+interface Sending { data: GuestData; event?: EventInfo; invitations: Invitations; dirty: boolean; onSent: (note: string) => void; onDone: () => void }
 
 /** Who is behind with the user's own event, and what sends it to them again: each guest by themselves, so
  * one who can't be reached holds up nobody else. */
@@ -249,12 +287,14 @@ function useSending({ data, event, invitations, dirty, onSent, onDone }: Sending
   const left = guests.some((g) => !g.removed);
   const late = guests.filter((g) => behind(g, deliveries.of(g)));
   // A cancellation goes out whether or not inviting is switched on.
-  const can = (g: SealedGuest) => left && (invitations || !!g.removed || !!invite?.ended);
+  const can = (g: SealedGuest) => left && ((g.told === 'outside' ? invitations === 'outside' : invitations) || !!g.removed || !!invite?.ended);
   const again = late.filter(can);
   const brief = guests.filter((g) => g.times_only && !g.removed && !invite?.ended && !late.includes(g) && can(g));
-  const send = (to: SealedGuest[]) => void act.act(async () => {
+  const [sending, setSending] = useState<SealedGuest[]>([]);
+  const send = (to: SealedGuest[], approved?: MailPreview[]) => void act.act(async () => {
     if (dirty) throw new Error('Save or cancel your changes first. This sends the event as it was saved last.');
-    const still = await data.remind(event!, to.map((g) => g.address));
+    setSending(to);
+    const still = await data.remind(event!, to.map((g) => g.address), { mail: invitations === 'outside', approved });
     if (still.length > 0) onSent(timesOnly(still));
     else onDone();
   }, 'Calendar could not send this again.');
@@ -276,6 +316,13 @@ function useSending({ data, event, invitations, dirty, onSent, onDone }: Sending
       ) : <p className="kc-late" role="note"><strong>Never told that they're no longer invited:</strong> {late.map((g) => shownText(g.address)).join(', ')}. Calendar can't tell them any more. Let them know yourself.</p>)}
       {brief.length > 1 && <p>{button('Send details to all', brief)}</p>}
       {deliveries.failed && <p className="kc-hint" role="status">Calendar can't tell right now who got the last message.</p>}
+      {act.error.mails && <div ref={reveal}>
+        <Mails mails={act.error.mails} />
+        <div className="kc-actions">
+          <button type="button" className="btn-secondary btn-sm" onClick={act.clear}>Don't send</button>
+          <button type="button" className="btn-sm" aria-disabled={act.busy} onClick={() => send(sending, act.error.mails)}>Send</button>
+        </div>
+      </div>}
       <Trouble data={data} act={act} />
     </>
   );
@@ -301,7 +348,9 @@ export function guestParts(data: GuestData) {
       if (guests.length >= MAX_GUESTS) return setError(`An event can have up to ${MAX_GUESTS} guests.`);
       setBusy(true);
       try {
-        if (!(await data.known(email))) return setError(`${shownText(email)} isn't available yet. For now you can invite people in your organization only.`);
+        const reach = await data.known(email, invitations === 'outside');
+        if (reach === 'krotri') return setError(`${shownText(email)} uses Krotri in another organization. They can't be invited yet.`);
+        if (!reach) return setError(`${shownText(email)} isn't available yet. For now you can invite people in your organization only.`);
         onChange([...guests, email]);
         setAddress('');
       } catch (e) {
@@ -319,7 +368,7 @@ export function guestParts(data: GuestData) {
               const was = stored.find((s) => same(s.address, g) && !s.removed);
               const remove = <button type="button" className="btn-ghost btn-danger btn-sm" aria-label={`Remove ${shownText(g)}`} onClick={() => onChange(guests.filter((x) => x !== g))}>Remove</button>;
               return was ? <Guest key={g} guest={was} delivery={deliveries.of(was)}>{row(was)}{remove}</Guest> : (
-                <li key={g} className="kc-guest"><span className="kc-guest-who"><bdi>{shownText(g)}</bdi></span><span className="kc-hint">Same organization, invited when you save</span><span className="kc-guest-act">{remove}</span></li>
+                <li key={g} className="kc-guest"><span className="kc-guest-who"><bdi>{shownText(g)}</bdi></span><span className="kc-hint">{data.reach(g) === 'outside' ? 'Outside, ordinary mail. Invited when you save' : 'Same organization, invited when you save'}</span><span className="kc-guest-act">{remove}</span></li>
               );
             })}
             {stored.filter((s) => s.removed && !guests.some((g) => same(g, s.address))).map((s) => <Guest key={'was ' + s.address} guest={s} delivery={deliveries.of(s)}>{row(s)}</Guest>)}
@@ -340,12 +389,13 @@ export function guestParts(data: GuestData) {
 
   /** The step between Save and sending: who is told what. Everybody, unless the user leaves somebody out. */
   function Tell({ event, calendarID, guests, body, cancel, invitations, onBack, onDone, onSent }: {
-    invitations: boolean; onSent: (note: string) => void; event?: EventInfo; calendarID: string; guests: string[]; body?: EventBody; cancel?: true; onBack: () => void; onDone: () => void;
+    invitations: Invitations; onSent: (note: string) => void; event?: EventInfo; calendarID: string; guests: string[]; body?: EventBody; cancel?: true; onBack: () => void; onDone: () => void;
   }) {
     const before = invited(event?.invite);
     const about = [...guests, ...before.filter((b) => !guests.some((g) => same(g, b)))];
     // While inviting is switched off, only what takes an event away is sent.
-    const held = (a: string) => !invitations && !cancel && guests.some((g) => same(g, a));
+    const outside = (a: string) => (event?.invite?.guests.find((g) => same(g.address, a))?.told ?? data.reach(a)) === 'outside';
+    const held = (a: string) => !(outside(a) ? invitations === 'outside' : invitations) && !cancel && guests.some((g) => same(g, a));
     const [skip, setSkip] = useState<string[]>(() => about.filter(held));
     const act = useAct();
     const heading = useRef<HTMLHeadingElement>(null);
@@ -356,22 +406,35 @@ export function guestParts(data: GuestData) {
       if (!guests.some((g) => same(g, a))) return "That they're no longer invited";
       return before.some((b) => same(b, a)) ? 'The event as it is now' : 'An invitation';
     };
-    const send = () => act.act(async () => {
-      const brief = await data.save(event, calendarID, { body, cancel, guests, notTold: about.filter((a) => skip.includes(a)) });
+    const send = (mailing: Mailing = {}) => act.act(async () => {
+      const brief = await data.save(event, calendarID, { body, cancel, guests, notTold: about.filter((a) => skip.includes(a)), mail: invitations === 'outside', ...mailing });
       if (brief.length > 0) onSent(timesOnly(brief));
       else onDone();
     }, 'Could not save the event');
+    const mails = act.error.mails;
+    if (mails) {
+      return (
+        <div>
+          <Mails mails={mails} />
+          <div className="modal-actions">
+            <button type="button" className="btn-secondary" onClick={() => { if (!act.busy) act.clear(); }}>Back</button>
+            <button type="button" className={cancel ? 'btn-danger' : undefined} aria-disabled={act.busy} onClick={() => void send({ approved: mails })}>{cancel ? 'Cancel event and send' : 'Save and send'}</button>
+          </div>
+        </div>
+      );
+    }
+    const mailed = told.some(outside);
     return (
       <div>
         <h3 ref={heading} tabIndex={-1} className="kc-label">{about.every(held) ? 'Save without telling' : cancel ? 'Cancel this event and tell' : 'Tell'} {people(about.length)}?</h3>
         {(cancel ? event?.repeat.freq : body?.repeat.freq) && <p>{cancel ? 'All dates of this repeating event are cancelled.' : 'This is a repeating event. Everybody answers once, for all dates.'}</p>}
         <p className="kc-hint">{cancel ? 'It stays in the calendar, crossed out. A cancelled event can’t be switched back on.'
-          : about.some(held) ? "Inviting people is switched off, so your guests can't be sent this change right now. You will see in the event who wasn't told." : 'They get it in their Calendar; no mail is sent. Title, place and notes are encrypted. The server reads who is invited, when it is and what each person answers.'}</p>
+          : about.some(held) ? "Inviting people is switched off, so your guests can't be sent this change right now. You will see in the event who wasn't told." : mailed ? 'People in your organization get it in their Calendar, encrypted. The others get ordinary mail; you see it before it goes.' : 'They get it in their Calendar; no mail is sent. Title, place and notes are encrypted. The server reads who is invited, when it is and what each person answers.'}</p>
         <ul className="kc-people" aria-label="Who is told">
           {about.map((a) => (
             <li key={a} className="kc-guest">
               <label className="kc-check kc-guest-who"><input type="checkbox" checked={!skip.includes(a)} disabled={held(a)} onChange={(e) => setSkip(e.target.checked ? skip.filter((s) => s !== a) : [...skip, a])} /> <bdi>{shownText(a)}</bdi></label>
-              <span className="kc-hint">{skip.includes(a) ? 'Not told. You will see that in the event.' : what(a)}</span>
+              <span className="kc-hint">{skip.includes(a) ? 'Not told. You will see that in the event.' : what(a) + (outside(a) ? ', by ordinary mail' : '')}</span>
             </li>
           ))}
         </ul>
@@ -379,7 +442,7 @@ export function guestParts(data: GuestData) {
         <div className="modal-actions">
           <button type="button" className="btn-secondary" onClick={() => { if (!act.busy) onBack(); }}>Back</button>
           <button type="button" className={cancel ? 'btn-danger' : undefined} aria-disabled={act.busy} onClick={() => void send()}>
-            {cancel ? 'Cancel event' : told.length === 0 ? 'Save without telling anybody' : 'Save and send'}
+            {cancel && !mailed ? 'Cancel event' : told.length === 0 ? 'Save without telling anybody' : mailed ? 'Look at the mail' : 'Save and send'}
           </button>
         </div>
       </div>

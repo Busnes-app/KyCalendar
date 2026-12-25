@@ -2,7 +2,7 @@ import { secureFetch } from './api';
 import { ApiError, browserZone, shownText, type Answer, type EventBody, type EventInfo } from './calendarApi';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type GuestLookups, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
-import { type GuestOperation, type GuestPerson, type GuestResult, type SealedInvite } from './calendarWasm';
+import { type GuestOperation, type GuestPerson, type GuestResult, type MailPreview, type SealedInvite } from './calendarWasm';
 import { parseLocal } from './eventForm';
 import type { ItemSnapshot, PersonalItem } from './personalItems';
 
@@ -18,8 +18,20 @@ export class GuestsRefused extends Error {
   }
 }
 
-/** `unknown`: the server has nothing about this message any more. */
-export type Delivery = { state: 'pending' | 'delivered' | 'failed' | 'expired' | 'not_told' | 'unknown'; reason: string };
+/** People outside get ordinary mail, which the user has to see first. Nothing was saved and nobody was told. */
+export class MailUnseen extends Error {
+  constructor(readonly mails: MailPreview[]) {
+    super('Look at the mail first.');
+  }
+}
+
+/** Who has an address: somebody in this organization, somebody in another one on Krotri, or nobody on Krotri. */
+export type Reach = 'inside' | 'krotri' | 'outside';
+/** `mail`: people outside can be told by ordinary mail. `approved`: exactly these mails were seen. */
+export type Mailing = { mail?: boolean; approved?: MailPreview[] };
+
+/** `with_mail`: Krotri Mail has it and still tries. `unknown`: the server has nothing about this message any more. */
+export type Delivery = { state: 'pending' | 'with_mail' | 'delivered' | 'failed' | 'expired' | 'not_told' | 'unknown'; reason: string };
 /** A message from the calendar inbox that waits for the person, or a filed event they haven't answered. */
 export interface Waiting {
   key: string;
@@ -42,16 +54,18 @@ export interface Waiting {
   later?: true;
 }
 export interface InboxItem { id: string; method: string; uid: string; skeleton: string; envelope_record: string; sealed?: string; mail_from?: string }
-export interface GuestChange { body?: EventBody; cancel?: true; guests: string[]; notTold: string[] }
+export interface GuestChange extends Mailing { body?: EventBody; cancel?: true; guests: string[]; notTold: string[] }
 type Reply = { answer?: Answer; remove?: true; quiet?: true };
 
 export interface GuestData {
-  /** Whether somebody in this organization has the address. */
-  known(address: string): Promise<boolean>;
+  /** Who has the address. Without `mail` nobody outside this organization is looked for (undefined). */
+  known(address: string, mail: boolean): Promise<Reach | undefined>;
+  /** What `known` said about an address last. */
+  reach(address: string): Reach | undefined;
   /** Saves the user's own event and tells its guests, or calls it off. Returns who has no encryption yet and got the times only. */
   save(event: EventInfo | undefined, calendarID: string, change: GuestChange): Promise<string[]>;
   /** Sends guests the event as it is now once more. */
-  remind(event: EventInfo, to: string[]): Promise<string[]>;
+  remind(event: EventInfo, to: string[], mailing?: Mailing): Promise<string[]>;
   /** Takes the user's own cancelled event off the calendar. */
   discard(event: EventInfo): Promise<void>;
   answer(event: EventInfo, reply: Reply): Promise<void>;
@@ -96,6 +110,9 @@ const PROBLEMS: Record<string, string> = {
   event_ended: 'This event was cancelled. You can copy it as a new event.',
   not_invited: 'This invitation is for somebody else.',
   guest_outside: 'Only people in your organization can be invited for now. Nothing was saved and nobody was told.',
+  guest_inside: 'Somebody you invite by mail is in your organization now. Save again: they get it in their Calendar.',
+  not_mailable: "This event can't go to people outside by mail: its time has no time zone. Set one, then save again.",
+  mail_off: "This version of Calendar can't send mail to people outside yet. Nothing was saved and nobody was told.",
   invitations_unavailable: "Inviting people isn't available yet. Nothing was saved. You can save without telling them.",
   quota: 'Your storage is full. Nothing was saved.',
 };
@@ -130,6 +147,42 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     return { ids: ids.map, chains: new Map() };
   }
 
+  const reaches = new Map<string, Reach>();
+  let asked: { since: number; map: Map<string, Reach> } | undefined;
+  /** Who of these addresses, none of them in this organization, is on Krotri: only Krotri Mail knows. */
+  async function lookOutside(addresses: string[]): Promise<Map<string, Reach>> {
+    if (!asked || Date.now() - asked.since > 60_000) asked = { since: Date.now(), map: new Map() };
+    const { map } = asked;
+    const open = addresses.filter((a) => !map.has(a));
+    for (let i = 0; i < open.length; i += MAX_GUESTS) {
+      const response = await request('/api/e2ee/v1/mail/recipients', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipients: open.slice(i, i + MAX_GUESTS) }) });
+      const body = await response.json().catch(() => undefined) as { recipients?: unknown; error?: unknown } | undefined;
+      if (!response.ok) throw new ApiError(response.status, 'outside', typeof body?.error === 'string' ? body.error : 'Calendar could not look up that address. Try again.');
+      if (!list(body?.recipients)) throw new Error(UNCLEAR);
+      for (const r of body.recipients as { address?: unknown; class?: unknown }[]) {
+        if (typeof r?.address === 'string') map.set(r.address.toLowerCase(), r.class === 'outside' ? 'outside' : 'krotri');
+      }
+    }
+    for (const a of addresses) if (map.has(a)) reaches.set(a, map.get(a)!);
+    return map;
+  }
+
+  /** Who of `absent`, whom this organization doesn't have, gets ordinary mail. Somebody told by mail before still
+   * does while nobody can say more: Krotri Mail decides again when it sends. */
+  async function outsiders(absent: string[], item: PersonalItem | undefined, mail: boolean | undefined, told: (address: string) => boolean) {
+    const before = absent.filter((a) => item?.meeting?.guests.some((g) => g.told === 'outside' && g.address.toLowerCase() === a));
+    const about = absent.filter(told);
+    if (!mail || about.length === 0) return before;
+    const found = await lookOutside(about).catch((error) => {
+      if (signal.aborted || about.some((a) => !before.includes(a))) throw error;
+      return new Map<string, Reach>();
+    });
+    const krotri = about.filter((a) => found.get(a) === 'krotri');
+    if (krotri.length > 0) throw new GuestsRefused(krotri.map((email) => ({ email, krotri: true })));
+    return absent.filter((a) => found.get(a) === 'outside' || before.includes(a));
+  }
+
   /** `guestContacts`, asked anew when an answer that was kept leads nowhere: that person has left. */
   async function contactsOf(about: string[], found: Found) {
     const kept = about.some((a) => found.ids.has(a.toLowerCase()));
@@ -156,17 +209,19 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
 
   /** Runs one operation. `about` is everybody it may concern; only who the server's own directory names for an
    * address counts as that person. */
-  async function plan(op: GuestOperation, c: PersonalCalendar, uid: string, item: PersonalItem | undefined, about: string[], input: object, found = lookups()) {
+  async function plan(op: GuestOperation, c: PersonalCalendar, uid: string, item: PersonalItem | undefined, about: string[], input: object, found = lookups(), outside?: Outside) {
     const [{ contacts, absent }, pins] = await Promise.all([contactsOf(about, found), found.pins ??= readPins(signal)]);
     signal.throwIfAborted();
+    const Outside = outside && await outsiders(absent, item, outside.mail, outside.told);
     const out = await session.guestRequest(op, c.snapshot, { ...(item?.wire ?? { uid, component: 'VEVENT', skeleton: '', sealed: '' }), zone: browserZone() },
-      { ...input, Pins: pins, Contacts: contacts, ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
+      { ...input, Pins: pins, Contacts: contacts, ...(Outside?.length ? { Outside } : {}), ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
     const gone = (p: { email: string; account?: string }) => p.account === undefined && absent.includes(p.email.toLowerCase());
     return out.refused ? { ...out, refused: out.refused.map((p) => (gone(p) ? { email: p.email, gone: true as const } : p)) } : out;
   }
 
   function planned(out: GuestResult): { steps: NonNullable<GuestResult['steps']>; body: string; notSetUp: string[] } {
     if (out.refused) throw new GuestsRefused(out.refused);
+    if (out.mail) throw new MailUnseen(out.mail);
     if (out.full) throw new ApiError(422, 'full', FULL);
     if (out.problem) throw new ApiError(422, out.problem, PROBLEMS[out.problem] ?? UNCLEAR);
     if (out.body === undefined) throw new ApiError(0, 'unclear', UNCLEAR);
@@ -243,7 +298,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   }
 
   /** The user's own change: sent again as it was when its answer was lost. */
-  async function change(op: GuestOperation, c: PersonalCalendar, item: PersonalItem | undefined, about: string[], input: object) {
+  async function change(op: GuestOperation, c: PersonalCalendar, item: PersonalItem | undefined, about: string[], input: object, outside?: Outside) {
     const key = JSON.stringify([op, c.id, item?.name, item?.etag, input]);
     if (lost?.key === key) {
       const { sending } = lost;
@@ -253,7 +308,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     const uid = item?.wire.uid ?? crypto.randomUUID();
     const settled = item?.meeting?.mine ? await settle(item.meeting) : {};
     const found = lookups();
-    return again(found, async () => carryOut(c, item?.name ?? uid + '.ics', item, await plan(op, c, uid, item, about, { ...input, ...settled }, found), key));
+    return again(found, async () => carryOut(c, item?.name ?? uid + '.ics', item, await plan(op, c, uid, item, about, { ...input, ...settled }, found, outside), key));
   }
 
   async function states(ids: string[]) {
@@ -425,24 +480,28 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   signal.addEventListener('abort', () => clearInterval(checks), { once: true });
 
   return {
-    known: async (address) => {
-      const found = lookups();
+    known: async (address, mail) => {
+      const found = lookups(), of = address.toLowerCase();
       const { absent } = await guestContacts([address], signal, found);
       for (const a of absent) found.ids.delete(a); // they may join any moment
-      return absent.length === 0;
+      if (absent.length === 0) reaches.set(of, 'inside');
+      else if (mail) return (await lookOutside(absent)).get(of);
+      return absent.length === 0 ? 'inside' : undefined;
     },
-    save: (event, calendarID, { body, cancel, guests, notTold }) => alone(async () => {
+    reach: (address) => reaches.get(address.toLowerCase()),
+    save: (event, calendarID, { body, cancel, guests, notTold, mail, approved }) => alone(async () => {
       const at = event ? await host.item(event) : undefined;
       const c = at?.c ?? host.own().find((o) => o.id === calendarID);
       if (!c || c.readOnly) throw new ApiError(403, 'forbidden', 'Only an event in your own calendar can have guests.');
       const fields = body && host.fields(body);
       const before = at?.item.meeting?.guests.map((g) => g.address) ?? [];
       return change('saveGuests', c, at?.item, [...before, ...guests], {
-        ...(cancel ? { Cancel: true } : { Guests: guests, ...(at ? { Edit: { fields, scope: 'all' } } : { Fields: fields }) }), NotTold: notTold });
+        ...(cancel ? { Cancel: true } : { Guests: guests, ...(at ? { Edit: { fields, scope: 'all' } } : { Fields: fields }) }), NotTold: notTold, ...(approved ? { Approved: approved } : {}) },
+      { mail, told: (a) => !notTold.some((n) => n.toLowerCase() === a) });
     }),
-    remind: (event, to) => alone(async () => {
+    remind: (event, to, { mail, approved } = {}) => alone(async () => {
       const { c, item } = await host.item(event);
-      return change('remindGuests', c, item, to, { To: to });
+      return change('remindGuests', c, item, to, { To: to, ...(approved ? { Approved: approved } : {}) }, { mail, told: () => true });
     }),
     discard: (event) => alone(async () => {
       const { c, item } = await host.item(event);
@@ -483,6 +542,8 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   };
 }
 
+/** Whether people outside may be told by mail, and who of them is told at all. */
+type Outside = { mail?: boolean; told: (address: string) => boolean };
 /** What one pass over several messages reads only once. */
 type Found = GuestLookups & { pins?: ReturnType<typeof readPins> };
 

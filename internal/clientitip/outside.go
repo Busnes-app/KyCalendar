@@ -99,17 +99,17 @@ func (e *Env) mail(r Recipient, next *ical.Calendar, method string, m guestMessa
 	self, _ := itip.ParseAddress(e.Address)
 	to, _ := itip.ParseAddress(r.Address)
 	n := m.guest.Newest()
-	first := n == nil || n.Cancel || m.guest.Told != skeleton.ToldOutside
+	changed := method == itip.MethodRequest && n != nil && !n.Cancel && m.guest.Told == skeleton.ToldOutside
 	raw, out, err := outgoing(forOutside(next, method, self, to, "NEEDS-ACTION", pair), method, self, to)
 	if err != nil {
 		return nil, nil, err
 	}
 	p := &MailPreview{Address: to.Email(), WasInside: m.guest.Told != "" && m.guest.Told != skeleton.ToldOutside}
-	p.Subject, p.Text = out.Text(first)
+	p.Subject, p.Text = out.Text(changed)
 	if !p.seen(e.Approved) {
 		return nil, p, nil
 	}
-	msg, err := e.external(r, method, uidOf(next), "", pair, raw, method == itip.MethodRequest && !first)
+	msg, err := e.external(r, method, uidOf(next), "", pair, raw, changed)
 	if err == nil && msg == nil {
 		err = ErrNoMail
 	}

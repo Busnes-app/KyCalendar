@@ -28,6 +28,8 @@ import (
 //	                         …/objects/<name>/guests. A retry sends the same body, byte for byte
 //	{refused}                nothing may go to these people, and nothing went to anybody: their security key
 //	                         changed, or it isn't clear whose address it is
+//	{mail}                   what people outside would get by ordinary mail (clientitip.MailPreview). Nothing went
+//	                         to anybody: the same request with it as Approved sends it
 //	{full}                   no room for another person in the pins
 //	{problem}                a code from guestProblem
 //	{ask}                    the person decides first (fileInboxItem)
@@ -40,6 +42,9 @@ type guestRequest struct {
 	// ExpectPartsVersion is passed on; Delivered and Failed are the message IDs the server says that about.
 	ExpectPartsVersion *int64
 	Delivered, Failed  []string
+	// Outside are the addresses the servers call outside, Approved the mails the person has seen (clientitip.Env).
+	Outside  []string
+	Approved []clientitip.MailPreview
 
 	// saveGuests: Fields make a new event (calendar.EventFields), Edit changes the stored one
 	// (clientcore.EventEdit; none if only the guests change), Cancel calls it off.
@@ -129,7 +134,7 @@ func (w *guestWork) look() error {
 	if err != nil {
 		return err
 	}
-	env.Meet = w.meet
+	env.Meet, env.Outside, env.Approved = w.meet, w.req.Outside, w.req.Approved
 	if w.env == nil {
 		w.env = env
 	} else {
@@ -286,7 +291,8 @@ func (w *guestWork) refused(addrs []string) (any, error) {
 func guestProblem(err error) (any, error) {
 	for code, is := range map[string]error{"too_many_guests": clientitip.ErrTooManyGuests, "text_too_long": clientitip.ErrTextTooLong,
 		"event_repeats": clientitip.ErrRepeats, "event_ended": clientitip.ErrEnded, "no_guests": clientitip.ErrNoGuests, "not_invited": clientitip.ErrNotInvited,
-		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken} {
+		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken,
+		"not_mailable": clientitip.ErrNotMailable, "mail_off": clientitip.ErrNoMail} {
 		if errors.Is(err, is) {
 			return map[string]any{"problem": code}, nil
 		}
@@ -298,13 +304,22 @@ func guestProblem(err error) (any, error) {
 }
 
 type wireMessage struct {
-	Recipient      string `json:"recipient"`
-	Method         string `json:"method"`
-	UID            string `json:"uid"`
-	MessageID      string `json:"message_id"`
-	Skeleton       string `json:"skeleton"`
-	EnvelopeRecord []byte `json:"envelope_record"`
-	Sealed         []byte `json:"sealed,omitempty"`
+	Recipient      string    `json:"recipient"`
+	Method         string    `json:"method"`
+	UID            string    `json:"uid"`
+	MessageID      string    `json:"message_id"`
+	Skeleton       string    `json:"skeleton,omitempty"`
+	EnvelopeRecord []byte    `json:"envelope_record,omitempty"`
+	Sealed         []byte    `json:"sealed,omitempty"`
+	KyPost         *wireMail `json:"kypost,omitempty"`
+}
+
+// wireMail is what KyPost needs to open a message to somebody outside; it is bound into it.
+type wireMail struct {
+	Cell       string `json:"cell"`
+	KeyVersion uint64 `json:"key_version"`
+	Class      string `json:"class"`
+	Expires    uint64 `json:"expires"`
 }
 
 type wireUntold struct {
@@ -330,6 +345,9 @@ func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err 
 	}
 	if len(plan.Refused) > 0 {
 		return w.refused(plan.Refused)
+	}
+	if len(plan.Mail) > 0 {
+		return map[string]any{"mail": plan.Mail}, nil
 	}
 	defer clear(plan.Object)
 	body, err := sealGuests(w.col, w.item.UID, w.opened, plan, src)
@@ -373,8 +391,12 @@ func sealGuests(col *clientcore.Collection, uid string, opened *clientcore.Opene
 	}
 	body := &guestBody{Skeleton: string(sk), Sealed: sealed, GuestsUnchanged: plan.Unchanged}
 	for _, m := range plan.Messages {
-		body.Messages = append(body.Messages, wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
-			Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed})
+		wire := wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
+			Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed}
+		if k := m.KyPost; k != nil {
+			wire.KyPost = &wireMail{k.Cell, k.KeyVersion, k.Class, k.Expires}
+		}
+		body.Messages = append(body.Messages, wire)
 	}
 	for _, u := range plan.NotTold {
 		body.NotTold = append(body.NotTold, wireUntold{u.Address, u.MessageID})
