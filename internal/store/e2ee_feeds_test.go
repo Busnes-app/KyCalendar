@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -66,18 +67,18 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 		"a calendar-key part": obj(calPart),
 		"another provenance":  obj(under(wk, 1, "client")),
 	} {
-		if err := cs.ReplaceSealedSubscription(ctx, cal.ID, objs, store.OwnerLimits{}, wrap); !errors.Is(err, store.ErrInvalidParts) {
+		if err := cs.ReplaceSealedSubscription(ctx, cal.ID, objs, store.OwnerLimits{}, wrap, "m"); !errors.Is(err, store.ErrInvalidParts) {
 			t.Errorf("%s: %v, want ErrInvalidParts", name, err)
 		}
 	}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, store.WorkerWrap{ID: wk.ID, Version: 1}); !errors.Is(err, store.ErrInvalidParts) {
+	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, store.WorkerWrap{ID: wk.ID, Version: 1}, "m"); !errors.Is(err, store.ErrInvalidParts) {
 		t.Errorf("no wrap: %v", err)
 	}
 	stale := store.WorkerWrap{ID: wk.ID, Version: 2, Wrapped: []byte("wrapped")}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 2, "feed")), store.OwnerLimits{}, stale); !errors.Is(err, store.ErrRotateRequired) {
+	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 2, "feed")), store.OwnerLimits{}, stale, "m"); !errors.Is(err, store.ErrRotateRequired) {
 		t.Errorf("a version the calendar doesn't have: %v, want ErrRotateRequired", err)
 	}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap); err != nil {
+	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 	got, err := cs.WorkerWraps(ctx, cal.ID, []string{wk.ID, other.ID})
@@ -86,11 +87,40 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 	}
 	// The next run's key replaces this one in the same write.
 	next := store.WorkerWrap{ID: other.ID, Version: 1, Wrapped: []byte("next")}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(other, 1, "feed")), store.OwnerLimits{}, next); err != nil {
+	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(other, 1, "feed")), store.OwnerLimits{}, next, "m"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := cs.WorkerWraps(ctx, cal.ID, []string{wk.ID, other.ID}); len(got) != 1 || got[other.ID].ID != other.ID {
 		t.Fatalf("after the next run: %+v", got)
+	}
+	// Deleting the calendar takes its row, then its worker's key. A refresh takes them in that order too:
+	// while it waits for the row it holds no key, so the two never wait for each other.
+	if os.Getenv("KY_TEST_POSTGRES_DSN") != "" {
+		db, _ := store.DBForTest(st)
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM calendars WHERE id = $1 FOR UPDATE`, cal.ID); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m")
+		}()
+		for waiting, end := 0, time.Now().Add(10*time.Second); waiting == 0; time.Sleep(10 * time.Millisecond) {
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`).Scan(&waiting); err != nil || time.Now().After(end) {
+				t.Fatalf("the refresh didn't wait for the calendar: %v", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM worker_keys WHERE calendar_id = $1 FOR UPDATE NOWAIT`, cal.ID); err != nil {
+			t.Errorf("a refresh holds the key while it waits for the calendar: %v", err)
+		}
+		tx.Rollback()
+		if err := <-done; err != nil {
+			t.Errorf("the refresh after it: %v", err)
+		}
 	}
 	// A calendar with objects can't be attached; detach leaves the calendar.
 	if err := cs.DetachSubscription(ctx, cal.ID); err != nil {

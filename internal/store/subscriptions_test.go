@@ -332,3 +332,94 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 		}
 	}
 }
+
+// The subscriptions of a paused, disabled or removed owner, or of one who became an administrator, aren't due and take no write; once the
+// owner is back they are due again and take the new version.
+func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := store.Open(ctx, testdb.Seeded(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	const issuer = "kyidentity https://id.example"
+	seedUsers(t, st, &store.User{ID: "usr_a", Username: "a", Role: "user", Status: "active", SSOProvider: "kysignon", SSOIssuer: issuer, SSOSubject: "a"})
+	users, cs := st.Users(), st.Calendars()
+	c := subscribed(t, cs, "cal_wait")
+	var updates int64
+	next := func() store.DirectoryOrder {
+		updates++
+		return store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}
+	}
+	replace := func(data string) error {
+		return cs.ReplaceSubscriptionObjects(ctx, c.ID, []*store.CalendarObject{obj("", "a.ics", "a", data, 1, i64(2))}, store.OwnerLimits{}, nil)
+	}
+	due := func() int {
+		t.Helper()
+		subs, err := cs.DueSubscriptions(ctx, time.Now().Add(time.Hour), 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(subs)
+	}
+	resume := func() error { return users.ResumeSSOUser(ctx, "usr_a", next()) }
+	enable := func() error { return users.EnableKyIdentityUser(ctx, store.System, "usr_a", issuer) }
+	setRole := func(role string) error {
+		db, q := store.DBForTest(st)
+		_, err := db.ExecContext(ctx, q(`UPDATE users SET role = ? WHERE id = 'usr_a'`), role)
+		return err
+	}
+	if err := replace("start"); err != nil {
+		t.Fatal(err)
+	}
+	last := "start"
+	for _, k := range []struct {
+		name       string
+		stop, back func() error
+	}{
+		{"paused", func() error { return users.PauseSSOUser(ctx, "usr_a", next()) }, resume},
+		{"administrator", func() error { return setRole("admin") }, func() error { return setRole("user") }},
+		{"disabled", func() error { return users.EndSSOUser(ctx, "usr_a", next()) }, resume},
+		{"removed", func() error { return users.RevokeSSOUser(ctx, "usr_a", true) }, enable},
+	} {
+		if err := k.stop(); err != nil {
+			t.Fatalf("%s: %v", k.name, err)
+		}
+		before, err := cs.GetSubscription(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := due(); n != 0 {
+			t.Errorf("%s: %d due, want none", k.name, n)
+		}
+		if paused, err := cs.SubscriptionPaused(ctx, c.ID); err != nil || !paused {
+			t.Errorf("%s: paused %v %v, want true", k.name, paused, err)
+		}
+		changed := *before
+		changed.ETag, changed.Failures = "new", 3
+		for what, err := range map[string]error{
+			"replace": replace(k.name),
+			"check":   cs.RecordSubscriptionCheck(ctx, &changed),
+			"link":    cs.SetSubscriptionSource(ctx, c.ID, "sealed-new", "new.example"),
+		} {
+			if !errors.Is(err, store.ErrOwnerPaused) {
+				t.Errorf("%s: %s: %v, want ErrOwnerPaused", k.name, what, err)
+			}
+		}
+		if after, err := cs.GetSubscription(ctx, c.ID); err != nil || !reflect.DeepEqual(after, before) || names(t, cs, c.ID)["a.ics"] != last {
+			t.Errorf("%s: stored %+v %v, had %+v", k.name, after, err, before)
+		}
+
+		if err := k.back(); err != nil {
+			t.Fatalf("back from %s: %v", k.name, err)
+		}
+		if n := due(); n != 1 {
+			t.Errorf("back from %s: %d due, want 1", k.name, n)
+		}
+		if err := replace(k.name); err != nil || names(t, cs, c.ID)["a.ics"] != k.name {
+			t.Errorf("back from %s: %v %v", k.name, err, names(t, cs, c.ID))
+		}
+		last = k.name
+	}
+}

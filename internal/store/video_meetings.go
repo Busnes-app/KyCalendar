@@ -215,7 +215,7 @@ func (c *calendarStore) MeetingGuests(ctx context.Context, meetingID string) ([]
 // SetMeetingGuests replaces the meeting's guests and records guestsError and refreshAt (nil:
 // no daily refresh) in one transaction.
 func (c *calendarStore) SetMeetingGuests(ctx context.Context, meetingID string, guests []MeetingGuest, guestsError string, refreshAt *time.Time) error {
-	tx, err := c.store.db.BeginTx(ctx, nil)
+	tx, err := c.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}

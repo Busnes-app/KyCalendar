@@ -179,6 +179,7 @@ type Subscription struct {
 	NextCheckAt                             time.Time
 	Failures                                int
 	Error                                   string // short message for the last failure; "" after a success
+	FeedMark                                string // keyed fingerprint of the content a hosted refresh stored last; "" for none
 }
 
 // WorkerWrap is one worker run's AES key wrapped to a calendar key version's public key
