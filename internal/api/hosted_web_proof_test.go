@@ -290,10 +290,11 @@ func TestHostedKeyWritesPerHour(t *testing.T) {
 		{"POST", "/api/e2ee/v1/calendars"}, {"POST", "/api/e2ee/v1/accounts/me/chains/pins"}, {"POST", "/api/e2ee/v1/accounts/me/reset"},
 		{"PUT", "/api/e2ee/v1/accounts/me/slots/keyring"}, {"PUT", "/api/e2ee/v1/accounts/me/previous-keys/1"},
 		{"POST", "/api/e2ee/v1/calendars/x/chains/calendar"}, {"POST", "/api/e2ee/v1/groups/x/chains/group"},
+		{"POST", "/api/e2ee/v1/org/root"}, {"POST", "/api/e2ee/v1/calendars/x/bootstrap-group-grant"},
 	}
 	alice, bob := member("alice"), member("bob")
 	for i := range 300 {
-		if code, _ := send(alice, routes[i%len(routes)]); code != 400 && code != 404 {
+		if code, _ := send(alice, routes[i%len(routes)]); code != 400 && code != 403 && code != 404 {
 			t.Fatalf("write %d %v: %d", i+1, routes[i%len(routes)], code)
 		}
 	}

@@ -8,7 +8,8 @@
   and their history. Each one is written once more after the upgrade. One additive migration (67).
 
 - The outside calendars of a person who is disabled, removed or has lost access to KyCalendar are no longer fetched
-  or written. The copy stays as it was, also for people it is shared with, and the refresh goes on once the person is back.
+  or written, nor are those of somebody who became an administrator. The copy stays as it was, also for people it is
+  shared with, and the refresh goes on once the person is back.
 
 - Multi-tenant: groups from KyIdentity no longer get a group calendar, because its name would be readable
   to the server. Self-hosted servers keep them. Those that exist stay unchanged until an operator runs
@@ -23,7 +24,8 @@
   its calendars, and 300 such writes an hour. Other people on a calendar can use at most half of its owner's room,
   and one person at most half of a group's. A calendar can be shared about 750 times, an account's calendars
   together about 2000 times. The page then says that the limit is reached. Changing a key stays possible for
-  longer, and taking access away has 32 MiB of its own. The 128 KiB also hold on a self-hosted server.
+  longer, and taking access away has 32 MiB of its own. The 128 KiB also hold on a self-hosted server. So does
+  this: removing a device or a key slot that isn't there is refused.
 
 - Multi-tenant: when KyIdentity deletes a person, their username is free at once, so somebody who comes
   back with a new account can sign in under the old name; until now that was refused. The new account

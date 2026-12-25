@@ -77,13 +77,13 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 
 	// Org root and org-admin cutoff metadata listing (EE13, EE22).
 	handle("GET /api/e2ee/v1/org/root", s.requireE2EE(false, s.handleE2EEGetOrgRoot))
-	handle("POST /api/e2ee/v1/org/root", s.requireE2EE(true, s.handleE2EEAppendOrgRoot))
+	handle("POST /api/e2ee/v1/org/root", s.requireE2EE(true, s.keyWrite(s.handleE2EEAppendOrgRoot)))
 	handle("GET /api/e2ee/v1/org/admin-chains", s.requireE2EE(false, s.handleE2EEOrgAdminChains))
 
 	// Calendar and group chains (verified device required for writes, P2 L1507-1510, P4 / CE5).
 	handle("GET /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetCalendarChain))
 	handle("POST /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(true, s.keyWrite(s.handleE2EEAppendCalendarChain)))
-	handle("POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant", s.requireE2EE(true, s.handleE2EEBootstrapGroupGrant))
+	handle("POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant", s.requireE2EE(true, s.keyWrite(s.handleE2EEBootstrapGroupGrant)))
 	handle("GET /api/e2ee/v1/calendars/{id}/audit", s.requireE2EE(false, s.handleE2EEGetCalendarAudit))
 	handle("GET /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetGroupChain))
 	handle("POST /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(true, s.keyWrite(s.handleE2EEAppendGroupChain)))
@@ -138,10 +138,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "Precondition failed", "code": "conflict"})
 	case errors.Is(err, store.ErrSyncTokenExpired):
 		s.writeJSON(w, http.StatusGone, map[string]string{"error": "Sync token expired", "code": "sync_token_expired"})
-	case errors.Is(err, store.ErrStorageGrantUnanswered):
+	case errors.Is(err, store.ErrStorageGrantUnanswered), errors.Is(err, store.ErrQuotaExceeded):
 		s.writeAPIError(w, quotaAPIError(err))
-	case errors.Is(err, store.ErrQuotaExceeded):
-		s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Storage or object quota exceeded", "code": "quota"})
 	case errors.Is(err, store.ErrReadOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar is read-only", "code": "read_only"})
 	default:

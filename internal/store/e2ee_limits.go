@@ -17,8 +17,10 @@ const maxKeyRecord = 128 << 10
 // record can bring hundreds of them.
 const maxWrappedSeed, maxWrapRecord = 4 << 10, 8 << 10
 
-// A record that takes access away has about 4 KB, and the heads of the chains it ends beside that.
-const maxRemoval = 8 << 10
+// A record that takes access away has about 4 KB, a new identity's device 7 KB and its bundle 8 KB. The
+// current heads of the chains it ends come beside that, about 150 bytes each: they are compared with the
+// real ones, so there are no more of them than chains.
+const maxRemoval, maxResetBundle, maxCutoff = 8 << 10, 16 << 10, 256
 
 // keyLimits bound what one account keeps in key material on a hosted server, where it counts for no
 // storage quota. A chain past contentkey.MaxChainRecords (1024), or for pins and slots past the API's
@@ -111,12 +113,38 @@ FROM (SELECT COALESCE(MAX(version), 0) AS newest FROM calendar_keys WHERE calend
 	return due, err
 }
 
-// removalSize refuses a record that takes access away and is larger than one has to be.
-func removalSize(raw []byte, rec contentkey.Record) error {
-	if useOf(rec) == usesLess && len(raw)-len(recordCutoffsField(rec)) > maxRemoval {
+// removalSize refuses a record of usesLess that is larger than one has to be: limit without the current heads.
+func removalSize(raw []byte, rec contentkey.Record, limit int) error {
+	size := len(raw)
+	if cutoffs, err := contentkey.DecodeCutoffs(recordCutoffsField(rec)); err == nil {
+		for _, c := range cutoffs {
+			if c.Current { // checkCutoffsTx compares it
+				size -= min(len(c.ChainID)+len(c.Head), maxCutoff)
+			}
+		}
+	}
+	if size > limit {
 		return ErrObjectTooLarge
 	}
 	return nil
+}
+
+// keyRows is how many slots and previous keys a write added: one that only replaces a row is as good as
+// none, so whoever is at the limit can still renew what they have.
+type keyRows struct{ slots, previous int }
+
+// room is how many slots and previous keys an account may have after a write that added rows. The ordinary
+// numbers hold for every use. Only what the use can't do without may pass them, up to twice as many: a
+// removal brings the old account key, a new identity (reset) also its device and recovery slot.
+func (l keyLimits) room(use keyUse, reset bool, added keyRows) (slots, previous int64) {
+	slots, previous = l.Slots, l.PreviousKeys
+	if use == usesLess {
+		previous *= 2
+		if reset && added.slots <= 2 {
+			slots *= 2
+		}
+	}
+	return slots, previous
 }
 
 func keySize(parts ...[]byte) error {
@@ -149,10 +177,10 @@ func (e *e2eeStore) chainRoom(typ string, use keyUse, seq uint64) error {
 }
 
 // keyRoom is checked after a write to scopeID's chain of kind, in its transaction and under the
-// organization's lock: what the account it belongs to, or the group, now keeps. rows is whether the write
-// brought slots or previous keys: only then their number counts. A group belongs to nobody, so actor may
+// organization's lock: what the account it belongs to, or the group, now keeps. added are the slots and
+// previous keys the write added: only then their number counts. A group belongs to nobody, so actor may
 // use half of its room: one person alone never keeps the others from changing its key or its members.
-func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID, actor string, use keyUse, rows bool) error {
+func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID, actor string, use keyUse, added keyRows) error {
 	if !e.store.requireSealed.Load() {
 		return nil
 	}
@@ -185,7 +213,7 @@ func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID, acto
 	}
 	err := tx.QueryRowContext(ctx, e.q(`SELECT
  COALESCE((SELECT SUM(LENGTH(record) + COALESCE(LENGTH(sealed), 0)) FROM account_chain_records WHERE user_id = u.id), 0)
- + COALESCE((SELECT SUM(LENGTH(wrapped) + LENGTH(params) + COALESCE(LENGTH(account_wrap), 0) + COALESCE(LENGTH(account_wrap_record), 0)) FROM key_slots WHERE user_id = u.id), 0)
+ + COALESCE((SELECT SUM(LENGTH(wrapped) + OCTET_LENGTH(params) + COALESCE(LENGTH(account_wrap), 0) + COALESCE(LENGTH(account_wrap_record), 0)) FROM key_slots WHERE user_id = u.id), 0)
  + COALESCE((SELECT SUM(LENGTH(sealed_seed) + COALESCE(LENGTH(record), 0)) FROM account_previous_keys WHERE user_id = u.id), 0)
  + COALESCE((SELECT SUM(LENGTH(r.record)) FROM calendars c JOIN calendar_chain_records r ON r.calendar_id = c.id WHERE c.owner_kind = 'user' AND c.owner_id = u.id), 0)
  + COALESCE((SELECT SUM(LENGTH(h.wrapped_seed) + COALESCE(LENGTH(h.wrap_record), 0)) FROM calendars c JOIN calendar_key_holders h ON h.calendar_id = c.id WHERE c.owner_kind = 'user' AND c.owner_id = u.id), 0)
@@ -195,25 +223,28 @@ FROM users u WHERE u.id = ?`), user).Scan(&bytes, &slots, &previous)
 	if err != nil {
 		return err
 	}
-	if use == usesLess { // a removed device or a new identity can bring a new key with it
-		l.Slots, l.PreviousKeys = 2*l.Slots, 2*l.PreviousKeys
-	}
+	maxSlots, maxPrevious := l.room(use, kind == "bundle", added)
 	switch {
 	case bytes > limit:
 		return full()
-	case rows && slots > l.Slots:
-		return countQuota(QuotaUserCap, unitKeySlots, int(l.Slots), int(slots)-1, 1)
-	case rows && previous > l.PreviousKeys:
-		return countQuota(QuotaUserCap, unitPreviousKeys, int(l.PreviousKeys), int(previous)-1, 1)
+	case added.slots > 0 && slots > maxSlots:
+		return countQuota(QuotaUserCap, unitKeySlots, int(maxSlots), int(slots)-added.slots, added.slots)
+	case added.previous > 0 && previous > maxPrevious:
+		return countQuota(QuotaUserCap, unitPreviousKeys, int(maxPrevious), int(previous)-added.previous, added.previous)
 	}
 	return nil
 }
 
 // groupShare refuses actor's record in groupID's chain of kind, already written, when more than half of
-// what use allows is theirs. total is all the group keeps.
+// the records use allows are theirs. In bytes they may have half of what adding somebody allows, so that
+// there is always room to add somebody, and half of the hard limit when they take access away. total is
+// all the group keeps.
 func (e *e2eeStore) groupShare(ctx context.Context, tx *sql.Tx, kind, groupID, actor string, use keyUse, total int64) error {
-	records, limit := e.store.keyLimits.limits("", use)
-	records, limit = records/2, limit/2
+	records, _ := e.store.keyLimits.limits("", use)
+	records, limit := records/2, e.store.keyLimits.Bytes/2
+	if use == usesLess {
+		limit = e.store.keyLimits.HardBytes / 2
+	}
 	var length, own, bytes int64
 	if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM group_chain_records WHERE group_id = ? AND chain = ?`), groupID, kind).Scan(&length); err != nil {
 		return err

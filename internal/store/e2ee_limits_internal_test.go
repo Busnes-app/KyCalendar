@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -48,5 +50,49 @@ func TestWrapsAreBounded(t *testing.T) {
 	}
 	if wrapSize(make([]byte, maxWrappedSeed+1), nil) == nil || wrapSize(nil, make([]byte, maxWrapRecord+1)) == nil {
 		t.Error("a wrap past its limit was accepted")
+	}
+}
+
+// A record that takes access away may be as long as the chains it ends are many: their current heads were
+// compared with the real ones. Nothing else in it is, so the rest is bounded.
+func TestRemovalsAreBounded(t *testing.T) {
+	revoke := func(n, idSize int, current bool) error {
+		t.Helper()
+		var cs []contentkey.Cutoff
+		for i := range n {
+			id := append(bytes.Repeat([]byte("c"), idSize), []byte(strconv.Itoa(i))...)
+			cs = append(cs, contentkey.Cutoff{ChainID: contentkey.ChainID("calendar", string(id)), Current: current})
+		}
+		cutoffs, err := contentkey.EncodeCutoffs(cs...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		none, err := contentkey.EncodeHashes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := contentkey.NewRecord(contentkey.TypeDevice, "org", []byte("u"), []byte("1"), none, []byte("revoke"), []byte("d"), nil, nil, nil, cutoffs, none)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if useOf(rec) != usesLess {
+			t.Fatal("not a removal")
+		}
+		return removalSize(rec.Encode(), rec, maxRemoval)
+	}
+	for _, c := range []struct {
+		what      string
+		n, idSize int
+		current   bool
+		ok        bool
+	}{
+		{"300 current heads", 300, 40, true, true},
+		{"a few old heads", 20, 40, false, true},
+		{"300 old heads", 300, 40, false, false},
+		{"50 current heads with long IDs", 50, 1000, true, false},
+	} {
+		if err := revoke(c.n, c.idSize, c.current); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.what, err)
+		}
 	}
 }

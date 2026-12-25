@@ -83,7 +83,7 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 		return ErrInvalidParts
 	}
 	slot := E2EEKeySlot{UserID: userID, SlotID: "keyring", Kind: "keyring", Wrapped: batch.Wrapped, Params: base64.RawURLEncoding.EncodeToString(batch.InboxWrap), PublicKey: keys.Slot, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, AccountKeyVersion: 1}
-	if err = e.upsertSlotTx(ctx, tx, org, slot, now); err != nil {
+	if _, err = e.upsertSlotTx(ctx, tx, org, slot, now); err != nil {
 		return err
 	}
 	if err = e.upsertAccountKeyTx(ctx, tx, org, &E2EEKeyVersion{ScopeID: userID, Version: 1, PublicKey: keys.Account}, now); err != nil {
