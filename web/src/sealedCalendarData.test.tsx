@@ -535,6 +535,11 @@ it('shows a changed occurrence with its own text, so moving it keeps that text',
   expect(other.ev.series_text).toBeUndefined();
 });
 
+it('shows a changed occurrence without its series as an event of its own', async () => {
+  const { ev } = await writableData({ alone: true, overrides: { '20261214T100000Z': { title: 'Own title', notes: '', location: '' } } });
+  expect([ev.title, ev.alone, ev.recurring, ev.editable, ev.recurrence_id, ev.series_text]).toEqual(['Own title', true, false, true, '20261214T100000Z', undefined]);
+});
+
 it('carries the series\' own all-day status beside its dates', async () => {
   // A timed occurrence of an all-day series.
   const { ev } = await writableData({ series_start: '2026-12-01', series_end: '2026-12-02', all_day: true });
@@ -699,7 +704,8 @@ it('creates, changes and deletes sealed tasks with their preconditions', async (
   vi.mocked(calendarCrypto.newPersonalTask).mockResolvedValue(sealedOut);
   vi.mocked(calendarCrypto.editPersonalTask).mockResolvedValue(sealedOut);
   const uid = await data.tasks.createTask('tasks', { title: 'New', due: '2026-12-21', files: [] });
-  expect(vi.mocked(calendarCrypto.newPersonalTask).mock.calls[0].slice(1)).toEqual([{ uid, component: 'VTODO' }, { title: 'New', due: '2026-12-21' }]);
+  expect(vi.mocked(calendarCrypto.newPersonalTask).mock.calls[0].slice(1)).toEqual([{ uid, component: 'VTODO' }, // In the browser's zone, so a repeating task stays at its time when the clocks change.
+    { title: 'New', due: '2026-12-21', zone: Intl.DateTimeFormat().resolvedOptions().timeZone }]);
   expect(vi.mocked(putPersonalObject).mock.calls[0][3]).toBe(uid + '.ics');
   await data.tasks.patchTask(t, { status: 'COMPLETED' });
   const [, wire, edit] = vi.mocked(calendarCrypto.editPersonalTask).mock.calls[0];
@@ -987,7 +993,7 @@ it('exports every owned collection, item by item, and lists what does not open',
   expect(out.calendars.map((c) => [c.name, c.kind, c.closed, pieces(c.ics), pieces(c.separate), c.items.map((i) => i.name), c.unreadable.map((i) => i.name)])).toEqual([
     ['Work', 'VEVENT', undefined, ['uid-a;', 'end'], ['uid-d;'], ['a', 'd'], ['b', 'c']],
     ['Tasks', 'VTODO', undefined, ['uid-t;', 'end'], [], ['t'], []],
-    [closed.name, 'VEVENT', true, [], [], [], []],
+    [closed.name, 'VEVENT', { id: closed.id, why: "the key of somebody you share it with changed, and you haven't confirmed the new one" }, [], [], [], []],
   ]);
   expect(calendarCrypto.exportBegin).toHaveBeenCalledTimes(2);
   // Reading only: no write proof, no request of its own.
@@ -1056,6 +1062,11 @@ it('an export that cannot read everything fails whole, one runs at a time, and l
   const data = sealedCalendarData(session()), page = new AbortController();
   vi.mocked(syncPersonalItems).mockRejectedValueOnce(new Error('offline'));
   await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('offline');
+  // Nor is a calendar the server gave no answer about one that doesn't open.
+  vi.mocked(personalCalendars).mockResolvedValueOnce([work, { ...closed, unanswered: true }]);
+  vi.mocked(syncPersonalItems).mockResolvedValueOnce({ token: 't', items: new Map() });
+  await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('Try again');
+  vi.mocked(calendarCrypto.exportEnd).mockClear();
   // A failure of the module itself is not the item's fault.
   vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')]]) });
   vi.mocked(calendarCrypto.exportItem).mockResolvedValueOnce({ ics: hand('a'), merged: true }).mockRejectedValueOnce(new Error('Could not load Calendar encryption.'));

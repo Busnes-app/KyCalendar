@@ -45,6 +45,8 @@ export interface EventInfo {
   // Hosted: a series with guests' own RRULE and when its last date ends (none without end), and whether single
   // dates of a series were changed on their own.
   rule?: string; last_end?: string; changed_dates?: true;
+  // A changed occurrence without its series (hosted): edited and deleted as this occurrence only.
+  alone?: boolean;
   // Meetings: status is the PARTSTAT; my_status is set only for an invited viewer who is not the organizer.
   organizer?: string; attendees?: Attendee[]; my_status?: string;
   // A sealed event with guests, as the browser opened it (hosted).

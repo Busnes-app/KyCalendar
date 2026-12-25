@@ -82,6 +82,9 @@ type Server struct {
 	presence        presenceCache
 	kymessagesState kypostState
 	kymessagesKick  chan struct{}
+	// sealedMeetings lets a hosted event take a video meeting. Off: no client opens an event with a room
+	// link yet (its part is under a worker key). Tests of the link itself turn it on.
+	sealedMeetings bool
 	// kypostReplay remembers KyPost event IDs inside the signature window.
 	kypostReplay syncauth.Replay
 	// directoryReplay guards KyIdentity's multi-tenant directory events (handleTenantDirectory).
@@ -549,7 +552,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 	case errors.Is(err, auth.ErrNativeWriteRefused):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 	case errors.Is(err, auth.ErrExportOnly):
-		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only download your calendars", "code": "export_only"})
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This sign-in can only export your calendars", "code": "export_only"})
 	case errors.Is(err, auth.ErrOrgNotActive):
 		s.writeAPIError(w, errOrgNotServing)
 	case errors.Is(err, auth.ErrAccountRevoked):

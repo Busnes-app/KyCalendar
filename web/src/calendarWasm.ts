@@ -30,6 +30,8 @@ export interface PersonalItemView {
   series_start?: string; series_end?: string; all_day?: boolean;
   // A series with guests: its RRULE, and when its last date ends (none for one without end).
   rule?: string; last_end?: string;
+  // Only changed occurrences, without their series: the item's own text is the first one's.
+  alone?: boolean;
   // A changed occurrence's own text, its own times where they read, and the end the series gave it, by occurrence key.
   overrides?: Record<string, { title: string; notes: string; location: string;
     start?: string; end?: string; all_day?: boolean; zone?: string; floating?: boolean; was_end?: string }>;

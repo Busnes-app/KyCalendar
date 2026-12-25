@@ -1,5 +1,5 @@
 import { secureFetch } from './api';
-import { ApiError, shownText, type Answer, type EventBody, type EventInfo } from './calendarApi';
+import { ApiError, browserZone, shownText, type Answer, type EventBody, type EventInfo } from './calendarApi';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type GuestLookups, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { type GuestOperation, type GuestPerson, type GuestResult, type SealedInvite } from './calendarWasm';
@@ -159,7 +159,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   async function plan(op: GuestOperation, c: PersonalCalendar, uid: string, item: PersonalItem | undefined, about: string[], input: object, found = lookups()) {
     const [{ contacts, absent }, pins] = await Promise.all([contactsOf(about, found), found.pins ??= readPins(signal)]);
     signal.throwIfAborted();
-    const out = await session.guestRequest(op, c.snapshot, item?.wire ?? { uid, component: 'VEVENT', skeleton: '', sealed: '' },
+    const out = await session.guestRequest(op, c.snapshot, { ...(item?.wire ?? { uid, component: 'VEVENT', skeleton: '', sealed: '' }), zone: browserZone() },
       { ...input, Pins: pins, Contacts: contacts, ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
     const gone = (p: { email: string; account?: string }) => p.account === undefined && absent.includes(p.email.toLowerCase());
     return out.refused ? { ...out, refused: out.refused.map((p) => (gone(p) ? { email: p.email, gone: true as const } : p)) } : out;

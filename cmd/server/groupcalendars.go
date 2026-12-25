@@ -29,7 +29,7 @@ func runRemoveGroupCalendars(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.Database)
+	st, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return err
 	}

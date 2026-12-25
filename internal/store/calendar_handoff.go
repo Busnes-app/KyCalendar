@@ -15,6 +15,9 @@ import (
 type CalendarHandoff struct {
 	keyringhandoff.Binding
 	Delivered bool `json:"delivered"`
+	// ExportOnly: the session only reads for an export. Its key is for opening what is there, so
+	// Delivered, which allows a first setup, is never set with it.
+	ExportOnly bool `json:"export_only,omitempty"`
 }
 
 func (s *sessionStore) insertCalendarHandoff(ctx context.Context, tx *sql.Tx, sessionID string, b *CalendarHandoff) error {
@@ -38,9 +41,10 @@ func (s *sessionStore) ClaimCalendarHandoff(ctx context.Context, org OrgID, user
 WHERE session_id = ? AND org_id = ? AND expires_ms > ?
 AND EXISTS (SELECT 1 FROM sessions sess JOIN users u ON sess.user_id=u.id
 WHERE sess.token_hash=? AND u.org_id=? AND u.id=? AND u.sso_subject=calendar_handoff.subject AND u.status='active'
-AND sess.expires_at > ? AND sess.hard_expires_at > ? AND NOT sess.export_only)
-RETURNING org_id, subject, issuer, redirect_uri, code, nonce, public_key, expected, delivered`),
-		sessionID, org, now.UnixMilli(), sessionID, org, userID, now.UTC(), now.UTC()).Scan(&b.OrgID, &b.UserID, &b.Issuer, &b.RedirectURI, &b.Code, &b.Nonce, &b.KeyringPK, &b.HandoffExpected, &b.Delivered)
+AND sess.expires_at > ? AND sess.hard_expires_at > ?)
+RETURNING org_id, subject, issuer, redirect_uri, code, nonce, public_key, expected, delivered,
+(SELECT export_only FROM sessions WHERE token_hash = calendar_handoff.session_id)`),
+		sessionID, org, now.UnixMilli(), sessionID, org, userID, now.UTC(), now.UTC()).Scan(&b.OrgID, &b.UserID, &b.Issuer, &b.RedirectURI, &b.Code, &b.Nonce, &b.KeyringPK, &b.HandoffExpected, &b.Delivered, &b.ExportOnly)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", ErrNotFound
 	}
@@ -48,7 +52,7 @@ RETURNING org_id, subject, issuer, redirect_uri, code, nonce, public_key, expect
 		return nil, "", err
 	}
 	var capNonce string
-	if b.HandoffExpected && b.Delivered {
+	if b.HandoffExpected && b.Delivered && !b.ExportOnly {
 		capNonce = crypto.RandomHex(32)
 		res, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO calendar_initial_key_setup
 (session_id, public_key, code, cap_nonce, expires_ms)

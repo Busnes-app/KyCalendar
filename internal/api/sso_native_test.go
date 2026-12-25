@@ -614,6 +614,17 @@ func TestNativeMember(t *testing.T) {
 	}
 }
 
+// A sign-in for an export only never becomes an app's session, which could do more.
+func TestNativeExchangeRefusesExportOnly(t *testing.T) {
+	h := newNativeHarness(t)
+	st := h.start(false)
+	h.signIn(st, "alice", nil, time.Now())
+	h.idp.extra["export_only"] = true
+	if w := h.exchange(st, st.verifier, st.pk); w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "token") {
+		t.Fatalf("export_only: %d %s", w.Code, w.Body)
+	}
+}
+
 // A refused code answers like KyMessages (400 code_expired) so the app's copied code restarts;
 // any other exchange failure is a plain 401.
 func TestNativeExchangeCodeExpired(t *testing.T) {

@@ -50,6 +50,15 @@ func TestShareable(t *testing.T) {
 }
 
 func TestLastEnd(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without a zone it is a time of the calendar that shows it.
+	floating := sharedEvent(t, "DTSTART:20261201T090000\r\nDTEND:20261201T100000\r\nRRULE:FREQ=DAILY;COUNT=2").Children[0]
+	if end, ok := LastEnd(floating, ny); !ok || end.UTC().Format(time.RFC3339) != "2026-12-02T15:00:00Z" {
+		t.Errorf("a time without a zone in New York: %v %v", end, ok)
+	}
 	for lines, want := range map[string]string{
 		"SUMMARY:once":                                            "2026-12-10T10:00:00Z",
 		"RRULE:FREQ=DAILY;COUNT=3":                                "2026-12-12T10:00:00Z",
@@ -60,8 +69,8 @@ func TestLastEnd(t *testing.T) {
 		"DTSTART;TZID=Europe/Berlin:20270327T100000\r\nDTEND;TZID=Europe/Berlin:20270327T110000\r\nRRULE:FREQ=DAILY;COUNT=2": "2027-03-28T09:00:00Z",
 	} {
 		got := ""
-		if end, ok := LastEnd(sharedEvent(t, lines).Children[0]); ok {
-			got = end.Format(time.RFC3339)
+		if end, ok := LastEnd(sharedEvent(t, lines).Children[0], time.UTC); ok {
+			got = end.UTC().Format(time.RFC3339)
 		}
 		if got != want {
 			t.Errorf("%q: %q, want %q", lines, got, want)

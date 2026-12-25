@@ -165,12 +165,16 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 		if user == nil {
 			return
 		}
+		hdr := strings.TrimSpace(r.Header.Get(HeaderDeviceProof))
+		if sess.ExportOnly {
+			r = r.WithContext(store.ForExportOnly(r.Context()))
+			hdr = "" // its reads need no proof, and spending one would store it
+		}
 		org := store.OrgOf(user)
 		if s.hosted() && string(org) == s.config.Tenancy.StaffOrg {
 			s.writeError(w, http.StatusForbidden, "This account cannot use this Calendar route")
 			return
 		}
-		hdr := strings.TrimSpace(r.Header.Get(HeaderDeviceProof))
 		authState, err := s.store.E2EE().AccountAuthState(r.Context(), org, user.ID, peekDeviceID(hdr))
 		if err != nil {
 			s.writeUnavailable(w, err)

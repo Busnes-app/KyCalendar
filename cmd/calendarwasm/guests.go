@@ -605,7 +605,7 @@ func openInboxItem(in [][]byte) (any, error) {
 	inv := m.invitation
 	out["kind"], out["outcome"], out["organizer"], out["timesOnly"] = "invitation", inv.Outcome, strings.TrimPrefix(inv.Organizer, "mailto:"), inv.TimesOnly
 	if inv.Shown != nil {
-		if out["event"], err = clientcore.EventView(w.item.UID, inv.Shown); err != nil {
+		if out["event"], err = clientcore.EventView(w.item.UID, w.item.Zone, inv.Shown); err != nil {
 			return nil, err
 		}
 	}

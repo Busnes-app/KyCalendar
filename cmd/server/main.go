@@ -96,6 +96,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "fence-restored-database":
+			if err := runFenceRestored(os.Args[2:], os.Stdout); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
+				fmt.Fprintln(os.Stderr, "fence-restored-database:", err)
+				os.Exit(1)
+			}
+			return
 		case "export-org":
 			if err := runExportOrg(os.Args[2:]); err != nil {
 				if errors.Is(err, flag.ErrHelp) {
@@ -249,17 +258,24 @@ func runConfiguredServer(cfg *config.Config) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	st, err := store.Open(ctx, cfg.Database)
-	if err != nil {
+	waiting := &storageWait{addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)}
+	var st store.Store
+	if err := waiting.until(ctx, func() (err error) { st, err = openDatabase(ctx, cfg); return err }); err != nil {
 		log.Fatalf("Failed to initialize database (%s): %v", cfg.Database.Driver, err)
 	}
 	defer st.Close()
+	go stopWhenRestored(st, os.Exit)
 	if err := loadInstallerConfiguration(ctx, cfg, st); err != nil {
 		log.Fatalf("Installer configuration unavailable: %v", err)
 	}
 	if err := prepareStart(ctx, cfg, st); err != nil {
 		log.Fatal(err)
 	}
+	// Before serving, so that a new database has its mark before it holds anything.
+	if err := waiting.until(ctx, func() error { return st.RaiseRestoreMark(ctx) }); err != nil {
+		log.Fatal(err)
+	}
+	waiting.close()
 
 	srv := api.NewServer(cfg, st)
 	defer srv.Close()
@@ -283,9 +299,8 @@ func runConfiguredServer(cfg *config.Config) {
 		worker.Run(workCtx, st.Coordination(), workerOptions(st), scheduledJobs(cfg, st, srv, client, time.Minute))
 	}()
 
-	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	httpServer := &http.Server{
-		Addr:         addr,
+		Addr:         waiting.addr,
 		Handler:      srv,
 		ReadTimeout:  cfg.Server.ReadTimeout,
 		WriteTimeout: cfg.Server.WriteTimeout,
@@ -310,12 +325,12 @@ func runConfiguredServer(cfg *config.Config) {
 	}
 	defer closeInstaller()
 
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp", waiting.addr)
 	if err != nil {
 		log.Fatalf("HTTP server error: %v", err)
 	}
 	go func() {
-		log.Printf("[KY-BASE] %s listening on http://%s (DB: %s)", cfg.Server.AppName, addr, cfg.Database.Driver)
+		log.Printf("[KY-BASE] %s listening on http://%s (DB: %s)", cfg.Server.AppName, waiting.addr, cfg.Database.Driver)
 		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("HTTP server error: %v", err)
 		}
@@ -440,7 +455,12 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 		}},
 	}
 	if cfg.Tenancy.Multi {
-		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings})
+		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings},
+			worker.Job{Name: "restore-mark", Every: store.RestoreMarkInterval, Run: func(ctx context.Context) {
+				if err := st.RaiseRestoreMark(ctx); err != nil {
+					log.Printf("the restore mark was not raised: %s", store.LogText(err))
+				}
+			}})
 	}
 	if j, ok := backupJob(cfg, st, client, backupTick); ok {
 		jobs = append(jobs, j)

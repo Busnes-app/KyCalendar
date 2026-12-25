@@ -36,9 +36,9 @@ func Shareable(master *ical.Component) bool {
 
 // LastEnd is when the last date of master, one that Shareable takes, ends; false for one that goes on without
 // end, or further than is worth counting. A deleted last date still counts, and days and times without a zone
-// are read as UTC.
-func LastEnd(master *ical.Component) (time.Time, bool) {
-	s, err := spanOf(master, time.UTC)
+// are read in loc.
+func LastEnd(master *ical.Component, loc *time.Location) (time.Time, bool) {
+	s, err := spanOf(master, loc)
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -49,7 +49,7 @@ func LastEnd(master *ical.Component) (time.Time, bool) {
 			return time.Time{}, false
 		}
 	}
-	return s.endAt(last).UTC(), true
+	return s.endAt(last), true
 }
 
 // maxLastEndOccurrences is more than fifty years of one date a day.

@@ -123,6 +123,10 @@ describe('inviting', () => {
     fireEvent.click(screen.getByLabelText('All events'));
     expect(screen.queryByLabelText(/^People/)).toBeNull();
     expect(screen.getByText(/single dates of it were changed on their own/)).toBeTruthy();
+    cleanup();
+    dialog(source(), { event: event(undefined, { alone: true, recurrence_id: '20991012T090000Z' }) });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+    expect(screen.queryByLabelText(/^People/)).toBeNull();
   });
 
   it('shows the new number of somebody whose key changed, and saves after the comparison', async () => {

@@ -471,6 +471,9 @@ WHERE `+storageCustomer+` AND pool_seq=? AND pool_applied_seq<? AND pool_infligh
 	return tx.Commit()
 }
 
+// storageSequencePassed releases the frozen report and every old grant, beside a new pool_seq.
+const storageSequencePassed = `pool_stale_seq=0,pool_inflight=FALSE,pool_ceiling=NULL,pool_expires_at=0,pool_since=0,pool_refresh=TRUE`
+
 // AdvanceStorageSequence is the operator's restore recovery, not a poller action. It
 // releases the frozen report and every old grant; the next request uses a higher sequence.
 func (s *SQLStore) AdvanceStorageSequence(ctx context.Context, org OrgID, past int64) error {
@@ -482,7 +485,7 @@ func (s *SQLStore) AdvanceStorageSequence(ctx context.Context, org OrgID, past i
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_seq=?,pool_stale_seq=0,pool_inflight=FALSE,pool_ceiling=NULL,pool_expires_at=0,pool_since=0,pool_refresh=TRUE
+	res, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET pool_seq=?,`+storageSequencePassed+`
 WHERE `+storageCustomer+` AND pool_seq<=? AND pool_stale_seq<=?`), past, org, past, past)
 	if err != nil {
 		return err

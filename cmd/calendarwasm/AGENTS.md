@@ -11,6 +11,7 @@ This command owns the JavaScript byte-array bindings. `internal/clientcore` owns
 ## Local Contracts
 
 - Build for `js/wasm` with the exact Go version in the root module. The server must never import this command.
+- An .ics import keeps an event's changed occurrences without their series as they are; one date of a repeating task without the task becomes a task of its own, several are skipped with a reason.
 - Copy bounded inputs from JavaScript and clear Go input buffers after each operation. Return generic failures across the boundary. Object operations take at most `calendar.MaxObjectSize` per argument; account operations (unlock, personal items, sharing, `grantTargets`), which carry the pin history and contacts' public chains, take at most `accountInput` (32 MiB). Results are plain maps, slices of `any` and strings so `syscall/js` can convert them; tests call the exported binding.
 - The holder-base operations accept one Calendar-key base. Shared history, inbox and worker-key resolution require the corresponding client verification.
 

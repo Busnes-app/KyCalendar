@@ -40,12 +40,20 @@ func TestIdleStatementBudget(t *testing.T) {
 	var wg sync.WaitGroup
 	t.Cleanup(wg.Wait)
 	t.Cleanup(stop)
+	useMarks(t)
 	for range 2 {
 		cfg := multiConfig(t, db)
 		cfg.SSO = config.SSOConfig{Enabled: true, AutoProvision: true, KySignOnIssuer: "https://id.idle.test", KySignOnClientID: "kycalendar", KySignOnSecret: "s"}
 		cfg.Calendar.Scheduling = config.SchedulingOn
-		st := openStore(t, cfg)
+		st, err := openDatabase(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
 		if err := prepareStart(ctx, cfg, st); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RaiseRestoreMark(ctx); err != nil {
 			t.Fatal(err)
 		}
 		srv := api.NewServer(cfg, st)

@@ -80,9 +80,11 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   const data = useCalendarData();
   // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope. Nor can one with
   // guests, who are told about all its dates together.
+  // A changed occurrence without its series has no choice either: it is all there is to edit.
+  const alone = !!event?.alone;
   const choose = !!event?.recurring && !!event.recurrence_id && !event.invite;
-  const [scope, setScope] = useState<'this' | 'all'>(choose ? 'this' : 'all');
-  const [form, setForm] = useState<FormState>(() => (event && !choose ? formFromEvent(event, 'all') : initial));
+  const [scope, setScope] = useState<'this' | 'all'>(choose || alone ? 'this' : 'all');
+  const [form, setForm] = useState<FormState>(() => (event && !choose && !alone ? formFromEvent(event, 'all') : initial));
   const [start] = useState(form);
   const dirty = JSON.stringify(form) !== JSON.stringify(start);
   const [error, setError] = useState<string | null>(null);
@@ -102,10 +104,10 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   const [guests, setGuests] = useState(() => (event ? had : G && invitations ? initialPeople.filter((e) => !sameEmail(e, me)).slice(0, 25) : []));
   const [tell, setTell] = useState<{ body?: EventBody; cancel?: true } | null>(null);
   const [sent, setSent] = useState(''); // the event is newer now than what is on the screen
-  // Guests go with an event in a calendar of the user's own that takes events.
+  // Guests go with a whole event in a calendar of the user's own that takes events.
   const calendar = calendars.find((c) => c.id === (event?.calendar_id ?? form.calendarId));
   const ownCalendar = !!calendar && calendar.shared_by === undefined && canAddEvents(calendar);
-  const canInvite = !!G && !readOnly && ownCalendar && (invitations || !!event?.invite);
+  const canInvite = !!G && !readOnly && !alone && ownCalendar && (invitations || !!event?.invite);
   const withGuests = !!G && (guests.length > 0 || had.length > 0);
   const [invitee, setInvitee] = useState('');
   const guestsChanged = invitee.trim() !== '' || guests.join() !== had.join();
@@ -276,7 +278,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
       setTell({ cancel: true });
       return;
     }
-    if (!window.confirm(scope === 'this' ? 'Delete this occurrence?' : event.recurring ? 'Delete every occurrence of this event?' : 'Delete this event?')) return;
+    if (!window.confirm(choose && scope === 'this' ? 'Delete this occurrence?' : event.recurring ? 'Delete every occurrence of this event?' : 'Delete this event?')) return;
     void act(() => data.deleteEvent!(event, scope), 'Could not delete the event');
   }
 

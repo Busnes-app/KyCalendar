@@ -167,10 +167,20 @@ func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
 func (s *SQLStore) OrgExportable(ctx context.Context, id OrgID) (OrgState, error) {
 	var st OrgState
 	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT CASE
-WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND `+s.fresh()+s.inCell()+`) THEN 1
-WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND (status = 'stale' OR (status = 'deletion_scheduled' AND enabled`+s.inCell()+`))) THEN 2
-ELSE 0 END`), id, id).Scan(&st)
+WHEN `+s.orgExportable("?", s.fresh())+` THEN 1
+WHEN `+s.orgExportable("?")+` OR EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'stale') THEN 2
+ELSE 0 END`), id, id, id).Scan(&st)
 	return st, err
+}
+
+// orgExportable is a SQL condition: the org whose ID is col is due for deletion and enabled, and
+// every condition in and holds. col and and are code, never input.
+func (s *SQLStore) orgExportable(col string, and ...string) string {
+	where := "orgs.id = " + col + " AND orgs.status = 'deletion_scheduled' AND orgs.enabled"
+	for _, c := range and {
+		where += " AND " + c
+	}
+	return "EXISTS (SELECT 1 FROM orgs WHERE " + where + s.inCell() + ")"
 }
 
 // ServingOrgs lists the orgs that serve now (orgServes), by ID: those whose suite groups the
@@ -247,7 +257,8 @@ func (s *SQLStore) OrgsSyncLate(ctx context.Context) (bool, error) {
 
 // ErasedPendingSetting is set by ResetAfterRestore in multi-tenant mode: the next mirror poll
 // first deletes every account KyIdentity lists as erased (/api/suite/erased from 0), and only
-// then answers for any org, so a restore cannot bring an erased person back.
+// then answers for any org, so a restore cannot bring an erased person back. A poll that doesn't get through
+// leaves here how far it came.
 const ErasedPendingSetting = "tenancy_erased_pending"
 
 // MirroredOrg is one org as KyIdentity's /api/suite/orgs lists it to this app.

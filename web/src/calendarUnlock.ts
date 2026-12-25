@@ -1,10 +1,10 @@
 import { pendingHandoffKey } from './calendarLogin';
 import { secureFetch } from './api';
 import { withCalendarHandoff, type CalendarBinding } from './calendarHandoff';
-import { openCalendarAccount } from './calendarAccount';
+import { CalendarNotSetUp, isCalendarSetUp, openCalendarAccount } from './calendarAccount';
 import { CalendarSession } from './calendarSession';
 import { calendarXWing } from './calendarWasm';
-import { captureFragment, loadCachedKek, restoreReturnHash, type RawFragment } from './ky-ui/keyring';
+import { captureFragment, loadCachedKek, restoreReturnHash, wipeSeed, type RawFragment } from './ky-ui/keyring';
 
 let fragment: RawFragment | null = null;
 export function captureCalendarHandoff() {
@@ -12,11 +12,12 @@ export function captureCalendarHandoff() {
   if (fragment) restoreReturnHash();
 }
 
-export type CalendarAccountUser = { id: string; email: string };
+export type CalendarAccountUser = { id: string; email: string; exportOnly?: boolean };
 
 function parseBinding(row: unknown): CalendarBinding {
   if (!row || typeof row !== 'object' || !('handoff_expected' in row) || typeof row.handoff_expected !== 'boolean' ||
       !('delivered' in row) || typeof row.delivered !== 'boolean' ||
+      ('export_only' in row && typeof row.export_only !== 'boolean') ||
       ('enrollment_cap_sealed' in row && typeof row.enrollment_cap_sealed !== 'string')) throw new Error('Invalid Calendar handoff.');
   for (const key of ['issuer', 'org_id', 'user_id', 'client_id', 'redirect_uri', 'code', 'nonce', 'keyring_pk']) {
     if (typeof Reflect.get(row, key) !== 'string' || !Reflect.get(row, key)) throw new Error('Invalid Calendar handoff.');
@@ -41,6 +42,8 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
   sessionStorage.removeItem(pendingHandoffKey);
   if (!captured && !pending) {
     const key = await loadCachedKek(session.store, scope);
+    // Somebody with nothing to export would only come back here from another sign-in.
+    if (!key && user.exportOnly && !(await isCalendarSetUp(signal))) throw new CalendarNotSetUp();
     if (!key) throw new Error('Sign in with your encryption key to unlock Calendar.');
     session.use(key);
     session.identity = await openCalendarAccount(account, key, undefined, signal, () => session.guard());
@@ -52,19 +55,28 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
   signal.throwIfAborted();
   if (reply.ok) {
     const binding = parseBinding(await reply.json());
-    if (!captured || !binding.handoff_expected || !binding.delivered) {
+    // KyIdentity brings no key to an export for somebody who never had one.
+    if (binding.export_only) {
+      let setUp = false;
+      try { setUp = await isCalendarSetUp(signal); } finally { if (!setUp) await wipeSeed(session.store, binding.keyring_pk); }
+      if (!setUp) throw new CalendarNotSetUp();
+    }
+    if (!captured || !binding.handoff_expected || !(binding.delivered || binding.export_only)) {
       await session.revoke();
       throw new Error('Calendar encryption key was not delivered.');
     }
+    // People export from any browser, also a borrowed one. One that held no key of this account keeps
+    // none: closing or reloading the page is enough to be rid of it.
+    const keep = !binding.export_only || !!existing;
     await withCalendarHandoff(expected, binding, captured, calendarXWing, session.handoffStore(), async (key, cap, proof) => {
       if (proof.accountID !== user.id || proof.proofBinding !== local.proofBinding) {
         await session.revoke();
         throw new Error('Calendar session changed.');
       }
-      session.use(key);
+      session.use(key, keep);
       session.identity = await openCalendarAccount(account, key, cap && { capability: cap, pk: binding.keyring_pk, code: binding.code },
         signal, () => session.guard());
-    });
+    }, keep);
     return;
   }
   throw new Error('Calendar handoff expired. Sign in again.');

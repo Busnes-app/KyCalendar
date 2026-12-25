@@ -187,9 +187,10 @@ func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
 	return m, nil
 }
 
-// EventView is what a client shows of one event's plaintext, such as an invitation not filed yet.
-func EventView(uid string, object []byte) (map[string]any, error) {
-	item := PersonalItem{UID: uid, Component: ical.CompEvent}
+// EventView is what a client shows of one event's plaintext, such as an invitation not filed yet,
+// to a viewer in zone (PersonalItem.Zone).
+func EventView(uid, zone string, object []byte) (map[string]any, error) {
+	item := PersonalItem{UID: uid, Component: ical.CompEvent, Zone: zone}
 	top, err := master(object, item)
 	if err != nil {
 		return nil, err

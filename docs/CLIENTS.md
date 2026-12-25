@@ -133,6 +133,11 @@ leave that empty folder behind, which is not an archive: delete it and run the e
 the export fails after the move and cannot remove `-out` either, it says so: delete `-out` before
 running it again.
 
+The archive opens only with a recovery code. A member who set up Calendar in the browser with their
+suite key has none, and nothing opens their calendars from the archive. While the organization is due
+for deletion they sign in to Calendar as usual and download their calendars as readable files; make
+sure they do that before the purge.
+
 Before an org is purged (the purge deletes the only other copy):
 
 1. Keep the archive on storage separate from the server.

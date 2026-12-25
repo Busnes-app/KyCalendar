@@ -111,6 +111,16 @@ describe('drag', () => {
     expect(new Date(puts[0].body.start as string).toISOString()).toBe('2026-10-14T10:00:00.000Z');
   });
 
+  it('moves a changed occurrence without its series without asking', async () => {
+    const puts = setup();
+    render(<CalendarPage />);
+    await waitFor(() => expect(fcProps.length).toBeGreaterThan(0));
+    drag({ ...series, recurring: false, alone: true, series_start: '2026-10-01T09:00:00Z', series_end: '2026-10-01T10:00:00Z' }, 1);
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0].body).toMatchObject({ scope: 'this', recurrence_id: '20261014T090000Z' });
+    expect(new Date(puts[0].body.start as string).toISOString()).toBe('2026-10-14T10:00:00.000Z');
+  });
+
   it('reverts when the user cancels', async () => {
     const puts = setup();
     render(<CalendarPage />);

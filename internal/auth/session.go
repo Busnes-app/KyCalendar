@@ -51,10 +51,29 @@ func touchInterval(idleTTL time.Duration) time.Duration {
 	return SessionTouchInterval
 }
 
-// exportOnlyRoute is a route an export-only session may reach: who am I, sign out, and the export itself.
+// exportOnlyRoutes are the mounted patterns an export-only session may reach, each only by its own
+// method: who am I, sign out, taking over the key the sign-in brought, and what a browser reads to
+// open and export the member's calendars. Everything else is refused, every write above all.
+var exportOnlyRoutes = map[string]string{
+	"/api/auth/me":                       http.MethodGet,
+	"/api/auth/logout":                   http.MethodPost,
+	"GET /api/auth/session":              http.MethodGet,
+	"POST /api/auth/sso/keyring-binding": http.MethodPost,
+
+	"GET /api/e2ee/v1/calendars":                       http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/changes":          http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/objects":          http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/objects/{name}":   http.MethodGet,
+	"GET /api/e2ee/v1/calendars/{id}/chains/{kind}":    http.MethodGet,
+	"GET /api/e2ee/v1/accounts/me/slots":               http.MethodGet,
+	"GET /api/e2ee/v1/accounts/me/wraps":               http.MethodGet,
+	"GET /api/e2ee/v1/accounts/{userId}/chains/{kind}": http.MethodGet,
+}
+
+// exportOnlyRoute goes by the pattern the mux matched, so a route is closed until it is named above.
 func exportOnlyRoute(r *http.Request) bool {
-	return r.Method == http.MethodGet && (r.URL.Path == "/api/auth/me" || r.URL.Path == "/api/export") ||
-		r.Method == http.MethodPost && r.URL.Path == "/api/auth/logout"
+	method, ok := exportOnlyRoutes[r.Pattern]
+	return ok && r.Method == method
 }
 
 // SignedOut reports whether an AuthenticateRequest error means no valid session. Any other
@@ -230,9 +249,12 @@ func (sm *SessionManager) IssueSSOSessionWithHandoff(ctx context.Context, w http
 		return nil, "", err
 	}
 
-	maxAge := 0
+	maxAge, until := 0, sess.HardExpiresAt
 	if sm.config.SessionIdleTTL > 0 {
 		maxAge = max(1, int(absTTL/time.Second))
+	}
+	if exportOnly {
+		maxAge, until = 0, time.Time{} // people export from borrowed browsers: it ends with the browser, or with the hour
 	}
 
 	// Set HttpOnly session cookie
@@ -240,7 +262,7 @@ func (sm *SessionManager) IssueSSOSessionWithHandoff(ctx context.Context, w http
 		Name:     SessionCookieName,
 		Value:    rawToken,
 		Path:     "/",
-		Expires:  sess.HardExpiresAt,
+		Expires:  until,
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   sm.config.CookieSecure,
@@ -248,7 +270,7 @@ func (sm *SessionManager) IssueSSOSessionWithHandoff(ctx context.Context, w http
 		Domain:   sm.config.CookieDomain,
 	})
 
-	sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, rawToken), sess.HardExpiresAt, maxAge)
+	sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, rawToken), until, maxAge)
 	sm.clearCookie(w, PreSessionCookieName, true)
 
 	return sess, rawToken, nil
@@ -299,6 +321,10 @@ func (sm *SessionManager) validCSRF(r *http.Request, cookieName, binding string)
 // RefreshCSRF rewrites the ky_csrf cookie for the presented session cookie, so a browser that
 // lost the cookie, or holds one from before tokens were bound, gets the right token back.
 func (sm *SessionManager) RefreshCSRF(w http.ResponseWriter, r *http.Request, sess *store.Session) {
+	if sess.ExportOnly {
+		sm.RestoreCSRF(w, r)
+		return
+	}
 	if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
 		exp := sess.HardExpiresAt
 		if exp.IsZero() {
@@ -313,6 +339,15 @@ func (sm *SessionManager) RefreshCSRF(w http.ResponseWriter, r *http.Request, se
 			maxAge = max(1, int(rem/time.Second))
 		}
 		sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, cookie.Value), exp, maxAge)
+	}
+}
+
+// RestoreCSRF is RefreshCSRF for the browser's lifetime: for an export-only session, whose cookies end with
+// the browser, and for a presented session cookie that is refused but kept (ErrOrgNotActive), which needs the
+// token to sign in again.
+func (sm *SessionManager) RestoreCSRF(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
+		sm.writeCSRFCookie(w, SessionCSRFToken(sm.config.SessionSecret, cookie.Value), time.Time{}, 0)
 	}
 }
 

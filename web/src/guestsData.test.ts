@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { secureFetch } from './api';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
-import type { EventBody, EventInfo } from './calendarApi';
+import { browserZone, type EventBody, type EventInfo } from './calendarApi';
 import type { SealedInvite } from './calendarWasm';
 import { guestsData, GuestsRefused, type InboxItem } from './guestsData';
 import type { PersonalItem } from './personalItems';
@@ -156,6 +156,7 @@ it('files an unconfirmed invitation only as one, and never what changed since it
   const data = start();
   await data.decide({ key: 'inbox/i1', kind: 'invitation', message: inbox[0], trust: 'unconfirmed' }, { answer: 'ACCEPTED', quiet: true });
   expect(request.mock.calls[0][3]).toMatchObject({ Inbox: inbox[0], Answer: 'ACCEPTED', Quiet: true, Unconfirmed: true });
+  expect(request.mock.calls[0][2]).toMatchObject({ zone: browserZone() }); // times without a zone are read in it
   request.mockResolvedValue({ ask: true });
   const sent = puts().length;
   await expect(data.decide({ key: 'inbox/i1', kind: 'invitation', message: inbox[0], trust: 'known' }, { answer: 'ACCEPTED' })).rejects.toThrow('This invitation changed');
