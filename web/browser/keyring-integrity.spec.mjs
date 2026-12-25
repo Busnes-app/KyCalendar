@@ -820,31 +820,103 @@ test.describe('in a named time zone', () => {
   });
 });
 
-test('a key kept for a sign-in that ended while no page was open is gone before the sign-in page shows', async ({ page, context }) => {
-  await enrolledBrowserAccount(context, page);
-  const keptKeys = () => page.evaluate(() => new Promise((resolve, reject) => {
-    const req = indexedDB.open('ky-calendar-keyring');
-    req.onerror = () => reject(req.error);
-    req.onsuccess = () => {
-      const count = req.result.transaction('kek').objectStore('kek').count();
-      count.onsuccess = () => { req.result.close(); resolve(count.result); };
-      count.onerror = () => reject(count.error);
-    };
-  }));
+// keptKeys counts the keys in the browser; renewKey first stores the one there again, as a new sign-in does.
+const keptKeys = (page, renewKey = false) => page.evaluate(renew => new Promise((resolve, reject) => {
+  const req = indexedDB.open('ky-calendar-keyring');
+  req.onerror = () => reject(req.error);
+  req.onsuccess = () => {
+    const tx = req.result.transaction('kek', 'readwrite');
+    const keys = tx.objectStore('kek');
+    if (renew) keys.get('current').onsuccess = e => { keys.put({ ...e.target.result, cachedAt: Date.now() }, 'current'); };
+    const count = keys.count();
+    tx.oncomplete = () => { req.result.close(); resolve(count.result); };
+    tx.onabort = () => reject(tx.error);
+  };
+}), renewKey);
+const epochOf = page => page.evaluate(() => Number(localStorage.getItem('ky-calendar-revocation-epoch')));
+const signedOut = { json: { authenticated: false } };
+
+// opensAfterItsSignInEnded leaves an unlocked page and opens it again when /api/auth/me gives answer. It returns
+// how many keys were there when the server was asked, and when the sign-in page asked for a sign-in, which it does by itself.
+async function opensAfterItsSignInEnded(page, answer) {
   await page.goto('/');
   await expect(shown(page).first()).toBeAttached();
   await page.goto('about:blank');
-  await page.route('**/api/auth/me', route => route.fulfill({ json: { authenticated: false } }));
-  // The sign-in page asks for a sign-in by itself, so what is left at that request is what it found.
+  let asked;
+  await page.route('**/api/auth/me', async route => {
+    asked ??= await keptKeys(page);
+    await route.fulfill(answer);
+  });
   let left;
   await page.route('**/api/sso/kysignon/login*', async route => {
-    left ??= await keptKeys();
+    left ??= await keptKeys(page);
     await route.fulfill({ status: 503, json: {} });
   });
   await page.goto('/');
+  return () => ({ asked, left });
+}
+
+test('a key kept for a sign-in that ended while no page was open is gone before the sign-in page shows', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  const keys = await opensAfterItsSignInEnded(page, signedOut);
   await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
-  expect(left).toBe(0);
+  expect(keys()).toEqual({ asked: 1, left: 0 });
 });
+
+for (const [who, answer] of Object.entries({
+  'a suspended organization': { status: 403, json: { error: 'Not active', code: 'org_not_active' } },
+  'a proxy': { status: 404, body: 'Not found' },
+  'an outage': { status: 503, json: { code: 'unavailable' } },
+})) {
+  test(`the kept key stays when ${who} answers instead`, async ({ page, context }) => {
+    await enrolledBrowserAccount(context, page);
+    const keys = await opensAfterItsSignInEnded(page, answer);
+    await expect(answer.status === 503 ? page.getByText('temporarily unavailable') : page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+    expect(keys().asked).toBe(1);
+    expect(await keptKeys(page)).toBe(1);
+    expect(await epochOf(page)).toBe(0);
+  });
+}
+
+test('a kept key that cannot be deleted leaves the page unavailable, not at the sign-in', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  await page.addInitScript(() => { IDBObjectStore.prototype.delete = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
+  const keys = await opensAfterItsSignInEnded(page, signedOut);
+  await expect(page.getByText('temporarily unavailable')).toBeVisible();
+  expect(keys()).toEqual({ asked: 1, left: undefined });
+  expect(await keptKeys(page)).toBe(1);
+});
+
+for (const again of [false, true]) {
+  test(`a tab that finds the sign-in ended ${again ? 'leaves the key and the page of a newer sign-in alone' : 'locks the other tab too'}`, async ({ page, context }) => {
+    await enrolledBrowserAccount(context, page);
+    await page.goto('/');
+    await expect(shown(page).first()).toBeAttached();
+    const late = await context.newPage();
+    const [asked, answer] = [Promise.withResolvers(), Promise.withResolvers()];
+    await late.route('**/api/auth/me', async route => {
+      asked.resolve();
+      await answer.promise;
+      await route.fulfill(signedOut);
+    });
+    await late.route('**/api/sso/kysignon/login*', route => route.fulfill({ status: 503, json: {} }));
+    await late.goto('/', { waitUntil: 'commit' });
+    await asked.promise;
+    expect(await keptKeys(page, again)).toBe(1);
+    answer.resolve();
+    await expect(late.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+    expect(await keptKeys(late)).toBe(again ? 1 : 0);
+    expect(await epochOf(late)).toBe(again ? 0 : 1);
+    if (again) {
+      await page.locator('.fc-next-button').click(); // its next read checks the epoch and the kept key
+      await expect(shown(page).first()).toBeAttached();
+      await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
+      await expect(shown(page)).toHaveCount(0);
+    }
+  });
+}
 
 test('an unlocked tab that missed both wipe events checks the epoch before reading a collection', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);

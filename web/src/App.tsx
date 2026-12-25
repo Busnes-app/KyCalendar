@@ -87,6 +87,9 @@ export const App: React.FC = () => {
     else setLoading(true);
     let down = false;
     try {
+      // The sign-in may have ended while no page was open to hear it. Whoever opens this browser next must not find
+      // the key it kept, so that goes before the sign-in page shows: the one that is here before the server is asked.
+      const kept = __KY_HOSTED_WEB__ ? await (await import('./calendarSession')).keptKey() : undefined;
       const [authResp, setResp] = await Promise.all([fetch('/api/auth/me'), fetch('/api/settings').catch(() => null)]);
       const s = setResp?.ok ? await setResp.json() : null;
       if (s) setSettings(s);
@@ -98,12 +101,8 @@ export const App: React.FC = () => {
         return;
       }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
-      if (__KY_HOSTED_WEB__ && !a.authenticated) {
-        // The sign-in may have ended while no page was open to hear it. Whoever opens this browser next must not
-        // find the key it kept, so that goes before the sign-in page shows.
-        const { clearCachedKek, openKeyringStore } = await import('./ky-ui/keyring');
-        await clearCachedKek(openKeyringStore('calendar')).catch(() => {});
-      }
+      // Only the server's own word ends it. A 403 org_not_active or a proxy's refusal says nothing about the sign-in.
+      if (__KY_HOSTED_WEB__ && kept && authResp.status === 200 && a.authenticated === false) await (await import('./calendarSession')).dropEndedKey(kept);
       if (a.authenticated) {
         setUser(a.user);
       } else if (!setResp?.ok) {

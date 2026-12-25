@@ -47,37 +47,46 @@ func (w *pauseWorld) daysPass(days int) {
 }
 
 // A phone that is off for months still hears that somebody signed it out: its sign-in was ended by a changed
-// password first, while it lived or once it had run out, and on purpose up to 97 days later. It hears so at
-// once and up to 97 days after that, and nothing once 100 days have passed since the last logout.
+// password first, while it lived or 60 days after it had run out, and on purpose up to 97 days later. It hears so
+// at once and up to 97 days after that. Once 100 days have passed since the last logout, nothing is left of it.
 func TestALostPhoneIsToldMonthsLater(t *testing.T) {
 	w := newPauseWorld(t)
 	for _, ranOut := range []bool{false, true} {
 		for _, reason := range []string{"", "access_revoked"} {
-			for _, days := range []int{1, 60, 97} {
-				t.Run(fmt.Sprintf("ran out first %t, reason %q, %d days", ranOut, reason, days), func(t *testing.T) {
-					w.T = t
-					w.signIn()
-					end := func(reason string) {
-						t.Helper()
-						w.deliver(w.logout(w.sid("web"), reason))
-						w.deliver(w.logout(w.sid("phone"), reason))
-					}
-					if ranOut {
-						w.daysPass(1)
-					}
-					end("sign_in_again")
-					w.daysPass(days)
-					w.expired("before the logout on purpose")
-					end(reason)
-					w.signedOut("at once")
-					w.daysPass(97)
-					w.signedOut("97 days later")
-					w.daysPass(4)
-					w.want("101 days later", 401, "", 401, "")
-					if code, why := w.asks("/api/calendars"); code != 401 || why == "device_revoked" || why == "account_revoked" {
-						t.Errorf("101 days later: %d %s", code, why)
-					}
-				})
+			for _, everywhere := range []bool{false, true} { // the whole person's logins, or each by its sid
+				for _, days := range []int{1, 60, 97} {
+					t.Run(fmt.Sprintf("ran out first %t, reason %q, everywhere %t, %d days", ranOut, reason, everywhere, days), func(t *testing.T) {
+						w.T = t
+						w.signIn()
+						end := func(reason string) {
+							t.Helper()
+							if everywhere {
+								w.deliver(w.logout("", reason))
+								return
+							}
+							w.deliver(w.logout(w.sid("web"), reason))
+							w.deliver(w.logout(w.sid("phone"), reason))
+						}
+						if ranOut {
+							w.daysPass(60)
+						}
+						end("sign_in_again")
+						w.daysPass(days)
+						w.expired("before the logout on purpose")
+						end(reason)
+						w.signedOut("at once")
+						w.daysPass(97)
+						w.signedOut("97 days later")
+						w.daysPass(4)
+						if code, why := w.asks("/api/calendars"); code != 401 || why == "device_revoked" || why == "account_revoked" {
+							t.Errorf("101 days later: %d %s", code, why)
+						}
+						var left int
+						if err := rawSQL(t, w.s).QueryRow(`SELECT (SELECT COUNT(*) FROM sessions WHERE native) + (SELECT COUNT(*) FROM native_session_tombstones)`).Scan(&left); err != nil || left != 0 {
+							t.Errorf("101 days later %d rows of the sign-in are left (%v)", left, err)
+						}
+					})
+				}
 			}
 		}
 	}

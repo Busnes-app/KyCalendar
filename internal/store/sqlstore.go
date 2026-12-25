@@ -727,7 +727,7 @@ func (u *userStore) deleteUser(ctx context.Context, id, clause string, args ...a
 	if err != nil {
 		return err
 	}
-	if err := u.store.forgetGoneAccounts(ctx, tx); err != nil {
+	if err := u.store.forgetAccounts(ctx, tx, `= ?`, id); err != nil {
 		return err
 	}
 	if err := u.transferCalendars(ctx, tx, id); err != nil {
@@ -2067,38 +2067,16 @@ func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 			return err
 		}
 	}
-	// Expired native sessions keep their tombstone, marked expired rather than revoked. Only rows
-	// this statement deleted are marked: one a concurrent revoke deleted first stays revoked.
-	tx, err := s.store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE expires_at <= ? OR (hard_expires_at IS NOT NULL AND hard_expires_at <= ?)
-RETURNING token_hash, native`), now, now)
-	if err != nil {
-		return err
-	}
-	var native []string
-	for rows.Next() {
-		var t string
-		var isNative bool
-		if err := rows.Scan(&t, &isNative); err != nil {
-			rows.Close()
+	// Expired native sessions keep their tombstone, marked expired rather than revoked. Only rows this
+	// transaction deleted are marked: one a concurrent revoke deleted first stays revoked. expires_at is never past
+	// hard_expires_at (CreateSession, TouchSession and sessions_hosted_ceiling), so its index finds them all.
+	if err := s.inBatches(ctx, `SELECT token_hash FROM sessions WHERE expires_at <= ? ORDER BY expires_at`, []any{now}, func(tx *sql.Tx, tokens []string) error {
+		in, args := inList(tokens)
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE token_hash IN (`+in+`)`), args...); err != nil {
 			return err
 		}
-		if isNative {
-			native = append(native, t)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := s.markExpired(ctx, tx, native); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+		return s.markExpired(ctx, tx, tokens)
+	}); err != nil {
 		return err
 	}
 	return s.cleanNativeSignin(ctx, now)
