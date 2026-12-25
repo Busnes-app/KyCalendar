@@ -1116,6 +1116,70 @@ test.describe('events with guests', () => {
     }
   });
 
+  test('are invited to a repeating event, and answer once for all its dates', async ({ browser }) => {
+    const { town, anna, ben, cleo } = await three(browser);
+    await cleo.close();
+    const all = (page, title) => page.locator('.fc-event, .fc-list-event', { hasText: title });
+    const month = async page => { await page.getByRole('button', { name: 'Next' }).first().click(); };
+    await anna.again();
+    await draft(anna, 'Private standup');
+    await anna.dialog.getByLabel('Repeat', { exact: true }).selectOption('daily');
+    await anna.dialog.getByLabel(/^People/).fill('ben@example.test');
+    await anna.dialog.getByLabel(/^People/).press('Enter');
+    await expect(row(anna.page, 'ben@example.test')).toBeVisible();
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await expect(anna.dialog).toContainText('Everybody answers once, for all dates.');
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+
+    await ben.again();
+    await ben.page.getByRole('button', { name: /^Invitations/ }).click();
+    await expect(ben.dialog).toContainText('Repeats every day, without an end');
+    await shot(ben.page, 'series-invitation');
+    await ben.dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(ben.dialog.getByText('Nothing is waiting for you.')).toBeVisible();
+    await ben.page.keyboard.press('Escape');
+    await expect(shown(ben.page, 'Private standup')).toBeVisible();
+    await month(ben.page); // it goes on after the days first shown
+    await expect.poll(() => all(ben.page, 'Private standup').count()).toBeGreaterThan(0);
+
+    // Anna opens a later date; what she changes holds for all of them, and Ben is asked again.
+    await anna.again();
+    await expect.poll(() => anna.store.inbox.length).toBe(0);
+    await month(anna.page);
+    await openOnce(anna, 'Private standup', 'ben@example.test', 'Yes');
+    await expect(anna.dialog.getByRole('radio', { name: 'This event' })).toHaveCount(0);
+    await expect(anna.dialog.getByRole('note').first()).toContainText('This changes all dates of the event');
+    await shot(anna.page, 'series');
+    await anna.dialog.getByLabel('Repeat', { exact: true }).selectOption('monthly');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await ben.again();
+    await ben.page.getByRole('button', { name: /^Invitations/ }).click();
+    await expect(ben.dialog).toContainText('Repeats every month, without an end');
+    await ben.dialog.getByRole('button', { name: 'Open' }).click();
+    await shot(ben.page, 'series-details');
+    await ben.dialog.getByRole('group', { name: 'Your answer for all dates' }).getByRole('button', { name: 'No', exact: true }).click();
+    await expect(ben.dialog).toHaveCount(0);
+    await expect(shown(ben.page, 'Declined: Private standup')).toBeVisible();
+
+    await anna.again();
+    await expect.poll(() => anna.store.inbox.length).toBe(0);
+    await openOnce(anna, 'Private standup', 'ben@example.test', 'No. Said Yes before');
+    await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
+    await expect(anna.dialog).toContainText('All dates of this repeating event are cancelled.');
+    await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();
+    await expect(shown(anna.page, 'Cancelled: Private standup')).toBeVisible();
+    await ben.again();
+    await expect(shown(ben.page, 'Cancelled: Private standup')).toBeVisible();
+    sealed(town);
+    for (const p of [anna, ben]) {
+      expectSigned(p.store.writes);
+      await p.close();
+    }
+  });
+
   test('hear again of what could not be delivered, and changes wait for an open switch', async ({ browser }) => {
     const { town, anna, ben, cleo } = await three(browser);
     town.expire = true;

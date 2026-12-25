@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Mail } from 'lucide-react';
-import { shownText, type Answer, type EventBody, type EventInfo } from '../calendarApi';
+import { browserZone, shownText, type Answer, type EventBody, type EventInfo } from '../calendarApi';
 import type { GuestPerson, SealedGuest } from '../calendarWasm';
 import { GuestsRefused, MAX_GUESTS, invited, type Delivery, type GuestData, type Waiting } from '../guestsData';
+import { WEEKDAYS, addDays, parseLocal } from '../eventForm';
 import { timeRange } from '../timeRange';
 import { Modal } from './ui';
 
@@ -22,6 +23,27 @@ function when(ev: EventInfo) {
   };
   const [first, last] = [day(ev.start), day(ev.end, 1)];
   return first === last ? first : `${first} – ${last}`;
+}
+
+const UNITS: Record<string, string> = { DAILY: 'day', WEEKLY: 'week', MONTHLY: 'month', YEARLY: 'year' };
+
+/** How an event with guests repeats, for somebody who answers for all dates at once; '' for one that doesn't. */
+export function repeatWords(ev: EventInfo): string {
+  if (!ev.repeat.freq) return '';
+  const rule = new Map((ev.rule ?? '').toUpperCase().split(';').map((part) => part.split('=') as [string, string]));
+  const [unit, every] = [UNITS[rule.get('FREQ') ?? ''], rule.get('INTERVAL') ?? '1'];
+  const days = (rule.get('BYDAY') ?? '').split(',').filter(Boolean);
+  const plain = unit && [...rule.keys()].every((k) => ['FREQ', 'INTERVAL', 'BYDAY', 'COUNT', 'UNTIL', 'WKST'].includes(k))
+    && (days.length === 0 || (unit === 'week' && days.every((d) => WEEKDAYS.includes(d))));
+  const day = (d: string) => new Date(2024, 0, 1 + WEEKDAYS.indexOf(d)).toLocaleDateString([], { weekday: 'short' }); // a Monday
+  let last = '';
+  if (ev.last_end) {
+    // The end isn't part of it any more: an all-day one is the day after.
+    const end = ev.all_day ? addDays(parseLocal(ev.last_end), -1) : new Date(Date.parse(ev.last_end) - 1);
+    last = ` until ${end.toLocaleDateString([], { dateStyle: 'medium' })}`;
+  } else if (!rule.has('COUNT') && !rule.has('UNTIL')) last = ', without an end';
+  const zone = !ev.all_day && ev.zone && ev.zone !== browserZone() ? ` (time in ${ev.zone})` : '';
+  return (plain ? `Repeats every ${every === '1' ? unit : `${every} ${unit}s`}${days.length > 0 ? ' on ' + days.map(day).join(', ') : ''}` : 'Repeats in a pattern of its own') + last + zone;
 }
 
 /** What a guest answered, and what they said before that no longer counts. */
@@ -342,6 +364,7 @@ export function guestParts(data: GuestData) {
     return (
       <div>
         <h3 ref={heading} tabIndex={-1} className="kc-label">{about.every(held) ? 'Save without telling' : cancel ? 'Cancel this event and tell' : 'Tell'} {people(about.length)}?</h3>
+        {(cancel ? event?.repeat.freq : body?.repeat.freq) && <p>{cancel ? 'All dates of this repeating event are cancelled.' : 'This is a repeating event. Everybody answers once, for all dates.'}</p>}
         <p className="kc-hint">{cancel ? 'It stays in the calendar, crossed out. A cancelled event can’t be switched back on.'
           : about.some(held) ? "Inviting people is switched off, so your guests can't be sent this change right now. You will see in the event who wasn't told." : 'They get it in their Calendar; no mail is sent. Title, place and notes are encrypted. The server reads who is invited, when it is and what each person answers.'}</p>
         <ul className="kc-people" aria-label="Who is told">
@@ -365,11 +388,10 @@ export function guestParts(data: GuestData) {
 
   /** Somebody else's event, or the user's own once it is cancelled: what can still be done with it. In a
    * calendar of somebody else (`own` false) nothing: only its owner answers and tells. */
-  function Details({ event, own: mine, onCopy, ...rest }: { event: EventInfo; own: boolean; onCopy?: () => void } & Pick<Sending, 'invitations' | 'onSent' | 'onDone'>) {
+  function Details({ event, own, onCopy, ...rest }: { event: EventInfo; own: boolean; onCopy?: () => void } & Pick<Sending, 'invitations' | 'onSent' | 'onDone'>) {
     const { onDone } = rest;
-    const series = event.recurring || !!event.repeat.freq;
-    const own = mine && !series;
     const invite = event.invite!;
+    const repeats = repeatWords(event);
     const act = useAct();
     const { deliveries, row, summary } = useSending({ data, event: own ? event : undefined, dirty: false, ...rest });
     const [last, setLast] = useState<Answer | 'remove'>();
@@ -378,12 +400,12 @@ export function guestParts(data: GuestData) {
       await data.answer(event, value === 'remove' ? { remove: true, quiet } : { answer: value, quiet });
       onDone();
     }, value === 'remove' ? 'Could not remove the event' : 'Could not send your answer');
-    const readOnly = mine && series && <p role="note">You can only read a repeating event with guests here for now.</p>;
     const [asking, setAsking] = useState(false);
     if (own && invite.mine) {
       const waiting = invite.guests.some((g) => deliveries.of(g)?.state === 'pending');
       return (
         <>
+          {repeats && <p>{repeats}</p>}
           <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <Guest key={g.address} guest={g} delivery={deliveries.of(g)}>{row(g)}</Guest>)}</ul>
           {summary}
           <Trouble data={data} act={act} />
@@ -398,12 +420,13 @@ export function guestParts(data: GuestData) {
     }
     return (
       <>
-        {readOnly}
+        {repeats && <p>{repeats}</p>}
         <p>Organized by <bdi>{shownText(invite.organizer)}</bdi></p>
         {!invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{own && !invite.ended && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
         {invite.guests.length > 0 && <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <li key={g.address}><span><bdi>{shownText(g.address)}</bdi></span></li>)}</ul>}
         {own && !invite.ended && (
-          <div className="kc-actions" role="group" aria-label="Your answer">
+          <div className="kc-actions" role="group" aria-label={repeats ? 'Your answer for all dates' : 'Your answer'}>
+            {repeats && <span className="kc-hint">For all dates:</span>}
             {ANSWERS.map(([value, label]) => <button key={value} type="button" className="btn-secondary kc-answer" aria-pressed={invite.answer === value} aria-disabled={act.busy} onClick={() => void answer(value)}>{label}</button>)}
           </div>
         )}
@@ -412,7 +435,7 @@ export function guestParts(data: GuestData) {
         {own && <Identities data={data} event={event} />}
         {!own ? null : asking ? (
           <div role="group" aria-label="Remove this event" className="kc-late">
-            <p>{invite.ended ? 'Remove this cancelled event from your calendar?' : <>Remove this event? <bdi>{shownText(invite.organizer)}</bdi> is told that you're not coming.</>}</p>
+            <p>{invite.ended ? 'Remove this cancelled event from your calendar?' : <>{repeats ? 'Remove all dates of this event?' : 'Remove this event?'} <bdi>{shownText(invite.organizer)}</bdi> is told that you're not coming.</>}</p>
             <div className="kc-actions">
               <button type="button" className="btn-secondary btn-sm" autoFocus onClick={() => setAsking(false)}>Keep it</button>
               <button type="button" className="btn-danger btn-sm" aria-disabled={act.busy} onClick={() => void answer('remove')}>Remove</button>
@@ -429,6 +452,7 @@ export function guestParts(data: GuestData) {
     const [last, setLast] = useState<Answer>();
     const title = shownText(w.event?.title ?? '') || (w.timesOnly ? 'Event without details' : '(no title)');
     const from = <bdi>{w.organizer || w.guest}</bdi>;
+    const repeats = w.event && repeatWords(w.event);
     const give = (value: Answer, quiet?: true) => act.act(async () => {
       setLast(value);
       // An event that ended and that the user doesn't want back stays away.
@@ -439,6 +463,7 @@ export function guestParts(data: GuestData) {
     const dismiss = w.message && <button type="button" className="btn-ghost btn-sm" aria-disabled={act.busy} onClick={() => void act.act(() => data.dismiss(w), 'Could not dismiss this')}>{w.kind === 'invitation' && w.outcome !== 'cancel' ? 'Dismiss without answering' : 'Dismiss'}</button>;
     const buttons = (
       <div className="kc-actions" role="group" aria-label={`Your answer to ${title}`}>
+        {repeats && <span className="kc-hint">For all dates:</span>}
         {ANSWERS.map(([value, label]) => <button key={value} type="button" className="btn-secondary kc-answer" aria-disabled={act.busy} onClick={() => void give(value)}>{label}</button>)}
         {!w.message && <button type="button" className="btn-ghost btn-sm" onClick={() => onOpen(w.event!)}>Open</button>}
       </div>
@@ -451,6 +476,7 @@ export function guestParts(data: GuestData) {
           <>
             <h3 className="kc-label">{title}</h3>
             {w.event && w.kind === 'invitation' && <p>{when(w.event)}</p>}
+            {repeats && w.kind === 'invitation' && <p>{repeats}</p>}
             {w.event?.location && w.kind === 'invitation' && <p>{shownText(w.event.location)}</p>}
             {w.kind === 'answer' ? <p>{from} answered <strong>{saying(w.answer) ?? 'something else'}</strong></p>
               : w.outcome === 'cancel' ? <p>{from} cancelled this event</p>

@@ -79,7 +79,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		}
 		shown = m.ICal
 	}
-	cal, err := singleEvent(shown)
+	cal, err := wholeEvent(shown)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 	}
 	var have *ical.Calendar
 	if cp.Base != nil {
-		if have, err = singleEvent(cp.Base); err != nil {
+		if have, err = wholeEvent(cp.Base); err != nil {
 			return nil, err
 		}
 	}
@@ -211,7 +211,7 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 	if !ok {
 		return nil, ErrPlan
 	}
-	cal, err := singleEvent(a.Object)
+	cal, err := wholeEvent(a.Object)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +295,7 @@ func decodeEncoded(cal *ical.Calendar) (*ical.Calendar, error) {
 	if err != nil {
 		return nil, err
 	}
-	return singleEvent(raw)
+	return wholeEvent(raw)
 }
 
 // FiledReply is an answer on the organizer's copy.
@@ -322,7 +322,7 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	if _, ok := itip.Organizer(cal); !ok {
 		return nil, skeleton.ErrNotAttendee // the last guest was removed while this was under way
 	}
-	if _, err := singleEvent(in.Skeleton); err != nil || len(in.Comment) > maxSealed {
+	if _, err := wholeEvent(in.Skeleton); err != nil || len(in.Comment) > maxSealed {
 		return nil, ErrEnvelope
 	}
 	f, err := readSkeleton(in.Skeleton)

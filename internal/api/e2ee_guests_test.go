@@ -353,7 +353,7 @@ func TestGuestsEveryoneIsAccountedFor(t *testing.T) {
 	refused("another organizer", w.save(strings.Replace(moved, "ORGANIZER:mailto:alice", "ORGANIZER:mailto:bob", 1), nil), 403, "not_organizer")
 	other := strings.Replace(moved, "UID:"+w.uid, "UID:uid-other", 1)
 	refused("another UID", w.save(other, nil), 422, "bad_event")
-	for name, line := range map[string]string{"RRULE": "RRULE:FREQ=WEEKLY", "RDATE": "RDATE:20261221T090000Z", "RECURRENCE-ID": "RECURRENCE-ID:20261214T090000Z"} {
+	for name, line := range map[string]string{"RRULE": "RRULE:FREQ=HOURLY", "RDATE": "RDATE:20261221T090000Z", "RECURRENCE-ID": "RECURRENCE-ID:20261214T090000Z"} {
 		ev := w.event(1, []string{bob, dave}, "ORGANIZER:=>"+line+"\r\nORGANIZER:")
 		refused(name, w.save(ev, []map[string]any{req(ev, 1, bob, w.bob), req(ev, 1, dave, w.dave)}), 422, "event_repeats")
 		refused(name+" in a message", w.save(moved, []map[string]any{req(ev, 1, bob, w.bob), req(moved, 1, dave, w.dave)}), 422, "event_repeats")
@@ -1193,6 +1193,76 @@ func TestGuestsFreeBusyFollowsTheAnswer(t *testing.T) {
 	w.deliver()
 	is("invited again after removing it", w.bob.user)
 	is("dave, never answered", w.dave.user, scheduling.FreeBusyTentative)
+}
+
+// A series goes out whole, and the guest's one answer counts for all its dates. One that repeats more often
+// than anybody can be invited to blocks no time, however it got into the inbox.
+func TestGuestsSeries(t *testing.T) {
+	w := newGuestWorld(t)
+	guests := []string{"bob@example.com", "dave@example.com"}
+	const rule = "ORGANIZER:=>RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20261216T090000Z\r\nORGANIZER:"
+	busy := func(when string, u *store.User, want int, typ scheduling.FreeBusyType) {
+		t.Helper()
+		got, err := scheduling.PersonalBusy(w.ctx, w.st, u, true, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), time.Now())
+		if err != nil || len(got) != want || slices.ContainsFunc(got, func(p scheduling.FreeBusyPeriod) bool { return p.Type != typ }) {
+			t.Errorf("%s: %+v, %v, want %d %s", when, got, err, want, typ)
+		}
+	}
+	tell := func(method, ev string, seq int) []map[string]any {
+		return []map[string]any{w.message(w.alice, guests[0], w.bob, method, ev, seq), w.message(w.alice, guests[1], w.dave, method, ev, seq)}
+	}
+	ev := w.event(0, guests, rule)
+	aliceETag := w.ok(w.alice.putGuests(w.path(), "", w.save(ev, tell("REQUEST", ev, 0))))
+	w.deliver()
+	busy("the organizer", w.alice.user, 4, scheduling.FreeBusy)
+	busy("waiting in the inbox", w.bob.user, 4, scheduling.FreeBusyTentative)
+	etag := ""
+	w.bob.createPersonalCalendar(bobCal, w.bob.fetchDir(w.alice, w.bob))
+	for _, c := range []struct {
+		answer string
+		want   int
+		typ    scheduling.FreeBusyType
+	}{{"NEEDS-ACTION", 4, scheduling.FreeBusyTentative}, {"ACCEPTED", 4, scheduling.FreeBusy}, {"TENTATIVE", 4, scheduling.FreeBusyTentative}, {"DECLINED", 0, ""}, {"ACCEPTED", 4, scheduling.FreeBusy}} {
+		copied := w.event(0, guests, rule, "NEEDS-ACTION:mailto:bob=>"+c.answer+":mailto:bob")
+		body := w.save(copied, nil)
+		if c.answer == "NEEDS-ACTION" {
+			body["fold_inbox_id"] = w.inbox(w.bob.user)[0].ID
+		} else {
+			body = w.save(copied, []map[string]any{w.reply(w.bob, c.answer, 0)})
+		}
+		etag = w.ok(w.bob.putGuests(w.bobPath(), etag, body))
+		busy(c.answer, w.bob.user, c.want, c.typ)
+	}
+	// Another rule is for everybody to hear, and an invitation says the rule that is saved.
+	fewer := w.event(1, guests, rule, "COUNT=5=>COUNT=4")
+	if r := w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", fewer, 1)[:1])); r.Code != 422 || !strings.Contains(r.Body.String(), "guest_missing") {
+		t.Fatalf("a new rule told to one of two: %d %s", r.Code, r.Body.String())
+	}
+	if r := w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", w.event(1, guests, rule), 1))); r.Code != 422 || !strings.Contains(r.Body.String(), "bad_message") {
+		t.Fatalf("the old rule in the invitation: %d %s", r.Code, r.Body.String())
+	}
+	aliceETag = w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", fewer, 1))))
+	w.deliver()
+	busy("fewer dates", w.bob.user, 3, scheduling.FreeBusyTentative)
+	off := w.event(2, guests, rule, "COUNT=5=>COUNT=4", "ORGANIZER:=>STATUS:CANCELLED\r\nORGANIZER:")
+	w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(off, tell("CANCEL", off, 2))))
+	w.deliver()
+	busy("cancelled, organizer", w.alice.user, 0, "")
+	busy("cancelled, bob", w.bob.user, 0, "")
+	busy("cancelled, dave", w.dave.user, 0, "")
+
+	hourly := newGuestWorld(t)
+	for _, often := range []string{"RRULE:FREQ=HOURLY", "RRULE:FREQ=MINUTELY"} {
+		ev := hourly.event(0, guests[:1], "ORGANIZER:=>"+often+"\r\nORGANIZER:")
+		if r := hourly.queue(hourly.alice, hourly.message(hourly.alice, guests[0], hourly.bob, "REQUEST", ev, 0)); r.Code != http.StatusAccepted {
+			t.Fatalf("%s: %d %s", often, r.Code, r.Body.String())
+		}
+		hourly.deliver()
+		got, err := scheduling.PersonalBusy(hourly.ctx, hourly.st, hourly.bob.user, true, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC), time.Now())
+		if err != nil || len(got) != 0 {
+			t.Errorf("%s: %d periods, %v", often, len(got), err)
+		}
+	}
 }
 
 // An invitation still in the inbox is unanswered, whatever answer its sender wrote into it for the

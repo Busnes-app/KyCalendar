@@ -58,7 +58,10 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     exactly those something goes to, before that, and may refuse or remember them. A `NotTold` entry that
     names no guest is refused: whoever was meant would be told.
   - A guest gets only `guestProps`, a CANCEL no text and nobody else's address. The same filter is applied to
-    what arrives, time zones and parameters included. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`; a repeating event is refused.
+    what arrives, time zones and parameters included. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`.
+  - A series is one event: every message carries its rule and deleted dates (`RRULE`, `EXDATE`) under one version
+    number, and there is one answer for all dates (`TestWholeSeries`). Refused (`ErrRepeats`): single dates changed
+    (`RECURRENCE-ID`), and what `calendar.Shareable` doesn't take, on both sides.
   - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
     counts, and so is one from before a removal or to an event that was called off (`TestAnswerFromBefore`).
     Somebody invited again after a removal starts over (`TestAnswerFromBeforeARemoval`).

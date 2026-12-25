@@ -155,6 +155,9 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted boo
 		if removed[uidOrganizer{it.UID, org}] {
 			continue // it asks again; the time is free until u says yes
 		}
+		if hosted && whole(cal) != nil {
+			continue // no browser of u's opens it, and its dates could be more than can be counted
+		}
 		countAnswer(cal, self, false)
 		if out, err = appendBusy(out, cal, start, end); err != nil {
 			return nil, err

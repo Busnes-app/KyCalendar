@@ -32,13 +32,14 @@ your Krotri Emergency Kit). In the web app you can:
   the one in their Calendar settings. You can know up to 50 people this way per account. A person
   whose encryption key has changed stays blocked, and calendars shared with or by them stay closed,
   until you confirm the change;
-- where your organization has invitations switched on, invite up to 25 colleagues to an event that doesn't
-  repeat, and answer theirs ([below](#inviting-colleagues-to-a-hosted-event));
+- where your organization has invitations switched on, invite up to 25 colleagues to an event, also a
+  repeating one, and answer theirs ([below](#inviting-colleagues-to-a-hosted-event));
 - take bookings through booking pages, which seal the visitor's details in their browser. Hosted
   booking stays off until a release pins KyPost's sending key.
 
 Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars,
-invitations to people outside your organization, and guests of a repeating event. Also:
+invitations to people outside your organization, and changing single dates of a repeating event that has
+guests. Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
   (`AGENTS.md`, Option 2 Cleanup-2), so the phone, app-password and AI-agent sections of this
@@ -58,6 +59,9 @@ invitations to people outside your organization, and guests of a repeating event
 - **Change or cancel.** Every change asks again who is told. An event with guests is moved in its window,
   not by dragging. A cancelled event stays crossed out until everybody was told; then you can remove it. It
   can't be switched on again: use *Copy as new event*.
+- **Repeating events** are one invitation: guests see how it repeats and answer once, for all dates. A change
+  or a cancellation is for all dates too. An event can't have guests if single dates of it were changed on
+  their own, or if it repeats more than once a day.
 - **Each guest's line** shows the answer and whether the last message arrived. A message that couldn't be
   delivered within 24 hours is given up; *Send again* sends the event as it is now. *Times only* means that
   the guest hadn't set up encryption: use *Send details* once they have. *Delivery couldn't be confirmed* means

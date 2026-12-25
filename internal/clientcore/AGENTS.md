@@ -53,7 +53,7 @@ the formats and their checks.
   are compared as `clientitip.MemberAddress`, never raw; whoever is `changed` isn't in the `Env`, so nothing they sign counts and nothing is
   sealed to them. `OpenedItem.Copy` and `Source` are a stored item as those rules read it. `ReadItem` adds
   `meeting` (organizer, `mine`, `ended`, `mark`, own answer, `signed_by`, guests); the guests' answers come
-  only from the organizer's sealed record. A mark (`itip.Mark`) expands to nothing and isn't exported.
+  only from the organizer's sealed record. A series with guests also shows its `rule` and `last_end`. A mark (`itip.Mark`) expands to nothing and isn't exported.
 - `testdata/web-account.json` is sealed by the browser module's own exports; reseal it only with
   `TestWebFixtureOpens -update-fixture` in `cmd/calendarwasm`. Its keys are throwaway.
 - An operation used by both adapters lives here, not in either adapter. Move the web's operations

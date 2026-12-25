@@ -330,6 +330,17 @@ func itemView(item PersonalItem, top *ical.Component, object []byte, editable bo
 			days = append(days, weekdayCodes[d])
 		}
 		view["repeat"] = map[string]any{"freq": repeat.Freq, "weekdays": days}
+		if rule := top.Props.Get(ical.PropRecurrenceRule); rule != nil && len(top.Props[ical.PropAttendee]) > 0 {
+			// Somebody who is asked about all dates at once is told which: the rule, and when the last one ends.
+			view["rule"] = rule.Value
+			if end, ok := calendar.LastEnd(top); ok {
+				layout := time.RFC3339
+				if len(date) == len(time.DateOnly) {
+					layout = time.DateOnly
+				}
+				view["last_end"] = end.Format(layout)
+			}
+		}
 		if p := top.Props.Get(ical.PropDateTimeStart); p != nil {
 			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
 		}

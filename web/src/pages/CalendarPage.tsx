@@ -91,8 +91,9 @@ export function toFcEvent(ev: EventInfo, color: string): EventInput {
     start: ev.start,
     end: ev.end,
     allDay: ev.all_day,
-    // A new time is something its guests are told: the event window asks.
-    editable: ev.editable && !ev.partial && !ev.invite?.guests.some((g) => !g.removed),
+    // A new time is something its guests are told: the event window asks. Single dates of a series that had
+    // guests stay as they are.
+    editable: ev.editable && !ev.partial && !(ev.invite && (ev.recurring || ev.invite.guests.some((g) => !g.removed))),
     backgroundColor: color,
     borderColor: color,
     textColor: textOn(color),
