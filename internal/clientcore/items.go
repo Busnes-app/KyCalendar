@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -30,6 +31,8 @@ type PersonalItem struct {
 	// Zone is the viewer's IANA zone, in which a time without a zone is read, as ExpandSkeleton
 	// lays it out. Without one that is UTC.
 	Zone string `json:"zone"`
+	// Late are the parts LateParts found in Sealed. They read, and never as the holder's.
+	Late []int `json:"late"`
 }
 
 // viewer is Zone, or UTC when it names none.
@@ -207,6 +210,38 @@ func workerSource(p contentkey.PartV2, parts []contentkey.PartV2, item PersonalI
 // meetingLink is the only operation the server adds to an event: the link of its room.
 var meetingLink = []skeleton.Op{{Op: "conference"}}
 
+// LateParts are the parts (by their place in Sealed) of the item in raw that are new under a key this client
+// knew to be replaced: somebody who only has the old key could have made them, and the server takes none. raw is
+// JSON: Sealed, the parts as served now; Before, as served at the last reading of the item (empty if it
+// wasn't there), and Late, those of them that were late; Newest, the newest key version the client knew at
+// its last reading of the calendar. A first reading has nothing to go by, and calls nothing late.
+func LateParts(raw []byte) ([]int, error) {
+	var in struct {
+		Sealed, Before []byte
+		Late           []int
+		Newest         uint64
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return nil, errInput
+	}
+	parts, err := contentkey.DecodePartsV2(in.Sealed)
+	if err != nil {
+		return nil, errInput
+	}
+	before, err := contentkey.DecodePartsV2(in.Before)
+	if err != nil {
+		before = nil
+	}
+	var late []int
+	for i, p := range parts {
+		was := slices.IndexFunc(before, func(q contentkey.PartV2) bool { return reflect.DeepEqual(p, q) })
+		if was >= 0 && slices.Contains(in.Late, was) || was < 0 && p.Ref == contentkey.RefCalendar && p.KeyVersion < in.Newest {
+			late = append(late, i)
+		}
+	}
+	return late, nil
+}
+
 // OpenItem opens every part of an item with the key version it names and merges them.
 func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	// The client marks a subscribed collection's items; the holder's sealed marker must agree.
@@ -223,7 +258,7 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 			o.Clear()
 		}
 	}()
-	for _, p := range parts {
+	for i, p := range parts {
 		worker := workerSource(p, parts, item)
 		if (p.Ref != contentkey.RefCalendar || p.Provenance != "client") && worker == "" || p.Seq == 0 || seen[p.Seq] {
 			return nil, errInput
@@ -247,7 +282,7 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 				return nil, errInput
 			}
 		}
-		if c.doubted[p.KeyVersion] {
+		if c.doubted[p.KeyVersion] || slices.Contains(item.Late, i) {
 			layer.Source = doubtedSource
 		}
 		if worker != "" {

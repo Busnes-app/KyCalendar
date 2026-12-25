@@ -8,7 +8,12 @@ type WorkerKey = { id: string; key_version: number; wrapped: string };
 // worker_keys are the keys, as served, of parts the calendar's holder didn't seal: a feed's base, a
 // booking, a meeting's link. They read, and are never edited here. feed marks an item of a subscribed
 // collection: only there does the browser open a feed's base.
-type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: string; feed?: true; worker_keys?: WorkerKey[] };
+type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: string; feed?: true; worker_keys?: WorkerKey[];
+  // The parts that are new under a replaced key (see Seen): they read, and never as the holder's.
+  late?: number[] };
+/** An item's sealed parts as this page last read them, and which of them were new under a key it knew to
+ * be replaced. Somebody who once had that key could have made those, with the server's help. */
+type Seen = { sealed: string; late: number[] };
 
 function workerKeys(value: unknown): WorkerKey[] {
   // The Go client core refuses more too (clientcore.MaxWorkerKeys).
@@ -25,6 +30,7 @@ export type PersonalItem = PersonalItemView & {
   // Set when this browser cannot open the item (a part it doesn't know, a key it wasn't given, or a
   // damaged record). It is shown as a placeholder and never edited here.
   unreadable?: true;
+  seen?: Seen;
 };
 export type ItemDraft = { title: string; notes: string; start: string; end: string };
 
@@ -70,28 +76,43 @@ async function listNames(path: string, session: CalendarSession, signal: AbortSi
   }
 }
 
+/** What this page knows of an object's parts, now that it is served as `sealed`. `prior` is the last
+ * reading of the collection; the first one has nothing to go by. */
+async function seenParts(sealed: string, name: string, prior?: ItemSnapshot): Promise<Seen> {
+  const before = prior?.items.get(name)?.seen;
+  const newest = prior?.newest ?? 0;
+  if (newest <= 1) return { sealed, late: [] };
+  try {
+    return { sealed, late: await calendarCrypto.lateParts({ Sealed: sealed, Before: before?.sealed ?? '', Late: before?.late ?? [], Newest: newest }) };
+  } catch {
+    return before ?? { sealed: '', late: [] }; // nothing in it counts as read
+  }
+}
+
 /** Fetch and open one object. One this browser can't open becomes a read-only placeholder that
  * keeps its readable skeleton, so it still shows at its time. */
-async function readObject(calendar: PersonalCalendar, session: CalendarSession, name: string, signal: AbortSignal): Promise<PersonalItem> {
+async function readObject(calendar: PersonalCalendar, session: CalendarSession, name: string, signal: AbortSignal, prior?: ItemSnapshot): Promise<PersonalItem> {
   await session.guard();
   const obj = await get(collection(calendar) + '/objects/' + segment(name), signal);
   await session.guard();
   signal.throwIfAborted();
   const skeleton = typeof obj?.skeleton === 'string' ? obj.skeleton : '';
+  const seen = await seenParts(typeof obj?.sealed === 'string' ? obj.sealed : '', name, prior);
   try {
     if (obj.name !== name || !calendar.components.includes(obj.component) || typeof obj.etag !== 'string' || !obj.etag ||
         !Number.isSafeInteger(obj.parts_version) || obj.parts_version < 0 || typeof obj.uid !== 'string' || !obj.uid ||
         typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed) throw new Error('Invalid sealed item.');
     const wire: ItemWire = { uid: obj.uid, component: obj.component, skeleton: obj.skeleton, sealed: obj.sealed };
+    if (seen.late.length) wire.late = seen.late;
     if (calendar.subscribed) wire.feed = true;
     if (obj.worker_keys !== undefined) wire.worker_keys = workerKeys(obj.worker_keys);
     const view = await calendarCrypto.readPersonalItem(calendar.snapshot, { ...wire, zone: browserZone() });
-    return { ...view, name, wire, etag: obj.etag, partsVersion: obj.parts_version };
+    return { ...view, name, wire, seen, etag: obj.etag, partsVersion: obj.parts_version };
   } catch (error) {
     // One item this browser can't open must not hide the rest.
     if (signal.aborted) throw error;
     const component = calendar.components.includes(obj?.component) ? obj.component : calendar.components[0];
-    return { name, unreadable: true, etag: '', partsVersion: 0, title: '', notes: '', date: '',
+    return { name, unreadable: true, seen, etag: '', partsVersion: 0, title: '', notes: '', date: '',
       wire: { uid: typeof obj?.uid === 'string' ? obj.uid : '', component, skeleton, sealed: '' } };
   }
 }
@@ -99,23 +120,24 @@ async function readObject(calendar: PersonalCalendar, session: CalendarSession, 
 // A few objects at a time: parallel, without one request per object at once.
 const objectFetches = 6;
 
-async function readObjects(calendar: PersonalCalendar, session: CalendarSession, names: string[], signal: AbortSignal) {
+async function readObjects(calendar: PersonalCalendar, session: CalendarSession, names: string[], signal: AbortSignal, prior?: ItemSnapshot) {
   const items: PersonalItem[] = [];
   for (let i = 0; i < names.length; i += objectFetches) {
-    items.push(...await Promise.all(names.slice(i, i + objectFetches).map(name => readObject(calendar, session, name, signal))));
+    items.push(...await Promise.all(names.slice(i, i + objectFetches).map(name => readObject(calendar, session, name, signal, prior))));
   }
   await session.guard();
   signal.throwIfAborted();
   return items;
 }
 
-export async function listPersonalItems(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal) {
-  return readObjects(calendar, session, [...await listNames(collection(calendar), session, signal)], signal);
+export async function listPersonalItems(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal, prior?: ItemSnapshot) {
+  return readObjects(calendar, session, [...await listNames(collection(calendar), session, signal)], signal, prior);
 }
 
 /** A collection's opened items with the sync token they are current to, and the collection's key
- * records and the browser's time zone (`keys`) they were opened with. */
-export type ItemSnapshot = { token: string; items: Map<string, PersonalItem>; keys?: string };
+ * records and the browser's time zone (`keys`) they were opened with. `newest` is the newest version of
+ * the collection's key this page knew then: whatever holders wrote under an older one was there already. */
+export type ItemSnapshot = { token: string; items: Map<string, PersonalItem>; keys?: string; newest?: number };
 
 const tokenPrefix = 'urn:kycalendar:sync:';
 
@@ -162,6 +184,7 @@ async function changes(calendar: PersonalCalendar, session: CalendarSession, tok
  * read takes its token first, so a write landing during the read shows up at the next sync. */
 export async function syncPersonalItems(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal, prior?: ItemSnapshot): Promise<ItemSnapshot> {
   const keys = JSON.stringify([calendar.snapshot, browserZone()]);
+  const newest = Math.max(prior?.newest ?? 0, calendar.keyVersion ?? 0);
   const delta = prior && await changes(calendar, session, prior.token, signal);
   if (prior && delta && !delta.more) {
     const items = new Map(prior.items);
@@ -177,8 +200,8 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
     if (prior.keys !== keys) {
       for (const name of items.keys()) if (!delta.changed.has(name)) fetch.push(name);
     }
-    for (const item of await readObjects(calendar, session, fetch, signal)) items.set(item.name, item);
-    return { token: delta.token, items, keys };
+    for (const item of await readObjects(calendar, session, fetch, signal, prior)) items.set(item.name, item);
+    return { token: delta.token, items, keys, newest };
   }
   // A delta over one page reads everything again. The head token is the end of the change list, which
   // starts where the listing said it was: the history before that says nothing a full read needs.
@@ -196,8 +219,8 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
     const was = parseToken(prior.token, calendar), now = parseToken(token, calendar);
     if (was.epoch === now.epoch && now.seq < was.seq) throw new Error('Could not read Calendar items.');
   }
-  const items = await listPersonalItems(calendar, session, signal);
-  return { token, items: new Map(items.map(item => [item.name, item])), keys };
+  const items = await listPersonalItems(calendar, session, signal, prior);
+  return { token, items: new Map(items.map(item => [item.name, item])), keys, newest };
 }
 
 /** A field's size as an edit patch stores it (skeleton.MaxPatchValue): UTF-8 after iCalendar

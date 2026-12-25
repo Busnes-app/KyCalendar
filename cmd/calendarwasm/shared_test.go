@@ -435,7 +435,7 @@ func TestCalendarWithADueKeyIsReadOnly(t *testing.T) {
 
 	own := mustJSON(t, snap())
 	meta, err := personalMetadata([][]byte{own})
-	if err != nil || meta.(map[string]any)["due"] != true {
+	if err != nil || meta.(map[string]any)["due"] != true || meta.(map[string]any)["version"] != 1.0 {
 		t.Fatalf("metadata: %v %v", meta, err)
 	}
 	if view, err := readPersonalItem([][]byte{own, mustJSON(t, event)}); err != nil || view.(map[string]any)["title"] != "Planning" {
@@ -458,7 +458,7 @@ func TestCalendarWithADueKeyIsReadOnly(t *testing.T) {
 	bob.snap.Chain, bob.snap.Grants = c.snap.Chain, c.grants
 	theirs := mustJSON(t, bob.snap)
 	meta, err = sharedMetadata([][]byte{theirs})
-	if err != nil || meta.(map[string]any)["writable"] != false {
+	if err != nil || meta.(map[string]any)["writable"] != false || meta.(map[string]any)["version"] != 1.0 {
 		t.Fatalf("an editor's view: %v %v", meta, err)
 	}
 	if view, err := readPersonalItem([][]byte{theirs, mustJSON(t, event)}); err != nil || view.(map[string]any)["title"] != "Planning" {

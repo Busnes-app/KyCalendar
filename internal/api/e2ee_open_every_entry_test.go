@@ -268,6 +268,26 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 	v2 := w.rotate(w.alice, w.alice, calID)
 	w.put(w.alice, calID, "under-2", v2, "Second")
 	first, second := w.item(w.alice, calID, "under-1.ics"), w.item(w.alice, calID, "under-2.ics")
+	// The server doesn't look at the key: something written later under the first is nobody's own for
+	// whoever knew the change by then, and what was there before stays theirs.
+	w.put(w.alice, calID, "too-late", v1, "Too late")
+	late := func(sealed, before []byte) []int {
+		raw, err := json.Marshal(map[string]any{"Sealed": sealed, "Before": before, "Newest": 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := clientcore.LateParts(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if places := late(first.Sealed, first.Sealed); len(places) != 0 {
+		t.Fatalf("an entry from before counts as late: %v", places)
+	}
+	tooLate := w.item(w.alice, calID, "too-late.ics")
+	tooLate.Late = late(tooLate.Sealed, nil)
+	w.reads(w.opens(w.alice, w.alice, calID, w.bob), tooLate, "Too late", "bring the form", false)
 	for _, who := range []*p4Client{w.alice, w.bob} {
 		other := w.bob
 		if who == w.bob {

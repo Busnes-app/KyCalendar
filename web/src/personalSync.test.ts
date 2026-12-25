@@ -4,7 +4,7 @@ import type { PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { calendarCrypto } from './calendarWasm';
 
-vi.mock('./calendarWasm', () => ({ calendarCrypto: { readPersonalItem: vi.fn() } }));
+vi.mock('./calendarWasm', () => ({ calendarCrypto: { readPersonalItem: vi.fn(), lateParts: vi.fn() } }));
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllGlobals(); });
 const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', components: ['VEVENT'], readOnly: false,
   snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } };
@@ -176,4 +176,78 @@ it('a change listing that goes back, or names another calendar, is refused', asy
   // A new epoch (a restore) starts again.
   server((token) => token ? new Response(null, { status: 410 }) : Response.json({ changes: [], sync_token: tok(3, 'e2'), has_more: false }), ['a.ics']);
   expect((await syncPersonalItems(calendar, session, new AbortController().signal, prior)).token).toBe(tok(3, 'e2'));
+});
+
+it('remembers what was there when a key was replaced, and marks what is new under it', async () => {
+  const signal = new AbortController().signal;
+  const none = Response.json({ changes: [], sync_token: tok(1), has_more: false });
+  const change = (seq: number, ...names: string[]) => Response.json({ sync_token: tok(seq), has_more: false,
+    changes: names.map((name, i) => ({ seq: seq - names.length + 1 + i, name, deleted: false })) });
+  // What the server serves for each object; "x" stands for something that isn't a list of parts.
+  const sealed: Record<string, string> = { 'a.ics': 'A1', 'p.ics': 'P1' };
+  const serve = (answer: Response, names: string[] = []) => {
+    server(() => answer, names);
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const name = String(url).split('/objects/')[1];
+      return name ? Response.json({ ...await object(name).json(), sealed: sealed[name] }) : plain(url, init);
+    });
+  };
+  let closed = 'P1';
+  vi.mocked(calendarCrypto.readPersonalItem).mockImplementation(async (_s, item) => {
+    if ((item as { sealed: string }).sealed === closed) throw new Error('Calendar operation failed');
+    return { title: 'T', notes: '', date: '' };
+  });
+  // As clientcore.LateParts, for objects of one part.
+  vi.mocked(calendarCrypto.lateParts).mockImplementation(async ({ Sealed, Before, Late }) => {
+    if (Sealed === 'x') throw new Error('Calendar operation failed');
+    return Sealed === Before ? Late : [0];
+  });
+  const at = (keyVersion: number) => ({ ...calendar, keyVersion, snapshot: { ...calendar.snapshot, WrapRecord: 'v' + keyVersion } });
+  const late = (s: { items: Map<string, { wire: { late?: number[] } }> }) => [...s.items].filter(([, i]) => i.wire.late).map(([n]) => n).sort();
+
+  serve(none, ['a.ics', 'p.ics']);
+  let s = await syncPersonalItems(at(1), session, signal);
+  // The first reading under the new key: what came before it was seen can't be told apart.
+  sealed['b.ics'] = 'B1';
+  serve(change(2, 'b.ics'));
+  s = await syncPersonalItems(at(2), session, signal, s);
+  expect(calendarCrypto.lateParts).not.toHaveBeenCalled();
+  expect([s.newest, late(s)]).toEqual([2, []]);
+
+  // From now on: a new object, a known one with another part, and one that can't be opened yet.
+  Object.assign(sealed, { 'b.ics': 'B2', 'c.ics': 'C1', 'd.ics': 'x' });
+  serve(change(5, 'b.ics', 'c.ics', 'd.ics'));
+  s = await syncPersonalItems(at(2), session, signal, s);
+  expect(calendarCrypto.lateParts).toHaveBeenCalledWith({ Sealed: 'B2', Before: 'B1', Late: [], Newest: 2 });
+  expect(late(s)).toEqual(['b.ics', 'c.ics']);
+  // Served again, they stay what they were. What only opens now is judged by when it came.
+  closed = '';
+  sealed['d.ics'] = 'D1';
+  serve(change(9, 'a.ics', 'b.ics', 'd.ics', 'p.ics'));
+  s = await syncPersonalItems(at(2), session, signal, s);
+  expect(late(s)).toEqual(['b.ics', 'c.ics', 'd.ics']);
+  // An entry from before that was served damaged for a while is still the holder's.
+  for (const [seq, wire] of [[10, 'x'], [11, 'A1']] as const) {
+    sealed['a.ics'] = wire;
+    serve(change(seq, 'a.ics'));
+    s = await syncPersonalItems(at(2), session, signal, s);
+    expect(late(s)).toEqual(['b.ics', 'c.ics', 'd.ics']);
+  }
+  // Nor does another key, or reading everything again, make them the holder's.
+  serve(change(11));
+  s = await syncPersonalItems(at(3), session, signal, s);
+  expect([s.newest, late(s)]).toEqual([3, ['b.ics', 'c.ics', 'd.ics']]);
+  sealed['e.ics'] = 'E1';
+  let first = true;
+  serve(none, ['a.ics', 'b.ics', 'c.ics', 'd.ics', 'e.ics', 'p.ics']);
+  const listing = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!String(url).includes('/changes')) return listing(url, init);
+    if (first) { first = false; return new Response(null, { status: 410 }); }
+    return change(12);
+  });
+  // A listing with older key records doesn't take back what was seen.
+  s = await syncPersonalItems(at(1), session, signal, s);
+  expect([s.newest, late(s)]).toEqual([3, ['b.ics', 'c.ics', 'd.ics', 'e.ics']]);
 });

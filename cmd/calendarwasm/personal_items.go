@@ -38,6 +38,19 @@ func readPersonalItem(in [][]byte) (any, error) {
 	return view, nil
 }
 
+// lateParts is clientcore.LateParts for the page.
+func lateParts(in [][]byte) (any, error) {
+	late, err := clientcore.LateParts(in[0])
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, len(late))
+	for i, place := range late {
+		out[i] = place
+	}
+	return out, nil
+}
+
 func newPersonalItem(item personalItem, draft itemDraft) (string, []byte, error) {
 	cal := ical.NewCalendar()
 	cal.Props.SetText(ical.PropVersion, "2.0")

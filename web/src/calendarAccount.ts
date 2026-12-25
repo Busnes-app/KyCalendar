@@ -170,6 +170,8 @@ export type PersonalCalendar = {
   shared?: { owner: string };
   // The sync token the server listed the collection with: its change history up to then is not needed.
   head?: string;
+  // The newest version of its key, as its signed records say.
+  keyVersion?: number;
   // The owner of an unreadable shared calendar, not accepted by this account yet.
   newOwner?: ChangedMember;
   snapshot: {
@@ -292,7 +294,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
       const own = meta ? undefined : await calendarCrypto.personalMetadata(snapshot);
       const name = shownText((meta ?? own!).name) || (shared ? 'Shared calendar' : '');
-      return { id, name, snapshot, components,
+      return { id, name, snapshot, components, keyVersion: (meta ?? own!).version,
         ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
         readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false || own?.due === true,
         ...(meta ? { shared: { owner: shownText(meta.owner) } } : {}), ...(calendar.subscribed === true ? { subscribed: true as const } : {}) };

@@ -1,6 +1,8 @@
 package clientcore
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -213,5 +215,69 @@ func TestOlderWrapsOnlyAdd(t *testing.T) {
 	row.WrapRecord, row.WrappedSeed = other.WrapRecord, other.WrappedSeed
 	if _, err := a.OpenCollection(row); err == nil {
 		t.Fatal("opened a calendar whose newest wrap is another calendar's")
+	}
+}
+
+// After a client saw a calendar's key replaced, what turns up new under the old one reads, and never as
+// the holder's: somebody who only has the old key may have made it. What was there before stays theirs.
+func TestLateParts(t *testing.T) {
+	s := newSealed(t)
+	label, link := s.patch(skeleton.Op{Op: "conference", URL: "https://meet.example/x"})
+	first, second := s.holder(contentkey.PartV2{Kind: base, Seq: 1}, s.base), s.holder(contentkey.PartV2{Kind: base, Seq: 2}, s.base)
+	room := s.worker(contentkey.PartV2{Kind: patch, Seq: 3, Provenance: "meeting", Label: label}, link)
+	v := uint64(s.c.Key.Version())
+	wire := func(parts ...contentkey.PartV2) []byte {
+		if len(parts) == 0 {
+			return nil
+		}
+		return s.item(parts...).Sealed
+	}
+	late := func(sealed, before []byte, was []int, newest uint64) []int {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"Sealed": sealed, "Before": before, "Late": was, "Newest": newest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := LateParts(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for name, c := range map[string]struct{ got, want []int }{
+		"a first reading":                     {late(wire(first), nil, nil, 0), nil},
+		"new under the newest key":            {late(wire(first), nil, nil, v), nil},
+		"new under a replaced key":            {late(wire(first), nil, nil, v+1), []int{0}},
+		"there before":                        {late(wire(first), wire(first), nil, v+1), nil},
+		"found late before":                   {late(wire(first), wire(first), []int{0}, v+1), []int{0}},
+		"another one beside it":               {late(wire(first, second), wire(first), nil, v+1), []int{1}},
+		"found late before, now in its place": {late(wire(first, second), wire(second), []int{0}, v+1), []int{0, 1}},
+		"a link, never the holder's anyway":   {late(wire(first, room), wire(first), nil, v+1), nil},
+		"before it was nothing that reads":    {late(wire(first), []byte("x"), nil, v+1), []int{0}},
+	} {
+		if !slices.Equal(c.got, c.want) {
+			t.Errorf("%s: %v, want %v", name, c.got, c.want)
+		}
+	}
+	for _, raw := range []string{"", `{"Sealed":"eA=="}`} {
+		if out, err := LateParts([]byte(raw)); err == nil {
+			t.Errorf("%q: %v", raw, out)
+		}
+	}
+
+	item := s.item(first)
+	for _, places := range [][]int{nil, {0}} {
+		item.Late = places
+		o, err := s.c.OpenItem(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := s.c.ReadItem(item)
+		if err != nil || v["title"] != "Visit" || v["editable"] != (places == nil) || o.HolderOnly() != (places == nil) || (len(o.Merged.State) > 0) != (places == nil) {
+			t.Errorf("late %v: %v %v, scheduling notes %q", places, v, err, o.Merged.State)
+		}
+		if ics, err := s.c.ExportItem(item); err != nil || !strings.Contains(string(ics), "SUMMARY:Visit") {
+			t.Errorf("late %v isn't exported: %v", places, err)
+		}
 	}
 }

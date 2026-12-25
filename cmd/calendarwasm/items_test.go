@@ -85,6 +85,35 @@ func TestPersonalItemEditRoundTrip(t *testing.T) {
 	}
 }
 
+// An item new under a replaced key (clientcore.LateParts) reads and is never edited: an edit would seal
+// it anew as the holder's own.
+func TestLateItemIsReadOnly(t *testing.T) {
+	collection := itemSetup(t)
+	item, err := writeItem(t, collection, personalItem{UID: "u1", Component: ical.CompEvent}, itemDraft{Title: "one", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, _ := json.Marshal(map[string]any{"Sealed": item.Sealed, "Before": "", "Late": []int{}, "Newest": 2})
+	late := invokeAccount(t, func(in [][]byte) (any, error) {
+		out, err := lateParts(in)
+		return map[string]any{"late": out}, err
+	}, served)
+	if places, _ := late["late"].([]any); len(places) != 1 || places[0] != 0.0 {
+		t.Fatalf("late: %v", late)
+	}
+	item.Late = []int{0}
+	if v, err := readItem(t, collection, item); err != nil || v["title"] != "one" || v["editable"] != false {
+		t.Fatalf("reads as %v %v", v, err)
+	}
+	if _, err := writeItem(t, collection, item, itemDraft{Title: "two"}); err == nil {
+		t.Fatal("sealed a late item as the holder's")
+	}
+	edit := `{"fields":{"title":"x","location":"","description":"","start":"2026-12-20T12:00:00Z","end":"2026-12-20T13:00:00Z","all_day":false,"zone":"UTC","repeat":{"freq":""}},"scope":"all"}`
+	if _, _, err := eventWrite(t, editPersonalEvent, collection, item, edit); err == nil {
+		t.Fatal("sealed a late event as the holder's")
+	}
+}
+
 // Every field an item can be created with stays editable: text beyond the patch bound is
 // refused at create, and text at the bound edits.
 func TestPersonalItemFieldsStayEditable(t *testing.T) {

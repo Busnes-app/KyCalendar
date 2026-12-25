@@ -286,6 +286,13 @@ are untrusted: the entry is shown and exported, and not sealed again as the hold
 skeleton's times must match the newest base, except for a booking: moving one changes only the
 skeleton (EE14).
 
+A part under a superseded version counts as the holder's only if the client saw it before, or before it knew
+the newer version (Part trust). `clientcore.LateParts` decides that from two readings of an entry, by its
+parts: the client keeps the parts of the last reading, which of them were late, and the newest version it
+knew then. Between two readings the change feed only moves forward, so what is new in the second arrived
+after the first. A client that starts anew has nothing to go by and takes what is there. The server
+doesn't refuse an older version, so an entry saved by a page that hadn't heard of the change yet is late too.
+
 **Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per
 object with provenance `feed` and the object's UID. The wrap replaces the calendar's other worker

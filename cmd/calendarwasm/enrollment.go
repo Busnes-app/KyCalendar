@@ -124,7 +124,7 @@ func personalMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": name, "due": collection.Due}, nil
+	return map[string]any{"name": name, "due": collection.Due, "version": float64(collection.Key.Version())}, nil
 }
 
 // sharedMetadata opens a calendar somebody else shares with this account: its name, and the
@@ -146,5 +146,5 @@ func sharedMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": name, "owner": clientcore.PinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable()}, nil
+	return map[string]any{"name": name, "owner": clientcore.PinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable(), "version": float64(collection.Key.Version())}, nil
 }
