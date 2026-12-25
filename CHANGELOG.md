@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- Multi-tenant: a server no longer serves a database that was restored to an earlier time. It keeps a number
-  in the database and in the object storage that only goes up; if the database's is lower, the server refuses to start, or stops. The new command
-  `kycalendar fence-restored-database` makes such a database safe: it ends all sign-ins, device pairings,
-  app passwords and queued invitations, renews the storage reports, and lets the organizations wait for
-  KyIdentity. Run it after every restore of a multi-tenant database (`docs/RESTORE.md`). A start now also needs the object
-  storage to answer, and its key has to be allowed to list, write and delete below `<prefix>/cells/<cell>/platform/restore/`.
-  No migration and no configuration change. Self-hosted servers: no change.
-
 - Multi-tenant: an outside calendar whose content has not changed is no longer written again at every
   refresh, and the web page starts reading a calendar where it is now instead of from the beginning of its
   history. An outside calendar can be removed again: Unsubscribe in the calendar list, which also removes its events

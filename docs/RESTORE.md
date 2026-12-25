@@ -478,7 +478,9 @@ organizations the time of the backup, so that they check their devices and whom 
 database and then to `<prefix>/cells/<cell>/platform/restore/` in the object storage. A database whose
 number is below the one in the object storage was restored: a server refuses to start on it, and one that
 runs stops at its next new connection. A restore that goes back less than about five minutes may not show, hence the
-rule above. A server that starts also needs the object storage for this; one that runs doesn't.
+rule above. A server that starts also needs the object storage for this. While
+that doesn't answer it doesn't serve: it tries again every five seconds, writes "waiting for the object storage" to the
+log, and `/readyz` answers 503 with `"waiting_for":"object_storage"` while `/livez` stays 200. A running server goes on without the object storage.
 
 - A copy of the database for a test needs a `KYCALENDAR_S3_PREFIX` of its own. Never let it use the
   prefix of the install that serves.

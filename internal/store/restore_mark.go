@@ -46,6 +46,10 @@ type RestoreMarks interface {
 	Set(ctx context.Context, cell, id string, mark int64) error
 }
 
+// ErrRestoreMarks is a comparison or a new mark that failed at the bucket, not at the database: later it
+// may work, so a starting server waits for it.
+var ErrRestoreMarks = errors.New("the object storage did not answer for the restore mark")
+
 // RestoredError refuses a database that was restored and not fenced (FenceRestored).
 type RestoredError struct{ Database, Bucket int64 }
 
@@ -155,7 +159,7 @@ func (g *restoreGuard) compare(ctx context.Context, p restorePosition, read func
 			bucket, err = g.marks.Highest(ctx, p.cell, p.id)
 		}
 		if err != nil {
-			return p, 0, err
+			return p, 0, fmt.Errorf("%w: %w", ErrRestoreMarks, err)
 		}
 		id := p.id
 		if p, err = read(ctx); err != nil {
@@ -295,5 +299,8 @@ WHERE key = '`+restoreMarkSetting+`' AND value::bigint >= $1 RETURNING value::bi
 	g.sees(mark)
 	writing, cancel := context.WithTimeout(ctx, restoreAskTimeout)
 	defer cancel()
-	return g.marks.Set(writing, p.cell, p.id, mark)
+	if err := g.marks.Set(writing, p.cell, p.id, mark); err != nil {
+		return fmt.Errorf("%w: %w", ErrRestoreMarks, err)
+	}
+	return nil
 }
