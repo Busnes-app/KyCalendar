@@ -264,11 +264,11 @@ func mailBody(name string, f contentkey.KyPostInbound, skeleton string, sealed [
 
 func cutSkeleton(t *testing.T, object, method string) string {
 	t.Helper()
-	o, code := calpart.Parse([]byte(object), method)
+	o, code := calpart.Parse(t.Context(), []byte(object), method)
 	if code != calpart.None {
 		t.Fatal(code)
 	}
-	sk, code := o.Skeleton()
+	sk, code := o.Skeleton(t.Context())
 	if code != calpart.None {
 		t.Fatal(code)
 	}

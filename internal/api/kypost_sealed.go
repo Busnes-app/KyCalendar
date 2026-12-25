@@ -109,7 +109,12 @@ func (s *Server) handleSealedInbound(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": text, "code": "bad_itip"})
 	}
 	sk := []byte(in.Skeleton)
-	o, code := calpart.ReadSkeleton(sk, in.Method)
+	o, code := calpart.ReadSkeleton(r.Context(), sk, in.Method)
+	if code == calpart.Busy {
+		s.retryKyPost(r)
+		s.writeUnavailable(w, r.Context().Err())
+		return
+	}
 	cal, _, err := skeleton.ParseAndValidateV2(sk)
 	if code != calpart.None || err != nil {
 		bad("Not a valid sealed scheduling message")
