@@ -38,7 +38,7 @@ your Krotri Emergency Kit). In the web app you can:
   booking stays off until a release pins KyPost's sending key.
 
 Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars,
-answers and invitations that arrive by ordinary mail, and changing single dates of a repeating event that has
+and changing single dates of a repeating event that has
 guests. Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
@@ -69,8 +69,17 @@ guests. Also:
 - **People outside**, once the operator has switched it on: they get an ordinary mail from your address, with
   the event attached for their calendar program. Ordinary mail isn't end-to-end encrypted, so their mail
   provider can read the invitation. Calendar shows you the whole mail before it goes. It names no other guest.
-  *Handed to their mail provider* means just that: it doesn't say that they read it. Until answers are filed by
-  Calendar, they arrive in your mailbox. Customers of Krotri in another organization can't be invited yet.
+  *Handed to their mail provider* means just that: it doesn't say that they read it. Customers of Krotri in another
+  organization can't be invited yet.
+- **Answers by mail.** When somebody outside presses Yes, Maybe or No in their mail program, Calendar files the
+  answer by itself if their own mail domain signed it and it is about the event as it is now: *answered by mail*.
+  Any other answer waits under *Invitations*, with the sender's address, until you accept it. If they write back in
+  words or phone you, open the event and use *Set answer*. The mail itself is in your mailbox too.
+- **Invitations from outside** wait under *Invitations* and are always *Not confirmed*. Nothing is in your
+  calendar before you decide. Your answer goes back by ordinary mail. If nobody has proven who sent the
+  invitation, answer in the mail itself; you can still add the event. A later change or cancellation from the
+  same address is filed by itself only if their mail domain signed all of it. An event that a colleague signed is
+  never changed by ordinary mail.
 - **Somebody who has left** can't be told. Leave them out when you save, or send again to the others one by
   one. An event whose organizer has left can be removed without telling them.
 - **"Not confirmed yet"** means that you haven't compared safety numbers with that person. **"Not

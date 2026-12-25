@@ -167,6 +167,9 @@ func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
 	if by, ok := strings.CutPrefix(string(o.Source()), "signed:"); ok {
 		m["signed_by"] = by
 	}
+	if mailed, answerable := clientitip.ByMail(cp.State); mailed {
+		m["by_mail"], m["answerable"] = true, answerable
+	}
 	guests := []any{}
 	if m["mine"] == true {
 		gs, err := clientitip.Guests(cp.Base, cp.State)
@@ -176,7 +179,7 @@ func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
 		for _, g := range gs {
 			guests = append(guests, map[string]any{"address": g.Address, "answer": g.Answer, "answer_by": g.AnswerBy, "answer_is_old": g.AnswerIsOld,
 				"earlier": g.Earlier, "earlier_by": g.EarlierBy, "message_id": g.MessageID, "delivered": g.Delivered,
-				"times_only": g.TimesOnly, "removed": g.Removed, "behind": g.Behind})
+				"times_only": g.TimesOnly, "removed": g.Removed, "behind": g.Behind, "told": g.Told})
 		}
 	} else if people, err := itip.Guests(cal); err == nil {
 		for _, a := range people {

@@ -51,6 +51,9 @@ type GuestState struct {
 	Answer   *GuestAnswer // what counts for the version the guest has
 	Earlier  *GuestAnswer // the last one that doesn't
 	Told     string       // ToldInside, ToldKrotri or ToldOutside; "" for never
+	// Invited is the version that invited them, kept only for who isn't a colleague: while the newest one's Since
+	// is the same, they were never told another time or place (Unmoved).
+	Invited uint64
 }
 
 // maxGuestVersions bounds the versions kept per guest; the oldest go first.
@@ -64,8 +67,17 @@ func (g *GuestState) Newest() *GuestVersion {
 	return &g.Versions[len(g.Versions)-1]
 }
 
+// Unmoved reports whether time and place are what they were when the guest was invited.
+func (g *GuestState) Unmoved() bool {
+	n := g.Newest()
+	return n != nil && !n.Cancel && g.Told != ToldInside && n.Since == g.Invited
+}
+
 // Sent records v, sent now. The same version sent again replaces the one before.
 func (g *GuestState) Sent(v GuestVersion) {
+	if n := g.Newest(); n == nil || n.Cancel {
+		g.Invited = v.Sequence
+	}
 	if n := g.Newest(); n != nil && n.Sequence == v.Sequence {
 		v.Arrived = n.Arrived && n.TimesOnly == v.TimesOnly
 		*n = v
@@ -210,7 +222,7 @@ func decAnswer(b []byte) (*GuestAnswer, error) {
 
 // EncodeGuests is s's guests: the sorted list of bind(RECURRENCE-ID, moved, guests) over the
 // instances that have any, guests the sorted list of bind(address, removed, versions, answer,
-// earlier), with told as a sixth field only for who isn't a colleague, and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
+// earlier), with told and invited as two more only for who isn't a colleague, and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
 // order. It is nil when there are none.
 func EncodeGuests(s State) ([]byte, error) {
 	var el [][]byte
@@ -226,7 +238,7 @@ func EncodeGuests(s State) ([]byte, error) {
 			}
 			f := [][]byte{[]byte(g.Address), encFlag(g.Removed), bindB(vs...), encAnswer(g.Answer), encAnswer(g.Earlier)}
 			if g.Told != "" && g.Told != ToldInside {
-				f = append(f, []byte(g.Told))
+				f = append(f, []byte(g.Told), encUint(g.Invited))
 			}
 			gs = append(gs, bindB(f...))
 		}
@@ -285,13 +297,16 @@ func DecodeGuests(b []byte, s *State) error {
 
 func decGuest(b []byte) (GuestState, error) {
 	f, err := unbindN(b, -1)
-	if err != nil || len(f) < 5 || len(f) > 6 || len(f[0]) == 0 {
+	if err != nil || len(f) != 5 && len(f) != 7 || len(f[0]) == 0 {
 		return GuestState{}, ErrState
 	}
 	g := GuestState{Address: string(f[0])}
-	if len(f) == 6 {
+	if len(f) == 7 {
 		if g.Told = string(f[5]); g.Told != ToldKrotri && g.Told != ToldOutside {
 			return GuestState{}, ErrState
+		}
+		if g.Invited, err = decUint(f[6]); err != nil {
+			return GuestState{}, err
 		}
 	}
 	if g.Removed, err = decFlag(f[1]); err != nil {

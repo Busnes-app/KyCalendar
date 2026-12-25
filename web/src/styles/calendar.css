@@ -75,7 +75,7 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
 .kc-waiting-list { list-style: none; padding: 0; }
 .kc-waiting { display: grid; gap: var(--ky-space-1); padding-block: var(--ky-space-3); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .kc-waiting h3.kc-label { margin: 0; font-size: var(--ky-type-body); }
-.kc-waiting summary, .kc-identities summary { min-height: var(--ky-control-size); align-content: center; cursor: pointer; }
+.kc-waiting summary, .kc-identities summary, .kc-heard summary { min-height: var(--ky-control-size); align-content: center; cursor: pointer; }
 
 /* ---------- FullCalendar ---------- */
 

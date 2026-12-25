@@ -99,12 +99,15 @@ Each claim says what it covers, what it does not, and where it is tested.
 9. **External invitations are ordinary email** once they leave KyPost: every mail provider on the way can
    read them, and the page says so above the whole text before anything is sent. The browser seals each mail
    to a key of KyPost that the release pins, so KyCalendar's server doesn't read its title, place or notes.
+   What comes back by mail was readable to KyPost and every provider on the way; KyPost seals it to the member's
+   key when it arrives. A signature of the sender's mail domain proves the domain, not the person: the page
+   says "answered by mail" or that nobody has proven who sent it, and an invitation from outside is always "Not confirmed".
    Inside the org they are
    signed envelopes: in the hosted web app the organizer's browser seals the event's text for each
    guest and signs it. The server reads who is invited, the times and the answers. A guest who has no
    encryption keys gets the times only. An organizer shows as "Not confirmed yet" until their safety
    number is compared, and a message without a signature the browser can check as "Not confirmed".
-   *Tests:* `TestGuestOutsideInTheModule`, `internal/clientitip/outside_test.go`, `TestGuestsRoundTrip`, `TestGuestsUnconfirmed`, `TestGuestsWithAChangedKey`,
+   *Tests:* `TestGuestOutsideInTheModule`, `internal/clientitip/outside_test.go`, `internal/clientitip/mailed_test.go`, `cmd/calendarwasm/mailed_test.go`, `TestGuestsRoundTrip`, `TestGuestsUnconfirmed`, `TestGuestsWithAChangedKey`,
    `web/browser/keyring-integrity.spec.mjs` ("events with guests").
 10. **There is no escrow.** Lost secrets lose content. A recovery code is the user's own.
 

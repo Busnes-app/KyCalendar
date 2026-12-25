@@ -120,6 +120,16 @@ func meeting(ics []byte, method string, skeleton bool) (*Object, Code) {
 	return o, None
 }
 
+// PartStat is what a REPLY answers, in capitals.
+func (o *Object) PartStat() string {
+	for _, c := range o.root.children {
+		if c.name == "VEVENT" {
+			return strings.ToUpper(c.first("ATTENDEE").param("PARTSTAT"))
+		}
+	}
+	return ""
+}
+
 // mailto is the bare address of a CAL-ADDRESS in small letters, "" when it isn't a plain one.
 func mailto(value string) string {
 	if len(value) < 7 || !strings.EqualFold(value[:7], "mailto:") || !BareAddress(value[7:]) {

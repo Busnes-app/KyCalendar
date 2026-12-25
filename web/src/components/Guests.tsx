@@ -7,6 +7,9 @@ import { WEEKDAYS, addDays, parseLocal } from '../eventForm';
 import { timeRange } from '../timeRange';
 import { Modal } from './ui';
 
+const MAILED_ANSWER = 'Your answer goes to them by ordinary mail, and their mail provider can read it. Answer only if you expected this.';
+const NO_ANSWER = "It can't be answered from here, because nobody has proven who sent it. Answer in the mail itself.";
+
 /** The parts of the calendar that deal with guests of a sealed event, for CalendarPage and EventDialog. */
 
 const ANSWERS: [Answer, string][] = [['ACCEPTED', 'Yes'], ['TENTATIVE', 'Maybe'], ['DECLINED', 'No']];
@@ -50,8 +53,10 @@ export function repeatWords(ev: EventInfo): string {
 export function answerWords(g: SealedGuest): string {
   if (g.removed) return 'Removed';
   const said = saying(g.answer), before = saying(g.earlier);
-  const now = !said ? 'No answer yet' : g.answer_is_old ? `Said ${said}, before the time or place changed` : said;
+  const how = g.answer_by === 'mail' ? ', answered by mail' : g.answer_by === 'organizer' ? ', set by you' : '';
+  const now = !said ? 'No answer yet' : g.answer_is_old ? `Said ${said}, before the time or place changed` : said + how;
   if (!before) return now;
+  if (g.earlier_by === 'organizer') return now + `. You had set ${before}`;
   return now + (g.earlier_by === 'unconfirmed' ? `. An answer that can't be confirmed said ${before}` : `. Said ${before} before`);
 }
 
@@ -261,6 +266,13 @@ function Mails({ mails }: { mails: MailPreview[] }) {
 const timesOnly = (addresses: string[]) =>
   `${addresses.map(shownText).join(', ')} ${addresses.length === 1 ? "hasn't" : "haven't"} set up encryption yet and got the times only. Send the details once they have.`;
 
+/** What to say after sending: who got the times only, and who used to get mail and has a Krotri calendar now. */
+function afterwards(data: GuestData, brief: string[], told: string[], guests: SealedGuest[] = []) {
+  const joined = guests.filter((g) => g.told === 'outside' && told.some((a) => same(a, g.address)) && data.reach(g.address) === 'inside');
+  return [...(brief.length > 0 ? [timesOnly(brief)] : []),
+    ...joined.map((g) => `${shownText(g.address)} uses Krotri now and got this in their Calendar. An older copy in another calendar won't change any more.`)].join(' ');
+}
+
 /** Said in place of the event, which is saved in a newer version than the window shows. */
 export function Sent({ note, onDone }: { note: string; onDone: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -295,15 +307,30 @@ function useSending({ data, event, invitations, dirty, onSent, onDone }: Sending
     if (dirty) throw new Error('Save or cancel your changes first. This sends the event as it was saved last.');
     setSending(to);
     const still = await data.remind(event!, to.map((g) => g.address), { mail: invitations === 'outside', approved });
-    if (still.length > 0) onSent(timesOnly(still));
+    const note = afterwards(data, still, to.map((g) => g.address), guests);
+    if (note) onSent(note);
     else onDone();
   }, 'Calendar could not send this again.');
+  // Nobody outside answers in Calendar itself: by mail, in words or by phone, and then the organizer says it here.
+  const heard = (g: SealedGuest) => g.told === 'outside' && !g.removed && !invite?.ended && (
+    <details className="kc-heard">
+      <summary aria-label={`Set the answer of ${shownText(g.address)}`}>Set answer</summary>
+      <span className="kc-actions">{ANSWERS.map(([value, label]) => (
+        <button key={value} type="button" className="btn-secondary btn-sm" aria-pressed={g.answer === value} aria-disabled={act.busy} onClick={() => void act.act(async () => {
+          if (dirty) throw new Error('Save or cancel your changes first.');
+          await data.setAnswer(event!, g.address, value);
+          onDone();
+        }, 'Could not save the answer')}>{label}</button>
+      ))}</span>
+    </details>
+  );
   const button = (label: string, to: SealedGuest[], who?: string) => (
     <button type="button" className="btn-secondary btn-sm" aria-label={who && `${label} to ${who}`} aria-disabled={act.busy} onClick={() => send(to)}>{label}</button>
   );
   const row = (g: SealedGuest) => {
     const label = again.includes(g) ? 'Send again' : brief.includes(g) ? 'Send details' : undefined;
-    return label && button(label, [g], shownText(g.address));
+    const set = heard(g);
+    return (label || set) && <>{label && button(label, [g], shownText(g.address))}{set}</>;
   };
   const summary = !invite ? null : (
     <>
@@ -408,7 +435,8 @@ export function guestParts(data: GuestData) {
     };
     const send = (mailing: Mailing = {}) => act.act(async () => {
       const brief = await data.save(event, calendarID, { body, cancel, guests, notTold: about.filter((a) => skip.includes(a)), mail: invitations === 'outside', ...mailing });
-      if (brief.length > 0) onSent(timesOnly(brief));
+      const note = afterwards(data, brief, told, event?.invite?.guests);
+      if (note) onSent(note);
       else onDone();
     }, 'Could not save the event');
     const mails = act.error.mails;
@@ -458,7 +486,8 @@ export function guestParts(data: GuestData) {
     const act = useAct();
     const { deliveries, row, summary } = useSending({ data, event: own ? event : undefined, dirty: false, ...rest });
     const [last, setLast] = useState<Answer | 'remove'>();
-    const answer = (value: Answer | 'remove', quiet?: true) => act.act(async () => {
+    const unheard = invite.by_mail && !invite.answerable;
+    const answer = (value: Answer | 'remove', quiet: true | undefined = unheard || undefined) => act.act(async () => {
       setLast(value);
       await data.answer(event, value === 'remove' ? { remove: true, quiet } : { answer: value, quiet });
       onDone();
@@ -485,7 +514,9 @@ export function guestParts(data: GuestData) {
       <>
         {repeats && <p>{repeats}</p>}
         <p>Organized by <bdi>{shownText(invite.organizer)}</bdi></p>
-        {!invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{own && !invite.ended && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
+        {invite.by_mail ? (
+          <p role="note"><strong>Not confirmed.</strong> This came by ordinary mail.{own && !invite.ended && (invite.answerable ? ' ' + MAILED_ANSWER : ' ' + NO_ANSWER + ' What you choose here is only for you.')}</p>
+        ) : !invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{own && !invite.ended && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
         {invite.guests.length > 0 && <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <li key={g.address}><span><bdi>{shownText(g.address)}</bdi></span></li>)}</ul>}
         {own && !invite.ended && (
           <div className="kc-actions" role="group" aria-label={repeats ? 'Your answer for all dates' : 'Your answer'}>
@@ -494,11 +525,11 @@ export function guestParts(data: GuestData) {
           </div>
         )}
         <Trouble data={data} act={act} />
-        {act.error.refused && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void answer(last, true)}>{last === 'remove' ? 'Remove without telling them' : `Save “${saying(last)}” without telling them`}</button></p>}
-        {own && <Identities data={data} event={event} />}
+        {(act.error.refused || (invite.by_mail && !unheard && act.error.text)) && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void answer(last, true)}>{last === 'remove' ? 'Remove without telling them' : `Save “${saying(last)}” without telling them`}</button></p>}
+        {own && !invite.by_mail && <Identities data={data} event={event} />}
         {!own ? null : asking ? (
           <div role="group" aria-label="Remove this event" className="kc-late">
-            <p>{invite.ended ? 'Remove this cancelled event from your calendar?' : <>{repeats ? 'Remove all dates of this event?' : 'Remove this event?'} <bdi>{shownText(invite.organizer)}</bdi> is told that you're not coming.</>}</p>
+            <p>{invite.ended ? 'Remove this cancelled event from your calendar?' : <>{repeats ? 'Remove all dates of this event?' : 'Remove this event?'} <bdi>{shownText(invite.organizer)}</bdi> {unheard ? "isn't told. Let them know yourself." : "is told that you're not coming."}</>}</p>
             <div className="kc-actions">
               <button type="button" className="btn-secondary btn-sm" autoFocus onClick={() => setAsking(false)}>Keep it</button>
               <button type="button" className="btn-danger btn-sm" aria-disabled={act.busy} onClick={() => void answer('remove')}>Remove</button>
@@ -514,7 +545,8 @@ export function guestParts(data: GuestData) {
     const act = useAct();
     const [last, setLast] = useState<Answer>();
     const title = shownText(w.event?.title ?? '') || (w.timesOnly ? 'Event without details' : '(no title)');
-    const from = <bdi>{w.organizer || w.guest}</bdi>;
+    const mailed = w.trust === 'mail';
+    const from = <bdi>{(mailed && w.mailFrom) || w.organizer || w.guest}</bdi>;
     const repeats = w.event && repeatWords(w.event);
     const give = (value: Answer, quiet?: true) => act.act(async () => {
       setLast(value);
@@ -532,10 +564,41 @@ export function guestParts(data: GuestData) {
       </div>
     );
     const changed = w.trust === 'changed' && w.from;
-    const asks = w.kind === 'invitation' && w.outcome !== 'cancel' && w.outcome !== 'beside' && !changed;
+    const asks = w.kind === 'invitation' && w.outcome !== 'cancel' && w.outcome !== 'beside' && !changed && (!mailed || !!w.answerable);
+    if (mailed && w.message) {
+      const answered = <>{from} answered <strong>{saying(w.answer) ?? 'something else'}</strong></>;
+      const unproven = (of: string) => <p role="note"><strong>Nobody has proven who {of}.</strong> The mail names {from} as its sender.</p>;
+      const cancelled = w.outcome === 'cancel';
+      const heading = cancelled && w.missing ? 'Cancelled event' : w.kind === 'answer' && !w.event ? 'An answer by mail' : title;
+      return (
+        <li className="kc-waiting" aria-label={heading}>
+          <h3 className="kc-label">{heading}</h3>
+          {w.event && w.kind === 'invitation' && <p>{when(w.event)}</p>}
+          {repeats && w.kind === 'invitation' && <p>{repeats}</p>}
+          {w.event?.location && w.kind === 'invitation' && <p>{shownText(w.event.location)}</p>}
+          {w.kind === 'answer' ? (
+            w.outcome === 'one_date' ? <p>{from} answered for one date. Open the mail.</p>
+              : w.outcome === 'history' ? <p>{answered}. It doesn't belong to an invitation of yours as it is now. Nothing in your calendar was changed.</p>
+                : <><p>{answered}</p>{!w.proven ? unproven('sent this answer') : w.outcome === 'offered' && <p className="kc-hint">It may be about an earlier time or place.</p>}</>
+          ) : cancelled ? <><p>{from} cancelled this event{w.missing && ". It isn't in your calendar."}</p>{!w.missing && !w.proven && unproven('wrote this')}</>
+            : w.outcome === 'beside' ? <><p>From {from}, by mail</p><p className="kc-hint">{w.missing ? "Calendar can't add it: it isn't addressed to you, or it isn't from the event's organizer. Open the mail." : 'Your calendar keeps the event as it is.'}</p></>
+              : w.outcome === 'update' ? <><p>{from} sent a change of this event</p>{!w.proven && unproven('wrote this')}</>
+                : <><p>{from} invites you{w.outcome === 'again' && <strong> again</strong>}, by mail</p><p role="note"><strong>Not confirmed.</strong>{w.proven ? ' Add it only if you expected this.' : w.answerable && ' Nobody has proven who sent this.'}</p></>}
+          {asks && <details><summary>Answer</summary><p>{MAILED_ANSWER}</p>{buttons}</details>}
+          {w.kind === 'invitation' && !cancelled && w.outcome !== 'beside' && !w.answerable && w.outcome !== 'update' && <p>{NO_ANSWER}</p>}
+          <Trouble data={data} act={act} />
+          {(act.error.refused || act.error.text) && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void give(last, true)}>Save “{saying(last)}” without telling them</button></p>}
+          <div className="kc-actions">
+            {w.kind === 'answer' && (w.outcome === 'offered' || w.outcome === 'counts') && file('Accept as current answer')}
+            {w.kind === 'invitation' && (cancelled ? !w.missing && file('Cross it out') : w.outcome === 'update' ? file('Change it in my calendar') : w.outcome !== 'beside' && file('Add without answering'))}
+            {dismiss}
+          </div>
+        </li>
+      );
+    }
     return (
       <li className="kc-waiting" aria-label={title}>
-        {w.uninvited ? <p>Somebody who isn't invited any more answered <strong>{title}</strong>. Nothing in your calendar was changed.</p> : w.later ? <p>A message about an event can't be checked right now. Calendar tries again by itself.</p> : w.kind === 'closed' ? <p>A message about an event can't be opened in this browser. Nothing in your calendar was changed.</p> : (
+        {w.uninvited ? <p>Somebody who isn't invited any more answered <strong>{title}</strong>. Nothing in your calendar was changed.</p> : w.later ? <p>A message about an event can't be checked right now. Calendar tries again by itself.</p> : w.kind === 'closed' ? <p>{w.message?.mail_from ? <>A calendar mail that names <bdi>{shownText(w.message.mail_from)}</bdi> as its sender can't be shown here. Open the mail.</> : "A message about an event can't be opened in this browser."} Nothing in your calendar was changed.</p> : (
           <>
             <h3 className="kc-label">{title}</h3>
             {w.event && w.kind === 'invitation' && <p>{when(w.event)}</p>}
@@ -549,6 +612,7 @@ export function guestParts(data: GuestData) {
         )}
         {w.trust === 'unconfirmed' && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.</p>}
         {w.trust === 'left' && <p role="note"><strong>Signed, but the organizer has left.</strong> Nobody in your organization has this address any more, so no answer can reach them.</p>}
+        {mailed && <p role="note"><strong>Not confirmed.</strong> This came by ordinary mail.</p>}
         {w.trust === 'verified' && <p className="kc-hint">Confirmed</p>}
         {(w.trust === 'new' || w.trust === 'known') && w.from && (
           <details>
@@ -558,15 +622,15 @@ export function guestParts(data: GuestData) {
         )}
         {changed && <Compare data={data} person={changed} onCompared={data.refresh} />}
         {w.outcome === 'beside' && !changed && <p className="kc-hint">Your calendar keeps the event as {from} confirmed it.</p>}
-        {asks && (w.trust === 'unconfirmed' ? (
+        {asks && (w.trust === 'unconfirmed' || mailed ? (
           <details>
             <summary>Answer anyway</summary>
-            <p>Your answer goes to {from}. Answer only if you expected this.</p>
+            <p>{mailed ? MAILED_ANSWER : <>Your answer goes to {from}. Answer only if you expected this.</>}</p>
             {buttons}
           </details>
         ) : buttons)}
         <Trouble data={data} act={act} />
-        {act.error.refused && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void give(last, true)}>Save “{saying(last)}” without telling them</button></p>}
+        {(act.error.refused || (mailed && act.error.text)) && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void give(last, true)}>Save “{saying(last)}” without telling them</button></p>}
         <div className="kc-actions">
           {!changed && w.kind === 'answer' && file('Keep with the event')}
           {!changed && w.outcome === 'cancel' && file('Cross it out')}
@@ -580,19 +644,23 @@ export function guestParts(data: GuestData) {
   function Invitations({ ready, onOpen }: { ready: boolean; onOpen: (event: EventInfo) => void }) {
     const waiting = useSyncExternalStore(data.watch, data.waiting);
     const [open, setOpen] = useState(false);
+    const [missed, setMissed] = useState(0);
     useEffect(() => {
-      if (ready) void data.refresh().catch(() => undefined); // looked again on focus and every few minutes
+      if (!ready) return;
+      void data.refresh().catch(() => undefined); // looked again on focus and every few minutes
+      void data.missed().then(setMissed, () => undefined);
     }, [ready]);
-    if (waiting.length === 0 && !open) return null;
+    if (waiting.length === 0 && missed === 0 && !open) return null;
     return (
       <div className="kc-invitations">
         <button type="button" className="btn-secondary" onClick={() => setOpen(true)}>
-          <Mail size={16} aria-hidden="true" /> Invitations <span className="badge">{waiting.length}</span>
+          <Mail size={16} aria-hidden="true" /> Invitations {waiting.length > 0 && <span className="badge">{waiting.length}</span>}
         </button>
         {open && (
           <Modal title="Invitations" closable onClose={() => setOpen(false)}>
             {waiting.length === 0 ? <p role="status">Nothing is waiting for you.</p>
               : <ul className="kc-waiting-list">{waiting.map((w) => <Item key={w.key} w={w} onOpen={(event) => { setOpen(false); onOpen(event); }} />)}</ul>}
+            {missed > 0 && <p className="kc-hint">{missed === 1 ? 'One invitation or answer' : `${missed} invitations or answers`} of the last 30 days couldn't be added here. Look in your mail.</p>}
           </Modal>
         )}
       </div>

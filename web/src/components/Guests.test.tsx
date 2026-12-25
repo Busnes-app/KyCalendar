@@ -16,7 +16,8 @@ const reach = (a: string) => (a.startsWith('nobody') ? undefined : a.endsWith('@
 function source(extra: Partial<GuestData> = {}): GuestData {
   return { known: vi.fn(async (a: string) => reach(a)), reach, save: vi.fn(async () => []), remind: vi.fn(async () => []), discard: vi.fn(async () => {}),
     answer: vi.fn(async () => {}), deliveries: vi.fn(async () => new Map()), people: vi.fn(async () => new Map()), compared: vi.fn(async () => {}),
-    waiting: () => none, watch: () => () => {}, refresh: vi.fn(async () => {}), decide: vi.fn(async () => {}), dismiss: vi.fn(async () => {}), ...extra };
+    waiting: () => none, watch: () => () => {}, refresh: vi.fn(async () => {}), decide: vi.fn(async () => {}), dismiss: vi.fn(async () => {}),
+    setAnswer: vi.fn(async () => {}), missed: vi.fn(async () => 0), ...extra };
 }
 const none: readonly Waiting[] = [];
 const zoneNote = browserZone() === 'UTC' ? '' : ' (time in UTC)';
@@ -422,6 +423,89 @@ describe('being invited', () => {
     expect(item('Offer').getByText('Yes').closest('details')!.textContent).toContain('Your answer goes to eve@x.test');
     fireEvent.click(item('Offer').getByText('Dismiss without answering'));
     expect(data.dismiss).toHaveBeenCalledWith(w);
+  });
+
+  const pat = 'pat@y.test';
+  const mailed = (extra: Partial<Waiting>): Waiting => ({ key: 'inbox/i1', kind: 'invitation', outcome: 'new', message: { ...message, mail_from: pat }, trust: 'mail', mailFrom: pat, organizer: pat,
+    proven: true, answerable: true, missing: true, event: event(undefined, { title: 'Demo' }), ...extra });
+
+  it('says of every mail from outside who sent it, and never that the organizer did', () => {
+    const says = (extra: Partial<Waiting>, name = 'Demo') => {
+      cleanup();
+      const li = list([mailed(extra)]).item(name);
+      return { text: li.getByRole('heading').closest('li')!.textContent!, buttons: li.getAllByRole('button', { hidden: true }).map((b) => b.textContent) };
+    };
+    const own = { kind: 'answer' as const, answer: 'ACCEPTED', guest: pat, missing: undefined };
+    const cases = [
+      [says({}), 'invites you, by mail', 'Not confirmed. Add it only', ['Yes', 'Maybe', 'No', 'Add without answering', 'Dismiss without answering']],
+      [says({ proven: false, answerable: false }), 'because nobody has proven who sent it', 'Answer in the mail itself.', ['Add without answering', 'Dismiss without answering']],
+      [says({ outcome: 'update', proven: false, missing: undefined }), 'sent a change of this event', 'Nobody has proven who wrote this. The mail names pat@y.test as its sender.', ['Yes', 'Maybe', 'No', 'Change it in my calendar', 'Dismiss without answering']],
+      [says({ outcome: 'cancel', proven: false, missing: undefined }), 'cancelled this event', 'Nobody has proven who wrote this.', ['Cross it out', 'Dismiss']],
+      [says({ outcome: 'cancel', event: event(undefined, { title: '' }) }, 'Cancelled event'), 'cancelled this event', "It isn't in your calendar", ['Dismiss']],
+      [says({ outcome: 'beside', organizer: 'zoe@y.test' }), 'From pat@y.test, by mail', "Calendar can't add it", ['Dismiss without answering']],
+      [says({ outcome: 'beside', missing: undefined }), 'From pat@y.test, by mail', 'Your calendar keeps the event as it is.', ['Dismiss without answering']],
+      [says({ ...own, outcome: 'offered', proven: false }), 'pat@y.test answered Yes', 'Nobody has proven who sent this answer.', ['Accept as current answer', 'Dismiss']],
+      [says({ ...own, outcome: 'offered' }), 'pat@y.test answered Yes', 'an earlier time or place', ['Accept as current answer', 'Dismiss']],
+      [says({ ...own, outcome: 'one_date' }), 'pat@y.test answered for one date. Open the mail.', '', ['Dismiss']],
+      [says({ ...own, outcome: 'history', event: undefined }, 'An answer by mail'), "doesn't belong to an invitation of yours", '', ['Dismiss']],
+    ] as const;
+    for (const [{ text, buttons }, first, second, offered] of cases) {
+      expect(text).toContain(first);
+      expect(text).toContain(second);
+      expect(text).not.toContain('organizer confirmed');
+      expect(buttons).toEqual(offered);
+    }
+  });
+
+  it('accepts an answer nobody proved, and keeps an answer that can\'t go out by mail', async () => {
+    const w = mailed({ kind: 'answer', outcome: 'offered', proven: false, answer: 'DECLINED', guest: pat, missing: undefined }), first = list([w]);
+    fireEvent.click(first.item('Demo').getByText('Accept as current answer'));
+    await waitFor(() => expect(first.data.decide).toHaveBeenCalledWith(w, {}));
+    cleanup();
+    const v = mailed({}), decide = vi.fn<GuestData['decide']>().mockRejectedValueOnce(new Error('Sending calendar mail is switched off.'));
+    const { item } = list([v], { decide });
+    fireEvent.click(item('Demo').getByText('Maybe'));
+    fireEvent.click(await item('Demo').findByText('Save “Maybe” without telling them'));
+    await waitFor(() => expect(decide).toHaveBeenLastCalledWith(v, { answer: 'TENTATIVE', quiet: true }));
+  });
+
+  it('sends to the mail when one from outside can\'t be opened', () => {
+    list([{ key: 'inbox/i1', kind: 'closed', message: { ...message, mail_from: pat } }]);
+    expect(screen.getByText(/^A calendar mail that names/).textContent).toBe("A calendar mail that names pat@y.test as its sender can't be shown here. Open the mail. Nothing in your calendar was changed.");
+  });
+
+  it('says how many calendar mails came by mail only', async () => {
+    const data = source({ missed: vi.fn(async () => 2) }), { Invitations } = guestParts(data);
+    render(<Invitations ready onOpen={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Invitations' }));
+    expect(screen.getByText(/^2 invitations or answers of the last 30 days couldn't be added here/)).toBeTruthy();
+  });
+
+  it('answers a filed invitation by mail, or says where to answer', async () => {
+    const by = (answerable: boolean) => event(invite({ mine: false, organizer: pat, by_mail: true, answerable, guests: [] }), { editable: false });
+    const one = source();
+    dialog(one, { event: by(true) });
+    expect(screen.getByRole('note').textContent).toContain('Your answer goes to them by ordinary mail');
+    expect(screen.queryByText('Safety numbers')).toBeNull();
+    click('Yes');
+    await waitFor(() => expect(one.answer).toHaveBeenCalledWith(by(true), { answer: 'ACCEPTED', quiet: undefined }));
+    cleanup();
+    const other = source();
+    dialog(other, { event: by(false) });
+    expect(screen.getByRole('note').textContent).toContain('Answer in the mail itself. What you choose here is only for you.');
+    click('No');
+    await waitFor(() => expect(other.answer).toHaveBeenCalledWith(by(false), { answer: 'DECLINED', quiet: true }));
+  });
+
+  it('lets the organizer set the answer of a guest outside only', async () => {
+    const data = source(), ev = event(invite({ guests: [{ address: 'bob@x.test', told: 'inside', delivered: true }, { address: pat, told: 'outside', delivered: true, answer: 'DECLINED', answer_by: 'mail' }] }));
+    const { onDone } = dialog(data, { event: ev });
+    expect(screen.getAllByText('Set answer')).toHaveLength(1);
+    expect(screen.getByText('No, answered by mail')).toBeTruthy();
+    fireEvent.click(screen.getByText('Set answer'));
+    click('Yes');
+    await waitFor(() => expect(data.setAnswer).toHaveBeenCalledWith(ev, pat, 'ACCEPTED'));
+    expect(onDone).toHaveBeenCalled();
   });
 
   it('says that the organizer has left, or that somebody no longer invited answered', () => {

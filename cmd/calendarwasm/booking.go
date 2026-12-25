@@ -12,10 +12,13 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
-// sendingKeys is the only source of KyPost keys: the release pins, never a server. A cell with
-// no pin has no key, and hosted booking fails closed. Tests replace it with a test key.
+// releasePins is the only source of KyPost keys: the release pins, never a server. Tests replace it.
+var releasePins = contentkey.ReleaseKyPostPins
+
+// sendingKeys are the keys of a cell. One with no pin has none, and hosted booking fails closed. Tests
+// replace it with a test key.
 var sendingKeys = func(cell string, now time.Time) []contentkey.KyPostKey {
-	return contentkey.ReleaseKyPostPins().SendingKeys(cell, now)
+	return releasePins().SendingKeys(cell, now)
 }
 
 var unavailable = map[string]any{"unavailable": true}

@@ -570,11 +570,11 @@ func TestGuestsUnconfirmed(t *testing.T) {
 	r.Unconfirmed = true
 	alice.do(fileInboxItem, r, 0)
 	is(t, "bob", alice.guestOf("bob"), map[string]any{"answer": "", "earlier": "ACCEPTED", "earlier_by": skeleton.AnswerUnconfirmed})
-	// Mail from outside isn't opened here.
+	// A colleague's message isn't opened as mail from outside.
 	r = bob.newest(guestRequest{})
 	r.Inbox.MailFrom = "pat@partner.example"
-	if out := bob.try(openInboxItem, r); out["error"] == nil {
-		t.Fatalf("opened mail as a colleague's message: %v", out)
+	if out := bob.try(openInboxItem, r); out["problem"] != "not_yours" || out["event"] != nil {
+		t.Fatalf("opened a colleague's message as mail: %v", out)
 	}
 }
 

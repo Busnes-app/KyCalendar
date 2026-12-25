@@ -65,6 +65,8 @@ export class CalendarSession {
   identity?: { safetyNumber: string; defaultCalendarID: string };
   readonly store = openKeyringStore('calendar');
   readonly lifetime = new AbortController();
+  /** The Krotri Mail cell of the user's organization: mail to and from people outside is sealed for it. */
+  mailCell?: string;
   private readonly channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
   private readonly initialEpoch: number | null;
   private checkedAt = 0;
@@ -203,7 +205,7 @@ export class CalendarSession {
   async guestRequest(op: GuestOperation, snapshot: object, item: object, request: object) {
     await this.guard(op !== 'openInboxItem' && op !== 'guestPeople');
     if (!this.session) throw new Error('Calendar locked.');
-    return calendarCrypto.guests(op, snapshot, item, { ...request, Binding: this.session.proofBinding });
+    return calendarCrypto.guests(op, snapshot, item, { ...request, Binding: this.session.proofBinding, ...(this.mailCell ? { Cell: this.mailCell } : {}) });
   }
 
   /** A device proof over the method and path (decoded, as the server reads it) of one sealed object

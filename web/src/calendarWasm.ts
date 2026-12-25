@@ -55,6 +55,8 @@ export interface SealedGuest {
 /** What an event with guests shows beside its text. `mark` is what stays of one that ended: never shown. */
 export interface SealedInvite {
   organizer: string; mine: boolean; ended: boolean; mark: boolean; answer: string; signed_by?: string; guests: SealedGuest[];
+  /** Somebody outside invited this account by ordinary mail. Krotri Mail takes an answer to them only if `answerable`. */
+  by_mail?: true; answerable?: boolean;
 }
 /** Somebody as their served identity says. `trust`: seen first, remembered, compared, or another one than remembered. */
 export interface GuestPerson { account: string; email: string; safetyNumber: string; head: string; trust: 'new' | 'known' | 'verified' | 'changed';
@@ -64,15 +66,18 @@ export interface GuestPerson { account: string; email: string; safetyNumber: str
   taken?: true }
 /** The mail somebody outside would get, word for word. `was_inside`: until now it went to them encrypted. */
 export interface MailPreview { address: string; subject: string; text: string; was_inside?: boolean }
-export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'discardGuests' | 'fileInboxItem' | 'openInboxItem' | 'guestPeople';
+/** What an answer by mail means (clientitip.Mail…). `offered`: only the organizer can say that it counts. */
+export type MailAnswerOutcome = 'counts' | 'offered' | 'history' | 'one_date';
+export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'discardGuests' | 'fileInboxItem' | 'openInboxItem' | 'guestPeople' | 'setGuestAnswer';
 /** What a guest operation answers (cmd/calendarwasm guests.go): `steps` go first, in order, then `body` byte for byte. */
 export type GuestResult = {
   steps?: ShareStep[]; body?: string; notSetUp?: string[];
   /** `gone`: the server knows nobody with this address any more. `krotri`: it is in another organization. */
   refused?: (GuestPerson | { email: string; account?: undefined; gone?: true; krotri?: true })[]; mail?: MailPreview[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
   people?: GuestPerson[];
-  kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed'; from?: GuestPerson;
-  outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside'; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;
+  /** `mail`: it came by ordinary mail from `mailFrom`. `proven`: their own mail domain signed all of it. */
+  kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed' | 'mail'; from?: GuestPerson; mailFrom?: string; proven?: boolean; answerable?: boolean;
+  outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside' | MailAnswerOutcome; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;
   guest?: string; answer?: string; old?: boolean;
 };
 /** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */

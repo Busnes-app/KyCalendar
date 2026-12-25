@@ -183,8 +183,9 @@ export type SealedData = CalendarData & {
 // One source per session, so the cache outlives the page's remounts (another tab, Settings).
 const sources = new WeakMap<CalendarSession, SealedData>();
 
-/** The session's hosted calendar source, made once. */
-export function sealedCalendarDataFor(session: CalendarSession): SealedData {
+/** The session's hosted calendar source, made once. `mailCell` comes with the settings and may come later. */
+export function sealedCalendarDataFor(session: CalendarSession, mailCell?: string): SealedData {
+  if (mailCell) session.mailCell = mailCell;
   let data = sources.get(session);
   if (!data) sources.set(session, (data = sealedCalendarData(session)));
   return data;

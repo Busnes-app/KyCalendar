@@ -140,6 +140,7 @@ func exports() map[string]any {
 		"remindGuests":             accountOperation(3, remindGuests),
 		"answerGuests":             accountOperation(3, answerGuests),
 		"discardGuests":            accountOperation(3, discardGuests),
+		"setGuestAnswer":           accountOperation(3, setGuestAnswer),
 		"openInboxItem":            accountOperation(3, openInboxItem),
 		"fileInboxItem":            accountOperation(3, fileInboxItem),
 		"guestPeople":              accountOperation(3, guestPeople),

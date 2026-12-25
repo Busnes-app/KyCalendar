@@ -18,6 +18,8 @@ import (
 var (
 	// ErrNoMail is a build or an account that has no key to seal mail to KyPost with.
 	ErrNoMail = errors.New("clientitip: mail to people outside isn't available")
+	// ErrNoRecord: nobody proved who invited by mail, so KyPost takes no answer to them.
+	ErrNoRecord = errors.New("clientitip: this invitation can't be answered from the calendar")
 	// ErrNotMailable is an event that KyPost wouldn't send as it is: a time without a zone, a zone nobody defines.
 	ErrNotMailable = errors.New("clientitip: this event can't be sent as ordinary mail")
 )
@@ -134,6 +136,18 @@ func outgoing(cal *ical.Calendar, method string, from, to itip.Address) ([]byte,
 
 // mailEvent is what the ID of a message that KyPost took from a mail starts with.
 const mailEvent = "kypost-inbound-"
+
+// mailUnrecorded is kept in place of that ID while KyPost holds no record that this account was invited: it then
+// refuses the answer (the contract's 4.6).
+const mailUnrecorded = mailEvent + "unrecorded"
+
+// ByMail reports whether the organizer of a copy with this state invited the account by mail, and whether KyPost
+// takes an answer to them.
+func ByMail(st skeleton.State) (invited, answerable bool) {
+	st = st.Clone()
+	in := st.Instance("")
+	return byMail(in), byMail(in) && in.Unsigned.MessageID != mailUnrecorded
+}
 
 // byMail reports whether the copy's organizer invited this account by mail and in no other way.
 func byMail(in *skeleton.InstanceState) bool {

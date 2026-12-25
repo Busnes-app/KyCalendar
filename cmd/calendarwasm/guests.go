@@ -46,6 +46,9 @@ type guestRequest struct {
 	// Outside are the addresses the servers call outside, Approved the mails the person has seen (clientitip.Env).
 	Outside  []string
 	Approved []clientitip.MailPreview
+	// Cell is the organization's Krotri Mail cell as the server names it. It chooses among the pinned keys, and is
+	// bound into every mail to and from KyPost.
+	Cell string
 
 	// saveGuests: Fields make a new event (calendar.EventFields), Edit changes the stored one
 	// (clientcore.EventEdit; none if only the guests change), Cancel calls it off.
@@ -54,7 +57,7 @@ type guestRequest struct {
 	Guests, NotTold []string
 	// remindGuests
 	To []string
-	// answerGuests and fileInboxItem (clientitip.AnswerEdit)
+	// answerGuests and fileInboxItem (clientitip.AnswerEdit), and setGuestAnswer
 	Answer        string
 	Remove, Quiet bool
 
@@ -70,7 +73,13 @@ type inboxItem struct {
 	Skeleton string `json:"skeleton"`
 	Record   []byte `json:"envelope_record"`
 	Sealed   []byte `json:"sealed"`
-	MailFrom string `json:"mail_from"`
+	// Of a mailed one (clientitip.MailIn).
+	MailFrom        string    `json:"mail_from"`
+	Proof           string    `json:"proof"`
+	MessageID       string    `json:"message_id"`
+	InboxKeyVersion uint64    `json:"inbox_key_version"`
+	InboxKeyHash    string    `json:"inbox_key_hash"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // guestWork is one operation's opened inputs.
@@ -145,6 +154,7 @@ func (w *guestWork) look() error {
 		return err
 	}
 	env.Meet, env.Outside, env.Approved = w.meet, w.req.Outside, w.req.Approved
+	env.Cell, env.KyPost = w.req.Cell, releasePins()
 	if w.env == nil {
 		w.env = env
 	} else {
@@ -300,7 +310,7 @@ func guestProblem(err error) (any, error) {
 	for code, is := range map[string]error{"too_many_guests": clientitip.ErrTooManyGuests, "text_too_long": clientitip.ErrTextTooLong,
 		"event_repeats": clientitip.ErrRepeats, "event_ended": clientitip.ErrEnded, "no_guests": clientitip.ErrNoGuests, "not_invited": clientitip.ErrNotInvited,
 		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken,
-		"not_mailable": clientitip.ErrNotMailable, "mail_off": clientitip.ErrNoMail} {
+		"not_mailable": clientitip.ErrNotMailable, "mail_off": clientitip.ErrNoMail, "no_record": clientitip.ErrNoRecord} {
 		if errors.Is(err, is) {
 			return map[string]any{"problem": code}, nil
 		}
@@ -552,7 +562,7 @@ func namedSigner(raw []byte) string {
 func (w *guestWork) message() (*inboxMessage, error) {
 	r := &w.req.Inbox
 	if r.ID == "" || r.MailFrom != "" {
-		return nil, errInput // mail from outside: work order 1b
+		return nil, errInput // openMailed and fileMailed
 	}
 	about, err := itip.Decode([]byte(r.Skeleton))
 	if err != nil || slices.ContainsFunc(about.Events(), func(ev ical.Event) bool { uid, _ := ev.Props.Text(ical.PropUID); return uid != w.item.UID }) {
@@ -626,6 +636,9 @@ func openInboxItem(in [][]byte) (any, error) {
 		return nil, err
 	}
 	defer w.close()
+	if w.req.Inbox.MailFrom != "" {
+		return w.openMailed()
+	}
 	m, err := w.message()
 	if err != nil {
 		return guestProblem(err)
@@ -661,6 +674,9 @@ func fileInboxItem(in [][]byte) (any, error) {
 	defer w.close()
 	if w.req.Auto && (w.req.Answer != "" || w.req.Remove || w.req.Unconfirmed) {
 		return nil, errInput // a person's decisions
+	}
+	if w.req.Inbox.MailFrom != "" {
+		return w.fileMailed()
 	}
 	m, err := w.message()
 	if err != nil {

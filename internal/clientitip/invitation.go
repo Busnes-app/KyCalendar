@@ -40,6 +40,9 @@ type Invitation struct {
 	Object, Shown []byte
 	State         skeleton.State
 	Source        skeleton.Source
+	// Of one that came by mail (OpenMailInvitation): Proven says that its sender's own domain signed for all of
+	// it, Answerable that KyPost takes an answer to it.
+	Proven, Answerable bool
 }
 
 // OpenInvitation opens one envelope from the scheduling inbox against the account's copy of the event
@@ -99,11 +102,30 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 			return nil, err
 		}
 	}
+	next, kept, err := out.next(f.method, msg, have, self)
+	if err != nil {
+		return nil, err
+	}
+	if kept && cp.Source != out.Source {
+		// A signature covers what its message said, never text that was here before.
+		// ponytail: the whole copy loses its name, the signed times too; a source per item when a page shows them apart.
+		out.Source = "mail"
+	}
+	// Nothing unconfirmed changes a copy that was confirmed, nor brings it back after its end.
+	if r.Outcome == skeleton.ShowBeside {
+		out.Outcome = InvitationBeside
+		return out, nil
+	}
+	out.Object, err = encodeCal(next)
+	return out, err
+}
+
+// next sets the outcome of msg on have (nil for no copy) and returns the copy as it would be then, and whether
+// text of have's stayed in it, whoever wrote that.
+func (out *Invitation) next(method string, msg, have *ical.Calendar, self itip.Address) (next *ical.Calendar, kept bool, err error) {
 	over := have != nil && itip.Ended(have)
-	kept := false // the copy's text stays, whoever wrote it
-	var next *ical.Calendar
 	switch {
-	case f.method == itip.MethodCancel:
+	case method == itip.MethodCancel:
 		out.Outcome = InvitationCancel
 		if have == nil {
 			next = markOf(msg)
@@ -112,8 +134,8 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		next, kept = have, true
 		setText(next, ical.PropStatus, "CANCELLED")
 		setSequence(next, max(itip.Sequence(have), itip.Sequence(msg)))
-	case f.method != itip.MethodRequest || itip.Ended(msg):
-		return nil, ErrEnvelope
+	case method != itip.MethodRequest || itip.Ended(msg):
+		return nil, false, ErrEnvelope
 	case have == nil || over:
 		out.Outcome = InvitationNew
 		if over {
@@ -129,20 +151,9 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		next, err = itip.AttendeeCopy(msg, have, self)
 	}
 	if err != nil {
-		return nil, ErrEnvelope
+		return nil, false, ErrEnvelope
 	}
-	if kept && cp.Source != out.Source {
-		// A signature covers what its message said, never text that was here before.
-		// ponytail: the whole copy loses its name, the signed times too; a source per item when a page shows them apart.
-		out.Source = "mail"
-	}
-	// Nothing unconfirmed changes a copy that was confirmed, nor brings it back after its end.
-	if r.Outcome == skeleton.ShowBeside {
-		out.Outcome = InvitationBeside
-		return out, nil
-	}
-	out.Object, err = encodeCal(next)
-	return out, err
+	return next, kept, nil
 }
 
 // keepStamp copies DTSTAMP, which onlyGuestProps leaves to a message's sender.
@@ -286,6 +297,8 @@ func (e *Env) answer(plan *GuestPlan, in *skeleton.InstanceState, cal *ical.Cale
 	switch {
 	case to[0].Class != External:
 		msg, err = e.reply(to[0], msgs[0].Calendar, sk, uidOf(cal), "", pair, raw)
+	case byMail(in) && in.Unsigned.MessageID == mailUnrecorded:
+		return ErrNoRecord
 	case byMail(in):
 		msg, err = e.mailAnswer(to[0], cal, self, org, pair)
 	default: // a colleague who left: what was encrypted until now doesn't go out as mail
