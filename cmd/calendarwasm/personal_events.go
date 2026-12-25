@@ -20,31 +20,42 @@ import (
 // Event writes from the web editor run the client core's edit engine (the server's own rules)
 // on the opened object and seal the result as one new holder base under the collection key.
 
-// sealEvent splits raw and seals its base as part seq, keeping the scheduling state.
-func sealEvent(c *clientcore.Collection, uid string, seq uint64, raw, state []byte) (any, error) {
-	if !c.Writable() {
-		return nil, errInput
+// sealEvent splits raw, the holder's own, and seals its base as part seq, keeping what the opened item
+// it replaces remembers about its messages and guests (nil for a new one).
+func sealEvent(c *clientcore.Collection, uid string, seq uint64, raw []byte, replaces *clientcore.OpenedItem) (map[string]any, error) {
+	var state, guests []byte
+	if replaces != nil {
+		state, guests = replaces.Merged.State, replaces.Merged.Guests
 	}
-	sk, b, err := skeleton.SplitV2(raw, skeleton.Holder)
+	sk, sealed, err := sealBaseFrom(c, uid, seq, raw, skeleton.Holder, state, guests)
 	if err != nil {
 		return nil, err
 	}
-	b.State = state
+	return map[string]any{"skeleton": string(sk), "sealed": copyOut(sealed)}, nil
+}
+
+// sealBaseFrom splits raw, which came from src, and seals its base as part seq.
+func sealBaseFrom(c *clientcore.Collection, uid string, seq uint64, raw []byte, src skeleton.Source, state, guests []byte) (sk, sealed []byte, err error) {
+	if !c.Writable() {
+		return nil, nil, errInput
+	}
+	sk, b, err := skeleton.SplitV2(raw, src)
+	if err != nil {
+		return nil, nil, err
+	}
+	b.State, b.Guests = state, guests
 	plain, err := skeleton.EncodeBase(b, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer clear(plain)
 	clear(b.ICal)
 	part, err := c.Key.SealV2(c.Org, contentkey.PartV2{Kind: contentkey.PartBase, Seq: seq, Provenance: "client"}, uid, plain)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	wire, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"skeleton": string(sk), "sealed": copyOut(wire)}, nil
+	sealed, err = contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	return sk, sealed, err
 }
 
 // newPersonalEvent builds a new event under the caller's draft UID, so a retry names the same
@@ -54,8 +65,17 @@ func newPersonalEvent(in [][]byte) (any, error) {
 	if err != nil || item.Component != ical.CompEvent || len(item.Sealed) != 0 || item.Skeleton != "" || len(item.UID) > 255 || strings.ContainsAny(item.UID, "\r\n") {
 		return nil, errInput
 	}
+	raw, err := newEventObject(item.UID, in[2])
+	if err != nil {
+		return nil, err
+	}
+	defer clear(raw)
+	return sealEvent(collection, item.UID, 1, raw, nil)
+}
+
+func newEventObject(uid string, fields []byte) ([]byte, error) {
 	var f calendar.EventFields
-	d := json.NewDecoder(bytes.NewReader(in[2]))
+	d := json.NewDecoder(bytes.NewReader(fields))
 	d.DisallowUnknownFields()
 	if d.Decode(&f) != nil || d.Decode(&json.RawMessage{}) != io.EOF {
 		return nil, errInput
@@ -65,11 +85,10 @@ func newPersonalEvent(in [][]byte) (any, error) {
 		return nil, errInput
 	}
 	var raw bytes.Buffer
-	if err := ical.NewEncoder(&raw).Encode(calendar.NewEvent(item.UID, ev, time.Now())); err != nil {
+	if err := ical.NewEncoder(&raw).Encode(calendar.NewEvent(uid, ev, time.Now())); err != nil {
 		return nil, err
 	}
-	defer clear(raw.Bytes())
-	return sealEvent(collection, item.UID, 1, raw.Bytes(), nil)
+	return raw.Bytes(), nil
 }
 
 // editOpened applies change to an opened event the holder alone wrote. A deletion of its last
@@ -100,7 +119,7 @@ func editOpened(in [][]byte, component string, change func(raw []byte) ([]byte, 
 	if len(out) > calendar.MaxObjectSize {
 		return nil, errInput
 	}
-	return sealEvent(collection, item.UID, opened.LastSeq+1, out, opened.Merged.State)
+	return sealEvent(collection, item.UID, opened.LastSeq+1, out, opened)
 }
 
 // editPersonalEvent: in[2] is clientcore.EventEdit.

@@ -26,10 +26,13 @@ type member struct {
 	account *contentkey.KeyPair
 	// identity is the enrollment identity, which a browser discards after setup.
 	identity *hybridsig.PrivateKey
+	later    [][]byte // bundles signed after it
 }
 
+func (m *member) bundles() [][]byte { return append([][]byte{m.batch.Bundle}, m.later...) }
+
 func (m *member) chains() contactChains {
-	return contactChains{Bundles: [][]byte{m.batch.Bundle}, Devices: [][]byte{m.batch.Device}}
+	return contactChains{Bundles: m.bundles(), Devices: [][]byte{m.batch.Device}}
 }
 
 // enrollMember builds a hosted enrollment through the browser bridge and opens the account key
@@ -399,6 +402,17 @@ func TestSharingCapacity(t *testing.T) {
 	if out, s := o.share("tasks-alice", "over", "reader", -1); out["full"] != true || len(s) != 0 {
 		t.Fatalf("contact %d: full=%v, %d steps", maxContacts+1, out["full"], len(s))
 	}
+	// Inviting somebody new does too. Somebody known can still be invited.
+	invite := func(id string) map[string]any {
+		return invokeAccount(t, saveGuests, mustJSON(t, ownSnapshot(o.m)), mustJSON(t, personalItem{UID: lunch, Component: "VEVENT"}),
+			mustJSON(t, guestRequest{Binding: strings.Repeat("d", 64), Pins: o.pins, Contacts: map[string]contactChains{id: o.contacts[id]}, Fields: lunchAt(9, "x"), Guests: at(id)}))
+	}
+	if out := invite("over"); out["full"] != true || out["steps"] != nil {
+		t.Fatalf("inviting contact %d: %v", maxContacts+1, out["full"])
+	}
+	if out := invite("first"); out["body"] == nil || len(steps(t, out)) != 0 {
+		t.Fatalf("inviting a contact at the cap: %v %v", out["full"], out["error"])
+	}
 	// Accepting the owner of a calendar shared with this account pins a contact too.
 	late := shareTo(t, ownerOf(t, enrollMember(t, "late")), o.m, "reader")
 	if !o.unlocks() {
@@ -466,6 +480,12 @@ func TestShareRefusesAnAddressPinnedToAnotherMember(t *testing.T) {
 	out := invokeAccount(t, shareCalendar, mustJSON(t, req))
 	if out["mismatch"] != true || out["steps"] != nil {
 		t.Fatalf("moved a pinned address to another account: %v", out)
+	}
+	// Nor one that only counts as the typed address (a Kelvin sign for the k).
+	req.Contacts = map[string]contactChains{"bob": o.contacts["bob"], "mallory": enrollMemberAs(t, "mallory", "mi\u212Ae@example.test").chains()}
+	req.Email = "mike@example.test"
+	if out := invokeAccount(t, shareCalendar, mustJSON(t, req)); out["mismatch"] != true || out["steps"] != nil {
+		t.Fatalf("shared with a lookalike: %v", out)
 	}
 }
 

@@ -200,6 +200,16 @@ func (w *p5World) submit(c *p4Client, body map[string]any) *httptest.ResponseRec
 	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/e2ee/v1/outbox", body, nil)
 }
 
+// queue submits an organizer's message by itself, for tests of the record checks and of delivery. On
+// a hosted server only the guests route takes one, together with its event (TestGuests…), and runs
+// these same checks, so this asks as a self-hosted server does.
+func (w *p5World) queue(c *p4Client, body map[string]any) *httptest.ResponseRecorder {
+	w.t.Helper()
+	w.env.cfg.Tenancy.Multi = false
+	defer func() { w.env.cfg.Tenancy.Multi = true }()
+	return w.submit(c, body)
+}
+
 func (w *p5World) deliver() {
 	w.t.Helper()
 	for i := 0; i < 10 && w.srv.DeliverScheduled(w.ctx); i++ {
@@ -252,7 +262,7 @@ func TestE2EEScheduleDeliversToInboxesAndFreeBusy(t *testing.T) {
 	toBob := w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-1", 0, p5MessageID(t), nil)
 	toCarol := w.envelope(w.alice, "carol@example.com", nil, "REQUEST", "uid-1", 0, p5MessageID(t), nil)
 	for _, b := range []map[string]any{toBob, toCarol} {
-		if r := w.submit(w.alice, b); r.Code != http.StatusAccepted {
+		if r := w.queue(w.alice, b); r.Code != http.StatusAccepted {
 			t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 		}
 	}
@@ -296,7 +306,7 @@ func TestE2EEScheduleDeliversToInboxesAndFreeBusy(t *testing.T) {
 	}
 	// A later CANCEL in the inbox frees the time again.
 	cancel := w.envelope(w.alice, "carol@example.com", nil, "CANCEL", "uid-1", 1, p5MessageID(t), nil)
-	if r := w.submit(w.alice, cancel); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, cancel); r.Code != http.StatusAccepted {
 		t.Fatalf("cancel: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
@@ -312,7 +322,7 @@ func TestE2EEOutboxBindsTheRecord(t *testing.T) {
 	w := newP5World(t)
 	refuse := func(name string, body map[string]any, code string) {
 		t.Helper()
-		r := w.submit(w.alice, body)
+		r := w.queue(w.alice, body)
 		if r.Code == http.StatusAccepted || !strings.Contains(r.Body.String(), code) {
 			t.Errorf("%s: %d %s, want %s", name, r.Code, r.Body.String(), code)
 		}
@@ -358,16 +368,16 @@ func TestE2EEOutboxBindsTheRecord(t *testing.T) {
 	refuse("no record", b, "plaintext_refused")
 
 	// The same message twice is one message; another sender's same ID is theirs.
-	if r := w.submit(w.alice, base()); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, base()); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
-	if r := w.submit(w.alice, base()); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, base()); r.Code != http.StatusAccepted {
 		t.Fatalf("resubmit: %d %s", r.Code, r.Body.String())
 	}
 	if got := len(w.due()); got != 1 {
 		t.Fatalf("pending after a duplicate: %d", got)
 	}
-	if r := w.submit(w.bob, w.envelope(w.bob, "alice@example.com", w.alice, "REQUEST", "uid-3", 0, id, nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.bob, w.envelope(w.bob, "alice@example.com", w.alice, "REQUEST", "uid-3", 0, id, nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("bob's message with alice's ID: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
@@ -408,10 +418,10 @@ func TestE2EEOutboxBindsTheRecord(t *testing.T) {
 	}
 }
 
-// kypostBody is alice's client's external mail for addr: bytes sealed to KyPost (the server can't
+// kypostBody is alice's client's external mail for addr, her answer to somebody outside: bytes sealed to KyPost (the server can't
 // tell), the pinned key version and the bound expiry.
 func kypostBody(addr, msgID string, expires time.Time) map[string]any {
-	return map[string]any{"recipient": "mailto:" + addr, "method": "REQUEST", "uid": "uid-x", "message_id": msgID,
+	return map[string]any{"recipient": "mailto:" + addr, "method": "REPLY", "uid": "uid-x", "message_id": msgID,
 		"sealed": []byte("sealed to KyPost"), "kypost": map[string]any{"cell": "us-east-1", "key_version": 7, "expires": expires.Unix()}}
 }
 
@@ -429,14 +439,14 @@ func TestE2EEKyPostSealedHandoff(t *testing.T) {
 		}
 	}
 	b := kypostBody("pat@partner.example", p5MessageID(t), exp)
-	b["skeleton"] = p5Skeleton("REQUEST", "uid-x", 0, "20261209T090000Z", "pat@partner.example")
+	b["skeleton"] = p5Skeleton("REPLY", "uid-x", 0, "20261209T090000Z", "pat@partner.example")
 	refuse("a readable skeleton", b, "plaintext_refused")
 	refuse("an org address", kypostBody("bob@example.com", p5MessageID(t), exp), "internal_recipient")
 	refuse("an expiry past 24 hours", kypostBody("pat@partner.example", p5MessageID(t), time.Now().Add(25*time.Hour)), "bad_kypost")
 	refuse("an expiry passed", kypostBody("pat@partner.example", p5MessageID(t), time.Now().Add(-time.Minute)), "bad_kypost")
 	b = kypostBody("pat@partner.example", p5MessageID(t), exp)
 	b["method"] = "COUNTER"
-	refuse("another method", b, "bad_kypost")
+	refuse("another method", b, "guests_route")
 
 	id := p5MessageID(t)
 	if r := w.submit(w.alice, kypostBody("pat@partner.example", id, exp)); r.Code != http.StatusAccepted {
@@ -465,7 +475,7 @@ func TestE2EEKyPostSealedHandoff(t *testing.T) {
 	}
 	want := kypost.SealedRequest{User: kypost.User{Sub: "sub-alice", Issuer: "https://id.example", OrgID: string(p5Org)},
 		Cell: "us-east-1", SenderAccount: w.alice.user.ID, From: "alice@example.com", Recipient: "pat@partner.example",
-		Method: "REQUEST", MessageID: id, KeyVersion: 7, Expires: exp.Unix(), Sealed: []byte("sealed to KyPost")}
+		Method: "REPLY", MessageID: id, KeyVersion: 7, Expires: exp.Unix(), Sealed: []byte("sealed to KyPost")}
 	for _, got := range sent {
 		if got.User != want.User || got.Cell != want.Cell || got.SenderAccount != want.SenderAccount || got.From != want.From ||
 			got.Recipient != want.Recipient || got.Method != want.Method || got.MessageID != want.MessageID ||
@@ -522,7 +532,7 @@ func TestE2EEOutboxExpiresForASuspendedOrg(t *testing.T) {
 	if r := w.submit(w.alice, kypostBody("pat@partner.example", id, time.Now().Add(23*time.Hour+50*time.Minute))); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
-	if r := w.submit(w.alice, w.envelope(w.alice, "carol@example.com", nil, "REQUEST", "uid-4", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, w.envelope(w.alice, "carol@example.com", nil, "REQUEST", "uid-4", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	if err := w.st.ApplyOrgs(w.ctx, "org-staff", []store.MirroredOrg{
@@ -746,7 +756,7 @@ func TestE2EEHostedAnswersStoreNoText(t *testing.T) {
 		!strings.Contains(string(ooo.Data), "TRANSP:OPAQUE") {
 		t.Fatalf("out-of-office event: %+v", ooo)
 	}
-	if r := w.submit(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-6", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-6", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
@@ -772,11 +782,11 @@ func TestE2EEHostedAnswersStoreNoText(t *testing.T) {
 // recipient's own answer.
 func TestE2EEFoldKeepsTheSenderCharged(t *testing.T) {
 	w := newP5World(t, func(c *config.Config) { c.Calendar.MaxBytesPerUser = 8000 })
-	if r := w.submit(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-7", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-7", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
-	if r := w.submit(w.bob, w.envelope(w.bob, "alice@example.com", w.alice, "REQUEST", "uid-7", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.bob, w.envelope(w.bob, "alice@example.com", w.alice, "REQUEST", "uid-7", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
@@ -847,7 +857,7 @@ func TestKyPostInboxKeyWithE2EEOff(t *testing.T) {
 // outside) leaves his busy time as alice set it; alice's own CANCEL frees it.
 func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 	w := newP5World(t)
-	if r := w.submit(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-fb", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-fb", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
@@ -925,7 +935,7 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 	}
 	busyAt(9)
 	// alice's own CANCEL frees the time.
-	if r := w.submit(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "CANCEL", "uid-fb", 1, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "CANCEL", "uid-fb", 1, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("cancel: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
@@ -934,7 +944,7 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 	w.organizer = "carol@example.com"
 	b := w.envelope(w.bob, "alice@example.com", w.alice, "CANCEL", "uid-x", 3, p5MessageID(t), nil)
 	w.organizer = ""
-	if r := w.submit(w.bob, b); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), "bad_record") {
+	if r := w.queue(w.bob, b); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), "bad_record") {
 		t.Fatalf("a CANCEL naming another organizer: %d %s", r.Code, r.Body.String())
 	}
 }
@@ -944,7 +954,7 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 func TestE2EEFullInboxRetriesEnvelopes(t *testing.T) {
 	w := newP5World(t)
 	body := w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-full", 0, p5MessageID(t), nil)
-	if r := w.submit(w.alice, body); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, body); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	rec := body["envelope_record"].([]byte)
@@ -1057,7 +1067,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	}
 	busyAt()
 	// A colleague's envelope naming another organizer for bob's UID counts for nothing.
-	if r := w.submit(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "CANCEL", "uid-rec", 1, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "CANCEL", "uid-rec", 1, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()

@@ -185,16 +185,29 @@ FROM native_session_tombstones t LEFT JOIN users u ON u.id = t.user_id WHERE t.t
 }
 
 // keepRemovedPhone goes first in the SET of every statement that clears a tombstone's user_id or device_id
-// but keeps its answer: that somebody removed the phone is known only through both.
-const keepRemovedPhone = `by_hand = by_hand OR EXISTS (SELECT 1 FROM revoked_devices d WHERE d.user_id = native_session_tombstones.user_id AND d.device_id = native_session_tombstones.device_id), `
+// but keeps its answer: that somebody removed the phone, and when, is known only through both. So the answer
+// stays for NativeTombstoneTTL from the removal at least. The purge sets the time itself (removedByHand).
+const (
+	removedByHand    = `by_hand = by_hand OR EXISTS (SELECT 1 FROM revoked_devices d WHERE d.user_id = native_session_tombstones.user_id AND d.device_id = native_session_tombstones.device_id), `
+	keepRemovedPhone = removedByHand + `hard_expires_at = COALESCE((SELECT d.revoked_at FROM revoked_devices d WHERE d.user_id = native_session_tombstones.user_id AND d.device_id = native_session_tombstones.device_id
+ AND d.revoked_at > native_session_tombstones.hard_expires_at), hard_expires_at), `
+)
 
-// forgetGoneAccounts takes a deleted account's ID off the tombstones of its sign-ins and leaves "-",
-// which is no account's: they still say that the account is gone, whatever else they said, and name nobody.
-func forgetGoneAccounts(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `UPDATE native_session_tombstones SET user_id = '-', sid_hash = '', device_id = '', created_at = NULL
-WHERE user_id NOT IN ('', '-') AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id)`)
+// forgetAccounts takes the IDs of the deleted accounts that match who off the tombstones of their sign-ins and
+// leaves "-", which is no account's: they still say that the account is gone, whatever else they said, and name
+// nobody. They say so for NativeTombstoneTTL from the end of this day at least.
+func (s *SQLStore) forgetAccounts(ctx context.Context, tx *sql.Tx, who string, arg any) error {
+	dayEnd := endOfToday()
+	_, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET user_id = '-', sid_hash = '', device_id = '', created_at = NULL, `+keepLonger+`
+WHERE user_id <> '' AND user_id `+who), dayEnd, dayEnd, arg) // <> '': the partial index
 	return err
 }
+
+// endOfToday stands in for a time that would say when somebody was deleted.
+func endOfToday() time.Time { return time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour) }
+
+// keepLonger starts a tombstone's NativeTombstoneTTL again at the time given twice, and never moves it back.
+const keepLonger = `hard_expires_at = CASE WHEN hard_expires_at < ? THEN ? ELSE hard_expires_at END`
 
 // LoginEnd is what a provider's logout tells the native tokens of the login it ends.
 type LoginEnd int
@@ -207,46 +220,44 @@ const (
 
 // end ends the sessions that match where: deleted, or with EndExpired put past their deadline. EndByHand
 // also counts for the sign-ins that had ended before, the tombstones that match earlier: a lost phone's may
-// have expired; only org's, if it is not "". Nothing takes it back. The tombstones that EndExpired and EndByHand
-// match are kept for NativeTombstoneTTL from now at least: another logout may follow, and the phone has to ask.
+// have expired; only org's, if it is not "". Nothing takes it back. However the login ends, those tombstones
+// are kept for NativeTombstoneTTL from now at least: another logout may follow, and the phone has to ask. So is
+// the tombstone to be of a sign-in that ran out before EndExpired and is not swept yet.
 func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where string, args []any, earlier string, earlierArgs ...any) error {
-	if how == EndRevoked {
-		_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where), args...)
-		return err
-	}
 	tx, err := s.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := time.Now().UTC()
-	const keep = `UPDATE native_session_tombstones SET hard_expires_at = CASE WHEN hard_expires_at < ? THEN ? ELSE hard_expires_at END`
-	ended := earlier + ` AND (? = '' OR org_id = ?)`
+	keep := `UPDATE native_session_tombstones SET ` + keepLonger
+	switch how {
+	case EndExpired:
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ?, `+keepLonger+` WHERE `+where), append([]any{now.Add(-time.Hour), now, now}, args...)...); err != nil {
+			return err
+		}
+	case EndByHand:
+		keep += `, by_hand = TRUE`
+		rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where+` RETURNING token_hash`), args...)
+		if err != nil {
+			return err
+		}
+		tokens, err := scanStrings(rows)
+		if err != nil {
+			return err
+		}
+		for _, t := range tokens { // also a session from before sid_hash
+			if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE token_hash = ?`), now, now, t); err != nil {
+				return err
+			}
+		}
+	default:
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where), args...); err != nil {
+			return err
+		}
+	}
 	endedArgs := append(append([]any{now, now}, earlierArgs...), string(org), string(org))
-	if how == EndExpired {
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ? WHERE `+where), append([]any{now.Add(-time.Hour)}, args...)...); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE `+ended), endedArgs...); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	rows, err := tx.QueryContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where+` RETURNING token_hash`), args...)
-	if err != nil {
-		return err
-	}
-	tokens, err := scanStrings(rows)
-	if err != nil {
-		return err
-	}
-	const mark = keep + `, by_hand = TRUE WHERE `
-	for _, t := range tokens { // also a session from before sid_hash
-		if _, err := tx.ExecContext(ctx, s.store.rebind(mark+`token_hash = ?`), now, now, t); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, s.store.rebind(mark+ended), endedArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE `+earlier+` AND (? = '' OR org_id = ?)`), endedArgs...); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -271,20 +282,69 @@ func hashSID(sid string) string {
 func (s *sessionStore) markExpired(ctx context.Context, ex interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, tokens []string) error {
-	for _, t := range tokens {
-		if _, err := ex.ExecContext(ctx, s.store.rebind(`UPDATE native_session_tombstones SET revoked = FALSE WHERE token_hash = ?`), t); err != nil {
+	if len(tokens) == 0 {
+		return nil
+	}
+	in, args := inList(tokens)
+	_, err := ex.ExecContext(ctx, s.store.rebind(`UPDATE native_session_tombstones SET revoked = FALSE WHERE token_hash IN (`+in+`)`), args...)
+	return err
+}
+
+// cleanUpBatch is how many rows one transaction of the daily clean-up removes.
+var cleanUpBatch = 1000
+
+// inBatches removes the rows whose token hashes due selects, cleanUpBatch in a transaction, so that a large
+// backlog neither runs into a statement's time limit nor starts again from the beginning. A row that another
+// transaction holds is left for the next day: PostgreSQL reads each one again under its lock, so what a
+// request has just renewed stays.
+func (s *sessionStore) inBatches(ctx context.Context, due string, args []any, remove func(tx *sql.Tx, tokens []string) error) error {
+	due = s.store.rebind(due + ` LIMIT ?`)
+	if s.store.driver == "postgres" {
+		due += ` FOR UPDATE SKIP LOCKED`
+	}
+	batch := func() (int, error) {
+		tx, err := s.store.beginTx(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		rows, err := tx.QueryContext(ctx, due, append(args[:len(args):len(args)], cleanUpBatch)...)
+		if err != nil {
+			return 0, err
+		}
+		tokens, err := scanStrings(rows)
+		if err != nil || len(tokens) == 0 {
+			return 0, err
+		}
+		if err := remove(tx, tokens); err != nil {
+			return 0, err
+		}
+		return len(tokens), tx.Commit()
+	}
+	for {
+		if n, err := batch(); err != nil || n < cleanUpBatch {
 			return err
 		}
 	}
-	return nil
 }
 
+// cleanNativeSignin drops pending flows past their time, and the tombstones a phone has had NativeTombstoneTTL
+// to ask about: since the sign-in's own end, the last logout (end), the removal of the phone and the last
+// change to a disabled account, and never while its deleted organisation's purge waits or runs: only its last
+// step gives them an answer of their own.
 func (s *sessionStore) cleanNativeSignin(ctx context.Context, now time.Time) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM native_signin_flows WHERE expires_ms <= ?`), now.UnixMilli()); err != nil {
 		return err
 	}
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM native_session_tombstones WHERE hard_expires_at <= ?`), now.Add(-NativeTombstoneTTL))
-	return err
+	before := now.Add(-NativeTombstoneTTL)
+	return s.inBatches(ctx, `SELECT token_hash FROM native_session_tombstones WHERE hard_expires_at <= ?
+ AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id AND u.status = 'inactive' AND u.updated_at > ?)
+ AND NOT EXISTS (SELECT 1 FROM revoked_devices d WHERE d.user_id = native_session_tombstones.user_id AND d.device_id = native_session_tombstones.device_id AND d.revoked_at > ?)
+ AND NOT EXISTS (SELECT 1 FROM orgs g WHERE g.id = native_session_tombstones.org_id AND g.erase_phones <> 0)`, []any{before, before, before}, func(tx *sql.Tx, tokens []string) error {
+		in, args := inList(tokens)
+		_, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM native_session_tombstones WHERE token_hash IN (`+in+`)`), args...)
+		return err
+	})
 }
 
 func nullTime(t *time.Time) sql.NullTime {

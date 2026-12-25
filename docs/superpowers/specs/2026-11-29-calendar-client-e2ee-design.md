@@ -1522,7 +1522,8 @@ records the revert run).
        scheduling state has `bind` vectors, and the state of a weekly 30-person meeting with 20
        overrides fits its header;
      - **unsigned messages:** an unsigned `REQUEST` with a very high `SEQUENCE` doesn't stop the
-       organizer's later signed `REQUEST` at a lower pair; an external organizer's unsigned
+       organizer's later signed `REQUEST` at a lower pair, and one at or below the signed pair is
+       old; an external organizer's unsigned
        `CANCEL` cancels an event no signed message set; an unsigned RSVP answer after a signed
        reply is shown as "answered from mail" and leaves the signed reply unchanged; an
        unverified web session's unsigned `reply` is shown as untrusted and changes only the

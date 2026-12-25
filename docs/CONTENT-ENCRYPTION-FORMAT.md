@@ -216,6 +216,14 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   `EMAIL` alarm, a `VJOURNAL`) is content whole and keeps its addresses' parameters in the base.
 - The **scheduling state** is EE8's sorted list of `bind(RECURRENCE-ID, signed, unsigned, sent,
   replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`).
+- The **guests** are a fourth header field that only the organizer's copy of a hosted event with guests
+  has: `bind(trust map, sidecars, scheduling state, guests)`, the sorted list of `bind(RECURRENCE-ID,
+  moved, guests)`. `moved` is the SEQUENCE since which time and place are what they are; a guest is
+  `bind(address, removed, versions, answer, earlier)`, a version `bind(sequence, since, message ID,
+  arrived, times only, cancel)`, at most 8 per guest, and an answer `bind(PARTSTAT, sequence, named, by)`
+  or zero bytes. A base without guests keeps the three-field header, byte for byte. A reader that knows
+  only three fields refuses a base with four, so it can't drop what it doesn't know. The field follows the
+  scheduling state's rules in a merge and a fold.
 
 **v2 merge** (EE4(6), `MergeV2`, `FoldV2`):
 - Readable properties and scheduling parameters come from the skeleton. Content, the set of
@@ -238,13 +246,13 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   - a signed organizer message from anyone but the `ORGANIZER`'s account;
   - a `REPLY` from anyone but the attendee it answers for, or for an attendee the copy's base
     lacks there (or in the master, for an instance with no override);
-  - a message whose `ORGANIZER` isn't the copy's (`uid_taken`);
+  - a message whose `ORGANIZER` isn't the copy's (`uid_taken`), or whose UID isn't;
   - one naming two `ORGANIZER`s.
 - `ApplyMessage` and `ApplyReply` keep RFC 5546's order:
   - a signed message applies only above the signed pair;
   - replies are ordered per attendee;
-  - an unsigned message is only shown beside a signed state, and applies against the unsigned
-    pair where there is none.
+  - an unsigned message never changes a signed state: at or below the signed pair it is old, above it
+    only shown. Where there is no signed pair it applies against the unsigned one.
 - `Completes` matches only the signed message the copy holds.
 - `NextDTStamp` keeps a slow clock's messages moving.
 
