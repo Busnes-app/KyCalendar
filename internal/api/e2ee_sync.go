@@ -958,6 +958,10 @@ func (s *Server) checkOutboxRecord(ctx context.Context, org store.OrgID, caller 
 			field("UID") != req.UID || field("RECURRENCE-ID") != req.RecurrenceID || !bytes.Equal(rec.Field("comment hash"), sealedHash) {
 			return "", nil, outboxRefused("bad_record", "The reply does not bind this message")
 		}
+		// Its reader looks up whom it names: an answer names the caller and nobody else.
+		if from, err := itip.Guests(cal); err != nil || len(from) != 1 || !strings.EqualFold(from[0].Email(), caller.Email) {
+			return "", nil, outboxRefused("bad_record", "The caller is not the reply's ATTENDEE")
+		}
 		return store.OutboxReply, recipient, nil
 	}
 	return "", nil, outboxRefused("bad_record", "Only envelopes and replies go through the outbox")

@@ -472,7 +472,7 @@ export function guestParts(data: GuestData) {
     const asks = w.kind === 'invitation' && w.outcome !== 'cancel' && w.outcome !== 'beside' && !changed;
     return (
       <li className="kc-waiting" aria-label={title}>
-        {w.uninvited ? <p>Somebody who isn't invited any more answered <strong>{title}</strong>. Nothing in your calendar was changed.</p> : w.kind === 'closed' ? <p>A message about an event can't be opened in this browser. Nothing in your calendar was changed.</p> : (
+        {w.uninvited ? <p>Somebody who isn't invited any more answered <strong>{title}</strong>. Nothing in your calendar was changed.</p> : w.later ? <p>A message about an event can't be checked right now. Calendar tries again by itself.</p> : w.kind === 'closed' ? <p>A message about an event can't be opened in this browser. Nothing in your calendar was changed.</p> : (
           <>
             <h3 className="kc-label">{title}</h3>
             {w.event && w.kind === 'invitation' && <p>{when(w.event)}</p>}
