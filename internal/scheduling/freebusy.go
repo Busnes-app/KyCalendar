@@ -105,14 +105,7 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted boo
 			}
 		}
 	}
-	// Mail is a new invitation until the account files it, as plaintext mail stays pending: it is
-	// read only for a meeting the account holds, and below counts only from that copy's organizer,
-	// so an outside sender can't mark anyone busy or make free/busy read what it sends.
-	mailUIDs := make([]string, 0, len(stored))
-	for uid := range stored {
-		mailUIDs = append(mailUIDs, uid)
-	}
-	inbox, err := st.E2EE().InboxSkeletons(ctx, u.ID, mailUIDs, maxFreeBusySkeleton)
+	inbox, err := st.E2EE().InboxSkeletons(ctx, u.ID, maxFreeBusySkeleton)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +138,7 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted boo
 		if it.Method != "REQUEST" {
 			continue
 		}
-		if _, ok := stored[it.UID]; org == "" || !mailFromOrganizer(it, org) || (ok && !holds(stored, it.UID, org)) {
+		if _, ok := stored[it.UID]; org == "" || (ok && !holds(stored, it.UID, org)) {
 			continue // no single ORGANIZER, or another organizer's message for a stored copy's UID
 		}
 		in := latest[uidOrganizer{it.UID, org}]
@@ -220,17 +213,6 @@ func OrganizerOf(cal *ical.Calendar) string {
 	return org
 }
 
-// mailFromOrganizer reports whether an inbox item may speak for organizer: always for a client
-// envelope (its sender was bound to ORGANIZER at submit), and for mail only when the mail's
-// DKIM-aligned sender is that organizer: only an organizer speaks for their meeting.
-func mailFromOrganizer(it store.SchedulingInboxItem, organizer string) bool {
-	if it.MailFrom == "" {
-		return true
-	}
-	a, ok := itip.ParseAddress("mailto:" + it.MailFrom)
-	return ok && string(a) == organizer
-}
-
 // parsedItem is an inbox REQUEST or CANCEL with its skeleton decoded once, and its ORGANIZER.
 type parsedItem struct {
 	item      store.SchedulingInboxItem
@@ -281,7 +263,7 @@ func latestInbox(items []parsedItem) map[uidOrganizer]*inboxLatest {
 			continue
 		}
 		k := uidOrganizer{it.UID, pi.organizer}
-		if k.organizer == "" || !mailFromOrganizer(it, k.organizer) {
+		if k.organizer == "" {
 			continue
 		}
 		p := pairOf(pi.cal)

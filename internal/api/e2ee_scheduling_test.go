@@ -28,7 +28,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// E2EE P5 server half (EE8, EE10, EE15, EE23; KyPost's docs/calendar-sealed-send.md).
+// E2EE P5 server half (EE8, EE10, EE15, EE23; KyPost's docs/calendar-sealed-send-v2.md).
 
 const p5Marker = "MARKER-5b71 Quarterly layoffs"
 
@@ -1044,10 +1044,9 @@ FROM scheduling_inbox, n WHERE id = 'first'`, store.MaxSchedulingInbox-2)); err 
 	}
 }
 
-// Free/busy: mail is a new invitation until the account files it, as plaintext mail stays
-// pending. An outside sender's REQUEST for a meeting bob doesn't hold marks no time; once bob
-// holds that organizer's copy, the organizer's mail moves it.
-func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
+// Free/busy: mail counts for nothing until the account's browser files it. An outside sender's REQUEST marks
+// no time, and neither does the organizer's own mail move or free a meeting bob holds.
+func TestE2EEFreeBusyCountsNoMail(t *testing.T) {
 	w := newP5World(t, inviting)
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	busyAt := func(want ...int) {
@@ -1067,17 +1066,17 @@ func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
 			"ORGANIZER:mailto:alice@example.com", "ORGANIZER:mailto:pat@partner.example", 1)
 		return strings.Replace(sk, "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z", "DTSTART:"+at+"\r\nDTEND:20261214T230000Z", 1)
 	}
-	mail := func(id string, seq int, stamp, at string) {
+	mail := func(id, method string, seq int, stamp, at string) {
 		t.Helper()
-		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: id, UserID: w.bob.user.ID, Method: "REQUEST",
-			UID: "uid-pat", MessageID: "kycal-mail-" + id, Skeleton: []byte(fromPat("REQUEST", seq, stamp, at)), Provenance: "mail",
+		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: id, UserID: w.bob.user.ID, Method: method,
+			UID: "uid-pat", MessageID: "kycal-mail-" + id, Skeleton: []byte(fromPat(method, seq, stamp, at)), Provenance: "mail",
 			MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	mail("inb-new", 0, "20261209T100000Z", "20261214T090000Z")
+	mail("inb-new", "REQUEST", 0, "20261209T100000Z", "20261214T090000Z")
 	busyAt() // nobody outside can mark bob busy by mailing him
-	// bob files pat's invitation: his copy counts, and pat's later mail moves it.
+	// bob files pat's invitation: his copy counts, and pat's later mail waits for bob's browser.
 	bobCal := api.CalendarIDForTest("cal-bob-pat")
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.createPersonalCalendar(bobCal, dir)
@@ -1087,14 +1086,16 @@ func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
 	if r := w.bob.putGuests(path, "", map[string]any{"skeleton": held, "sealed": e2eeMustKCP2(t, part)}); r.Code != http.StatusCreated {
 		t.Fatalf("file: %d %s", r.Code, r.Body.String())
 	}
-	busyAt(9) // pat's newer mail supersedes the copy
-	mail("inb-move", 1, "20261209T110000Z", "20261214T200000Z")
-	busyAt(20)
+	busyAt(8)
+	mail("inb-move", "REQUEST", 1, "20261209T110000Z", "20261214T200000Z")
+	busyAt(8)
+	mail("inb-end", "CANCEL", 2, "20261209T120000Z", "20261214T080000Z")
+	busyAt(8)
 }
 
-// Free/busy binds a copy to its organizer whatever the copy's time (EE8): bob holds pat's meeting
-// on 20 December, outside the queried day. pat's mail moving it into the day counts; a
-// colleague's envelope naming another organizer for that UID doesn't.
+// Free/busy binds a copy to its organizer whatever the copy's time (EE8): bob holds alice's meeting
+// on 20 December, outside the queried day. alice's message moving it into the day counts; one that names
+// another organizer for that UID doesn't.
 func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	w := newP5World(t, inviting)
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
@@ -1119,7 +1120,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.createPersonalCalendar(bobCal, dir)
 	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")}
-	held := strings.Replace(skel("REQUEST", "pat@partner.example", 0, "20261209T090000Z", "20261220T080000Z"), "METHOD:REQUEST\r\n", "", 1)
+	held := strings.Replace(skel("REQUEST", "alice@example.com", 0, "20261209T090000Z", "20261220T080000Z"), "METHOD:REQUEST\r\n", "", 1)
 	path := "/api/e2ee/v1/calendars/" + bobCal + "/objects/uid-far.ics"
 	if r := w.bob.putGuests(path, "", map[string]any{"skeleton": held, "sealed": e2eeMustKCP2(t, part)}); r.Code != http.StatusCreated {
 		t.Fatalf("file: %d %s", r.Code, r.Body.String())
@@ -1133,31 +1134,31 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	item := w.inbox(w.bob.user)[0] // a real record; a CANCEL for an unknown UID adds nothing
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-far-other", UserID: w.bob.user.ID,
 		SenderID: w.alice.user.ID, Method: "REQUEST", UID: "uid-far", MessageID: "kycal-far-other",
-		Skeleton:       []byte(skel("REQUEST", "alice@example.com", 3, "20261209T100000Z", "20261214T100000Z")),
+		Skeleton:       []byte(skel("REQUEST", "carol@example.com", 3, "20261209T100000Z", "20261214T100000Z")),
 		EnvelopeRecord: item.EnvelopeRecord, Provenance: "client"}); err != nil {
 		t.Fatal(err)
 	}
 	busyAt()
-	// pat's mail moves the meeting into the day.
+	// alice's message moves the meeting into the day.
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-far-move", UserID: w.bob.user.ID,
-		Method: "REQUEST", UID: "uid-far", MessageID: "kycal-far-move", Provenance: "mail", MailFrom: "pat@partner.example",
-		Skeleton:        []byte(skel("REQUEST", "pat@partner.example", 1, "20261209T110000Z", "20261214T200000Z")),
-		InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
+		Method: "REQUEST", UID: "uid-far", MessageID: "kycal-far-move", Provenance: "client", SenderID: w.alice.user.ID,
+		Skeleton:       []byte(skel("REQUEST", "alice@example.com", 1, "20261209T110000Z", "20261214T200000Z")),
+		EnvelopeRecord: item.EnvelopeRecord}); err != nil {
 		t.Fatal(err)
 	}
 	busyAt(20)
-	// A message older than the copy bob holds is already in it: pat's stale mail for another
+	// A message older than the copy bob holds is already in it: her stale message for another
 	// meeting, now on 20 December, counts for nothing.
-	held2 := strings.ReplaceAll(strings.Replace(skel("REQUEST", "pat@partner.example", 2, "20261209T120000Z", "20261220T080000Z"),
+	held2 := strings.ReplaceAll(strings.Replace(skel("REQUEST", "alice@example.com", 2, "20261209T120000Z", "20261220T080000Z"),
 		"METHOD:REQUEST\r\n", "", 1), "uid-far", "uid-far2")
 	path2 := "/api/e2ee/v1/calendars/" + bobCal + "/objects/uid-far2.ics"
 	if r := w.bob.putGuests(path2, "", map[string]any{"skeleton": held2, "sealed": e2eeMustKCP2(t, part)}); r.Code != http.StatusCreated {
 		t.Fatalf("file: %d %s", r.Code, r.Body.String())
 	}
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-far2-stale", UserID: w.bob.user.ID,
-		Method: "REQUEST", UID: "uid-far2", MessageID: "kycal-far2-stale", Provenance: "mail", MailFrom: "pat@partner.example",
-		Skeleton:        []byte(strings.ReplaceAll(skel("REQUEST", "pat@partner.example", 1, "20261209T110000Z", "20261214T200000Z"), "uid-far", "uid-far2")),
-		InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
+		Method: "REQUEST", UID: "uid-far2", MessageID: "kycal-far2-stale", Provenance: "client", SenderID: w.alice.user.ID,
+		Skeleton:       []byte(strings.ReplaceAll(skel("REQUEST", "alice@example.com", 1, "20261209T110000Z", "20261214T200000Z"), "uid-far", "uid-far2")),
+		EnvelopeRecord: item.EnvelopeRecord}); err != nil {
 		t.Fatal(err)
 	}
 	busyAt(20)

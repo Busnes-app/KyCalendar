@@ -31,7 +31,7 @@ const (
 	TaskStatePath  = "/api/calendar/tasks/state"
 	SendPath       = "/api/calendar/itip/send"
 	// EventSealed: KyCalendar to KyPost, iMIP the organizer's client sealed to KyPost's sending
-	// key (KyPost's docs/calendar-sealed-send.md, section 3). The event ID is SealedEventPrefix
+	// key (KyPost's docs/calendar-sealed-send-v2.md, section 3). The event ID is SealedEventPrefix
 	// plus the client's message ID, the same on every retry.
 	EventSealed       = "kycalendar.itip.sealed"
 	SealedPath        = "/api/calendar/itip/sealed"

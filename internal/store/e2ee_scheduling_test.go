@@ -264,8 +264,7 @@ func TestFoldChargesTheSenderOnlyWhatTheySent(t *testing.T) {
 }
 
 // E2EE P5: free/busy reads only what can count. InboxUIDs names the REQUEST and CANCEL UIDs;
-// InboxSkeletons reads a colleague's REQUESTs and CANCELs, mail only for the UIDs it is given
-// (meetings the account holds), and no skeleton over the size bound.
+// InboxSkeletons reads a colleague's REQUESTs and CANCELs, never mail, and no skeleton over the size bound.
 func TestInboxSkeletonsReadsOnlyWhatFreeBusyNeeds(t *testing.T) {
 	t.Parallel()
 	st, u, _ := setupE2EEStore(t)
@@ -296,16 +295,16 @@ func TestInboxSkeletonsReadsOnlyWhatFreeBusyNeeds(t *testing.T) {
 	colleague("c-cancel", "CANCEL", "uid-x")
 	colleague("c-big", "REQUEST", "uid-big", "X-KY-ROOM:"+strings.Repeat("r", 600))
 	colleague("c-reply", "REPLY", "uid-c2")
-	mail("m-held", "uid-held")
 	mail("m-new", "uid-new")
+	mail("m-same", "uid-c")
 	put(&store.SchedulingInboxItem{ID: "r-reply", Method: "REPLY", UID: "uid-r", Provenance: "mail", Skeleton: v2Skel("uid-r")})
 
 	uids, err := st.E2EE().InboxUIDs(ctx, u.ID)
 	sort.Strings(uids)
-	if err != nil || strings.Join(uids, ",") != "uid-big,uid-c,uid-held,uid-new,uid-x" {
+	if err != nil || strings.Join(uids, ",") != "uid-big,uid-c,uid-x" {
 		t.Fatalf("InboxUIDs: %v, %v", uids, err)
 	}
-	items, err := st.E2EE().InboxSkeletons(ctx, u.ID, []string{"uid-held"}, 500)
+	items, err := st.E2EE().InboxSkeletons(ctx, u.ID, 500)
 	var ids []string
 	for _, it := range items {
 		ids = append(ids, it.ID)
@@ -314,10 +313,7 @@ func TestInboxSkeletonsReadsOnlyWhatFreeBusyNeeds(t *testing.T) {
 		}
 	}
 	sort.Strings(ids)
-	if err != nil || strings.Join(ids, ",") != "c-cancel,c-req,m-held" {
+	if err != nil || strings.Join(ids, ",") != "c-cancel,c-req" {
 		t.Fatalf("InboxSkeletons: %v, %v", ids, err)
-	}
-	if items, err := st.E2EE().InboxSkeletons(ctx, u.ID, nil, 500); err != nil || len(items) != 2 {
-		t.Fatalf("with no held UID, mail is read: %d, %v", len(items), err)
 	}
 }

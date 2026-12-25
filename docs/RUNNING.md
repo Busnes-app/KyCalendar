@@ -236,6 +236,11 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   setting ([below](#shared-and-per-host-settings)). An older server beside them would still save and
   delete events that have guests without telling anybody. Don't go back to an older version either while
   it is `plan`: set it to `off` first.
+- `KYCALENDAR_INVITATIONS=outside` also lets members invite people outside by ordinary mail, sent by KyPost
+  from their own mailbox. Set it only after every server runs a version that knows the value (an older one
+  doesn't start with it), KyPost is linked and serves calendar mail of version 2, and the release you run
+  pins KyPost's sending key. To go back, set `plan` or `off`; messages that KyPost has are still followed to
+  their end.
 
 ### Shared and per-host settings
 

@@ -123,7 +123,7 @@ type KyPostMail struct {
 }
 
 // KyPostMailTTL is how long KyCalendar keeps a sealed payload and KyPost accepts it (KyPost's
-// docs/calendar-sealed-send.md, section 3): after Expires both sides delete it.
+// docs/calendar-sealed-send-v2.md, section 2): after Expires both sides delete it.
 const KyPostMailTTL = 24 * time.Hour
 
 // AAD is bind("2", cell, org_id, sender account, from, recipient, class, method, message ID, key
