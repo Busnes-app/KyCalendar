@@ -21,6 +21,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -761,6 +762,70 @@ func TestGuestsWaitWhenTheAddressChanged(t *testing.T) {
 	ev := w.event(1, []string{"bob@example.com", "dave@example.com"})
 	w.ok(w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{
 		w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 1), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", ev, 1)})))
+}
+
+// The same holds for answers, for what still waits to be delivered, and for the answers this server writes itself.
+func TestNothingGoesOutUnderAnAddressThatChanged(t *testing.T) {
+	w := newGuestWorld(t)
+	address := func(c *p4Client, email string) {
+		t.Helper()
+		if _, err := w.db().ExecContext(w.ctx, "UPDATE users SET email = '"+email+"' WHERE id = '"+c.user.ID+"'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ev := w.event(0, []string{"bob@example.com", "dave@example.com"})
+	toBob, toDave := w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", ev, 0)
+	w.ok(w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{toBob, toDave})))
+	address(w.alice, "alicia@example.com")
+	w.deliver()
+	if n := len(w.inbox(w.bob.user)) + len(w.inbox(w.dave.user)); n != 0 || len(w.pending()) != 0 {
+		t.Errorf("%d delivered under the old address, %d still wait", n, len(w.pending()))
+	}
+	for id, state := range w.states(w.alice, toBob["message_id"], toDave["message_id"]) {
+		if state != "failed address_changed" {
+			t.Errorf("%s: %q", id, state)
+		}
+	}
+
+	address(w.alice, "alice@example.com")
+	address(w.bob, "bobby@example.com")
+	refused := func(what string, r *httptest.ResponseRecorder) {
+		t.Helper()
+		if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), `"address_changed"`) {
+			t.Errorf("%s: %d %s", what, r.Code, r.Body.String())
+		}
+	}
+	card := func(id, addr string) *httptest.ResponseRecorder {
+		return signedPost(t, w.srv, "/api/itip/respond", kypost.EventRespond, id, map[string]any{"sub": "sub-bob", "issuer": "https://id.example", "org_id": "org-a",
+			"uid": "uid-5", "partstat": "ACCEPTED", "ics": p5Skeleton("REQUEST", "uid-5", 0, "20261209T090000Z", addr)})
+	}
+	refused("an answer", w.submit(w.bob, w.reply(w.bob, "ACCEPTED", 0)))
+	refused("an answer from Mail's card", card("card-1", "bob@example.com"))
+	refused("the same, in the new name", card("card-2", "bobby@example.com"))
+	now := time.Now().UTC()
+	if r := signedPost(t, w.srv, "/api/kypost/out-of-office", kypost.EventOOO, "ooo-1", map[string]any{"sub": "sub-bob", "issuer": "https://id.example", "org_id": "org-a",
+		"revision": 1, "away": true, "tentative": true, "start": now.Add(-time.Hour).Format(time.RFC3339), "end": now.Add(72 * time.Hour).Format(time.RFC3339)}); r.Code != http.StatusOK {
+		t.Fatalf("out-of-office: %d %s", r.Code, r.Body.String())
+	}
+	if r := w.queue(w.alice, w.envelope(w.alice, "bobby@example.com", w.bob, "REQUEST", "uid-6", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
+	}
+	w.deliver()
+	if len(w.inbox(w.bob.user)) != 1 || len(w.inbox(w.alice.user)) != 0 {
+		t.Errorf("bob got %d, alice %+v", len(w.inbox(w.bob.user)), w.inbox(w.alice.user))
+	}
+
+	address(w.bob, "bob@example.com")
+	if r := w.submit(w.bob, w.reply(w.bob, "ACCEPTED", 0)); r.Code != http.StatusAccepted {
+		t.Errorf("an answer once the address is right: %d %s", r.Code, r.Body.String())
+	}
+	if r := card("card-3", "bob@example.com"); r.Code != http.StatusOK {
+		t.Errorf("a card once the address is right: %d %s", r.Code, r.Body.String())
+	}
+	w.deliver()
+	if n := len(w.inbox(w.alice.user)); n != 2 {
+		t.Errorf("alice got %d answers, want 2", n)
+	}
 }
 
 // An invitation filed as removed, or as called off, is an answer that the organizer gets or that its

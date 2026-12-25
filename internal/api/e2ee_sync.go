@@ -1052,6 +1052,12 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "An event's guests are told when the event is saved", "code": "guests_route"})
 		return
 	}
+	if s.hosted() {
+		if err := s.addressHolds(r.Context(), user); err != nil {
+			s.writeGuestError(w, err)
+			return
+		}
+	}
 	now := time.Now().UTC()
 	exp := now.Add(store.E2EEOutboxTTL)
 	msg := &store.OutboxMessage{

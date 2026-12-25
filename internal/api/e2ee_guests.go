@@ -209,17 +209,25 @@ var errInvitationsOff = &scheduling.GuestRefusal{Code: "invitations_unavailable"
 // about a guest would go out under an address that isn't theirs any more, and be refused by who gets it.
 var errAddressChanged = &scheduling.GuestRefusal{Code: "address_changed", Msg: "Your address isn't the one your calendar keys were made for"}
 
+// addressHolds refuses, with errAddressChanged, what goes out in user's name to an event's people: on saving an
+// event with guests, on an answer, and again when either is delivered (scheduling.Scheduler.AddressHolds). An
+// account without keys has signed nothing, and its server-made answers name the address it has.
+func (s *Server) addressHolds(ctx context.Context, user *store.User) error {
+	acct, err := s.verifiedAccountChains(ctx, store.OrgOf(user), user.ID)
+	if err != nil || acct == nil || acct.bundles == nil {
+		return err
+	}
+	if head, ok := acct.bundles.Head(); ok && !strings.EqualFold(string(head.Field("email")), user.Email) {
+		return errAddressChanged
+	}
+	return nil
+}
+
 // checkGuests is everything a change must meet before it is stored: who is told (GuestWrite.Check),
 // whom this server lets people invite, and that each message is what its signed record says.
 func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.User, req *e2eePutGuestsRequest, write scheduling.GuestWrite, rows []*store.OutboxMessage) error {
-	acct, err := s.verifiedAccountChains(ctx, org, user.ID)
-	if err != nil {
+	if err := s.addressHolds(ctx, user); err != nil {
 		return err
-	}
-	if acct != nil && acct.bundles != nil {
-		if head, ok := acct.bundles.Head(); ok && !strings.EqualFold(string(head.Field("email")), user.Email) {
-			return errAddressChanged
-		}
 	}
 	added, err := write.Check()
 	if err != nil {

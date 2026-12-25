@@ -126,7 +126,7 @@ const PROBLEMS: Record<string, string> = {
   mail_off: "This version of Calendar can't send mail to people outside yet. Nothing was saved and nobody was told.",
   no_record: "This invitation can't be answered from your calendar. Answer in the mail itself.",
   invitations_unavailable: "Inviting people isn't available yet. Nothing was saved. You can save without telling them.",
-  address_changed: "Your address changed. Events with guests can't be changed until support has helped you. Nothing was saved.",
+  address_changed: "Your address changed. Events with guests can't be changed or answered until support has helped you. Nothing was saved.",
   quota: 'Your storage is full. Nothing was saved.',
 };
 const FULL = 'You can know up to 50 people in Calendar, and there is no room for another one. Nothing was saved.';

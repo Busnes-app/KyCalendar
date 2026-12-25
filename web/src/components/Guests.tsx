@@ -66,6 +66,7 @@ export type Invitations = boolean | 'outside';
 // Why Krotri Mail didn't send, for what the user can do something about or has to know.
 const NOT_SENT: Record<string, string> = {
   unknown_recipient: 'nobody has this address any more',
+  address_changed: 'your address changed after your calendar was set up',
   kypost_suppressed: "mail to this address didn't arrive before",
   kypost_refused_by_server: 'their mail server refused it',
   kypost_encryption_required: "they use Krotri now, and people in another organization can't be invited yet",

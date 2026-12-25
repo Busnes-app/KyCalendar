@@ -124,6 +124,10 @@ describe('inviting', () => {
     cleanup();
     dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
     await screen.findByText(/^Not sent: /);
+    deliveries.mockResolvedValueOnce(new Map([['m1', { state: 'failed' as const, reason: 'address_changed' }]]));
+    cleanup();
+    dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
+    await screen.findByText('Not sent: your address changed after your calendar was set up');
     expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
   });
 

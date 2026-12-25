@@ -7,4 +7,4 @@ Added
   An answer that the guest's mail program sends is filed in the event when their own mail domain signed it, and
   otherwise waits for the organizer, who can also set an answer by hand. Invitations from outside wait until the
   member adds, answers or dismisses them. If a member's address changed after their calendar was set up, events
-  with guests can't be changed, and the page says so. No migration.
+  with guests can't be changed or answered, and what still waits to be sent isn't; the page says so. No migration.
