@@ -250,7 +250,13 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 	me := map[string]any{"authenticated": true, "user": user}
 	if sess.ExportOnly {
-		me["exportOnly"] = true // this sign-in may only read, for an export (auth.exportOnlyRoutes)
+		leaving, err := s.store.OrgLeaving(r.Context(), store.OrgOf(user))
+		if err != nil {
+			s.writeUnavailable(w, err)
+			return
+		}
+		me["exportOnly"] = true    // this sign-in may only read, for an export (auth.exportOnlyRoutes)
+		me["orgLeaving"] = leaving // why: the org is due for deletion, or else its plan is paused
 	}
 	s.writeJSON(w, http.StatusOK, me)
 }

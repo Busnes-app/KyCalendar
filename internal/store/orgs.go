@@ -160,7 +160,7 @@ func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
 	return st, err
 }
 
-// OrgExportable reports whether org id is mirrored deletion_scheduled and enabled, with an
+// OrgExportable reports whether org id is mirrored as one that may still export (orgExportable), with an
 // answer at most OrgFresh old (OrgServing): the only state in which an export_only sign-in is
 // admitted (tenancy spec, Export). Such an answer grown older, or a restore's first poll not yet
 // answered, is OrgUnknown; anything else is OrgStopped.
@@ -173,10 +173,17 @@ ELSE 0 END`), id, id, id).Scan(&st)
 	return st, err
 }
 
-// orgExportable is a SQL condition: the org whose ID is col is due for deletion and enabled, and
-// every condition in and holds. col and and are code, never input.
+// OrgLeaving reports whether org id is mirrored as due for deletion.
+func (s *SQLStore) OrgLeaving(ctx context.Context, id OrgID) (bool, error) {
+	var leaving bool
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'deletion_scheduled')`), id).Scan(&leaving)
+	return leaving, err
+}
+
+// orgExportable is a SQL condition: the org whose ID is col is enabled and either due for deletion or
+// suspended while the answer mirrored now allows the export, and every condition in and holds. col and and are code, never input.
 func (s *SQLStore) orgExportable(col string, and ...string) string {
-	where := "orgs.id = " + col + " AND orgs.status = 'deletion_scheduled' AND orgs.enabled"
+	where := "orgs.id = " + col + " AND orgs.enabled AND (orgs.status = 'deletion_scheduled' OR orgs.status = 'suspended' AND orgs.export_revision = orgs.revision AND orgs.revision > 0)"
 	for _, c := range and {
 		where += " AND " + c
 	}
@@ -268,6 +275,8 @@ type MirroredOrg struct {
 	Revision int64
 	Enabled  bool
 	Quotas   string // a JSON object
+	// Export admits export-only sign-ins while the org is suspended.
+	Export bool
 	// HomeRegion is the org's cell (tenancy spec, Cells); "" from a KyIdentity without them.
 	HomeRegion string
 }
@@ -293,11 +302,15 @@ func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOr
 		if err := tx.QueryRowContext(ctx, s.rebind(serving), o.ID).Scan(&before); err != nil {
 			return err
 		}
+		var export int64 // the revision that allows it, so an answer an older server writes takes it back
+		if o.Export {
+			export = o.Revision
+		}
 		// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?)
-ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region,
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region, export_revision) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?, ?)
+ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region, export_revision = excluded.export_revision,
  pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
-WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion); err != nil {
+WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion, export); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`), o.ID); err != nil {
@@ -310,6 +323,12 @@ WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o
 		// needs no new sign-in (tenancy spec, Lifecycle).
 		if before && !after {
 			if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.org_stopped", Resource: "org:" + string(o.ID), Details: "status=" + o.Status + " enabled=" + strconv.FormatBool(o.Enabled)}); err != nil {
+				return err
+			}
+		}
+		if o.Status == "active" {
+			// An export ends when the org serves again, also if it stops once more before the session is used.
+			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE export_only AND user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'active')`), o.ID); err != nil {
 				return err
 			}
 		}

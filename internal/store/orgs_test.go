@@ -955,8 +955,26 @@ func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
 			{"org-old-leaving", "deletion_scheduled", "us-east-2", true, old},
 			{"org-ahead-leaving", "deletion_scheduled", "us-east-2", true, time.Now().Add(6 * time.Minute).Unix()},
 			{string(staff), "active", "", true, old},
+			{"org-unpaid", "suspended", "us-east-2", true, time.Now().Unix()},
+			{"org-old-unpaid", "suspended", "us-east-2", true, old},
+			{"org-unpaid-off", "suspended", "us-east-2", false, time.Now().Unix()},
+			{"org-unpaid-elsewhere", "suspended", "us-east-1", true, time.Now().Unix()},
+			{"org-abused", "suspended", "us-east-2", true, time.Now().Unix()},
+			{"org-unpaid-paid", "active", "us-east-2", true, time.Now().Unix()},
+			{"org-unpaid-gone", "deleted", "us-east-2", true, time.Now().Unix()},
+			{"org-unpaid-before", "suspended", "us-east-2", true, time.Now().Unix()},
+			{"org-unanswered", "suspended", "us-east-2", true, time.Now().Unix()},
 		} {
-			if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, enabled, seen_at, home_region) VALUES (?, ?, ?, ?, ?)`), r.id, r.status, r.enabled, r.seen, r.region); err != nil {
+			revision, export := 7, 0
+			switch {
+			case r.id == "org-unanswered":
+				revision = 0
+			case r.id == "org-unpaid-before": // an answer since then, written by a server that knows no export
+				export = 6
+			case strings.Contains(r.id, "unpaid"):
+				export = 7
+			}
+			if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, enabled, seen_at, home_region, revision, export_revision) VALUES (?, ?, ?, ?, ?, ?, ?)`), r.id, r.status, r.enabled, r.seen, r.region, revision, export); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -968,7 +986,7 @@ func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
 		}
 		want := map[OrgID]OrgState{
 			"org-fresh": OrgServing, "org-old": OrgUnknown, "org-old-off": OrgStopped, "org-old-suspended": OrgStopped,
-			"org-old-elsewhere": OrgStopped, "org-restored": OrgUnknown, "org-leaving": OrgStopped, "org-old-leaving": OrgStopped,
+			"org-old-elsewhere": OrgStopped, "org-restored": OrgUnknown, "org-leaving": OrgStopped, "org-old-leaving": OrgStopped, "org-unpaid": OrgStopped,
 			"org-missing": OrgStopped, staff: OrgServing,
 		}
 		now := time.Now().UTC()
@@ -1000,11 +1018,91 @@ func TestOrgStateTellsStoppedFromUnknown(t *testing.T) {
 				}
 			}
 		}
-		for id, w := range map[OrgID]OrgState{"org-leaving": OrgServing, "org-old-leaving": OrgUnknown, "org-ahead-leaving": OrgUnknown, "org-restored": OrgUnknown, "org-fresh": OrgStopped, "org-old": OrgStopped} {
+		for id, w := range map[OrgID]OrgState{"org-leaving": OrgServing, "org-old-leaving": OrgUnknown, "org-ahead-leaving": OrgUnknown, "org-restored": OrgUnknown, "org-fresh": OrgStopped, "org-old": OrgStopped,
+			"org-unpaid": OrgServing, "org-old-unpaid": OrgUnknown, "org-unpaid-off": OrgStopped, "org-unpaid-elsewhere": OrgStopped,
+			"org-abused": OrgStopped, "org-unpaid-paid": OrgStopped, "org-unpaid-gone": OrgStopped, "org-unpaid-before": OrgStopped, "org-unanswered": OrgStopped} {
 			if got, err := s.OrgExportable(ctx, id); err != nil || got != w {
 				t.Errorf("OrgExportable(%s) = %d %v, want %d", id, got, err, w)
 			}
 		}
+	})
+}
+
+// The export belongs to the answer that allowed it: an answer written by a server from before the export
+// existed closes it, and an org that serves again ends the sign-ins made for one, also if it stops once
+// more before they are used.
+func TestTheExportEndsWithItsAnswer(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		const id OrgID = "org-a"
+		says := func(status string, rev int64, export bool) {
+			t.Helper()
+			if err := s.ApplyOrgs(ctx, "org-staff", []MirroredOrg{{ID: id, Status: status, Revision: rev, Enabled: true, Quotas: `{}`, Export: export}}, rev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exportable := func(when string, want OrgState) {
+			t.Helper()
+			if got, err := s.OrgExportable(ctx, id); err != nil || got != want {
+				t.Fatalf("%s: %d %v, want %d", when, got, err, want)
+			}
+		}
+		leaving := func(want bool) {
+			t.Helper()
+			if got, err := s.OrgLeaving(ctx, id); err != nil || got != want {
+				t.Fatalf("leaving %t %v, want %t", got, err, want)
+			}
+		}
+		says("suspended", 3, true)
+		exportable("paused with the export", OrgServing)
+		leaving(false)
+		// As the statement before migration 68 writes it.
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE orgs SET status = 'suspended', revision = 4 WHERE id = ?`), id); err != nil {
+			t.Fatal(err)
+		}
+		exportable("a newer answer from an older server", OrgStopped)
+		says("suspended", 4, true)
+		exportable("the same answer, read again", OrgServing)
+		says("suspended", 3, true)
+		exportable("an answer from before", OrgServing)
+
+		u := &User{ID: "u1", Username: "u1", Role: "user", Status: "active", SSOProvider: "local", OrgID: id}
+		if err := s.Users().CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		sessions := func(want string) {
+			t.Helper()
+			rows, err := s.db.QueryContext(ctx, `SELECT token_hash FROM sessions ORDER BY token_hash`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var got []string
+			for rows.Next() {
+				var h string
+				if err := rows.Scan(&h); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, h)
+			}
+			if err := rows.Err(); err != nil || fmt.Sprint(got) != want {
+				t.Fatalf("sessions %v %v, want %s", got, err, want)
+			}
+		}
+		for token, export := range map[string]bool{"export": true, "ordinary": false} {
+			if err := s.Sessions().CreateSession(ctx, &Session{TokenHash: token, UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), ExportOnly: export}, u.Credentials()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		says("suspended", 5, false)
+		says("deletion_scheduled", 6, false)
+		leaving(true)
+		says("active", 4, false) // too late to count
+		sessions("[export ordinary]")
+		says("active", 7, false)
+		says("deletion_scheduled", 8, false)
+		sessions("[ordinary]")
 	})
 }
 
