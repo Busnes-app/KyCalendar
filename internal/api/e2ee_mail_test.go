@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -328,43 +327,5 @@ func TestMailInboundWaitsAndIsFiledOnce(t *testing.T) {
 	}
 	if err := w.st.Calendars().PruneInboxMail(w.ctx, time.Now().Add(time.Hour)); err != nil || len(w.inbox(w.alice.user)) != 0 {
 		t.Fatalf("old mail is kept: %v", err)
-	}
-}
-
-// The inbox comes in pages: what stays in it never hides what came later, also when the item a page
-// ended with is gone.
-func TestInboxPages(t *testing.T) {
-	w := newP5World(t)
-	at := time.Now().UTC().Truncate(time.Second)
-	for i := range 7 {
-		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: fmt.Sprintf("inb-%d", i), UserID: w.bob.user.ID, Method: "REQUEST", UID: "u",
-			MessageID: fmt.Sprintf("m-%d", i), Skeleton: []byte(p5Skeleton("REQUEST", "u", 0, "20261209T090000Z", "bob@example.com")), Provenance: "mail", MailFrom: pat,
-			InboxKeyVersion: 1, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("ct"), CreatedAt: at.Add(time.Duration(i/3) * time.Millisecond)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var got []string
-	for after, pages := "", 0; pages == 0 || after != ""; pages++ {
-		r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox?limit=2&after="+after, nil, nil)
-		var page struct {
-			Items []struct{ ID string }
-			Next  string
-		}
-		if err := json.Unmarshal(r.Body.Bytes(), &page); r.Code != http.StatusOK || err != nil || pages > 7 {
-			t.Fatalf("page %d: %d %s", pages, r.Code, r.Body.String())
-		}
-		for _, it := range page.Items {
-			got = append(got, it.ID)
-			if err := w.st.E2EE().DeleteSchedulingInbox(w.ctx, p5Org, w.bob.user.ID, it.ID); err != nil {
-				t.Fatal(err)
-			}
-		}
-		after = page.Next
-	}
-	if strings.Join(got, " ") != "inb-0 inb-1 inb-2 inb-3 inb-4 inb-5 inb-6" {
-		t.Fatalf("pages gave %v", got)
-	}
-	if r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox?after=nonsense", nil, nil); r.Code != http.StatusBadRequest {
-		t.Fatalf("a made-up cursor: %d", r.Code)
 	}
 }

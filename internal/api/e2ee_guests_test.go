@@ -1332,6 +1332,48 @@ func TestInboxNamesTheMailSenderAndKey(t *testing.T) {
 	}
 }
 
+// However much mail waits in front of it, a colleague's message is on one of the pages.
+func TestInboxPages(t *testing.T) {
+	w := newP5World(t)
+	at := time.Now().UTC().Truncate(time.Second)
+	for i := range 7 {
+		it := &store.SchedulingInboxItem{ID: fmt.Sprintf("inb-%d", i), UserID: w.bob.user.ID, Method: "CANCEL", UID: "u",
+			MessageID: fmt.Sprintf("m-%d", i), Skeleton: []byte(p5Skeleton("CANCEL", "u", 0, "20261209T090000Z", "bob@example.com")), Provenance: "mail",
+			MailFrom: "pat@partner.example", InboxKeyVersion: 1, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("ct"), CreatedAt: at.Add(time.Duration(i/3) * time.Millisecond)}
+		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "CANCEL", "u2", 0, p5MessageID(t), nil)); r.Code >= 300 {
+		t.Fatalf("a colleague's message: %d %s", r.Code, r.Body.String())
+	}
+	w.deliver()
+	var got []string
+	for after, pages := "", 0; pages == 0 || after != ""; pages++ {
+		r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox?limit=2&after="+after, nil, nil)
+		var page struct {
+			Items []struct{ ID, UID string }
+			Next  string
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &page); r.Code != http.StatusOK || err != nil || pages > 8 {
+			t.Fatalf("page %d: %d %s", pages, r.Code, r.Body.String())
+		}
+		for _, it := range page.Items {
+			got = append(got, cmp.Or(strings.TrimPrefix(it.UID, "u"), it.ID))
+			if err := w.st.E2EE().DeleteSchedulingInbox(w.ctx, p5Org, w.bob.user.ID, it.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		after = page.Next
+	}
+	if strings.Join(got, " ") != "inb-0 inb-1 inb-2 inb-3 inb-4 inb-5 inb-6 2" {
+		t.Fatalf("pages gave %v", got)
+	}
+	if r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox?after=nonsense", nil, nil); r.Code != http.StatusBadRequest {
+		t.Fatalf("a made-up cursor: %d", r.Code)
+	}
+}
+
 // The requests are the browser module's own (cmd/calendarwasm TestGuestsFixture -update-fixture): alice
 // invites bob, bob accepts, alice files that and calls the event off.
 func TestGuestsRequestsOfTheBrowser(t *testing.T) {
