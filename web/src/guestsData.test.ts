@@ -61,7 +61,8 @@ it('sends a new event and its messages in one signed request, first-use pins bef
   expect(await start().save(undefined, 'cal/1', { body, guests: ['bob@x.test', 'cleo@x.test'], notTold: ['bob@x.test'] })).toEqual(['cleo@x.test']);
   const [op, , item, asked] = request.mock.calls[0];
   expect(op).toBe('saveGuests');
-  expect(asked).toEqual({ Guests: ['bob@x.test', 'cleo@x.test'], Fields: { fields: 'Lunch' }, NotTold: ['bob@x.test'], Pins: ['pins'], Contacts: { served: ['bob@x.test', 'cleo@x.test'] } });
+  expect(asked).toEqual({ Guests: ['bob@x.test', 'cleo@x.test'], Fields: { fields: 'Lunch' }, NotTold: ['bob@x.test'], Pins: ['pins'], Contacts: { served: ['bob@x.test', 'cleo@x.test'] },
+    Named: { 'bob@x.test': 'usr_bob', 'cleo@x.test': 'usr_cleo' } }); // whom the directory names, for the module to hold their own word against
   expect(vi.mocked(postSteps).mock.calls[0][1]).toEqual([{ path: '/pins' }]);
   expect(puts()).toEqual([{ path: `/api/e2ee/v1/calendars/cal%2F1/objects/${item.uid}.ics/guests`, method: 'PUT', body: 'BYTES',
     headers: { 'Content-Type': 'application/json', 'If-None-Match': '*', 'X-Ky-Device-Proof': `proof /api/e2ee/v1/calendars/cal/1/objects/${item.uid}.ics/guests` } }]);

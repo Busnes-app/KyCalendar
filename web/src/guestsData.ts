@@ -157,10 +157,10 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   /** Runs one operation. `about` is everybody it may concern; only who the server's own directory names for an
    * address counts as that person. */
   async function plan(op: GuestOperation, c: PersonalCalendar, uid: string, item: PersonalItem | undefined, about: string[], input: object, found = lookups()) {
-    const [{ contacts, absent }, pins] = await Promise.all([contactsOf(about, found), found.pins ??= readPins(signal)]);
+    const [{ ids, contacts, absent }, pins] = await Promise.all([contactsOf(about, found), found.pins ??= readPins(signal)]);
     signal.throwIfAborted();
     const out = await session.guestRequest(op, c.snapshot, { ...(item?.wire ?? { uid, component: 'VEVENT', skeleton: '', sealed: '' }), zone: browserZone() },
-      { ...input, Pins: pins, Contacts: contacts, ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
+      { ...input, Pins: pins, Contacts: contacts, Named: Object.fromEntries(ids), ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
     const gone = (p: { email: string; account?: string }) => p.account === undefined && absent.includes(p.email.toLowerCase());
     return out.refused ? { ...out, refused: out.refused.map((p) => (gone(p) ? { email: p.email, gone: true as const } : p)) } : out;
   }
