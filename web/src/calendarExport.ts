@@ -1,4 +1,6 @@
 import type { ItemKind } from './calendarAccount';
+import { shownText } from './calendarApi';
+import { originNotes } from './origin';
 import type { PersonalItem } from './personalItems';
 import type { ZipEntry } from './zip';
 
@@ -40,7 +42,8 @@ export function safeName(name: string, fallback: string): string {
 }
 
 const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const esc = (text: string) => text.replace(/[&<>"']/g, (c) => escapes[c]);
+/** Text on the overview, without the characters that change the direction of what stands around it. */
+const esc = (text: string) => shownText(text).replace(/[&<>"']/g, (c) => escapes[c]);
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const noun = (kind: ItemKind) => (kind === 'VTODO' ? 'task' : 'event');
 
@@ -110,6 +113,7 @@ function changed(item: PersonalItem, key: string, own: NonNullable<PersonalItem[
 function facts(item: PersonalItem, kind: ItemKind): [string, string][] {
   const out: [string, string][] = [];
   const add = (label: string, value: string | undefined) => { if (value) out.push([label, value]); };
+  add('From', originNotes(item.origin).join('\n'));
   if (kind === 'VEVENT') {
     add('When', eventTime(item));
     const freq = item.repeat?.freq;

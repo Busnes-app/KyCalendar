@@ -184,10 +184,11 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 
 // Due reports whether chain's newest version must be replaced before a write (EE9(2)), as every
 // version made by an ended key must. The owner
-// knows every member, so a member's replaced key counts too; anyone else sees only the grants.
+// knows every member, so a member's replaced key counts too; anyone else sees the grants and
+// whether the owner's own key was replaced.
 func (a *UnlockedAccount) Due(chain *contentkey.KeyChain, dir contentkey.Directory, pins *contentkey.PinState, grants *contentkey.AuthChain) bool {
 	if chain.Owner != a.Account {
-		return chain.Due
+		return chain.Due || contentkey.OwnerKeyReplaced(chain, dir)
 	}
 	return contentkey.ChainDueV2(contentkey.ChainDueIn{Chain: chain, Dir: dir, Pins: pins, SelfAccount: a.Account, Owner: a.Account, Authority: grants})
 }

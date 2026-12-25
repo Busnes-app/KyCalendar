@@ -130,6 +130,17 @@ it('lists no invitation to answer in a calendar that takes no change', async () 
   expect(data.waiting()).toHaveLength(1);
 });
 
+it('lists no invitation that holds text of others, and says why it takes no answer', async () => {
+  items = [{ ...stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), 'u5'), origin: { booked: false, room: true, ended: false } }];
+  request.mockResolvedValue({ people: [{ account: 'usr_anna', email: 'anna@x.test', trust: 'verified' }] });
+  const data = start();
+  await data.refresh();
+  expect(data.waiting()).toEqual([]);
+  request.mockResolvedValue({ problem: 'not_holders' });
+  await expect(data.answer(event(items[0]), { answer: 'ACCEPTED' })).rejects.toThrow("can't be answered here");
+  expect(puts()).toEqual([]);
+});
+
 it('names a guest who has left when the server refuses the message to them, and then goes on without it', async () => {
   answers = [Response.json({ code: 'unknown_recipient', guests: ['cleo@x.test'] }, { status: 422 })];
   const data = start();
@@ -335,7 +346,7 @@ it('goes on with the other messages when a lookup fails or an event has times no
   expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/busy']);
 });
 
-it('keeps unanswered events listed while nobody can say who sent them, and stops with the session', async () => {
+it('keeps unanswered events listed while nobody can say who sent them, and keeps none once the session is locked', async () => {
   const theirs = (uid: string) => stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), uid);
   items = [theirs('a')];
   request.mockResolvedValue({ people: [] });
@@ -349,5 +360,5 @@ it('keeps unanswered events listed while nobody can say who sent them, and stops
   expect(data.waiting().map((w) => w.key)).toEqual(['inbox/later', 'event/cal/1/a.ics']);
   vi.mocked(guestContacts).mockImplementation(async () => { lifetime.abort(); throw new Error('stopped'); });
   await expect(data.refresh()).rejects.toThrow();
-  expect(data.waiting()).toHaveLength(2);
+  expect(data.waiting()).toEqual([]);
 });

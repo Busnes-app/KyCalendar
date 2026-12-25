@@ -1028,6 +1028,13 @@ func TestV2LifecycleCompromiseRecoveryAndPending(t *testing.T) {
 	if !ChainDueV2(ChainDueIn{Chain: calChain1, Dir: dir, GroupChains: map[string]*KeyChain{"g1": gChain1}, SelfAccount: "alice"}) {
 		t.Fatal("cal-g not reported due after alice's compromise recovery")
 	}
+	// A member who knows no other member's keys sees that much too, and nothing before it.
+	if !OwnerKeyReplaced(calChain1, dir) {
+		t.Fatal("a member doesn't see that the owner replaced their key")
+	}
+	if before := (Directory{"alice": {Bundles: VerifyBundles(tOrg, "alice", []Record{res1.Bundle})}}); OwnerKeyReplaced(calChain1, before) {
+		t.Fatal("the owner's key counts as replaced while it is the one the version was made for")
+	}
 	// A suite-group calendar held ONLY by g1 (no direct alice entry) is ALSO due solely because g1 is due!
 	holdersOnlyG := mustList(bindB(s2b("group"), s2b("g1"), g1h[:], s2b("no")))
 	cOnlyG, _ := NewRecord(TypeChain, tOrg, s2b("calendar"), s2b("cal-only-g"), encInt(1), encInt(1), emptyList, s2b("create"), ck1.PublicKey(), holdersOnlyG, emptyList, grHead[:], nil)
@@ -1127,6 +1134,9 @@ func TestV2LifecycleCompromiseRecoveryAndPending(t *testing.T) {
 	}
 	if ChainDueV2(ChainDueIn{Chain: calChain2, Dir: dir, GroupChains: map[string]*KeyChain{"g1": gChain2}, SelfAccount: "alice"}) {
 		t.Fatal("cal-g still due after rotating to v2")
+	}
+	if OwnerKeyReplaced(calChain2, dir) {
+		t.Fatal("the owner's key still counts as replaced after rotating to v2")
 	}
 
 	// Pre-recovery calendar key and inbox key open no newly written event or newly received envelope (P2 L1520-1521).

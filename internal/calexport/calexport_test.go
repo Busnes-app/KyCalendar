@@ -344,3 +344,19 @@ func TestMergerIsFinishedByAFailedWrite(t *testing.T) {
 		t.Errorf("a failed end: %v", err)
 	}
 }
+
+// A file of its own has no line that only some programs see: a CR ends one for them, and no other
+// byte changes.
+func TestAloneKeepsNoLooseCR(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                   "",
+		"A:1\r\nB:2\r\n":                     "A:1\r\nB:2\r\n",
+		"A:1\rURL:x\r\nB:2\n":                "A:1URL:x\r\nB:2\n",
+		"\rA:1\r\r\nB:\r":                    "A:1\r\nB:",
+		"SUMMARY:\u00fc\\n two\r\n fold\r\n": "SUMMARY:\u00fc\\n two\r\n fold\r\n",
+	} {
+		if got := string(Alone([]byte(in))); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

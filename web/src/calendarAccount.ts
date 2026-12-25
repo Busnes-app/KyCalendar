@@ -243,10 +243,14 @@ async function addressBelongs(account: string, address: string, signal: AbortSig
   return row(found) && found.user_id === account;
 }
 
+/** What a calendar that doesn't open is called. */
+export const closedName = (shared: boolean) => (shared ? 'Shared calendar' : "Calendar that can't be opened here");
+
 /** The account's calendars. Its own are handed to `ownReady` as soon as they are open, with how many
- * calendars of others stay unopened (over `sharedMost`), so nobody else's calendar holds them up. */
+ * calendars of others stay unopened (over `sharedMost`), so nobody else's calendar holds them up.
+ * With `only`, just the calendar with that ID is read. */
 export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>,
-    ownReady?: (own: PersonalCalendar[], unopened: number) => void) {
+    ownReady?: (own: PersonalCalendar[], unopened: number) => void, only?: string) {
   await guard();
   const [calendars, wraps] = await Promise.all([
     get('/api/e2ee/v1/calendars', signal), get(api + '/wraps', signal),
@@ -261,7 +265,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   const vouched = new Map<string, Promise<boolean>>();
   const calendarWraps = wraps.calendar_wraps;
   type Row = { calendar: Record<string, unknown>; id: string; shared: boolean; components: ItemKind[] };
-  const closed = ({ id, shared, components }: Row): PersonalCalendar => ({ id, name: shared ? 'Shared calendar' : "Calendar that can't be opened here", components,
+  const closed = ({ id, shared, components }: Row): PersonalCalendar => ({ id, name: closedName(shared), components,
     readOnly: true, unreadable: true, ...(shared ? { shared: { owner: '' } } : {}),
     snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } });
   // `limited` ends with this one collection's time limit, and with it everything done here for it.
@@ -340,6 +344,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     // A group's calendars need the group's own keys, which this browser doesn't hold.
     if (!row(calendar) || calendar.kind !== 'personal' || calendar.archived) continue;
     const { id, components } = calendar, shared = calendar.role !== 'owner';
+    if (only !== undefined && id !== only) continue;
     const named = typeof id === 'string' && id !== '' && id !== '.' && id !== '..';
     // Somebody else's row without a usable ID shows as closed, under a key no request can carry; it
     // never hides the other calendars.

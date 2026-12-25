@@ -43,7 +43,9 @@ func exportItem(in [][]byte) (any, error) {
 		exporting = nil
 		return nil, err
 	} else if err != nil {
-		return map[string]any{"ics": copyOut(plain), "merged": false}, nil
+		alone := calexport.Alone(plain)
+		defer clear(alone)
+		return map[string]any{"ics": copyOut(alone), "merged": false}, nil
 	}
 	return map[string]any{"ics": copyOut(b.Bytes()), "merged": true}, nil
 }

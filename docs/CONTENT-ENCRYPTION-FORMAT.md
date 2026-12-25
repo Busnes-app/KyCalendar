@@ -150,7 +150,8 @@ no holder left after the last group's revoke, a manager or editor member of that
 handover and the next grant (EE6). A personal calendar never hands over: its owner is always a
 holder; on a group any member at the named roster head. A record an ended or void-added authority made is
 kept readable under Rule 2: its version is `Untrusted`, and the chain is `Due` while its head's
-version is untrusted or its holders no longer match the authority's head.
+version is untrusted or its holders no longer match the authority's head. A member checks of the
+holders' own keys only the owner's, whose bundles they know.
 
 **Wraps** (EE4(2), EE9(1)): a calendar or group key wrap (`VerifyWrap`) is valid while an
 accepted key-chain record binds its ciphertext hash to the wrap's own version and target, and is
@@ -284,7 +285,10 @@ verified wrap of, not only the newest. Of worker parts it opens a feed's base as
 `conference`; any other keeps the entry closed. All of these, and parts under a Rule 2 version,
 are untrusted: the entry is shown and exported, and not sealed again as the holder's own. The
 skeleton's times must match the newest base, except for a booking: moving one changes only the
-skeleton (EE14). A `meeting` link must be an absolute `https` address with a host, without credentials,
+skeleton (EE14). A booking is one event at one time with its text, its two people and the time zones
+it names; with a repetition, an alarm, an attachment, a link (but the `meeting` one), any other
+component or property, a second title or note, or a control character in a value it stays closed. The client says of each such entry where it comes from, and shows
+its text without characters that change its direction. A `meeting` link must be an absolute `https` address with a host, without credentials,
 spaces or characters that don't show.
 
 The parts of one entry must be one hand's, else it stays closed: in the order of `seq` the key version
@@ -307,6 +311,13 @@ knew then. Between two readings the change feed only moves forward, so what is n
 after the first. A client that starts anew has nothing to go by and takes what is there. The server takes no
 such part, so this is the client's own check that it didn't. An entry it can't check stays closed; an earlier
 reading it can't compare with counts as none, so every calendar-key part under a superseded version is late.
+
+The web client also keeps the newest key version each calendar opened with, and shows a calendar that comes back
+with an older one as closed. **Limits:** all of this lasts as long as the page is loaded and unlocked. A page
+loaded anew takes the key version, the entries and the contact chains it is served, as far as the signed chains
+and the account's pins allow; it can't compare them with what an earlier page saw. A shared calendar that is missing from one listing
+and back in the next is read as by a new page. A calendar restored from a backup under an older key opens again after
+a reload.
 
 **Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per
