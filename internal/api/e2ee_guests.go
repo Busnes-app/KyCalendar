@@ -180,6 +180,7 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 			if _, err := mailMessage(q, m, now); err != nil {
 				return nil, err
 			}
+			m.EventUID = skeletonUID(write.Next)
 			write.Messages = append(write.Messages, scheduling.GuestMessage{To: to, Method: q.Method})
 			continue
 		}

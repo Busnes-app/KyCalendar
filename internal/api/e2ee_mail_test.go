@@ -95,6 +95,45 @@ func TestGuestsOutsideByMail(t *testing.T) {
 	}
 }
 
+// KyPost orders mail by when it arrives, so an older one that is still waiting here never goes out after a newer.
+func TestNewerMailReplacesAWaitingOne(t *testing.T) {
+	w := newGuestWorld(t, outside)
+	const eve = "eve@else.example"
+	guests := []string{pat, eve}
+	w.kp.answer(http.StatusServiceUnavailable, "unavailable")
+	first, toEve := w.mail(pat, "REQUEST"), w.mail(eve, "REQUEST")
+	etag := w.ok(w.alice.putGuests(w.path(), "", w.save(w.event(0, guests), []map[string]any{first, toEve})))
+	w.deliver()
+	expires := time.Now().Add(time.Hour)
+	id := p5MessageID(t)
+	other := &store.OutboxMessage{ID: "other", DedupeKey: store.OutboxKey(w.alice.user.ID, id), SenderID: w.alice.user.ID, Method: "REQUEST", Recipient: "mailto:" + pat, Kind: store.OutboxKyPost,
+		MessageID: id, Class: "outside", Cell: "us-east-1", KeyVersion: 7, EventUID: "another-event", Body: []byte{}, Sealed: []byte("ct"), ExpiresAt: &expires}
+	if err := w.st.E2EE().SubmitSealedOutbox(w.ctx, p5Org, other, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	second := w.mail(pat, "REQUEST")
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(w.event(1, guests), []map[string]any{second}, w.notTold(eve))))
+	got := w.states(w.alice, first["message_id"], toEve["message_id"], second["message_id"], other.MessageID)
+	if got[first["message_id"].(string)] != "failed superseded" || !strings.HasPrefix(got[toEve["message_id"].(string)], "pending") ||
+		got[second["message_id"].(string)] != "pending" || !strings.HasPrefix(got[other.MessageID], "pending") {
+		t.Fatalf("states %v", got)
+	}
+	w.kp.answer(0, "")
+	w.kp.sealed = nil
+	if _, err := w.db().Exec(`UPDATE scheduling_outbox SET next_attempt_at = created_at`); err != nil {
+		t.Fatal(err)
+	}
+	w.deliver()
+	for _, m := range w.kp.sealed {
+		if m.MessageID == first["message_id"] {
+			t.Fatal("the older mail went out after the newer")
+		}
+	}
+	if len(w.kp.sealed) != 3 {
+		t.Fatalf("KyPost got %d", len(w.kp.sealed))
+	}
+}
+
 // A member answers an invitation from outside in their own copy, and the answer goes by mail.
 func TestGuestsAnswerToAnOrganizerOutside(t *testing.T) {
 	w := newGuestWorld(t, outside)
