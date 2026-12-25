@@ -67,13 +67,16 @@ kycalendar-kypost-keys next  -signing-key <file> -pins <file> -out <new director
 
 - `new` makes the signing key and two sending keys, for 12 and 24 months. Both are valid at once.
   Browsers take the newest; the other is the reserve. The passphrase has at least six random words.
-- `check` says "OK" only when every key in the pin file can be used today and the secret files given
-  belong to it. After the release, run it on the released file with the signing key: this shows that
-  the build carries the owner's keys. The short number is 80 bits of the signing key's ID.
+- `check` says "OK" only when every key of every cell in the pin file can be used today and the
+  secret files given belong to it. A signing key is compared with its own cell only; the output names
+  the others. After the release, run it on the released file with each cell's signing key: this shows
+  that the build carries the owner's keys. The short number is 80 bits of the signing key's ID.
 - `next` keeps the newest key as the reserve and adds one for 24 months. Run it two months before the
   first key ends (`check` names the day). Its `calendar-sending-keys.json` holds only the new key.
   KyPost needs it **before** the release that pins it, beside the keys it has:
   `jq -s --arg cell <cell> '.[0].cells[$cell] += .[1].cells[$cell] | .[0]' has.json new.json`.
+  `next` checks its own cell and says "OK for <cell> only" when the pin file has others: run `check`
+  on the whole file then.
 - **A signing key that may be in other hands** is replaced with `new`, never with `next`. A lost one
   too, before the first sending key ends. For a stolen sending key take its record out of the pin
   file and out of KyPost's file, and release.

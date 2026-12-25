@@ -209,10 +209,11 @@ func (m *made) fill(keep [][]byte, now time.Time, months ...int) error {
 
 func dec(n uint64) []byte { return strconv.AppendUint(nil, n, 10) }
 
-// check says which keys a browser would take in every cell of the pin file, or only in the signing
-// key's cell if one is given. It fails unless all of them are usable today, the signing key is the
-// one the file names, and each secret sending key (if given) belongs to a public one.
-func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, now time.Time, w io.Writer) error {
+// check says which keys a browser would take in every cell of the pin file. It fails unless all of
+// them are usable today, the signing key (if given) is the one the file names for its cell, and each
+// secret sending key (if given) belongs to a public one. With ownCell it looks only at the signing
+// key's cell and says so.
+func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ownCell bool, now time.Time, w io.Writer) error {
 	if len(f.Cells) == 0 {
 		return errors.New("the pin file names no keys")
 	}
@@ -226,10 +227,13 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, no
 		cells = append(cells, c)
 	}
 	slices.Sort(cells)
-	if key != nil {
-		cells = []string{key.cell}
-	}
+	result := "OK"
 	for _, cell := range cells {
+		if ownCell && cell != key.cell {
+			fmt.Fprintf(w, "\nCell %s\n  Not checked\n", cell)
+			result = "OK for " + key.cell + " only"
+			continue
+		}
 		c := f.Cells[cell]
 		keys, err := usable(f, cell, now)
 		if err != nil {
@@ -247,23 +251,26 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, no
 		}
 		slices.Sort(ids)
 		fmt.Fprintf(w, "\nCell %s\n  Signing key: %s\n", cell, strings.Join(ids, ", "))
+		if key != nil && cell != key.cell {
+			fmt.Fprintf(w, "  Not compared with the signing key given, which is for %s\n", key.cell)
+		}
 		first := keys[0].NotAfter
 		for i, k := range keys {
 			use := "used now"
 			if i > 0 {
 				use = "reserve"
 			}
-			fmt.Fprintf(w, "  Sending key %d: until %s, %s\n", k.Version, day(k.NotAfter), use)
+			fmt.Fprintf(w, "  Sending key %d: until %s, %s\n", k.Version, date(k.NotAfter).Format(time.DateOnly), use)
 			first = min(first, k.NotAfter)
 		}
-		fmt.Fprintf(w, "  Make the next key by %s\n", time.Unix(int64(first), 0).UTC().AddDate(0, -renewMonths, 0).Format(time.DateOnly))
+		fmt.Fprintf(w, "  Make the next key by %s\n", date(first).AddDate(0, -renewMonths, 0).Format(time.DateOnly))
 	}
 	if secrets != nil {
 		if err := secrets.match(f, now); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintln(w, "\nOK")
+	fmt.Fprintln(w, "\n"+result)
 	return nil
 }
 
@@ -295,7 +302,14 @@ func shortNumber(id string) string {
 	return strings.Join([]string{h[:4], h[4:8], h[8:12], h[12:16], h[16:20]}, "-")
 }
 
-func day(unix uint64) string { return time.Unix(int64(unix), 0).UTC().Format(time.DateOnly) }
+// date is a record's time. Anything after the year 9999 is shown as its end.
+func date(unix uint64) time.Time {
+	const last = 253402300799
+	if unix > last {
+		return time.Unix(last, 0).UTC()
+	}
+	return time.Unix(int64(unix), 0).UTC()
+}
 
 func readPins(path string) (f contentkey.KyPostPinFile, err error) {
 	raw, err := os.ReadFile(path)

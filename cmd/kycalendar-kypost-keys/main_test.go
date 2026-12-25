@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,6 +230,60 @@ func TestNextLeavesOtherCellsAlone(t *testing.T) {
 	}
 	if len(got.pins.Cells) != 2 || len(got.pins.Cells["cell-2"].SendingKeys) != 2 || got.secrets.Cells["cell-2"] != nil {
 		t.Fatalf("cells: %+v", got.pins.Cells)
+	}
+}
+
+// A key given for one cell says nothing about the others, and never "OK" for them.
+func TestCheckLooksAtEveryCell(t *testing.T) {
+	dir := t.TempDir()
+	one, two := filepath.Join(dir, "one"), filepath.Join(dir, "two")
+	for cell, d := range map[string]string{"cell-1": one, "cell-2": two} {
+		if m, err := newKeys(cell, start); err != nil {
+			t.Fatal(err)
+		} else if err := m.write(d, passphrase, start, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := readPins(filepath.Join(one, pinsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := readPins(filepath.Join(two, pinsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Cells["cell-2"] = other.Cells["cell-2"]
+	both, signing := filepath.Join(dir, "both.json"), filepath.Join(one, signingFile)
+	if err := writeNew(both, file); err != nil {
+		t.Fatal(err)
+	}
+	out, err := keys(t, start, passphrase, "check", "-pins", both, "-signing-key", signing)
+	if err != nil || !strings.HasSuffix(out, "\nOK\n") || strings.Count(out, "Not compared with the signing key") != 1 {
+		t.Fatalf("both good: %v\n%s", err, out)
+	}
+
+	stranger, err := newKeys("cell-2", start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Cells["cell-2"].SendingKeys[0] = stranger.pins.Cells["cell-2"].SendingKeys[0]
+	bad := filepath.Join(dir, "bad.json")
+	if err := writeNew(bad, file); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := keys(t, start, passphrase, "check", "-pins", bad, "-signing-key", signing); err == nil || strings.Contains(out, "OK") {
+		t.Fatalf("a bad key in the other cell passed:\n%s", out)
+	}
+	// The next key of one cell doesn't wait for the other, and says what it left out.
+	out, err = keys(t, start.AddDate(0, 10, 0), passphrase, "next", "-signing-key", signing, "-pins", bad, "-out", filepath.Join(dir, "next"))
+	if err != nil || !strings.HasSuffix(out, "\nOK for cell-1 only\n") || !strings.Contains(out, "Cell cell-2\n  Not checked") {
+		t.Fatalf("next: %v\n%s", err, out)
+	}
+}
+
+func TestDateOfAKeyWithoutAnEnd(t *testing.T) {
+	if got := date(math.MaxUint64).Format(time.DateOnly); got != "9999-12-31" {
+		t.Fatal(got)
 	}
 }
 

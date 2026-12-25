@@ -27,7 +27,7 @@ func TestReadLineRefusesOverlongInput(t *testing.T) {
 		t.Fatalf("readLine read %d bytes of an overlong line before refusing it", in.n)
 	}
 	const code = "ABCDE-FGHIJ-KLMNO-PQRST-UVWXY-Z\n"
-	if got, err := readLine(strings.NewReader(code + "trailing"), "Recovery code"); err != nil || got != code {
+	if got, err := readLine(strings.NewReader(code+"trailing"), "Recovery code"); err != nil || got != code {
 		t.Fatalf("readLine(code) = %q, %v", got, err)
 	}
 }

@@ -112,7 +112,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer, now time.Time)
 				return err
 			}
 		}
-		return check(file, key, secrets, now, stdout)
+		return check(file, key, secrets, false, now, stdout)
 	}
 	return errors.New(usage)
 }
@@ -170,8 +170,8 @@ func openSigningKey(path string, stdin *os.File, stderr io.Writer) (*signingKey,
 	return key, pass, err
 }
 
-// write puts the files into a new directory, reads them back and checks them as `check` does. On
-// an error it removes what it wrote.
+// write puts the files into a new directory, reads them back and checks its own cell as `check`
+// does: another cell that is due must not hold up this one. On an error it removes what it wrote.
 func (m made) write(dir, pass string, now time.Time, stdout io.Writer) (err error) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
@@ -222,7 +222,7 @@ func (m made) write(dir, pass string, now time.Time, stdout io.Writer) (err erro
 		}
 		fmt.Fprintf(stdout, "%s  %s\n", kind, filepath.Join(dir, n))
 	}
-	return check(pins, key, secrets, now, stdout)
+	return check(pins, key, secrets, true, now, stdout)
 }
 
 // writeNew writes v as JSON to a file that doesn't exist yet and only its owner can read.
