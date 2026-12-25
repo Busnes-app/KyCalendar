@@ -1198,11 +1198,11 @@ test.describe('events with guests', () => {
     }
   });
 
-  test('are invited to a repeating event, and answer once for all its dates', async ({ browser }) => {
+  test('are invited to a repeating event, and answer for all its dates or for one', async ({ browser }) => {
     const { town, anna, ben, cleo } = await three(browser);
     await cleo.close();
     const all = (page, title) => page.locator('.fc-event, .fc-list-event', { hasText: title });
-    const month = async page => { await page.getByRole('button', { name: 'Next' }).first().click(); };
+    const later = page => page.locator('.fc-next-button').click();
     await anna.again();
     await draft(anna, 'Private standup');
     await anna.dialog.getByLabel('Repeat', { exact: true }).selectOption('daily');
@@ -1210,7 +1210,7 @@ test.describe('events with guests', () => {
     await anna.dialog.getByLabel(/^People/).press('Enter');
     await expect(row(anna.page, 'ben@example.test')).toBeVisible();
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
-    await expect(anna.dialog).toContainText('Everybody answers once, for all dates.');
+    await expect(anna.dialog).toContainText('Everybody answers for all dates and can answer differently for single ones.');
     await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
     await expect(anna.dialog).toHaveCount(0);
 
@@ -1222,15 +1222,53 @@ test.describe('events with guests', () => {
     await expect(ben.dialog.getByText('Nothing is waiting for you.')).toBeVisible();
     await ben.page.keyboard.press('Escape');
     await expect(shown(ben.page, 'Private standup')).toBeVisible();
-    await month(ben.page); // it goes on after the days first shown
+    await later(ben.page); // it goes on after the days first shown
     await expect.poll(() => all(ben.page, 'Private standup').count()).toBeGreaterThan(0);
 
-    // Anna opens a later date; what she changes holds for all of them, and Ben is asked again.
+    // Anna moves one later date to another place: Ben is asked about that date alone, and can't come to it.
     await anna.again();
     await expect.poll(() => anna.store.inbox.length).toBe(0);
-    await month(anna.page);
+    await later(anna.page);
     await openOnce(anna, 'Private standup', 'ben@example.test', 'Yes');
-    await expect(anna.dialog.getByRole('radio', { name: 'This event' })).toHaveCount(0);
+    const dates = await all(anna.page, 'Private standup').count();
+    await anna.dialog.getByRole('radio', { name: 'This event' }).check();
+    await anna.dialog.getByLabel(/^Location/).fill('Private garden');
+    await shot(anna.page, 'one-date');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await expect(anna.dialog).toContainText('Only this date changes.');
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await ben.again();
+    await later(ben.page);
+    await ben.page.getByRole('button', { name: /^Invitations/ }).click();
+    await expect(ben.dialog).toContainText('Private garden');
+    await expect(ben.dialog).toContainText('This date of a repeating event was changed after you answered.');
+    await shot(ben.page, 'one-date-invitation');
+    await ben.dialog.getByRole('button', { name: 'No', exact: true }).click();
+    await expect(ben.dialog.getByText('Nothing is waiting for you.')).toBeVisible();
+    await ben.page.keyboard.press('Escape');
+    await expect(all(ben.page, 'Declined: Private standup')).toHaveCount(1);
+    await expect(all(ben.page, 'Private standup')).toHaveCount(dates);
+
+    // She hears it, calls that date off, and the others stay with everybody's answers.
+    await anna.again();
+    await expect.poll(() => anna.store.inbox.length).toBe(0);
+    await later(anna.page);
+    await openOnce(anna, 'Private standup', 'ben@example.test', 'No');
+    await shot(anna.page, 'one-date-answers');
+    await anna.dialog.getByRole('button', { name: 'Cancel this date…' }).click();
+    await expect(anna.dialog.getByRole('heading', { name: 'Cancel this date and tell 1 person?' })).toBeVisible();
+    await anna.dialog.getByRole('button', { name: 'Cancel this date' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await expect(all(anna.page, 'Private standup')).toHaveCount(dates - 1);
+    await ben.again();
+    await later(ben.page);
+    await expect(all(ben.page, 'Private standup')).toHaveCount(dates - 1);
+    await expect(all(ben.page, 'Declined:')).toHaveCount(0);
+
+    // What she changes for all events holds for every date, and Ben is asked again.
+    await openOnce(anna, 'Private standup', 'ben@example.test', 'Yes');
+    await anna.dialog.getByRole('radio', { name: 'All events' }).check();
     await expect(anna.dialog.getByRole('note').first()).toContainText('This changes all dates of the event');
     await shot(anna.page, 'series');
     await anna.dialog.getByLabel('Repeat', { exact: true }).selectOption('monthly');
@@ -1249,6 +1287,7 @@ test.describe('events with guests', () => {
     await anna.again();
     await expect.poll(() => anna.store.inbox.length).toBe(0);
     await openOnce(anna, 'Private standup', 'ben@example.test', 'No. Said Yes before');
+    await anna.dialog.getByRole('radio', { name: 'All events' }).check();
     await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
     await expect(anna.dialog).toContainText('All dates of this repeating event are cancelled.');
     await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();

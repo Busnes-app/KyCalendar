@@ -28,6 +28,20 @@ func Guests(cal *ical.Calendar) ([]Address, error) {
 	return sorted(set, org), err
 }
 
+// OneList reports whether every single date changed in cal has the series' organizer and guests: there is one
+// guest list for all dates.
+func OneList(cal *ical.Calendar) bool {
+	evs := events(cal)
+	for _, c := range evs[min(1, len(evs)):] {
+		a, okA := propAddress(evs[0].Props.Get(ical.PropOrganizer))
+		b, okB := propAddress(c.Props.Get(ical.PropOrganizer))
+		if a != b || okA != okB || !equalSet(addressSet(evs[0]), addressSet(c)) {
+			return false
+		}
+	}
+	return true
+}
+
 // Ended reports whether every event of cal is cancelled.
 func Ended(cal *ical.Calendar) bool {
 	evs := events(cal)

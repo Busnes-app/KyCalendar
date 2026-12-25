@@ -34,6 +34,10 @@ Delivery, queues, credentials and storage belong to their callers; nothing here 
   parameters. A REPLY carries only UID, RECURRENCE-ID, DTSTART, SEQUENCE, ORGANIZER, DTSTAMP and
   self's ATTENDEE, so other attendees and the text never leave in a reply. Building a message
   never changes the stored object.
+- Single dates of a hosted series (`dates.go`): a date is the value of its RECURRENCE-ID, `""` the series.
+  `SeriesMoved` and `DatesMoved` say whose answers stop counting: a changed date asks only about itself, a
+  cancelled one nobody. `SeriesCopy` takes an update into a guest's copy and keeps their answers date by date;
+  `OneList` is that every date has the same guests. Self-hosted scheduling keeps `AttendeeCopy` and `Significant`.
 - `Significant`: DTSTART, DTEND, DURATION, DUE, RRULE, RDATE, EXDATE, STATUS or LOCATION
   changed (a value read as another type, such as a date for a time, too), or an occurrence added or removed. `Changed` adds SUMMARY, DESCRIPTION, ORGANIZER,
   CONFERENCE and the attendee set.

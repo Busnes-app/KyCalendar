@@ -50,9 +50,13 @@ export interface PersonalItemView {
 /** Where an item comes from (clientcore.Origin): a visitor booked it, the server added its video link,
  * or whoever wrote it no longer had access. `name` and `email` are the visitor's. */
 export interface Origin { booked: boolean; room: boolean; ended: boolean; name?: string; email?: string }
+/** What a guest said, and what they said before that no longer counts. */
+export interface GuestAnswer { answer?: string; answer_by?: string; answer_is_old?: boolean; earlier?: string; earlier_by?: string }
 /** One guest of the account's own event (clientitip.GuestView). On a copy of somebody else's only `address`. */
-export interface SealedGuest {
-  address: string; answer?: string; answer_by?: string; answer_is_old?: boolean; earlier?: string; earlier_by?: string;
+export interface SealedGuest extends GuestAnswer {
+  address: string;
+  /** Their answers for single dates, by occurrence key. One without an answer: they were asked again for it. */
+  dates?: (GuestAnswer & { date: string })[];
   message_id?: string; delivered?: boolean; times_only?: boolean; removed?: boolean; behind?: '' | 'never' | 'removed' | 'time' | 'text';
   /** How they were told last: in their calendar, or by ordinary mail. */
   told?: 'inside' | 'krotri' | 'outside';
@@ -60,6 +64,8 @@ export interface SealedGuest {
 /** What an event with guests shows beside its text. `mark` is what stays of one that ended: never shown. */
 export interface SealedInvite {
   organizer: string; mine: boolean; ended: boolean; mark: boolean; answer: string; signed_by?: string; guests: SealedGuest[];
+  /** On a copy of somebody else's series: this account's answers to single dates that aren't `answer`. */
+  dates?: { date: string; answer: string }[];
   /** Somebody outside invited this account by ordinary mail. Krotri Mail takes an answer to them only if `answerable`. */
   by_mail?: true; answerable?: boolean;
 }
@@ -84,6 +90,8 @@ export type GuestResult = {
   kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed' | 'mail'; from?: GuestPerson; mailFrom?: string; proven?: boolean; answerable?: boolean;
   outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside' | MailAnswerOutcome; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;
   guest?: string; answer?: string; old?: boolean;
+  /** The occurrence key of the only date an answer is for. */
+  date?: string;
 };
 /** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */
 export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undefined } | { delete: true };

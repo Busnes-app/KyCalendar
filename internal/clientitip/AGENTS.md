@@ -63,9 +63,17 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     names no guest is refused: whoever was meant would be told.
   - A guest gets only `guestProps`, a CANCEL no text and nobody else's address. The same filter is applied to
     what arrives, time zones and parameters included. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`.
-  - A series is one event: every message carries its rule and deleted dates (`RRULE`, `EXDATE`) under one version
-    number, and there is one answer for all dates (`TestWholeSeries`). Refused (`ErrRepeats`): single dates changed
-    (`RECURRENCE-ID`), and what `calendar.Shareable` doesn't take, on both sides.
+  - A series is one event: every message of the organizer carries its rule, its deleted dates and every date changed
+    on its own (`RRULE`, `EXDATE`, `RECURRENCE-ID`) under one version number (`TestWholeSeries`). Refused
+    (`ErrRepeats`, `ErrEnvelope`): what `calendar.ShareableSeries` doesn't take and a date with other guests than
+    the rest (`itip.OneList`), on both sides.
+  - An answer is for the series or for one date, never both: a REPLY has exactly one component. The state keeps one
+    per date (`State.Instance(rid)`; the versions sent stay on the series), and one for an unchanged date stays
+    there: the other guests aren't told. It counts if neither the series nor that date moved since
+    (`askAgain`), else it is `Earlier`; an answer to the series leaves an answer to a date as it is. An
+    answer for a date the event doesn't have (cancelled, never there) is dropped. A guest's own copy holds
+    their answer to one date as an override, and `SeriesCopy` carries it over an update (`TestSingleDates`,
+    `TestSingleDatesMeet`, `TestSingleDatesByMail`).
   - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
     counts, and so is one from before a removal or to an event that was called off (`TestAnswerFromBefore`).
     Somebody invited again after a removal starts over (`TestAnswerFromBeforeARemoval`).

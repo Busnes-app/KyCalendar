@@ -44,6 +44,9 @@ func (w *guestWork) openMailed() (any, error) {
 			return guestProblem(err)
 		}
 		out["kind"], out["guest"], out["answer"], out["outcome"] = "answer", a.Address, a.Answer, a.Outcome
+		if a.Date != "" {
+			out["date"] = a.Date
+		}
 		return out, nil
 	}
 	inv, err := w.env.OpenMailInvitation(in, w.copy)

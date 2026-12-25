@@ -8,6 +8,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/calpart"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
@@ -66,7 +67,7 @@ const (
 	MailCounts  = "counts"   // the guest's own answer to the event as it is
 	MailOffered = "offered"  // the organizer decides: nobody proved who sent it, or it is about an earlier time
 	MailHistory = "history"  // shown, and never offered
-	MailOneDate = "one_date" // for one date of a series
+	MailOneDate = "one_date" // for a date the series doesn't have, or has no more: shown, and never offered
 	MailOld     = "old"      // not newer than the last one from this guest: drop it
 )
 
@@ -74,6 +75,7 @@ const (
 type MailAnswer struct {
 	Outcome         string
 	Address, Answer string
+	Date            string // the one date of a series it is for, as calendar.Expand names it
 	// Object and State are the copy with it, nil when there is nothing to file.
 	Object []byte
 	State  skeleton.State
@@ -104,48 +106,60 @@ func (e *Env) OpenMailAnswer(in MailIn, cp Copy, accept bool) (*MailAnswer, erro
 		return out, nil
 	}
 	st := cp.State.Clone()
-	inst := st.Instance("")
-	g := inst.Guest(string(who))
-	if guests, _ := itip.Guests(cal); g.Removed || itip.Ended(cal) || !slices.Contains(guests, who) {
+	if guests, _ := itip.Guests(cal); st.Instance("").Guest(string(who)).Removed || itip.Ended(cal) || !slices.Contains(guests, who) {
 		return out, nil
 	}
+	var rid string
 	if sf.rid != "" {
-		out.Outcome = MailOneDate
-		return out, nil
+		// Other programs write the date in their own way, in UTC for one.
+		sk, err := itip.Decode(in.Skeleton)
+		if err != nil {
+			return nil, ErrEnvelope
+		}
+		key, _ := calendar.OccurrenceKey(cal, events(sk)[0].Props.Get(ical.PropRecurrenceID))
+		if rid, err = calendar.RecurrenceValue(cal, key); err != nil || dateKey(cal, rid) != key {
+			out.Outcome = MailOneDate
+			return out, nil
+		}
+		out.Date = key
 	}
+	st.Instance(rid).Guest(string(who))
+	inst, on := st.Instance(""), st.Instance(rid) // both are there: neither moves the other
+	g, at := inst.Guest(string(who)), on.Guest(string(who))
+	moved := max(inst.Moved, on.Moved)
 	n, seq := g.Newest(), sf.seq
 	counts := in.Fields.Proof == contentkey.ProofSender && n != nil && !n.Cancel
 	if n != nil && seq == 0 && n.Sequence > 0 { // some programs never name the version
-		counts = counts && g.Unmoved() && inst.Moved <= n.Since
+		counts = counts && g.Unmoved() && moved <= n.Since
 		seq, pair.Sequence = n.Since, n.Sequence
 	} else {
-		counts = counts && seq >= max(n.Since, inst.Moved) && slices.ContainsFunc(g.Versions, func(v skeleton.GuestVersion) bool { return v.Sequence == seq })
+		counts = counts && seq >= max(n.Since, moved) && slices.ContainsFunc(g.Versions, func(v skeleton.GuestVersion) bool { return v.Sequence == seq })
 	}
-	if inst.ApplyReply(string(who), *pair, false) == skeleton.Ignore {
+	if on.ApplyReply(string(who), *pair, false) == skeleton.Ignore {
 		a := skeleton.GuestAnswer{PartStat: out.Answer, Sequence: seq, Named: true, By: skeleton.AnswerMail}
-		if g.Answer == nil || g.Answer.By != skeleton.AnswerOrganizer || g.Earlier != nil && *g.Earlier == a {
+		if at.Answer == nil || at.Answer.By != skeleton.AnswerOrganizer || at.Earlier != nil && *at.Earlier == a {
 			out.Outcome = MailOld
 			return out, nil
 		}
-		g.Earlier = &a // written before the organizer decided
+		at.Earlier = &a // written before the organizer decided
 		out.Object, out.State = cp.Base, st
 		return out, nil
 	}
 	if counts {
-		before := g.Answer
-		if g.Answered(skeleton.GuestAnswer{PartStat: out.Answer, Sequence: seq, Named: true, By: skeleton.AnswerMail}) {
+		before := at.Answer
+		if heard(&st, rid, string(who), skeleton.GuestAnswer{PartStat: out.Answer, Sequence: seq, Named: true, By: skeleton.AnswerMail}) {
 			if before != nil && before.By == skeleton.AnswerOrganizer && before.PartStat != out.Answer {
-				g.Earlier = before // the page says what it replaced
+				at.Earlier = before // the page says what it replaced
 			}
 			out.Outcome = MailCounts
-			out.Object, err = answered(cal, who, out.Answer)
+			out.Object, err = answered(cal, st, rid, who)
 			out.State = st
 			return out, err
 		}
 	}
 	out.Outcome = MailOffered
 	if accept {
-		out.Object, out.State, err = e.setAnswer(cal, cp.State, who, out.Answer)
+		out.Object, out.State, err = e.setAnswer(cal, cp.State, rid, who, out.Answer)
 	}
 	return out, err
 }
@@ -166,23 +180,23 @@ func (e *Env) SetAnswer(object []byte, state skeleton.State, guest, answer strin
 		return nil, ErrEnded
 	}
 	plan := &GuestPlan{Unchanged: true}
-	plan.Object, plan.State, err = e.setAnswer(cal, state, who, answer)
+	plan.Object, plan.State, err = e.setAnswer(cal, state, "", who, answer)
 	return plan, err
 }
 
-// setAnswer files answer as the organizer's own, about the newest version and as of now: whatever the guest
-// wrote before doesn't replace it, and whatever they write later does.
-func (e *Env) setAnswer(cal *ical.Calendar, state skeleton.State, who itip.Address, answer string) ([]byte, skeleton.State, error) {
+// setAnswer files answer, for date rid or "" for the series, as the organizer's own, about the newest version and as
+// of now: whatever the guest wrote before doesn't replace it, and whatever they write later does.
+func (e *Env) setAnswer(cal *ical.Calendar, state skeleton.State, rid string, who itip.Address, answer string) ([]byte, skeleton.State, error) {
 	if guests, _ := itip.Guests(cal); !slices.Contains(guests, who) {
 		return nil, nil, skeleton.ErrNotAttendee
 	}
 	st := state.Clone()
-	in := st.Instance("")
 	seq := uint64(itip.Sequence(cal))
 	pair := skeleton.Pair{Sequence: seq, DTStamp: skeleton.NextDTStamp(e.now(), nil)}
-	if n := in.Guest(string(who)).Newest(); n != nil {
+	if n := st.Instance("").Guest(string(who)).Newest(); n != nil {
 		pair.Sequence = n.Sequence // what they write from now on is about this one
 	}
+	in := st.Instance(rid)
 	for _, r := range in.Replies {
 		if u := r.Unsigned; r.Address == skeleton.NormalizeAddress(string(who)) && u != nil && !pair.After(u) {
 			pair = skeleton.Pair{Sequence: u.Sequence, DTStamp: skeleton.NextDTStamp(pair.DTStamp, u)}
@@ -194,7 +208,7 @@ func (e *Env) setAnswer(cal *ical.Calendar, state skeleton.State, who itip.Addre
 		g.Earlier = g.Answer
 	}
 	g.Answer = &skeleton.GuestAnswer{PartStat: answer, Sequence: seq, Named: true, By: skeleton.AnswerOrganizer}
-	raw, err := answered(cal, who, answer)
+	raw, err := answered(cal, st, rid, who)
 	return raw, st, err
 }
 
@@ -202,9 +216,17 @@ func answers(partstat string) bool {
 	return slices.Contains([]string{"ACCEPTED", "TENTATIVE", "DECLINED"}, partstat)
 }
 
-func answered(cal *ical.Calendar, who itip.Address, answer string) ([]byte, error) {
-	if itip.SetPartstat(cal, "", who, answer) != nil {
-		return nil, ErrPlan
+// answered is cal with what st says of who's answers, on date rid if it was changed, or on the series and all its
+// changed dates for "": one answered on its own, or moved since, keeps what it has.
+func answered(cal *ical.Calendar, st skeleton.State, rid string, who itip.Address) ([]byte, error) {
+	for _, d := range itip.Dates(cal) {
+		if rid == "" || d == rid {
+			answer := "NEEDS-ACTION"
+			if a, _, _ := st.AnswerOn(d, string(who)); a != nil {
+				answer = a.PartStat
+			}
+			itip.Record(cal, d, who, answer)
+		}
 	}
 	return encodeCal(cal)
 }
@@ -227,6 +249,9 @@ func (e *Env) OpenMailInvitation(in MailIn, cp Copy) (*Invitation, error) {
 	cal, err := wholeEvent(o.ICS)
 	if err != nil {
 		return nil, err
+	}
+	if !itip.OneList(cal) {
+		return nil, ErrRepeats // their program can have other guests for one date
 	}
 	msg := onlyGuestProps(cal)
 	keepStamp(msg, cal)

@@ -7,6 +7,7 @@ import (
 	"github.com/emersion/go-ical"
 	"github.com/google/uuid"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -34,7 +35,7 @@ func (s *Scheduler) RespondSkeleton(ctx context.Context, u *store.User, uid, rec
 }
 
 // skeletonReply builds u's skeleton-only REPLY to invite: the invitation's readable properties
-// (VEVENTs of recurrenceID, or all of them for ""), u as the only ATTENDEE with partstat, a fresh
+// (the VEVENT of recurrenceID; for "" the series alone, or every date of an invitation to single ones), u as the only ATTENDEE with partstat, a fresh
 // DTSTAMP, METHOD:REPLY. It passes EE3's allowlist or is refused.
 func (s *Scheduler) skeletonReply(ctx context.Context, u *store.User, uid, recurrenceID, partstat string, invite *ical.Calendar) ([]byte, itip.Address, error) {
 	if err := s.addressHolds(ctx, u); err != nil {
@@ -60,6 +61,8 @@ func (s *Scheduler) skeletonReply(ctx context.Context, u *store.User, uid, recur
 	out.Props.SetText(ical.PropProductID, "-//Busnes//KyCalendar//EN")
 	out.Props.SetText(ical.PropMethod, itip.MethodReply)
 	now := s.now().UTC()
+	_, err = calendar.Master(invite)
+	series := err == nil
 	for _, ev := range invite.Children {
 		if ev.Name != ical.CompEvent {
 			continue
@@ -68,7 +71,7 @@ func (s *Scheduler) skeletonReply(ctx context.Context, u *store.User, uid, recur
 		if p := ev.Props.Get(ical.PropRecurrenceID); p != nil {
 			rid = p.Value
 		}
-		if recurrenceID != "" && rid != recurrenceID {
+		if recurrenceID != "" && rid != recurrenceID || recurrenceID == "" && rid != "" && series {
 			continue
 		}
 		c := ical.NewComponent(ical.CompEvent)

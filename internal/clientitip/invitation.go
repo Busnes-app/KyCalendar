@@ -7,6 +7,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
@@ -18,6 +19,9 @@ const maxSealed = MaxGuestText + 4<<10
 
 // ErrNotInvited is an invitation that doesn't name the account it was sent to.
 var ErrNotInvited = errors.New("clientitip: the invitation is for somebody else")
+
+// ErrNoDate is an answer for a date the series doesn't have, or has no more.
+var ErrNoDate = errors.New("clientitip: that date is no longer in the series")
 
 // What an envelope means for the copy the account has.
 const (
@@ -86,6 +90,9 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !itip.OneList(cal) {
+		return nil, ErrEnvelope
+	}
 	msg := onlyGuestProps(cal) // whatever else a sender puts in stays out of this calendar
 	keepStamp(msg, cal)
 	if out.Shown, err = encodeCal(msg); err != nil {
@@ -145,17 +152,22 @@ func (out *Invitation) next(method string, msg, have *ical.Calendar, foreign boo
 		if over {
 			out.Outcome = InvitationAgain
 		}
-		next, err = itip.AttendeeCopy(msg, nil, self)
+		next, err = itip.SeriesCopy(msg, nil, self)
 	default:
 		out.Outcome = InvitationUpdate
 		if out.TimesOnly && stays != nil {
 			keepText(msg, stays)
 			kept = true
 		}
-		next, err = itip.AttendeeCopy(msg, stays, self)
+		next, err = itip.SeriesCopy(msg, stays, self)
 	}
 	if err != nil {
 		return nil, false, ErrEnvelope
+	}
+	for _, rid := range out.State.Dates() {
+		if itip.AnswerOn(next, rid, self) == "NEEDS-ACTION" {
+			out.State.DateGone(rid) // asked again, or gone: the answer to it is no longer one of its own
+		}
 	}
 	return next, kept, nil
 }
@@ -171,14 +183,19 @@ func keepStamp(to, from *ical.Calendar) {
 	}
 }
 
-// keepText gives msg, which came without any, the text of the copy the account has.
+// keepText gives msg, which came without any, the text of the copy the account has: each date its own, and a date
+// the copy says nothing about the series'.
 func keepText(msg, have *ical.Calendar) {
-	for _, src := range events(have) {
+	for _, ev := range events(msg) {
+		var src *ical.Component
+		for _, c := range events(have) {
+			if rid := ridOf(c); rid == ridOf(ev) || rid == "" && src == nil {
+				src = c
+			}
+		}
 		for _, name := range []string{ical.PropSummary, ical.PropDescription, ical.PropLocation, ical.PropURL, "CONFERENCE"} {
-			for _, ev := range events(msg) {
-				if ps, ok := src.Props[name]; ok {
-					ev.Props[name] = slices.Clone(ps)
-				}
+			if ps, ok := src.Props[name]; ok {
+				ev.Props[name] = slices.Clone(ps)
 			}
 		}
 	}
@@ -188,7 +205,7 @@ func keepText(msg, have *ical.Calendar) {
 // older message about it, and nothing about what it was.
 func markOf(cal *ical.Calendar) *ical.Calendar {
 	out := onlyGuestProps(cal)
-	out.Children = events(out) // without its time zones
+	out.Children = slices.DeleteFunc(events(out), func(c *ical.Component) bool { return ridOf(c) != "" }) // without its time zones
 	for _, ev := range events(out) {
 		for name := range ev.Props {
 			switch name {
@@ -213,6 +230,9 @@ type AnswerEdit struct {
 	State  skeleton.State
 	// Answer is ACCEPTED, TENTATIVE or DECLINED; "" keeps the copy's and tells nobody.
 	Answer string
+	// Date is the one date of a series that Answer is for, as calendar.Expand names it; "" for all of them but
+	// those answered on their own.
+	Date string
 	// Remove leaves only a mark: the event goes, and doesn't come back by itself. For a meeting that
 	// wasn't called off that is DECLINED.
 	Remove bool
@@ -235,8 +255,15 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 		return nil, ErrPlan
 	}
 	plan := &GuestPlan{State: a.State.Clone()}
-	in := plan.State.Instance("")
-	answer := a.Answer
+	answer, rid := a.Answer, ""
+	if a.Date != "" {
+		if a.Remove || answer == "" {
+			return nil, ErrPlan
+		}
+		if rid, err = calendar.RecurrenceValue(cal, a.Date); err != nil || dateKey(cal, rid) != a.Date {
+			return nil, ErrNoDate
+		}
+	}
 	if itip.Ended(cal) {
 		if answer != "" {
 			return nil, ErrEnded
@@ -246,7 +273,12 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 	}
 	next := cal
 	if answer != "" {
-		if err := itip.SetPartstat(next, "", self, answer); err != nil {
+		if rid != "" {
+			err = itip.AnswerDate(next, rid, self, answer)
+		} else {
+			err = itip.AnswerSeries(next, self, answer, ownDates(next, plan.State, self))
+		}
+		if err != nil {
 			return nil, ErrPlan
 		}
 		if a.Quiet {
@@ -255,7 +287,7 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 				return nil, err
 			}
 			plan.NotTold = []Untold{{string(org), id}}
-		} else if err := e.answer(plan, in, next, self, org); err != nil {
+		} else if err := e.answer(plan, next, rid, self, org); err != nil {
 			return nil, err
 		}
 	}
@@ -266,7 +298,21 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 	return plan, err
 }
 
-func (e *Env) answer(plan *GuestPlan, in *skeleton.InstanceState, cal *ical.Calendar, self, org itip.Address) error {
+// ownDates are the changed dates of the account's copy that it answered on their own: the organizer was told so, or
+// the answer isn't the one to the series.
+func ownDates(cal *ical.Calendar, st skeleton.State, self itip.Address) map[string]bool {
+	own := map[string]bool{}
+	for _, in := range st {
+		own[in.RecurrenceID] = in.Sent != nil
+	}
+	for _, rid := range itip.Dates(cal) {
+		own[rid] = own[rid] || itip.AnswerOn(cal, rid, self) != itip.Answer(cal, self)
+	}
+	return own
+}
+
+// answer tells org what cal, the account's copy, says for date rid, "" for the series.
+func (e *Env) answer(plan *GuestPlan, cal *ical.Calendar, rid string, self, org itip.Address) error {
 	to, err := e.recipients(plan, string(org))
 	if err != nil || len(plan.Refused) > 0 {
 		return err
@@ -278,11 +324,14 @@ func (e *Env) answer(plan *GuestPlan, in *skeleton.InstanceState, cal *ical.Cale
 	}
 	for _, ev := range events(before) {
 		for _, p := range ev.Props[ical.PropAttendee] {
-			if x, _ := itip.ParseAddress(p.Value); x == self {
+			if x, _ := itip.ParseAddress(p.Value); x == self && ridOf(ev) == rid {
 				p.Params.Set(ical.ParamParticipationStatus, "NEEDS-ACTION")
 			}
 		}
 	}
+	plan.State.Instance(rid)
+	series := plan.State.Instance("")
+	in := plan.State.Instance(rid) // both are there: neither moves the other
 	stamp := skeleton.NextDTStamp(e.now(), in.Sent)
 	msgs, err := itip.Outgoing(self, before, cal, stamp)
 	if err != nil || len(msgs) != 1 || msgs[0].Method != itip.MethodReply {
@@ -300,11 +349,11 @@ func (e *Env) answer(plan *GuestPlan, in *skeleton.InstanceState, cal *ical.Cale
 	var msg *Message
 	switch {
 	case to[0].Class != External:
-		msg, err = e.reply(to[0], msgs[0].Calendar, sk, uidOf(cal), "", pair, raw)
-	case byMail(in) && in.Unsigned.MessageID == mailUnrecorded:
+		msg, err = e.reply(to[0], msgs[0].Calendar, sk, uidOf(cal), rid, pair, raw)
+	case byMail(series) && series.Unsigned.MessageID == mailUnrecorded:
 		return ErrNoRecord
-	case byMail(in):
-		msg, err = e.mailAnswer(to[0], cal, self, org, pair)
+	case byMail(series):
+		msg, err = e.mailAnswer(to[0], cal, rid, self, org, pair)
 	default: // a colleague who left: what was encrypted until now doesn't go out as mail
 		plan.Refused = []string{string(org)}
 		return nil
@@ -327,8 +376,9 @@ func decodeEncoded(cal *ical.Calendar) (*ical.Calendar, error) {
 // FiledReply is an answer on the organizer's copy.
 type FiledReply struct {
 	Address, Answer string
+	Date            string // the one date of a series it is for, as calendar.Expand names it
 	Signer          string // the guest's account, "" when nobody this client can check signed it
-	Old             bool   // not newer than the last one from this guest: drop it
+	Old             bool   // not newer than the last one from this guest, or for a date that is gone: drop it
 	Counts          bool   // for the event as it is now
 	Object          []byte
 	State           skeleton.State
@@ -348,12 +398,22 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	if _, ok := itip.Organizer(cal); !ok {
 		return nil, skeleton.ErrNotAttendee // the last guest was removed while this was under way
 	}
-	if _, err := wholeEvent(in.Skeleton); err != nil || len(in.Comment) > maxSealed {
+	said := answerOf(in.Skeleton, in.Attendee)
+	if said == "" || len(in.Comment) > maxSealed {
 		return nil, ErrEnvelope
 	}
 	f, err := readSkeleton(in.Skeleton)
 	if err != nil {
 		return nil, err
+	}
+	var date string
+	if f.rid != "" {
+		if date = dateKey(cal, f.rid); date == "" {
+			return &FiledReply{Address: normalize(in.Attendee), Answer: said, Old: true, Object: cp.Base, State: cp.State.Clone()}, nil
+		}
+		if rid, err := calendar.RecurrenceValue(cal, date); err != nil || rid != f.rid {
+			return nil, ErrEnvelope // our clients write it as the series does
+		}
 	}
 	r, err := e.ReceiveReply(in, cp)
 	if err != nil {
@@ -361,13 +421,13 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	}
 	answer := strings.ToUpper(r.PartStat)
 	if r.Signer == "" {
-		answer = answerOf(in.Skeleton, in.Attendee)
+		answer = said
 	}
-	if !slices.Contains([]string{"ACCEPTED", "TENTATIVE", "DECLINED"}, answer) || f.rid != "" {
+	if !answers(answer) {
 		return nil, ErrEnvelope
 	}
 	addr := normalize(in.Attendee)
-	out := &FiledReply{Address: addr, Answer: answer, Signer: r.Signer, Old: r.Outcome == skeleton.Ignore, Object: cp.Base, State: r.State}
+	out := &FiledReply{Address: addr, Answer: answer, Date: date, Signer: r.Signer, Old: r.Outcome == skeleton.Ignore, Object: cp.Base, State: r.State}
 	if out.Old {
 		return out, nil
 	}
@@ -375,29 +435,39 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	if out.Signer == "" || !trusted {
 		a.By = skeleton.AnswerUnconfirmed
 	}
-	guest := out.State.Instance("").Guest(addr)
 	if itip.Ended(cal) {
-		guest.Earlier = &a // called off: there is nothing left to come to
+		out.State.Instance(f.rid).Guest(addr).Earlier = &a // called off: there is nothing left to come to
 		return out, nil
 	}
-	if out.Counts = guest.Answered(a); !out.Counts {
+	if out.Counts = heard(&out.State, f.rid, addr, a); !out.Counts {
 		return out, nil
 	}
 	who, _ := itip.ParseAddress(addr)
-	if err := itip.SetPartstat(cal, "", who, answer); err != nil {
-		return nil, ErrPlan
-	}
-	out.Object, err = encodeCal(cal)
+	out.Object, err = answered(cal, out.State, f.rid, who)
 	return out, err
 }
 
+// heard files a, a guest's answer for date rid ("" for the series), and reports whether it counts.
+func heard(st *skeleton.State, rid, address string, a skeleton.GuestAnswer) bool {
+	if rid == "" {
+		return st.Instance("").Guest(address).Answered(a)
+	}
+	return st.AnsweredOn(rid, address, a)
+}
+
+// answerOf is attendee's answer in a REPLY's readable part, which is about one event or one date of it; "" for
+// anything else.
 func answerOf(sk []byte, attendee string) string {
 	cal, err := itip.Decode(sk)
 	if err != nil {
 		return ""
 	}
+	evs := events(cal)
+	if len(evs) != 1 || slices.ContainsFunc(cal.Children, func(c *ical.Component) bool { return c.Name != ical.CompEvent && c.Name != ical.CompTimezone }) {
+		return ""
+	}
 	who, _ := itip.ParseAddress(normalize(attendee))
-	return itip.Answer(cal, who)
+	return itip.ReplyAnswer(evs[0], who)
 }
 
 // Discard leaves a mark in place of the account's own event that was called off. Whoever hasn't heard
@@ -422,6 +492,9 @@ func (e *Env) Discard(object []byte, state skeleton.State) (*GuestPlan, error) {
 			return nil, err
 		}
 		plan.NotTold = append(plan.NotTold, Untold{string(a), id})
+	}
+	for _, rid := range plan.State.Dates() {
+		plan.State.DateGone(rid)
 	}
 	plan.State.Instance("").Guests = nil
 	plan.Object, err = encodeCal(markOf(cal))

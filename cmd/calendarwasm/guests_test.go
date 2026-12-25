@@ -333,11 +333,6 @@ func TestGuestsSeries(t *testing.T) {
 	bob.do(answerGuests, guestRequest{Answer: "DECLINED"}, 0)
 	alice.file()
 
-	// One date of it can't be changed by itself.
-	one := fmt.Appendf(nil, `{"scope":"this","recurrence_id":"20261221T090000Z","fields":%s}`, lunchAt(10, "x"))
-	if out := alice.try(saveGuests, guestRequest{Edit: one, Guests: at("bob")}); out["problem"] != "event_repeats" || out["body"] != nil {
-		t.Fatalf("one date changed: %v", out)
-	}
 	body := alice.do(saveGuests, guestRequest{Cancel: true}, 0)
 	if len(body.Messages) != 1 || body.Messages[0].Method != "CANCEL" {
 		t.Fatalf("called off: %+v", body.Messages)
@@ -348,6 +343,115 @@ func TestGuestsSeries(t *testing.T) {
 	is(t, "bob's mark", bob.meeting(), map[string]any{"mark": true})
 	if v := bob.view(); v["rule"] != nil || v["title"] != "" {
 		t.Fatalf("the mark says how it repeated: %v", v)
+	}
+}
+
+func only(date string, fields json.RawMessage) json.RawMessage {
+	return fmt.Appendf(nil, `{"scope":"this","recurrence_id":%q,"fields":%s}`, date, fields)
+}
+
+func on(day, hour int, title string) json.RawMessage {
+	return json.RawMessage(strings.ReplaceAll(string(lunchAt(hour, title)), "2026-12-14", fmt.Sprintf("2026-12-%02d", day)))
+}
+
+// answersOn are the answers to single dates in m, a guest's line or a guest's own copy.
+func answersOn(m map[string]any) string {
+	var out []string
+	dates, _ := m["dates"].([]any)
+	for _, v := range dates {
+		d := v.(map[string]any)
+		s := fmt.Sprint(d["date"], " ", d["answer"])
+		if d["answer_is_old"] == true {
+			s += " old"
+		}
+		if e, _ := d["earlier"].(string); e != "" {
+			s += " earlier " + e
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, ", ")
+}
+
+// Single dates of a repeating event: answered, moved and called off by themselves, and the others stay as they are.
+func TestGuestsSingleDates(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, bob := w.people["alice"], w.people["bob"]
+	weekly := repeating(lunchAt(9, "SECRET lunch"), `{"freq":"weekly","weekdays":["MO"]}`)
+	alice.do(saveGuests, guestRequest{Fields: weekly, Guests: at("bob")}, 1)
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+	alice.file()
+	dates := func(what, his, hers string) {
+		t.Helper()
+		if got := answersOn(bob.meeting()); got != his {
+			t.Errorf("%s: bob's copy says %q, want %q", what, got, his)
+		}
+		if got := answersOn(alice.guestOf("bob")); got != hers {
+			t.Errorf("%s: alice reads %q, want %q", what, got, hers)
+		}
+		is(t, what, alice.guestOf("bob"), map[string]any{"answer": "ACCEPTED", "answer_is_old": false})
+		is(t, what, bob.meeting(), map[string]any{"answer": "ACCEPTED"})
+	}
+
+	const second, third = "20261221T090000Z", "20261228T090000Z"
+	body := bob.do(answerGuests, guestRequest{Answer: "DECLINED", Date: second}, 0)
+	if len(body.Messages) != 1 || body.Messages[0].RecurrenceID != second || body.Messages[0].Method != "REPLY" {
+		t.Fatalf("the answer for one date: %+v", body.Messages)
+	}
+	is(t, "one date", alice.try(openInboxItem, alice.newest(guestRequest{})), map[string]any{"kind": "answer", "answer": "DECLINED", "date": second, "old": false})
+	alice.file()
+	dates("one date answered", second+" DECLINED", second+" DECLINED")
+
+	// Another date moves: only it asks again.
+	body = alice.do(saveGuests, guestRequest{Edit: only(third, on(28, 11, "SECRET late lunch")), Guests: at("bob")}, 0)
+	if len(body.Messages) != 1 || body.Messages[0].RecurrenceID != "" {
+		t.Fatalf("the change of one date: %+v", body.Messages)
+	}
+	bob.file()
+	dates("one date moved", second+" DECLINED, "+third+" NEEDS-ACTION", second+" DECLINED, "+third+" ")
+	if o := bob.view()["overrides"].(map[string]any)[third].(map[string]any); o["title"] != "SECRET late lunch" {
+		t.Fatalf("the moved date: %v", o)
+	}
+	bob.do(answerGuests, guestRequest{Answer: "TENTATIVE", Date: third}, 0)
+	alice.file()
+	dates("the moved date answered", second+" DECLINED, "+third+" TENTATIVE", second+" DECLINED, "+third+" TENTATIVE")
+
+	// The date bob declined is called off: nobody is asked about it.
+	alice.do(saveGuests, guestRequest{Cancel: true, Date: second, Guests: at("bob")}, 0)
+	bob.file()
+	dates("one date called off", third+" TENTATIVE", third+" TENTATIVE")
+
+	for what, out := range map[string]map[string]any{
+		"answering a date that is gone": bob.try(answerGuests, guestRequest{Answer: "ACCEPTED", Date: second}),
+		"changing a date that is gone":  alice.try(saveGuests, guestRequest{Edit: only(second, on(21, 11, "x")), Guests: at("bob")}),
+	} {
+		if out["problem"] != "no_date" || out["body"] != nil {
+			t.Errorf("%s: %v", what, out)
+		}
+	}
+	for what, out := range map[string]map[string]any{
+		"removing one date":          bob.try(answerGuests, guestRequest{Remove: true, Date: third}),
+		"a date and no cancellation": alice.try(saveGuests, guestRequest{Date: third, Guests: at("bob")}),
+	} {
+		if out["error"] == nil {
+			t.Errorf("%s: %v", what, out)
+		}
+	}
+}
+
+func TestGuestsFirstDate(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice := w.people["alice"]
+	alice.do(saveGuests, guestRequest{Fields: repeating(lunchAt(9, "SECRET lunch"), `{"freq":"weekly","weekdays":["MO"]}`), Guests: at("bob")}, 1)
+	cut := func(date string) map[string]any {
+		return alice.try(saveGuests, guestRequest{Cancel: true, Date: date, Guests: at("bob")})
+	}
+	if out := cut("20261214T090000Z"); out["body"] == nil {
+		t.Fatalf("the first of many: %v", out)
+	}
+	if out := cut("20261215T090000Z"); out["problem"] != "no_date" {
+		t.Fatalf("a day it isn't on: %v", out)
 	}
 }
 

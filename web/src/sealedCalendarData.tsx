@@ -20,6 +20,7 @@ import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
 import { AcceptOwner } from './pages/AcceptOwner';
 import { guestParts } from './components/Guests';
 import { guestsData } from './guestsData';
+import { keyTime } from './guestDates';
 import { SHARING } from './sharing';
 import { inTime, sharedCheck, sharedLoads, sharedMost, sharedOpenLimit, sharedReadLimit, sharedWait, sideBySide } from './sideBySide';
 
@@ -100,21 +101,26 @@ export function toEventInfo(calendarID: string, item: Omit<PersonalItem, 'partsV
     // Somebody else's event is theirs to change, and a cancelled one is over.
     editable: writable && !item.unreadable && item.editable === true && !(invite && (!invite.mine || invite.ended)),
     ...(item.rule ? { rule: item.rule } : {}), ...(item.last_end ? { last_end: item.last_end } : {}),
-    ...(!item.unreadable && item.overrides && Object.keys(item.overrides).length > 0 ? { changed_dates: true as const } : {}),
+    ...(!item.unreadable && item.overrides && Object.keys(item.overrides).length > 0
+      ? { changed_dates: Object.fromEntries(Object.entries(item.overrides).map(([key, d]) => [key, d.start ?? ''])) } : {}),
     ...(invite ? { invite, cancelled: invite.ended } : {}),
     ...(item.origin && !item.unreadable ? { origin: item.origin } : {}),
     ...(own && !item.unreadable && !item.alone ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };
 }
 
-/** An event as the event window shows it, without a place among its dates. Its times come from whoever sent it,
- * and may be none that a browser can show: then there is no view. */
-export function eventView(calendarID: string, item: Omit<PersonalItem, 'partsVersion'>): EventInfo | undefined {
-  const [start, end] = [Date.parse(item.series_start ?? ''), Date.parse(item.series_end ?? '')];
+/** An event as the event window shows it, without a place among its dates, or one date of it by its occurrence
+ * key. Its times come from whoever sent it, and may be none that a browser can show: then there is no view. */
+export function eventView(calendarID: string, item: Omit<PersonalItem, 'partsVersion'>, date?: string): EventInfo | undefined {
+  const own = date === undefined ? undefined : item.overrides?.[date];
+  const allDay = (own ?? item).all_day === true;
+  let [start, end] = own ? [Date.parse(own.start ?? ''), Date.parse(own.end ?? '')] : [Date.parse(item.series_start ?? ''), Date.parse(item.series_end ?? '')];
+  if (date !== undefined && !own) [start, end] = [keyTime(date, allDay), keyTime(date, allDay) + end - start];
   if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined;
-  return toEventInfo(calendarID, item, { uid: item.wire.uid, all_day: item.all_day === true,
-    floating: !item.all_day && !item.zone && !item.date.endsWith('Z') || undefined, unknown_zone: item.unknown_zone,
-    ...(item.all_day ? { first_date: item.series_start, end_date: item.series_end } : { start_ms: start, end_ms: end }) });
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  return toEventInfo(calendarID, item, { uid: item.wire.uid, all_day: allDay, recurrence_id: date,
+    floating: own ? own.floating : !allDay && !item.zone && !item.date.endsWith('Z') || undefined, unknown_zone: item.unknown_zone,
+    ...(allDay ? { first_date: day(start), end_date: day(end) } : { start_ms: start, end_ms: end }) });
 }
 
 /** The event form's body as the client core takes it: the fields every event has and nothing a

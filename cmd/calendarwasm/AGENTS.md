@@ -55,7 +55,9 @@ Use the existing Go client operations for every encoding and cryptographic opera
   their address, which comparing a number can't settle. `Auto` files only what a remembered person signed;
   it never answers, removes, brings back an ended event (`ask`) or takes unsigned messages. A message about
   another UID than the item's is refused. An answer seals the event as the holder's own,
-  so one with an `origin` is `not_holders` and can only be removed (`TestAnswerSealsNoForeignText`). With `Outside` (addresses the page found
+  so one with an `origin` is `not_holders` and can only be removed (`TestAnswerSealsNoForeignText`).
+  `Date` (an occurrence key) makes a call-off or an answer be about that date of a series only, `no_date` when it
+  has none there; an edit of one date is `Edit` with `scope` `this` (`TestGuestsSingleDates`, `TestGuestsFirstDate`). With `Outside` (addresses the page found
   outside Krotri) a plan answers `mail`, what each of them would get, until `Approved` repeats exactly that
   (`TestGuestOutsideInTheModule`); `not_mailable`, `mail_off` and
   `no_record` are problems. Mail to and from outside needs `Cell`, the organization's Krotri Mail cell. An inbox

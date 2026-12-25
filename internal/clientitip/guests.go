@@ -23,8 +23,8 @@ const MaxGuestText = 40 << 10
 var (
 	ErrTooManyGuests = errors.New("clientitip: too many guests")
 	ErrTextTooLong   = errors.New("clientitip: the event's text is too long to send to guests")
-	// ErrRepeats is a series with single dates changed, or one that repeats in a way nobody is invited to
-	// (calendar.Shareable).
+	// ErrRepeats is a series that repeats, or whose single dates were changed, in a way nobody is invited to
+	// (calendar.ShareableSeries).
 	ErrRepeats = errors.New("clientitip: this repeating event can't have guests")
 	// ErrEnded is a change of a meeting that was called off: it can only be copied or removed.
 	ErrEnded = errors.New("clientitip: the event was cancelled")
@@ -108,22 +108,15 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 	if !itip.Shared(next) && (old == nil || !itip.Shared(old)) {
 		return nil, ErrNoGuests
 	}
-	if old != nil && itip.Sequence(next) <= itip.Sequence(old) {
-		setSequence(next, itip.Sequence(old)+1)
+	version := itip.Sequence(next)
+	if old != nil {
+		version = max(version, itip.Sequence(old)+1)
 	}
-	seq := uint64(itip.Sequence(next))
+	setSequence(next, version) // one for the series and all its dates, whichever of them was edited
+	seq := uint64(version)
 	plan := &GuestPlan{State: ed.State.Clone()}
-	in := plan.State.Instance("")
-	if old == nil || itip.Significant(old, next) {
-		in.Moved = seq
-		for _, ev := range events(next) {
-			for _, p := range ev.Props[ical.PropAttendee] {
-				if a, _ := itip.ParseAddress(p.Value); a != self {
-					p.Params.Set(ical.ParamParticipationStatus, "NEEDS-ACTION") // to the time as it is now
-				}
-			}
-		}
-	}
+	askAgain(&plan.State, old, next, seq, self)
+	in := plan.State.Instance("") // no date is added from here on: that would move it
 	after, err := itip.Guests(next)
 	if err != nil {
 		return nil, ErrPlan
@@ -156,6 +149,7 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 			if g.Answer != nil {
 				g.Earlier, g.Answer = g.Answer, nil // removed, or invited anew
 			}
+			plan.State.Uninvited(g.Address)
 			if g.Removed = !invited; invited {
 				g.Versions = nil // starts over: nothing sent before can make an old answer count
 			}
@@ -177,6 +171,30 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 	}
 	plan.Object, err = encodeCal(next)
 	return plan, err
+}
+
+// askAgain puts back to no answer, in next and in st, what a change makes a question again: the series when its
+// own times or place changed, a single date when that date did. It forgets the dates that are gone.
+func askAgain(st *skeleton.State, old, next *ical.Calendar, seq uint64, self itip.Address) {
+	if old == nil || itip.Ended(next) {
+		st.Instance("").Moved = seq
+		for _, rid := range itip.Dates(next) {
+			itip.AskAgain(next, rid, self)
+		}
+		return
+	}
+	for rid, there := range itip.DatesMoved(old, next, st.Dates()...) {
+		if !there {
+			st.DateGone(rid)
+			continue
+		}
+		st.DateMoved(rid, seq)
+		itip.AskAgain(next, rid, self)
+	}
+	if itip.SeriesMoved(old, next) {
+		st.Instance("").Moved = seq
+		itip.AskAgain(next, "", self)
+	}
 }
 
 // Remind sends guests the event as it is now once more: a message that failed or expired, one that
@@ -320,7 +338,7 @@ func (e *Env) recipients(plan *GuestPlan, to ...string) (out []Recipient, err er
 var guestProps = map[string]bool{ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
 	ical.PropDuration: true, ical.PropStatus: true, ical.PropTransparency: true, ical.PropSummary: true, ical.PropDescription: true,
 	ical.PropLocation: true, ical.PropURL: true, "CONFERENCE": true, ical.PropOrganizer: true, ical.PropAttendee: true,
-	ical.PropRecurrenceRule: true, ical.PropExceptionDates: true}
+	ical.PropRecurrenceRule: true, ical.PropExceptionDates: true, ical.PropRecurrenceID: true}
 
 var guestParams = map[string]bool{ical.ParamParticipationStatus: true, ical.ParamRole: true, ical.ParamRSVP: true,
 	ical.ParamCommonName: true, ical.ParamCalendarUserType: true}
@@ -431,31 +449,40 @@ func (e *Env) ownEvent(raw []byte, self itip.Address) (*ical.Calendar, error) {
 	return cal, nil
 }
 
-// wholeEvent decodes one event with all its dates: every message carries them all, so a lost or late one
-// can't leave anybody with half a series.
+// wholeEvent decodes one event with all its dates, the changed ones too: every message carries them all, so a
+// lost or late one can't leave anybody with half a series.
 func wholeEvent(raw []byte) (*ical.Calendar, error) {
 	cal, err := itip.Decode(raw)
 	if err != nil {
 		return nil, ErrPlan
 	}
-	n := 0
+	n, whole := 0, 0
 	for _, c := range cal.Children {
 		if c.Name == ical.CompEvent {
-			n++
+			if n++; c.Props.Get(ical.PropRecurrenceID) == nil {
+				whole++
+			}
 		} else if c.Name != ical.CompTimezone {
 			return nil, ErrPlan
 		}
-		if c.Props.Get(ical.PropRecurrenceID) != nil {
-			return nil, ErrRepeats
-		}
-		if c.Name == ical.CompEvent && !calendar.Shareable(c) {
-			return nil, ErrRepeats
-		}
 	}
-	if n != 1 || uidOf(cal) == "" {
+	if n == 0 || whole > 1 || uidOf(cal) == "" {
 		return nil, ErrPlan
 	}
+	if !calendar.ShareableSeries(cal) {
+		return nil, ErrRepeats
+	}
 	return cal, nil
+}
+
+// dateKey is date rid of cal's series as calendar.Expand names it, "" for one the series doesn't have (any more).
+func dateKey(cal *ical.Calendar, rid string) string {
+	c, err := calendar.Date(cal, rid)
+	if err != nil {
+		return ""
+	}
+	key, _ := calendar.OccurrenceKey(cal, c.Props.Get(ical.PropRecurrenceID))
+	return key
 }
 
 func setText(cal *ical.Calendar, name, value string) {
@@ -506,6 +533,19 @@ type GuestView struct {
 	Removed     bool   `json:"removed,omitempty"`       //
 	Told        string `json:"told,omitempty"`          // a skeleton.Told… way, "" for never
 	Behind      string `json:"behind,omitempty"`        //
+	// Dates are the single dates of a series for which something else is known than Answer.
+	Dates []DateAnswer `json:"dates,omitempty"`
+}
+
+// DateAnswer is a guest's answer for one date of a series, without one when they are asked again since that date
+// was changed.
+type DateAnswer struct {
+	Date        string `json:"date"` // as calendar.Expand names it
+	Answer      string `json:"answer,omitempty"`
+	AnswerBy    string `json:"answer_by,omitempty"`
+	AnswerIsOld bool   `json:"answer_is_old,omitempty"`
+	Earlier     string `json:"earlier,omitempty"`
+	EarlierBy   string `json:"earlier_by,omitempty"`
 }
 
 // Guests lists the guests of the account's own event. An answer comes from the sealed state: what
@@ -522,6 +562,13 @@ func Guests(object []byte, state skeleton.State) ([]GuestView, error) {
 		in.Guest(string(a))
 	}
 	seq := uint64(itip.Sequence(cal))
+	moved, dates := in.Moved, map[string]string{} // the last change of any time or place; RECURRENCE-ID to key
+	for _, d := range st {
+		moved = max(moved, d.Moved)
+		if d.RecurrenceID != "" {
+			dates[d.RecurrenceID] = dateKey(cal, d.RecurrenceID)
+		}
+	}
 	out := make([]GuestView, 0, len(in.Guests))
 	for _, g := range in.Guests {
 		v := GuestView{Address: strings.TrimPrefix(g.Address, "mailto:"), Removed: g.Removed, Told: g.Told}
@@ -541,7 +588,7 @@ func Guests(object []byte, state skeleton.State) ([]GuestView, error) {
 		case g.Removed && !n.Cancel:
 			v.Behind = BehindRemoved
 		case g.Removed:
-		case n.Sequence < in.Moved:
+		case n.Sequence < moved:
 			v.Behind = BehindTime
 		case n.Sequence < seq:
 			v.Behind = BehindText
@@ -549,6 +596,21 @@ func Guests(object []byte, state skeleton.State) ([]GuestView, error) {
 		if n != nil {
 			v.MessageID, v.Delivered, v.TimesOnly = n.MessageID, n.Arrived, n.TimesOnly
 		}
+		for rid, key := range dates {
+			counts, earlier, apart := st.AnswerOn(rid, g.Address)
+			if key == "" || !apart || g.Removed {
+				continue
+			}
+			d := DateAnswer{Date: key}
+			if counts != nil {
+				d.Answer, d.AnswerBy, d.AnswerIsOld = counts.PartStat, counts.By, counts == g.Answer && v.AnswerIsOld
+			}
+			if earlier != nil {
+				d.Earlier, d.EarlierBy = earlier.PartStat, earlier.By
+			}
+			v.Dates = append(v.Dates, d)
+		}
+		slices.SortFunc(v.Dates, func(a, b DateAnswer) int { return strings.Compare(a.Date, b.Date) })
 		out = append(out, v)
 	}
 	slices.SortFunc(out, func(a, b GuestView) int { return strings.Compare(a.Address, b.Address) })

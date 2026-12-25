@@ -80,11 +80,10 @@ function copied(event: EventInfo): FormState {
 
 export function EventDialog({ calendars, event, initial, initialPeople = [], onDone, onClose, onCopy, invitations = false, scheduling = false, meetings = false, chat: chatOn = false, status: statusOn = false, me = '', drive = '' }: Props) {
   const data = useCalendarData();
-  // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope. Nor can one with
-  // guests, who are told about all its dates together.
+  // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope.
   // A changed occurrence without its series has no choice either: it is all there is to edit.
   const alone = !!event?.alone;
-  const choose = !!event?.recurring && !!event.recurrence_id && !event.invite;
+  const choose = !!event?.recurring && !!event.recurrence_id;
   const [scope, setScope] = useState<'this' | 'all'>(choose || alone ? 'this' : 'all');
   const [form, setForm] = useState<FormState>(() => (event && !choose && !alone ? formFromEvent(event, 'all') : initial));
   const [start] = useState(form);
@@ -104,7 +103,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   const G = data.guests;
   const had = (event?.invite?.guests ?? []).filter((g) => !g.removed).map((g) => g.address);
   const [guests, setGuests] = useState(() => (event ? had : G && invitations ? initialPeople.filter((e) => !sameEmail(e, me)).slice(0, 25) : []));
-  const [tell, setTell] = useState<{ body?: EventBody; cancel?: true } | null>(null);
+  const [tell, setTell] = useState<{ body?: EventBody; cancel?: true; date?: string } | null>(null);
   const [sent, setSent] = useState(''); // the event is newer now than what is on the screen
   // Guests go with a whole event in a calendar of the user's own that takes events.
   const calendar = calendars.find((c) => c.id === (event?.calendar_id ?? form.calendarId));
@@ -184,7 +183,11 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   const zone = validZone(event?.zone) ? event!.zone! : browserZone();
   const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
   const move = (to: Pick<FormState, 'start' | 'allDay'>) => ({ ...to, weekdays: moveStart(form, to, zone) });
-  const fixed = fixedDay(form, zone, event && formFromEvent(event, scope));
+  const stored = event && formFromEvent(event, scope);
+  // Another start or another rule gives every date of a series its time anew.
+  const restores = !!stored && !!event.recurring && scope === 'all' && (stored.start !== form.start || stored.allDay !== form.allDay
+    || stored.freq !== form.freq || [...stored.weekdays].sort().join() !== [...form.weekdays].sort().join());
+  const fixed = fixedDay(form, zone, stored);
   const withFixed = (days: string[]) => (!fixed || days.includes(fixed) ? days : [...days, fixed]);
 
   function chooseScope(next: 'this' | 'all') {
@@ -280,7 +283,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
     if (!event) return;
     if (had.length > 0) {
       setError(null);
-      setTell({ cancel: true });
+      setTell({ cancel: true, ...(choose && scope === 'this' ? { date: event.recurrence_id } : {}) });
       return;
     }
     if (!window.confirm(choose && scope === 'this' ? 'Delete this occurrence?' : event.recurring ? 'Delete every occurrence of this event?' : 'Delete this event?')) return;
@@ -354,7 +357,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           </div>
         </div>
       ) : tell && G ? (
-        <G.Tell event={event} calendarID={form.calendarId} guests={guests} body={tell.body} cancel={tell.cancel} invitations={invitations} onSent={setSent} onDone={onDone} onBack={() => { setTell(null); requestAnimationFrame(() => first.current?.focus()); }} />
+        <G.Tell event={event} calendarID={form.calendarId} guests={guests} body={tell.body} cancel={tell.cancel} date={tell.date} restores={restores && !tell.cancel} invitations={invitations} onSent={setSent} onDone={onDone} onBack={() => { setTell(null); requestAnimationFrame(() => first.current?.focus()); }} />
       ) : (
         <form className="kc-form" onSubmit={save}>
           {choose && (
@@ -364,7 +367,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
               <label className="kc-check"><input type="radio" name="scope" checked={scope === 'all'} onChange={() => chooseScope('all')} /> All events</label>
             </fieldset>
           )}
-          {event?.recurring && scope === 'all' && <p role="note">{event.invite ? 'This changes all dates of the event; start and end are those of the first one. While it has guests, single dates can\'t be changed. Moving it brings deleted dates back.' : MOVE_ALL_WARNING}</p>}
+          {event?.recurring && scope === 'all' && <p role="note">{event.invite ? 'This changes all dates of the event; start and end are those of the first one. ' : ''}{MOVE_ALL_WARNING}</p>}
           {room}
           {invitation}
           {invited && <RoomList rooms={event!.resources ?? []} place={form.location} series={event!.recurring} />}
@@ -496,8 +499,10 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
               <button type="button" className="btn-secondary btn-sm" onClick={() => { setGuests([]); setInvitee(''); }}>Remove guests</button>
             </div>
           )}
-          {canInvite && G && (scope === 'this' ? <p className="kc-hint">To add guests, choose All events: they are invited to every date.</p>
-            : event?.changed_dates ? <p className="kc-hint">This event can&apos;t have guests, because single dates of it were changed on their own.</p>
+          {canInvite && G && (scope === 'this' ? <>
+            {had.length > 0 && event?.invite && <G.OneDate event={event} />}
+            <p className="kc-hint">To {had.length > 0 ? 'change who is invited' : 'add guests'}, choose All events: guests are invited to every date.</p>
+          </>
             : <G.People guests={guests} onChange={setGuests} address={invitee} onAddress={setInvitee} me={me} event={event} invitations={invitations} dirty={dirty || guestsChanged} onSent={setSent} onDone={onDone} />)}
           {canMeet && scope === 'all' && (
             <>
@@ -506,7 +511,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
             </>
           )}
           <div className="modal-actions">
-            {event && <button type="button" className="btn-danger push-start" disabled={busy} onClick={remove}>{had.length > 0 ? 'Cancel event…' : 'Delete'}</button>}
+            {event && <button type="button" className="btn-danger push-start" disabled={busy} onClick={remove}>{had.length > 0 ? (choose && scope === 'this' ? 'Cancel this date…' : 'Cancel event…') : 'Delete'}</button>}
             <button type="button" className="btn-secondary" onClick={onClose}>{had.length > 0 ? 'Close' : 'Cancel'}</button>
             <button type="submit" disabled={busy}>{withGuests ? 'Save…' : 'Save'}</button>
           </div>

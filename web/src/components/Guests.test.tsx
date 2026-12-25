@@ -151,12 +151,12 @@ describe('inviting', () => {
     fireEvent.change(screen.getByLabelText('Repeat'), { target: { value: 'daily' } });
     await add('bob@x.test');
     click('Save…');
-    expect(screen.getByText('This is a repeating event. Everybody answers once, for all dates.')).toBeTruthy();
+    expect(screen.getByText('This is a repeating event. Everybody answers for all dates and can answer differently for single ones.')).toBeTruthy();
     click('Save and send');
     await waitFor(() => expect(vi.mocked(data.save).mock.calls[0]?.[2]).toMatchObject({ body: { repeat: { freq: 'daily' } }, guests: ['bob@x.test'] }));
   });
 
-  it('adds guests to all events of a series only, and not to one with changed dates', async () => {
+  it('adds guests to all events of a series only', async () => {
     const series = event(undefined, { recurring: true, recurrence_id: '20991012T090000Z', repeat: { freq: 'daily' }, start: '2099-10-14T09:00:00Z', end: '2099-10-14T10:00:00Z' });
     const data = source();
     dialog(data, { event: series });
@@ -168,11 +168,6 @@ describe('inviting', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
     fireEvent.click(screen.getByLabelText('All events'));
     expect(screen.queryByText('bob@x.test')).toBeNull();
-    cleanup();
-    dialog(data, { event: { ...series, changed_dates: true } });
-    fireEvent.click(screen.getByLabelText('All events'));
-    expect(screen.queryByLabelText(/^People/)).toBeNull();
-    expect(screen.getByText(/single dates of it were changed on their own/)).toBeTruthy();
     cleanup();
     dialog(source(), { event: event(undefined, { alone: true, recurrence_id: '20991012T090000Z' }) });
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
@@ -278,18 +273,65 @@ describe('inviting', () => {
 
   const weekly = { recurring: true, recurrence_id: '20991026T090000Z', repeat: { freq: 'weekly' as const }, rule: 'FREQ=WEEKLY', start: '2099-10-26T09:00:00Z', end: '2099-10-26T10:00:00Z' };
 
-  it('changes and cancels all dates of a repeating event with guests, from whichever is open', async () => {
+  it('changes and cancels all dates of a repeating event with guests', async () => {
     const data = source();
-    dialog(data, { event: event(invite(), weekly) });
-    expect(screen.queryByLabelText('This event')).toBeNull();
+    dialog(data, { event: event(invite(), { ...weekly, changed_dates: { '20991102T090000Z': '2099-11-03T09:00:00Z', '20991109T090000Z': '2099-11-09T09:00:00Z' } }) });
+    fireEvent.click(screen.getByLabelText('All events'));
     expect(screen.getByRole('note').textContent).toContain('This changes all dates of the event');
     expect(new Date(screen.getByLabelText<HTMLInputElement>('Start').value).toISOString()).toBe('2099-10-12T09:00:00.000Z');
     click('Save…');
     click('Save and send');
     await waitFor(() => expect(vi.mocked(data.save).mock.calls[0]?.[2].body).toMatchObject({ scope: 'all', start: '2099-10-12T09:00:00.000Z', repeat: { freq: 'weekly' } }));
+    expect(screen.queryByText(/back to the new time/)).toBeNull(); // the same start: single dates stay as they are
+    click('Back');
+    fireEvent.change(screen.getByLabelText('End'), { target: { value: '2099-10-12T12:00' } });
+    fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2099-10-12T11:00' } });
+    click('Save…');
+    expect(screen.getByText('2 dates that you changed on their own go back to the new time. Dates you cancelled before take place again.')).toBeTruthy();
     click('Back');
     click('Cancel event…');
     expect(screen.getByText('All dates of this repeating event are cancelled.')).toBeTruthy();
+    expect(screen.queryByText(/back to the new time/)).toBeNull();
+    click('Cancel event');
+    await waitFor(() => expect(vi.mocked(data.save).mock.calls[1]?.[2]).toMatchObject({ cancel: true, date: undefined }));
+  });
+
+  it('changes and cancels one date of a repeating event with guests', async () => {
+    const data = source();
+    const guests = [{ address: 'bob@x.test', answer: 'ACCEPTED', message_id: 'm1', dates: [{ date: '20991026T090000Z', answer: 'DECLINED' }] }, { address: 'cleo@x.test', answer: 'TENTATIVE', message_id: 'm2' }];
+    const one = event(invite({ guests }), weekly);
+    dialog(data, { event: one, initial: formFromEvent(one, 'this') });
+    expect(within(screen.getByRole('list', { name: 'Answers for this date' })).getAllByRole('listitem').map((g) => g.textContent)).toEqual(['bob@x.testNo', 'cleo@x.testMaybe']);
+    expect(screen.queryByLabelText(/^People/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/^Location/), { target: { value: 'Room 2' } });
+    click('Save…');
+    expect(screen.getByText(/^Only this date changes/)).toBeTruthy();
+    click('Save and send');
+    await waitFor(() => expect(vi.mocked(data.save).mock.calls[0]?.[2]).toMatchObject({ body: { scope: 'this', recurrence_id: '20991026T090000Z', location: 'Room 2' }, guests: ['bob@x.test', 'cleo@x.test'] }));
+    click('Back');
+    click('Cancel this date…');
+    expect(screen.getByRole('heading', { name: 'Cancel this date and tell 2 people?' })).toBeTruthy();
+    expect(screen.getByText('Only this date is cancelled. The other dates stay as they are.')).toBeTruthy();
+    click('Cancel this date');
+    await waitFor(() => expect(vi.mocked(data.save).mock.calls[1]?.[2]).toMatchObject({ cancel: true, date: '20991026T090000Z', guests: ['bob@x.test', 'cleo@x.test'] }));
+  });
+
+  it('answers one date of a repeating event differently', async () => {
+    const answer = vi.fn<GuestData['answer']>().mockRejectedValueOnce(new Error('no'));
+    const meeting = invite({ mine: false, organizer: 'ann@x.test', signed_by: 'usr_ann', answer: 'ACCEPTED', dates: [{ date: '20991026T090000Z', answer: 'DECLINED' }] });
+    dialog(source({ answer }), { event: event(meeting, { ...weekly, editable: false }) });
+    const pressed = (name: string) => within(screen.getByRole('group', { name })).getAllByRole('button', { pressed: true }).map((b) => b.textContent);
+    expect([pressed('Your answer for all dates'), pressed('Your answer for this date')]).toEqual([['Yes'], ['No']]);
+    fireEvent.click(within(screen.getByRole('group', { name: 'Your answer for this date' })).getByRole('button', { name: 'Maybe' }));
+    await waitFor(() => expect(answer.mock.calls[0]?.[1]).toEqual({ answer: 'TENTATIVE', quiet: undefined, date: '20991026T090000Z' }));
+  });
+
+  it('says who answered single dates differently, only for those to come', () => {
+    const on = (day: number, answer: string) => ({ date: `209911${String(day).padStart(2, '0')}`, answer });
+    const g = { address: 'bob@x.test', answer: 'ACCEPTED', message_id: 'm1' };
+    expect(answerWords({ ...g, dates: [{ date: '20201102', answer: 'DECLINED' }, on(2, 'DECLINED'), on(3, '')] }, { 20991103: '2099-11-05' }))
+      .toBe('Yes. Nov 2, 2099: No. Nov 5, 2099: No answer yet');
+    expect(answerWords({ ...g, dates: [1, 2, 3, 4, 5, 6, 7].map((d) => on(d, 'DECLINED')) })).toMatch(/Nov 5, 2099: No\. And 2 more dates$/);
   });
 
   it('answers once for all dates of a repeating event', async () => {

@@ -16,6 +16,7 @@ import { calendarColors, textOn } from '../calendarColors';
 import { CalendarSidebar } from '../components/CalendarSidebar';
 import { EventDialog } from '../components/EventDialog';
 import type { Invitations } from '../components/Guests';
+import { answerOn } from '../guestDates';
 import { MiniMonth } from '../components/MiniMonth';
 import { useScrollCue } from '../components/AppHeader';
 import { ScopeDialog } from '../components/ScopeDialog';
@@ -81,7 +82,7 @@ export function saveHidden(s: Set<string>) {
 
 const eventId = (ev: EventInfo) => `${ev.calendar_id}|${ev.uid}|${ev.recurrence_id ?? ''}`;
 
-const declined = (ev: EventInfo) => !!ev.invite && !ev.invite.mine && ev.invite.answer === 'DECLINED';
+const declined = (ev: EventInfo) => !!ev.invite && !ev.invite.mine && answerOn(ev.invite, ev.recurrence_id) === 'DECLINED';
 
 // toFcEvent hands FullCalendar an API instance; titles stay text (FullCalendar escapes them).
 export function toFcEvent(ev: EventInfo, color: string): EventInput {
@@ -92,8 +93,8 @@ export function toFcEvent(ev: EventInfo, color: string): EventInput {
     start: ev.start,
     end: ev.end,
     allDay: ev.all_day,
-    // A new time is something its guests are told: the event window asks. Single dates of a series that had
-    // guests stay as they are.
+    // A new time is something its guests are told: the event window asks. A series
+    // that had guests is changed there too.
     editable: ev.editable && !ev.partial && !(ev.invite && (ev.recurring || ev.invite.guests.some((g) => !g.removed))),
     backgroundColor: color,
     borderColor: color,

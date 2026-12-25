@@ -166,8 +166,8 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 	for i := range req.Messages {
 		q := &req.Messages[i]
 		q.Method = strings.ToUpper(strings.TrimSpace(q.Method))
-		if q.DedupeKey != "" || q.RecurrenceID != "" {
-			return nil, outboxRefused("bad_message", "Only messages about the whole event")
+		if q.DedupeKey != "" || (q.RecurrenceID != "" && (q.Method != itip.MethodReply || q.KyPost != nil)) {
+			return nil, outboxRefused("bad_message", "Only an answer is about a single date")
 		}
 		if len(q.Sealed) > maxGuestMessage {
 			return nil, outboxRefused("text_too_long", "The event's text is too long to send to guests")
@@ -187,6 +187,9 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 		cal, _, err := skeleton.ParseAndValidateV2([]byte(q.Skeleton))
 		if err != nil {
 			return nil, outboxRefused("plaintext_refused", "Skeleton failed EE3 allowlist validation")
+		}
+		if skeletonRID(cal) != q.RecurrenceID {
+			return nil, outboxRefused("bad_message", "The message is about another date than it says")
 		}
 		m.Method, m.Body, m.Sealed, m.EnvelopeRecord, m.ExpiresAt = q.Method, []byte(q.Skeleton), q.Sealed, q.EnvelopeRecord, &exp
 		write.Messages = append(write.Messages, scheduling.GuestMessage{To: to, Method: q.Method, Calendar: cal})
