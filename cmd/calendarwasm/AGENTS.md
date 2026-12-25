@@ -44,8 +44,9 @@ Use the existing Go client operations for every encoding and cryptographic opera
   (list at the top of the file). First use pins whoever something goes to or whose signed message is filed,
   under sharing's limits (`full`); a failed or refused plan remembers nobody. A changed identity is `refused`
   with the new safety number, whatever the person asked. `meet` checks everybody a plan writes to against all
-  the chains served, not only the ones `GuestEnv` keeps: a changed or forked chain, or two accounts at one
-  address, stops the whole plan (`TestGuestsWithUnclearKeys`), and so does an email that is somebody's only once
+  the chains served, not only the ones `GuestEnv` keeps: a changed or forked chain, or a bundle at an address
+  for which the directory names another account or nobody (`Named`; a bundle's email is only its owner's word),
+  stops the whole plan (`TestGuestsWithUnclearKeys`, `TestGuestsOnlyWhoTheDirectoryNames`), and so does an email that is somebody's only once
   tidied up (`TestGuestsAddressAlmostSomebodyElses`). A remembered person who now signs another address is
   `changed` too, with the accepted one as `knownEmail`, until `confirmContact` with `Compared`
   (`TestGuestsKnownPersonsNewAddress`). A message is checked against the account that

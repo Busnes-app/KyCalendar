@@ -37,6 +37,7 @@ type guestRequest struct {
 	Binding  string
 	Pins     []pinSnapshot
 	Contacts map[string]contactChains // of everybody the operation is about, as served
+	Named    map[string]string        // the account the server's directory names for each address asked about
 	// ExpectPartsVersion is passed on; Delivered and Failed are the message IDs the server says that about.
 	ExpectPartsVersion *int64
 	Delivered, Failed  []string
@@ -77,6 +78,7 @@ type guestWork struct {
 	req    guestRequest
 	size   int
 	dir    contentkey.Directory // everybody served, changed identities too
+	named  map[string]string    // guestRequest.Named, by clientitip.MemberAddress
 	env    *clientitip.Env
 }
 
@@ -117,6 +119,14 @@ func (w *guestWork) openPins() (err error) {
 		return err
 	}
 	w.dir, w.chains = w.a.Contacts(w.req.Contacts)
+	w.named = map[string]string{}
+	for email, id := range w.req.Named {
+		addr := clientitip.MemberAddress(email)
+		if other, ok := w.named[addr]; ok && other != id {
+			id = "" // two answers about one address name nobody
+		}
+		w.named[addr] = id
+	}
 	if err := w.open(w.req.Pins); err != nil {
 		return err
 	}
@@ -150,27 +160,25 @@ func names(bundle contentkey.Record, addr itip.Address) bool {
 	return clientitip.MemberAddress(string(bundle.Field("email"))) == string(addr)
 }
 
-// accountAt is the served account whose bundle names addr, "" for none or several.
+// accountAt is the served account at addr, "" for none: the directory names it for addr, and so does its bundle.
 func (w *guestWork) accountAt(addr itip.Address) string {
-	found := ""
-	for id, ac := range w.dir {
-		if head, ok := ac.Bundles.Head(); ok && id != w.a.Account && names(head, addr) {
-			if found != "" {
-				return ""
-			}
-			found = id
+	id := w.named[string(addr)]
+	if ac := w.dir[id]; ac != nil && id != w.a.Account {
+		if head, ok := ac.Bundles.Head(); ok && names(head, addr) {
+			return id
 		}
 	}
-	return found
+	return ""
 }
 
 var errFull = errors.New("no room for another contact")
 
 // blocked reports whether nothing may go to addr, looking at everybody served: somebody with this address has
-// another identity than the one remembered or accepted, or it isn't clear whose address it is. A chain that
-// can't be verified is asked for its address too: that can only stop a message.
+// another identity than the one remembered or accepted, or it isn't clear whose address it is. A bundle's
+// address is only its owner's word, so one that the directory doesn't name for addr stops it, also when whom
+// it names has no identity yet. A chain that can't be verified is asked for its address too: that can only
+// stop a message.
 func (w *guestWork) blocked(addr itip.Address) bool {
-	named := 0
 	for id, served := range w.req.Contacts {
 		ac := w.dir[id]
 		if id == w.a.Account {
@@ -186,7 +194,7 @@ func (w *guestWork) blocked(addr itip.Address) bool {
 			continue
 		}
 		if head, _ := ac.Bundles.Head(); names(head, addr) {
-			if named++; named > 1 || clientcore.Trust(w.state, id, ac) == clientcore.TrustChanged {
+			if w.named[string(addr)] != id || clientcore.Trust(w.state, id, ac) == clientcore.TrustChanged {
 				return true
 			}
 		}
