@@ -496,13 +496,17 @@ type CalendarStore interface {
 	DeleteObjectPlanned(ctx context.Context, calendarID, name, ifMatch string, lim OwnerLimits, plan Planner) error
 	// DueOutbox lists up to limit pending messages whose next attempt is at or before now, oldest first.
 	DueOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error)
-	// FinishOutbox records one delivery attempt: status delivered, failed or pending (retry at
+	// MailOutbox lists up to limit messages that KyPost has and that are due to be asked about.
+	MailOutbox(ctx context.Context, now time.Time, limit int) ([]*OutboxMessage, error)
+	// FinishOutbox records one delivery attempt: status delivered, failed, OutboxWithMail (ask at next) or pending (retry at
 	// next). A finished message's body is cleared.
 	FinishOutbox(ctx context.Context, id, status string, next time.Time, lastError string) error
 	// ExpireOutbox wipes pending payloads whose expiry has passed, whatever their org's state.
 	ExpireOutbox(ctx context.Context, now time.Time) (int64, error)
 	// PruneOutbox deletes finished messages created before before.
 	PruneOutbox(ctx context.Context, before time.Time) error
+	// PruneInboxMail deletes what arrived by mail before before and was never filed.
+	PruneInboxMail(ctx context.Context, before time.Time) error
 	// MeetingGuests lists a meeting's guests by email.
 	MeetingGuests(ctx context.Context, meetingID string) ([]MeetingGuest, error)
 	// SetMeetingGuests replaces them and records guestsError and the next refresh (nil: none).

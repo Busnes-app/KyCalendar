@@ -166,8 +166,8 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 	for i := range req.Messages {
 		q := &req.Messages[i]
 		q.Method = strings.ToUpper(strings.TrimSpace(q.Method))
-		if q.KyPost != nil || q.DedupeKey != "" || q.RecurrenceID != "" {
-			return nil, outboxRefused("bad_message", "Only messages to colleagues about the whole event")
+		if q.DedupeKey != "" || q.RecurrenceID != "" {
+			return nil, outboxRefused("bad_message", "Only messages about the whole event")
 		}
 		if len(q.Sealed) > maxGuestMessage {
 			return nil, outboxRefused("text_too_long", "The event's text is too long to send to guests")
@@ -175,6 +175,13 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 		m, to, err := row(q.Recipient, q.MessageID)
 		if err != nil {
 			return nil, err
+		}
+		if q.KyPost != nil {
+			if _, err := mailMessage(q, m, now); err != nil {
+				return nil, err
+			}
+			write.Messages = append(write.Messages, scheduling.GuestMessage{To: to, Method: q.Method})
+			continue
 		}
 		cal, _, err := skeleton.ParseAndValidateV2([]byte(q.Skeleton))
 		if err != nil {
@@ -212,14 +219,30 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 	filed := write.Filed == itip.MethodRequest || (write.Filed == itip.MethodCancel && itip.Ended(write.Next))
 	invites := slices.ContainsFunc(write.Messages, func(m scheduling.GuestMessage) bool { return m.Method == itip.MethodRequest })
 	fromFile := (write.Prev == nil || !itip.Shared(write.Prev) || itip.Mark(write.Prev)) && !itip.Mark(write.Next) && !filed
-	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile || invites) {
+	if !s.config.Tenancy.Invites() && (len(added) > 0 || fromFile || invites) {
 		return errInvitationsOff
 	}
 	if err := s.mayInvite(ctx, org, added); err != nil {
 		return err
 	}
-	var gone []itip.Address // guests of before whose address no account here has any more
+	var gone, inside, outside []itip.Address // gone: guests of before whose address no account here has any more
 	for i := range req.Messages {
+		if rows[i].Kind == store.OutboxKyPost {
+			to := write.Messages[i].To
+			var refused *e2eeOutboxError
+			if err := s.outsideOrg(ctx, org, to); errors.As(err, &refused) {
+				inside = append(inside, to)
+			} else if err != nil {
+				return err
+			}
+			if rows[i].Method == itip.MethodRequest {
+				if s.config.Tenancy.Invitations != config.InvitationsOutside {
+					outside = append(outside, to)
+				}
+				rows[i].NewInvitee = slices.Contains(added, to)
+			}
+			continue
+		}
 		if err := s.envelopeMessage(ctx, org, user, &req.Messages[i], rows[i]); err != nil {
 			var refused *e2eeOutboxError
 			if errors.As(err, &refused) && refused.code == "unknown_recipient" {
@@ -235,15 +258,29 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 			rows[i].NewInvitee = slices.Contains(added, write.Messages[i].To)
 		}
 	}
+	if len(inside) > 0 {
+		return &scheduling.GuestRefusal{Code: "guest_inside", Msg: "These people are in your organization: they are invited without mail", Guests: inside}
+	}
+	if len(outside) > 0 {
+		return guestOutside(outside)
+	}
 	if len(gone) > 0 {
 		return &scheduling.GuestRefusal{Code: "unknown_recipient", Msg: "Nobody in your organization has this address any more", Guests: gone}
 	}
 	return nil
 }
 
+func guestOutside(guests []itip.Address) error {
+	return &scheduling.GuestRefusal{Code: "guest_outside", Msg: "Only people in your organization can be invited", Guests: guests}
+}
+
 // mayInvite is the one rule for whom an event's organizer may add: active members of their own
-// organization.
+// organization, and with InvitationsOutside everybody. Whether an address is on Krotri and may get
+// ordinary mail is KyPost's to say, when it sends.
 func (s *Server) mayInvite(ctx context.Context, org store.OrgID, guests []itip.Address) error {
+	if s.config.Tenancy.Invitations == config.InvitationsOutside {
+		return nil
+	}
 	var outside []itip.Address
 	for _, a := range guests {
 		u, err := s.store.Users().CalendarUser(ctx, org, a.Email())
@@ -255,7 +292,7 @@ func (s *Server) mayInvite(ctx context.Context, org store.OrgID, guests []itip.A
 		}
 	}
 	if len(outside) > 0 {
-		return &scheduling.GuestRefusal{Code: "guest_outside", Msg: "Only people in your organization can be invited", Guests: outside}
+		return guestOutside(outside)
 	}
 	return nil
 }

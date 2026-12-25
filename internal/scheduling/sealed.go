@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -16,7 +17,8 @@ import (
 // SealedSender hands KyPost a payload a client sealed to its sending key (EE10): a
 // *kypost.Client or *kypost.Link. A KyPostSender that isn't one can't send sealed mail.
 type SealedSender interface {
-	SendSealed(ctx context.Context, req kypost.SealedRequest) error
+	SendSealed(ctx context.Context, req kypost.SealedRequest) (outcome string, err error)
+	AskStates(ctx context.Context, id string, req kypost.StatesRequest) (kypost.States, error)
 }
 
 // errBookingRoute is a booking mail row (EE14) while KyPost's booking-mail route isn't wired
@@ -110,8 +112,8 @@ func recipientAccount(m *store.OutboxMessage, rec contentkey.Record, to itip.Add
 
 // sendSealed hands KyPost the sealed payload with the fields the client bound: the sender's own
 // account and address, the row's recipient, method, message ID, key version and expiry. KyPost
-// answers 2xx (sent or duplicate: delivered), a refusal about the payload itself or 410 (the
-// payload is deleted, kypost.SealedFinal), or anything else (retried until the expiry).
+// answers that the mail left (delivered), that it has the message (errWithMail), or a refusal: each
+// deletes the payload here. Anything else is retried until the expiry.
 func (s *Scheduler) sendSealed(ctx context.Context, m *store.OutboxMessage, sender *store.User, to itip.Address) error {
 	ks, ok := s.KyPost.(SealedSender)
 	if s.KyPost == nil || !ok {
@@ -135,18 +137,114 @@ func (s *Scheduler) sendSealed(ctx context.Context, m *store.OutboxMessage, send
 	if !ok {
 		return errPermanent{"sender_no_address"}
 	}
-	err = ks.SendSealed(ctx, kypost.SealedRequest{User: who, Cell: m.Cell, SenderAccount: sender.ID, From: from.Email(),
-		Recipient: to.Email(), Method: m.Method, MessageID: m.MessageID, KeyVersion: m.KeyVersion, Expires: m.ExpiresAt.Unix(),
+	outcome, err := ks.SendSealed(ctx, kypost.SealedRequest{User: who, Cell: m.Cell, SenderAccount: sender.ID, From: from.Email(),
+		Recipient: to.Email(), Class: m.Class, Method: m.Method, MessageID: m.MessageID, KeyVersion: m.KeyVersion, Expires: m.ExpiresAt.Unix(),
 		Sealed: m.Sealed})
 	var refused kypost.Refused
-	if errors.Is(err, kypost.ErrNotConnected) {
+	switch {
+	case errors.Is(err, kypost.ErrNotConnected):
 		return errNoTransport
-	}
-	if errors.As(err, &refused) {
-		if !kypost.SealedFinal(refused) {
-			return err // send_paused, a sync lag or an unknown code: retried until the expiry
-		}
+	case errors.As(err, &refused):
 		return errPermanent{"kypost_" + refused.Code}
+	case err == nil && outcome != kypost.OutcomeSent:
+		return errWithMail
 	}
 	return err
+}
+
+// errWithMail: KyPost has the message and tries by itself. The content is deleted here, and AskMail asks
+// what became of it.
+var errWithMail = errors.New("with_mail")
+
+const (
+	// mailStateEvery is how often KyPost is asked about a message it has.
+	mailStateEvery = 5 * time.Minute
+	// mailStateGiveUp is how long after a message's expiry its end is still asked for, when KyPost
+	// answers nothing at all; it keeps every end for 30 days.
+	mailStateGiveUp = 7 * 24 * time.Hour
+	mailStateBatch  = 1000
+)
+
+// AskMail asks KyPost what became of the messages it has, and records the ends. It returns the first
+// failure of the database; a sender whose question fails is asked about again later, and everybody when
+// KyPost gives no answer at all.
+func (s *Scheduler) AskMail(ctx context.Context) error {
+	ks, ok := s.KyPost.(SealedSender)
+	if s.KyPost == nil || !ok {
+		return nil
+	}
+	due, err := s.Store.Calendars().MailOutbox(ctx, s.now(), mailStateBatch)
+	if err != nil {
+		return err
+	}
+	for len(due) > 0 && ctx.Err() == nil {
+		n := 1
+		for n < len(due) && n < kypost.MaxStates && due[n].SenderID == due[0].SenderID {
+			n++
+		}
+		ends, err := s.mailStates(ctx, ks, due[:n])
+		if err != nil && errors.Is(err, errStore) {
+			return err
+		}
+		for _, m := range due[:n] {
+			status, why := store.OutboxWithMail, ""
+			switch end := ends[m.MessageID]; end.State {
+			case "handed_over":
+				status = "delivered"
+			case "expired":
+				status = "expired"
+			case "failed":
+				status, why = "failed", "kypost_"+end.Code
+			case "unknown":
+				status, why = "failed", "kypost_uncertain"
+			default:
+				if s.now().After(m.ExpiresAt.Add(mailStateGiveUp)) {
+					status, why = "failed", "kypost_uncertain"
+				}
+			}
+			if err := s.Store.Calendars().FinishOutbox(ctx, m.ID, status, s.now().Add(mailStateEvery), why); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+		var later kypost.Later
+		if errors.Is(err, kypost.ErrRetry) && !errors.As(err, &later) {
+			return nil
+		}
+		due = due[n:]
+	}
+	return nil
+}
+
+// errStore marks a failed lookup here, not at KyPost.
+var errStore = errors.New("store")
+
+// mailStates is KyPost's answer for msgs, all of one sender, by message ID.
+func (s *Scheduler) mailStates(ctx context.Context, ks SealedSender, msgs []*store.OutboxMessage) (map[string]kypost.State, error) {
+	sender, err := s.Store.Users().GetUserByID(ctx, msgs[0].SenderID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.Join(errStore, err)
+	}
+	who, ok := KyPostUser(sender)
+	if !ok {
+		return nil, nil
+	}
+	if who.OrgID, err = store.PeerOrg(ctx, s.Store, sender); err != nil {
+		return nil, errors.Join(errStore, err)
+	}
+	ids := make([]string, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.MessageID
+	}
+	answer, err := ks.AskStates(ctx, "kycal-states-"+uuid.NewString(), kypost.StatesRequest{User: who, MessageIDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]kypost.State, len(answer.States))
+	for _, st := range answer.States {
+		out[st.MessageID] = st
+	}
+	return out, nil
 }

@@ -46,8 +46,9 @@ type Config struct {
 // TenancyConfig is the install's mode. Multi-tenant only: StaffOrg is KYCALENDAR_STAFF_ORG_ID
 // (D7) and Cells is KY_CELLS, the home regions this deployment serves (Cells, C5). Sharing is
 // KYCALENDAR_SHARING: whether the server takes new shares of personal calendars. Invitations is
-// KYCALENDAR_INVITATIONS: whom members may invite (InvitationsOff, InvitationsPlan); plan only after
-// every server runs a version that knows it, because an older one ignores the rules for guests.
+// KYCALENDAR_INVITATIONS: whom members may invite (InvitationsOff, InvitationsPlan, InvitationsOutside);
+// a wider value only after every server runs a version that knows it, because an older one ignores the
+// rules for guests or doesn't start.
 type TenancyConfig struct {
 	Multi    bool
 	StaffOrg string
@@ -63,7 +64,14 @@ type TenancyConfig struct {
 const (
 	InvitationsOff  = "off"
 	InvitationsPlan = "plan" // members of the same organization
+	// InvitationsOutside: also people outside Krotri, by ordinary mail that KyPost sends.
+	InvitationsOutside = "outside"
 )
+
+// Invites reports whether members may invite anybody.
+func (t TenancyConfig) Invites() bool {
+	return t.Invitations == InvitationsPlan || t.Invitations == InvitationsOutside
+}
 
 // multiTenantStartup is the last gate (tenancy spec, Phased build plan, step 6): every
 // requirement below is checked, and a complete multi-tenant configuration is still refused
@@ -144,9 +152,9 @@ func tenancy(postgres bool, objects ObjectStorageConfig) (TenancyConfig, error) 
 	switch invitations {
 	case "":
 		invitations = InvitationsOff
-	case InvitationsOff, InvitationsPlan:
+	case InvitationsOff, InvitationsPlan, InvitationsOutside:
 	default:
-		return TenancyConfig{}, fmt.Errorf("KYCALENDAR_INVITATIONS: off or plan, got %q", invitations)
+		return TenancyConfig{}, fmt.Errorf("KYCALENDAR_INVITATIONS: off, plan or outside, got %q", invitations)
 	}
 	return TenancyConfig{Multi: true, StaffOrg: staff, Cells: cells, Sharing: sharing == "true", Invitations: invitations}, nil
 }

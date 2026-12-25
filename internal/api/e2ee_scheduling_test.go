@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -19,6 +20,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/calpart"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
@@ -39,6 +41,11 @@ type sealedKyPost struct {
 	sent     []kypost.SendRequest
 	status   int // the sealed route's answer; 0 is 202
 	code     string
+	outcome  string // with status 0; "" is sent
+	asked    []kypost.StatesRequest
+	states   map[string]kypost.State
+	missed   int
+	class    map[string]string // by address; "" is outside
 }
 
 func (f *sealedKyPost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +68,40 @@ func (f *sealedKyPost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(st)
+		if f.status == 0 {
+			_, _ = fmt.Fprintf(w, `{"outcome":%q}`, cmp.Or(f.outcome, kypost.OutcomeSent))
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"code":%q}`, f.code)
+	case kypost.EventRecipients, kypost.EventStates:
+		if f.status != 0 {
+			w.WriteHeader(f.status)
+			_, _ = fmt.Fprintf(w, `{"code":%q}`, f.code)
+			return
+		}
+		if h.EventType == kypost.EventRecipients {
+			var req kypost.RecipientsRequest
+			_ = json.Unmarshal(body, &req)
+			out := kypost.Recipients{Left: 18}
+			for _, a := range req.Recipients {
+				out.Recipients = append(out.Recipients, kypost.Recipient{Address: a, Class: cmp.Or(f.class[a], "outside")})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+			return
+		}
+		var req kypost.StatesRequest
+		_ = json.Unmarshal(body, &req)
+		f.asked = append(f.asked, req)
+		out := kypost.States{Missed: f.missed}
+		for _, id := range req.MessageIDs {
+			st, ok := f.states[id]
+			if !ok {
+				st.State = "unknown"
+			}
+			st.MessageID = id
+			out.States = append(out.States, st)
+		}
+		_ = json.NewEncoder(w).Encode(out)
 	case kypost.EventEnrolled:
 		var req kypost.EnrolledRequest
 		_ = json.Unmarshal(body, &req)
@@ -210,6 +250,31 @@ func (w *p5World) queue(c *p4Client, body map[string]any) *httptest.ResponseReco
 	return w.submit(c, body)
 }
 
+// mailFields is what KyPost binds to a calendar mail from from that it hands over for c.
+func (w *p5World) mailFields(c *p4Client, from, method, eventID string) contentkey.KyPostInbound {
+	return contentkey.KyPostInbound{Cell: "us-east-1", Org: string(p5Org), Account: c.user.ID, From: from, Method: method, EventID: eventID,
+		InboxKeyVersion: c.dev.InboxVer, InboxKeyHash: contentkey.KyPostKeyHash(c.dev.InboxKey.PublicKey()), Proof: contentkey.ProofSender}
+}
+
+// mailBody is KyPost's hand-over of it (4b).
+func mailBody(name string, f contentkey.KyPostInbound, skeleton string, sealed []byte) map[string]any {
+	return map[string]any{"version": 2, "sub": "sub-" + name, "issuer": "https://id.example", "org_id": f.Org, "from": f.From, "method": f.Method,
+		"proof": f.Proof, "skeleton": skeleton, "inbox_key_version": f.InboxKeyVersion, "inbox_key_hash": f.InboxKeyHash, "sealed": sealed}
+}
+
+func cutSkeleton(t *testing.T, object, method string) string {
+	t.Helper()
+	o, code := calpart.Parse([]byte(object), method)
+	if code != calpart.None {
+		t.Fatal(code)
+	}
+	sk, code := o.Skeleton()
+	if code != calpart.None {
+		t.Fatal(code)
+	}
+	return string(sk)
+}
+
 func (w *p5World) deliver() {
 	w.t.Helper()
 	for i := 0; i < 10 && w.srv.DeliverScheduled(w.ctx); i++ {
@@ -218,7 +283,7 @@ func (w *p5World) deliver() {
 
 func (w *p5World) inbox(u *store.User) []store.SchedulingInboxItem {
 	w.t.Helper()
-	items, err := w.st.E2EE().ListSchedulingInbox(w.ctx, p5Org, u.ID, 100)
+	items, err := w.st.E2EE().ListSchedulingInbox(w.ctx, p5Org, u.ID, nil, 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -422,7 +487,7 @@ func TestE2EEOutboxBindsTheRecord(t *testing.T) {
 // tell), the pinned key version and the bound expiry.
 func kypostBody(addr, msgID string, expires time.Time) map[string]any {
 	return map[string]any{"recipient": "mailto:" + addr, "method": "REPLY", "uid": "uid-x", "message_id": msgID,
-		"sealed": []byte("sealed to KyPost"), "kypost": map[string]any{"cell": "us-east-1", "key_version": 7, "expires": expires.Unix()}}
+		"sealed": []byte("sealed to KyPost"), "kypost": map[string]any{"cell": "us-east-1", "key_version": 7, "class": "outside", "expires": expires.Unix()}}
 }
 
 // EE10: external mail reaches KyPost exactly as the client sealed it, with the fields the client
@@ -475,16 +540,16 @@ func TestE2EEKyPostSealedHandoff(t *testing.T) {
 	}
 	want := kypost.SealedRequest{User: kypost.User{Sub: "sub-alice", Issuer: "https://id.example", OrgID: string(p5Org)},
 		Cell: "us-east-1", SenderAccount: w.alice.user.ID, From: "alice@example.com", Recipient: "pat@partner.example",
-		Method: "REPLY", MessageID: id, KeyVersion: 7, Expires: exp.Unix(), Sealed: []byte("sealed to KyPost")}
+		Version: 2, Class: "outside", Method: "REPLY", MessageID: id, KeyVersion: 7, Expires: exp.Unix(), Sealed: []byte("sealed to KyPost")}
 	for _, got := range sent {
-		if got.User != want.User || got.Cell != want.Cell || got.SenderAccount != want.SenderAccount || got.From != want.From ||
+		if got.User != want.User || got.Version != want.Version || got.Class != want.Class || got.Cell != want.Cell || got.SenderAccount != want.SenderAccount || got.From != want.From ||
 			got.Recipient != want.Recipient || got.Method != want.Method || got.MessageID != want.MessageID ||
 			got.KeyVersion != want.KeyVersion || got.Expires != want.Expires || !bytes.Equal(got.Sealed, want.Sealed) {
 			t.Fatalf("handed KyPost %+v, want %+v", got, want)
 		}
 	}
 	// An account paused for review is retried like a 429; a blocked one is final.
-	w.kp.answer(http.StatusForbidden, kypost.CodeSendPaused)
+	w.kp.answer(http.StatusForbidden, "send_paused")
 	if r := w.submit(w.alice, kypostBody("pat@partner.example", p5MessageID(t), exp)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
@@ -515,7 +580,7 @@ func TestE2EEKyPostSealedHandoff(t *testing.T) {
 		t.Fatal("a blocked sender's payload is still pending")
 	}
 	// A refusal deletes the payload; nothing is retried.
-	w.kp.answer(http.StatusConflict, "bad_recipient")
+	w.kp.answer(http.StatusConflict, "now_outside")
 	if r := w.submit(w.alice, kypostBody("pat@partner.example", p5MessageID(t), exp)); r.Code != http.StatusAccepted {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
@@ -570,11 +635,12 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 		Account         string `json:"account"`
 		InboxKeyVersion uint64 `json:"inbox_key_version"`
 		InboxKey        []byte `json:"inbox_key"`
+		InboxKeyHash    string `json:"inbox_key_hash"`
 	}
 	r := post("/api/kypost/inbox-key", kypost.EventInboxKey, map[string]any{"sub": "sub-bob", "issuer": "https://id.example", "org_id": "org-a"})
 	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &got) != nil || !got.Enrolled || got.Cell != "us-east-1" ||
 		got.OrgID != "org-a" || got.Account != w.bob.user.ID || got.InboxKeyVersion != w.bob.dev.InboxVer ||
-		!bytes.Equal(got.InboxKey, w.bob.dev.InboxKey.PublicKey()) {
+		!bytes.Equal(got.InboxKey, w.bob.dev.InboxKey.PublicKey()) || got.InboxKeyHash != contentkey.KyPostKeyHash(got.InboxKey) {
 		t.Fatalf("bob's inbox key: %d %s", r.Code, r.Body.String())
 	}
 	if r := post("/api/kypost/inbox-key", kypost.EventInboxKey, map[string]any{"sub": "sub-carol", "issuer": "https://id.example", "org_id": "org-a"}); r.Code != http.StatusOK ||
@@ -589,18 +655,15 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 	object := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:pat-1\r\nDTSTAMP:20261209T090000Z\r\n" +
 		"DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:" + p5Marker + "\r\nORGANIZER:mailto:pat@partner.example\r\n" +
 		"ATTENDEE:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:pat-1\r\nDTSTAMP:20261209T090000Z\r\n" +
-		"DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nORGANIZER:mailto:pat@partner.example\r\n" +
-		"ATTENDEE:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	skel := cutSkeleton(t, object, "REQUEST")
 	inbound := func(eventID string, version uint64) (*httptest.ResponseRecorder, contentkey.KyPostInbound, []byte) {
-		f := contentkey.KyPostInbound{Cell: "us-east-1", Org: "org-a", Account: w.bob.user.ID, From: "pat@partner.example",
-			EventID: eventID, InboxKeyVersion: version}
+		f := w.mailFields(w.bob, "pat@partner.example", "REQUEST", eventID)
+		f.InboxKeyVersion = version
 		ct, err := contentkey.SealKyPostInbound(w.bob.dev.InboxKey.PublicKey(), f, []byte(object))
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := map[string]any{"sub": "sub-bob", "issuer": "https://id.example", "org_id": "org-a", "from": "pat@partner.example",
-			"dkim_aligned": true, "method": "REQUEST", "skeleton": skel, "inbox_key_version": version, "sealed": ct}
+		body := mailBody("bob", f, skel, ct)
 		return signedPost(t, w.srv, "/api/itip/inbound", kypost.EventInbound, eventID, body), f, ct
 	}
 	if r, _, _ := inbound("kypost-inbound-old", w.bob.dev.InboxVer+1); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "stale_key") {
@@ -618,8 +681,8 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 	}
 	noMarkerIn(t, "the filed mail", items[0].Skeleton)
 	// What the server filed is all bob's client needs to open it, and only bob's key opens it.
-	f := contentkey.KyPostInbound{Cell: fields.Cell, Org: string(p5Org), Account: items[0].UserID, From: items[0].MailFrom,
-		EventID: items[0].MessageID, InboxKeyVersion: items[0].InboxKeyVersion}
+	f := contentkey.KyPostInbound{Cell: fields.Cell, Org: string(p5Org), Account: items[0].UserID, From: items[0].MailFrom, Method: items[0].Method,
+		EventID: items[0].MessageID, InboxKeyVersion: items[0].InboxKeyVersion, InboxKeyHash: items[0].InboxKeyHash, Proof: items[0].Proof}
 	if pt, err := contentkey.OpenKyPostInbound(w.bob.dev.InboxKey, f, items[0].Sealed); err != nil || string(pt) != object {
 		t.Fatalf("bob opens the mail: %v", err)
 	}
@@ -628,14 +691,12 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 	}
 	// Nothing larger than an object it would be filed as is stored.
 	{
-		f := contentkey.KyPostInbound{Cell: "us-east-1", Org: "org-a", Account: w.bob.user.ID, From: "pat@partner.example",
-			EventID: "kypost-inbound-big", InboxKeyVersion: w.bob.dev.InboxVer}
+		f := w.mailFields(w.bob, "pat@partner.example", "REQUEST", "kypost-inbound-big")
 		ct, err := contentkey.SealKyPostInbound(w.bob.dev.InboxKey.PublicKey(), f, bytes.Repeat([]byte("x"), calendar.MaxObjectSize))
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := map[string]any{"sub": "sub-bob", "issuer": "https://id.example", "org_id": "org-a", "from": "pat@partner.example",
-			"dkim_aligned": true, "method": "REQUEST", "skeleton": skel, "inbox_key_version": w.bob.dev.InboxVer, "sealed": ct}
+		body := mailBody("bob", f, skel, ct)
 		// Refused before or at the store (which refuses any item larger than an object).
 		if r := signedPost(t, w.srv, "/api/itip/inbound", kypost.EventInbound, "kypost-inbound-big", body); r.Code < 400 || len(w.inbox(w.bob.user)) != 1 {
 			t.Fatalf("an oversized sealed inbound: %d %s", r.Code, r.Body.String())
@@ -644,7 +705,7 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 	// Plaintext is still refused.
 	plain := map[string]any{"sub": "sub-bob", "issuer": "https://id.example", "org_id": "org-a", "from": "pat@partner.example",
 		"dkim_aligned": true, "ics": object}
-	if r := post("/api/itip/inbound", kypost.EventInbound, plain); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), "plaintext_refused") {
+	if r := post("/api/itip/inbound", kypost.EventInbound, plain); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "bad_body") {
 		t.Fatalf("plaintext inbound: %d %s", r.Code, r.Body.String())
 	}
 }
@@ -894,7 +955,7 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 		sk = strings.Replace(sk, "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z", "DTSTART:"+start+"\r\nDTEND:20261214T230000Z", 1)
 		it := &store.SchedulingInboxItem{ID: "inb-" + method, UserID: w.bob.user.ID, Method: method, UID: "uid-fb",
 			MessageID: "kycal-mail-" + method, Skeleton: []byte(sk), Provenance: "mail", MailFrom: "mallory@outside.example",
-			InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}
+			InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}
 		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, it); err != nil {
 			t.Fatal(err)
 		}
@@ -916,21 +977,19 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 	// Mail from outside that names alice as ORGANIZER: refused at the door, and a stored row
 	// whose sender isn't its ORGANIZER counts for nothing.
 	aliceCancel := p5Skeleton("CANCEL", "uid-fb", 7, "20261209T110000Z", "bob@example.com")
-	f := contentkey.KyPostInbound{Cell: "us-east-1", Org: "org-a", Account: w.bob.user.ID, From: "mallory@outside.example",
-		EventID: "kypost-inbound-spoof", InboxKeyVersion: w.bob.dev.InboxVer}
+	f := w.mailFields(w.bob, "mallory@outside.example", "CANCEL", "kypost-inbound-spoof")
 	ct, err := contentkey.SealKyPostInbound(w.bob.dev.InboxKey.PublicKey(), f, []byte(aliceCancel))
 	if err != nil {
 		t.Fatal(err)
 	}
-	spoof := map[string]any{"sub": "sub-bob", "issuer": "https://id.example", "org_id": "org-a", "from": "mallory@outside.example",
-		"dkim_aligned": true, "method": "CANCEL", "skeleton": aliceCancel, "inbox_key_version": w.bob.dev.InboxVer, "sealed": ct}
+	spoof := mailBody("bob", f, cutSkeleton(t, aliceCancel, "CANCEL"), ct)
 	if r := signedPost(t, w.srv, "/api/itip/inbound", kypost.EventInbound, "kypost-inbound-spoof", spoof); r.Code != http.StatusUnprocessableEntity ||
 		!strings.Contains(r.Body.String(), "bad_itip") {
 		t.Fatalf("mail naming another organizer: %d %s", r.Code, r.Body.String())
 	}
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-spoof", UserID: w.bob.user.ID,
 		Method: "CANCEL", UID: "uid-fb", MessageID: "kycal-mail-spoof", Skeleton: []byte(aliceCancel), Provenance: "mail",
-		MailFrom: "mallory@outside.example", InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}); err != nil {
+		MailFrom: "mallory@outside.example", InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
 		t.Fatal(err)
 	}
 	busyAt(9)
@@ -1012,7 +1071,7 @@ func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
 		t.Helper()
 		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: id, UserID: w.bob.user.ID, Method: "REQUEST",
 			UID: "uid-pat", MessageID: "kycal-mail-" + id, Skeleton: []byte(fromPat("REQUEST", seq, stamp, at)), Provenance: "mail",
-			MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}); err != nil {
+			MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1083,7 +1142,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-far-move", UserID: w.bob.user.ID,
 		Method: "REQUEST", UID: "uid-far", MessageID: "kycal-far-move", Provenance: "mail", MailFrom: "pat@partner.example",
 		Skeleton:        []byte(skel("REQUEST", "pat@partner.example", 1, "20261209T110000Z", "20261214T200000Z")),
-		InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}); err != nil {
+		InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
 		t.Fatal(err)
 	}
 	busyAt(20)
@@ -1098,7 +1157,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-far2-stale", UserID: w.bob.user.ID,
 		Method: "REQUEST", UID: "uid-far2", MessageID: "kycal-far2-stale", Provenance: "mail", MailFrom: "pat@partner.example",
 		Skeleton:        []byte(strings.ReplaceAll(skel("REQUEST", "pat@partner.example", 1, "20261209T110000Z", "20261214T200000Z"), "uid-far", "uid-far2")),
-		InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}); err != nil {
+		InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
 		t.Fatal(err)
 	}
 	busyAt(20)

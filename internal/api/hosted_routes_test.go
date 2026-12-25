@@ -203,19 +203,11 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 		"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Confidential Meeting\r\nORGANIZER:mailto:alice@ext.example\r\n" +
 		"ATTENDEE;CN=\"Bob Secret\";RSVP=TRUE:mailto:bob@a.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 
-	// 1. POST /api/itip/inbound refuses plaintext iCalendar body in hosted mode,
-	//    while an EE3-valid skeleton passes the plaintext gate.
+	// 1. POST /api/itip/inbound takes only sealed bodies in hosted mode (TestSealedInboundIsStrict).
 	inReq := kypost.InboundRequest{User: bobUser, From: "alice@ext.example", DKIMAligned: true, ICS: plainInvite}
 	w := signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "hosted-in-1", inReq)
-	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "plaintext_refused") {
-		t.Fatalf("hosted /api/itip/inbound plaintext: got %d %s, want 422 plaintext_refused", w.Code, w.Body.String())
-	}
-	skelInvite := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:skel-1\r\nDTSTAMP:20261206T090000Z\r\n" +
-		"DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nORGANIZER:mailto:alice@ext.example\r\n" +
-		"ATTENDEE;RSVP=TRUE:mailto:bob@a.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	w = signedPost(t, srv, "/api/itip/inbound", kypost.EventInbound, "hosted-in-2", kypost.InboundRequest{User: bobUser, From: "alice@ext.example", DKIMAligned: true, ICS: skelInvite})
-	if strings.Contains(w.Body.String(), "plaintext_refused") {
-		t.Fatalf("hosted /api/itip/inbound valid EE3 skeleton should pass plaintext gate: got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "bad_body") {
+		t.Fatalf("hosted /api/itip/inbound plaintext: got %d %s, want 400 bad_body", w.Code, w.Body.String())
 	}
 
 	// 2. POST /api/itip/respond refuses plaintext iCalendar body carrying SUMMARY/CN in hosted mode.

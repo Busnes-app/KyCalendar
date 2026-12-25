@@ -28,18 +28,24 @@ func TestKyPostSubmitFailsClosedOnALookupError(t *testing.T) {
 	now := time.Now()
 	submit := func() (*httptest.ResponseRecorder, bool, *store.OutboxMessage) {
 		req := &e2eeOutboxRequest{Recipient: "mailto:colleague@example.com", Method: "REQUEST", UID: "uid-1", MessageID: "m-1",
-			Sealed: []byte("sealed"), KyPost: &e2eeKyPostFields{Cell: "us-east-1", KeyVersion: 1, Expires: now.Add(time.Hour).Unix()}}
+			Sealed: []byte("sealed"), KyPost: &e2eeKyPostFields{Cell: "us-east-1", KeyVersion: 1, Class: contentkey.ClassOutside, Expires: now.Add(time.Hour).Unix()}}
 		msg := &store.OutboxMessage{}
 		rec := httptest.NewRecorder()
-		ok := s.checkKyPostSubmit(rec, context.Background(), "org-a", req, msg, now)
-		return rec, ok, msg
+		to, err := mailMessage(req, msg, now)
+		if err == nil {
+			err = s.outsideOrg(context.Background(), "org-a", to)
+		}
+		if err != nil {
+			s.writeOutboxError(rec, err)
+		}
+		return rec, err == nil, msg
 	}
 	if _, ok, msg := submit(); !ok || msg.Kind != store.OutboxKyPost {
 		t.Fatalf("an address with no account is refused: %+v", msg)
 	}
 	s.store = failingLookups{s.store}
-	rec, ok, msg := submit()
-	if ok || rec.Code != http.StatusServiceUnavailable || msg.Kind != "" {
+	rec, ok, _ := submit()
+	if ok || rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a failed lookup let the message out: %v, %d %s", ok, rec.Code, rec.Body.String())
 	}
 }

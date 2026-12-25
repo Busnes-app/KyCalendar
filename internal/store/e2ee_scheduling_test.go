@@ -32,10 +32,12 @@ func TestSchedulingInboxMailShapesAndCap(t *testing.T) {
 	for name, it := range map[string]store.SchedulingInboxItem{
 		"client, no record":       {MessageID: "m1", Method: "REQUEST", Provenance: "client"},
 		"mail REQUEST, unsealed":  {MessageID: "m2", Method: "REQUEST", Provenance: "mail"},
-		"sealed mail, no sender":  {MessageID: "m3", Method: "REQUEST", Provenance: "mail", InboxKeyVersion: 1, Sealed: []byte("ct")},
+		"sealed mail, no sender":  {MessageID: "m3", Method: "REQUEST", Provenance: "mail", InboxKeyVersion: 1, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("ct")},
 		"sealed mail, no version": {MessageID: "m4", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example", Sealed: []byte("ct")},
 		"REPLY with a sender":     {MessageID: "m5", Method: "REPLY", Provenance: "mail", MailFrom: "pat@x.example"},
-		"version past int64":      {MessageID: "m6", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example", InboxKeyVersion: 1 << 63, Sealed: []byte("ct")},
+		"version past int64":      {MessageID: "m6", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example", InboxKeyVersion: 1 << 63, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("ct")},
+		"sealed mail, no proof":   {MessageID: "m7", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example", InboxKeyVersion: 1, InboxKeyHash: "h", Sealed: []byte("ct")},
+		"sealed mail, no hash":    {MessageID: "m8", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example", InboxKeyVersion: 1, Proof: "sender", Sealed: []byte("ct")},
 		"no message ID":           {Method: "REPLY", Provenance: "mail", ID: "inb-none"},
 	} {
 		if err := put(it); !errors.Is(err, store.ErrInvalidParts) {
@@ -43,13 +45,13 @@ func TestSchedulingInboxMailShapesAndCap(t *testing.T) {
 		}
 	}
 	if err := put(store.SchedulingInboxItem{MessageID: "ok1", Method: "REQUEST", Provenance: "mail", MailFrom: "pat@x.example",
-		InboxKeyVersion: 2, Sealed: []byte("ct")}); err != nil {
+		InboxKeyVersion: 2, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("ct")}); err != nil {
 		t.Fatalf("sealed mail: %v", err)
 	}
 	if err := put(store.SchedulingInboxItem{MessageID: "ok2", Method: "REPLY", Provenance: "mail"}); err != nil {
 		t.Fatalf("skeleton-only answer: %v", err)
 	}
-	items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10)
+	items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, nil, 10)
 	if err != nil || len(items) != 2 || items[0].MailFrom != "pat@x.example" || items[0].InboxKeyVersion != 2 {
 		t.Fatalf("inbox: %+v, %v", items, err)
 	}
@@ -90,7 +92,7 @@ func TestSchedulingInboxMailBytes(t *testing.T) {
 	put := func(id string, sealed []byte) error {
 		return st.E2EE().PutSchedulingInbox(ctx, store.DefaultOrg, &store.SchedulingInboxItem{ID: "inb-" + id, UserID: u.ID,
 			MessageID: id, Method: "REQUEST", UID: "inv-b", Skeleton: v2Skel("inv-b"), Provenance: "mail",
-			MailFrom: "pat@x.example", InboxKeyVersion: 1, Sealed: sealed})
+			MailFrom: "pat@x.example", InboxKeyVersion: 1, InboxKeyHash: "h", Proof: "sender", Sealed: sealed})
 	}
 	if err := put("huge", bytes.Repeat([]byte{0x5a}, calendar.MaxObjectSize)); !errors.Is(err, store.ErrInvalidParts) {
 		t.Fatalf("an item larger than an object: %v", err)
@@ -135,7 +137,7 @@ func TestFoldOnlyTheWritersOwnItem(t *testing.T) {
 	if err := put(u.ID); err != nil {
 		t.Fatalf("alice files her own item: %v", err)
 	}
-	if items, _ := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10); len(items) != 0 {
+	if items, _ := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, nil, 10); len(items) != 0 {
 		t.Fatalf("inbox after the fold: %d", len(items))
 	}
 }
@@ -172,7 +174,7 @@ func TestFoldOnlyAsItsOrganizersEvent(t *testing.T) {
 		if _, err := put(fold, etag, data); !errors.Is(err, store.ErrPreconditionFailed) {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10); err != nil || len(items) != 1 {
+		if items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, nil, 10); err != nil || len(items) != 1 {
 			t.Fatalf("%s: the inbox holds %d items, %v", name, len(items), err)
 		}
 	}
@@ -288,7 +290,7 @@ func TestInboxSkeletonsReadsOnlyWhatFreeBusyNeeds(t *testing.T) {
 	}
 	mail := func(id, uid string) {
 		put(&store.SchedulingInboxItem{ID: id, Method: "REQUEST", UID: uid, Provenance: "mail", MailFrom: "pat@x.example",
-			InboxKeyVersion: 1, Sealed: []byte("sealed"), Skeleton: v2Skel(uid, "ORGANIZER:mailto:pat@x.example")})
+			InboxKeyVersion: 1, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed"), Skeleton: v2Skel(uid, "ORGANIZER:mailto:pat@x.example")})
 	}
 	colleague("c-req", "REQUEST", "uid-c")
 	colleague("c-cancel", "CANCEL", "uid-x")

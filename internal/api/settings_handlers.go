@@ -64,8 +64,11 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	out["version"] = appversion.String()
 	out["meetings"] = s.meetingsFor(user)
 	out["resource_approver"] = s.isResourceApprover(r.Context(), user)
-	if s.hosted() && s.config.Tenancy.Invitations == config.InvitationsPlan {
+	if s.hosted() && s.config.Tenancy.Invites() {
 		out["invitations"] = true // the page then offers to add guests; checkGuests decides about each
+		if s.config.Tenancy.Invitations == config.InvitationsOutside {
+			out["invitations_outside"] = true
+		}
 	}
 
 	// extra_settings holds secrets such as the SCIM bearer token. The KyRecovery pairing

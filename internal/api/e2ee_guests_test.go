@@ -1317,7 +1317,7 @@ func TestInboxNamesTheMailSenderAndKey(t *testing.T) {
 	w := newP5World(t)
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-pat", UserID: w.bob.user.ID, Method: "REQUEST",
 		UID: "uid-pat", MessageID: "kycal-mail-pat", Skeleton: []byte(p5Skeleton("REQUEST", "uid-pat", 0, "20261209T090000Z", "bob@example.com")),
-		Provenance: "mail", MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}); err != nil {
+		Provenance: "mail", MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
 		t.Fatal(err)
 	}
 	r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox", nil, nil)

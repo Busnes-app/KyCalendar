@@ -686,6 +686,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 ` + nativeTombstoneByHandPostgres},
 	{Version: 66, Name: "sso_ended_subjects", SQLite: endedSubjects, Postgres: endedSubjects},
 	{Version: 67, Name: "subscription_feed_mark", SQLite: subscriptionFeedMark, Postgres: subscriptionFeedMark},
+	{Version: 68, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail},
 }
 
 // Whom the directory removed while they had no account here, so that a first sign-in under way makes none.
@@ -700,6 +701,13 @@ CREATE INDEX sso_ended_subjects_org ON sso_ended_subjects(org_id);`
 // feed_mark says what a hosted refresh stored last (Subscription.FeedMark), so that an unchanged feed
 // writes nothing. Existing subscriptions are written once more.
 const subscriptionFeedMark = `ALTER TABLE calendar_subscriptions ADD COLUMN feed_mark TEXT NOT NULL DEFAULT '';`
+
+// class is what the organizer's browser showed for a recipient of mail (contentkey.ClassOutside);
+// inbox_key_hash and proof are a mailed message's: the key it is sealed to and how far KyPost checked its
+// sender. Nothing existing has any of them.
+const guestsByMail = `ALTER TABLE scheduling_outbox ADD COLUMN class TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduling_inbox ADD COLUMN inbox_key_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduling_inbox ADD COLUMN proof TEXT NOT NULL DEFAULT '';`
 
 // digest is what a message about an event with guests was, kept after its content is gone, so that its
 // ID used again for another message is noticed. Empty for every other row, and such a row never passes

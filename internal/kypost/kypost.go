@@ -36,9 +36,6 @@ const (
 	EventSealed       = "kycalendar.itip.sealed"
 	SealedPath        = "/api/calendar/itip/sealed"
 	SealedEventPrefix = "kycal-sealed-"
-	// CodeSendPaused is KyPost's 403 for an account paused for review: the one refusal of a
-	// sealed send that is retried, like a 429, until the payload's expiry.
-	CodeSendPaused = "send_paused"
 	// EventEnrolled: KyCalendar to KyPost, an account's first inbox key was accepted (section 4d).
 	EventEnrolled = "kycalendar.account.enrolled"
 	EnrolledPath  = "/api/calendar/enrolled"
@@ -66,22 +63,6 @@ type SendRequest struct {
 	ICS        string   `json:"ics"`
 }
 
-// SealedRequest hands KyPost one recipient's iMIP sealed to its sending key. Every field but
-// Sealed is bound into the payload's AAD by the client: KyPost refuses it (bad_seal) if any
-// differs. KyCalendar can't open Sealed and never re-seals it.
-type SealedRequest struct {
-	User
-	Cell          string `json:"cell"`
-	SenderAccount string `json:"sender_account"`
-	From          string `json:"from"`
-	Recipient     string `json:"recipient"`
-	Method        string `json:"method"`
-	MessageID     string `json:"message_id"`
-	KeyVersion    uint64 `json:"key_version"`
-	Expires       int64  `json:"expires"`
-	Sealed        []byte `json:"sealed"`
-}
-
 // EnrolledRequest tells KyPost an account can now receive sealed invitations (section 4d).
 type EnrolledRequest struct {
 	User
@@ -90,17 +71,12 @@ type EnrolledRequest struct {
 // InboundRequest is an iTIP message that arrived in the user's mailbox. KyPost forwards only
 // mail whose DKIM signature is aligned with its From domain and covers From.
 //
-// For an end-to-end encrypted KyCalendar KyPost sends no ICS: Skeleton is the readable cut,
-// Sealed the whole object sealed to the account's inbox key InboxKeyVersion (its contract, 4b).
+// For self-hosted servers: a multi-tenant one takes SealedInbound alone.
 type InboundRequest struct {
 	User
-	From            string `json:"from"`
-	DKIMAligned     bool   `json:"dkim_aligned"`
-	ICS             string `json:"ics,omitempty"`
-	Method          string `json:"method,omitempty"`
-	Skeleton        string `json:"skeleton,omitempty"`
-	InboxKeyVersion uint64 `json:"inbox_key_version,omitempty"`
-	Sealed          []byte `json:"sealed,omitempty"`
+	From        string `json:"from"`
+	DKIMAligned bool   `json:"dkim_aligned"`
+	ICS         string `json:"ics,omitempty"`
 }
 
 // RespondRequest is the user's answer from a KyPost RSVP card. ICS, the invitation as mailed, is
@@ -175,13 +151,6 @@ func (c *Client) Send(ctx context.Context, id string, req SendRequest) error {
 	return c.post(ctx, EventSend, SendPath, id, req)
 }
 
-// SendSealed hands KyPost a sealed payload under SealedEventPrefix plus its message ID. 2xx
-// (sent, or a duplicate) is delivered; 429, 5xx and network errors are ErrRetry; every other
-// answer is Refused, after which the payload is deleted, never retried.
-func (c *Client) SendSealed(ctx context.Context, req SealedRequest) error {
-	return c.post(ctx, EventSealed, SealedPath, SealedEventPrefix+req.MessageID, req)
-}
-
 // SendEnrolled tells KyPost an account enrolled, under event id (stable across retries).
 func (c *Client) SendEnrolled(ctx context.Context, id string, req EnrolledRequest) error {
 	return c.post(ctx, EventEnrolled, EnrolledPath, id, req)
@@ -193,9 +162,36 @@ func (c *Client) SendTaskState(ctx context.Context, id string, req TaskStateRequ
 }
 
 func (c *Client) post(ctx context.Context, event, path, id string, req any) error {
+	status, reply, err := c.call(ctx, event, path, id, req)
+	switch {
+	case err != nil:
+		return err
+	case status >= 200 && status < 300:
+		return nil
+	case status == http.StatusTooManyRequests || status >= 500:
+		return fmt.Errorf("%w: status %d", ErrRetry, status)
+	}
+	return refusal(status, reply)
+}
+
+// refusal is an answer's code, or its status when it has none that can be kept.
+func refusal(status int, reply []byte) Refused {
+	var out struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(reply, &out)
+	if !validCode(out.Code) {
+		out.Code = fmt.Sprintf("status_%d", status)
+	}
+	return Refused{Code: out.Code, Status: status}
+}
+
+// call signs and sends one request, and returns the answer's status and the start of its body. An
+// answer that never came is ErrRetry.
+func (c *Client) call(ctx context.Context, event, path, id string, req any) (status int, reply []byte, err error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	now := time.Now
 	if c.Now != nil {
@@ -203,49 +199,22 @@ func (c *Client) post(ctx context.Context, event, path, id string, req any) erro
 	}
 	h, err := syncauth.Sign(c.Secret, now(), event, id, body)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	hr.Header.Set("Content-Type", "application/json")
 	h.Apply(hr)
 	resp, err := c.HTTP.Do(hr)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrRetry, err)
+		return 0, nil, fmt.Errorf("%w: %v", ErrRetry, err)
 	}
 	defer resp.Body.Close()
-	reply, _ := io.ReadAll(io.LimitReader(resp.Body, maxReply))
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return nil
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-		return fmt.Errorf("%w: status %d", ErrRetry, resp.StatusCode)
-	}
-	var out struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(reply, &out)
-	if !validCode(out.Code) {
-		out.Code = fmt.Sprintf("status_%d", resp.StatusCode)
-	}
-	return Refused{Code: out.Code, Status: resp.StatusCode}
+	reply, _ = io.ReadAll(io.LimitReader(resp.Body, maxReply))
+	return resp.StatusCode, reply, nil
 }
-
-// sealedFinalCodes are KyPost's refusals of a sealed send that concern the payload itself, after
-// which it is deleted (contract §3): retrying the same body can't succeed.
-var sealedFinalCodes = map[string]bool{
-	"duplicate": true, "bad_body": true, "bad_from": true, "sending_off": true, "bad_seal": true, "bad_ics": true,
-	"bad_recipient": true, "no_invitation": true, "external_send_blocked": true, "too_many_recipients": true,
-	"suppressed": true, "send_safety": true,
-}
-
-// SealedFinal reports whether a refusal of a sealed send ends the payload: a 410, or one of the
-// refusals about the payload itself. Every other refusal (401 bad_signature, 404 kycalendar_off,
-// sealed_off or no_user, 403 send_paused, or a code on neither list) is retried with the same
-// body until the payload's expiry: KyPost claims and sends nothing on those.
-func SealedFinal(r Refused) bool { return r.Status == http.StatusGone || sealedFinalCodes[r.Code] }
 
 // validCode admits a short lowercase reason code; anything else from the peer is dropped.
 func validCode(s string) bool {
@@ -257,7 +226,8 @@ func validCode(s string) bool {
 
 // Verify checks a request from KyPost against want (an event type), the secret and replay, and
 // returns its body. Replayed reports a valid signature on an event already accepted: the
-// sender retried after a lost response, and the caller acknowledges it without acting again.
+// sender retried after a lost response, and the caller acknowledges it without acting again, unless
+// acting twice is harmless.
 func Verify(r *http.Request, secret []byte, want string, replay syncauth.Replay) (body []byte, replayed bool, err error) {
 	body, err = io.ReadAll(io.LimitReader(r.Body, maxInbound+1))
 	if err != nil {
@@ -272,7 +242,7 @@ func Verify(r *http.Request, secret []byte, want string, replay syncauth.Replay)
 	}
 	if _, err := syncauth.Verify(secret, h, body, syncauth.Options{Replay: replay}); err != nil {
 		if errors.Is(err, syncauth.ErrReplay) {
-			return nil, true, nil
+			return body, true, nil
 		}
 		return nil, false, err
 	}
