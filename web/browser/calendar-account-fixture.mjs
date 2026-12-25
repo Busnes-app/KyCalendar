@@ -83,9 +83,13 @@ async function sharedByAnn(wasm, key, member, { role, events = [] }) {
     chain: [c.create, share.record], grants: [grant.record], wrap_record: wrap.wrap_record, wrapped_seed: wrap.wrapped_seed } };
 }
 
+// What the server answers an export-only session (internal/auth exportOnlyRoutes), and the public settings.
+const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calendars|calendars\/[^/]+\/(changes|objects(\/[^/]+)?|chains\/\w+)|accounts\/me\/(slots|wraps)|accounts\/[^/]+\/chains\/\w+))$/;
+
 // `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
 // `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
-export async function enrolledBrowserAccount(context, setupPage, { events = [], shared } = {}) {
+// `exportOnly` is the sign-in of an organisation due for deletion: only its reads are answered.
+export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, exportOnly = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
   const wasm = await enrollmentBindings();
@@ -120,13 +124,13 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     objects.set(ann.CalendarID, theirs.items);
   }
   wasm.wipeAccount();
-  // `objects` and `log` are the store a test reads back; `writes` lists every write request.
-  const session = { revoked: false, safetyNumber: identity.safetyNumber, ownerSafetyNumber: theirs?.safetyNumber, objects, collections, writes: [] };
+  // `objects` and `log` are the store a test reads back; `writes` lists every write request. A test sets `stopped`.
+  const session = { revoked: false, safetyNumber: identity.safetyNumber, ownerSafetyNumber: theirs?.safetyNumber, objects, collections, writes: [], refused: [] };
   const log = [];
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
     ['/api/settings', { sso_required: true, keyring_issuer: issuer }],
-    ['/api/auth/me', { authenticated: true, user: { id: scope.Account, email: scope.Email, role: 'user' } }],
+    ['/api/auth/me', { authenticated: true, user: { id: scope.Account, email: scope.Email, role: 'user' }, ...(exportOnly ? { exportOnly } : {}) }],
     ['/api/auth/session', { org_id: scope.Org, account_id: scope.Account, subject: scope.Subject, proof_binding: 'a'.repeat(64) }],
     [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
     [account + '/slots', { slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: batch.wrapped, account_wrap: batch.account_wrap,
@@ -216,7 +220,13 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   await context.route('**/api/**', route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    // The organisation stopped after this browser signed in: the server keeps the session and refuses it.
+    if (session.stopped && path !== '/api/settings') return route.fulfill({ status: 403, json: { error: 'Your organisation is not active on this service', code: 'org_not_active' } });
     if (path === '/api/auth/logout') return route.fulfill({ json: {} });
+    if (exportOnly && (request.method() !== 'GET' || !exportOnlyReads.test(path))) {
+      session.refused.push(request.method() + ' ' + path);
+      return route.fulfill({ status: 403, json: { error: 'This sign-in can only export your calendars', code: 'export_only' } });
+    }
     if (path === '/api/auth/session' && session.revoked) return route.fulfill({ status: 401, json: { code: 'session_revoked' } });
     if (path === '/api/e2ee/v1/calendars' && request.method() === 'POST') {
       const body = request.postDataJSON();

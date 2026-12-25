@@ -812,17 +812,18 @@ the token, whatever the mirror says:
   existing account of that org. It never creates an account or grants a role. A mirror still
   saying `active` refuses it, so such a token never opens an ordinary session.
 - It opens an export-only session (`sessions.export_only`, migration 39) for at most an hour. That
-  session reaches `GET /api/export`, `GET /api/auth/me` (which reports `exportOnly`),
-  `POST /api/auth/logout`, and `GET /api/encryption` and `POST /api/encryption/unlock`, so a member
-  with sealed calendars can unlock them for the export (H9). Every other route answers
-  `403 export_only`. The export streams outside the 14-second request deadline, for up to 10
-  minutes. The session ends when the
-  org leaves `deletion_scheduled`.
-- The sign-in lands on `GET /api/export`: a zip of the caller's own calendars, one `.ics` each,
-  with every object that cannot be merged copied as stored beside it, and `manifest.json`. It is
-  written by `internal/calexport`, the same writer as `export-org`. Every everyday session can
-  use it too. Group calendars are not in it: they belong to the group, and staff export them with
-  `export-org`.
+  session reaches only the routes in `auth.exportOnlyRoutes`: who am I, sign out, taking over the
+  key the sign-in brought, and the E2EE reads a browser needs to open the member's calendars. Every
+  other route answers `403 export_only`, and the store refuses any transaction for it. The org is
+  checked again at every request; the session ends when the org leaves `deletion_scheduled`.
+- KyIdentity hands the account's existing Calendar key to this sign-in as to any other, but never a
+  new one: `delivered` is never true, so nothing is set up (`export_only` in the keyring binding).
+  A browser that held no key of the account before keeps none, and its session cookie ends with the
+  browser: it may be a borrowed one.
+- The sign-in lands on the page, which shows the export and nothing else: the browser opens the
+  member's own calendars and task lists and writes the zip itself (web/AGENTS.md, "Hosted export").
+  Calendars somebody else shares are named there, not included: they are their owner's to export.
+  Somebody who never set up an encrypted calendar is told that there is nothing to export.
 - A token without the claim, for an org that is not `active`, is refused as before.
 
 > **Built in PR 4e (2026-11-23).** `kycalendar export-org -org <id> -out <dir>`

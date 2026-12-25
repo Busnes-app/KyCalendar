@@ -479,10 +479,6 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	upsert := s.upsertSSOUser
 	if claims.ExportOnly {
-		if stepUp {
-			fail(http.StatusForbidden, "This sign-in can only download your calendars")
-			return
-		}
 		upsert = s.exportOnlyUser
 	}
 	user, err := upsert(withAuditIPHash(r.Context(), s.hashIP(r)), claims, p.Binding)
@@ -560,12 +556,11 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 			fail(http.StatusUnauthorized, "Invalid Calendar sign-in")
 			return
 		}
-		expected := claims.OrgID != s.config.Tenancy.StaffOrg && !claims.ExportOnly &&
-			user.Role == "user"
+		expected := claims.OrgID != s.config.Tenancy.StaffOrg && user.Role == "user"
 		handoff = &store.CalendarHandoff{Binding: keyringhandoff.Binding{
 			HandoffExpected: expected, Issuer: claims.Issuer, OrgID: claims.OrgID, UserID: claims.Subject, ClientID: "kycalendar",
 			RedirectURI: redirectURI, Code: code, Nonce: nonce, KeyringPK: keyringPK,
-		}, Delivered: expected && claims.Handoff != nil && claims.Handoff.Delivered && claims.Handoff.KeyVersion == 1}
+		}, Delivered: expected && !claims.ExportOnly && claims.Handoff != nil && claims.Handoff.Delivered && claims.Handoff.KeyVersion == 1}
 	}
 	_, _, err = s.sessions.IssueSSOSessionWithHandoff(r.Context(), w, r, user, binding, ssoSID(p, claims.SessionID), verified, claims.AuthTime.IsZero(), claims.ExportOnly, handoff)
 	if errors.Is(err, store.ErrBindingChanged) {
@@ -586,8 +581,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		writeWebSSOLoopCookie(w, "", -1)
 	}
 	if claims.ExportOnly {
-		http.Redirect(w, r, "/api/export", http.StatusFound) // the download is all this sign-in may do
-		return
+		returnTo = "/" // the page shows the export, the one thing this sign-in may do
 	}
 	if web {
 		w.Header().Set("Location", returnTo)

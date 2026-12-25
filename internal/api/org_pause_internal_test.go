@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/syncauth"
+	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -230,8 +231,16 @@ func TestASuspendedOrgsSignInsPauseAndComeBack(t *testing.T) {
 		me.AddCookie(w.web)
 		if rec := httptest.NewRecorder(); true {
 			w.s.ServeHTTP(rec, me)
-			if rec.Code != http.StatusForbidden || len(rec.Result().Cookies()) != 0 {
-				t.Errorf("%s: /api/auth/me: %d %s, cookies %v", status, rec.Code, rec.Body, rec.Result().Cookies())
+			cookies := rec.Result().Cookies()
+			if rec.Code != http.StatusForbidden || rec.Header().Get("Cache-Control") != "no-store" || len(cookies) != 1 || cookies[0].Name != auth.CSRFCookieName {
+				t.Fatalf("%s: /api/auth/me: %d %s, cookies %v", status, rec.Code, rec.Body, cookies)
+			}
+			// It keeps the session and hands out the token to sign in again with, which the browser may have lost.
+			again := httptest.NewRequest(http.MethodPost, "/", nil)
+			again.AddCookie(w.web)
+			again.Header.Set(auth.HeaderCSRF, cookies[0].Value)
+			if !w.s.sessions.ValidateCSRF(again) {
+				t.Errorf("%s: the token is not this session's", status)
 			}
 		}
 		w.kyIdentitySays("active")
@@ -1258,7 +1267,7 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		r := httptest.NewRequest(http.MethodGet, "/api/export", nil)
+		r := httptest.NewRequest(http.MethodGet, "/api/e2ee/v1/calendars", nil)
 		r.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		w.s.ServeHTTP(rec, r)

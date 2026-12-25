@@ -243,3 +243,8 @@ code.code-field { flex: 1; min-width: 0; padding: .55rem .75rem; border: 1px sol
 /* A sign-out the server did not finish floats over whichever screen shows until it is retried. */
 .sign-out-unfinished { position: fixed; inset: auto var(--space-4) var(--space-4); z-index: 50; max-width: 560px; margin-inline: auto; }
 .sign-out-unfinished button { margin-left: .5rem; }
+
+/* The one page of an export-only sign-in, without the app frame. */
+.ky-content.export-only { display: grid; gap: 16px; max-width: 48rem; margin-inline: auto; }
+.export-only .card { display: grid; gap: 12px; }
+p[role='status']:empty { padding: 0; border: 0; background: none; }

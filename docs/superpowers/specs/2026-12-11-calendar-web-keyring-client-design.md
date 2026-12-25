@@ -382,7 +382,8 @@ account, with a device and bundle but no personal calendar or task list"):
   list) is locked behind *Unlock with Krotri Account*, and the client signs nothing.** Calendar
   recognizes an admin from the ID token's `roles` claim (`kycalendar.admin`, exact match) and sets
   `handoff_expected = true` for `kycalendar.admin` sessions while keeping `handoff_expected = false`
-  for staff and `export_only` sessions.
+  for staff sessions. (Since 2026-12-24 an `export_only` session expects one too: KyIdentity hands it
+  the existing key, `delivered` stays false, and it only reads.)
   - **Current KyIdentity blocker (verified on `KyIdentity-server` `origin/master`).** Today
     KyIdentity rejects every account whose `users.role != 'user'` across all four keyring gates:
     `internal/store/keyring.go:135-139` (`keyringPrincipalSQL`: `u.role='user' AND o.kind IN

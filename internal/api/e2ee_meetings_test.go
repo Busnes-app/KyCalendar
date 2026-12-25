@@ -95,6 +95,12 @@ func TestE2EEP6MeetingRoomIsGenericAndSealed(t *testing.T) {
 		map[string]any{"skeleton": string(skel), "sealed": own, "meeting": true}, withHeader(w.bob.proof("PUT", "/api/e2ee/v1/calendars/"+calID+"/objects/x.ics"), "If-None-Match", "*")); rec.Code == http.StatusCreated {
 		t.Fatal("another account switched a meeting on in alice's calendar")
 	}
+	// No client opens an event with a room link yet, so a hosted server takes none.
+	if rec := e2eeReq(t, w.srv, w.alice.sess, "PUT", path, map[string]any{"skeleton": string(skel), "sealed": own, "meeting": true},
+		withHeader(w.alice.proof("PUT", path), "If-None-Match", "*")); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "not_available") || len(w.objects(calID)) != 0 {
+		t.Fatalf("a hosted event took a meeting: %d %s", rec.Code, rec.Body.String())
+	}
+	api.AllowSealedMeetingsForTest(w.srv)
 	if rec := e2eeReq(t, w.srv, w.alice.sess, "PUT", path, map[string]any{"skeleton": string(skel), "sealed": own, "meeting": true},
 		withHeader(w.alice.proof("PUT", path), "If-None-Match", "*")); rec.Code != http.StatusCreated {
 		t.Fatalf("sealed PUT with a meeting: %d %s", rec.Code, rec.Body.String())

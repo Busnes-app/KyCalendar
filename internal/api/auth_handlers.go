@@ -218,9 +218,17 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
 	user, sess, err := s.sessions.AuthenticateRequest(r)
 	if errors.Is(err, auth.ErrOrgNotActive) {
-		s.writeAPIError(w, errOrgNotServing) // not signed out: the session works again with the org
+		// Not signed out: the session works again with the org. The page offers a new sign-in, for an
+		// export, and a browser that lost the token couldn't start it.
+		s.sessions.RestoreCSRF(w, r)
+		s.writeAPIError(w, errOrgNotServing)
 		return
 	}
 	if err != nil && !auth.SignedOut(err) {
@@ -242,7 +250,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 	me := map[string]any{"authenticated": true, "user": user}
 	if sess.ExportOnly {
-		me["exportOnly"] = true // this sign-in may only download (GET /api/export)
+		me["exportOnly"] = true // this sign-in may only read, for an export (auth.exportOnlyRoutes)
 	}
 	s.writeJSON(w, http.StatusOK, me)
 }

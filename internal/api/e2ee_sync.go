@@ -690,6 +690,10 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an event takes a video meeting", "code": "meetings_off"})
 			return
 		}
+		if s.hosted() && *req.Meeting && !s.sealedMeetings {
+			s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Video meetings aren't available yet", "code": bookingLater})
+			return
+		}
 		prev, err := s.store.Calendars().GetObject(r.Context(), cal.ID, name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			s.writeE2EEStoreError(w, err)

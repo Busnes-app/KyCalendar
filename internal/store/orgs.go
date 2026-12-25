@@ -167,10 +167,20 @@ func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
 func (s *SQLStore) OrgExportable(ctx context.Context, id OrgID) (OrgState, error) {
 	var st OrgState
 	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT CASE
-WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'deletion_scheduled' AND enabled AND `+s.fresh()+s.inCell()+`) THEN 1
-WHEN EXISTS (SELECT 1 FROM orgs WHERE id = ? AND (status = 'stale' OR (status = 'deletion_scheduled' AND enabled`+s.inCell()+`))) THEN 2
-ELSE 0 END`), id, id).Scan(&st)
+WHEN `+s.orgExportable("?", s.fresh())+` THEN 1
+WHEN `+s.orgExportable("?")+` OR EXISTS (SELECT 1 FROM orgs WHERE id = ? AND status = 'stale') THEN 2
+ELSE 0 END`), id, id, id).Scan(&st)
 	return st, err
+}
+
+// orgExportable is a SQL condition: the org whose ID is col is due for deletion and enabled, and
+// every condition in and holds. col and and are code, never input.
+func (s *SQLStore) orgExportable(col string, and ...string) string {
+	where := "orgs.id = " + col + " AND orgs.status = 'deletion_scheduled' AND orgs.enabled"
+	for _, c := range and {
+		where += " AND " + c
+	}
+	return "EXISTS (SELECT 1 FROM orgs WHERE " + where + s.inCell() + ")"
 }
 
 // ServingOrgs lists the orgs that serve now (orgServes), by ID: those whose suite groups the
