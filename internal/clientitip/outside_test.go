@@ -1,0 +1,167 @@
+package clientitip
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/Busnes-app/ky-primitives/xwing"
+
+	"github.com/Busnes-app/kycalendar/internal/calpart"
+	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+)
+
+const patAddr = "pat@partner.example"
+
+// withPat is alice's and bob's office, where pat is outside.
+func withPat(t *testing.T) (alice, bob *desk, read func(Message) string) {
+	t.Helper()
+	o := newOffice(t, "alice", "bob")
+	kp := newTestKyPost(t, tCell, tNow)
+	alice, bob = o.desk["alice"], o.desk["bob"]
+	for _, d := range o.desk {
+		d.env.KyPost, d.env.Outside = kp.pins, []string{"Pat@Partner.example"}
+	}
+	return alice, bob, func(m Message) string {
+		t.Helper()
+		if m.Kind != KindKyPost || m.Skeleton != nil || m.Record != nil {
+			t.Fatalf("not mail: %+v", m)
+		}
+		noMarker(t, m)
+		ics, err := xwing.Open(xwingPriv(t, kp.next), []byte("kycalendar/e2ee/v3/kypost-mail"), m.KyPost.AAD(), m.Sealed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(ics)
+	}
+}
+
+func (d *desk) plan(ics []byte, guests ...string) *GuestPlan {
+	d.t.Helper()
+	plan, err := d.env.PlanGuests(GuestEdit{Old: d.copy.Base, New: ics, Guests: guests, State: d.copy.State})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return plan
+}
+
+// approved plans, shows, and plans again with the user's yes.
+func (d *desk) approved(ics []byte, guests ...string) (*GuestPlan, MailPreview) {
+	d.t.Helper()
+	d.env.Approved = nil
+	asked := d.plan(ics, guests...)
+	if len(asked.Mail) != 1 || len(asked.Messages) != 0 {
+		d.t.Fatalf("not asked first: %+v", asked)
+	}
+	d.env.Approved = asked.Mail
+	return d.keep(d.plan(ics, guests...), nil, ""), asked.Mail[0]
+}
+
+// Somebody outside gets a mail of their own that names nobody else, and only the words the organizer has seen.
+func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
+	alice, bob, read := withPat(t)
+	const both = "bob@acme.example"
+	first, shown := alice.approved(lunch(), both, patAddr)
+	if shown.Address != patAddr || shown.WasInside || !strings.Contains(shown.Text, secret) || strings.Contains(shown.Text, "bob") {
+		t.Fatalf("shown: %+v", shown)
+	}
+	if len(first.Messages) != 2 || len(first.NotSetUp) != 0 {
+		t.Fatalf("messages: %+v", first.Messages)
+	}
+	mail := only(t, &Plan{Messages: first.Messages}, patAddr)
+	ics := read(mail)
+	if strings.Contains(ics, "bob") || strings.Count(ics, "ATTENDEE") != 1 || !strings.Contains(ics, "ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:"+patAddr) {
+		t.Fatalf("the mail:\n%s", ics)
+	}
+	out, code := calpart.CheckOutgoing([]byte(ics), "REQUEST", "alice@acme.example", patAddr)
+	if code != calpart.None {
+		t.Fatalf("KyPost refuses it: %s", code)
+	}
+	if subject, text := out.Text(true); subject != shown.Subject || text != shown.Text {
+		t.Fatalf("KyPost writes %q %q, shown %q %q", subject, text, shown.Subject, shown.Text)
+	}
+	if g, _ := Guests(alice.copy.Base, alice.copy.State); len(g) != 2 || g[1].Address != patAddr || g[1].Told != skeleton.ToldOutside || g[0].Told != skeleton.ToldInside {
+		t.Fatalf("guests: %+v", g)
+	}
+	bob.take(bob.open(msgTo(t, first, "bob")))
+
+	// The yes was to those words: another time is another mail, now as a change.
+	moved := edited(alice.copy.Base, later)
+	if again := alice.plan(moved, both, patAddr); len(again.Mail) != 1 || len(again.Messages) != 0 || again.Mail[0].Text == shown.Text {
+		t.Fatalf("a changed event went out unseen: %+v", again)
+	}
+	_, shown = alice.approved(moved, both, patAddr)
+	if !strings.Contains(strings.ToLower(shown.Subject), "update") && !strings.Contains(strings.ToLower(shown.Subject), "change") {
+		t.Fatalf("a change reads like an invitation: %q", shown.Subject)
+	}
+	off, shown := alice.approved(alice.copy.Base, both)
+	if len(off.Messages) != 1 || off.Messages[0].Method != itip.MethodCancel || !strings.Contains(read(off.Messages[0]), "STATUS:CANCELLED") || shown.WasInside {
+		t.Fatalf("pat isn't invited any more: %+v", off.Messages)
+	}
+}
+
+// Nobody of the organization gets mail, whatever the server calls them, and nobody the server doesn't
+// call outside. What was encrypted until now says so before it is mailed.
+func TestNoMailToColleagues(t *testing.T) {
+	alice, _, _ := withPat(t)
+	alice.env.Outside = []string{"bob@acme.example"}
+	if r := alice.env.Classify("bob@acme.example"); r.Class != Internal {
+		t.Fatalf("bob, called outside by the server: %+v", r)
+	}
+	if r := alice.env.Classify("dora@acme.example"); r.Class != Unenrolled {
+		t.Fatalf("a colleague without a key: %+v", r)
+	}
+	plan := alice.keep(alice.plan(lunch(), patAddr), nil, "")
+	if len(plan.Messages) != 1 || plan.Messages[0].Kind != KindSkeletonOnly {
+		t.Fatalf("somebody nobody calls outside: %+v", plan.Messages)
+	}
+	alice.env.Outside = []string{patAddr}
+	if _, shown := alice.approved(edited(alice.copy.Base, later), patAddr); !shown.WasInside {
+		t.Fatalf("mail to somebody told inside before: %+v", shown)
+	}
+}
+
+func TestEventsThatCantBeMailed(t *testing.T) {
+	alice, _, _ := withPat(t)
+	for name, c := range map[string]struct {
+		ics  []byte
+		want error
+	}{
+		"a time without a zone": {lunch("DTSTART:20261210T090000Z=>DTSTART:20261210T090000", "DTEND:20261210T100000Z=>DTEND:20261210T100000"), ErrNotMailable},
+		"too long a text":       {lunch("DESCRIPTION:agenda=>DESCRIPTION:" + strings.Repeat("a", calpart.MaxOutgoing)), ErrTextTooLong},
+	} {
+		if plan, err := alice.env.PlanGuests(GuestEdit{New: c.ics, Guests: []string{patAddr}}); !errors.Is(err, c.want) {
+			t.Errorf("%s: %+v, %v", name, plan, err)
+		}
+	}
+	// A build without a key for KyPost shows the mail but sends nothing.
+	alice.env.KyPost = nil
+	alice.env.Approved = alice.plan(lunch(), patAddr).Mail
+	if plan, err := alice.env.PlanGuests(GuestEdit{New: lunch(), Guests: []string{patAddr}}); !errors.Is(err, ErrNoMail) {
+		t.Fatalf("no key: %+v, %v", plan, err)
+	}
+}
+
+// An answer goes by mail to an organizer who invited by mail, never to one whose invitation was signed.
+func TestAnswerToAnOrganizerOutside(t *testing.T) {
+	_, bob, read := withPat(t)
+	object := event(patAddr, "uid-pat", 3, "agenda", "bob@acme.example", "carol@acme.example")
+	st := skeleton.State{}
+	in := st.Instance("")
+	in.Unsigned = &skeleton.Message{MessageID: mailEvent + "1", Method: itip.MethodRequest, Pair: skeleton.Pair{Sequence: 3, DTStamp: tNow}}
+	plan, err := bob.env.PlanAnswer(AnswerEdit{Object: object, State: st, Answer: "ACCEPTED"})
+	if err != nil || len(plan.Messages) != 1 {
+		t.Fatalf("the answer: %+v, %v", plan, err)
+	}
+	ics := read(plan.Messages[0])
+	if out, code := calpart.CheckOutgoing([]byte(ics), "REPLY", "bob@acme.example", patAddr); code != calpart.None || out.Sequence() != 3 ||
+		!strings.Contains(ics, "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@acme.example") || strings.Contains(ics, "carol") || strings.Contains(ics, secret) {
+		t.Fatalf("the reply, %s:\n%s", code, ics)
+	}
+	st = plan.State.Clone()
+	st.Instance("").Unsigned.MessageID = "from-a-colleague"
+	if plan, err := bob.env.PlanAnswer(AnswerEdit{Object: plan.Object, State: st, Answer: "DECLINED"}); err != nil || len(plan.Refused) != 1 || len(plan.Messages) != 0 {
+		t.Fatalf("an answer to somebody who left: %+v, %v", plan, err)
+	}
+}
