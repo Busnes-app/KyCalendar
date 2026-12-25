@@ -49,7 +49,8 @@ the formats and their checks.
   an operation is about, as `clientitip.Env`. `Trust` says how far the pins know somebody's served identity:
   `new`, `known`, `verified` (safety number compared) or `changed`, which is also an address remembered for
   another account, and somebody never seen before whose keys were replaced without the old one's signature
-  (the number is compared first); whoever is `changed` isn't in the `Env`, so nothing they sign counts and nothing is
+  (the number is compared first), and a bundle whose email isn't a plain address (the case of A to Z aside). Emails
+  are compared as `clientitip.MemberAddress`, never raw; whoever is `changed` isn't in the `Env`, so nothing they sign counts and nothing is
   sealed to them. `OpenedItem.Copy` and `Source` are a stored item as those rules read it. `ReadItem` adds
   `meeting` (organizer, `mine`, `ended`, `mark`, own answer, `signed_by`, guests); the guests' answers come
   only from the organizer's sealed record. A mark (`itip.Mark`) expands to nothing and isn't exported.

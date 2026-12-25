@@ -211,7 +211,7 @@ func TestInviteAnswerMoveAndLateAnswer(t *testing.T) {
 	}
 	yes := bob.answer(inv, "ACCEPTED")
 	noMarker(t, yes)
-	if r := alice.reply(yes, "bob"); !r.Counts || !r.Signed || r.Answer != "ACCEPTED" {
+	if r := alice.reply(yes, "bob"); !r.Counts || r.Signer == "" || r.Answer != "ACCEPTED" {
 		t.Fatalf("alice files %+v", r)
 	}
 	if g := alice.guest("bob"); g.Answer != "ACCEPTED" || g.AnswerIsOld || g.Behind != "" || !g.Delivered {
@@ -366,6 +366,90 @@ func TestRemovedAndInvitedAgain(t *testing.T) {
 	}
 }
 
+// Whoever is invited again starts over: an answer from before the removal never counts, whatever became of
+// the cancellation and of the new invitation.
+func TestAnswerFromBeforeARemoval(t *testing.T) {
+	for name, then := range map[string]func(t *testing.T, alice *desk, remove func(notTold ...string) *GuestPlan, again func() *GuestPlan) (told bool){
+		"removed without being told": func(_ *testing.T, _ *desk, remove func(...string) *GuestPlan, again func() *GuestPlan) bool {
+			remove("bob")
+			again()
+			return true
+		},
+		"the cancellation failed": func(t *testing.T, alice *desk, remove func(...string) *GuestPlan, again func() *GuestPlan) bool {
+			off := remove()
+			alice.copy.State = Settle(alice.copy.State, nil, []string{msgTo(t, off, "bob").MessageID})
+			again()
+			return true
+		},
+		"the cancellation fails after the new invitation": func(t *testing.T, alice *desk, remove func(...string) *GuestPlan, again func() *GuestPlan) bool {
+			off := remove()
+			again()
+			alice.copy.State = Settle(alice.copy.State, nil, []string{msgTo(t, off, "bob").MessageID})
+			return true
+		},
+		"the new invitation fails": func(t *testing.T, alice *desk, remove func(...string) *GuestPlan, again func() *GuestPlan) bool {
+			remove("bob")
+			alice.copy.State = Settle(alice.copy.State, nil, []string{msgTo(t, again(), "bob").MessageID})
+			return false
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOffice(t, "alice", "bob", "carol")
+			alice, bob := o.desk["alice"], o.desk["bob"]
+			first := alice.save(lunch(), nil, "bob", "carol")
+			yes := bob.answer(bob.open(msgTo(t, first, "bob")), "ACCEPTED") // still under way
+			var back *GuestPlan
+			told := then(t, alice, func(notTold ...string) *GuestPlan { return alice.save(alice.copy.Base, notTold, "carol") },
+				func() *GuestPlan { back = alice.save(alice.copy.Base, nil, "bob", "carol"); return back })
+			if r := alice.reply(yes, "bob"); r.Counts || r.Old || answerOf(r.Object, "bob@acme.example") != "NEEDS-ACTION" {
+				t.Fatalf("an answer from before the removal: %+v", r)
+			}
+			want := GuestView{Address: "bob@acme.example", Earlier: "ACCEPTED", Behind: BehindNever}
+			if g := alice.guest("bob"); told {
+				want.Behind, want.MessageID = "", msgTo(t, back, "bob").MessageID
+				if g != want {
+					t.Fatalf("bob: %+v, want %+v", g, want)
+				}
+			} else if g != want {
+				t.Fatalf("bob, whom nothing reached: %+v, want %+v", g, want)
+			}
+			if !told { // told now, his answer counts
+				re, err := alice.env.Remind(alice.copy.Base, alice.copy.State, mails([]string{"bob"}))
+				back = alice.keep(re, err, "")
+			}
+			if r := alice.reply(bob.answer(bob.open(msgTo(t, back, "bob")), "TENTATIVE"), "bob"); !r.Counts {
+				t.Fatalf("the answer to the new invitation: %+v", r)
+			}
+			if g := alice.guest("bob"); g.Answer != "TENTATIVE" || g.AnswerIsOld {
+				t.Fatalf("bob answered anew: %+v", g)
+			}
+		})
+	}
+}
+
+// An answer to the version a guest has stays, and says that it is an old one, also when the event was put
+// back to the time it had: what they were sent last counts.
+func TestAnswerToTheVersionBefore(t *testing.T) {
+	st := skeleton.State{{Moved: 1, Guests: []skeleton.GuestState{{Address: "mailto:bob@acme.example",
+		Versions: []skeleton.GuestVersion{{Sequence: 1, Since: 1, MessageID: "a", Arrived: true}, {Sequence: 3, Since: 3, MessageID: "b"}},
+		Answer:   &skeleton.GuestAnswer{PartStat: "ACCEPTED", Sequence: 2, Named: true}}}}}
+	gs, err := Guests(lunch(), st)
+	if err != nil || len(gs) != 1 || gs[0].Answer != "ACCEPTED" || !gs[0].AnswerIsOld {
+		t.Fatalf("%+v %v", gs, err)
+	}
+}
+
+// The last guest's answer was under way when they were removed: they are no guest, and the event is nobody else's.
+func TestAnswerAfterTheLastGuestWasRemoved(t *testing.T) {
+	o := newOffice(t, "alice", "bob")
+	alice, bob := o.desk["alice"], o.desk["bob"]
+	yes := bob.answer(bob.open(msgTo(t, alice.save(lunch(), nil, "bob"), "bob")), "ACCEPTED")
+	alice.save(alice.copy.Base, nil)
+	if _, err := alice.env.FileReply(ReplyIn{Record: yes.Record, Skeleton: yes.Skeleton, Attendee: "bob@acme.example"}, alice.copy, true); !errors.Is(err, skeleton.ErrNotAttendee) {
+		t.Fatal(err)
+	}
+}
+
 func TestLeftOutThenTold(t *testing.T) {
 	o := newOffice(t, "alice", "bob", "carol")
 	alice, bob := o.desk["alice"], o.desk["bob"]
@@ -496,7 +580,7 @@ func TestUnsignedAndForged(t *testing.T) {
 	yes = bob.answer(bob.open(msgTo(t, alice.save(lunch(), nil, "bob", "mallory"), "bob")), "ACCEPTED")
 	for name, m := range map[string]Message{"unsigned": strip(yes), "forged": {Record: resign(t, yes.Record, devRef(bob.p), o2.desk["mallory"].p.dev.DeviceSign), Skeleton: yes.Skeleton}} {
 		r, err := alice.env.FileReply(ReplyIn{Record: m.Record, Skeleton: m.Skeleton, Attendee: "bob@acme.example"}, alice.copy, true)
-		if err != nil || r.Signed || r.Counts || answerOf(r.Object, "bob@acme.example") != "NEEDS-ACTION" {
+		if err != nil || r.Signer != "" || r.Counts || answerOf(r.Object, "bob@acme.example") != "NEEDS-ACTION" {
 			t.Fatalf("%s answer: %+v, %v", name, r, err)
 		}
 		gs, _ := Guests(r.Object, r.State)

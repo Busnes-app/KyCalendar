@@ -151,6 +151,8 @@ export type PersonalCalendar = {
   // Somebody else's calendar, shared with this account: who owns it, by the address their verified
   // identity carries ('' while that isn't known).
   shared?: { owner: string };
+  // The sync token the server listed the collection with: its change history up to then is not needed.
+  head?: string;
   // The owner of an unreadable shared calendar, not accepted by this account yet.
   newOwner?: ChangedMember;
   snapshot: {
@@ -261,6 +263,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
       const name = shownText(meta ? meta.name : await calendarCrypto.personalMetadata(snapshot)) || (shared ? 'Shared calendar' : '');
       return { id, name, snapshot, components,
+        ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
         readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false,
         ...(meta ? { shared: { owner: shownText(meta.owner) } } : {}), ...(calendar.subscribed === true ? { subscribed: true as const } : {}) };
     } catch (error) {
@@ -352,6 +355,13 @@ export async function createCollection(session: CalendarSession, id: string, nam
 
 export type ShareOutcome = { shared: true; safetyNumber: string } | { shared: false; blocked: true; safetyNumber: string; member: string; head: string };
 
+/** What the server says when a limit is reached: trying again wouldn't help. */
+async function fullMessage(response: Response) {
+  if (response.status !== 507) return undefined;
+  const body: unknown = await response.json().catch(() => undefined);
+  return row(body) && typeof body.error === 'string' ? body.error : undefined;
+}
+
 /** Confirm a member's changed key after the user compared the new safety number with them, or with
  * `shared` (a calendar's ID) accept its owner for the first time. `address` is the one shown to the
  * user that this account hasn't accepted yet: it must still be the member's now. The browser signs the
@@ -386,7 +396,7 @@ export async function postSteps(session: CalendarSession, steps: ShareStep[], st
       method: 'POST', signal: session.lifetime.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
     });
-    if (!response.ok) throw new Error(stopped);
+    if (!response.ok) throw new Error(await fullMessage(response) ?? stopped);
   }
 }
 

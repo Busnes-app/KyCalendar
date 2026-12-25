@@ -502,6 +502,9 @@ func (s *SQLStore) SnapshotToSQLite(ctx context.Context, path string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.allowLong(ctx, tx, 0); err != nil {
+		return err
+	}
 	if err := checkSchemaVersion(ctx, tx); err != nil {
 		return err
 	}

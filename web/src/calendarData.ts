@@ -26,6 +26,8 @@ export interface CalendarData {
   subscribeCalendar?: typeof api.subscribeCalendar;
   updateSubscriptionLink?: typeof api.updateSubscriptionLink;
   refreshSubscription?: typeof api.refreshSubscription;
+  /** Removes a subscribed calendar where `deleteCalendar` is not offered. */
+  unsubscribeCalendar?: (id: string) => Promise<void>;
   importCSV?: typeof api.importCSV;
   /** Reads an import file before a new calendar is made for it (a source that cannot delete a
    * calendar again checks first). */

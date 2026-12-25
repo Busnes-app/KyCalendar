@@ -38,7 +38,8 @@ const (
 func Trust(pins *contentkey.PinState, account string, served *contentkey.Account) string {
 	head, ok := served.Bundles.Head()
 	t := pins.Contact(account)
-	if !ok || AddressTaken(pins, account, string(head.Field("email"))) {
+	email := string(head.Field("email"))
+	if !ok || !PlainAddress(email) || AddressTaken(pins, account, email) {
 		return TrustChanged
 	}
 	if len(t.Candidates) == 0 {
@@ -57,6 +58,19 @@ func Trust(pins *contentkey.PinState, account string, served *contentkey.Account
 	return TrustKnown
 }
 
+// PlainAddress reports whether email is an address as it stands. One that only becomes an address, or another
+// one, by being tidied up is nobody's: the case of A to Z is all that may differ. Other letters may not, since
+// some, like the Kelvin sign, turn into one of a to z.
+func PlainAddress(email string) bool {
+	addr, ok := itip.ParseAddress("mailto:" + email)
+	return ok && addr.Email() == strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		return r
+	}, email)
+}
+
 // PinnedAddress is the address in the newest bundle this account accepted for a member, whatever
 // their served bundle says now ("" when none is pinned).
 func PinnedAddress(pins *contentkey.PinState, account string) string {
@@ -71,9 +85,10 @@ func PinnedAddress(pins *contentkey.PinState, account string) string {
 
 // AddressTaken reports whether another pinned member already has the address.
 func AddressTaken(pins *contentkey.PinState, account, email string) bool {
+	addr := clientitip.MemberAddress(email)
 	for id, bundles := range pins.ContactBundles() {
 		if id != account && slices.ContainsFunc(bundles, func(b contentkey.Record) bool {
-			return strings.EqualFold(string(b.Field("email")), email)
+			return clientitip.MemberAddress(string(b.Field("email"))) == addr
 		}) {
 			return true
 		}

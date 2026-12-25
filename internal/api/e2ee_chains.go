@@ -317,14 +317,14 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 	// record the target device in revoked_devices BEFORE attempting the cutoff CAS commit so
 	// that even if the commit fails with 409 cutoff_stale, the revoked device's session is
 	// refused immediately on its very next request.
+	var dropped []string
 	if kind == "device" && devID != "" {
 		rec, derr := contentkey.DecodeRecord(body.Record)
 		if derr != nil || rec.Type != contentkey.TypeDevice || rec.Scope != string(org) || string(rec.Field("account ID")) != caller.ID {
 			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid device chain record", "code": "invalid_parts"})
 			return
 		}
-		if string(rec.Field("action")) == "revoke" {
-			targetDev := string(rec.Field("device ID"))
+		if endsKey(rec) {
 			signerPub, active, aerr := s.activeDeviceKey(r.Context(), org, caller.ID, devID)
 			if aerr != nil {
 				s.writeUnavailable(w, aerr)
@@ -344,26 +344,29 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device revoke signature invalid", "code": "bad_signature"})
 				return
 			}
-			if targetDev != "" {
-				if merr := s.store.E2EE().MarkDeviceRevoked(r.Context(), org, caller.ID, targetDev); merr != nil {
-					s.writeE2EEStoreError(w, merr)
-					return
-				}
-			}
 		}
-	}
-	req := buildAppendRequest(kind, caller.ID, caller.ID, devID, body)
-	if kind == "device" && devID != "" {
 		// A re-anchor can leave a device out without naming it in a revoke. Those inferred drops
 		// are recorded with the append, in its transaction: only a named revoke is recorded
 		// before the commit (EE9(1)), so a refused re-anchor revokes nothing.
-		dropped, derr := s.devicesDroppedBy(r.Context(), org, caller.ID, nil, [][]byte{body.Record})
-		if derr != nil {
-			s.writeUnavailable(w, derr)
+		if dropped, err = s.devicesDroppedBy(r.Context(), org, caller.ID, nil, [][]byte{body.Record}, nil); err != nil {
+			s.writeE2EEStoreError(w, err)
 			return
 		}
-		req.RevokedDevices = dropped
+		if targetDev := string(rec.Field("device ID")); endsKey(rec) && targetDev != "" {
+			if merr := s.store.E2EE().MarkDeviceRevoked(r.Context(), org, caller.ID, targetDev); merr != nil {
+				s.writeE2EEStoreError(w, merr)
+				return
+			}
+		}
 	}
+	if rec, derr := contentkey.DecodeRecord(body.Record); kind == "slot" && derr == nil && endsKey(rec) {
+		if _, err := s.devicesDroppedBy(r.Context(), org, caller.ID, nil, nil, [][]byte{body.Record}); err != nil {
+			s.writeE2EEStoreError(w, err)
+			return
+		}
+	}
+	req := buildAppendRequest(kind, caller.ID, caller.ID, devID, body)
+	req.RevokedDevices = dropped
 	if err := s.store.E2EE().AppendChainRecord(r.Context(), org, req); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
@@ -463,9 +466,9 @@ func (s *Server) handleE2EEIdentityReset(w http.ResponseWriter, r *http.Request)
 	}
 	// Every device the reset leaves inactive is recorded in the reset's own transaction, whether
 	// or not the client listed it: an explicit revoke record or one a re-anchor leaves out.
-	dropped, err := s.devicesDroppedBy(r.Context(), org, caller.ID, [][]byte{body.BundleRecord}, body.DeviceRecords)
+	dropped, err := s.devicesDroppedBy(r.Context(), org, caller.ID, [][]byte{body.BundleRecord}, body.DeviceRecords, body.SlotRecords)
 	if err != nil {
-		s.writeUnavailable(w, err)
+		s.writeE2EEStoreError(w, err)
 		return
 	}
 	for _, id := range dropped {
@@ -1297,8 +1300,9 @@ func (s *Server) handleE2EEAppendGroupChain(w http.ResponseWriter, r *http.Reque
 // devicesDroppedBy lists the devices that appending the given bundle and device records to
 // userID's verified chains drops (contentkey.DroppedDevices). A bound native session reads until
 // its device is in revoked_devices, so every drop is recorded there, not only explicit revokes
-// (design §3.3, Tier 1R). Unverifiable records are left out by the verification itself.
-func (s *Server) devicesDroppedBy(ctx context.Context, org store.OrgID, userID string, newBundles, newDevices [][]byte) ([]string, error) {
+// (design §3.3, Tier 1R). Unverifiable records are left out by the verification itself, but one that ends a
+// device or a slot is refused (store.ErrChainConflict); newSlots are the slot records of the same write.
+func (s *Server) devicesDroppedBy(ctx context.Context, org store.OrgID, userID string, newBundles, newDevices, newSlots [][]byte) ([]string, error) {
 	bundles, _, err := s.loadChainRecords(ctx, org, "bundle", userID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
@@ -1318,7 +1322,41 @@ func (s *Server) devicesDroppedBy(ctx context.Context, org store.OrgID, userID s
 	verify := func(bs, ds []contentkey.Record) *contentkey.DeviceChain {
 		return contentkey.VerifyDeviceChain(string(org), userID, contentkey.VerifyBundles(string(org), userID, bs).Identities, ds)
 	}
-	return contentkey.DroppedDevices(verify(bundles, devs), verify(slices.Concat(bundles, nb), slices.Concat(devs, nd))), nil
+	before, after := verify(bundles, devs), verify(slices.Concat(bundles, nb), slices.Concat(devs, nd))
+	if !removalsAccepted(nd, after.Accepted) {
+		return nil, store.ErrChainConflict
+	}
+	ns, err := decodeRecords(newSlots)
+	if err != nil {
+		return nil, store.ErrChainConflict // what the store answers to one
+	}
+	if slices.ContainsFunc(ns, endsKey) { // the whole slot chain is read and verified only for these
+		slots, _, err := s.loadChainRecords(ctx, org, "slot", userID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		ids := contentkey.VerifyBundles(string(org), userID, slices.Concat(bundles, nb)).Identities
+		if !removalsAccepted(ns, contentkey.VerifySlotChain(string(org), userID, ids, after, slices.Concat(slots, ns)).Accepted) {
+			return nil, store.ErrChainConflict
+		}
+	}
+	return contentkey.DroppedDevices(before, after), nil
+}
+
+// endsKey reports whether r revokes a device or removes a slot.
+func endsKey(r contentkey.Record) bool {
+	return r.Type == contentkey.TypeDevice && string(r.Field("action")) == "revoke" ||
+		r.Type == contentkey.TypeSlot && string(r.Field("action")) == "remove"
+}
+
+// removalsAccepted reports whether every revoke and remove in recs stands on its chain, as the clients judge
+// it: it names a device or slot that is there. The store keeps room for removals only, so one that takes
+// nothing away must not use it.
+func removalsAccepted(recs []contentkey.Record, accepted map[[32]byte]contentkey.Record) bool {
+	return !slices.ContainsFunc(recs, func(r contentkey.Record) bool {
+		_, ok := accepted[r.Hash()]
+		return endsKey(r) && !ok
+	})
 }
 
 func decodeRecords(raws [][]byte) ([]contentkey.Record, error) {

@@ -214,8 +214,8 @@ func TestHostedTransactionTimeoutsAreLocal(t *testing.T) {
 	if err := s.db.QueryRowContext(ctx, query).Scan(&lock, &statement); err != nil {
 		t.Fatal(err)
 	}
-	if lock != defaultLock || statement != defaultStatement {
-		t.Fatalf("timeouts leaked onto the pooled connection: %s, %s", lock, statement)
+	if lock != "5s" || statement != "1min" {
+		t.Fatalf("outside beginTx = %s, %s; want the connection's 5s, 1min", lock, statement)
 	}
 }
 

@@ -78,6 +78,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "remove-group-calendars":
+			if err := runRemoveGroupCalendars(os.Args[2:]); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
+				fmt.Fprintln(os.Stderr, "remove-group-calendars:", err)
+				os.Exit(1)
+			}
+			return
 		case "advance-storage-sequence":
 			if err := runAdvanceStorageSequence(os.Args[2:]); err != nil {
 				if errors.Is(err, flag.ErrHelp) {
@@ -455,6 +464,11 @@ func prune(ctx context.Context, st store.Store) {
 	// The completion log feeds streaks and insights (12 weeks); search rows of deleted lists go too.
 	if err := st.Tasks().PruneTasks(ctx, time.Now().Add(-400*24*time.Hour)); err != nil {
 		log.Printf("task log prune failed: %s", store.Cause(err))
+	}
+	// Sign-ins past their deadline. What a phone still has to hear about its own stays for
+	// store.NativeTombstoneTTL, counted again from each later sign-out.
+	if err := st.Sessions().CleanExpiredSessions(ctx); err != nil {
+		log.Printf("expired sign-ins not removed: %s", store.Cause(err))
 	}
 }
 

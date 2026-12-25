@@ -301,6 +301,18 @@ export function CalendarSidebar({ calendars, hidden, onToggle, onChanged }: Prop
                     <Trash2 size={14} aria-hidden="true" />
                   </button>
                 )}
+                {c.subscription && !data.deleteCalendar && data.unsubscribeCalendar && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-danger kc-icon"
+                    aria-label={`Unsubscribe from ${c.name}`}
+                    title="Unsubscribe"
+                    onClick={() => window.confirm(`Unsubscribe from ${c.name}? The calendar and its events are removed here. Its publisher keeps the original.`)
+                      && void run(() => data.unsubscribeCalendar!(c.id), 'Could not unsubscribe')}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                )}
               </span>
             </div>
             {!c.components.includes('VEVENT') && data.tasksPage && <div className="kc-sub"><a href="#/tasks">Tasks · open in Tasks</a></div>}

@@ -152,11 +152,16 @@ func (w *guestWork) close() {
 	clear(w.copy.Base)
 }
 
+// names reports whether bundle is of somebody with the address addr.
+func names(bundle contentkey.Record, addr itip.Address) bool {
+	return clientitip.MemberAddress(string(bundle.Field("email"))) == string(addr)
+}
+
 // accountAt is the served account whose bundle names addr, "" for none or several.
 func (w *guestWork) accountAt(addr itip.Address) string {
 	found := ""
 	for id, ac := range w.dir {
-		if head, ok := ac.Bundles.Head(); ok && id != w.a.Account && strings.EqualFold(string(head.Field("email")), addr.Email()) {
+		if head, ok := ac.Bundles.Head(); ok && id != w.a.Account && names(head, addr) {
 			if found != "" {
 				return ""
 			}
@@ -181,13 +186,13 @@ func (w *guestWork) blocked(addr itip.Address) bool {
 		if ac == nil {
 			if slices.ContainsFunc(served.Bundles, func(b []byte) bool {
 				r, err := contentkey.DecodeRecord(b)
-				return err == nil && r.Type == contentkey.TypeBundle && strings.EqualFold(string(r.Field("email")), addr.Email())
+				return err == nil && r.Type == contentkey.TypeBundle && names(r, addr)
 			}) {
 				return true
 			}
 			continue
 		}
-		if head, _ := ac.Bundles.Head(); strings.EqualFold(string(head.Field("email")), addr.Email()) {
+		if head, _ := ac.Bundles.Head(); names(head, addr) {
 			if named++; named > 1 || clientcore.Trust(w.state, id, ac) == clientcore.TrustChanged {
 				return true
 			}
@@ -207,6 +212,10 @@ func (w *guestWork) meet(addrs []string) (refused []string, err error) {
 			continue
 		}
 		id := w.accountAt(addr)
+		if r := w.env.Classify(s); id == "" && r.Class == clientitip.Internal && r.Account != w.a.Account {
+			refused = append(refused, s) // sealed to an identity that nothing here would remember
+			continue
+		}
 		if id == "" || clientcore.Trust(w.state, id, w.dir[id]) != clientcore.TrustNew {
 			continue
 		}
@@ -461,11 +470,11 @@ func answerGuests(in [][]byte) (any, error) {
 	return w.answer(w.copy.Base, w.copy.State, w.opened.Source(), false)
 }
 
-// answer plans an answer to object's organizer. With signed, when what they signed is filed, it remembers
-// them also when nothing goes to them.
-func (w *guestWork) answer(object []byte, state skeleton.State, src skeleton.Source, signed bool) (any, error) {
+// answer plans an answer to object's organizer. With first, when something is filed that they signed and
+// this account sees them for the first time, it remembers them also when nothing goes to them.
+func (w *guestWork) answer(object []byte, state skeleton.State, src skeleton.Source, first bool) (any, error) {
 	r := &w.req
-	if signed {
+	if first {
 		if refused, err := w.meet([]string{string(organizerOf(object))}); err != nil {
 			return guestProblem(err)
 		} else if len(refused) > 0 {
@@ -490,6 +499,19 @@ func (m *inboxMessage) isOld() bool {
 	return m.invitation != nil && m.invitation.Outcome == clientitip.InvitationOld || m.reply != nil && m.reply.Old
 }
 
+// namedSigner is the account a message's record names as its signer, before any signature is checked.
+func namedSigner(raw []byte) string {
+	rec, err := contentkey.DecodeRecord(raw)
+	switch {
+	case err != nil:
+	case rec.Type == contentkey.TypeEnvelope:
+		return string(rec.Field("sender account"))
+	case rec.Type == contentkey.TypeReply:
+		return string(rec.Field("attendee account"))
+	}
+	return ""
+}
+
 func (w *guestWork) message() (*inboxMessage, error) {
 	r := &w.req.Inbox
 	if r.ID == "" || r.MailFrom != "" {
@@ -510,10 +532,10 @@ func (w *guestWork) message() (*inboxMessage, error) {
 			var err error
 			// The signing device must still be on the list now: when it signed can't be known.
 			if m.reply, err = env.FileReply(clientitip.ReplyIn{Record: r.Record, Comment: r.Sealed, Skeleton: []byte(r.Skeleton),
-				Attendee: string(m.attendee), ReceivedAfterEnding: true}, w.copy, true); err != nil || !m.reply.Signed {
+				Attendee: string(m.attendee), ReceivedAfterEnding: true}, w.copy, true); err != nil {
 				return "", err
 			}
-			return w.accountAt(m.attendee), nil
+			return m.reply.Signer, nil
 		}
 		var err error
 		if m.invitation, err = env.OpenInvitation(clientitip.Inbound{Record: r.Record, Sealed: r.Sealed, Skeleton: []byte(r.Skeleton), ReceivedAfterEnding: true}, w.copy); err != nil {
@@ -521,11 +543,17 @@ func (w *guestWork) message() (*inboxMessage, error) {
 		}
 		return m.invitation.Signer, nil
 	}
-	// Whoever's identity changed isn't in env, so what they signed is opened as unsigned.
-	if everybody := *w.env; len(w.dir) != len(w.env.Dir) {
-		everybody.Dir = w.dir
-		if who, err := open(&everybody); err == nil && who != "" && w.env.Dir[who] == nil {
-			m.signer, m.changed = who, true
+	// Whoever's identity changed isn't in env, so what they signed is opened as unsigned there. First only
+	// with them, whoever else has the address: they signed it or they didn't.
+	if id := namedSigner(r.Record); w.dir[id] != nil && w.env.Dir[id] == nil {
+		only := *w.env
+		only.Dir = contentkey.Directory{w.a.Account: w.dir[w.a.Account], id: w.dir[id]}
+		who, err := open(&only)
+		if err != nil {
+			return nil, err // also a good signature over a comment that doesn't open: it isn't nobody's message
+		}
+		if m.signer, m.changed = who, who != ""; m.changed && m.reply != nil {
+			return m, nil // as they signed it, not as the server tells it
 		}
 	}
 	signed := *m
@@ -537,8 +565,8 @@ func (w *guestWork) message() (*inboxMessage, error) {
 		m.signer = who
 	} else if m.isOld() != signed.isOld() {
 		// Its signature says whether it is old. If it isn't, it is shown, not lost, until the person decides.
-		m.reply, m.invitation = signed.reply, signed.invitation
-		if inv := m.invitation; inv != nil && inv.Outcome != clientitip.InvitationOld {
+		m.invitation = signed.invitation
+		if inv := m.invitation; inv.Outcome != clientitip.InvitationOld {
 			inv.Outcome, inv.Object = clientitip.InvitationBeside, nil
 		}
 	}
@@ -601,7 +629,8 @@ func fileInboxItem(in [][]byte) (any, error) {
 	if err != nil {
 		return guestProblem(err)
 	}
-	switch trust := w.trust(m); {
+	trust := w.trust(m)
+	switch {
 	case m.isOld():
 		return map[string]any{"drop": true}, nil
 	case trust == clientcore.TrustChanged: // before anything else: what they signed isn't lost
@@ -617,7 +646,7 @@ func fileInboxItem(in [][]byte) (any, error) {
 		if !w.opened.HolderOnly() {
 			return nil, errInput // like every other change of the account's own event
 		}
-		if m.reply.Signed {
+		if trust == clientcore.TrustNew {
 			if refused, err := w.meet([]string{string(m.attendee)}); err != nil {
 				return guestProblem(err)
 			} else if len(refused) > 0 {
@@ -631,7 +660,7 @@ func fileInboxItem(in [][]byte) (any, error) {
 	if err := w.env.FoldTarget(w.col.Chain.ID, w.col.Chain, inv.Organizer, w.item.UID); err != nil {
 		return nil, err
 	}
-	return w.answer(inv.Object, inv.State, inv.Source, inv.Signer != "")
+	return w.answer(inv.Object, inv.State, inv.Source, trust == clientcore.TrustNew)
 }
 
 // moveMark seals the mark of an ended event (itip.Mark) again for another calendar of the account's own,

@@ -329,6 +329,23 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 	s.writeJSON(w, http.StatusOK, v)
 }
 
+// handleDeleteSubscription ends a hosted subscription: the calendar goes with its events, their
+// history and its keys. It holds nothing of the caller's own. A server that isn't hosted deletes it
+// as any other calendar.
+func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
+	c, _ := s.subscribedCalendar(w, r)
+	if c == nil {
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	if err := s.store.Calendars().DeleteCalendar(ctx, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.writeError(w, http.StatusInternalServerError, "Failed to remove the subscription")
+		return
+	}
+	s.auditAction(ctx, r, "subscription.delete", c.ID, "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleRefreshSubscription(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(feedWriteBudget))
 	c, sub := s.subscribedCalendar(w, r)

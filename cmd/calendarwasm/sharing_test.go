@@ -478,6 +478,12 @@ func TestShareRefusesAnAddressPinnedToAnotherMember(t *testing.T) {
 	if out["mismatch"] != true || out["steps"] != nil {
 		t.Fatalf("moved a pinned address to another account: %v", out)
 	}
+	// Nor one that only counts as the typed address (a Kelvin sign for the k).
+	req.Contacts = map[string]contactChains{"bob": o.contacts["bob"], "mallory": enrollMemberAs(t, "mallory", "mi\u212Ae@example.test").chains()}
+	req.Email = "mike@example.test"
+	if out := invokeAccount(t, shareCalendar, mustJSON(t, req)); out["mismatch"] != true || out["steps"] != nil {
+		t.Fatalf("shared with a lookalike: %v", out)
+	}
 }
 
 // Opening a shared collection uses only members whose served identity is the one this account

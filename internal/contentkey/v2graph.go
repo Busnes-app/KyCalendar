@@ -24,12 +24,12 @@ var (
 	ErrTooLong  = errors.New("contentkey: chain has more records than a client verifies")
 )
 
-// maxChainRecords caps the records one bundle or device chain check takes, and maxChainRounds
+// MaxChainRecords caps the records one chain check takes, of every type but pins and slots, and maxChainRounds
 // the fixpoint rounds (each round can only refuse more records, and a real chain settles in two
 // or three). With n records, a round costs O(n²/64) bitset words for the ending graph's edges
 // plus O(n·p) per ending, re-anchor and dominator query; each signature is checked once per
 // chain check, not once per round. An account's bundles and devices stay far below both caps.
-const maxChainRecords = 1024
+const MaxChainRecords = 1024
 
 var maxChainRounds = 16 // a variable only so a test can lower it
 
@@ -75,7 +75,7 @@ type graph struct {
 func newGraph(recs []Record, typ string, inChain func(Record) bool) (*graph, map[[32]byte]error) {
 	g := &graph{nodes: map[[32]byte]*cnode{}, verified: map[string]error{}}
 	refused := map[[32]byte]error{}
-	if len(recs) > maxChainRecords {
+	if len(recs) > MaxChainRecords {
 		// Bound every later step (ending graph, dominator) before any work: refuse the chain.
 		for _, r := range recs {
 			refused[r.Hash()] = ErrTooLong

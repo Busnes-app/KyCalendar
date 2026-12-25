@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -18,7 +19,7 @@ func TestHostedPersonalObjectListing(t *testing.T) {
 	env := p4Env{t: t, srv: srv, st: st, cfg: cfg, org: "org-a"}
 	u := isolationUser(t, st, "owner", "user", env.org)
 	owner := env.enrollHosted(u)
-	path := "/api/e2ee/v1/calendars/cal-init-owner/objects?limit=2"
+	path := "/api/e2ee/v1/calendars/" + api.CalendarIDForTest("cal-init-owner") + "/objects?limit=2"
 	reply := e2eeReq(t, srv, owner.sess, "GET", path, nil, nil)
 	var page struct {
 		Names []string

@@ -130,8 +130,8 @@ func (e *p4Env) enrollUser(u *store.User) *p4Client {
 		IsOrgAdmin:     role == "admin",
 	}
 	if role != "admin" {
-		in.PersonalCalendarID = "cal-init-" + id
-		in.DefaultTaskListID = "tasks-init-" + id
+		in.PersonalCalendarID = api.CalendarIDForTest("cal-init-" + id)
+		in.DefaultTaskListID = api.CalendarIDForTest("tasks-init-" + id)
 	}
 	dev, res, err := contentkey.EnrollVerified(in)
 	if err != nil {
@@ -653,7 +653,7 @@ func TestE2EEP4DirectShareTamperSQLInjectAndAudit(t *testing.T) {
 	}
 	root := alice.fetchOrgRoot(dir)
 
-	calID := "cal_p4_direct"
+	calID := api.CalendarIDForTest("cal_p4_direct")
 	ck1 := alice.createPersonalCalendar(calID, dir)
 
 	// Alice grants Bob (editor) and Carol (reader).
@@ -916,7 +916,7 @@ func TestE2EEP4GroupKeysSplitCustodyAndUnreachableFormerWraps(t *testing.T) {
 	}
 
 	// Create group calendar C granted to G; Alice writes event ev1 under v1.
-	calID := "cal_p4_sc"
+	calID := api.CalendarIDForTest("cal_p4_sc")
 	if err := env.st.Calendars().CreateCalendar(ctx, &store.Calendar{
 		ID: calID, OrgID: env.org, OwnerKind: "group", OwnerID: calID, Slug: calID, Components: []string{"VEVENT"},
 	}, 0); err != nil {
@@ -1169,7 +1169,7 @@ func TestE2EEP4RotationWithoutFlagDirectResetAndTwoGroups(t *testing.T) {
 	root := adm.fetchOrgRoot(dir)
 
 	// Part A: Direct reader Carol resets identity -> Alice rotates ONCE without rotate_required!
-	calDirect := "cal_p4_rot_direct"
+	calDirect := api.CalendarIDForTest("cal_p4_rot_direct")
 	ck1 := alice.createPersonalCalendar(calDirect, dir)
 	grC, _ := contentkey.PlanGrant(contentkey.GrantIn{
 		Dev: alice.dev, CalendarID: calDirect, Owner: alice.user.ID, Root: root,
@@ -1241,7 +1241,7 @@ func TestE2EEP4RotationWithoutFlagDirectResetAndTwoGroups(t *testing.T) {
 	// Part B: Two groups G1 (alice, dave) and G2 (bob) on calendar calTwoGrp.
 	// Dave removed from G1, rotate_required explicitly cleared to FALSE -> G2 editor Bob rotates ONCE
 	// listing G1 pending, second write does not rotate again, after G1 rotates Bob shares to G1!
-	g1ID, g2ID, calTwo := "grp_p4_g1", "grp_p4_g2", "cal_p4_twogrp"
+	g1ID, g2ID, calTwo := "grp_p4_g1", "grp_p4_g2", api.CalendarIDForTest("cal_p4_twogrp")
 	for _, g := range []string{g1ID, g2ID} {
 		if err := env.st.Groups().CreateGroup(ctx, &store.Group{ID: g, DisplayName: g, OrgID: env.org}); err != nil {
 			t.Fatal(err)
@@ -1393,7 +1393,7 @@ func TestE2EEP4PersonalUnderAdminSignedAndConfirmPolicyGuard(t *testing.T) {
 	if res := adm.postRoster(gid, r1); res.StatusCode != http.StatusCreated {
 		t.Fatal(res.StatusCode)
 	}
-	calPers := "cal_p4_pers_pol"
+	calPers := api.CalendarIDForTest("cal_p4_pers_pol")
 	alice.createPersonalCalendar(calPers, dir)
 	rosters := map[string]*contentkey.AuthChain{gid: alice.fetchRoster(gid, root, dir)}
 	grPG, err := contentkey.PlanGrant(contentkey.GrantIn{
@@ -1446,7 +1446,7 @@ func TestE2EEP4PersonalUnderAdminSignedAndConfirmPolicyGuard(t *testing.T) {
 
 	// Under admin-signed on a personal calendar:
 	// 1. Owner direct share to Bob succeeds (201).
-	calPers2 := "cal_p4_pers_as"
+	calPers2 := api.CalendarIDForTest("cal_p4_pers_as")
 	alice.createPersonalCalendar(calPers2, dir)
 	grDirect, err := contentkey.PlanGrant(contentkey.GrantIn{
 		Dev: alice.dev, CalendarID: calPers2, Owner: alice.user.ID, Root: root,

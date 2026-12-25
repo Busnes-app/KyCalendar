@@ -568,6 +568,101 @@ func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 	}
 }
 
+// An address that is mike's only once it is tidied up is still read as his by the scheduling rules, so
+// it is never a first contact: not beside what bob remembers of him, and not to carol, who knows nobody.
+func TestGuestsAddressAlmostSomebodyElses(t *testing.T) {
+	for what, email := range map[string]string{"a space after it": "mike@example.test ", "a letter that lower case turns into theirs": "m\u0130ke@example.test",
+		"one that also counts as the same letter in another case": "mi\u212Ae@example.test"} {
+		t.Run(what, func(t *testing.T) {
+			defer wipeAccount()
+			w := newTown(t, "mike", "bob")
+			bob := w.people["bob"]
+			w.people["mike"].do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+			bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+			delete(w.served, "mike")
+			mallory := w.join(t, enrollMemberAs(t, "mallory", email))
+			mallory.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 1)
+			mallory.do(saveGuests, guestRequest{Edit: edited(lunchAt(15, "SECRET trap")), Guests: at("bob")}, 0)
+			carol := w.join(t, enrollMember(t, "carol"))
+			delete(w.served, "carol")
+			for _, g := range []*guest{bob, carol} {
+				g.stored = personalItem{UID: lunch, Component: ical.CompEvent}
+				if out := g.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("mike")}); out["refused"] == nil || out["body"] != nil || out["steps"] != nil {
+					t.Errorf("%s invited somebody else as mike: %v", g.m.id, out)
+				}
+			}
+			is(t, "mallory", bob.try(openInboxItem, bob.newest(guestRequest{})), map[string]any{"trust": clientcore.TrustChanged})
+			for _, r := range []guestRequest{{Auto: true}, {Answer: "ACCEPTED"}, {Quiet: true, Answer: "ACCEPTED"}, {Unconfirmed: true}} {
+				if out := bob.try(fileInboxItem, bob.newest(r)); out["refused"] == nil || out["body"] != nil {
+					t.Errorf("filed what somebody else signed as mike: %v", out)
+				}
+			}
+		})
+	}
+}
+
+// Somebody else with alice's address, served beside her: what they sign is theirs and refused, what she signs
+// is still hers, in both directions. Only sending to the address stops, since it isn't clear whose it is.
+func TestGuestsTwoAccountsAtOneAddress(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, bob := w.people["alice"], w.people["bob"]
+	refusedAll := func(what string, r guestRequest) {
+		t.Helper()
+		for how, r := range map[string]guestRequest{"by itself": {Auto: true, Inbox: r.Inbox}, "asked": {Inbox: r.Inbox}, "answered": {Answer: "ACCEPTED", Inbox: r.Inbox}, "unconfirmed": {Unconfirmed: true, Inbox: r.Inbox}} {
+			out := bob.try(fileInboxItem, r)
+			if who, _ := out["refused"].([]any); len(who) != 1 || out["body"] != nil || who[0].(map[string]any)["account"] != "mallory" {
+				t.Errorf("%s, %s: %v", what, how, out)
+			}
+		}
+	}
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+	mallory := w.join(t, enrollMemberAs(t, "mallory", "alice@example.test"))
+	mallory.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 1)
+	mallory.do(saveGuests, guestRequest{Edit: edited(lunchAt(15, "SECRET trap")), Guests: at("bob")}, 0)
+	is(t, "mallory's event", bob.try(openInboxItem, bob.newest(guestRequest{})), map[string]any{"trust": clientcore.TrustChanged, "organizer": "alice@example.test"})
+	refusedAll("mallory's event", bob.newest(guestRequest{}))
+	bob.inbox = nil
+
+	alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(10, "SECRET lunch")), Guests: at("bob")}, 0)
+	is(t, "alice's update", bob.try(openInboxItem, bob.newest(guestRequest{})), map[string]any{"trust": clientcore.TrustKnown})
+	if out := bob.try(fileInboxItem, bob.newest(guestRequest{Answer: "DECLINED"})); out["refused"] == nil || out["body"] != nil {
+		t.Fatalf("answered one of two at the same address: %v", out)
+	}
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "TENTATIVE", Quiet: true}), 0)
+	is(t, "answered only here", bob.meeting(), map[string]any{"answer": "TENTATIVE"})
+	alice.do(saveGuests, guestRequest{Cancel: true}, 0)
+	bob.file()
+	is(t, "called off", bob.meeting(), map[string]any{"ended": true})
+
+	// The answers to bob's own event.
+	delete(w.served, "mallory")
+	alice.stored, bob.stored = personalItem{UID: lunch, Component: ical.CompEvent}, personalItem{UID: lunch, Component: ical.CompEvent}
+	alice.inbox, bob.inbox = nil, nil
+	known := slices.Clone(bob.pins)
+	bob.do(saveGuests, guestRequest{Fields: lunchAt(12, "SECRET bob's"), Guests: at("alice")}, 0)
+	stored := bob.stored
+	alice.do(fileInboxItem, alice.newest(guestRequest{Answer: "ACCEPTED"}), 0)
+	hers := bob.newest(guestRequest{})
+	// A browser of bob's that remembers nobody, and is served only mallory, asks her.
+	wipeAccount()
+	bob.pins = known[:1:1]
+	only := map[string]contactChains{"mallory": mallory.m.chains()}
+	bob.do(remindGuests, guestRequest{To: at("alice"), Contacts: only}, 1)
+	w.served["mallory"] = mallory.m.chains()
+	mallory.stored = personalItem{UID: lunch, Component: ical.CompEvent}
+	mallory.do(fileInboxItem, alice.newest(guestRequest{Answer: "DECLINED"}), 0)
+	wipeAccount()
+	bob.pins, bob.stored = known, stored
+	is(t, "mallory's answer", bob.try(openInboxItem, bob.newest(guestRequest{})), map[string]any{"trust": clientcore.TrustChanged, "answer": "DECLINED"})
+	refusedAll("mallory's answer", bob.newest(guestRequest{}))
+	is(t, "alice's answer", bob.try(openInboxItem, hers), map[string]any{"trust": clientcore.TrustKnown, "answer": "ACCEPTED"})
+	hers.Auto = true
+	bob.do(fileInboxItem, hers, 0)
+	is(t, "alice", bob.guestOf("alice"), map[string]any{"answer": "ACCEPTED"})
+}
+
 // Comparing the safety number makes a first contact, which a key change never is.
 func TestGuestsComparedNumber(t *testing.T) {
 	defer wipeAccount()
@@ -877,6 +972,18 @@ func TestGuestsAnswerUnderAChangedKey(t *testing.T) {
 		if who, _ := out["refused"].([]any); len(who) != 1 || out["body"] != nil || who[0].(map[string]any)["account"] != "bob" {
 			t.Errorf("%s: %v", name, out)
 		}
+	}
+	// It is shown as he signed it, whatever the server says beside it, and with a comment that doesn't open it
+	// isn't shown as nobody's.
+	tampered := alice.newest(guestRequest{})
+	tampered.Inbox.Skeleton = strings.Replace(tampered.Inbox.Skeleton, "PARTSTAT=ACCEPTED", "PARTSTAT=DECLINED", 1)
+	if tampered.Inbox.Skeleton == alice.newest(guestRequest{}).Inbox.Skeleton {
+		t.Fatal("nothing was changed")
+	}
+	is(t, "another answer beside it", alice.try(openInboxItem, tampered), map[string]any{"trust": clientcore.TrustChanged, "answer": "ACCEPTED"})
+	tampered.Inbox.Sealed = []byte("no comment")
+	if out := alice.try(openInboxItem, tampered); out["error"] == nil {
+		t.Errorf("a comment that doesn't open: %v", out)
 	}
 	// One that is filed already is dropped as ever, also when the key it was signed with changed since.
 	r := alice.newest(guestRequest{Auto: true})

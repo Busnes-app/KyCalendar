@@ -2,6 +2,11 @@ package store
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +28,7 @@ func TestPostgresPoolDialIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := openPGPool(pc, 1, 1, time.Hour)
+	db := openPGPool(pc, 1, 1, time.Hour, new(atomic.Bool))
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	held, err := db.Conn(ctx)
@@ -91,7 +96,7 @@ func TestPostgresPoolSpreadsConnectionLifetimes(t *testing.T) {
 	if pc.ConnectTimeout != pgConnectTimeout {
 		t.Fatalf("connect timeout %s, want %s", pc.ConnectTimeout, pgConnectTimeout)
 	}
-	db := openPGPool(pc, 1, 1, time.Hour)
+	db := openPGPool(pc, 1, 1, time.Hour, new(atomic.Bool))
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	pid := func(expire bool) int {
@@ -142,6 +147,103 @@ func TestPGConfigKeepsTheDSNConnectTimeout(t *testing.T) {
 		}
 		if cfg.ConnectTimeout != want {
 			t.Errorf("%s: connect timeout %s, want %s", dsn, cfg.ConnectTimeout, want)
+		}
+	}
+}
+
+// Once a pool is limited, no connection is used without the limits, one from before included. They
+// only shorten what the role or the address set.
+func TestPostgresPoolLimitsEveryConnection(t *testing.T) {
+	cfg := testdb.Config(t)
+	if cfg.Driver != "postgres" {
+		t.Skip("PostgreSQL only")
+	}
+	pc, err := pgConfig(cfg.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc.RuntimeParams["statement_timeout"] = "7000"
+	pc.RuntimeParams["lock_timeout"] = "0"
+	limit := new(atomic.Bool)
+	db := openPGPool(pc, 1, 1, time.Hour, limit)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	get := func() (lock, statement, idle string) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
+current_setting('idle_in_transaction_session_timeout')`).Scan(&lock, &statement, &idle); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if lock, _, _ := get(); lock != "0" {
+		t.Fatalf("lock_timeout before the limits: %s", lock)
+	}
+	limit.Store(true)
+	if lock, statement, idle := get(); lock != "5s" || statement != "7s" || idle != "30s" {
+		t.Fatalf("limits %s, %s, %s; want 5s, 7s, 30s", lock, statement, idle)
+	}
+	s := &SQLStore{db: db, driver: "postgres", limitSessions: limit}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := s.allowLong(ctx, tx, 10*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var lock, statement, idle string
+	if err := tx.QueryRowContext(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
+current_setting('idle_in_transaction_session_timeout')`).Scan(&lock, &statement, &idle); err != nil {
+		t.Fatal(err)
+	}
+	if lock != "5s" || statement != "10min" || idle != "0" {
+		t.Fatalf("a long job's limits %s, %s, %s; want 5s, 10min, 0", lock, statement, idle)
+	}
+	_ = tx.Rollback()
+	if _, statement, idle := get(); statement != "7s" || idle != "30s" {
+		t.Fatalf("a long job's limits stayed on the connection: %s, %s", statement, idle)
+	}
+}
+
+// Transactions begin in beginTx or beginTxOpts, which bound them on a hosted server. The exceptions
+// are named here with the reason.
+func TestTransactionsHaveLimits(t *testing.T) {
+	allowed := map[string]string{
+		"sqlstore.go: beginTx": "SQLite only", "sqlstore.go: beginTxOpts": "sets them",
+		"sqlstore.go: ResetAfterRestore": "an operator command",
+		"calendars.go: PruneChanges":     "allowLong", "snapshot.go: SnapshotToSQLite": "allowLong",
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	fn := regexp.MustCompile(`^func (?:\([^)]*\) )?(\w+)`)
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := ""
+		for line := range strings.Lines(string(b)) {
+			if m := fn.FindStringSubmatch(line); m != nil {
+				in = f + ": " + m[1]
+			}
+			if strings.Contains(line, "db.BeginTx(") || strings.Contains(line, "db.Begin(") {
+				found[in] = true
+				if allowed[in] == "" {
+					t.Errorf("%s begins a transaction of its own; use beginTx", in)
+				}
+			}
+		}
+	}
+	for in := range allowed {
+		if !found[in] {
+			t.Errorf("%s no longer begins a transaction; take it off the list", in)
 		}
 	}
 }

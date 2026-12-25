@@ -3,13 +3,13 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
@@ -106,12 +106,12 @@ func TestStorageOutageSealedObjects(t *testing.T) {
 	w := newP5World(t)
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.pinContacts(dir, w.alice)
-	w.bob.createPersonalCalendar("cal-bob-outage", dir)
+	w.bob.createPersonalCalendar(api.CalendarIDForTest("cal-bob-outage"), dir)
 	put := func(name string) *httptest.ResponseRecorder {
 		t.Helper()
 		part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client",
 			Sealed: bytes.Repeat([]byte{0x5a}, 200)}
-		path := fmt.Sprintf("/api/e2ee/v1/calendars/cal-bob-outage/objects/%s.ics", name)
+		path := "/api/e2ee/v1/calendars/" + api.CalendarIDForTest("cal-bob-outage") + "/objects/" + name + ".ics"
 		return e2eeReq(t, w.srv, w.bob.sess, "PUT", path, map[string]any{"skeleton": e2eeV2Skel(name), "sealed": e2eeMustKCP2(t, part)}, w.bob.proof("PUT", path))
 	}
 	lastReport(t, w.env.cfg, "org-a", 1<<20, 23*time.Hour)

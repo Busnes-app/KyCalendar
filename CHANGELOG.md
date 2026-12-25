@@ -2,14 +2,42 @@
 
 ## Unreleased
 
-- Hosted web app: guests of an event. With `KYCALENDAR_INVITATIONS=plan`, a member can add up to 25
-  colleagues to an event that doesn't repeat. Before anything is saved, the page asks who is told.
-  *Invitations* above the calendar lists what waits for an answer, later changes from known people are
-  filed by themselves, and each guest's line shows the answer and whether the last message arrived, with
-  *Send again* and *Send details*. A cancelled event stays crossed out until everybody was told. Events
-  with guests that already exist can be changed, answered and called off whether or not the setting is on.
-  `GET /api/settings` says `invitations: true` to a signed-in member while the setting is `plan`. The
-  self-hosted web app stays as it is. No migration.
+- Sign-ins that ran out are now removed from the database once a day; until now they stayed. What a phone still
+  has to hear about its own sign-in is kept for 100 days after the last thing that happened to it: the end of
+  the sign-in, a sign-out at KyIdentity whatever its reason, the removal of the phone, or the disabling or
+  deletion of the account. The clean-up works in small steps, also through what has gathered until now. No
+  configuration change and no migration.
+
+- Multi-tenant: when a sign-in ended while no KyCalendar page was open, the browser now drops what it kept of
+  that sign-in before the sign-in page shows, and other open tabs of that sign-in lock. This happens only when
+  the server says that nobody is signed in, never during an outage or while the organization is suspended.
+  Signing in works as before.
+
+- Multi-tenant: an outside calendar whose content has not changed is no longer written again at every
+  refresh, and the web page starts reading a calendar where it is now instead of from the beginning of its
+  history. An outside calendar can be removed again: Unsubscribe in the calendar list, which also removes its events
+  and their history. Each one is written once more after the upgrade. One additive migration (67).
+
+- The outside calendars of a person who is disabled, removed or has lost access to KyCalendar are no longer fetched
+  or written, nor are those of somebody who became an administrator. The copy stays as it was, also for people it is
+  shared with, and the refresh goes on once the person is back.
+
+- Multi-tenant: groups from KyIdentity no longer get a group calendar, because its name would be readable
+  to the server. Self-hosted servers keep them. Those that exist stay unchanged until an operator runs
+  `kycalendar remove-group-calendars`: it lists them, and with `-confirm` deletes the empty ones.
+
+- Multi-tenant: while booking pages are not available, their settings are not stored either. The ID of a new
+  calendar has to be a random UUID, as the web page makes it. Every wait for the database now has an end: at most 5 s
+  for a lock and 60 s for a statement, also behind a connection pooler. The server sets these limits itself
+  after connecting and needs session pooling, as before. No configuration change.
+
+- Multi-tenant: key records, slots and previous keys have limits: 128 KiB for each, 64 MiB for one account with
+  its calendars, and 300 such writes an hour. Taking access away and starting an identity again have
+  300 of their own for each device, so a stolen one can't delay its own removal. Other people on a calendar can use
+  at most half of its owner's room, and one person at most half of a group's. A calendar can be shared about 750 times, an account's calendars
+  together about 2000 times. The page then says that the limit is reached. Changing a key stays possible for
+  longer, and taking access away has 32 MiB of its own. The 128 KiB also hold on a self-hosted server. So does
+  this: removing a device or a key slot that isn't there is refused.
 
 - Multi-tenant: when KyIdentity deletes a person, their username is free at once, so somebody who comes
   back with a new account can sign in under the old name; until now that was refused. The new account
@@ -62,13 +90,6 @@
   wrong one without a word. The calendar, the event form and booking pages now say what time it is for the
   page and ask whether that is right. After a "No" they warn and say how to allow the time zone for this
   site. Nothing changes in a browser that names its zone. No migration and no configuration change.
-
-- Multi-tenant, in the browser module: the second half of the groundwork for inviting colleagues, which no
-  page uses yet. It plans and seals invitations, changes, cancellations and answers, opens the ones that
-  arrive, and keeps for each guest what they were told and answered. The outbox route takes only answers
-  now, whether or not invitations are on (else 422 `guests_route`): the rest is stored with its event. A person whose safety number was compared is remembered as such. Events with guests keep one more
-  sealed field, which an older browser module refuses to open rather than lose; all other events keep their
-  format. No migration and no configuration change.
 
 - Multi-tenant: groundwork for inviting colleagues to an event, switched off. A new route stores an event
   with guests together with the messages that tell them, so a guest can't be forgotten: for each one the

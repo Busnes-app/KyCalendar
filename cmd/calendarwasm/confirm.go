@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
+	"github.com/Busnes-app/kycalendar/internal/clientitip"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
@@ -169,7 +170,7 @@ func confirmContact(in [][]byte) (any, error) {
 		}
 	}
 	// An address new to this account, a changed member's included, can't be another member's.
-	if email := string(head.Field("email")); !strings.EqualFold(email, clientcore.PinnedAddress(state, req.Account)) && clientcore.AddressTaken(state, req.Account, email) {
+	if email := string(head.Field("email")); clientitip.MemberAddress(email) != clientitip.MemberAddress(clientcore.PinnedAddress(state, req.Account)) && clientcore.AddressTaken(state, req.Account, email) {
 		return map[string]any{"mismatch": true}, nil
 	}
 	if first {

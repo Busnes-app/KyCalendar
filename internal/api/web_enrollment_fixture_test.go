@@ -7,6 +7,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/ky-primitives/keyringhandoff"
 	"github.com/Busnes-app/ky-primitives/xwing"
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -67,8 +68,8 @@ func (e *p4Env) prepareWebEnrollment(u *store.User, ids ...string) preparedWebEn
 		t.Fatal(err)
 	}
 	in := contentkey.WebEnrollmentInput{Org: string(e.org), Account: u.ID, Email: u.Email, Device: contentkey.Device{ID: "web-" + u.ID, Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: sign.Public().Bytes()}, SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, make([]byte, 64)...)}
-	in.CalendarID = "cal-init-" + u.ID
-	in.TaskListID = "tasks-init-" + u.ID
+	in.CalendarID = api.CalendarIDForTest("cal-init-" + u.ID)
+	in.TaskListID = api.CalendarIDForTest("tasks-init-" + u.ID)
 	if len(ids) == 2 {
 		in.CalendarID, in.TaskListID = ids[0], ids[1]
 	}

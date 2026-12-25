@@ -301,9 +301,9 @@ func decodeEncoded(cal *ical.Calendar) (*ical.Calendar, error) {
 // FiledReply is an answer on the organizer's copy.
 type FiledReply struct {
 	Address, Answer string
-	Signed          bool
-	Old             bool // not newer than the last one from this guest: drop it
-	Counts          bool // for the event as it is now
+	Signer          string // the guest's account, "" when nobody this client can check signed it
+	Old             bool   // not newer than the last one from this guest: drop it
+	Counts          bool   // for the event as it is now
 	Object          []byte
 	State           skeleton.State
 }
@@ -318,6 +318,9 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	}
 	if cal == nil {
 		return nil, skeleton.ErrNotAttendee
+	}
+	if _, ok := itip.Organizer(cal); !ok {
+		return nil, skeleton.ErrNotAttendee // the last guest was removed while this was under way
 	}
 	if _, err := singleEvent(in.Skeleton); err != nil || len(in.Comment) > maxSealed {
 		return nil, ErrEnvelope
@@ -338,12 +341,12 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 		return nil, ErrEnvelope
 	}
 	addr := normalize(in.Attendee)
-	out := &FiledReply{Address: addr, Answer: answer, Signed: r.Signer != "", Old: r.Outcome == skeleton.Ignore, Object: cp.Base, State: r.State}
+	out := &FiledReply{Address: addr, Answer: answer, Signer: r.Signer, Old: r.Outcome == skeleton.Ignore, Object: cp.Base, State: r.State}
 	if out.Old {
 		return out, nil
 	}
 	a := skeleton.GuestAnswer{PartStat: answer, Sequence: f.seq, Named: true}
-	if !out.Signed || !trusted {
+	if out.Signer == "" || !trusted {
 		a.By = skeleton.AnswerUnconfirmed
 	}
 	guest := out.State.Instance("").Guest(addr)

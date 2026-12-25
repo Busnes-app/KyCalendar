@@ -56,6 +56,9 @@ export function toCalendarInfo(c: PersonalCalendar, colors: Record<string, strin
 
 const MAX_REPORTED_SKIPS = 100;
 
+/** For JSON.stringify: a collection as it is listed, whatever changed inside it. */
+const withoutHead = (key: string, value: unknown) => (key === 'head' ? undefined : value);
+
 /** The server's answer to a subscription route as an ApiError, keeping its own words. */
 async function refusal(response: Response, fallback: string) {
   const body = await response.json().catch(() => undefined);
@@ -606,10 +609,10 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       // The user's own calendars never wait for one of somebody else's.
       await (listed = Promise.race([own, all]).then(() => briefly('calendars', async (changed) => {
         const rows = await all;
-        const before = JSON.stringify(collections);
+        const before = JSON.stringify(collections, withoutHead);
         arrange('own', n, rows.filter((c) => !c.shared));
         arrange('theirs', n, rows.filter((c) => c.shared));
-        if (JSON.stringify(collections) !== before) changed();
+        if (JSON.stringify(collections, withoutHead) !== before) changed();
       })));
       const colors = savedColors();
       const subs = collections.some((c) => c.subscribed && !c.shared) ? await subscriptions() : new Map<string, SubscriptionInfo>();
@@ -712,6 +715,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const response = await subscriptionRoute('/api/subscriptions/' + encodeURIComponent(id), 'PATCH', { url });
       if (!response.ok) throw await refusal(response, 'Could not load the link');
       return subscribed(id, c.name, await response.json());
+    },
+    async unsubscribeCalendar(id) {
+      const c = find(id);
+      if (!c?.subscribed || c.shared) throw new ApiError(404, 'not_found', 'No such subscription');
+      const response = await subscriptionRoute('/api/subscriptions/' + encodeURIComponent(id), 'DELETE');
+      // Gone already: another tab removed it.
+      if (!response.ok && response.status !== 404) throw await refusal(response, 'Could not unsubscribe');
     },
     async refreshSubscription(id) {
       const c = subscribedCollection(id);
