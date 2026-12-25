@@ -103,9 +103,13 @@ func fenceRestored(ctx context.Context, cfg *config.Config, confirm string, f *s
 	if f == nil {
 		return errNotFenced
 	}
-	var start time.Time // of the wait: bringing the schema up to date comes before it
+	var start time.Time // of the wait; there is one before the schema is brought up to date and one after it
 	said := ""
 	done, err := store.FenceRestored(ctx, cfg.Database, marks, cells[0], application, *f, func(others string) error {
+		if others == "" {
+			start = time.Time{}
+			return nil
+		}
 		if start.IsZero() {
 			start = time.Now()
 		} else if time.Since(start) >= fenceWait {
@@ -119,8 +123,6 @@ func fenceRestored(ctx context.Context, cfg *config.Config, confirm string, f *s
 		return nil
 	})
 	switch {
-	case errors.Is(err, store.ErrFenceBucket):
-		fmt.Fprintf(out, "Note: %v\n", err)
 	case errors.Is(err, store.ErrFenceUsed):
 		return fmt.Errorf("%w. If it was restored again since, give this restore a -restore-id of its own. If not, there is nothing to do", err)
 	case err != nil:
@@ -159,7 +161,9 @@ func printRestored(out io.Writer, r store.RestoredReport) {
 		return time.Unix(mark, 0).UTC().Format(time.RFC3339)
 	}
 	fmt.Fprintf(out, "Restore mark of the database: %s\nRestore mark of the object storage: %s\n", at(r.Mark), at(r.Bucket))
-	if r.Behind() {
+	if r.Missing {
+		fmt.Fprintln(out, "The object storage has no mark of this database: it is the wrong bucket or prefix (KYCALENDAR_S3_*), or the mark was deleted. Look at that first. A fence writes a new one.")
+	} else if r.Behind() {
 		fmt.Fprintln(out, "The database is behind: it was restored, and changes after its mark are missing.")
 	} else {
 		fmt.Fprintf(out, "The marks don't show a restore. One that went back less than about %s doesn't show.\n", store.RestoreMarkInterval+time.Minute)

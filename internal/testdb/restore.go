@@ -78,6 +78,9 @@ func (m *Marks) lock() func() { m.mu.Lock(); return m.mu.Unlock }
 // Fail makes every call fail with err, or none with nil.
 func (m *Marks) Fail(err error) { defer m.lock()(); m.err = err }
 
+// Clear deletes every mark.
+func (m *Marks) Clear() { defer m.lock()(); clear(m.marks) }
+
 // Asked is how many questions were asked.
 func (m *Marks) Asked() int { defer m.lock()(); return m.asked }
 
@@ -100,8 +103,8 @@ func (m *Marks) Highest(_ context.Context, cell, id string) (int64, error) {
 func (m *Marks) Any(_ context.Context, cell string) (bool, error) {
 	defer m.lock()()
 	m.asked++
-	for k := range m.marks {
-		if strings.HasPrefix(k, cell+"/") {
+	for k, mark := range m.marks {
+		if strings.HasPrefix(k, cell+"/") && mark != 1 { // store.FirstRestoreMark
 			return true, m.err
 		}
 	}

@@ -124,12 +124,22 @@ func (s *SQLStore) resetAfterRestore(ctx context.Context, tx *sql.Tx) error {
 	// Account states are as old as the backup too: no app may be told by them that its account ended.
 	// What only counts together with the account goes too, but a phone removed before the backup is still told so. The org stays: if KyIdentity reports it deleted, its
 	// purge still tells these phones. So does the login's hash: somebody may yet end that login on purpose.
-	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET "+keepRemovedPhone+"user_id = '', device_id = '', created_at = NULL"); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE native_session_tombstones SET "+keepRemovedPhone+"user_id = '', device_id = '', created_at = NULL WHERE user_id <> '' OR device_id <> '' OR created_at IS NOT NULL"); err != nil {
 		return err
 	}
-	// Messages queued before the backup describe an older calendar: never send them.
-	if _, err := tx.ExecContext(ctx, "DELETE FROM scheduling_outbox"); err != nil {
-		return err
+	for _, q := range []string{
+		// Sign-ins of an app that were under way.
+		"DELETE FROM native_signin_flows",
+		// Messages queued before the backup describe an older calendar: never send them. Finished ones stay:
+		// they are how a message is known that was sent already.
+		"DELETE FROM scheduling_outbox WHERE status = 'pending'",
+		// KyMessages may have a newer state of an open meeting than the backup: it hears of it again with the
+		// next change here. A room that was to be closed still is.
+		"UPDATE video_meetings SET done_rev = rev, refresh_at = NULL WHERE state = 'open' AND (rev > done_rev OR refresh_at IS NOT NULL)",
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
 	}
 	// The restored database starts a new set of replicas, whose configuration is recorded
 	// afresh, and with no rate windows. Spent CAPTCHA salts and KyPost event IDs only ever
@@ -183,7 +193,7 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	if n != 1 {
 		return fmt.Errorf("sync epoch: %d rows updated, want 1", n)
 	}
-	return s.insertAudit(ctx, tx, AuditRecord{UserID: "system", Action: "system.restore_reset", Resource: "store", Details: "sessions, MFA challenges, device pairings, app passwords revoked; scheduling outbox cleared; replica record and rate windows cleared; scheduled backups off; customer orgs stale; sync_epoch=" + epoch})
+	return s.insertAudit(ctx, tx, AuditRecord{UserID: "system", Action: "system.restore_reset", Resource: "store", Details: "sessions, MFA challenges, device pairings, app passwords revoked; queued scheduling messages and meeting updates dropped; replica record and rate windows cleared; scheduled backups off; customer orgs stale; sync_epoch=" + epoch})
 }
 
 // rebind converts '?' placeholders to '$1, $2, ...' for Postgres

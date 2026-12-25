@@ -20,6 +20,7 @@ var storageRetry = 5 * time.Second
 // later. Meanwhile it listens at addr, so that /livez and /readyz say what is going on.
 type storageWait struct {
 	addr string
+	ln   net.Listener
 	srv  *http.Server
 }
 
@@ -50,6 +51,7 @@ func (w *storageWait) listen() error {
 	if err != nil {
 		return err
 	}
+	w.ln = ln
 	w.srv = &http.Server{Handler: http.HandlerFunc(answerWaiting), ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}
 	go func() { _ = w.srv.Serve(ln) }()
 	return nil
@@ -67,9 +69,10 @@ func answerWaiting(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"status":"unready","waiting_for":"object_storage"}` + "\n"))
 }
 
-// close frees the address for the server itself.
+// close frees the address for the server itself. srv alone may not have taken over the listener yet.
 func (w *storageWait) close() {
 	if w.srv != nil {
+		_ = w.ln.Close()
 		_ = w.srv.Close()
 	}
 }

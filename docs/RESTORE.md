@@ -462,26 +462,37 @@ old numbers. **Run `fence-restored-database` after every such restore, also when
 
 5. Start the servers. Each organization is served again once KyIdentity's lists were read from the start.
 
-In one transaction the command ends all sign-ins, device pairings, app passwords and queued
-invitations, moves every organization's storage reports past all earlier ones, makes the organizations
-wait for KyIdentity, and writes a new restore mark. It brings the schema up to date first, and it is audited
-(`platform.restore_fenced`). It refuses while anybody else is connected, after waiting up to two
-minutes. PgBouncer keeps the connections of stopped servers, and one of its own
-(`auth_user`) from the command's sign-in, until `server_idle_timeout`: the default of 10 minutes is too long, so set it
-to a minute or `server_lifetime=1` for this database, or run the command on a direct connection. Run again with the same name it says "Already fenced" as long as no server
-has used the database since.
+In one transaction the command ends all sign-ins, device pairings, app passwords and queued invitations (the
+memory of sent ones stays), drops meeting updates that KyMessages may know better, moves every organization's
+storage reports past all earlier ones, makes the organizations wait for KyIdentity, and writes a new restore
+mark. It is audited (`platform.restore_fenced`). It refuses while anybody else is connected, after waiting up
+to two minutes. Only after all checks it brings the schema up to date. If it fails later than that, no server
+starts until it has run again with the same name.
 
-**What it can't bring back:** the backup doesn't know what happened after it. Sharing that was stopped, devices
-and keys that were removed, and deleted events are there again; later changes are missing. Tell the
+`Connected: pgbouncer_auth (1)`, or whatever your `auth_user` is called, is normal and goes away by itself.
+PgBouncer keeps the connections of stopped servers, and one of its own (`auth_user`) from the command's
+sign-in, until `server_idle_timeout`: the default of 10 minutes is too long, so set it to a minute or
+`server_lifetime=1` for this database, or run the command on a direct connection.
+
+Run again with the same name it says "Already fenced" as long as no server has used the database since.
+
+**What it can't bring back:** the backup doesn't know what happened after it. Sharing that was stopped,
+devices and keys that were removed, and deleted events are there again; later changes are missing. Tell the
 organizations the time of the backup, so that they check their devices and whom they share with.
 
-**The restore mark.** Every four minutes, and at each start, a server writes a higher number into the
-database and then to `<prefix>/cells/<cell>/platform/restore/` in the object storage. A database whose
-number is below the one in the object storage was restored: a server refuses to start on it, and one that
-runs stops at its next new connection. A restore that goes back less than about five minutes may not show, hence the
-rule above. A server that starts also needs the object storage for this. While
-that doesn't answer it doesn't serve: it tries again every five seconds, writes "waiting for the object storage" to the
-log, and `/readyz` answers 503 with `"waiting_for":"object_storage"` while `/livez` stays 200. A running server goes on without the object storage.
+**The restore mark.** Every four minutes, and at each start, a server writes a higher number into the database
+and then to `<prefix>/cells/<cell>/platform/restore/` in the object storage. A database whose number is below
+the one in the object storage was restored: a server refuses to start on it, and one that runs stops at its
+next new connection. The same happens if the database has a number and the object storage has none of it
+("this database's restore mark is missing"): then the bucket or `KYCALENDAR_S3_PREFIX` is a wrong one, or
+somebody deleted the mark. Correct the setting; if it was right, nothing tells any more whether the database
+was restored, so stop every server and run the command, which writes a new mark. A restore that goes back less
+than about five minutes may not show, hence the rule above. A server that starts also needs the object storage
+for this. While that doesn't answer (no connection, 429 or 5xx) it doesn't serve: it tries again every five
+seconds, writes "waiting for the object storage" to the log, and `/readyz` answers 503 with
+`"waiting_for":"object_storage"` while `/livez` stays 200. A refusal, such as 403 for a wrong key or 404 for a
+bucket that isn't there, ends the start with the reason. The storage key should be allowed to delete below
+that path; if it isn't, old numbers only pile up. A running server goes on without the object storage.
 
 - A copy of the database for a test needs a `KYCALENDAR_S3_PREFIX` of its own. Never let it use the
   prefix of the install that serves.

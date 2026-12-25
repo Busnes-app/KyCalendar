@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -19,11 +20,16 @@ import (
 // one that was running: sessions that ended work in it again and sent invitations are queued again. The
 // mark is a number, the database's clock in seconds, that only goes up. It reaches the bucket after its
 // commit here, so a database below the bucket's mark has lost commits. The bucket keeps it under the
-// database's own random name, which comes with the first mark and which a restored database still has.
+// database's own random name, which a restored database still has. FirstRestoreMark goes to the bucket before the
+// database takes its name, so a named database without a mark in the bucket is refused too.
 const (
 	restoreIDSetting   = "restore_id"
 	restoreMarkSetting = "restore_mark"
 )
+
+// FirstRestoreMark comes with a database's name. Alone in the bucket it says nothing: a start that ended
+// before the database had the name leaves it there.
+const FirstRestoreMark = 1
 
 // RestoreMarkInterval is how often the elected server raises the mark. A restore that goes back less
 // than this may stay unnoticed, so the operator runs fence-restored-database after every one.
@@ -37,20 +43,21 @@ const (
 )
 
 // RestoreMarks keeps the marks outside the database (backup.RestoreMarks). cell is the install's
-// storage cell and id the database's name.
+// storage cell and id the database's name. An error is an ErrRestoreMarks if asking again may help.
 type RestoreMarks interface {
 	// Highest is the highest mark of the database named id, 0 without one.
 	Highest(ctx context.Context, cell, id string) (int64, error)
-	// Any reports whether there is a mark of any database.
+	// Any reports whether there is a mark of any database but a FirstRestoreMark.
 	Any(ctx context.Context, cell string) (bool, error)
 	Set(ctx context.Context, cell, id string, mark int64) error
 }
 
-// ErrRestoreMarks is a comparison or a new mark that failed at the bucket, not at the database: later it
-// may work, so a starting server waits for it.
+// ErrRestoreMarks is no answer from the bucket: later there may be one, so a starting server waits for it.
+// A refusal, or something that is no mark, is another error and ends the start.
 var ErrRestoreMarks = errors.New("the object storage did not answer for the restore mark")
 
-// RestoredError refuses a database that was restored and not fenced (FenceRestored).
+// RestoredError refuses a database that was restored and not fenced (FenceRestored), or whose mark is
+// missing in the bucket (Bucket 0): then nothing tells whether it was.
 type RestoredError struct{ Database, Bucket int64 }
 
 func (e RestoredError) Error() string {
@@ -58,6 +65,10 @@ func (e RestoredError) Error() string {
 	const run = "; stop every KyCalendar server and run fence-restored-database (docs/RESTORE.md)"
 	if e.Database == 0 {
 		return stop + "it has no restore mark, and the object storage has one" + run
+	}
+	if e.Bucket == 0 {
+		return "this database's restore mark is missing in the object storage: that is the wrong bucket or prefix (KYCALENDAR_S3_*), or the mark was deleted. " +
+			"With the right ones, nothing tells whether this database was restored" + run
 	}
 	return stop + "its last mark is from " + markTime(e.Database) + ", the object storage's from " + markTime(e.Bucket) + run
 }
@@ -147,7 +158,8 @@ func (g *restoreGuard) position(ctx context.Context, c *pgx.Conn) (p restorePosi
 }
 
 // compare reads the bucket, then with read the position again, and refuses a database below the
-// bucket. One without a name is older than every mark, so any mark in the bucket refuses it.
+// bucket, or with a name that the bucket has no mark of. One without a name is older than every mark, so any mark
+// in the bucket refuses it.
 func (g *restoreGuard) compare(ctx context.Context, p restorePosition, read func(context.Context) (restorePosition, error)) (restorePosition, int64, error) {
 	for {
 		var bucket int64
@@ -159,7 +171,7 @@ func (g *restoreGuard) compare(ctx context.Context, p restorePosition, read func
 			bucket, err = g.marks.Highest(ctx, p.cell, p.id)
 		}
 		if err != nil {
-			return p, 0, fmt.Errorf("%w: %w", ErrRestoreMarks, err)
+			return p, 0, err
 		}
 		id := p.id
 		if p, err = read(ctx); err != nil {
@@ -167,7 +179,7 @@ func (g *restoreGuard) compare(ctx context.Context, p restorePosition, read func
 		}
 		switch {
 		case p.id != id: // another server has just made the first mark
-		case marked || p.mark < bucket:
+		case marked || p.mark < bucket || id != "" && bucket == 0:
 			return p, bucket, g.refuse(p.mark, bucket)
 		default:
 			g.sees(p.mark)
@@ -244,22 +256,30 @@ func (s *SQLStore) RestoreRefusal() error {
 
 // RaiseRestoreMark compares the marks and raises them, here first and then in the bucket; the first
 // call gives a database its name and first mark. It does nothing without a guard (single-tenant). A
-// write that reaches the bucket late lowers nothing: the highest mark counts.
+// write that reaches the bucket late lowers nothing: the highest mark counts. No connection is held while the
+// bucket answers.
 func (s *SQLStore) RaiseRestoreMark(ctx context.Context) error {
-	if s.restore == nil {
+	g := s.restore
+	if g == nil {
 		return nil
 	}
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return err
+	read := func(ctx context.Context) (p restorePosition, err error) {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return p, err
+		}
+		defer conn.Close()
+		err = conn.Raw(func(c any) error {
+			p, err = g.position(ctx, c.(*stdlib.Conn).Conn())
+			return err
+		})
+		return p, err
 	}
-	defer conn.Close()
-	return conn.Raw(func(c any) error { return s.raiseRestoreMark(ctx, c.(*stdlib.Conn).Conn()) })
-}
-
-func (s *SQLStore) raiseRestoreMark(ctx context.Context, conn *pgx.Conn) error {
-	g := s.restore
-	read := func(ctx context.Context) (restorePosition, error) { return g.position(ctx, conn) }
+	set := func(cell, id string, mark int64) error {
+		writing, cancel := context.WithTimeout(ctx, restoreAskTimeout)
+		defer cancel()
+		return g.marks.Set(writing, cell, id, mark)
+	}
 	p, err := read(ctx)
 	if err != nil {
 		return err
@@ -273,8 +293,12 @@ func (s *SQLStore) raiseRestoreMark(ctx context.Context, conn *pgx.Conn) error {
 		}
 	}
 	if p.id == "" {
+		id := crypto.RandomHex(16)
+		if err := set(p.cell, id, FirstRestoreMark); err != nil {
+			return err
+		}
 		// Both rows or neither: of two first servers, the second finds the first one's.
-		if _, err := conn.Exec(ctx, `INSERT INTO server_settings (key, value, updated_at) VALUES ('`+restoreIDSetting+`', $1, now()), ('`+restoreMarkSetting+`', '1', now()) ON CONFLICT (key) DO NOTHING`, crypto.RandomHex(16)); err != nil {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO server_settings (key, value, updated_at) VALUES ('`+restoreIDSetting+`', $1, now()), ('`+restoreMarkSetting+`', $2, now()) ON CONFLICT (key) DO NOTHING`, id, strconv.Itoa(FirstRestoreMark)); err != nil {
 			return err
 		}
 		if p, err = read(ctx); err != nil {
@@ -284,9 +308,9 @@ func (s *SQLStore) raiseRestoreMark(ctx context.Context, conn *pgx.Conn) error {
 	// A database below the bucket is not raised, in the same statement. One ahead of its clock, which
 	// was set back, still goes up, by one.
 	var mark int64
-	err = conn.QueryRow(ctx, `UPDATE server_settings SET value = GREATEST(`+s.dbNow()+`, value::bigint + 1)::text, updated_at = now()
+	err = s.db.QueryRowContext(ctx, `UPDATE server_settings SET value = GREATEST(`+s.dbNow()+`, value::bigint + 1)::text, updated_at = now()
 WHERE key = '`+restoreMarkSetting+`' AND value::bigint >= $1 RETURNING value::bigint`, max(bucket, p.mark)).Scan(&mark)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		now, err := read(ctx)
 		if err != nil {
 			return err
@@ -297,10 +321,5 @@ WHERE key = '`+restoreMarkSetting+`' AND value::bigint >= $1 RETURNING value::bi
 		return err
 	}
 	g.sees(mark)
-	writing, cancel := context.WithTimeout(ctx, restoreAskTimeout)
-	defer cancel()
-	if err := g.marks.Set(writing, p.cell, p.id, mark); err != nil {
-		return fmt.Errorf("%w: %w", ErrRestoreMarks, err)
-	}
-	return nil
+	return set(p.cell, p.id, mark)
 }

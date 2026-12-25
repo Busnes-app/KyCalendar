@@ -247,7 +247,8 @@ func (s *SQLStore) OrgsSyncLate(ctx context.Context) (bool, error) {
 
 // ErasedPendingSetting is set by ResetAfterRestore in multi-tenant mode: the next mirror poll
 // first deletes every account KyIdentity lists as erased (/api/suite/erased from 0), and only
-// then answers for any org, so a restore cannot bring an erased person back.
+// then answers for any org, so a restore cannot bring an erased person back. A poll that doesn't get through
+// leaves here how far it came.
 const ErasedPendingSetting = "tenancy_erased_pending"
 
 // MirroredOrg is one org as KyIdentity's /api/suite/orgs lists it to this app.

@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -126,9 +127,109 @@ func TestTwoFirstServersAgreeOnTheRestoreMark(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if err := errors.Join(errs...); err != nil || len(marks.All()) != 1 {
+	id, above := setting(t, cfg, "restore_id"), 0
+	for _, mark := range marks.All() { // the others' first marks stay
+		if mark > store.FirstRestoreMark {
+			above++
+		}
+	}
+	if err := errors.Join(errs...); err != nil || above != 1 || fmt.Sprint(marks.All()["cell-1/"+id]) != setting(t, cfg, "restore_mark") {
 		t.Fatalf("%v, marks %v", err, marks.All())
 	}
+}
+
+// A start that ends after its first mark reached the bucket, and before the database had its name, shuts nobody
+// out; the next one names the database.
+func TestAStartThatEndedAfterTheFirstMark(t *testing.T) {
+	t.Parallel()
+	cfg, marks := markedDB(t), testdb.NewMarks()
+	query(t, cfg, `CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no''; END'`)
+	query(t, cfg, `CREATE TRIGGER no BEFORE INSERT ON server_settings FOR EACH ROW WHEN (NEW.key = 'restore_id') EXECUTE FUNCTION no()`)
+	st, err := store.OpenGuarded(t.Context(), cfg, marks, "cell-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RaiseRestoreMark(t.Context()); err == nil || len(marks.All()) != 1 || setting(t, cfg, "restore_id") != "" {
+		t.Fatalf("%v, marks %v, want the first mark in the bucket only", err, marks.All())
+	}
+	st.Close()
+	query(t, cfg, `DROP TRIGGER no ON server_settings`)
+	guarded(t, cfg, marks)
+}
+
+// A named database without a mark in the bucket is refused, with what to look at: the marks were deleted, or
+// this is another bucket or prefix. A server that runs finds it at its next raise. The fence writes a new mark.
+func TestAMissingMarkIsRefused(t *testing.T) {
+	t.Parallel()
+	marks := testdb.NewMarks()
+	cfg := used(t, marks)
+	st := guarded(t, cfg, marks)
+	before := setting(t, cfg, "restore_mark")
+	marks.Clear()
+	refused(t, st.RaiseRestoreMark(t.Context()))
+	st.Close()
+	_, err := store.OpenGuarded(t.Context(), cfg, marks, "cell-1")
+	refused(t, err)
+	if !strings.Contains(err.Error(), "KYCALENDAR_S3_") || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("doesn't say what is wrong: %v", err)
+	}
+	if len(marks.All()) != 0 || setting(t, cfg, "restore_mark") != before {
+		t.Fatal("a refused start wrote a mark")
+	}
+	if r, err := store.ReadRestored(t.Context(), cfg, marks, "cell-1", fenceApp); err != nil || !r.Missing {
+		t.Fatalf("report: %+v %v", r, err)
+	}
+	if done, err := fence(t, cfg, marks, "r1"); err != nil || !done {
+		t.Fatal(done, err)
+	}
+	guarded(t, cfg, marks)
+}
+
+// RaiseRestoreMark waits for the bucket without a connection of the pool: requests need them meanwhile.
+func TestRaisingTheMarkHoldsNoConnection(t *testing.T) {
+	t.Parallel()
+	marks := &busyMarks{Marks: testdb.NewMarks()}
+	st := guarded(t, markedDB(t), marks)
+	db, _ := store.DBForTest(st)
+	db.SetMaxOpenConns(1)
+	marks.during = func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, err := st.Settings().GetSetting(ctx, "restore_id")
+		return err
+	}
+	if err := st.RaiseRestoreMark(t.Context()); err != nil || marks.calls != 2 {
+		t.Fatalf("%v after %d questions", err, marks.calls)
+	}
+}
+
+// busyMarks does something while the bucket is asked.
+type busyMarks struct {
+	*testdb.Marks
+	during func() error
+	calls  int
+}
+
+func (b *busyMarks) wait() error {
+	if b.during == nil {
+		return nil
+	}
+	b.calls++
+	return b.during()
+}
+
+func (b *busyMarks) Highest(ctx context.Context, cell, id string) (int64, error) {
+	if err := b.wait(); err != nil {
+		return 0, err
+	}
+	return b.Marks.Highest(ctx, cell, id)
+}
+
+func (b *busyMarks) Set(ctx context.Context, cell, id string, mark int64) error {
+	if err := b.wait(); err != nil {
+		return err
+	}
+	return b.Marks.Set(ctx, cell, id, mark)
 }
 
 // A database with less than the bucket's mark was restored: no server opens it, and a server that was
@@ -281,7 +382,12 @@ func TestNoRestoreMarkWithoutAGuard(t *testing.T) {
 
 const fenceApp = "kycalendar-fence-test"
 
-func others(string) error { return store.ErrOthersConnected }
+func others(who string) error {
+	if who == "" {
+		return nil
+	}
+	return store.ErrOthersConnected
+}
 
 func fence(t *testing.T, cfg config.DatabaseConfig, marks store.RestoreMarks, name string) (bool, error) {
 	t.Helper()
@@ -370,7 +476,8 @@ func TestABackupOfAFencedDatabaseIsNotFenced(t *testing.T) {
 	}
 }
 
-// While a server or anything else is connected the fence changes nothing.
+// While a server or anything else is connected the fence changes nothing, not even an older schema, which that
+// server still uses. Nor does any other refusal.
 func TestFenceRefusesWhileOthersAreConnected(t *testing.T) {
 	t.Parallel()
 	marks := testdb.NewMarks()
@@ -380,6 +487,14 @@ func TestFenceRefusesWhileOthersAreConnected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var latest int
+	schema := func() (n int) {
+		query(t, cfg, `SELECT MAX(version) FROM schema_migrations`, &n)
+		return n
+	}
+	latest = schema()
+	query(t, cfg, `DELETE FROM schema_migrations WHERE version = `+fmt.Sprint(latest))
+	older := schema()
 	if done, err := fence(t, cfg, marks, "r1"); !errors.Is(err, store.ErrOthersConnected) || done {
 		t.Fatalf("%t %v", done, err)
 	}
@@ -388,38 +503,59 @@ func TestFenceRefusesWhileOthersAreConnected(t *testing.T) {
 		t.Fatalf("report: %q %v", r.Others, err)
 	}
 	st.Close()
-	if setting(t, cfg, "restore_mark") != mark || setting(t, cfg, "restored_database") != "" {
-		t.Fatal("changed")
+	marks.Fail(errors.New("down"))
+	if _, err := fence(t, cfg, marks, "r1"); err == nil {
+		t.Fatal("fenced without the bucket")
+	}
+	marks.Fail(nil)
+	record, _ := json.Marshal(store.RestoredFence{Restore: "r1", Mark: 1})
+	query(t, cfg, `INSERT INTO server_settings (key, value, updated_at) VALUES ('restored_database', '`+string(record)+`', now())`)
+	if _, err := fence(t, cfg, marks, "r1"); !errors.Is(err, store.ErrFenceUsed) {
+		t.Fatalf("used before: %v", err)
+	}
+	if setting(t, cfg, "restore_mark") != mark || setting(t, cfg, "restored_database") != string(record) || older >= latest || schema() != older {
+		t.Fatalf("changed: schema %d, was %d", schema(), older)
 	}
 }
 
-// The fence is one transaction, and one whose mark doesn't reach the bucket stands: the next start writes it.
+// The fence is one transaction. Its mark reaches the bucket before the commit: one that ends in between leaves
+// a database that no server starts on, and the same command finishes it.
 func TestFenceAndTheBucket(t *testing.T) {
 	t.Parallel()
 	marks := testdb.NewMarks()
 	cfg := used(t, marks)
-	marks.Fail(errors.New("down"))
-	if done, err := fence(t, cfg, marks, "r1"); err == nil || done || setting(t, cfg, "restored_database") != "" {
-		t.Fatalf("fenced without the bucket's mark: %t %v", done, err)
+	if done, err := store.FenceRestored(t.Context(), cfg, putFails{marks}, "cell-1", fenceApp, store.RestoredFence{Restore: "r1", Reason: "test"}, others); err == nil || done || setting(t, cfg, "restored_database") != "" {
+		t.Fatalf("fenced without a mark in the bucket: %t %v", done, err)
 	}
-	marks.Fail(nil)
-	if done, err := store.FenceRestored(t.Context(), cfg, putFails{marks}, "cell-1", fenceApp, store.RestoredFence{Restore: "r1", Reason: "test"}, others); !errors.Is(err, store.ErrFenceBucket) || !done {
-		t.Fatalf("%t %v", done, err)
-	}
-	guarded(t, cfg, marks)
-	if id := setting(t, cfg, "restore_id"); fmt.Sprint(marks.All()["cell-1/"+id]) != setting(t, cfg, "restore_mark") {
-		t.Fatalf("marks %v", marks.All())
-	}
-	query(t, cfg, `CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no''; END'`)
-	query(t, cfg, `CREATE TRIGGER no BEFORE UPDATE OF pool_seq ON orgs FOR EACH ROW EXECUTE FUNCTION no()`)
 	resets := func() (n int) {
 		query(t, cfg, `SELECT COUNT(*) FROM audit_records WHERE action = 'system.restore_reset'`, &n)
 		return n
 	}
-	before := resets()
-	if done, err := fence(t, cfg, marks, "r2"); err == nil || done || resets() != before || !strings.Contains(setting(t, cfg, "restored_database"), `"r1"`) {
-		t.Fatalf("half a fence: %t %v, %d resets, was %d", done, err, resets(), before)
+	query(t, cfg, `CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no''; END'`)
+	for _, at := range []struct {
+		trigger string
+		starts  bool
+	}{
+		{`CREATE TRIGGER no BEFORE UPDATE OF pool_seq ON orgs FOR EACH ROW EXECUTE FUNCTION no()`, true},
+		{`CREATE CONSTRAINT TRIGGER no AFTER UPDATE OF pool_seq ON orgs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION no()`, false}, // the commit itself
+	} {
+		query(t, cfg, at.trigger)
+		if done, err := fence(t, cfg, marks, "r1"); err == nil || done || resets() != 0 || setting(t, cfg, "restored_database") != "" {
+			t.Fatalf("half a fence: %t %v, %d resets", done, err, resets())
+		}
+		st, err := store.OpenGuarded(t.Context(), cfg, marks, "cell-1")
+		if err == nil {
+			st.Close()
+		}
+		if (err == nil) != at.starts {
+			t.Fatalf("a start after %s: %v", at.trigger, err)
+		}
+		query(t, cfg, `DROP TRIGGER no ON orgs`)
 	}
+	if done, err := fence(t, cfg, marks, "r1"); err != nil || !done {
+		t.Fatal(done, err)
+	}
+	guarded(t, cfg, marks)
 }
 
 type putFails struct{ store.RestoreMarks }

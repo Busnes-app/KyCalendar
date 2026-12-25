@@ -793,7 +793,7 @@ every credential type is refused until the poll, and that the poll purges the de
 
 PostgreSQL's own backup restores the same way, but nothing tells the server. So the database and the
 bucket both keep a restore mark, a number that only goes up; a server refuses a database below the
-bucket's, or without one while the bucket has one. `fence-restored-database` does the reset above, passes all storage
+bucket's, without one while the bucket has one, or with one that the bucket lacks. `fence-restored-database` does the reset above, passes all storage
 sequences and writes a new mark, in one transaction with no server connected. The mark is raised every
 four minutes, so a shorter step back can stay unnoticed: the runbook always runs the command
 ([RESTORE.md](../../RESTORE.md), December 2026).

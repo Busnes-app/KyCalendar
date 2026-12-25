@@ -1,15 +1,21 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
@@ -27,7 +33,7 @@ func TestAStartWaitsForTheObjectStorage(t *testing.T) {
 	w := &storageWait{addr: fmt.Sprintf("127.0.0.1:%d", freePort(t))}
 	t.Cleanup(w.close)
 
-	marks.Fail(errors.New("down"))
+	marks.Fail(fmt.Errorf("%w: down", store.ErrRestoreMarks))
 	var st store.Store
 	opened := make(chan error, 1)
 	go func() {
@@ -57,7 +63,7 @@ func TestAStartWaitsForTheObjectStorage(t *testing.T) {
 	defer st.Close()
 
 	// The first mark waits the same way.
-	marks.Fail(errors.New("down again"))
+	marks.Fail(fmt.Errorf("%w: down again", store.ErrRestoreMarks))
 	tries := 0
 	if err := w.until(t.Context(), func() error {
 		if tries++; tries == 3 {
@@ -77,5 +83,83 @@ func TestAStartWaitsForTheObjectStorage(t *testing.T) {
 	restored := store.RestoredError{Database: 1, Bucket: 2}
 	if err := w.until(t.Context(), func() error { return restored }); !errors.Is(err, restored) {
 		t.Fatalf("a restored database: %v", err)
+	}
+	refusal := errors.New("403")
+	marks.Fail(refusal)
+	if err := w.until(t.Context(), func() error { return st.RaiseRestoreMark(t.Context()) }); !errors.Is(err, refusal) {
+		t.Fatalf("a refusal: %v", err)
+	}
+}
+
+// close frees the address even before the waiting server has taken over its listener.
+func TestTheWaitFreesTheAddressAtOnce(t *testing.T) {
+	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	for range 200 {
+		w := &storageWait{addr: addr}
+		if err := w.listen(); err != nil {
+			t.Fatal(err)
+		}
+		w.close()
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.Close()
+	}
+}
+
+// guardMarks is the bucket of TestAMultiTenantServerStartsBehindTheGuard's child: every database has mark,
+// and no new one is taken.
+type guardMarks int64
+
+func (m guardMarks) Highest(context.Context, string, string) (int64, error) { return int64(m), nil }
+func (m guardMarks) Any(context.Context, string) (bool, error)              { return true, nil }
+func (m guardMarks) Set(context.Context, string, string, int64) error {
+	return fmt.Errorf("%w: no new mark", store.ErrRestoreMarks)
+}
+
+// The server itself, as a process: on a database behind its bucket it ends before it serves, and on any
+// other it doesn't serve before its new mark is in the bucket.
+func TestAMultiTenantServerStartsBehindTheGuard(t *testing.T) {
+	if dsn := os.Getenv("KYCAL_GUARD_DB"); dsn != "" {
+		mark, _ := strconv.ParseInt(os.Getenv("KYCAL_GUARD_MARK"), 10, 64)
+		restoreMarks = func(config.ObjectStorageConfig) (store.RestoreMarks, error) { return guardMarks(mark), nil }
+		cfg := multiConfig(t, config.DatabaseConfig{Driver: "postgres", DSN: dsn})
+		cfg.Server.Port = freePort(t)
+		runConfiguredServer(cfg)
+		return
+	}
+	requirePostgres(t)
+	useMarks(t)
+	cfg := multiConfig(t, testdb.Migrated(t))
+	t.Setenv("KY_ADMIN_PASSWORD", adminPassword)
+	st := started(t, cfg)
+	mark, err := st.Settings().GetSetting(t.Context(), "restore_mark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	for _, c := range []struct{ mark, want string }{{mark + "0", "was restored from a backup"}, {mark, "no new mark"}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAMultiTenantServerStartsBehindTheGuard$")
+		cmd.Env = append(os.Environ(), "KYCAL_GUARD_DB="+cfg.Database.DSN, "KYCAL_GUARD_MARK="+c.mark, "PUSH_RELAY_URL=", "APNS_RELAY_URL=")
+		read, write := io.Pipe()
+		cmd.Stdout, cmd.Stderr = write, write
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = cmd.Wait(); write.Close() }()
+		var out strings.Builder
+		for lines := bufio.NewScanner(read); lines.Scan() && !strings.Contains(out.String(), c.want); {
+			out.WriteString(lines.Text() + "\n")
+			if strings.Contains(lines.Text(), "listening on") {
+				t.Errorf("mark %s: serves: %s", c.mark, lines.Text())
+			}
+		}
+		cancel()
+		if !strings.Contains(out.String(), c.want) {
+			t.Fatalf("mark %s: no %q in\n%s", c.mark, c.want, out.String())
+		}
+		_, _ = io.Copy(io.Discard, read) // until it has ended
 	}
 }
