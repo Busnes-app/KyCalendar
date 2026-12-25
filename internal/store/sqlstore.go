@@ -1845,6 +1845,15 @@ func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName
 		return "", err
 	}
 	defer tx.Rollback()
+	// The write comes before the reads: on SQLite a second process that wrote in between would fail it.
+	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = COALESCE(NULLIF(?, ''), display_name), updated_at = ?
+ WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`), displayName, time.Now().UTC(), userID)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", ErrNotFound
+	}
 	if tokenAt != 0 {
 		var older int // the directory has spoken since: its own write follows ResumeSSOUser's, so it wins either way
 		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND email <> '' AND pause_signed >= ?`), userID, tokenAt).Scan(&older); err != nil {
@@ -1864,14 +1873,10 @@ func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName
 			address, taken = "", ErrAddressTaken
 		}
 	}
-	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = COALESCE(NULLIF(?, ''), display_name),
- email = COALESCE(NULLIF(?, ''), email), updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`),
-		displayName, address, time.Now().UTC(), userID)
-	if err != nil {
-		return "", err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return "", ErrNotFound
+	if address != "" {
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET email = ? WHERE id = ?`), address, userID); err != nil {
+			return "", err
+		}
 	}
 	if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT email FROM users WHERE id = ?`), userID).Scan(&address); err != nil {
 		return "", err
