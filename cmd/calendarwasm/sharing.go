@@ -105,54 +105,28 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pins, err := a.NewPinStore(req.Pins)
-	if err != nil {
+	w := &pinWriter{a: a, dev: dev, binding: req.Binding, chains: chains}
+	if err := w.open(req.Pins); err != nil {
 		return nil, err
 	}
-	state, parents, seq, err := a.FoldPins(pins, chains)
-	if err != nil {
-		return nil, err
-	}
-	a.Remember(pins)
 	// Every other served member must be the identity this account confirmed for it, and the
 	// typed address must not already belong to another pinned member.
-	if err := clientcore.ConfirmContacts(dir, state, a.Account, req.Target); err != nil {
+	if err := clientcore.ConfirmContacts(dir, w.state, a.Account, req.Target); err != nil {
 		return nil, err
 	}
-	if clientcore.AddressTaken(state, req.Target, strings.TrimSpace(req.Email)) {
+	if clientcore.AddressTaken(w.state, req.Target, strings.TrimSpace(req.Email)) {
 		return map[string]any{"mismatch": true}, nil
 	}
-	steps := []any{}
-	for _, row := range pins.Resend {
-		s, err := a.step(dev, "/api/e2ee/v1/accounts/me/chains/pins", req.Binding, map[string]any{
-			"record": row.Record, "sealed": row.Sealed, "account_key_version": row.AccountKeyVersion})
-		if err != nil {
-			return nil, err
-		}
-		steps = append(steps, s)
-	}
-	pinned, err := contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: dev, State: state, Parents: parents, Seq: seq, Bundles: []contentkey.Record{head}})
-	if err != nil {
+	before := len(w.signed)
+	if err := w.firstUse(head); err != nil {
 		return nil, err
 	}
-	if pinned != nil {
-		s, err := a.step(dev, "/api/e2ee/v1/accounts/me/chains/pins", req.Binding, map[string]any{
-			"record": pinned.Record.Encode(), "sealed": pinned.Sealed, "account_key_version": a.AccountVersion})
-		if err != nil {
-			return nil, err
-		}
-		steps = append(steps, s)
-		pins.Records = append(pins.Records, pinned.Record)
-		pins.Sealed[pinned.Record.Hash()] = pinned.Sealed
-		if state, _, _, err = a.FoldPins(pins, chains); err != nil {
-			return nil, err
-		}
-	}
+	pinned, state, steps := len(w.signed) > before, w.state, w.steps
 	if _, ok := state.Contact(req.Target).SealTo(); !ok {
 		h := head.Hash()
 		return map[string]any{"blocked": true, "safetyNumber": safety, "head": hex.EncodeToString(h[:])}, nil
 	}
-	if pinned != nil && len(state.ContactBundles()) > maxContacts {
+	if pinned && len(state.ContactBundles()) > maxContacts {
 		return map[string]any{"full": true, "safetyNumber": safety}, nil
 	}
 
@@ -172,7 +146,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	}
 	// Finishing a share whose pin and grant are already saved is always allowed: only new
 	// pins and grants count against the budget.
-	completing := pinned == nil && held == req.Role
+	completing := !pinned && held == req.Role
 	if held != req.Role {
 		g, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: dev, CalendarID: id, Owner: a.Account, Grants: grants, Pins: state,
 			TargetKind: "account", TargetID: req.Target, Role: req.Role})
@@ -202,15 +176,8 @@ func shareCalendar(in [][]byte) (any, error) {
 		if !completing && !withinBudget(len(in[0]), steps) {
 			return map[string]any{"full": true, "safetyNumber": safety}, nil
 		}
-		if pinned != nil {
-			// The new contact's trust holds from now on, before the server has the pin.
-			h := pinned.Record.Hash()
-			if a.PendingPins == nil {
-				a.PendingPins = map[[32]byte]pinSnapshot{}
-			}
-			a.PendingPins[h] = pinSnapshot{Record: pinned.Record.Encode(), Sealed: pinned.Sealed, AccountKeyVersion: a.AccountVersion}
-			a.SeenPins[h] = true
-			a.SetPins(state)
+		if len(w.signed) > 0 || len(w.gone) > 0 {
+			w.keep() // a new contact's trust holds from now on, before the server has the pin
 		}
 		return map[string]any{"steps": steps, "safetyNumber": safety}, nil
 	}

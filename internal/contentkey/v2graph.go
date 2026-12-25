@@ -31,6 +31,10 @@ var (
 // chain check, not once per round. An account's bundles and devices stay far below both caps.
 const MaxChainRecords = 1024
 
+// MaxRecordSize caps one stored record with what is sealed beside it. The server refuses a larger one, so a
+// client checks what it signs before it relies on it.
+const MaxRecordSize = 128 << 10
+
 var maxChainRounds = 16 // a variable only so a test can lower it
 
 // bits is a set of record positions in graph.order.

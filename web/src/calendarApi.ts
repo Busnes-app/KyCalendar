@@ -1,5 +1,6 @@
 import { secureFetch } from './api';
 import { names } from './brand';
+import type { SealedInvite } from './calendarWasm';
 
 // SubscriptionInfo marks a read-only calendar mirroring an ICS link; the link itself is never sent.
 export interface SubscriptionInfo { host: string; refreshed_at: string | null; checked_at: string | null; error?: string }
@@ -45,6 +46,8 @@ export interface EventInfo {
   alone?: boolean;
   // Meetings: status is the PARTSTAT; my_status is set only for an invited viewer who is not the organizer.
   organizer?: string; attendees?: Attendee[]; my_status?: string;
+  // A sealed event with guests, as the browser opened it (hosted).
+  invite?: SealedInvite;
   // cancelled: STATUS:CANCELLED, such as a meeting its organizer called off.
   cancelled?: boolean;
   // Video meetings: meeting_url is the KyMessages room (Join); meeting is the organizer's switch,

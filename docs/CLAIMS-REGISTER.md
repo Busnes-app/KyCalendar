@@ -99,7 +99,12 @@ Each claim says what it covers, what it does not, and where it is tested.
    (including a private token) and the content, and seals it on arrival. A stolen database opens a
    stored link together with `KY_ENCRYPTION_KEY`.
 9. **External invitations are ordinary email** once they leave KyPost. Inside the org they are
-   signed envelopes.
+   signed envelopes: in the hosted web app the organizer's browser seals the event's text for each
+   guest and signs it. The server reads who is invited, the times and the answers. A guest who has no
+   encryption keys gets the times only. An organizer shows as "Not confirmed yet" until their safety
+   number is compared, and a message without a signature the browser can check as "Not confirmed".
+   *Tests:* `TestGuestsRoundTrip`, `TestGuestsUnconfirmed`, `TestGuestsWithAChangedKey`,
+   `web/browser/keyring-integrity.spec.mjs` ("events with guests").
 10. **There is no escrow.** Lost secrets lose content. A recovery code is the user's own.
 
 ## Owner-accepted limits
@@ -114,7 +119,8 @@ Findings in these classes are accepted, not fixed, unless the owner reopens them
   replies, bring back a cancelled or deleted appointment, roll an event back to an older signed
   version, and withhold, delay or reorder scheduling messages. It cannot read content or keys,
   make a message appear signed by someone who did not sign it, or move an invitation without the
-  organizer's signature.
+  organizer's signature. The hosted web app drops a message older than the event it holds, and asks
+  before an event that ended comes back; a browser that no longer has the event can't tell.
 - **A malicious server can pause a group or calendar (3 Dec 2026)** by forking an authorization
   chain, until a person re-anchors it. This is availability, not confidentiality.
 - **An emptied group or calendar waits for an admin (5 Dec 2026).** An org without an admin adopts

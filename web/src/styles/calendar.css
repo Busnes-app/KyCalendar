@@ -55,6 +55,26 @@ button.kc-icon.btn-danger:hover:not(:disabled), button.kc-icon.btn-danger:focus-
 .kc-invite input { flex: 1; min-width: 0; }
 button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink-strong); }
 
+/* ---------- Guests of a sealed event ---------- */
+
+/* The whole address, then what they said and whether they know, under it; the button beside. */
+.kc-people li.kc-guest { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--ky-space-2); padding-block: var(--ky-space-1); }
+.kc-people li.kc-guest > * { grid-column: 1; min-width: 0; overflow: visible; white-space: normal; }
+.kc-people li.kc-guest > .kc-guest-act { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
+@media (max-width: 720px) {
+  .kc-people li.kc-guest > .kc-guest-act:has(button + button) { grid-column: 1 / -1; grid-row: auto; justify-self: start; } /* two buttons go under the person */
+}
+.kc-guest [data-late] { font-weight: 600; color: var(--ink-strong); }
+.kc-guests { display: grid; gap: var(--ky-space-2); }
+.kc-guests > label { margin-top: var(--ky-space-2); font-size: var(--ky-type-meta); font-weight: 600; color: var(--ink-strong); }
+.kc-late, .kc-compare { display: grid; gap: var(--ky-space-2); justify-items: start; padding: var(--ky-space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.kc-identities > div { padding-block: var(--ky-space-2); border-top: 1px solid var(--line); }
+.kc-invitations { margin-bottom: var(--ky-space-3); }
+.kc-waiting-list { list-style: none; padding: 0; }
+.kc-waiting { display: grid; gap: var(--ky-space-1); padding-block: var(--ky-space-3); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.kc-waiting h3.kc-label { margin: 0; font-size: var(--ky-type-body); }
+.kc-waiting summary, .kc-identities summary { min-height: var(--ky-control-size); align-content: center; cursor: pointer; }
+
 /* ---------- FullCalendar ---------- */
 
 /* Calm chrome: neutral buttons, an accent tint and rail for the selected view, and a quiet
@@ -121,6 +141,7 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
 .kc-calendar .fc .fc-daygrid-event .fc-event-title { text-overflow: ellipsis; }
 .kc-calendar .fc .fc-event-time { font-weight: 400; }
 .kc-calendar .fc .kc-cancelled { opacity: 0.6; }
+.kc-calendar .fc .kc-declined { opacity: 0.6; }
 .kc-calendar .fc .kc-cancelled :is(.fc-event-title, .fc-list-event-title) { text-decoration: line-through; }
 .kc-calendar .fc .fc-timegrid-event .fc-event-main { padding: 2px var(--ky-space-1); line-height: 1.3; }
 .kc-calendar .fc .fc-timegrid-event .fc-event-title-container { min-width: 0; min-height: 0; }

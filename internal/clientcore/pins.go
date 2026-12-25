@@ -184,6 +184,62 @@ func (a *UnlockedAccount) NewPinStore(rows []PinSnapshot) (*PinStore, error) {
 	return p, nil
 }
 
+// Overtaken is a pin of this session's own that can't be saved any more, because another browser's record took
+// its place in the chain.
+type Overtaken struct {
+	Hash    [32]byte
+	Payload *contentkey.PinPayload
+}
+
+// TakeOvertaken takes this session's overtaken pins out of p, in sequence order. What they said counts again
+// only once it is signed anew at the chain's end (contentkey.PlanPinReplay). Nothing the server served is
+// taken out.
+func (a *UnlockedAccount) TakeOvertaken(p *PinStore) ([]Overtaken, error) {
+	var tail contentkey.Record
+	var seq uint64
+	for _, r := range p.Records[:len(p.Records)-len(p.Resend)] {
+		if n := r.FieldInt("pin sequence"); n > seq {
+			tail, seq = r, n
+		}
+	}
+	keep := 0
+	for ; keep < len(p.Resend); keep++ {
+		r, err := contentkey.DecodeRecord(p.Resend[keep].Record)
+		if err != nil {
+			return nil, err
+		}
+		if r.FieldInt("pin sequence") != seq+1 || !slices.Contains(r.PreviousHashes(), tail.Hash()) {
+			break // and so is every later one, which follows it
+		}
+		tail, seq = r, seq+1
+	}
+	if keep == len(p.Resend) {
+		return nil, nil
+	}
+	key, err := contentkey.KeyPairFromSeed(a.AccountSeed)
+	if err != nil {
+		return nil, err
+	}
+	defer wipeKeyPair(key)
+	var out []Overtaken
+	for _, row := range p.Resend[keep:] {
+		r, err := contentkey.DecodeRecord(row.Record)
+		if err != nil {
+			return nil, err
+		}
+		payload, err := contentkey.OpenPins(r, key, a.AccountVersion, row.Sealed)
+		if err != nil {
+			return nil, err
+		}
+		h := r.Hash()
+		out = append(out, Overtaken{h, payload})
+		delete(p.Sealed, h)
+		p.Records = slices.DeleteFunc(p.Records, func(r contentkey.Record) bool { return r.Hash() == h })
+	}
+	p.Resend = p.Resend[:keep]
+	return out, nil
+}
+
 // Remember marks a verified history as seen.
 func (a *UnlockedAccount) Remember(p *PinStore) {
 	if a.SeenPins == nil {

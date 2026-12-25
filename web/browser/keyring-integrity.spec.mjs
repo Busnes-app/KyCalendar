@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { enrolledBrowserAccount } from './calendar-account-fixture.mjs';
+import { enrolledBrowserAccount, newTown, person } from './calendar-account-fixture.mjs';
 import { createServer } from 'node:http';
 import { readdir, readFile } from 'node:fs/promises';
 
@@ -1044,3 +1044,265 @@ for (const revoked of [false, true]) {
     }
   });
 }
+
+test.describe('events with guests', () => {
+  test.setTimeout(120_000);
+  const shown = (page, title) => page.locator('.fc-event, .fc-list-event', { hasText: title }).first();
+  const row = (page, address) => page.getByRole('dialog').getByRole('listitem').filter({ hasText: address });
+  const shot = async (page, name) => {
+    if (process.env.KY_SHOTS) await page.screenshot({ path: `${process.env.KY_SHOTS}/guests-${name}-${test.info().project.name}.png` });
+  };
+
+  /** Anna, Ben and Cleo, each in a browser of their own. */
+  async function three(browser, invitations = true) {
+    const town = Object.assign(newTown(), { invitations });
+    const open = async name => {
+      const context = await browser.newContext(test.info().project.use);
+      const page = await context.newPage();
+      const store = await enrolledBrowserAccount(context, page, { as: person(name), town });
+      const again = async () => { await page.goto('/'); await expect(page.locator('.fc-view-harness')).toBeVisible(); };
+      return { page, store, again, dialog: page.getByRole('dialog'), close: () => context.close() };
+    };
+    return { town, anna: await open('anna'), ben: await open('ben'), cleo: await open('cleo') };
+  }
+
+  /** An event in this hour, so it is in the opening week in every zone. */
+  async function draft({ page, dialog }, title, ...guests) {
+    await page.getByRole('button', { name: 'New event' }).click();
+    await dialog.getByLabel('Title', { exact: true }).fill(title);
+    await dialog.getByLabel(/^Description/).fill('Private notes');
+    for (const g of guests) {
+      await dialog.getByLabel(/^People/).fill(g);
+      await dialog.getByLabel(/^People/).press('Enter');
+      await expect(row(page, g)).toBeVisible();
+    }
+  }
+  /** Opens the event once the calendar shows what its inbox pass filed. */
+  const openOnce = ({ page, dialog }, title, address, text) => expect(async () => {
+    if (await dialog.count()) await page.keyboard.press('Escape');
+    await shown(page, title).click();
+    await expect(row(page, address).getByText(text, { exact: true })).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  const sealed = town => { for (const p of town.people.values()) for (const m of p.inbox) expect(JSON.stringify(m)).not.toContain('Private'); };
+
+  test('are invited, answer, hear of changes and are told when it is off', async ({ browser }) => {
+    const { town, anna, ben, cleo } = await three(browser);
+    await anna.again();
+    await draft(anna, 'Private lunch', 'ben@example.test', 'cleo@example.test');
+    await anna.dialog.getByLabel(/^People/).fill('nobody@example.test');
+    await anna.dialog.getByRole('button', { name: 'Add' }).click();
+    await expect(anna.dialog.getByRole('alert')).toContainText("isn't available yet");
+    await shot(anna.page, 'people');
+    // An address left in the field was meant for somebody: nothing is saved past it.
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await expect(anna.dialog.getByRole('alert').filter({ hasText: 'under People first' })).toBeVisible();
+    await anna.dialog.getByLabel(/^People/).fill('');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await expect(anna.dialog.getByRole('heading', { name: 'Tell 2 people?' })).toBeFocused();
+    await shot(anna.page, 'tell');
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await expect(shown(anna.page, 'Private lunch')).toBeVisible();
+    sealed(town);
+
+    // Ben sees who it is from, compares, and says yes. Cleo says maybe.
+    await ben.again();
+    await ben.page.getByRole('button', { name: /^Invitations/ }).click();
+    await expect(ben.dialog.getByRole('heading', { name: 'Private lunch' })).toBeVisible();
+    await expect(ben.dialog).toContainText('From anna@example.test');
+    await shot(ben.page, 'invitation');
+    await ben.dialog.getByText('Not confirmed yet.').click();
+    await expect(ben.dialog.locator('.safety-number')).toHaveText(anna.store.safetyNumber);
+    await ben.dialog.getByRole('button', { name: 'The numbers match' }).click();
+    await expect(ben.dialog.getByText('Confirmed', { exact: true })).toBeVisible();
+    await ben.dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(ben.dialog.getByText('Nothing is waiting for you.')).toBeVisible();
+    await ben.page.keyboard.press('Escape');
+    await expect(shown(ben.page, 'Private lunch')).toBeVisible();
+    await cleo.again();
+    await cleo.page.getByRole('button', { name: /^Invitations/ }).click();
+    await cleo.dialog.getByRole('button', { name: 'Maybe', exact: true }).click();
+    await expect(cleo.dialog.getByText('Nothing is waiting for you.')).toBeVisible();
+    await cleo.page.keyboard.press('Escape');
+    sealed(town);
+
+    // Anna's browser was closed meanwhile. It files the answers by itself, moves the event, and leaves Cleo out.
+    await anna.again();
+    await expect.poll(() => anna.store.inbox.length).toBe(0);
+    await openOnce(anna, 'Private lunch', 'ben@example.test', 'Yes');
+    await expect(row(anna.page, 'cleo@example.test')).toContainText('Maybe');
+    await expect(row(anna.page, 'cleo@example.test')).toContainText('Delivered to Calendar');
+    await shot(anna.page, 'answers');
+    await anna.dialog.getByLabel('Location').fill('Private room');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await anna.dialog.getByRole('checkbox', { name: 'cleo@example.test' }).uncheck();
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await shown(anna.page, 'Private lunch').click();
+    await expect(anna.dialog.getByRole('note')).toContainText('Not sent to these guests yet: cleo@example.test');
+    await expect(row(anna.page, 'ben@example.test')).toContainText('Said Yes, before the time or place changed');
+    await anna.dialog.getByRole('button', { name: 'Send again' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+
+    // The new place arrives by itself at Ben's, who is asked again; then he can't come after all.
+    await ben.again();
+    await ben.page.getByRole('button', { name: /^Invitations/ }).click();
+    await expect(ben.dialog).toContainText('Private room');
+    await ben.dialog.getByRole('button', { name: 'Open' }).click();
+    await expect(ben.dialog).toContainText('Organized by anna@example.test');
+    await shot(ben.page, 'details');
+    await ben.dialog.getByRole('button', { name: 'No', exact: true }).click();
+    await expect(ben.dialog).toHaveCount(0);
+    await expect(shown(ben.page, 'Declined: Private lunch')).toBeVisible();
+
+    // Anna takes Ben off the list, then calls it off for everybody.
+    await anna.again();
+    await expect.poll(() => anna.store.inbox.length).toBe(0);
+    await openOnce(anna, 'Private lunch', 'ben@example.test', 'No. Said Yes before');
+    await anna.dialog.getByRole('button', { name: 'Remove ben@example.test' }).click();
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await expect(row(anna.page, 'ben@example.test')).toContainText('no longer invited');
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await shown(anna.page, 'Private lunch').click();
+    await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
+    await expect(anna.dialog.getByRole('heading', { name: 'Cancel this event and tell 1 person?' })).toBeVisible();
+    await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await expect(shown(anna.page, 'Cancelled: Private lunch')).toBeVisible();
+    await cleo.again();
+    await expect(shown(cleo.page, 'Cancelled: Private lunch')).toBeVisible();
+    await ben.again();
+    await expect(shown(ben.page, 'Cancelled: Private lunch')).toBeVisible();
+    await shown(ben.page, 'Cancelled: Private lunch').click();
+    await ben.dialog.getByRole('button', { name: 'Remove from calendar' }).click();
+    await ben.dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(ben.dialog).toHaveCount(0);
+    await expect(ben.page.locator('.fc-event, .fc-list-event', { hasText: 'Private lunch' })).toHaveCount(0);
+
+    // The cancelled one starts a new one with the same guests, and then leaves the calendar.
+    await shown(anna.page, 'Cancelled: Private lunch').click();
+    await anna.dialog.getByRole('button', { name: 'Copy as new event' }).click();
+    await expect(anna.dialog.getByLabel('Title', { exact: true })).toHaveValue('Private lunch');
+    await expect(row(anna.page, 'cleo@example.test')).toBeVisible();
+    await anna.page.keyboard.press('Escape');
+    await shown(anna.page, 'Cancelled: Private lunch').click();
+    await anna.dialog.getByRole('button', { name: 'Remove from calendar' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await expect(anna.page.locator('.fc-event, .fc-list-event', { hasText: 'Private lunch' })).toHaveCount(0);
+    sealed(town);
+    for (const p of [anna, ben, cleo]) {
+      expectSigned(p.store.writes);
+      for (const w of p.store.writes) expect(w.body ?? '').not.toContain('Private');
+      await p.close();
+    }
+  });
+
+  test('hear again of what could not be delivered, and changes wait for an open switch', async ({ browser }) => {
+    const { town, anna, ben, cleo } = await three(browser);
+    town.expire = true;
+    await anna.again();
+    await draft(anna, 'Private talk', 'ben@example.test');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    town.expire = false;
+    await shown(anna.page, 'Private talk').click();
+    await expect(row(anna.page, 'ben@example.test')).toContainText("couldn't be delivered within a day");
+    await anna.dialog.getByRole('button', { name: 'Send again' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    expect(ben.store.inbox).toHaveLength(1);
+
+    // With the switch off nobody new is offered, and what exists can still be called off.
+    town.invitations = false;
+    await anna.page.route('**/api/settings', route => route.fulfill({ json: { sso_required: true, keyring_issuer: 'https://id.calendar.test' } }));
+    await anna.again();
+    await anna.page.getByRole('button', { name: 'New event' }).click();
+    await expect(anna.dialog.getByLabel('Title', { exact: true })).toBeVisible();
+    await expect(anna.dialog.getByLabel(/^People/)).toHaveCount(0);
+    await anna.page.keyboard.press('Escape');
+    await shown(anna.page, 'Private talk').click();
+    await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
+    await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();
+    await expect(shown(anna.page, 'Cancelled: Private talk')).toBeVisible();
+    for (const p of [anna, ben, cleo]) await p.close();
+  });
+
+  test('are invited from two pages at once, and whoever has left holds up nobody', async ({ browser }) => {
+    const { town, anna, ben, cleo } = await three(browser);
+    const save = async page => {
+      await page.getByRole('dialog').getByRole('button', { name: 'Save…' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Save and send' }).click();
+    };
+    // Both pages meet somebody new. The first one's record waits on its way until the second one's is saved.
+    const second = await anna.page.context().newPage();
+    const other = { page: second, dialog: second.getByRole('dialog') };
+    await anna.again();
+    await second.goto('/');
+    await expect(second.locator('.fc-view-harness')).toBeVisible();
+    let arrived, go, posts = 0;
+    const waiting = new Promise(done => { arrived = done; }), saved = new Promise(done => { go = done; });
+    await anna.page.route('**/accounts/me/chains/pins', async route => {
+      if (route.request().method() === 'POST' && ++posts === 1) { arrived(); await saved; }
+      await route.fallback();
+    });
+    town.expire = true;
+    await draft(anna, 'Private one', 'ben@example.test', 'cleo@example.test');
+    await save(anna.page);
+    await waiting;
+    await draft(other, 'Private two', 'cleo@example.test');
+    await other.dialog.getByRole('checkbox', { name: 'All day' }).check(); // out of the way of the first one
+    await save(second);
+    await expect(other.dialog).toHaveCount(0);
+    go();
+    await expect(anna.dialog).toHaveCount(0);
+    expect(posts).toBe(2);
+    await second.close();
+    town.expire = false;
+
+    // Cleo has left. Ben gets the event all the same, and hears that it is off.
+    town.people.delete('cleo@example.test');
+    await shown(anna.page, 'Private one').click();
+    await anna.dialog.getByRole('button', { name: 'Send again to cleo@example.test' }).click();
+    await expect(anna.dialog.getByRole('alert')).toContainText('Nobody in your organization uses cleo@example.test any more.');
+    await shot(anna.page, 'left');
+    await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    expect(ben.store.inbox).toHaveLength(1);
+    await shown(anna.page, 'Private one').click();
+    await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
+    for (const name of ['ben', 'cleo']) await anna.dialog.getByRole('checkbox', { name: name + '@example.test' }).uncheck();
+    await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await shown(anna.page, 'Cancelled: Private one').click();
+    await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    expect(ben.store.inbox).toHaveLength(2);
+    for (const p of [anna, ben, cleo]) await p.close();
+  });
+
+  test('can remove the event of an organizer who has left', async ({ browser }) => {
+    const { town, anna, ben, cleo } = await three(browser);
+    await anna.again();
+    await draft(anna, 'Private walk', 'ben@example.test');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await ben.again();
+    await ben.page.getByRole('button', { name: /^Invitations/ }).click();
+    await ben.dialog.getByRole('button', { name: 'Maybe', exact: true }).click();
+    await expect(ben.dialog.getByText('Nothing is waiting for you.')).toBeVisible();
+    town.people.delete('anna@example.test');
+    await ben.again();
+    await shown(ben.page, 'Private walk').click();
+    await ben.dialog.getByRole('button', { name: 'Remove from calendar' }).click();
+    await expect(ben.dialog.getByRole('button', { name: 'Keep it' })).toBeFocused();
+    await ben.dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(ben.dialog.getByRole('alert')).toContainText('Nobody in your organization uses anna@example.test any more.');
+    await shot(ben.page, 'organizer-left');
+    await ben.dialog.getByRole('button', { name: 'Remove without telling them' }).click();
+    await expect(ben.dialog).toHaveCount(0);
+    await expect(ben.page.locator('.fc-event, .fc-list-event', { hasText: 'Private walk' })).toHaveCount(0);
+    for (const p of [anna, ben, cleo]) await p.close();
+  });
+});

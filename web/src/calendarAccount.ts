@@ -1,6 +1,6 @@
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
-import { calendarCrypto, wipeCalendarAccount, type ChangedMember } from './calendarWasm';
+import { calendarCrypto, wipeCalendarAccount, type ChangedMember, type ShareStep } from './calendarWasm';
 import { shownText } from './calendarApi';
 import { inTime, sharedLoads, sharedMost, sharedOpenLimit, sideBySide, unless } from './sideBySide';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
@@ -390,9 +390,10 @@ async function fullMessage(response: Response) {
 /** Confirm a member's changed key after the user compared the new safety number with them, or with
  * `shared` (a calendar's ID) accept its owner for the first time. `address` is the one shown to the
  * user that this account hasn't accepted yet: it must still be the member's now. The browser signs the
- * pin and the choice, and posts them in order. */
+ * pin and the choice, and posts them in order. With `compared` the user compared the number of somebody
+ * they exchange invitations with, met before or not, and that is remembered too. */
 export async function confirmMember(session: CalendarSession, account: string, head: string,
-    { address, shared }: { address?: string; shared?: string } = {}) {
+    { address, shared, compared }: { address?: string; shared?: string; compared?: true } = {}) {
   const signal = session.lifetime.signal;
   const first = shared !== undefined;
   await session.guard();
@@ -404,19 +405,58 @@ export async function confirmMember(session: CalendarSession, account: string, h
   await session.guard();
   // Wasm pins only the head whose number was shown, which also signs the address; a different key
   // served now, or a calendar no longer shared by them, is refused.
-  const { steps, mismatch, full } = await session.confirmRequest({ Pins: pins, Account: account, Contact: contacts[account], Head: head, ...(first ? { Shared: { ID: shared, Chain, Grants } } : {}) })
+  const { steps, mismatch, full } = await session.confirmRequest({ Pins: pins, Account: account, Contact: contacts[account], Head: head, ...(compared ? { Compared: true } : {}), ...(first ? { Shared: { ID: shared, Chain, Grants } } : {}) })
     .catch(() => { throw new Error(first ? 'They no longer share this with you, or the key shown here is no longer their current one. Reload, then look again.'
       : "This member's key changed again. Reload, compare the new number, then confirm."); });
   if (mismatch) throw new Error('Someone else you know in Calendar already uses that address. Nothing was changed.');
-  if (full || !steps) throw new Error('This browser keeps up to 50 people you share with. Nothing was opened.');
+  if (full || !steps) throw new Error('You can know up to 50 people in Calendar. Nothing was changed.');
+  await postSteps(session, steps, 'The confirmation stopped before it finished. Try again.');
+}
+
+/** Another page or device of this account wrote first: read again and sign anew. */
+export class StepConflict extends Error {}
+
+/** Post signed writes in order, up to the first the server refuses. */
+export async function postSteps(session: CalendarSession, steps: ShareStep[], stopped: string) {
   for (const step of steps) {
     await session.guard();
     const response = await secureFetch(step.path, {
-      method: 'POST', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      method: 'POST', signal: session.lifetime.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
     });
-    if (!response.ok) throw new Error(await fullMessage(response) ?? 'The confirmation stopped before it finished. Try again.');
+    if (response.status === 409) throw new StepConflict(stopped);
+    if (!response.ok) throw new Error(await fullMessage(response) ?? stopped);
   }
+}
+
+/** Who has these addresses in this organization now, and their public chains. `absent` are the addresses the
+ * server knows nobody for; any other failure throws, so nobody is taken for a stranger by mistake. `found`
+ * keeps answers for one pass over several events. */
+export async function guestContacts(addresses: string[], signal: AbortSignal, found: GuestLookups = { ids: new Map(), chains: new Map() }) {
+  const ids = new Map<string, string>(), absent: string[] = [];
+  const all = [...new Set(addresses.map((a) => a.toLowerCase()))];
+  for (let i = 0; i < all.length; i += contactFetches) {
+    await Promise.all(all.slice(i, i + contactFetches).map(async (address) => {
+      const asked = found.ids.get(address) ?? lookUp(address, signal);
+      found.ids.set(address, asked);
+      asked.catch(() => found.ids.delete(address)); // no answer to keep
+      const id = await asked;
+      if (id === null) absent.push(address);
+      else ids.set(address, id);
+    }));
+  }
+  return { ids, absent, contacts: await readContacts([...new Set(ids.values())], signal, found.chains) };
+}
+export type GuestLookups = { ids: Map<string, Promise<string | null>>; chains: ContactCache };
+
+async function lookUp(address: string, signal: AbortSignal) {
+  const response = await secureFetch('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(address),
+    { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
+  if (response.status === 404 || response.status === 400) return null;
+  if (response.status === 429) throw new Error('Too many addresses in one minute. Wait a moment, then try again.');
+  const body: unknown = response.ok ? await response.json() : null;
+  if (!row(body) || typeof body.user_id !== 'string' || !accountID.test(body.user_id)) throw new Error('Calendar could not look up that address. Try again.');
+  return body.user_id;
 }
 
 /** Share one of the owner's calendars with a member. The browser signs each write in order:
@@ -452,13 +492,6 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
   if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber ?? '', member: target, head: result.head ?? '' };
   if (result.downgrade) throw new Error('This member can already edit. Lowering access isn\'t available yet. Nothing was changed.');
   if (result.full || !result.steps) throw new Error('You can share with up to 50 people from this browser. Nothing was shared.');
-  for (const step of result.steps) {
-    await session.guard();
-    const response = await secureFetch(step.path, {
-      method: 'POST', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
-    });
-    if (!response.ok) throw new Error(await fullMessage(response) ?? 'Sharing stopped before it finished. Try again to complete it.');
-  }
+  await postSteps(session, result.steps, 'Sharing stopped before it finished. Try again to complete it.');
   return { shared: true, safetyNumber: result.safetyNumber };
 }

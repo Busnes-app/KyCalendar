@@ -231,8 +231,14 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 	if err := s.mayInvite(ctx, org, added); err != nil {
 		return err
 	}
+	var gone []itip.Address // guests of before whose address no account here has any more
 	for i := range req.Messages {
 		if err := s.envelopeMessage(ctx, org, user, &req.Messages[i], rows[i]); err != nil {
+			var refused *e2eeOutboxError
+			if errors.As(err, &refused) && refused.code == "unknown_recipient" {
+				gone = append(gone, write.Messages[i].To)
+				continue
+			}
 			return err
 		}
 		if rows[i].Method == itip.MethodRequest {
@@ -241,6 +247,9 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 			// most one per moved address, and no sender can move one.
 			rows[i].NewInvitee = slices.Contains(added, write.Messages[i].To)
 		}
+	}
+	if len(gone) > 0 {
+		return &scheduling.GuestRefusal{Code: "unknown_recipient", Msg: "Nobody in your organization has this address any more", Guests: gone}
 	}
 	return nil
 }

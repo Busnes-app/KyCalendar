@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -35,13 +36,15 @@ type guest struct {
 type town struct {
 	people map[string]*guest
 	served map[string]contactChains
+	// named is whom the directory names for an address, where it isn't the account of that ID.
+	named map[string]string
 }
 
 const lunch = "lunch"
 
 func newTown(t *testing.T, ids ...string) *town {
 	t.Helper()
-	w := &town{people: map[string]*guest{}, served: map[string]contactChains{}}
+	w := &town{people: map[string]*guest{}, served: map[string]contactChains{}, named: map[string]string{}}
 	for _, id := range ids {
 		w.join(t, enrollMember(t, id))
 	}
@@ -78,6 +81,13 @@ func (g *guest) try(op func([][]byte) (any, error), r guestRequest) map[string]a
 				r.Contacts[id] = c
 			}
 		}
+	}
+	if r.Named == nil {
+		r.Named = map[string]string{}
+		for id := range r.Contacts {
+			r.Named[id+"@example.test"] = id
+		}
+		maps.Copy(r.Named, g.town.named)
 	}
 	return invokeAccount(g.t, op, mustJSON(g.t, ownSnapshot(g.m)), mustJSON(g.t, g.stored), mustJSON(g.t, r))
 }
@@ -546,6 +556,7 @@ func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 	w.people["alice"].do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
 	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
 	delete(w.served, "alice")
+	w.named["alice@example.test"] = "mallory"
 	mallory := w.join(t, enrollMemberAs(t, "mallory", "alice@example.test"))
 	mallory.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 1)
 	mallory.do(saveGuests, guestRequest{Edit: edited(lunchAt(15, "SECRET trap")), Guests: at("bob")}, 0)
@@ -563,8 +574,27 @@ func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 			t.Errorf("filed what somebody else signed as alice: %v", out)
 		}
 	}
-	if out := bob.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("alice")}); out["refused"] == nil || out["body"] != nil {
-		t.Fatalf("invited somebody else as alice: %v", out)
+	out := bob.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("alice")})
+	if who, _ := out["refused"].([]any); len(who) != 1 || out["body"] != nil || who[0].(map[string]any)["taken"] != true {
+		t.Fatalf("invited somebody else as alice, or offered to compare: %v", out)
+	}
+}
+
+// An answer that comes after its guest was removed changes nothing and is named for what it is.
+func TestGuestsLateAnswer(t *testing.T) {
+	for _, stay := range [][]string{nil, {"carol"}} {
+		t.Run(fmt.Sprint(len(stay), " stay"), func(t *testing.T) {
+			defer wipeAccount()
+			w := newTown(t, "alice", "bob", "carol")
+			alice, bob := w.people["alice"], w.people["bob"]
+			alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at(append([]string{"bob"}, stay...)...)}, 1)
+			bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+			alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(9, "SECRET lunch")), Guests: at(slices.Clone(stay)...)}, 0)
+			late := map[string]any{"problem": "not_attendee", "body": nil}
+			is(t, "by itself", alice.try(fileInboxItem, alice.newest(guestRequest{Auto: true})), late)
+			is(t, "asked", alice.try(fileInboxItem, alice.newest(guestRequest{})), late)
+			is(t, "opened", alice.try(openInboxItem, alice.newest(guestRequest{})), late)
+		})
 	}
 }
 
@@ -580,6 +610,7 @@ func TestGuestsAddressAlmostSomebodyElses(t *testing.T) {
 			w.people["mike"].do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
 			bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
 			delete(w.served, "mike")
+			w.named["mike@example.test"] = "mallory"
 			mallory := w.join(t, enrollMemberAs(t, "mallory", email))
 			mallory.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 1)
 			mallory.do(saveGuests, guestRequest{Edit: edited(lunchAt(15, "SECRET trap")), Guests: at("bob")}, 0)
@@ -649,7 +680,7 @@ func TestGuestsTwoAccountsAtOneAddress(t *testing.T) {
 	wipeAccount()
 	bob.pins = known[:1:1]
 	only := map[string]contactChains{"mallory": mallory.m.chains()}
-	bob.do(remindGuests, guestRequest{To: at("alice"), Contacts: only}, 1)
+	bob.do(remindGuests, guestRequest{To: at("alice"), Contacts: only, Named: map[string]string{"alice@example.test": "mallory"}}, 1)
 	w.served["mallory"] = mallory.m.chains()
 	mallory.stored = personalItem{UID: lunch, Component: ical.CompEvent}
 	mallory.do(fileInboxItem, alice.newest(guestRequest{Answer: "DECLINED"}), 0)
@@ -661,6 +692,38 @@ func TestGuestsTwoAccountsAtOneAddress(t *testing.T) {
 	hers.Auto = true
 	bob.do(fileInboxItem, hers, 0)
 	is(t, "alice", bob.guestOf("alice"), map[string]any{"answer": "ACCEPTED"})
+}
+
+// The address in a bundle is its owner's own word. Somebody invited beside bob claims his: nothing is sealed
+// and nobody is remembered, whether or not bob has an identity yet, and also when the directory knows no bob.
+func TestGuestsOnlyWhoTheDirectoryNames(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob", "dora")
+	w.join(t, enrollMemberAs(t, "carol", "bob@example.test"))
+	alice, served := w.people["alice"], w.served
+	for what, c := range map[string]struct{ bob, account string }{"set up": {"bob", "bob"}, "not set up": {"", "bob"}, "unknown": {"", ""}} {
+		r := guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob", "carol", "dora"), Contacts: map[string]contactChains{"carol": served["carol"], "dora": served["dora"]},
+			Named: map[string]string{"carol@example.test": "carol", "dora@example.test": "dora"}}
+		if c.bob != "" {
+			r.Contacts["bob"] = served["bob"]
+		}
+		if c.account != "" {
+			r.Named["bob@example.test"] = c.account
+		}
+		out := alice.try(saveGuests, r)
+		if who, _ := out["refused"].([]any); len(who) != 1 || who[0].(map[string]any)["email"] != "bob@example.test" || out["steps"] != nil || out["body"] != nil {
+			t.Errorf("%s: %v", what, out)
+		}
+		if len(activeAccount.PendingPins) != 0 || len(activeAccount.Pins.ContactBundles()) != 0 {
+			t.Fatalf("%s: remembered somebody", what)
+		}
+	}
+	// Whom two answers name for one address is nobody.
+	r := guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob"), Contacts: map[string]contactChains{"bob": served["bob"]}, Named: map[string]string{"bob@example.test": "bob", "Bob@example.test": "carol"}}
+	if out := alice.try(saveGuests, r); out["refused"] == nil || out["steps"] != nil {
+		t.Errorf("two answers: %v", out)
+	}
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob", "dora"), Contacts: map[string]contactChains{"bob": served["bob"], "dora": served["dora"]}}, 1)
 }
 
 // Comparing the safety number makes a first contact, which a key change never is.
@@ -727,6 +790,7 @@ func TestGuestsKnownPersonsNewAddress(t *testing.T) {
 
 			alice.m.rename(t, "boss@example.test")
 			w.served["alice"] = alice.m.chains()
+			w.named["boss@example.test"] = "alice"
 			wipeAccount()
 			alice.stored, bob.stored = personalItem{UID: lunch, Component: ical.CompEvent}, personalItem{UID: lunch, Component: ical.CompEvent}
 			alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 0)
@@ -1099,8 +1163,35 @@ func TestMoveMark(t *testing.T) {
 	if err != nil || file.(map[string]any)["merged"] != true || len(wasmBytes(t, file.(map[string]any)["ics"].(js.Value))) != 0 {
 		t.Fatalf("a mark in the exported file: %v, %v", file, err)
 	}
-	r := guestRequest{Binding: strings.Repeat("a", 64), Pins: bob.pins, Contacts: map[string]contactChains{"alice": w.served["alice"]}, Inbox: late, Auto: true}
+	r := guestRequest{Binding: strings.Repeat("a", 64), Pins: bob.pins, Contacts: map[string]contactChains{"alice": w.served["alice"]}, Named: map[string]string{"alice@example.test": "alice"}, Inbox: late, Auto: true}
 	if out := invokeAccount(t, fileInboxItem, mustJSON(t, other), mustJSON(t, moved), mustJSON(t, r)); out["drop"] != true {
 		t.Fatalf("an old message after the move: %v", out)
 	}
+}
+
+// Everybody whose keys were served is named with their number and what this account remembers of them.
+func TestGuestPeople(t *testing.T) {
+	w := newTown(t, "ann", "bob", "cleo")
+	ann := w.people["ann"]
+	ann.do(saveGuests, guestRequest{Fields: lunchAt(12, "SECRET"), Guests: at("bob")}, 1)
+	people := func() map[string]map[string]any {
+		t.Helper()
+		out := map[string]map[string]any{}
+		for _, v := range ann.try(guestPeople, guestRequest{})["people"].([]any) {
+			p := v.(map[string]any)
+			out[p["account"].(string)] = p
+		}
+		return out
+	}
+	got := people()
+	if len(got) != 2 {
+		t.Fatalf("people: %v", got)
+	}
+	is(t, "somebody told", got["bob"], map[string]any{"email": "bob@example.test", "trust": "known"})
+	is(t, "somebody never met", got["cleo"], map[string]any{"email": "cleo@example.test", "trust": "new"})
+	if n, _ := got["bob"]["safetyNumber"].(string); len(n) != 35 || n == got["cleo"]["safetyNumber"] {
+		t.Errorf("safety numbers: %v and %v", n, got["cleo"]["safetyNumber"])
+	}
+	w.served["bob"] = w.people["bob"].m.reset(t, "bob@example.test")
+	is(t, "another key", people()["bob"], map[string]any{"trust": "changed"})
 }

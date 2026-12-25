@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ type guestRequest struct {
 	Binding  string
 	Pins     []pinSnapshot
 	Contacts map[string]contactChains // of everybody the operation is about, as served
+	Named    map[string]string        // the account the server's directory names for each address asked about
 	// ExpectPartsVersion is passed on; Delivered and Failed are the message IDs the server says that about.
 	ExpectPartsVersion *int64
 	Delivered, Failed  []string
@@ -76,6 +78,7 @@ type guestWork struct {
 	req    guestRequest
 	size   int
 	dir    contentkey.Directory // everybody served, changed identities too
+	named  map[string]string    // guestRequest.Named, by clientitip.MemberAddress
 	env    *clientitip.Env
 }
 
@@ -116,14 +119,15 @@ func (w *guestWork) openPins() (err error) {
 		return err
 	}
 	w.dir, w.chains = w.a.Contacts(w.req.Contacts)
-	if w.store, err = w.a.NewPinStore(w.req.Pins); err != nil {
-		return err
+	w.named = map[string]string{}
+	for email, id := range w.req.Named {
+		addr := clientitip.MemberAddress(email)
+		if other, ok := w.named[addr]; ok && other != id {
+			id = "" // two answers about one address name nobody
+		}
+		w.named[addr] = id
 	}
-	if w.state, w.parents, w.seq, err = w.a.FoldPins(w.store, w.chains); err != nil {
-		return err
-	}
-	w.a.Remember(w.store)
-	if err := w.resend(); err != nil {
+	if err := w.open(w.req.Pins); err != nil {
 		return err
 	}
 	return w.look()
@@ -156,27 +160,25 @@ func names(bundle contentkey.Record, addr itip.Address) bool {
 	return clientitip.MemberAddress(string(bundle.Field("email"))) == string(addr)
 }
 
-// accountAt is the served account whose bundle names addr, "" for none or several.
+// accountAt is the served account at addr, "" for none: the directory names it for addr, and so does its bundle.
 func (w *guestWork) accountAt(addr itip.Address) string {
-	found := ""
-	for id, ac := range w.dir {
-		if head, ok := ac.Bundles.Head(); ok && id != w.a.Account && names(head, addr) {
-			if found != "" {
-				return ""
-			}
-			found = id
+	id := w.named[string(addr)]
+	if ac := w.dir[id]; ac != nil && id != w.a.Account {
+		if head, ok := ac.Bundles.Head(); ok && names(head, addr) {
+			return id
 		}
 	}
-	return found
+	return ""
 }
 
 var errFull = errors.New("no room for another contact")
 
 // blocked reports whether nothing may go to addr, looking at everybody served: somebody with this address has
-// another identity than the one remembered or accepted, or it isn't clear whose address it is. A chain that
-// can't be verified is asked for its address too: that can only stop a message.
+// another identity than the one remembered or accepted, or it isn't clear whose address it is. A bundle's
+// address is only its owner's word, so one that the directory doesn't name for addr stops it, also when whom
+// it names has no identity yet. A chain that can't be verified is asked for its address too: that can only
+// stop a message.
 func (w *guestWork) blocked(addr itip.Address) bool {
-	named := 0
 	for id, served := range w.req.Contacts {
 		ac := w.dir[id]
 		if id == w.a.Account {
@@ -192,7 +194,7 @@ func (w *guestWork) blocked(addr itip.Address) bool {
 			continue
 		}
 		if head, _ := ac.Bundles.Head(); names(head, addr) {
-			if named++; named > 1 || clientcore.Trust(w.state, id, ac) == clientcore.TrustChanged {
+			if w.named[string(addr)] != id || clientcore.Trust(w.state, id, ac) == clientcore.TrustChanged {
 				return true
 			}
 		}
@@ -244,8 +246,33 @@ func (w *guestWork) person(id string) (map[string]any, error) {
 	if known := clientcore.PinnedAddress(w.state, id); known != "" && clientitip.MemberAddress(known) != clientitip.MemberAddress(string(head.Field("email"))) {
 		m["knownEmail"] = known // the address they were accepted under
 	}
+	if clientcore.AddressTaken(w.state, id, string(head.Field("email"))) {
+		m["taken"] = true // comparing a number can't settle whose address it is (confirmContact)
+	}
 	m["trust"] = clientcore.Trust(w.state, id, w.dir[id])
 	return m, nil
+}
+
+// guestPeople says who the people served in Contacts are, for a page that shows whose identity was compared:
+// {people}, each as person gives them. Somebody whose keys can't be verified isn't in it.
+func guestPeople(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	people := []any{}
+	for _, id := range slices.Sorted(maps.Keys(w.dir)) {
+		if id == w.a.Account {
+			continue
+		}
+		who, err := w.person(id)
+		if err != nil {
+			return nil, err
+		}
+		people = append(people, who)
+	}
+	return map[string]any{"people": people}, nil
 }
 
 func (w *guestWork) refused(addrs []string) (any, error) {
@@ -586,7 +613,7 @@ func openInboxItem(in [][]byte) (any, error) {
 	inv := m.invitation
 	out["kind"], out["outcome"], out["organizer"], out["timesOnly"] = "invitation", inv.Outcome, strings.TrimPrefix(inv.Organizer, "mailto:"), inv.TimesOnly
 	if inv.Shown != nil {
-		if out["event"], err = clientcore.EventView(w.item.UID, inv.Shown); err != nil {
+		if out["event"], err = clientcore.EventView(w.item.UID, w.item.Zone, inv.Shown); err != nil {
 			return nil, err
 		}
 	}
