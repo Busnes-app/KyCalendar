@@ -26,10 +26,13 @@ type member struct {
 	account *contentkey.KeyPair
 	// identity is the enrollment identity, which a browser discards after setup.
 	identity *hybridsig.PrivateKey
+	later    [][]byte // bundles signed after it
 }
 
+func (m *member) bundles() [][]byte { return append([][]byte{m.batch.Bundle}, m.later...) }
+
 func (m *member) chains() contactChains {
-	return contactChains{Bundles: [][]byte{m.batch.Bundle}, Devices: [][]byte{m.batch.Device}}
+	return contactChains{Bundles: m.bundles(), Devices: [][]byte{m.batch.Device}}
 }
 
 // enrollMember builds a hosted enrollment through the browser bridge and opens the account key

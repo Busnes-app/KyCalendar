@@ -36,7 +36,9 @@ Use the existing Go client operations for every encoding and cryptographic opera
   with the new safety number, whatever the person asked. `meet` checks everybody a plan writes to against all
   the chains served, not only the ones `GuestEnv` keeps: a changed or forked chain, or two accounts at one
   address, stops the whole plan (`TestGuestsWithUnclearKeys`), and so does an email that is somebody's only once
-  tidied up (`TestGuestsAddressAlmostSomebodyElses`). A message is checked against the account that
+  tidied up (`TestGuestsAddressAlmostSomebodyElses`). A remembered person who now signs another address is
+  `changed` too, with the accepted one as `knownEmail`, until `confirmContact` with `Compared`
+  (`TestGuestsKnownPersonsNewAddress`). A message is checked against the account that
   signed it, not against whoever has its address: with two accounts at one address the remembered one's
   still count, the other's are `refused` (`TestGuestsTwoAccountsAtOneAddress`). `Auto` files only what a remembered person signed;
   it never answers, removes, brings back an ended event (`ask`) or takes unsigned messages. A message about
