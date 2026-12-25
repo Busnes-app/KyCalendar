@@ -38,6 +38,8 @@ export interface Waiting {
   answer?: string;
   /** An answer from somebody who isn't invited (any more). */
   uninvited?: true;
+  /** Something didn't answer while this message was read: the next pass tries again. */
+  later?: true;
 }
 export interface InboxItem { id: string; method: string; uid: string; skeleton: string; envelope_record: string; sealed?: string; mail_from?: string }
 export interface GuestChange { body?: EventBody; cancel?: true; guests: string[]; notTold: string[] }
@@ -322,13 +324,24 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     return address ? [address] : [];
   }
 
+  // An answer names its own sender, so it is read only from a guest of an event of the user's own: whatever else
+  // it names costs no lookup.
+  const stranger = (m: InboxItem, item: PersonalItem | undefined) => m.method === 'REPLY'
+    && !(item?.meeting?.mine && sender(m).some((a) => item.meeting!.guests.some((g) => g.address.toLowerCase() === a.toLowerCase())));
+
   async function open(m: InboxItem, c: PersonalCalendar, item: PersonalItem | undefined, found: Found): Promise<Waiting> {
     const key = 'inbox/' + m.id;
     const out = await plan('openInboxItem', c, m.uid, item, sender(m), { Inbox: m }, found);
     if (out.problem || !out.kind) return { key, kind: 'closed', message: m, ...(out.problem === 'not_attendee' ? { uninvited: true, event: item && host.view(c.id, item) } : {}) };
     const event = out.event && host.view(c.id, { ...out.event, name: m.id, etag: '', wire: { uid: m.uid, component: 'VEVENT', skeleton: '', sealed: '' } });
+    if (out.event && !event) return { key, kind: 'closed', message: m }; // times that no browser can show
     return { key, kind: out.kind, message: m, outcome: out.outcome, trust: out.trust, from: out.from, organizer: shownText(out.organizer ?? ''), timesOnly: out.timesOnly,
       event: event || (item && host.view(c.id, item)), guest: shownText(out.guest ?? ''), answer: out.answer };
+  }
+
+  async function goOn() {
+    signal.throwIfAborted();
+    await session.guard();
   }
 
   async function pass() {
@@ -341,6 +354,11 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       const { c, item } = place(m.uid, all);
       // Without a calendar that opens there is nowhere to file it, and nothing to compare it with.
       if (!c || c.readOnly || item?.unreadable) continue;
+      const closed: Waiting = { key: 'inbox/' + m.id, kind: 'closed', message: m };
+      if (stranger(m, item)) {
+        next.push(item?.meeting?.mine ? { ...closed, uninvited: true, event: host.view(c.id, item) } : closed);
+        continue;
+      }
       try {
         const out = await again(found, async () => {
           const planned = await plan('fileInboxItem', c, m.uid, item, sender(m), { Inbox: m, Auto: true }, found);
@@ -354,14 +372,12 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
           all.set(c, await host.sync(c));
         } else next.push(await open(m, c, item, found));
       } catch (error) {
-        // One message the server refuses (somebody's storage is full) hides no other: it waits for the user.
-        const refused = error instanceof ApiError || error instanceof GuestsRefused;
-        if (signal.aborted || !(refused || refusedByModule(error))) {
-          if (filed) host.changed();
-          throw error;
-        }
-        const closed: Waiting = { key: 'inbox/' + m.id, kind: 'closed', message: m };
-        next.push(refused ? await open(m, c, item, found).catch((e) => { if (!refusedByModule(e)) throw e; return closed; }) : closed);
+        // One message hides no other, whatever is wrong with it: it waits for the user. Only the end of the session
+        // ends the pass.
+        await goOn();
+        const failed = (e: unknown): Waiting => (refusedByModule(e) ? closed : { ...closed, later: true });
+        const refused = error instanceof ApiError || error instanceof GuestsRefused; // by the server: it can still be shown
+        next.push(refused ? await open(m, c, item, found).catch(failed) : failed(error));
       }
     }
     // Filed already, and not answered yet.
@@ -376,7 +392,14 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
         return end > Date.now() ? [{ item, invite, event }] : [];
       });
       if (open.length === 0) continue;
-      const { known, absent } = await who(c, open[0].item, open.map((o) => o.invite.organizer), found);
+      const people = await who(c, open[0].item, open.map((o) => o.invite.organizer), found).catch(() => undefined);
+      if (!people) { // nobody can say now who sent them: they stay as they were listed
+        await goOn();
+        const keys = open.map(({ item }) => 'event/' + c.id + '/' + item.name);
+        next.push(...waiting.filter((w) => keys.includes(w.key)));
+        continue;
+      }
+      const { known, absent } = people;
       for (const { item, invite, event } of open) {
         const from = known.get(invite.organizer.toLowerCase());
         const theirs = invite.signed_by !== undefined && from?.account === invite.signed_by;

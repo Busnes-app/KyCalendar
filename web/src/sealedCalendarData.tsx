@@ -104,6 +104,15 @@ export function toEventInfo(calendarID: string, item: Omit<PersonalItem, 'partsV
   };
 }
 
+/** An event as the event window shows it, without a place among its dates. Its times come from whoever sent it,
+ * and may be none that a browser can show: then there is no view. */
+export function eventView(calendarID: string, item: Omit<PersonalItem, 'partsVersion'>): EventInfo | undefined {
+  const [start, end] = [Date.parse(item.series_start ?? ''), Date.parse(item.series_end ?? '')];
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined;
+  return toEventInfo(calendarID, item, { uid: item.wire.uid, all_day: item.all_day === true,
+    ...(item.all_day ? { first_date: item.series_start, end_date: item.series_end } : { start_ms: start, end_ms: end }) });
+}
+
 /** The event form's body as the client core takes it: the fields every event has and nothing a
  * hosted calendar cannot keep (meetings, people, rooms and files need the server to read them). */
 export function eventFields(b: EventBody) {
@@ -903,10 +912,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     sync,
     item: (ev) => itemOf(ev, true),
     fields: eventFields,
-    view: (calendarID, item) => (item.series_start && item.series_end ? toEventInfo(calendarID, item, {
-      uid: item.wire.uid, all_day: item.all_day === true,
-      ...(item.all_day ? { first_date: item.series_start, end_date: item.series_end } : { start_ms: Date.parse(item.series_start), end_ms: Date.parse(item.series_end) }),
-    }) : undefined),
+    view: eventView,
     conflict,
     changed: () => tell('items'),
   });

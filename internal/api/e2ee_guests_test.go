@@ -644,6 +644,14 @@ func TestOutboxTakesNoOrganizersMessage(t *testing.T) {
 		if r := w.submit(w.bob, w.reply(w.bob, "ACCEPTED", 0)); r.Code != http.StatusAccepted {
 			t.Errorf("an answer: %d %s", r.Code, r.Body.String())
 		}
+		// Its reader looks up whom an answer names, so it names nobody but its sender.
+		for _, named := range []string{"mailto:dave@example.com", "mailto:alice@example.com", "mailto:" + bob + "\r\nATTENDEE:mailto:dave@example.com"} {
+			forged := w.reply(w.bob, "ACCEPTED", 0)
+			forged["skeleton"] = strings.Replace(forged["skeleton"].(string), "mailto:"+bob, named, 1)
+			if r := w.submit(w.bob, forged); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), `"bad_record"`) {
+				t.Errorf("an answer that names %q: %d %s", named, r.Code, r.Body.String())
+			}
+		}
 	}
 	w.deliver()
 	if a := w.inbox(w.alice.user); len(a) != 2 || a[0].Method != "REPLY" {

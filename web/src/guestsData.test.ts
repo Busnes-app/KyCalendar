@@ -267,3 +267,47 @@ it('files a new invitation in a calendar that takes it', async () => {
   await start().refresh();
   expect(puts()[0].path).toContain('/calendars/cal%2F1/');
 });
+
+it('reads an answer only from a guest of an own event, and asks nobody about any other', async () => {
+  const forged = (id: string, uid: string, from: string) => ({ ...message(id, 'REPLY', uid), skeleton: `BEGIN:VCALENDAR\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:${from}\r\nEND:VCALENDAR` });
+  items = [stored(invite()), stored(invite({ mine: false, organizer: 'anna@x.test', answer: 'ACCEPTED' }), 'u2')];
+  inbox = [forged('no such event', 'u9', 'bob@x.test'), forged('not a guest', 'u1', 'x1@x.test'), forged("somebody else's event", 'u2', 'bob@x.test'), forged('a guest', 'u1', 'BOB@x.test')];
+  const data = start();
+  await data.refresh();
+  expect(vi.mocked(guestContacts).mock.calls.map(([about]) => about)).toEqual([['BOB@x.test']]);
+  expect(puts()).toHaveLength(1);
+  expect(data.waiting().map((w) => [w.message!.id, w.kind, w.uninvited])).toEqual([['no such event', 'closed', undefined], ['not a guest', 'closed', true], ["somebody else's event", 'closed', undefined]]);
+});
+
+it('goes on with the other messages when a lookup fails or an event has times nobody can show', async () => {
+  inbox = [message('busy'), message('odd'), message('fine')];
+  vi.mocked(guestContacts).mockRejectedValueOnce(new Error('Too many addresses in one minute.'));
+  request.mockImplementation(async (op: string, _c: unknown, _i: unknown, asked: { Inbox: InboxItem }) => {
+    if (op === 'fileInboxItem') return asked.Inbox.id === 'fine' ? { body: 'FILED' } : { ask: true };
+    return { kind: 'invitation', outcome: 'new', trust: 'new', organizer: 'anna@x.test', event: { title: 'odd' } };
+  });
+  const data = start((() => undefined) as never); // what the calendar says about such times
+  await data.refresh();
+  expect(puts().map((c) => c.body)).toEqual(['FILED']);
+  expect(data.waiting().map((w) => [w.message!.id, w.kind, w.later])).toEqual([['busy', 'closed', true], ['odd', 'closed', undefined]]);
+  expect(changed).toHaveBeenCalledOnce();
+  await data.dismiss(data.waiting()[0]);
+  expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/busy']);
+});
+
+it('keeps unanswered events listed while nobody can say who sent them, and stops with the session', async () => {
+  const theirs = (uid: string) => stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), uid);
+  items = [theirs('a')];
+  request.mockResolvedValue({ people: [] });
+  const data = start();
+  await data.refresh();
+  expect(data.waiting().map((w) => w.key)).toEqual(['event/cal/1/a.ics']);
+  items = [theirs('a'), theirs('b')];
+  inbox = [message('later')];
+  vi.mocked(guestContacts).mockRejectedValue(new Error('unavailable'));
+  await data.refresh();
+  expect(data.waiting().map((w) => w.key)).toEqual(['inbox/later', 'event/cal/1/a.ics']);
+  vi.mocked(guestContacts).mockImplementation(async () => { lifetime.abort(); throw new Error('stopped'); });
+  await expect(data.refresh()).rejects.toThrow();
+  expect(data.waiting()).toHaveLength(2);
+});
