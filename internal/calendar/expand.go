@@ -477,17 +477,17 @@ func SeriesTimes(master *ical.Component, viewer *time.Location) (start, end time
 }
 
 // OriginalEnd is when the series gives occurrence key (OccurrenceKey) its end, before any change to
-// that occurrence: an RDATE PERIOD by its own length, every other by the series'. False without a
-// series that reads.
-func OriginalEnd(cal *ical.Calendar, key string) (time.Time, bool) {
+// that occurrence: an RDATE PERIOD by its own length, every other by the series'. A time without a
+// zone, and a day, is viewer's. False without a series that reads.
+func OriginalEnd(cal *ical.Calendar, key string, viewer *time.Location) (time.Time, bool) {
 	m, err := Master(cal)
 	if err != nil {
 		return time.Time{}, false
 	}
-	s, err := spanOf(m, time.UTC)
+	s, err := spanOf(m, viewer)
 	if err != nil {
 		return time.Time{}, false
 	}
-	start, err := parseWall(key, time.UTC)
+	start, err := parseWall(key, viewer)
 	return s.endAt(start), err == nil
 }

@@ -162,6 +162,8 @@ type Store interface {
 	OrgsSyncLate(ctx context.Context) (bool, error)
 	// OrgExportable is OrgServing while org id is mirrored as leaving, or as suspended with the export allowed.
 	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
+	// OrgLeaving reports whether org id is mirrored as due for deletion.
+	OrgLeaving(ctx context.Context, id OrgID) (bool, error)
 	// ServingOrgs lists the orgs that are active and enabled now.
 	ServingOrgs(ctx context.Context) ([]OrgID, error)
 	// RecordTenancy records a multi-tenant first start's mode, staff org and storage cell, and

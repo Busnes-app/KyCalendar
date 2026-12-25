@@ -19,6 +19,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/csvimport"
+	"github.com/Busnes-app/kycalendar/internal/tasks"
 	"github.com/emersion/go-ical"
 	"golang.org/x/text/encoding/charmap"
 )
@@ -280,6 +281,14 @@ func icsObject(uid, id string, comps []*ical.Component, zones map[string]*ical.C
 	component, _, err := calendar.ValidateObject(cal)
 	if err != nil {
 		return "", "", "", "it is not a valid calendar item", 0
+	}
+	if _, err := tasks.Master(cal); component == ical.CompToDo && err != nil {
+		// One date of a repeating task, without that task: a task of its own. (An event stays what
+		// it is: the calendar shows changed occurrences without their series.)
+		if len(comps) > 1 {
+			return "", "", "", "it holds single dates of a repeating task, but not the task", 0
+		}
+		cal.Children[len(cal.Children)-1].Props.Del(ical.PropRecurrenceID)
 	}
 	if _, err := calendar.InspectWithin(cal, work); err != nil {
 		return "", "", "", "it is not a valid calendar item", 0

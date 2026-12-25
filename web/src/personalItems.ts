@@ -1,4 +1,5 @@
 import { secureFetch } from './api';
+import { browserZone } from './calendarApi';
 import type { ItemKind, PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { calendarCrypto, type PersonalItemView } from './calendarWasm';
@@ -83,7 +84,7 @@ async function readObject(calendar: PersonalCalendar, session: CalendarSession, 
         typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed) throw new Error('Invalid sealed item.');
     const wire: ItemWire = { uid: obj.uid, component: obj.component, skeleton: obj.skeleton, sealed: obj.sealed };
     if (calendar.subscribed) Object.assign(wire, { feed: true, worker_keys: workerKeys(obj.worker_keys) });
-    const view = await calendarCrypto.readPersonalItem(calendar.snapshot, wire);
+    const view = await calendarCrypto.readPersonalItem(calendar.snapshot, { ...wire, zone: browserZone() });
     return { ...view, name, wire, etag: obj.etag, partsVersion: obj.parts_version };
   } catch (error) {
     // One item this browser can't open must not hide the rest.
@@ -111,9 +112,8 @@ export async function listPersonalItems(calendar: PersonalCalendar, session: Cal
   return readObjects(calendar, session, [...await listNames(collection(calendar), session, signal)], signal);
 }
 
-/** A collection's opened items with the sync token they are current to. */
 /** A collection's opened items with the sync token they are current to, and the collection's key
- * records (`keys`) they were opened with. */
+ * records and the browser's time zone (`keys`) they were opened with. */
 export type ItemSnapshot = { token: string; items: Map<string, PersonalItem>; keys?: string };
 
 const tokenPrefix = 'urn:kycalendar:sync:';
@@ -160,7 +160,7 @@ async function changes(calendar: PersonalCalendar, session: CalendarSession, tok
 /** Bring a collection's items up to date: only what changed since `prior` is fetched again. A full
  * read takes its token first, so a write landing during the read shows up at the next sync. */
 export async function syncPersonalItems(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal, prior?: ItemSnapshot): Promise<ItemSnapshot> {
-  const keys = JSON.stringify(calendar.snapshot);
+  const keys = JSON.stringify([calendar.snapshot, browserZone()]);
   const delta = prior && await changes(calendar, session, prior.token, signal);
   if (prior && delta && !delta.more) {
     const items = new Map(prior.items);
@@ -171,7 +171,8 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
     }
     // Once the collection's keys change (a new key version, a confirmed member key, a finished
     // rotation), every item is opened again under them: a placeholder may now open, and an
-    // opened item must still open.
+    // opened item must still open. So it is once the browser is in another time zone, in which
+    // the times without one are read.
     if (prior.keys !== keys) {
       for (const name of items.keys()) if (!delta.changed.has(name)) fetch.push(name);
     }

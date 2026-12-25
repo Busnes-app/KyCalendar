@@ -104,6 +104,23 @@ it('completes and adds through the source', async () => {
   await waitFor(() => expect(data.createTask).toHaveBeenCalledWith('l1', expect.objectContaining({ title: 'Buy milk' })));
 });
 
+it('loads a task again when its form closes after a conflict', async () => {
+  localStorage.setItem('kycalendar.tasksView', JSON.stringify({ kind: 'smart', id: 'all' }));
+  const data = sealedLike();
+  let current: Task = task;
+  vi.mocked(data.listTasks).mockImplementation(async () => [current]);
+  vi.mocked(data.patchTask).mockRejectedValueOnce(new Error('This task changed elsewhere.'));
+  renderWith(data);
+  fireEvent.click(await screen.findByRole('button', { name: /^Water plants/ }));
+  fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Mine' } });
+  current = { ...task, etag: 'e2', title: 'Theirs' };
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('changed elsewhere');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Theirs/ }));
+  expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Theirs');
+});
+
 it('shows the view chosen last, even when a reload for the one before finishes after it', async () => {
   const done = { ...task, status: 'COMPLETED' as const };
   let current: Task = done;

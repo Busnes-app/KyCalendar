@@ -88,8 +88,8 @@ const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calenda
 
 // `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
 // `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
-// `exportOnly` is the sign-in of an organisation due for deletion or not paid for: only its reads are answered.
-export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, exportOnly = false } = {}) {
+// `exportOnly` is the sign-in of an organisation not paid for, or with `leaving` due for deletion: only its reads are answered.
+export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, exportOnly = false, leaving = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
   const wasm = await enrollmentBindings();
@@ -130,7 +130,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
     ['/api/settings', { sso_required: true, keyring_issuer: issuer }],
-    ['/api/auth/me', { authenticated: true, user: { id: scope.Account, email: scope.Email, role: 'user' }, ...(exportOnly ? { exportOnly } : {}) }],
+    ['/api/auth/me', { authenticated: true, user: { id: scope.Account, email: scope.Email, role: 'user' }, ...(exportOnly ? { exportOnly, orgLeaving: leaving } : {}) }],
     ['/api/auth/session', { org_id: scope.Org, account_id: scope.Account, subject: scope.Subject, proof_binding: 'a'.repeat(64) }],
     [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
     [account + '/slots', { slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: batch.wrapped, account_wrap: batch.account_wrap,

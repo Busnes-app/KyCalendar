@@ -549,14 +549,18 @@ func TestOriginalEnd(t *testing.T) {
 		{floating, "20261102T100000", "2026-11-02T13:00:00Z"},
 		{allDay, "20261108", "2026-11-10T00:00:00Z"},
 	} {
-		if end, ok := OriginalEnd(c.cal, c.key); !ok || end.UTC().Format(time.RFC3339) != c.want {
+		if end, ok := OriginalEnd(c.cal, c.key, time.UTC); !ok || end.UTC().Format(time.RFC3339) != c.want {
 			t.Errorf("%s: %v %v, want %s", c.key, end, ok, c.want)
 		}
 	}
-	if _, ok := OriginalEnd(timed, "no time"); ok {
+	// A time without a zone is the viewer's.
+	if end, ok := OriginalEnd(floating, "20261102T100000", zone(t, "Pacific/Auckland")); !ok || end.UTC().Format(time.RFC3339) != "2026-11-02T00:00:00Z" {
+		t.Errorf("floating for a viewer in Auckland: %v %v", end, ok)
+	}
+	if _, ok := OriginalEnd(timed, "no time", time.UTC); ok {
 		t.Error("an unreadable key has an end")
 	}
-	if _, ok := OriginalEnd(event("DTSTART:20261101T060000Z\r\nRECURRENCE-ID:20261101T050000Z\r\n"), "20261101T050000Z"); ok {
+	if _, ok := OriginalEnd(event("DTSTART:20261101T060000Z\r\nRECURRENCE-ID:20261101T050000Z\r\n"), "20261101T050000Z", time.UTC); ok {
 		t.Error("a changed occurrence without its series has an original end")
 	}
 }

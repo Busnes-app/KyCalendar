@@ -13,7 +13,7 @@ export async function secureFetch(input: RequestInfo | URL, init: RequestInit = 
     const body = await response.clone().json().catch(() => null);
     if (body?.code === 'session_revoked') window.dispatchEvent(new Event('ky-calendar-session-revoked'));
   }
-  if (__KY_HOSTED_WEB__ && await orgNotActive(response)) window.dispatchEvent(new Event(ORG_NOT_ACTIVE));
+  await announceOrgNotActive(response);
   return response;
 }
 
@@ -22,6 +22,11 @@ export const ORG_NOT_ACTIVE = 'ky-calendar-org-not-active';
 
 export async function orgNotActive(response: Response): Promise<boolean> {
   return response.status === 403 && (await response.clone().json().catch(() => null))?.code === 'org_not_active';
+}
+
+/** Shows the page of a stopped organisation if that is what the response says. */
+export async function announceOrgNotActive(response: Response): Promise<void> {
+  if (__KY_HOSTED_WEB__ && await orgNotActive(response)) window.dispatchEvent(new Event(ORG_NOT_ACTIVE));
 }
 
 /**

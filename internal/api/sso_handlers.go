@@ -28,6 +28,7 @@ import (
 )
 
 var (
+	errNothingToExport = errors.New("no account here to export")
 	errNotProvisioned  = errors.New("user account not provisioned")
 	errAccountInactive = errors.New("account is not active")
 	// errUsernameTaken: a different account already holds the IdP username. Never linked by name.
@@ -487,6 +488,13 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
 		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
+	case errors.Is(err, errNothingToExport):
+		if web {
+			webSSONoAccount(w, r)
+			return
+		}
+		fail(http.StatusForbidden, "You have no calendars here to export")
+		return
 	case errors.Is(err, errNotProvisioned):
 		fail(http.StatusForbidden, "User account not provisioned")
 		return
@@ -625,7 +633,7 @@ func (s *Server) exportOnlyUser(ctx context.Context, claims *sso.IdentityClaims,
 	}
 	switch {
 	case u == nil:
-		return nil, errNotProvisioned // nothing of theirs to export
+		return nil, errNothingToExport
 	case u.SSOIssuer != binding:
 		return nil, errOtherIssuer
 	case store.OrgOf(u) != org:

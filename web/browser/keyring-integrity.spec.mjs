@@ -749,11 +749,11 @@ test('a hosted member exports every calendar as a file made in the browser', asy
 });
 
 test('a sign-in for an organisation due for deletion shows the export and nothing else', async ({ page, context }, testInfo) => {
-  const store = await enrolledBrowserAccount(context, page, { exportOnly: true, shared: { role: 'editor' }, events: [
+  const store = await enrolledBrowserAccount(context, page, { exportOnly: true, leaving: true, shared: { role: 'editor' }, events: [
     { Title: 'Private leaving review', Notes: 'Private agenda', Start: '2026-12-14T08:00:00Z', End: '2026-12-14T09:00:00Z' },
   ] });
   await page.goto('/#/calendar'); // an old bookmark leads to the same page
-  await expect(page.getByText('is paused or due to be deleted')).toBeVisible();
+  await expect(page.getByText('is due to be deleted')).toBeVisible();
   await expect(page.getByRole('navigation')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'New event' })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('export-only.png') });
@@ -767,7 +767,42 @@ test('a sign-in for an organisation due for deletion shows the export and nothin
   expect(store.writes).toHaveLength(0);
   expect(store.refused.filter(r => !r.startsWith('GET '))).toEqual([]);
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByText('is paused or due to be deleted')).toHaveCount(0);
+  await expect(page.getByText('is due to be deleted')).toHaveCount(0);
+});
+
+for (const [how, left] of [['ends', 'revoked'], ['is taken back', 'stopped']]) {
+  test(`an open export page says so when the export of a paused organisation ${how}`, async ({ page, context }, testInfo) => {
+    const store = await enrolledBrowserAccount(context, page, { exportOnly: true });
+    await page.goto('/');
+    await expect(page.getByText('plan is paused')).toBeVisible();
+    store[left] = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus'))); // as coming back to the tab: it asks the server
+    await expect(page.getByRole('heading', { name: left === 'revoked' ? 'Your session ended' : 'Krotri Calendar isn’t available' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Export' })).toHaveCount(0);
+    await expect(page.getByText(/encryption key|Emergency Kit/)).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath('export-ended.png') });
+    const started = page.waitForRequest(r => r.url().endsWith('/api/sso/kysignon/login') && r.method() === 'POST');
+    await page.getByRole('button', { name: 'Sign in again' }).click();
+    await started;
+  });
+}
+
+test('somebody with no account here is told that there is nothing to export, and may use another account', async ({ page }, testInfo) => {
+  const starts = [];
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/settings') return route.fulfill({ json: { sso_required: true, keyring_issuer: 'https://identity.example.test' } });
+    if (path === '/api/auth/me') return route.fulfill({ json: { authenticated: false } });
+    if (path === '/api/sso/kysignon/login') starts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: {} });
+  });
+  await page.goto('/login?sso_error=nothing_to_export');
+  await expect(page.getByRole('heading', { name: 'Nothing to export' })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('nothing-to-export.png') });
+  expect(starts).toEqual([]);
+  await page.getByRole('button', { name: 'Sign in with another account' }).click();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  expect(starts).toMatchObject([{ step_up: true }]);
 });
 
 test('a browser signed in before the organisation stopped is told so and offered a new sign-in', async ({ page, context }, testInfo) => {
@@ -776,6 +811,7 @@ test('a browser signed in before the organisation stopped is told so and offered
   ] });
   await page.goto('/#/tasks');
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
+  await page.waitForLoadState('networkidle'); // or a request of the page's own is refused before the click
   store.stopped = true;
   // The open page learns it from its next request, one opened later from the first.
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Calendar' }).click();

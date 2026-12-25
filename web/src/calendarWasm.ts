@@ -26,6 +26,8 @@ export interface PersonalItemView {
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
+  // Only changed occurrences, without their series: the item's own text is the first one's.
+  alone?: boolean;
   // A changed occurrence's own text, its own times where they read, and the end the series gave it, by occurrence key.
   overrides?: Record<string, { title: string; notes: string; location: string;
     start?: string; end?: string; all_day?: boolean; zone?: string; floating?: boolean; was_end?: string }>;

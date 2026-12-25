@@ -809,7 +809,8 @@ the token, whatever the mirror says:
 
 - A token with the claim is admitted only in multi-tenant mode, only while the mirror says the
   org is enabled and either `deletion_scheduled`, or `suspended` with `"export": true` in KyIdentity's
-  listing (`orgs.export_allowed`, migration 68; missing or anything but `true` is no). One poll is
+  listing (`orgs.export_revision`, migration 68: the revision of that answer; missing or anything but `true`
+  is no, and a later answer without it takes it back). One poll is
   awaited if the mirror does not say so yet. It needs an existing account of that org. It never creates an account or grants a role. A mirror still
   saying `active` refuses it, so such a token never opens an ordinary session.
 - It opens an export-only session (`sessions.export_only`, migration 39) for at most an hour. That
@@ -817,7 +818,8 @@ the token, whatever the mirror says:
   key the sign-in brought, and the E2EE reads a browser needs to open the member's calendars. Every
   other route answers `403 export_only`, and the store refuses any transaction for it. The org is
   checked again at every request: the session is refused and kept while the org is suspended without
-  that permission, and ends when the org serves again.
+  that permission, and ends when the org serves again, also if it stops once more before the session
+  is used.
 - KyIdentity hands the account's existing Calendar key to this sign-in as to any other, but never a
   new one: `delivered` is never true, so nothing is set up (`export_only` in the keyring binding).
   A browser that held no key of the account before keeps none, and its session cookie ends with the
@@ -825,7 +827,8 @@ the token, whatever the mirror says:
 - The sign-in lands on the page, which shows the export and nothing else: the browser opens the
   member's own calendars and task lists and writes the zip itself (web/AGENTS.md, "Hosted export").
   Calendars somebody else shares are named there, not included: they are their owner's to export.
-  Somebody who never set up an encrypted calendar is told that there is nothing to export.
+  Somebody who never set up an encrypted calendar, or has no account here, is told that there is
+  nothing to export.
 - A token without the claim, for an org that is not `active`, is refused as before.
 
 > **Built in PR 4e (2026-11-23).** `kycalendar export-org -org <id> -out <dir>`

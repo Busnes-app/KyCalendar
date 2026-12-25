@@ -28,13 +28,12 @@ func TestMigration68AsksForEveryOrgAgain(t *testing.T) {
 	if err := migrations.RunUntil(t.Context(), db, cfg.Driver, 68); err != nil {
 		t.Fatal(err)
 	}
-	var allowed bool
-	var cursors, others int
-	if err := db.QueryRowContext(t.Context(), `SELECT export_allowed, (SELECT COUNT(*) FROM server_settings WHERE key = 'tenancy_orgs_since'),
-(SELECT COUNT(*) FROM server_settings WHERE key = 'other') FROM orgs WHERE id = 'org-unpaid'`).Scan(&allowed, &cursors, &others); err != nil {
+	var export, cursors, others int
+	if err := db.QueryRowContext(t.Context(), `SELECT export_revision, (SELECT COUNT(*) FROM server_settings WHERE key = 'tenancy_orgs_since'),
+(SELECT COUNT(*) FROM server_settings WHERE key = 'other') FROM orgs WHERE id = 'org-unpaid'`).Scan(&export, &cursors, &others); err != nil {
 		t.Fatal(err)
 	}
-	if allowed || cursors != 0 || others != 1 {
-		t.Errorf("allowed %v, cursors %d, other settings %d", allowed, cursors, others)
+	if export != 0 || cursors != 0 || others != 1 {
+		t.Errorf("export of revision %d, cursors %d, other settings %d", export, cursors, others)
 	}
 }
