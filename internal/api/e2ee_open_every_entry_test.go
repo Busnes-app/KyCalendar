@@ -472,6 +472,31 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 		}
 	}
 	renamed(nameless())
+	// So it does when that key isn't served any more: its entries stay closed, and nothing else.
+	row := named(v3, "Not hers", "")
+	row.Older = slices.DeleteFunc(row.Older, func(s clientcore.WrapSnapshot) bool {
+		wrap, err := contentkey.DecodeRecord(s.WrapRecord)
+		return err != nil || wrap.FieldInt("version") == 3
+	})
+	if len(row.Older) != 2 {
+		t.Fatalf("%d older wraps without the third", len(row.Older))
+	}
+	for _, row := range []clientcore.CollectionSnapshot{row, row.ForName()} {
+		col, err := w.openRow(w.alice, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name, err := col.Name(); err != nil || name != "" {
+			t.Fatalf("name %q under a key that isn't there: %v", name, err)
+		}
+		renamed(col)
+	}
+	col, err = w.openRow(w.alice, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.reads(col, first, "First", "bring the form", true)
+	closed(col, "an entry under a key that isn't there", third)
 	// The marker of an outside calendar means nothing once somebody else held a key, whichever it is under.
 	for _, key := range []*contentkey.CalendarKey{v1, v2, v4} {
 		row := named(key, "Work", clientcore.FeedMarker)

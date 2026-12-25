@@ -42,14 +42,14 @@ the formats and their checks.
   holds the newest version, or an ended key made it) leaves a collection readable and not writable
   (`TestOlderWrapsOnlyAdd`, `internal/api` `TestEntriesUnderEarlierKeysOpen`).
   `OpenItem` opens the parts the holder sealed and, by `workerSource`, three kinds the server or a visitor adds under a worker
-  key: a feed's base alone in a subscribed collection, a booking page's base as an event's first and only base, and the link of a
+  key: a feed's base alone in a subscribed collection, a booking page's base as an event's first and only base (never beside a calendar-key part), and the link of a
   meeting's room. Those, and parts under a doubted version (made by an ended key), read as their source and never as the holder's:
   no scheduling state from them counts, and an item with one isn't `HolderOnly`, so it is shown and exported but not edited. Every
   other part keeps the item closed (`TestPartsWithoutTheHoldersKeyOpenAsUntrusted`, `TestOtherPartsWithoutTheHoldersKeyStayClosed`).
   Skeleton times must match the newest base except for a booking, whose moves change only the skeleton.
   All calendar-key parts of an entry must be one hand's (`oneHand`, `TestOneHand`): the version never goes down in the order of
   `seq`, and a doubted or late part beside a trusted one closes the entry. A room's link must be `https` with a host (`TestRoomLinks`).
-  A name under a doubted version is `ErrDoubted` (`Name` answers `""`), and never closes the calendar. `FeedMarker` counts only while
+  A name under a doubted version is `ErrDoubted` (`Name` answers `""`), served a wrap of it or not, and never closes the calendar. `FeedMarker` counts only while
   nobody but the owner ever held a key (`KeyChain.OnlyEver`); `Rename` drops it otherwise. A listing or rename opens `ForName()`, not every key.
   `LateParts` finds the parts of an item that are new under a key the client knew to be replaced; `PersonalItem.Late` makes them read
   like parts under a doubted version. Every client that reads items more than once keeps each item's last `Sealed` and late parts and the

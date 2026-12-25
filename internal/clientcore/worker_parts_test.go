@@ -180,20 +180,20 @@ func TestOneHand(t *testing.T) {
 		doubted []uint64 // key versions
 		want    bool
 	}{
-		"one":                              {[]contentkey.PartV2{part(1, 1, own)}, nil, true},
-		"one nobody vouches for":           {[]contentkey.PartV2{part(1, 1, own)}, []uint64{1}, true},
-		"a newer key later":                {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, nil, true},
-		"listed the other way round":       {[]contentkey.PartV2{part(2, 2, own), part(1, 1, own)}, nil, true},
-		"an earlier key later":             {[]contentkey.PartV2{part(1, 2, own), part(2, 1, own)}, nil, false},
-		"that, listed first":               {[]contentkey.PartV2{part(2, 1, own), part(1, 2, own)}, nil, false},
-		"an earlier key in between":        {[]contentkey.PartV2{part(1, 2, own), part(2, 1, own), part(3, 2, own)}, nil, false},
-		"doubted on the holder's":          {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{2}, false},
-		"the holder's on doubted":          {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{1}, false},
-		"all doubted":                      {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{1, 2}, true},
-		"a link under a newer key":         {[]contentkey.PartV2{part(1, 1, own), part(2, 2, worker)}, nil, true},
-		"a link beside one nobody's":       {[]contentkey.PartV2{part(1, 1, own), part(2, 2, worker)}, []uint64{1}, true},
-		"a link under an earlier key":      {[]contentkey.PartV2{part(1, 2, own), part(2, 1, worker)}, nil, false},
-		"the holder's on an older booking": {[]contentkey.PartV2{part(1, 1, worker), part(2, 2, own)}, nil, true},
+		"one":                           {[]contentkey.PartV2{part(1, 1, own)}, nil, true},
+		"one nobody vouches for":        {[]contentkey.PartV2{part(1, 1, own)}, []uint64{1}, true},
+		"a newer key later":             {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, nil, true},
+		"listed the other way round":    {[]contentkey.PartV2{part(2, 2, own), part(1, 1, own)}, nil, true},
+		"an earlier key later":          {[]contentkey.PartV2{part(1, 2, own), part(2, 1, own)}, nil, false},
+		"that, listed first":            {[]contentkey.PartV2{part(2, 1, own), part(1, 2, own)}, nil, false},
+		"an earlier key in between":     {[]contentkey.PartV2{part(1, 2, own), part(2, 1, own), part(3, 2, own)}, nil, false},
+		"doubted on the holder's":       {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{2}, false},
+		"the holder's on doubted":       {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{1}, false},
+		"all doubted":                   {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{1, 2}, true},
+		"a link under a newer key":      {[]contentkey.PartV2{part(1, 1, own), part(2, 2, worker)}, nil, true},
+		"a link beside one nobody's":    {[]contentkey.PartV2{part(1, 1, own), part(2, 2, worker)}, []uint64{1}, true},
+		"a link under an earlier key":   {[]contentkey.PartV2{part(1, 2, own), part(2, 1, worker)}, nil, false},
+		"the holder's after a worker's": {[]contentkey.PartV2{part(1, 1, worker), part(2, 2, own)}, nil, true},
 	} {
 		doubted := func(i int) bool { return slices.Contains(c.doubted, c.parts[i].KeyVersion) }
 		if got := oneHand(c.parts, doubted); got != c.want {
@@ -216,23 +216,31 @@ func TestOtherPartsWithoutTheHoldersKeyStayClosed(t *testing.T) {
 	otherVersion := s.item(booking)
 	otherVersion.WorkerKeys[0].KeyVersion++
 	guest := s.item(booking)
+	titled := func(seq uint64) contentkey.PartV2 {
+		return s.holder(contentkey.PartV2{Kind: patch, Seq: seq, Label: setLabel}, set)
+	}
+	late := s.item(booking, titled(2))
+	late.Late = []int{1}
 	guest.Skeleton = strings.Replace(guest.Skeleton, "END:VEVENT", "ATTENDEE:mailto:eve@example.test\r\nEND:VEVENT", 1)
 	for name, item := range map[string]PersonalItem{
-		"a booking before the holder's base": s.item(booking, own(2)),
-		"a booking after the holder's base":  s.item(own(1), s.worker(contentkey.PartV2{Kind: base, Seq: 2, Provenance: "booking"}, s.base)),
-		"a booking that is not first":        s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 2, Provenance: "booking"}, s.base)),
-		"a booking that keeps alarms":        s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "booking", KeepAlarms: true}, s.base)),
-		"a base from mail":                   s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "mail"}, s.base)),
-		"a base from a meeting":              s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "meeting"}, s.base)),
-		"a feed's base":                      s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "feed"}, s.base)),
-		"a meeting that changes the title":   s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: setLabel}, set)),
-		"a meeting with a false label":       s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: label}, set)),
-		"a link from a booking":              s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "booking", Label: label}, link)),
-		"a link without an event":            s.item(room),
-		"a booking among tasks":              inTasks,
-		"a booking without its key":          noKey,
-		"a key for another version":          otherVersion,
-		"a guest the booking doesn't name":   guest,
+		"a booking before the holder's base":  s.item(booking, own(2)),
+		"a booking after the holder's base":   s.item(own(1), s.worker(contentkey.PartV2{Kind: base, Seq: 2, Provenance: "booking"}, s.base)),
+		"a booking under the holder's change": s.item(booking, titled(2)),
+		"that, with a room":                   s.item(booking, room, titled(3)),
+		"a booking under a late change":       late,
+		"a booking that is not first":         s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 2, Provenance: "booking"}, s.base)),
+		"a booking that keeps alarms":         s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "booking", KeepAlarms: true}, s.base)),
+		"a base from mail":                    s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "mail"}, s.base)),
+		"a base from a meeting":               s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "meeting"}, s.base)),
+		"a feed's base":                       s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "feed"}, s.base)),
+		"a meeting that changes the title":    s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: setLabel}, set)),
+		"a meeting with a false label":        s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: label}, set)),
+		"a link from a booking":               s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "booking", Label: label}, link)),
+		"a link without an event":             s.item(room),
+		"a booking among tasks":               inTasks,
+		"a booking without its key":           noKey,
+		"a key for another version":           otherVersion,
+		"a guest the booking doesn't name":    guest,
 	} {
 		if v, err := s.c.ReadItem(item); err == nil {
 			t.Errorf("%s: opened as %v", name, v["title"])

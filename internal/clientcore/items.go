@@ -184,17 +184,19 @@ func (o *OpenedItem) HolderOnly() bool {
 // could have sealed it, the server included, so it reads as that source and never as the holder's.
 //   - In a subscribed collection: the feed's base, alone.
 //   - Elsewhere: a booking page's base, the item's first part, and the link of a meeting's room,
-//     one patch of that one operation. Nothing the holder sealed may stand beside the
-//     booking's base: a base the server adds never hides the holder's.
+//     one patch of that one operation. Nothing under the calendar's key may stand beside a
+//     booking's base: a base the server puts there never hides the holder's, nor takes a
+//     change of the holder's for its own.
 func workerSource(p contentkey.PartV2, parts []contentkey.PartV2, item PersonalItem) skeleton.Source {
 	if p.Ref != contentkey.RefWorker {
 		return ""
 	}
-	bases := 0
+	bases, holders := 0, false
 	for _, q := range parts {
 		if q.Kind == contentkey.PartBase {
 			bases++
 		}
+		holders = holders || q.Ref == contentkey.RefCalendar
 	}
 	switch {
 	case item.Feed:
@@ -202,7 +204,7 @@ func workerSource(p contentkey.PartV2, parts []contentkey.PartV2, item PersonalI
 			return feedSource
 		}
 	case item.Component != ical.CompEvent:
-	case p.Kind == contentkey.PartBase && p.Provenance == "booking" && p.Seq == 1 && !p.KeepAlarms && bases == 1:
+	case p.Kind == contentkey.PartBase && p.Provenance == "booking" && p.Seq == 1 && !p.KeepAlarms && bases == 1 && !holders:
 		return bookingSource
 	case p.Kind == contentkey.PartPatch && p.Provenance == "meeting" && p.Label == skeleton.Label(meetingLink):
 		return meetingSource

@@ -2,6 +2,7 @@ package clientcore
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -252,8 +253,8 @@ func (a *UnlockedAccount) VerifyCalendarChain(owner string, row CollectionSnapsh
 }
 
 // OpenCalendarKeys opens the keys served to this account under a verified chain, and names the
-// versions (doubted) nobody with the authority vouches for. The newest version must open. An older
-// one that doesn't is left out: only what is under it stays closed.
+// versions (doubted) nobody with the authority vouches for, those without a key here included. The
+// newest version must open. An older one that doesn't is left out: only what is under it stays closed.
 func (a *UnlockedAccount) OpenCalendarKeys(row CollectionSnapshot, dir contentkey.Directory, chain *contentkey.KeyChain) (CalendarKeys, map[uint64]bool, error) {
 	account, err := contentkey.KeyPairFromSeed(a.AccountSeed)
 	if err != nil {
@@ -261,6 +262,7 @@ func (a *UnlockedAccount) OpenCalendarKeys(row CollectionSnapshot, dir contentke
 	}
 	defer wipeKeyPair(account)
 	keys, doubted := CalendarKeys{}, map[uint64]bool{}
+	maps.Copy(doubted, chain.Untrusted)
 	open := func(w WrapSnapshot) (uint64, error) {
 		wrap, err := contentkey.DecodeRecord(w.WrapRecord)
 		if err != nil || wrap.Type != contentkey.TypeWrap || string(wrap.Field("target ID")) != a.Account {
@@ -275,7 +277,7 @@ func (a *UnlockedAccount) OpenCalendarKeys(row CollectionSnapshot, dir contentke
 			key.Wipe()
 			return v, nil
 		}
-		keys[v], doubted[v] = key, untrusted
+		keys[v], doubted[v] = key, doubted[v] || untrusted
 		return v, nil
 	}
 	if v, err := open(WrapSnapshot{row.WrapRecord, row.WrappedSeed}); err != nil || v != HeadVersion(chain) {

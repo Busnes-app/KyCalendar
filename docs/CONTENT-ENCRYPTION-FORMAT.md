@@ -280,7 +280,7 @@ collection that carries it.
 
 **What a reading client opens** (`clientcore.OpenItem`): parts under every key version it holds a
 verified wrap of, not only the newest. Of worker parts it opens a feed's base as above, a
-`booking` base that is the event's first and only base, and a `meeting` patch of the one operation
+`booking` base that is the event's first and only base with no calendar-key part beside it, and a `meeting` patch of the one operation
 `conference`; any other keeps the entry closed. All of these, and parts under a Rule 2 version,
 are untrusted: the entry is shown and exported, and not sealed again as the holder's own. The
 skeleton's times must match the newest base, except for a booking: moving one changes only the
