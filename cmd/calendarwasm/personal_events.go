@@ -139,19 +139,15 @@ func sealPersonalMetadata(in [][]byte) (any, error) {
 	if json.Unmarshal(in[0], &row) != nil || strings.TrimSpace(name) == "" || len(name) > 255 || strings.ContainsAny(name, "\r\n\x00") {
 		return nil, errInput
 	}
-	collection, err := activeAccount.OpenCollection(row)
+	collection, err := activeAccount.OpenCollection(row.ForName())
 	if err != nil {
 		return nil, err
 	}
-	if collection.Owner != activeAccount.Account {
-		return nil, errInput // only the owner names a calendar
+	defer collection.Wipe()
+	if collection.Owner != activeAccount.Account || !collection.Writable() {
+		return nil, errInput // only the owner names a calendar, and never under a key that is due
 	}
-	// The description stays as it was (a subscription's marker among others).
-	_, description, err := collection.Metadata()
-	if err != nil {
-		return nil, err
-	}
-	meta, err := collection.Key.SealCalendarMeta(collection.Org, name, description)
+	meta, err := collection.Rename(name)
 	if err != nil {
 		return nil, err
 	}

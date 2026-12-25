@@ -90,6 +90,7 @@ interface Exports extends GuestExports {
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
   createPersonalCalendar(input: Uint8Array): Result<{body: string; proof: string}>;
   readPersonalItem(snapshot: Uint8Array, item: Uint8Array): Result<PersonalItemView>;
+  lateParts(item: Uint8Array): Result<number[]>;
   newPersonalEvent(snapshot: Uint8Array, item: Uint8Array, fields: Uint8Array): Result<SealedWrite>;
   editPersonalEvent(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   deletePersonalOccurrence(snapshot: Uint8Array, item: Uint8Array, recurrenceID: Uint8Array): Result<SealedWrite>;
@@ -102,7 +103,7 @@ interface Exports extends GuestExports {
   newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
-  personalMetadata(snapshot: Uint8Array): Result<string>;
+  personalMetadata(snapshot: Uint8Array): Result<{ name: string; due: boolean; version: number }>;
   sharedMetadata(snapshot: Uint8Array): Result<SharedMetadata>;
   chainOwner(chain: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
@@ -128,8 +129,8 @@ interface Exports extends GuestExports {
 }
 
 /** A calendar somebody else shares with this account, as its owner signed it: the name, the
- * owner's address and whether this account may write. */
-export type SharedMetadata = { name: string; owner: string; writable: boolean };
+ * owner's address and whether this account may write. `version` is the newest key's. */
+export type SharedMetadata = { name: string; owner: string; writable: boolean; due: boolean; version: number };
 /** `mismatch`: another confirmed member already has that address. `full`: too many contacts. */
 export type ConfirmResult = { steps?: ShareStep[]; safetyNumber?: string; mismatch?: true; full?: true };
 
@@ -202,6 +203,8 @@ export const calendarXWing = {
 export const calendarCrypto = {
   createPersonalCalendar: (input: object) => invoke(wasm => wasm.createPersonalCalendar(json(input))),
   readPersonalItem: (snapshot: object, item: object) => invoke(wasm => wasm.readPersonalItem(json(snapshot), json(item))),
+  /** The parts of an item that are new under a key known to be replaced (clientcore.LateParts). */
+  lateParts: (item: { Sealed: string; Before: string; Late: number[]; Newest: number }) => invoke(wasm => wasm.lateParts(json(item))),
   writePersonalItem: (snapshot: object, item: object, draft: object) =>
     invoke(wasm => wasm.writePersonalItem(json(snapshot), json(item), json(draft))),
   newPersonalEvent: (snapshot: object, item: object, fields: object) =>
