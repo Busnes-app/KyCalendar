@@ -157,10 +157,10 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   /** Runs one operation. `about` is everybody it may concern; only who the server's own directory names for an
    * address counts as that person. */
   async function plan(op: GuestOperation, c: PersonalCalendar, uid: string, item: PersonalItem | undefined, about: string[], input: object, found = lookups()) {
-    const [{ contacts, absent }, pins] = await Promise.all([contactsOf(about, found), found.pins ??= readPins(signal)]);
+    const [{ ids, contacts, absent }, pins] = await Promise.all([contactsOf(about, found), found.pins ??= readPins(signal)]);
     signal.throwIfAborted();
     const out = await session.guestRequest(op, c.snapshot, { ...(item?.wire ?? { uid, component: 'VEVENT', skeleton: '', sealed: '' }), zone: browserZone() },
-      { ...input, Pins: pins, Contacts: contacts, ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
+      { ...input, Pins: pins, Contacts: contacts, Named: Object.fromEntries(ids), ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
     const gone = (p: { email: string; account?: string }) => p.account === undefined && absent.includes(p.email.toLowerCase());
     return out.refused ? { ...out, refused: out.refused.map((p) => (gone(p) ? { email: p.email, gone: true as const } : p)) } : out;
   }
@@ -290,10 +290,17 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
 
   async function inbox(): Promise<InboxItem[]> {
     await session.guard();
-    const response = await request('/api/e2ee/v1/accounts/me/inbox');
-    const body = response.ok ? await response.json() : undefined;
-    if (!list(body?.items)) throw new Error('Calendar could not read your invitations.');
-    return (body.items as InboxItem[]).filter((m) => typeof m?.id === 'string' && typeof m.uid === 'string' && typeof m.skeleton === 'string' && !m.mail_from);
+    // Every page: ordinary mail, which this page leaves alone, may wait in front of a colleague's message.
+    const items: InboxItem[] = [];
+    for (let after = ''; ;) {
+      const response = await request('/api/e2ee/v1/accounts/me/inbox' + (after && '?after=' + encodeURIComponent(after)));
+      const body = response.ok ? await response.json() : undefined;
+      if (!list(body?.items)) throw new Error('Calendar could not read your invitations.');
+      items.push(...body.items as InboxItem[]);
+      if (typeof body.next !== 'string' || !body.next) break;
+      after = body.next;
+    }
+    return items.filter((m) => typeof m?.id === 'string' && typeof m.uid === 'string' && typeof m.skeleton === 'string' && !m.mail_from);
   }
 
   async function drop(id: string) {

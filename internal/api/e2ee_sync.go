@@ -802,7 +802,18 @@ func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	org := store.OrgOf(user)
-	items, err := s.store.E2EE().ListSchedulingInbox(r.Context(), org, user.ID, parsePageLimit(r))
+	var after *store.InboxCursor
+	if q := r.URL.Query().Get("after"); q != "" {
+		at, id, ok := strings.Cut(q, "_")
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if !ok || err != nil {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid after", "code": "bad_query"})
+			return
+		}
+		after = &store.InboxCursor{CreatedAt: t, ID: id}
+	}
+	limit := parsePageLimit(r)
+	items, err := s.store.E2EE().ListSchedulingInbox(r.Context(), org, user.ID, after, limit)
 	if err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
@@ -826,7 +837,12 @@ func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
 			InboxKeyVersion: it.InboxKeyVersion,
 		}
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	page := map[string]any{"items": out}
+	if len(items) == limit {
+		last := items[limit-1]
+		page["next"] = last.CreatedAt.UTC().Format(time.RFC3339Nano) + "_" + last.ID // give it back as "after"
+	}
+	s.writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handleE2EEDeleteInbox(w http.ResponseWriter, r *http.Request) {
