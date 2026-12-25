@@ -197,9 +197,22 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 // errInvitationsOff: KYCALENDAR_INVITATIONS lets no invitation out.
 var errInvitationsOff = &scheduling.GuestRefusal{Code: "invitations_unavailable", Msg: "Inviting people isn't available yet"}
 
+// errAddressChanged: the account's keys name it by another address than it has now. Everything it signs
+// about a guest would go out under an address that isn't theirs any more, and be refused by who gets it.
+var errAddressChanged = &scheduling.GuestRefusal{Code: "address_changed", Msg: "Your address isn't the one your calendar keys were made for"}
+
 // checkGuests is everything a change must meet before it is stored: who is told (GuestWrite.Check),
 // whom this server lets people invite, and that each message is what its signed record says.
 func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.User, req *e2eePutGuestsRequest, write scheduling.GuestWrite, rows []*store.OutboxMessage) error {
+	acct, err := s.verifiedAccountChains(ctx, org, user.ID)
+	if err != nil {
+		return err
+	}
+	if acct != nil && acct.bundles != nil {
+		if head, ok := acct.bundles.Head(); ok && !strings.EqualFold(string(head.Field("email")), user.Email) {
+			return errAddressChanged
+		}
+	}
 	added, err := write.Check()
 	if err != nil {
 		return err
@@ -258,7 +271,7 @@ func (s *Server) writeGuestError(w http.ResponseWriter, err error) {
 		return
 	}
 	status := http.StatusUnprocessableEntity
-	if g.Code == "not_organizer" || g.Code == "invitations_unavailable" {
+	if g.Code == "not_organizer" || g.Code == "invitations_unavailable" || g.Code == "address_changed" {
 		status = http.StatusForbidden
 	}
 	guests := make([]string, len(g.Guests))

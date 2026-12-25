@@ -169,7 +169,7 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 			SSOIssuer:   binding,
 		}
 		if ten.Multi {
-			user.OrgID = org
+			user.OrgID, user.Email = org, "" // never the sign-in address: setMailbox gives it one
 		}
 		create := s.store.Users().CreateUser
 		if s.shared != nil { // PostgreSQL: another server may have saved a new binding since the check
@@ -181,6 +181,9 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 			return nil, errAccountInactive
 		} else if err != nil {
 			return nil, err
+		}
+		if ten.Multi {
+			return user, s.setMailbox(ctx, user, "", claims.MailboxAddress)
 		}
 		return user, nil
 	}
@@ -213,6 +216,11 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 		}
 		user.Email = claims.Email
 	}
+	if ten.Multi {
+		if err := s.setMailbox(ctx, user, "", claims.MailboxAddress); err != nil {
+			return nil, err
+		}
+	}
 	if user.Role == role {
 		return user, nil
 	}
@@ -234,6 +242,34 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 	user.Role = role
 	_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: user.ID, Action: "sso.role_changed", Resource: user.ID, Details: "from=" + from + " to=" + role})
 	return user, nil
+}
+
+// setMailbox sets the calendar address of a multi-tenant account: the person's mailbox address, as KyIdentity's
+// token or directory names it, and their display name where one is given. It is what others find and invite them
+// by, what their keys are signed for and what their mail goes out from, so the address they sign in with never
+// stands in for it. Without one the account keeps what it has, a new one none, and its keys wait
+// (store.ErrNoAddress). One that another account has is refused and recorded, not an error: the person signs in.
+func (s *Server) setMailbox(ctx context.Context, u *store.User, displayName, address string) error {
+	if validEmail(address) != nil {
+		address = ""
+	}
+	if address = strings.ToLower(address); address == strings.ToLower(u.Email) {
+		address = ""
+	}
+	if address == "" && displayName == "" {
+		return nil
+	}
+	err := s.store.Users().UpdateHostedProfile(ctx, u.ID, displayName, address)
+	switch {
+	case errors.Is(err, store.ErrAddressTaken):
+		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: u.ID, Action: "sso.address_refused", Resource: u.ID, Details: "reason=taken"})
+		return nil
+	case errors.Is(err, store.ErrNotFound): // not a KyIdentity row, or a deleted person's
+		return nil
+	case err == nil && address != "":
+		u.Email = address
+	}
+	return err
 }
 
 func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {

@@ -234,6 +234,9 @@ the `kymessage-chat` launch URL's origin.
   KyIdentity binding, or no `kymessage-chat` in the user's suite apps), 404 `no_target`/`no_user` (passed on from
   KyMessages), 502 `refused` (any other refusal or a bad link), 503 `unavailable` (the people
   lookup, the network, 429/5xx or `kycalendar_off` from KyMessages; never retried for the user).
+- **Addresses in multi-tenant mode** are mailbox addresses: KyIdentity's directory finds and names
+  people by them alone, and KyCalendar stores no other (`mailbox_address` at sign-in, the
+  `mailbox` entry of a directory event). Somebody without one is found by nobody.
 - **Who gets the action.** `GET /api/suite/people?email=…` (repeated, 1 to 100 addresses) answers
   which addresses are organisation people, with the search's rate limit, minute cache and
   empty-list-on-failure rules. The event view asks it once for the organizer and attendees but

@@ -724,6 +724,33 @@ func TestGuestsAnswerFromTheirOwnCopy(t *testing.T) {
 	w.ok(w.bob.putGuests(w.bobPath(), etag, w.save(mark, []map[string]any{w.reply(w.bob, "DECLINED", 0)})))
 }
 
+// Somebody whose address changed after their calendar was set up signs with the old one: nothing about guests
+// is saved until that is put right, whichever of the two their event names. Their other events stay theirs.
+func TestGuestsWaitWhenTheAddressChanged(t *testing.T) {
+	w := newGuestWorld(t)
+	etag := w.invite()
+	if _, err := w.db().ExecContext(w.ctx, "UPDATE users SET email = 'alicia@example.com' WHERE id = '"+w.alice.user.ID+"'"); err != nil {
+		t.Fatal(err)
+	}
+	before := w.stored().ETag
+	for name, edits := range map[string][]string{"as before": nil, "in the new name": {"ORGANIZER:mailto:alice=>ORGANIZER:mailto:alicia"}} {
+		ev := w.event(1, []string{"bob@example.com"}, edits...)
+		r := w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 1)}))
+		if r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), `"address_changed"`) {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+	}
+	if w.stored().ETag != before {
+		t.Error("the event changed")
+	}
+	if _, err := w.db().ExecContext(w.ctx, "UPDATE users SET email = 'Alice@example.com' WHERE id = '"+w.alice.user.ID+"'"); err != nil {
+		t.Fatal(err)
+	}
+	ev := w.event(1, []string{"bob@example.com", "dave@example.com"})
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{
+		w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 1), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", ev, 1)})))
+}
+
 // An invitation filed as removed, or as called off, is an answer that the organizer gets or that its
 // writer says they don't get. Filing the organizer's own cancellation needs none.
 func TestGuestsFilingAnInvitationAsRemoved(t *testing.T) {

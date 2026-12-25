@@ -201,7 +201,7 @@ func TestAnErasedPersonLeavesNoNameOrAddress(t *testing.T) {
 			db := rawSQL(t, s)
 			signIn := func(sub, name string) *store.User {
 				t.Helper()
-				idp.extra = map[string]any{"org_id": "org-a", "preferred_username": name, "email": name, "email_verified": true}
+				idp.extra = map[string]any{"org_id": "org-a", "preferred_username": name, "email": name, "email_verified": true, "mailbox_address": name}
 				if ssoSession(ssoLogin(t, s, idp, sub, "sid-"+sub)) == nil {
 					t.Fatalf("%s cannot sign in", sub)
 				}

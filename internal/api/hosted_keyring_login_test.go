@@ -111,7 +111,7 @@ func TestHostedCalendarHandoffPrincipals(t *testing.T) {
 			if tc.appRole != "" {
 				idp.roles = []string{tc.appRole}
 			}
-			idp.extra = map[string]any{"aud": "kycalendar", "email": tc.name + "@example.test", "auth_time": time.Now().Unix(), "org_id": tc.org, "keyring_handoff": map[string]any{"org_id": tc.org, "delivered": tc.delivered, "key_version": 1}}
+			idp.extra = map[string]any{"aud": "kycalendar", "email": tc.name + "@private.test", "mailbox_address": tc.name + "@example.test", "auth_time": time.Now().Unix(), "org_id": tc.org, "keyring_handoff": map[string]any{"org_id": tc.org, "delivered": tc.delivered, "key_version": 1}}
 			cb := httptest.NewRequest("GET", "/api/sso/kysignon/callback?code=spent&state="+target.Query().Get("state"), nil)
 			for _, c := range login.Result().Cookies() {
 				cb.AddCookie(c)

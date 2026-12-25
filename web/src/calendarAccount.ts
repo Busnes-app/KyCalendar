@@ -84,6 +84,11 @@ export class CalendarNotSetUp extends Error {
   constructor() { super('Sign in with your encryption key to set up Calendar.'); this.name = 'CalendarNotSetUp'; }
 }
 
+/** Keys are signed for the member's address once, so there are none before they have one. */
+export class CalendarNoAddress extends Error {
+  constructor() { super('Your mailbox address is not set up yet.'); this.name = 'CalendarNoAddress'; }
+}
+
 export async function isCalendarSetUp(signal: AbortSignal) { return await readSlot(signal) !== null; }
 
 /** Read enrollment state before any write. A dropped response and a conflict both
@@ -95,6 +100,7 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
   await check();
   let slot = await readSlot(signal);
   if (!slot) {
+    if (!account.email) throw new CalendarNoAddress();
     if (!allowance) throw new CalendarNotSetUp();
     const identity = crypto.getRandomValues(new Uint8Array(64));
     // Version 2: four seeds, then the enrollment identity's fingerprint, which unlock requires.
