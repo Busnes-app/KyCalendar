@@ -64,7 +64,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	out["version"] = appversion.String()
 	out["meetings"] = s.meetingsFor(user)
 	out["resource_approver"] = s.isResourceApprover(r.Context(), user)
-	if s.config.Tenancy.Invitations == config.InvitationsPlan {
+	if s.hosted() && s.config.Tenancy.Invitations == config.InvitationsPlan {
 		out["invitations"] = true // the page then offers to add guests; checkGuests decides about each
 	}
 

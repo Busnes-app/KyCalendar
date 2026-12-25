@@ -65,6 +65,20 @@ describe('inviting', () => {
     expect(createEvent).not.toHaveBeenCalled();
   });
 
+  it('keeps what was typed when the server refuses the save after all', async () => {
+    const data = source({ save: vi.fn(async () => { throw new Error("Inviting people isn't available yet. Nothing was saved."); }) });
+    const { onDone } = dialog(data);
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Lunch' } });
+    await add('bob@x.test');
+    click('Save…');
+    click('Save and send');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain("Inviting people isn't available yet"));
+    expect(onDone).not.toHaveBeenCalled();
+    click('Back');
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Lunch');
+    expect(screen.getByText('bob@x.test')).toBeTruthy();
+  });
+
   it('takes 25 guests and says so for the next one', async () => {
     const data = source();
     dialog(data, { initialPeople: Array.from({ length: 25 }, (_, i) => `g${i}@x.test`) });

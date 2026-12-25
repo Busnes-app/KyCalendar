@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/syncauth"
+	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -1230,6 +1231,7 @@ func TestAStopForAnotherOrgPausesNobody(t *testing.T) {
 // it ends when the deletion is taken back.
 func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 	w := newPauseWorld(t)
+	w.s.config.Tenancy.Invitations = config.InvitationsPlan // it is offered nobody to invite
 	now, token := time.Now().UTC(), crypto.RandomHex(32)
 	if err := w.s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(token)), UserID: w.alice.ID, CreatedAt: now,
 		ExpiresAt: now.Add(time.Hour), HardExpiresAt: now.Add(time.Hour), ExportOnly: true}, w.alice.Credentials()); err != nil {
@@ -1259,6 +1261,12 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 		w.s.ServeHTTP(rec, r)
 		if rec.Code != c.want {
 			t.Errorf("%s: %d %.200s, want %d", c.status, rec.Code, rec.Body, c.want)
+		}
+		r.URL.Path = "/api/settings"
+		rec = httptest.NewRecorder()
+		w.s.ServeHTTP(rec, r)
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), "invitations") {
+			t.Errorf("%s: settings %d %s", c.status, rec.Code, rec.Body)
 		}
 	}
 }

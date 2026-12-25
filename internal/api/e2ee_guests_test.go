@@ -1286,4 +1286,9 @@ func TestSettingsSayWhetherInvitationsAreOpen(t *testing.T) {
 	if says(w.alice.sess) {
 		t.Error("told while it is off")
 	}
+	inviting(w.env.cfg)
+	w.env.cfg.Tenancy.Multi = false // which the configuration refuses with invitations; the page is told nothing either way
+	if says(w.alice.sess) {
+		t.Error("told on a self-hosted server")
+	}
 }
