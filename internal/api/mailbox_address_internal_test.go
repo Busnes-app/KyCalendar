@@ -16,32 +16,34 @@ import (
 func TestHostedAddressIsTheMailbox(t *testing.T) {
 	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
 	s.config.SSO.Enabled, s.config.SSO.KySignOnHMACSecret = true, directorySecret
-	signIn := func(sub, mailbox string) {
+	at := time.Now().Add(-time.Minute) // each step a second after the last: two of one second are in no order
+	signInAt := func(iat time.Time, sub, mailbox string) {
 		t.Helper()
 		idp.extra = map[string]any{"org_id": "org-a", "preferred_username": sub + "@private.example", "email": sub + "@private.example", "email_verified": true, "name": sub}
 		if mailbox != "" {
 			idp.extra["mailbox_address"] = mailbox
 		}
-		if ssoSession(ssoLogin(t, s, idp, sub, "sid-"+sub)) == nil {
+		if ssoSession(ssoLoginAt(t, s, idp, sub, "sid-"+sub, iat)) == nil {
 			t.Fatalf("%s isn't signed in", sub)
 		}
 	}
+	signIn := func(sub, mailbox string) { t.Helper(); at = at.Add(time.Second); signInAt(at, sub, mailbox) }
 	address := func(sub, want string) {
 		t.Helper()
 		if u, err := s.store.Users().GetUserBySSO(t.Context(), "kysignon", sub); err != nil || u.Email != want {
 			t.Errorf("%s: %+v %v, want %q", sub, u, err, want)
 		}
 	}
-	at := time.Now()
-	feed := func(id, sub string, emails ...any) {
+	feedAs := func(want int, id, sub, name string, emails ...any) {
 		t.Helper()
-		at = at.Add(time.Second) // two of one second are in no order
-		body := scimBody(sub, "org-a", true, sub)
+		at = at.Add(time.Second)
+		body := scimBody(sub, "org-a", true, name)
 		body["emails"] = emails
-		if code := directoryEventAt(t.Context(), t, s, at, "user.updated", id, body); code != http.StatusNoContent {
-			t.Errorf("%s: %d", id, code)
+		if code := directoryEventAt(t.Context(), t, s, at, "user.updated", id, body); code != want {
+			t.Errorf("%s: %d, want %d", id, code, want)
 		}
 	}
+	feed := func(id, sub string, emails ...any) { t.Helper(); feedAs(http.StatusNoContent, id, sub, sub, emails...) }
 	entry := func(kind, value string) any {
 		return map[string]any{"type": kind, "value": value, "primary": kind == "work"}
 	}
@@ -61,14 +63,40 @@ func TestHostedAddressIsTheMailbox(t *testing.T) {
 
 	signIn("bob", "ALICE.B@example.com")
 	address("bob", "")
-	feed("e3", "bob", entry("mailbox", "alice.b@example.com"))
+	// The directory sends it again until alice's own update has come. The name is saved meanwhile.
+	feedAs(http.StatusServiceUnavailable, "e3", "bob", "Bob B", entry("mailbox", "alice.b@example.com"))
 	address("bob", "")
+	if u, err := s.store.Users().GetUserBySSO(t.Context(), "kysignon", "bob"); err != nil || u.DisplayName != "Bob B" {
+		t.Errorf("bob: %+v %v", u, err)
+	}
 	if got := auditDetails(t, s, "sso.address_refused"); len(got) != 2 || !strings.HasSuffix(got[0], " reason=taken") {
 		t.Errorf("audit: %q", got)
 	}
+	feed("e4", "alice", entry("mailbox", "alice.c@example.com"))
+	feedAs(http.StatusNoContent, "e3", "bob", "Bob B", entry("mailbox", "alice.b@example.com"))
+	address("bob", "alice.b@example.com")
+	address("alice", "alice.c@example.com")
 	signIn("bob", "bob@example.com")
 	address("bob", "bob@example.com")
-	address("alice", "alice.b@example.com")
+
+	// A sign-in from before the directory's update that finishes after it takes nothing back; a later one counts.
+	feed("e5", "bob", entry("mailbox", "robert@example.com"))
+	for _, iat := range []time.Time{at.Add(-time.Second), at} {
+		signInAt(iat, "bob", "bob@example.com")
+		address("bob", "robert@example.com")
+	}
+	if got := auditDetails(t, s, "sso.address_refused"); len(got) != 2 {
+		t.Errorf("audit: %q", got)
+	}
+	signInAt(at.Add(time.Second), "bob", "bob@example.com")
+	address("bob", "bob@example.com")
+	// An account without an address takes an older token's too, unless somebody else has it.
+	signIn("carol", "")
+	feed("e6", "carol", entry("work", "carol@private.example"))
+	signInAt(at.Add(-time.Second), "carol", "bob@example.com")
+	address("carol", "")
+	signInAt(at.Add(-time.Second), "carol", "carol@example.com")
+	address("carol", "carol@example.com")
 	s.config.Tenancy.Multi = true
 	if name := s.hostName(&store.User{Username: "bob@private.example", Email: "bob@example.com"}); name != "bob@example.com" {
 		t.Errorf("a booking page names its host %q", name)

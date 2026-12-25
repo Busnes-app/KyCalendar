@@ -328,8 +328,10 @@ type UserStore interface {
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
 	// UpdateHostedProfile sets a multi-tenant kysignon account's display name and calendar address, each kept
 	// where it is "". An address another account has is never taken over: the name is set, the address stays,
-	// and the answer is ErrAddressTaken. ErrNotFound as UpdateKySignOnProfile.
-	UpdateHostedProfile(ctx context.Context, userID, displayName, address string) error
+	// and the answer is ErrAddressTaken. tokenAt: when the ID token that names the address was issued, in Unix seconds,
+	// 0 for the directory; a token no newer than the directory's last event only fills an empty address. It
+	// returns the address the account has afterwards. ErrNotFound as UpdateKySignOnProfile.
+	UpdateHostedProfile(ctx context.Context, userID, displayName, address string, tokenAt int64) (string, error)
 	// BindSignIn is one transaction under the local-admins lock: ErrActorRevoked unless actor is
 	// System or still an active administrator with a live session; then every active account
 	// whose sso_provider is in b.Disable becomes inactive (local accounts never, whatever the list)

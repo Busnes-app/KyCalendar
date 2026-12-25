@@ -56,7 +56,7 @@ type directoryUser struct {
 //
 // Every event it acts on or ignores answers 204, so KyIdentity stops retrying. An activation that is
 // after a pause or a removal by its number or by the second it was signed in, but not by both, answers
-// 503, as only a current one is sent again. A replay takes access away again (it is idempotent), so a
+// 503, as only a current one is sent again; so does an address another account still has. A replay takes access away again (it is idempotent), so a
 // retry racing a first delivery that then fails loses nothing; but no removal from before the activation
 // in force applies, a replay's profile write is skipped, and it pauses or lifts a pause only if nothing
 // newer did.
@@ -181,11 +181,16 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		// Neither a replay nor an update older than the last one rewrites the profile, and the store gives no
 		// deleted person's account its name back.
 		if err == nil && own && !replayed {
-			err = s.setMailbox(ctx, u, in.DisplayName, in.mailbox())
+			err = s.setMailbox(ctx, u, in.DisplayName, in.mailbox(), 0) // somebody else has the address: sent again, until their own update has come
 		}
 	}
 	if errors.Is(err, store.ErrOutOfOrder) {
 		outOfOrder()
+		return
+	}
+	if errors.Is(err, store.ErrAddressTaken) {
+		forget()
+		s.directoryUnavailable(w, "address in use")
 		return
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

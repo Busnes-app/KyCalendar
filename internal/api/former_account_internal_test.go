@@ -18,14 +18,14 @@ import (
 // with a new ID. They then get an empty account of their own, in whichever organization. The deleted
 // one keeps its calendars and the name people knew.
 func TestADeletedPersonsUsernameIsFree(t *testing.T) {
-	const name = "anna@example.com"
+	const name, mailbox = "anna@private.example", "anna.b@example.com"
 	for _, tc := range []struct {
 		kind, eventOrg, org string
 		displayName, shown  string // before and after the deletion
 	}{
 		{"user.deleted", "org-a", "org-a", "Anna", "Anna"},
-		{"user.deleted", "org-a", "org-b", "", name},
-		{"user.deleted", "org-b", "org-a", "", name}, // a removal applies whatever its organization
+		{"user.deleted", "org-a", "org-b", "", mailbox}, // never what they signed in with
+		{"user.deleted", "org-b", "org-a", "", mailbox}, // a removal applies whatever its organization
 		{"user.erased", "org-a", "org-a", "Anna", "-"},
 		{"user.erased", "org-a", "org-b", "", "-"},
 		{"user.erased", "org-b", "org-a", "Anna", ""}, // another organization's deletes no calendars
@@ -39,6 +39,9 @@ func TestADeletedPersonsUsernameIsFree(t *testing.T) {
 			signIn := func(sub, org, displayName string) *httptest.ResponseRecorder {
 				t.Helper()
 				idp.extra = map[string]any{"org_id": org, "preferred_username": name, "name": displayName}
+				if sub == "anna-1" {
+					idp.extra["mailbox_address"] = mailbox
+				}
 				return ssoLogin(t, s, idp, sub, "sid-"+sub)
 			}
 			row := func(sub string) *store.User {
@@ -175,14 +178,14 @@ func TestADeletionIsFinalForAnAccount(t *testing.T) {
 			t.Fatalf("%s: %+v %v, want it ended and shown as %q", when, u, err, shown)
 		}
 	}
-	if err := s.store.Users().UpdateKySignOnProfile(t.Context(), alice.ID, "", ""); err != nil {
+	if err := s.store.Users().UpdateKySignOnProfile(t.Context(), alice.ID, "", "alice@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	send("user.updated", "org-a", 9, true)
 	send("user.deleted", "org-a", 3, false)
-	is("deleted, late", alice.Username)
+	is("deleted, late", "alice@example.com")
 	send("user.updated", "org-a", 20, true)
-	is("an activation after it", alice.Username)
+	is("an activation after it", "alice@example.com")
 	send("user.erased", "org-elsewhere", 21, false)
 	send("user.deleted", "org-a", 22, false)
 	is("deleted again without a name", "")

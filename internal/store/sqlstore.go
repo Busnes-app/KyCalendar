@@ -1638,8 +1638,8 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	switch {
 	case erased:
 		set += ", username = 'removed:' || id, display_name = '', email = ''"
-	case at != nil && at.Deleted: // people still see the name they knew
-		set += ", display_name = CASE WHEN display_name = '' AND username <> 'removed:' || id THEN username ELSE display_name END, username = 'removed:' || id"
+	case at != nil && at.Deleted: // people still see the name they knew, or the calendar address; never what the person signed in with
+		set += ", display_name = CASE WHEN display_name = '' THEN email ELSE display_name END, username = 'removed:' || id"
 	}
 	args = append(args, userID)
 	if at != nil && !at.Deleted && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
@@ -1839,17 +1839,26 @@ func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayNa
 	return nil
 }
 
-func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName, address string) error {
+func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName, address string, tokenAt int64) (string, error) {
 	tx, err := u.store.lockedTx(ctx, "user-names") // two people can't be given one address side by side
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback()
+	if tokenAt != 0 {
+		var older int // the directory has spoken since: its own write follows ResumeSSOUser's, so it wins either way
+		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND email <> '' AND pause_signed >= ?`), userID, tokenAt).Scan(&older); err != nil {
+			return "", err
+		}
+		if older > 0 {
+			address = ""
+		}
+	}
 	var taken error
 	if address != "" {
 		var others int
 		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE LOWER(email) = LOWER(?) AND id <> ? AND username <> 'removed:' || id`), address, userID).Scan(&others); err != nil {
-			return err
+			return "", err
 		}
 		if others > 0 {
 			address, taken = "", ErrAddressTaken
@@ -1859,15 +1868,18 @@ func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName
  email = COALESCE(NULLIF(?, ''), email), updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`),
 		displayName, address, time.Now().UTC(), userID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return "", ErrNotFound
+	}
+	if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT email FROM users WHERE id = ?`), userID).Scan(&address); err != nil {
+		return "", err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return "", err
 	}
-	return taken
+	return address, taken
 }
 
 func (u *userStore) SetRole(ctx context.Context, actor Actor, userID, role string) error {
