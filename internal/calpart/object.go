@@ -1,9 +1,8 @@
 // Package calpart reads and writes the calendar objects that KyPost and KyCalendar hand each other for
 // guests outside Krotri (docs of KyPost-Server, calendar-sealed-send-v2.md): what may leave (2a), the
 // words of the mail around it (3d), and the readable skeleton of what arrives (4.4). skeleton.go,
-// outgoing.go and mailtext.go are the same files in both repositories (skeleton.go as of KyPost-Server 2e2a4e61, with
-// component.loose, which only outgoing.go needs); KyPost also finds the object in
-// a mail and checks who signed it.
+// outgoing.go and mailtext.go are the same files in both repositories (as of
+// KyPost-Server 93a71f7b); KyPost also finds the object in a mail and checks who signed it.
 package calpart
 
 import (
