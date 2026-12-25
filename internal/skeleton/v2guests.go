@@ -101,7 +101,9 @@ func (g *GuestState) Answered(a GuestAnswer) bool {
 		}
 	}
 	n := g.Newest()
-	if n == nil || !a.Named || a.By == AnswerUnconfirmed || g.Removed || a.Sequence > n.Sequence {
+	// Before a cancellation it was an answer to an invitation that is over, also when a new one followed.
+	over := slices.ContainsFunc(g.Versions, func(v GuestVersion) bool { return v.Cancel && v.Sequence > a.Sequence })
+	if n == nil || !a.Named || a.By == AnswerUnconfirmed || g.Removed || over || a.Sequence > n.Sequence {
 		g.Earlier = &a
 		return false
 	}

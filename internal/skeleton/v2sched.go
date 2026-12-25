@@ -265,7 +265,8 @@ const (
 // ApplyMessage orders an organizer's message whose signer the caller has already authorised
 // (signed) or that carries no valid signature. A signed message applies only if its pair is
 // higher than the copy's signed pair. An unsigned one never changes what a signed message set:
-// beside a signed pair it is only shown; with none (an external organizer's) it applies by the
+// one that isn't higher than the signed pair is an old message, whoever took its signature off, and a
+// higher one is only shown; with no signed pair (an external organizer's) it applies by the
 // same rule against the unsigned pair. The state is updated for whatever applied or was shown.
 func (in *InstanceState) ApplyMessage(m Message, signed bool) Outcome {
 	if signed {
@@ -276,7 +277,7 @@ func (in *InstanceState) ApplyMessage(m Message, signed bool) Outcome {
 		in.Signed = &mc
 		return Apply
 	}
-	if !m.Pair.After(pairPtr(in.Unsigned)) {
+	if !m.Pair.After(pairPtr(in.Unsigned)) || (in.Signed != nil && !m.Pair.After(&in.Signed.Pair)) {
 		return Ignore
 	}
 	mc := m

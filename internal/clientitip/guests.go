@@ -26,6 +26,10 @@ var (
 	ErrRepeats       = errors.New("clientitip: a repeating event can't have guests")
 	// ErrEnded is a change of a meeting that was called off: it can only be copied or removed.
 	ErrEnded = errors.New("clientitip: the event was cancelled")
+	// ErrNoGuests is a change of an event that has no guests and had none: an ordinary write.
+	// ponytail: a cancellation that failed can't be sent again to the only guest an event had; the server would
+	// have to take a write about somebody removed before.
+	ErrNoGuests = errors.New("clientitip: the event has no guests")
 )
 
 // GuestEdit is one change of the account's own event.
@@ -96,6 +100,9 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 			return nil, ErrPlan
 		}
 	}
+	if !itip.Shared(next) && (old == nil || !itip.Shared(old)) {
+		return nil, ErrNoGuests
+	}
 	if old != nil && itip.Sequence(next) <= itip.Sequence(old) {
 		setSequence(next, itip.Sequence(old)+1)
 	}
@@ -121,6 +128,14 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 		before, _ = itip.Guests(old)
 	}
 	about := slices.Compact(slices.Sorted(slices.Values(slices.Concat(before, after))))
+	var notTold []itip.Address
+	for _, s := range ed.NotTold {
+		a, ok := itip.ParseAddress(normalize(s))
+		if !ok || (a != self && !slices.Contains(about, a)) {
+			return nil, ErrPlan // it leaves out nobody: whoever was meant would be told
+		}
+		notTold = append(notTold, a)
+	}
 	// Whoever was removed and knows it is done with.
 	in.Guests = slices.DeleteFunc(in.Guests, func(g skeleton.GuestState) bool {
 		n := g.Newest()
@@ -140,7 +155,7 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 		}
 		off := g.Removed || ed.New == nil
 		// Someone who never heard of the event needs no cancellation.
-		if slices.ContainsFunc(ed.NotTold, func(n string) bool { return normalize(n) == g.Address }) || (off && g.Newest() == nil) {
+		if slices.Contains(notTold, a) || (off && g.Newest() == nil) {
 			id, err := NewMessageID()
 			if err != nil {
 				return nil, err
@@ -171,6 +186,9 @@ func (e *Env) Remind(object []byte, state skeleton.State, to []string) (*GuestPl
 	if cal == nil {
 		return nil, ErrPlan
 	}
+	if !itip.Shared(cal) {
+		return nil, ErrNoGuests
+	}
 	invited, err := itip.Guests(cal)
 	if err != nil {
 		return nil, ErrPlan
@@ -199,24 +217,28 @@ type guestMessage struct {
 // tell seals next for each guest and records it as the version they were sent last. When one can't
 // be sent to, plan names them and nothing is sealed.
 func (e *Env) tell(plan *GuestPlan, in *skeleton.InstanceState, next *ical.Calendar, to []guestMessage) error {
-	recipients := make([]Recipient, len(to))
+	addrs := make([]string, len(to))
 	for i, m := range to {
-		if recipients[i] = e.Classify(m.guest.Address); recipients[i].Class != Internal && recipients[i].Class != Unenrolled {
-			plan.Refused = append(plan.Refused, m.guest.Address)
-		}
+		addrs[i] = m.guest.Address
 	}
-	if len(plan.Refused) > 0 || len(to) == 0 {
-		return nil
+	recipients, err := e.recipients(plan, addrs...)
+	if err != nil || len(plan.Refused) > 0 || len(to) == 0 {
+		return err
 	}
 	now := skeleton.NextDTStamp(e.now(), in.Sent)
 	pair := skeleton.Pair{Sequence: uint64(itip.Sequence(next)), DTStamp: now}
 	uid := uidOf(next)
 	for i, m := range to {
 		method, v := itip.MethodRequest, skeleton.GuestVersion{Sequence: pair.Sequence, Since: in.Moved}
-		if m.cancel {
+		switch n := m.guest.Newest(); {
+		case m.cancel:
 			method, v.Since, v.Cancel = itip.MethodCancel, pair.Sequence, true
+		case n == nil || n.Cancel:
+			v.Since = pair.Sequence // invited (again) with this version: nothing said before is an answer to it
+		default:
+			v.Since = max(v.Since, n.Since)
 		}
-		raw, err := encodeCal(forGuest(next, method, m.guest.Address, pair))
+		raw, err := encodeCal(e.forGuest(next, method, m.guest.Address, pair))
 		if err != nil {
 			return err
 		}
@@ -243,6 +265,23 @@ func (e *Env) tell(plan *GuestPlan, in *skeleton.InstanceState, next *ical.Calen
 	return nil
 }
 
+// recipients classifies to, all or none: with anybody in plan.Refused nothing may be sealed.
+func (e *Env) recipients(plan *GuestPlan, to ...string) (out []Recipient, err error) {
+	if e.Meet != nil && len(to) > 0 {
+		if plan.Refused, err = e.Meet(to); err != nil || len(plan.Refused) > 0 {
+			return nil, err
+		}
+	}
+	for _, a := range to {
+		r := e.Classify(a)
+		if r.Class != Internal && r.Class != Unenrolled {
+			plan.Refused = append(plan.Refused, r.Address)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 // guestProps are what a guest gets of an event. Anything else is the organizer's own: alarms,
 // categories, where an import came from.
 var guestProps = map[string]bool{ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
@@ -252,41 +291,72 @@ var guestProps = map[string]bool{ical.PropUID: true, ical.PropSequence: true, ic
 var guestParams = map[string]bool{ical.ParamParticipationStatus: true, ical.ParamRole: true, ical.ParamRSVP: true,
 	ical.ParamCommonName: true, ical.ParamCalendarUserType: true}
 
-// onlyGuestProps is cal's event with only guestProps, and its time zones.
+var timeParams = map[string]bool{ical.ParamTimezoneID: true, ical.ParamValue: true}
+
+// zoneProps are what a guest gets of a time zone and its rules.
+var zoneProps = map[string]bool{ical.PropTimezoneID: true, ical.PropDateTimeStart: true, ical.PropTimezoneOffsetFrom: true,
+	ical.PropTimezoneOffsetTo: true, ical.PropRecurrenceRule: true, ical.PropRecurrenceDates: true}
+
+// onlyProps is c without its children and with only the properties in allow, and of their parameters those
+// that say how a value is read, and who somebody is.
+func onlyProps(c *ical.Component, allow map[string]bool) *ical.Component {
+	out := ical.NewComponent(c.Name)
+	for name, ps := range c.Props {
+		if !allow[name] {
+			continue
+		}
+		params := timeParams
+		if name == ical.PropOrganizer || name == ical.PropAttendee {
+			params = guestParams
+		}
+		for _, p := range ps {
+			q := ical.Prop{Name: p.Name, Value: p.Value, Params: ical.Params{}}
+			for k, vs := range p.Params {
+				if params[k] {
+					q.Params[k] = slices.Clone(vs)
+				}
+			}
+			out.Props[name] = append(out.Props[name], q)
+		}
+	}
+	return out
+}
+
+// onlyGuestProps is cal's event with only guestProps, and the time zones it names.
 func onlyGuestProps(cal *ical.Calendar) *ical.Calendar {
 	out := ical.NewCalendar()
 	out.Props.SetText(ical.PropVersion, "2.0")
 	out.Props.SetText(ical.PropProductID, "-//KyCalendar//Calendar//EN")
-	for _, c := range cal.Children {
-		if c.Name == ical.CompTimezone {
-			out.Children = append(out.Children, c)
-		}
-		if c.Name != ical.CompEvent {
-			continue
-		}
-		ev := ical.NewComponent(ical.CompEvent)
-		for name, ps := range c.Props {
-			if !guestProps[name] {
-				continue
-			}
+	zones := map[string]bool{}
+	for _, c := range events(cal) {
+		ev := onlyProps(c, guestProps)
+		for _, ps := range ev.Props {
 			for _, p := range ps {
-				q := ical.Prop{Name: p.Name, Value: p.Value, Params: ical.Params{}}
-				for k, vs := range p.Params {
-					if (name != ical.PropOrganizer && name != ical.PropAttendee) || guestParams[k] {
-						q.Params[k] = slices.Clone(vs)
-					}
-				}
-				ev.Props[name] = append(ev.Props[name], q)
+				zones[p.Params.Get(ical.ParamTimezoneID)] = true
 			}
 		}
 		out.Children = append(out.Children, ev)
+	}
+	for _, c := range cal.Children {
+		id := c.Props.Get(ical.PropTimezoneID)
+		if c.Name != ical.CompTimezone || id == nil || id.Value == "" || !zones[id.Value] {
+			continue
+		}
+		zones[id.Value] = false // once
+		z := onlyProps(c, zoneProps)
+		for _, rule := range c.Children {
+			if rule.Name == ical.CompTimezoneStandard || rule.Name == ical.CompTimezoneDaylight {
+				z.Children = append(z.Children, onlyProps(rule, zoneProps))
+			}
+		}
+		out.Children = append(out.Children, z)
 	}
 	return out
 }
 
 // forGuest is the message to address about cal. A CANCEL names only them and carries no text: their
 // copy has it, and the others are none of their business any more.
-func forGuest(cal *ical.Calendar, method, address string, pair skeleton.Pair) *ical.Calendar {
+func (e *Env) forGuest(cal *ical.Calendar, method, address string, pair skeleton.Pair) *ical.Calendar {
 	out := onlyGuestProps(cal)
 	out.Props.SetText(ical.PropMethod, method)
 	for _, ev := range events(out) {
@@ -300,6 +370,11 @@ func forGuest(cal *ical.Calendar, method, address string, pair skeleton.Pair) *i
 		p := ical.NewProp(ical.PropAttendee)
 		p.Value = address
 		ev.Props.Set(p)
+		if ev.Props.Get(ical.PropOrganizer) == nil { // the last guest is gone, and it is no meeting any more
+			p := ical.NewProp(ical.PropOrganizer)
+			p.Value = e.Address
+			ev.Props.Set(p)
+		}
 		ev.Props.SetText(ical.PropStatus, "CANCELLED")
 	}
 	return out

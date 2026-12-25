@@ -33,7 +33,9 @@ Use the existing Go client operations for every encoding and cryptographic opera
   and `body`, the exact bytes of `PUT …/objects/<name>/guests`, which a retry repeats, or what stops them
   (list at the top of the file). First use pins whoever something goes to or whose signed message is filed,
   under sharing's limits (`full`); a failed or refused plan remembers nobody. A changed identity is `refused`
-  with the new safety number, whatever the person asked. `Auto` files only what a remembered person signed;
+  with the new safety number, whatever the person asked. `meet` checks everybody a plan writes to against all
+  the chains served, not only the ones `GuestEnv` keeps: a changed or forked chain, or two accounts at one
+  address, stops the whole plan (`TestGuestsWithUnclearKeys`). `Auto` files only what a remembered person signed;
   it never answers, removes, brings back an ended event (`ask`) or takes unsigned messages. A message about
   another UID than the item's is refused, and so is mail from outside. `moveMark` seals an ended event's mark
   for another calendar before its own is deleted. `confirmContact` with `Compared` marks the identity as
@@ -43,7 +45,7 @@ Use the existing Go client operations for every encoding and cryptographic opera
 
 ## Verification
 
-Run the CI “Client crypto as WebAssembly” command, including this package. The hosted build and Chromium checks exercise the compiled module.
+`bounded` turns a panic into that call's error, or the module would be dead until a reload. Run the CI “Client crypto as WebAssembly” command, including this package. The hosted build and Chromium checks exercise the compiled module.
 
 ## Child DOX Index
 

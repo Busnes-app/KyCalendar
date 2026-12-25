@@ -238,7 +238,7 @@ func TestInviteAnswerMoveAndLateAnswer(t *testing.T) {
 	if r := alice.reply(carolYes, "carol"); r.Counts || r.Old {
 		t.Fatalf("an answer to the old time: %+v", r)
 	}
-	if g := alice.guest("carol"); !g.AnswerIsOld && g.Answer != "" {
+	if g := alice.guest("carol"); g.Answer != "TENTATIVE" || !g.AnswerIsOld {
 		t.Fatalf("carol on alice's copy: %+v", g)
 	}
 	if bytes.Contains(alice.copy.Base, []byte("PARTSTAT=TENTATIVE")) {
@@ -528,7 +528,7 @@ func TestNotForThisAccount(t *testing.T) {
 	r := alice.env.Classify("mailto:carol@acme.example")
 	cal, _ := singleEvent(plan.Object)
 	pair := skeleton.Pair{Sequence: 0, DTStamp: tNow}
-	raw, err := encodeCal(forGuest(cal, "REQUEST", "mailto:carol@acme.example", pair))
+	raw, err := encodeCal(alice.env.forGuest(cal, "REQUEST", "mailto:carol@acme.example", pair))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,9 @@ type Env struct {
 	InboxKeys map[uint64]*contentkey.KeyPair
 	// KyPost is the release's pin set; nil means contentkey.ReleaseKyPostPins().
 	KyPost *contentkey.KyPostPins
+	// Meet, if set, hears of everybody a hosted plan is about to write to before anything is sealed: it names
+	// those nothing may go to, and remembers the others. What it changes in this Env counts for the plan.
+	Meet func(to []string) (refused []string, err error)
 	// Colleagues: only people of this org are written to, and the server refuses anyone else. An
 	// address nobody here has a key for is then a colleague who hasn't set up encryption.
 	Colleagues bool

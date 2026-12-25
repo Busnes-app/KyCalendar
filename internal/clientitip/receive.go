@@ -8,6 +8,7 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
@@ -66,7 +67,7 @@ type skelFields struct {
 }
 
 func readSkeleton(sk []byte) (skelFields, error) {
-	cal, err := ical.NewDecoder(bytes.NewReader(sk)).Decode()
+	cal, err := itip.Decode(sk)
 	if err != nil {
 		return skelFields{}, ErrEnvelope
 	}

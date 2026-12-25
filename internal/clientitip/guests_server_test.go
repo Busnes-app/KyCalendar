@@ -37,6 +37,10 @@ func init() {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// internal/api checkOutboxRecord
+			if org, _ := itip.Organizer(cal); (org == w.Self) != (m.Method != itip.MethodReply) {
+				t.Fatalf("the server refuses a %s organized by %q", m.Method, org)
+			}
 			to, _ := itip.ParseAddress(m.To.Address)
 			w.Messages = append(w.Messages, scheduling.GuestMessage{To: to, Method: m.Method, Calendar: cal})
 		}

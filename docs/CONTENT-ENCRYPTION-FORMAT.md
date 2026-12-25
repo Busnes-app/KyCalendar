@@ -246,13 +246,13 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   - a signed organizer message from anyone but the `ORGANIZER`'s account;
   - a `REPLY` from anyone but the attendee it answers for, or for an attendee the copy's base
     lacks there (or in the master, for an instance with no override);
-  - a message whose `ORGANIZER` isn't the copy's (`uid_taken`);
+  - a message whose `ORGANIZER` isn't the copy's (`uid_taken`), or whose UID isn't;
   - one naming two `ORGANIZER`s.
 - `ApplyMessage` and `ApplyReply` keep RFC 5546's order:
   - a signed message applies only above the signed pair;
   - replies are ordered per attendee;
-  - an unsigned message is only shown beside a signed state, and applies against the unsigned
-    pair where there is none.
+  - an unsigned message never changes a signed state: at or below the signed pair it is old, above it
+    only shown. Where there is no signed pair it applies against the unsigned one.
 - `Completes` matches only the signed message the copy holds.
 - `NextDTStamp` keeps a slow clock's messages moving.
 

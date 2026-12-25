@@ -943,8 +943,8 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message_id must be the client's random ID: 22 to 64 base64url characters, and the dedupe key", "code": "bad_message_id"})
 		return
 	}
-	if s.hosted() && (req.Method == itip.MethodRequest || req.Method == itip.MethodCancel) {
-		// Only together with the event it is about, where every guest is accounted for (handleE2EEPutGuests).
+	if s.hosted() && req.Method != itip.MethodReply {
+		// An organizer's message goes only together with the event it is about, where every guest is accounted for (handleE2EEPutGuests).
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "An event's guests are told when the event is saved", "code": "guests_route"})
 		return
 	}

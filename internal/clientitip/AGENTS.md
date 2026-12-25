@@ -54,11 +54,16 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
   up, and gets the times only):
   - A plan says for every guest, before and after the change, what they are told or that the organizer left
     them out, as `scheduling.GuestWrite.Check` asks (`guests_server_test.go` runs its plans through it). One
-    guest with a changed key stops the whole save (`Refused`), and nothing is sealed.
+    guest with a changed key stops the whole save (`Refused`), and nothing is sealed. `Env.Meet` hears of
+    exactly those something goes to, before that, and may refuse or remember them. A `NotTold` entry that
+    names no guest is refused: whoever was meant would be told.
   - A guest gets only `guestProps`, a CANCEL no text and nobody else's address. The same filter is applied to
-    what arrives. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`; a repeating event is refused.
+    what arrives, time zones and parameters included. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`; a repeating event is refused.
   - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
-    counts. Nothing unsigned counts or changes a signed copy.
+    counts, and so is one from before a removal or to an event that was called off (`TestAnswerFromBefore`).
+    Nothing unsigned counts or changes a signed copy, also after its end.
+  - A message is refused that names no organizer, is about another event than the copy, or is larger than what
+    this client sends (`guests_edge_test.go`).
     A signed CANCEL or times-only change keeps the copy's text, so `Copy.Source` decides whose it stays:
     not one and the same signer's means "mail" (`TestSignedChangeOverUnconfirmedText`).
   - What was called off or removed doesn't come back by itself: `InvitationAgain` is the person's decision.

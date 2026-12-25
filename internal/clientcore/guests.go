@@ -29,16 +29,22 @@ const (
 	TrustNew      = "new"      // never seen before: using it remembers it
 	TrustKnown    = "known"    // the identity remembered
 	TrustVerified = "verified" // the same, and the user compared its safety number
-	TrustChanged  = "changed"  // another one than remembered, for this account or its address: nothing goes to it until the user accepts it
+	// TrustChanged is another one than remembered, for this account or its address, or one never seen before that
+	// took the place of an older one without its signature. Nothing goes to it until the user accepts it.
+	TrustChanged = "changed"
 )
 
-// Trust is how far pins know account's served bundle head.
-func Trust(pins *contentkey.PinState, account string, head contentkey.Record) string {
+// Trust is how far pins know the identity account is served with.
+func Trust(pins *contentkey.PinState, account string, served *contentkey.Account) string {
+	head, ok := served.Bundles.Head()
 	t := pins.Contact(account)
-	if AddressTaken(pins, account, string(head.Field("email"))) {
+	if !ok || AddressTaken(pins, account, string(head.Field("email"))) {
 		return TrustChanged
 	}
 	if len(t.Candidates) == 0 {
+		if served.Bundles.KeyChange {
+			return TrustChanged
+		}
 		return TrustNew
 	}
 	c, ok := t.SealTo()
@@ -85,7 +91,7 @@ func (a *UnlockedAccount) GuestEnv(dev *contentkey.VerifiedDevice, dir contentke
 	}
 	known := contentkey.Directory{}
 	for id, ac := range dir {
-		if head, ok := ac.Bundles.Head(); id == a.Account || (ok && Trust(pins, id, head) != TrustChanged) {
+		if id == a.Account || Trust(pins, id, ac) != TrustChanged {
 			known[id] = ac
 		}
 	}

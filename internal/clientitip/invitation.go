@@ -13,6 +13,9 @@ import (
 
 // The guest's half, and the answers an organizer files.
 
+// maxSealed bounds what one message may bring, sealed, as the server does (internal/api maxGuestMessage).
+const maxSealed = MaxGuestText + 4<<10
+
 // ErrNotInvited is an invitation that doesn't name the account it was sent to.
 var ErrNotInvited = errors.New("clientitip: the invitation is for somebody else")
 
@@ -42,6 +45,9 @@ type Invitation struct {
 // OpenInvitation opens one envelope from the scheduling inbox against the account's copy of the event
 // (an empty Copy for none). It files nothing.
 func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
+	if len(in.Sealed) > maxSealed {
+		return nil, ErrEnvelope
+	}
 	r, err := e.Receive(in, cp)
 	if err != nil {
 		return nil, err
@@ -52,6 +58,9 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 	f, err := readSkeleton(in.Skeleton)
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := itip.ParseAddress(f.organizer); !ok {
+		return nil, ErrEnvelope // it is nobody's event
 	}
 	out := &Invitation{Signer: r.Signer, Organizer: f.organizer, State: r.State, Source: r.Source, TimesOnly: in.Sealed == nil}
 	if r.Outcome == skeleton.Ignore {
@@ -127,9 +136,8 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		// ponytail: the whole copy loses its name, the signed times too; a source per item when a page shows them apart.
 		out.Source = "mail"
 	}
-	// Nothing unconfirmed changes a copy that was confirmed. After its end there is nothing left to
-	// protect but the end itself, and that the person decides.
-	if r.Outcome == skeleton.ShowBeside && out.Outcome != InvitationAgain {
+	// Nothing unconfirmed changes a copy that was confirmed, nor brings it back after its end.
+	if r.Outcome == skeleton.ShowBeside {
 		out.Outcome = InvitationBeside
 		return out, nil
 	}
@@ -142,7 +150,7 @@ func keepStamp(to, from *ical.Calendar) {
 	for _, src := range events(from) {
 		if p := src.Props.Get(ical.PropDateTimeStamp); p != nil {
 			for _, ev := range events(to) {
-				ev.Props.Set(p)
+				ev.Props.Set(&ical.Prop{Name: p.Name, Value: p.Value, Params: ical.Params{}})
 			}
 		}
 	}
@@ -165,6 +173,7 @@ func keepText(msg, have *ical.Calendar) {
 // older message about it, and nothing about what it was.
 func markOf(cal *ical.Calendar) *ical.Calendar {
 	out := onlyGuestProps(cal)
+	out.Children = events(out) // without its time zones
 	for _, ev := range events(out) {
 		for name := range ev.Props {
 			switch name {
@@ -173,8 +182,9 @@ func markOf(cal *ical.Calendar) *ical.Calendar {
 				ev.Props.Del(name)
 			}
 		}
-		org := ev.Props.Get(ical.PropOrganizer)
-		org.Params = ical.Params{}
+		if org := ev.Props.Get(ical.PropOrganizer); org != nil {
+			org.Params = ical.Params{}
+		}
 		ev.Props.SetText(ical.PropStatus, "CANCELLED")
 	}
 	keepStamp(out, cal)
@@ -242,10 +252,9 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 }
 
 func (e *Env) answer(plan *GuestPlan, in *skeleton.InstanceState, cal *ical.Calendar, self, org itip.Address) error {
-	r := e.Classify(string(org))
-	if r.Class != Internal && r.Class != Unenrolled {
-		plan.Refused = []string{r.Address}
-		return nil
+	to, err := e.recipients(plan, string(org))
+	if err != nil || len(plan.Refused) > 0 {
+		return err
 	}
 	// The reply is told from a copy without an answer, so the same answer can be sent again.
 	before, err := decodeEncoded(cal)
@@ -273,7 +282,7 @@ func (e *Env) answer(plan *GuestPlan, in *skeleton.InstanceState, cal *ical.Cale
 		return ErrPlan
 	}
 	pair := skeleton.Pair{Sequence: sequenceOf(msgs[0].Calendar), DTStamp: stamp}
-	msg, err := e.reply(r, msgs[0].Calendar, sk, uidOf(cal), "", pair, raw)
+	msg, err := e.reply(to[0], msgs[0].Calendar, sk, uidOf(cal), "", pair, raw)
 	if err != nil {
 		return err
 	}
@@ -310,6 +319,9 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	if cal == nil {
 		return nil, skeleton.ErrNotAttendee
 	}
+	if _, err := singleEvent(in.Skeleton); err != nil || len(in.Comment) > maxSealed {
+		return nil, ErrEnvelope
+	}
 	f, err := readSkeleton(in.Skeleton)
 	if err != nil {
 		return nil, err
@@ -334,7 +346,12 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	if !out.Signed || !trusted {
 		a.By = skeleton.AnswerUnconfirmed
 	}
-	if out.Counts = out.State.Instance("").Guest(addr).Answered(a); !out.Counts {
+	guest := out.State.Instance("").Guest(addr)
+	if itip.Ended(cal) {
+		guest.Earlier = &a // called off: there is nothing left to come to
+		return out, nil
+	}
+	if out.Counts = guest.Answered(a); !out.Counts {
 		return out, nil
 	}
 	who, _ := itip.ParseAddress(addr)
@@ -363,6 +380,9 @@ func (e *Env) Discard(object []byte, state skeleton.State) (*GuestPlan, error) {
 		return nil, err
 	}
 	if cal == nil || !itip.Shared(cal) || !itip.Ended(cal) {
+		return nil, ErrPlan
+	}
+	if _, ok := itip.Organizer(cal); !ok {
 		return nil, ErrPlan
 	}
 	plan := &GuestPlan{State: state.Clone()}

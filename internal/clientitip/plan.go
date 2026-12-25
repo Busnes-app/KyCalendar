@@ -297,6 +297,7 @@ func (e *Env) PlanEdit(ed Edit) (*Plan, error) {
 
 // normalize is an address as for account lookup; a bare addr-spec is taken as mailto.
 func normalize(a string) string {
+	a = strings.TrimSpace(a)
 	if !strings.Contains(a, ":") {
 		a = "mailto:" + a
 	}

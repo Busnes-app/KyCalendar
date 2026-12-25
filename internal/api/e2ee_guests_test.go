@@ -614,6 +614,7 @@ func TestOutboxTakesNoOrganizersMessage(t *testing.T) {
 		b["method"] = method
 		return b
 	}
+	as := func(method string) map[string]any { return w.message(w.alice, bob, w.bob, method, ev, 0) }
 	for _, plan := range []string{config.InvitationsPlan, config.InvitationsOff} {
 		w.env.cfg.Tenancy.Invitations = plan
 		for name, body := range map[string]map[string]any{
@@ -623,6 +624,9 @@ func TestOutboxTakesNoOrganizersMessage(t *testing.T) {
 			"called off":               w.message(w.alice, bob, w.bob, "CANCEL", ev, 1),
 			"by mail":                  mail("REQUEST"),
 			"called off by mail":       mail("CANCEL"),
+			"one more date":            as("ADD"),
+			"for everybody":            as("PUBLISH"),
+			"another proposal":         as("COUNTER"),
 		} {
 			if r := w.submit(w.alice, body); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), `"guests_route"`) {
 				t.Errorf("invitations %q, %s: %d %s", plan, name, r.Code, r.Body.String())
@@ -1217,7 +1221,7 @@ func TestGuestsRequestsOfTheBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	var bodies []map[string]any
-	if err := json.Unmarshal(raw, &bodies); err != nil || len(bodies) != 4 {
+	if err := json.Unmarshal(raw, &bodies); err != nil || len(bodies) != 6 {
 		t.Fatalf("%d requests, %v", len(bodies), err)
 	}
 	w := newP5World(t, inviting)
@@ -1235,7 +1239,7 @@ func TestGuestsRequestsOfTheBrowser(t *testing.T) {
 		people[name] = w.env.enrollUser(u)
 		people[name].createPersonalCalendar("cal-web-"+name, people[name].fetchDir(people[name]))
 	}
-	for i, name := range []string{"alice", "bob", "alice", "alice"} {
+	for i, name := range []string{"alice", "bob", "alice", "alice", "alice", "alice"} {
 		c := people[name]
 		if bodies[i]["fold_inbox_id"] != nil {
 			bodies[i]["fold_inbox_id"] = w.inbox(c.user)[0].ID
@@ -1247,7 +1251,14 @@ func TestGuestsRequestsOfTheBrowser(t *testing.T) {
 		etags[name] = r.Header().Get("ETag")
 		w.deliver()
 	}
-	if in := w.inbox(people["bob"].user); len(in) != 1 || in[0].Method != "CANCEL" || len(in[0].Sealed) == 0 || len(w.inbox(people["alice"].user)) != 0 {
+	// Nobody is invited any more, bob is invited again, and it is called off.
+	in := w.inbox(people["bob"].user)
+	var methods []string
+	for _, m := range in {
+		methods = append(methods, m.Method)
+	}
+	slices.Sort(methods)
+	if !slices.Equal(methods, []string{"CANCEL", "CANCEL", "REQUEST"}) || len(in[0].Sealed) == 0 || len(w.inbox(people["alice"].user)) != 0 {
 		t.Fatalf("bob's inbox: %+v", in)
 	}
 }

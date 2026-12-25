@@ -48,7 +48,8 @@ the formats and their checks.
 - Events with guests (`guests.go`; the rules are `clientitip`'s): `GuestEnv` is the account and the people
   an operation is about, as `clientitip.Env`. `Trust` says how far the pins know somebody's served identity:
   `new`, `known`, `verified` (safety number compared) or `changed`, which is also an address remembered for
-  another account; whoever is `changed` isn't in the `Env`, so nothing they sign counts and nothing is
+  another account, and somebody never seen before whose keys were replaced without the old one's signature
+  (the number is compared first); whoever is `changed` isn't in the `Env`, so nothing they sign counts and nothing is
   sealed to them. `OpenedItem.Copy` and `Source` are a stored item as those rules read it. `ReadItem` adds
   `meeting` (organizer, `mine`, `ended`, `mark`, own answer, `signed_by`, guests); the guests' answers come
   only from the organizer's sealed record. A mark (`itip.Mark`) expands to nothing and isn't exported.

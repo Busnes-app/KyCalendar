@@ -25,7 +25,8 @@ import (
 //
 //	{steps, body, notSetUp}  the pin writes, sent first and in order, then body as the PUT of
 //	                         …/objects/<name>/guests. A retry sends the same body, byte for byte
-//	{refused}                these people can't be written to: their security key changed
+//	{refused}                nothing may go to these people, and nothing went to anybody: their security key
+//	                         changed, or it isn't clear whose address it is
 //	{full}                   no room for another person in the pins
 //	{problem}                a code from guestProblem
 //	{ask}                    the person decides first (fileInboxItem)
@@ -129,9 +130,18 @@ func (w *guestWork) openPins() (err error) {
 }
 
 // look makes the scheduling rules' view from the pins as they are now.
-func (w *guestWork) look() (err error) {
-	w.env, err = w.a.GuestEnv(w.dev, w.dir, w.state, time.Now)
-	return err
+func (w *guestWork) look() error {
+	env, err := w.a.GuestEnv(w.dev, w.dir, w.state, time.Now)
+	if err != nil {
+		return err
+	}
+	env.Meet = w.meet
+	if w.env == nil {
+		w.env = env
+	} else {
+		*w.env = *env // a plan that is being made goes on with it
+	}
+	return nil
 }
 
 func (w *guestWork) close() {
@@ -157,29 +167,63 @@ func (w *guestWork) accountAt(addr itip.Address) string {
 
 var errFull = errors.New("no room for another contact")
 
-// meet remembers the identities of the people at addrs that this account sees for the first time.
-func (w *guestWork) meet(addrs []itip.Address) error {
+// blocked reports whether nothing may go to addr, looking at everybody served: somebody with this address has
+// another identity than the one remembered or accepted, or it isn't clear whose address it is. A chain that
+// can't be verified is asked for its address too: that can only stop a message.
+func (w *guestWork) blocked(addr itip.Address) bool {
+	named := 0
+	for id, served := range w.req.Contacts {
+		ac := w.dir[id]
+		if id == w.a.Account {
+			continue
+		}
+		if ac == nil {
+			if slices.ContainsFunc(served.Bundles, func(b []byte) bool {
+				r, err := contentkey.DecodeRecord(b)
+				return err == nil && r.Type == contentkey.TypeBundle && strings.EqualFold(string(r.Field("email")), addr.Email())
+			}) {
+				return true
+			}
+			continue
+		}
+		if head, _ := ac.Bundles.Head(); strings.EqualFold(string(head.Field("email")), addr.Email()) {
+			if named++; named > 1 || clientcore.Trust(w.state, id, ac) == clientcore.TrustChanged {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// meet remembers the identities of the people at addrs that this account sees for the first time, all of them
+// or, when nothing may go to one, none (clientitip.Env.Meet).
+func (w *guestWork) meet(addrs []string) (refused []string, err error) {
 	var heads []contentkey.Record
-	for _, addr := range addrs {
+	for _, s := range addrs {
+		addr, _ := itip.ParseAddress(s)
+		if w.blocked(addr) {
+			refused = append(refused, s)
+			continue
+		}
 		id := w.accountAt(addr)
-		if id == "" {
+		if id == "" || clientcore.Trust(w.state, id, w.dir[id]) != clientcore.TrustNew {
 			continue
 		}
 		head, _ := w.dir[id].Bundles.Head()
-		if clientcore.Trust(w.state, id, head) == clientcore.TrustNew && !slices.ContainsFunc(heads, func(h contentkey.Record) bool { return h.Hash() == head.Hash() }) {
+		if !slices.ContainsFunc(heads, func(h contentkey.Record) bool { return h.Hash() == head.Hash() }) {
 			heads = append(heads, head)
 		}
 	}
-	if len(heads) == 0 {
-		return nil
+	if len(refused) > 0 || len(heads) == 0 {
+		return refused, nil
 	}
 	if len(w.state.ContactBundles())+len(heads) > maxContacts {
-		return errFull
+		return nil, errFull
 	}
 	if err := w.firstUse(heads...); err != nil {
-		return err
+		return nil, err
 	}
-	return w.look()
+	return nil, w.look()
 }
 
 func (w *guestWork) person(id string) (map[string]any, error) {
@@ -188,7 +232,7 @@ func (w *guestWork) person(id string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	m["trust"] = clientcore.Trust(w.state, id, head)
+	m["trust"] = clientcore.Trust(w.state, id, w.dir[id])
 	return m, nil
 }
 
@@ -210,7 +254,7 @@ func (w *guestWork) refused(addrs []string) (any, error) {
 
 func guestProblem(err error) (any, error) {
 	for code, is := range map[string]error{"too_many_guests": clientitip.ErrTooManyGuests, "text_too_long": clientitip.ErrTextTooLong,
-		"event_repeats": clientitip.ErrRepeats, "event_ended": clientitip.ErrEnded, "not_invited": clientitip.ErrNotInvited,
+		"event_repeats": clientitip.ErrRepeats, "event_ended": clientitip.ErrEnded, "no_guests": clientitip.ErrNoGuests, "not_invited": clientitip.ErrNotInvited,
 		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken} {
 		if errors.Is(err, is) {
 			return map[string]any{"problem": code}, nil
@@ -331,30 +375,8 @@ func saveGuests(in [][]byte) (any, error) {
 		return nil, errInput
 	}
 	defer clear(edit.New)
-	var tell []itip.Address
-	for _, s := range r.Guests {
-		if a, ok := guestAddress(s); ok {
-			tell = append(tell, a)
-		}
-	}
-	if w.copy.Base != nil {
-		tell = append(tell, guestsOf(w.copy.Base)...)
-	}
-	tell = slices.DeleteFunc(tell, func(a itip.Address) bool {
-		return slices.ContainsFunc(r.NotTold, func(s string) bool { n, _ := guestAddress(s); return n == a })
-	})
-	if err := w.meet(tell); err != nil {
-		return guestProblem(err)
-	}
 	plan, err := w.env.PlanGuests(edit)
 	return w.finish(plan, skeleton.Holder, err)
-}
-
-func guestAddress(s string) (itip.Address, bool) {
-	if s = strings.TrimSpace(s); !strings.Contains(s, ":") {
-		s = "mailto:" + s
-	}
-	return itip.ParseAddress(s)
 }
 
 func guestsOf(object []byte) []itip.Address {
@@ -384,15 +406,6 @@ func remindGuests(in [][]byte) (any, error) {
 	defer w.close()
 	if w.opened == nil || !w.opened.HolderOnly() {
 		return nil, errInput
-	}
-	var to []itip.Address
-	for _, s := range w.req.To {
-		if a, ok := guestAddress(s); ok {
-			to = append(to, a)
-		}
-	}
-	if err := w.meet(to); err != nil {
-		return guestProblem(err)
 	}
 	plan, err := w.env.Remind(bytes.Clone(w.copy.Base), w.copy.State, w.req.To)
 	return w.finish(plan, skeleton.Holder, err)
@@ -425,13 +438,15 @@ func answerGuests(in [][]byte) (any, error) {
 	return w.answer(w.copy.Base, w.copy.State, w.opened.Source(), false)
 }
 
-// answer plans an answer to object's organizer, whom it remembers when something goes to them or, with
-// signed, when what they signed is filed.
+// answer plans an answer to object's organizer. With signed, when what they signed is filed, it remembers
+// them also when nothing goes to them.
 func (w *guestWork) answer(object []byte, state skeleton.State, src skeleton.Source, signed bool) (any, error) {
 	r := &w.req
-	if signed || ((r.Answer != "" || r.Remove) && !r.Quiet) {
-		if err := w.meet([]itip.Address{organizerOf(object)}); err != nil {
+	if signed {
+		if refused, err := w.meet([]string{string(organizerOf(object))}); err != nil {
 			return guestProblem(err)
+		} else if len(refused) > 0 {
+			return w.refused(refused)
 		}
 	}
 	plan, err := w.env.PlanAnswer(clientitip.AnswerEdit{Object: object, State: state, Answer: r.Answer, Remove: r.Remove, Quiet: r.Quiet})
@@ -445,6 +460,11 @@ type inboxMessage struct {
 	attendee   itip.Address
 	signer     string // the account that signed it, "" for nobody this browser can name
 	changed    bool   // signed with another key than the one remembered: signer isn't who they were
+}
+
+// isOld reports a message that isn't newer than what is filed already.
+func (m *inboxMessage) isOld() bool {
+	return m.invitation != nil && m.invitation.Outcome == clientitip.InvitationOld || m.reply != nil && m.reply.Old
 }
 
 func (w *guestWork) message() (*inboxMessage, error) {
@@ -485,12 +505,19 @@ func (w *guestWork) message() (*inboxMessage, error) {
 			m.signer, m.changed = who, true
 		}
 	}
+	signed := *m
 	who, err := open(w.env)
 	if err != nil {
 		return nil, err
 	}
 	if !m.changed {
 		m.signer = who
+	} else if m.isOld() != signed.isOld() {
+		// Its signature says whether it is old. If it isn't, it is shown, not lost, until the person decides.
+		m.reply, m.invitation = signed.reply, signed.invitation
+		if inv := m.invitation; inv != nil && inv.Outcome != clientitip.InvitationOld {
+			inv.Outcome, inv.Object = clientitip.InvitationBeside, nil
+		}
 	}
 	return m, nil
 }
@@ -499,8 +526,7 @@ func (w *guestWork) trust(m *inboxMessage) string {
 	if m.signer == "" {
 		return "unconfirmed"
 	}
-	head, _ := w.dir[m.signer].Bundles.Head()
-	return clientcore.Trust(w.state, m.signer, head)
+	return clientcore.Trust(w.state, m.signer, w.dir[m.signer])
 }
 
 // openInboxItem returns what a client shows of a message in the scheduling inbox: kind (invitation or
@@ -523,7 +549,7 @@ func openInboxItem(in [][]byte) (any, error) {
 		}
 	}
 	if m.reply != nil {
-		out["kind"], out["guest"], out["answer"], out["old"] = "answer", m.attendee.Email(), m.reply.Answer, m.reply.Old
+		out["kind"], out["guest"], out["answer"], out["old"] = "answer", m.attendee.Email(), m.reply.Answer, m.isOld()
 		return out, nil
 	}
 	inv := m.invitation
@@ -552,24 +578,27 @@ func fileInboxItem(in [][]byte) (any, error) {
 	if err != nil {
 		return guestProblem(err)
 	}
-	if m.invitation != nil && m.invitation.Outcome == clientitip.InvitationOld || m.reply != nil && m.reply.Old {
-		return map[string]any{"drop": true}, nil
-	}
-	if m.invitation != nil && m.invitation.Outcome == clientitip.InvitationBeside {
-		return map[string]any{"beside": true}, nil
-	}
 	switch trust := w.trust(m); {
-	case trust == clientcore.TrustChanged:
+	case m.isOld():
+		return map[string]any{"drop": true}, nil
+	case trust == clientcore.TrustChanged: // before anything else: what they signed isn't lost
 		who, err := w.person(m.signer)
 		return map[string]any{"refused": []any{who}}, err
+	case m.invitation != nil && m.invitation.Outcome == clientitip.InvitationBeside:
+		return map[string]any{"beside": true}, nil
 	case trust == "unconfirmed" && !w.req.Unconfirmed, w.req.Auto && trust != clientcore.TrustKnown && trust != clientcore.TrustVerified,
 		w.req.Auto && m.invitation != nil && m.invitation.Outcome == clientitip.InvitationAgain:
 		return map[string]any{"ask": true}, nil
 	}
 	if m.reply != nil {
+		if !w.opened.HolderOnly() {
+			return nil, errInput // like every other change of the account's own event
+		}
 		if m.reply.Signed {
-			if err := w.meet([]itip.Address{m.attendee}); err != nil {
+			if refused, err := w.meet([]string{string(m.attendee)}); err != nil {
 				return guestProblem(err)
+			} else if len(refused) > 0 {
+				return w.refused(refused)
 			}
 		}
 		return w.finish(&clientitip.GuestPlan{Object: bytes.Clone(m.reply.Object), State: m.reply.State, Unchanged: true}, skeleton.Holder, nil)

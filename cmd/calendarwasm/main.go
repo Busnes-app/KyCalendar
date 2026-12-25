@@ -32,7 +32,13 @@ func accountOperation(arity int, apply func([][]byte) (any, error)) js.Func {
 }
 
 func bounded(arity, limit int, apply func([][]byte) (any, error)) js.Func {
-	return js.FuncOf(func(_ js.Value, args []js.Value) any {
+	return js.FuncOf(func(_ js.Value, args []js.Value) (answer any) {
+		// A panic would end the module until the page is loaded again.
+		defer func() {
+			if recover() != nil {
+				answer = map[string]any{"error": "Calendar operation failed"}
+			}
+		}()
 		if len(args) != arity {
 			return map[string]any{"error": errInput.Error()}
 		}

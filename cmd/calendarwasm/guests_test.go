@@ -15,6 +15,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/clientitip"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
@@ -299,7 +300,9 @@ func TestGuestsFixture(t *testing.T) {
 	out = append(out, alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob", "dave"), NotTold: at("dave")}, 1))
 	out = append(out, bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1))
 	out = append(out, alice.do(fileInboxItem, alice.newest(guestRequest{Auto: true}), 0))
-	out = append(out, alice.do(saveGuests, guestRequest{Cancel: true, NotTold: at("dave")}, 0))
+	out = append(out, alice.do(saveGuests, guestRequest{NotTold: at("dave")}, 0)) // nobody is invited any more
+	out = append(out, alice.do(saveGuests, guestRequest{Guests: at("bob")}, 0))
+	out = append(out, alice.do(saveGuests, guestRequest{Cancel: true}, 0))
 	raw, err := json.MarshalIndent(out, "", " ")
 	if err != nil {
 		t.Fatal(err)
@@ -643,7 +646,6 @@ func TestGuestsProblems(t *testing.T) {
 		"new over the stored one":          alice.try(saveGuests, guestRequest{Fields: lunchAt(9, "x"), Guests: at("bob")}),
 		"the organizer answers":            alice.try(answerGuests, guestRequest{Answer: "ACCEPTED"}),
 		"discarded before it's called off": alice.try(discardGuests, guestRequest{}),
-		"a mark of a meeting":              alice.try(moveMark, guestRequest{}),
 		"the guest changes it":             bob.try(saveGuests, guestRequest{Edit: edited(lunchAt(10, "x")), Guests: at("alice")}),
 		"the guest calls it off":           bob.try(saveGuests, guestRequest{Cancel: true}),
 		"the guest reminds":                bob.try(remindGuests, guestRequest{To: at("alice")}),
@@ -654,18 +656,237 @@ func TestGuestsProblems(t *testing.T) {
 			t.Errorf("%s: %v", name, out)
 		}
 	}
-	// A message about another event than the one it is filed on.
-	r := alice.newest(guestRequest{Auto: true})
-	alice.stored.UID = "other"
-	alice.stored.Skeleton, alice.stored.Sealed = "", nil
-	if out := alice.try(fileInboxItem, r); out["body"] != nil {
+}
+
+// A message is filed on the event it is about: not on nothing, and not on another event of the same people.
+func TestGuestsMessageAboutAnotherEvent(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, bob := w.people["alice"], w.people["bob"]
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+	invited := bob.newest(guestRequest{Answer: "TENTATIVE"})
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+	yes, itsOwn := alice.newest(guestRequest{Auto: true}), alice.stored
+	alice.stored = personalItem{UID: lunch, Component: ical.CompEvent}
+	if out := alice.try(fileInboxItem, yes); out["problem"] != "not_attendee" {
 		t.Errorf("filed an answer on nothing: %v", out)
 	}
-	bob.stored = personalItem{UID: "other", Component: ical.CompEvent}
-	w.people["alice"].stored = personalItem{UID: lunch, Component: ical.CompEvent}
-	w.people["alice"].do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 0)
-	if out := bob.try(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"})); out["body"] != nil {
-		t.Error("filed an invitation under another event's name")
+	dinner := personalItem{UID: "dinner", Component: ical.CompEvent}
+	alice.stored, bob.stored = dinner, dinner
+	if out := bob.try(fileInboxItem, invited); out["error"] == nil {
+		t.Errorf("filed an invitation under another event's name: %v", out)
+	}
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(19, "SECRET dinner"), Guests: at("bob")}, 0)
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "TENTATIVE"}), 0)
+	if out := alice.try(fileInboxItem, yes); out["error"] == nil {
+		t.Errorf("filed the answer to lunch on dinner: %v", out)
+	}
+	if out := bob.try(fileInboxItem, invited); out["error"] == nil {
+		t.Errorf("filed the invitation to lunch on dinner: %v", out)
+	}
+	alice.stored = itsOwn
+	alice.do(fileInboxItem, yes, 0)
+	is(t, "the answer on its own event", alice.guestOf("bob"), map[string]any{"answer": "ACCEPTED"})
+	// Nor on an event that isn't alice's own work from end to end, which no other change of hers may touch.
+	alice.stored = itsOwn
+	alice.signIn()
+	col, item, err := personalInputs([][]byte{mustJSON(t, ownSnapshot(alice.m)), mustJSON(t, itsOwn)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := col.OpenItem(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := opened.Copy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := sealGuests(col, lunch, nil, &clientitip.GuestPlan{Object: cp.Base, State: cp.State}, "mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice.stored.Skeleton, alice.stored.Sealed = mixed.Skeleton, mixed.Sealed
+	if out := alice.try(fileInboxItem, yes); out["error"] == nil {
+		t.Errorf("filed an answer as alice's own work: %v", out)
+	}
+}
+
+// reset is m after they lost their keys: a new identity that the old one didn't sign.
+func (m *member) reset(t *testing.T, email string) contactChains {
+	t.Helper()
+	one := func(raw []byte) []contentkey.Record {
+		r, err := contentkey.DecodeRecord(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []contentkey.Record{r}
+	}
+	bundles := contentkey.VerifyBundles("org-a", m.id, one(m.batch.Bundle))
+	devices := contentkey.VerifyDeviceChain("org-a", m.id, bundles.Identities, one(m.batch.Device))
+	slots := contentkey.VerifySlotChain("org-a", m.id, bundles.Identities, devices, one(m.batch.Descriptor))
+	res, err := contentkey.ResetIdentity(contentkey.ResetIdentityIn{Org: "org-a", Account: m.id, Email: email, NewDeviceID: "d2",
+		NewClientKind: "android", NewDeviceSlotID: "s2", NewRecoverySlotID: "r2", Bundles: bundles, Devices: devices, Slots: slots,
+		DeviceRevokeCutoffs: map[string][]contentkey.Cutoff{clientcore.WebDeviceID: {{ChainID: contentkey.ChainID("device", m.id), Head: devices.Heads[0], Current: true}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := m.chains()
+	c.Bundles = append(c.Bundles, res.Bundle.Encode())
+	for _, r := range res.DeviceRecords {
+		c.Devices = append(c.Devices, r.Encode())
+	}
+	return c
+}
+
+// Whoever isn't clearly the person remembered stops the whole save, before anything is sealed or remembered:
+// nobody gets the times instead, and nobody else gets anything.
+func TestGuestsWithUnclearKeys(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob", "carol")
+	alice, bob := w.people["alice"], w.people["bob"]
+	unmet := alice.pins
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+	before, known := alice.stored, alice.pins
+	forked := bob.m.chains()
+	forked.Bundles = append(forked.Bundles, enrollMemberAs(t, "bob", "new@example.test").batch.Bundle)
+	for name, c := range map[string]struct {
+		pins   []pinSnapshot
+		chains contactChains
+		guest  string
+	}{
+		"remembered, another key and address": {known, enrollMemberAs(t, "bob", "new@example.test").chains(), "new"},
+		"remembered, keys reset":              {known, bob.m.reset(t, "bob@example.test"), "bob"},
+		"remembered, reset and renamed":       {known, bob.m.reset(t, "new@example.test"), "new"},
+		"never seen, keys reset":              {unmet, bob.m.reset(t, "bob@example.test"), "bob"},
+		"remembered, two chains":              {known, forked, "new"},
+		"never seen, two chains":              {unmet, forked, "bob"},
+	} {
+		wipeAccount()
+		alice.pins, w.served["bob"] = c.pins, c.chains
+		for what, r := range map[string]guestRequest{
+			"new":   {Fields: lunchAt(9, "SECRET lunch"), Guests: at("carol", c.guest)},
+			"added": {Guests: at("bob", "carol", c.guest), NotTold: at("bob")},
+		} {
+			if r.Fields != nil {
+				alice.stored = personalItem{UID: lunch, Component: ical.CompEvent}
+			} else if alice.stored = before; c.guest == "bob" {
+				r.Guests, r.NotTold = at("bob", "carol"), nil
+			}
+			out := alice.try(saveGuests, r)
+			who, _ := out["refused"].([]any)
+			if len(who) != 1 || out["body"] != nil || out["steps"] != nil || who[0].(map[string]any)["email"] != c.guest+"@example.test" {
+				t.Errorf("%s, %s: %v", name, what, out)
+			}
+			if len(activeAccount.PendingPins) != 0 {
+				t.Errorf("%s, %s: remembered somebody", name, what)
+			}
+		}
+	}
+	// Comparing the number settles it, also for somebody never seen before.
+	wipeAccount()
+	alice.pins, alice.stored = unmet, personalItem{UID: lunch, Component: ical.CompEvent}
+	w.served["bob"] = bob.m.reset(t, "bob@example.test")
+	who := alice.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")})["refused"].([]any)[0].(map[string]any)
+	is(t, "keys reset", who, map[string]any{"account": "bob", "trust": clientcore.TrustChanged})
+	out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("e", 64), Pins: alice.pins, Account: "bob",
+		Contact: w.served["bob"], Head: who["head"].(string), Compared: true}))
+	for _, st := range steps(t, out) {
+		var b struct{ Record, Sealed []byte }
+		json.Unmarshal([]byte(st.Body), &b)
+		alice.pins = append(alice.pins, pinSnapshot{Record: b.Record, Sealed: b.Sealed, AccountKeyVersion: 1})
+	}
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 0)
+	// An answer goes to the organizer under the same rule.
+	alice.pins, alice.stored = known, before
+	delete(w.served, "alice")
+	mallory := w.join(t, enrollMemberAs(t, "mallory", "alice@example.test"))
+	w.served["alice"] = alice.m.chains()
+	bob.inbox = bob.inbox[:1]
+	bob.do(fileInboxItem, bob.newest(guestRequest{Unconfirmed: true, Contacts: map[string]contactChains{}}), 0)
+	for name, c := range map[string]map[string]contactChains{"two at the address": {"alice": w.served["alice"], "mallory": mallory.m.chains()},
+		"keys reset": {"alice": alice.m.reset(t, "alice@example.test")}} {
+		if out := bob.try(answerGuests, guestRequest{Answer: "ACCEPTED", Contacts: c}); out["refused"] == nil || out["body"] != nil {
+			t.Errorf("answered, %s: %v", name, out)
+		}
+	}
+}
+
+// Nobody is remembered who isn't told anything: not when the event is called off, nor when they are removed.
+func TestGuestsNeverToldArentRemembered(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob", "carol")
+	alice := w.people["alice"]
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob", "carol"), NotTold: at("bob", "carol")}, 0)
+	was := alice.stored
+	alice.do(saveGuests, guestRequest{Guests: at("carol"), NotTold: at("carol")}, 0)
+	alice.stored = was
+	alice.do(saveGuests, guestRequest{Cancel: true}, 0)
+	// Left out is left out, however it is written.
+	alice.stored = personalItem{UID: lunch, Component: ical.CompEvent}
+	body := alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob", "carol"), NotTold: []string{" bob@example.test"}}, 1)
+	if len(body.Messages) != 1 || body.Messages[0].Recipient != "mailto:carol@example.test" || len(body.NotTold) != 1 {
+		t.Fatalf("bob was left out: %+v", body)
+	}
+	if out := alice.try(saveGuests, guestRequest{Guests: at("bob", "carol"), NotTold: at("bobby")}); out["error"] == nil {
+		t.Fatalf("left out somebody who isn't a guest: %v", out)
+	}
+}
+
+// What somebody signs after their key changed waits for the person, in both directions. It isn't dropped as
+// old because an unsigned message came first.
+func TestGuestsChangedKeyIsNotLost(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, bob := w.people["alice"], w.people["bob"]
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+	alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(10, "SECRET lunch")), Guests: at("bob")}, 0)
+	bob.do(fileInboxItem, bob.newest(guestRequest{Unconfirmed: true, Contacts: map[string]contactChains{}}), 0)
+	bob.do(answerGuests, guestRequest{Answer: "ACCEPTED"}, 1)
+
+	again := w.join(t, enrollMember(t, "alice"))
+	again.do(saveGuests, guestRequest{Fields: lunchAt(15, "SECRET other"), Guests: at("bob")}, 1) // an earlier version than the unsigned one
+	r := bob.newest(guestRequest{Auto: true})
+	if out := bob.try(fileInboxItem, r); out["refused"] == nil || out["drop"] != nil {
+		t.Fatalf("a message under a changed key: %v", out)
+	}
+	got := bob.try(openInboxItem, r)
+	is(t, "shown", got, map[string]any{"trust": clientcore.TrustChanged, "outcome": clientitip.InvitationBeside})
+	is(t, "its event", got["event"].(map[string]any), map[string]any{"title": "SECRET other"})
+}
+
+// An answer signed with another key than the one remembered isn't filed, neither as theirs nor as nobody's,
+// until the person has compared the number.
+func TestGuestsAnswerUnderAChangedKey(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, unmet := w.people["alice"], w.people["alice"].pins
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+	stored, known := alice.stored, alice.pins
+	// Another bob, whom a browser of alice's that remembers nobody invites to the same event.
+	bob := w.join(t, enrollMember(t, "bob"))
+	wipeAccount()
+	alice.pins = unmet
+	alice.do(remindGuests, guestRequest{To: at("bob")}, 1)
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+	wipeAccount()
+	alice.pins, alice.stored = known, stored
+	is(t, "the answer", alice.try(openInboxItem, alice.newest(guestRequest{})), map[string]any{"kind": "answer", "trust": clientcore.TrustChanged, "answer": "ACCEPTED", "old": false})
+	for name, r := range map[string]guestRequest{"by itself": {Auto: true}, "asked": {}, "unconfirmed": {Unconfirmed: true}} {
+		out := alice.try(fileInboxItem, alice.newest(r))
+		if who, _ := out["refused"].([]any); len(who) != 1 || out["body"] != nil || who[0].(map[string]any)["account"] != "bob" {
+			t.Errorf("%s: %v", name, out)
+		}
+	}
+	// One that is filed already is dropped as ever, also when the key it was signed with changed since.
+	r := alice.newest(guestRequest{Auto: true})
+	alice.pins = unmet
+	wipeAccount()
+	alice.do(fileInboxItem, alice.newest(guestRequest{}), 1)
+	alice.pins = known
+	wipeAccount()
+	if out := alice.try(fileInboxItem, r); out["drop"] != true {
+		t.Errorf("an answer filed before: %v", out)
 	}
 }
 
@@ -683,7 +904,7 @@ func TestMoveMark(t *testing.T) {
 	alice.signIn()
 	at := alice.m.batch.Tasks
 	if out := invokeAccount(t, moveMark, mustJSON(t, ownSnapshot(alice.m)), mustJSON(t, alice.stored),
-		mustJSON(t, personalSnapshot{ID: "tasks-alice", Chain: [][]byte{at.Create}, WrapRecord: at.WrapRecord, WrappedSeed: at.WrappedSeed})); out["error"] == nil {
+		mustJSON(t, personalSnapshot{ID: "tasks-alice", Chain: [][]byte{at.Create}, WrapRecord: at.WrapRecord, WrappedSeed: at.WrappedSeed, Metadata: at.Metadata})); out["error"] == nil {
 		t.Fatalf("moved an event as a mark: %v", out)
 	}
 	other := personalSnapshot{ID: "tasks-bob", Chain: [][]byte{c.Create}, WrapRecord: c.WrapRecord, WrappedSeed: c.WrappedSeed, Metadata: c.Metadata}
