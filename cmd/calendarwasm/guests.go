@@ -347,7 +347,11 @@ func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err 
 		return w.refused(plan.Refused)
 	}
 	if len(plan.Mail) > 0 {
-		return map[string]any{"mail": plan.Mail}, nil
+		mails := []any{}
+		for _, m := range plan.Mail {
+			mails = append(mails, map[string]any{"address": m.Address, "subject": m.Subject, "text": m.Text, "was_inside": m.WasInside})
+		}
+		return map[string]any{"mail": mails}, nil
 	}
 	defer clear(plan.Object)
 	body, err := sealGuests(w.col, w.item.UID, w.opened, plan, src)
@@ -368,6 +372,15 @@ func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err 
 	}
 	w.keep() // last: it wipes the calendar's key
 	return map[string]any{"steps": w.steps, "body": string(raw), "notSetUp": notSetUp}, nil
+}
+
+func onWire(m clientitip.Message) wireMessage {
+	wire := wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
+		Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed}
+	if k := m.KyPost; k != nil {
+		wire.KyPost = &wireMail{k.Cell, k.KeyVersion, k.Class, k.Expires}
+	}
+	return wire
 }
 
 func sealGuests(col *clientcore.Collection, uid string, opened *clientcore.OpenedItem, plan *clientitip.GuestPlan, src skeleton.Source) (*guestBody, error) {
@@ -391,12 +404,7 @@ func sealGuests(col *clientcore.Collection, uid string, opened *clientcore.Opene
 	}
 	body := &guestBody{Skeleton: string(sk), Sealed: sealed, GuestsUnchanged: plan.Unchanged}
 	for _, m := range plan.Messages {
-		wire := wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
-			Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed}
-		if k := m.KyPost; k != nil {
-			wire.KyPost = &wireMail{k.Cell, k.KeyVersion, k.Class, k.Expires}
-		}
-		body.Messages = append(body.Messages, wire)
+		body.Messages = append(body.Messages, onWire(m))
 	}
 	for _, u := range plan.NotTold {
 		body.NotTold = append(body.NotTold, wireUntold{u.Address, u.MessageID})

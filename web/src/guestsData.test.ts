@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { secureFetch } from './api';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { browserZone, type EventBody, type EventInfo } from './calendarApi';
 import type { SealedInvite } from './calendarWasm';
-import { guestsData, GuestsRefused, type InboxItem } from './guestsData';
+import { guestsData, GuestsRefused, MailUnseen, type InboxItem } from './guestsData';
 import type { PersonalItem } from './personalItems';
 
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
@@ -197,15 +197,15 @@ it('asks who has an address once a minute, and anew after a refusal or for someb
   });
   const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
   const data = start(), change = { body, guests: ['bob@x.test'], notTold: [] };
-  await data.known('bob@x.test');
+  await data.known('bob@x.test', false);
   await data.save(undefined, 'cal/1', change);
   expect(maps[1]).toBe(maps[0]);
   request.mockResolvedValueOnce({ refused: [{ email: 'bob@x.test' }] });
   await expect(data.save(undefined, 'cal/1', change)).rejects.toBeInstanceOf(GuestsRefused);
-  await data.known('bob@x.test');
+  await data.known('bob@x.test', false);
   expect(maps[3]).not.toBe(maps[0]);
   now.mockReturnValue(1_060_001);
-  await data.known('bob@x.test');
+  await data.known('bob@x.test', false);
   expect(maps[4]).not.toBe(maps[3]);
   // Somebody who left within the minute: what was kept leads nowhere, and is asked once more.
   vi.mocked(guestContacts).mockClear().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ ids: new Map(), absent: ['bob@x.test'], contacts: {} });
@@ -215,8 +215,68 @@ it('asks who has an address once a minute, and anew after a refusal or for someb
   expect((left as GuestsRefused).people).toEqual([{ email: 'bob@x.test', gone: true }]);
   const ids = new Map([['nobody@x.test', Promise.resolve(null)]]);
   vi.mocked(guestContacts).mockImplementationOnce(async (_about, _signal, found) => { found!.ids = ids; return { ids: new Map(), absent: ['nobody@x.test'], contacts: {} }; });
-  expect(await data.known('nobody@x.test')).toBe(false);
+  expect(await data.known('nobody@x.test', false)).toBeUndefined();
   expect(ids.size).toBe(0);
+});
+
+describe('people outside', () => {
+  const classes = (map: Record<string, string>) => vi.mocked(secureFetch).mockImplementation(async (path, init = {}) => {
+    calls.push({ path: String(path), method: init.method ?? 'GET', body: init.body as string, headers: init.headers as Record<string, string> });
+    if (!String(path).endsWith('/mail/recipients')) return Response.json({ states: [] });
+    const { recipients } = JSON.parse(init.body as string) as { recipients: string[] };
+    return Object.keys(map).length === 0 ? Response.json({ error: 'Later.' }, { status: 503 }) : Response.json({ recipients: recipients.map((address) => ({ address, class: map[address] })) });
+  });
+  const lookups = () => calls.filter((c) => c.path.endsWith('/mail/recipients')).map((c) => JSON.parse(c.body!).recipients);
+  const absent = (...who: string[]) => vi.mocked(guestContacts).mockImplementation(async (about) => ({ ids: new Map(), absent: about.map((a) => a.toLowerCase()).filter((a) => who.includes(a)), contacts: {} }) as never);
+  const pat = 'pat@y.test', preview = { address: pat, subject: 'Invitation: Lunch', text: 'Come.' };
+
+  it('says who can be invited, and asks about nobody while mail is off', async () => {
+    classes({ [pat]: 'outside', 'kim@y.test': 'krotri_no_key' });
+    absent(pat, 'kim@y.test');
+    const data = start();
+    expect(await data.known('Pat@Y.test', false)).toBeUndefined();
+    expect(lookups()).toEqual([]);
+    expect([await data.known('Pat@Y.test', true), await data.known('kim@y.test', true), await data.known('bob@x.test', true)]).toEqual(['outside', 'krotri', 'inside']);
+    expect([data.reach(pat), data.reach('kim@y.test'), data.reach('BOB@x.test'), data.reach('new@x.test')]).toEqual(['outside', 'krotri', 'inside', undefined]);
+  });
+
+  it('shows the mail first and sends nothing, then sends what was approved', async () => {
+    classes({ [pat]: 'outside' });
+    absent(pat);
+    const data = start(), change = { body, guests: ['bob@x.test', 'Pat@y.test'], notTold: [], mail: true };
+    request.mockResolvedValueOnce({ mail: [preview] });
+    const unseen = await data.save(undefined, 'cal/1', change).catch((e: unknown) => e);
+    expect(unseen).toBeInstanceOf(MailUnseen);
+    expect((unseen as MailUnseen).mails).toEqual([preview]);
+    expect(puts()).toEqual([]);
+    await data.save(undefined, 'cal/1', { ...change, approved: [preview] });
+    expect(request.mock.calls.map((c) => [c[3].Outside, c[3].Approved])).toEqual([[[pat], undefined], [[pat], [preview]]]);
+    expect(puts()).toHaveLength(1);
+    expect(lookups()).toEqual([[pat]]); // asked once
+  });
+
+  it('stops for somebody on Krotri, unless they are left out', async () => {
+    classes({ [pat]: 'krotri' });
+    absent(pat);
+    const data = start();
+    const refused = await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [], mail: true }).catch((e: unknown) => e);
+    expect((refused as GuestsRefused).people).toEqual([{ email: pat, krotri: true }]);
+    expect(request).not.toHaveBeenCalled();
+    await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [pat], mail: true });
+    expect(request.mock.calls[0][3].Outside).toBeUndefined();
+  });
+
+  it('goes on telling by mail whoever was told by mail while nobody can be asked, and nobody else', async () => {
+    classes({});
+    absent(pat, 'new@y.test');
+    items = [stored(invite({ guests: [{ address: pat, told: 'outside', message_id: 'm1', delivered: true }] }))];
+    const data = start();
+    await data.save(event(items[0]), 'cal/1', { cancel: true, guests: [], notTold: [], mail: true });
+    await data.remind(event(items[0]), [pat]); // mail is off for new guests: a cancellation still goes the way they know
+    expect(request.mock.calls.map((c) => c[3].Outside)).toEqual([[pat], [pat]]);
+    await expect(data.save(event(items[0]), 'cal/1', { body, guests: [pat, 'new@y.test'], notTold: [], mail: true })).rejects.toThrow('Later.');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
 });
 
 it('lists an invitation until its day is over here, a series until its last date is, and says when the organizer has left', async () => {

@@ -12,6 +12,7 @@ import { MOVE_ALL_WARNING } from './ScopeDialog';
 import { names } from '../brand';
 import { useCalendarData } from '../calendarData';
 import { ZoneNotice } from './ZoneNotice';
+import type { Invitations } from './Guests';
 
 interface Props {
   calendars: CalendarInfo[];
@@ -21,7 +22,7 @@ interface Props {
   onDone: () => void;
   onClose: () => void;
   onCopy?: (initial: FormState, people: string[]) => void; // a cancelled event as a new one
-  invitations?: boolean; // a source with guests of its own (data.guests) may invite new people
+  invitations?: Invitations; // a source with guests of its own (data.guests) may invite new people
   scheduling?: boolean; // server sends invitations
   meetings?: boolean; // KyMessages is paired and in the user's suite apps
   chat?: boolean; // the same, with Element (kymessage-chat) in the suite apps: the Chat action

@@ -4,7 +4,7 @@ import { answerWords, deliveryWords, guestParts, repeatWords } from './Guests';
 import { EventDialog } from './EventDialog';
 import { CalendarDataContext, apiCalendarData } from '../calendarData';
 import { emptyForm, formFromEvent } from '../eventForm';
-import { GuestsRefused, type GuestData, type Waiting } from '../guestsData';
+import { GuestsRefused, MailUnseen, type GuestData, type Waiting } from '../guestsData';
 import { browserZone, type CalendarInfo, type EventInfo } from '../calendarApi';
 import type { GuestPerson, SealedInvite } from '../calendarWasm';
 
@@ -12,8 +12,9 @@ vi.mock('./ZoneNotice', () => ({ ZoneNotice: () => null })); // asks its own yes
 afterEach(cleanup);
 
 const bob: GuestPerson = { account: 'usr_bob', email: 'bob@x.test', safetyNumber: '11111 22222', head: 'h', trust: 'changed' };
+const reach = (a: string) => (a.startsWith('nobody') ? undefined : a.endsWith('@y.test') ? (a.startsWith('kim') ? 'krotri' as const : 'outside' as const) : 'inside' as const);
 function source(extra: Partial<GuestData> = {}): GuestData {
-  return { known: vi.fn(async (a: string) => !a.startsWith('nobody')), save: vi.fn(async () => []), remind: vi.fn(async () => []), discard: vi.fn(async () => {}),
+  return { known: vi.fn(async (a: string) => reach(a)), reach, save: vi.fn(async () => []), remind: vi.fn(async () => []), discard: vi.fn(async () => {}),
     answer: vi.fn(async () => {}), deliveries: vi.fn(async () => new Map()), people: vi.fn(async () => new Map()), compared: vi.fn(async () => {}),
     waiting: () => none, watch: () => () => {}, refresh: vi.fn(async () => {}), decide: vi.fn(async () => {}), dismiss: vi.fn(async () => {}), ...extra };
 }
@@ -63,7 +64,7 @@ describe('inviting', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'bob@x.test' }));
     click('Save and send');
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(vi.mocked(data.save).mock.calls).toEqual([[undefined, 'cal', { body: expect.objectContaining({ title: 'Lunch' }), cancel: undefined, guests: ['bob@x.test', 'cleo@x.test'], notTold: ['bob@x.test'] }]]);
+    expect(vi.mocked(data.save).mock.calls).toEqual([[undefined, 'cal', { body: expect.objectContaining({ title: 'Lunch' }), cancel: undefined, guests: ['bob@x.test', 'cleo@x.test'], notTold: ['bob@x.test'], mail: false }]]);
     expect(createEvent).not.toHaveBeenCalled();
   });
 
@@ -79,6 +80,50 @@ describe('inviting', () => {
     click('Back');
     expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Lunch');
     expect(screen.getByText('bob@x.test')).toBeTruthy();
+  });
+
+  it('shows people outside the mail they get before anything is sent', async () => {
+    const mails = [{ address: 'pat@y.test', subject: 'Invitation: Lunch', text: 'What: Lunch\r\nWhen: today', was_inside: true }];
+    const save = vi.fn<GuestData['save']>(async (_e, _c, change) => { if (!change.approved) throw new MailUnseen(mails); return []; });
+    const { onDone } = dialog(source({ save }), { invitations: 'outside' });
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Lunch' } });
+    await add('kim@y.test');
+    expect(screen.getByRole('alert').textContent).toContain('uses Krotri in another organization');
+    await add('bob@x.test');
+    await add('pat@y.test');
+    expect(screen.getByText('Outside, ordinary mail. Invited when you save')).toBeTruthy();
+    click('Save…');
+    expect(screen.getByText('An invitation, by ordinary mail')).toBeTruthy();
+    click('Look at the mail');
+    const mail = await screen.findByRole('region', { name: 'Mail to pat@y.test' });
+    expect(mail.textContent).toContain('Invitation: Lunch');
+    expect(mail.querySelector('pre')!.textContent).toBe(mails[0].text);
+    expect(within(mail).getByRole('note').textContent).toContain('went to them encrypted');
+    expect(screen.getByText(/can read the whole invitation/)).toBeTruthy();
+    expect(onDone).not.toHaveBeenCalled();
+    click('Back'); // to the question who is told
+    click('Look at the mail');
+    click(await screen.findByRole('button', { name: 'Save and send' }).then(() => 'Save and send'));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(save.mock.calls.map(([, , change]) => [change.mail, change.approved])).toEqual([[true, undefined], [true, undefined], [true, mails]]);
+  });
+
+  it('sends a mail again only after it was seen, and tells nobody outside while that is off', async () => {
+    const mails = [{ address: 'pat@y.test', subject: 'Changed: Lunch', text: 'What: Lunch' }];
+    const remind = vi.fn<GuestData['remind']>(async (_e, _to, mailing) => { if (!mailing?.approved) throw new MailUnseen(mails); return []; });
+    const guests = [{ address: 'pat@y.test', message_id: 'm1', told: 'outside' as const }];
+    const deliveries = vi.fn(async () => new Map([['m1', { state: 'failed' as const, reason: 'kypost_suppressed' }]]));
+    const { onDone } = dialog(source({ remind, deliveries }), { event: event(invite({ guests })), invitations: 'outside' });
+    expect(await screen.findByText("Not sent: mail to this address didn't arrive before")).toBeTruthy();
+    click('Send again to pat@y.test');
+    await screen.findByRole('region', { name: 'Mail to pat@y.test' });
+    click('Send');
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(remind.mock.calls.map(([, to, mailing]) => [to, mailing])).toEqual([[['pat@y.test'], { mail: true, approved: undefined }], [['pat@y.test'], { mail: true, approved: mails }]]);
+    cleanup();
+    dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
+    await screen.findByText(/^Not sent: /);
+    expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
   });
 
   it('takes 25 guests and says so for the next one', async () => {
@@ -156,7 +201,7 @@ describe('inviting', () => {
     expect(screen.getByRole('heading', { name: 'Cancel this event and tell 1 person?' })).toBeTruthy();
     click('Cancel event');
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(vi.mocked(data.save).mock.calls[0][2]).toEqual({ body: undefined, cancel: true, guests: ['bob@x.test'], notTold: [] });
+    expect(vi.mocked(data.save).mock.calls[0][2]).toEqual({ body: undefined, cancel: true, guests: ['bob@x.test'], notTold: [], mail: false });
     expect(deleteEvent).not.toHaveBeenCalled();
   });
 
@@ -418,4 +463,7 @@ it('says what a guest answered and whether they know', () => {
   expect(deliveryWords({ address: 'a' }, { state: 'failed', reason: 'unknown_recipient' })).toContain('nobody has this address');
   expect(deliveryWords({ address: 'a', times_only: true, delivered: true })).toContain('Times only');
   expect(deliveryWords({ address: 'a' }, { state: 'pending', reason: '' })).toBe('Waiting');
+  expect(deliveryWords({ address: 'a', told: 'outside' }, { state: 'with_mail', reason: '' })).toBe('Waiting');
+  expect(deliveryWords({ address: 'a', told: 'outside' }, { state: 'delivered', reason: '' })).toBe('Handed to their mail provider');
+  expect(deliveryWords({ address: 'a', told: 'outside' }, { state: 'failed', reason: 'kypost_uncertain' })).toContain("couldn't be confirmed");
 });

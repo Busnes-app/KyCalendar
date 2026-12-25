@@ -68,6 +68,8 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
 .kc-guests { display: grid; gap: var(--ky-space-2); }
 .kc-guests > label { margin-top: var(--ky-space-2); font-size: var(--ky-type-meta); font-weight: 600; color: var(--ink-strong); }
 .kc-late, .kc-compare { display: grid; gap: var(--ky-space-2); justify-items: start; padding: var(--ky-space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.kc-mail { padding: var(--ky-space-3); margin-block: var(--ky-space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.kc-mail pre { margin: 0; font: inherit; white-space: pre-wrap; }
 .kc-identities > div { padding-block: var(--ky-space-2); border-top: 1px solid var(--line); }
 .kc-invitations { margin-bottom: var(--ky-space-3); }
 .kc-waiting-list { list-style: none; padding: 0; }
