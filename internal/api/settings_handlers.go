@@ -8,6 +8,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/appversion"
 	"github.com/Busnes-app/kycalendar/internal/backup"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
 type ThemeUpdateRequest struct {
@@ -64,6 +65,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	out["version"] = appversion.String()
 	out["meetings"] = s.meetingsFor(user)
 	out["resource_approver"] = s.isResourceApprover(r.Context(), user)
+	if s.hosted() {
+		// Mail to and from people outside is sealed for this Krotri Mail cell. Without it the page has no such mail.
+		if cell, err := s.store.OrgCell(r.Context(), store.OrgOf(user)); err == nil && cell != "" {
+			out["mail_cell"] = cell
+		}
+	}
 	if s.hosted() && s.config.Tenancy.Invites() {
 		out["invitations"] = true // the page then offers to add guests; checkGuests decides about each
 		if s.config.Tenancy.Invitations == config.InvitationsOutside {
