@@ -358,8 +358,8 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 	if got, _ := w.signIn("alice", false); ssoSession(got) != nil {
 		t.Fatalf("an ordinary token during deletion_scheduled: %d", got.Code)
 	}
-	if got, _ := w.signIn("nobody", true); ssoSession(got) != nil {
-		t.Fatalf("export_only for an unknown subject: %d", got.Code)
+	if got, _ := w.signIn("nobody", true); ssoSession(got) != nil || got.Header().Get("Location") != "/login?sso_error=nothing_to_export" {
+		t.Fatalf("export_only for an unknown subject: %d %s", got.Code, got.Header().Get("Location"))
 	}
 	if _, err := w.s.store.Users().GetUserBySSO(t.Context(), "kysignon", "nobody"); err == nil {
 		t.Fatal("export_only created an account")
@@ -374,9 +374,14 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 		t.Fatalf("export-only sign-in: %d %q", out.Code, out.Header().Get("Location"))
 	}
 	me := w.as(out, "GET", "/api/auth/me", "")
-	if !strings.Contains(me.Body.String(), `"exportOnly":true`) {
+	if !strings.Contains(me.Body.String(), `"exportOnly":true`) || !strings.Contains(me.Body.String(), `"orgLeaving":true`) {
 		t.Fatalf("/api/auth/me: %s", me.Body)
 	}
+	w.org(`status = 'suspended', revision = 3, export_revision = 3`)
+	if paused := w.as(out, "GET", "/api/auth/me", ""); !strings.Contains(paused.Body.String(), `"exportOnly":true`) || !strings.Contains(paused.Body.String(), `"orgLeaving":false`) {
+		t.Fatalf("/api/auth/me while the plan is paused: %s", paused.Body)
+	}
+	w.org(`status = 'deletion_scheduled'`)
 	if len(me.Result().Cookies()) == 0 {
 		t.Fatal("/api/auth/me gives no CSRF token back")
 	}

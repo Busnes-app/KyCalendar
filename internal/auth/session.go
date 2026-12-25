@@ -492,7 +492,7 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	// A session of a deleted org (tenancy spec D6) ends as an inactive account's does. One of an org
 	// that stopped, also on an old answer, or of a paused person is refused and kept
 	// (ErrOrgNotActive); so is one whose org's state is unknown (ErrOrgUnknown). An export-only one
-	// is for an org that is deletion_scheduled: it ends when the org serves again.
+	// is for an org that may still export (OrgExportable): it ends when the org serves again.
 	org, withdrawn := store.OrgStopped, sess.ExportOnly && user.OrgActive
 	switch {
 	case user.OrgDeleted:

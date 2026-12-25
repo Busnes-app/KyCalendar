@@ -28,6 +28,7 @@ import (
 )
 
 var (
+	errNothingToExport = errors.New("no account here to export")
 	errNotProvisioned  = errors.New("user account not provisioned")
 	errAccountInactive = errors.New("account is not active")
 	// errUsernameTaken: a different account already holds the IdP username. Never linked by name.
@@ -487,6 +488,13 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
 		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")
 		return
+	case errors.Is(err, errNothingToExport):
+		if web {
+			webSSONoAccount(w, r)
+			return
+		}
+		fail(http.StatusForbidden, "You have no calendars here to export")
+		return
 	case errors.Is(err, errNotProvisioned):
 		fail(http.StatusForbidden, "User account not provisioned")
 		return
@@ -592,7 +600,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 }
 
 // exportOnlyUser is the existing account a KyIdentity export_only sign-in names (tenancy spec,
-// Export): multi-tenant mode only, and only while its org is deletion_scheduled, waiting once for
+// Export): multi-tenant mode only, and only while its org may export (store.OrgExportable), waiting once for
 // the poll if the mirror has not caught up. It never creates an account or grants a role, and
 // a token naming an org in any other state is refused, so an export_only token never gets an
 // ordinary session, whatever the mirror says.
@@ -625,7 +633,7 @@ func (s *Server) exportOnlyUser(ctx context.Context, claims *sso.IdentityClaims,
 	}
 	switch {
 	case u == nil:
-		return nil, errNotProvisioned // nothing of theirs to export
+		return nil, errNothingToExport
 	case u.SSOIssuer != binding:
 		return nil, errOtherIssuer
 	case store.OrgOf(u) != org:
@@ -742,6 +750,18 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 	}
 	keep := claims.Reason == store.ReasonOrgNotActive
 	if keep {
+		// An export-only sign-in never waits for a return, whatever this server knows of the org: KyIdentity
+		// makes new ones for as long as it allows the export. Before the poll, which may fail, and the ledger:
+		// the token names only what began before it, so a second time changes nothing.
+		sid := ""
+		if claims.SessionID != "" {
+			sid = ssoSID(p, claims.SessionID)
+		}
+		if err := s.store.Sessions().EndExportSignIns(r.Context(), sid, p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), time.Now().Add(ssoLogoutFence)); err != nil {
+			log.Print("sso: back-channel logout failed: ending the export sign-ins")
+			s.writeError(w, http.StatusInternalServerError, "logout failed")
+			return
+		}
 		err := s.refreshStoppedOrg(r.Context(), store.OrgID(claims.OrgID))
 		if err == nil {
 			keep, err = s.logoutAlreadyRefused(r.Context(), p, claims)
@@ -753,7 +773,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	// The ledger is written before anything changes, so a token is applied at most once.
+	// The ledger is written before anything else changes, so a token is applied at most once.
 	spent := sha256.Sum256([]byte(p.Binding + "\x00" + claims.JWTID))
 	fresh, err := s.store.Coordination().SpendChallenge(r.Context(), "logout:"+base64.RawURLEncoding.EncodeToString(spent[:]), claims.ReplayUntil.UnixMilli())
 	if err != nil {
@@ -766,7 +786,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if keep { // the org or the person's pause decides who is refused; nothing is revoked
+	if keep { // the org or the person's pause decides who is refused; nothing else is revoked
 		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session", Details: "reason=" + claims.Reason})
 		w.WriteHeader(http.StatusOK)
 		return

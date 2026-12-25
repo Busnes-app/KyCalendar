@@ -78,10 +78,10 @@ func (w *pauseWorld) signIn() {
 // sid names alice's newest login by who ("web" or "phone").
 func (w *pauseWorld) sid(who string) string { return fmt.Sprintf("sid-%s-%d", who, w.signIns) }
 
-// kyIdentitySays makes status KyIdentity's next answer about org-a.
-func (w *pauseWorld) kyIdentitySays(status string) {
+// kyIdentitySays makes status KyIdentity's next answer about org-a, with further JSON fields.
+func (w *pauseWorld) kyIdentitySays(status string, fields ...string) {
 	w.revision++
-	w.list.set(0, fmt.Sprintf(`{"id":"org-a","status":%q,"revision":%d,"enabled":true,"quotas":{}}`, status, w.revision))
+	w.list.set(0, fmt.Sprintf(`{"id":"org-a","status":%q,"revision":%d,"enabled":true,"quotas":{}%s}`, status, w.revision, strings.Join(fields, "")))
 	w.list.mu.Lock()
 	w.list.revision = strconv.Itoa(w.revision)
 	w.list.mu.Unlock()
@@ -1240,8 +1240,8 @@ func TestAStopForAnotherOrgPausesNobody(t *testing.T) {
 	}
 }
 
-// A session that may only export lives while its organisation is leaving: a suspension refuses it, and
-// it ends when the deletion is taken back.
+// A session that may only export, and the sign-in for one, wait out a suspension unless KyIdentity allows
+// the export meanwhile. The session ends when the organisation serves again.
 func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 	w := newPauseWorld(t)
 	now, token := time.Now().UTC(), crypto.RandomHex(32)
@@ -1250,16 +1250,29 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, c := range []struct {
-		status string
-		want   int
-	}{{"deletion_scheduled", 200}, {"suspended", 403}, {"deletion_scheduled", 200}, {"active", 401}, {"deletion_scheduled", 401}} {
-		w.kyIdentitySays(c.status)
+		status, fields string
+		signIn, want   int
+	}{
+		{"deletion_scheduled", ``, 302, 200},
+		{"suspended", ``, 403, 403},
+		{"suspended", `,"export":true`, 302, 200},
+		{"suspended", `,"export":"true"`, 403, 403},
+		{"suspended", `,"export":true`, 302, 200},
+		{"suspended", `,"export":false`, 403, 403},
+		{"deletion_scheduled", ``, 302, 200},
+		{"active", `,"export":true`, 403, 401},
+		{"suspended", `,"export":true`, 302, 401},
+	} {
+		w.kyIdentitySays(c.status, c.fields)
 		w.s.SyncOrgs(t.Context())
-		if c.status == "deletion_scheduled" { // a new export sign-in of someone who is paused as well
+		w.idp.extra = map[string]any{"org_id": "org-a", "export_only": true}
+		if r := ssoLoginAt(t, w.s, w.idp, "alice", "sid-new", w.clock()); r.Code != c.signIn {
+			t.Errorf("export sign-in, %s%s: %d %.200s, want %d", c.status, c.fields, r.Code, r.Body, c.signIn)
+		}
+		if c.signIn == http.StatusFound { // a new export sign-in of someone who is paused as well
 			if err := w.s.store.Users().PauseSSOUser(t.Context(), w.alice.ID, store.DirectoryOrder{Revision: int64(2*i + 1), Signed: time.Unix(int64(2*i+1), 0)}); err != nil {
 				t.Fatal(err)
 			}
-			w.idp.extra = map[string]any{"org_id": "org-a", "export_only": true}
 			if r := ssoLoginAt(t, w.s, w.idp, "alice", "sid-export", w.clock()); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), "org_not_active") {
 				t.Errorf("export sign-in while paused: %d %s", r.Code, r.Body)
 			}
@@ -1272,7 +1285,48 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 		rec := httptest.NewRecorder()
 		w.s.ServeHTTP(rec, r)
 		if rec.Code != c.want {
-			t.Errorf("%s: %d %.200s, want %d", c.status, rec.Code, rec.Body, c.want)
+			t.Errorf("%s%s: %d %.200s, want %d", c.status, c.fields, rec.Code, rec.Body, c.want)
+		}
+	}
+}
+
+// A stop ends the export sign-ins it names at once, also while this server still believes that the export is
+// allowed, and one under way with them. Ordinary sign-ins wait for the return as before.
+func TestAStopEndsTheExportSignInsItNames(t *testing.T) {
+	for _, bySubject := range []bool{false, true} {
+		w := newPauseWorld(t)
+		w.kyIdentitySays("suspended", `,"export":true`)
+		w.s.SyncOrgs(t.Context())
+		export := func(sid string, iat time.Time) *http.Cookie {
+			w.idp.extra = map[string]any{"org_id": "org-a", "export_only": true}
+			return ssoSession(ssoLoginAt(t, w.s, w.idp, "alice", sid, iat))
+		}
+		began := w.clock()
+		named, other := export("sid-export", began), export("sid-other", began.Add(time.Minute))
+		if named == nil || other == nil || !signedIn(w.s, named) {
+			t.Fatal("no export sign-in")
+		}
+		sid := "sid-export"
+		if bySubject {
+			sid = ""
+		}
+		w.deliver(w.logout(sid, store.ReasonOrgNotActive))
+		if signedIn(w.s, named) || !signedIn(w.s, other) {
+			t.Fatalf("by subject %t: the named one works: %t, another one: %t", bySubject, signedIn(w.s, named), signedIn(w.s, other))
+		}
+		if export("sid-export", began) != nil {
+			t.Errorf("by subject %t: an export sign-in under way came through", bySubject)
+		}
+		if export("sid-new", began.Add(time.Minute)) == nil {
+			t.Errorf("by subject %t: a later export sign-in was refused", bySubject)
+		}
+		w.paused("a stop")
+		w.kyIdentitySays("active")
+		w.s.SyncOrgs(t.Context())
+		w.works("the return")
+		w.idp.extra = map[string]any{"org_id": "org-a"}
+		if ssoSession(ssoLoginAt(t, w.s, w.idp, "alice", "sid-export", began)) == nil {
+			t.Errorf("by subject %t: an ordinary sign-in under way was refused", bySubject)
 		}
 	}
 }
