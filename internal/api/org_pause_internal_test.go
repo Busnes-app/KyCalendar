@@ -1290,6 +1290,47 @@ func TestAnExportSessionWaitsOutASuspension(t *testing.T) {
 	}
 }
 
+// A stop ends the export sign-ins it names at once, also while this server still believes that the export is
+// allowed, and one under way with them. Ordinary sign-ins wait for the return as before.
+func TestAStopEndsTheExportSignInsItNames(t *testing.T) {
+	for _, bySubject := range []bool{false, true} {
+		w := newPauseWorld(t)
+		w.kyIdentitySays("suspended", `,"export":true`)
+		w.s.SyncOrgs(t.Context())
+		export := func(sid string, iat time.Time) *http.Cookie {
+			w.idp.extra = map[string]any{"org_id": "org-a", "export_only": true}
+			return ssoSession(ssoLoginAt(t, w.s, w.idp, "alice", sid, iat))
+		}
+		began := w.clock()
+		named, other := export("sid-export", began), export("sid-other", began.Add(time.Minute))
+		if named == nil || other == nil || !signedIn(w.s, named) {
+			t.Fatal("no export sign-in")
+		}
+		sid := "sid-export"
+		if bySubject {
+			sid = ""
+		}
+		w.deliver(w.logout(sid, store.ReasonOrgNotActive))
+		if signedIn(w.s, named) || !signedIn(w.s, other) {
+			t.Fatalf("by subject %t: the named one works: %t, another one: %t", bySubject, signedIn(w.s, named), signedIn(w.s, other))
+		}
+		if export("sid-export", began) != nil {
+			t.Errorf("by subject %t: an export sign-in under way came through", bySubject)
+		}
+		if export("sid-new", began.Add(time.Minute)) == nil {
+			t.Errorf("by subject %t: a later export sign-in was refused", bySubject)
+		}
+		w.paused("a stop")
+		w.kyIdentitySays("active")
+		w.s.SyncOrgs(t.Context())
+		w.works("the return")
+		w.idp.extra = map[string]any{"org_id": "org-a"}
+		if ssoSession(ssoLoginAt(t, w.s, w.idp, "alice", "sid-export", began)) == nil {
+			t.Errorf("by subject %t: an ordinary sign-in under way was refused", bySubject)
+		}
+	}
+}
+
 // A single-tenant server knows no organisation status and reads none: only the person decides.
 func TestALogoutForAStoppedOrgInSingleMode(t *testing.T) {
 	s, _ := davInternalServer(t)

@@ -750,6 +750,18 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 	}
 	keep := claims.Reason == store.ReasonOrgNotActive
 	if keep {
+		// An export-only sign-in never waits for a return, whatever this server knows of the org: KyIdentity
+		// makes new ones for as long as it allows the export. Before the poll, which may fail, and the ledger:
+		// the token names only what began before it, so a second time changes nothing.
+		sid := ""
+		if claims.SessionID != "" {
+			sid = ssoSID(p, claims.SessionID)
+		}
+		if err := s.store.Sessions().EndExportSignIns(r.Context(), sid, p.Binding, claims.Subject, claims.IssuedAt.Add(time.Second), time.Now().Add(ssoLogoutFence)); err != nil {
+			log.Print("sso: back-channel logout failed: ending the export sign-ins")
+			s.writeError(w, http.StatusInternalServerError, "logout failed")
+			return
+		}
 		err := s.refreshStoppedOrg(r.Context(), store.OrgID(claims.OrgID))
 		if err == nil {
 			keep, err = s.logoutAlreadyRefused(r.Context(), p, claims)
@@ -761,7 +773,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	// The ledger is written before anything changes, so a token is applied at most once.
+	// The ledger is written before anything else changes, so a token is applied at most once.
 	spent := sha256.Sum256([]byte(p.Binding + "\x00" + claims.JWTID))
 	fresh, err := s.store.Coordination().SpendChallenge(r.Context(), "logout:"+base64.RawURLEncoding.EncodeToString(spent[:]), claims.ReplayUntil.UnixMilli())
 	if err != nil {
@@ -774,7 +786,7 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if keep { // the org or the person's pause decides who is refused; nothing is revoked
+	if keep { // the org or the person's pause decides who is refused; nothing else is revoked
 		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{Action: "auth.sso_backchannel_logout", Resource: "session", Details: "reason=" + claims.Reason})
 		w.WriteHeader(http.StatusOK)
 		return

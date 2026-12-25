@@ -819,7 +819,8 @@ the token, whatever the mirror says:
   other route answers `403 export_only`, and the store refuses any transaction for it. The org is
   checked again at every request: the session is refused and kept while the org is suspended without
   that permission, and ends when the org serves again, also if it stops once more before the session
-  is used.
+  is used. A logout that says the org stopped (`ky_reason: org_not_active`) ends the export-only sessions
+  it names at once, whatever the mirror says.
 - KyIdentity hands the account's existing Calendar key to this sign-in as to any other, but never a
   new one: `delivered` is never true, so nothing is set up (`export_only` in the keyring binding).
   A browser that held no key of the account before keeps none, and its session cookie ends with the

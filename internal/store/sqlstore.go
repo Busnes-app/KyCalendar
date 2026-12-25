@@ -980,11 +980,15 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 	// commit their fence before they delete, so under read committed one of the two always sees
 	// the other.
 	now := time.Now().UTC()
+	exports := "" // the prefix of the fences that only an export-only sign-in minds
+	if sess.ExportOnly {
+		exports = exportFence
+	}
 	var fenced int
 	if err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT
- (SELECT COUNT(1) FROM sso_logouts WHERE sid = ? AND sid <> '' AND expires_at > ?) +
- (SELECT COUNT(1) FROM sso_subject_logouts f JOIN users u ON u.sso_issuer = f.issuer AND u.sso_subject = f.subject
-  WHERE u.id = ? AND u.sso_provider <> 'local' AND f.cutoff > ? AND f.expires_at > ?)`), sess.SSOSID, now, sess.UserID, sess.CreatedAt.UTC(), now).Scan(&fenced); err != nil || fenced > 0 {
+ (SELECT COUNT(1) FROM sso_logouts WHERE ? <> '' AND sid IN (?, ?) AND expires_at > ?) +
+ (SELECT COUNT(1) FROM sso_subject_logouts f JOIN users u ON f.issuer IN (u.sso_issuer, CAST(? AS TEXT) || u.sso_issuer) AND u.sso_subject = f.subject
+  WHERE u.id = ? AND u.sso_provider <> 'local' AND f.cutoff > ? AND f.expires_at > ?)`), sess.SSOSID, sess.SSOSID, exports+sess.SSOSID, now, exports, sess.UserID, sess.CreatedAt.UTC(), now).Scan(&fenced); err != nil || fenced > 0 {
 		_ = s.DeleteSession(ctx, sess.TokenHash)
 		if err != nil {
 			return err
@@ -997,13 +1001,18 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 // EndSSOSession commits the fence first, then deletes the sid's sessions (see CreateSession).
 // Expired fences are pruned here.
 func (s *sessionStore) EndSSOSession(ctx context.Context, sid string, org OrgID, fenceUntil time.Time, how LoginEnd) error {
-	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
-		return err
-	}
-	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_logouts (sid, expires_at) VALUES (?, ?) ON CONFLICT (sid) DO UPDATE SET expires_at = excluded.expires_at`), sid, fenceUntil.UTC()); err != nil {
+	if err := s.fenceSID(ctx, sid, fenceUntil); err != nil {
 		return err
 	}
 	return s.end(ctx, how, org, `sso_sid = ?`, []any{sid}, `sid_hash <> '' AND sid_hash = ?`, hashSID(sid))
+}
+
+func (s *sessionStore) fenceSID(ctx context.Context, sid string, until time.Time) error {
+	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
+		return err
+	}
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_logouts (sid, expires_at) VALUES (?, ?) ON CONFLICT (sid) DO UPDATE SET expires_at = excluded.expires_at`), sid, until.UTC())
+	return err
 }
 
 func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, error) {
@@ -1018,17 +1027,42 @@ func (s *sessionStore) SSOSessionUser(ctx context.Context, sid string) (string, 
 // EndSSOSubject commits the subject's cutoff fence first, then deletes its sessions dated before
 // it (see CreateSession). The fence never moves back; expired ones are pruned here.
 func (s *sessionStore) EndSSOSubject(ctx context.Context, issuer, subject string, org OrgID, cutoff, fenceUntil time.Time, how LoginEnd) error {
+	if err := s.fenceSubject(ctx, issuer, subject, cutoff, fenceUntil); err != nil {
+		return err
+	}
+	args := []any{cutoff.UTC(), issuer, subject}
+	return s.end(ctx, how, org, subjectSessions, args, `user_id <> '' AND `+subjectSessions, args...) // <> '': the partial index
+}
+
+// subjectSessions are the sign-ins, dated before a cutoff, of an issuer's subject.
+const subjectSessions = `created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`
+
+// exportFence before a sid or an issuer makes a fence that only export-only sign-ins mind.
+const exportFence = "export "
+
+func (s *sessionStore) EndExportSignIns(ctx context.Context, sid, issuer, subject string, cutoff, fenceUntil time.Time) error {
+	where, args := `sso_sid = ?`, []any{sid}
+	var err error
+	if sid != "" {
+		err = s.fenceSID(ctx, exportFence+sid, fenceUntil)
+	} else {
+		where, args = subjectSessions, []any{cutoff.UTC(), issuer, subject}
+		err = s.fenceSubject(ctx, exportFence+issuer, subject, cutoff, fenceUntil)
+	}
+	if err != nil {
+		return err
+	}
+	return s.end(ctx, EndExpired, "", `export_only AND `+where, args, `1 = 0`) // no phone exports
+}
+
+func (s *sessionStore) fenceSubject(ctx context.Context, issuer, subject string, cutoff, until time.Time) error {
 	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_subject_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
 		return err
 	}
 	// Keyed by subject, not user, so it also fences a first login that is still provisioning.
-	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES (?, ?, ?, ?)
-ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`), issuer, subject, cutoff.UTC(), fenceUntil.UTC()); err != nil {
-		return err
-	}
-	const theirs = `created_at < ? AND user_id IN (SELECT id FROM users WHERE sso_provider <> 'local' AND sso_issuer = ? AND sso_subject = ?)`
-	args := []any{cutoff.UTC(), issuer, subject}
-	return s.end(ctx, how, org, theirs, args, `user_id <> '' AND `+theirs, args...) // <> '': the partial index
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES (?, ?, ?, ?)
+ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`), issuer, subject, cutoff.UTC(), until.UTC())
+	return err
 }
 
 func (u *userStore) CompletePasswordChange(ctx context.Context, userID, oldHash, newHash, ip string) error {

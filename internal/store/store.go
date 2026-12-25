@@ -370,6 +370,9 @@ type SessionStore interface {
 	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
 	// org and how are EndSSOSubject's.
 	EndSSOSession(ctx context.Context, sid string, org OrgID, fenceUntil time.Time, how LoginEnd) error
+	// EndExportSignIns expires and fences only the export-only sign-ins of the login sid or, if sid is
+	// "", those EndSSOSubject would end. Ordinary ones, also under way, go on.
+	EndExportSignIns(ctx context.Context, sid, issuer, subject string, cutoff, fenceUntil time.Time) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error
