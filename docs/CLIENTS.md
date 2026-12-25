@@ -32,11 +32,13 @@ your Krotri Emergency Kit). In the web app you can:
   the one in their Calendar settings. You can know up to 50 people this way per account. A person
   whose encryption key has changed stays blocked, and calendars shared with or by them stay closed,
   until you confirm the change;
+- where your organization has invitations switched on, invite up to 25 colleagues to an event that doesn't
+  repeat, and answer theirs ([below](#inviting-colleagues-to-a-hosted-event));
 - take bookings through booking pages, which seal the visitor's details in their browser. Hosted
   booking stays off until a release pins KyPost's sending key.
 
-Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars, and
-invitations and scheduling. Also:
+Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars,
+invitations to people outside your organization, and guests of a repeating event. Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
   (`AGENTS.md`, Option 2 Cleanup-2), so the phone, app-password and AI-agent sections of this
@@ -44,6 +46,25 @@ invitations and scheduling. Also:
   reach calendars through a local bridge on your computer, and Android through its own app. Neither
   is built or released yet, and the iPhone app is not planned for launch (web on iPhone instead).
   The web app is the client that works today on a single-tenant install.
+
+### Inviting colleagues to a hosted event
+
+- **Invite.** Add addresses under *People* in the event window. Before anything is saved, Calendar asks who
+  is told. Somebody you leave out stays marked as not told. Guests get the event in their Calendar, not by
+  mail. The server reads who is invited, when the event is and what each person answers; title, place and
+  notes are encrypted.
+- **Answer.** *Invitations* above the calendar counts what waits for you. Your calendar files later changes
+  and cancellations from people you know by itself, whenever it is open.
+- **Change or cancel.** Every change asks again who is told. An event with guests is moved in its window,
+  not by dragging. A cancelled event stays crossed out until everybody was told; then you can remove it. It
+  can't be switched on again: use *Copy as new event*.
+- **Each guest's line** shows the answer and whether the last message arrived. A message that couldn't be
+  delivered within 24 hours is given up; *Send again* sends the event as it is now. *Times only* means that
+  the guest hadn't set up encryption: use *Send details* once they have.
+- **"Not confirmed yet"** means that you haven't compared safety numbers with that person. **"Not
+  confirmed"** means that nobody signed the message, so we can't tell who sent it. When somebody's key has
+  changed, nothing goes to them and no answer of theirs is filed until you compare the new number. You can
+  know up to 50 people this way.
 
 ## Book a room from a phone or desktop app
 

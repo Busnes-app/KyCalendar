@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, type Answer, type CalendarInfo, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
+import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, type Answer, type CalendarInfo, type EventBody, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
 import { CalendarOptions } from './CalendarOptions';
 import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
@@ -20,6 +20,8 @@ interface Props {
   initialPeople?: string[]; // guests for a new event (the "New meeting" link)
   onDone: () => void;
   onClose: () => void;
+  onCopy?: (initial: FormState, people: string[]) => void; // a cancelled event as a new one
+  invitations?: boolean; // a source with guests of its own (data.guests) may invite new people
   scheduling?: boolean; // server sends invitations
   meetings?: boolean; // KyMessages is paired and in the user's suite apps
   chat?: boolean; // the same, with Element (kymessage-chat) in the suite apps: the Chat action
@@ -68,12 +70,14 @@ function message(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
 }
 
-export function EventDialog({ calendars, event, initial, initialPeople = [], onDone, onClose, scheduling = false, meetings = false, chat: chatOn = false, status: statusOn = false, me = '', drive = '' }: Props) {
+export function EventDialog({ calendars, event, initial, initialPeople = [], onDone, onClose, onCopy, invitations = false, scheduling = false, meetings = false, chat: chatOn = false, status: statusOn = false, me = '', drive = '' }: Props) {
   const data = useCalendarData();
   // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope.
   const choose = !!event?.recurring && !!event.recurrence_id;
   const [scope, setScope] = useState<'this' | 'all'>(choose ? 'this' : 'all');
   const [form, setForm] = useState<FormState>(() => (event && !choose ? formFromEvent(event, 'all') : initial));
+  const [start] = useState(form);
+  const dirty = JSON.stringify(form) !== JSON.stringify(start);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -85,6 +89,14 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   const organizes = scheduling && !readOnly && !invited && !!me && (!event?.organizer || sameEmail(event.organizer, me));
   const [loaded] = useState(() => (event?.attendees ?? []).filter((a) => !sameEmail(a.email, me)));
   const [people, setPeople] = useState(() => [...loaded, ...initialPeople.filter((e) => !sameEmail(e, me)).map((email) => ({ email, status: 'NEEDS-ACTION' }))]);
+  // Guests of a sealed event (hosted): the browser tells them, after asking.
+  const G = data.guests;
+  const had = (event?.invite?.guests ?? []).filter((g) => !g.removed).map((g) => g.address);
+  const [guests, setGuests] = useState(() => (event ? had : G && invitations ? initialPeople.slice(0, 25) : []));
+  const [tell, setTell] = useState<{ body?: EventBody; cancel?: true } | null>(null);
+  const ownCalendar = calendars.find((c) => c.id === (event?.calendar_id ?? form.calendarId))?.shared_by === undefined;
+  const canInvite = !!G && !readOnly && ownCalendar && (invitations || had.length > 0);
+  const withGuests = !!G && (guests.length > 0 || had.length > 0);
   const [invitee, setInvitee] = useState('');
   // The video meeting switch: a new event follows its guests until the user chooses.
   const [meetingChoice, setMeetingChoice] = useState<boolean | null>(event ? !!event.meeting : null);
@@ -195,6 +207,14 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
     if (canMeet && scope === 'all' && meeting !== !!event?.meeting) body.meeting = meeting;
     if (scope === 'all' && filesChanged) body.files = files;
     if (canRoom && scope === 'all' && roomsChanged) body.resources = rooms.map((r) => r.id);
+    if (canInvite && invitee.trim()) return setError(`Add “${invitee.trim()}” under People first, or clear that field.`);
+    if (withGuests) {
+      if (!ownCalendar) return setError('Guests belong to an event in your own calendar. Choose one of yours.');
+      if (body.repeat.freq !== '') return setError("A repeating event can't have guests yet. Choose “Does not repeat”, or remove the guests.");
+      setError(null);
+      setTell({ body });
+      return;
+    }
     void act(() => (event ? data.updateEvent!(event, body) : data.createEvent!(form.calendarId, body)), 'Could not save the event');
   }
 
@@ -237,6 +257,11 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
 
   function remove() {
     if (!event) return;
+    if (had.length > 0) {
+      setError(null);
+      setTell({ cancel: true });
+      return;
+    }
     if (!window.confirm(scope === 'this' ? 'Delete this occurrence?' : event.recurring ? 'Delete every occurrence of this event?' : 'Delete this event?')) return;
     void act(() => data.deleteEvent!(event, scope), 'Could not delete the event');
   }
@@ -289,10 +314,13 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           <RoomList rooms={event!.resources ?? []} place={form.location} series={event!.recurring} />
           {room}
           {invitation}
+          {G && event!.invite && <G.Details event={event!} own={ownCalendar} onDone={onDone} onCopy={onCopy && writable.length > 0 && invitations ? () => onCopy({ ...formFromEvent(event!, 'all'), freq: '', weekdays: [] }, had) : undefined} />}
           <div className="modal-actions">
             <button type="button" className="btn-secondary" ref={closeBtn} onClick={onClose}>Close</button>
           </div>
         </div>
+      ) : tell && G ? (
+        <G.Tell event={event} calendarID={form.calendarId} guests={guests} body={tell.body} cancel={tell.cancel} onDone={onDone} onBack={() => { setTell(null); requestAnimationFrame(() => first.current?.focus()); }} />
       ) : (
         <form className="kc-form" onSubmit={save}>
           {choose && (
@@ -380,7 +408,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
             </>
           )}
           {scope === 'all' && (
-            form.freq === 'custom' ? (
+            had.length > 0 ? <p className="kc-hint">An event with guests can&apos;t repeat yet.</p> : form.freq === 'custom' ? (
               <p className="kc-hint">Repeats: <span>Custom (edit on your device)</span></p>
             ) : (
               <>
@@ -428,6 +456,9 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
               <FreeBusyStrip emails={people.map((p) => p.email)} start={form.start} end={form.end} allDay={form.allDay} />
             </>
           )}
+          {canInvite && G && !event?.recurring && (form.freq !== '' && guests.length === 0
+            ? <p className="kc-hint">A repeating event can&apos;t have guests yet.</p>
+            : <G.People guests={guests} onChange={setGuests} address={invitee} onAddress={setInvitee} event={event} dirty={dirty} onDone={onDone} />)}
           {canMeet && scope === 'all' && (
             <>
               <label className="kc-check"><input type="checkbox" role="switch" checked={meeting} onChange={(e) => setMeetingChoice(e.target.checked)} /> Video meeting</label>
@@ -435,9 +466,9 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
             </>
           )}
           <div className="modal-actions">
-            {event && <button type="button" className="btn-danger push-start" disabled={busy} onClick={remove}>Delete</button>}
-            <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
-            <button type="submit" disabled={busy}>Save</button>
+            {event && <button type="button" className="btn-danger push-start" disabled={busy} onClick={remove}>{had.length > 0 ? 'Cancel event…' : 'Delete'}</button>}
+            <button type="button" className="btn-secondary" onClick={onClose}>{had.length > 0 ? 'Close' : 'Cancel'}</button>
+            <button type="submit" disabled={busy}>{withGuests ? 'Save…' : 'Save'}</button>
           </div>
         </form>
       )}

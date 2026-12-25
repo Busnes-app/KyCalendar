@@ -1,6 +1,7 @@
 import { createContext, useContext, type ComponentType } from 'react';
 import * as api from './calendarApi';
 import type { CalendarInfo, EventInfo } from './calendarApi';
+import type { GuestParts } from './components/Guests';
 import { listTasks, type Task } from './tasksApi';
 
 /** What the calendar views read and write. Self-hosted reads the calendar routes; the hosted build
@@ -41,6 +42,8 @@ export interface CalendarData {
   RowNote?: ComponentType<{ calendar: CalendarInfo; onChanged: () => void }>;
   /** What holds for the calendars of others as a whole, under their list. */
   SharedNote?: ComponentType;
+  /** Guests of an event whose text the server can't read: the browser invites, answers and sends. */
+  guests?: GuestParts;
   /** Tells when calendars of others, or what they hold, arrived after a listing had answered without
    * them. Returns what ends it. */
   onLate?: (tell: (what: Late) => void) => () => void;

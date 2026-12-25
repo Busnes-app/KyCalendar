@@ -18,6 +18,8 @@ import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
 import { AcceptOwner } from './pages/AcceptOwner';
+import { guestParts } from './components/Guests';
+import { guestsData } from './guestsData';
 import { SHARING } from './sharing';
 import { inTime, sharedCheck, sharedLoads, sharedMost, sharedOpenLimit, sharedReadLimit, sharedWait, sideBySide } from './sideBySide';
 
@@ -75,11 +77,12 @@ const FREQS: readonly string[] = ['', 'daily', 'weekly', 'monthly', 'yearly', 'c
 /** One instance as the views show it. A placeholder keeps its time (the skeleton is readable)
  * but never its content. An event is editable only in a writable calendar and only when this
  * browser wrote all of it (an object another app added parts to stays as it is). */
-export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrence, writable = false): EventInfo {
+export function toEventInfo(calendarID: string, item: Omit<PersonalItem, 'partsVersion'>, o: Occurrence, writable = false): EventInfo {
   const start = o.all_day ? o.first_date! : new Date(o.start_ms!).toISOString();
   const end = o.all_day ? o.end_date! : new Date(o.end_ms!).toISOString();
   const freq = (FREQS.includes(item.repeat?.freq ?? '') ? item.repeat?.freq ?? '' : 'custom') as Freq;
   // A changed occurrence shows, and so an edit of it keeps, its own text.
+  const invite = item.unreadable ? undefined : item.meeting;
   const own = o.recurrence_id && item.overrides ? item.overrides[o.recurrence_id] : undefined;
   const text = own ?? { title: item.title, notes: item.notes, location: item.location ?? '' };
   return {
@@ -91,7 +94,9 @@ export function toEventInfo(calendarID: string, item: PersonalItem, o: Occurrenc
     series_all_day: item.series_start ? item.all_day === true : o.all_day,
     recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
     floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
-    editable: writable && !item.unreadable && item.editable === true,
+    // Somebody else's event is theirs to change, and a cancelled one is over.
+    editable: writable && !item.unreadable && item.editable === true && !(invite && (!invite.mine || invite.ended)),
+    ...(invite ? { invite, cancelled: invite.ended } : {}),
     ...(own && !item.unreadable ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };
 }
@@ -392,14 +397,15 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     }
   }
 
-  // The item an event view came from, as last read; a view older than it is a conflict.
-  async function itemOf(ev: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>) {
+  // The item an event view came from, as last read; a view older than it is a conflict. With `guests` it may
+  // be somebody else's event, or a cancelled one, which no ordinary write changes.
+  async function itemOf(ev: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>, guests = false) {
     const c = find(ev.calendar_id);
     if (c) await syncs.get(c.id)?.catch(() => undefined);
     const snapshot = c && good.get(c.id);
     const item = snapshot && [...snapshot.items.values()].find((i) => (i.wire.uid || i.name) === ev.uid);
     if (!c || !item) throw new ApiError(404, 'not_found', 'This event is no longer here.');
-    if (item.etag !== ev.etag || item.unreadable || item.editable !== true || c.readOnly || c.unreadable) throw conflict();
+    if (item.etag !== ev.etag || item.unreadable || (item.editable !== true && !(guests && item.meeting)) || c.readOnly || c.unreadable) throw conflict();
     return { c, item };
   }
 
@@ -613,7 +619,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const out: EventInfo[] = [];
       let laidOut = 0, failed = 0;
       const lay = async (c: PersonalCalendar, items: ItemSnapshot['items'], out: EventInfo[]) => {
-        const events = [...items.values()].filter((item) => item.wire.component === 'VEVENT' && item.wire.skeleton);
+        const events = [...items.values()].filter((item) => item.wire.component === 'VEVENT' && item.wire.skeleton && !item.meeting?.mark);
         // Each Wasm call waits on the browser's service-worker check, so a batch overlaps those
         // waits; results still land in item order.
         for (let i = 0; i < events.length; i += EXPAND_BATCH) {
@@ -814,6 +820,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       for (const item of items.values()) {
         page.throwIfAborted();
         signal.throwIfAborted();
+        if (item.meeting?.mark) continue; // only that something ended: nothing of it is left to hand over
         if (item.unreadable) {
           out.unreadable.push(item);
           continue;
@@ -881,5 +888,18 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     }
   }
 
-  return Object.assign(calendar, { tasks, exportAll });
+  const guests = guestsData(session, {
+    own: () => collections.filter((c) => !c.shared && !c.unreadable && !c.subscribed && c.components.includes('VEVENT')),
+    sync,
+    item: (ev) => itemOf(ev, true),
+    fields: eventFields,
+    view: (calendarID, item) => (item.series_start && item.series_end ? toEventInfo(calendarID, item, {
+      uid: item.wire.uid, all_day: item.all_day === true,
+      ...(item.all_day ? { first_date: item.series_start, end_date: item.series_end } : { start_ms: Date.parse(item.series_start), end_ms: Date.parse(item.series_end) }),
+    }) : undefined),
+    conflict,
+    changed: () => tell('items'),
+  });
+
+  return Object.assign(calendar, { tasks, exportAll, guests: guestParts(guests) });
 }

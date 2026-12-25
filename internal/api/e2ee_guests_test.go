@@ -1262,3 +1262,28 @@ func TestGuestsRequestsOfTheBrowser(t *testing.T) {
 		t.Fatalf("bob's inbox: %+v", in)
 	}
 }
+
+// The page offers guests only where they can be invited, and a sign-in page learns nothing of it.
+func TestSettingsSayWhetherInvitationsAreOpen(t *testing.T) {
+	w := newGuestWorld(t)
+	says := func(sess e2eeSession) bool {
+		t.Helper()
+		r := e2eeReq(t, w.env.srv, sess, "GET", "/api/settings", nil, nil)
+		var out map[string]any
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || r.Code != http.StatusOK {
+			t.Fatalf("settings: %d %v", r.Code, err)
+		}
+		open, there := out["invitations"]
+		if there && open != true {
+			t.Fatalf("invitations is %v", open)
+		}
+		return there
+	}
+	if !says(w.alice.sess) || says(e2eeSession{}) {
+		t.Error("a member isn't told, or a visitor is")
+	}
+	w.env.cfg.Tenancy.Invitations = config.InvitationsOff
+	if says(w.alice.sess) {
+		t.Error("told while it is off")
+	}
+}

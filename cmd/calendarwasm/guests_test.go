@@ -928,3 +928,30 @@ func TestMoveMark(t *testing.T) {
 		t.Fatalf("an old message after the move: %v", out)
 	}
 }
+
+// Everybody whose keys were served is named with their number and what this account remembers of them.
+func TestGuestPeople(t *testing.T) {
+	w := newTown(t, "ann", "bob", "cleo")
+	ann := w.people["ann"]
+	ann.do(saveGuests, guestRequest{Fields: lunchAt(12, "SECRET"), Guests: at("bob")}, 1)
+	people := func() map[string]map[string]any {
+		t.Helper()
+		out := map[string]map[string]any{}
+		for _, v := range ann.try(guestPeople, guestRequest{})["people"].([]any) {
+			p := v.(map[string]any)
+			out[p["account"].(string)] = p
+		}
+		return out
+	}
+	got := people()
+	if len(got) != 2 {
+		t.Fatalf("people: %v", got)
+	}
+	is(t, "somebody told", got["bob"], map[string]any{"email": "bob@example.test", "trust": "known"})
+	is(t, "somebody never met", got["cleo"], map[string]any{"email": "cleo@example.test", "trust": "new"})
+	if n, _ := got["bob"]["safetyNumber"].(string); len(n) != 35 || n == got["cleo"]["safetyNumber"] {
+		t.Errorf("safety numbers: %v and %v", n, got["cleo"]["safetyNumber"])
+	}
+	w.served["bob"] = w.people["bob"].m.reset(t, "bob@example.test")
+	is(t, "another key", people()["bob"], map[string]any{"trust": "changed"})
+}

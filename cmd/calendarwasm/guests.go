@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -234,6 +235,28 @@ func (w *guestWork) person(id string) (map[string]any, error) {
 	}
 	m["trust"] = clientcore.Trust(w.state, id, w.dir[id])
 	return m, nil
+}
+
+// guestPeople says who the people served in Contacts are, for a page that shows whose identity was compared:
+// {people}, each as person gives them. Somebody whose keys can't be verified isn't in it.
+func guestPeople(in [][]byte) (any, error) {
+	w, err := openGuests(in)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	people := []any{}
+	for _, id := range slices.Sorted(maps.Keys(w.dir)) {
+		if id == w.a.Account {
+			continue
+		}
+		who, err := w.person(id)
+		if err != nil {
+			return nil, err
+		}
+		people = append(people, who)
+	}
+	return map[string]any{"people": people}, nil
 }
 
 func (w *guestWork) refused(addrs []string) (any, error) {
