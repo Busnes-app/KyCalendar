@@ -381,7 +381,7 @@ func propsEqual(a, b *ical.Component, name string) bool {
 		return false
 	}
 	for i := range pa {
-		if pa[i].Value != pb[i].Value || pa[i].Params.Get("TZID") != pb[i].Params.Get("TZID") {
+		if pa[i].Value != pb[i].Value || pa[i].Params.Get("TZID") != pb[i].Params.Get("TZID") || pa[i].ValueType() != pb[i].ValueType() {
 			return false
 		}
 	}

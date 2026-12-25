@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { answerWords, deliveryWords, guestParts } from './Guests';
+import { answerWords, deliveryWords, guestParts, repeatWords } from './Guests';
 import { EventDialog } from './EventDialog';
 import { CalendarDataContext, apiCalendarData } from '../calendarData';
 import { emptyForm, formFromEvent } from '../eventForm';
 import { GuestsRefused, type GuestData, type Waiting } from '../guestsData';
-import type { CalendarInfo, EventInfo } from '../calendarApi';
+import { browserZone, type CalendarInfo, type EventInfo } from '../calendarApi';
 import type { GuestPerson, SealedInvite } from '../calendarWasm';
 
 vi.mock('./ZoneNotice', () => ({ ZoneNotice: () => null })); // asks its own yes or no where the clock is UTC
@@ -18,6 +18,7 @@ function source(extra: Partial<GuestData> = {}): GuestData {
     waiting: () => none, watch: () => () => {}, refresh: vi.fn(async () => {}), decide: vi.fn(async () => {}), dismiss: vi.fn(async () => {}), ...extra };
 }
 const none: readonly Waiting[] = [];
+const zoneNote = browserZone() === 'UTC' ? '' : ' (time in UTC)';
 const cals: CalendarInfo[] = [{ id: 'cal', name: 'Mine', color: '', description: '', kind: 'personal', role: 'owner', components: ['VEVENT'] }];
 const invite = (extra: Partial<SealedInvite> = {}): SealedInvite => ({ organizer: 'me@x.test', mine: true, ended: false, mark: false, answer: '', guests: [{ address: 'bob@x.test', answer: 'ACCEPTED', message_id: 'm1' }], ...extra });
 const event = (meeting?: SealedInvite, extra: Partial<EventInfo> = {}): EventInfo => ({ calendar_id: 'cal', uid: 'u1', etag: 'e1', title: 'Lunch', description: '', location: '',
@@ -89,14 +90,39 @@ describe('inviting', () => {
     expect(data.known).not.toHaveBeenCalled();
   });
 
-  it('offers nobody while invitations are off, and none for a repeating event or one date of it', async () => {
+  it('offers nobody while invitations are off', async () => {
     dialog(source(), { invitations: false, initialPeople: ['bob@x.test'] });
     expect(screen.queryByLabelText(/^People/)).toBeNull();
-    cleanup();
-    dialog(source());
+  });
+
+  it('invites people to every date of a repeating event', async () => {
+    const data = source();
+    dialog(data);
     fireEvent.change(screen.getByLabelText('Repeat'), { target: { value: 'daily' } });
+    await add('bob@x.test');
+    click('Save…');
+    expect(screen.getByText('This is a repeating event. Everybody answers once, for all dates.')).toBeTruthy();
+    click('Save and send');
+    await waitFor(() => expect(vi.mocked(data.save).mock.calls[0]?.[2]).toMatchObject({ body: { repeat: { freq: 'daily' } }, guests: ['bob@x.test'] }));
+  });
+
+  it('adds guests to all events of a series only, and not to one with changed dates', async () => {
+    const series = event(undefined, { recurring: true, recurrence_id: '20991012T090000Z', repeat: { freq: 'daily' }, start: '2099-10-14T09:00:00Z', end: '2099-10-14T10:00:00Z' });
+    const data = source();
+    dialog(data, { event: series });
     expect(screen.queryByLabelText(/^People/)).toBeNull();
-    expect(screen.getByText(/repeating event can't have guests/)).toBeTruthy();
+    expect(screen.getByText(/^To add guests, choose All events/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('All events'));
+    await add('bob@x.test');
+    fireEvent.click(screen.getByLabelText('This event')); // forgets them: they belong to all dates
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('All events'));
+    expect(screen.queryByText('bob@x.test')).toBeNull();
+    cleanup();
+    dialog(data, { event: { ...series, changed_dates: true } });
+    fireEvent.click(screen.getByLabelText('All events'));
+    expect(screen.queryByLabelText(/^People/)).toBeNull();
+    expect(screen.getByText(/single dates of it were changed on their own/)).toBeTruthy();
     cleanup();
     dialog(source(), { event: event(undefined, { alone: true, recurrence_id: '20991012T090000Z' }) });
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
@@ -200,10 +226,63 @@ describe('inviting', () => {
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'bob@x.test' }).disabled).toBe(false);
   });
 
-  it('only shows a repeating event with guests', () => {
-    dialog(source(), { event: event(invite(), { editable: false, recurring: true, repeat: { freq: 'weekly' } }) });
-    expect(screen.getByText('You can only read a repeating event with guests here for now.')).toBeTruthy();
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Close']);
+  const weekly = { recurring: true, recurrence_id: '20991026T090000Z', repeat: { freq: 'weekly' as const }, rule: 'FREQ=WEEKLY', start: '2099-10-26T09:00:00Z', end: '2099-10-26T10:00:00Z' };
+
+  it('changes and cancels all dates of a repeating event with guests, from whichever is open', async () => {
+    const data = source();
+    dialog(data, { event: event(invite(), weekly) });
+    expect(screen.queryByLabelText('This event')).toBeNull();
+    expect(screen.getByRole('note').textContent).toContain('This changes all dates of the event');
+    expect(new Date(screen.getByLabelText<HTMLInputElement>('Start').value).toISOString()).toBe('2099-10-12T09:00:00.000Z');
+    click('Save…');
+    click('Save and send');
+    await waitFor(() => expect(vi.mocked(data.save).mock.calls[0]?.[2].body).toMatchObject({ scope: 'all', start: '2099-10-12T09:00:00.000Z', repeat: { freq: 'weekly' } }));
+    click('Back');
+    click('Cancel event…');
+    expect(screen.getByText('All dates of this repeating event are cancelled.')).toBeTruthy();
+  });
+
+  it('answers once for all dates of a repeating event', async () => {
+    const data = source();
+    dialog(data, { event: event(invite({ mine: false, organizer: 'ann@x.test', signed_by: 'usr_ann', answer: 'NEEDS-ACTION' }), { ...weekly, editable: false }) });
+    expect(screen.getByText('Repeats every week, without an end' + zoneNote)).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('group', { name: 'Your answer for all dates' })).getByRole('button', { name: 'Yes' }));
+    await waitFor(() => expect(vi.mocked(data.answer).mock.calls[0]?.[1]).toEqual({ answer: 'ACCEPTED', quiet: undefined }));
+  });
+
+  it('copies a cancelled series from the date that is open', () => {
+    const onCopy = vi.fn();
+    dialog(source(), { event: event(invite({ ended: true }), { ...weekly, editable: false, cancelled: true }), onCopy });
+    click('Copy as new event');
+    expect(onCopy.mock.calls[0][0]).toMatchObject({ freq: 'weekly' });
+    expect(new Date(onCopy.mock.calls[0][0].start).toISOString()).toBe('2099-10-26T09:00:00.000Z');
+    cleanup();
+    dialog(source(), { event: event(invite({ ended: true }), { ...weekly, repeat: { freq: 'custom' }, editable: false, cancelled: true }), onCopy });
+    click('Copy as new event');
+    expect(onCopy.mock.calls[1][0]).toMatchObject({ freq: '' });
+  });
+
+  it.each([
+    [{ rule: 'FREQ=DAILY' }, 'Repeats every day, without an end'],
+    [{ rule: 'FREQ=WEEKLY;BYDAY=MO,WE' }, 'Repeats every week on Mon, Wed, without an end'],
+    [{ rule: 'FREQ=WEEKLY;INTERVAL=2;COUNT=3', last_end: '2099-11-09T10:00:00Z' }, 'Repeats every 2 weeks until Nov 9, 2099'],
+    [{ rule: 'FREQ=MONTHLY;UNTIL=20991231', all_day: true, last_end: '2099-12-13' }, 'Repeats every month until Dec 12, 2099'],
+    [{ rule: 'FREQ=MONTHLY;BYDAY=-1FR' }, 'Repeats in a pattern of its own, without an end'],
+    [{ rule: 'FREQ=YEARLY;COUNT=99999' }, 'Repeats every year'],
+  ] as [Partial<EventInfo>, string][])('says how an event repeats: %j', (extra, words) => {
+    expect(repeatWords(event(invite(), { repeat: { freq: 'custom' }, ...extra }))).toBe(words + (extra.all_day ? '' : zoneNote));
+    expect(repeatWords(event(invite(), { ...extra }))).toBe('');
+  });
+
+  it('names the zone the dates are counted in, and the day a series without a length ends', () => {
+    const says = (extra: Partial<EventInfo>) => repeatWords(event(invite(), { repeat: { freq: 'custom' }, rule: 'FREQ=DAILY', ...extra })).replace('Repeats every day', '');
+    expect(says({ zone: undefined })).toBe(', without an end' + zoneNote); // UTC has no zone of its own
+    expect(says({ zone: 'Nowhere/Else', unknown_zone: true })).toBe(', without an end' + zoneNote);
+    expect(says({ zone: undefined, floating: true })).toBe(', without an end');
+    expect(says({ zone: 'Pacific/\u202eApia' })).toBe(', without an end (time in Pacific/Apia)');
+    const midnight = new Date(2099, 9, 14).toISOString();
+    expect(says({ rule: 'FREQ=DAILY;COUNT=2', last_end: midnight })).toBe(' until Oct 13, 2099' + zoneNote);
+    expect(says({ rule: 'FREQ=DAILY;COUNT=2', last_end: midnight, series_end: '2099-10-12T09:00:00Z' })).toBe(' until Oct 14, 2099' + zoneNote);
   });
 
   it('never invites the user, and takes guests only into a calendar of their own', async () => {

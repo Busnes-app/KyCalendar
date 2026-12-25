@@ -221,7 +221,8 @@ func ruleLast(comp *ical.Component, start time.Time, budget *int) (last time.Tim
 	if err != nil || opt == nil {
 		return time.Time{}, false
 	}
-	if u, ok := zonedUntil(*comp.Props.Get(ical.PropRecurrenceRule), start.Location(), false); ok {
+	ds := comp.Props.Get(ical.PropDateTimeStart)
+	if u, ok := zonedUntil(*comp.Props.Get(ical.PropRecurrenceRule), start.Location(), ds != nil && isDate(ds)); ok {
 		opt.Until = u // as Expand reads it
 	}
 	limit := start.Add(horizon)

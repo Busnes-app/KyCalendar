@@ -120,6 +120,27 @@ it('refuses a range with more instances than the views lay out', async () => {
   await expect(data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).rejects.toThrow('Too many events');
 });
 
+it('shows the user\'s own events first, then as many invitations as there is room for', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const from = (answer: string) => ({ organizer: 'ann@x.test', mine: false, ended: false, mark: false, answer, guests: [] }) as unknown as PersonalItem['meeting'];
+  const items = [...Array.from({ length: 4 }, (_, i) => item('i' + i, { meeting: from('NEEDS-ACTION') })), item('yes', { meeting: from('ACCEPTED') }),
+    item('mine', { meeting: { ...from('')!, mine: true } }), item('own')];
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map(items.map((i) => [i.name, i])) });
+  let each = 1200;
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(async (uid) => Array.from({ length: each }, (_, i) => ({ uid, recurrence_id: String(i), all_day: false, start_ms: i, end_ms: i + 1 })));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const titles = async () => {
+    const events = await data.listEvents(new Date(0), new Date(1), 'UTC', ['work']);
+    return [[...new Set(events.map((e) => e.title))], events.length, data.cutShort!(events)];
+  };
+  expect(await titles()).toEqual([['Title mine', 'Title own', 'Title yes', 'Title i0'], 4800, true]);
+  each = 10;
+  expect(await titles()).toEqual([['Title mine', 'Title own', 'Title yes', 'Title i0', 'Title i1', 'Title i2', 'Title i3'], 70, false]);
+  each = 3000; // the user's own alone are too many
+  await expect(titles()).rejects.toThrow('Too many events');
+});
+
 it('syncs each collection from its last snapshot', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   const first = { token: 't1', items: new Map<string, PersonalItem>() };

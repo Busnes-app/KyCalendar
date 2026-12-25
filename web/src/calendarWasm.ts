@@ -28,8 +28,10 @@ export interface PersonalItemView {
   /** Set when not all of it is from its calendar's people. */
   origin?: Origin;
   title: string; notes: string; date: string;
-  location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
+  location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string; unknown_zone?: boolean;
   series_start?: string; series_end?: string; all_day?: boolean;
+  // A series with guests: its RRULE, and when its last date ends (none for one without end).
+  rule?: string; last_end?: string;
   // Only changed occurrences, without their series: the item's own text is the first one's.
   alone?: boolean;
   // A changed occurrence's own text, its own times where they read, and the end the series gave it, by occurrence key.

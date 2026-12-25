@@ -301,8 +301,8 @@ func ruleUntil(m *ical.Component) (time.Time, bool) {
 	if p == nil {
 		return time.Time{}, false
 	}
-	for _, part := range strings.Split(p.Value, ";") {
-		if k, v, _ := strings.Cut(part, "="); strings.EqualFold(k, "UNTIL") {
+	for _, part := range strings.Split(strings.ToUpper(p.Value), ";") {
+		if k, v, _ := strings.Cut(part, "="); k == "UNTIL" {
 			t, err := time.Parse("20060102T150405Z", v)
 			return t, err == nil
 		}

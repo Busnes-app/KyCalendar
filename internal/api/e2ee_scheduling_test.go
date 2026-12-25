@@ -299,7 +299,7 @@ func TestE2EEScheduleDeliversToInboxesAndFreeBusy(t *testing.T) {
 	// Free/busy shows the meeting for both, before either has a device online for it.
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	for _, u := range []*store.User{w.bob.user, w.carol} {
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, u, true, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, u, true, start, end, scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(busy) != 1 || !busy[0].Start.Equal(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)) {
 			t.Fatalf("%s's free/busy: %+v, %v", u.Username, busy, err)
 		}
@@ -310,7 +310,7 @@ func TestE2EEScheduleDeliversToInboxesAndFreeBusy(t *testing.T) {
 		t.Fatalf("cancel: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
-	if busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.carol, true, start, end, time.Now()); err != nil || len(busy) != 0 {
+	if busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.carol, true, start, end, scheduling.NewFreeBusyBudget(1)); err != nil || len(busy) != 0 {
 		t.Fatalf("carol's free/busy after the CANCEL: %+v, %v", busy, err)
 	}
 }
@@ -875,7 +875,7 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	busyAt := func(want ...int) {
 		t.Helper()
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(busy) != len(want) {
 			t.Fatalf("bob's free/busy: %+v, %v, want hours %v", busy, err, want)
 		}
@@ -993,7 +993,7 @@ func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	busyAt := func(want ...int) {
 		t.Helper()
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(busy) != len(want) {
 			t.Fatalf("bob's free/busy: %+v, %v, want hours %v", busy, err, want)
 		}
@@ -1041,7 +1041,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	busyAt := func(want ...int) {
 		t.Helper()
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(busy) != len(want) {
 			t.Fatalf("bob's free/busy: %+v, %v, want hours %v", busy, err, want)
 		}

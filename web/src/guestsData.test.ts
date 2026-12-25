@@ -268,19 +268,20 @@ it('asks who has an address once a minute, and anew after a refusal or for someb
   expect(ids.size).toBe(0);
 });
 
-it('lists an invitation until its day is over here, never a series, and says when the organizer has left', async () => {
+it('lists an invitation until its day is over here, a series until its last date is, and says when the organizer has left', async () => {
   const invited = (uid: string, extra: object) => Object.assign(stored(invite({ mine: false, organizer: 'gone@x.test', signed_by: 'usr_gone', guests: [] }), uid), extra);
-  items = [invited('today', { end: '2026-12-26' }), invited('yesterday', { end: '2026-12-25' }), invited('series', { freq: 'daily' })];
+  items = [invited('today', { end: '2026-12-26' }), invited('yesterday', { end: '2026-12-25' }), invited('endless', { end: '2025-01-02', freq: 'daily' }),
+    invited('lasting', { end: '2025-01-02', freq: 'custom', last_end: '2026-12-26' }), invited('past', { end: '2025-01-02', freq: 'custom', last_end: '2026-12-25' })];
   vi.mocked(guestContacts).mockResolvedValue({ ids: new Map(), absent: ['gone@x.test'], contacts: {} });
   request.mockResolvedValue({ people: [] });
   const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 25, 23, 30).getTime());
   const data = start((item) => {
-    const own = item as PersonalItem & { end?: string; freq?: string };
-    return { ...event(own), all_day: !!own.end, end: own.end ?? '2099-01-01T11:00:00Z', repeat: { freq: own.freq ?? '' } } as EventInfo;
+    const own = item as PersonalItem & { end?: string; freq?: string; last_end?: string };
+    return { ...event(own), all_day: !!own.end, end: own.end ?? '2099-01-01T11:00:00Z', repeat: { freq: own.freq ?? '' }, last_end: own.last_end } as EventInfo;
   });
   await data.refresh();
   now.mockRestore();
-  expect(data.waiting().map((w) => [w.key, w.trust])).toEqual([['event/cal/1/today.ics', 'left']]);
+  expect(data.waiting().map((w) => [w.key, w.trust])).toEqual([['event/cal/1/today.ics', 'left'], ['event/cal/1/endless.ics', 'left'], ['event/cal/1/lasting.ics', 'left']]);
 });
 
 it('says when an answer comes from somebody who is no longer invited, and leaves the event', async () => {

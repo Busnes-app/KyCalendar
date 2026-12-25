@@ -267,7 +267,7 @@ type E2EEStore interface {
 	PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error
 	// InboxUIDs and InboxSkeletons are what free/busy reads of an account's scheduling inbox.
 	InboxUIDs(ctx context.Context, userID string) ([]string, error)
-	InboxSkeletons(ctx context.Context, userID string, mailUIDs []string, maxSkeleton int) ([]SchedulingInboxItem, error)
+	InboxSkeletons(ctx context.Context, userID string, mailUIDs []string, maxSkeleton int, each func(SchedulingInboxItem) bool) error
 	DeleteSchedulingInbox(ctx context.Context, org OrgID, userID, id string) error
 	SubmitSealedOutbox(ctx context.Context, org OrgID, msg *OutboxMessage, lim OwnerLimits) error
 
@@ -2227,11 +2227,11 @@ WHERE user_id = ? AND method IN ('REQUEST', 'CANCEL') LIMIT ?`), userID, MaxSche
 	return out, rows.Err()
 }
 
-// InboxSkeletons is what free/busy reads of userID's scheduling inbox, oldest first, at most
-// MaxSchedulingInbox: REQUEST and CANCEL items with a skeleton of at most maxSkeleton bytes, and
+// InboxSkeletons gives each what free/busy reads of userID's scheduling inbox, newest first, at most
+// MaxSchedulingInbox, until it returns false (it must not use the store): REQUEST and CANCEL items with a skeleton of at most maxSkeleton bytes, and
 // never a record or ciphertext. A colleague's item is read whatever its UID; mail only for one of
 // mailUIDs (meetings the account holds), so an outside sender can't make free/busy read what it sends.
-func (e *e2eeStore) InboxSkeletons(ctx context.Context, userID string, mailUIDs []string, maxSkeleton int) ([]SchedulingInboxItem, error) {
+func (e *e2eeStore) InboxSkeletons(ctx context.Context, userID string, mailUIDs []string, maxSkeleton int, each func(SchedulingInboxItem) bool) error {
 	mail := "1 = 0"
 	args := []any{userID, maxSkeleton}
 	if len(mailUIDs) > 0 {
@@ -2243,21 +2243,22 @@ func (e *e2eeStore) InboxSkeletons(ctx context.Context, userID string, mailUIDs 
 	args = append(args, MaxSchedulingInbox)
 	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, provenance, created_at, mail_from
 FROM scheduling_inbox WHERE user_id = ? AND method IN ('REQUEST', 'CANCEL') AND LENGTH(skeleton) <= ? AND (sender_id <> '' OR `+mail+`)
-ORDER BY created_at ASC, id ASC LIMIT ?`), args...)
+ORDER BY created_at DESC, id DESC LIMIT ?`), args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []SchedulingInboxItem
 	for rows.Next() {
 		var it SchedulingInboxItem
 		if err := rows.Scan(&it.ID, &it.UserID, &it.SenderID, &it.Method, &it.UID, &it.RecurrenceID, &it.MessageID,
 			&it.Skeleton, &it.Provenance, &it.CreatedAt, &it.MailFrom); err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, it)
+		if !each(it) {
+			return nil
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // PutSchedulingInbox files one message in an account's scheduling inbox. A client message carries

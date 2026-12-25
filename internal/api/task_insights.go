@@ -458,7 +458,7 @@ func (s *Server) handleInsights(w http.ResponseWriter, r *http.Request) {
 		day := monday.AddDate(0, 0, i)
 		from := time.Date(day.Year(), day.Month(), day.Day(), workdayStartH, 0, 0, 0, viewer)
 		to := time.Date(day.Year(), day.Month(), day.Day(), workdayEndH, 0, 0, 0, viewer)
-		periods, err := scheduling.PersonalBusy(ctx, s.store, user, s.hosted(), from, to, time.Now())
+		periods, err := scheduling.PersonalBusy(ctx, s.store, user, s.hosted(), from, to, scheduling.NewFreeBusyBudget(1))
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "Failed to read busy times")
 			return

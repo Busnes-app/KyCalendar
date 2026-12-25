@@ -297,6 +297,60 @@ func TestGuestsRoundTrip(t *testing.T) {
 	is(t, "alice's mark", alice.meeting(), map[string]any{"mark": true, "mine": true})
 }
 
+// repeating is fields with a rule of the editor's.
+func repeating(fields json.RawMessage, repeat string) json.RawMessage {
+	return json.RawMessage(strings.Replace(string(fields), `{"freq":""}`, repeat, 1))
+}
+
+// A repeating event is one event with one answer: saved, answered, changed and called off whole.
+func TestGuestsSeries(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, bob := w.people["alice"], w.people["bob"]
+	weekly := repeating(lunchAt(9, "SECRET lunch"), `{"freq":"weekly","weekdays":["MO","WE"]}`)
+	alice.do(saveGuests, guestRequest{Fields: weekly, Guests: at("bob")}, 1)
+	got := bob.try(openInboxItem, bob.newest(guestRequest{}))["event"].(map[string]any)
+	if r := got["repeat"].(map[string]any); r["freq"] != "weekly" || len(r["weekdays"].([]any)) != 2 || got["rule"] != "FREQ=WEEKLY;BYDAY=MO,WE" || got["last_end"] != nil {
+		t.Fatalf("what bob is asked: %v", got)
+	}
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+	alice.file()
+	is(t, "bob, coming to all", alice.guestOf("bob"), map[string]any{"answer": "ACCEPTED", "answer_is_old": false})
+
+	// Another text keeps the answer, another day asks again.
+	alice.do(saveGuests, guestRequest{Edit: edited(repeating(lunchAt(9, "SECRET soup"), `{"freq":"weekly","weekdays":["MO","WE"]}`)), Guests: at("bob")}, 0)
+	bob.file()
+	is(t, "a new text", bob.meeting(), map[string]any{"answer": "ACCEPTED"})
+	// The form sends a rule it can't show as "custom", which changes nothing.
+	alice.do(saveGuests, guestRequest{Edit: edited(repeating(lunchAt(9, "SECRET stew"), `{"freq":"custom"}`)), Guests: at("bob")}, 0)
+	bob.file()
+	is(t, "the rule kept", bob.meeting(), map[string]any{"answer": "ACCEPTED"})
+	is(t, "the rule kept", bob.view(), map[string]any{"title": "SECRET stew", "rule": "FREQ=WEEKLY;BYDAY=MO,WE"})
+	alice.do(saveGuests, guestRequest{Edit: edited(repeating(lunchAt(9, "SECRET stew"), `{"freq":"weekly","weekdays":["MO"]}`)), Guests: at("bob")}, 0)
+	bob.file()
+	is(t, "another rule", bob.meeting(), map[string]any{"answer": "NEEDS-ACTION"})
+	is(t, "another rule", bob.view(), map[string]any{"rule": "FREQ=WEEKLY;BYDAY=MO"})
+	bob.do(answerGuests, guestRequest{Answer: "DECLINED"}, 0)
+	alice.file()
+
+	// One date of it can't be changed by itself.
+	one := fmt.Appendf(nil, `{"scope":"this","recurrence_id":"20261221T090000Z","fields":%s}`, lunchAt(10, "x"))
+	if out := alice.try(saveGuests, guestRequest{Edit: one, Guests: at("bob")}); out["problem"] != "event_repeats" || out["body"] != nil {
+		t.Fatalf("one date changed: %v", out)
+	}
+	body := alice.do(saveGuests, guestRequest{Cancel: true}, 0)
+	if len(body.Messages) != 1 || body.Messages[0].Method != "CANCEL" {
+		t.Fatalf("called off: %+v", body.Messages)
+	}
+	bob.file()
+	is(t, "called off", bob.meeting(), map[string]any{"ended": true})
+	bob.do(answerGuests, guestRequest{Remove: true}, 0)
+	is(t, "bob's mark", bob.meeting(), map[string]any{"mark": true})
+	if v := bob.view(); v["rule"] != nil || v["title"] != "" {
+		t.Fatalf("the mark says how it repeated: %v", v)
+	}
+}
+
 // What the browser asks for is what the server takes: internal/api replays these requests
 // (TestGuestsRequestsOfTheBrowser).
 func TestGuestsFixture(t *testing.T) {
@@ -859,11 +913,9 @@ func TestGuestsProblems(t *testing.T) {
 		crowd[i] = fmt.Sprintf("g%02d", i)
 	}
 	long := strings.Replace(string(lunchAt(9, "x")), `"description":""`, `"description":"`+strings.Repeat("0123456789", 4200)+`"`, 1)
-	daily := strings.Replace(string(lunchAt(9, "x")), `"freq":""`, `"freq":"daily"`, 1)
 	for want, r := range map[string]guestRequest{
 		"too_many_guests": {Fields: lunchAt(9, "x"), Guests: at(crowd...)},
 		"text_too_long":   {Fields: json.RawMessage(long), Guests: at("bob")},
-		"event_repeats":   {Fields: json.RawMessage(daily), Guests: at("bob")},
 	} {
 		if out := alice.try(saveGuests, r); out["problem"] != want || out["steps"] != nil {
 			t.Errorf("%s: %v", want, out)
