@@ -49,7 +49,14 @@ type OutboxMessage struct {
 	Cell       string
 	KeyVersion uint64
 	Class      string
+	// EventUID is the event that mail about an event with guests tells of. Queueing it drops the sender's
+	// older mail about that event to the same recipient that is still pending here (OutboxSuperseded).
+	EventUID string
 }
+
+// OutboxSuperseded is the failure of mail that a newer one about the same event replaced before it left:
+// KyPost orders mail by its arrival, so an older one must not come after a newer.
+const OutboxSuperseded = "superseded"
 
 // Kinds of client-sealed outbox rows (E2EE P5).
 const (
@@ -177,21 +184,30 @@ func (c *calendarStore) queue(ctx context.Context, tx *sql.Tx, rows []*OutboxMes
 		return err
 	}
 
+	for _, m := range fresh {
+		if m.EventUID == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, c.q(`UPDATE scheduling_outbox SET status = 'failed', last_error = ?, body = ?, sealed = NULL, envelope_record = NULL
+WHERE sender_id = ? AND status = 'pending' AND kind = ? AND recipient = ? AND event_uid = ?`), OutboxSuperseded, []byte{}, m.SenderID, m.Kind, m.Recipient, m.EventUID); err != nil {
+			return err
+		}
+	}
 	// Several rows a statement: the sender's org waits on this transaction, and a meeting has a row
 	// for each guest.
 	for chunk := range slices.Chunk(fresh, outboxInsertRows) {
-		args := make([]any, 0, len(chunk)*20)
+		args := make([]any, 0, len(chunk)*21)
 		for _, m := range chunk {
 			digest := ""
 			if m.MustBeNew {
 				digest = m.digest()
 			}
 			args = append(args, m.ID, m.DedupeKey, m.SenderID, m.Method, m.Recipient, m.Body, m.Sealed, m.EnvelopeRecord, utcPtr(m.ExpiresAt),
-				m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), cmp.Or(m.Status, "pending"), now, now, digest, m.RecipientID, m.Class, m.SenderID)
+				m.Kind, m.MessageID, m.Cell, int64(m.KeyVersion), cmp.Or(m.Status, "pending"), now, now, digest, m.RecipientID, m.Class, m.EventUID, m.SenderID)
 		}
-		row := `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'',?,?,?,?,` + userOrg + `)`
+		row := `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'',?,?,?,?,?,` + userOrg + `)`
 		if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO scheduling_outbox
- (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,digest,recipient_id,class,org_id)
+ (id,dedupe_key,sender_id,method,recipient,body,sealed,envelope_record,expires_at,kind,message_id,cell,key_version,status,attempts,next_attempt_at,last_error,created_at,digest,recipient_id,class,event_uid,org_id)
  VALUES `+strings.TrimSuffix(strings.Repeat(row+",", len(chunk)), ",")+` ON CONFLICT (dedupe_key) DO NOTHING`), args...); err != nil {
 			return err
 		}
