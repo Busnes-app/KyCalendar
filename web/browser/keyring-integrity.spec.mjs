@@ -776,6 +776,7 @@ test('a browser signed in before the organisation stopped is told so and offered
   ] });
   await page.goto('/#/tasks');
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
+  await page.waitForLoadState('networkidle'); // or a request of the page's own is refused before the click
   store.stopped = true;
   // The open page learns it from its next request, one opened later from the first.
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Calendar' }).click();
