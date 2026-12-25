@@ -108,9 +108,10 @@ func (c *calendarStore) DueSubscriptions(ctx context.Context, now time.Time, lim
 }
 
 // ownerServed is a SQL condition on the calendars row c: its org serves and its owner, always a person
-// for a subscribed calendar, is active: not paused, disabled or removed.
+// for a subscribed calendar, is active and no administrator, who has no calendars: not paused, disabled or
+// removed.
 func (s *SQLStore) ownerServed() string {
-	return s.orgServes("c.org_id") + ` AND EXISTS (SELECT 1 FROM users p WHERE p.id = c.owner_id AND p.status = 'active')`
+	return s.orgServes("c.org_id") + ` AND EXISTS (SELECT 1 FROM users p WHERE p.id = c.owner_id AND p.status = 'active' AND p.role <> 'admin')`
 }
 
 func (c *calendarStore) SubscriptionPaused(ctx context.Context, calendarID string) (bool, error) {
@@ -276,6 +277,12 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 	}
 	if err := c.holdOwner(ctx, tx, calendarID); err != nil {
 		return err
+	}
+	if c.store.driver == "postgres" {
+		// Whoever deletes the calendar takes its row first, then its keys: a refresh does too.
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM calendars WHERE id = $1 FOR UPDATE`, calendarID); err != nil {
+			return err
+		}
 	}
 	if worker != nil {
 		// A rotation since the seal: the caller seals again to the new version (EE9(5)).

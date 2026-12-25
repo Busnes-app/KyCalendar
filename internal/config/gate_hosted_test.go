@@ -28,7 +28,7 @@ func TestHostedBuildStarts(t *testing.T) {
 	if err != nil || !cfg.Tenancy.Multi {
 		t.Fatalf("LoadFromEnv: %v, want a multi-tenant configuration", err)
 	}
-	for _, args := range [][]string{nil, {"version"}, {"purge-org"}, {"export-org"}, {"export-signing-key"}, {"advance-storage-sequence"}, {"accept-replica-config"}} {
+	for _, args := range [][]string{nil, {"version"}, {"purge-org"}, {"export-org"}, {"export-signing-key"}, {"advance-storage-sequence"}, {"accept-replica-config"}, {"remove-group-calendars"}} {
 		if err := config.HostedCommand(args); err != nil {
 			t.Errorf("%v: %v", args, err)
 		}
@@ -111,7 +111,7 @@ func TestHostedBuildMode(t *testing.T) {
 // every command that acts on a single-tenant install or its local accounts is refused.
 func TestHostedBuildCommands(t *testing.T) {
 	hostedVars(t)
-	for _, args := range [][]string{nil, {"version"}, {"purge-org", "-h"}, {"advance-storage-sequence"}, {"export-org"}, {"export-signing-key"}, {"accept-replica-config"}} {
+	for _, args := range [][]string{nil, {"version"}, {"purge-org", "-h"}, {"advance-storage-sequence"}, {"export-org"}, {"export-signing-key"}, {"accept-replica-config"}, {"remove-group-calendars"}} {
 		if err := config.HostedCommand(args); err != nil {
 			t.Errorf("%v: %v", args, err)
 		}

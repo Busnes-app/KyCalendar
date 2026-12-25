@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,15 +30,68 @@ import (
 // to a new device or sharing a calendar takes a handful; what may add up is bounded in the store (keyLimits).
 const keyWritesPerHour = 300
 
+// keyWrite counts a write that never takes access away, chainWrite an append to a chain, which may, and
+// resetWrite a new identity, which always does.
 func (s *Server) keyWrite(h http.HandlerFunc) http.HandlerFunc {
+	return s.countKeyWrite(h, func(*http.Request) bool { return false })
+}
+
+func (s *Server) chainWrite(h http.HandlerFunc) http.HandlerFunc {
+	return s.countKeyWrite(h, appendsRemoval)
+}
+
+func (s *Server) resetWrite(h http.HandlerFunc) http.HandlerFunc {
+	return s.countKeyWrite(h, func(*http.Request) bool { return true })
+}
+
+// countKeyWrite counts by attempt, before anything of the write is checked. So nobody may use up what
+// somebody else needs to take their access away: each device has a number of its own for that, by the proof
+// requireE2EE has checked, and without a proof each session. For the rest an account has one number for
+// proved writes and one for those of sessions alone.
+func (s *Server) countKeyWrite(h http.HandlerFunc, removes func(*http.Request) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.hosted() && !s.allowAccountAttempt(r.Context(), "e2ee-keys:"+sessionUser(r.Context()).ID, keyWritesPerHour, time.Hour) {
+		if !s.hosted() {
+			h(w, r)
+			return
+		}
+		key, device := "e2ee-keys:"+sessionUser(r.Context()).ID, e2eeDeviceID(r.Context())
+		switch removal := removes(r); {
+		case removal && device != "":
+			id := sha256.Sum256([]byte(device)) // the client chose it
+			key += ":removal:device:" + hex.EncodeToString(id[:])
+		case removal:
+			key += ":removal:session:" + sessionOf(r.Context()).TokenHash
+		case device == "":
+			key += ":session"
+		}
+		if !s.allowAccountAttempt(r.Context(), key, keyWritesPerHour, time.Hour) {
 			w.Header().Set("Retry-After", "600")
 			s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many key changes; try again later", "code": "rate_limited"})
 			return
 		}
 		h(w, r)
 	}
+}
+
+// appendsRemoval reports whether the body, which stays readable, is an append of a record that takes
+// access away. What it says is not checked: it decides only which of the caller's numbers counts.
+func appendsRemoval(r *http.Request) bool {
+	if e2eeDeviceID(r.Context()) == "" {
+		return false // only a device can remove anything
+	}
+	read, err := io.ReadAll(io.LimitReader(r.Body, e2eeMaxBody+1))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(read), r.Body), r.Body}
+	var body struct {
+		Record []byte `json:"record"`
+	}
+	if err != nil || json.NewDecoder(bytes.NewReader(read)).Decode(&body) != nil {
+		return false
+	}
+	rec, err := contentkey.DecodeRecord(body.Record)
+	return err == nil && store.TakesAccessAway(rec)
 }
 
 // registerE2EERoutes mounts the /api/e2ee/v1/ sealed sync, chain, wrap, inbox and outbox API
@@ -66,8 +122,8 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	// Account chains, identity reset, slots, previous keys, wraps, pending shares.
 	handle("GET /api/e2ee/v1/accounts/lookup", s.requireE2EE(false, s.handleE2EEAccountLookup))
 	handle("GET /api/e2ee/v1/accounts/{userId}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetAccountChain))
-	handle("POST /api/e2ee/v1/accounts/me/chains/{kind}", s.requireE2EE(false, s.keyWrite(s.handleE2EEAppendAccountChain)))
-	handle("POST /api/e2ee/v1/accounts/me/reset", s.requireE2EE(false, s.keyWrite(s.handleE2EEIdentityReset)))
+	handle("POST /api/e2ee/v1/accounts/me/chains/{kind}", s.requireE2EE(false, s.chainWrite(s.handleE2EEAppendAccountChain)))
+	handle("POST /api/e2ee/v1/accounts/me/reset", s.requireE2EE(false, s.resetWrite(s.handleE2EEIdentityReset)))
 	handle("GET /api/e2ee/v1/accounts/me/slots", s.requireE2EE(false, s.handleE2EEListSlots))
 	handle("PUT /api/e2ee/v1/accounts/me/slots/{slotId}", s.requireE2EE(false, s.keyWrite(s.handleE2EEUpsertSlot)))
 	handle("GET /api/e2ee/v1/accounts/me/previous-keys", s.requireE2EE(false, s.handleE2EEListPreviousKeys))
@@ -77,16 +133,16 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 
 	// Org root and org-admin cutoff metadata listing (EE13, EE22).
 	handle("GET /api/e2ee/v1/org/root", s.requireE2EE(false, s.handleE2EEGetOrgRoot))
-	handle("POST /api/e2ee/v1/org/root", s.requireE2EE(true, s.handleE2EEAppendOrgRoot))
+	handle("POST /api/e2ee/v1/org/root", s.requireE2EE(true, s.chainWrite(s.handleE2EEAppendOrgRoot)))
 	handle("GET /api/e2ee/v1/org/admin-chains", s.requireE2EE(false, s.handleE2EEOrgAdminChains))
 
 	// Calendar and group chains (verified device required for writes, P2 L1507-1510, P4 / CE5).
 	handle("GET /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetCalendarChain))
-	handle("POST /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(true, s.keyWrite(s.handleE2EEAppendCalendarChain)))
-	handle("POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant", s.requireE2EE(true, s.handleE2EEBootstrapGroupGrant))
+	handle("POST /api/e2ee/v1/calendars/{id}/chains/{kind}", s.requireE2EE(true, s.chainWrite(s.handleE2EEAppendCalendarChain)))
+	handle("POST /api/e2ee/v1/calendars/{id}/bootstrap-group-grant", s.requireE2EE(true, s.keyWrite(s.handleE2EEBootstrapGroupGrant)))
 	handle("GET /api/e2ee/v1/calendars/{id}/audit", s.requireE2EE(false, s.handleE2EEGetCalendarAudit))
 	handle("GET /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(false, s.handleE2EEGetGroupChain))
-	handle("POST /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(true, s.keyWrite(s.handleE2EEAppendGroupChain)))
+	handle("POST /api/e2ee/v1/groups/{id}/chains/{kind}", s.requireE2EE(true, s.chainWrite(s.handleE2EEAppendGroupChain)))
 }
 
 func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
@@ -138,10 +194,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "Precondition failed", "code": "conflict"})
 	case errors.Is(err, store.ErrSyncTokenExpired):
 		s.writeJSON(w, http.StatusGone, map[string]string{"error": "Sync token expired", "code": "sync_token_expired"})
-	case errors.Is(err, store.ErrStorageGrantUnanswered):
+	case errors.Is(err, store.ErrStorageGrantUnanswered), errors.Is(err, store.ErrQuotaExceeded):
 		s.writeAPIError(w, quotaAPIError(err))
-	case errors.Is(err, store.ErrQuotaExceeded):
-		s.writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "Storage or object quota exceeded", "code": "quota"})
 	case errors.Is(err, store.ErrReadOnly):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar is read-only", "code": "read_only"})
 	default:
