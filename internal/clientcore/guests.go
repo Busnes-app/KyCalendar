@@ -129,7 +129,7 @@ func (o *OpenedItem) Copy() (clientitip.Copy, error) {
 	if err := skeleton.DecodeGuests(o.Merged.Guests, &st); err != nil {
 		return clientitip.Copy{}, err
 	}
-	return clientitip.Copy{Base: bytes.Clone(o.Merged.ICal), State: st, Source: o.Source()}, nil
+	return clientitip.Copy{Base: bytes.Clone(o.Merged.ICal), State: st, Source: o.Source(), Foreign: o.Origin != (Origin{})}, nil
 }
 
 // Source is where the opened item's content came from: the holder, one signer, or, when it isn't all
@@ -148,8 +148,12 @@ func (o *OpenedItem) Source() skeleton.Source {
 	return src
 }
 
-// meeting is what a client shows of an event with guests, nil for any other event.
+// meeting is what a client shows of an event with guests, nil for any other event. A booking is none:
+// nobody invited its holder, and there is nobody to answer.
 func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
+	if o.Origin.Booked {
+		return nil, nil
+	}
 	cal, err := decodeCalendar(o.Merged.ICal)
 	if err != nil {
 		return nil, err

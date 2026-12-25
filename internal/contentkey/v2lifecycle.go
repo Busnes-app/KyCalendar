@@ -2161,19 +2161,7 @@ func ChainDueV2(in ChainDueIn) bool {
 						return true
 					}
 				}
-				a := in.Dir[h.id]
-				if a == nil || a.Bundles == nil || len(h.head) != 32 {
-					return true
-				}
-				bHead, ok := a.Bundles.Head()
-				if !ok {
-					return true
-				}
-				wrappedBundle, ok := a.Bundles.Accepted[[32]byte(h.head)]
-				if !ok || wrappedBundle.FieldInt("account key version") != bHead.FieldInt("account key version") ||
-					!bytes.Equal(wrappedBundle.Field("account public key"), bHead.Field("account public key")) ||
-					wrappedBundle.FieldInt("identity key version") != bHead.FieldInt("identity key version") ||
-					!bytes.Equal(wrappedBundle.Field("identity public key"), bHead.Field("identity public key")) {
+				if in.Dir.wrapOutdated(h) {
 					return true
 				}
 			case "group":
@@ -2201,6 +2189,45 @@ func ChainDueV2(in ChainDueIn) bool {
 				if ChainDueV2(ChainDueIn{Chain: g, Dir: in.Dir, Pins: in.Pins, SelfAccount: in.SelfAccount}) {
 					return true
 				}
+			}
+		}
+	}
+	return false
+}
+
+// wrapOutdated reports whether account holder h was given its version under keys the account has
+// replaced since, or under ones its bundle chain doesn't show.
+func (dir Directory) wrapOutdated(h holderEntry) bool {
+	a := dir[h.id]
+	if a == nil || a.Bundles == nil || len(h.head) != 32 {
+		return true
+	}
+	head, ok := a.Bundles.Head()
+	if !ok {
+		return true
+	}
+	wrapped, ok := a.Bundles.Accepted[[32]byte(h.head)]
+	return !ok || wrapped.FieldInt("account key version") != head.FieldInt("account key version") ||
+		!bytes.Equal(wrapped.Field("account public key"), head.Field("account public key")) ||
+		wrapped.FieldInt("identity key version") != head.FieldInt("identity key version") ||
+		!bytes.Equal(wrapped.Field("identity public key"), head.Field("identity public key"))
+}
+
+// OwnerKeyReplaced reports whether the owner of chain replaced their account or identity key since
+// they were given its newest version. It is the part of ChainDueV2 a member can check: they know
+// the owner's bundles and no other member's.
+func OwnerKeyReplaced(chain *KeyChain, dir Directory) bool {
+	if len(chain.Heads) != 1 {
+		return false
+	}
+	version := chain.Accepted[chain.Heads[0]].FieldInt("version")
+	for _, r := range chain.Accepted {
+		if r.FieldInt("version") != version {
+			continue
+		}
+		for _, h := range holderEntries(r) {
+			if h.kind == "account" && h.id == chain.Owner && !h.pending && dir.wrapOutdated(h) {
+				return true
 			}
 		}
 	}
