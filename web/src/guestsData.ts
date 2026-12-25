@@ -86,7 +86,7 @@ const PROBLEMS: Record<string, string> = {
   event_repeats: "A repeating event can't have guests yet. Nothing was saved.",
   event_ended: 'This event was cancelled. You can copy it as a new event.',
   not_invited: 'This invitation is for somebody else.',
-  guest_outside: 'Only people in your organization can be invited for now. Nothing was saved.',
+  guest_outside: 'Only people in your organization can be invited for now. Nothing was saved and nobody was told.',
   invitations_unavailable: "Inviting people isn't available yet. Nothing was saved.",
   quota: 'Your storage is full. Nothing was saved.',
 };
@@ -162,12 +162,16 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
         await wait(pause);
         continue;
       }
-      const why = await response.json().catch(() => undefined) as { code?: unknown; error?: unknown } | undefined;
+      const why = await response.json().catch(() => undefined) as { code?: unknown; error?: unknown; guests?: unknown } | undefined;
       const code = typeof why?.code === 'string' ? why.code : '';
       if (response.status === 412 || code === 'uid_conflict') throw host.conflict();
+      const about = list(why?.guests) ? why.guests.filter((g) => typeof g === 'string') : [];
+      // Somebody who has left: the page then offers to go on without telling them.
+      if (code === 'unknown_recipient' && about.length > 0) throw new GuestsRefused(about.map((email) => ({ email })));
       // A limit's own words say when it ends.
       const words = response.status === 429 && typeof why?.error === 'string' ? why.error : PROBLEMS[code] ?? UNCLEAR;
-      throw new ApiError(response.status, code, words);
+      const who = code === 'guest_outside' && about.length > 0 ? ` Not in it: ${about.map(shownText).join(', ')}.` : '';
+      throw new ApiError(response.status, code, words + who);
     }
   }
 
@@ -187,7 +191,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     try {
       await send(sending);
     } catch (error) {
-      if (error instanceof ApiError) lost = undefined; // an answer, not a lost one
+      if (error instanceof ApiError || error instanceof GuestsRefused) lost = undefined; // an answer, not a lost one
       throw error;
     }
     lost = undefined;

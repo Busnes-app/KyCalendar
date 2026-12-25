@@ -99,13 +99,26 @@ it.each([
   [new Response(null, { status: 412 }), 'changed meanwhile'],
   [Response.json({ code: 'uid_conflict' }, { status: 409 }), 'changed meanwhile'],
   [Response.json({ code: 'invitations_unavailable', error: 'server words' }, { status: 403 }), "isn't available yet"],
-  [Response.json({ code: 'guest_outside' }, { status: 422 }), 'Only people in your organization'],
+  [Response.json({ code: 'guest_outside', guests: ['eve@other.test', 'max@other.test'] }, { status: 422 }), 'nobody was told. Not in it: eve@other.test, max@other.test.'],
   [Response.json({ code: 'rate_limited', error: 'Wait 5 minutes' }, { status: 429 }), 'Wait 5 minutes'],
   [new Response('<html>', { status: 507 }), 'could not confirm'],
 ])('says what a refusal means and does not repeat it (%#)', async (answer, words) => {
   answers = [answer];
   await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toThrow(words);
   expect(puts()).toHaveLength(1);
+});
+
+it('names a guest who has left when the server refuses the message to them, and then goes on without it', async () => {
+  answers = [Response.json({ code: 'unknown_recipient', guests: ['cleo@x.test'] }, { status: 422 })];
+  const data = start();
+  const change = { body, guests: ['bob@x.test', 'cleo@x.test'], notTold: [] as string[] };
+  const failed = await data.save(undefined, 'cal/1', change).catch((e: unknown) => e);
+  expect(failed).toBeInstanceOf(GuestsRefused);
+  expect((failed as GuestsRefused).people).toEqual([{ email: 'cleo@x.test' }]);
+  await data.save(undefined, 'cal/1', change); // an answer came, so this one is planned anew
+  await data.save(undefined, 'cal/1', { ...change, notTold: ['cleo@x.test'] });
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(puts()).toHaveLength(3);
 });
 
 it('files by itself what needs no decision and lists the rest', async () => {

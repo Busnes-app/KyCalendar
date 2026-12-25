@@ -361,6 +361,10 @@ func TestGuestsEveryoneIsAccountedFor(t *testing.T) {
 	outside := w.event(1, []string{bob, dave, "eve@other.example"})
 	refused("somebody outside", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave), req(outside, 1, "eve@other.example", nil)}), 422, "guest_outside", "eve@other.example")
 	refused("somebody outside, not told", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave)}, w.notTold("eve@other.example")), 422, "guest_outside", "eve@other.example")
+	// Members, somebody at another domain and an address of ours nobody has: refused as a whole, and named.
+	mixed := w.event(1, []string{bob, dave, "eve@other.example", "nobody@example.com"})
+	refused("mixed guests", w.save(mixed, []map[string]any{req(mixed, 1, bob, w.bob), req(mixed, 1, dave, w.dave), req(mixed, 1, "eve@other.example", nil), req(mixed, 1, "nobody@example.com", nil)}),
+		422, "guest_outside", "eve@other.example", "nobody@example.com")
 	forged := req(moved, 1, dave, w.dave)
 	forged["recipient"] = "mailto:" + bob
 	refused("a message sealed for somebody else", w.save(moved, []map[string]any{forged, req(moved, 1, dave, w.dave)}), 422, "bad_record")
@@ -1029,6 +1033,42 @@ func TestGuestsMessageToARecipientWhoStopsDuringDelivery(t *testing.T) {
 			}
 			if n := len(w.inbox(w.bob.user)) + len(w.inbox(w.dave.user)); n != 0 {
 				t.Errorf("%d messages arrived", n)
+			}
+		})
+	}
+}
+
+// A guest whose account is gone: a message to them is refused with their address, for a change and for a
+// cancellation, and the organizer can still save by leaving them out.
+func TestGuestsMessageToSomebodyWhoLeft(t *testing.T) {
+	const bob, dave = "bob@example.com", "dave@example.com"
+	for _, method := range []string{"REQUEST", "CANCEL"} {
+		t.Run(method, func(t *testing.T) {
+			w := newGuestWorld(t)
+			w.invite()
+			etag, n := w.stored().ETag, len(w.due())
+			u, err := w.st.Users().GetUserByID(w.ctx, w.bob.user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.Status = "suspended"
+			if err := w.st.Users().UpdateUser(w.ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			ev := w.event(1, []string{bob, dave}, "DTSTART:20261214T09=>DTSTART:20261214T08")
+			if method == "CANCEL" {
+				ev = w.event(1, []string{bob, dave}, "SEQUENCE:=>STATUS:CANCELLED\r\nSEQUENCE:")
+			}
+			toBob, toDave := w.message(w.alice, bob, w.bob, method, ev, 1), w.message(w.alice, dave, w.dave, method, ev, 1)
+			r := w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{toBob, toDave}))
+			if r.Code != 422 || !strings.Contains(r.Body.String(), `"code":"unknown_recipient"`) || !strings.Contains(r.Body.String(), `"guests":["`+bob+`"]`) {
+				t.Fatalf("a message to somebody who left: %d %s", r.Code, r.Body.String())
+			}
+			if w.stored().ETag != etag || len(w.due()) != n {
+				t.Fatal("something was stored")
+			}
+			if r := w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{toDave}, w.notTold(bob))); r.Code != 200 {
+				t.Fatalf("leaving them out: %d %s", r.Code, r.Body.String())
 			}
 		})
 	}
