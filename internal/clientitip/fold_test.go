@@ -169,19 +169,19 @@ func TestExternalMailSealedToPinnedKey(t *testing.T) {
 	}
 	noMarker(t, m)
 	want := contentkey.KyPostMail{Cell: tCell, Org: tOrg, SenderAccount: "alice", Sender: "alice@acme.example",
-		Recipient: "pat@partner.example", Method: "REQUEST", MessageID: m.MessageID, KeyVersion: kp.nextV,
+		Recipient: "pat@partner.example", Class: contentkey.ClassOutside, Method: "REQUEST", MessageID: m.MessageID, KeyVersion: kp.nextV,
 		Expires: uint64(tNow.Add(contentkey.KyPostMailTTL).Unix())}
 	if *m.KyPost != want {
 		t.Fatalf("mail AAD fields %+v", *m.KyPost)
 	}
 	priv := xwingPriv(t, kp.next)
-	imip, err := xwing.Open(priv, []byte("kycalendar/e2ee/v2/kypost-mail"), want.AAD(), m.Sealed)
+	imip, err := xwing.Open(priv, []byte("kycalendar/e2ee/v3/kypost-mail"), want.AAD(), m.Sealed)
 	if err != nil || !bytes.Contains(imip, []byte("METHOD:REQUEST")) || !bytes.Contains(imip, []byte("MARKER-7f3a")) {
 		t.Fatalf("KyPost opens: %v", err)
 	}
 	other := want
 	other.Recipient = "eve@partner.example"
-	if _, err := xwing.Open(priv, []byte("kycalendar/e2ee/v2/kypost-mail"), other.AAD(), m.Sealed); err == nil {
+	if _, err := xwing.Open(priv, []byte("kycalendar/e2ee/v3/kypost-mail"), other.AAD(), m.Sealed); err == nil {
 		t.Fatal("the mail opens for another recipient")
 	}
 	// The next key expires: the current one is used; both expired: nothing is sent.
