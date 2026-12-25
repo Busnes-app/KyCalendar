@@ -62,6 +62,16 @@ it('shows every text as text: nothing in a title runs or loads', () => {
   expect(html).toContain("default-src 'none'");
 });
 
+it('says what comes from a visitor, from the server or from somebody without access, and turns no text around', () => {
+  const booked = { booked: true, room: true, ended: false, name: 'Eve\u202e\n<b>', email: 'eve@example.test' };
+  const { html, doc } = page([calendar({ items: [item({ title: 'A\u202eB', origin: booked }), item({ title: 'Plain' })] }),
+    calendar({ kind: 'VTODO', items: [item({ origin: { booked: false, room: false, ended: true } })] })]);
+  const from = [...doc.querySelectorAll('article')].map((a) => [...a.querySelectorAll('dt')].filter((d) => d.textContent === 'From').map((d) => d.nextElementSibling!.textContent));
+  expect(from).toEqual([['Booked on a booking page by eve@example.test (name given: Eve <b>).\nThe server added the video link.'], [], ['Written by somebody whose access had ended.']]);
+  expect(html).not.toMatch(/\p{Bidi_Control}/u);
+  expect(doc.querySelector('h3')!.textContent).toBe('AB');
+});
+
 it('sorts events by time and shows their repeats and changed days', () => {
   const { doc } = page([calendar({ items: [
     item({ title: 'Later', series_start: '2027-01-01T08:00:00Z', series_end: '2027-01-01T09:00:00Z' }),

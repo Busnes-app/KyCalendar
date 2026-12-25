@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calexport"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/emersion/go-ical"
 )
 
@@ -158,7 +161,11 @@ func TestExportItemThatDoesNotFit(t *testing.T) {
 	exporting = calexport.NewMerger(1)
 	defer func() { exporting = nil }()
 	for i, zone := range []string{"First", "Second"} {
-		raw, _ := json.Marshal(sealImport(t, collection, event(zone))[0])
+		item := sealImport(t, collection, event(zone))[0]
+		if i == 1 { // a CR alone, which only sealing it by hand puts there
+			item.Skeleton, item.Sealed = sealByHand(t, collection, item.UID, strings.Replace(event(zone), "UID:"+zone, "UID:"+item.UID, 1), "SUMMARY:In", "SUMMARY:In\rURL:x")
+		}
+		raw, _ := json.Marshal(item)
 		v, err := exportItem([][]byte{collection, raw})
 		if err != nil {
 			t.Fatal(err)
@@ -169,7 +176,41 @@ func TestExportItemThatDoesNotFit(t *testing.T) {
 		if i == 1 && len(content(t, string(wasmBytes(t, v.(map[string]any)["ics"].(js.Value))))[ical.CompTimezone]) != 1 {
 			t.Fatal("the item's own file lacks its time zone")
 		}
+		if i == 1 && strings.Contains(strings.ReplaceAll(string(wasmBytes(t, v.(map[string]any)["ics"].(js.Value))), "\r\n", ""), "\r") {
+			t.Fatal("the item's own file has a line end inside a line")
+		}
 	}
+}
+
+// sealByHand seals object as the holder's, with old replaced by new where no encoder looks at it.
+func sealByHand(t *testing.T, collection []byte, uid, object, old, new string) (string, []byte) {
+	t.Helper()
+	var row personalSnapshot
+	if err := json.Unmarshal(collection, &row); err != nil {
+		t.Fatal(err)
+	}
+	c, err := activeAccount.OpenCollection(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, b, err := skeleton.SplitV2([]byte(object), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ICal = bytes.Replace(b.ICal, []byte(old), []byte(new), 1)
+	plain, err := skeleton.EncodeBase(b, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := c.Key.SealV2(c.Org, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := contentkey.EncodePartsV2([]contentkey.PartV2{part})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(sk), sealed
 }
 
 type noRoom struct{}

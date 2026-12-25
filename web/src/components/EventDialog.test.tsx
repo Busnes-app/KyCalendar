@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // These assertions name the hosted (Krotri) products; brand.test.ts covers the public Ky profile.
 vi.mock('../ky-ui/brand.json', async () => ({ default: (await import('../ky-ui/brand-krotri.json')).default }));
 import { EventDialog } from './EventDialog';
+import { CalendarDataContext, apiCalendarData } from '../calendarData';
 import { emptyForm, formFromEvent } from '../eventForm';
 import type { CalendarInfo, EventInfo } from '../calendarApi';
 
@@ -190,6 +191,40 @@ describe('EventDialog', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
     expect(container.querySelector('img')).toBeNull();
     expect([...container.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['https://example.com']);
+  });
+
+  it('says who booked an event and what the server added to it', () => {
+    const ro = { ...recurring, editable: false, origin: { booked: true, room: true, ended: false, name: 'Eve', email: 'eve@example.test' } };
+    const { unmount } = render(<EventDialog calendars={cals} event={ro} initial={formFromEvent(ro, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual(['Booked on a booking page by eve@example.test (name given: Eve).', 'The server added the video link.']);
+    unmount();
+    const late = { ...ro, origin: { booked: false, room: false, ended: true } };
+    render(<EventDialog calendars={cals} event={late} initial={formFromEvent(late, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole('note').textContent).toBe('Written by somebody whose access had ended.');
+  });
+
+  it('removes a booking from a calendar the user may change, and says that nobody is told', async () => {
+    const booked = { ...recurring, recurring: false, recurrence_id: undefined, editable: false, origin: { booked: true, room: false, ended: false, email: 'eve@example.test' } };
+    const deleteEvent = vi.fn(async () => {}), onDone = vi.fn();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const open = (event: EventInfo) => render(<CalendarDataContext.Provider value={{ ...apiCalendarData, deleteEvent }}>
+      <EventDialog calendars={cals} event={event} initial={formFromEvent(event, 'all')} onDone={onDone} onClose={vi.fn()} />
+    </CalendarDataContext.Provider>);
+    const { unmount } = open(booked);
+    const remove = screen.getByRole('button', { name: 'Remove from calendar' });
+    fireEvent.click(remove);
+    expect(confirm.mock.calls[0][0]).toContain('No mail is sent');
+    expect(deleteEvent).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(deleteEvent.mock.calls).toEqual([[booked, 'all']]);
+    unmount();
+    // Not in a calendar the user only reads, and not where the guests' own part removes it.
+    for (const other of [{ ...booked, calendar_id: 'cal_r' }, { ...booked, invite: { organizer: 'a@x.test', mine: false, ended: false, mark: false, answer: '', guests: [] } }]) {
+      const view = open(other);
+      expect(screen.queryByRole('button', { name: 'Remove from calendar' })).toBeNull();
+      view.unmount();
+    }
   });
 
   it('focuses Title when editing, Close when read-only, and Escape closes', () => {

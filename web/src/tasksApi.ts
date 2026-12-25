@@ -1,5 +1,6 @@
 import { secureFetch } from './api';
 import { ApiError } from './calendarApi';
+import type { Origin } from './calendarWasm';
 
 // The tasks routes (internal/api/tasks.go). Times are YYYY-MM-DD (a day) or RFC 3339.
 export type Status = 'NEEDS-ACTION' | 'IN-PROCESS' | 'COMPLETED' | 'CANCELLED';
@@ -12,6 +13,7 @@ export interface Task {
   repeat_from_completion?: boolean; habit?: boolean; reminders?: Reminder[]; url?: string; source?: string;
   files?: FileLink[]; created?: string; modified?: string; editable: boolean; subtasks?: number; subtasks_done?: number;
   images?: { name: string; type: string }[];
+  origin?: Origin; // whose a sealed task is when it isn't all from its list's people (hosted)
 }
 // A change: absent keeps the stored value; '' or [] removes it.
 export interface TaskBody {

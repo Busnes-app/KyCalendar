@@ -1,6 +1,6 @@
 import { secureFetch } from './api';
 import { names } from './brand';
-import type { SealedInvite } from './calendarWasm';
+import type { Origin, SealedInvite } from './calendarWasm';
 
 // SubscriptionInfo marks a read-only calendar mirroring an ICS link; the link itself is never sent.
 export interface SubscriptionInfo { host: string; refreshed_at: string | null; checked_at: string | null; error?: string }
@@ -11,6 +11,8 @@ export interface CalendarInfo {
   subscription?: SubscriptionInfo;
   // Shared by another person, by address ('' while unknown); never set on the user's own calendar.
   shared_by?: string;
+  // Its encryption key must be replaced before anything in it may change.
+  due?: true;
 }
 export type Component = 'VEVENT' | 'VTODO';
 // HOLDS are the component sets a calendar can be created with.
@@ -51,6 +53,8 @@ export interface EventInfo {
   organizer?: string; attendees?: Attendee[]; my_status?: string;
   // A sealed event with guests, as the browser opened it (hosted).
   invite?: SealedInvite;
+  // Whose a sealed event is when it isn't all from its calendar's people (hosted).
+  origin?: Origin;
   // cancelled: STATUS:CANCELLED, such as a meeting its organizer called off.
   cancelled?: boolean;
   // Video meetings: meeting_url is the KyMessages room (Join); meeting is the organizer's switch,
