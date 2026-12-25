@@ -143,6 +143,7 @@ func exports() map[string]any {
 		"discardGuests":            accountOperation(3, discardGuests),
 		"openInboxItem":            accountOperation(3, openInboxItem),
 		"fileInboxItem":            accountOperation(3, fileInboxItem),
+		"guestPeople":              accountOperation(3, guestPeople),
 		"moveMark":                 accountOperation(3, moveMark),
 		"unlockAccount":            accountOperation(2, unlockAccount),
 		"wipeAccount":              operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),

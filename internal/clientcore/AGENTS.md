@@ -61,7 +61,7 @@ the formats and their checks.
   `ItemInputs` is used within one operation (`TestCachedKeysAreWipedWhenDropped`). `ParseItem`
   refuses more than `MaxWorkerKeys` (16) worker keys. `Wipe` also clears the account and inbox seeds. State lives in the value the adapter holds, which
   isn't safe for concurrent use. Arguments are bounded by `MaxAccountInput`. The pin store
-  (`NewPinStore`, `FoldPins`, `LoadPins`, `ConfirmContacts`) is here because unlock and every
+  (`NewPinStore`, `TakeOvertaken`, `FoldPins`, `LoadPins`, `ConfirmContacts`) is here because unlock and every
   collection load use it; signing, sealing and enrollment stay in `cmd/calendarwasm`.
 - Events with guests (`guests.go`; the rules are `clientitip`'s): `GuestEnv` is the account and the people
   an operation is about, as `clientitip.Env`. `Trust` says how far the pins know somebody's served identity:

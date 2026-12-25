@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
+import { eventView, sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
 import { confirmMember, createCollection, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
@@ -1129,4 +1129,14 @@ it('an export whose session ended while it was packed gives no file', async () =
   });
   await expect(sealedCalendarData(s).exportAll(new AbortController().signal, () => {})).rejects.toThrow('signed out');
   expect(wiped()).toBe(true);
+});
+
+it('has no view of an event whose times no browser can show', () => {
+  const times = (series_start?: string, series_end?: string, all_day = false) => eventView('cal', item('a', { series_start, series_end, all_day }));
+  expect(times('2026-12-14T09:00:00Z', '2026-12-14T10:00:00Z')).toMatchObject({ start: '2026-12-14T09:00:00.000Z', recurring: false });
+  expect(times('2026-12-14', '2026-12-15', true)).toMatchObject({ start: '2026-12-14', end: '2026-12-15' });
+  for (const bad of [undefined, '10000-01-01T00:00:00Z', '-001-12-31T23:00:00Z']) {
+    expect(times('2026-12-14T09:00:00Z', bad)).toBeUndefined();
+    expect(times(bad, '2026-12-14T09:00:00Z')).toBeUndefined();
+  }
 });

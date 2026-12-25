@@ -1,6 +1,7 @@
 // Create real signed enrollment records with the same Wasm binary the browser loads.
 // The route fixtures below stand in for storage and KyIdentity's session response.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -83,17 +84,28 @@ async function sharedByAnn(wasm, key, member, { role, events = [] }) {
     chain: [c.create, share.record], grants: [grant.record], wrap_record: wrap.wrap_record, wrapped_seed: wrap.wrapped_seed } };
 }
 
+/** contentkey.Record.Hash. */
+const recordHash = (record) => {
+  const label = Buffer.from('kycalendar/e2ee/v2/hash'), size = Buffer.alloc(4);
+  size.writeUInt32BE(label.length);
+  return createHash('sha256').update(size).update(label).update(Buffer.from(record, 'base64')).digest();
+};
+export const newTown = () => ({ people: new Map(), sent: 0, invitations: true, expire: false });
+export const person = name => ({ ...scope, Account: name, Subject: name + '-subject', Email: name + '@example.test' });
+
 // What the server answers an export-only session (internal/auth exportOnlyRoutes), and the public settings.
 const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calendars|calendars\/[^/]+\/(changes|objects(\/[^/]+)?|chains\/\w+)|accounts\/me\/(slots|wraps)|accounts\/[^/]+\/chains\/\w+))$/;
 
 // `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
 // `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
+// `town` (newTown) joins several accounts, each `as` somebody in a context of their own: they can look each
+// other up, and one's messages arrive in another's inbox.
 // `exportOnly` is the sign-in of an organisation not paid for, or with `leaving` due for deletion: only its reads are answered.
-export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, exportOnly = false, leaving = false } = {}) {
+export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, as: who = scope, town, exportOnly = false, leaving = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
   const wasm = await enrollmentBindings();
-  const enrolled = await enroll(wasm, scope, key);
+  const enrolled = await enroll(wasm, who, key);
   const { batch } = enrolled;
   const theirs = shared && await sharedByAnn(wasm, key, enrolled, shared);
   // Collections as the server keeps them: create record, newest wrap, sealed name, kind.
@@ -111,9 +123,9 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     const { openKeyringStore } = await import('/fixture-keyring.js');
     const kek = await crypto.subtle.importKey('raw', Uint8Array.from(bytes), 'HKDF', false, ['deriveKey']);
     await openKeyringStore('calendar').putKek({ kek, scope, key_version: 1, keyring_version: 'fixture' });
-  }, { bytes: [...rawKey], scope: [issuer, scope.Org, scope.Subject, 'kycalendar'] });
+  }, { bytes: [...rawKey], scope: [issuer, who.Org, who.Subject, 'kycalendar'] });
 
-  const identity = unlock(wasm, scope, enrolled);
+  const identity = unlock(wasm, who, enrolled);
   if (!/^\d{5}( \d{5}){5}$/.test(identity.safetyNumber) || identity.defaultCalendarID !== 'personal') throw new Error('Invalid identity safety number.');
   const first = collections.get('personal');
   const personal = json({ ID: 'personal', Chain: [first.create], WrapRecord: first.wrap_record,
@@ -127,11 +139,14 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   // `objects` and `log` are the store a test reads back; `writes` lists every write request. A test sets `stopped`.
   const session = { revoked: false, safetyNumber: identity.safetyNumber, ownerSafetyNumber: theirs?.safetyNumber, objects, collections, writes: [], refused: [] };
   const log = [];
+  const inbox = [], states = new Map();
+  town?.people.set(who.Email, { id: who.Account, bundle: batch.bundle, device: batch.device, inbox });
+  Object.assign(session, { inbox, states });
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
-    ['/api/settings', { sso_required: true, keyring_issuer: issuer }],
-    ['/api/auth/me', { authenticated: true, user: { id: scope.Account, email: scope.Email, role: 'user' }, ...(exportOnly ? { exportOnly, orgLeaving: leaving } : {}) }],
-    ['/api/auth/session', { org_id: scope.Org, account_id: scope.Account, subject: scope.Subject, proof_binding: 'a'.repeat(64) }],
+    ['/api/settings', { sso_required: true, keyring_issuer: issuer, ...(town?.invitations ? { invitations: true } : {}) }],
+    ['/api/auth/me', { authenticated: true, user: { id: who.Account, email: who.Email, role: 'user' }, ...(exportOnly ? { exportOnly, orgLeaving: leaving } : {}) }],
+    ['/api/auth/session', { org_id: who.Org, account_id: who.Account, subject: who.Subject, proof_binding: 'a'.repeat(64) }],
     [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
     [account + '/slots', { slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: batch.wrapped, account_wrap: batch.account_wrap,
       account_wrap_record: batch.account_wrap_record, params: Buffer.from(batch.inbox_wrap, 'base64').toString('base64url') }] }],
@@ -194,7 +209,8 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
       c.metadata = request.postDataJSON().sealed_metadata;
       return route.fulfill({ json: { id, sealed_metadata: c.metadata } });
     }
-    const name = rest.startsWith('/objects/') && decodeURIComponent(rest.slice('/objects/'.length));
+    const guests = rest.endsWith('/guests');
+    const name = rest.startsWith('/objects/') && decodeURIComponent(rest.slice('/objects/'.length, guests ? -'/guests'.length : undefined));
     if (!name) return route.fulfill({ status: 404, json: {} });
     const old = items.get(name);
     if (method === 'GET') return old ? route.fulfill({ json: old }) : route.fulfill({ status: 404, json: {} });
@@ -210,11 +226,28 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     const body = request.postDataJSON();
     if (old && body.expect_parts_version !== old.parts_version) return route.fulfill({ status: 409, json: {} });
+    // Somebody who has left: the server saves nothing and names them.
+    const gone = guests ? (body.messages ?? []).map(m => m.recipient.replace(/^mailto:/, '')).filter(a => !town.people.has(a)) : [];
+    if (gone.length) return route.fulfill({ status: 422, json: { code: 'unknown_recipient', guests: gone } });
+    if (guests) send(body);
     const version = (old?.parts_version ?? 0) + 1;
     const uid = /^UID:(.*)$/m.exec(body.skeleton)?.[1]?.trim() ?? name.replace(/\.ics$/, '');
     items.set(name, { name, uid, component: c.component, etag: '"' + version + '"', parts_version: version, skeleton: body.skeleton, sealed: body.sealed });
     log.push({ seq: log.length + 1, id, name, deleted: false });
     return route.fulfill({ status: old ? 200 : 201, json: { etag: '"' + version + '"' } });
+  }
+
+  // What the server does with the messages of one change: into the inbox of whoever has the address.
+  function send({ messages = [], not_told = [], fold_inbox_id }) {
+    if (fold_inbox_id) inbox.splice(0, inbox.length, ...inbox.filter(m => m.id !== fold_inbox_id));
+    for (const m of not_told) states.set(m.message_id, { state: 'not_told' });
+    for (const m of messages) {
+      const to = town.people.get(m.recipient.replace(/^mailto:/, ''));
+      if (town.expire) { states.set(m.message_id, { state: 'expired', reason: 'expired' }); continue; }
+      states.set(m.message_id, { state: 'delivered' });
+      to.inbox.push({ id: 'in_' + ++town.sent, sender_id: who.Account, method: m.method, uid: m.uid, message_id: m.message_id,
+        skeleton: m.skeleton, envelope_record: m.envelope_record, sealed: m.sealed, provenance: 'internal' });
+    }
   }
 
   await context.route('**/api/**', route => {
@@ -237,6 +270,22 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
       objects.set(body.id, new Map());
       return route.fulfill({ status: 201, json: { id: body.id } });
     }
+    if (path === account + '/inbox') return route.fulfill({ json: { items: inbox } });
+    if (path.startsWith(account + '/inbox/')) {
+      const i = inbox.findIndex(m => m.id === decodeURIComponent(path.slice(account.length + '/inbox/'.length)));
+      if (i >= 0) inbox.splice(i, 1);
+      return route.fulfill(i < 0 ? { status: 404, json: {} } : { status: 204, body: '' });
+    }
+    if (path === '/api/e2ee/v1/outbox/states') {
+      return route.fulfill({ json: { states: request.postDataJSON().message_ids.filter(id => states.has(id)).map(id => ({ message_id: id, ...states.get(id) })) } });
+    }
+    const chain = town && /^\/api\/e2ee\/v1\/accounts\/([^/]+)\/chains\/(bundle|device)$/.exec(path);
+    const other = chain && [...town.people.values()].find(p => p.id === decodeURIComponent(chain[1]));
+    if (other) return route.fulfill({ json: { records: [{ seq: 1, record: other[chain[2]] }] } });
+    if (town && path === '/api/e2ee/v1/accounts/lookup') {
+      const found = town.people.get(new URL(request.url()).searchParams.get('email'));
+      return route.fulfill(found ? { json: { user_id: found.id } } : { status: 404, json: {} });
+    }
     if (path === '/api/e2ee/v1/accounts/lookup') {
       return theirs && new URL(request.url()).searchParams.get('email') === ann.Email ? route.fulfill({ json: { user_id: ann.Account } }) : route.fulfill({ status: 404, json: {} });
     }
@@ -246,6 +295,8 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     if (path === account + '/chains/pins' && request.method() === 'POST') {
       const { records } = responses.get(path);
+      // As the server does: a record names the one before it, or another page of this account was first.
+      if (!Buffer.from(request.postDataJSON().record, 'base64').includes(recordHash(records.at(-1).record))) return route.fulfill({ status: 409, json: {} });
       session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
       records.push({ seq: records.length + 1, ...request.postDataJSON() });
       return route.fulfill({ status: 201, json: {} });

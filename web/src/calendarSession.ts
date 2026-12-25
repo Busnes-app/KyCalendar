@@ -1,5 +1,5 @@
 import { liveCalendarSession } from './calendarHandoff';
-import { calendarCrypto, wipeCalendarAccount } from './calendarWasm';
+import { calendarCrypto, wipeCalendarAccount, type GuestOperation } from './calendarWasm';
 import { openKeyringStore, KeyringError, loadCachedKek, type CachedKek } from './ky-ui/keyring';
 
 const epochKey = 'ky-calendar-revocation-epoch';
@@ -197,6 +197,13 @@ export class CalendarSession {
     await this.guard(true);
     if (!this.session) throw new Error('Calendar locked.');
     return calendarCrypto.shareCalendar({ ...request, Binding: this.session.proofBinding });
+  }
+
+  /** An operation on an event with guests. The ones that only read don't ask for the session again. */
+  async guestRequest(op: GuestOperation, snapshot: object, item: object, request: object) {
+    await this.guard(op !== 'openInboxItem' && op !== 'guestPeople');
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.guests(op, snapshot, item, { ...request, Binding: this.session.proofBinding });
   }
 
   /** A device proof over the method and path (decoded, as the server reads it) of one sealed object

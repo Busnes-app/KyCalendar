@@ -23,6 +23,8 @@ export interface Occurrence {
 /** An opened item as the forms read it. Events also carry the series' own times, rule and zone,
  * and whether this browser may change them (only objects the holder alone wrote). */
 export interface PersonalItemView {
+  /** An event with guests, or the mark of one that ended. */
+  meeting?: SealedInvite;
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
@@ -41,6 +43,32 @@ export interface PersonalItemView {
     created: string; modified: string;
   } | null;
 }
+/** One guest of the account's own event (clientitip.GuestView). On a copy of somebody else's only `address`. */
+export interface SealedGuest {
+  address: string; answer?: string; answer_by?: string; answer_is_old?: boolean; earlier?: string; earlier_by?: string;
+  message_id?: string; delivered?: boolean; times_only?: boolean; removed?: boolean; behind?: '' | 'never' | 'removed' | 'time' | 'text';
+}
+/** What an event with guests shows beside its text. `mark` is what stays of one that ended: never shown. */
+export interface SealedInvite {
+  organizer: string; mine: boolean; ended: boolean; mark: boolean; answer: string; signed_by?: string; guests: SealedGuest[];
+}
+/** Somebody as their served identity says. `trust`: seen first, remembered, compared, or another one than remembered. */
+export interface GuestPerson { account: string; email: string; safetyNumber: string; head: string; trust: 'new' | 'known' | 'verified' | 'changed';
+  /** Set when they were accepted under another address: that one. */
+  knownEmail?: string;
+  /** Set when somebody else is remembered under this address: comparing the number doesn't settle that. */
+  taken?: true }
+export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'discardGuests' | 'fileInboxItem' | 'openInboxItem' | 'guestPeople';
+/** What a guest operation answers (cmd/calendarwasm guests.go): `steps` go first, in order, then `body` byte for byte. */
+export type GuestResult = {
+  steps?: ShareStep[]; body?: string; notSetUp?: string[];
+  /** `gone`: the server knows nobody with this address any more. */
+  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true })[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
+  people?: GuestPerson[];
+  kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed'; from?: GuestPerson;
+  outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside'; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;
+  guest?: string; answer?: string; old?: boolean;
+};
 /** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */
 export type SealedWrite = { skeleton: string; sealed: Uint8Array; delete?: undefined } | { delete: true };
 
@@ -56,7 +84,8 @@ export interface ShareStep { path: string; body: string; proof: string }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
 export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; mismatch?: undefined; safetyNumber: string; steps: ShareStep[] };
 
-interface Exports {
+type GuestExports = Record<GuestOperation, (snapshot: Uint8Array, item: Uint8Array, request: Uint8Array) => Result<GuestResult>>;
+interface Exports extends GuestExports {
   enrollmentIdentity(identity: Uint8Array): Result<Uint8Array>;
   enrollmentRequest(scope: Uint8Array, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array): Result<Uint8Array>;
   createPersonalCalendar(input: Uint8Array): Result<{body: string; proof: string}>;
@@ -188,6 +217,8 @@ export const calendarCrypto = {
     invoke(wasm => wasm.newPersonalTask(json(snapshot), json(item), json(body))),
   editPersonalTask: (snapshot: object, item: object, edit: object) =>
     invoke(wasm => wasm.editPersonalTask(json(snapshot), json(item), json(edit))),
+  guests: (op: GuestOperation, snapshot: object, item: object, request: object) =>
+    invoke(wasm => wasm[op](json(snapshot), json(item), json(request))),
   sealPersonalMetadata: (snapshot: object, name: string) => invoke(wasm => wasm.sealPersonalMetadata(json(snapshot), utf8.encode(name))),
   parseImport: (file: Uint8Array, zone: string, order: string) =>
     invoke(wasm => wasm.parseImport(file, utf8.encode(zone), utf8.encode(order))).then((out) => JSON.parse(out) as ParsedImport),
