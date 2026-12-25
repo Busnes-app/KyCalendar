@@ -791,6 +791,13 @@ is down then anyway, so nobody can sign in. The staff org is not touched, so sta
 the admin screens. A test restores a capsule taken before a deletion and a suspension, then proves
 every credential type is refused until the poll, and that the poll purges the deleted org.
 
+PostgreSQL's own backup restores the same way, but nothing tells the server. So the database and the
+bucket both keep a restore mark, a number that only goes up; a server refuses a database below the
+bucket's, without one while the bucket has one, or with one that the bucket lacks. `fence-restored-database` does the reset above, passes all storage
+sequences and writes a new mark, in one transaction with no server connected. The mark is raised every
+four minutes, so a shorter step back can stay unnoticed: the runbook always runs the command
+([RESTORE.md](../../RESTORE.md), December 2026).
+
 **Export:** KyIdentity's org export holds directory data only (T "Replicas, Postgres and backups").
 Calendar content is KyCalendar's. While an org is active, every member can already copy their own
 calendars with any CalDAV client. During `deletion_scheduled` only an export-only sign-in reaches

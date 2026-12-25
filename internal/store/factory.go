@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -20,12 +21,25 @@ import (
 
 // Open initializes and returns the configured database store backend.
 func Open(ctx context.Context, cfg config.DatabaseConfig) (Store, error) {
+	return open(ctx, cfg, nil)
+}
+
+// OpenGuarded is Open for a multi-tenant install: every connection refuses a database that was restored
+// and not fenced (RestoredError, restore_mark.go). cell is the first of KY_CELLS.
+func OpenGuarded(ctx context.Context, cfg config.DatabaseConfig, marks RestoreMarks, cell string) (Store, error) {
+	return open(ctx, cfg, newRestoreGuard(marks, cell))
+}
+
+func open(ctx context.Context, cfg config.DatabaseConfig, guard *restoreGuard) (Store, error) {
 	driver := strings.ToLower(cfg.Driver)
 	switch driver {
 	case "sqlite", "sqlite3", "":
+		if guard != nil {
+			return nil, errors.New("only PostgreSQL has a restore mark")
+		}
 		return openSQLite(ctx, cfg.DSN)
 	case "postgres", "postgresql", "pgx":
-		return openPostgres(ctx, cfg.DSN, cfg.MaxOpenConns, cfg.MaxIdleConns, cfg.ConnMaxLifetime)
+		return openPostgresAs(ctx, cfg.DSN, cfg.MaxOpenConns, cfg.MaxIdleConns, cfg.ConnMaxLifetime, guard, "")
 	default:
 		return nil, fmt.Errorf("unsupported database driver: %q (supported: sqlite, postgres)", cfg.Driver)
 	}
@@ -133,10 +147,23 @@ func pgConfig(dsn string) (*pgx.ConnConfig, error) {
 // closes any left idle.
 // Once limit is set, a new connection takes limitSession's limits, and one from before is closed
 // instead of being used again.
-func openPGPool(cfg *pgx.ConnConfig, maxOpen, maxIdle int, lifetime time.Duration, limit *atomic.Bool) *sql.DB {
+// guard, if any, is asked before anything else uses a new connection.
+func openPGPool(cfg *pgx.ConnConfig, maxOpen, maxIdle int, lifetime time.Duration, limit *atomic.Bool, guard *restoreGuard) *sql.DB {
 	db := stdlib.OpenDB(*cfg,
-		stdlib.OptionAfterConnect(func(ctx context.Context, c *pgx.Conn) error {
+		stdlib.OptionAfterConnect(func(ctx context.Context, c *pgx.Conn) (err error) {
+			defer func() {
+				if err != nil { // pgx leaves the connection open
+					closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+					defer cancel()
+					_ = c.Close(closing)
+				}
+			}()
 			c.PgConn().CustomData()[pgExpiresKey] = time.Now().Add(lifetime - rand.N(lifetime/5+1))
+			if guard != nil {
+				if err = guard.check(ctx, c); err != nil {
+					return err
+				}
+			}
 			if !limit.Load() {
 				return nil
 			}
@@ -161,9 +188,18 @@ func openPGPool(cfg *pgx.ConnConfig, maxOpen, maxIdle int, lifetime time.Duratio
 }
 
 func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLifetime time.Duration) (Store, error) {
+	return openPostgresAs(ctx, dsn, maxOpen, maxIdle, maxLifetime, nil, "")
+}
+
+// openPostgresAs is openPostgres with a guard, if any, and with every connection named application,
+// if any (pg_stat_activity).
+func openPostgresAs(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLifetime time.Duration, guard *restoreGuard, application string) (Store, error) {
 	cfg, err := pgConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open postgres database: %w", err)
+	}
+	if application != "" {
+		cfg.RuntimeParams["application_name"] = application
 	}
 
 	if maxOpen <= 0 {
@@ -176,7 +212,7 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 		maxLifetime = 15 * time.Minute
 	}
 	limit := new(atomic.Bool)
-	db := openPGPool(cfg, maxOpen, maxIdle, maxLifetime, limit)
+	db := openPGPool(cfg, maxOpen, maxIdle, maxLifetime, limit, guard)
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
@@ -185,9 +221,10 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 
 	s, err := newSQLStore(ctx, db, "postgres", "")
 	if err != nil {
+		_ = db.Close()
 		return nil, err
 	}
-	s.pgConfig, s.limitSessions = cfg, limit
+	s.pgConfig, s.limitSessions, s.restore = cfg, limit, guard
 	var lockTimeout, stmtTimeout string
 	if err := db.QueryRowContext(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lockTimeout, &stmtTimeout); err == nil {
 		if lockTimeout == "2s" && stmtTimeout == "10s" {

@@ -134,7 +134,7 @@ func runAcceptReplicaConfig(args []string, out io.Writer) error {
 		return errors.New("refusing: accept-replica-config applies to PostgreSQL replicas; SQLite records no replica configuration")
 	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.Database)
+	st, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
