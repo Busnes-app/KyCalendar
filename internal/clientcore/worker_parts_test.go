@@ -2,6 +2,7 @@ package clientcore
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -350,6 +351,88 @@ func TestLateParts(t *testing.T) {
 		}
 		if ics, err := s.c.ExportItem(item); err != nil || !strings.Contains(string(ics), "SUMMARY:Visit") {
 			t.Errorf("late %v isn't exported: %v", places, err)
+		}
+	}
+}
+
+// An entry says where it came from, and a booking holds what a booking page makes and nothing more.
+func TestOrigin(t *testing.T) {
+	s := newSealed(t)
+	split := func(raw string) (string, []byte) {
+		t.Helper()
+		skel, b, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := skeleton.EncodeBase(b, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(skel), plain
+	}
+	event := func(extra string) string { return strings.Replace(visit, "END:VEVENT", extra+"END:VEVENT", 1) }
+	booked := func(raw string, more ...contentkey.PartV2) PersonalItem {
+		t.Helper()
+		var plain []byte
+		s.skel, plain = split(raw)
+		return s.item(append([]contentkey.PartV2{s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "booking"}, plain)}, more...)...)
+	}
+	const people = "ORGANIZER:mailto:host@example.test\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:host@example.test\r\n" +
+		"ATTENDEE;PARTSTAT=ACCEPTED;CN=V\u202eera:mailto:vera@example.test\r\n"
+	turned := strings.Replace(event(people), "SUMMARY:Visit", "SUMMARY:\u2066Vi\u202esit", 1)
+	label, link := s.patch(skeleton.Op{Op: "conference", URL: "https://meet.example/x"})
+	room := s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: label}, link)
+
+	from := func(it PersonalItem, title string) map[string]any {
+		t.Helper()
+		v, err := s.c.ReadItem(it)
+		if err != nil || v["title"] != title {
+			t.Fatalf("%q: %v", v["title"], err)
+		}
+		if ics, err := s.c.ExportItem(it); err != nil || len(ics) == 0 {
+			t.Fatalf("not exported: %v", err)
+		}
+		o, _ := v["origin"].(map[string]any)
+		return o
+	}
+	want := func(name string, got, want map[string]any) {
+		t.Helper()
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+	vera := map[string]any{"booked": true, "room": false, "ended": false, "name": "Vera", "email": "vera@example.test"}
+	want("a booking", from(booked(turned), "Visit"), vera)
+	withRoom := maps.Clone(vera)
+	withRoom["room"] = true
+	want("a booking with a room", from(booked(turned, room), "Visit"), withRoom)
+
+	// The holder's own text stays as they wrote it, for the form; the same text from somebody else doesn't.
+	skel, plain := split(strings.Replace(turned, people, "", 1))
+	s.skel = skel
+	own := s.item(s.holder(contentkey.PartV2{Kind: base, Seq: 1}, plain))
+	want("the holder's own", from(own, "\u2066Vi\u202esit"), nil)
+	own.Late = []int{0}
+	want("under a key of somebody whose access had ended", from(own, "Visit"), map[string]any{"booked": false, "room": false, "ended": true})
+	want("the holder's with a room", from(s.item(s.holder(contentkey.PartV2{Kind: base, Seq: 1}, plain), room), "Visit"),
+		map[string]any{"booked": false, "room": true, "ended": false})
+
+	for name, raw := range map[string]string{
+		"a repetition":   event("RRULE:FREQ=DAILY;COUNT=2\r\n"),
+		"an alarm":       event("BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"),
+		"a file":         event("ATTACH:https://example.test/x\r\n"),
+		"a link":         event("URL:https://example.test/x\r\n"),
+		"a room's link":  event("CONFERENCE;VALUE=URI:https://example.test/x\r\n"),
+		"something else": event("X-OTHER:1\r\n"),
+		"a linked title": strings.Replace(visit, "SUMMARY:", `SUMMARY;ALTREP="https://example.test/x":`, 1),
+		"another entry":  strings.Replace(visit, "END:VCALENDAR", "BEGIN:VJOURNAL\r\nUID:visit\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:x\r\nEND:VJOURNAL\r\nEND:VCALENDAR", 1),
+	} {
+		it := booked(raw)
+		if _, err := s.c.ReadItem(it); err == nil {
+			t.Errorf("a booking with %s opened", name)
+		}
+		if _, err := s.c.ExportItem(it); err == nil {
+			t.Errorf("a booking with %s was exported", name)
 		}
 	}
 }

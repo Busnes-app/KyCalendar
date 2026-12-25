@@ -25,6 +25,8 @@ export interface Occurrence {
 export interface PersonalItemView {
   /** An event with guests, or the mark of one that ended. */
   meeting?: SealedInvite;
+  /** Set when not all of it is from its calendar's people. */
+  origin?: Origin;
   title: string; notes: string; date: string;
   location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
   series_start?: string; series_end?: string; all_day?: boolean;
@@ -43,6 +45,9 @@ export interface PersonalItemView {
     created: string; modified: string;
   } | null;
 }
+/** Where an item comes from (clientcore.Origin): a visitor booked it, the server added its video link,
+ * or whoever wrote it no longer had access. `name` and `email` are the visitor's. */
+export interface Origin { booked: boolean; room: boolean; ended: boolean; name?: string; email?: string }
 /** One guest of the account's own event (clientitip.GuestView). On a copy of somebody else's only `address`. */
 export interface SealedGuest {
   address: string; answer?: string; answer_by?: string; answer_is_old?: boolean; earlier?: string; earlier_by?: string;

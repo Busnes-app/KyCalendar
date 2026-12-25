@@ -160,6 +160,16 @@ describe('EventDialog', () => {
     expect([...container.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['https://example.com']);
   });
 
+  it('says who booked an event and what the server added to it', () => {
+    const ro = { ...recurring, editable: false, origin: { booked: true, room: true, ended: false, name: 'Eve', email: 'eve@example.test' } };
+    const { unmount } = render(<EventDialog calendars={cals} event={ro} initial={formFromEvent(ro, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual(['Booked on a booking page by “Eve” (eve@example.test).', 'The server added the video link.']);
+    unmount();
+    const late = { ...ro, origin: { booked: false, room: false, ended: true } };
+    render(<EventDialog calendars={cals} event={late} initial={formFromEvent(late, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole('note').textContent).toBe('Written by somebody whose access had ended.');
+  });
+
   it('focuses Title when editing, Close when read-only, and Escape closes', () => {
     const onClose = vi.fn();
     const { unmount } = render(<EventDialog calendars={cals} initial={emptyForm(new Date('2026-10-07T09:00:00Z'), new Date('2026-10-07T10:00:00Z'), false, 'cal_p')} onDone={vi.fn()} onClose={onClose} />);

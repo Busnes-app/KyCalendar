@@ -39,13 +39,17 @@ the formats and their checks.
   (`Collection.Owner`, `Role`, `Writable`: from the owner's signed records, the owner pinned); `SharedBy` names the owner of a calendar whose grants give this account a role before that owner is pinned; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its keys.
   `CollectionSnapshot.Older` carries the wraps of the versions before the newest: the newest must open, an older one that
   doesn't only closes what is under it, and only the newest (`Collection.Key`) seals. `Due` (somebody who may no longer read
-  holds the newest version, or an ended key made it) leaves a collection readable and not writable
+  holds the newest version, or an ended key made it; a member, who knows no other member's keys, also sees that the owner's account or
+  identity key was replaced: `contentkey.OwnerKeyReplaced`) leaves a collection readable and not writable
   (`TestOlderWrapsOnlyAdd`, `internal/api` `TestEntriesUnderEarlierKeysOpen`).
   `OpenItem` opens the parts the holder sealed and, by `workerSource`, three kinds the server or a visitor adds under a worker
   key: a feed's base alone in a subscribed collection, a booking page's base as an event's first and only base (never beside a calendar-key part), and the link of a
   meeting's room. Those, and parts under a doubted version (made by an ended key), read as their source and never as the holder's:
   no scheduling state from them counts, and an item with one isn't `HolderOnly`, so it is shown and exported but not edited. Every
   other part keeps the item closed (`TestPartsWithoutTheHoldersKeyOpenAsUntrusted`, `TestOtherPartsWithoutTheHoldersKeyStayClosed`).
+  `OpenedItem.Origin` says so (`Booked`, `Room`, `Ended`), and `ReadItem` answers it as `origin`, with the visitor's `name` and `email` of a
+  booking: every client shows it with the entry. Text of an entry that can't be edited comes without `Bidi_Control` characters. A booking
+  that holds more than a booking page makes (`booking.Plain`) stays closed (`TestOrigin`).
   Skeleton times must match the newest base except for a booking, whose moves change only the skeleton.
   All calendar-key parts of an entry must be one hand's (`oneHand`, `TestOneHand`): the version never goes down in the order of
   `seq`, and a doubted or late part beside a trusted one closes the entry. A room's link must be `https` with a host (`TestRoomLinks`).

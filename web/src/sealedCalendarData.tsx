@@ -100,6 +100,7 @@ export function toEventInfo(calendarID: string, item: Omit<PersonalItem, 'partsV
     // Somebody else's event is theirs to change, a cancelled one is over, and guests of a series can't be told yet.
     editable: writable && !item.unreadable && item.editable === true && !(invite && (!invite.mine || invite.ended || freq !== '')),
     ...(invite ? { invite, cancelled: invite.ended } : {}),
+    ...(item.origin && !item.unreadable ? { origin: item.origin } : {}),
     ...(own && !item.unreadable && !item.alone ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };
 }
@@ -155,7 +156,7 @@ export function toTask(calendarID: string, item: PersonalItem, writable = false)
     duration_min: t.duration_min || undefined, estimate_min: t.estimate_min || undefined, tags: t.tags.length ? t.tags : undefined,
     parent: opt(t.parent), rrule: opt(t.rrule), repeat_from_completion: t.repeat_from_completion || undefined, habit: t.habit || undefined,
     reminders: t.reminders.length ? t.reminders : undefined, created: opt(t.created), modified: opt(t.modified),
-    editable: writable && item.editable === true,
+    editable: writable && item.editable === true, ...(item.origin ? { origin: item.origin } : {}),
   };
 }
 
@@ -190,7 +191,7 @@ export function sealedCalendarDataFor(session: CalendarSession): SealedData {
 
 /** The hosted calendar: sealed personal collections opened in this browser. Items are cached per
  * collection and brought up to date through its change list, so paging a view fetches only what
- * changed; the cache dies with the session. */
+ * changed. Once the session is locked or has ended, nothing that was read stays. */
 export function sealedCalendarData(session: CalendarSession): SealedData {
   const signal = session.lifetime.signal;
   let collections: PersonalCalendar[] = [];
@@ -205,6 +206,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   // Calendars of others whose items could not be read last time, are being read for the first time,
   // or hold too much for the range shown; the user's own still show.
   const missing = new Set<string>(), reading = new Set<string>(), crowded = new Set<string>();
+  // Calendars with an entry that doesn't open, whose keys nobody could be asked for again.
+  const unchecked = new Set<string>();
 
   const listeners = new Set<(what: Late) => void>();
   const telling = new Set<Late>();
@@ -237,6 +240,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   // only itself: the next one still applies a delta. One that still waits its turn serves everybody
   // who asks meanwhile, so a calendar that doesn't answer gathers no queue.
   const waiting = new Map<string, Promise<ItemSnapshot>>();
+  // The record each snapshot was opened with.
+  const openedWith = new WeakMap<ItemSnapshot, PersonalCalendar>();
+  const sameKeys = (a: PersonalCalendar, b: PersonalCalendar) => JSON.stringify(a.snapshot) === JSON.stringify(b.snapshot);
   function sync(calendar: PersonalCalendar): Promise<ItemSnapshot> {
     const same = waiting.get(calendar.id);
     if (same) return same;
@@ -245,9 +251,26 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     const stillShared = () => { if (calendar.shared && !find(calendar.id)) throw new ApiError(404, 'not_found', 'This calendar is no longer shared with you.'); };
     const next = queued.then(async () => {
       waiting.delete(calendar.id);
-      stillShared();
-      const read = (signal: AbortSignal) => syncPersonalItems(calendar, session, signal, good.get(calendar.id));
-      const snapshot = await (calendar.shared ? inTime(signal, sharedReadLimit, read) : read(signal));
+      const read = async (c: PersonalCalendar, prior?: ItemSnapshot) => {
+        stillShared();
+        const work = (signal: AbortSignal) => syncPersonalItems(c, session, signal, prior);
+        const snapshot = await (c.shared ? inTime(signal, sharedReadLimit, work) : work(signal));
+        signal.throwIfAborted();
+        stillShared();
+        openedWith.set(snapshot, c);
+        return snapshot;
+      };
+      const prior = good.get(calendar.id), used = find(calendar.id) ?? calendar;
+      let snapshot = await read(used, prior);
+      // The calendar's key may have been replaced since it was listed: then its entries are read again
+      // under the keys it has now, before one counts as closed.
+      if (unchecked.has(calendar.id) || newlyClosed(snapshot, prior)) {
+        if (await reopen(calendar.id)) unchecked.delete(calendar.id);
+        else unchecked.add(calendar.id);
+        const now = find(calendar.id);
+        if (now && !now.unreadable && !sameKeys(now, used)) snapshot = await read(now, snapshot);
+      }
+      signal.throwIfAborted();
       stillShared();
       good.set(calendar.id, snapshot);
       return snapshot;
@@ -257,10 +280,40 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     return next;
   }
 
+  /** Whether an entry doesn't open that did, or that `prior` didn't try with these keys. */
+  function newlyClosed(snapshot: ItemSnapshot, prior?: ItemSnapshot) {
+    return [...snapshot.items.values()].some((item) => {
+      const was = prior?.items.get(item.name);
+      return item.unreadable && !(prior?.keys === snapshot.keys && was?.unreadable && was.seen?.sealed === item.seen?.sealed);
+    });
+  }
+
+  /** Reads one calendar's keys and chain once more and keeps them, unless a newer listing has. False when
+   * they couldn't be asked for; a calendar that doesn't open with them stays as it was. */
+  async function reopen(id: string): Promise<boolean> {
+    const n = ++listings, half = find(id)?.shared ? 'theirs' : 'own';
+    const work = (signal: AbortSignal) => personalCalendars(signal, () => session.guard(), undefined, id);
+    let again: PersonalCalendar | undefined;
+    try {
+      again = (await (half === 'theirs' ? inTime(signal, sharedOpenLimit, work) : work(signal))).find((c) => c.id === id);
+    } catch {
+      signal.throwIfAborted();
+      return false;
+    }
+    signal.throwIfAborted();
+    if (again?.unanswered) return false;
+    const known = find(id);
+    if (known && again && !again.unreadable && n >= arranged[half] && (known.unreadable || !sameKeys(known, again))) {
+      collections = collections.map((c) => (c === known ? again : c));
+      tell('calendars');
+    }
+    return true;
+  }
+
   // Calendars found withdrawn, each with the listing count then: an older listing never brings one back.
   const withdrawn = new Map<string, number>();
   function forget(id: string) {
-    for (const kept of [good, syncs, waiting, missing, reading, crowded]) kept.delete(id);
+    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked]) kept.delete(id);
   }
 
   // Asks which calendars are still shared with this account, and takes the others off the screen with
@@ -292,7 +345,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   window.addEventListener('focus', whenVisible, { signal });
   document.addEventListener('visibilitychange', whenVisible, { signal });
   const checks = setInterval(whenVisible, sharedCheck);
-  signal.addEventListener('abort', () => clearInterval(checks), { once: true });
+  signal.addEventListener('abort', () => {
+    clearInterval(checks);
+    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked]) kept.clear();
+    collections = [];
+    unopened = 0;
+    listed = othersListed = pendingCreate = pendingSubscribe = undefined;
+  }, { once: true });
 
   function RowActions({ calendar }: { calendar: CalendarInfo; onChanged: () => void }) {
     const [open, setOpen] = useState(false);
@@ -601,7 +660,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   let othersListed: Promise<unknown> | undefined;
   const arranged = { own: 0, theirs: 0 };
   function arrange(half: 'own' | 'theirs', listing: number, rows: PersonalCalendar[]) {
-    if (listing < arranged[half]) return;
+    if (signal.aborted || listing < arranged[half]) return;
     arranged[half] = listing;
     if (half === 'theirs') {
       rows = rows.filter((c) => listing > (withdrawn.get(c.id) ?? 0));
@@ -637,6 +696,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       return collections.map((c) => toCalendarInfo(c, colors, subs.get(c.id)));
     },
     async listEvents(start, end, tz, ids) {
+      signal.throwIfAborted();
       const out: EventInfo[] = [];
       let laidOut = 0, failed = 0;
       const lay = async (c: PersonalCalendar, items: ItemSnapshot['items'], out: EventInfo[]) => {
@@ -809,6 +869,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     onLate: calendar.onLate,
     async listTasks(f) {
       const all: Task[] = [];
+      signal.throwIfAborted();
       if (!listed) await calendar.listCalendars();
       else await listed.catch(() => undefined);
       const lay = async (c: PersonalCalendar, items: ItemSnapshot['items'], out: Task[]) => {
@@ -880,37 +941,51 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     // The module writes one file at a time.
     if (exporting) throw new Error('An export is already running.');
     exporting = true;
-    const calendars: ExportedCalendar[] = [], tokens: string[] = [];
+    const calendars: ExportedCalendar[] = [], marks: string[] = [];
     try {
       await calendar.listCalendars();
       const own = collections.filter((c) => !c.shared);
       const leftOut = await otherCalendars(signal, own);
-      const read = async (c: PersonalCalendar, i: number, again: boolean) => {
+      const unanswered = () => new ApiError(0, 'unanswered', 'A calendar could not be read. Try again.');
+      const read = async (id: string, i: number, again: boolean) => {
         page.throwIfAborted();
-        if (!again) onCalendar(c.name);
+        const now = () => find(id) ?? own[i];
+        if (!again) onCalendar(now().name);
+        // Its key may have been replaced while the list was read.
+        else if (now().unreadable && !(await reopen(id))) throw unanswered();
+        const c = now();
         // Without an answer it may well open: the export stops, and never leaves the calendar out.
-        if (c.unanswered) throw new ApiError(0, 'unanswered', 'A calendar could not be read. Try again.');
+        if (c.unanswered) throw unanswered();
         if (c.unreadable) {
+          if (calendars[i]) return; // as it was read before, or closed then too
           const why = c.changedMembers?.length ? "the key of somebody you share it with changed, and you haven't confirmed the new one"
             : "its key or its name doesn't open with your key";
           calendars[i] = { name: c.name, kind: c.components[0], closed: { id: c.id, why }, ics: [], separate: [], items: [], unreadable: [] };
           return;
         }
-        const asOf = new Date(), { token, items } = await sync(c);
-        if (token === tokens[i]) {
-          calendars[i].asOf = asOf;
-          return;
-        }
-        if (again) {
-          onCalendar(c.name);
+        // An entry that opened and still can't be exported may be under a key replaced since: the keys
+        // are asked for once more, and only new ones make the calendar be read again.
+        for (const last of [false, true]) {
+          const asOf = new Date(), snapshot = await sync(now());
+          if (unchecked.has(id)) throw unanswered();
+          const mark = JSON.stringify([snapshot.token, snapshot.keys]);
+          if (mark === marks[i]) {
+            calendars[i].asOf = asOf;
+            return;
+          }
+          if (again) onCalendar(c.name);
           if (calendars[i]) wipe([calendars[i]]);
+          marks[i] = mark;
+          const used = openedWith.get(snapshot)!;
+          calendars[i] = await exportCollection(used, snapshot.items, asOf, page);
+          if (last || calendars[i].unreadable.every((item) => item.unreadable)) return;
+          if (!(await reopen(id))) throw unanswered();
+          if (sameKeys(now(), used)) return;
         }
-        tokens[i] = token;
-        calendars[i] = await exportCollection(c, items, asOf, page);
       };
       // A calendar may change while the others are read. Each is looked at once more, and read again
       // if it did; what comes later is after the time the export names, so a busy one still ends.
-      for (const again of [false, true]) for (const [i, c] of own.entries()) await read(c, i, again);
+      for (const again of [false, true]) for (const [i, c] of own.entries()) await read(c.id, i, again);
       await othersListed; // it has its own time limits
       page.throwIfAborted();
       await session.guard();

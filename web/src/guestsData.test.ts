@@ -334,7 +334,7 @@ it('goes on with the other messages when a lookup fails or an event has times no
   expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/busy']);
 });
 
-it('keeps unanswered events listed while nobody can say who sent them, and stops with the session', async () => {
+it('keeps unanswered events listed while nobody can say who sent them, and keeps none once the session is locked', async () => {
   const theirs = (uid: string) => stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), uid);
   items = [theirs('a')];
   request.mockResolvedValue({ people: [] });
@@ -348,5 +348,5 @@ it('keeps unanswered events listed while nobody can say who sent them, and stops
   expect(data.waiting().map((w) => w.key)).toEqual(['inbox/later', 'event/cal/1/a.ics']);
   vi.mocked(guestContacts).mockImplementation(async () => { lifetime.abort(); throw new Error('stopped'); });
   await expect(data.refresh()).rejects.toThrow();
-  expect(data.waiting()).toHaveLength(2);
+  expect(data.waiting()).toEqual([]);
 });

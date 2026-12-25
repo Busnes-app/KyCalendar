@@ -22,7 +22,8 @@ calendar objects a booking mails and stores. No storage, HTTP or mail: `internal
 - **`HoldMessage`** is METHOD:REQUEST, STATUS:TENTATIVE, SEQUENCE:0 with fixed text and the
   confirm link only: never the visitor's name or note. **`Booked`** is the member's event
   (SEQUENCE:1, same UID, `TypeProp`); the caller invites the booker and names them
-  (`NameAttendee`). **`Move`** rewrites DTSTART/DTEND for a reschedule.
+  (`NameAttendee`). **`Plain`** is the reading side of a sealed booking: one event with what `Event` writes and the
+  server changes afterwards, nothing else; a property added to `Event` is added there too. **`Move`** rewrites DTSTART/DTEND for a reschedule.
 
 ## Verification
 - `go test ./internal/booking/`

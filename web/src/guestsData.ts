@@ -232,6 +232,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     const sending: Sending = { c, name, etag: item?.etag, body, notSetUp };
     if (key === undefined) await send(sending);
     else {
+      signal.throwIfAborted();
       lost = { key, sending };
       await finish(sending);
     }
@@ -421,6 +422,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
           trust: invite.signed_by !== undefined && absent.includes(invite.organizer.toLowerCase()) ? 'left' : 'unconfirmed', ...(theirs ? { from, trust: from.trust } : {}) });
       }
     }
+    signal.throwIfAborted();
     show(next);
     if (filed) host.changed();
   }
@@ -435,7 +437,13 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   window.addEventListener('focus', look, { signal });
   document.addEventListener('visibilitychange', look, { signal });
   const checks = setInterval(look, 5 * 60_000);
-  signal.addEventListener('abort', () => clearInterval(checks), { once: true });
+  // Nothing that was read stays once the session is locked or has ended.
+  signal.addEventListener('abort', () => {
+    clearInterval(checks);
+    waiting = [];
+    lost = undefined;
+    ids = undefined;
+  }, { once: true });
 
   return {
     known: async (address) => {

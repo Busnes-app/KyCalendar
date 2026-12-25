@@ -4,6 +4,7 @@ import { CalendarOptions } from './CalendarOptions';
 import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
 import { linkify } from '../linkify';
+import { originNotes } from '../origin';
 import { FreeBusyStrip } from './FreeBusyStrip';
 import { StatusLabel, statusText } from './StatusLabel';
 import { RoomList, RoomPicker } from './RoomPicker';
@@ -311,6 +312,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
       <ZoneNotice />
       {error && <p role="alert">{error}</p>}
       {event?.cancelled && <p role="note"><strong>Cancelled.</strong> This event was called off.</p>}
+      {originNotes(event?.origin).map((note) => <p key={note} role="note">{note}</p>)}
       {sent && G ? <G.Sent note={sent} onDone={onDone} /> : readOnly ? (
         <div>
           <p>{event!.all_day ? `${form.start} – ${form.end}` : timeRange(event!)}</p>
