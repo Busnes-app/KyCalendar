@@ -32,28 +32,46 @@ type FreeBusyPeriod struct {
 	Type       FreeBusyType
 }
 
-// Free/busy expansion bounds per request.
+// Free/busy bounds. What waits in the inbox, which others write, has its own, well under those of the stored
+// meetings, so it can't use up what those need.
 const (
 	MaxFreeBusyPeople    = 50
 	MaxFreeBusyRange     = 62 * 24 * time.Hour
-	maxFreeBusyInstances = 5000
-	maxFreeBusyTime      = 2 * time.Second
+	maxFreeBusyInstances = 5000            // a person's stored meetings
+	maxFreeBusyTime      = 2 * time.Second // the stored meetings of a request's people
+	maxInboxInstances    = 1000            // what waits in a person's inbox
+	maxInboxTime         = 500 * time.Millisecond
+	// minInboxItems of the newest messages are read however little time is left: at most a few
+	// milliseconds, and an inbox with only a few is never cut short on a busy server.
+	minInboxItems = 20
 	// maxFreeBusySkeleton bounds an inbox skeleton free/busy reads: times, organizer and
 	// attendees fit well within it, and a larger one counts once a client files it.
 	maxFreeBusySkeleton = 64 << 10
 )
+
+// FreeBusyBudget is the time one request has for the free/busy of all its people.
+type FreeBusyBudget struct {
+	people        int // still to come
+	stored, inbox time.Duration
+}
+
+// NewFreeBusyBudget is the budget for a request that asks PersonalBusy about people accounts.
+func NewFreeBusyBudget(people int) *FreeBusyBudget {
+	return &FreeBusyBudget{people: people, stored: maxFreeBusyTime, inbox: maxInboxTime}
+}
 
 // ErrFreeBusyTooBig is returned when a free/busy request exceeds expansion bounds.
 var ErrFreeBusyTooBig = errors.New("scheduling: free-busy range too large: ask for a shorter one")
 
 // PersonalBusy is u's busy times in [start, end) from their personal, non-subscribed event
 // calendars and from the invitations in their scheduling inbox that no device has filed yet
-// (E2EE EE23: free/busy works before any of the account's devices is online), bounded by
-// maxFreeBusyInstances and maxFreeBusyTime (ErrFreeBusyTooBig past it).
+// (E2EE EE23: free/busy works before any of the account's devices is online), within b. Only the
+// stored meetings can be too many (ErrFreeBusyTooBig): a message in the inbox that can't be counted,
+// or for which there is no room or time, is left out and changes nothing.
 //
 // On a hosted server u's own answer decides how a meeting of someone else counts (countAnswer), and a
 // meeting u removed blocks nothing, whatever newer invitation to it waits in the inbox.
-func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted bool, start, end, begun time.Time) ([]FreeBusyPeriod, error) {
+func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted bool, start, end time.Time, b *FreeBusyBudget) ([]FreeBusyPeriod, error) {
 	own, err := st.Calendars().ListCalendarsByOwner(ctx, ownerUser, u.ID)
 	if err != nil {
 		return nil, err
@@ -64,96 +82,37 @@ func PersonalBusy(ctx context.Context, st store.Store, u *store.User, hosted boo
 			cals = append(cals, c)
 		}
 	}
-	// A copy is bound to its organizer (EE8). stored is, per UID the inbox names, each organizer
-	// of a copy the account holds, whatever its time, with that copy's newest (SEQUENCE, DTSTAMP).
-	uids, err := st.E2EE().InboxUIDs(ctx, u.ID)
-	if err != nil {
-		return nil, err
-	}
-	stored := map[string]map[string]msgPair{}
-	removed := map[uidOrganizer]bool{}
 	self, _ := emailAddress(u)
 	if !hosted {
 		self = ""
 	}
-	if len(uids) > 0 && len(cals) > 0 {
-		ids := make([]string, len(cals))
-		for i, c := range cals {
-			ids[i] = c.ID
-		}
-		held, err := st.Calendars().HeldSkeletons(ctx, ids, uids)
-		if err != nil {
-			return nil, err
-		}
-		for _, o := range held {
-			if time.Since(begun) > maxFreeBusyTime {
-				return nil, ErrFreeBusyTooBig
-			}
-			cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
-			if err != nil {
-				continue // busyIn reports a stored object that doesn't parse
-			}
-			org := OrganizerOf(cal)
-			if hosted && itip.Mark(cal) {
-				removed[uidOrganizer{o.UID, org}] = true
-			}
-			if stored[o.UID] == nil {
-				stored[o.UID] = map[string]msgPair{}
-			}
-			if p, cur := pairOf(cal), stored[o.UID]; !holds(stored, o.UID, org) || cur[org].less(p) {
-				cur[org] = p
-			}
-		}
-	}
-	inbox, err := st.E2EE().InboxSkeletons(ctx, u.ID, maxFreeBusySkeleton)
+	begun := time.Now()
+	share := b.inbox / time.Duration(max(b.people, 1)) // what one person leaves is there for the next ones
+	b.people--
+	latest, dates, err := readInbox(ctx, st, u, cals, hosted, self, start, end, begun.Add(share))
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := parseInbox(inbox, begun)
-	if err != nil {
-		return nil, err
-	}
-	latest := latestInbox(parsed)
-	// Only a message from the stored copy's ORGANIZER supersedes it, and a copy at least as new as
-	// the latest message already has it (filed).
-	for k, in := range latest {
-		if p, ok := stored[k.uid][k.organizer]; ok && !p.less(in.pair) {
-			in.filed = true
-		}
-	}
+	b.inbox -= time.Since(begun)
+
+	// Only a counted message from the stored copy's ORGANIZER that is newer than the copy supersedes it.
 	keep := func(o *store.CalendarObject, cal *ical.Calendar) bool {
 		org := OrganizerOf(cal)
 		in, ok := latest[uidOrganizer{o.UID, org}]
 		return !ok || org == "" || !pairOf(cal).less(in.pair)
 	}
-	out, err := busyIn(ctx, st, cals, start, end, begun, self, keep)
+	begun = time.Now()
+	out, err := busyIn(ctx, st, cals, start, end, begun.Add(b.stored), self, keep)
+	b.stored -= time.Since(begun)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range parsed {
-		if time.Since(begun) > maxFreeBusyTime {
-			return nil, ErrFreeBusyTooBig
-		}
-		it, cal, org := p.item, p.cal, p.organizer
-		if it.Method != "REQUEST" {
-			continue
-		}
-		if _, ok := stored[it.UID]; org == "" || (ok && !holds(stored, it.UID, org)) {
-			continue // no single ORGANIZER, or another organizer's message for a stored copy's UID
-		}
-		in := latest[uidOrganizer{it.UID, org}]
-		if in != nil && (in.filed || in.cancel || (it.RecurrenceID == "" && in.item != it.ID)) {
-			continue // filed, cancelled, or superseded by a later message for the series
-		}
-		if removed[uidOrganizer{it.UID, org}] {
-			continue // it asks again; the time is free until u says yes
-		}
-		if hosted && whole(cal) != nil {
-			continue // no browser of u's opens it, and its dates could be more than can be counted
-		}
-		countAnswer(cal, self, false)
-		if out, err = appendBusy(out, cal, start, end); err != nil {
-			return nil, err
+	for _, in := range latest {
+		out = append(out, in.busy...)
+	}
+	for _, d := range dates {
+		if in := latest[d.of]; in == nil || (!in.filed && !in.cancel) {
+			out = append(out, d.busy...)
 		}
 	}
 	sortBusy(out)
@@ -213,72 +172,136 @@ func OrganizerOf(cal *ical.Calendar) string {
 	return org
 }
 
-// parsedItem is an inbox REQUEST or CANCEL with its skeleton decoded once, and its ORGANIZER.
-type parsedItem struct {
-	item      store.SchedulingInboxItem
-	cal       *ical.Calendar
-	organizer string
+// inboxLatest is the newest whole-series message for one UID and organizer in a scheduling inbox that counts,
+// with the busy times it asks for.
+type inboxLatest struct {
+	pair   msgPair
+	cancel bool
+	filed  bool // the account holds a copy at least as new
+	busy   []FreeBusyPeriod
 }
 
-// parseInbox decodes each REQUEST and CANCEL skeleton once for free/busy. Other methods count
-// for nothing there, and a skeleton that doesn't parse (stored ones are validated) adds nothing.
-func parseInbox(items []store.SchedulingInboxItem, begun time.Time) ([]parsedItem, error) {
-	out := make([]parsedItem, 0, len(items))
-	for _, it := range items {
-		if time.Since(begun) > maxFreeBusyTime {
-			return nil, ErrFreeBusyTooBig
+// inboxDate is an invitation to a single date of a series.
+type inboxDate struct {
+	of   uidOrganizer
+	busy []FreeBusyPeriod
+}
+
+// heldCopy is what the account holds of one organizer's event: the newest message filed, and whether the
+// account removed it.
+type heldCopy struct {
+	pair    msgPair
+	removed bool
+}
+
+// readInbox is what counts of u's scheduling inbox: per UID and ORGANIZER the newest whole-series REQUEST or
+// CANCEL, and the REQUESTs for single dates. It reads the newest messages first, each once, until deadline
+// (minInboxItems at least), and adds at most maxInboxInstances periods. A message is left out as if it hadn't
+// come, so the one before it or the stored copy goes on counting, when it doesn't parse, has no single
+// ORGANIZER or comes from another one than the copy the account holds (EE8), when no browser of a hosted
+// server opens it (whole), and when its times can't be read or don't fit.
+func readInbox(ctx context.Context, st store.Store, u *store.User, cals []*store.Calendar, hosted bool, self itip.Address, start, end, deadline time.Time) (map[uidOrganizer]*inboxLatest, []inboxDate, error) {
+	uids, err := st.E2EE().InboxUIDs(ctx, u.ID)
+	if err != nil || len(uids) == 0 {
+		return nil, nil, err
+	}
+	// The copies the account holds for the inbox's UIDs, whatever their time.
+	held := map[string][][]byte{}
+	if len(cals) > 0 {
+		ids := make([]string, len(cals))
+		for i, c := range cals {
+			ids[i] = c.ID
 		}
-		if it.Method != "REQUEST" && it.Method != "CANCEL" {
-			continue
+		objs, err := st.Calendars().HeldSkeletons(ctx, ids, uids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, o := range objs {
+			held[o.UID] = append(held[o.UID], o.Data)
+		}
+	}
+	copies := map[string]map[string]heldCopy{} // per UID and organizer, decoded when a message needs it
+	latest := map[uidOrganizer]*inboxLatest{}
+	var dates []inboxDate
+	read, room := 0, maxInboxInstances
+	err = st.E2EE().InboxSkeletons(ctx, u.ID, maxFreeBusySkeleton, func(it store.SchedulingInboxItem) bool {
+		if read++; read > minInboxItems && time.Now().After(deadline) {
+			return false
 		}
 		cal, err := ical.NewDecoder(bytes.NewReader(it.Skeleton)).Decode()
 		if err != nil {
-			continue
+			return true
 		}
-		out = append(out, parsedItem{item: it, cal: cal, organizer: OrganizerOf(cal)})
-	}
-	return out, nil
+		org := OrganizerOf(cal)
+		if org == "" {
+			return true
+		}
+		if copies[it.UID] == nil {
+			copies[it.UID] = heldCopies(held[it.UID])
+		}
+		have, holds := copies[it.UID][org]
+		if !holds && len(copies[it.UID]) > 0 {
+			return true
+		}
+		k, date, cancel := uidOrganizer{it.UID, org}, it.RecurrenceID != "", it.Method == "CANCEL"
+		in, cur := &inboxLatest{pair: pairOf(cal), cancel: cancel}, latest[k]
+		switch {
+		case !cancel && hosted && whole(cal) != nil:
+			return true
+		case date:
+			if cancel || have.removed {
+				return true
+			}
+			cur = nil
+		case cur != nil && !cur.pair.less(in.pair):
+			return true
+		default:
+			in.filed = holds && !have.pair.less(in.pair)
+		}
+		free := room
+		if cur != nil {
+			free += len(cur.busy) // in takes its place
+		}
+		if !cancel && !in.filed && !have.removed { // a removed one asks again; the time is free until u says yes
+			countAnswer(cal, self, false)
+			if in.busy, err = busyOf(cal, start, end, free); err != nil {
+				return true
+			}
+		}
+		room = free - len(in.busy)
+		if date {
+			dates = append(dates, inboxDate{of: k, busy: in.busy})
+		} else {
+			latest[k] = in
+		}
+		return true
+	})
+	return latest, dates, err
 }
 
-// holds reports whether stored has a copy of uid from organizer.
-func holds(stored map[string]map[string]msgPair, uid, organizer string) bool {
-	_, ok := stored[uid][organizer]
-	return ok
-}
-
-// inboxLatest is the newest whole-series message for one UID and organizer in a scheduling inbox.
-type inboxLatest struct {
-	item   string
-	pair   msgPair
-	cancel bool
-	filed  bool
-}
-
-// latestInbox is, per UID and ORGANIZER, the inbox's newest whole-series REQUEST or CANCEL.
-func latestInbox(items []parsedItem) map[uidOrganizer]*inboxLatest {
-	out := map[uidOrganizer]*inboxLatest{}
-	for _, pi := range items {
-		it := pi.item
-		if it.RecurrenceID != "" || (it.Method != "REQUEST" && it.Method != "CANCEL") {
-			continue
+// heldCopies is what the account holds of one UID, by organizer.
+func heldCopies(objects [][]byte) map[string]heldCopy {
+	out := map[string]heldCopy{}
+	for _, data := range objects {
+		cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
+		if err != nil {
+			continue // busyIn reports a stored object that doesn't parse
 		}
-		k := uidOrganizer{it.UID, pi.organizer}
-		if k.organizer == "" {
-			continue
+		org := OrganizerOf(cal)
+		c, p := out[org], pairOf(cal)
+		if c.pair.less(p) {
+			c.pair = p
 		}
-		p := pairOf(pi.cal)
-		if cur, ok := out[k]; ok && !cur.pair.less(p) {
-			continue
-		}
-		out[k] = &inboxLatest{item: it.ID, pair: p, cancel: it.Method == "CANCEL"}
+		c.removed = c.removed || itip.Mark(cal)
+		out[org] = c
 	}
 	return out
 }
 
 // busyIn is the busy periods of cals' events in [start, end) that keep (nil: all) admits,
-// unsorted: at most maxFreeBusyInstances in all and maxFreeBusyTime from begun, else
+// unsorted: at most maxFreeBusyInstances in all and until deadline, else
 // ErrFreeBusyTooBig.
-func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, end, begun time.Time, self itip.Address, keep func(*store.CalendarObject, *ical.Calendar) bool) ([]FreeBusyPeriod, error) {
+func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, end, deadline time.Time, self itip.Address, keep func(*store.CalendarObject, *ical.Calendar) bool) ([]FreeBusyPeriod, error) {
 	var out []FreeBusyPeriod
 	for _, c := range cals {
 		objs, err := st.Calendars().ListObjectsInRange(ctx, c.ID, ical.CompEvent, start.Unix(), end.Unix())
@@ -286,7 +309,7 @@ func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, 
 			return nil, err
 		}
 		for _, o := range objs {
-			if time.Since(begun) > maxFreeBusyTime {
+			if time.Now().After(deadline) {
 				return nil, ErrFreeBusyTooBig
 			}
 			cal, err := ical.NewDecoder(bytes.NewReader(o.Data)).Decode()
@@ -297,9 +320,14 @@ func busyIn(ctx context.Context, st store.Store, cals []*store.Calendar, start, 
 				continue
 			}
 			countAnswer(cal, self, true)
-			if out, err = appendBusy(out, cal, start, end); err != nil {
+			busy, err := busyOf(cal, start, end, maxFreeBusyInstances-len(out))
+			if errors.Is(err, calendar.ErrTooManyInstances) {
+				return nil, ErrFreeBusyTooBig
+			}
+			if err != nil {
 				return nil, err
 			}
+			out = append(out, busy...)
 		}
 	}
 	return out, nil
@@ -342,21 +370,18 @@ func countAnswer(cal *ical.Calendar, self itip.Address, own bool) {
 	}
 }
 
-// appendBusy adds cal's busy periods in [start, end) to out, within maxFreeBusyInstances.
-func appendBusy(out []FreeBusyPeriod, cal *ical.Calendar, start, end time.Time) ([]FreeBusyPeriod, error) {
-	busy, err := calendar.BusyTimes(cal, start, end, time.UTC, maxFreeBusyInstances-len(out))
-	if errors.Is(err, calendar.ErrTooManyInstances) {
-		return nil, ErrFreeBusyTooBig
-	}
+// busyOf is cal's busy periods in [start, end), at most limit (calendar.ErrTooManyInstances).
+func busyOf(cal *ical.Calendar, start, end time.Time, limit int) ([]FreeBusyPeriod, error) {
+	busy, err := calendar.BusyTimes(cal, start, end, time.UTC, limit)
 	if err != nil {
 		return nil, err
 	}
-	for _, bt := range busy {
-		typ := FreeBusy
+	out := make([]FreeBusyPeriod, len(busy))
+	for i, bt := range busy {
+		out[i] = FreeBusyPeriod{Start: bt.Start, End: bt.End, Type: FreeBusy}
 		if bt.Tentative {
-			typ = FreeBusyTentative
+			out[i].Type = FreeBusyTentative
 		}
-		out = append(out, FreeBusyPeriod{Start: bt.Start, End: bt.End, Type: typ})
 	}
 	return out, nil
 }

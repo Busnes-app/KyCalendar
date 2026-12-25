@@ -100,8 +100,8 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
   is the holder's marker `kycalendar:outside-calendar` (set when the browser creates the
   collection for a subscription, kept by renames), only when the object is
   that one base labelled `feed`, and only through a served wrap for the part's key version; it
-  reads as source `feed`, never the holder's, so it is never edited. Elsewhere a worker part is
-  still a placeholder. The subscribe form says the server reads the link and its events while
+  reads as source `feed`, never the holder's, so it is never edited. Elsewhere a worker part
+  opens only as `docs/CONTENT-ENCRYPTION-FORMAT.md` "What a reading client opens" lists. The subscribe form says the server reads the link and its events while
   refreshing.
 - **Import** reads the file in the browser (Wasm `parseImport`, at most 1 MiB, at most 5000
   items): a CSV by the self-hosted rules (`csvimport`, the same skip reasons), an .ics split by

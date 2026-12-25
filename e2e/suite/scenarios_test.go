@@ -117,8 +117,9 @@ func TestScenarios(t *testing.T) {
 		return s.sql("kynotes", q) == "3"
 	})
 	// KyPost creates accounts in multi mode only from signed directory webhooks, never from OIDC
-	// tokens. Trigger a full resync now that KyPost holds orgs A, B, and C.
-	s.staff.must(200, "POST", issuer+"/api/admin/systems/"+s.kypostSystemID+"/resync", nil, nil)
+	// tokens. Trigger a full resync now that KyPost holds orgs A, B, and C. KyIdentity asks for a
+	// second factor before one since its 64764fec; earlier versions accept it too.
+	s.staff.admin(s.adminPass, 200, "POST", issuer+"/api/admin/systems/"+s.kypostSystemID+"/resync", nil)
 	waitUntil(t, 45*time.Second, "KyPost provisioned a1, a2, b1, c1 via directory webhook", func() bool {
 		q := fmt.Sprintf("SELECT count(*) FROM kypost_tenancy.user_orgs WHERE org_id IN ('%s','%s','%s')",
 			orgs["A"].id, orgs["B"].id, orgs["C"].id)

@@ -88,7 +88,7 @@ func TestCancelKeepsACopyAnsweredOnTheCard(t *testing.T) {
 		fb, err := scheduling.PersonalBusy(context.Background(), st, bob, false,
 			time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
 			time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC),
-			time.Now())
+			scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(fb) != 0 {
 			t.Fatalf("bob's cancelled copy reads busy: %v %+v", err, fb)
 		}

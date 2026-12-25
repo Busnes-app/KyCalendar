@@ -11,6 +11,7 @@ import type { CalendarSession } from './calendarSession';
 vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), listedCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn() }));
 vi.mock('./personalItems', () => ({
   syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
+  keyChanged: 'rotate_required', keyChangedText: 'The key changed.', errorCode: async (r: Response) => ((await r.json().catch(() => ({}))) as { code?: string }).code ?? '',
   ItemConflict: class ItemConflict extends Error {},
   ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number, readonly code = '') { super('failed'); } },
 }));
@@ -26,7 +27,7 @@ const sessions: AbortController[] = [];
 afterEach(() => { for (const s of sessions.splice(0)) s.abort(); sharing.SHARING = true; cleanup(); vi.resetAllMocks(); localStorage.clear(); });
 beforeEach(() => { vi.mocked(syncPersonalItems).mockResolvedValue({ token: '', items: new Map() }); });
 
-const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} };
+const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} };
 const work: PersonalCalendar = { id: 'work', name: 'Work', components: ['VEVENT'], readOnly: false, snapshot };
 const lists: PersonalCalendar = { id: 'tasks', name: 'Tasks', components: ['VTODO'], readOnly: false, snapshot };
 const closed: PersonalCalendar = { id: 'closed', name: "Calendar that can't be opened here", components: ['VEVENT'], readOnly: true, unreadable: true, snapshot,
@@ -116,6 +117,27 @@ it('refuses a range with more instances than the views lay out', async () => {
   const data = sealedCalendarData(session());
   await data.listCalendars();
   await expect(data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).rejects.toThrow('Too many events');
+});
+
+it('shows the user\'s own events first, then as many invitations as there is room for', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  const from = (answer: string) => ({ organizer: 'ann@x.test', mine: false, ended: false, mark: false, answer, guests: [] }) as unknown as PersonalItem['meeting'];
+  const items = [...Array.from({ length: 4 }, (_, i) => item('i' + i, { meeting: from('NEEDS-ACTION') })), item('yes', { meeting: from('ACCEPTED') }),
+    item('mine', { meeting: { ...from('')!, mine: true } }), item('own')];
+  vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map(items.map((i) => [i.name, i])) });
+  let each = 1200;
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(async (uid) => Array.from({ length: each }, (_, i) => ({ uid, recurrence_id: String(i), all_day: false, start_ms: i, end_ms: i + 1 })));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const titles = async () => {
+    const events = await data.listEvents(new Date(0), new Date(1), 'UTC', ['work']);
+    return [[...new Set(events.map((e) => e.title))], events.length, data.cutShort!(events)];
+  };
+  expect(await titles()).toEqual([['Title mine', 'Title own', 'Title yes', 'Title i0'], 4800, true]);
+  each = 10;
+  expect(await titles()).toEqual([['Title mine', 'Title own', 'Title yes', 'Title i0', 'Title i1', 'Title i2', 'Title i3'], 70, false]);
+  each = 3000; // the user's own alone are too many
+  await expect(titles()).rejects.toThrow('Too many events');
 });
 
 it('syncs each collection from its last snapshot', async () => {
@@ -641,6 +663,40 @@ it('renames with a sealed name and never sends the colour', async () => {
   expect(savedColors().work).toBe('#111111');
 });
 
+it('reads the calendars again when a key it still used was replaced', async () => {
+  const { data } = await writableData();
+  const told = vi.fn();
+  data.onLate!(told);
+  vi.mocked(calendarCrypto.sealPersonalMetadata).mockResolvedValue(new Uint8Array([1]));
+  vi.mocked(secureFetch).mockResolvedValue(Response.json({ code: 'rotate_required' }, { status: 409 }));
+  await expect(data.patchCalendar!('work', { name: 'Job' })).rejects.toMatchObject({ status: 409, code: 'rotate_required', message: 'The key changed.' });
+  await vi.waitFor(() => expect(told.mock.calls.flat().sort()).toEqual(['calendars', 'items']), 3000);
+  told.mockClear();
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject).mockRejectedValueOnce(new ItemWriteFailed(409, 'rotate_required'));
+  await expect(data.createEvent!('work', body)).rejects.toMatchObject({ code: 'rotate_required' });
+  await vi.waitFor(() => expect(told.mock.calls.flat().sort()).toEqual(['calendars', 'items']), 3000);
+  // Any other refusal says nothing about the key.
+  told.mockClear();
+  vi.mocked(secureFetch).mockResolvedValue(new Response('', { status: 500 }));
+  await expect(data.patchCalendar!('work', { name: 'Job' })).rejects.toMatchObject({ code: 'rename_failed' });
+  await new Promise((go) => setTimeout(go, 1200));
+  expect(told).not.toHaveBeenCalled();
+});
+
+it('says why a calendar whose key must be replaced is view only, and offers no new name', async () => {
+  const due = { readOnly: true, due: true as const };
+  vi.mocked(personalCalendars).mockResolvedValue([{ ...work, ...due }, { ...work, ...due, id: 'feed', subscribed: true }, { ...theirs, ...due }]);
+  const data = sealedCalendarData(session());
+  const rows = await data.listCalendars();
+  expect(rows.map((r) => r.role)).toEqual(['reader', 'reader', 'reader']);
+  const { RowNote } = data;
+  render(<>{rows.map((r) => <div key={r.id} data-testid="note">{RowNote && <RowNote calendar={r} onChanged={() => {}} />}</div>)}</>);
+  const own = 'View only until its encryption key is replaced.';
+  expect(screen.getAllByTestId('note').map((e) => e.textContent)).toEqual([own, own, 'From ann@example.test · view only until its encryption key is replaced']);
+  for (const { id } of rows) await expect(data.patchCalendar!(id, { name: 'Job' })).rejects.toThrow(/read-only/);
+  expect(calendarCrypto.sealPersonalMetadata).not.toHaveBeenCalled();
+});
 
 it('says so when no event lays out, rather than showing an empty calendar', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);

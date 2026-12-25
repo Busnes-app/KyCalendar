@@ -1,37 +1,87 @@
 package calendar
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-ical"
 	"github.com/teambition/rrule-go"
 )
 
-// maxSharedDays bounds one date of a series that others are invited to.
-const maxSharedDays = 31
+// What others can be invited to: maxSharedDays bounds one date of a series, maxSharedLeftOut the dates left
+// out of it.
+const (
+	maxSharedDays    = 7
+	maxSharedLeftOut = 500
+)
+
+// sharedRuleParts are the parts of an RRULE (RFC 5545 3.3.10) that Shareable reads.
+var sharedRuleParts = []string{"FREQ", "INTERVAL", "COUNT", "UNTIL", "WKST", "BYSETPOS", "BYMONTH", "BYMONTHDAY", "BYYEARDAY",
+	"BYWEEKNO", "BYDAY", "BYHOUR", "BYMINUTE", "BYSECOND"}
 
 // Shareable reports whether others can be invited to master, the one event of an object: it happens once, or
-// repeats by one rule, at most once a day and with dates of at most maxSharedDays. So what one sender puts into
-// somebody else's calendar stays few entries, however the rule is written. RDATE could name thousands.
+// repeats by one rule, at most once a day, with dates of at most maxSharedDays, the first of them its DTSTART.
+// So what one sender puts into somebody else's calendar stays few entries, however the rule is written, says the
+// same to everybody who reads it, and is stepped through without a search. RDATE could name thousands.
 func Shareable(master *ical.Component) bool {
-	if len(master.Props[ical.PropRecurrenceDates]) > 0 {
+	s, err := spanOf(master, time.UTC)
+	if err != nil || !YearsInRange(s.start, s.endAt(s.start)) || len(master.Props[ical.PropRecurrenceDates]) > 0 {
+		return false
+	}
+	leftOut := 0
+	for _, p := range master.Props[ical.PropExceptionDates] {
+		leftOut += 1 + strings.Count(p.Value, ",")
+	}
+	if leftOut > maxSharedLeftOut {
 		return false
 	}
 	rules := master.Props[ical.PropRecurrenceRule]
 	if len(rules) == 0 {
 		return true
 	}
+	if len(rules) > 1 || s.endAt(s.start).After(s.start.AddDate(0, 0, maxSharedDays)) {
+		return false
+	}
+	// A part written twice could mean one thing here and another to a guest's program.
+	parts := map[string]string{}
+	for _, part := range strings.Split(strings.ToUpper(rules[0].Value), ";") {
+		k, v, _ := strings.Cut(part, "=")
+		if _, twice := parts[k]; twice || !slices.Contains(sharedRuleParts, k) {
+			return false
+		}
+		parts[k] = v
+	}
 	opt, err := master.Props.RecurrenceRule()
-	if len(rules) > 1 || err != nil || opt == nil || len(opt.Byhour) > 1 || len(opt.Byminute) > 1 || len(opt.Bysecond) > 1 {
+	if err != nil || opt == nil || len(opt.Byhour) > 1 || len(opt.Byminute) > 1 || len(opt.Bysecond) > 1 {
 		return false
 	}
-	switch opt.Freq {
-	case rrule.YEARLY, rrule.MONTHLY, rrule.WEEKLY, rrule.DAILY:
-	default:
+	_, counted := parts["COUNT"]
+	_, stepped := parts["INTERVAL"]
+	until, ends := parts["UNTIL"]
+	switch {
+	case opt.Freq != rrule.YEARLY && opt.Freq != rrule.MONTHLY && opt.Freq != rrule.WEEKLY && opt.Freq != rrule.DAILY,
+		counted && (ends || opt.Count < 1 || opt.Count > maxLastEndOccurrences),
+		stepped && opt.Interval < 1,
+		s.floating && strings.HasSuffix(until, "Z"): // it would end on another date in each zone
 		return false
 	}
-	s, err := spanOf(master, time.UTC)
-	return err == nil && s.endAt(s.start).Sub(s.start) <= maxSharedDays*24*time.Hour
+	if u, ok := zonedUntil(rules[0], s.start.Location(), s.allDay); ok {
+		opt.Until = u
+	}
+	return SafeRule(opt, s.start) && (!ends || !opt.Until.Before(s.start)) && startsOn(*opt, s.start)
+}
+
+// startsOn reports whether start is a date of the rule itself. Every period is looked at, not every
+// opt.Interval-th: start lies in the first one, and a later date ends the search.
+func startsOn(opt rrule.ROption, start time.Time) bool {
+	opt.Dtstart, opt.Until, opt.Interval, opt.Count = start, start, 1, 0
+	rule, err := rrule.NewRRule(opt)
+	if err != nil {
+		return false
+	}
+	first, ok := rule.Iterator()()
+	return ok && first.Equal(start)
 }
 
 // LastEnd is when the last date of master, one that Shareable takes, ends; false for one that goes on without

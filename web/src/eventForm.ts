@@ -65,6 +65,30 @@ export function formFromEvent(ev: EventInfo, scope: 'this' | 'all'): FormState {
   };
 }
 
+// startDay is the weekday a weekly series has by its own start: the start's date in zone, or as
+// written for whole days ('' without a start).
+export function startDay(f: Pick<FormState, 'start' | 'allDay'>, zone: string): string {
+  const d = parseLocal(f.start);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: f.allDay ? undefined : zone }).format(d).slice(0, 2).toUpperCase();
+}
+
+// fixedDay is the weekday the form can't take away: a series' first date is one of its own dates.
+// '' for a stored series that has it otherwise, as long as its start and rule stay as they are: any
+// change of either would drop its single changed dates.
+export function fixedDay(f: FormState, zone: string, stored?: FormState): string {
+  const day = startDay(f, zone);
+  const same = stored && stored.start === f.start && stored.allDay === f.allDay && stored.freq === f.freq
+    && [...stored.weekdays].sort().join() === [...f.weekdays].sort().join();
+  return same && f.weekdays.length > 0 && !f.weekdays.includes(day) ? '' : day;
+}
+
+// moveStart is the weekdays after the start moved: the only one follows it, several stay.
+export function moveStart(f: FormState, to: Pick<FormState, 'start' | 'allDay'>, zone: string): string[] {
+  const day = startDay(to, zone);
+  return f.weekdays.length === 1 && day ? [day] : f.weekdays;
+}
+
 // bodyFromForm builds the API body, or returns a message for the user.
 export function bodyFromForm(f: FormState, zone: string, scope?: 'all' | 'this', recurrenceId?: string): EventBody | string {
   const start = parseLocal(f.start);

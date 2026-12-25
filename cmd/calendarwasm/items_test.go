@@ -85,6 +85,35 @@ func TestPersonalItemEditRoundTrip(t *testing.T) {
 	}
 }
 
+// An item new under a replaced key (clientcore.LateParts) reads and is never edited: an edit would seal
+// it anew as the holder's own.
+func TestLateItemIsReadOnly(t *testing.T) {
+	collection := itemSetup(t)
+	item, err := writeItem(t, collection, personalItem{UID: "u1", Component: ical.CompEvent}, itemDraft{Title: "one", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, _ := json.Marshal(map[string]any{"Sealed": item.Sealed, "Before": "", "Late": []int{}, "Newest": 2})
+	late := invokeAccount(t, func(in [][]byte) (any, error) {
+		out, err := lateParts(in)
+		return map[string]any{"late": out}, err
+	}, served)
+	if places, _ := late["late"].([]any); len(places) != 1 || places[0] != 0.0 {
+		t.Fatalf("late: %v", late)
+	}
+	item.Late = []int{0}
+	if v, err := readItem(t, collection, item); err != nil || v["title"] != "one" || v["editable"] != false {
+		t.Fatalf("reads as %v %v", v, err)
+	}
+	if _, err := writeItem(t, collection, item, itemDraft{Title: "two"}); err == nil {
+		t.Fatal("sealed a late item as the holder's")
+	}
+	edit := `{"fields":{"title":"x","location":"","description":"","start":"2026-12-20T12:00:00Z","end":"2026-12-20T13:00:00Z","all_day":false,"zone":"UTC","repeat":{"freq":""}},"scope":"all"}`
+	if _, _, err := eventWrite(t, editPersonalEvent, collection, item, edit); err == nil {
+		t.Fatal("sealed a late event as the holder's")
+	}
+}
+
 // Every field an item can be created with stays editable: text beyond the patch bound is
 // refused at create, and text at the bound edits.
 func TestPersonalItemFieldsStayEditable(t *testing.T) {
@@ -122,9 +151,9 @@ func TestPersonalItemFieldsStayEditable(t *testing.T) {
 	}
 }
 
-// W3 opens only client calendar-key parts. A server-added meeting patch (worker key) is
-// refused here, and the page shows the item as a placeholder instead of failing the view.
-func TestPersonalItemRefusesWorkerParts(t *testing.T) {
+// A server-added meeting link (worker key) opens with the key served beside it, and the browser never
+// writes such an item: sealing it again would make the link the holder's own.
+func TestPersonalItemWithAMeetingLinkIsReadOnly(t *testing.T) {
 	collection := itemSetup(t)
 	item, err := writeItem(t, collection, personalItem{UID: "u4", Component: ical.CompEvent},
 		itemDraft{Title: "t", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
@@ -141,7 +170,28 @@ func TestPersonalItemRefusesWorkerParts(t *testing.T) {
 	}
 	item.Sealed, _ = contentkey.EncodePartsV2(append(parts, p))
 	if _, err := readItem(t, collection, item); err == nil {
-		t.Fatal("opened a part this browser does not verify")
+		t.Fatal("opened a part without its key")
+	}
+	var row personalSnapshot
+	json.Unmarshal(collection, &row)
+	key, err := activeAccount.OpenCollection(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := wk.WrapForV2("org-a", "personal", 1, key.Key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.WorkerKeys = []workerKeyWire{{ID: wk.ID, KeyVersion: 1, Wrapped: wrapped}}
+	v, err := readItem(t, collection, item)
+	if err != nil || v["title"] != "t" || v["editable"] != false || !strings.Contains(v["notes"].(string), "https://meet.example/x") {
+		t.Fatalf("an event with a meeting link: %v %v", v, err)
+	}
+	if _, err := writeItem(t, collection, item, itemDraft{Title: "mine"}); err == nil {
+		t.Fatal("sealed the server's link as the holder's own")
+	}
+	if _, _, err := eventWrite(t, deletePersonalOccurrence, collection, item, "20261220T120000Z"); err == nil {
+		t.Fatal("rewrote an event with the server's link")
 	}
 }
 

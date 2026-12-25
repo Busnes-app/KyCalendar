@@ -544,6 +544,21 @@ func (kc *KeyChain) PartUntrusted(p PartV2, arrived, rotateSeen uint64) bool {
 	return rotateSeen != 0 && arrived > rotateSeen
 }
 
+// OnlyEver reports whether account is the one holder every record of the calendar's verified chain
+// lists: nobody else was ever given one of its keys.
+func (kc *KeyChain) OnlyEver(account string) bool {
+	if kc == nil || kc.Scope != "calendar" || len(kc.Accepted) == 0 {
+		return false
+	}
+	for _, r := range kc.Accepted {
+		hs := holdersOf(r)
+		if len(hs) != 1 || !hs[holder{"account", account}] {
+			return false
+		}
+	}
+	return true
+}
+
 // FoldFacts are what EE8's fold rule reads from a calendar's verified chain: owned when its record
 // #1 is account's own `create`, signed by account as the calendar's personal owner (the chain was
 // verified with account as Owner, so record #1 stood as the owner's, not as a group grant
