@@ -1,6 +1,7 @@
 package clientitip
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -127,7 +128,7 @@ func outgoing(cal *ical.Calendar, method string, from, to itip.Address) ([]byte,
 	if len(raw) > calpart.MaxOutgoing {
 		return nil, nil, ErrTextTooLong
 	}
-	out, code := calpart.CheckOutgoing(raw, method, from.Email(), to.Email())
+	out, code := calpart.CheckOutgoing(context.Background(), raw, method, from.Email(), to.Email())
 	if code != calpart.None {
 		return nil, nil, ErrNotMailable
 	}

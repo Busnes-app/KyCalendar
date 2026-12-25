@@ -81,7 +81,7 @@ func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
 	if strings.Contains(ics, "bob") || strings.Count(ics, "ATTENDEE") != 1 || !strings.Contains(ics, "ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:"+patAddr) {
 		t.Fatalf("the mail:\n%s", ics)
 	}
-	out, code := calpart.CheckOutgoing([]byte(ics), "REQUEST", "alice@acme.example", patAddr)
+	out, code := calpart.CheckOutgoing(t.Context(), []byte(ics), "REQUEST", "alice@acme.example", patAddr)
 	if code != calpart.None {
 		t.Fatalf("KyPost refuses it: %s", code)
 	}
@@ -100,7 +100,7 @@ func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
 	}
 	second, shown := alice.approved(moved, both, patAddr)
 	ics, record = read(only(t, &Plan{Messages: second.Messages}, patAddr))
-	out, _ = calpart.CheckOutgoing([]byte(ics), "REQUEST", "alice@acme.example", patAddr)
+	out, _ = calpart.CheckOutgoing(t.Context(), []byte(ics), "REQUEST", "alice@acme.example", patAddr)
 	if subject, text := out.Text(true); record != "changed" || subject != shown.Subject || text != shown.Text {
 		t.Fatalf("the change, %q: KyPost writes %q, shown %q", record, subject, shown.Subject)
 	}
@@ -168,7 +168,7 @@ func TestAnswerToAnOrganizerOutside(t *testing.T) {
 		t.Fatalf("the answer: %+v, %v", plan, err)
 	}
 	ics, _ := read(plan.Messages[0])
-	if out, code := calpart.CheckOutgoing([]byte(ics), "REPLY", "bob@acme.example", patAddr); code != calpart.None || out.UID != "uid-pat" || !strings.Contains(ics, "SEQUENCE:3\r\n") ||
+	if out, code := calpart.CheckOutgoing(t.Context(), []byte(ics), "REPLY", "bob@acme.example", patAddr); code != calpart.None || out.UID != "uid-pat" || !strings.Contains(ics, "SEQUENCE:3\r\n") ||
 		!strings.Contains(ics, "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@acme.example") || strings.Contains(ics, "carol") || strings.Contains(ics, "agenda") {
 		t.Fatalf("the reply, %s:\n%s", code, ics)
 	}

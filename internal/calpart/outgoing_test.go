@@ -34,11 +34,11 @@ func outgoingExamples(t *testing.T) map[string]outgoingExample {
 func TestCheckOutgoingSharedExamples(t *testing.T) {
 	for _, x := range outgoingExamples(t) {
 		ics := strings.Join(x.Lines, "\r\n") + "\r\n"
-		if _, code := CheckOutgoing([]byte(ics), x.Method, x.From, x.Recipient); code != None {
+		if _, code := CheckOutgoing(t.Context(), []byte(ics), x.Method, x.From, x.Recipient); code != None {
 			t.Errorf("%s: %s", x.Name, code)
 		}
 		for _, c := range x.Changes {
-			if _, code := CheckOutgoing([]byte(strings.Replace(ics, c.Find, c.Put, 1)), x.Method, x.From, x.Recipient); string(code) != c.Answer {
+			if _, code := CheckOutgoing(t.Context(), []byte(strings.Replace(ics, c.Find, c.Put, 1)), x.Method, x.From, x.Recipient); string(code) != c.Answer {
 				t.Errorf("%s, %s: %q, want %q", x.Name, c.Name, code, c.Answer)
 			}
 		}
@@ -77,7 +77,7 @@ func TestCheckOutgoingRefusesHiddenText(t *testing.T) {
 		if changed == ics {
 			t.Errorf("%s: nothing changed", name)
 		}
-		if _, code := CheckOutgoing([]byte(changed), x.Method, x.From, x.Recipient); code != BadICS {
+		if _, code := CheckOutgoing(t.Context(), []byte(changed), x.Method, x.From, x.Recipient); code != BadICS {
 			t.Errorf("%s: %q", name, code)
 		}
 	}
@@ -112,7 +112,7 @@ func TestMailTextSharedExamples(t *testing.T) {
 			}
 			ics = strings.Replace(ics, c.Find, c.Put, 1)
 		}
-		out, code := CheckOutgoing([]byte(ics), x.Method, x.From, x.Recipient)
+		out, code := CheckOutgoing(t.Context(), []byte(ics), x.Method, x.From, x.Recipient)
 		if code != None {
 			t.Errorf("%s: %s", m.Name, code)
 			continue
