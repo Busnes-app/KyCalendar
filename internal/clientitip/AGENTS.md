@@ -61,6 +61,7 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     what arrives, time zones and parameters included. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`; a repeating event is refused.
   - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
     counts, and so is one from before a removal or to an event that was called off (`TestAnswerFromBefore`).
+    Somebody invited again after a removal starts over (`TestAnswerFromBeforeARemoval`).
     Nothing unsigned counts or changes a signed copy, also after its end.
   - A message is refused that names no organizer, is about another event than the copy, or is larger than what
     this client sends (`guests_edge_test.go`).

@@ -151,7 +151,9 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 			if g.Answer != nil {
 				g.Earlier, g.Answer = g.Answer, nil // removed, or invited anew
 			}
-			g.Removed = !invited
+			if g.Removed = !invited; invited {
+				g.Versions = nil // starts over: nothing sent before can make an old answer count
+			}
 		}
 		off := g.Removed || ed.New == nil
 		// Someone who never heard of the event needs no cancellation.
@@ -486,13 +488,16 @@ func Guests(object []byte, state skeleton.State) ([]GuestView, error) {
 	out := make([]GuestView, 0, len(in.Guests))
 	for _, g := range in.Guests {
 		v := GuestView{Address: strings.TrimPrefix(g.Address, "mailto:"), Removed: g.Removed}
+		n, since := g.Newest(), in.Moved
+		if n != nil {
+			since = max(since, n.Since)
+		}
 		if g.Answer != nil {
-			v.Answer, v.AnswerBy, v.AnswerIsOld = g.Answer.PartStat, g.Answer.By, g.Answer.Sequence < in.Moved
+			v.Answer, v.AnswerBy, v.AnswerIsOld = g.Answer.PartStat, g.Answer.By, g.Answer.Sequence < since
 		}
 		if g.Earlier != nil {
 			v.Earlier, v.EarlierBy = g.Earlier.PartStat, g.Earlier.By
 		}
-		n := g.Newest()
 		switch {
 		case n == nil:
 			v.Behind = BehindNever

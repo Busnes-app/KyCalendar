@@ -591,6 +591,11 @@ func TestV2Ordering(t *testing.T) {
 		t.Fatal("an older signed reply after a newer one applied")
 	}
 	// An unsigned RSVP answer after a signed reply is shown beside it and leaves it unchanged.
+	for _, old := range []Pair{{3, at("20261202T090000Z")}, {3, at("20261201T090000Z")}, {2, at("20261205T090000Z")}} {
+		if o.ApplyReply("mailto:bob@example.com", old, false) != Ignore {
+			t.Fatalf("a reply that isn't newer than the signed one came back without its signature: %v", old)
+		}
+	}
 	if o.ApplyReply("mailto:bob@example.com", Pair{4, at("20261204T090000Z")}, false) != ShowBeside {
 		t.Fatal("an unsigned answer after a signed reply wasn't shown beside it")
 	}

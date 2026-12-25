@@ -299,7 +299,8 @@ func (in *InstanceState) Completes(id string, p Pair, method string, skeletonHas
 
 // ApplyReply orders an attendee's reply on the organizer's copy, per attendee: one attendee's
 // reply never orders another's. A signed reply applies only above that attendee's signed pair;
-// an unsigned one changes only the unsigned pair, and is shown beside a signed one.
+// an unsigned one changes only the unsigned pair, and is shown beside a signed one: one that isn't
+// higher than the signed pair is an old reply, whoever took its signature off.
 func (in *InstanceState) ApplyReply(address string, p Pair, signed bool) Outcome {
 	address = NormalizeAddress(address)
 	i := slices.IndexFunc(in.Replies, func(r ReplyState) bool { return r.Address == address })
@@ -316,7 +317,7 @@ func (in *InstanceState) ApplyReply(address string, p Pair, signed bool) Outcome
 		r.Signed = &pc
 		return Apply
 	}
-	if !p.After(r.Unsigned) {
+	if !p.After(r.Unsigned) || (r.Signed != nil && !p.After(r.Signed)) {
 		return Ignore
 	}
 	r.Unsigned = &pc
