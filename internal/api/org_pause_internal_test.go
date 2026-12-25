@@ -92,6 +92,9 @@ func (w *pauseWorld) reads() int { return len(w.list.requests()) }
 // want checks the browser and the phone on two routes each.
 func (w *pauseWorld) want(when string, web int, webCode string, phone int, phoneCode string) {
 	w.Helper()
+	if web == http.StatusUnauthorized && w.s.hosted() {
+		webCode = "session_revoked" // whatever ended it: the page drops its cached key on this code only
+	}
 	// The app goes by the two E2EE routes before it erases anything; a working sign-in needs a device there.
 	paths := []string{"/api/calendars", "/api/booking-types"}
 	if phone != 200 {
@@ -465,12 +468,14 @@ func TestAnExpiredSignInOfADisabledAccountEnds(t *testing.T) {
 		}
 		answers := func(code string) {
 			t.Helper()
-			r := httptest.NewRequest(http.MethodGet, "/api/calendars", nil)
-			r.Header.Set("Authorization", "Bearer "+phone)
-			rec := httptest.NewRecorder()
-			var got struct{ Code string }
-			if w.s.ServeHTTP(rec, r); rec.Code != http.StatusUnauthorized || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Code != code {
-				t.Errorf("%s: %d %s, want 401 %s", before, rec.Code, rec.Body, code)
+			for _, path := range []string{"/api/calendars", "/api/booking-types"} {
+				r := httptest.NewRequest(http.MethodGet, path, nil)
+				r.Header.Set("Authorization", "Bearer "+phone)
+				rec := httptest.NewRecorder()
+				var got struct{ Code string }
+				if w.s.ServeHTTP(rec, r); rec.Code != http.StatusUnauthorized || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Code != code {
+					t.Errorf("%s: %s: %d %s, want 401 %s", before, path, rec.Code, rec.Body, code)
+				}
 			}
 		}
 		switch before {

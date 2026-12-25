@@ -299,18 +299,21 @@ WHERE u.org_id = ? AND u.sso_issuer = sso_ended_subjects.issuer AND u.sso_subjec
 	// Every ended sign-in of the org forgets whose it was. If its phones are told to erase, org_erased
 	// keeps that answer, and of its times only the day of the purge stays: the sweeper drops the row
 	// NativeTombstoneTTL after that day. Otherwise the sign-ins stay revoked, but for someone disabled
-	// before (forgetGoneAccounts).
+	// before (forgetAccounts), and that somebody removed the phone is told for as long.
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id = ?)`), org); err != nil {
 		return err
 	}
-	dayEnd := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	dayEnd := endOfToday()
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET user_id = '', org_id = '', sid_hash = '', device_id = '', created_at = NULL, org_erased = TRUE, revoked = TRUE, expires_at = ?, hard_expires_at = ?
 WHERE org_id = ? AND EXISTS (SELECT 1 FROM orgs WHERE id = ? AND erase_phones = ?)`), dayEnd, dayEnd, org, org, erasePhonesNow); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET `+keepRemovedPhone+`org_id = '', sid_hash = '', device_id = '', created_at = NULL,
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE native_session_tombstones SET `+removedByHand+keepLonger+`, org_id = '', sid_hash = '', device_id = '', created_at = NULL,
  user_id = CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = native_session_tombstones.user_id AND u.status <> 'inactive') THEN '' ELSE user_id END
-WHERE org_id = ?`), org); err != nil {
+WHERE org_id = ?`), dayEnd, dayEnd, org); err != nil {
+		return err
+	}
+	if err := s.forgetAccounts(ctx, tx, `IN (SELECT id FROM users WHERE org_id = ?)`, org); err != nil {
 		return err
 	}
 	for _, table := range purgeTables {
@@ -321,9 +324,6 @@ WHERE org_id = ?`), org); err != nil {
 		if n, _ := res.RowsAffected(); n > 0 {
 			counts = append(counts, fmt.Sprintf("%s=%d", table, n))
 		}
-	}
-	if err := forgetGoneAccounts(ctx, tx); err != nil {
-		return err
 	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM org_usage_buckets WHERE org_id = ?`), org); err != nil {
 		return err

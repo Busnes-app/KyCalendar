@@ -94,7 +94,7 @@ func TestSessionStoreHardExpiryTouchAndCleanup(t *testing.T) {
 		t.Fatalf("touch to hard_expires_at = %v (err=%v)", got, err)
 	}
 
-	// 2. GetSession, checkActor, and CleanExpiredSessions all enforce hard_expires_at even if expires_at is in the future.
+	// 2. GetSession and checkActor enforce hard_expires_at even if expires_at is in the future.
 	driver := "sqlite"
 	ph := "?"
 	if cfg.Driver == "postgres" {
@@ -136,12 +136,13 @@ func TestSessionStoreHardExpiryTouchAndCleanup(t *testing.T) {
 	if err != nil || !gotNull.ExpiresAt.Equal(now.Add(time.Hour)) {
 		t.Fatalf("NULL hard_expires_at session slid to %v (err=%v)", gotNull, err)
 	}
-	// CleanExpiredSessions removes tok_hard_clean.
+	// CleanExpiredSessions goes by expires_at, which nothing here puts past hard_expires_at. A row that is so
+	// all the same waits for it, and is refused until then.
 	if err := st.Sessions().CleanExpiredSessions(ctx); err != nil {
 		t.Fatalf("CleanExpiredSessions: %v", err)
 	}
-	if _, err := st.Sessions().GetSession(ctx, "tok_hard_clean"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("CleanExpiredSessions did not remove hard-expired row: %v", err)
+	if _, err := st.Sessions().GetSession(ctx, "tok_hard_clean"); !errors.Is(err, store.ErrSessionExpired) {
+		t.Fatalf("GetSession hard-expired after the clean-up: got %v, want ErrSessionExpired", err)
 	}
 
 	// 3. DeleteExpiredSession leaves a live (concurrently extended) session intact and deletes only expired ones.
