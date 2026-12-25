@@ -405,7 +405,7 @@ func TestAnswerFromBeforeARemoval(t *testing.T) {
 			if r := alice.reply(yes, "bob"); r.Counts || r.Old || answerOf(r.Object, "bob@acme.example") != "NEEDS-ACTION" {
 				t.Fatalf("an answer from before the removal: %+v", r)
 			}
-			want := GuestView{Address: "bob@acme.example", Earlier: "ACCEPTED", Behind: BehindNever}
+			want := GuestView{Address: "bob@acme.example", Earlier: "ACCEPTED", Behind: BehindNever, Told: skeleton.ToldInside}
 			if g := alice.guest("bob"); told {
 				want.Behind, want.MessageID = "", msgTo(t, back, "bob").MessageID
 				if g != want {

@@ -1,0 +1,163 @@
+package clientitip
+
+import (
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/emersion/go-ical"
+
+	"github.com/Busnes-app/kycalendar/internal/calpart"
+	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+)
+
+// Guests outside Krotri get ordinary mail through KyPost (its docs/calendar-sealed-send-v2.md). It isn't
+// end-to-end encrypted, so nothing is planned for them before the organizer has seen the mail.
+
+var (
+	// ErrNoMail is a build or an account that has no key to seal mail to KyPost with.
+	ErrNoMail = errors.New("clientitip: mail to people outside isn't available")
+	// ErrNotMailable is an event that KyPost wouldn't send as it is: a time without a zone, a zone nobody defines.
+	ErrNotMailable = errors.New("clientitip: this event can't be sent as ordinary mail")
+)
+
+// MailPreview is the mail one person outside would get, word for word.
+type MailPreview struct {
+	Address string `json:"address"` // bare
+	Subject string `json:"subject"`
+	Text    string `json:"text"`
+	// WasInside: what they were sent about this event until now was encrypted.
+	WasInside bool `json:"was_inside,omitempty"`
+}
+
+// seen is what the organizer's approval stands for: exactly these words to this address.
+func (p MailPreview) seen(approved []MailPreview) bool {
+	return slices.ContainsFunc(approved, func(a MailPreview) bool {
+		return a.Address == p.Address && a.Subject == p.Subject && a.Text == p.Text
+	})
+}
+
+// outsideProps are what leaves of an event for one person (the contract's section 2a), by method.
+var outsideProps = map[string]map[string]bool{
+	itip.MethodRequest: guestProps,
+	itip.MethodCancel: {ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
+		ical.PropDuration: true, ical.PropStatus: true, ical.PropSummary: true, ical.PropOrganizer: true,
+		ical.PropRecurrenceRule: true, ical.PropExceptionDates: true},
+	itip.MethodReply: {ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
+		ical.PropDuration: true, ical.PropSummary: true, ical.PropOrganizer: true},
+}
+
+// forOutside is cal's event for one person outside and nobody else's name: a REQUEST or CANCEL to guest, or
+// guest's own REPLY with answer.
+func forOutside(cal *ical.Calendar, method string, organizer, guest itip.Address, answer string, pair skeleton.Pair) *ical.Calendar {
+	out := onlyProperties(cal, outsideProps[method])
+	out.Props.SetText(ical.PropMethod, method)
+	for _, ev := range events(out) {
+		for name, ps := range ev.Props {
+			for i := range ps {
+				switch name {
+				case ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropExceptionDates, "CONFERENCE":
+				default:
+					ps[i].Params = ical.Params{}
+				}
+			}
+			if name != ical.PropExceptionDates {
+				ev.Props[name] = ps[:1]
+			}
+		}
+		org := ical.NewProp(ical.PropOrganizer) // also when the last guest is gone, and it is no meeting any more
+		org.Value = string(organizer)
+		ev.Props.Set(org)
+		who := ical.NewProp(ical.PropAttendee)
+		who.Value = string(guest)
+		who.Params.Set(ical.ParamParticipationStatus, answer)
+		if method != itip.MethodReply {
+			who.Params.Set(ical.ParamRole, "REQ-PARTICIPANT")
+			who.Params.Set(ical.ParamRSVP, "TRUE")
+		}
+		ev.Props.Set(who)
+		stamp := ical.NewProp(ical.PropDateTimeStamp)
+		stamp.SetDateTime(pair.DTStamp.UTC())
+		ev.Props.Set(stamp)
+		if ev.Props.Get(ical.PropSequence) == nil {
+			setSequence(out, 0)
+		}
+		switch {
+		case method == itip.MethodCancel:
+			ev.Props.SetText(ical.PropStatus, "CANCELLED")
+		case method == itip.MethodRequest && ev.Props.Get(ical.PropStatus) == nil:
+			ev.Props.SetText(ical.PropStatus, "CONFIRMED")
+		}
+	}
+	return out
+}
+
+// mail plans the mail to one guest outside: what it says, and a message sealed to KyPost if the organizer has
+// seen exactly that.
+func (e *Env) mail(r Recipient, next *ical.Calendar, method string, m guestMessage, pair skeleton.Pair) (*Message, *MailPreview, error) {
+	self, _ := itip.ParseAddress(e.Address)
+	to, _ := itip.ParseAddress(r.Address)
+	n := m.guest.Newest()
+	first := n == nil || n.Cancel || m.guest.Told != skeleton.ToldOutside
+	raw, out, err := outgoing(forOutside(next, method, self, to, "NEEDS-ACTION", pair), method, self, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &MailPreview{Address: to.Email(), WasInside: m.guest.Told != "" && m.guest.Told != skeleton.ToldOutside}
+	p.Subject, p.Text = out.Text(first)
+	if !p.seen(e.Approved) {
+		return nil, p, nil
+	}
+	msg, err := e.external(r, method, uidOf(next), "", pair, raw, method == itip.MethodRequest && !first)
+	if err == nil && msg == nil {
+		err = ErrNoMail
+	}
+	return msg, p, err
+}
+
+// outgoing encodes cal and holds it to what KyPost lets out, before anything is sealed or shown.
+func outgoing(cal *ical.Calendar, method string, from, to itip.Address) ([]byte, *calpart.Outgoing, error) {
+	raw, err := encodeCal(cal)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(raw) > calpart.MaxOutgoing {
+		return nil, nil, ErrTextTooLong
+	}
+	out, code := calpart.CheckOutgoing(raw, method, from.Email(), to.Email())
+	if code != calpart.None {
+		return nil, nil, ErrNotMailable
+	}
+	return raw, out, nil
+}
+
+// mailEvent is what the ID of a message that KyPost took from a mail starts with.
+const mailEvent = "kypost-inbound-"
+
+// byMail reports whether the copy's organizer invited this account by mail and in no other way.
+func byMail(in *skeleton.InstanceState) bool {
+	return in.Signed == nil && in.Unsigned != nil && strings.HasPrefix(in.Unsigned.MessageID, mailEvent)
+}
+
+// mailAnswer is the account's answer to an organizer outside, as they get it by mail.
+func (e *Env) mailAnswer(r Recipient, cal *ical.Calendar, self, org itip.Address, pair skeleton.Pair) (*Message, error) {
+	reply := forOutside(cal, itip.MethodReply, org, self, itip.Answer(cal, self), pair)
+	raw, _, err := outgoing(reply, itip.MethodReply, self, org)
+	if errors.Is(err, ErrNotMailable) {
+		// Their zone, not ours: the answer is as good without the times.
+		reply.Children = events(reply)
+		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration} {
+			events(reply)[0].Props.Del(name)
+		}
+		raw, _, err = outgoing(reply, itip.MethodReply, self, org)
+	}
+	if err != nil {
+		return nil, err
+	}
+	msg, err := e.external(r, itip.MethodReply, uidOf(cal), "", pair, raw, false)
+	if err == nil && msg == nil {
+		err = ErrNoMail
+	}
+	return msg, err
+}

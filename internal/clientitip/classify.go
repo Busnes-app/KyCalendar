@@ -41,7 +41,12 @@ type Env struct {
 	// Colleagues: only people of this org are written to, and the server refuses anyone else. An
 	// address nobody here has a key for is then a colleague who hasn't set up encryption.
 	Colleagues bool
-	Now        func() time.Time
+	// Outside are the addresses that nobody in this org and nobody else on Krotri has, as far as the servers
+	// know: they get ordinary mail. Whoever is remembered here or served as a colleague never does.
+	Outside []string
+	// Approved is the mail to people outside that the user has seen and wants sent.
+	Approved []MailPreview
+	Now      func() time.Time
 }
 
 func (e *Env) now() time.Time {
@@ -221,7 +226,7 @@ func (e *Env) Classify(address string) Recipient {
 			named = true
 		}
 	}
-	internal := e.Colleagues || slices.Contains(doms, dom) ||
+	internal := e.Colleagues && !slices.ContainsFunc(e.Outside, func(o string) bool { return normalize(o) == addr }) || slices.Contains(doms, dom) ||
 		(a != nil && e.orgAccount(acct, addr, dom, doms)) ||
 		(len(doms) == 0 && dom != "" && !e.platform(dom) && dom == domainOf(e.Address))
 	if len(ids) > 1 && (internal || slices.ContainsFunc(ids, func(id string) bool {

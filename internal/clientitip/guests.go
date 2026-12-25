@@ -13,8 +13,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
-// The organizer's half of an event with guests on a hosted server: one event or a whole series, colleagues only
-// (Env.Colleagues). Everything here is planned before anything is sealed; the caller sends the event
+// The organizer's half of an event with guests on a hosted server: one event or a whole series, colleagues
+// (Env.Colleagues) and people outside (Env.Outside, outside.go). Everything here is planned before anything is sealed; the caller sends the event
 // and the messages in one request.
 
 // MaxGuestText bounds what one guest is sent, unsealed, so that a full guest list fits one request.
@@ -58,6 +58,9 @@ type GuestPlan struct {
 	NotSetUp  []string // told the times only
 	// Refused can't be sent to: their security key changed. With any, nothing else is planned.
 	Refused []string
+	// Mail is what people outside would get that the organizer hasn't approved (Env.Approved). With any,
+	// nothing else is planned.
+	Mail []MailPreview
 }
 
 // PlanGuests plans a change of an event with guests, and says for every guest, before and after it,
@@ -232,6 +235,26 @@ func (e *Env) tell(plan *GuestPlan, in *skeleton.InstanceState, next *ical.Calen
 	now := skeleton.NextDTStamp(e.now(), in.Sent)
 	pair := skeleton.Pair{Sequence: uint64(itip.Sequence(next)), DTStamp: now}
 	uid := uidOf(next)
+	mails := map[int]*Message{}
+	for i, m := range to {
+		if recipients[i].Class != External {
+			continue
+		}
+		method := itip.MethodRequest
+		if m.cancel {
+			method = itip.MethodCancel
+		}
+		msg, p, err := e.mail(recipients[i], next, method, m, pair)
+		if err != nil {
+			return err
+		}
+		if mails[i] = msg; msg == nil {
+			plan.Mail = append(plan.Mail, *p)
+		}
+	}
+	if len(plan.Mail) > 0 {
+		return nil
+	}
 	for i, m := range to {
 		method, v := itip.MethodRequest, skeleton.GuestVersion{Sequence: pair.Sequence, Since: in.Moved}
 		switch n := m.guest.Newest(); {
@@ -241,6 +264,12 @@ func (e *Env) tell(plan *GuestPlan, in *skeleton.InstanceState, next *ical.Calen
 			v.Since = pair.Sequence // invited (again) with this version: nothing said before is an answer to it
 		default:
 			v.Since = max(v.Since, n.Since)
+		}
+		if msg := mails[i]; msg != nil {
+			v.MessageID, m.guest.Told = msg.MessageID, skeleton.ToldOutside
+			m.guest.Sent(v)
+			plan.Messages = append(plan.Messages, *msg)
+			continue
 		}
 		raw, err := encodeCal(e.forGuest(next, method, m.guest.Address, pair))
 		if err != nil {
@@ -261,7 +290,7 @@ func (e *Env) tell(plan *GuestPlan, in *skeleton.InstanceState, next *ical.Calen
 		if v.TimesOnly = msg.Kind == KindSkeletonOnly; v.TimesOnly {
 			plan.NotSetUp = append(plan.NotSetUp, m.guest.Address)
 		}
-		v.MessageID = msg.MessageID
+		v.MessageID, m.guest.Told = msg.MessageID, skeleton.ToldInside
 		m.guest.Sent(v)
 		plan.Messages = append(plan.Messages, *msg)
 	}
@@ -278,7 +307,7 @@ func (e *Env) recipients(plan *GuestPlan, to ...string) (out []Recipient, err er
 	}
 	for _, a := range to {
 		r := e.Classify(a)
-		if r.Class != Internal && r.Class != Unenrolled {
+		if r.Class == Refused {
 			plan.Refused = append(plan.Refused, r.Address)
 		}
 		out = append(out, r)
@@ -328,13 +357,15 @@ func onlyProps(c *ical.Component, allow map[string]bool) *ical.Component {
 }
 
 // onlyGuestProps is cal's event with only guestProps, and the time zones it names.
-func onlyGuestProps(cal *ical.Calendar) *ical.Calendar {
+func onlyGuestProps(cal *ical.Calendar) *ical.Calendar { return onlyProperties(cal, guestProps) }
+
+func onlyProperties(cal *ical.Calendar, allow map[string]bool) *ical.Calendar {
 	out := ical.NewCalendar()
 	out.Props.SetText(ical.PropVersion, "2.0")
 	out.Props.SetText(ical.PropProductID, "-//KyCalendar//Calendar//EN")
 	zones := map[string]bool{}
 	for _, c := range events(cal) {
-		ev := onlyProps(c, guestProps)
+		ev := onlyProps(c, allow)
 		for _, ps := range ev.Props {
 			for _, p := range ps {
 				zones[p.Params.Get(ical.ParamTimezoneID)] = true
@@ -473,6 +504,7 @@ type GuestView struct {
 	Delivered   bool   `json:"delivered,omitempty"`     //
 	TimesOnly   bool   `json:"times_only,omitempty"`    //
 	Removed     bool   `json:"removed,omitempty"`       //
+	Told        string `json:"told,omitempty"`          // a skeleton.Told… way, "" for never
 	Behind      string `json:"behind,omitempty"`        //
 }
 
@@ -492,7 +524,7 @@ func Guests(object []byte, state skeleton.State) ([]GuestView, error) {
 	seq := uint64(itip.Sequence(cal))
 	out := make([]GuestView, 0, len(in.Guests))
 	for _, g := range in.Guests {
-		v := GuestView{Address: strings.TrimPrefix(g.Address, "mailto:"), Removed: g.Removed}
+		v := GuestView{Address: strings.TrimPrefix(g.Address, "mailto:"), Removed: g.Removed, Told: g.Told}
 		n, since := g.Newest(), in.Moved
 		if n != nil {
 			since = max(since, n.Since)

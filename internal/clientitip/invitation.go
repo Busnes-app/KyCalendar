@@ -282,7 +282,16 @@ func (e *Env) answer(plan *GuestPlan, in *skeleton.InstanceState, cal *ical.Cale
 		return ErrPlan
 	}
 	pair := skeleton.Pair{Sequence: sequenceOf(msgs[0].Calendar), DTStamp: stamp}
-	msg, err := e.reply(to[0], msgs[0].Calendar, sk, uidOf(cal), "", pair, raw)
+	var msg *Message
+	switch {
+	case to[0].Class != External:
+		msg, err = e.reply(to[0], msgs[0].Calendar, sk, uidOf(cal), "", pair, raw)
+	case byMail(in):
+		msg, err = e.mailAnswer(to[0], cal, self, org, pair)
+	default: // a colleague who left: what was encrypted until now doesn't go out as mail
+		plan.Refused = []string{string(org)}
+		return nil
+	}
 	if err != nil {
 		return err
 	}

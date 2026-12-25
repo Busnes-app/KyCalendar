@@ -36,6 +36,13 @@ type GuestAnswer struct {
 	By       string // "" for the guest's own signed answer
 }
 
+// How a guest was told last. Whoever wasn't told by ordinary mail gets one only when the organizer says so.
+const (
+	ToldInside  = "inside"  // in their own calendar, as a member of the same organization
+	ToldKrotri  = "krotri"  // in their own calendar, in another organization
+	ToldOutside = "outside" // by ordinary mail
+)
+
 // GuestState is one guest on the organizer's copy.
 type GuestState struct {
 	Address  string // normalized as for account lookup
@@ -43,6 +50,7 @@ type GuestState struct {
 	Versions []GuestVersion
 	Answer   *GuestAnswer // what counts for the version the guest has
 	Earlier  *GuestAnswer // the last one that doesn't
+	Told     string       // ToldInside, ToldKrotri or ToldOutside; "" for never
 }
 
 // maxGuestVersions bounds the versions kept per guest; the oldest go first.
@@ -202,7 +210,7 @@ func decAnswer(b []byte) (*GuestAnswer, error) {
 
 // EncodeGuests is s's guests: the sorted list of bind(RECURRENCE-ID, moved, guests) over the
 // instances that have any, guests the sorted list of bind(address, removed, versions, answer,
-// earlier) and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
+// earlier, told) and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
 // order. It is nil when there are none.
 func EncodeGuests(s State) ([]byte, error) {
 	var el [][]byte
@@ -216,7 +224,7 @@ func EncodeGuests(s State) ([]byte, error) {
 			for _, v := range g.Versions {
 				vs = append(vs, bindB(encUint(v.Sequence), encUint(v.Since), []byte(v.MessageID), encFlag(v.Arrived), encFlag(v.TimesOnly), encFlag(v.Cancel)))
 			}
-			gs = append(gs, bindB([]byte(g.Address), encFlag(g.Removed), bindB(vs...), encAnswer(g.Answer), encAnswer(g.Earlier)))
+			gs = append(gs, bindB([]byte(g.Address), encFlag(g.Removed), bindB(vs...), encAnswer(g.Answer), encAnswer(g.Earlier), []byte(g.Told)))
 		}
 		gl, err := sortedList(gs)
 		if err != nil {
@@ -272,11 +280,14 @@ func DecodeGuests(b []byte, s *State) error {
 }
 
 func decGuest(b []byte) (GuestState, error) {
-	f, err := unbindN(b, 5)
+	f, err := unbindN(b, 6)
 	if err != nil || len(f[0]) == 0 {
 		return GuestState{}, ErrState
 	}
-	g := GuestState{Address: string(f[0])}
+	g := GuestState{Address: string(f[0]), Told: string(f[5])}
+	if g.Told != "" && g.Told != ToldInside && g.Told != ToldKrotri && g.Told != ToldOutside {
+		return GuestState{}, ErrState
+	}
 	if g.Removed, err = decFlag(f[1]); err != nil {
 		return g, err
 	}
