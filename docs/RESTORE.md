@@ -466,8 +466,9 @@ In one transaction the command ends all sign-ins, device pairings, app passwords
 invitations, moves every organization's storage reports past all earlier ones, makes the organizations
 wait for KyIdentity, and writes a new restore mark. It brings the schema up to date first, and it is audited
 (`platform.restore_fenced`). It refuses while anybody else is connected, after waiting up to two
-minutes. A connection pooler may keep connections of stopped servers for longer: close them there, or run the
-command on a direct connection. Run again with the same name it says "Already fenced" as long as no server
+minutes. PgBouncer keeps the connections of stopped servers, and one of its own
+(`auth_user`) from the command's sign-in, until `server_idle_timeout`: the default of 10 minutes is too long, so set it
+to a minute or `server_lifetime=1` for this database, or run the command on a direct connection. Run again with the same name it says "Already fenced" as long as no server
 has used the database since.
 
 **What it can't bring back:** the backup doesn't know what happened after it. Sharing that was stopped, devices

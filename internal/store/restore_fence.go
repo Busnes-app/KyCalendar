@@ -142,9 +142,10 @@ GROUP BY usename) AS o`
 // FenceRestored makes a restored multi-tenant database safe to serve, in one transaction: what
 // ResetAfterRestore ends, new storage report numbers for every org past all earlier ones, and a new
 // restore mark above the bucket's. It holds the lock that a starting server waits for, and refuses
-// while anybody else is connected. done is false if this restore was fenced before and nothing used
-// the database since.
-func FenceRestored(ctx context.Context, cfg config.DatabaseConfig, marks RestoreMarks, cell, application string, f RestoredFence) (done bool, err error) {
+// while anybody else is connected: waiting is then asked, with who that is, whether to look again (nil)
+// or with which error to end. done is false if this restore was fenced before and nothing used the
+// database since.
+func FenceRestored(ctx context.Context, cfg config.DatabaseConfig, marks RestoreMarks, cell, application string, f RestoredFence, waiting func(others string) error) (done bool, err error) {
 	opened, err := openPostgresAs(ctx, cfg.DSN, 4, 1, 0, nil, application) // brings the schema up to date
 	if err != nil {
 		return false, err
@@ -182,12 +183,31 @@ func FenceRestored(ctx context.Context, cfg config.DatabaseConfig, marks Restore
 			}
 			return ErrFenceUsed
 		}
-		tx, err := s.beginTx(ctx)
+		// One connection for the wait and the fence. PgBouncer looks up the password of every new client in
+		// a session of its own in this database, which stays for a while: with a new connection for
+		// each look nobody would ever be alone here.
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		var others string
+		for {
+			if err := conn.QueryRowContext(ctx, othersConnected, application).Scan(&others); err != nil {
+				return err
+			}
+			if others == "" {
+				break
+			}
+			if err := waiting(others); err != nil {
+				return err
+			}
+		}
+		tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
-		var others string
 		if err := tx.QueryRowContext(ctx, othersConnected, application).Scan(&others); err != nil {
 			return err
 		}

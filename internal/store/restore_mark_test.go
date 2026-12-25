@@ -281,9 +281,11 @@ func TestNoRestoreMarkWithoutAGuard(t *testing.T) {
 
 const fenceApp = "kycalendar-fence-test"
 
+func others(string) error { return store.ErrOthersConnected }
+
 func fence(t *testing.T, cfg config.DatabaseConfig, marks store.RestoreMarks, name string) (bool, error) {
 	t.Helper()
-	return store.FenceRestored(t.Context(), cfg, marks, "cell-1", fenceApp, store.RestoredFence{Restore: name, Reason: "test"})
+	return store.FenceRestored(t.Context(), cfg, marks, "cell-1", fenceApp, store.RestoredFence{Restore: name, Reason: "test"}, others)
 }
 
 // The fence ends what a restore brought back, passes every earlier storage report and lifts the mark
@@ -401,7 +403,7 @@ func TestFenceAndTheBucket(t *testing.T) {
 		t.Fatalf("fenced without the bucket's mark: %t %v", done, err)
 	}
 	marks.Fail(nil)
-	if done, err := store.FenceRestored(t.Context(), cfg, putFails{marks}, "cell-1", fenceApp, store.RestoredFence{Restore: "r1", Reason: "test"}); !errors.Is(err, store.ErrFenceBucket) || !done {
+	if done, err := store.FenceRestored(t.Context(), cfg, putFails{marks}, "cell-1", fenceApp, store.RestoredFence{Restore: "r1", Reason: "test"}, others); !errors.Is(err, store.ErrFenceBucket) || !done {
 		t.Fatalf("%t %v", done, err)
 	}
 	guarded(t, cfg, marks)

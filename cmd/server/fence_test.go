@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -108,12 +110,16 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	if err := other.Ping(); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run(cfg, "us-east-3, us-east-2", f); !errors.Is(err, store.ErrOthersConnected) || !strings.Contains(out, "Waiting for others") {
+	if out, err := run(cfg, "us-east-3, us-east-2", f); !errors.Is(err, store.ErrOthersConnected) || !strings.Contains(out, "Waiting up to") {
 		t.Fatalf("somebody connected: %v\n%s", err, out)
 	}
 	other.Close()
 
-	if out, err := run(cfg, "us-east-3, us-east-2", f); err != nil || !strings.Contains(out, "Done.") {
+	// Through a pooler, whose own session leaves the database only a while after the last sign-in.
+	pooled := *cfg
+	pooled.Database = pooler(t, cfg.Database, 300*time.Millisecond)
+	fenceWait = 20 * time.Second
+	if out, err := run(&pooled, "us-east-3, us-east-2", f); err != nil || !strings.Contains(out, "Waiting up to") || !strings.Contains(out, "Done.") {
 		t.Fatalf("fence: %v\n%s", err, out)
 	}
 	if out, err := run(cfg, "us-east-3,us-east-2", f); err != nil || !strings.Contains(out, "Already fenced for r1") {
@@ -123,6 +129,39 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	if _, err := run(cfg, "us-east-3,us-east-2", f); !errors.Is(err, store.ErrFenceUsed) {
 		t.Fatalf("used since: %v", err)
 	}
+}
+
+// pooler is a relay to db that does what PgBouncer's auth_query does: each new client makes it use a
+// session of its own in the database, which it closes once idle has passed since the last use.
+func pooler(t *testing.T, db config.DatabaseConfig, idle time.Duration) config.DatabaseConfig {
+	t.Helper()
+	own := pgDB(t, db.DSN)
+	own.SetMaxOpenConns(1)
+	own.SetConnMaxIdleTime(idle)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	target := testdb.PostgresTarget(t, db.DSN)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = own.Ping()
+			up, err := net.Dial("tcp", target)
+			if err != nil {
+				c.Close()
+				continue
+			}
+			go func() { defer up.Close(); _, _ = io.Copy(up, c) }()
+			go func() { defer c.Close(); _, _ = io.Copy(c, up) }()
+		}
+	}()
+	db.DSN = strings.Replace(db.DSN, target, ln.Addr().String(), 1)
+	return db
 }
 
 // Arguments are refused before the configuration is read.

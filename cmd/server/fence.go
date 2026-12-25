@@ -74,7 +74,8 @@ func runFenceRestored(args []string, out io.Writer) error {
 }
 
 // fenceWait is how long the command waits for others to leave the database, fenceLook how often it
-// looks: a pooler such as PgBouncer keeps the connections of stopped servers for a while. Tests change them.
+// looks: PgBouncer keeps the connections of stopped servers, and its own from this command's sign-in, for a
+// while (server_idle_timeout). Tests change them.
 var fenceWait, fenceLook = 2 * time.Minute, 2 * time.Second
 
 // fenceRestored reports, and with f fences the database for it.
@@ -102,17 +103,21 @@ func fenceRestored(ctx context.Context, cfg *config.Config, confirm string, f *s
 	if f == nil {
 		return errNotFenced
 	}
-	for start := time.Now(); r.Others != ""; {
-		if time.Since(start) >= fenceWait {
-			return fmt.Errorf("%w: %s. Stop every KyCalendar server and whatever else uses it, then run this again", store.ErrOthersConnected, r.Others)
+	var start time.Time // of the wait: bringing the schema up to date comes before it
+	said := ""
+	done, err := store.FenceRestored(ctx, cfg.Database, marks, cells[0], application, *f, func(others string) error {
+		if start.IsZero() {
+			start = time.Now()
+		} else if time.Since(start) >= fenceWait {
+			return fmt.Errorf("%w: %s. Stop every KyCalendar server and whatever else uses it, then run this again", store.ErrOthersConnected, others)
 		}
-		fmt.Fprintf(out, "Waiting for others to leave the database: %s\n", r.Others)
+		if others != said {
+			said = others
+			fmt.Fprintf(out, "Waiting up to %s for others to leave the database: %s\n", fenceWait, others)
+		}
 		time.Sleep(fenceLook)
-		if r, err = store.ReadRestored(ctx, cfg.Database, marks, cells[0], application); err != nil {
-			return err
-		}
-	}
-	done, err := store.FenceRestored(ctx, cfg.Database, marks, cells[0], application, *f)
+		return nil
+	})
 	switch {
 	case errors.Is(err, store.ErrFenceBucket):
 		fmt.Fprintf(out, "Note: %v\n", err)
