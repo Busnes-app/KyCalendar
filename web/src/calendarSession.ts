@@ -14,6 +14,51 @@ function epoch() {
   return Number(value);
 }
 
+// Every other tab locks at once, or at its next key operation if it misses the message. A browser that
+// keeps no key keeps no epoch either, unless it had one: other tabs hear of it all the same.
+function wipeOtherTabs(seen: number, channel: BroadcastChannel | null, kept = true) {
+  let next = seen + 1;
+  try {
+    const before = epoch();
+    next = Math.max(next, (before ?? 0) + 1);
+    localStorage.setItem(epochKey, String(next));
+    if (!kept && before === null) localStorage.removeItem(epochKey);
+  } catch { /* The broadcast and local wipe still run if storage is unavailable. */ }
+  try { channel?.postMessage({ type: 'wipe', epoch: next }); } catch { /* Storage events also deliver the epoch. */ }
+}
+
+/** The key this browser keeps, read before the server is asked who is signed in. */
+export const keptKey = () => openKeyringStore('calendar').getKek().catch(() => undefined);
+
+/** Drops the key of a sign-in that the server says is over, here and in every other tab. Only the one that was
+ * kept when the server was asked: another tab may have signed in meanwhile, and its key and open work stay. The
+ * comparison and the deletion are one transaction. It throws if the key could not be deleted. */
+export async function dropEndedKey(kept: CachedKek) {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open('ky-calendar-keyring', 1); // openKeyringStore's
+    open.onupgradeneeded = () => open.transaction?.abort(); // gone since it was read: nothing may be created here
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  const dropped = await new Promise<boolean>((resolve, reject) => {
+    let same = false;
+    const tx = db.transaction('kek', 'readwrite');
+    const keys = tx.objectStore('kek');
+    const now: IDBRequest<CachedKek | undefined> = keys.get('current');
+    now.onsuccess = () => {
+      const found = now.result;
+      same = !!found && found.cachedAt === kept.cachedAt && found.keyring_version === kept.keyring_version && found.key_version === kept.key_version;
+      if (same) keys.delete('current');
+    };
+    tx.oncomplete = () => resolve(same);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  }).finally(() => db.close());
+  if (!dropped) return;
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
+  wipeOtherTabs(0, channel);
+  channel?.close();
+}
+
 // A single document owns the Wasm instance. Aborting its lifetime also fences
 // pending fetches and late crypto results before another account can use them.
 export class CalendarSession {
@@ -68,14 +113,7 @@ export class CalendarSession {
 
   // Sign-out must clear the shared key even from a tab that already locked itself.
   async revoke() {
-    let next = (this.initialEpoch ?? 0) + 1;
-    try {
-      const before = epoch();
-      next = Math.max(next, (before ?? 0) + 1);
-      localStorage.setItem(epochKey, String(next)); // other tabs hear of it, also when it goes again at once
-      if (!this.kept && before === null) localStorage.removeItem(epochKey);
-    } catch { /* The broadcast and local wipe still run if storage is unavailable. */ }
-    try { this.channel?.postMessage({ type: 'wipe', epoch: next }); } catch { /* Storage events also deliver the epoch. */ }
+    wipeOtherTabs(this.initialEpoch ?? 0, this.channel, this.kept);
     this.lock();
     await Promise.allSettled([this.store.deleteKek(), this.store.purgeSeeds(Number.MAX_SAFE_INTEGER)]);
   }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/tasks"
 	"github.com/emersion/go-ical"
@@ -295,6 +296,19 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 	}
 	defer opened.Clear()
 	top := opened.Master
+	view := itemView(item, top, opened.Merged.ICal, opened.HolderOnly())
+	if item.Component == ical.CompEvent {
+		if m, err := c.meeting(opened); err != nil {
+			return nil, err
+		} else if m != nil {
+			view["meeting"] = m
+		}
+	}
+	return view, nil
+}
+
+// itemView is what a client shows of item's component top, one of object's.
+func itemView(item PersonalItem, top *ical.Component, object []byte, editable bool) map[string]any {
 	title, _ := top.Props.Text(ical.PropSummary)
 	notes, _ := top.Props.Text(ical.PropDescription)
 	date := ""
@@ -319,13 +333,13 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 	}
 	if item.Component == ical.CompToDo {
 		// What the Tasks page needs, read by the Tasks API's own rules.
-		view["task"] = taskView(opened.Merged.ICal, item.viewer())
-		view["editable"] = opened.HolderOnly()
+		view["task"] = taskView(object, item.viewer())
+		view["editable"] = editable
 	}
 	if item.Component == ical.CompEvent {
 		// What the event form needs: the series' own times, rule and zone.
 		view["location"], _ = top.Props.Text(ical.PropLocation)
-		view["editable"] = opened.HolderOnly()
+		view["editable"] = editable
 		repeat := calendar.RepeatOf(top)
 		days := []any{}
 		for _, d := range repeat.Weekdays {
@@ -337,7 +351,7 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 		}
 		// Each changed occurrence's own text and times, by occurrence key (calendar.OccurrenceKey), so the
 		// form shows and keeps it rather than the series' text.
-		if overrides := overrideTexts(opened.Merged.ICal, item.UID, item.viewer()); len(overrides) > 0 {
+		if overrides := overrideTexts(object, item.UID, item.viewer()); len(overrides) > 0 {
 			view["overrides"] = overrides
 		}
 		if start, end, allDay, err := calendar.SeriesTimes(top, item.viewer()); err == nil {
@@ -346,7 +360,7 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 		// Only changed occurrences, without their series: each is edited and deleted for itself.
 		view["alone"] = top.Props.Get(ical.PropRecurrenceID) != nil
 	}
-	return view, nil
+	return view
 }
 
 var weekdayCodes = []string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
@@ -408,13 +422,19 @@ func taskView(raw []byte, viewer *time.Location) map[string]any {
 const ImportKeyProp = "X-KYCALENDAR-IMPORT-KEY"
 
 // ExportItem opens an item and returns it as the plain iCalendar file an export holds: everything
-// in it but the import key, which only this app reads. The caller clears it.
+// in it but the import key, which only this app reads. A mark (itip.Mark) is no event, and gives nothing.
+// The caller clears it.
 func (c *Collection) ExportItem(item PersonalItem) ([]byte, error) {
 	opened, err := c.OpenItem(item)
 	if err != nil {
 		return nil, err
 	}
 	defer opened.Clear()
+	if cal, err := decodeCalendar(opened.Merged.ICal); err != nil {
+		return nil, err
+	} else if itip.Mark(cal) {
+		return nil, nil
+	}
 	if !bytes.Contains(opened.Merged.ICal, []byte(ImportKeyProp)) {
 		return bytes.Clone(opened.Merged.ICal), nil
 	}

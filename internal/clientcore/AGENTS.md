@@ -33,7 +33,7 @@ the formats and their checks.
   (`tasks.New`, `tasks.Apply`) on a client's strictly decoded `tasks.Fields`, checked by
   `tasks.ParsePatch`; a parent's existence and depth are checked by the server, which holds the list.
 - Account reads: `Unlock(served, payload)` verifies the served account records against a keyring
-  payload and returns an `UnlockedAccount` (account seed, verified directory, pins; no signing
+  payload and returns an `UnlockedAccount` (account and inbox seeds, verified directory, pins; no signing
   seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
   and wrap, for the account's own calendars and for one another account owns and shares with it
   (`Collection.Owner`, `Role`, `Writable`: from the owner's signed records, the owner pinned); `SharedBy` names the owner of a calendar whose grants give this account a role before that owner is pinned; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
@@ -41,10 +41,19 @@ the formats and their checks.
   `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
   the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from
   `ItemInputs` is used within one operation (`TestCachedKeysAreWipedWhenDropped`). `ParseItem`
-  refuses more than `MaxWorkerKeys` (16) worker keys. `Wipe` also clears the account seed. State lives in the value the adapter holds, which
+  refuses more than `MaxWorkerKeys` (16) worker keys. `Wipe` also clears the account and inbox seeds. State lives in the value the adapter holds, which
   isn't safe for concurrent use. Arguments are bounded by `MaxAccountInput`. The pin store
   (`NewPinStore`, `FoldPins`, `LoadPins`, `ConfirmContacts`) is here because unlock and every
   collection load use it; signing, sealing and enrollment stay in `cmd/calendarwasm`.
+- Events with guests (`guests.go`; the rules are `clientitip`'s): `GuestEnv` is the account and the people
+  an operation is about, as `clientitip.Env`. `Trust` says how far the pins know somebody's served identity:
+  `new`, `known`, `verified` (safety number compared) or `changed`, which is also an address remembered for
+  another account, a remembered identity that signs another address than the one accepted, and somebody never seen before whose keys were replaced without the old one's signature
+  (the number is compared first), and a bundle whose email isn't a plain address (the case of A to Z aside). Emails
+  are compared as `clientitip.MemberAddress`, never raw; whoever is `changed` isn't in the `Env`, so nothing they sign counts and nothing is
+  sealed to them. `OpenedItem.Copy` and `Source` are a stored item as those rules read it. `ReadItem` adds
+  `meeting` (organizer, `mine`, `ended`, `mark`, own answer, `signed_by`, guests); the guests' answers come
+  only from the organizer's sealed record. A mark (`itip.Mark`) expands to nothing and isn't exported.
 - `testdata/web-account.json` is sealed by the browser module's own exports; reseal it only with
   `TestWebFixtureOpens -update-fixture` in `cmd/calendarwasm`. Its keys are throwaway.
 - An operation used by both adapters lives here, not in either adapter. Move the web's operations

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
+	"github.com/Busnes-app/kycalendar/internal/clientitip"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
@@ -49,7 +51,7 @@ func contactStatus(in [][]byte) (any, error) {
 			continue
 		}
 		head, _ := dir[id].Bundles.Head()
-		email := pinnedAddress(a.Pins, id)
+		email := clientcore.PinnedAddress(a.Pins, id)
 		if email == "" || sameIdentity(a.Pins, id, head) {
 			continue
 		}
@@ -95,30 +97,6 @@ func sameIdentity(pins *contentkey.PinState, account string, head contentkey.Rec
 	return ok && c.Version == head.FieldInt("identity key version") && bytes.Equal(c.Key, head.Field("identity public key"))
 }
 
-// pinnedAddress is the address in the newest bundle this account accepted for a member, whatever
-// their served bundle says now ("" when none is pinned).
-func pinnedAddress(pins *contentkey.PinState, account string) string {
-	email, newest := "", uint64(0)
-	for _, b := range pins.ContactBundles()[account] {
-		if v := b.FieldInt("bundle version"); email == "" || v > newest {
-			email, newest = string(b.Field("email")), v
-		}
-	}
-	return email
-}
-
-// addressTaken reports whether another pinned member already has the address.
-func addressTaken(pins *contentkey.PinState, account, email string) bool {
-	for id, bundles := range pins.ContactBundles() {
-		if id != account && slices.ContainsFunc(bundles, func(b contentkey.Record) bool {
-			return strings.EqualFold(string(b.Field("email")), email)
-		}) {
-			return true
-		}
-	}
-	return false
-}
-
 type confirmRequest struct {
 	Binding string
 	Pins    []pinSnapshot
@@ -129,12 +107,16 @@ type confirmRequest struct {
 	// Shared accepts a member never pinned before: the calendar they share with this account, as
 	// served now. Its contacts are Contact alone.
 	Shared json.RawMessage `json:",omitempty"`
+	// Compared: the user compared the safety number with this person. It is remembered, and makes a
+	// first contact, somebody who sent an invitation, as good as a calendar they share.
+	Compared bool `json:",omitempty"`
 }
 
-// confirmContact records the user's confirmation of a member's served identity after a key
-// change: it pins that identity if it is new and chooses it, signed by this account, so the
-// member seals to it again. With Shared it is the first use of that calendar's owner's identity,
-// under the same limits as sharing's, and only while their signed grant for this account is served. The trust is retained at once, as a share's is.
+// confirmContact records the user's confirmation of a member's served identity after a key change or,
+// with Compared, once they compared its safety number: it pins that identity if it is new and chooses it,
+// signed by this account, so the member seals to it again. With Shared it is the first use of that
+// calendar's owner's identity, under the same limits as sharing's, and only while their signed grant for
+// this account is served. The trust is retained at once, as a share's is.
 func confirmContact(in [][]byte) (any, error) {
 	a := &activeAccount
 	var req confirmRequest
@@ -174,7 +156,7 @@ func confirmContact(in [][]byte) (any, error) {
 	// pinned is new: a key change is never accepted as a first contact.
 	first := len(state.Contact(req.Account).Candidates) == 0
 	isNew := len(req.Shared) > 0
-	if first && !isNew || !first && isNew && !sameIdentity(state, req.Account, head) {
+	if first && !isNew && !req.Compared || !first && isNew && !sameIdentity(state, req.Account, head) {
 		return nil, errInput
 	}
 	if isNew {
@@ -188,7 +170,7 @@ func confirmContact(in [][]byte) (any, error) {
 		}
 	}
 	// An address new to this account, a changed member's included, can't be another member's.
-	if email := string(head.Field("email")); !strings.EqualFold(email, pinnedAddress(state, req.Account)) && addressTaken(state, req.Account, email) {
+	if email := string(head.Field("email")); clientitip.MemberAddress(email) != clientitip.MemberAddress(clientcore.PinnedAddress(state, req.Account)) && clientcore.AddressTaken(state, req.Account, email) {
 		return map[string]any{"mismatch": true}, nil
 	}
 	if first {
@@ -197,51 +179,96 @@ func confirmContact(in [][]byte) (any, error) {
 		}
 	}
 	a.Remember(pins)
-	steps := []any{}
-	for _, row := range pins.Resend {
-		s, err := a.step(dev, pinsPath, req.Binding, map[string]any{"record": row.Record, "sealed": row.Sealed, "account_key_version": row.AccountKeyVersion})
-		if err != nil {
-			return nil, err
-		}
-		steps = append(steps, s)
-	}
-	var signed []*contentkey.PinContactsPlan
-	sign := func(plan *contentkey.PinContactsPlan, err error) error {
-		if err != nil || plan == nil {
-			return err
-		}
-		s, err := a.step(dev, pinsPath, req.Binding, map[string]any{"record": plan.Record.Encode(), "sealed": plan.Sealed, "account_key_version": a.AccountVersion})
-		if err != nil {
-			return err
-		}
-		steps, signed = append(steps, s), append(signed, plan)
-		pins.Records = append(pins.Records, plan.Record)
-		pins.Sealed[plan.Record.Hash()] = plan.Sealed
-		state, parents, seq, err = a.FoldPins(pins, chains)
-		return err
-	}
-	if err := sign(contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: dev, State: state, Parents: parents, Seq: seq, Bundles: []contentkey.Record{head}})); err != nil {
+	w := &pinWriter{a: a, dev: dev, binding: req.Binding, store: pins, chains: chains, state: state, parents: parents, seq: seq}
+	if err := w.resend(); err != nil {
 		return nil, err
 	}
-	ver, key := head.FieldInt("identity key version"), head.Field("identity public key")
-	if err := sign(contentkey.PlanPinChoice(contentkey.PinChoiceIn{Dev: dev, State: state, Parents: parents, Seq: seq,
-		Account: req.Account, Version: ver, Key: key})); err != nil {
+	if err := w.firstUse(head); err != nil {
 		return nil, err
 	}
-	if !sameIdentity(state, req.Account, head) {
+	choice := func() contentkey.PinChoiceIn {
+		return contentkey.PinChoiceIn{Dev: dev, State: w.state, Parents: w.parents, Seq: w.seq,
+			Account: req.Account, Version: head.FieldInt("identity key version"), Key: head.Field("identity public key")}
+	}
+	if err := w.sign(contentkey.PlanPinChoice(choice())); err != nil {
+		return nil, err
+	}
+	if !sameIdentity(w.state, req.Account, head) {
 		return nil, errInput
 	}
-	if first && !withinBudget(len(in[0]), steps) {
+	if req.Compared {
+		if err := w.sign(contentkey.PlanPinVerified(choice())); err != nil {
+			return nil, err
+		}
+	}
+	if first && !withinBudget(len(in[0]), w.steps) {
 		return map[string]any{"full": true}, nil
 	}
-	if a.PendingPins == nil {
-		a.PendingPins = map[[32]byte]pinSnapshot{}
+	w.keep()
+	return map[string]any{"steps": w.steps, "safetyNumber": safety}, nil
+}
+
+// pinWriter signs changes to the account's pin history, one after the other, as steps the page sends in
+// order.
+type pinWriter struct {
+	a       *unlockedAccount
+	dev     *contentkey.VerifiedDevice
+	binding string
+	store   *clientcore.PinStore
+	chains  clientcore.BundleChains
+	state   *contentkey.PinState
+	parents [][32]byte
+	seq     uint64
+	steps   []any
+	signed  []*contentkey.PinContactsPlan
+}
+
+func (w *pinWriter) add(record, sealed []byte, version uint64) error {
+	s, err := w.a.step(w.dev, pinsPath, w.binding, map[string]any{"record": record, "sealed": sealed, "account_key_version": version})
+	w.steps = append(w.steps, s)
+	return err
+}
+
+// resend repeats this session's own pins that the served history lacks.
+func (w *pinWriter) resend() error {
+	w.steps = []any{}
+	for _, row := range w.store.Resend {
+		if err := w.add(row.Record, row.Sealed, row.AccountKeyVersion); err != nil {
+			return err
+		}
 	}
-	for _, p := range signed {
+	return nil
+}
+
+// sign adds one planned change; a nil plan changes nothing.
+func (w *pinWriter) sign(plan *contentkey.PinContactsPlan, err error) error {
+	if err != nil || plan == nil {
+		return err
+	}
+	if err := w.add(plan.Record.Encode(), plan.Sealed, w.a.AccountVersion); err != nil {
+		return err
+	}
+	w.signed = append(w.signed, plan)
+	w.store.Records = append(w.store.Records, plan.Record)
+	w.store.Sealed[plan.Record.Hash()] = plan.Sealed
+	w.state, w.parents, w.seq, err = w.a.FoldPins(w.store, w.chains)
+	return err
+}
+
+// firstUse remembers the identities of heads that aren't yet.
+func (w *pinWriter) firstUse(heads ...contentkey.Record) error {
+	return w.sign(contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: w.dev, State: w.state, Parents: w.parents, Seq: w.seq, Bundles: heads}))
+}
+
+// keep makes the signed changes hold from now on, before the server has them.
+func (w *pinWriter) keep() {
+	if w.a.PendingPins == nil {
+		w.a.PendingPins = map[[32]byte]pinSnapshot{}
+	}
+	for _, p := range w.signed {
 		h := p.Record.Hash()
-		a.PendingPins[h] = pinSnapshot{Record: p.Record.Encode(), Sealed: p.Sealed, AccountKeyVersion: a.AccountVersion}
-		a.SeenPins[h] = true
+		w.a.PendingPins[h] = pinSnapshot{Record: p.Record.Encode(), Sealed: p.Sealed, AccountKeyVersion: w.a.AccountVersion}
+		w.a.SeenPins[h] = true
 	}
-	a.SetPins(state)
-	return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+	w.a.SetPins(w.state)
 }

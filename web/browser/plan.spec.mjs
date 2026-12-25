@@ -8,8 +8,9 @@ test('plan my day: place a task, see it in Today, mark it done', async ({ browse
   const { viewport, colorScheme } = testInfo.project.use;
   const context = await browser.newContext({ extraHTTPHeaders: ownIP, viewport, colorScheme });
   const page = await context.newPage();
-  // A fixed morning, so the working day has room whenever CI runs.
-  const morning = new Date(); morning.setHours(8, 5, 0, 0);
+  // A fixed morning, so the working day has room whenever this runs: on the browser's day (its zone has
+  // UTC's times), which is also the day the server stamps, not the day where this machine is.
+  const morning = new Date(); morning.setUTCHours(8, 5, 0, 0);
   await page.clock.setFixedTime(morning);
   await page.goto('/');
   await page.getByLabel('Username', { exact: true }).fill('walter');

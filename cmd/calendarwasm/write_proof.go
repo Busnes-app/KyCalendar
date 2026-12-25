@@ -8,10 +8,11 @@ import (
 	"regexp"
 )
 
-// writePaths are the hosted writes the page may have signed: a sealed object's PUT or DELETE,
-// and a calendar's sealed name. Path is the decoded request path the server verifies.
+// writePaths are the hosted writes the page may have signed: a sealed object's PUT or DELETE, the PUT of
+// one with guests, and a calendar's sealed name. Path is the decoded request path the server verifies.
 var (
 	objectPath   = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/objects/[^/?#]+$`)
+	guestsPath   = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/objects/[^/?#]+/guests$`)
 	metadataPath = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/metadata$`)
 )
 
@@ -28,7 +29,7 @@ func writeProof(in [][]byte) (any, error) {
 	}
 	switch {
 	case (req.Method == "PUT" || req.Method == "DELETE") && objectPath.MatchString(req.Path):
-	case req.Method == "PUT" && metadataPath.MatchString(req.Path):
+	case req.Method == "PUT" && (metadataPath.MatchString(req.Path) || guestsPath.MatchString(req.Path)):
 	default:
 		return nil, errInput
 	}

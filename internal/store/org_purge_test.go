@@ -284,8 +284,15 @@ func TestADeletedAccountsPhonesNameNobody(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
 		purgeWorld(t, s)
+		// A deletion holds its organisation's lock: it looks only at that person's sign-ins.
+		if _, err := s.db.ExecContext(ctx, s.rebind(`INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked, user_id) VALUES ('nobodys', ?, ?, TRUE, 'nobody')`), time.Now().UTC(), time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.Users().DeleteUser(ctx, "ua"); err != nil {
 			t.Fatal(err)
+		}
+		if n, err := RowCountForTest(s, "native_session_tombstones", "token_hash = 'nobodys' AND user_id = 'nobody'"); err != nil || n != 1 {
+			t.Errorf("the deletion went through other people's sign-ins (%v)", err)
 		}
 		if got := refs(t, s, []string{"ua"}); got["native_session_tombstones"] != 0 {
 			t.Errorf("the ended sign-ins still name the account, its login or its phone: %v", got)
@@ -375,8 +382,13 @@ func TestARemovedPhoneIsToldAfterItsAccountIsForgotten(t *testing.T) {
 					}
 				}
 				exec(`UPDATE users SET sso_provider = 'kysignon' WHERE id = 'u1'`)
+				const day = 24 * time.Hour
 				for _, tok := range []string{"lost ended", "lost live", "lost expired", "kept ended", "kept live", "kept expired"} {
-					exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native, device_id) VALUES (?, 'u1', ?, ?, ?, TRUE, ?)`, tok, now, now.Add(time.Hour), now.Add(time.Hour), "dev "+tok)
+					ends := now.Add(time.Hour)
+					if strings.HasSuffix(tok, "expired") {
+						ends = now.Add(-90 * day) // long before the phone was removed
+					}
+					exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native, device_id) VALUES (?, 'u1', ?, ?, ?, TRUE, ?)`, tok, ends.Add(-time.Hour), ends, ends, "dev "+tok)
 				}
 				exec(`DELETE FROM sessions WHERE token_hash LIKE '% ended' OR token_hash LIKE '% expired'`)
 				if err := s.sessions.markExpired(ctx, s.db, []string{"lost expired", "kept expired"}); err != nil {
@@ -399,6 +411,23 @@ func TestARemovedPhoneIsToldAfterItsAccountIsForgotten(t *testing.T) {
 				if n, err := RowCountForTest(s, "native_session_tombstones", "user_id = 'u1' OR token_hash LIKE 'lost %' AND user_id || device_id <> ''"); err != nil || n != 0 {
 					t.Errorf("%d ended sign-ins still name the account or the phone (%v)", n, err)
 				}
+				// The answer lasts for 100 days from the removal, or from the sign-in's own end if that is later.
+				left := func(when time.Duration, want string) {
+					t.Helper()
+					if err := s.sessions.cleanNativeSignin(ctx, now.Add(when)); err != nil {
+						t.Fatal(err)
+					}
+					if got := fmt.Sprint(values(t, s, `SELECT token_hash FROM native_session_tombstones WHERE token_hash LIKE 'lost %' OR token_hash = 'kept expired' ORDER BY token_hash`)); got != want {
+						t.Errorf("%v later: %s, want %s", when, got, want)
+					}
+				}
+				if name == "an operator's purge" { // everybody's ends with the day of the purge
+					left(NativeTombstoneTTL-time.Minute, "[kept expired lost ended lost expired lost live]")
+				} else {
+					left(97*day, "[lost ended lost expired lost live]")
+					left(NativeTombstoneTTL+30*time.Minute, "[lost ended lost live]")
+				}
+				left(NativeTombstoneTTL+25*time.Hour, "[]")
 			})
 		})
 	}

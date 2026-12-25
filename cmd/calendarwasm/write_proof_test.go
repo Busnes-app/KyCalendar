@@ -32,6 +32,7 @@ func TestWriteProof(t *testing.T) {
 		{"PUT", "/api/e2ee/v1/calendars/c1/objects/a b.ics"},
 		{"DELETE", "/api/e2ee/v1/calendars/c1/objects/a.ics"},
 		{"PUT", "/api/e2ee/v1/calendars/c1/metadata"},
+		{"PUT", "/api/e2ee/v1/calendars/c1/objects/a.ics/guests"},
 	} {
 		hdr, err := sign(c[0], c[1])
 		if err != nil {
@@ -58,6 +59,7 @@ func TestWriteProof(t *testing.T) {
 		{"PUT", "/api/e2ee/v1/accounts/me/slots/keyring"},
 		{"POST", "/api/e2ee/v1/accounts/me/reset"},
 		{"PUT", "/api/e2ee/v1/calendars/c1/objects/a/b.ics"},
+		{"DELETE", "/api/e2ee/v1/calendars/c1/objects/a.ics/guests"},
 		{"PUT", "/api/e2ee/v1/calendars/c1/objects/a.ics?x=1"},
 	} {
 		if _, err := sign(c[0], c[1]); err == nil {

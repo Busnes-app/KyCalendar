@@ -33,6 +33,9 @@ func exportItem(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if plain == nil { // a mark: no event
+		return map[string]any{"ics": copyOut(nil), "merged": true}, nil
+	}
 	defer clear(plain)
 	var b bytes.Buffer
 	defer func() { clear(b.Bytes()) }()

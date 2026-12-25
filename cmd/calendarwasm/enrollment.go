@@ -143,5 +143,5 @@ func sharedMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": name, "owner": pinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable()}, nil
+	return map[string]any{"name": name, "owner": clientcore.PinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable()}, nil
 }

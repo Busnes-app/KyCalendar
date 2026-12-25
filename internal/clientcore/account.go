@@ -104,7 +104,7 @@ func pinnedDefault(org, account string, owner *contentkey.Account, key *contentk
 	return id, nil
 }
 
-// UnlockedAccount is what stays open after Unlock: the account seed, the verified directory and
+// UnlockedAccount is what stays open after Unlock: the account and inbox seeds, the verified directory and
 // pins, and the collection keys opened since. It holds no signing seed. Wipe clears its key
 // buffers. Expanded keys are local to an operation. It isn't safe for concurrent use.
 type UnlockedAccount struct {
@@ -112,6 +112,9 @@ type UnlockedAccount struct {
 	AccountVersion uint64
 	Org, Account   string
 	AccountSeed    []byte
+	// InboxSeed opens what other people seal to this account: invitations and answers.
+	InboxSeed    []byte
+	InboxVersion uint64
 	// SafetyNumber is the six groups for the verified bundle identity. DefaultCalendarID is the
 	// personal default from the account's signed pins.
 	SafetyNumber, DefaultCalendarID string
@@ -131,10 +134,11 @@ type UnlockedAccount struct {
 	PendingPins map[[32]byte]PinSnapshot
 }
 
-// Wipe clears the account seed and every cached collection key, and empties the account: every
+// Wipe clears the account and inbox seeds and every cached collection key, and empties the account: every
 // later operation on it fails.
 func (a *UnlockedAccount) Wipe() {
 	clear(a.AccountSeed)
+	clear(a.InboxSeed)
 	a.dropCollections()
 	*a = UnlockedAccount{}
 }
@@ -220,12 +224,11 @@ func Unlock(served, payload []byte) (*UnlockedAccount, error) {
 		return nil, err
 	}
 	defer wipeKeyPair(opened)
-	// Opening the inbox wrap checks it; no read needs the inbox key, so it isn't kept.
 	inbox, err := contentkey.OpenInboxKeyV2(org, account, bundle.FieldInt("inbox key version"), bundle.FieldInt("account key version"), opened, snapshot.InboxWrap, ac)
 	if err != nil {
 		return nil, err
 	}
-	wipeKeyPair(inbox)
+	defer wipeKeyPair(inbox)
 	number, err := contentkey.IdentitySafetyNumber(org, account, bundle.FieldInt("identity key version"), bundle.Field("identity public key"))
 	if err != nil {
 		return nil, err
@@ -236,7 +239,7 @@ func Unlock(served, payload []byte) (*UnlockedAccount, error) {
 	}
 	groups := number.Groups()
 	a := &UnlockedAccount{Org: org, Account: account, AccountSeed: opened.Seed(), Directory: contentkey.Directory{account: ac},
-		AccountVersion: bundle.FieldInt("account key version"), SafetyNumber: strings.Join(groups[:], " "), DefaultCalendarID: defaultID}
+		AccountVersion: bundle.FieldInt("account key version"), InboxSeed: inbox.Seed(), InboxVersion: bundle.FieldInt("inbox key version"), SafetyNumber: strings.Join(groups[:], " "), DefaultCalendarID: defaultID}
 	if err := a.LoadPins(snapshot.Pins); err != nil {
 		a.Wipe()
 		return nil, err

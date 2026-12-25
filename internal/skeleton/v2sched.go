@@ -68,6 +68,10 @@ type InstanceState struct {
 	Sent             *Pair    // the last message this account sent
 	Replies          []ReplyState
 	Awaiting         []Awaiting
+	// On the organizer's copy of a hosted event with guests (EncodeGuests): the version since which
+	// time and place are what they are, and each guest.
+	Moved  uint64
+	Guests []GuestState
 }
 
 // State is a copy's scheduling state, one entry per RECURRENCE-ID.
@@ -83,6 +87,10 @@ func (s State) Clone() State {
 	for i, in := range s {
 		in.Replies = slices.Clone(in.Replies)
 		in.Awaiting = slices.Clone(in.Awaiting)
+		in.Guests = slices.Clone(in.Guests)
+		for j, g := range in.Guests {
+			in.Guests[j] = g.clone()
+		}
 		out[i] = in
 	}
 	return out
@@ -144,7 +152,8 @@ func decMessage(b []byte) (*Message, error) {
 }
 
 // EncodeState is the sorted list of bind(RECURRENCE-ID, signed, unsigned, sent, replies,
-// awaiting), each absent message or pair zero bytes and each empty list bind("0") (EE8).
+// awaiting), each absent message or pair zero bytes and each empty list bind("0") (EE8). The
+// guests are EncodeGuests'.
 func EncodeState(s State) ([]byte, error) {
 	var el [][]byte
 	for _, in := range s {
@@ -256,7 +265,8 @@ const (
 // ApplyMessage orders an organizer's message whose signer the caller has already authorised
 // (signed) or that carries no valid signature. A signed message applies only if its pair is
 // higher than the copy's signed pair. An unsigned one never changes what a signed message set:
-// beside a signed pair it is only shown; with none (an external organizer's) it applies by the
+// one that isn't higher than the signed pair is an old message, whoever took its signature off, and a
+// higher one is only shown; with no signed pair (an external organizer's) it applies by the
 // same rule against the unsigned pair. The state is updated for whatever applied or was shown.
 func (in *InstanceState) ApplyMessage(m Message, signed bool) Outcome {
 	if signed {
@@ -267,7 +277,7 @@ func (in *InstanceState) ApplyMessage(m Message, signed bool) Outcome {
 		in.Signed = &mc
 		return Apply
 	}
-	if !m.Pair.After(pairPtr(in.Unsigned)) {
+	if !m.Pair.After(pairPtr(in.Unsigned)) || (in.Signed != nil && !m.Pair.After(&in.Signed.Pair)) {
 		return Ignore
 	}
 	mc := m
@@ -289,7 +299,8 @@ func (in *InstanceState) Completes(id string, p Pair, method string, skeletonHas
 
 // ApplyReply orders an attendee's reply on the organizer's copy, per attendee: one attendee's
 // reply never orders another's. A signed reply applies only above that attendee's signed pair;
-// an unsigned one changes only the unsigned pair, and is shown beside a signed one.
+// an unsigned one changes only the unsigned pair, and is shown beside a signed one: one that isn't
+// higher than the signed pair is an old reply, whoever took its signature off.
 func (in *InstanceState) ApplyReply(address string, p Pair, signed bool) Outcome {
 	address = NormalizeAddress(address)
 	i := slices.IndexFunc(in.Replies, func(r ReplyState) bool { return r.Address == address })
@@ -306,7 +317,7 @@ func (in *InstanceState) ApplyReply(address string, p Pair, signed bool) Outcome
 		r.Signed = &pc
 		return Apply
 	}
-	if !p.After(r.Unsigned) {
+	if !p.After(r.Unsigned) || (r.Signed != nil && !p.After(r.Signed)) {
 		return Ignore
 	}
 	r.Unsigned = &pc
