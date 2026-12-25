@@ -54,6 +54,15 @@ type sealedV2 struct {
 		Name, Method, Proof, From, Organizer string
 		Recorded                             bool
 	}
+	ArrivedAnswers []struct {
+		Name, Proof, Organizer, Attendee, Result string
+		Event                                    struct {
+			Organizer string
+			Own       bool
+			Guests    []string
+		}
+		Unchanged bool
+	} `json:"arrived_answers"`
 	Cancellations []struct {
 		Name, Proof, From, Account string
 		InvitedBy                  string `json:"invited_by"`
@@ -158,11 +167,25 @@ func TestSealedV2Examples(t *testing.T) {
 		}
 	}
 
+	for _, a := range ex.ArrivedAnswers {
+		listed := slices.ContainsFunc(a.Event.Guests, func(g string) bool { return strings.EqualFold(a.Attendee, "mailto:"+g) })
+		want := "offered"
+		switch {
+		case !strings.EqualFold(a.Organizer, "mailto:"+a.Event.Organizer), !a.Event.Own, !listed:
+			want = "history"
+		case a.Proof == "sender" && a.Unchanged:
+			want = "counts"
+		}
+		if a.Result != want {
+			t.Errorf("%s: result is wrong", a.Name)
+		}
+	}
+
 	for _, c := range ex.Cancellations {
 		own := slices.ContainsFunc(c.Attendees, func(a string) bool { return strings.EqualFold(a, "mailto:"+c.Account) })
 		stamp := min(c.DTStamp, c.Arrived)
 		older := c.Sequence < c.Held.Sequence || c.Sequence == c.Held.Sequence && stamp < c.Held.DTStamp
-		if c.Marks != (own && c.Proof != "provider" && c.From == c.InvitedBy && !older) {
+		if c.Marks != (own && c.Proof == "sender" && c.From == c.InvitedBy && !older) {
 			t.Errorf("%s: marks is wrong", c.Name)
 		}
 	}

@@ -352,7 +352,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       const body = response.ok ? await response.json() : undefined;
       if (!list(body?.items)) throw new Error('Calendar could not read your invitations.');
       items.push(...body.items as InboxItem[]);
-      if (typeof body.next !== 'string' || !body.next) break;
+      if (typeof body.next !== 'string' || !body.next || body.next === after) break; // the same place again: nothing more comes
       after = body.next;
     }
     return items.filter((m) => typeof m?.id === 'string' && typeof m.uid === 'string' && typeof m.skeleton === 'string' && !m.mail_from);

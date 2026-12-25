@@ -134,6 +134,11 @@ it('reads past the mail that waits in front of a colleague\'s message', async ()
   // Half an inbox is no inbox: the later page fails, and nothing is taken for gone.
   vi.mocked(secureFetch).mockImplementation(async (path) => String(path).endsWith('/inbox') ? Response.json({ items: [], next: 'x' }) : new Response(null, { status: 503 }));
   await expect(data.refresh()).rejects.toThrow('could not read your invitations');
+  // A server that names the same place for ever isn't asked for ever.
+  let asked = 0;
+  vi.mocked(secureFetch).mockImplementation(async () => { asked++; return Response.json({ items: [], next: 'x' }); });
+  await data.refresh();
+  expect(asked).toBe(2);
 });
 
 it('files by itself what needs no decision and lists the rest', async () => {
