@@ -58,7 +58,7 @@ type NativeFlow struct {
 // ErrNativeFlowQuota. A flow no caller names is never evicted, so a flood can't push out a
 // sign-in waiting on MFA.
 func (s *sessionStore) CreateNativeFlow(ctx context.Context, f *NativeFlow, now time.Time, prefer func() []string, underFair bool) (evicted string, err error) {
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.beginTx(ctx)
 	if err != nil {
 		return "", err
 	}

@@ -420,6 +420,9 @@ func (s *SQLStore) ServeCells(cells []string) error {
 		}
 	}
 	s.cells = slices.Clone(cells)
+	if s.limitSessions != nil {
+		s.limitSessions.Store(len(cells) != 0)
+	}
 	return nil
 }
 

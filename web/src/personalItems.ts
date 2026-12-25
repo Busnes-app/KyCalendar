@@ -178,13 +178,16 @@ export async function syncPersonalItems(calendar: PersonalCalendar, session: Cal
     for (const item of await readObjects(calendar, session, fetch, signal)) items.set(item.name, item);
     return { token: delta.token, items, keys };
   }
-  // A delta over one page reads everything again; the head token is the end of every page.
-  let token = '';
+  // A delta over one page reads everything again. The head token is the end of the change list, which
+  // starts where the listing said it was: the history before that says nothing a full read needs.
+  let token = calendar.head ?? '';
+  let page = await changes(calendar, session, token, signal);
+  if (!page && token) page = await changes(calendar, session, token = '', signal); // expired since the listing
   for (;;) {
-    const page = await changes(calendar, session, token, signal);
     if (!page || (page.more && page.token === token)) throw new Error('Could not read Calendar items.');
     token = page.token;
     if (!page.more) break;
+    page = await changes(calendar, session, token, signal);
   }
   // A full read after an expired token still never goes back behind what this session saw.
   if (prior) {

@@ -49,9 +49,9 @@ var (
 	ErrObjectTooLarge = errors.New("store: sealed object exceeds size bound")
 	// ErrRotateRequired: the calendar requires a key rotation before new content writes (EE9(2)).
 	ErrRotateRequired = errors.New("store: calendar key rotation required")
-	// ErrOwnerPaused: the calendar's owner is paused (AccountPaused) or their org doesn't serve, so
-	// nothing is fetched or stored for them.
-	ErrOwnerPaused = errors.New("store: calendar owner is paused")
+	// ErrOwnerPaused: the calendar's owner is not active (paused, disabled or removed) or their org
+	// doesn't serve, so nothing is fetched or stored for them until they are back.
+	ErrOwnerPaused = errors.New("store: calendar owner is not active")
 	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
 	ErrChainConflict = errors.New("store: chain sequence conflict")
 	// ErrCutoffStale: a cutoff entry marked current=yes named a head that is no longer current (Chain core item 4).
@@ -180,6 +180,11 @@ type Store interface {
 	OrgsToPurge(ctx context.Context) ([]OrgToPurge, error)
 	PurgeOrg(ctx context.Context, staff, org OrgID) error
 	TombstoneOrg(ctx context.Context, staff, org OrgID) error
+	// ListGroupCalendars lists every calendar made for a KyIdentity group, by organization.
+	ListGroupCalendars(ctx context.Context, staff OrgID) ([]GroupCalendar, error)
+	// DeleteEmptyGroupCalendar deletes such a calendar if it is still Removable in the transaction that
+	// deletes it, and reports whether it did.
+	DeleteEmptyGroupCalendar(ctx context.Context, staff OrgID, id string) (bool, error)
 	PurgedPhonesErase(ctx context.Context, org OrgID) (bool, error)
 
 	// SnapshotToSQLite writes a verified SQLite copy of this PostgreSQL database to path
@@ -546,23 +551,23 @@ type CalendarStore interface {
 	CreateSubscribedCalendar(ctx context.Context, c *Calendar, sub *Subscription, maxCalendars, maxSubscriptions int) error
 	GetSubscription(ctx context.Context, calendarID string) (*Subscription, error)
 	// DueSubscriptions lists up to limit subscriptions whose next check is at or before now. It
-	// leaves out those whose org doesn't serve or whose owner is paused; they wait for the return.
+	// leaves out those whose org doesn't serve or whose owner isn't active; they wait for the return.
 	DueSubscriptions(ctx context.Context, now time.Time, limit int) ([]*Subscription, error)
 	// SubscriptionPaused reports whether DueSubscriptions leaves the calendar out.
 	SubscriptionPaused(ctx context.Context, calendarID string) (bool, error)
 	// SetSubscriptionSource replaces the link and forgets the old link's validators and failures.
-	// ErrOwnerPaused, and nothing stored, if the owner is paused.
+	// ErrOwnerPaused, and nothing stored, if the owner isn't active.
 	SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error
 	// ClaimSubscriptionCheck sets checked_at to now only when the last check is older than
 	// notAfter (or there was none), and reports whether it did: one caller per window wins.
 	ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error)
 	// RecordSubscriptionCheck stores the outcome of one fetch: validators, times, failures, error.
-	// ErrOwnerPaused, and nothing stored, if the owner was paused meanwhile.
+	// ErrOwnerPaused, and nothing stored, if the owner was stopped meanwhile.
 	RecordSubscriptionCheck(ctx context.Context, sub *Subscription) error
 	// ReplaceSubscriptionObjects makes objs the calendar's whole content in one transaction, with
 	// one change row per object added, changed or removed. lim applies as in PutObject. In a
 	// calendar with a key each object is sealed, and its ETag is an HMAC under feedKey
-	// (FeedKey), which such a calendar requires. ErrOwnerPaused if the owner is paused.
+	// (FeedKey), which such a calendar requires. ErrOwnerPaused if the owner isn't active.
 	ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error
 
 	// Hosted subscriptions ("Outside calendars", EE15). AttachSubscription subscribes a calendar
@@ -576,8 +581,9 @@ type CalendarStore interface {
 	SubscriptionSealTarget(ctx context.Context, calendarID string) (org OrgID, version uint64, publicKey []byte, err error)
 	// ReplaceSealedSubscription is ReplaceSubscriptionObjects for a hosted refresh: every part
 	// is under worker, which replaces the calendar's other worker keys in the same transaction.
-	// ErrRotateRequired when worker's version is no longer the calendar's newest.
-	ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap) error
+	// ErrRotateRequired when worker's version is no longer the calendar's newest. mark is stored
+	// with them as the subscription's FeedMark.
+	ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap, mark string) error
 	// WorkerWraps are calendarID's worker key wraps by ID, for the IDs that exist.
 	WorkerWraps(ctx context.Context, calendarID string, ids []string) (map[string]WorkerWrap, error)
 }

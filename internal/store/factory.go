@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/config"
@@ -96,6 +97,23 @@ const pgConnectTimeout = 5 * time.Second
 // pgExpiresKey keys a pooled connection's own end of life in its pgconn CustomData.
 const pgExpiresKey = "kycalendar.expires_at"
 
+// pgLimitedKey marks a connection that has limitSession's limits.
+const pgLimitedKey = "kycalendar.limited"
+
+// limitSession gives a hosted server's connection an end to every wait for a lock (5 s), statement
+// (60 s) and idle transaction (30 s). It asks after connecting: a pooler such as PgBouncer drops
+// limits given as connection parameters. It only shortens what the role or the address set. It needs
+// session pooling, as this server's advisory locks do.
+func limitSession(ctx context.Context, c *pgx.Conn) error {
+	_, err := c.Exec(ctx, `SELECT set_config(l.name, l.ms::text, false) FROM (VALUES
+	('lock_timeout', 5000), ('statement_timeout', 60000), ('idle_in_transaction_session_timeout', 30000)) AS l(name, ms)
+JOIN pg_settings s ON s.name = l.name WHERE s.setting::bigint = 0 OR s.setting::bigint > l.ms`)
+	if err != nil {
+		return fmt.Errorf("the database or its pooler does not take the session's time limits: %w", err)
+	}
+	return nil
+}
+
 // pgConfig parses a PostgreSQL DSN for the pool and for the connections outside it (ListenWakes,
 // WithLock), with pgConnectTimeout unless the DSN or PGCONNECT_TIMEOUT sets a nonzero one.
 func pgConfig(dsn string) (*pgx.ConnConfig, error) {
@@ -113,14 +131,23 @@ func pgConfig(dsn string) (*pgx.ConnConfig, error) {
 // lifetime, so connections a burst opened together are not all reopened together: one past its
 // time is dropped the next time it is taken (ResetSession), and the pool's own lifetime limit
 // closes any left idle.
-func openPGPool(cfg *pgx.ConnConfig, maxOpen, maxIdle int, lifetime time.Duration) *sql.DB {
+// Once limit is set, a new connection takes limitSession's limits, and one from before is closed
+// instead of being used again.
+func openPGPool(cfg *pgx.ConnConfig, maxOpen, maxIdle int, lifetime time.Duration, limit *atomic.Bool) *sql.DB {
 	db := stdlib.OpenDB(*cfg,
-		stdlib.OptionAfterConnect(func(_ context.Context, c *pgx.Conn) error {
+		stdlib.OptionAfterConnect(func(ctx context.Context, c *pgx.Conn) error {
 			c.PgConn().CustomData()[pgExpiresKey] = time.Now().Add(lifetime - rand.N(lifetime/5+1))
-			return nil
+			if !limit.Load() {
+				return nil
+			}
+			c.PgConn().CustomData()[pgLimitedKey] = true
+			return limitSession(ctx, c)
 		}),
 		stdlib.OptionResetSession(func(_ context.Context, c *pgx.Conn) error {
 			if at, ok := c.PgConn().CustomData()[pgExpiresKey].(time.Time); ok && time.Now().After(at) {
+				return driver.ErrBadConn
+			}
+			if limit.Load() && c.PgConn().CustomData()[pgLimitedKey] == nil {
 				return driver.ErrBadConn
 			}
 			return nil
@@ -148,7 +175,8 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 	if maxLifetime <= 0 {
 		maxLifetime = 15 * time.Minute
 	}
-	db := openPGPool(cfg, maxOpen, maxIdle, maxLifetime)
+	limit := new(atomic.Bool)
+	db := openPGPool(cfg, maxOpen, maxIdle, maxLifetime, limit)
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
@@ -159,7 +187,7 @@ func openPostgres(ctx context.Context, dsn string, maxOpen, maxIdle int, maxLife
 	if err != nil {
 		return nil, err
 	}
-	s.pgConfig = cfg
+	s.pgConfig, s.limitSessions = cfg, limit
 	var lockTimeout, stmtTimeout string
 	if err := db.QueryRowContext(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lockTimeout, &stmtTimeout); err == nil {
 		if lockTimeout == "2s" && stmtTimeout == "10s" {

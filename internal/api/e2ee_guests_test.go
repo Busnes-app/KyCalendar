@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
@@ -49,7 +50,7 @@ type guestWorld struct {
 
 func newGuestWorld(t *testing.T, opts ...func(*config.Config)) *guestWorld {
 	t.Helper()
-	w := &guestWorld{p5World: newP5World(t, append([]func(*config.Config){inviting}, opts...)...), cal: "cal-alice-guests", uid: "uid-lunch"}
+	w := &guestWorld{p5World: newP5World(t, append([]func(*config.Config){inviting}, opts...)...), cal: api.CalendarIDForTest("cal-alice-guests"), uid: "uid-lunch"}
 	w.dave = w.env.enrollUser(p5User(t, w.st, "dave"))
 	w.alice.createPersonalCalendar(w.cal, w.alice.fetchDir(w.alice))
 	return w
@@ -529,7 +530,7 @@ func TestGuestsSwitch(t *testing.T) {
 	w.ok(w.alice.putGuests(w.path(), etag, w.save(off, []map[string]any{w.message(w.alice, bob, w.bob, "CANCEL", off, 1), w.message(w.alice, dave, w.dave, "CANCEL", off, 1)})))
 	// Dave, who never filed the event, files that it is off, and not the event itself.
 	w.deliver()
-	const daveCal = "cal-dave-guests"
+	daveCal := api.CalendarIDForTest("cal-dave-guests")
 	w.dave.createPersonalCalendar(daveCal, w.dave.fetchDir(w.alice, w.dave))
 	items := w.inbox(w.dave.user)
 	i := slices.IndexFunc(items, func(it store.SchedulingInboxItem) bool { return it.Method == "CANCEL" })
@@ -627,7 +628,7 @@ func TestOutboxTakesNoInvitationWhileOff(t *testing.T) {
 	}
 }
 
-const bobCal = "cal-bob-guests"
+var bobCal = api.CalendarIDForTest("cal-bob-guests")
 
 func (w *guestWorld) bobPath() string {
 	return "/api/e2ee/v1/calendars/" + bobCal + "/objects/" + w.uid + ".ics"

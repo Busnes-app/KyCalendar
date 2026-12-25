@@ -79,11 +79,11 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 	}
 
 	keys, err := batch.Verify(string(org), userID, email)
-	if err != nil || !ValidCalendarID(keys.CalendarID) || !ValidCalendarID(keys.TaskListID) {
+	if err != nil || !RandomCalendarID(keys.CalendarID) || !RandomCalendarID(keys.TaskListID) {
 		return ErrInvalidParts
 	}
 	slot := E2EEKeySlot{UserID: userID, SlotID: "keyring", Kind: "keyring", Wrapped: batch.Wrapped, Params: base64.RawURLEncoding.EncodeToString(batch.InboxWrap), PublicKey: keys.Slot, AccountWrap: batch.AccountWrap, AccountWrapRecord: batch.AccountWrapRecord, AccountKeyVersion: 1}
-	if err = e.upsertSlotTx(ctx, tx, org, slot, now); err != nil {
+	if _, err = e.upsertSlotTx(ctx, tx, org, slot, now); err != nil {
 		return err
 	}
 	if err = e.upsertAccountKeyTx(ctx, tx, org, &E2EEKeyVersion{ScopeID: userID, Version: 1, PublicKey: keys.Account}, now); err != nil {
@@ -95,7 +95,7 @@ func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, ses
 	}{
 		{"device", batch.Device, nil}, {"slot", batch.Descriptor, nil}, {"bundle", batch.Bundle, nil}, {"pins", batch.Pins, batch.PinsSealed},
 	} {
-		if _, err = e.insertChainRecordTx(ctx, tx, org, row.kind, userID, row.record, row.sealed, 1, now); err != nil {
+		if _, err = e.insertChainRecordTx(ctx, tx, org, row.kind, userID, row.record, row.sealed, 1, usesMore, now); err != nil {
 			return err
 		}
 	}

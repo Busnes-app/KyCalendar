@@ -13,6 +13,32 @@
   the server says that nobody is signed in, never during an outage or while the organization is suspended.
   Signing in works as before.
 
+- Multi-tenant: an outside calendar whose content has not changed is no longer written again at every
+  refresh, and the web page starts reading a calendar where it is now instead of from the beginning of its
+  history. An outside calendar can be removed again: Unsubscribe in the calendar list, which also removes its events
+  and their history. Each one is written once more after the upgrade. One additive migration (67).
+
+- The outside calendars of a person who is disabled, removed or has lost access to KyCalendar are no longer fetched
+  or written, nor are those of somebody who became an administrator. The copy stays as it was, also for people it is
+  shared with, and the refresh goes on once the person is back.
+
+- Multi-tenant: groups from KyIdentity no longer get a group calendar, because its name would be readable
+  to the server. Self-hosted servers keep them. Those that exist stay unchanged until an operator runs
+  `kycalendar remove-group-calendars`: it lists them, and with `-confirm` deletes the empty ones.
+
+- Multi-tenant: while booking pages are not available, their settings are not stored either. The ID of a new
+  calendar has to be a random UUID, as the web page makes it. Every wait for the database now has an end: at most 5 s
+  for a lock and 60 s for a statement, also behind a connection pooler. The server sets these limits itself
+  after connecting and needs session pooling, as before. No configuration change.
+
+- Multi-tenant: key records, slots and previous keys have limits: 128 KiB for each, 64 MiB for one account with
+  its calendars, and 300 such writes an hour. Taking access away and starting an identity again have
+  300 of their own for each device, so a stolen one can't delay its own removal. Other people on a calendar can use
+  at most half of its owner's room, and one person at most half of a group's. A calendar can be shared about 750 times, an account's calendars
+  together about 2000 times. The page then says that the limit is reached. Changing a key stays possible for
+  longer, and taking access away has 32 MiB of its own. The 128 KiB also hold on a self-hosted server. So does
+  this: removing a device or a key slot that isn't there is refused.
+
 - Multi-tenant: when KyIdentity deletes a person, their username is free at once, so somebody who comes
   back with a new account can sign in under the old name; until now that was refused. The new account
   starts empty. The deleted person's data and shown name stay as they were. Once KyIdentity says that
