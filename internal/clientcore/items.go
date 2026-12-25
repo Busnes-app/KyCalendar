@@ -25,6 +25,17 @@ type PersonalItem struct {
 	// opened, as read-only content of source "feed". WorkerKeys are the wraps the server served.
 	Feed       bool        `json:"feed"`
 	WorkerKeys []WorkerKey `json:"worker_keys"`
+	// Zone is the viewer's IANA zone, in which a time without a zone is read, as ExpandSkeleton
+	// lays it out. Without one that is UTC.
+	Zone string `json:"zone"`
+}
+
+// viewer is Zone, or UTC when it names none.
+func (item PersonalItem) viewer() *time.Location {
+	if loc, err := time.LoadLocation(item.Zone); err == nil && item.Zone != "Local" {
+		return loc
+	}
+	return time.UTC
 }
 
 // MaxWorkerKeys bounds the wraps served with one item, as the web page does before it calls in
@@ -101,25 +112,37 @@ func ParseItem(raw []byte) (PersonalItem, error) {
 	return item, nil
 }
 
+// master is the item's own component. An event may be only changed occurrences without their
+// series (somebody was invited to those alone): then it is the first of them.
 func master(raw []byte, item PersonalItem) (*ical.Component, error) {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil, err
 	}
+	var occurrence *ical.Component
 	for _, c := range cal.Children {
 		id, _ := c.Props.Text(ical.PropUID)
-		if c.Name == item.Component && id == item.UID && c.Props.Get(ical.PropRecurrenceID) == nil {
+		if c.Name != item.Component || id != item.UID {
+			continue
+		}
+		if c.Props.Get(ical.PropRecurrenceID) == nil {
 			return c, nil
 		}
+		if occurrence == nil && c.Name == ical.CompEvent {
+			occurrence = c
+		}
 	}
-	return nil, errInput
+	if occurrence == nil {
+		return nil, errInput
+	}
+	return occurrence, nil
 }
 
 // OpenedItem is an item's opened layers and their merge. Clear it once used.
 type OpenedItem struct {
 	Layers  []skeleton.LayerV2
 	Merged  skeleton.Merged
-	Master  *ical.Component
+	Master  *ical.Component // see master: maybe a changed occurrence without its series
 	LastSeq uint64
 }
 
@@ -224,8 +247,8 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 }
 
 // overrideTexts is each changed occurrence's own text and, where they read, its own times
-// and the end the series gave it (was_end).
-func overrideTexts(raw []byte, uid string) map[string]any {
+// and the end the series gave it (was_end). A time without a zone is read in viewer.
+func overrideTexts(raw []byte, uid string, viewer *time.Location) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil
@@ -241,21 +264,14 @@ func overrideTexts(raw []byte, uid string) map[string]any {
 		notes, _ := c.Props.Text(ical.PropDescription)
 		location, _ := c.Props.Text(ical.PropLocation)
 		own := map[string]any{"title": title, "notes": notes, "location": location}
-		if start, end, allDay, err := calendar.SeriesTimes(c, time.UTC); err == nil {
-			p, layout := c.Props.Get(ical.PropDateTimeStart), time.RFC3339
-			if allDay {
-				layout = time.DateOnly
-			}
+		if start, end, allDay, err := calendar.SeriesTimes(c, viewer); err == nil {
+			p := c.Props.Get(ical.PropDateTimeStart)
 			zone := p.Params.Get(ical.ParamTimezoneID)
-			own["start"], own["end"], own["all_day"], own["zone"] = start.Format(layout), end.Format(layout), allDay, zone
+			own["start"], own["end"], own["all_day"], own["zone"] = viewTime(start, allDay), viewTime(end, allDay), allDay, zone
 			own["floating"] = !allDay && zone == "" && !strings.HasSuffix(p.Value, "Z")
 		}
-		if end, ok := calendar.OriginalEnd(cal, key); ok {
-			layout := time.RFC3339
-			if len(key) == len("20060102") {
-				layout = time.DateOnly
-			}
-			own["was_end"] = end.Format(layout)
+		if end, ok := calendar.OriginalEnd(cal, key, viewer); ok {
+			own["was_end"] = viewTime(end, len(key) == len("20060102"))
 		}
 		out[key] = own
 	}
@@ -317,7 +333,7 @@ func itemView(item PersonalItem, top *ical.Component, object []byte, editable bo
 	}
 	if item.Component == ical.CompToDo {
 		// What the Tasks page needs, read by the Tasks API's own rules.
-		view["task"] = taskView(object)
+		view["task"] = taskView(object, item.viewer())
 		view["editable"] = editable
 	}
 	if item.Component == ical.CompEvent {
@@ -335,30 +351,33 @@ func itemView(item PersonalItem, top *ical.Component, object []byte, editable bo
 		}
 		// Each changed occurrence's own text and times, by occurrence key (calendar.OccurrenceKey), so the
 		// form shows and keeps it rather than the series' text.
-		if overrides := overrideTexts(object, item.UID); len(overrides) > 0 {
+		if overrides := overrideTexts(object, item.UID, item.viewer()); len(overrides) > 0 {
 			view["overrides"] = overrides
 		}
-		if start, end, allDay, err := calendar.SeriesTimes(top, time.UTC); err == nil {
-			layout := time.RFC3339
-			if allDay {
-				layout = time.DateOnly
-			}
-			view["series_start"], view["series_end"], view["all_day"] = start.Format(layout), end.Format(layout), allDay
+		if start, end, allDay, err := calendar.SeriesTimes(top, item.viewer()); err == nil {
+			view["series_start"], view["series_end"], view["all_day"] = viewTime(start, allDay), viewTime(end, allDay), allDay
 		}
+		// Only changed occurrences, without their series: each is edited and deleted for itself.
+		view["alone"] = top.Props.Get(ical.PropRecurrenceID) != nil
 	}
 	return view
 }
 
 var weekdayCodes = []string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
 
+// viewTime is a view's form of a time: a date for a whole day, else the instant in UTC.
+func viewTime(t time.Time, allDay bool) string {
+	if allDay {
+		return t.Format(time.DateOnly)
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 func formatMoment(m *tasks.Moment) string {
 	if m == nil {
 		return ""
 	}
-	if m.AllDay {
-		return m.T.Format(time.DateOnly)
-	}
-	return m.T.UTC().Format(time.RFC3339)
+	return viewTime(m.T, m.AllDay)
 }
 
 func formatTime(t time.Time) string {
@@ -368,13 +387,13 @@ func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// taskView is the Tasks page's task, as the Tasks API answers it (times in UTC).
-func taskView(raw []byte) map[string]any {
+// taskView is the Tasks page's task, as the Tasks API answers it for a viewer (times in UTC).
+func taskView(raw []byte, viewer *time.Location) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil
 	}
-	t, err := tasks.Read(cal, time.UTC)
+	t, err := tasks.Read(cal, viewer)
 	if err != nil {
 		return nil
 	}

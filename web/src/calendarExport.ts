@@ -63,7 +63,8 @@ function knownZone(zone: string | undefined) {
   }
 }
 
-/** When an event is, in its own time zone, which is named. A floating time has none. */
+/** When an event is, in its own time zone, which is named. A floating time has none: it was read in
+ * this browser's. */
 export function eventTime(item: PersonalItem): string {
   const { series_start: start, series_end: end } = item;
   if (!start || !end) return item.date || UNKNOWN_TIME;
@@ -78,7 +79,7 @@ function span(start: string, end: string, allDay = false, itsZone = '', floating
     const last = new Date(Date.parse(end.slice(0, 10) + 'T00:00:00Z') - 86400000).toISOString();
     return day(start) === day(last) || last < start ? day(start) : `${day(start)} to ${day(last)}`;
   }
-  const zone = floating ? 'UTC' : knownZone(itsZone);
+  const zone = floating ? localZone() : knownZone(itsZone);
   const from = moment(start, zone), to = moment(end, zone);
   return (from === to ? from : `${from} to ${to}`) + (floating ? '' : ` (${zone})`);
 }
@@ -99,10 +100,10 @@ function changed(item: PersonalItem, key: string, own: NonNullable<PersonalItem[
   const now = own.start && own.end ? span(own.start, own.end, own.all_day, own.zone, own.floating) : UNKNOWN_TIME;
   if (!m) return { on: key, times: [`Now: ${now}`] };
   const date = `${m[1]}-${m[2]}-${m[3]}`, allDay = !m[4], floating = !allDay && !m[7];
-  const start = allDay ? date : `${date}T${m[4]}:${m[5]}:${m[6]}Z`;
+  const start = allDay ? date : new Date(`${date}T${m[4]}:${m[5]}:${m[6]}${m[7]}`).toISOString();
   // With changed occurrences alone, without their series, the end it had isn't known.
   const was = span(start, own.was_end ?? start, allDay, item.zone, floating);
-  const on = allDay ? day(date) : new Date(start).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: floating ? 'UTC' : knownZone(item.zone) });
+  const on = allDay ? day(date) : new Date(start).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: floating ? localZone() : knownZone(item.zone) });
   return { on, times: was === now ? [] : [`Was: ${was}`, `Now: ${now}`] };
 }
 
@@ -140,12 +141,6 @@ function skeletonDay(item: PersonalItem) {
   return m ? keyDay(m[1]) : 'no date';
 }
 
-/** An event that is only changed dates, without their series. */
-const alone = (item: PersonalItem) => {
-  const events = item.wire.skeleton.split('BEGIN:VEVENT').slice(1);
-  return events.length > 0 && events.every((event) => /^RECURRENCE-ID[;:]/m.test(event));
-};
-
 const sortKey = (item: PersonalItem) => item.series_start ?? (item.task?.due || (item.date || '9999'));
 
 /** The export's page for people: every calendar and item as text, and first what is missing. It
@@ -154,12 +149,7 @@ export function overview(data: CalendarExport, files: string[], app: string, whe
   const missing: string[] = [];
   data.calendars.forEach((c) => {
     if (c.closed) missing.push(`A ${c.kind === 'VTODO' ? 'task list' : 'calendar'} of yours couldn't be opened: ${c.closed.why}. None of its items are here. Its ID is ${c.closed.id}.`);
-    for (const [why, items] of [
-      ["it is a changed date of a repeating event without the event itself, which can't be opened yet", c.unreadable.filter(alone)],
-      ["its encrypted contents don't open with this calendar's key, or don't match the time saved beside them", c.unreadable.filter((item) => !alone(item))],
-    ] as const) {
-      if (items.length) missing.push(`${plural(items.length, noun(c.kind))} in “${c.name}” couldn't be opened: ${items.map(skeletonDay).join('; ')}. ${items.length === 1 ? 'The reason' : 'The reason for each'}: ${why}.`);
-    }
+    if (c.unreadable.length) missing.push(`${plural(c.unreadable.length, noun(c.kind))} in “${c.name}” couldn't be opened: ${c.unreadable.map(skeletonDay).join('; ')}. ${c.unreadable.length === 1 ? 'Its encrypted contents don\'t open with this calendar\'s key, or don\'t match the time saved beside them' : 'Their encrypted contents don\'t open with this calendar\'s key, or don\'t match the times saved beside them'}.`);
   });
   if (data.leftOut.own) missing.push(`${plural(data.leftOut.own, 'other calendar')} of yours can't be exported here.`);
   for (const { name, owner } of data.leftOut.named ?? []) missing.push(`“${name}”, shared with you by ${owner}, isn't in this export. Ask the owner for a copy.`);

@@ -71,9 +71,11 @@ function message(e: unknown, fallback: string): string {
 export function EventDialog({ calendars, event, initial, initialPeople = [], onDone, onClose, scheduling = false, meetings = false, chat: chatOn = false, status: statusOn = false, me = '', drive = '' }: Props) {
   const data = useCalendarData();
   // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope.
+  // A changed occurrence without its series has no choice either: it is all there is to edit.
+  const alone = !!event?.alone;
   const choose = !!event?.recurring && !!event.recurrence_id;
-  const [scope, setScope] = useState<'this' | 'all'>(choose ? 'this' : 'all');
-  const [form, setForm] = useState<FormState>(() => (event && !choose ? formFromEvent(event, 'all') : initial));
+  const [scope, setScope] = useState<'this' | 'all'>(choose || alone ? 'this' : 'all');
+  const [form, setForm] = useState<FormState>(() => (event && !choose && !alone ? formFromEvent(event, 'all') : initial));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -237,7 +239,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
 
   function remove() {
     if (!event) return;
-    if (!window.confirm(scope === 'this' ? 'Delete this occurrence?' : event.recurring ? 'Delete every occurrence of this event?' : 'Delete this event?')) return;
+    if (!window.confirm(choose && scope === 'this' ? 'Delete this occurrence?' : event.recurring ? 'Delete every occurrence of this event?' : 'Delete this event?')) return;
     void act(() => data.deleteEvent!(event, scope), 'Could not delete the event');
   }
 
