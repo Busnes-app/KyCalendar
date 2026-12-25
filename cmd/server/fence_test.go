@@ -55,7 +55,10 @@ func TestFenceRestoredDatabaseCommand(t *testing.T) {
 	exited := make(chan int, 1)
 	go stopWhenRestored(st, func(code int) { exited <- code })
 	restore()
-	if _, err := st.Settings().GetSetting(t.Context(), store.TenancySetting); err == nil {
+	if err := testdb.UntilConnected(func() error {
+		_, err := st.Settings().GetSetting(t.Context(), store.TenancySetting)
+		return err
+	}); err == nil {
 		t.Fatal("the running server reads the restored database")
 	}
 	select {

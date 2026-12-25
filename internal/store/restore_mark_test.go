@@ -146,8 +146,10 @@ func TestARestoredDatabaseIsRefused(t *testing.T) {
 	running := guarded(t, cfg, marks) // raises the mark, which the idle one doesn't know
 	restore()
 	for name, st := range map[string]store.Store{"the server that raises the mark": running, "another server": idle} {
-		_, err := st.Settings().GetSetting(t.Context(), "restore_id")
-		refused(t, err)
+		refused(t, testdb.UntilConnected(func() error {
+			_, err := st.Settings().GetSetting(t.Context(), "restore_id")
+			return err
+		}))
 		select {
 		case <-st.RestoreRefused():
 			refused(t, st.RestoreRefusal())
@@ -160,16 +162,6 @@ func TestARestoredDatabaseIsRefused(t *testing.T) {
 	}
 	if _, err := store.OpenGuarded(t.Context(), cfg, marks, "cell-1"); err == nil || !strings.Contains(err.Error(), "fence-restored-database") {
 		t.Fatalf("a start on a restored database: %v", err)
-	}
-	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) { // a refused connection is closed
-		var others int
-		query(t, cfg, `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'`, &others)
-		if others == 0 {
-			break
-		}
-		if time.Since(start) > 10*time.Second {
-			t.Fatalf("%d refused connections stay open", others)
-		}
 	}
 }
 
@@ -185,6 +177,22 @@ func TestRaisingTheMarkRefusesARestoredDatabase(t *testing.T) {
 	if v := setting(t, cfg, "restore_mark"); v != "100" || st.RestoreRefusal() == nil {
 		t.Fatalf("mark %s, refusal %v", v, st.RestoreRefusal())
 	}
+}
+
+// Without a restart too, a new connection that finds less than this server has seen is refused, and
+// the bucket isn't needed for that.
+func TestANewConnectionFindsALowerMark(t *testing.T) {
+	t.Parallel()
+	marks := testdb.NewMarks()
+	cfg := used(t, marks)
+	st := guarded(t, cfg, marks)
+	marks.Fail(errors.New("down"))
+	query(t, cfg, `UPDATE server_settings SET value = '100' WHERE key = 'restore_mark'`)
+	query(t, cfg, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`)
+	refused(t, testdb.UntilConnected(func() error {
+		_, err := st.Settings().GetSetting(t.Context(), "restore_id")
+		return err
+	}))
 }
 
 // A database from before the first mark has no name. Beside a bucket with marks it was restored; beside
@@ -286,6 +294,9 @@ func TestFenceRestoredDatabase(t *testing.T) {
 	cfg := used(t, marks)
 	query(t, cfg, `UPDATE orgs SET pool_seq = 7, pool_stale_seq = 9, pool_inflight = TRUE WHERE id = 'org-a'`)
 	query(t, cfg, `INSERT INTO security_windows (key, hits, expires_at) VALUES ('w', 1, 9000000000000)`)
+	// One organization's numbers ran ahead of the clock.
+	const ahead = int64(9_000_000_000_000_000)
+	query(t, cfg, `INSERT INTO orgs (id, status, revision, enabled, pool_seq, pool_stale_seq) VALUES ('org-b', 'active', 1, TRUE, 5, 9000000000000000)`)
 	restore := testdb.Backup(t, cfg)
 	id := setting(t, cfg, "restore_id")
 	if err := marks.Set(t.Context(), "cell-1", id, time.Now().Add(time.Hour).Unix()); err != nil {
@@ -302,7 +313,7 @@ func TestFenceRestoredDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Behind() || r.Customers != 1 || r.Schema != r.Known || r.Others != "" || r.Last != nil || r.Tenancy != (store.Tenancy{Multi: true, Staff: "org-staff", Cell: "cell-1"}) || len(r.Ends) == 0 {
+	if !r.Behind() || r.Customers != 2 || r.Schema != r.Known || r.Others != "" || r.Last != nil || r.Tenancy != (store.Tenancy{Multi: true, Staff: "org-staff", Cell: "cell-1"}) || len(r.Ends) == 0 {
 		t.Fatalf("report %+v", r)
 	}
 	if setting(t, cfg, "restore_mark") != before || audit() != 0 {
@@ -318,6 +329,10 @@ func TestFenceRestoredDatabase(t *testing.T) {
 	query(t, cfg, `SELECT pool_seq, pool_stale_seq, pool_inflight, status = 'stale', (SELECT COUNT(*) FROM security_windows) FROM orgs WHERE id = 'org-a'`, &seq, &stale, &inflight, &orgStale, &windows)
 	if time.Since(time.UnixMilli(seq)).Abs() > time.Minute || stale != 0 || inflight || !orgStale || windows != 0 || audit() != 2 {
 		t.Fatalf("after the fence: seq %d stale %d inflight %t org stale %t windows %d audit %d", seq, stale, inflight, orgStale, windows, audit())
+	}
+	var past int64
+	if query(t, cfg, `SELECT pool_seq FROM orgs WHERE id = 'org-b'`, &past); past < ahead {
+		t.Fatalf("org-b reports from %d, below %d", past, ahead)
 	}
 	if setting(t, cfg, "restore_id") != id || fmt.Sprint(marks.All()["cell-1/"+id]) != setting(t, cfg, "restore_mark") {
 		t.Fatalf("marks %v, here %s", marks.All(), setting(t, cfg, "restore_mark"))

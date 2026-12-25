@@ -3,6 +3,7 @@ package testdb
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/url"
 	"strings"
 	"sync"
@@ -48,6 +49,18 @@ func Backup(t *testing.T, cfg config.DatabaseConfig) (restore func()) {
 		t.Helper()
 		run("DROP DATABASE "+name+" WITH (FORCE)", "CREATE DATABASE "+name+" TEMPLATE "+copied)
 	}
+}
+
+// UntilConnected asks until the answer comes from a new connection: after a restore the first ones may
+// still take a connection of the pool that has ended (SQLSTATE 57P01).
+func UntilConnected(ask func() error) (err error) {
+	for range 20 {
+		var ended interface{ SQLState() string }
+		if err = ask(); !errors.As(err, &ended) || ended.SQLState() != "57P01" {
+			return err
+		}
+	}
+	return err
 }
 
 // Marks is a bucket of restore marks (store.RestoreMarks) in memory. Err fails every call.
