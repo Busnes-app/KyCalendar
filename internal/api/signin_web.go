@@ -74,6 +74,14 @@ func writeWebSSOLoopCookie(w http.ResponseWriter, marker string, maxAge int) {
 	})
 }
 
+// webSSONoAccount answers an export-only sign-in of somebody who has no account here: trying again
+// would only come back to the same answer.
+func webSSONoAccount(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, r, "/login?sso_error=nothing_to_export", http.StatusFound)
+}
+
 func webSSOError(w http.ResponseWriter, r *http.Request, returnTo string, stepUp bool) {
 	q := url.Values{"sso_error": {"1"}, "return_to": {returnTo}}
 	if stepUp {
