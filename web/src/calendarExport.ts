@@ -6,7 +6,7 @@ import type { ZipEntry } from './zip';
 export interface ExportedCalendar {
   name: string; kind: ItemKind;
   /** This browser can't open the calendar now: it is named in the export, without its items. */
-  closed?: true;
+  closed?: { id: string; why: string };
   ics: Uint8Array[];
   /** Items the .ics can't take (more time zones than one file holds): each a file of its own. */
   separate: Uint8Array[];
@@ -148,10 +148,8 @@ const sortKey = (item: PersonalItem) => item.series_start ?? (item.task?.due || 
 export function overview(data: CalendarExport, files: string[], app: string, when: Date): string {
   const missing: string[] = [];
   data.calendars.forEach((c) => {
-    if (c.closed) missing.push(`A ${c.kind === 'VTODO' ? 'task list' : 'calendar'} of yours couldn't be opened in this browser. None of its items are here.`);
-    if (c.unreadable.length) {
-      missing.push(`${plural(c.unreadable.length, noun(c.kind))} in “${c.name}” couldn't be opened in this browser: ${c.unreadable.map(skeletonDay).join('; ')}.`);
-    }
+    if (c.closed) missing.push(`A ${c.kind === 'VTODO' ? 'task list' : 'calendar'} of yours couldn't be opened: ${c.closed.why}. None of its items are here. Its ID is ${c.closed.id}.`);
+    if (c.unreadable.length) missing.push(`${plural(c.unreadable.length, noun(c.kind))} in “${c.name}” couldn't be opened: ${c.unreadable.map(skeletonDay).join('; ')}. ${c.unreadable.length === 1 ? 'Its encrypted contents don\'t open with this calendar\'s key, or don\'t match the time saved beside them' : 'Their encrypted contents don\'t open with this calendar\'s key, or don\'t match the times saved beside them'}.`);
   });
   if (data.leftOut.own) missing.push(`${plural(data.leftOut.own, 'other calendar')} of yours can't be exported here.`);
   for (const { name, owner } of data.leftOut.named ?? []) missing.push(`“${name}”, shared with you by ${owner}, isn't in this export. Ask the owner for a copy.`);

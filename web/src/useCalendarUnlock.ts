@@ -7,6 +7,7 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
   const session = useRef<CalendarSession | null>(null);
   const id = user?.id;
   const email = user?.email;
+  const exportOnly = user?.exportOnly;
   useEffect(() => {
     if (!__KY_HOSTED_WEB__) return;
     const restore = (event: PageTransitionEvent) => {
@@ -27,7 +28,7 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
         const current = new CalendarSession(() => { if (!cancelled) setState('locked'); });
         session.current = current;
         if (!issuer) throw new Error('Calendar keyring is unavailable.');
-        await unlockCalendar(current, { id, email: email ?? '' }, issuer);
+        await unlockCalendar(current, { id, email: email ?? '', exportOnly }, issuer);
         if (!cancelled && !current.lifetime.signal.aborted) setState('open');
       } catch (error) {
         if (!cancelled) setState(error instanceof Error && error.name === 'CalendarNotSetUp' ? 'unused' : 'locked');
@@ -39,7 +40,7 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
       session.current?.close();
       session.current = null;
     };
-  }, [id, email, issuer]);
+  }, [id, email, exportOnly, issuer]);
   return {
     state, session,
     signOut: async () => { await session.current?.revoke(); },

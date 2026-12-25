@@ -632,6 +632,14 @@ func ForExportOnly(ctx context.Context) context.Context {
 
 func exportOnly(ctx context.Context) bool { return ctx.Value(exportOnlyKey{}) != nil }
 
+// exec runs one write outside a transaction. Every write of this view goes through it or beginTx.
+func (e *e2eeStore) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if exportOnly(ctx) {
+		return nil, errExportOnlyWrite
+	}
+	return e.store.db.ExecContext(ctx, query, args...)
+}
+
 // gate is the SQL condition on the org (its one parameter) under which this view answers.
 func (e *e2eeStore) gate(ctx context.Context) string {
 	switch {
@@ -866,7 +874,7 @@ func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID,
 	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
 		return err
 	}
-	res, err := e.store.db.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?
+	res, err := e.exec(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?
 AND EXISTS (SELECT 1 FROM calendar_keys WHERE calendar_id = ? AND version = ?)`), sealedMetadata, calendarID, org, calendarID, int64(v))
 	if err != nil {
 		return err
@@ -881,7 +889,7 @@ func (e *e2eeStore) SetCalendarRotateRequired(ctx context.Context, org OrgID, ca
 	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
 		return err
 	}
-	_, err := e.store.db.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = ? WHERE id = ? AND org_id = ?`), required, calendarID, org)
+	_, err := e.exec(ctx, e.q(`UPDATE calendars SET rotate_required = ? WHERE id = ? AND org_id = ?`), required, calendarID, org)
 	return err
 }
 
@@ -889,7 +897,7 @@ func (e *e2eeStore) SetGroupRotateRequired(ctx context.Context, org OrgID, group
 	if err := e.checkGroupOrg(ctx, e.store.db, org, groupID); err != nil {
 		return err
 	}
-	_, err := e.store.db.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = ? WHERE id = ? AND org_id = ?`), required, groupID, org)
+	_, err := e.exec(ctx, e.q(`UPDATE groups SET rotate_required = ? WHERE id = ? AND org_id = ?`), required, groupID, org)
 	return err
 }
 
@@ -1712,7 +1720,7 @@ func (e *e2eeStore) MarkDeviceRevoked(ctx context.Context, org OrgID, userID, de
 	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
 		return err
 	}
-	_, err := e.store.db.ExecContext(ctx, e.q(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES (?, ?, ?) ON CONFLICT (user_id, device_id) DO NOTHING`),
+	_, err := e.exec(ctx, e.q(`INSERT INTO revoked_devices (user_id, device_id, revoked_at) VALUES (?, ?, ?) ON CONFLICT (user_id, device_id) DO NOTHING`),
 		userID, deviceID, time.Now().UTC())
 	return err
 }
@@ -2294,7 +2302,7 @@ func (e *e2eeStore) DeleteSchedulingInbox(ctx context.Context, org OrgID, userID
 	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
 		return err
 	}
-	res, err := e.store.db.ExecContext(ctx, e.q(`DELETE FROM scheduling_inbox WHERE id = ? AND user_id = ?`), id, userID)
+	res, err := e.exec(ctx, e.q(`DELETE FROM scheduling_inbox WHERE id = ? AND user_id = ?`), id, userID)
 	if err != nil {
 		return err
 	}

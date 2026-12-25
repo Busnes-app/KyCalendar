@@ -818,6 +818,8 @@ the token, whatever the mirror says:
   checked again at every request; the session ends when the org leaves `deletion_scheduled`.
 - KyIdentity hands the account's existing Calendar key to this sign-in as to any other, but never a
   new one: `delivered` is never true, so nothing is set up (`export_only` in the keyring binding).
+  A browser that held no key of the account before keeps none, and its session cookie ends with the
+  browser: it may be a borrowed one.
 - The sign-in lands on the page, which shows the export and nothing else: the browser opens the
   member's own calendars and task lists and writes the zip itself (web/AGENTS.md, "Hosted export").
   Calendars somebody else shares are named there, not included: they are their owner's to export.

@@ -2,18 +2,6 @@
 
 ## Unreleased
 
-- Events and tasks without a time zone, as some .ics files have them, are read in the time zone of the browser.
-  Changing the text of such an event no longer moves it or drops the changes made to single dates of a series.
-  A single changed date that was imported without its series can be opened, moved, deleted and exported. A
-  new repeating task keeps its time of day when the clocks change; one made before keeps the UTC time it has:
-  give it a new due time to change that. The task list loads again when a task's form closes. No migration.
-
-- Multi-tenant: while an organisation is due for deletion, its members can sign in and export their
-  calendars and tasks. The sign-in opens a page with the export and nothing else; it reads and changes nothing.
-  The page names what is not in the file. A browser that signed in before is told that the organisation isn’t active
-  here and offers to sign in again. Needs a KyIdentity that brings the existing key to such a sign-in; with
-  an older one the page asks to sign in again. No migration and no configuration change.
-
 - Multi-tenant: an outside calendar whose content has not changed is no longer written again at every
   refresh, and the web page starts reading a calendar where it is now instead of from the beginning of its
   history. An outside calendar can be removed again: Unsubscribe in the calendar list, which also removes its events

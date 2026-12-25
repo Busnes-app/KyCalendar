@@ -993,7 +993,7 @@ it('exports every owned collection, item by item, and lists what does not open',
   expect(out.calendars.map((c) => [c.name, c.kind, c.closed, pieces(c.ics), pieces(c.separate), c.items.map((i) => i.name), c.unreadable.map((i) => i.name)])).toEqual([
     ['Work', 'VEVENT', undefined, ['uid-a;', 'end'], ['uid-d;'], ['a', 'd'], ['b', 'c']],
     ['Tasks', 'VTODO', undefined, ['uid-t;', 'end'], [], ['t'], []],
-    [closed.name, 'VEVENT', true, [], [], [], []],
+    [closed.name, 'VEVENT', { id: closed.id, why: "the key of somebody you share it with changed, and you haven't confirmed the new one" }, [], [], [], []],
   ]);
   expect(calendarCrypto.exportBegin).toHaveBeenCalledTimes(2);
   // Reading only: no write proof, no request of its own.
@@ -1062,6 +1062,11 @@ it('an export that cannot read everything fails whole, one runs at a time, and l
   const data = sealedCalendarData(session()), page = new AbortController();
   vi.mocked(syncPersonalItems).mockRejectedValueOnce(new Error('offline'));
   await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('offline');
+  // Nor is a calendar the server gave no answer about one that doesn't open.
+  vi.mocked(personalCalendars).mockResolvedValueOnce([work, { ...closed, unanswered: true }]);
+  vi.mocked(syncPersonalItems).mockResolvedValueOnce({ token: 't', items: new Map() });
+  await expect(data.exportAll(page.signal, () => {})).rejects.toThrow('Try again');
+  vi.mocked(calendarCrypto.exportEnd).mockClear();
   // A failure of the module itself is not the item's fault.
   vi.mocked(syncPersonalItems).mockResolvedValue({ token: 't', items: new Map([['a', item('a')], ['b', item('b')]]) });
   vi.mocked(calendarCrypto.exportItem).mockResolvedValueOnce({ ics: hand('a'), merged: true }).mockRejectedValueOnce(new Error('Could not load Calendar encryption.'));

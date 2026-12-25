@@ -135,8 +135,8 @@ func TestHostedVsSingleSessionCeilingHTTP(t *testing.T) {
 		if wExp.Code != http.StatusFound || cExp == nil {
 			t.Fatalf("export_only login: %d", wExp.Code)
 		}
-		if !cExp.Expires.Equal(t0.Add(auth.ExportOnlyTTL)) || cExp.MaxAge != 3600 {
-			t.Fatalf("export_only cookie Expires=%v MaxAge=%d, want +1h and 3600", cExp.Expires, cExp.MaxAge)
+		if !cExp.Expires.IsZero() || cExp.MaxAge != 0 {
+			t.Fatalf("export_only cookie Expires=%v MaxAge=%d, want it to end with the browser", cExp.Expires, cExp.MaxAge)
 		}
 		*clock = t0.Add(30 * time.Minute)
 		if me := getMe(srv, cExp); !strings.Contains(me.Body.String(), `"exportOnly":true`) {

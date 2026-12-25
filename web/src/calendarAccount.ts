@@ -17,10 +17,18 @@ function base64(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 1_400_000;
 }
 
+/** The server gave no answer, which says nothing about what was asked for: trying again may work. */
+class Unanswered extends Error {}
+
 async function get(path: string, signal: AbortSignal): Promise<unknown> {
-  const response = await secureFetch(path, { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
-  if (!response.ok) throw new Error('Calendar key records are unavailable.');
-  return response.json();
+  try {
+    const response = await secureFetch(path, { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
+    if (response.ok) return await response.json();
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new Unanswered('Calendar key records are unavailable.', { cause: error });
+  }
+  throw new Unanswered('Calendar key records are unavailable.');
 }
 
 async function readSlot(signal: AbortSignal) {
@@ -153,6 +161,9 @@ export type PersonalCalendar = {
   subscribed?: true;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
   unreadable?: true;
+  // Why, where that is known: the server didn't answer, or the collection's key is due to change.
+  unanswered?: true;
+  keyDue?: true;
   // Members of an unreadable collection whose key changed and isn't confirmed yet.
   changedMembers?: ChangedMember[];
   // Somebody else's calendar, shared with this account: who owns it, by the address their verified
@@ -262,7 +273,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       if (Object.keys(sharing.contacts).length > 0) {
         await unless(limited, () => (pinsLoaded ??= common((s) => readPins(s).then(pins => calendarCrypto.loadPins(pins)))));
       }
-      await unless(limited, guard);
+      await unless(limited, () => guard().catch((error) => { throw new Unanswered('Calendar session unavailable.', { cause: error }); }));
       snapshot = {
         ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
         Grants: sharing.grants, Contacts: sharing.contacts,
@@ -296,7 +307,8 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
         });
         if (!known) newOwner = null;
       }
-      return { ...closed(r), changedMembers,
+      return { ...closed(r), changedMembers, ...(error instanceof Unanswered ? { unanswered: true as const } : {}),
+        ...(calendar.rotate_required === true ? { keyDue: true as const } : {}),
         ...(shared ? { shared: { owner: shownText((newOwner ?? changedMembers[0])?.email ?? '') } } : {}), ...(newOwner ? { newOwner } : {}) };
     }
   };

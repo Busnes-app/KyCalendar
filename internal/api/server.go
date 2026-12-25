@@ -82,6 +82,9 @@ type Server struct {
 	presence        presenceCache
 	kymessagesState kypostState
 	kymessagesKick  chan struct{}
+	// sealedMeetings lets a hosted event take a video meeting. Off: no client opens an event with a room
+	// link yet (its part is under a worker key). Tests of the link itself turn it on.
+	sealedMeetings bool
 	// kypostReplay remembers KyPost event IDs inside the signature window.
 	kypostReplay syncauth.Replay
 	// directoryReplay guards KyIdentity's multi-tenant directory events (handleTenantDirectory).
