@@ -112,7 +112,7 @@ func personalMetadata(in [][]byte) (any, error) {
 	if json.Unmarshal(in[0], &row) != nil {
 		return nil, errInput
 	}
-	collection, err := activeAccount.OpenCollection(row)
+	collection, err := activeAccount.OpenCollection(row.ForName())
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func personalMetadata(in [][]byte) (any, error) {
 	if collection.Owner != activeAccount.Account {
 		return nil, errInput // never listed as the user's own (sharedMetadata)
 	}
-	name, _, err := collection.Metadata()
+	name, err := collection.Name()
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +134,7 @@ func sharedMetadata(in [][]byte) (any, error) {
 	if json.Unmarshal(in[0], &row) != nil {
 		return nil, errInput
 	}
-	collection, err := activeAccount.OpenCollection(row)
+	collection, err := activeAccount.OpenCollection(row.ForName())
 	if err != nil {
 		return nil, err
 	}
@@ -142,9 +142,10 @@ func sharedMetadata(in [][]byte) (any, error) {
 	if collection.Owner == activeAccount.Account {
 		return nil, errInput
 	}
-	name, _, err := collection.Metadata()
+	name, err := collection.Name()
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": name, "owner": clientcore.PinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable(), "version": float64(collection.Key.Version())}, nil
+	return map[string]any{"name": name, "owner": clientcore.PinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable(),
+		"due": collection.Due && collection.Role != "reader", "version": float64(collection.Key.Version())}, nil
 }

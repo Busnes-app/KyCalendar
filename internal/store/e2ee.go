@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -586,14 +587,8 @@ func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o
 	if !hasBase {
 		return sealedWrite{}, ErrInvalidParts
 	}
-	// EE9(2): refuse new client writes under a superseded/old calendar key version while
-	// rotate_required is set on the calendar.
-	if rotReq {
-		for _, p := range parts {
-			if p.Ref == contentkey.RefCalendar && (maxKeyVer == 0 || int64(p.KeyVersion) <= maxKeyVer) {
-				return sealedWrite{}, ErrRotateRequired
-			}
-		}
+	if err := newestKeyOnly(parts, prevSealed, rotReq, maxKeyVer); err != nil {
+		return sealedWrite{}, err
 	}
 
 	baseOverrides := curOverrides
@@ -613,6 +608,33 @@ func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o
 		plainSize: sql.NullInt64{Int64: storedBytes, Valid: true},
 		rawSizes:  string(stateJSON),
 	}, nil
+}
+
+// newestKeyOnly refuses a write with a part under a calendar key that is not the calendar's newest
+// (EE9(2)): somebody whose access ended may still hold an older one. A part the object already holds,
+// byte for byte, may stay under its key. While the newest key is due to be replaced nothing under a
+// calendar key is taken at all.
+func newestKeyOnly(parts []contentkey.PartV2, prevSealed []byte, due bool, newest int64) error {
+	var stored []contentkey.PartV2
+	if len(prevSealed) > 0 {
+		stored, _ = contentkey.DecodePartsV2(prevSealed)
+	}
+	for _, p := range parts {
+		if p.Ref != contentkey.RefCalendar {
+			continue
+		}
+		if due {
+			return ErrRotateRequired
+		}
+		if p.KeyVersion == uint64(newest) || slices.ContainsFunc(stored, func(q contentkey.PartV2) bool { return reflect.DeepEqual(p, q) }) {
+			continue
+		}
+		if p.KeyVersion > uint64(newest) {
+			return ErrInvalidParts // a key the calendar doesn't have
+		}
+		return ErrRotateRequired
+	}
+	return nil
 }
 
 // rowQuerier is the common subset of *sql.DB and *sql.Tx used by E2EE lookup helpers.
@@ -866,23 +888,38 @@ VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID,
 }
 
 func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error {
-	// EE3: a calendar-level part under a version the calendar has.
+	// EE3: a calendar-level part, under the calendar's newest key as every part is (newestKeyOnly).
 	v, ok := contentkey.CalendarMetaVersion(sealedMetadata)
 	if !ok {
 		return ErrPlaintextRefused
 	}
-	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
-		return err
-	}
-	res, err := e.exec(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?
-AND EXISTS (SELECT 1 FROM calendar_keys WHERE calendar_id = ? AND version = ?)`), sealedMetadata, calendarID, org, calendarID, int64(v))
+	tx, err := e.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrInvalidParts // the calendar exists (checked above); the version it names doesn't
+	defer tx.Rollback()
+	if err := e.checkCalendarOrg(ctx, tx, org, calendarID); err != nil {
+		return err
 	}
-	return nil
+	// The row first: a change of the key takes it too, so the version read below is the newest one.
+	if err := e.store.lockCalendarRow(ctx, tx, calendarID); err != nil {
+		return err
+	}
+	var due bool
+	var newest int64
+	if err := tx.QueryRowContext(ctx, e.q(`SELECT rotate_required, COALESCE((SELECT MAX(version) FROM calendar_keys WHERE calendar_id = calendars.id), 0) FROM calendars WHERE id = ?`), calendarID).Scan(&due, &newest); err != nil {
+		return err
+	}
+	if v > uint64(newest) {
+		return ErrInvalidParts // a key the calendar doesn't have
+	}
+	if due || v < uint64(newest) {
+		return ErrRotateRequired
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ?`), sealedMetadata, calendarID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (e *e2eeStore) SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error {

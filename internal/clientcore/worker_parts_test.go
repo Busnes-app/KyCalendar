@@ -142,6 +142,66 @@ func TestPartsWithoutTheHoldersKeyOpenAsUntrusted(t *testing.T) {
 	}
 }
 
+// The link of a meeting's room is shown and exported: only a plain https address opens.
+func TestRoomLinks(t *testing.T) {
+	s := newSealed(t)
+	own := s.holder(contentkey.PartV2{Kind: base, Seq: 1}, s.base)
+	for link, opens := range map[string]bool{
+		"https://meet.example/x":                true,
+		"https://meet.example:8448/#/room/!a:b": true,
+		"":                                      false,
+		"http://meet.example/x":                 false,
+		"javascript:alert(1)":                   false,
+		"https:///x":                            false,
+		"https://:443/x":                        false,
+		"https://meet.example@evil.example/":    false,
+		"https://meet.example/x and more":       false,
+		"https://meet.example/x\ty":             false,
+		"https://meet.example/\u202ex":          false,
+		"https://meet.example/\u00a0x":          false,
+	} {
+		label, plain := s.patch(skeleton.Op{Op: "conference", URL: link})
+		item := s.item(own, s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: label}, plain))
+		if _, err := s.c.ReadItem(item); (err == nil) != opens {
+			t.Errorf("%q: %v", link, err)
+		}
+	}
+}
+
+// In the order they were added an entry's parts never go back to an earlier key, and none that is
+// nobody's word stands beside the holder's.
+func TestOneHand(t *testing.T) {
+	part := func(seq, version uint64, ref string) contentkey.PartV2 {
+		return contentkey.PartV2{Seq: seq, KeyVersion: version, Ref: ref}
+	}
+	const own, worker = contentkey.RefCalendar, contentkey.RefWorker
+	for name, c := range map[string]struct {
+		parts   []contentkey.PartV2
+		doubted []uint64 // key versions
+		want    bool
+	}{
+		"one":                              {[]contentkey.PartV2{part(1, 1, own)}, nil, true},
+		"one nobody vouches for":           {[]contentkey.PartV2{part(1, 1, own)}, []uint64{1}, true},
+		"a newer key later":                {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, nil, true},
+		"listed the other way round":       {[]contentkey.PartV2{part(2, 2, own), part(1, 1, own)}, nil, true},
+		"an earlier key later":             {[]contentkey.PartV2{part(1, 2, own), part(2, 1, own)}, nil, false},
+		"that, listed first":               {[]contentkey.PartV2{part(2, 1, own), part(1, 2, own)}, nil, false},
+		"an earlier key in between":        {[]contentkey.PartV2{part(1, 2, own), part(2, 1, own), part(3, 2, own)}, nil, false},
+		"doubted on the holder's":          {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{2}, false},
+		"the holder's on doubted":          {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{1}, false},
+		"all doubted":                      {[]contentkey.PartV2{part(1, 1, own), part(2, 2, own)}, []uint64{1, 2}, true},
+		"a link under a newer key":         {[]contentkey.PartV2{part(1, 1, own), part(2, 2, worker)}, nil, true},
+		"a link beside one nobody's":       {[]contentkey.PartV2{part(1, 1, own), part(2, 2, worker)}, []uint64{1}, true},
+		"a link under an earlier key":      {[]contentkey.PartV2{part(1, 2, own), part(2, 1, worker)}, nil, false},
+		"the holder's on an older booking": {[]contentkey.PartV2{part(1, 1, worker), part(2, 2, own)}, nil, true},
+	} {
+		doubted := func(i int) bool { return slices.Contains(c.doubted, c.parts[i].KeyVersion) }
+		if got := oneHand(c.parts, doubted); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 // Anybody with the calendar's public key can seal a worker part: only the two the server has a
 // reason to add open, and none of them changes or hides what the holder wrote.
 func TestOtherPartsWithoutTheHoldersKeyStayClosed(t *testing.T) {
@@ -206,6 +266,10 @@ func TestOlderWrapsOnlyAdd(t *testing.T) {
 	}
 	if v, err := c.ReadItem(f.Event); err != nil || v["title"] != "Dentist" || len(c.keys) != 1 || c.Due {
 		t.Fatalf("%v %v, %d keys, due %v", v, err, len(c.keys), c.Due)
+	}
+	// For its name nothing is opened but wraps of the version that is sealed under.
+	if named := row.ForName(); len(named.Older) != 3 || len(row.Older) != 4 {
+		t.Fatalf("%d of %d older wraps for the name", len(named.Older), len(row.Older))
 	}
 	key := c.Key
 	c.Wipe()

@@ -106,11 +106,10 @@ func read[T any](c *Calendar, in [][]byte, op func(*clientcore.Collection) (T, e
 	})
 }
 
-// Name opens the calendar's sealed name.
+// Name opens the calendar's sealed name, "" when nobody with the authority vouches for it.
 func (c *Calendar) Name() (string, error) {
 	return read(c, nil, func(core *clientcore.Collection) (string, error) {
-		name, _, err := core.Metadata()
-		return name, err
+		return core.Name()
 	})
 }
 

@@ -1,6 +1,9 @@
 package clientcore
 
 import (
+	"errors"
+	"slices"
+
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 )
@@ -56,9 +59,16 @@ type Collection struct {
 	self     itip.Address // the account that opened it
 }
 
-// Metadata opens the collection's sealed name and description.
+// ErrDoubted: the name is sealed under a key nobody with the authority vouches for, so it is not the
+// holder's word. The calendar still opens, without a name.
+var ErrDoubted = errors.New("the calendar's name is not its holder's")
+
+// Metadata opens the collection's sealed name and description, or answers ErrDoubted.
 func (c *Collection) Metadata() (name, description string, err error) {
 	v, _ := contentkey.CalendarMetaVersion(c.metadata)
+	if c.doubted[v] {
+		return "", "", ErrDoubted
+	}
 	key := c.keys[v]
 	if key == nil {
 		return "", "", contentkey.ErrOpen
@@ -66,10 +76,33 @@ func (c *Collection) Metadata() (name, description string, err error) {
 	return key.OpenCalendarMeta(c.Org, c.metadata)
 }
 
-// Feed reports whether the collection's sealed metadata carries FeedMarker.
+// Name is the collection's sealed name, "" when that is not its holder's word (ErrDoubted).
+func (c *Collection) Name() (string, error) {
+	name, _, err := c.Metadata()
+	if errors.Is(err, ErrDoubted) {
+		return "", nil
+	}
+	return name, err
+}
+
+// Feed reports whether the collection's sealed metadata carries FeedMarker, as its owner's word:
+// whoever else ever held one of its keys could have sealed that, so then it doesn't count.
 func (c *Collection) Feed() bool {
 	_, description, err := c.Metadata()
-	return err == nil && description == FeedMarker
+	return err == nil && description == FeedMarker && c.Chain.OnlyEver(c.Owner)
+}
+
+// Rename seals name under the newest key. The description stays as it was, unless it is not the
+// owner's word: a doubted one, or a FeedMarker that doesn't count.
+func (c *Collection) Rename(name string) ([]byte, error) {
+	_, description, err := c.Metadata()
+	if err != nil && !errors.Is(err, ErrDoubted) {
+		return nil, err
+	}
+	if description == FeedMarker && !c.Feed() {
+		description = ""
+	}
+	return c.Key.SealCalendarMeta(c.Org, name, description)
 }
 
 // Wipe clears the collection's keys. The collection must not be used afterwards.
@@ -99,6 +132,17 @@ func ChainOwner(rows [][]byte) (string, error) {
 		return "", errInput
 	}
 	return owner, nil
+}
+
+// ForName is the snapshot with no older wrap but that of the key its name is sealed under, which is
+// all a listing or a rename opens.
+func (row CollectionSnapshot) ForName() CollectionSnapshot {
+	v, _ := contentkey.CalendarMetaVersion(row.Metadata)
+	row.Older = slices.DeleteFunc(slices.Clone(row.Older), func(w WrapSnapshot) bool {
+		wrap, err := contentkey.DecodeRecord(w.WrapRecord)
+		return err != nil || wrap.Type != contentkey.TypeWrap || wrap.FieldInt("version") != v
+	})
+	return row
 }
 
 // OpenCollection verifies a served calendar against the unlocked account and its confirmed

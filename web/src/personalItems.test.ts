@@ -73,7 +73,7 @@ it('updates and deletes only the object as it was read', async () => {
   // A 409 is some other refusal, never "it changed" or "it exists".
   const rotate = () => new Response(JSON.stringify({ error: 'Calendar key rotation required', code: 'rotate_required' }), { status: 409 });
   fetch.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(rotate());
-  await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toMatchObject({ status: 409, code: 'rotate_required', message: expect.stringContaining('delete') });
+  await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toMatchObject({ status: 409, code: 'rotate_required', message: expect.stringContaining('key changed') });
   const created = putPersonalObject(calendar, session, signal, 'n.ics', { skeleton: 'S', sealed: new Uint8Array([1]) });
   await expect(created).rejects.toBeInstanceOf(ItemWriteFailed);
   await expect(created).rejects.toMatchObject({ status: 409, code: 'rotate_required' });

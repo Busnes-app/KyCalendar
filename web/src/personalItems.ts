@@ -258,14 +258,19 @@ export async function putPersonalObject(calendar: PersonalCalendar, session: Cal
   if (!response.ok) throw new ItemWriteFailed(response.status, await errorCode(response));
 }
 
+/** The server's answer to a write under a calendar key that has been replaced, or must be: this page
+ * reads the calendar again, and what it shows then says whether it can be changed. */
+export const keyChanged = 'rotate_required';
+export const keyChangedText = "This calendar's encryption key changed, so this wasn't saved. The calendar is being read again; then try once more.";
+
 /** The server answered a write with another error; status and code say which. */
 export class ItemWriteFailed extends Error {
   constructor(readonly status: number, readonly code = '', action = 'save') {
-    super(`Calendar could not confirm the ${action}. Reopen the calendar to check it.`);
+    super(code === keyChanged ? keyChangedText : `Calendar could not confirm the ${action}. Reopen the calendar to check it.`);
   }
 }
 
-async function errorCode(response: Response) {
+export async function errorCode(response: Response) {
   const body: unknown = await response.json().catch(() => undefined);
   const code = body && typeof body === 'object' && 'code' in body ? body.code : '';
   return typeof code === 'string' ? code : '';

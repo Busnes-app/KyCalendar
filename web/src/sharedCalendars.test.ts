@@ -31,7 +31,7 @@ const load = () => personalCalendars(new AbortController().signal, async () => {
 
 it('opens a shared calendar from its owner\'s chains and the owner\'s signed grant', async () => {
   const paths = server([collection('own', 'owner'), collection('edit', 'editor'), collection('read', 'reader'), collection('team', 'reader', { kind: 'group' })]);
-  vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ name: 'Garden', owner: 'ann@example.test', writable: (s as { ID: string }).ID === 'edit', version: 2 }));
+  vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ name: 'Garden', owner: 'ann@example.test', writable: (s as { ID: string }).ID === 'edit', due: false, version: 2 }));
   const rows = await load();
   expect(rows.map((r) => [r.id, r.name, r.readOnly, r.shared])).toEqual([
     ['own', 'Mine', false, undefined], ['edit', 'Garden', false, { owner: 'ann@example.test' }], ['read', 'Garden', true, { owner: 'ann@example.test' }]]);
@@ -46,9 +46,9 @@ it('opens a shared calendar from its owner\'s chains and the owner\'s signed gra
 
 it('the owner\'s signature decides the right to write, not the role the server lists', async () => {
   server([collection('a', 'editor')]);
-  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, version: 1 });
+  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, due: false, version: 1 });
   expect((await load())[0].readOnly).toBe(true);
-  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: true, version: 1 });
+  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: true, due: false, version: 1 });
   server([collection('a', 'editor', { rotate_required: true })]);
   expect((await load())[0].readOnly).toBe(true);
 });
@@ -56,7 +56,7 @@ it('the owner\'s signature decides the right to write, not the role the server l
 it('a calendar of the user\'s own whose key is due to change opens, for reading', async () => {
   server([collection('a', 'owner'), collection('b', 'owner', { rotate_required: true })]);
   vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'Mine', due: true, version: 1 });
-  expect((await load()).map((r) => [r.name, r.unreadable, r.readOnly])).toEqual([['Mine', undefined, true], ['Mine', undefined, true]]);
+  expect((await load()).map((r) => [r.name, r.unreadable, r.readOnly, r.due])).toEqual([['Mine', undefined, true, true], ['Mine', undefined, true, true]]);
 });
 
 it('a damaged older key closes nothing but what is under it', async () => {
@@ -67,6 +67,15 @@ it('a damaged older key closes nothing but what is under it', async () => {
     ? Response.json({ calendar_wraps: wraps.map((w) => w && { calendar_id: 'a', ...w }) }) : served(path, init)));
   expect((await load())[0].unreadable).toBeUndefined();
   expect(vi.mocked(calendarCrypto.personalMetadata).mock.calls[0][0]).toMatchObject({ WrapRecord: 'Ag==', Older: [] });
+  // Nor does one whose version is no number change the order of the others, wherever it stands.
+  const row = (version: unknown, bytes: string) => ({ version: version as number, wrap_record: bytes, wrapped_seed: bytes });
+  for (const bad of [undefined, 'x', 0, 1.5, 2 ** 60, null]) {
+    vi.mocked(calendarCrypto.personalMetadata).mockClear();
+    wraps.splice(0, wraps.length, row(1, 'AQ=='), row(bad, 'Zg=='), row(3, 'Aw=='), row(bad, 'Zg=='), row(2, 'Ag=='));
+    await load();
+    expect(vi.mocked(calendarCrypto.personalMetadata).mock.calls[0][0]).toMatchObject({ WrapRecord: 'Aw==',
+      Older: [{ WrapRecord: 'Ag==', WrappedSeed: 'Ag==' }, { WrapRecord: 'AQ==', WrappedSeed: 'AQ==' }] });
+  }
 });
 
 it('a calendar listed as the user\'s own is opened as own only', async () => {
@@ -117,7 +126,7 @@ it('a malformed shared calendar never keeps the user\'s own from opening', async
   // One without a usable ID shows as closed too, under a key of this browser's; no request carries it.
   const paths = server([collection('bad', 'reader', { components: 'VEVENT' }), collection('', 'reader'), collection('..', 'editor'), { role: 'reader', kind: 'personal' },
     collection('own', 'owner'), collection('good', 'reader'), collection('unusable/0', 'reader', { kind: 'group' })]); // a key for that name changes nothing
-  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, version: 1 });
+  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, due: false, version: 1 });
   expect((await load()).map((r) => [r.id, r.unreadable === true])).toEqual([['own', false], ['bad', true], ['good', false],
     ['unusable/0', true], ['unusable/1', true], ['unusable/2', true]]);
   expect(paths.filter((p) => /unusable|calendars\/(\/|\.)/.test(p))).toEqual([]);
@@ -137,7 +146,7 @@ it('loads shared calendars side by side, a few at a time, and a failure stays wi
     await new Promise<void>((go) => { waiting.push(go); });
     running--;
     if (ID === 's1') throw new Error('Calendar operation failed');
-    return { name: ID, owner: 'ann@example.test', writable: false, version: 1 };
+    return { name: ID, owner: 'ann@example.test', writable: false, due: false, version: 1 };
   });
   const loading = load();
   await vi.waitFor(() => expect(waiting).toHaveLength(4));
@@ -151,7 +160,7 @@ it('hands over the user\'s own calendars before any shared one answers, and give
   vi.useFakeTimers();
   try {
     server([collection('stuck', 'reader'), collection('own', 'owner'), collection('good', 'reader')]);
-    vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, version: 1 });
+    vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, due: false, version: 1 });
     const answer = vi.mocked(fetch).getMockImplementation()!;
     let ended = false;
     vi.mocked(fetch).mockImplementation((path, init) => (String(path).includes('/calendars/stuck/')
@@ -175,7 +184,7 @@ it('everything done for one shared calendar ends with its time, and what several
   try {
     const ids = ['a', 'b', 'c', 'd', 'e'];
     const ann = { account: 'usr_ann', email: 'ann@example.test', safetyNumber: '1 2', head: 'ab' };
-    vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, version: 1 });
+    vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, due: false, version: 1 });
     const run = async (slow: (path: string) => number) => {
       const paths = server([...ids.map((id) => collection(id, 'reader')), collection('own', 'owner')]);
       const answer = vi.mocked(fetch).getMockImplementation()!;
@@ -258,7 +267,7 @@ it('says which calendars the server still lists, and only on a clear answer', as
 
 it('opens 50 shared calendars at most and says how many it left', async () => {
   const paths = server([...Array.from({ length: 53 }, (_, i) => collection('s' + i, 'reader')), collection('', 'reader'), collection('own', 'owner')]);
-  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, version: 1 });
+  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: false, due: false, version: 1 });
   const own = vi.fn();
   expect(await personalCalendars(new AbortController().signal, async () => {}, own)).toHaveLength(51);
   expect(own.mock.calls[0][1]).toBe(4);
@@ -268,7 +277,7 @@ it('opens 50 shared calendars at most and says how many it left', async () => {
 it('shows names and owners without characters that turn the text around them', async () => {
   server([collection('own', 'owner'), collection('a', 'reader'), collection('b', 'reader')]);
   vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'My\u200f plan', due: false, version: 1 });
-  vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ writable: false, version: 1,
+  vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ writable: false, due: false, version: 1,
     ...((s as { ID: string }).ID === 'a' ? { name: 'Gar\u202eden\u2066', owner: 'ann\u200e@example.test' } : { name: '\u202e\u061c', owner: 'ann@example.test' }) }));
   expect((await load()).map((r) => [r.name, r.shared?.owner])).toEqual([['My plan', undefined], ['Garden', 'ann@example.test'], ['Shared calendar', 'ann@example.test']]);
 });

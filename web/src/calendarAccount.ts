@@ -170,6 +170,8 @@ export type PersonalCalendar = {
   shared?: { owner: string };
   // The sync token the server listed the collection with: its change history up to then is not needed.
   head?: string;
+  // The calendar's key must be replaced before anything in it, its name too, may change.
+  due?: true;
   // The newest version of its key, as its signed records say.
   keyVersion?: number;
   // The owner of an unreadable shared calendar, not accepted by this account yet.
@@ -188,12 +190,17 @@ type Wrap = { WrapRecord: string; WrappedSeed: string };
 /** The wraps of one calendar's keys served to this account: the newest version's, and the older ones,
  * which open what was written before the key changed. */
 function keyWraps(wraps: unknown[], id: string) {
-  const [newest, ...older] = wraps
-    .filter((wrap): wrap is Record<string, unknown> & { version: number } => row(wrap) && wrap.calendar_id === id && !wrap.former)
-    .sort((a, b) => b.version - a.version)
-    .map((wrap) => ({ WrapRecord: wrap.wrap_record, WrappedSeed: wrap.wrapped_seed }));
-  const whole = (wrap?: { WrapRecord: unknown; WrappedSeed: unknown }): wrap is Wrap => base64(wrap?.WrapRecord) && base64(wrap?.WrappedSeed);
-  return whole(newest) ? { ...newest, Older: older.filter(whole) } : undefined;
+  // A damaged row is left out before anything is compared, so it neither hides the others nor puts
+  // them in another order. Wasm refuses the calendar if the newest key's own row is missing.
+  const whole: (Wrap & { version: number })[] = [];
+  for (const wrap of wraps) {
+    if (row(wrap) && wrap.calendar_id === id && !wrap.former && typeof wrap.version === 'number' && Number.isSafeInteger(wrap.version) &&
+        wrap.version > 0 && base64(wrap.wrap_record) && base64(wrap.wrapped_seed)) {
+      whole.push({ version: wrap.version, WrapRecord: wrap.wrap_record, WrappedSeed: wrap.wrapped_seed });
+    }
+  }
+  const [newest, ...Older] = whole.sort((a, b) => b.version - a.version).map(({ WrapRecord, WrappedSeed }) => ({ WrapRecord, WrappedSeed }));
+  return newest && { ...newest, Older };
 }
 
 /** Fetch members' public chains. The browser verifies them before sealing or pinning. */
@@ -293,10 +300,13 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       };
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
       const own = meta ? undefined : await calendarCrypto.personalMetadata(snapshot);
-      const name = shownText((meta ?? own!).name) || (shared ? 'Shared calendar' : '');
+      // A name nobody with the right to give one vouches for isn't shown.
+      const name = shownText((meta ?? own!).name) || (shared ? 'Shared calendar' : 'Unnamed calendar');
+      const due = calendar.rotate_required === true && calendar.role !== 'reader' || (meta ?? own!).due;
       return { id, name, snapshot, components, keyVersion: (meta ?? own!).version,
         ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
-        readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false || own?.due === true,
+        readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false || due,
+        ...(due ? { due: true as const } : {}),
         ...(meta ? { shared: { owner: shownText(meta.owner) } } : {}), ...(calendar.subscribed === true ? { subscribed: true as const } : {}) };
     } catch (error) {
       // One collection this browser can't open (a rotation in progress, a damaged record)
@@ -451,8 +461,9 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
   ]);
   await session.guard();
   const result = await session.shareRequest({
-    // Grants and contacts travel once, outside the calendar snapshot: the Wasm input is capped.
-    Calendar: { ...calendar.snapshot, Chain: chain, Grants: [], Contacts: {} },
+    // Grants and contacts travel once, outside the calendar snapshot: the Wasm input is capped. Only
+    // the newest key is shared, so the older ones aren't needed.
+    Calendar: { ...calendar.snapshot, Older: [], Chain: chain, Grants: [], Contacts: {} },
     Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role, Email: email.trim(),
   });
   if (result.mismatch) throw new Error('That address does not match this member\'s encryption identity yet. Nothing was shared.');

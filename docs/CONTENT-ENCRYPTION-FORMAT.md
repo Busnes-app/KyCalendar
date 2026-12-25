@@ -272,10 +272,10 @@ version byte included. A part under a worker or inbox key is untrusted whatever 
 calendar` at the version it was sealed under, provenance `client`, sealed with the part AAD above
 and an empty UID, over `bind(name, description)` (at most 255 and 4096 bytes of UTF-8;
 `SealCalendarMeta`/`OpenCalendarMeta`). The server can't open it; it stores it only when it has
-that shape (`CalendarMetaVersion`), at most 8 KiB, under version 1 at creation and under a
-version the calendar has on update, and it refuses a slug other than the calendar's ID. A hosted
+that shape (`CalendarMetaVersion`), at most 8 KiB, under version 1 at creation and under the
+newest version on update, and it refuses a slug other than the calendar's ID. A hosted
 browser that creates a collection for a subscription seals the description
-`kycalendar:outside-calendar`, keeps it on renames, and opens `feed` worker parts only in a
+`kycalendar:outside-calendar`, keeps it on renames while nobody else ever held a key, and opens `feed` worker parts only in a
 collection that carries it.
 
 **What a reading client opens** (`clientcore.OpenItem`): parts under every key version it holds a
@@ -284,14 +284,28 @@ verified wrap of, not only the newest. Of worker parts it opens a feed's base as
 `conference`; any other keeps the entry closed. All of these, and parts under a Rule 2 version,
 are untrusted: the entry is shown and exported, and not sealed again as the holder's own. The
 skeleton's times must match the newest base, except for a booking: moving one changes only the
-skeleton (EE14).
+skeleton (EE14). A `meeting` link must be an absolute `https` address with a host, without credentials,
+spaces or characters that don't show.
+
+The parts of one entry must be one hand's, else it stays closed: in the order of `seq` the key version
+never goes down, and a calendar-key part that is not the holder's word (under a Rule 2 version, or late, see
+below) never stands beside one that is. Whoever lost access keeps the older keys, and could otherwise add to
+an entry in the holder's name. A Rule 2 version never vouches for the calendar's name either: the
+calendar then opens without one. The description that marks a subscription counts only while every record of the
+calendar's key chain lists its owner alone as holder, and a rename doesn't carry it on otherwise.
+
+**The newest key only.** The server refuses a write with a part under a calendar key that is not the
+calendar's newest version (`409 rotate_required`), whoever sends it. A part the entry already holds may
+stay as it is, byte for byte. A calendar's sealed name must be under the newest version too. While
+`rotate_required` is set, both are refused under every version there is. A client that gets this answer reads the
+calendar and its keys again before it writes. Worker parts have rules of their own, below.
 
 A part under a superseded version counts as the holder's only if the client saw it before, or before it knew
 the newer version (Part trust). `clientcore.LateParts` decides that from two readings of an entry, by its
 parts: the client keeps the parts of the last reading, which of them were late, and the newest version it
 knew then. Between two readings the change feed only moves forward, so what is new in the second arrived
-after the first. A client that starts anew has nothing to go by and takes what is there. The server
-doesn't refuse an older version, so an entry saved by a page that hadn't heard of the change yet is late too.
+after the first. A client that starts anew has nothing to go by and takes what is there. The server takes no
+such part, so this is the client's own check that it didn't.
 
 **Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per

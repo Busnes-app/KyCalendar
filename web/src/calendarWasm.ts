@@ -101,7 +101,7 @@ interface Exports {
 
 /** A calendar somebody else shares with this account, as its owner signed it: the name, the
  * owner's address and whether this account may write. `version` is the newest key's. */
-export type SharedMetadata = { name: string; owner: string; writable: boolean; version: number };
+export type SharedMetadata = { name: string; owner: string; writable: boolean; due: boolean; version: number };
 /** `mismatch`: another confirmed member already has that address. `full`: too many contacts. */
 export type ConfirmResult = { steps?: ShareStep[]; safetyNumber?: string; mismatch?: true; full?: true };
 

@@ -47,6 +47,10 @@ the formats and their checks.
   no scheduling state from them counts, and an item with one isn't `HolderOnly`, so it is shown and exported but not edited. Every
   other part keeps the item closed (`TestPartsWithoutTheHoldersKeyOpenAsUntrusted`, `TestOtherPartsWithoutTheHoldersKeyStayClosed`).
   Skeleton times must match the newest base except for a booking, whose moves change only the skeleton.
+  All calendar-key parts of an entry must be one hand's (`oneHand`, `TestOneHand`): the version never goes down in the order of
+  `seq`, and a doubted or late part beside a trusted one closes the entry. A room's link must be `https` with a host (`TestRoomLinks`).
+  A name under a doubted version is `ErrDoubted` (`Name` answers `""`), and never closes the calendar. `FeedMarker` counts only while
+  nobody but the owner ever held a key (`KeyChain.OnlyEver`); `Rename` drops it otherwise. A listing or rename opens `ForName()`, not every key.
   `LateParts` finds the parts of an item that are new under a key the client knew to be replaced; `PersonalItem.Late` makes them read
   like parts under a doubted version. Every client that reads items more than once keeps each item's last `Sealed` and late parts and the
   newest key version it knew, also for an item that didn't open, and passes `Late` to every read, edit and export (`TestLateParts`).

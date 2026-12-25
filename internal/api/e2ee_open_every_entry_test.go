@@ -24,6 +24,33 @@ import (
 // own, and the public chains of others (nobody else's for a calendar c doesn't own but the owner's).
 func (w *p6World) opens(c, owner *p4Client, calID string, others ...*p4Client) *clientcore.Collection {
 	w.t.Helper()
+	row := w.served(c, calID, others...)
+	col, err := w.openRow(c, row)
+	if err != nil {
+		w.t.Fatalf("open %s: %v", calID, err)
+	}
+	if len(row.Older) > 0 { // an earlier key never takes the newest one's place
+		old := row
+		old.WrapRecord, old.WrappedSeed = row.Older[0].WrapRecord, row.Older[0].WrappedSeed
+		if _, err := w.openRow(c, old); err == nil {
+			w.t.Fatal("opened with an earlier key as the newest")
+		}
+	}
+	if name, _, err := col.Metadata(); err != nil || name == "" || col.Owner != owner.user.ID {
+		w.t.Fatalf("name %q of %s's calendar: %v", name, col.Owner, err)
+	}
+	return col
+}
+
+func (w *p6World) openRow(c *p4Client, row clientcore.CollectionSnapshot) (*clientcore.Collection, error) {
+	a := &clientcore.UnlockedAccount{Org: string(w.env.org), Account: c.user.ID, AccountVersion: c.dev.AccountVer, AccountSeed: c.dev.AccountKey.Seed(),
+		Directory: contentkey.Directory{c.user.ID: w.dir[c.user.ID]}, Pins: c.pins}
+	return a.OpenCollection(row)
+}
+
+// served is what the server serves c of calID.
+func (w *p6World) served(c *p4Client, calID string, others ...*p4Client) clientcore.CollectionSnapshot {
+	w.t.Helper()
 	rows := func(path string) (out [][]byte) {
 		for _, r := range c.getChain(path) {
 			out = append(out, r.Encode())
@@ -63,23 +90,7 @@ func (w *p6World) opens(c, owner *p4Client, calID string, others ...*p4Client) *
 			row.Metadata = l.Metadata
 		}
 	}
-	a := &clientcore.UnlockedAccount{Org: string(w.env.org), Account: c.user.ID, AccountVersion: c.dev.AccountVer, AccountSeed: c.dev.AccountKey.Seed(),
-		Directory: contentkey.Directory{c.user.ID: w.dir[c.user.ID]}, Pins: c.pins}
-	col, err := a.OpenCollection(row)
-	if err != nil {
-		w.t.Fatalf("open %s: %v", calID, err)
-	}
-	if len(row.Older) > 0 { // an earlier key never takes the newest one's place
-		old := row
-		old.WrapRecord, old.WrappedSeed = row.Older[0].WrapRecord, row.Older[0].WrappedSeed
-		if _, err := a.OpenCollection(old); err == nil {
-			w.t.Fatal("opened with an earlier key as the newest")
-		}
-	}
-	if name, _, err := col.Metadata(); err != nil || name == "" || col.Owner != owner.user.ID {
-		w.t.Fatalf("name %q of %s's calendar: %v", name, col.Owner, err)
-	}
-	return col
+	return row
 }
 
 // item is one object as the server serves it to c.
@@ -118,14 +129,66 @@ func (w *p6World) reads(col *clientcore.Collection, it clientcore.PersonalItem, 
 func (w *p6World) put(c *p4Client, calID, uid string, key *contentkey.CalendarKey, title string) {
 	w.t.Helper()
 	skel, sealed := sealEvent(w.t, string(w.env.org), key, uid, title)
-	path := "/api/e2ee/v1/calendars/" + calID + "/objects/" + uid + ".ics"
-	if rec := e2eeReq(w.t, w.srv, c.sess, "PUT", path, map[string]any{"skeleton": skel, "sealed": sealed},
-		withHeader(c.proof("PUT", path), "If-None-Match", "*")); rec.Code != http.StatusCreated {
+	if rec := w.write(c, calID, uid, skel, sealed, "If-None-Match", "*"); rec.Code != http.StatusCreated {
 		w.t.Fatalf("PUT %s: %d %s", uid, rec.Code, rec.Body)
 	}
 }
 
-func sealEvent(t *testing.T, org string, key *contentkey.CalendarKey, uid, title string) (string, []byte) {
+func (w *p6World) write(c *p4Client, calID, uid, skel string, sealed []byte, condition, value string) *httptest.ResponseRecorder {
+	w.t.Helper()
+	path := "/api/e2ee/v1/calendars/" + calID + "/objects/" + uid + ".ics"
+	return e2eeReq(w.t, w.srv, c.sess, "PUT", path, map[string]any{"skeleton": skel, "sealed": sealed}, withHeader(c.proof("PUT", path), condition, value))
+}
+
+// names seals a name for calID under key and sends it as its owner c would.
+func (w *p6World) names(c *p4Client, calID string, key *contentkey.CalendarKey, name string) *httptest.ResponseRecorder {
+	w.t.Helper()
+	meta, err := key.SealCalendarMeta(string(w.env.org), name, "")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	path := "/api/e2ee/v1/calendars/" + calID + "/metadata"
+	return e2eeReq(w.t, w.srv, c.sess, "PUT", path, map[string]any{"sealed_metadata": meta}, c.proof("PUT", path))
+}
+
+// with is item with parts under key added after its own, as whoever holds that key could seal them.
+func (w *p6World) with(item clientcore.PersonalItem, key *contentkey.CalendarKey, add ...contentkey.PartV2) clientcore.PersonalItem {
+	w.t.Helper()
+	parts, err := contentkey.DecodePartsV2(item.Sealed)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, p := range add {
+		plain := p.Sealed
+		p.Seq, p.Provenance, p.Sealed = uint64(len(parts)+1), "client", nil
+		if p, err = key.SealV2(string(w.env.org), p, item.UID, plain); err != nil {
+			w.t.Fatal(err)
+		}
+		parts = append(parts, p)
+	}
+	if item.Sealed, err = contentkey.EncodePartsV2(parts); err != nil {
+		w.t.Fatal(err)
+	}
+	return item
+}
+
+// title is a change of an entry's title, and whole a version of the entry, for with.
+func title(to string) contentkey.PartV2 {
+	ops := []skeleton.Op{{Op: "set", Component: ical.CompEvent, Property: ical.PropSummary, Values: []skeleton.PropValue{{Value: to}}}}
+	plain, err := skeleton.EncodePatchV2(ops)
+	if err != nil {
+		panic(err)
+	}
+	return contentkey.PartV2{Kind: contentkey.PartPatch, Label: skeleton.Label(ops), Sealed: plain}
+}
+
+func whole(t *testing.T, uid, title string) contentkey.PartV2 {
+	t.Helper()
+	_, plain := splitEvent(t, uid, title)
+	return contentkey.PartV2{Kind: contentkey.PartBase, Sealed: plain}
+}
+
+func splitEvent(t *testing.T, uid, title string) (string, []byte) {
 	t.Helper()
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\n" +
 		"DTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:" + title + "\r\nDESCRIPTION:bring the form\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -137,6 +200,12 @@ func sealEvent(t *testing.T, org string, key *contentkey.CalendarKey, uid, title
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(skel), plain
+}
+
+func sealEvent(t *testing.T, org string, key *contentkey.CalendarKey, uid, title string) (string, []byte) {
+	t.Helper()
+	skel, plain := splitEvent(t, uid, title)
 	p, err := key.SealV2(org, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "client"}, uid, plain)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +214,7 @@ func sealEvent(t *testing.T, org string, key *contentkey.CalendarKey, uid, title
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(skel), sealed
+	return skel, sealed
 }
 
 // rotate gives calID a new key made by c.
@@ -233,6 +302,16 @@ func TestEventWithARoomLinkOpens(t *testing.T) {
 	}
 }
 
+func wantRefused(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	var body struct {
+		Code string `json:"code"`
+	}
+	if _ = json.Unmarshal(rec.Body.Bytes(), &body); rec.Code != http.StatusConflict || body.Code != "rotate_required" {
+		t.Fatalf("%s: %d %s, want 409 rotate_required", what, rec.Code, rec.Body)
+	}
+}
+
 // Everything written under a calendar's earlier keys opens, on the page and in the export, for its
 // owner and for a member who holds them; while the newest key is due to change, the calendar opens
 // for reading. What stands under a key made by somebody whose access had ended opens too, as
@@ -268,9 +347,41 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 	v2 := w.rotate(w.alice, w.alice, calID)
 	w.put(w.alice, calID, "under-2", v2, "Second")
 	first, second := w.item(w.alice, calID, "under-1.ics"), w.item(w.alice, calID, "under-2.ics")
-	// The server doesn't look at the key: something written later under the first is nobody's own for
-	// whoever knew the change by then, and what was there before stays theirs.
-	w.put(w.alice, calID, "too-late", v1, "Too late")
+
+	// A tab that still has the first key, against this server: nothing new under it is taken, neither an
+	// entry, nor a change of one, nor a name. What was stored under it may stay in its entry.
+	skel, sealed := sealEvent(t, string(w.env.org), v1, "too-late", "Too late")
+	wantRefused(t, "a new entry under the first key", w.write(w.alice, calID, "too-late", skel, sealed, "If-None-Match", "*"))
+	skel, sealed = sealEvent(t, string(w.env.org), v1, "under-1", "First again")
+	wantRefused(t, "an entry sealed again under the first key", w.write(w.alice, calID, "under-1", skel, sealed, "If-Match", "*"))
+	wantRefused(t, "a former member's entry", w.write(w.bob, calID, "under-2", second.Skeleton, w.with(second, v1, title("Changed")).Sealed, "If-Match", "*"))
+	wantRefused(t, "a name under the first key", w.names(w.alice, calID, v1, "Old"))
+	if rec := w.names(w.alice, calID, v2, "Work, renamed"); rec.Code != http.StatusOK {
+		t.Fatalf("a name under the newest key: %d %s", rec.Code, rec.Body)
+	}
+	both := w.with(first, v2, title("First changed"))
+	if rec := w.write(w.alice, calID, "under-1", both.Skeleton, both.Sealed, "If-Match", "*"); rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+		t.Fatalf("a change beside the stored part: %d %s", rec.Code, rec.Body)
+	}
+	w.reads(w.opens(w.alice, w.alice, calID, w.bob), w.item(w.alice, calID, "under-1.ics"), "First changed", "bring the form", true)
+
+	// What a former member seals over the holder's entry, should a server serve it, closes the entry:
+	// it is never shown as the holder's. New alone it reads, as nobody's own.
+	closed := func(col *clientcore.Collection, what string, item clientcore.PersonalItem) {
+		t.Helper()
+		if v, err := col.ReadItem(item); err == nil {
+			t.Fatalf("%s opened: %v", what, v)
+		}
+		if _, err := col.ExportItem(item); err == nil {
+			t.Fatalf("%s is exported", what)
+		}
+	}
+	owner := w.opens(w.alice, w.alice, calID, w.bob)
+	closed(owner, "a former member's change", w.with(second, v1, title("Changed")))
+	closed(owner, "a former member's own version", w.with(second, v1, whole(t, "under-2", "Changed")))
+	lateChange := w.with(first, v1, title("Changed"))
+	lateChange.Late = []int{1}
+	closed(owner, "a late change", lateChange)
 	late := func(sealed, before []byte) []int {
 		raw, err := json.Marshal(map[string]any{"Sealed": sealed, "Before": before, "Newest": 2})
 		if err != nil {
@@ -285,7 +396,8 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 	if places := late(first.Sealed, first.Sealed); len(places) != 0 {
 		t.Fatalf("an entry from before counts as late: %v", places)
 	}
-	tooLate := w.item(w.alice, calID, "too-late.ics")
+	skel, sealed = sealEvent(t, string(w.env.org), v1, "too-late", "Too late")
+	tooLate := clientcore.PersonalItem{UID: "too-late", Component: ical.CompEvent, Skeleton: skel, Sealed: sealed}
 	tooLate.Late = late(tooLate.Sealed, nil)
 	w.reads(w.opens(w.alice, w.alice, calID, w.bob), tooLate, "Too late", "bring the form", false)
 	for _, who := range []*p4Client{w.alice, w.bob} {
@@ -321,8 +433,62 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 	w.reads(col, first, "First", "bring the form", true)
 	w.reads(col, second, "Second", "bring the form", true)
 	w.reads(col, third, "Third", "bring the form", false)
+	wantRefused(t, "a name while the key is due", w.names(w.alice, calID, v3, "Late"))
+	closed(col, "a change under a key nobody vouches for", w.with(second, v3, title("Changed")))
+	closed(col, "a version under a key nobody vouches for", w.with(second, v3, whole(t, "under-2", "Changed")))
 
-	w.rotate(w.alice, w.alice, calID)
+	// Named under that key, the calendar opens without a name; a rename gives it one of its owner's.
+	named := func(key *contentkey.CalendarKey, name, description string) clientcore.CollectionSnapshot {
+		t.Helper()
+		row := w.served(w.alice, calID, w.bob)
+		if row.Metadata, err = key.SealCalendarMeta(string(w.env.org), name, description); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	nameless := func() *clientcore.Collection {
+		t.Helper()
+		col, err := w.openRow(w.alice, named(v3, "Not hers", clientcore.FeedMarker))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name, err := col.Name(); err != nil || name != "" || col.Feed() {
+			t.Fatalf("name %q, feed %v: %v", name, col.Feed(), err)
+		}
+		w.reads(col, first, "First", "bring the form", true)
+		return col
+	}
+	nameless()
+
+	v4 := w.rotate(w.alice, w.alice, calID)
+	renamed := func(col *clientcore.Collection) {
+		t.Helper()
+		meta, err := col.Rename("Hers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name, description, err := v4.OpenCalendarMeta(string(w.env.org), meta); err != nil || name != "Hers" || description != "" {
+			t.Fatalf("renamed to %q (%q): %v", name, description, err)
+		}
+	}
+	renamed(nameless())
+	// The marker of an outside calendar means nothing once somebody else held a key, whichever it is under.
+	for _, key := range []*contentkey.CalendarKey{v1, v2, v4} {
+		row := named(key, "Work", clientcore.FeedMarker)
+		if older := row.ForName().Older; len(row.Older) != 3 || (len(older) == 1) != (key != v4) || len(older) > 1 {
+			t.Fatalf("key %d: %d of %d older wraps for the name", key.Version(), len(older), len(row.Older))
+		}
+		for _, row := range []clientcore.CollectionSnapshot{row, row.ForName()} {
+			col, err := w.openRow(w.alice, row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name, err := col.Name(); err != nil || name != "Work" || col.Feed() {
+				t.Fatalf("key %d: name %q, feed %v: %v", key.Version(), name, col.Feed(), err)
+			}
+			renamed(col)
+		}
+	}
 	col = w.opens(w.alice, w.alice, calID, w.bob)
 	if col.Due || !col.Writable() {
 		t.Fatal("a new key by the owner doesn't open the calendar for writing")

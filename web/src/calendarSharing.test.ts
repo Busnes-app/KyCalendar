@@ -75,8 +75,10 @@ it('reports a lookup outage as retryable, not as a missing member', async () => 
 it('sends grants and contacts once, outside the calendar snapshot', async () => {
   server();
   const s = session({ steps: [], safetyNumber: 'x' });
-  await shareCalendar(s, calendar, 'bob@example.test', 'reader');
-  const request = vi.mocked(s.shareRequest).mock.calls[0][0] as { Calendar: { Grants: unknown[]; Contacts: object }; Contacts: object };
+  const older = { ...calendar, snapshot: { ...calendar.snapshot, Older: [{ WrapRecord: 'Ag==', WrappedSeed: 'Ag==' }] } };
+  await shareCalendar(s, older, 'bob@example.test', 'reader');
+  const request = vi.mocked(s.shareRequest).mock.calls[0][0] as { Calendar: { Grants: unknown[]; Contacts: object; Older: unknown[] }; Contacts: object };
+  expect(request.Calendar.Older).toEqual([]);
   expect(request.Calendar.Grants).toEqual([]);
   expect(request.Calendar.Contacts).toEqual({});
   expect(Object.keys(request.Contacts)).toEqual(['usr_bob']);

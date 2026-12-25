@@ -2,12 +2,15 @@ package clientcore
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -88,10 +91,6 @@ func (item PersonalItem) workerWrap(v uint64) func(id string) ([]byte, error) {
 // PersonalItem). The collection is cached by the exact snapshot bytes; use it before the next
 // call on the account, which may wipe it.
 func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, PersonalItem, error) {
-	var row CollectionSnapshot
-	if json.Unmarshal(snapshot, &row) != nil {
-		return nil, PersonalItem{}, errInput
-	}
 	item, err := ParseItem(raw)
 	if err != nil {
 		return nil, item, err
@@ -99,6 +98,10 @@ func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, Persona
 	h := sha256.Sum256(snapshot)
 	c := a.Collections[h]
 	if c == nil || a.Account == "" {
+		var row CollectionSnapshot
+		if json.Unmarshal(snapshot, &row) != nil {
+			return nil, item, errInput
+		}
 		if c, err = a.OpenCollection(row); err != nil {
 			return nil, item, err
 		}
@@ -210,6 +213,40 @@ func workerSource(p contentkey.PartV2, parts []contentkey.PartV2, item PersonalI
 // meetingLink is the only operation the server adds to an event: the link of its room.
 var meetingLink = []skeleton.Op{{Op: "conference"}}
 
+// roomLink admits the link of a meeting's room: absolute https, with a host and without
+// credentials, in visible characters only. Anybody with the calendar's public key can seal
+// one, and it is shown and exported as a line of the event's own text.
+func roomLink(link string) bool {
+	if strings.ContainsFunc(link, func(r rune) bool { return r == ' ' || !unicode.IsPrint(r) }) {
+		return false
+	}
+	u, err := url.Parse(link)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+}
+
+// oneHand reports whether the item's parts can be one holder's: in the order they were added the key
+// version never goes down, and none that is not the holder's word (doubted) stands beside one that is.
+// Otherwise somebody whose access ended could add to an entry, or change it, in the holder's name.
+// Parts under worker keys are nobody's word anyway, and only keep the order.
+func oneHand(parts []contentkey.PartV2, doubted func(place int) bool) bool {
+	order := make([]int, len(parts))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(parts[a].Seq, parts[b].Seq) })
+	version, words := uint64(0), map[bool]bool{}
+	for _, i := range order {
+		if parts[i].KeyVersion < version {
+			return false
+		}
+		version = parts[i].KeyVersion
+		if parts[i].Ref == contentkey.RefCalendar {
+			words[doubted(i)] = true
+		}
+	}
+	return len(words) < 2
+}
+
 // LateParts are the parts (by their place in Sealed) of the item in raw that are new under a key this client
 // knew to be replaced: somebody who only has the old key could have made them, and the server takes none. raw is
 // JSON: Sealed, the parts as served now; Before, as served at the last reading of the item (empty if it
@@ -250,6 +287,10 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	if err != nil || len(parts) == 0 {
 		return nil, errInput
 	}
+	doubted := func(i int) bool { return c.doubted[parts[i].KeyVersion] || slices.Contains(item.Late, i) }
+	if !oneHand(parts, doubted) {
+		return nil, errInput
+	}
 	o := &OpenedItem{}
 	seen := make(map[uint64]bool, len(parts))
 	ok, booked := false, false
@@ -277,12 +318,12 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 		if p.Kind == contentkey.PartPatch {
 			layer.Source = skeleton.Holder
 			ops, err := skeleton.DecodePatchV2(plain)
-			if err != nil || skeleton.Label(ops) != p.Label {
+			if err != nil || skeleton.Label(ops) != p.Label || worker == meetingSource && !roomLink(ops[0].URL) {
 				clear(plain)
 				return nil, errInput
 			}
 		}
-		if c.doubted[p.KeyVersion] || slices.Contains(item.Late, i) {
+		if doubted(i) {
 			layer.Source = doubtedSource
 		}
 		if worker != "" {
