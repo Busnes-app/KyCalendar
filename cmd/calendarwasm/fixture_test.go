@@ -28,7 +28,7 @@ type webFixture struct {
 }
 
 func (m *member) snapshot(pins []pinSnapshot) accountSnapshot {
-	return accountSnapshot{Org: "org-a", Account: m.id, Bundles: [][]byte{m.batch.Bundle}, Devices: [][]byte{m.batch.Device},
+	return accountSnapshot{Org: "org-a", Account: m.id, Bundles: m.bundles(), Devices: [][]byte{m.batch.Device},
 		Slots: [][]byte{m.batch.Descriptor}, Pins: pins, AccountWrap: m.batch.AccountWrap,
 		AccountWrapRecord: m.batch.AccountWrapRecord, InboxWrap: m.batch.InboxWrap}
 }

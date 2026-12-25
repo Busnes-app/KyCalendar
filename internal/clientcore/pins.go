@@ -20,15 +20,36 @@ type PinSnapshot struct {
 type ContactChains struct{ Bundles, Devices [][]byte }
 
 // BundleChains is the reader's verified store of contact bundle records for pin proofs.
-type BundleChains map[string]map[[32]byte]bool
+// It keeps, per chain, each accepted record with the hashes of the ones before it.
+type BundleChains map[string]map[[32]byte][][32]byte
 
 // Verified reports whether r is one of the chain's verified records.
 func (b BundleChains) Verified(chainID []byte, r contentkey.Record) bool {
-	return b[string(chainID)][r.Hash()]
+	_, ok := b[string(chainID)][r.Hash()]
+	return ok
 }
 
-// IsAncestor is always false: the store keeps no order.
-func (BundleChains) IsAncestor([]byte, [32]byte, [32]byte) bool { return false }
+// IsAncestor follows the accepted records back from later, so a bundle that replaces an accepted one under the
+// same key isn't a fork beside it.
+// ponytail: a record in between that is no longer served can't be followed, and the two count as a fork, which
+// stops sealing until the number is compared again; pin the ones in between too if clients renew bundles often.
+func (b BundleChains) IsAncestor(chainID []byte, earlier, later [32]byte) bool {
+	chain, seen := b[string(chainID)], map[[32]byte]bool{}
+	next := slices.Clone(chain[later])
+	for len(next) > 0 {
+		h := next[0]
+		next = next[1:]
+		if h == earlier {
+			_, ok := chain[h]
+			return ok
+		}
+		if !seen[h] {
+			seen[h] = true
+			next = append(next, chain[h]...)
+		}
+	}
+	return false
+}
 
 // Contacts verifies each served contact chain and returns the directory and pin proof store.
 // A contact whose chains don't verify to one head is left out, so nothing seals to it.
@@ -51,9 +72,9 @@ func (a *UnlockedAccount) Contacts(served map[string]ContactChains) (contentkey.
 		}
 		dir[id] = &contentkey.Account{Bundles: bc, Devices: dc}
 		cid := string(contentkey.ChainID("bundle", id))
-		chains[cid] = map[[32]byte]bool{}
-		for h := range bc.Accepted {
-			chains[cid][h] = true
+		chains[cid] = map[[32]byte][][32]byte{}
+		for h, r := range bc.Accepted {
+			chains[cid][h] = r.PreviousHashes()
 		}
 	}
 	return dir, chains
@@ -93,9 +114,9 @@ func (a *UnlockedAccount) FoldPins(p *PinStore, served BundleChains) (*contentke
 		for _, e := range payload.Evidence {
 			if id, head, ok := e.Head(); ok && head.Type == contentkey.TypeBundle {
 				if chains[string(id)] == nil {
-					chains[string(id)] = map[[32]byte]bool{}
+					chains[string(id)] = map[[32]byte][][32]byte{}
 				}
-				chains[string(id)][head.Hash()] = true
+				chains[string(id)][head.Hash()] = head.PreviousHashes()
 			}
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
@@ -35,11 +36,12 @@ type Inbound struct {
 	ReceivedAfterEnding bool
 }
 
-// Copy is the recipient's existing copy of the event: its base iCalendar (nil for none) and
-// scheduling state.
+// Copy is the recipient's existing copy of the event: its base iCalendar (nil for none), scheduling
+// state, and where all of its content came from ("mail" if that isn't one source).
 type Copy struct {
-	Base  []byte
-	State skeleton.State
+	Base   []byte
+	State  skeleton.State
+	Source skeleton.Source
 }
 
 // Received is what an envelope does to a copy.
@@ -65,7 +67,7 @@ type skelFields struct {
 }
 
 func readSkeleton(sk []byte) (skelFields, error) {
-	cal, err := ical.NewDecoder(bytes.NewReader(sk)).Decode()
+	cal, err := itip.Decode(sk)
 	if err != nil {
 		return skelFields{}, ErrEnvelope
 	}
@@ -268,6 +270,8 @@ type ReplyResult struct {
 	// Flagged: a signed PARTSTAT that differs from the skeleton's (tampering). An unsigned
 	// reply's skeleton PARTSTAT is never flagged: it is shown as "answered from mail".
 	Flagged bool
+	// PartStat is the answer: a signed reply's record, an unsigned one's skeleton.
+	PartStat string
 	// Comment is the opened COMMENT. It belongs in the organizer's own account-sealed store,
 	// never in a part or base of a calendar other holders read (EE8).
 	Comment []byte
@@ -309,7 +313,7 @@ func (e *Env) ReceiveReply(in ReplyIn, cp Copy) (*ReplyResult, error) {
 		if err != nil {
 			return nil, ErrEnvelope
 		}
-		out.Flagged = !match
+		out.Flagged, out.PartStat = !match, string(rec.Field("PARTSTAT"))
 		if len(in.Comment) > 0 {
 			kp := e.inboxKey(rec.FieldInt("organizer inbox key version"))
 			if kp == nil {

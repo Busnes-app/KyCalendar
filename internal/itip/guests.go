@@ -6,6 +6,10 @@ import (
 	"github.com/emersion/go-ical"
 )
 
+// MaxGuests is how many people one event may have besides its organizer on a hosted server
+// (owner, 2026-12-23).
+const MaxGuests = 25
+
 // Guests is every attendee of cal's events but its organizer, sorted, whatever their
 // SCHEDULE-AGENT. With ErrInvalid the list lacks an attendee that is no calendar address, or one is
 // listed twice in an event: nobody can say whether that person was told.

@@ -122,6 +122,29 @@ func PlanPinChoice(in PinChoiceIn) (*PinContactsPlan, error) {
 	})
 }
 
+// PlanPinVerified records that the user compared the safety number of a contact's identity
+// Version/Key, the one the pin store seals to. The number is computed here, never a caller's. An
+// identity already marked returns nil.
+func PlanPinVerified(in PinChoiceIn) (*PinContactsPlan, error) {
+	if !in.Dev.canSignSharedRecords() || in.State == nil || in.Seq == 0 || (in.Seq == 1) != (len(in.Parents) == 0) ||
+		in.Account == "" || in.Account == in.Dev.Account {
+		return nil, ErrLifecycle
+	}
+	trust := in.State.Contact(in.Account)
+	if a, ok := trust.SealTo(); !ok || a.Version != in.Version || !bytes.Equal(a.Key, in.Key) {
+		return nil, ErrLifecycle
+	}
+	if trust.Verified {
+		return nil, nil
+	}
+	number, err := IdentitySafetyNumber(in.Dev.Org, in.Account, in.Version, in.Key)
+	if err != nil {
+		return nil, ErrLifecycle
+	}
+	return signPins(in.Dev, in.Parents, in.Seq, PinPayload{Changes: []PinChange{{
+		Key: PinKey(PinVerified, s2b(in.Account), encInt(in.Version), in.Key), Op: "set", Value: bindB(number[:])}}})
+}
+
 // pinned reports whether key is a contact pin already holding head h.
 func (s *PinState) pinned(key []byte, h [32]byte) bool {
 	e, ok := s.entries[string(key)]

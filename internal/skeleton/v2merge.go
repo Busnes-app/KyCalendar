@@ -394,6 +394,8 @@ type Merged struct {
 	Trust TrustMap
 	Flags []Flag
 	State []byte // the newest trusted base's scheduling state: it survives every fold (EE8)
+	// Guests is that base's record of the organizer's guests, under the same rule.
+	Guests []byte
 }
 
 // MergeV2 is the object a v2 reader is shown (EE3, EE4(5), (6)): readable properties and the
@@ -449,15 +451,16 @@ func MergeV2(skeleton []byte, layers []LayerV2, explains Explains) (Merged, erro
 	// superseded one (a Source given) sets nothing, and a state it carries is flagged.
 	switch {
 	case stateFrom == newest:
-		m.State = base.State
+		m.State, m.Guests = base.State, base.Guests
 	case stateFrom >= 0:
 		tb, err := DecodeBase(layers[stateFrom].Plaintext)
 		if err != nil {
 			return Merged{}, err
 		}
-		m.State = tb.State
+		m.State, m.Guests = tb.State, tb.Guests
 	}
-	if stateFrom != newest && len(base.State) > 0 && !bytes.Equal(base.State, emptyList) && !bytes.Equal(base.State, m.State) {
+	if stateFrom != newest && ((len(base.State) > 0 && !bytes.Equal(base.State, emptyList) && !bytes.Equal(base.State, m.State)) ||
+		(len(base.Guests) > 0 && !bytes.Equal(base.Guests, m.Guests))) {
 		m.Flags = append(m.Flags, Flag{Kind: "untrusted-state"})
 	}
 	top := &ical.Component{Name: skel.Name, Props: ical.Props{}}
@@ -765,7 +768,7 @@ func FoldV2(skeleton []byte, layers []LayerV2, explains Explains, limit int) ([]
 	if err != nil {
 		return nil, nil, Merged{}, err
 	}
-	b.Trust, b.State = m.Trust, m.State
+	b.Trust, b.State, b.Guests = m.Trust, m.State, m.Guests
 	if b.State == nil || bytes.Equal(b.State, emptyList) {
 		b.State = nil
 	}

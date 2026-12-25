@@ -122,6 +122,22 @@ func TestExpandSkeleton(t *testing.T) {
 	}
 }
 
+// What stays of a meeting that ended is no event in the calendar. One that was called off is.
+func TestExpandSkeletonHidesAMark(t *testing.T) {
+	mark := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//EN\r\nBEGIN:VEVENT\r\nUID:lunch\r\nSEQUENCE:2\r\nDTSTAMP:20261201T000000Z\r\n" +
+		"DTSTART:20261214T090000Z\r\nORGANIZER:mailto:bob@example.test\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for what, c := range map[string]struct {
+		cal   string
+		shown bool
+	}{"the mark": {mark, false}, "called off": {strings.Replace(mark, "STATUS:", "ATTENDEE:mailto:alice@example.test\r\nSTATUS:", 1), true}} {
+		raw, err := ExpandSkeleton([]byte(c.cal), from, from.AddDate(0, 1, 0), "UTC")
+		if err != nil || (string(raw) != "[]") != c.shown {
+			t.Errorf("%s: %s, %v", what, raw, err)
+		}
+	}
+}
+
 func TestExpandSkeletonRefusesBadInput(t *testing.T) {
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for name, call := range map[string]func() ([]byte, error){
@@ -305,6 +321,16 @@ func TestTaskInputIsCheckedAtTheBoundary(t *testing.T) {
 	for _, zone := range []string{"", "Local", "Mars/Olympus"} {
 		if _, err := EditTask(raw, []byte(`{"title":"U"}`), zone, now); err == nil {
 			t.Errorf("zone %q was accepted", zone)
+		}
+	}
+}
+
+func TestPlainAddress(t *testing.T) {
+	for email, want := range map[string]bool{"kim@example.test": true, "Kim@Example.TEST": true, "j\u00F6rg@example.test": true,
+		"\u212Aim@example.test": false, "k\u0130m@example.test": false, "J\u00D6RG@example.test": false, // K and I of their own, and an upper case that isn't A to Z
+		"kim@example.test ": false, " kim@example.test": false, "kim": false, "": false} {
+		if got := PlainAddress(email); got != want {
+			t.Errorf("PlainAddress(%q) = %v", email, got)
 		}
 	}
 }

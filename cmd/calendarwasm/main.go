@@ -32,7 +32,13 @@ func accountOperation(arity int, apply func([][]byte) (any, error)) js.Func {
 }
 
 func bounded(arity, limit int, apply func([][]byte) (any, error)) js.Func {
-	return js.FuncOf(func(_ js.Value, args []js.Value) any {
+	return js.FuncOf(func(_ js.Value, args []js.Value) (answer any) {
+		// A panic would end the module until the page is loaded again.
+		defer func() {
+			if recover() != nil {
+				answer = map[string]any{"error": "Calendar operation failed"}
+			}
+		}()
 		if len(args) != arity {
 			return map[string]any{"error": errInput.Error()}
 		}
@@ -130,6 +136,13 @@ func exports() map[string]any {
 		"loadPins":                 accountOperation(1, loadPins),
 		"contactStatus":            accountOperation(1, contactStatus),
 		"confirmContact":           accountOperation(1, confirmContact),
+		"saveGuests":               accountOperation(3, saveGuests),
+		"remindGuests":             accountOperation(3, remindGuests),
+		"answerGuests":             accountOperation(3, answerGuests),
+		"discardGuests":            accountOperation(3, discardGuests),
+		"openInboxItem":            accountOperation(3, openInboxItem),
+		"fileInboxItem":            accountOperation(3, fileInboxItem),
+		"moveMark":                 accountOperation(3, moveMark),
 		"unlockAccount":            accountOperation(2, unlockAccount),
 		"wipeAccount":              operation(0, func(_ [][]byte) (any, error) { wipeAccount(); return true, nil }),
 		"generate":                 operation(0, generate),

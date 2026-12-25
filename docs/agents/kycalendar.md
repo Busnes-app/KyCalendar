@@ -417,4 +417,4 @@ SSO/config/auth/crypto contracts when these boundaries change.
 
 ## Release notes
 
-- `changelog.d/<name>.md` holds each pull request's entry (`changelog.d/README.md`); a release moves them into `CHANGELOG.md`, which no pull request edits. A version bump alone does not publish a release.
+- `CHANGELOG.md` owns the application release notes and upgrade impact. A pull request never edits it: its entry goes into a file of its own in `changelog.d/` (`changelog.d/README.md`), so open pull requests don't conflict. A version bump alone does not publish a release.

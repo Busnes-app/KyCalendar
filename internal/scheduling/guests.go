@@ -10,10 +10,6 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/itip"
 )
 
-// MaxGuests is how many people one event may have besides its organizer on a hosted server
-// (owner, 2026-12-23).
-const MaxGuests = 25
-
 // GuestMessage is one message of a GuestWrite: what it says it is, and the event it carries.
 type GuestMessage struct {
 	To       itip.Address
@@ -104,8 +100,8 @@ func (w GuestWrite) Check() (added []itip.Address, err error) {
 }
 
 func (w GuestWrite) checkOrganizer(after []itip.Address, told map[itip.Address]bool) ([]itip.Address, error) {
-	if len(after) > MaxGuests {
-		return nil, refuse("too_many_guests", fmt.Sprintf("An event can have at most %d guests", MaxGuests))
+	if len(after) > itip.MaxGuests {
+		return nil, refuse("too_many_guests", fmt.Sprintf("An event can have at most %d guests", itip.MaxGuests))
 	}
 	var before []itip.Address
 	if w.Prev != nil {
