@@ -60,7 +60,10 @@ invitations to people outside your organization, and guests of a repeating event
   can't be switched on again: use *Copy as new event*.
 - **Each guest's line** shows the answer and whether the last message arrived. A message that couldn't be
   delivered within 24 hours is given up; *Send again* sends the event as it is now. *Times only* means that
-  the guest hadn't set up encryption: use *Send details* once they have.
+  the guest hadn't set up encryption: use *Send details* once they have. *Delivery couldn't be confirmed* means
+  that the server no longer knows the message; you can send it again.
+- **Somebody who has left** can't be told. Leave them out when you save, or send again to the others one by
+  one. An event whose organizer has left can be removed without telling them.
 - **"Not confirmed yet"** means that you haven't compared safety numbers with that person. **"Not
   confirmed"** means that nobody signed the message, so we can't tell who sent it. When somebody's key has
   changed, nothing goes to them and no answer of theirs is filed until you compare the new number. You can

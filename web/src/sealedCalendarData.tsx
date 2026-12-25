@@ -97,8 +97,8 @@ export function toEventInfo(calendarID: string, item: Omit<PersonalItem, 'partsV
     series_all_day: item.series_start ? item.all_day === true : o.all_day,
     recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
     floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
-    // Somebody else's event is theirs to change, and a cancelled one is over.
-    editable: writable && !item.unreadable && item.editable === true && !(invite && (!invite.mine || invite.ended)),
+    // Somebody else's event is theirs to change, a cancelled one is over, and guests of a series can't be told yet.
+    editable: writable && !item.unreadable && item.editable === true && !(invite && (!invite.mine || invite.ended || freq !== '')),
     ...(invite ? { invite, cancelled: invite.ended } : {}),
     ...(own && !item.unreadable ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { secureFetch } from './api';
-import { confirmMember, guestContacts, postSteps, type PersonalCalendar } from './calendarAccount';
+import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import type { EventBody, EventInfo } from './calendarApi';
 import type { SealedInvite } from './calendarWasm';
@@ -8,7 +8,7 @@ import { guestsData, GuestsRefused, type InboxItem } from './guestsData';
 import type { PersonalItem } from './personalItems';
 
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
-vi.mock('./calendarAccount', () => ({ confirmMember: vi.fn(), postSteps: vi.fn(), readPins: vi.fn(async () => ['pins']),
+vi.mock('./calendarAccount', () => ({ StepConflict: class extends Error {}, confirmMember: vi.fn(), postSteps: vi.fn(), readPins: vi.fn(async () => ['pins']),
   guestContacts: vi.fn(async (about: string[]) => ({ ids: new Map(about.map((a) => a.toLowerCase()).map((a) => [a, 'usr_' + a.split('@')[0]])), absent: [], contacts: { served: about } })) }));
 
 const mine: PersonalCalendar = { id: 'cal/1', name: 'Mine', components: ['VEVENT'], readOnly: false,
@@ -29,17 +29,18 @@ let lifetime: AbortController, request: ReturnType<typeof vi.fn>;
 const puts = () => calls.filter((c) => c.method === 'PUT');
 const changed = vi.fn();
 
-function start() {
+let own: PersonalCalendar[] = [];
+function start(view: (item: object) => EventInfo = (item) => event(item as PersonalItem)) {
   const session = { lifetime, guard: vi.fn(async () => {}), writeProof: vi.fn(async (_m: string, path: string) => 'proof ' + path), guestRequest: request } as unknown as CalendarSession;
   return guestsData(session, {
-    own: () => [mine], sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
+    own: () => own, sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
     item: async (ev) => ({ c: mine, item: items.find((i) => i.wire.uid === ev.uid)! }),
-    fields: (b) => ({ fields: b.title }), view: (_c, item) => event(item as PersonalItem), conflict: () => new Error('changed meanwhile'), changed,
+    fields: (b) => ({ fields: b.title }), view: (_c, item) => view(item), conflict: () => new Error('changed meanwhile'), changed,
   }, 0);
 }
 
 beforeEach(() => {
-  calls = []; items = []; inbox = []; answers = [];
+  own = [mine]; calls = []; items = []; inbox = []; answers = [];
   lifetime = new AbortController();
   request = vi.fn(async (): Promise<object> => ({ body: '{"the":"bytes"}', steps: [] }));
   vi.mocked(secureFetch).mockImplementation(async (path, init = {}) => {
@@ -114,7 +115,7 @@ it('names a guest who has left when the server refuses the message to them, and 
   const change = { body, guests: ['bob@x.test', 'cleo@x.test'], notTold: [] as string[] };
   const failed = await data.save(undefined, 'cal/1', change).catch((e: unknown) => e);
   expect(failed).toBeInstanceOf(GuestsRefused);
-  expect((failed as GuestsRefused).people).toEqual([{ email: 'cleo@x.test' }]);
+  expect((failed as GuestsRefused).people).toEqual([{ email: 'cleo@x.test', gone: true }]);
   await data.save(undefined, 'cal/1', change); // an answer came, so this one is planned anew
   await data.save(undefined, 'cal/1', { ...change, notTold: ['cleo@x.test'] });
   expect(request).toHaveBeenCalledTimes(3);
@@ -171,4 +172,98 @@ it('names somebody only when the directory gives them the address, and remembers
   await data.compared(found.get('bob@x.test')!);
   expect(vi.mocked(confirmMember).mock.calls[0].slice(1)).toEqual(['usr_bob', 'h', { address: 'Bob@x.test', compared: true }]);
   expect(vi.mocked(guestContacts).mock.calls[0][0]).toEqual(['bob@x.test', 'cleo@x.test']);
+});
+
+it('plans once more when another page of the account wrote its pins first', async () => {
+  let n = 0;
+  request.mockImplementation(async () => ({ body: 'BYTES ' + ++n, steps: [{ path: '/pins' }] }));
+  vi.mocked(postSteps).mockRejectedValueOnce(new StepConflict('stopped'));
+  const change = { body, guests: ['bob@x.test'], notTold: [] };
+  await start().save(undefined, 'cal/1', change);
+  expect(puts().map((c) => c.body)).toEqual(['BYTES 2']);
+  expect(readPins).toHaveBeenCalledTimes(2); // from the pins as they are now
+  vi.mocked(postSteps).mockRejectedValueOnce(new StepConflict('stopped')).mockRejectedValueOnce(new StepConflict('stopped'));
+  await expect(start().save(undefined, 'cal/1', change)).rejects.toThrow('stopped'); // and only once
+  expect(puts()).toHaveLength(1);
+});
+
+it('asks who has an address once a minute, and anew after a refusal or for somebody unknown', async () => {
+  const maps: unknown[] = [];
+  vi.mocked(guestContacts).mockImplementation(async (about, _signal, found) => {
+    maps.push(found!.ids);
+    for (const a of about) found!.ids.set(a, Promise.resolve('usr'));
+    return { ids: new Map(about.map((a) => [a, 'usr'])), absent: [], contacts: {} } as never;
+  });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  const data = start(), change = { body, guests: ['bob@x.test'], notTold: [] };
+  await data.known('bob@x.test');
+  await data.save(undefined, 'cal/1', change);
+  expect(maps[1]).toBe(maps[0]);
+  request.mockResolvedValueOnce({ refused: [{ email: 'bob@x.test' }] });
+  await expect(data.save(undefined, 'cal/1', change)).rejects.toBeInstanceOf(GuestsRefused);
+  await data.known('bob@x.test');
+  expect(maps[3]).not.toBe(maps[0]);
+  now.mockReturnValue(1_060_001);
+  await data.known('bob@x.test');
+  expect(maps[4]).not.toBe(maps[3]);
+  // Somebody who left within the minute: what was kept leads nowhere, and is asked once more.
+  vi.mocked(guestContacts).mockClear().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ ids: new Map(), absent: ['bob@x.test'], contacts: {} });
+  request.mockResolvedValueOnce({ refused: [{ email: 'bob@x.test' }] });
+  const left = await data.save(undefined, 'cal/1', change).catch((e: unknown) => e);
+  now.mockRestore();
+  expect((left as GuestsRefused).people).toEqual([{ email: 'bob@x.test', gone: true }]);
+  const ids = new Map([['nobody@x.test', Promise.resolve(null)]]);
+  vi.mocked(guestContacts).mockImplementationOnce(async (_about, _signal, found) => { found!.ids = ids; return { ids: new Map(), absent: ['nobody@x.test'], contacts: {} }; });
+  expect(await data.known('nobody@x.test')).toBe(false);
+  expect(ids.size).toBe(0);
+});
+
+it('lists an invitation until its day is over here, never a series, and says when the organizer has left', async () => {
+  const invited = (uid: string, extra: object) => Object.assign(stored(invite({ mine: false, organizer: 'gone@x.test', signed_by: 'usr_gone', guests: [] }), uid), extra);
+  items = [invited('today', { end: '2026-12-26' }), invited('yesterday', { end: '2026-12-25' }), invited('series', { freq: 'daily' })];
+  vi.mocked(guestContacts).mockResolvedValue({ ids: new Map(), absent: ['gone@x.test'], contacts: {} });
+  request.mockResolvedValue({ people: [] });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 25, 23, 30).getTime());
+  const data = start((item) => {
+    const own = item as PersonalItem & { end?: string; freq?: string };
+    return { ...event(own), all_day: !!own.end, end: own.end ?? '2099-01-01T11:00:00Z', repeat: { freq: own.freq ?? '' } } as EventInfo;
+  });
+  await data.refresh();
+  now.mockRestore();
+  expect(data.waiting().map((w) => [w.key, w.trust])).toEqual([['event/cal/1/today.ics', 'left']]);
+});
+
+it('says when an answer comes from somebody who is no longer invited, and leaves the event', async () => {
+  items = [stored(invite())];
+  inbox = [message('late', 'REPLY', 'u1')];
+  request.mockImplementation(async (op: string) => (op === 'openInboxItem' ? { problem: 'not_attendee' } : op === 'fileInboxItem' ? { problem: 'not_attendee' } : { people: [] }));
+  const data = start();
+  await data.refresh();
+  expect(data.waiting()).toMatchObject([{ kind: 'closed', uninvited: true, event: { title: 'Lunch' } }]);
+  expect(puts()).toEqual([]);
+});
+
+it('lists a message the server refuses to file, and goes on with the others', async () => {
+  inbox = [message('full'), message('fine'), message('left')];
+  answers = [Response.json({ code: 'quota' }, { status: 507 }), Response.json({}), Response.json({ code: 'unknown_recipient', guests: ['a@x.test'] }, { status: 422 })];
+  request.mockImplementation(async (op: string, _c: unknown, _i: unknown, asked: { Inbox: InboxItem }) => {
+    if (op === 'fileInboxItem') return { body: 'FILED ' + asked.Inbox.id };
+    if (asked.Inbox.id === 'left') throw new Error('Calendar operation failed');
+    return { kind: 'invitation', outcome: 'new', trust: 'known', organizer: 'anna@x.test' };
+  });
+  const data = start();
+  await data.refresh();
+  expect(puts().map((c) => c.body)).toEqual(['FILED full', 'FILED fine', 'FILED left']);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(data.waiting().map((w) => [w.key, w.kind])).toEqual([['inbox/full', 'invitation'], ['inbox/left', 'closed']]);
+  await data.dismiss(data.waiting()[1]);
+  expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/left']);
+});
+
+it('files a new invitation in a calendar that takes it', async () => {
+  inbox = [message('i1')];
+  request.mockResolvedValue({ body: 'FILED' });
+  own = [{ ...mine, id: 'locked', readOnly: true }, mine];
+  await start().refresh();
+  expect(puts()[0].path).toContain('/calendars/cal%2F1/');
 });

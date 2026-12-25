@@ -11,7 +11,7 @@ import (
 // maxKeyRecord bounds one signed record, wrap, slot or previous key with what is sealed beside it.
 // The largest is a new key version's record, which names every holder in about 200 bytes. A request
 // (maxE2EEBody) has room for some 320 holders' wraps, so for a record of 64 KiB.
-const maxKeyRecord = 128 << 10
+const maxKeyRecord = contentkey.MaxRecordSize
 
 // A key wrapped for one person, group or device is 1169 bytes and its signed record about 3.7 KB. A chain
 // record can bring hundreds of them.

@@ -33,7 +33,7 @@ export function answerWords(g: SealedGuest): string {
   return now + (g.earlier_by === 'unconfirmed' ? `. An answer that can't be confirmed said ${before}` : `. Said ${before} before`);
 }
 
-const unsent = (d?: Delivery) => d?.state === 'failed' || d?.state === 'expired';
+const unsent = (d?: Delivery) => d?.state === 'failed' || d?.state === 'expired' || d?.state === 'unknown';
 
 /** Whether a guest doesn't have the event as it is now, and nothing is on its way to them. */
 export const behind = (g: SealedGuest, d?: Delivery) => unsent(d) || !!g.behind;
@@ -41,6 +41,7 @@ export const behind = (g: SealedGuest, d?: Delivery) => unsent(d) || !!g.behind;
 export function deliveryWords(g: SealedGuest, d?: Delivery): string {
   if (d?.state === 'expired') return "Not sent: it couldn't be delivered within a day";
   if (d?.state === 'failed') return d.reason === 'unknown_recipient' ? 'Not sent: nobody has this address any more' : 'Not sent';
+  if (d?.state === 'unknown' && !g.behind) return "Delivery couldn't be confirmed";
   switch (g.behind) {
     case 'never': return 'Not told';
     case 'removed': return "Not told that they're no longer invited";
@@ -70,6 +71,9 @@ function Compare({ data, person, onCompared }: { data: GuestData; person: GuestP
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const who = <bdi>{shownText(person.email)}</bdi>;
+  if (person.taken) {
+    return <p><strong>You know {who} as somebody else's address.</strong> Nothing goes to it until it's clear whose it is. Ask them which address is theirs.</p>;
+  }
   async function confirm() {
     if (busy) return;
     setBusy(true);
@@ -105,7 +109,8 @@ function Refused({ data, refused, onCompared }: { data: GuestData; refused: Gues
     <div role="alert" className="stack">
       <p>{refused.message}</p>
       {refused.people.map((p) => p.account === undefined
-        ? <p key={p.email}>It isn't clear who uses <bdi>{shownText(p.email)}</bdi> now, so nothing goes to that address.</p>
+        ? <p key={p.email}>{p.gone ? <>Nobody in your organization uses <bdi>{shownText(p.email)}</bdi> any more.</>
+          : <>It isn't clear who uses <bdi>{shownText(p.email)}</bdi> now, so nothing goes to that address.</>}</p>
         : done.includes(p.account) ? <p key={p.account}>Confirmed: <bdi>{shownText(p.email)}</bdi></p>
           : <Compare key={p.account} data={data} person={p} onCompared={async () => { setDone((d) => [...d, p.account]); await onCompared(); }} />)}
     </div>
@@ -141,7 +146,7 @@ function Identities({ data, event }: { data: GuestData; event: EventInfo }) {
         if (!person) return <p key={address}><bdi>{shownText(address)}</bdi>: no encryption identity yet.</p>;
         return (
           <div key={address}>
-            <p><bdi>{shownText(address)}</bdi>: <strong>{TRUST[person.trust]}</strong></p>
+            <p><bdi>{shownText(address)}</bdi>: <strong>{person.taken ? 'Not clear whose address this is' : TRUST[person.trust]}</strong></p>
             {person.trust !== 'verified' && <Compare data={data} person={person} onCompared={load} />}
           </div>
         );
@@ -160,7 +165,10 @@ function useDeliveries(data: GuestData, event?: EventInfo) {
     data.deliveries(event).then((d) => { if (live) setDeliveries(d); }, () => { if (live) setFailed(true); });
     return () => { live = false; };
   }, [data, event]);
-  return { of: (g: SealedGuest) => (g.message_id ? deliveries?.get(g.message_id) : undefined), known: deliveries !== undefined, failed };
+  // Asked about every message that hasn't arrived for sure: one without an answer is one nobody knows about.
+  const of = (g: SealedGuest): Delivery | undefined => (!g.message_id || !deliveries ? undefined
+    : deliveries.get(g.message_id) ?? (g.delivered ? undefined : { state: 'unknown', reason: '' }));
+  return { of, known: deliveries !== undefined, failed };
 }
 
 /** Runs one action at a time and says what went wrong. Busy buttons keep the focus. */
@@ -183,61 +191,95 @@ function useAct() {
 }
 
 function Trouble({ data, act, onCompared }: { data: GuestData; act: ReturnType<typeof useAct>; onCompared?: () => unknown }) {
-  if (act.error.refused) return <Refused data={data} refused={act.error.refused} onCompared={onCompared ?? (() => undefined)} />;
-  return act.error.text ? <p role="alert">{act.error.text}</p> : null;
+  if (act.error.refused) return <div ref={reveal}><Refused data={data} refused={act.error.refused} onCompared={onCompared ?? (() => undefined)} /></div>;
+  return act.error.text ? <p role="alert" ref={reveal}>{act.error.text}</p> : null;
 }
+/** The button that failed may be far up in a list of guests. */
+const reveal = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'center' });
 
 /** Said after somebody without encryption got the times only. */
 const timesOnly = (addresses: string[]) =>
   `${addresses.map(shownText).join(', ')} ${addresses.length === 1 ? "hasn't" : "haven't"} set up encryption yet and got the times only. Send the details once they have.`;
 
-/** Who is behind with the event, and what sends it to them again. */
-function SendAgain({ data, event, deliveries, dirty, onDone }: { data: GuestData; event: EventInfo; deliveries: ReturnType<typeof useDeliveries>; dirty: boolean; onDone: () => void }) {
+/** Said in place of the event, which is saved in a newer version than the window shows. */
+export function Sent({ note, onDone }: { note: string; onDone: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  return (
+    <div>
+      <h3 ref={heading} tabIndex={-1} className="kc-label">Saved and sent</h3>
+      <p>{note}</p>
+      <div className="modal-actions"><button type="button" onClick={onDone}>Close</button></div>
+    </div>
+  );
+}
+
+interface Sending { data: GuestData; event?: EventInfo; invitations: boolean; dirty: boolean; onSent: (note: string) => void; onDone: () => void }
+
+/** Who is behind with the user's own event, and what sends it to them again: each guest by themselves, so
+ * one who can't be reached holds up nobody else. */
+function useSending({ data, event, invitations, dirty, onSent, onDone }: Sending) {
   const act = useAct();
-  const [note, setNote] = useState('');
-  const guests = event.invite!.guests;
+  const deliveries = useDeliveries(data, event);
+  const invite = event?.invite;
+  const guests = invite?.mine ? invite.guests : [];
+  // Without guests there is nothing that could be sent: whoever was removed last is only named.
+  const left = guests.some((g) => !g.removed);
   const late = guests.filter((g) => behind(g, deliveries.of(g)));
-  const brief = guests.filter((g) => g.times_only && !g.removed && !event.invite!.ended && !late.includes(g));
-  const send = (to: SealedGuest[]) => act.act(async () => {
+  // A cancellation goes out whether or not inviting is switched on.
+  const can = (g: SealedGuest) => left && (invitations || !!g.removed || !!invite?.ended);
+  const again = late.filter(can);
+  const brief = guests.filter((g) => g.times_only && !g.removed && !invite?.ended && !late.includes(g) && can(g));
+  const send = (to: SealedGuest[]) => void act.act(async () => {
     if (dirty) throw new Error('Save or cancel your changes first. This sends the event as it was saved last.');
-    const still = await data.remind(event, to.map((g) => g.address));
-    if (still.length > 0) setNote(timesOnly(still));
+    const still = await data.remind(event!, to.map((g) => g.address));
+    if (still.length > 0) onSent(timesOnly(still));
     else onDone();
   }, 'Calendar could not send this again.');
-  if (note) return <p role="status">{note}</p>;
-  return (
+  const button = (label: string, to: SealedGuest[], who?: string) => (
+    <button type="button" className="btn-secondary btn-sm" aria-label={who && `${label} to ${who}`} aria-disabled={act.busy} onClick={() => send(to)}>{label}</button>
+  );
+  const row = (g: SealedGuest) => {
+    const label = again.includes(g) ? 'Send again' : brief.includes(g) ? 'Send details' : undefined;
+    return label && button(label, [g], shownText(g.address));
+  };
+  const summary = !invite ? null : (
     <>
-      {late.length > 0 && (
+      {late.length > 0 && (left ? (
         <div className="kc-late" role="note">
           <p><strong>Saved. Not sent to these guests yet:</strong> {late.map((g) => shownText(g.address)).join(', ')}</p>
-          <button type="button" className="btn-secondary btn-sm" aria-disabled={act.busy} onClick={() => void send(late)}>Send again</button>
+          {again.length > 1 && button('Send again to all', again)}
+          {again.length < late.length && <p className="kc-hint">Inviting people is switched off, so the event can't be sent to them right now.</p>}
         </div>
-      )}
-      {brief.length > 0 && <p><button type="button" className="btn-secondary btn-sm" aria-disabled={act.busy} onClick={() => void send(brief)}>Send details</button></p>}
+      ) : <p className="kc-late" role="note"><strong>Never told that they're no longer invited:</strong> {late.map((g) => shownText(g.address)).join(', ')}. Calendar can't tell them any more. Let them know yourself.</p>)}
+      {brief.length > 1 && <p>{button('Send details to all', brief)}</p>}
       {deliveries.failed && <p className="kc-hint" role="status">Calendar can't tell right now who got the last message.</p>}
       <Trouble data={data} act={act} />
     </>
   );
+  return { deliveries, row, summary };
 }
 
 export function guestParts(data: GuestData) {
   /** The guests of the user's own event while it is edited. The form holds what is typed and not added yet. */
-  function People({ guests, onChange, address, onAddress: setAddress, event, dirty, onDone }: { guests: string[]; onChange: (guests: string[]) => void; address: string; onAddress: (typed: string) => void; event?: EventInfo; dirty: boolean; onDone: () => void }) {
+  function People({ guests, onChange, address, onAddress: setAddress, me, ...about }: { guests: string[]; onChange: (guests: string[]) => void; address: string; onAddress: (typed: string) => void; me: string } & Omit<Sending, 'data'>) {
+    const { event, invitations } = about;
     const id = useId();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const deliveries = useDeliveries(data, event);
+    const { deliveries, row, summary } = useSending({ data, ...about });
     const stored = event?.invite?.guests ?? [];
     async function add() {
       const email = address.trim().replace(/^mailto:/i, '');
       if (busy) return;
       setError('');
       if (!/^[^\s@,;<>"]+@[^\s@,;<>"]+$/.test(email)) return setError('Enter an email address like name@example.com');
+      if (same(email, me)) return setError('This is your own address. You organize the event, so you are in it already.');
       if (guests.some((g) => same(g, email))) return setAddress('');
       if (guests.length >= MAX_GUESTS) return setError(`An event can have up to ${MAX_GUESTS} guests.`);
       setBusy(true);
       try {
-        if (!(await data.known(email))) return setError(`${email} isn't available yet. For now you can invite people in your organization only.`);
+        if (!(await data.known(email))) return setError(`${shownText(email)} isn't available yet. For now you can invite people in your organization only.`);
         onChange([...guests, email]);
         setAddress('');
       } catch (e) {
@@ -248,43 +290,44 @@ export function guestParts(data: GuestData) {
     }
     return (
       <div className="kc-guests">
-        <label htmlFor={id}>People <span className="field-optional">{guests.length} of up to {MAX_GUESTS}</span></label>
+        <label htmlFor={invitations ? id : undefined}>People <span className="field-optional">{guests.length} of up to {MAX_GUESTS}</span></label>
         {(guests.length > 0 || stored.some((g) => g.removed)) && (
           <ul className="kc-people" aria-label="Guests">
             {guests.map((g) => {
               const was = stored.find((s) => same(s.address, g) && !s.removed);
-              const remove = <button type="button" className="btn-ghost btn-danger btn-sm" aria-label={`Remove ${g}`} onClick={() => onChange(guests.filter((x) => x !== g))}>Remove</button>;
-              return was ? <Guest key={g} guest={was} delivery={deliveries.of(was)}>{remove}</Guest> : (
-                <li key={g} className="kc-guest"><span className="kc-guest-who"><bdi>{g}</bdi></span><span className="kc-hint">Same organization, invited when you save</span><span className="kc-guest-act">{remove}</span></li>
+              const remove = <button type="button" className="btn-ghost btn-danger btn-sm" aria-label={`Remove ${shownText(g)}`} onClick={() => onChange(guests.filter((x) => x !== g))}>Remove</button>;
+              return was ? <Guest key={g} guest={was} delivery={deliveries.of(was)}>{row(was)}{remove}</Guest> : (
+                <li key={g} className="kc-guest"><span className="kc-guest-who"><bdi>{shownText(g)}</bdi></span><span className="kc-hint">Same organization, invited when you save</span><span className="kc-guest-act">{remove}</span></li>
               );
             })}
-            {stored.filter((s) => s.removed && !guests.some((g) => same(g, s.address))).map((s) => <Guest key={'was ' + s.address} guest={s} delivery={deliveries.of(s)} />)}
+            {stored.filter((s) => s.removed && !guests.some((g) => same(g, s.address))).map((s) => <Guest key={'was ' + s.address} guest={s} delivery={deliveries.of(s)}>{row(s)}</Guest>)}
           </ul>
         )}
-        <div className="kc-invite">
+        {invitations && <div className="kc-invite">
           <input id={id} type="text" inputMode="email" autoComplete="off" placeholder="name@example.com" maxLength={320} value={address}
             aria-describedby={error ? id + '-error' : undefined} aria-invalid={!!error || undefined}
             onChange={(e) => { setAddress(e.target.value); setError(''); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void add(); } }} />
           <button type="button" className="btn-secondary" aria-disabled={busy} onClick={() => void add()}>{busy ? 'Checking…' : 'Add'}</button>
-        </div>
+        </div>}
         {error && <p id={id + '-error'} role="alert">{error}</p>}
-        {event?.invite && <SendAgain data={data} event={event} deliveries={deliveries} dirty={dirty} onDone={onDone} />}
+        {summary}
         {event?.invite && <Identities data={data} event={event} />}
       </div>
     );
   }
 
   /** The step between Save and sending: who is told what. Everybody, unless the user leaves somebody out. */
-  function Tell({ event, calendarID, guests, body, cancel, onBack, onDone }: {
-    event?: EventInfo; calendarID: string; guests: string[]; body?: EventBody; cancel?: true; onBack: () => void; onDone: () => void;
+  function Tell({ event, calendarID, guests, body, cancel, invitations, onBack, onDone, onSent }: {
+    invitations: boolean; onSent: (note: string) => void; event?: EventInfo; calendarID: string; guests: string[]; body?: EventBody; cancel?: true; onBack: () => void; onDone: () => void;
   }) {
     const before = invited(event?.invite);
     const about = [...guests, ...before.filter((b) => !guests.some((g) => same(g, b)))];
-    const [skip, setSkip] = useState<string[]>([]);
-    const [note, setNote] = useState('');
+    // While inviting is switched off, only what takes an event away is sent.
+    const held = (a: string) => !invitations && !cancel && guests.some((g) => same(g, a));
+    const [skip, setSkip] = useState<string[]>(() => about.filter(held));
     const act = useAct();
     const heading = useRef<HTMLHeadingElement>(null);
-    useEffect(() => heading.current?.focus(), [note]);
+    useEffect(() => heading.current?.focus(), []);
     const told = about.filter((a) => !skip.includes(a));
     const what = (a: string) => {
       if (cancel) return 'That it is cancelled';
@@ -293,26 +336,18 @@ export function guestParts(data: GuestData) {
     };
     const send = () => act.act(async () => {
       const brief = await data.save(event, calendarID, { body, cancel, guests, notTold: about.filter((a) => skip.includes(a)) });
-      if (brief.length > 0) setNote(timesOnly(brief));
+      if (brief.length > 0) onSent(timesOnly(brief));
       else onDone();
     }, 'Could not save the event');
-    if (note) {
-      return (
-        <div>
-          <h3 ref={heading} tabIndex={-1} className="kc-label">Saved and sent</h3>
-          <p>{note}</p>
-          <div className="modal-actions"><button type="button" onClick={onDone}>Close</button></div>
-        </div>
-      );
-    }
     return (
       <div>
-        <h3 ref={heading} tabIndex={-1} className="kc-label">{cancel ? 'Cancel this event and tell' : 'Tell'} {people(about.length)}?</h3>
-        <p className="kc-hint">{cancel ? 'It stays in the calendar, crossed out. A cancelled event can’t be switched back on.' : 'They get it in their Calendar; no mail is sent. Title, place and notes are encrypted. The server reads who is invited, when it is and what each person answers.'}</p>
+        <h3 ref={heading} tabIndex={-1} className="kc-label">{about.every(held) ? 'Save without telling' : cancel ? 'Cancel this event and tell' : 'Tell'} {people(about.length)}?</h3>
+        <p className="kc-hint">{cancel ? 'It stays in the calendar, crossed out. A cancelled event can’t be switched back on.'
+          : about.some(held) ? "Inviting people is switched off, so your guests can't be sent this change right now. You will see in the event who wasn't told." : 'They get it in their Calendar; no mail is sent. Title, place and notes are encrypted. The server reads who is invited, when it is and what each person answers.'}</p>
         <ul className="kc-people" aria-label="Who is told">
           {about.map((a) => (
             <li key={a} className="kc-guest">
-              <label className="kc-check kc-guest-who"><input type="checkbox" checked={!skip.includes(a)} onChange={(e) => setSkip(e.target.checked ? skip.filter((s) => s !== a) : [...skip, a])} /> <bdi>{shownText(a)}</bdi></label>
+              <label className="kc-check kc-guest-who"><input type="checkbox" checked={!skip.includes(a)} disabled={held(a)} onChange={(e) => setSkip(e.target.checked ? skip.filter((s) => s !== a) : [...skip, a])} /> <bdi>{shownText(a)}</bdi></label>
               <span className="kc-hint">{skip.includes(a) ? 'Not told. You will see that in the event.' : what(a)}</span>
             </li>
           ))}
@@ -330,19 +365,27 @@ export function guestParts(data: GuestData) {
 
   /** Somebody else's event, or the user's own once it is cancelled: what can still be done with it. In a
    * calendar of somebody else (`own` false) nothing: only its owner answers and tells. */
-  function Details({ event, own, onCopy, onDone }: { event: EventInfo; own: boolean; onCopy?: () => void; onDone: () => void }) {
+  function Details({ event, own: mine, onCopy, ...rest }: { event: EventInfo; own: boolean; onCopy?: () => void } & Pick<Sending, 'invitations' | 'onSent' | 'onDone'>) {
+    const { onDone } = rest;
+    const series = event.recurring || !!event.repeat.freq;
+    const own = mine && !series;
     const invite = event.invite!;
     const act = useAct();
-    const deliveries = useDeliveries(data, own ? event : undefined);
-    const answer = (value: Answer, quiet?: true) => act.act(async () => { setLast(value); await data.answer(event, { answer: value, quiet }); onDone(); }, 'Could not send your answer');
-    const [last, setLast] = useState<Answer>();
+    const { deliveries, row, summary } = useSending({ data, event: own ? event : undefined, dirty: false, ...rest });
+    const [last, setLast] = useState<Answer | 'remove'>();
+    const answer = (value: Answer | 'remove', quiet?: true) => act.act(async () => {
+      setLast(value);
+      await data.answer(event, value === 'remove' ? { remove: true, quiet } : { answer: value, quiet });
+      onDone();
+    }, value === 'remove' ? 'Could not remove the event' : 'Could not send your answer');
+    const readOnly = mine && series && <p role="note">You can only read a repeating event with guests here for now.</p>;
     const [asking, setAsking] = useState(false);
     if (own && invite.mine) {
       const waiting = invite.guests.some((g) => deliveries.of(g)?.state === 'pending');
       return (
         <>
-          <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <Guest key={g.address} guest={g} delivery={deliveries.of(g)} />)}</ul>
-          <SendAgain data={data} event={event} deliveries={deliveries} dirty={false} onDone={onDone} />
+          <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <Guest key={g.address} guest={g} delivery={deliveries.of(g)}>{row(g)}</Guest>)}</ul>
+          {summary}
           <Trouble data={data} act={act} />
           <div className="kc-actions">
             {onCopy && <button type="button" className="btn-secondary" onClick={onCopy}>Copy as new event</button>}
@@ -355,6 +398,7 @@ export function guestParts(data: GuestData) {
     }
     return (
       <>
+        {readOnly}
         <p>Organized by <bdi>{shownText(invite.organizer)}</bdi></p>
         {!invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{own && !invite.ended && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
         {invite.guests.length > 0 && <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <li key={g.address}><span><bdi>{shownText(g.address)}</bdi></span></li>)}</ul>}
@@ -364,14 +408,14 @@ export function guestParts(data: GuestData) {
           </div>
         )}
         <Trouble data={data} act={act} />
-        {act.error.refused && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void answer(last, true)}>Save “{saying(last)}” without telling them</button></p>}
+        {act.error.refused && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void answer(last, true)}>{last === 'remove' ? 'Remove without telling them' : `Save “${saying(last)}” without telling them`}</button></p>}
         {own && <Identities data={data} event={event} />}
         {!own ? null : asking ? (
           <div role="group" aria-label="Remove this event" className="kc-late">
             <p>{invite.ended ? 'Remove this cancelled event from your calendar?' : <>Remove this event? <bdi>{shownText(invite.organizer)}</bdi> is told that you're not coming.</>}</p>
             <div className="kc-actions">
-              <button type="button" className="btn-secondary btn-sm" onClick={() => setAsking(false)}>Keep it</button>
-              <button type="button" className="btn-danger btn-sm" autoFocus aria-disabled={act.busy} onClick={() => void act.act(async () => { await data.answer(event, { remove: true }); onDone(); }, 'Could not remove the event')}>Remove</button>
+              <button type="button" className="btn-secondary btn-sm" autoFocus onClick={() => setAsking(false)}>Keep it</button>
+              <button type="button" className="btn-danger btn-sm" aria-disabled={act.busy} onClick={() => void answer('remove')}>Remove</button>
             </div>
           </div>
         ) : <p><button type="button" className="btn-ghost btn-danger btn-sm" onClick={() => setAsking(true)}>Remove from calendar</button></p>}
@@ -403,7 +447,7 @@ export function guestParts(data: GuestData) {
     const asks = w.kind === 'invitation' && w.outcome !== 'cancel' && w.outcome !== 'beside' && !changed;
     return (
       <li className="kc-waiting" aria-label={title}>
-        {w.kind === 'closed' ? <p>A message about an event can't be opened in this browser. Nothing in your calendar was changed.</p> : (
+        {w.uninvited ? <p>Somebody who isn't invited any more answered <strong>{title}</strong>. Nothing in your calendar was changed.</p> : w.kind === 'closed' ? <p>A message about an event can't be opened in this browser. Nothing in your calendar was changed.</p> : (
           <>
             <h3 className="kc-label">{title}</h3>
             {w.event && w.kind === 'invitation' && <p>{when(w.event)}</p>}
@@ -415,6 +459,7 @@ export function guestParts(data: GuestData) {
           </>
         )}
         {w.trust === 'unconfirmed' && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.</p>}
+        {w.trust === 'left' && <p role="note"><strong>Signed, but the organizer has left.</strong> Nobody in your organization has this address any more, so no answer can reach them.</p>}
         {w.trust === 'verified' && <p className="kc-hint">Confirmed</p>}
         {(w.trust === 'new' || w.trust === 'known') && w.from && (
           <details>
@@ -465,6 +510,6 @@ export function guestParts(data: GuestData) {
     );
   }
 
-  return { People, Tell, Details, Invitations };
+  return { People, Tell, Details, Invitations, Sent };
 }
 export type GuestParts = ReturnType<typeof guestParts>;

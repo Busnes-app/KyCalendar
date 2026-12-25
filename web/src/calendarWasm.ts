@@ -53,12 +53,15 @@ export interface SealedInvite {
 /** Somebody as their served identity says. `trust`: seen first, remembered, compared, or another one than remembered. */
 export interface GuestPerson { account: string; email: string; safetyNumber: string; head: string; trust: 'new' | 'known' | 'verified' | 'changed';
   /** Set when they were accepted under another address: that one. */
-  knownEmail?: string }
+  knownEmail?: string;
+  /** Set when somebody else is remembered under this address: comparing the number doesn't settle that. */
+  taken?: true }
 export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'discardGuests' | 'fileInboxItem' | 'openInboxItem' | 'guestPeople';
 /** What a guest operation answers (cmd/calendarwasm guests.go): `steps` go first, in order, then `body` byte for byte. */
 export type GuestResult = {
   steps?: ShareStep[]; body?: string; notSetUp?: string[];
-  refused?: (GuestPerson | { email: string; account?: undefined })[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
+  /** `gone`: the server knows nobody with this address any more. */
+  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true })[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
   people?: GuestPerson[];
   kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed'; from?: GuestPerson;
   outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside'; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;

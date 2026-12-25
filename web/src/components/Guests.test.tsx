@@ -8,6 +8,7 @@ import { GuestsRefused, type GuestData, type Waiting } from '../guestsData';
 import type { CalendarInfo, EventInfo } from '../calendarApi';
 import type { GuestPerson, SealedInvite } from '../calendarWasm';
 
+vi.mock('./ZoneNotice', () => ({ ZoneNotice: () => null })); // asks its own yes or no where the clock is UTC
 afterEach(cleanup);
 
 const bob: GuestPerson = { account: 'usr_bob', email: 'bob@x.test', safetyNumber: '11111 22222', head: 'h', trust: 'changed' };
@@ -129,15 +130,108 @@ describe('inviting', () => {
     expect(deleteEvent).not.toHaveBeenCalled();
   });
 
+  it('sends to each guest by themselves, so one who has left holds up nobody', async () => {
+    const guests = [{ address: 'bob@x.test', message_id: 'm1' }, { address: 'cleo@x.test', message_id: 'm2' }, { address: 'dora@x.test', message_id: 'm3', times_only: true, delivered: true }];
+    const late = { state: 'expired' as const, reason: 'expired' };
+    for (const ended of [false, true]) {
+      const remind = vi.fn<GuestData['remind']>(async (_e, to) => { if (to.includes('bob@x.test')) throw new GuestsRefused([{ email: 'bob@x.test', gone: true }]); return []; });
+      const { onDone } = dialog(source({ remind, deliveries: vi.fn(async () => new Map([['m1', late], ['m2', late]])) }),
+        { event: event(invite({ guests, ended }), ended ? { editable: false, cancelled: true } : {}) });
+      click(await screen.findByRole('button', { name: 'Send again to bob@x.test' }).then((b) => b.getAttribute('aria-label')!));
+      expect((await screen.findByRole('alert')).textContent).toContain('Nobody in your organization uses bob@x.test any more.');
+      expect(onDone).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Send again to all' })).toBeTruthy();
+      expect(!!screen.queryByRole('button', { name: 'Send details to dora@x.test' })).toBe(!ended);
+      click('Send again to cleo@x.test');
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(remind.mock.calls.map((c) => c[1])).toEqual([['bob@x.test'], ['cleo@x.test']]);
+      cleanup();
+    }
+  });
+
+  it('says when nobody knows what became of a message, and that a guest removed last was never told', async () => {
+    dialog(source(), { event: event(invite()) });
+    expect(await screen.findByText("Delivery couldn't be confirmed")).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Send again to bob@x.test' })).toBeTruthy();
+    cleanup();
+    dialog(source(), { event: event(invite({ guests: [{ address: 'bob@x.test', removed: true, behind: 'removed' }] })) });
+    expect(screen.getByRole('note').textContent).toContain("Never told that they're no longer invited: bob@x.test");
+    expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
+  });
+
+  it('closes the older version after the times went out, and sends nothing past an unsaved guest', async () => {
+    const guests = [{ address: 'bob@x.test', message_id: 'm1', times_only: true, delivered: true }];
+    const data = source({ remind: vi.fn(async () => ['bob@x.test']) });
+    const { onDone } = dialog(data, { event: event(invite({ guests })) });
+    await add('cleo@x.test');
+    click('Send details to bob@x.test');
+    expect((await screen.findByRole('alert')).textContent).toContain('Save or cancel your changes first');
+    click('Remove cleo@x.test');
+    click('Send details to bob@x.test');
+    expect(await screen.findByText(/got the times only/)).toBeTruthy();
+    expect(screen.queryByLabelText('Title')).toBeNull(); // its window shows the version before
+    click('Close');
+    expect(onDone).toHaveBeenCalled();
+  });
+
+  it('sends nothing while inviting is switched off, but still saves, removes and calls off', async () => {
+    const data = source({ deliveries: vi.fn(async () => new Map([['m1', { state: 'expired' as const, reason: 'expired' }]])) });
+    const guests = [{ address: 'bob@x.test', message_id: 'm1' }, { address: 'cleo@x.test', message_id: 'm2', delivered: true }];
+    dialog(data, { event: event(invite({ guests })), invitations: false });
+    expect((await screen.findByRole('note')).textContent).toContain('Inviting people is switched off');
+    expect(screen.queryByRole('button', { name: /^(Add$|Send)/ })).toBeNull();
+    click('Remove cleo@x.test');
+    click('Save…');
+    expect(screen.getByText(/can't be sent this change right now/)).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'bob@x.test' }).disabled).toBe(true);
+    click('Save and send');
+    await waitFor(() => expect(vi.mocked(data.save).mock.calls[0][2]).toMatchObject({ guests: ['bob@x.test'], notTold: ['bob@x.test'] }));
+    cleanup();
+    dialog(source(), { event: event(invite({ guests })), invitations: false });
+    click('Save…');
+    expect(screen.getByRole('heading', { name: 'Save without telling 2 people?' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save without telling anybody' })).toBeTruthy();
+    click('Back');
+    click('Cancel event…');
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'bob@x.test' }).disabled).toBe(false);
+  });
+
+  it('only shows a repeating event with guests', () => {
+    dialog(source(), { event: event(invite(), { editable: false, recurring: true, repeat: { freq: 'weekly' } }) });
+    expect(screen.getByText('You can only read a repeating event with guests here for now.')).toBeTruthy();
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Close']);
+  });
+
+  it('never invites the user, and takes guests only into a calendar of their own', async () => {
+    const data = source();
+    dialog(data, { me: 'me@x.test', initialPeople: ['ME@x.test', 'bob@x.test'], calendars: [...cals, { ...cals[0], id: 'ann', name: 'Garden', shared_by: 'ann@x.test', role: 'editor' }] });
+    expect(screen.queryByText('ME@x.test')).toBeNull();
+    await add('Me@x.test');
+    expect(screen.getByRole('alert').textContent).toContain('your own address');
+    expect(data.known).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Calendar'), { target: { value: 'ann' } });
+    expect(screen.queryByLabelText(/^People/)).toBeNull();
+    expect(screen.getByRole('note').textContent).toContain('go on without bob@x.test');
+    click('Remove guests');
+    expect(screen.queryByRole('note')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+    cleanup();
+    for (const calendars of [[], [{ ...cals[0], role: 'reader' as const }]]) {
+      dialog(source(), { event: event(invite({ ended: true }), { editable: false, cancelled: true }), calendars });
+      expect(screen.queryByRole('button', { name: 'Remove from calendar' })).toBeNull();
+      cleanup();
+    }
+  });
+
   it('sends again only what was saved', async () => {
     const data = source({ deliveries: vi.fn(async () => new Map([['m1', { state: 'expired' as const, reason: 'expired' }]])) });
     const { onDone } = dialog(data, { event: event(invite()) });
     expect((await screen.findByRole('note')).textContent).toContain('Not sent to these guests yet: bob@x.test');
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Other' } });
-    click('Send again');
+    click('Send again to bob@x.test');
     expect((await screen.findByRole('alert')).textContent).toContain('Save or cancel your changes first');
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Lunch' } });
-    click('Send again');
+    click('Send again to bob@x.test');
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(vi.mocked(data.remind).mock.calls[0][1]).toEqual(['bob@x.test']);
   });
@@ -154,6 +248,25 @@ describe('being invited', () => {
     click(await screen.findByRole('button', { name: /without telling them/ }).then((b) => b.textContent!));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(answer.mock.calls.map((c) => c[1])).toEqual([{ answer: 'ACCEPTED', quiet: undefined }, { answer: 'ACCEPTED', quiet: true }]);
+  });
+
+  it('removes the event of somebody who has left without telling them', async () => {
+    const answer = vi.fn<GuestData['answer']>().mockRejectedValueOnce(new GuestsRefused([{ email: 'bob@x.test', gone: true }])).mockResolvedValueOnce();
+    const { onDone } = dialog(source({ answer }), { event: theirs() });
+    click('Remove from calendar');
+    expect(document.activeElement?.textContent).toBe('Keep it');
+    click('Remove');
+    click(await screen.findByRole('button', { name: 'Remove without telling them' }).then((b) => b.textContent!));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(answer.mock.calls.map((c) => c[1])).toEqual([{ remove: true, quiet: undefined }, { remove: true, quiet: true }]);
+  });
+
+  it('offers no comparison for an address known as somebody else’s', async () => {
+    const answer = vi.fn<GuestData['answer']>().mockRejectedValueOnce(new GuestsRefused([{ ...bob, taken: true as const }]));
+    dialog(source({ answer }), { event: theirs() });
+    click('Yes');
+    expect((await screen.findByRole('alert')).textContent).toContain("You know bob@x.test as somebody else's address.");
+    expect(screen.queryByText('The numbers match')).toBeNull();
   });
 
   it('only shows an event of somebody else’s calendar', () => {
@@ -192,6 +305,14 @@ describe('being invited', () => {
     expect(item('Offer').getByText('Yes').closest('details')!.textContent).toContain('Your answer goes to eve@x.test');
     fireEvent.click(item('Offer').getByText('Dismiss without answering'));
     expect(data.dismiss).toHaveBeenCalledWith(w);
+  });
+
+  it('says that the organizer has left, or that somebody no longer invited answered', () => {
+    const { item } = list([{ key: 'event/cal/a', kind: 'invitation', trust: 'left', organizer: 'bob@x.test', event: event(undefined, { title: 'Alone' }) },
+      { key: 'inbox/i1', kind: 'closed', uninvited: true, message, event: event(undefined, { title: 'Late' }) }]);
+    expect(item('Alone').getByText('Signed, but the organizer has left.')).toBeTruthy();
+    expect(item('Alone').queryByText('Not confirmed.')).toBeNull();
+    expect(item('Late').getByRole('paragraph').textContent).toContain("isn't invited any more answered Late");
   });
 
   it('takes no answer until a changed key was compared', () => {

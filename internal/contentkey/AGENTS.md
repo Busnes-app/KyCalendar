@@ -30,7 +30,7 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
   account key version may reach), `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the
   join, trust decisions), `v2pins_plan.go` (`PlanPinChoice`: the owner's confirmation of one pinned identity after a key change, a `contact-choice` over the current candidate root with `choice` evidence; `PlanPinContacts`: first-use contact pins the
   web-keyring signer may sign; a changed identity key becomes a second candidate and so a
-  key-change block, never a replacement; `PlanPinVerified`: that the owner compared the safety number of the
+  key-change block, never a replacement; `PlanPinReplay`: an unsaved record of the account's own, overtaken in the chain, signed anew at its end, never against a decision made there meanwhile; `PlanPinVerified`: that the owner compared the safety number of the
   identity the pins seal to, with a number it computes itself), `v2lifecycle.go` (P2 device lifecycle planners: verified/web enrollment,
   SAS-gated device add, device revocation, compromise recovery and pending state, atomic identity
   reset / device-less recovery, pin-chain standing, EE9(2) due-ness, traffic alerts, `SecretKEK`,

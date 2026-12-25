@@ -17,6 +17,14 @@ This command owns the JavaScript byte-array bindings. `internal/clientcore` owns
 - The hosted enrollment request signs the complete batch using a transient enrollment identity. The version-2 keyring payload contains a one-byte version, four independent 32-byte seeds (slot, device X-Wing, device ML-DSA, device Ed25519) and the 32-byte fingerprint of the enrollment identity: SHA-256 of `contentkey.IdentityTuple(1, public key)`, computed in Wasm (`enrollmentIdentity`) before the page seals the payload. Enrollment refuses a payload pinning another identity. Unlock opens no account or collection key unless the verified bundle head's identity matches the pin (`TestUnlockRefusesASubstitutedIdentity`). On reload verify the bundle, device and slot chains before opening account and inbox wraps. Unlock verifies and opens the pin chain before returning the personal default-calendar ID and the six safety-number groups from the verified bundle identity. A page wipe clears retained seed buffers.
 - Booking (`bookingPrepare`, `bookingRemail`, EE14) takes KyPost's key only from `sendingKeys`, which reads the release pins. A cell with no pin returns `unavailable`, so hosted booking fails closed while `kypost-pins.json` pins no cell. Tests substitute a test key; never generate or commit a real pin or key. Results are strings and numbers, with the mail payload in base64, so `syscall/js` can pass them.
 
+- `pinWriter` (`confirm.go`) signs every change of the pin history, for sharing, confirming and guests. First use
+  goes out in records of at most `maxFirstUse` (8) people, fewer when they are large, and a record over
+  `contentkey.MaxRecordSize`, which the server refuses, is an error before anything is kept
+  (`TestTwentyFiveNewGuests`). When another page or device wrote first, this session's own unsaved pins can't
+  be saved any more (`clientcore.TakeOvertaken`): what they said is signed anew at the chain's end
+  (`contentkey.PlanPinReplay`), except where the served chain decided meanwhile; then the user is asked again.
+  Tests: `tabs_test.go`, two pages of one account.
+
 ## Work Guidance
 
 Use the existing Go client operations for every encoding and cryptographic operation.
@@ -41,7 +49,8 @@ Use the existing Go client operations for every encoding and cryptographic opera
   `changed` too, with the accepted one as `knownEmail`, until `confirmContact` with `Compared`
   (`TestGuestsKnownPersonsNewAddress`). A message is checked against the account that
   signed it, not against whoever has its address: with two accounts at one address the remembered one's
-  still count, the other's are `refused` (`TestGuestsTwoAccountsAtOneAddress`). `Auto` files only what a remembered person signed;
+  still count, the other's are `refused` (`TestGuestsTwoAccountsAtOneAddress`). `taken` on a person says another one is remembered under
+  their address, which comparing a number can't settle. `Auto` files only what a remembered person signed;
   it never answers, removes, brings back an ended event (`ask`) or takes unsigned messages. A message about
   another UID than the item's is refused, and so is mail from outside. `moveMark` seals an ended event's mark
   for another calendar before its own is deleted. `confirmContact` with `Compared` marks the identity as

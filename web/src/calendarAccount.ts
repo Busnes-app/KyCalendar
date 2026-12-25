@@ -388,6 +388,9 @@ export async function confirmMember(session: CalendarSession, account: string, h
   await postSteps(session, steps, 'The confirmation stopped before it finished. Try again.');
 }
 
+/** Another page or device of this account wrote first: read again and sign anew. */
+export class StepConflict extends Error {}
+
 /** Post signed writes in order, up to the first the server refuses. */
 export async function postSteps(session: CalendarSession, steps: ShareStep[], stopped: string) {
   for (const step of steps) {
@@ -396,6 +399,7 @@ export async function postSteps(session: CalendarSession, steps: ShareStep[], st
       method: 'POST', signal: session.lifetime.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
     });
+    if (response.status === 409) throw new StepConflict(stopped);
     if (!response.ok) throw new Error(await fullMessage(response) ?? stopped);
   }
 }
@@ -410,6 +414,7 @@ export async function guestContacts(addresses: string[], signal: AbortSignal, fo
     await Promise.all(all.slice(i, i + contactFetches).map(async (address) => {
       const asked = found.ids.get(address) ?? lookUp(address, signal);
       found.ids.set(address, asked);
+      asked.catch(() => found.ids.delete(address)); // no answer to keep
       const id = await asked;
       if (id === null) absent.push(address);
       else ids.set(address, id);

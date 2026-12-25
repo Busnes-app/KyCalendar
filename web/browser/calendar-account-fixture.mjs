@@ -1,6 +1,7 @@
 // Create real signed enrollment records with the same Wasm binary the browser loads.
 // The route fixtures below stand in for storage and KyIdentity's session response.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -83,6 +84,12 @@ async function sharedByAnn(wasm, key, member, { role, events = [] }) {
     chain: [c.create, share.record], grants: [grant.record], wrap_record: wrap.wrap_record, wrapped_seed: wrap.wrapped_seed } };
 }
 
+/** contentkey.Record.Hash. */
+const recordHash = (record) => {
+  const label = Buffer.from('kycalendar/e2ee/v2/hash'), size = Buffer.alloc(4);
+  size.writeUInt32BE(label.length);
+  return createHash('sha256').update(size).update(label).update(Buffer.from(record, 'base64')).digest();
+};
 export const newTown = () => ({ people: new Map(), sent: 0, invitations: true, expire: false });
 export const person = name => ({ ...scope, Account: name, Subject: name + '-subject', Email: name + '@example.test' });
 
@@ -215,11 +222,14 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     const body = request.postDataJSON();
     if (old && body.expect_parts_version !== old.parts_version) return route.fulfill({ status: 409, json: {} });
+    // Somebody who has left: the server saves nothing and names them.
+    const gone = guests ? (body.messages ?? []).map(m => m.recipient.replace(/^mailto:/, '')).filter(a => !town.people.has(a)) : [];
+    if (gone.length) return route.fulfill({ status: 422, json: { code: 'unknown_recipient', guests: gone } });
+    if (guests) send(body);
     const version = (old?.parts_version ?? 0) + 1;
     const uid = /^UID:(.*)$/m.exec(body.skeleton)?.[1]?.trim() ?? name.replace(/\.ics$/, '');
     items.set(name, { name, uid, component: c.component, etag: '"' + version + '"', parts_version: version, skeleton: body.skeleton, sealed: body.sealed });
     log.push({ seq: log.length + 1, id, name, deleted: false });
-    if (guests) send(body);
     return route.fulfill({ status: old ? 200 : 201, json: { etag: '"' + version + '"' } });
   }
 
@@ -275,6 +285,8 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     if (path === account + '/chains/pins' && request.method() === 'POST') {
       const { records } = responses.get(path);
+      // As the server does: a record names the one before it, or another page of this account was first.
+      if (!Buffer.from(request.postDataJSON().record, 'base64').includes(recordHash(records.at(-1).record))) return route.fulfill({ status: 409, json: {} });
       session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
       records.push({ seq: records.length + 1, ...request.postDataJSON() });
       return route.fulfill({ status: 201, json: {} });

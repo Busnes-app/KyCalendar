@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, type Answer, type CalendarInfo, type EventBody, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
+import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, shownText, type Answer, type CalendarInfo, type EventBody, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
 import { CalendarOptions } from './CalendarOptions';
 import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
@@ -92,12 +92,16 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   // Guests of a sealed event (hosted): the browser tells them, after asking.
   const G = data.guests;
   const had = (event?.invite?.guests ?? []).filter((g) => !g.removed).map((g) => g.address);
-  const [guests, setGuests] = useState(() => (event ? had : G && invitations ? initialPeople.slice(0, 25) : []));
+  const [guests, setGuests] = useState(() => (event ? had : G && invitations ? initialPeople.filter((e) => !sameEmail(e, me)).slice(0, 25) : []));
   const [tell, setTell] = useState<{ body?: EventBody; cancel?: true } | null>(null);
-  const ownCalendar = calendars.find((c) => c.id === (event?.calendar_id ?? form.calendarId))?.shared_by === undefined;
-  const canInvite = !!G && !readOnly && ownCalendar && (invitations || had.length > 0);
+  const [sent, setSent] = useState(''); // the event is newer now than what is on the screen
+  // Guests go with an event in a calendar of the user's own that takes events.
+  const calendar = calendars.find((c) => c.id === (event?.calendar_id ?? form.calendarId));
+  const ownCalendar = !!calendar && calendar.shared_by === undefined && canAddEvents(calendar);
+  const canInvite = !!G && !readOnly && ownCalendar && (invitations || !!event?.invite);
   const withGuests = !!G && (guests.length > 0 || had.length > 0);
   const [invitee, setInvitee] = useState('');
+  const guestsChanged = invitee.trim() !== '' || guests.join() !== had.join();
   // The video meeting switch: a new event follows its guests until the user chooses.
   const [meetingChoice, setMeetingChoice] = useState<boolean | null>(event ? !!event.meeting : null);
   const meeting = meetingChoice ?? people.length > 0;
@@ -305,7 +309,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
       <ZoneNotice />
       {error && <p role="alert">{error}</p>}
       {event?.cancelled && <p role="note"><strong>Cancelled.</strong> This event was called off.</p>}
-      {readOnly ? (
+      {sent && G ? <G.Sent note={sent} onDone={onDone} /> : readOnly ? (
         <div>
           <p>{event!.all_day ? `${form.start} – ${form.end}` : timeRange(event!)}</p>
           {form.location && <p>{linkify(form.location)}</p>}
@@ -314,13 +318,13 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           <RoomList rooms={event!.resources ?? []} place={form.location} series={event!.recurring} />
           {room}
           {invitation}
-          {G && event!.invite && <G.Details event={event!} own={ownCalendar} onDone={onDone} onCopy={onCopy && writable.length > 0 && invitations ? () => onCopy({ ...formFromEvent(event!, 'all'), freq: '', weekdays: [] }, had) : undefined} />}
+          {G && event!.invite && <G.Details event={event!} own={ownCalendar} invitations={invitations} onSent={setSent} onDone={onDone} onCopy={onCopy && writable.length > 0 && invitations ? () => onCopy({ ...formFromEvent(event!, 'all'), freq: '', weekdays: [] }, had) : undefined} />}
           <div className="modal-actions">
             <button type="button" className="btn-secondary" ref={closeBtn} onClick={onClose}>Close</button>
           </div>
         </div>
       ) : tell && G ? (
-        <G.Tell event={event} calendarID={form.calendarId} guests={guests} body={tell.body} cancel={tell.cancel} onDone={onDone} onBack={() => { setTell(null); requestAnimationFrame(() => first.current?.focus()); }} />
+        <G.Tell event={event} calendarID={form.calendarId} guests={guests} body={tell.body} cancel={tell.cancel} invitations={invitations} onSent={setSent} onDone={onDone} onBack={() => { setTell(null); requestAnimationFrame(() => first.current?.focus()); }} />
       ) : (
         <form className="kc-form" onSubmit={save}>
           {choose && (
@@ -456,9 +460,15 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
               <FreeBusyStrip emails={people.map((p) => p.email)} start={form.start} end={form.end} allDay={form.allDay} />
             </>
           )}
-          {canInvite && G && !event?.recurring && (form.freq !== '' && guests.length === 0
+          {G && !event && !ownCalendar && guests.length > 0 && (
+            <div className="kc-late" role="note">
+              <p><strong>Guests belong to an event in your own calendar.</strong> Choose one of yours, or go on without {guests.map(shownText).join(', ')}.</p>
+              <button type="button" className="btn-secondary btn-sm" onClick={() => { setGuests([]); setInvitee(''); }}>Remove guests</button>
+            </div>
+          )}
+          {canInvite && G && (form.freq !== '' && guests.length === 0
             ? <p className="kc-hint">A repeating event can&apos;t have guests yet.</p>
-            : <G.People guests={guests} onChange={setGuests} address={invitee} onAddress={setInvitee} event={event} dirty={dirty} onDone={onDone} />)}
+            : <G.People guests={guests} onChange={setGuests} address={invitee} onAddress={setInvitee} me={me} event={event} invitations={invitations} dirty={dirty || guestsChanged} onSent={setSent} onDone={onDone} />)}
           {canMeet && scope === 'all' && (
             <>
               <label className="kc-check"><input type="checkbox" role="switch" checked={meeting} onChange={(e) => setMeetingChoice(e.target.checked)} /> Video meeting</label>

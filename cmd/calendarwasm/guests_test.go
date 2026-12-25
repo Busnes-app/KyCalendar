@@ -563,8 +563,27 @@ func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 			t.Errorf("filed what somebody else signed as alice: %v", out)
 		}
 	}
-	if out := bob.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("alice")}); out["refused"] == nil || out["body"] != nil {
-		t.Fatalf("invited somebody else as alice: %v", out)
+	out := bob.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("alice")})
+	if who, _ := out["refused"].([]any); len(who) != 1 || out["body"] != nil || who[0].(map[string]any)["taken"] != true {
+		t.Fatalf("invited somebody else as alice, or offered to compare: %v", out)
+	}
+}
+
+// An answer that comes after its guest was removed changes nothing and is named for what it is.
+func TestGuestsLateAnswer(t *testing.T) {
+	for _, stay := range [][]string{nil, {"carol"}} {
+		t.Run(fmt.Sprint(len(stay), " stay"), func(t *testing.T) {
+			defer wipeAccount()
+			w := newTown(t, "alice", "bob", "carol")
+			alice, bob := w.people["alice"], w.people["bob"]
+			alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at(append([]string{"bob"}, stay...)...)}, 1)
+			bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+			alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(9, "SECRET lunch")), Guests: at(slices.Clone(stay)...)}, 0)
+			late := map[string]any{"problem": "not_attendee", "body": nil}
+			is(t, "by itself", alice.try(fileInboxItem, alice.newest(guestRequest{Auto: true})), late)
+			is(t, "asked", alice.try(fileInboxItem, alice.newest(guestRequest{})), late)
+			is(t, "opened", alice.try(openInboxItem, alice.newest(guestRequest{})), late)
+		})
 	}
 }
 

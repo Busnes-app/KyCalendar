@@ -1145,4 +1145,82 @@ test.describe('events with guests', () => {
     await expect(shown(anna.page, 'Cancelled: Private talk')).toBeVisible();
     for (const p of [anna, ben, cleo]) await p.close();
   });
+
+  test('are invited from two pages at once, and whoever has left holds up nobody', async ({ browser }) => {
+    const { town, anna, ben, cleo } = await three(browser);
+    const save = async page => {
+      await page.getByRole('dialog').getByRole('button', { name: 'Save…' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Save and send' }).click();
+    };
+    // Both pages meet somebody new. The first one's record waits on its way until the second one's is saved.
+    const second = await anna.page.context().newPage();
+    const other = { page: second, dialog: second.getByRole('dialog') };
+    await anna.again();
+    await second.goto('/');
+    await expect(second.locator('.fc-view-harness')).toBeVisible();
+    let arrived, go, posts = 0;
+    const waiting = new Promise(done => { arrived = done; }), saved = new Promise(done => { go = done; });
+    await anna.page.route('**/accounts/me/chains/pins', async route => {
+      if (route.request().method() === 'POST' && ++posts === 1) { arrived(); await saved; }
+      await route.fallback();
+    });
+    town.expire = true;
+    await draft(anna, 'Private one', 'ben@example.test', 'cleo@example.test');
+    await save(anna.page);
+    await waiting;
+    await draft(other, 'Private two', 'cleo@example.test');
+    await other.dialog.getByRole('checkbox', { name: 'All day' }).check(); // out of the way of the first one
+    await save(second);
+    await expect(other.dialog).toHaveCount(0);
+    go();
+    await expect(anna.dialog).toHaveCount(0);
+    expect(posts).toBe(2);
+    await second.close();
+    town.expire = false;
+
+    // Cleo has left. Ben gets the event all the same, and hears that it is off.
+    town.people.delete('cleo@example.test');
+    await shown(anna.page, 'Private one').click();
+    await anna.dialog.getByRole('button', { name: 'Send again to cleo@example.test' }).click();
+    await expect(anna.dialog.getByRole('alert')).toContainText('Nobody in your organization uses cleo@example.test any more.');
+    await shot(anna.page, 'left');
+    await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    expect(ben.store.inbox).toHaveLength(1);
+    await shown(anna.page, 'Private one').click();
+    await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
+    for (const name of ['ben', 'cleo']) await anna.dialog.getByRole('checkbox', { name: name + '@example.test' }).uncheck();
+    await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await shown(anna.page, 'Cancelled: Private one').click();
+    await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    expect(ben.store.inbox).toHaveLength(2);
+    for (const p of [anna, ben, cleo]) await p.close();
+  });
+
+  test('can remove the event of an organizer who has left', async ({ browser }) => {
+    const { town, anna, ben, cleo } = await three(browser);
+    await anna.again();
+    await draft(anna, 'Private walk', 'ben@example.test');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog).toHaveCount(0);
+    await ben.again();
+    await ben.page.getByRole('button', { name: /^Invitations/ }).click();
+    await ben.dialog.getByRole('button', { name: 'Maybe', exact: true }).click();
+    await expect(ben.dialog.getByText('Nothing is waiting for you.')).toBeVisible();
+    town.people.delete('anna@example.test');
+    await ben.again();
+    await shown(ben.page, 'Private walk').click();
+    await ben.dialog.getByRole('button', { name: 'Remove from calendar' }).click();
+    await expect(ben.dialog.getByRole('button', { name: 'Keep it' })).toBeFocused();
+    await ben.dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(ben.dialog.getByRole('alert')).toContainText('Nobody in your organization uses anna@example.test any more.');
+    await shot(ben.page, 'organizer-left');
+    await ben.dialog.getByRole('button', { name: 'Remove without telling them' }).click();
+    await expect(ben.dialog).toHaveCount(0);
+    await expect(ben.page.locator('.fc-event, .fc-list-event', { hasText: 'Private walk' })).toHaveCount(0);
+    for (const p of [anna, ben, cleo]) await p.close();
+  });
 });

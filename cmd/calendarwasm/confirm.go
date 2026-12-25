@@ -144,14 +144,11 @@ func confirmContact(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pins, err := a.NewPinStore(req.Pins)
-	if err != nil {
+	w := &pinWriter{a: a, dev: dev, binding: req.Binding, chains: chains}
+	if err := w.open(req.Pins); err != nil {
 		return nil, err
 	}
-	state, parents, seq, err := a.FoldPins(pins, chains)
-	if err != nil {
-		return nil, err
-	}
+	state := w.state
 	// Only a member this account already pinned has a key to change, and only one it never
 	// pinned is new: a key change is never accepted as a first contact.
 	first := len(state.Contact(req.Account).Candidates) == 0
@@ -177,11 +174,6 @@ func confirmContact(in [][]byte) (any, error) {
 		if len(state.ContactBundles()) >= maxContacts {
 			return map[string]any{"full": true}, nil
 		}
-	}
-	a.Remember(pins)
-	w := &pinWriter{a: a, dev: dev, binding: req.Binding, store: pins, chains: chains, state: state, parents: parents, seq: seq}
-	if err := w.resend(); err != nil {
-		return nil, err
 	}
 	if err := w.firstUse(head); err != nil {
 		return nil, err
@@ -221,6 +213,31 @@ type pinWriter struct {
 	seq     uint64
 	steps   []any
 	signed  []*contentkey.PinContactsPlan
+	gone    []clientcore.Overtaken
+}
+
+// open reads the served history and brings this session's own unsaved pins in: again as they are, or, once
+// another browser's record took their place, signed anew at the chain's end where they still say something.
+func (w *pinWriter) open(rows []pinSnapshot) (err error) {
+	if w.store, err = w.a.NewPinStore(rows); err != nil {
+		return err
+	}
+	if w.gone, err = w.a.TakeOvertaken(w.store); err != nil {
+		return err
+	}
+	if w.state, w.parents, w.seq, err = w.a.FoldPins(w.store, w.chains); err != nil {
+		return err
+	}
+	w.a.Remember(w.store)
+	if err := w.resend(); err != nil {
+		return err
+	}
+	for _, g := range w.gone {
+		if err := w.sign(contentkey.PlanPinReplay(contentkey.PinContactsIn{Dev: w.dev, State: w.state, Parents: w.parents, Seq: w.seq}, g.Payload)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *pinWriter) add(record, sealed []byte, version uint64) error {
@@ -240,10 +257,18 @@ func (w *pinWriter) resend() error {
 	return nil
 }
 
-// sign adds one planned change; a nil plan changes nothing.
+func tooLarge(plan *contentkey.PinContactsPlan) bool {
+	return plan != nil && len(plan.Record.Encode())+len(plan.Sealed) > contentkey.MaxRecordSize
+}
+
+// sign adds one planned change; a nil plan changes nothing. One the server would refuse is an error here:
+// kept, it would come first in every later operation.
 func (w *pinWriter) sign(plan *contentkey.PinContactsPlan, err error) error {
 	if err != nil || plan == nil {
 		return err
+	}
+	if tooLarge(plan) {
+		return errInput
 	}
 	if err := w.add(plan.Record.Encode(), plan.Sealed, w.a.AccountVersion); err != nil {
 		return err
@@ -255,13 +280,33 @@ func (w *pinWriter) sign(plan *contentkey.PinContactsPlan, err error) error {
 	return err
 }
 
-// firstUse remembers the identities of heads that aren't yet.
+// maxFirstUse is how many people one pin record names. Each brings their bundle, usually 8 to 10 KB.
+const maxFirstUse = 8
+
+// firstUse remembers the identities of heads that aren't yet, in as many records as their size needs.
 func (w *pinWriter) firstUse(heads ...contentkey.Record) error {
-	return w.sign(contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: w.dev, State: w.state, Parents: w.parents, Seq: w.seq, Bundles: heads}))
+	for n := maxFirstUse; len(heads) > 0; {
+		n = min(n, len(heads))
+		plan, err := contentkey.PlanPinContacts(contentkey.PinContactsIn{Dev: w.dev, State: w.state, Parents: w.parents, Seq: w.seq, Bundles: heads[:n]})
+		if err == nil && n > 1 && tooLarge(plan) {
+			n /= 2
+			continue
+		}
+		if err := w.sign(plan, err); err != nil {
+			return err
+		}
+		heads = heads[n:]
+	}
+	return nil
 }
 
-// keep makes the signed changes hold from now on, before the server has them.
+// keep makes the signed changes hold from now on, before the server has them, and lets go of the overtaken
+// ones they stand for.
 func (w *pinWriter) keep() {
+	for _, g := range w.gone {
+		delete(w.a.PendingPins, g.Hash)
+		delete(w.a.SeenPins, g.Hash)
+	}
 	if w.a.PendingPins == nil {
 		w.a.PendingPins = map[[32]byte]pinSnapshot{}
 	}

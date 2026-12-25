@@ -1,8 +1,9 @@
 import { secureFetch } from './api';
 import { ApiError, shownText, type Answer, type EventBody, type EventInfo } from './calendarApi';
-import { confirmMember, guestContacts, postSteps, readPins, type GuestLookups, type PersonalCalendar } from './calendarAccount';
+import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type GuestLookups, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { type GuestOperation, type GuestPerson, type GuestResult, type SealedInvite } from './calendarWasm';
+import { parseLocal } from './eventForm';
 import type { ItemSnapshot, PersonalItem } from './personalItems';
 
 /** Events with guests in a sealed calendar: the browser plans, signs and seals every message, and sends the
@@ -17,7 +18,8 @@ export class GuestsRefused extends Error {
   }
 }
 
-export type Delivery = { state: 'pending' | 'delivered' | 'failed' | 'expired' | 'not_told'; reason: string };
+/** `unknown`: the server has nothing about this message any more. */
+export type Delivery = { state: 'pending' | 'delivered' | 'failed' | 'expired' | 'not_told' | 'unknown'; reason: string };
 /** A message from the calendar inbox that waits for the person, or a filed event they haven't answered. */
 export interface Waiting {
   key: string;
@@ -25,7 +27,8 @@ export interface Waiting {
   /** Set for a message still in the inbox. */
   message?: InboxItem;
   outcome?: GuestResult['outcome'];
-  trust?: GuestResult['trust'];
+  /** `left`: signed when it came, but nobody has the organizer's address any more. */
+  trust?: GuestResult['trust'] | 'left';
   from?: GuestPerson;
   organizer?: string;
   timesOnly?: boolean;
@@ -33,6 +36,8 @@ export interface Waiting {
   event?: EventInfo;
   guest?: string;
   answer?: string;
+  /** An answer from somebody who isn't invited (any more). */
+  uninvited?: true;
 }
 export interface InboxItem { id: string; method: string; uid: string; skeleton: string; envelope_record: string; sealed?: string; mail_from?: string }
 export interface GuestChange { body?: EventBody; cancel?: true; guests: string[]; notTold: string[] }
@@ -84,10 +89,12 @@ const PROBLEMS: Record<string, string> = {
   too_many_guests: `An event can have up to ${MAX_GUESTS} guests. Nothing was saved.`,
   text_too_long: 'The text is too long to send to guests. Shorten the description, then save again.',
   event_repeats: "A repeating event can't have guests yet. Nothing was saved.",
+  no_guests: 'This event has no guests any more, so there is nobody to tell.',
+  not_attendee: "This person isn't invited to the event any more.",
   event_ended: 'This event was cancelled. You can copy it as a new event.',
   not_invited: 'This invitation is for somebody else.',
   guest_outside: 'Only people in your organization can be invited for now. Nothing was saved and nobody was told.',
-  invitations_unavailable: "Inviting people isn't available yet. Nothing was saved.",
+  invitations_unavailable: "Inviting people isn't available yet. Nothing was saved. You can save without telling them.",
   quota: 'Your storage is full. Nothing was saved.',
 };
 const FULL = 'You can know up to 50 people in Calendar, and there is no room for another one. Nothing was saved.';
@@ -109,16 +116,51 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   function alone<T>(work: () => Promise<T>): Promise<T> {
     const next = last.catch(() => undefined).then(work);
     last = next;
+    next.catch(() => { ids = undefined; });
     return next;
+  }
+
+  // Who has an address is kept for a minute, as the server answers only so many questions in one. Anything
+  // that goes wrong drops it: somebody may have left, or have another address now.
+  let ids: { since: number; map: Found['ids'] } | undefined;
+  function lookups(): Found {
+    if (!ids || Date.now() - ids.since > 60_000) ids = { since: Date.now(), map: new Map() };
+    return { ids: ids.map, chains: new Map() };
+  }
+
+  /** `guestContacts`, asked anew when an answer that was kept leads nowhere: that person has left. */
+  async function contactsOf(about: string[], found: Found) {
+    const kept = about.some((a) => found.ids.has(a.toLowerCase()));
+    try {
+      return await guestContacts(about, signal, found);
+    } catch (error) {
+      if (!kept || signal.aborted) throw error;
+      ids = undefined;
+      Object.assign(found, { ids: lookups().ids, chains: new Map() });
+      return guestContacts(about, signal, found);
+    }
+  }
+
+  /** Does the work again, once, when another page of this account wrote its pins first. */
+  async function again<T>(found: Found, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof StepConflict)) throw error;
+      found.pins = undefined;
+      return work();
+    }
   }
 
   /** Runs one operation. `about` is everybody it may concern; only who the server's own directory names for an
    * address counts as that person. */
   async function plan(op: GuestOperation, c: PersonalCalendar, uid: string, item: PersonalItem | undefined, about: string[], input: object, found = lookups()) {
-    const [{ contacts }, pins] = await Promise.all([guestContacts(about, signal, found), found.pins ??= readPins(signal)]);
+    const [{ contacts, absent }, pins] = await Promise.all([contactsOf(about, found), found.pins ??= readPins(signal)]);
     signal.throwIfAborted();
-    return session.guestRequest(op, c.snapshot, item?.wire ?? { uid, component: 'VEVENT', skeleton: '', sealed: '' },
+    const out = await session.guestRequest(op, c.snapshot, item?.wire ?? { uid, component: 'VEVENT', skeleton: '', sealed: '' },
       { ...input, Pins: pins, Contacts: contacts, ...(item ? { ExpectPartsVersion: item.partsVersion } : {}) });
+    const gone = (p: { email: string; account?: string }) => p.account === undefined && absent.includes(p.email.toLowerCase());
+    return out.refused ? { ...out, refused: out.refused.map((p) => (gone(p) ? { email: p.email, gone: true as const } : p)) } : out;
   }
 
   function planned(out: GuestResult): { steps: NonNullable<GuestResult['steps']>; body: string; notSetUp: string[] } {
@@ -131,13 +173,14 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
 
   /** Who has these addresses, by address. */
   async function who(c: PersonalCalendar, item: PersonalItem, about: string[], found = lookups()) {
-    const { ids } = await guestContacts(about, signal, found);
+    const { ids, absent } = await contactsOf(about, found);
     const { people = [] } = await plan('guestPeople', c, item.wire.uid, item, about, {}, found);
     // The address in somebody's identity is only their own word: the directory must name them for it too.
-    return new Map([...ids].flatMap(([address, id]) => {
+    const known = new Map([...ids].flatMap(([address, id]) => {
       const one = people.find((p) => p.account === id && p.email.toLowerCase() === address);
       return one ? [[address, one] as const] : [];
     }));
+    return { known, absent };
   }
 
   type Sending = { c: PersonalCalendar; name: string; etag?: string; body: string; notSetUp: string[] };
@@ -167,7 +210,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       if (response.status === 412 || code === 'uid_conflict') throw host.conflict();
       const about = list(why?.guests) ? why.guests.filter((g) => typeof g === 'string') : [];
       // Somebody who has left: the page then offers to go on without telling them.
-      if (code === 'unknown_recipient' && about.length > 0) throw new GuestsRefused(about.map((email) => ({ email })));
+      if (code === 'unknown_recipient' && about.length > 0) throw new GuestsRefused(about.map((email) => ({ email, gone: true })));
       // A limit's own words say when it ends.
       const words = response.status === 429 && typeof why?.error === 'string' ? why.error : PROBLEMS[code] ?? UNCLEAR;
       const who = code === 'guest_outside' && about.length > 0 ? ` Not in it: ${about.map(shownText).join(', ')}.` : '';
@@ -207,7 +250,8 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     }
     const uid = item?.wire.uid ?? crypto.randomUUID();
     const settled = item?.meeting?.mine ? await settle(item.meeting) : {};
-    return carryOut(c, item?.name ?? uid + '.ics', item, await plan(op, c, uid, item, about, { ...input, ...settled }), key);
+    const found = lookups();
+    return again(found, async () => carryOut(c, item?.name ?? uid + '.ics', item, await plan(op, c, uid, item, about, { ...input, ...settled }, found), key));
   }
 
   async function states(ids: string[]) {
@@ -267,7 +311,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     for (const [c, { items }] of all) {
       for (const item of items.values()) if ((item.wire.uid || item.name) === uid) return { c, item };
     }
-    return { c: [...all.keys()][0] as PersonalCalendar | undefined, item: undefined };
+    return { c: [...all.keys()].find((c) => !c.readOnly), item: undefined };
   }
 
   /** Whose word a message is: the organizer of an invitation, or the guest who answers. */
@@ -281,7 +325,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   async function open(m: InboxItem, c: PersonalCalendar, item: PersonalItem | undefined, found: Found): Promise<Waiting> {
     const key = 'inbox/' + m.id;
     const out = await plan('openInboxItem', c, m.uid, item, sender(m), { Inbox: m }, found);
-    if (out.problem || !out.kind) return { key, kind: 'closed', message: m };
+    if (out.problem || !out.kind) return { key, kind: 'closed', message: m, ...(out.problem === 'not_attendee' ? { uninvited: true, event: item && host.view(c.id, item) } : {}) };
     const event = out.event && host.view(c.id, { ...out.event, name: m.id, etag: '', wire: { uid: m.uid, component: 'VEVENT', skeleton: '', sealed: '' } });
     return { key, kind: out.kind, message: m, outcome: out.outcome, trust: out.trust, from: out.from, organizer: shownText(out.organizer ?? ''), timesOnly: out.timesOnly,
       event: event || (item && host.view(c.id, item)), guest: shownText(out.guest ?? ''), answer: out.answer };
@@ -298,17 +342,26 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       // Without a calendar that opens there is nowhere to file it, and nothing to compare it with.
       if (!c || c.readOnly || item?.unreadable) continue;
       try {
-        const out = await plan('fileInboxItem', c, m.uid, item, sender(m), { Inbox: m, Auto: true }, found);
+        const out = await again(found, async () => {
+          const planned = await plan('fileInboxItem', c, m.uid, item, sender(m), { Inbox: m, Auto: true }, found);
+          if (!planned.drop && planned.body !== undefined) await carryOut(c, item?.name ?? crypto.randomUUID() + '.ics', item, planned);
+          return planned;
+        });
         if (out.drop) await drop(m.id);
         else if (out.body !== undefined) {
-          await carryOut(c, item?.name ?? crypto.randomUUID() + '.ics', item, out);
           filed = true;
           if (out.steps?.length) found.pins = undefined;
           all.set(c, await host.sync(c));
         } else next.push(await open(m, c, item, found));
       } catch (error) {
-        if (signal.aborted || !refusedByModule(error)) throw error;
-        next.push({ key: 'inbox/' + m.id, kind: 'closed', message: m });
+        // One message the server refuses (somebody's storage is full) hides no other: it waits for the user.
+        const refused = error instanceof ApiError || error instanceof GuestsRefused;
+        if (signal.aborted || !(refused || refusedByModule(error))) {
+          if (filed) host.changed();
+          throw error;
+        }
+        const closed: Waiting = { key: 'inbox/' + m.id, kind: 'closed', message: m };
+        next.push(refused ? await open(m, c, item, found).catch((e) => { if (!refusedByModule(e)) throw e; return closed; }) : closed);
       }
     }
     // Filed already, and not answered yet.
@@ -317,15 +370,18 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
         const invite = item.meeting;
         if (!invite || invite.mine || invite.ended || item.unreadable || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
         const event = host.view(c.id, item);
-        return event && Date.parse(event.end) > Date.now() ? [{ item, invite, event }] : [];
+        if (!event || event.repeat?.freq) return []; // a series can't be answered yet
+        // An all-day event is over at midnight here, not at midnight in UTC.
+        const end = event.all_day ? parseLocal(event.end).getTime() : Date.parse(event.end);
+        return end > Date.now() ? [{ item, invite, event }] : [];
       });
       if (open.length === 0) continue;
-      const known = await who(c, open[0].item, open.map((o) => o.invite.organizer), found);
+      const { known, absent } = await who(c, open[0].item, open.map((o) => o.invite.organizer), found);
       for (const { item, invite, event } of open) {
         const from = known.get(invite.organizer.toLowerCase());
         const theirs = invite.signed_by !== undefined && from?.account === invite.signed_by;
         next.push({ key: 'event/' + c.id + '/' + item.name, kind: 'invitation', organizer: shownText(invite.organizer), event,
-          trust: 'unconfirmed', ...(theirs ? { from, trust: from.trust } : {}) });
+          trust: invite.signed_by !== undefined && absent.includes(invite.organizer.toLowerCase()) ? 'left' : 'unconfirmed', ...(theirs ? { from, trust: from.trust } : {}) });
       }
     }
     show(next);
@@ -345,7 +401,12 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   signal.addEventListener('abort', () => clearInterval(checks), { once: true });
 
   return {
-    known: async (address) => (await guestContacts([address], signal)).absent.length === 0,
+    known: async (address) => {
+      const found = lookups();
+      const { absent } = await guestContacts([address], signal, found);
+      for (const a of absent) found.ids.delete(a); // they may join any moment
+      return absent.length === 0;
+    },
     save: (event, calendarID, { body, cancel, guests, notTold }) => alone(async () => {
       const at = event ? await host.item(event) : undefined;
       const c = at?.c ?? host.own().find((o) => o.id === calendarID);
@@ -371,9 +432,9 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     people: (event) => alone(async () => {
       const { c, item } = await host.item(event);
       const invite = item.meeting;
-      return who(c, item, !invite ? [] : invite.mine ? invited(invite) : [invite.organizer]);
+      return (await who(c, item, !invite ? [] : invite.mine ? invited(invite) : [invite.organizer])).known;
     }),
-    compared: (person) => alone(() => confirmMember(session, person.account, person.head, { address: person.email, compared: true })),
+    compared: (person) => alone(() => again(lookups(), () => confirmMember(session, person.account, person.head, { address: person.email, compared: true }))),
     waiting: () => waiting,
     watch(changed) {
       watchers.add(changed);
@@ -384,12 +445,15 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       const m = w.message!;
       const { c, item } = place(m.uid, await read());
       if (!c || c.readOnly || item?.unreadable) throw new Error(UNCLEAR);
-      const out = await plan('fileInboxItem', c, m.uid, item, sender(m), { Inbox: m, ...input(reply), ...(w.trust === 'unconfirmed' ? { Unconfirmed: true } : {}) });
-      if (out.drop) return drop(m.id);
-      // It isn't what was on the screen any more: shown again as it is now.
-      if (out.ask || out.beside) throw new Error('This invitation changed. Look at it again, then answer.');
-      await carryOut(c, item?.name ?? crypto.randomUUID() + '.ics', item, out);
-      host.changed();
+      const found = lookups();
+      await again(found, async () => {
+        const out = await plan('fileInboxItem', c, m.uid, item, sender(m), { Inbox: m, ...input(reply), ...(w.trust === 'unconfirmed' ? { Unconfirmed: true } : {}) }, found);
+        if (out.drop) return drop(m.id);
+        // It isn't what was on the screen any more: shown again as it is now.
+        if (out.ask || out.beside) throw new Error('This invitation changed. Look at it again, then answer.');
+        await carryOut(c, item?.name ?? crypto.randomUUID() + '.ics', item, out);
+        host.changed();
+      });
     }).finally(() => refresh().catch(() => undefined)),
     dismiss: (w) => alone(() => drop(w.message!.id)).then(refresh),
   };
@@ -397,7 +461,6 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
 
 /** What one pass over several messages reads only once. */
 type Found = GuestLookups & { pins?: ReturnType<typeof readPins> };
-const lookups = (): Found => ({ ids: new Map(), chains: new Map() });
 
 const input = ({ answer, remove, quiet }: Reply) =>
   ({ ...(answer ? { Answer: answer } : {}), ...(remove ? { Remove: true } : {}), ...(quiet ? { Quiet: true } : {}) });

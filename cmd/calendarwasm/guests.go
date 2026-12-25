@@ -117,14 +117,7 @@ func (w *guestWork) openPins() (err error) {
 		return err
 	}
 	w.dir, w.chains = w.a.Contacts(w.req.Contacts)
-	if w.store, err = w.a.NewPinStore(w.req.Pins); err != nil {
-		return err
-	}
-	if w.state, w.parents, w.seq, err = w.a.FoldPins(w.store, w.chains); err != nil {
-		return err
-	}
-	w.a.Remember(w.store)
-	if err := w.resend(); err != nil {
+	if err := w.open(w.req.Pins); err != nil {
 		return err
 	}
 	return w.look()
@@ -244,6 +237,9 @@ func (w *guestWork) person(id string) (map[string]any, error) {
 	}
 	if known := clientcore.PinnedAddress(w.state, id); known != "" && clientitip.MemberAddress(known) != clientitip.MemberAddress(string(head.Field("email"))) {
 		m["knownEmail"] = known // the address they were accepted under
+	}
+	if clientcore.AddressTaken(w.state, id, string(head.Field("email"))) {
+		m["taken"] = true // comparing a number can't settle whose address it is (confirmContact)
 	}
 	m["trust"] = clientcore.Trust(w.state, id, w.dir[id])
 	return m, nil
