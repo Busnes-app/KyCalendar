@@ -25,6 +25,7 @@ export class CalendarSession {
   private checkedAt = 0;
   private session?: Session;
   private cached?: CachedKek;
+  private kept = true;
   private pending?: Promise<void>;
   private readonly timer: ReturnType<typeof setInterval>;
 
@@ -117,7 +118,8 @@ export class CalendarSession {
     return session;
   }
 
-  use(kek: CachedKek) { this.checkEpoch(); this.cached = kek; }
+  /** With kept false the key is in this page's memory only, and the browser's store says nothing about it. */
+  use(kek: CachedKek, kept = true) { this.checkEpoch(); this.cached = kek; this.kept = kept; }
 
   private async refresh() {
     this.checkedAt = 0;
@@ -170,13 +172,15 @@ export class CalendarSession {
   async guard(force = false) {
     this.checkEpoch();
     if (!this.session || !this.cached) throw new Error('Calendar locked.');
-    let stored;
-    try { stored = await loadCachedKek(this.store, this.cached.scope); }
-    catch { await this.revoke(); throw new Error('Calendar storage unavailable.'); }
-    this.checkEpoch();
-    if (!stored || stored.keyring_version !== this.cached.keyring_version || stored.key_version !== this.cached.key_version) {
-      await this.revoke();
-      throw new Error('Calendar key changed.');
+    if (this.kept) {
+      let stored;
+      try { stored = await loadCachedKek(this.store, this.cached.scope); }
+      catch { await this.revoke(); throw new Error('Calendar storage unavailable.'); }
+      this.checkEpoch();
+      if (!stored || stored.keyring_version !== this.cached.keyring_version || stored.key_version !== this.cached.key_version) {
+        await this.revoke();
+        throw new Error('Calendar key changed.');
+      }
     }
     const age = Date.now() - this.checkedAt;
     if (this.pending || force || age < 0 || age >= maxAge) {

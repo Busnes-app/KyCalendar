@@ -119,3 +119,12 @@ it('opens the key of an export-only sign-in, which confirms no delivery', async 
   expect(useKey).toHaveBeenCalledOnce();
   expect(useKey.mock.calls[0][1]).toBeUndefined(); // no leave to set anything up
 });
+
+it.each([true, false])('keeps the opened key in the browser only when told to (keepKey=%s)', async keepKey => {
+  const f = fixture();
+  const useKey = vi.fn();
+  await withCalendarHandoff(f.session, f.binding, f.fragment, f.adapter, f.store, useKey, keepKey);
+  expect(useKey).toHaveBeenCalledOnce();
+  expect(f.store.putKek).toHaveBeenCalledTimes(keepKey ? 1 : 0);
+  expect(await f.store.getSeed('pk')).toBeUndefined();
+});

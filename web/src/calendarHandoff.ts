@@ -51,11 +51,13 @@ function capabilityPacket(value: string): Uint8Array {
 }
 
 /** Use the ephemeral recipient seed before the suite helper consumes it. The callback owns
- * enrollment or reconciliation for this attempt. Only the KEK can outlive the callback. */
+ * enrollment or reconciliation for this attempt. Only the KEK can outlive the callback, and with
+ * keepKey false only in this page's memory. */
 export async function withCalendarHandoff(
   session: CalendarSession, binding: CalendarBinding, fragment: RawFragment | null,
   adapter: XWingAdapter, store: KeyringStore,
   useKey: (kek: CachedKek, capability: Uint8Array | undefined, proofSession: WebProofSession) => Promise<void>,
+  keepKey = true,
 ): Promise<void> {
   let capability: Uint8Array | undefined;
   try {
@@ -77,7 +79,7 @@ export async function withCalendarHandoff(
       }
     }
     const kek = await consumeHandoff({
-      binding, fragment, adapter, store,
+      binding, fragment, adapter, store, persistKek: keepKey,
       expected: { issuer: session.issuer, clientId: 'kycalendar', redirectUri: session.redirectUri },
     });
     await useKey(kek, capability, proofSession);

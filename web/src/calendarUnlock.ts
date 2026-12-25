@@ -59,15 +59,18 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
       await session.revoke();
       throw new Error('Calendar encryption key was not delivered.');
     }
+    // People export from any browser, also a borrowed one. One that held no key of this account keeps
+    // none: closing or reloading the page is enough to be rid of it.
+    const keep = !binding.export_only || !!existing;
     await withCalendarHandoff(expected, binding, captured, calendarXWing, session.handoffStore(), async (key, cap, proof) => {
       if (proof.accountID !== user.id || proof.proofBinding !== local.proofBinding) {
         await session.revoke();
         throw new Error('Calendar session changed.');
       }
-      session.use(key);
+      session.use(key, keep);
       session.identity = await openCalendarAccount(account, key, cap && { capability: cap, pk: binding.keyring_pk, code: binding.code },
         signal, () => session.guard());
-    });
+    }, keep);
     return;
   }
   throw new Error('Calendar handoff expired. Sign in again.');
