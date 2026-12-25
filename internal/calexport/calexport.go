@@ -625,3 +625,16 @@ func renameTZID(c *ical.Component, renamed map[string]string) {
 		renameTZID(child, renamed)
 	}
 }
+
+// Alone is one item's calendar data as a file of its own, for one the shared file can't take. It wasn't
+// encoded again, so every CR that ends no line is left out: some programs take it for a line's end, and
+// would read properties nobody was shown.
+func Alone(data []byte) []byte {
+	out := make([]byte, 0, len(data))
+	for i, c := range data {
+		if c != '\r' || i+1 < len(data) && data[i+1] == '\n' {
+			out = append(out, c)
+		}
+	}
+	return out
+}
