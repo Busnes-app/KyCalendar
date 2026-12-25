@@ -42,7 +42,7 @@ func (s *Server) handleFreeBusy(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Give users (at most 50 emails) and a start before end, at most 62 days apart", "code": "bad_range"})
 		return
 	}
-	begun := time.Now()
+	budget := scheduling.NewFreeBusyBudget(len(emails))
 	out := []personBusy{}
 	for _, e := range emails {
 		a, ok := itip.ParseAddress("mailto:" + strings.TrimSpace(e))
@@ -59,7 +59,7 @@ func (s *Server) handleFreeBusy(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusInternalServerError, "Failed to read free/busy")
 			return
 		default:
-			periods, err := scheduling.PersonalBusy(r.Context(), s.store, u, s.hosted(), start, end, begun)
+			periods, err := scheduling.PersonalBusy(r.Context(), s.store, u, s.hosted(), start, end, budget)
 			if errors.Is(err, scheduling.ErrFreeBusyTooBig) {
 				s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Too much to show; choose fewer people or a shorter range", "code": "too_many_instances"})
 				return

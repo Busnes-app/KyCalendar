@@ -153,6 +153,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
   const [error, setError] = useState<string | null>(null);
   // Why an event on the screen closed by itself, until the next one opens.
   const [notice, setNotice] = useState('');
+  const [cutShort, setCutShort] = useState(false);
   // Event fetch state, so an empty view never claims "no events" while loading or after a failure.
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [eventsFailed, setEventsFailed] = useState(false);
@@ -262,6 +263,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
     (info: { start: Date; end: Date }, success: (e: EventInput[]) => void, failure: (e: Error) => void) => {
       const visible = calendars.filter((c) => !hidden.has(c.id)).map((c) => c.id);
       if (visible.length === 0) {
+        setCutShort(false);
         success([]);
         return;
       }
@@ -272,6 +274,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
         .then(([evs, tasks]) => {
           setError(null);
           setEventsFailed(false);
+          setCutShort(data.cutShort?.(evs) ?? false);
           success([...evs.map((ev) => toFcEvent(ev, colorOf(ev.calendar_id))), ...tasksOnCalendar(tasks, info.start, info.end, colorOf)]);
           restoreEventFocus();
         })
@@ -437,6 +440,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
         <ZoneNotice />
         {error && <p role="alert">{error}</p>}
         {notice && <p role="alert">{notice}</p>}
+        {cutShort && <p className="kc-hint" role="status">Not everything is shown: there are too many invitations in these dates. Your own events are all here. Choose a shorter range to see more.</p>}
         {data.guests && <data.guests.Invitations ready={calendars.length > 0} onOpen={openEvent} />}
         {/* No visible head: the active nav row names the page and the grid's corner names the zone. */}
         <h1 className="sr-only">Calendar</h1>

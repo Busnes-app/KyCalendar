@@ -61,7 +61,8 @@ guests. Also:
   can't be switched on again: use *Copy as new event*.
 - **Repeating events** are one invitation: guests see how it repeats and answer once, for all dates. A change
   or a cancellation is for all dates too. An event can't have guests if single dates of it were changed on
-  their own, or if it repeats more than once a day.
+  their own, or if it repeats more than once a day. It has to start on one of its own days, each date can last up to 7 days,
+  and at most 500 dates can be left out.
 - **Each guest's line** shows the answer and whether the last message arrived. A message that couldn't be
   delivered within 24 hours is given up; *Send again* sends the event as it is now. *Times only* means that
   the guest hadn't set up encryption: use *Send details* once they have. *Delivery couldn't be confirmed* means

@@ -49,6 +49,10 @@ func TestCheckOutgoingSharedExamples(t *testing.T) {
 func TestCheckOutgoingRefusesHiddenText(t *testing.T) {
 	x := outgoingExamples(t)["request"]
 	ics := strings.Join(x.Lines, "\r\n") + "\r\n"
+	period := strings.Replace(ics, "STATUS:", "RDATE;VALUE=PERIOD:20270113T120000Z/PT1H30M,20270114T120000Z/20270114T130000Z\r\nSTATUS:", 1)
+	if _, code := CheckOutgoing(t.Context(), []byte(period), x.Method, x.From, x.Recipient); code != None {
+		t.Error("extra dates as periods:", code)
+	}
 	for name, c := range map[string][2]string{
 		"parameter on BEGIN":         {"BEGIN:VEVENT", "BEGIN;X-A=b:VEVENT"},
 		"parameter on END":           {"END:VEVENT", "END;X-A=b:VEVENT"},
@@ -57,6 +61,13 @@ func TestCheckOutgoingRefusesHiddenText(t *testing.T) {
 		"two values":                 {"CN=Anna Beispiel", "CN=Anna,Eve"},
 		"text as a time":             {"DTSTAMP:20261225T090000Z", "DTSTAMP:hello"},
 		"text as a length":           {"DTEND;TZID=Europe/Berlin:20270112T130000", "DURATION:hello"},
+		"no length":                  {"DTEND;TZID=Europe/Berlin:20270112T130000", "DURATION:PT0S"},
+		"a length without a number":  {"DTEND;TZID=Europe/Berlin:20270112T130000", "DURATION:PT"},
+		"a day as a time's end":      {"DTEND;TZID=Europe/Berlin:20270112T130000", "DTEND;VALUE=DATE:20270113"},
+		"a period that never ends":   {"STATUS:", "RDATE;VALUE=PERIOD:20270113T120000Z/P99999999999D\r\nSTATUS:"},
+		"a period without a length":  {"STATUS:", "RDATE;VALUE=PERIOD:20270113T120000Z/PT0M\r\nSTATUS:"},
+		"a period to no such day":    {"STATUS:", "RDATE;VALUE=PERIOD:20270113T120000Z/20270231T120000Z\r\nSTATUS:"},
+		"a period left out":          {"STATUS:", "EXDATE;VALUE=PERIOD:20270113T120000Z/PT1H\r\nSTATUS:"},
 		"no such day":                {"20270112T120000", "20270231T120000"},
 		"text as an extra date":      {"STATUS:", "RDATE:hello\r\nSTATUS:"},
 		"text as a rule":             {"STATUS:", "RRULE:FREQ=DAILY;hello\r\nSTATUS:"},

@@ -2,10 +2,15 @@ package clientcore
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -22,12 +27,15 @@ type PersonalItem struct {
 	Sealed                   []byte
 	// Feed is set by the client only for a subscribed collection: there alone a feed's base,
 	// sealed by the server's refresh under a worker key wrapped to the collection (EE15), is
-	// opened, as read-only content of source "feed". WorkerKeys are the wraps the server served.
+	// opened, as read-only content of source "feed". WorkerKeys are the wraps the server served,
+	// for a feed's base, a booking or a meeting's link (workerSource).
 	Feed       bool        `json:"feed"`
 	WorkerKeys []WorkerKey `json:"worker_keys"`
 	// Zone is the viewer's IANA zone, in which a time without a zone is read, as ExpandSkeleton
 	// lays it out. Without one that is UTC.
 	Zone string `json:"zone"`
+	// Late are the parts LateParts found in Sealed. They read, and never as the holder's.
+	Late []int `json:"late"`
 }
 
 // viewer is Zone, or UTC when it names none.
@@ -58,8 +66,14 @@ type WorkerKey struct {
 	Wrapped    []byte `json:"wrapped"`
 }
 
-// feedSource is the trust of a subscribed calendar's content: never the holder's.
-const feedSource = skeleton.Source("feed")
+// The trust of content that no holder sealed, and of content under a key version nobody with the
+// authority vouches for (doubtedSource): never the holder's.
+const (
+	feedSource    = skeleton.Source("feed")
+	bookingSource = skeleton.Source("booking")
+	meetingSource = skeleton.Source("meeting")
+	doubtedSource = skeleton.Source("mail") // as OpenedItem.Source: nobody who can be named
+)
 
 // workerWrap finds worker key id's wrap for key version v among those served with the item.
 func (item PersonalItem) workerWrap(v uint64) func(id string) ([]byte, error) {
@@ -77,10 +91,6 @@ func (item PersonalItem) workerWrap(v uint64) func(id string) ([]byte, error) {
 // PersonalItem). The collection is cached by the exact snapshot bytes; use it before the next
 // call on the account, which may wipe it.
 func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, PersonalItem, error) {
-	var row CollectionSnapshot
-	if json.Unmarshal(snapshot, &row) != nil {
-		return nil, PersonalItem{}, errInput
-	}
 	item, err := ParseItem(raw)
 	if err != nil {
 		return nil, item, err
@@ -88,6 +98,10 @@ func (a *UnlockedAccount) ItemInputs(snapshot, raw []byte) (*Collection, Persona
 	h := sha256.Sum256(snapshot)
 	c := a.Collections[h]
 	if c == nil || a.Account == "" {
+		var row CollectionSnapshot
+		if json.Unmarshal(snapshot, &row) != nil {
+			return nil, item, errInput
+		}
 		if c, err = a.OpenCollection(row); err != nil {
 			return nil, item, err
 		}
@@ -165,7 +179,109 @@ func (o *OpenedItem) HolderOnly() bool {
 	return true
 }
 
-// OpenItem opens every part of an item with the collection's key and merges them.
+// workerSource is where the content of part p came from if p is one of the parts somebody without
+// the calendar's key may write (EE15), and "" if it isn't. Anybody with the calendar's public key
+// could have sealed it, the server included, so it reads as that source and never as the holder's.
+//   - In a subscribed collection: the feed's base, alone.
+//   - Elsewhere: a booking page's base, the item's first part, and the link of a meeting's room,
+//     one patch of that one operation. Nothing under the calendar's key may stand beside a
+//     booking's base: a base the server puts there never hides the holder's, nor takes a
+//     change of the holder's for its own.
+func workerSource(p contentkey.PartV2, parts []contentkey.PartV2, item PersonalItem) skeleton.Source {
+	if p.Ref != contentkey.RefWorker {
+		return ""
+	}
+	bases, holders := 0, false
+	for _, q := range parts {
+		if q.Kind == contentkey.PartBase {
+			bases++
+		}
+		holders = holders || q.Ref == contentkey.RefCalendar
+	}
+	switch {
+	case item.Feed:
+		if p.Kind == contentkey.PartBase && p.Provenance == "feed" && len(parts) == 1 {
+			return feedSource
+		}
+	case item.Component != ical.CompEvent:
+	case p.Kind == contentkey.PartBase && p.Provenance == "booking" && p.Seq == 1 && !p.KeepAlarms && bases == 1 && !holders:
+		return bookingSource
+	case p.Kind == contentkey.PartPatch && p.Provenance == "meeting" && p.Label == skeleton.Label(meetingLink):
+		return meetingSource
+	}
+	return ""
+}
+
+// meetingLink is the only operation the server adds to an event: the link of its room.
+var meetingLink = []skeleton.Op{{Op: "conference"}}
+
+// roomLink admits the link of a meeting's room: absolute https, with a host and without
+// credentials, in visible characters only. Anybody with the calendar's public key can seal
+// one, and it is shown and exported as a line of the event's own text.
+func roomLink(link string) bool {
+	if strings.ContainsFunc(link, func(r rune) bool { return r == ' ' || !unicode.IsPrint(r) }) {
+		return false
+	}
+	u, err := url.Parse(link)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+}
+
+// oneHand reports whether the item's parts can be one holder's: in the order they were added the key
+// version never goes down, and none that is not the holder's word (doubted) stands beside one that is.
+// Otherwise somebody whose access ended could add to an entry, or change it, in the holder's name.
+// Parts under worker keys are nobody's word anyway, and only keep the order.
+func oneHand(parts []contentkey.PartV2, doubted func(place int) bool) bool {
+	order := make([]int, len(parts))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(parts[a].Seq, parts[b].Seq) })
+	version, words := uint64(0), map[bool]bool{}
+	for _, i := range order {
+		if parts[i].KeyVersion < version {
+			return false
+		}
+		version = parts[i].KeyVersion
+		if parts[i].Ref == contentkey.RefCalendar {
+			words[doubted(i)] = true
+		}
+	}
+	return len(words) < 2
+}
+
+// LateParts are the parts (by their place in Sealed) of the item in raw that are new under a key this client
+// knew to be replaced: somebody who only has the old key could have made them, and the server takes none. raw is
+// JSON: Sealed, the parts as served now; Before, as served at the last reading of the item (empty if it
+// wasn't there), and Late, those of them that were late; Newest, the newest key version the client knew at
+// its last reading of the calendar. A first reading has nothing to go by, and calls nothing late.
+func LateParts(raw []byte) ([]int, error) {
+	var in struct {
+		Sealed, Before []byte
+		Late           []int
+		Newest         uint64
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return nil, errInput
+	}
+	parts, err := contentkey.DecodePartsV2(in.Sealed)
+	if err != nil {
+		return nil, errInput
+	}
+	before, err := contentkey.DecodePartsV2(in.Before)
+	if err != nil {
+		before = nil
+	}
+	var late []int
+	for i, p := range parts {
+		was := slices.IndexFunc(before, func(q contentkey.PartV2) bool { return reflect.DeepEqual(p, q) })
+		if was >= 0 && slices.Contains(in.Late, was) || was < 0 && p.Ref == contentkey.RefCalendar && p.KeyVersion < in.Newest {
+			late = append(late, i)
+		}
+	}
+	return late, nil
+}
+
+// OpenItem opens every part of an item with the key version it names and merges them.
 func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	// The client marks a subscribed collection's items; the holder's sealed marker must agree.
 	item.Feed = item.Feed && c.Feed()
@@ -173,47 +289,60 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	if err != nil || len(parts) == 0 {
 		return nil, errInput
 	}
+	doubted := func(i int) bool { return c.doubted[parts[i].KeyVersion] || slices.Contains(item.Late, i) }
+	if !oneHand(parts, doubted) {
+		return nil, errInput
+	}
 	o := &OpenedItem{}
 	seen := make(map[uint64]bool, len(parts))
-	ok := false
+	ok, booked := false, false
 	defer func() {
 		if !ok {
 			o.Clear()
 		}
 	}()
-	for _, p := range parts {
-		// A feed object is exactly one worker-sealed base, and only in a subscribed collection.
-		feed := p.Ref == contentkey.RefWorker && item.Feed && len(parts) == 1 && p.Kind == contentkey.PartBase && p.Provenance == "feed"
-		if (p.Ref != contentkey.RefCalendar || p.Provenance != "client") && !feed || p.Seq == 0 || seen[p.Seq] {
+	for i, p := range parts {
+		worker := workerSource(p, parts, item)
+		if (p.Ref != contentkey.RefCalendar || p.Provenance != "client") && worker == "" || p.Seq == 0 || seen[p.Seq] {
 			return nil, errInput
 		}
 		seen[p.Seq] = true
 		o.LastSeq = max(o.LastSeq, p.Seq)
-		plain, err := c.Key.OpenV2(c.Org, p, item.UID, item.workerWrap(p.KeyVersion))
+		key := c.keys[p.KeyVersion]
+		if key == nil {
+			return nil, contentkey.ErrOpen
+		}
+		plain, err := key.OpenV2(c.Org, p, item.UID, item.workerWrap(p.KeyVersion))
 		if err != nil {
 			return nil, err
 		}
 		layer := skeleton.LayerV2{Layer: skeleton.Layer{Base: p.Kind == contentkey.PartBase, KeepAlarms: p.KeepAlarms, Seq: p.Seq, Plaintext: plain}}
-		if feed {
-			layer.Source = feedSource
-		}
 		if p.Kind == contentkey.PartPatch {
 			layer.Source = skeleton.Holder
 			ops, err := skeleton.DecodePatchV2(plain)
-			if err != nil || skeleton.Label(ops) != p.Label {
+			if err != nil || skeleton.Label(ops) != p.Label || worker == meetingSource && !roomLink(ops[0].URL) {
 				clear(plain)
 				return nil, errInput
 			}
 		}
+		if doubted(i) {
+			layer.Source = doubtedSource
+		}
+		if worker != "" {
+			layer.Source = worker
+			booked = booked || worker == bookingSource
+		}
 		o.Layers = append(o.Layers, layer)
 	}
 	m, err := skeleton.MergeV2([]byte(item.Skeleton), o.Layers, nil)
-	if err != nil || len(m.Flags) != 0 {
+	// Scheduling notes in a base no holder vouches for are left out by the merge, and hide nothing else.
+	if err != nil || slices.ContainsFunc(m.Flags, func(f skeleton.Flag) bool { return f.Kind != "untrusted-state" }) {
 		clear(m.ICal)
 		return nil, errInput
 	}
-	// Times come from the readable skeleton: show them only where the sealed base agrees.
-	if !sameTimes(item.Skeleton, o.Layers) {
+	// Times come from the readable skeleton: show them only where the sealed base agrees. A booking
+	// that was moved keeps its base: its times were never the holder's, and only the skeleton moves.
+	if !booked && !sameTimes(item.Skeleton, o.Layers) {
 		clear(m.ICal)
 		return nil, errInput
 	}
@@ -350,11 +479,20 @@ func itemView(item PersonalItem, top *ical.Component, object []byte, editable bo
 			// Somebody who is asked about all dates at once is told which: the rule, and when the last one ends.
 			view["rule"] = rule.Value
 			if end, ok := calendar.LastEnd(top, item.viewer()); ok {
-				view["last_end"] = viewTime(end, len(date) == len(time.DateOnly))
+				_, _, allDay, err := calendar.SeriesTimes(top, item.viewer())
+				view["last_end"] = viewTime(end, err == nil && allDay)
 			}
 		}
 		if p := top.Props.Get(ical.PropDateTimeStart); p != nil {
-			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
+			// A time in UTC has no zone of its own, whatever it is labelled, and one in a zone nobody knows is UTC.
+			zone := p.Params.Get(ical.ParamTimezoneID)
+			if strings.HasSuffix(p.Value, "Z") {
+				zone = ""
+			}
+			view["zone"] = zone
+			if _, ok := calendar.ResolveZone(zone); zone != "" && !ok {
+				view["unknown_zone"] = true
+			}
 		}
 		// Each changed occurrence's own text and times, by occurrence key (calendar.OccurrenceKey), so the
 		// form shows and keeps it rather than the series' text.

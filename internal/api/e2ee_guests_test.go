@@ -1258,7 +1258,7 @@ func TestGuestsFreeBusyFollowsTheAnswer(t *testing.T) {
 	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	is := func(when string, u *store.User, want ...scheduling.FreeBusyType) {
 		t.Helper()
-		busy, err := scheduling.PersonalBusy(context.Background(), w.st, u, true, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(context.Background(), w.st, u, true, start, end, scheduling.NewFreeBusyBudget(1))
 		got := []scheduling.FreeBusyType{}
 		for _, b := range busy {
 			got = append(got, b.Type)
@@ -1303,7 +1303,7 @@ func TestGuestsSeries(t *testing.T) {
 	const rule = "ORGANIZER:=>RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20261216T090000Z\r\nORGANIZER:"
 	busy := func(when string, u *store.User, want int, typ scheduling.FreeBusyType) {
 		t.Helper()
-		got, err := scheduling.PersonalBusy(w.ctx, w.st, u, true, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), time.Now())
+		got, err := scheduling.PersonalBusy(w.ctx, w.st, u, true, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(got) != want || slices.ContainsFunc(got, func(p scheduling.FreeBusyPeriod) bool { return p.Type != typ }) {
 			t.Errorf("%s: %+v, %v, want %d %s", when, got, err, want, typ)
 		}
@@ -1358,11 +1358,73 @@ func TestGuestsSeries(t *testing.T) {
 			t.Fatalf("%s: %d %s", often, r.Code, r.Body.String())
 		}
 		hourly.deliver()
-		got, err := scheduling.PersonalBusy(hourly.ctx, hourly.st, hourly.bob.user, true, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC), time.Now())
+		got, err := scheduling.PersonalBusy(hourly.ctx, hourly.st, hourly.bob.user, true, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC), scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(got) != 0 {
 			t.Errorf("%s: %d periods, %v", often, len(got), err)
 		}
 	}
+}
+
+// What waits in the inbox never takes the free/busy answer away, and never hides a meeting the guest holds: a
+// message that can't be counted is left out and changes nothing, and however full the inbox is, the stored
+// meetings count.
+func TestFreeBusyKeepsHeldMeetingsWhateverWaits(t *testing.T) {
+	w := newGuestWorld(t)
+	guests := []string{"bob@example.com", "dave@example.com"}
+	start, end := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)
+	busy := func(when string, hosted bool, budget *scheduling.FreeBusyBudget, held int) []scheduling.FreeBusyPeriod {
+		t.Helper()
+		got, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, hosted, start, end, budget)
+		n := 0
+		for _, p := range got {
+			if p.Type == scheduling.FreeBusy && p.Start.Equal(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)) {
+				n++
+			}
+		}
+		if err != nil || n != held {
+			t.Errorf("%s, hosted %v: %d of %d periods are the held meeting, %v, want %d", when, hosted, n, len(got), err, held)
+		}
+		return got
+	}
+	w.invite()
+	w.deliver()
+	first := w.inbox(w.bob.user)[0]
+	n := 0
+	waits := func(method, uid string, seq int, edits ...string) {
+		t.Helper()
+		n++
+		it := first
+		it.ID, it.MessageID, it.Method, it.UID, it.CreatedAt = fmt.Sprintf("inb-%d", n), fmt.Sprintf("msg-%d", n), method, uid, first.CreatedAt.Add(time.Duration(n)*time.Second)
+		it.Skeleton = []byte(strings.Replace(strings.Replace(w.event(seq, guests, edits...), "BEGIN:VEVENT", "METHOD:"+method+"\r\nBEGIN:VEVENT", 1), "UID:"+w.uid, "UID:"+uid, 1))
+		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.ok(w.bobFiles("ACCEPTED", w.reply(w.bob, "ACCEPTED", 0)))
+	busy("accepted", true, scheduling.NewFreeBusyBudget(1), 1)
+
+	const noStart = "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n=>"
+	waits("REQUEST", "uid-no-start", 0, noStart)
+	waits("REQUEST", w.uid, 1, noStart)
+	waits("REQUEST", w.uid, 2, "ORGANIZER:=>RRULE:FREQ=MINUTELY\r\nORGANIZER:")
+	for _, hosted := range []bool{true, false} {
+		busy("newer messages that can't be counted", hosted, scheduling.NewFreeBusyBudget(1), 1)
+	}
+
+	for i := range 1990 {
+		waits("REQUEST", fmt.Sprintf("uid-%d", i), 0, "ORGANIZER:=>RRULE:FREQ=DAILY\r\nORGANIZER:", "20261214T090000Z=>20261214T110000Z", "20261214T100000Z=>20261214T120000Z")
+	}
+	if got := busy("a full inbox", true, scheduling.NewFreeBusyBudget(1), 1); len(got) < 32 {
+		t.Errorf("a full inbox: %d periods, want some of what waits as well", len(got))
+	}
+	everybody := scheduling.NewFreeBusyBudget(scheduling.MaxFreeBusyPeople)
+	for range scheduling.MaxFreeBusyPeople {
+		busy("fifty people with full inboxes", true, everybody, 1)
+	}
+
+	// The newest message that can be counted decides.
+	waits("REQUEST", w.uid, 3, "20261214T090000Z=>20261215T090000Z", "20261214T100000Z=>20261215T100000Z")
+	busy("moved", true, scheduling.NewFreeBusyBudget(1), 0)
 }
 
 // An invitation still in the inbox is unanswered, whatever answer its sender wrote into it for the
@@ -1377,7 +1439,7 @@ func TestAnUnansweredInvitationIsTentative(t *testing.T) {
 			t.Fatalf("%s: %d %s", edit, r.Code, r.Body.String())
 		}
 		w.deliver()
-		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
+		busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, scheduling.NewFreeBusyBudget(1))
 		if err != nil || len(busy) != 1 || busy[0].Type != scheduling.FreeBusyTentative {
 			t.Errorf("%s: %+v, %v, want one tentative period", edit, busy, err)
 		}
@@ -1396,7 +1458,7 @@ func TestAnUnansweredInvitationIsTentative(t *testing.T) {
 				body["fold_inbox_id"] = w.inbox(w.bob.user)[0].ID
 			}
 			etag = w.ok(w.bob.putGuests(w.bobPath(), etag, body))
-			busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, time.Now())
+			busy, err := scheduling.PersonalBusy(w.ctx, w.st, w.bob.user, true, start, end, scheduling.NewFreeBusyBudget(1))
 			if err != nil || len(busy) != periods {
 				t.Errorf("a free event, %s: %+v, %v, want %d", answer, busy, err, periods)
 			}

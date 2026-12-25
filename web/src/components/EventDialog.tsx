@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, shownText, type Answer, type CalendarInfo, type EventBody, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
 import { CalendarOptions } from './CalendarOptions';
-import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
+import { WEEKDAYS, addDays, bodyFromForm, fixedDay, formFromEvent, moveStart, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
 import { linkify } from '../linkify';
 import { FreeBusyStrip } from './FreeBusyStrip';
@@ -182,6 +182,9 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   const writable = calendars.filter(canAddEvents);
   const zone = validZone(event?.zone) ? event!.zone! : browserZone();
   const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
+  const move = (to: Pick<FormState, 'start' | 'allDay'>) => ({ ...to, weekdays: moveStart(form, to, zone) });
+  const fixed = fixedDay(form, zone, event && formFromEvent(event, scope));
+  const withFixed = (days: string[]) => (!fixed || days.includes(fixed) ? days : [...days, fixed]);
 
   function chooseScope(next: 'this' | 'all') {
     setScope(next);
@@ -216,7 +219,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
       setError('Choose a calendar.');
       return;
     }
-    const body = bodyFromForm(form, zone, event ? scope : undefined, event?.recurrence_id);
+    const body = bodyFromForm({ ...form, weekdays: form.weekdays.length ? withFixed(form.weekdays) : [] }, zone, event ? scope : undefined, event?.recurrence_id);
     if (typeof body === 'string') {
       setError(body);
       return;
@@ -353,11 +356,11 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           {invited && <RoomList rooms={event!.resources ?? []} place={form.location} series={event!.recurring} />}
           <label htmlFor="kc-title">Title</label>
           <input id="kc-title" ref={first} value={form.title} maxLength={1000} onChange={(e) => set({ title: e.target.value })} />
-          <label className="kc-check"><input type="checkbox" checked={form.allDay} onChange={(e) => set({ allDay: e.target.checked, start: form.start.slice(0, 10) + (e.target.checked ? '' : 'T09:00'), end: form.end.slice(0, 10) + (e.target.checked ? '' : 'T10:00') })} /> All day</label>
+          <label className="kc-check"><input type="checkbox" checked={form.allDay} onChange={(e) => set({ ...move({ allDay: e.target.checked, start: form.start.slice(0, 10) + (e.target.checked ? '' : 'T09:00') }), end: form.end.slice(0, 10) + (e.target.checked ? '' : 'T10:00') })} /> All day</label>
           <div className="kc-pair">
             <div className="field">
               <label htmlFor="kc-start">Start</label>
-              <input id="kc-start" type={form.allDay ? 'date' : 'datetime-local'} value={form.start} required onChange={(e) => set({ start: e.target.value })} />
+              <input id="kc-start" type={form.allDay ? 'date' : 'datetime-local'} value={form.start} required onChange={(e) => set(move({ start: e.target.value, allDay: form.allDay }))} />
             </div>
             <div className="field">
               <label htmlFor="kc-end">End</label>
@@ -438,7 +441,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
                     <legend>On</legend>
                     {WEEKDAYS.map((d) => (
                       <label key={d} className="kc-check">
-                        <input type="checkbox" checked={form.weekdays.includes(d)} onChange={(e) => set({ weekdays: e.target.checked ? [...form.weekdays, d] : form.weekdays.filter((x) => x !== d) })} /> {d}
+                        <input type="checkbox" checked={d === fixed || form.weekdays.includes(d)} disabled={d === fixed} onChange={(e) => set({ weekdays: withFixed(e.target.checked ? [...form.weekdays, d] : form.weekdays.filter((x) => x !== d)) })} /> {d}
                       </label>
                     ))}
                   </fieldset>

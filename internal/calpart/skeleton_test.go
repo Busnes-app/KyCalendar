@@ -30,8 +30,19 @@ func TestSkeletonSharedExamples(t *testing.T) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	cut := 0
+	cut, refused := 0, 0
 	for _, x := range file.Skeletons {
+		// Refused for the object itself, not for its sender or the mail around it.
+		if x.Code != "" && len(x.Parts) == 1 && len(x.Parts[0].Lines) > 0 && x.Name != "an answer from another address than its ATTENDEE" {
+			refused++
+			o, code := Parse(t.Context(), []byte(strings.Join(x.Parts[0].Lines, "\r\n")+"\r\n"), x.Parts[0].Method)
+			if code == None {
+				_, code = o.Skeleton(t.Context())
+			}
+			if string(code) != x.Code {
+				t.Errorf("%s: %q, want %q", x.Name, code, x.Code)
+			}
+		}
 		if len(x.Skeleton) == 0 || len(x.Parts[0].Lines) == 0 {
 			continue
 		}
@@ -55,8 +66,8 @@ func TestSkeletonSharedExamples(t *testing.T) {
 			}
 		}
 	}
-	if cut < 5 {
-		t.Fatalf("%d examples", cut)
+	if cut < 5 || refused < 14 {
+		t.Fatalf("%d examples, %d refused", cut, refused)
 	}
 }
 

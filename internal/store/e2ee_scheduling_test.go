@@ -304,16 +304,21 @@ func TestInboxSkeletonsReadsOnlyWhatFreeBusyNeeds(t *testing.T) {
 	if err != nil || strings.Join(uids, ",") != "uid-big,uid-c,uid-x" {
 		t.Fatalf("InboxUIDs: %v, %v", uids, err)
 	}
-	items, err := st.E2EE().InboxSkeletons(ctx, u.ID, 500)
 	var ids []string
-	for _, it := range items {
+	err = st.E2EE().InboxSkeletons(ctx, u.ID, 500, func(it store.SchedulingInboxItem) bool {
 		ids = append(ids, it.ID)
 		if len(it.EnvelopeRecord) != 0 || len(it.Sealed) != 0 {
-			t.Fatalf("free/busy read a record or ciphertext: %+v", it)
+			t.Errorf("free/busy read a record or ciphertext: %+v", it)
 		}
-	}
-	sort.Strings(ids)
+		return true
+	})
 	if err != nil || strings.Join(ids, ",") != "c-cancel,c-req" {
 		t.Fatalf("InboxSkeletons: %v, %v", ids, err)
+	}
+	for stop, want := range map[int]int{1: 1, 9: 2} {
+		n := 0
+		if err := st.E2EE().InboxSkeletons(ctx, u.ID, 500, func(store.SchedulingInboxItem) bool { n++; return n < stop }); err != nil || n != want {
+			t.Fatalf("%d of colleagues' two messages are read, %v, want %d", n, err, want)
+		}
 	}
 }

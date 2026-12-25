@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -268,7 +269,7 @@ type E2EEStore interface {
 	PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error
 	// InboxUIDs and InboxSkeletons are what free/busy reads of an account's scheduling inbox.
 	InboxUIDs(ctx context.Context, userID string) ([]string, error)
-	InboxSkeletons(ctx context.Context, userID string, maxSkeleton int) ([]SchedulingInboxItem, error)
+	InboxSkeletons(ctx context.Context, userID string, maxSkeleton int, each func(SchedulingInboxItem) bool) error
 	DeleteSchedulingInbox(ctx context.Context, org OrgID, userID, id string) error
 	SubmitSealedOutbox(ctx context.Context, org OrgID, msg *OutboxMessage, lim OwnerLimits) error
 
@@ -596,14 +597,8 @@ func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o
 	if !hasBase {
 		return sealedWrite{}, ErrInvalidParts
 	}
-	// EE9(2): refuse new client writes under a superseded/old calendar key version while
-	// rotate_required is set on the calendar.
-	if rotReq {
-		for _, p := range parts {
-			if p.Ref == contentkey.RefCalendar && (maxKeyVer == 0 || int64(p.KeyVersion) <= maxKeyVer) {
-				return sealedWrite{}, ErrRotateRequired
-			}
-		}
+	if err := newestKeyOnly(parts, prevSealed, rotReq, maxKeyVer); err != nil {
+		return sealedWrite{}, err
 	}
 
 	baseOverrides := curOverrides
@@ -623,6 +618,33 @@ func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o
 		plainSize: sql.NullInt64{Int64: storedBytes, Valid: true},
 		rawSizes:  string(stateJSON),
 	}, nil
+}
+
+// newestKeyOnly refuses a write with a part under a calendar key that is not the calendar's newest
+// (EE9(2)): somebody whose access ended may still hold an older one. A part the object already holds,
+// byte for byte, may stay under its key. While the newest key is due to be replaced nothing under a
+// calendar key is taken at all.
+func newestKeyOnly(parts []contentkey.PartV2, prevSealed []byte, due bool, newest int64) error {
+	var stored []contentkey.PartV2
+	if len(prevSealed) > 0 {
+		stored, _ = contentkey.DecodePartsV2(prevSealed)
+	}
+	for _, p := range parts {
+		if p.Ref != contentkey.RefCalendar {
+			continue
+		}
+		if due {
+			return ErrRotateRequired
+		}
+		if p.KeyVersion == uint64(newest) || slices.ContainsFunc(stored, func(q contentkey.PartV2) bool { return reflect.DeepEqual(p, q) }) {
+			continue
+		}
+		if p.KeyVersion > uint64(newest) {
+			return ErrInvalidParts // a key the calendar doesn't have
+		}
+		return ErrRotateRequired
+	}
+	return nil
 }
 
 // rowQuerier is the common subset of *sql.DB and *sql.Tx used by E2EE lookup helpers.
@@ -876,23 +898,38 @@ VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID,
 }
 
 func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error {
-	// EE3: a calendar-level part under a version the calendar has.
+	// EE3: a calendar-level part, under the calendar's newest key as every part is (newestKeyOnly).
 	v, ok := contentkey.CalendarMetaVersion(sealedMetadata)
 	if !ok {
 		return ErrPlaintextRefused
 	}
-	if err := e.checkCalendarOrg(ctx, e.store.db, org, calendarID); err != nil {
-		return err
-	}
-	res, err := e.exec(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?
-AND EXISTS (SELECT 1 FROM calendar_keys WHERE calendar_id = ? AND version = ?)`), sealedMetadata, calendarID, org, calendarID, int64(v))
+	tx, err := e.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrInvalidParts // the calendar exists (checked above); the version it names doesn't
+	defer tx.Rollback()
+	if err := e.checkCalendarOrg(ctx, tx, org, calendarID); err != nil {
+		return err
 	}
-	return nil
+	// The row first: a change of the key takes it too, so the version read below is the newest one.
+	if err := e.store.lockCalendarRow(ctx, tx, calendarID); err != nil {
+		return err
+	}
+	var due bool
+	var newest int64
+	if err := tx.QueryRowContext(ctx, e.q(`SELECT rotate_required, COALESCE((SELECT MAX(version) FROM calendar_keys WHERE calendar_id = calendars.id), 0) FROM calendars WHERE id = ?`), calendarID).Scan(&due, &newest); err != nil {
+		return err
+	}
+	if v > uint64(newest) {
+		return ErrInvalidParts // a key the calendar doesn't have
+	}
+	if due || v < uint64(newest) {
+		return ErrRotateRequired
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ?`), sealedMetadata, calendarID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (e *e2eeStore) SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error {
@@ -2192,28 +2229,30 @@ WHERE user_id = ? AND mail_from = '' AND method IN ('REQUEST', 'CANCEL') LIMIT ?
 	return out, rows.Err()
 }
 
-// InboxSkeletons is what free/busy reads of userID's scheduling inbox, oldest first, at most
-// MaxSchedulingInbox: colleagues' REQUEST and CANCEL items with a skeleton of at most maxSkeleton bytes, and
-// never a record or ciphertext. Mail counts for nothing until the account's client files it: only the client
-// can judge its proof, and nobody outside may change when somebody is free.
-func (e *e2eeStore) InboxSkeletons(ctx context.Context, userID string, maxSkeleton int) ([]SchedulingInboxItem, error) {
+// InboxSkeletons gives each what free/busy reads of userID's scheduling inbox, newest first, at most
+// MaxSchedulingInbox, until it returns false (it must not use the store): colleagues' REQUEST and CANCEL
+// items with a skeleton of at most maxSkeleton bytes, and never a record or ciphertext. Mail counts for
+// nothing until the account's client files it: only the client can judge its proof, and nobody outside may
+// change when somebody is free.
+func (e *e2eeStore) InboxSkeletons(ctx context.Context, userID string, maxSkeleton int, each func(SchedulingInboxItem) bool) error {
 	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, provenance, created_at
 FROM scheduling_inbox WHERE user_id = ? AND mail_from = '' AND method IN ('REQUEST', 'CANCEL') AND LENGTH(skeleton) <= ?
-ORDER BY created_at ASC, id ASC LIMIT ?`), userID, maxSkeleton, MaxSchedulingInbox)
+ORDER BY created_at DESC, id DESC LIMIT ?`), userID, maxSkeleton, MaxSchedulingInbox)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []SchedulingInboxItem
 	for rows.Next() {
 		var it SchedulingInboxItem
 		if err := rows.Scan(&it.ID, &it.UserID, &it.SenderID, &it.Method, &it.UID, &it.RecurrenceID, &it.MessageID,
 			&it.Skeleton, &it.Provenance, &it.CreatedAt); err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, it)
+		if !each(it) {
+			return nil
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // PutSchedulingInbox files one message in an account's scheduling inbox. A client message carries
