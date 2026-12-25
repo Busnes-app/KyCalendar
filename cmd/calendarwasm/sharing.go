@@ -92,7 +92,7 @@ func shareCalendar(in [][]byte) (any, error) {
 		return nil, errInput
 	}
 	head, _ := target.Bundles.Head()
-	if email := strings.TrimSpace(req.Email); email == "" || !strings.EqualFold(string(head.Field("email")), email) {
+	if email, theirs := strings.TrimSpace(req.Email), string(head.Field("email")); email == "" || !clientcore.PlainAddress(theirs) || !strings.EqualFold(theirs, email) {
 		return map[string]any{"mismatch": true}, nil
 	}
 	number, err := contentkey.IdentitySafetyNumber(a.Org, req.Target, head.FieldInt("identity key version"), head.Field("identity public key"))
@@ -119,7 +119,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err := clientcore.ConfirmContacts(dir, state, a.Account, req.Target); err != nil {
 		return nil, err
 	}
-	if addressTaken(state, req.Target, strings.TrimSpace(req.Email)) {
+	if clientcore.AddressTaken(state, req.Target, strings.TrimSpace(req.Email)) {
 		return map[string]any{"mismatch": true}, nil
 	}
 	steps := []any{}

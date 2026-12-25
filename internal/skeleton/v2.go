@@ -193,12 +193,13 @@ func (s Sidecar) Key() string {
 // and whole VALARM child.
 type TrustMap map[Item]Source
 
-// Base is a v2 base's plaintext: the header (trust map, sidecars, scheduling state) and the
+// Base is a v2 base's plaintext: the header (trust map, sidecars, scheduling state, guests) and the
 // iCalendar with no sealed parameter left on a VEVENT's or VTODO's ATTENDEE or ORGANIZER.
 type Base struct {
 	Trust    TrustMap
 	Sidecars []Sidecar
 	State    []byte // the scheduling state's encoding (EncodeState); nil is the empty list
+	Guests   []byte // what the organizer keeps about each guest (EncodeGuests); nil for none
 	ICal     []byte
 }
 
@@ -210,7 +211,8 @@ const container = "KYB2"
 var ErrTooLarge = errors.New("skeleton: v2 base exceeds the object size limit")
 
 // EncodeBase is "KYB2" ‖ header_len(u32) ‖ header ‖ iCalendar, the header bind(trust map,
-// sidecars, scheduling state), each a sorted list. limit is the object's size limit
+// sidecars, scheduling state), each a sorted list, with the guests as a fourth field only when there
+// are any. limit is the object's size limit
 // (calendar.MaxObjectSize when 0).
 func EncodeBase(b Base, limit int) ([]byte, error) {
 	if limit == 0 {
@@ -265,6 +267,9 @@ func EncodeBase(b Base, limit int) ([]byte, error) {
 		state = emptyList
 	}
 	header := bindB(tl, cl, state)
+	if len(b.Guests) > 0 {
+		header = bindB(tl, cl, state, b.Guests)
+	}
 	out := make([]byte, 0, 8+len(header)+len(b.ICal))
 	out = append(out, container...)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(header)))
@@ -287,8 +292,8 @@ func DecodeBase(p []byte) (Base, error) {
 	if uint64(n) > uint64(len(p)-8) {
 		return Base{}, ErrContainer
 	}
-	f, err := unbindN(p[8:8+n], 3)
-	if err != nil {
+	f, err := unbindN(p[8:8+n], -1)
+	if err != nil || (len(f) != 3 && len(f) != 4) {
 		return Base{}, ErrContainer
 	}
 	b := Base{Trust: TrustMap{}, ICal: p[8+n:]}
@@ -356,6 +361,12 @@ func DecodeBase(p []byte) (Base, error) {
 		return Base{}, ErrContainer
 	}
 	b.State = f[2]
+	if len(f) == 4 {
+		if len(f[3]) == 0 || DecodeGuests(f[3], &State{}) != nil {
+			return Base{}, ErrContainer
+		}
+		b.Guests = f[3]
+	}
 	return b, nil
 }
 

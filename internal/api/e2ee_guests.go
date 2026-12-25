@@ -22,7 +22,7 @@ import (
 const (
 	// maxGuestEntries is how many people one change may account for: a full guest list exchanged for
 	// another one.
-	maxGuestEntries = 2 * scheduling.MaxGuests
+	maxGuestEntries = 2 * itip.MaxGuests
 	// maxGuestMessage is the sealed size of one message: 40 KB of text, and room for the event's other
 	// properties and the sealing. A full guest list then fits e2eeMaxBody.
 	maxGuestMessage = 44 << 10
@@ -206,11 +206,12 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 	}
 	// With invitations off no REQUEST goes out, to a guest of before either: they are known by address,
 	// and the message goes to the account that has the address now. A file's copy of somebody's event
-	// counts like a new guest: nothing with guests appears, nor takes an ordinary event's place. What an
-	// organizer sent can still be filed: their invitation, or their cancellation as a called-off event.
+	// counts like a new guest: nothing with guests appears, nor takes the place of an
+	// ordinary event or of a mark. What an organizer sent can still be filed: their invitation, or their
+	// cancellation as a called-off event. A mark moves with its calendar.
 	filed := write.Filed == itip.MethodRequest || (write.Filed == itip.MethodCancel && itip.Ended(write.Next))
 	invites := slices.ContainsFunc(write.Messages, func(m scheduling.GuestMessage) bool { return m.Method == itip.MethodRequest })
-	fromFile := (write.Prev == nil || !itip.Shared(write.Prev)) && !filed
+	fromFile := (write.Prev == nil || !itip.Shared(write.Prev) || itip.Mark(write.Prev)) && !itip.Mark(write.Next) && !filed
 	if s.config.Tenancy.Invitations != config.InvitationsPlan && (len(added) > 0 || fromFile || invites) {
 		return errInvitationsOff
 	}

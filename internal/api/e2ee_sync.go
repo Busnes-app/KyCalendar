@@ -18,7 +18,6 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
-	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
@@ -1017,8 +1016,9 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message_id must be the client's random ID: 22 to 64 base64url characters, and the dedupe key", "code": "bad_message_id"})
 		return
 	}
-	if req.Method == itip.MethodRequest && s.hosted() && s.config.Tenancy.Invitations != config.InvitationsPlan {
-		s.writeGuestError(w, errInvitationsOff) // by this route too, whoever it is for
+	if s.hosted() && req.Method != itip.MethodReply {
+		// An organizer's message goes only together with the event it is about, where every guest is accounted for (handleE2EEPutGuests).
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "An event's guests are told when the event is saved", "code": "guests_route"})
 		return
 	}
 	now := time.Now().UTC()

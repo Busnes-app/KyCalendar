@@ -35,7 +35,13 @@ type Env struct {
 	InboxKeys map[uint64]*contentkey.KeyPair
 	// KyPost is the release's pin set; nil means contentkey.ReleaseKyPostPins().
 	KyPost *contentkey.KyPostPins
-	Now    func() time.Time
+	// Meet, if set, hears of everybody a hosted plan is about to write to before anything is sealed: it names
+	// those nothing may go to, and remembers the others. What it changes in this Env counts for the plan.
+	Meet func(to []string) (refused []string, err error)
+	// Colleagues: only people of this org are written to, and the server refuses anyone else. An
+	// address nobody here has a key for is then a colleague who hasn't set up encryption.
+	Colleagues bool
+	Now        func() time.Time
 }
 
 func (e *Env) now() time.Time {
@@ -89,8 +95,12 @@ func domainOf(addr string) string {
 
 // bundleEmail is the normalized address a verified bundle names.
 func bundleEmail(b contentkey.Record) string {
-	return skeleton.NormalizeAddress("mailto:" + string(b.Field("email")))
+	return MemberAddress(string(b.Field("email")))
 }
+
+// MemberAddress is the calendar address of the email a bundle names, as Classify and the signer checks read
+// it. Whoever compares a bundle's email with an address compares this, or the two could disagree.
+func MemberAddress(email string) string { return skeleton.NormalizeAddress("mailto:" + email) }
 
 // accountsFor lists, sorted, every account whose verified bundle names addr. More than one
 // means the client can't tell which is meant (Classify then sends nothing to an org address).
@@ -211,7 +221,7 @@ func (e *Env) Classify(address string) Recipient {
 			named = true
 		}
 	}
-	internal := slices.Contains(doms, dom) ||
+	internal := e.Colleagues || slices.Contains(doms, dom) ||
 		(a != nil && e.orgAccount(acct, addr, dom, doms)) ||
 		(len(doms) == 0 && dom != "" && !e.platform(dom) && dom == domainOf(e.Address))
 	if len(ids) > 1 && (internal || slices.ContainsFunc(ids, func(id string) bool {

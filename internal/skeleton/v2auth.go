@@ -15,6 +15,8 @@ var (
 	// ErrUIDTaken is a message whose ORGANIZER isn't the ORGANIZER of the copy's base: it is
 	// refused and alerts, as uid_taken.
 	ErrUIDTaken = errors.New("skeleton: uid_taken: the message's ORGANIZER isn't the copy's")
+	// ErrOtherEvent is a message whose UID isn't the copy's.
+	ErrOtherEvent = errors.New("skeleton: the message is about another event than the copy")
 	// ErrNotOrganizer is a signed organizer message whose signer isn't the ORGANIZER's account.
 	ErrNotOrganizer = errors.New("skeleton: an organizer message signed by another account")
 	// ErrNotAttendee is a REPLY for an address that isn't an ATTENDEE of the copy's base there,
@@ -56,6 +58,9 @@ func Authorize(base []byte, m Incoming, accountOf func(address string) string) e
 		if have != org {
 			return ErrUIDTaken
 		}
+		if uidOf(copyCal.Component) != uidOf(skel.Component) {
+			return ErrOtherEvent
+		}
 	}
 	if m.Method != "REPLY" {
 		if m.Signer != "" && (org == "" || accountOf(org) != m.Signer) {
@@ -71,6 +76,19 @@ func Authorize(base []byte, m Incoming, accountOf func(address string) string) e
 		return ErrNotAttendee // a REPLY never adds an ATTENDEE
 	}
 	return nil
+}
+
+// uidOf is the UID of cal's first VEVENT or VTODO.
+func uidOf(cal *ical.Component) string {
+	for _, c := range cal.Children {
+		if c.Name == ical.CompEvent || c.Name == ical.CompToDo {
+			if p := c.Props.Get(ical.PropUID); p != nil {
+				return p.Value
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // organizerOf is the one ORGANIZER of cal's VEVENTs and VTODOs, normalized; more than one is

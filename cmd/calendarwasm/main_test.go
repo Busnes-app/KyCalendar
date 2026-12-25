@@ -265,3 +265,17 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 		t.Fatal("failed unlock retained keys")
 	}
 }
+
+// A panic is an error of that one call: the module goes on.
+func TestPanicIsAnError(t *testing.T) {
+	bad := operation(0, func([][]byte) (any, error) { panic("x") })
+	defer bad.Release()
+	if out := bad.Invoke(); out.Get("error").String() != "Calendar operation failed" {
+		t.Fatalf("after a panic: %v", out)
+	}
+	good := operation(0, func([][]byte) (any, error) { return "on", nil })
+	defer good.Release()
+	if out := good.Invoke().String(); out != "on" {
+		t.Fatalf("the next call: %s", out)
+	}
+}

@@ -13,7 +13,8 @@ format: `docs/CONTENT-ENCRYPTION-FORMAT.md`. Legacy format v1 (`skeleton.go`, `m
 Owns the format v2 readable allowlist (`readableV2`), `ValidateV2`, `SplitV2`, the `KYB2` base
 container (`EncodeBase`/`DecodeBase`), parameter sidecars, trust maps, `MergeV2`/`FoldV2`,
 v2 patch encoding (`EncodePatchV2`/`DecodePatchV2`/`Label`), the client time check (`SameTimesV2`: a skeleton's time properties and zones against a base), scheduling state/auth
-(`v2sched.go`, `v2auth.go`), `BoundV2`/`OverridesV2` (`v2bound.go`), and the iCalendar writer.
+(`v2sched.go`, `v2auth.go`), what the organizer's copy remembers about each guest (`v2guests.go`:
+versions sent, the answer that counts and the last one that doesn't), `BoundV2`/`OverridesV2` (`v2bound.go`), and the iCalendar writer.
 It does no cryptography: `internal/contentkey` seals and opens the plaintexts. Both packages build
 and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).
 
@@ -26,6 +27,8 @@ and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).
   only with `-update-v2` for a new format). A change to them is a new format.
 - A merge never takes an address, a parameter or an alarm from where EE4(6) and EE3 say it
   doesn't come from. It flags rather than merges silently.
+- `Guests` is the base header's fourth field, there only when an event has guests: every other base keeps
+  its bytes. An older client refuses such a base (`TestGuestsInABase`).
 - Trust entries move only by copying them from the part an item came from, or through a holder's
   edit or `Accept`.
 - **Patches (`EncodePatchV2`/`DecodePatchV2`):**
