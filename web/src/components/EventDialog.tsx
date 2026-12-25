@@ -4,6 +4,7 @@ import { CalendarOptions } from './CalendarOptions';
 import { WEEKDAYS, addDays, bodyFromForm, fixedDay, formFromEvent, moveStart, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
 import { linkify } from '../linkify';
+import { originNotes } from '../origin';
 import { FreeBusyStrip } from './FreeBusyStrip';
 import { StatusLabel, statusText } from './StatusLabel';
 import { RoomList, RoomPicker } from './RoomPicker';
@@ -286,6 +287,17 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
     void act(() => data.deleteEvent!(event, scope), 'Could not delete the event');
   }
 
+  // An event with text that isn't from the calendar's people can't be changed, only taken away. One with
+  // guests is removed where they are listed.
+  const removable = !!event?.origin && !event.invite && !!calendar && canAddEvents(calendar) && !!data.deleteEvent;
+  function takeAway() {
+    if (!event) return;
+    if (!window.confirm(event.origin?.booked
+      ? 'Remove this booking from the calendar? No mail is sent: write to the person who booked it yourself. The link they got then says that the booking is cancelled.'
+      : event.recurring ? 'Remove every occurrence of this event?' : 'Remove this event from the calendar?')) return;
+    void act(() => data.deleteEvent!(event, 'all'), 'Could not remove the event');
+  }
+
   // Join for anyone the event carries a room for; the organizer sees the room's state too.
   const room = (
     <>
@@ -325,6 +337,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
       <ZoneNotice />
       {error && <p role="alert">{error}</p>}
       {event?.cancelled && <p role="note"><strong>Cancelled.</strong> This event was called off.</p>}
+      {originNotes(event?.origin).map((note) => <p key={note} role="note">{note}</p>)}
       {sent && G ? <G.Sent note={sent} onDone={onDone} /> : readOnly ? (
         <div>
           <p>{event!.all_day ? `${form.start} – ${form.end}` : timeRange(event!)}</p>
@@ -336,6 +349,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           {invitation}
           {G && event!.invite && <G.Details event={event!} own={ownCalendar} invitations={invitations} onSent={setSent} onDone={onDone} onCopy={onCopy && writable.length > 0 && invitations ? () => onCopy(copied(event!), had) : undefined} />}
           <div className="modal-actions">
+            {removable && <button type="button" className="btn-danger push-start" disabled={busy} onClick={takeAway}>Remove from calendar</button>}
             <button type="button" className="btn-secondary" ref={closeBtn} onClick={onClose}>Close</button>
           </div>
         </div>

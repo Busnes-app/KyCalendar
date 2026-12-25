@@ -484,6 +484,8 @@ export function guestParts(data: GuestData) {
   function Details({ event, own, onCopy, ...rest }: { event: EventInfo; own: boolean; onCopy?: () => void } & Pick<Sending, 'invitations' | 'onSent' | 'onDone'>) {
     const { onDone } = rest;
     const invite = event.invite!;
+    // An answer saves the event as the user's own, so one with text of others takes none.
+    const answers = own && !invite.ended && !event.origin;
     const repeats = repeatWords(event);
     const act = useAct();
     const { deliveries, row, summary } = useSending({ data, event: own ? event : undefined, dirty: false, ...rest });
@@ -517,10 +519,10 @@ export function guestParts(data: GuestData) {
         {repeats && <p>{repeats}</p>}
         <p>Organized by <bdi>{shownText(invite.organizer)}</bdi></p>
         {invite.by_mail ? (
-          <p role="note"><strong>Not confirmed.</strong> This came by ordinary mail.{own && !invite.ended && (invite.answerable ? ' ' + MAILED_ANSWER : ' ' + NO_ANSWER + ' What you choose here is only for you.')}</p>
-        ) : !invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{own && !invite.ended && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
+          <p role="note"><strong>Not confirmed.</strong> This came by ordinary mail.{answers && (invite.answerable ? ' ' + MAILED_ANSWER : ' ' + NO_ANSWER + ' What you choose here is only for you.')}</p>
+        ) : !invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{answers && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
         {invite.guests.length > 0 && <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <li key={g.address}><span><bdi>{shownText(g.address)}</bdi></span></li>)}</ul>}
-        {own && !invite.ended && (
+        {answers && (
           <div className="kc-actions" role="group" aria-label={repeats ? 'Your answer for all dates' : 'Your answer'}>
             {repeats && <span className="kc-hint">For all dates:</span>}
             {ANSWERS.map(([value, label]) => <button key={value} type="button" className="btn-secondary kc-answer" aria-pressed={invite.answer === value} aria-disabled={act.busy} onClick={() => void answer(value)}>{label}</button>)}

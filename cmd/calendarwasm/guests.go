@@ -31,7 +31,7 @@ import (
 //	{mail}                   what people outside would get by ordinary mail (clientitip.MailPreview). Nothing went
 //	                         to anybody: the same request with it as Approved sends it
 //	{full}                   no room for another person in the pins
-//	{problem}                a code from guestProblem
+//	{problem}                a code from guestProblem, or not_holders (answerGuests)
 //	{ask}                    the person decides first (fileInboxItem)
 //	{drop}, {beside}         nothing to file: an old message, or one that is only shown
 
@@ -513,6 +513,11 @@ func answerGuests(in [][]byte) (any, error) {
 	defer w.close()
 	if w.opened == nil || (w.req.Answer == "" && !w.req.Remove) {
 		return nil, errInput
+	}
+	// The answer is sealed with the event's text, under the newest key: text that isn't the holder's would
+	// lose the note that says so. Removing leaves only a mark.
+	if w.copy.Foreign && !w.req.Remove {
+		return map[string]any{"problem": "not_holders"}, nil
 	}
 	return w.answer(w.copy.Base, w.copy.State, w.opened.Source(), false)
 }

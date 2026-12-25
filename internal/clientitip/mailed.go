@@ -259,7 +259,7 @@ func (e *Env) OpenMailInvitation(in MailIn, cp Copy) (*Invitation, error) {
 	if !named || !known || o.Organizer != in.Fields.From || org == normalize(string(self)) {
 		return out, nil
 	}
-	next, _, err := out.next(sf.method, msg, have, self)
+	next, _, err := out.next(sf.method, msg, have, cp.Foreign, self)
 	if err != nil {
 		return nil, err
 	}

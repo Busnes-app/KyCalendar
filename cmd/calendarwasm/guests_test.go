@@ -624,6 +624,44 @@ func TestSignedChangeOverUnconfirmedText(t *testing.T) {
 	is(t, "called off over unsigned text", bob.meeting(), map[string]any{"signed_by": nil, "mine": false, "ended": true})
 }
 
+// Text that isn't the holder's stays where its origin is told: no answer seals it again under the
+// calendar's newest key, and no message about the event takes it along. Removing it is always possible.
+func TestAnswerSealsNoForeignText(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, bob := w.people["alice"], w.people["bob"]
+	unmet := alice.pins
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET late"), Guests: at("bob")}, 1)
+	bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+	bob.stored.Late = []int{0} // as after the calendar's key was replaced
+	aliceThen, bobThen := alice.stored, bob.stored
+	if from, _ := bob.view()["origin"].(map[string]any); from["ended"] != true {
+		t.Fatalf("origin %v", from)
+	}
+	if out := bob.try(answerGuests, guestRequest{Answer: "DECLINED"}); out["problem"] != "not_holders" || out["body"] != nil {
+		t.Fatalf("answered: %v", out)
+	}
+	if out := bob.try(answerGuests, guestRequest{Remove: true}); out["body"] == nil {
+		t.Fatalf("not removed: %v", out)
+	}
+	// Only the times of a change, from a browser that knows no key of bob's.
+	alice.pins = unmet
+	alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(10, "SECRET other")), Guests: at("bob"), Contacts: map[string]contactChains{}}, 0)
+	bob.file()
+	bob.stored.Late = nil // what was just sealed
+	if v := bob.view(); v["title"] != "" || !strings.Contains(fmt.Sprint(v["date"]), "T10:") {
+		t.Errorf("new times took the text along: %v", v)
+	}
+	alice.stored, bob.stored = aliceThen, bobThen
+	alice.do(saveGuests, guestRequest{Cancel: true}, 1)
+	bob.file()
+	bob.stored.Late = nil
+	if v := bob.view(); v["title"] != "" {
+		t.Errorf("a cancellation took the text along: %v", v)
+	}
+	is(t, "called off", bob.meeting(), map[string]any{"mark": true})
+}
+
 // Another account that claims the address of somebody remembered is no first contact.
 func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 	defer wipeAccount()

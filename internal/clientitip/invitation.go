@@ -102,7 +102,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 			return nil, err
 		}
 	}
-	next, kept, err := out.next(f.method, msg, have, self)
+	next, kept, err := out.next(f.method, msg, have, cp.Foreign, self)
 	if err != nil {
 		return nil, err
 	}
@@ -121,17 +121,21 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 }
 
 // next sets the outcome of msg on have (nil for no copy) and returns the copy as it would be then, and whether
-// text of have's stayed in it, whoever wrote that.
-func (out *Invitation) next(method string, msg, have *ical.Calendar, self itip.Address) (next *ical.Calendar, kept bool, err error) {
+// text of have's stayed in it, whoever wrote that. Nothing of a foreign copy stays (Copy.Foreign).
+func (out *Invitation) next(method string, msg, have *ical.Calendar, foreign bool, self itip.Address) (next *ical.Calendar, kept bool, err error) {
 	over := have != nil && itip.Ended(have)
+	stays := have // what of the copy goes on in the next one
+	if foreign {
+		stays = nil
+	}
 	switch {
 	case method == itip.MethodCancel:
 		out.Outcome = InvitationCancel
-		if have == nil {
+		if stays == nil {
 			next = markOf(msg)
 			break
 		}
-		next, kept = have, true
+		next, kept = stays, true
 		setText(next, ical.PropStatus, "CANCELLED")
 		setSequence(next, max(itip.Sequence(have), itip.Sequence(msg)))
 	case method != itip.MethodRequest || itip.Ended(msg):
@@ -144,11 +148,11 @@ func (out *Invitation) next(method string, msg, have *ical.Calendar, self itip.A
 		next, err = itip.AttendeeCopy(msg, nil, self)
 	default:
 		out.Outcome = InvitationUpdate
-		if out.TimesOnly {
-			keepText(msg, have)
+		if out.TimesOnly && stays != nil {
+			keepText(msg, stays)
 			kept = true
 		}
-		next, err = itip.AttendeeCopy(msg, have, self)
+		next, err = itip.AttendeeCopy(msg, stays, self)
 	}
 	if err != nil {
 		return nil, false, ErrEnvelope

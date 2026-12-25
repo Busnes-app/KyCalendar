@@ -207,6 +207,44 @@ func (b *p6Booking) noSecretsSent(sec clientbooking.Secrets) {
 	}
 }
 
+// The host takes a stored booking out of the calendar like any event of their own, also once nothing
+// but the event is left of it. Its visitor finds it cancelled.
+func TestE2EEHostRemovesABooking(t *testing.T) {
+	b := newP6Booking(t)
+	for i, forgotten := range []bool{false, true} {
+		v := newVisitor()
+		p := b.page(v)
+		_, sec, id, confirm := b.hold(v, p, p.Slots[i].Start)
+		if rec := b.visit(v, "POST", "/api/book/confirm", map[string]string{"id": id, "token": confirm}); rec.Code != http.StatusOK {
+			t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
+		}
+		o := b.objects(b.calID)[sec.UID+".ics"]
+		if o == nil {
+			t.Fatal("no event after confirm")
+		}
+		if forgotten {
+			if err := b.st.Bookings().Forget(b.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := "/api/e2ee/v1/calendars/" + b.calID + "/objects/" + o.Name
+		h := b.alice.proof("DELETE", path)
+		h["If-Match"] = o.ETag
+		if rec := e2eeReq(t, b.srv, b.alice.sess, "DELETE", path, nil, h); rec.Code != http.StatusNoContent {
+			t.Fatalf("forgotten %v: delete: %d %s", forgotten, rec.Code, rec.Body.String())
+		}
+		if b.objects(b.calID)[o.Name] != nil {
+			t.Fatal("the booking is still there")
+		}
+		if !forgotten {
+			rec := b.visit(v, "POST", "/api/book/manage", map[string]string{"id": sec.UID, "token": sec.Token})
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"cancelled"`) {
+				t.Fatalf("manage: %d %s", rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
+
 func TestE2EEP6BookingSealedInBrowser(t *testing.T) {
 	b := newP6Booking(t)
 	v := newVisitor()

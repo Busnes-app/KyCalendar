@@ -54,7 +54,8 @@ Use the existing Go client operations for every encoding and cryptographic opera
   still count, the other's are `refused` (`TestGuestsTwoAccountsAtOneAddress`). `taken` on a person says another one is remembered under
   their address, which comparing a number can't settle. `Auto` files only what a remembered person signed;
   it never answers, removes, brings back an ended event (`ask`) or takes unsigned messages. A message about
-  another UID than the item's is refused. With `Outside` (addresses the page found
+  another UID than the item's is refused. An answer seals the event as the holder's own,
+  so one with an `origin` is `not_holders` and can only be removed (`TestAnswerSealsNoForeignText`). With `Outside` (addresses the page found
   outside Krotri) a plan answers `mail`, what each of them would get, until `Approved` repeats exactly that
   (`TestGuestOutsideInTheModule`); `not_mailable`, `mail_off` and
   `no_record` are problems. Mail to and from outside needs `Cell`, the organization's Krotri Mail cell. An inbox

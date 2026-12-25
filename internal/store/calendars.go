@@ -425,7 +425,7 @@ type putOpts struct {
 	expectPartsVersion *int64
 	exclusiveOrg       bool
 	countMessages      bool // the messages count against their sender's byte limit, as SubmitSealedOutbox's do
-	refuseGuests       bool // delete: ErrEventHasGuests for a meeting or its mark
+	refuseGuests       bool // delete: ErrEventHasGuests for a meeting or its mark, a booking aside
 }
 
 // sharedEvent reports whether data is a meeting or the mark of one. What doesn't decode is treated
@@ -436,6 +436,16 @@ func sharedEvent(data []byte) bool {
 	}
 	cal, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
 	return err != nil || itip.Shared(cal)
+}
+
+// bookedEvent reports whether sealed is what a booking page stored: its base came with the visitor. The
+// host takes it away like an event of their own: nobody was invited, and the manage page tells the
+// visitor. A client that only says so of its own meeting leaves its own guests untold.
+func bookedEvent(sealed []byte) bool {
+	parts, err := contentkey.DecodePartsV2(sealed)
+	return err == nil && slices.ContainsFunc(parts, func(p contentkey.PartV2) bool {
+		return p.Kind == contentkey.PartBase && p.Ref == contentkey.RefWorker && p.Provenance == "booking"
+	})
 }
 
 // retryObjectWrite runs f, retrying under an exclusive org lock if a shared-lock attempt saw
@@ -929,7 +939,7 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 	if ifMatch != "" && ifMatch != "*" && prev.etag != ifMatch {
 		return ErrPreconditionFailed
 	}
-	if opts.refuseGuests && sharedEvent(prev.data) {
+	if opts.refuseGuests && sharedEvent(prev.data) && !bookedEvent(prev.sealed) {
 		return ErrEventHasGuests
 	}
 	var rows []*OutboxMessage

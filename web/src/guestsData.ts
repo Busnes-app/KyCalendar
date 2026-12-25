@@ -122,6 +122,7 @@ const PROBLEMS: Record<string, string> = {
   not_attendee: "This person isn't invited to the event any more.",
   event_ended: 'This event was cancelled. You can copy it as a new event.',
   not_invited: 'This invitation is for somebody else.',
+  not_holders: "This event holds text that isn't from the people of your calendar, so it can't be answered here. You can remove it.",
   guest_outside: 'Only people in your organization can be invited for now. Nothing was saved and nobody was told.',
   guest_inside: 'Somebody you invite by mail is in your organization now. Save again: they get it in their Calendar.',
   not_mailable: "This event can't go to people outside by mail: its time has no time zone. Set one, then save again.",
@@ -301,6 +302,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     const sending: Sending = { c, name, etag: item?.etag, body, notSetUp };
     if (key === undefined) await send(sending);
     else {
+      signal.throwIfAborted();
       lost = { key, sending };
       await finish(sending);
     }
@@ -474,7 +476,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       if (c.readOnly) continue; // no answer can be saved until its key is replaced
       const open = [...items.values()].flatMap((item) => {
         const invite = item.meeting;
-        if (!invite || invite.mine || invite.ended || item.unreadable || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
+        if (!invite || invite.mine || invite.ended || item.unreadable || item.origin || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
         const event = host.view(c.id, item);
         if (!event) return [];
         // A series is over after its last date. An all-day event is over at midnight here, not at midnight in UTC.
@@ -503,6 +505,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
           trust: invite.signed_by !== undefined && absent.includes(invite.organizer.toLowerCase()) ? 'left' : 'unconfirmed', ...(theirs ? { from, trust: from.trust } : {}) });
       }
     }
+    signal.throwIfAborted();
     show(next);
     if (filed) host.changed();
   }
@@ -519,7 +522,14 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   window.addEventListener('focus', look, { signal });
   document.addEventListener('visibilitychange', look, { signal });
   const checks = setInterval(look, 5 * 60_000);
-  signal.addEventListener('abort', () => clearInterval(checks), { once: true });
+  // Nothing that was read stays once the session is locked or has ended.
+  signal.addEventListener('abort', () => {
+    clearInterval(checks);
+    waiting = [];
+    lost = undefined;
+    ids = undefined;
+    last = Promise.resolve(); // it holds what the last operation answered
+  }, { once: true });
 
   return {
     known: async (address, mail) => {

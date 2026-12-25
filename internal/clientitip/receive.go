@@ -42,6 +42,9 @@ type Copy struct {
 	Base   []byte
 	State  skeleton.State
 	Source skeleton.Source
+	// Foreign: its text is marked as not the holder's (clientcore.Origin). A message about the event
+	// takes none of it along, as what is filed then no longer carries that mark.
+	Foreign bool
 }
 
 // Received is what an envelope does to a copy.
