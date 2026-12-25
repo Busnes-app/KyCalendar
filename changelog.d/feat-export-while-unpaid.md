@@ -5,3 +5,5 @@ Added
   older KyIdentity, nothing changes. One additive migration (68), which also reads the list of organisations from
   the start once: stop every old server first. No configuration change.
   The export page says whether the plan is paused or the organisation is due to be deleted, and when its session ended.
+- Multi-tenant: a starting server answers `/livez` at once. Before, it listened only after the object storage's first
+  answer, about 10 seconds later if none came. `/readyz` says 503 until the server serves.
