@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package readsecret
 
 import (
 	"fmt"
@@ -12,11 +12,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func readRecoveryCode(stdin *os.File, stderr io.Writer) (string, error) {
+// Line reads one line from stdin, asking for what, without echo on a console.
+func Line(stdin *os.File, stderr io.Writer, what string) (string, error) {
 	h := windows.Handle(stdin.Fd())
 	var orig uint32
 	if err := windows.GetConsoleMode(h, &orig); err != nil {
-		return readLine(stdin)
+		return readLine(stdin, what)
 	}
 	noEcho := (orig &^ windows.ENABLE_ECHO_INPUT) | windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_INPUT
 	sigCh := make(chan os.Signal, 1)
@@ -55,9 +56,9 @@ func readRecoveryCode(stdin *os.File, stderr io.Writer) (string, error) {
 	}()
 
 	if stderr != nil {
-		_, _ = io.WriteString(stderr, "Recovery code: ")
+		_, _ = io.WriteString(stderr, what+": ")
 	}
-	line, readErr := readLine(stdin)
+	line, readErr := readLine(stdin, what)
 	if stderr != nil {
 		_, _ = io.WriteString(stderr, "\n")
 	}

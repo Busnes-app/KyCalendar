@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package readsecret
 
 import (
 	"bytes"
@@ -42,7 +42,7 @@ func openPTY(t *testing.T) (master, slave *os.File) {
 
 // Interactive terminal input must disable echo so the recovery code never appears in terminal
 // output or recordings, and restore echo before returning.
-func TestReadRecoveryCodeHidesTerminalEcho(t *testing.T) {
+func TestLineHidesTerminalEcho(t *testing.T) {
 	ptmx, pts := openPTY(t)
 	orig, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
 	if err != nil {
@@ -62,7 +62,7 @@ func TestReadRecoveryCodeHidesTerminalEcho(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		line, err := readRecoveryCode(pts, pts)
+		line, err := Line(pts, pts, "Recovery code")
 		done <- result{line, err}
 	}()
 
@@ -92,10 +92,10 @@ func TestReadRecoveryCodeHidesTerminalEcho(t *testing.T) {
 	select {
 	case res = <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("readRecoveryCode timed out on PTY")
+		t.Fatal("Line timed out on PTY")
 	}
 	if res.err != nil {
-		t.Fatalf("readRecoveryCode: %v", res.err)
+		t.Fatalf("Line: %v", res.err)
 	}
 	if got := strings.TrimSpace(res.line); got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -135,7 +135,7 @@ func TestReadRecoveryCodeHidesTerminalEcho(t *testing.T) {
 		if _, err := fptmx.Write([]byte(want + "\n")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readRecoveryCodeFallback(fpts); err == nil {
+		if _, err := lineFallback(fpts, "Recovery code"); err == nil {
 			t.Fatal("fallback accepted interactive PTY input without disabling echo")
 		}
 	})
@@ -150,9 +150,9 @@ func TestReadRecoveryCodeHidesTerminalEcho(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = w.Close()
-		got, err := readRecoveryCodeFallback(r)
+		got, err := lineFallback(r, "Recovery code")
 		if err != nil {
-			t.Fatalf("readRecoveryCodeFallback(pipe): %v", err)
+			t.Fatalf("lineFallback(pipe): %v", err)
 		}
 		if strings.TrimSpace(got) != want {
 			t.Fatalf("got %q, want %q", got, want)
@@ -161,7 +161,7 @@ func TestReadRecoveryCodeHidesTerminalEcho(t *testing.T) {
 }
 
 // Redirected (non-terminal) input retains buffered reading without prompting.
-func TestReadRecoveryCodeFromPipe(t *testing.T) {
+func TestLineFromPipe(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -174,9 +174,9 @@ func TestReadRecoveryCodeFromPipe(t *testing.T) {
 	_ = w.Close()
 
 	var stderr bytes.Buffer
-	got, err := readRecoveryCode(r, &stderr)
+	got, err := Line(r, &stderr, "Recovery code")
 	if err != nil {
-		t.Fatalf("readRecoveryCode(pipe): %v", err)
+		t.Fatalf("Line(pipe): %v", err)
 	}
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -190,7 +190,7 @@ func TestReadRecoveryCodeFromPipe(t *testing.T) {
 // so the user's shell is not left in no-echo mode.
 func TestCommandRestoresTerminalEchoOnSIGINT(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "kycalendar-open-export")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/kycalendar-open-export").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	ptmx, pts := openPTY(t)

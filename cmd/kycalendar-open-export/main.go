@@ -19,6 +19,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/openexport"
+	"github.com/Busnes-app/kycalendar/internal/readsecret"
 	"github.com/Busnes-app/kycalendar/internal/sealedexport"
 )
 
@@ -73,7 +74,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			return fmt.Errorf("invalid -not-before timestamp %q: %w", *notBeforeStr, err)
 		}
 	}
-	line, err := readRecoveryCode(stdin, stderr)
+	line, err := readsecret.Line(stdin, stderr, "Recovery code")
 	if err != nil {
 		return err
 	}

@@ -41,11 +41,42 @@ EE10, EE15, EE23). Formats: `docs/CONTENT-ENCRYPTION-FORMAT.md`.
   twice. Unknown fields, another format, an empty cell or a release key that doesn't parse make
   the whole file pin nothing.
 - The repository's file pins nothing, and tests generate their own release and sending keys. The
-  real release-signing key is an owner ceremony before P8; a release replaces this file and
-  rebuilds, with no code change.
+  real keys are made as "Making the keys" below says; a release replaces this file and rebuilds,
+  with no code change.
 - **Until Krotri Verify ships**, the web client carries this file in its served bundle, so the
   web pin is only as trustworthy as the server that serves the bundle. Native builds pin it in
   the build. A Verify-pinned bundle later carries the same file unchanged.
+
+### Making the keys
+
+`cmd/kycalendar-kypost-keys` makes them. It opens no network connection, writes only into a new
+directory that its owner alone can read, prints no secret, and checks what it wrote. Build it with
+`go build ./cmd/kycalendar-kypost-keys`, then go offline.
+
+```
+kycalendar-kypost-keys new   -cell <cell> -out <new directory>
+kycalendar-kypost-keys check -pins <file> [-signing-key <file>] [-sending-keys <file>]
+kycalendar-kypost-keys next  -signing-key <file> -pins <file> -out <new directory>
+```
+
+| File | | Where it belongs |
+|---|---|---|
+| `signing-key.json` | secret, sealed with the passphrase (Argon2id, AES-256-GCM) | on two sticks in two places, never on a server |
+| `calendar-sending-keys.json` | secret, **not** sealed | KyPost's secret store (`KYPOST_CALENDAR_SENDING_KEYS_FILE`); delete every other copy |
+| `kypost-pins.json` | public | `internal/contentkey/kypost-pins.json`, by a normal PR and release |
+
+- `new` makes the signing key and two sending keys, for 12 and 24 months. Both are valid at once.
+  Browsers take the newest; the other is the reserve. The passphrase has at least six random words.
+- `check` says "OK" only when every key in the pin file can be used today and the secret files given
+  belong to it. After the release, run it on the released file with the signing key: this shows that
+  the build carries the owner's keys. The short number is 80 bits of the signing key's ID.
+- `next` keeps the newest key as the reserve and adds one for 24 months. Run it two months before the
+  first key ends (`check` names the day). Its `calendar-sending-keys.json` holds only the new key.
+  KyPost needs it **before** the release that pins it, beside the keys it has:
+  `jq -s --arg cell <cell> '.[0].cells[$cell] += .[1].cells[$cell] | .[0]' has.json new.json`.
+- **A signing key that may be in other hands** is replaced with `new`, never with `next`. A lost one
+  too, before the first sending key ends. For a stolen sending key take its record out of the pin
+  file and out of KyPost's file, and release.
 
 ## 2. Where KyCalendar implements the contract
 
