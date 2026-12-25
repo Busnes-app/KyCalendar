@@ -88,7 +88,7 @@ const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calenda
 
 // `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
 // `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
-// `exportOnly` is the sign-in of an organisation due for deletion: only its reads are answered.
+// `exportOnly` is the sign-in of an organisation due for deletion or not paid for: only its reads are answered.
 export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, exportOnly = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);

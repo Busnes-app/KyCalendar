@@ -160,7 +160,7 @@ type Store interface {
 	OrgState(ctx context.Context, id OrgID) (OrgState, error)
 	// OrgsSyncLate reports that no server has finished a mirror poll for five minutes, or none ever has.
 	OrgsSyncLate(ctx context.Context) (bool, error)
-	// OrgExportable is OrgServing while org id is mirrored deletion_scheduled and enabled.
+	// OrgExportable is OrgServing while org id is mirrored as leaving, or as suspended with the export allowed.
 	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
 	// ServingOrgs lists the orgs that are active and enabled now.
 	ServingOrgs(ctx context.Context) ([]OrgID, error)

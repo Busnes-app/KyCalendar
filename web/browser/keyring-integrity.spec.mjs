@@ -753,7 +753,7 @@ test('a sign-in for an organisation due for deletion shows the export and nothin
     { Title: 'Private leaving review', Notes: 'Private agenda', Start: '2026-12-14T08:00:00Z', End: '2026-12-14T09:00:00Z' },
   ] });
   await page.goto('/#/calendar'); // an old bookmark leads to the same page
-  await expect(page.getByText('is due to be deleted')).toBeVisible();
+  await expect(page.getByText('is paused or due to be deleted')).toBeVisible();
   await expect(page.getByRole('navigation')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'New event' })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('export-only.png') });
@@ -767,7 +767,7 @@ test('a sign-in for an organisation due for deletion shows the export and nothin
   expect(store.writes).toHaveLength(0);
   expect(store.refused.filter(r => !r.startsWith('GET '))).toEqual([]);
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByText('is due to be deleted')).toHaveCount(0);
+  await expect(page.getByText('is paused or due to be deleted')).toHaveCount(0);
 });
 
 test('a browser signed in before the organisation stopped is told so and offered a new sign-in', async ({ page, context }, testInfo) => {

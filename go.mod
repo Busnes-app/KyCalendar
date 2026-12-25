@@ -3,7 +3,7 @@ module github.com/Busnes-app/kycalendar
 go 1.27.5
 
 require (
-	github.com/Busnes-app/ky-primitives v0.14.0
+	github.com/Busnes-app/ky-primitives v0.15.0
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/elimity-com/scim v0.0.0-20261113092633-5fffe914c211
 	github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723
@@ -28,7 +28,7 @@ require (
 	github.com/q-uint/parser v0.3.1 // indirect
 	github.com/q-uint/xsd-datetime v1.0.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect

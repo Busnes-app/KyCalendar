@@ -793,8 +793,8 @@ every credential type is refused until the poll, and that the poll purges the de
 
 **Export:** KyIdentity's org export holds directory data only (T "Replicas, Postgres and backups").
 Calendar content is KyCalendar's. While an org is active, every member can already copy their own
-calendars with any CalDAV client. During `deletion_scheduled` only an export-only sign-in reaches
-KyCalendar (below). v1 also adds an operator command,
+calendars with any CalDAV client. During `deletion_scheduled`, and during `suspended` while
+KyIdentity allows it, only an export-only sign-in reaches KyCalendar (below). v1 also adds an operator command,
 `kycalendar export-org -org <id> -out <dir>`: one `.ics` per calendar, grouped by member, and a
 manifest of IDs. Staff run it on the account holder's request, like T open question 9 (c). See open
 question 1. Once content encryption lands (its CE6), the export of an encrypted account holds
@@ -803,19 +803,21 @@ skeletons and sealed content, which each member opens offline with their recover
 calendar named) any calendar holding sealed content, rather than write its skeletons as the
 export (H9, `TestExportOrgRefusesSealedContent`).
 
-**Export-only sign-in.** While an org is `deletion_scheduled`, KyIdentity signs in the people
-allowed to export with tokens that carry `"export_only": true`. KyCalendar enforces the claim from
+**Export-only sign-in.** While an org is `deletion_scheduled`, or `suspended` for
+non-payment (never for abuse), KyIdentity signs in the people allowed to export with tokens that carry `"export_only": true`. KyCalendar enforces the claim from
 the token, whatever the mirror says:
 
 - A token with the claim is admitted only in multi-tenant mode, only while the mirror says the
-  org is `deletion_scheduled` and enabled (one poll is awaited if it does not yet), and only for an
-  existing account of that org. It never creates an account or grants a role. A mirror still
+  org is enabled and either `deletion_scheduled`, or `suspended` with `"export": true` in KyIdentity's
+  listing (`orgs.export_allowed`, migration 68; missing or anything but `true` is no). One poll is
+  awaited if the mirror does not say so yet. It needs an existing account of that org. It never creates an account or grants a role. A mirror still
   saying `active` refuses it, so such a token never opens an ordinary session.
 - It opens an export-only session (`sessions.export_only`, migration 39) for at most an hour. That
   session reaches only the routes in `auth.exportOnlyRoutes`: who am I, sign out, taking over the
   key the sign-in brought, and the E2EE reads a browser needs to open the member's calendars. Every
   other route answers `403 export_only`, and the store refuses any transaction for it. The org is
-  checked again at every request; the session ends when the org leaves `deletion_scheduled`.
+  checked again at every request: the session is refused and kept while the org is suspended without
+  that permission, and ends when the org serves again.
 - KyIdentity hands the account's existing Calendar key to this sign-in as to any other, but never a
   new one: `delivered` is never true, so nothing is set up (`export_only` in the keyring binding).
 - The sign-in lands on the page, which shows the export and nothing else: the browser opens the

@@ -160,7 +160,7 @@ func (s *SQLStore) OrgState(ctx context.Context, id OrgID) (OrgState, error) {
 	return st, err
 }
 
-// OrgExportable reports whether org id is mirrored deletion_scheduled and enabled, with an
+// OrgExportable reports whether org id is mirrored as one that may still export (orgExportable), with an
 // answer at most OrgFresh old (OrgServing): the only state in which an export_only sign-in is
 // admitted (tenancy spec, Export). Such an answer grown older, or a restore's first poll not yet
 // answered, is OrgUnknown; anything else is OrgStopped.
@@ -173,10 +173,10 @@ ELSE 0 END`), id, id, id).Scan(&st)
 	return st, err
 }
 
-// orgExportable is a SQL condition: the org whose ID is col is due for deletion and enabled, and
-// every condition in and holds. col and and are code, never input.
+// orgExportable is a SQL condition: the org whose ID is col is enabled and either due for deletion or
+// suspended while KyIdentity allows the export, and every condition in and holds. col and and are code, never input.
 func (s *SQLStore) orgExportable(col string, and ...string) string {
-	where := "orgs.id = " + col + " AND orgs.status = 'deletion_scheduled' AND orgs.enabled"
+	where := "orgs.id = " + col + " AND orgs.enabled AND (orgs.status = 'deletion_scheduled' OR orgs.status = 'suspended' AND orgs.export_allowed)"
 	for _, c := range and {
 		where += " AND " + c
 	}
@@ -267,6 +267,8 @@ type MirroredOrg struct {
 	Revision int64
 	Enabled  bool
 	Quotas   string // a JSON object
+	// Export admits export-only sign-ins while the org is suspended.
+	Export bool
 	// HomeRegion is the org's cell (tenancy spec, Cells); "" from a KyIdentity without them.
 	HomeRegion string
 }
@@ -293,10 +295,10 @@ func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOr
 			return err
 		}
 		// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?)
-ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region,
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region, export_allowed) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?, ?)
+ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region, export_allowed = excluded.export_allowed,
  pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
-WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion); err != nil {
+WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion, o.Export); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`), o.ID); err != nil {

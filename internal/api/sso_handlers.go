@@ -592,7 +592,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 }
 
 // exportOnlyUser is the existing account a KyIdentity export_only sign-in names (tenancy spec,
-// Export): multi-tenant mode only, and only while its org is deletion_scheduled, waiting once for
+// Export): multi-tenant mode only, and only while its org may export (store.OrgExportable), waiting once for
 // the poll if the mirror has not caught up. It never creates an account or grants a role, and
 // a token naming an org in any other state is refused, so an export_only token never gets an
 // ordinary session, whatever the mirror says.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Multi-tenant: members can also export their calendars and tasks while their organisation is suspended because its
+  plan isn't paid. KyIdentity says for each organisation whether that is allowed; without its answer, or from an
+  older KyIdentity, nothing changes. One additive migration (68), which also reads the list of organisations from
+  the start once: stop every old server first. No configuration change.
+
 - Multi-tenant: while an organisation is due for deletion, its members can sign in and export their
   calendars and tasks. The sign-in opens a page with the export and nothing else; it reads and changes nothing.
   The page names what is not in the file. A browser that signed in before is told that the organisation isn’t active

@@ -11,7 +11,7 @@ const session = { lifetime: new AbortController(), guard: vi.fn() } as unknown a
 it('says why, and offers the export and signing out', () => {
   const signOut = vi.fn(async () => {});
   render(<ExportOnly session={session} signOut={signOut} />);
-  expect(screen.getByText(/is due to be deleted/)).toBeTruthy();
+  expect(screen.getByText(/is paused or due to be deleted/)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Export' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
   expect(signOut).toHaveBeenCalledOnce();
