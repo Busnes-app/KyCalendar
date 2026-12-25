@@ -37,7 +37,7 @@ the formats and their checks.
   seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
   and wrap, for the account's own calendars and for one another account owns and shares with it
   (`Collection.Owner`, `Role`, `Writable`: from the owner's signed records, the owner pinned); `SharedBy` names the owner of a calendar whose grants give this account a role before that owner is pinned; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
-  `ExportItem` returns an item's merged iCalendar for the member's own file, without the import key. `ReadItem`'s `overrides` hold a changed occurrence's text, its own times and the end the series gave it (`was_end`).
+  `ExportItem` returns an item's merged iCalendar for the member's own file, without the import key. `ReadItem`'s `overrides` hold a changed occurrence's text, its own times and the end the series gave it (`was_end`). `PersonalItem.Zone` is the viewer's IANA zone: a time without a zone (floating) reads as that zone's, the same instant `ExpandSkeleton` shows; without `zone` it reads as UTC, so every client passes it, or an edit moves such an event. An event object that holds only changed occurrences opens too (`alone`): its text and times are the first one's, and `EditEvent` scope `this` and `DeleteOccurrence` take each by its key.
   `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
   the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from
   `ItemInputs` is used within one operation (`TestCachedKeysAreWipedWhenDropped`). `ParseItem`

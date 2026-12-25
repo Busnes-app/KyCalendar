@@ -120,6 +120,23 @@ it('reads placeholders again once the collection\'s keys change, and only then',
   expect(next.items.get('p.ics')?.unreadable).toBeUndefined();
 });
 
+it('reads every item in the browser\'s time zone, and again once that changes', async () => {
+  vi.mocked(calendarCrypto.readPersonalItem).mockResolvedValue({ title: 'T', notes: '', date: '' });
+  const zones = () => vi.mocked(calendarCrypto.readPersonalItem).mock.calls.map(([, item]) => (item as { zone: string }).zone);
+  let zone = 'Europe/Berlin';
+  const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+  const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) { return { ...real.call(this), timeZone: zone }; });
+  try {
+    server(() => Response.json({ changes: [], sync_token: tok(1), has_more: false }), ['a.ics']);
+    const first = await syncPersonalItems(calendar, session, new AbortController().signal);
+    const second = await syncPersonalItems(calendar, session, new AbortController().signal, first);
+    expect(zones()).toEqual(['Europe/Berlin']);
+    zone = 'Asia/Tokyo';
+    await syncPersonalItems(calendar, session, new AbortController().signal, second);
+    expect(zones()).toEqual(['Europe/Berlin', 'Asia/Tokyo']);
+  } finally { spy.mockRestore(); }
+});
+
 it('an opened item that no longer opens under new keys stops showing its text', async () => {
   let opens = true;
   vi.mocked(calendarCrypto.readPersonalItem).mockImplementation(async () => {

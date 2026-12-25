@@ -171,6 +171,9 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
     }
   }, [data]);
 
+  // Load again on every close: after a conflict the list still has the version that was refused.
+  const closeDialog = () => { setDialog(null); void load(); };
+
   useEffect(() => { void loadMeta(); }, [loadMeta]);
   useEffect(() => {
     const t = setTimeout(() => void load(), q ? 300 : 0);
@@ -557,7 +560,7 @@ export function TasksPage({ sidebarSlot = null, drive = '' }: { sidebarSlot?: HT
       {dialog && (
         <TaskDialog key={dialog.task ? dialog.task.etag : 'new'} task={dialog.task} lists={lists.map((c) => (c.id === inboxId ? { ...c, name: 'Inbox' } : c))} defaultList={targetList} color={dialog.task ? colors.get(dialog.task.calendar_id) : undefined}
           subtasks={dialog.task ? subtasksOf(dialog.task) : []} drive={drive} initial={dialog.initial}
-          onClose={() => setDialog(null)} onChanged={() => void load()} />
+          onClose={closeDialog} onChanged={() => void load()} />
       )}
       {naming && (
         <NameDialog title={naming === 'list' ? 'New list' : 'Save view'} label={naming === 'list' ? 'List name' : 'View name'} onClose={() => setNaming(null)}

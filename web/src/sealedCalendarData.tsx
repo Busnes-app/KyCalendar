@@ -95,12 +95,12 @@ export function toEventInfo(calendarID: string, item: Omit<PersonalItem, 'partsV
     location: item.unreadable ? '' : text.location,
     start, end, series_start: item.series_start ?? start, series_end: item.series_end ?? end, all_day: o.all_day,
     series_all_day: item.series_start ? item.all_day === true : o.all_day,
-    recurring: !!o.recurrence_id, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
-    floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial,
+    recurring: !!o.recurrence_id && !item.alone, repeat: { freq, weekdays: item.repeat?.weekdays ?? [] }, zone: item.zone || undefined,
+    floating: o.floating, unknown_zone: o.unknown_zone, partial: o.partial, alone: item.alone || undefined,
     // Somebody else's event is theirs to change, a cancelled one is over, and guests of a series can't be told yet.
     editable: writable && !item.unreadable && item.editable === true && !(invite && (!invite.mine || invite.ended || freq !== '')),
     ...(invite ? { invite, cancelled: invite.ended } : {}),
-    ...(own && !item.unreadable ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
+    ...(own && !item.unreadable && !item.alone ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };
 }
 
@@ -810,7 +810,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     async createTask(calendarID, b) {
       const c = await writable(calendarID, 'VTODO');
       const body = taskBody(b);
-      return create(c, 'VTODO', body, body.title ?? '', (uid) => calendarCrypto.newPersonalTask(c.snapshot, { uid, component: 'VTODO' }, body));
+      return create(c, 'VTODO', body, body.title ?? '', (uid) => calendarCrypto.newPersonalTask(c.snapshot, { uid, component: 'VTODO' }, { zone: browserZone(), ...body }));
     },
     async patchTask(t, b) {
       const { c, item } = await itemOf(t);

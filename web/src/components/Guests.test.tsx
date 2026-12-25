@@ -89,7 +89,7 @@ describe('inviting', () => {
     expect(data.known).not.toHaveBeenCalled();
   });
 
-  it('offers nobody while invitations are off, and none for a repeating event', async () => {
+  it('offers nobody while invitations are off, and none for a repeating event or one date of it', async () => {
     dialog(source(), { invitations: false, initialPeople: ['bob@x.test'] });
     expect(screen.queryByLabelText(/^People/)).toBeNull();
     cleanup();
@@ -97,6 +97,10 @@ describe('inviting', () => {
     fireEvent.change(screen.getByLabelText('Repeat'), { target: { value: 'daily' } });
     expect(screen.queryByLabelText(/^People/)).toBeNull();
     expect(screen.getByText(/repeating event can't have guests/)).toBeTruthy();
+    cleanup();
+    dialog(source(), { event: event(undefined, { alone: true, recurrence_id: '20991012T090000Z' }) });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+    expect(screen.queryByLabelText(/^People/)).toBeNull();
   });
 
   it('shows the new number of somebody whose key changed, and saves after the comparison', async () => {

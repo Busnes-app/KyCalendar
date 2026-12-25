@@ -42,6 +42,8 @@ export interface EventInfo {
   series_text?: { title: string; description: string; location: string };
   // The series' own all-day status (hosted), which a changed occurrence's may differ from.
   series_all_day?: boolean;
+  // A changed occurrence without its series (hosted): edited and deleted as this occurrence only.
+  alone?: boolean;
   // Meetings: status is the PARTSTAT; my_status is set only for an invited viewer who is not the organizer.
   organizer?: string; attendees?: Attendee[]; my_status?: string;
   // A sealed event with guests, as the browser opened it (hosted).

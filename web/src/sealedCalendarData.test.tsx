@@ -535,6 +535,11 @@ it('shows a changed occurrence with its own text, so moving it keeps that text',
   expect(other.ev.series_text).toBeUndefined();
 });
 
+it('shows a changed occurrence without its series as an event of its own', async () => {
+  const { ev } = await writableData({ alone: true, overrides: { '20261214T100000Z': { title: 'Own title', notes: '', location: '' } } });
+  expect([ev.title, ev.alone, ev.recurring, ev.editable, ev.recurrence_id, ev.series_text]).toEqual(['Own title', true, false, true, '20261214T100000Z', undefined]);
+});
+
 it('carries the series\' own all-day status beside its dates', async () => {
   // A timed occurrence of an all-day series.
   const { ev } = await writableData({ series_start: '2026-12-01', series_end: '2026-12-02', all_day: true });
@@ -699,7 +704,8 @@ it('creates, changes and deletes sealed tasks with their preconditions', async (
   vi.mocked(calendarCrypto.newPersonalTask).mockResolvedValue(sealedOut);
   vi.mocked(calendarCrypto.editPersonalTask).mockResolvedValue(sealedOut);
   const uid = await data.tasks.createTask('tasks', { title: 'New', due: '2026-12-21', files: [] });
-  expect(vi.mocked(calendarCrypto.newPersonalTask).mock.calls[0].slice(1)).toEqual([{ uid, component: 'VTODO' }, { title: 'New', due: '2026-12-21' }]);
+  expect(vi.mocked(calendarCrypto.newPersonalTask).mock.calls[0].slice(1)).toEqual([{ uid, component: 'VTODO' }, // In the browser's zone, so a repeating task stays at its time when the clocks change.
+    { title: 'New', due: '2026-12-21', zone: Intl.DateTimeFormat().resolvedOptions().timeZone }]);
   expect(vi.mocked(putPersonalObject).mock.calls[0][3]).toBe(uid + '.ics');
   await data.tasks.patchTask(t, { status: 'COMPLETED' });
   const [, wire, edit] = vi.mocked(calendarCrypto.editPersonalTask).mock.calls[0];
