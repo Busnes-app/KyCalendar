@@ -8,7 +8,8 @@ import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
 import type { CalendarSession } from './calendarSession';
 
-vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), listedCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn() }));
+vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), listedCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn(),
+  closedName: (shared: boolean) => (shared ? 'Closed, shared' : 'Closed') }));
 vi.mock('./personalItems', () => ({
   syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
   keyChanged: 'rotate_required', keyChangedText: 'The key changed.', errorCode: async (r: Response) => ((await r.json().catch(() => ({}))) as { code?: string }).code ?? '',
@@ -562,6 +563,23 @@ it('deletes one occurrence by sealing the series again, and the object when noth
   expect(vi.mocked(deletePersonalObject).mock.calls.map((c) => c[3].etag)).toEqual(['e-a.ics', 'e-a.ics']);
 });
 
+it('removes a whole event that holds text of others, and changes nothing else of it', async () => {
+  const origin = { booked: true, room: false, ended: false, email: 'eve@example.test' };
+  const { data, ev } = await writableData({ editable: false, origin });
+  await expect(data.updateEvent!(ev, body)).rejects.toMatchObject({ status: 412 });
+  await expect(data.deleteEvent!(ev, 'this')).rejects.toMatchObject({ status: 412 });
+  expect(deletePersonalObject).not.toHaveBeenCalled();
+  await data.deleteEvent!(ev, 'all');
+  expect(vi.mocked(deletePersonalObject).mock.calls.map((c) => c[3].etag)).toEqual(['e-a.ics']);
+  // Neither where the calendar takes no change, nor what another app added to, nor an event with people to tell.
+  for (const [extra, calendars] of [[{ origin }, [{ ...work, readOnly: true }]], [{}, [work]],
+    [{ origin, meeting: { organizer: 'a@x.test', mine: false, ended: false, mark: false, answer: '', guests: [] } }, [work]]] as [Partial<PersonalItem>, PersonalCalendar[]][]) {
+    const other = await writableData({ editable: false, ...extra }, calendars);
+    await expect(other.data.deleteEvent!(other.ev, 'all')).rejects.toMatchObject({ status: 412 });
+  }
+  expect(deletePersonalObject).toHaveBeenCalledOnce();
+});
+
 it('creates under a fresh UID, and a retry of a lost answer under the same one', async () => {
   const { data } = await writableData();
   vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
@@ -801,6 +819,19 @@ it('subscribes a new sealed calendar with only its ID and the link, and reuses i
   expect(made).toMatchObject({ id, name: 'Team', role: 'owner', subscription: { host: 'outlook.example' } });
   expect(savedColors()[id as string]).toBe('#112233');
   expect(s.guard).toHaveBeenCalledWith(true);
+});
+
+it('goes no further with a subscription once the session is locked', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  let made!: () => void;
+  vi.mocked(createCollection).mockImplementation(() => new Promise<void>((go) => { made = go; }));
+  const s = session(), data = sealedCalendarData(s);
+  await data.listCalendars();
+  const adding = data.subscribeCalendar!('https://outlook.example/a.ics', 'Team', '#112233');
+  s.lifetime.abort();
+  made();
+  await expect(adding).rejects.toThrow();
+  expect(secureFetch).not.toHaveBeenCalled();
 });
 
 it('counts each way an imported row can fail, and stops only where the server cannot take more', async () => {
@@ -1180,6 +1211,54 @@ it('asks for the keys once for an entry that stays closed, and again only when n
   answer = () => [work];
   for (let i = 0; i < 3; i++) expect(await titles()).toEqual([UNREADABLE_TITLE]);
   expect(only()).toHaveLength(3);
+});
+
+it.each([['the user', work], ['somebody else', { ...work, shared: { owner: 'ann@example.test' } }]])('closes a calendar of %s that comes back with an older key, until the newer one is served', async (_, c) => {
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(day);
+  opensWith('newer');
+  let served: PersonalCalendar[] = [newer(c)];
+  vi.mocked(personalCalendars).mockImplementation(async () => served);
+  vi.mocked(listedCalendars).mockImplementation(async () => new Set(served.map((r) => r.id)));
+  const data = sealedCalendarData(session());
+  const rows = async () => (await data.listCalendars()).map((r) => [r.name, r.role]);
+  const titles = async () => (await data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).map((e) => e.title);
+  const open = await rows();
+  expect(await titles()).toEqual(['Title a']);
+  const older = [{ ...c, name: 'Older name', keyVersion: 1 }], shut = [[c.shared ? 'Closed, shared' : 'Closed', 'reader']];
+  served = older;
+  expect(await rows()).toEqual(shut);
+  expect(await titles()).toEqual([]);
+  // Not after a listing without it either.
+  served = [];
+  expect(await rows()).toEqual([]);
+  served = older;
+  expect(await rows()).toEqual(shut);
+  served = [newer(c)];
+  expect(await rows()).toEqual(open);
+  expect(await titles()).toEqual(['Title a']);
+  expect(vi.mocked(syncPersonalItems).mock.calls.every(([used]) => used.keyVersion === 2)).toBe(true);
+  // A page opened anew has seen no newer key.
+  served = older;
+  expect((await sealedCalendarData(session()).listCalendars())[0].name).toBe('Older name');
+});
+
+it('takes no older key when it asks for the keys once more, on the page or for an export', async () => {
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(day);
+  vi.mocked(otherCalendars).mockResolvedValue({ shared: 0, own: 0 });
+  vi.mocked(calendarCrypto.exportEnd).mockImplementation(async () => piece('end'));
+  vi.mocked(calendarCrypto.exportItem).mockRejectedValue(new Error('Calendar operation failed'));
+  const older = { ...work, keyVersion: 1 };
+  vi.mocked(personalCalendars).mockImplementation(async (_signal, _guard, _ready, id) => [id ? older : newer(work)]);
+  opensWith('never');
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  expect((await data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).map((e) => e.title)).toEqual([UNREADABLE_TITLE]);
+  expect(only()).toEqual(['work']);
+  expect(await data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).toEqual([]); // closed by now
+  opensWith('newer');
+  const out = await sealedCalendarData(session()).exportAll(new AbortController().signal, () => {});
+  expect(out.calendars.map((c) => [c.name, c.unreadable.length])).toEqual([['Work', 1]]);
+  expect(vi.mocked(syncPersonalItems).mock.calls.every(([used]) => used.keyVersion === 2)).toBe(true);
 });
 
 it('an export reads the keys once more before it lists an entry or a calendar as closed', async () => {

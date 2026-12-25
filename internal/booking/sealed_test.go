@@ -2,6 +2,7 @@ package booking
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,19 +17,23 @@ func TestPlain(t *testing.T) {
 	berlin := zone(t, "Europe/Berlin")
 	now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
 	slot := Interval{Start: now.Add(24 * time.Hour), End: now.Add(25 * time.Hour)}
-	made := func(change func(cal *ical.Calendar, ev *ical.Component)) *ical.Calendar {
+	written := func(change func(cal *ical.Calendar, ev *ical.Component)) []byte {
 		t.Helper()
 		cal, err := Event("u1", "type-1", "Intro call", "host@example.test", "vera@example.test", "Vera", "See https://example.test", "https://cal.example.test/book/m#x", berlin, slot, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		change(cal, eventIn(cal))
-		// As it is opened: written out and read again.
 		var b bytes.Buffer
 		if err := ical.NewEncoder(&b).Encode(cal); err != nil {
 			t.Fatal(err)
 		}
-		if cal, err = ical.NewDecoder(&b).Decode(); err != nil {
+		return b.Bytes()
+	}
+	read := func(raw []byte) *ical.Calendar { // as it is opened
+		t.Helper()
+		cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
+		if err != nil {
 			t.Fatal(err)
 		}
 		return cal
@@ -87,16 +92,41 @@ func TestPlain(t *testing.T) {
 			setRaw(a, ical.PropTrigger, "-PT5M")
 			ev.Children = append(ev.Children, a)
 		}, false, false},
-		"with a second event": {child(ical.CompEvent), false, false},
-		"with a task":         {child(ical.CompToDo), false, false},
-		"with a journal":      {child(ical.CompJournal), false, false},
+		"with two titles in one":       {set(ical.PropSummary, "One,Two"), false, false},
+		"with two descriptions in one": {set(ical.PropDescription, "One,Two"), false, false},
+		"with a title that isn't text": {set(ical.PropSummary, `One\`), false, false},
+		"with text on more lines":      {set(ical.PropDescription, `One\nTwo\, three`+"\tand"), false, true},
+		"without a description":        {func(_ *ical.Calendar, ev *ical.Component) { ev.Props.Del(ical.PropDescription) }, false, true},
+		"with a second event":          {child(ical.CompEvent), false, false},
+		"with a task":                  {child(ical.CompToDo), false, false},
+		"with a journal":               {child(ical.CompJournal), false, false},
 		"with nothing": {func(cal *ical.Calendar, _ *ical.Component) {
 			child(ical.CompToDo)(cal, nil)
 			cal.Children = cal.Children[len(cal.Children)-1:]
 		}, false, false},
 	} {
-		if cal := made(c.change); Plain(cal, c.room) != c.plain {
+		if cal := read(written(c.change)); Plain(cal, c.room) != c.plain {
 			t.Errorf("%s: plain %v, want %v", name, !c.plain, c.plain)
+		}
+	}
+	// What the encoder would never write, and the decoder reads all the same.
+	raw := string(written(func(cal *ical.Calendar, ev *ical.Component) { ev.Props.SetText(ical.PropSummary, "Intro call") }))
+	for name, c := range map[string][2]string{
+		"in the title":          {"SUMMARY:Intro", "SUMMARY:Intro\rURL:https://example.test/x\rX:"},
+		"in the description":    {"DESCRIPTION:Booked", "DESCRIPTION:Booked\rATTACH:https://example.test/x\rX:"},
+		"in the visitor's name": {"CN=Vera", "CN=Ve\rra"},
+		"in the calendar":       {"VERSION:2.0", "VERSION:2.0\rX"},
+		"in a time zone":        {"TZID:Europe/Berlin", "TZID:Europe\r/Berlin"},
+		"in a zone's rule":      {"TZOFFSETTO:+0100", "TZOFFSETTO:+0100\r"},
+		"that ends text":        {"SUMMARY:Intro", "SUMMARY:Intro\x00"},
+		"that deletes":          {"SUMMARY:Intro", "SUMMARY:Intro\x7f"},
+	} {
+		changed := strings.Replace(raw, c[0], c[1], 1)
+		if changed == raw {
+			t.Fatalf("%s: nothing to change in\n%s", name, raw)
+		}
+		if Plain(read([]byte(changed)), false) {
+			t.Errorf("a control character %s: plain", name)
 		}
 	}
 }

@@ -3,7 +3,9 @@ package booking
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-ical"
 
@@ -80,7 +82,9 @@ var (
 // one event at one time with its text and its two people, and the time zones it names. The
 // visitor's browser seals it and the server can't look inside, so a repetition, an alarm, an
 // attachment, a link or anything else in it was put there by somebody, never by a booking page.
-// A meeting's room (calendar.SetConference) is let in where room says the server added one.
+// A meeting's room (calendar.SetConference) is let in where room says the server added one. Its text is
+// one value each, without control characters: a CR alone is a line's end to some programs, though not
+// to the decoder it was read with.
 func Plain(cal *ical.Calendar, room bool) bool {
 	if !only(cal.Props, []string{ical.PropVersion, ical.PropProductID, ical.PropCalendarScale}, nil) {
 		return false
@@ -116,7 +120,8 @@ func Plain(cal *ical.Calendar, room bool) bool {
 }
 
 // only reports whether props has no property but names, each at most once (an attendee twice: the
-// member and the visitor), and no parameter but those listed for it.
+// member and the visitor), no parameter but those listed for it, no control character anywhere, and one
+// text in what holds text.
 func only(props ical.Props, names []string, params map[string][]string) bool {
 	for name, ps := range props {
 		most := 1
@@ -127,8 +132,16 @@ func only(props ical.Props, names []string, params map[string][]string) bool {
 			return false
 		}
 		for _, p := range ps {
-			for param := range p.Params {
-				if !slices.Contains(params[name], param) {
+			if strings.ContainsFunc(p.Value, control) {
+				return false
+			}
+			if name == ical.PropSummary || name == ical.PropDescription {
+				if texts, err := p.TextList(); err != nil || len(texts) != 1 {
+					return false
+				}
+			}
+			for param, values := range p.Params {
+				if !slices.Contains(params[name], param) || slices.ContainsFunc(values, func(v string) bool { return strings.ContainsFunc(v, control) }) {
 					return false
 				}
 			}
@@ -136,3 +149,6 @@ func only(props ical.Props, names []string, params map[string][]string) bool {
 	}
 	return true
 }
+
+// control is a control character iCalendar has no place for in a line: all but the tab.
+func control(r rune) bool { return r != '\t' && unicode.IsControl(r) }

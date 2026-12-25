@@ -463,7 +463,8 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 }
 
 // origin is Origin as a view shows it, nil when everything is the holder's. A booking names its
-// visitor: the address the server sent the confirmation to, and the name they gave.
+// visitor: the address the server sent the confirmation to, and the name they gave, as long as a booking
+// page takes one and without the curly quotes a client may set around it.
 func (o *OpenedItem) origin() map[string]any {
 	if o.Origin == (Origin{}) {
 		return nil
@@ -476,7 +477,13 @@ func (o *OpenedItem) origin() map[string]any {
 		}
 		for _, p := range o.Master.Props[ical.PropAttendee] {
 			if a := skeleton.NormalizeAddress(p.Value); a != organizer {
-				from["name"], from["email"] = harmless(p.Params.Get(ical.ParamCommonName)), harmless(strings.TrimPrefix(a, "mailto:"))
+				name := []rune(strings.TrimSpace(strings.Map(func(r rune) rune {
+					if strings.ContainsRune("“”„‟", r) {
+						return -1
+					}
+					return r
+				}, harmless(p.Params.Get(ical.ParamCommonName)))))
+				from["name"], from["email"] = string(name[:min(len(name), booking.MaxName)]), harmless(strings.TrimPrefix(a, "mailto:"))
 			}
 		}
 	}

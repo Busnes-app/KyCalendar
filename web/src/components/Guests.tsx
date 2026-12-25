@@ -370,6 +370,8 @@ export function guestParts(data: GuestData) {
     const series = event.recurring || !!event.repeat.freq;
     const own = mine && !series;
     const invite = event.invite!;
+    // An answer saves the event as the user's own, so one with text of others takes none.
+    const answers = own && !invite.ended && !event.origin;
     const act = useAct();
     const { deliveries, row, summary } = useSending({ data, event: own ? event : undefined, dirty: false, ...rest });
     const [last, setLast] = useState<Answer | 'remove'>();
@@ -400,9 +402,9 @@ export function guestParts(data: GuestData) {
       <>
         {readOnly}
         <p>Organized by <bdi>{shownText(invite.organizer)}</bdi></p>
-        {!invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{own && !invite.ended && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
+        {!invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{answers && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
         {invite.guests.length > 0 && <ul className="kc-people" aria-label="Guests">{invite.guests.map((g) => <li key={g.address}><span><bdi>{shownText(g.address)}</bdi></span></li>)}</ul>}
-        {own && !invite.ended && (
+        {answers && (
           <div className="kc-actions" role="group" aria-label="Your answer">
             {ANSWERS.map(([value, label]) => <button key={value} type="button" className="btn-secondary kc-answer" aria-pressed={invite.answer === value} aria-disabled={act.busy} onClick={() => void answer(value)}>{label}</button>)}
           </div>

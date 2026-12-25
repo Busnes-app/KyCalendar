@@ -97,6 +97,7 @@ const PROBLEMS: Record<string, string> = {
   not_attendee: "This person isn't invited to the event any more.",
   event_ended: 'This event was cancelled. You can copy it as a new event.',
   not_invited: 'This invitation is for somebody else.',
+  not_holders: "This event holds text that isn't from the people of your calendar, so it can't be answered here. You can remove it.",
   guest_outside: 'Only people in your organization can be invited for now. Nothing was saved and nobody was told.',
   invitations_unavailable: "Inviting people isn't available yet. Nothing was saved. You can save without telling them.",
   quota: 'Your storage is full. Nothing was saved.',
@@ -399,7 +400,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       if (c.readOnly) continue; // no answer can be saved until its key is replaced
       const open = [...items.values()].flatMap((item) => {
         const invite = item.meeting;
-        if (!invite || invite.mine || invite.ended || item.unreadable || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
+        if (!invite || invite.mine || invite.ended || item.unreadable || item.origin || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
         const event = host.view(c.id, item);
         if (!event || event.repeat?.freq) return []; // a series can't be answered yet
         // An all-day event is over at midnight here, not at midnight in UTC.
@@ -443,6 +444,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     waiting = [];
     lost = undefined;
     ids = undefined;
+    last = Promise.resolve(); // it holds what the last operation answered
   }, { once: true });
 
   return {

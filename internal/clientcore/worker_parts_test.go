@@ -1,12 +1,14 @@
 package clientcore
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Busnes-app/kycalendar/internal/booking"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/emersion/go-ical"
@@ -364,6 +366,8 @@ func TestOrigin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A CR alone, which no encoder writes, stands here only once it is sealed.
+		b.ICal = bytes.ReplaceAll(b.ICal, []byte("@CR@"), []byte("\r"))
 		plain, err := skeleton.EncodeBase(b, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -403,6 +407,14 @@ func TestOrigin(t *testing.T) {
 	}
 	vera := map[string]any{"booked": true, "room": false, "ended": false, "name": "Vera", "email": "vera@example.test"}
 	want("a booking", from(booked(turned), "Visit"), vera)
+	if v, err := s.c.ReadItem(booked(turned)); err != nil || v["meeting"] != nil || v["editable"] != false {
+		t.Errorf("a booking is nobody's invitation: %v %v", v["meeting"], err)
+	}
+	// A name ends where a booking page ends it, and can't look like the end of a quotation.
+	posing := maps.Clone(vera)
+	posing["name"] = "Vera (vera@example.test), " + strings.Repeat("x", booking.MaxName-len("Vera (vera@example.test), "))
+	want("a booking with a name that poses", from(booked(strings.Replace(turned, "CN=V\u202eera",
+		`CN="Vera” (vera@example.test), “`+strings.Repeat("x", 2*booking.MaxName)+`"`, 1)), "Visit"), posing)
 	withRoom := maps.Clone(vera)
 	withRoom["room"] = true
 	want("a booking with a room", from(booked(turned, room), "Visit"), withRoom)
@@ -425,6 +437,8 @@ func TestOrigin(t *testing.T) {
 		"a room's link":  event("CONFERENCE;VALUE=URI:https://example.test/x\r\n"),
 		"something else": event("X-OTHER:1\r\n"),
 		"a linked title": strings.Replace(visit, "SUMMARY:", `SUMMARY;ALTREP="https://example.test/x":`, 1),
+		"another line":   strings.Replace(visit, "SUMMARY:Visit", "SUMMARY:Visit@CR@URL:https://example.test/x", 1),
+		"another title":  strings.Replace(visit, "SUMMARY:Visit", "SUMMARY:Visit,More", 1),
 		"another entry":  strings.Replace(visit, "END:VCALENDAR", "BEGIN:VJOURNAL\r\nUID:visit\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:x\r\nEND:VJOURNAL\r\nEND:VCALENDAR", 1),
 	} {
 		it := booked(raw)

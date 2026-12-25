@@ -67,7 +67,8 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
   - A message is refused that names no organizer, is about another event than the copy, or is larger than what
     this client sends (`guests_edge_test.go`).
     A signed CANCEL or times-only change keeps the copy's text, so `Copy.Source` decides whose it stays:
-    not one and the same signer's means "mail" (`TestSignedChangeOverUnconfirmedText`).
+    not one and the same signer's means "mail" (`TestSignedChangeOverUnconfirmedText`). Of a `Foreign` copy (text
+    of a visitor, the server or somebody whose access ended) no text goes on: the message's own is filed (`cmd/calendarwasm` `TestAnswerSealsNoForeignText`).
   - What was called off or removed doesn't come back by itself: `InvitationAgain` is the person's decision.
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 

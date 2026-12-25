@@ -7,7 +7,7 @@ import type { TasksData } from './tasksData';
 import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
 import type { CalendarData, Late } from './calendarData';
-import { createCollection, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { closedName, createCollection, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
@@ -49,7 +49,7 @@ export function toCalendarInfo(c: PersonalCalendar, colors: Record<string, strin
   return {
     id: c.id, name: c.name, color: colors[c.id] ?? '', description: '', kind: 'personal',
     role: c.shared ? (c.readOnly ? 'reader' : 'editor') : c.readOnly && !(c.subscribed && !c.due && !c.unreadable) ? 'reader' : 'owner', components: c.components,
-    ...(c.shared ? { shared_by: c.shared.owner } : {}),
+    ...(c.shared ? { shared_by: c.shared.owner } : {}), ...(c.due ? { due: true } : {}),
     ...(c.subscribed && !c.shared ? { subscription: subscription ?? { host: '', refreshed_at: null, checked_at: null } } : {}),
   };
 }
@@ -242,6 +242,18 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const waiting = new Map<string, Promise<ItemSnapshot>>();
   // The record each snapshot was opened with.
   const openedWith = new WeakMap<ItemSnapshot, PersonalCalendar>();
+  // The newest key each calendar opened with since the page was loaded. One that comes back with an older
+  // key stays closed, whatever is or was listed meanwhile.
+  const newest = new Map<string, number>();
+  const older = (c: PersonalCalendar) => !c.unreadable && (c.keyVersion ?? 0) < (newest.get(c.id) ?? 0);
+  function accepted(c: PersonalCalendar): PersonalCalendar {
+    if (older(c)) {
+      const { due: _due, ...row } = c;
+      return { ...row, name: closedName(!!c.shared), readOnly: true, unreadable: true };
+    }
+    if (!c.unreadable && c.keyVersion !== undefined) newest.set(c.id, c.keyVersion);
+    return c;
+  }
   const sameKeys = (a: PersonalCalendar, b: PersonalCalendar) => JSON.stringify(a.snapshot) === JSON.stringify(b.snapshot);
   function sync(calendar: PersonalCalendar): Promise<ItemSnapshot> {
     const same = waiting.get(calendar.id);
@@ -260,7 +272,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         openedWith.set(snapshot, c);
         return snapshot;
       };
-      const prior = good.get(calendar.id), used = find(calendar.id) ?? calendar;
+      const known = find(calendar.id), prior = good.get(calendar.id), used = known && !known.unreadable ? known : calendar;
+      if (used.unreadable || older(used)) throw new ApiError(0, 'closed', "This calendar can't be opened right now.");
       let snapshot = await read(used, prior);
       // The calendar's key may have been replaced since it was listed: then its entries are read again
       // under the keys it has now, before one counts as closed.
@@ -289,7 +302,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   }
 
   /** Reads one calendar's keys and chain once more and keeps them, unless a newer listing has. False when
-   * they couldn't be asked for; a calendar that doesn't open with them stays as it was. */
+   * they couldn't be asked for; a calendar that doesn't open with them stays as it was, and one that comes
+   * back with an older key is closed. */
   async function reopen(id: string): Promise<boolean> {
     const n = ++listings, half = find(id)?.shared ? 'theirs' : 'own';
     const work = (signal: AbortSignal) => personalCalendars(signal, () => session.guard(), undefined, id);
@@ -303,8 +317,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     signal.throwIfAborted();
     if (again?.unanswered) return false;
     const known = find(id);
-    if (known && again && !again.unreadable && n >= arranged[half] && (known.unreadable || !sameKeys(known, again))) {
-      collections = collections.map((c) => (c === known ? again : c));
+    if (known && again && !again.unreadable && n >= arranged[half] && (older(again) ? !known.unreadable : known.unreadable || !sameKeys(known, again))) {
+      const row = accepted(again);
+      collections = collections.map((c) => (c === known ? row : c));
       tell('calendars');
     }
     return true;
@@ -347,7 +362,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const checks = setInterval(whenVisible, sharedCheck);
   signal.addEventListener('abort', () => {
     clearInterval(checks);
-    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked]) kept.clear();
+    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked, newest]) kept.clear();
     collections = [];
     unopened = 0;
     listed = othersListed = pendingCreate = pendingSubscribe = undefined;
@@ -469,15 +484,17 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     }
   }
 
-  // The item an event view came from, as last read; a view older than it is a conflict. With `guests` it may
-  // be somebody else's event, or a cancelled one, which no ordinary write changes.
-  async function itemOf(ev: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>, guests = false) {
+  // The item an event view came from, as last read; a view older than it is a conflict. For `guests` it may
+  // be somebody else's event, or a cancelled one, which no ordinary write changes; to `remove`, one that holds
+  // text of others, as long as it has no guests, who are asked about first.
+  async function itemOf(ev: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>, to: 'change' | 'guests' | 'remove' = 'change') {
     const c = find(ev.calendar_id);
     if (c) await syncs.get(c.id)?.catch(() => undefined);
     const snapshot = c && good.get(c.id);
     const item = snapshot && [...snapshot.items.values()].find((i) => (i.wire.uid || i.name) === ev.uid);
     if (!c || !item) throw new ApiError(404, 'not_found', 'This event is no longer here.');
-    if (item.etag !== ev.etag || item.unreadable || (item.editable !== true && !(guests && item.meeting)) || c.readOnly || c.unreadable) throw conflict();
+    const may = item.editable === true || (to === 'guests' ? !!item.meeting : to === 'remove' && !!item.origin && !item.meeting);
+    if (item.etag !== ev.etag || item.unreadable || !may || c.readOnly || c.unreadable) throw conflict();
     return { c, item };
   }
 
@@ -516,10 +533,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     try {
       await write(c, uid + '.ics', out);
     } catch (error) {
+      if (signal.aborted) throw error; // nothing of it is kept past the lock
       if (retry && error instanceof ApiError && error.status === 412) {
         // Checking can fail too; until it answers, the next try still names this object.
         pendingCreate = { key, uid };
         const there = await landed(c, uid, title);
+        signal.throwIfAborted();
         pendingCreate = undefined;
         if (there) return uid;
       }
@@ -666,6 +685,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       rows = rows.filter((c) => listing > (withdrawn.get(c.id) ?? 0));
       for (const c of collections) if (c.shared && !rows.some((r) => r.id === c.id)) forget(c.id);
     }
+    rows = rows.map(accepted);
     // The default calendar lists first, so it shows the accent like a self-hosted default. Calendars of
     // others come last.
     const first = session.identity?.defaultCalendarID;
@@ -736,10 +756,11 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       return { etag: '' };
     },
     async deleteEvent(ev, scope) {
-      const { c, item } = await itemOf(ev);
+      const occurrence = scope === 'this' && ev.recurrence_id;
+      const { c, item } = await itemOf(ev, occurrence ? 'change' : 'remove');
       await session.guard(true);
-      const out: SealedWrite = scope === 'this' && ev.recurrence_id
-        ? await calendarCrypto.deletePersonalOccurrence(c.snapshot, item.wire, ev.recurrence_id)
+      const out: SealedWrite = occurrence
+        ? await calendarCrypto.deletePersonalOccurrence(c.snapshot, item.wire, occurrence)
         : { delete: true };
       await write(c, item.name, out, item);
     },
@@ -781,6 +802,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       if (!id) {
         id = crypto.randomUUID();
         await createCollection(session, id, name, 'VEVENT', true);
+        signal.throwIfAborted();
         pendingSubscribe = { id, name };
       }
       saveColor(id, color);
@@ -980,7 +1002,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
           calendars[i] = await exportCollection(used, snapshot.items, asOf, page);
           if (last || calendars[i].unreadable.every((item) => item.unreadable)) return;
           if (!(await reopen(id))) throw unanswered();
-          if (sameKeys(now(), used)) return;
+          if (now().unreadable || sameKeys(now(), used)) return;
         }
       };
       // A calendar may change while the others are read. Each is looked at once more, and read again
@@ -1002,7 +1024,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const guests = guestsData(session, {
     own: () => collections.filter((c) => !c.shared && !c.unreadable && !c.subscribed && c.components.includes('VEVENT')),
     sync,
-    item: (ev) => itemOf(ev, true),
+    item: (ev) => itemOf(ev, 'guests'),
     fields: eventFields,
     view: eventView,
     conflict,

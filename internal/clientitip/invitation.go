@@ -100,16 +100,20 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		}
 	}
 	over := have != nil && itip.Ended(have)
+	stays := have // what of the copy goes on in the next one
+	if cp.Foreign {
+		stays = nil
+	}
 	kept := false // the copy's text stays, whoever wrote it
 	var next *ical.Calendar
 	switch {
 	case f.method == itip.MethodCancel:
 		out.Outcome = InvitationCancel
-		if have == nil {
+		if stays == nil {
 			next = markOf(msg)
 			break
 		}
-		next, kept = have, true
+		next, kept = stays, true
 		setText(next, ical.PropStatus, "CANCELLED")
 		setSequence(next, max(itip.Sequence(have), itip.Sequence(msg)))
 	case f.method != itip.MethodRequest || itip.Ended(msg):
@@ -122,11 +126,11 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		next, err = itip.AttendeeCopy(msg, nil, self)
 	default:
 		out.Outcome = InvitationUpdate
-		if out.TimesOnly {
-			keepText(msg, have)
+		if out.TimesOnly && stays != nil {
+			keepText(msg, stays)
 			kept = true
 		}
-		next, err = itip.AttendeeCopy(msg, have, self)
+		next, err = itip.AttendeeCopy(msg, stays, self)
 	}
 	if err != nil {
 		return nil, ErrEnvelope

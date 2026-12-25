@@ -49,7 +49,9 @@ the formats and their checks.
   other part keeps the item closed (`TestPartsWithoutTheHoldersKeyOpenAsUntrusted`, `TestOtherPartsWithoutTheHoldersKeyStayClosed`).
   `OpenedItem.Origin` says so (`Booked`, `Room`, `Ended`), and `ReadItem` answers it as `origin`, with the visitor's `name` and `email` of a
   booking: every client shows it with the entry. Text of an entry that can't be edited comes without `Bidi_Control` characters. A booking
-  that holds more than a booking page makes (`booking.Plain`) stays closed (`TestOrigin`).
+  that holds more than a booking page makes (`booking.Plain`) stays closed (`TestOrigin`). The name comes without curly quotes and at
+  most `booking.MaxName` long. A booking has no `meeting`: nobody invited its holder. `Copy()` marks an entry with an origin as `Foreign`
+  (see `internal/clientitip`).
   Skeleton times must match the newest base except for a booking, whose moves change only the skeleton.
   All calendar-key parts of an entry must be one hand's (`oneHand`, `TestOneHand`): the version never goes down in the order of
   `seq`, and a doubted or late part beside a trusted one closes the entry. A room's link must be `https` with a host (`TestRoomLinks`).

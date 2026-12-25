@@ -138,7 +138,7 @@ export function TaskDialog({ task, lists, defaultList, subtasks, drive = '', ini
     <Modal title={task ? (readOnly ? 'Task' : 'Edit task') : 'New task'} onClose={onClose} wide closable>
       <form className="kc-form tk-form" onSubmit={save}>
         {originNotes(task?.origin).map((note) => <p key={note} className="kc-hint" role="note">{note} You can't change it here.</p>)}
-        {readOnly && !task?.origin && <p className="kc-hint" role="note">This list is read-only for you.</p>}
+        {readOnly && !task?.origin && <p className="kc-hint" role="note">{lists.find((l) => l.id === task?.calendar_id)?.due ? "View only until its list's encryption key is replaced." : 'This list is read-only for you.'}</p>}
         <label htmlFor="tk-title-input">Title</label>
         <input id="tk-title-input" value={title} maxLength={1000} required disabled={readOnly} autoFocus={!task} onChange={(e) => setTitle(e.target.value)} />
         {!task && (

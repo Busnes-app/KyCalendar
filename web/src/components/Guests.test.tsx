@@ -279,6 +279,18 @@ describe('being invited', () => {
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Close']);
   });
 
+  it('takes no answer to an event that holds text of others, and still removes it', async () => {
+    const data = source();
+    const { onDone } = dialog(data, { event: { ...theirs({ signed_by: undefined }), origin: { booked: false, room: true, ended: false } } });
+    expect(screen.getByText('The server added the video link.')).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Your answer' })).toBeNull();
+    expect(screen.queryByText(/Your answer goes to/)).toBeNull();
+    click('Remove from calendar');
+    click('Remove');
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(vi.mocked(data.answer).mock.calls.map((c) => c[1])).toEqual([{ remove: true, quiet: undefined }]);
+  });
+
   it('lets go of the user’s own cancelled event only when everybody was told', async () => {
     const pending = source({ deliveries: vi.fn(async () => new Map([['m1', { state: 'pending' as const, reason: '' }]])) });
     dialog(pending, { event: event(invite({ ended: true }), { editable: false, cancelled: true }) });

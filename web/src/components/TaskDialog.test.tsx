@@ -52,6 +52,11 @@ describe('TaskDialog', () => {
     expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual(["Written by somebody whose access had ended. You can't change it here."]);
   });
 
+  it('says that a list waits for its new encryption key', () => {
+    render(<TaskDialog task={{ ...task, editable: false }} lists={lists.map((l) => (l.id === task.calendar_id ? { ...l, role: 'reader', due: true } : l))} defaultList="cal_t" subtasks={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
+    expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual(['View only until its list\'s encryption key is replaced.']);
+  });
+
   it('asks for the list when the user has none of their own', async () => {
     const calls = capture();
     render(<TaskDialog task={null} lists={[{ ...lists[0], role: 'editor', shared_by: 'ann@example.test' }]} defaultList="" subtasks={[]} onClose={vi.fn()} onChanged={vi.fn()} />);

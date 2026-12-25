@@ -246,8 +246,8 @@ func TestBookingOpensForItsHost(t *testing.T) {
 	col, name := b.opens(b.alice, b.alice, b.calID), sec.UID+".ics"
 	title := "Intro call (" + p6Name + ")"
 	view := b.reads(col, b.item(b.alice, b.calID, name), title, "MARKER-NOTE", false)
-	if m := view["meeting"].(map[string]any); m["mine"] != false || len(m["guests"].([]any)) != 1 {
-		t.Fatalf("guests: %v", m)
+	if m, ok := view["meeting"]; ok {
+		t.Fatalf("a booking shows as somebody's invitation: %v", m)
 	}
 
 	rec := b.visit(v, "POST", "/api/book/manage", map[string]string{"id": sec.UID, "token": sec.Token})

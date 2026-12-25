@@ -273,6 +273,17 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
     void act(() => data.deleteEvent!(event, scope), 'Could not delete the event');
   }
 
+  // An event with text that isn't from the calendar's people can't be changed, only taken away. One with
+  // guests is removed where they are listed.
+  const removable = !!event?.origin && !event.invite && !!calendar && canAddEvents(calendar) && !!data.deleteEvent;
+  function takeAway() {
+    if (!event) return;
+    if (!window.confirm(event.origin?.booked
+      ? 'Remove this booking from the calendar? No mail is sent: write to the person who booked it yourself. The link they got then says that the booking is cancelled.'
+      : event.recurring ? 'Remove every occurrence of this event?' : 'Remove this event from the calendar?')) return;
+    void act(() => data.deleteEvent!(event, 'all'), 'Could not remove the event');
+  }
+
   // Join for anyone the event carries a room for; the organizer sees the room's state too.
   const room = (
     <>
@@ -324,6 +335,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           {invitation}
           {G && event!.invite && <G.Details event={event!} own={ownCalendar} invitations={invitations} onSent={setSent} onDone={onDone} onCopy={onCopy && writable.length > 0 && invitations ? () => onCopy({ ...formFromEvent(event!, 'all'), freq: '', weekdays: [] }, had) : undefined} />}
           <div className="modal-actions">
+            {removable && <button type="button" className="btn-danger push-start" disabled={busy} onClick={takeAway}>Remove from calendar</button>}
             <button type="button" className="btn-secondary" ref={closeBtn} onClick={onClose}>Close</button>
           </div>
         </div>

@@ -130,6 +130,17 @@ it('lists no invitation to answer in a calendar that takes no change', async () 
   expect(data.waiting()).toHaveLength(1);
 });
 
+it('lists no invitation that holds text of others, and says why it takes no answer', async () => {
+  items = [{ ...stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), 'u5'), origin: { booked: false, room: true, ended: false } }];
+  request.mockResolvedValue({ people: [{ account: 'usr_anna', email: 'anna@x.test', trust: 'verified' }] });
+  const data = start();
+  await data.refresh();
+  expect(data.waiting()).toEqual([]);
+  request.mockResolvedValue({ problem: 'not_holders' });
+  await expect(data.answer(event(items[0]), { answer: 'ACCEPTED' })).rejects.toThrow("can't be answered here");
+  expect(puts()).toEqual([]);
+});
+
 it('names a guest who has left when the server refuses the message to them, and then goes on without it', async () => {
   answers = [Response.json({ code: 'unknown_recipient', guests: ['cleo@x.test'] }, { status: 422 })];
   const data = start();

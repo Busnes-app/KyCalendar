@@ -11,6 +11,8 @@ export interface CalendarInfo {
   subscription?: SubscriptionInfo;
   // Shared by another person, by address ('' while unknown); never set on the user's own calendar.
   shared_by?: string;
+  // Its encryption key must be replaced before anything in it may change.
+  due?: true;
 }
 export type Component = 'VEVENT' | 'VTODO';
 // HOLDS are the component sets a calendar can be created with.

@@ -67,7 +67,7 @@ it('says what comes from a visitor, from the server or from somebody without acc
   const { html, doc } = page([calendar({ items: [item({ title: 'A\u202eB', origin: booked }), item({ title: 'Plain' })] }),
     calendar({ kind: 'VTODO', items: [item({ origin: { booked: false, room: false, ended: true } })] })]);
   const from = [...doc.querySelectorAll('article')].map((a) => [...a.querySelectorAll('dt')].filter((d) => d.textContent === 'From').map((d) => d.nextElementSibling!.textContent));
-  expect(from).toEqual([['Booked on a booking page by “Eve <b>” (eve@example.test).\nThe server added the video link.'], [], ['Written by somebody whose access had ended.']]);
+  expect(from).toEqual([['Booked on a booking page by eve@example.test (name given: Eve <b>).\nThe server added the video link.'], [], ['Written by somebody whose access had ended.']]);
   expect(html).not.toMatch(/\p{Bidi_Control}/u);
   expect(doc.querySelector('h3')!.textContent).toBe('AB');
 });
