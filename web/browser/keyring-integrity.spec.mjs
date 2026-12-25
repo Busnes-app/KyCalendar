@@ -1011,6 +1011,10 @@ test.describe('events with guests', () => {
     await anna.dialog.getByRole('button', { name: 'Add' }).click();
     await expect(anna.dialog.getByRole('alert')).toContainText("isn't available yet");
     await shot(anna.page, 'people');
+    // An address left in the field was meant for somebody: nothing is saved past it.
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await expect(anna.dialog.getByRole('alert').filter({ hasText: 'under People first' })).toBeVisible();
+    await anna.dialog.getByLabel(/^People/).fill('');
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
     await expect(anna.dialog.getByRole('heading', { name: 'Tell 2 people?' })).toBeFocused();
     await shot(anna.page, 'tell');

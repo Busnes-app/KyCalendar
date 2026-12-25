@@ -201,6 +201,12 @@ describe('being invited', () => {
     expect(data.compared).toHaveBeenCalledWith(bob);
   });
 
+  it('names the address a person was known under when they use another one', () => {
+    const { item } = list([{ key: 'inbox/i1', kind: 'invitation', outcome: 'new', message, trust: 'changed', from: { ...bob, knownEmail: 'rob@x.test' }, organizer: 'bob@x.test', event: event(undefined, { title: 'Moved' }) }]);
+    expect(item('Moved').getByText(/You know this person as/).textContent).toBe('You know this person as rob@x.test. They now use bob@x.test.');
+    expect(item('Moved').queryByText('Yes')).toBeNull();
+  });
+
   it('says that somebody invites again, and a No then keeps it away', async () => {
     const w: Waiting = { key: 'inbox/i1', kind: 'invitation', outcome: 'again', message, trust: 'known', from: { ...bob, trust: 'known' }, organizer: 'bob@x.test', event: event(undefined, { title: 'Twice' }) };
     const { data, item } = list([w]);

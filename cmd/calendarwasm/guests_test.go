@@ -697,6 +697,56 @@ func TestGuestsComparedNumber(t *testing.T) {
 	}
 }
 
+// Somebody remembered signs another address with the same key: what bob accepted, or even compared, was the old
+// address, so nothing is taken from the new one or sent there until he compares the number again.
+func TestGuestsKnownPersonsNewAddress(t *testing.T) {
+	for _, before := range []string{clientcore.TrustKnown, clientcore.TrustVerified} {
+		t.Run(before, func(t *testing.T) {
+			defer wipeAccount()
+			w := newTown(t, "alice", "bob")
+			alice, bob := w.people["alice"], w.people["bob"]
+			compare := func() {
+				t.Helper()
+				bob.signIn()
+				out := invokeAccount(t, confirmContact, mustJSON(t, confirmRequest{Binding: strings.Repeat("e", 64), Pins: bob.pins, Account: "alice",
+					Contact: w.served["alice"], Head: servedHead(t, w.served["alice"]), Compared: true}))
+				for _, st := range steps(t, out) {
+					var b struct{ Record, Sealed []byte }
+					json.Unmarshal([]byte(st.Body), &b)
+					bob.pins = append(bob.pins, pinSnapshot{Record: b.Record, Sealed: b.Sealed, AccountKeyVersion: 1})
+				}
+				wipeAccount()
+			}
+			if before == clientcore.TrustVerified {
+				compare()
+			}
+			alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+			bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), map[string]int{clientcore.TrustKnown: 1}[before])
+			alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(15, "SECRET lunch")), Guests: at("bob")}, 0)
+			is(t, "before", bob.try(openInboxItem, bob.newest(guestRequest{})), map[string]any{"trust": before})
+
+			alice.m.rename(t, "boss@example.test")
+			w.served["alice"] = alice.m.chains()
+			wipeAccount()
+			alice.stored, bob.stored = personalItem{UID: lunch, Component: ical.CompEvent}, personalItem{UID: lunch, Component: ical.CompEvent}
+			alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 0)
+			r := bob.newest(guestRequest{})
+			out := bob.try(openInboxItem, r)
+			is(t, "after", out, map[string]any{"trust": clientcore.TrustChanged})
+			is(t, "who", out["from"].(map[string]any), map[string]any{"email": "boss@example.test", "knownEmail": "alice@example.test"})
+			invite := guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("boss")}
+			for what, out := range map[string]map[string]any{"filed": bob.try(fileInboxItem, guestRequest{Auto: true, Inbox: r.Inbox}), "answered": bob.try(fileInboxItem, guestRequest{Answer: "ACCEPTED", Inbox: r.Inbox}), "invited": bob.try(saveGuests, invite)} {
+				if who, _ := out["refused"].([]any); len(who) != 1 || out["body"] != nil || out["steps"] != nil {
+					t.Errorf("%s under the new address: %v", what, out)
+				}
+			}
+			compare()
+			is(t, "compared", bob.try(openInboxItem, r), map[string]any{"trust": clientcore.TrustVerified})
+			bob.do(saveGuests, invite, 0)
+		})
+	}
+}
+
 // What can't be saved says why, and signs nothing.
 func TestGuestsProblems(t *testing.T) {
 	defer wipeAccount()
@@ -808,6 +858,25 @@ func TestGuestsMessageAboutAnotherEvent(t *testing.T) {
 }
 
 // reset is m after they lost their keys: a new identity that the old one didn't sign.
+// rename signs a bundle that names another address, with the same key.
+func (m *member) rename(t *testing.T, email string) {
+	t.Helper()
+	next, err := contentkey.DecodeRecord(m.batch.Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := contentkey.EncodeHashes(next.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Fields = slices.Clone(next.Fields)
+	next.Fields[1], next.Fields[2], next.Fields[3], next.Sigs = []byte(email), []byte("2"), parent, nil
+	if err := next.Sign(contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: m.id, Version: "1"}, m.identity); err != nil {
+		t.Fatal(err)
+	}
+	m.later = [][]byte{next.Encode()}
+}
+
 func (m *member) reset(t *testing.T, email string) contactChains {
 	t.Helper()
 	one := func(raw []byte) []contentkey.Record {

@@ -242,6 +242,9 @@ func (w *guestWork) person(id string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if known := clientcore.PinnedAddress(w.state, id); known != "" && clientitip.MemberAddress(known) != clientitip.MemberAddress(string(head.Field("email"))) {
+		m["knownEmail"] = known // the address they were accepted under
+	}
 	m["trust"] = clientcore.Trust(w.state, id, w.dir[id])
 	return m, nil
 }

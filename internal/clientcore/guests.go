@@ -29,7 +29,8 @@ const (
 	TrustNew      = "new"      // never seen before: using it remembers it
 	TrustKnown    = "known"    // the identity remembered
 	TrustVerified = "verified" // the same, and the user compared its safety number
-	// TrustChanged is another one than remembered, for this account or its address, or one never seen before that
+	// TrustChanged is another one than remembered, for this account or its address, the remembered one under
+	// another address, or one never seen before that
 	// took the place of an older one without its signature. Nothing goes to it until the user accepts it.
 	TrustChanged = "changed"
 )
@@ -52,6 +53,8 @@ func Trust(pins *contentkey.PinState, account string, served *contentkey.Account
 	switch {
 	case !ok || c.Version != head.FieldInt("identity key version") || !bytes.Equal(c.Key, head.Field("identity public key")):
 		return TrustChanged
+	case clientitip.MemberAddress(email) != clientitip.MemberAddress(PinnedAddress(pins, account)):
+		return TrustChanged // the same key: its owner says they have another address now
 	case t.Verified:
 		return TrustVerified
 	}

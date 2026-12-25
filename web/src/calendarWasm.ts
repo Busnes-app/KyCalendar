@@ -51,7 +51,9 @@ export interface SealedInvite {
   organizer: string; mine: boolean; ended: boolean; mark: boolean; answer: string; signed_by?: string; guests: SealedGuest[];
 }
 /** Somebody as their served identity says. `trust`: seen first, remembered, compared, or another one than remembered. */
-export interface GuestPerson { account: string; email: string; safetyNumber: string; head: string; trust: 'new' | 'known' | 'verified' | 'changed' }
+export interface GuestPerson { account: string; email: string; safetyNumber: string; head: string; trust: 'new' | 'known' | 'verified' | 'changed';
+  /** Set when they were accepted under another address: that one. */
+  knownEmail?: string }
 export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'discardGuests' | 'fileInboxItem' | 'openInboxItem' | 'guestPeople';
 /** What a guest operation answers (cmd/calendarwasm guests.go): `steps` go first, in order, then `body` byte for byte. */
 export type GuestResult = {

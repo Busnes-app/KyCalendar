@@ -85,11 +85,12 @@ function Compare({ data, person, onCompared }: { data: GuestData; person: GuestP
   }
   return (
     <div className="kc-compare">
-      <p>{person.trust === 'changed' ? <><strong>The security key of {who} has changed.</strong> Their new safety number:</> : <>Safety number of {who}:</>}</p>
+      <p>{person.knownEmail ? <><strong>You know this person as <bdi>{shownText(person.knownEmail)}</bdi>. They now use {who}.</strong> Their safety number:</>
+        : person.trust === 'changed' ? <><strong>The security key of {who} has changed.</strong> Their new safety number:</> : <>Safety number of {who}:</>}</p>
       <p className="safety-number">{person.safetyNumber}</p>
       <p className="kc-hint">
         Compare it with the number in their Calendar settings, in person or by phone.
-        {person.trust === 'changed' && ' Ask whether they reset their account.'} Confirm only if it matches.
+        {person.knownEmail ? ' Ask whether this is their new address.' : person.trust === 'changed' && ' Ask whether they reset their account.'} Confirm only if it matches.
       </p>
       <button type="button" className="btn-secondary btn-sm" aria-disabled={busy} onClick={() => void confirm()}>The numbers match</button>
       {error && <p role="alert">{error}</p>}
@@ -112,7 +113,7 @@ function Refused({ data, refused, onCompared }: { data: GuestData; refused: Gues
 }
 
 const TRUST = {
-  new: 'Not confirmed yet', known: 'Not confirmed yet', verified: 'Confirmed', changed: 'Their security key has changed',
+  new: 'Not confirmed yet', known: 'Not confirmed yet', verified: 'Confirmed', changed: 'Their security key or address has changed',
 } as const;
 
 /** The people of an event and their safety numbers, read when the user opens it. */
