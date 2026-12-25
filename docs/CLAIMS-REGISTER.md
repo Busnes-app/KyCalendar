@@ -96,12 +96,15 @@ Each claim says what it covers, what it does not, and where it is tested.
 8. **Outside calendars are seen by the server.** It fetches subscription feeds, so it sees the link
    (including a private token) and the content, and seals it on arrival. A stolen database opens a
    stored link together with `KY_ENCRYPTION_KEY`.
-9. **External invitations are ordinary email** once they leave KyPost. Inside the org they are
+9. **External invitations are ordinary email** once they leave KyPost: every mail provider on the way can
+   read them, and the page says so above the whole text before anything is sent. The browser seals each mail
+   to a key of KyPost that the release pins, so KyCalendar's server doesn't read its title, place or notes.
+   Inside the org they are
    signed envelopes: in the hosted web app the organizer's browser seals the event's text for each
    guest and signs it. The server reads who is invited, the times and the answers. A guest who has no
    encryption keys gets the times only. An organizer shows as "Not confirmed yet" until their safety
    number is compared, and a message without a signature the browser can check as "Not confirmed".
-   *Tests:* `TestGuestsRoundTrip`, `TestGuestsUnconfirmed`, `TestGuestsWithAChangedKey`,
+   *Tests:* `TestGuestOutsideInTheModule`, `internal/clientitip/outside_test.go`, `TestGuestsRoundTrip`, `TestGuestsUnconfirmed`, `TestGuestsWithAChangedKey`,
    `web/browser/keyring-integrity.spec.mjs` ("events with guests").
 10. **There is no escrow.** Lost secrets lose content. A recovery code is the user's own.
 

@@ -54,7 +54,9 @@ Use the existing Go client operations for every encoding and cryptographic opera
   still count, the other's are `refused` (`TestGuestsTwoAccountsAtOneAddress`). `taken` on a person says another one is remembered under
   their address, which comparing a number can't settle. `Auto` files only what a remembered person signed;
   it never answers, removes, brings back an ended event (`ask`) or takes unsigned messages. A message about
-  another UID than the item's is refused, and so is mail from outside. `moveMark` seals an ended event's mark
+  another UID than the item's is refused, and so is mail from outside. With `Outside` (addresses the page found
+  outside Krotri) a plan answers `mail`, what each of them would get, until `Approved` repeats exactly that
+  (`TestGuestOutsideInTheModule`); `not_mailable` and `mail_off` are problems. `moveMark` seals an ended event's mark
   for another calendar before its own is deleted. `confirmContact` with `Compared` marks the identity as
   compared, and may be a first contact. `internal/api/testdata/web-guests.json` holds these operations' own
   requests, which the server's tests replay; rewrite it with `TestGuestsFixture -update-fixture`.

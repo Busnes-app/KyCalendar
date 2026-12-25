@@ -221,7 +221,8 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   moved, guests)`. `moved` is the SEQUENCE since which time and place are what they are; a guest is
   `bind(address, removed, versions, answer, earlier)`, a version `bind(sequence, since, message ID,
   arrived, times only, cancel)`, at most 8 per guest, and an answer `bind(PARTSTAT, sequence, named, by)`
-  or zero bytes. A base without guests keeps the three-field header, byte for byte. A reader that knows
+  or zero bytes. A guest who isn't a colleague has a sixth field, how they were told last: `outside` (ordinary
+  mail) or `krotri` (reserved: in the calendar of somebody in another organization); a colleague never has it. A base without guests keeps the three-field header, byte for byte. A reader that knows
   only three fields refuses a base with four, so it can't drop what it doesn't know. The field follows the
   scheduling state's rules in a merge and a fold.
 

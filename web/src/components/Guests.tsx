@@ -380,7 +380,7 @@ export function guestParts(data: GuestData) {
             onChange={(e) => { setAddress(e.target.value); setError(''); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void add(); } }} />
           <button type="button" className="btn-secondary" aria-disabled={busy} onClick={() => void add()}>{busy ? 'Checking…' : 'Add'}</button>
         </div>}
-        {error && <p id={id + '-error'} role="alert">{error}</p>}
+        {error && <p id={id + '-error'} role="alert" ref={reveal}>{error}</p>}
         {summary}
         {event?.invite && <Identities data={data} event={event} />}
       </div>

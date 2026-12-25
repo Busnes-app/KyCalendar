@@ -28,7 +28,8 @@ and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).
 - A merge never takes an address, a parameter or an alarm from where EE4(6) and EE3 say it
   doesn't come from. It flags rather than merges silently.
 - `Guests` is the base header's fourth field, there only when an event has guests: every other base keeps
-  its bytes. An older client refuses such a base (`TestGuestsInABase`).
+  its bytes. An older client refuses such a base (`TestGuestsInABase`). Only a guest who isn't a colleague has
+  a sixth field, how they are told (`Told…`): events with colleagues alone keep their bytes too.
 - Trust entries move only by copying them from the part an item came from, or through a holder's
   edit or `Accept`.
 - **Patches (`EncodePatchV2`/`DecodePatchV2`):**

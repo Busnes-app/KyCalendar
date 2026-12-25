@@ -73,6 +73,13 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     A signed CANCEL or times-only change keeps the copy's text, so `Copy.Source` decides whose it stays:
     not one and the same signer's means "mail" (`TestSignedChangeOverUnconfirmedText`).
   - What was called off or removed doesn't come back by itself: `InvitationAgain` is the person's decision.
+  - People outside (`outside.go`) get ordinary mail through KyPost, sealed to a pinned sending key (`ErrNoMail`
+    without one). `Env.Outside` says who they are; whoever is remembered or served as a colleague never is. A plan
+    seals nothing, for anybody, before the organizer has seen each mail word for word (`GuestPlan.Mail`, then
+    `Env.Approved`). `forOutside` names nobody but the guest, and `calpart.CheckOutgoing`, KyPost's own check,
+    runs on it before it is shown. An organizer outside is answered by mail only if the invitation came by mail
+    and in no other way (`byMail`); what was encrypted until now never goes out as mail by itself
+    (`outside_test.go`).
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 
 ## Verification

@@ -10,7 +10,7 @@ import (
 func guestState() State {
 	return State{{RecurrenceID: "", Moved: 3, Guests: []GuestState{
 		{Address: "mailto:ben@example.com", Versions: []GuestVersion{{Sequence: 2, MessageID: "m-1", Arrived: true}, {Sequence: 4, Since: 3, MessageID: "m-2", TimesOnly: true}},
-			Answer: &GuestAnswer{PartStat: "ACCEPTED", Sequence: 2, Named: true}, Told: ToldOutside},
+			Answer: &GuestAnswer{PartStat: "ACCEPTED", Sequence: 2, Named: true}},
 		{Address: "mailto:carol@example.com", Removed: true, Versions: []GuestVersion{{Sequence: 4, Since: 4, MessageID: "m-3", Cancel: true}},
 			Earlier: &GuestAnswer{PartStat: "DECLINED", By: AnswerUnconfirmed}},
 	}}}
@@ -22,7 +22,7 @@ func TestGuestsEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "00000001310000011a0000000000000001330000010d00000001320000008e000000166d61696c746f3a62656e406578616d706c652e636f6d00000000000000440000001e00000001320000000130000000036d2d31000000013100000000000000000000001e00000001340000000133000000036d2d32000000000000000131000000000000001500000008414343455054454400000001320000000000000000000000076f75747369646500000072000000186d61696c746f3a6361726f6c406578616d706c652e636f6d0000000131000000220000001e00000001340000000134000000036d2d3300000000000000000000000131000000000000001f000000084445434c494e4544000000000000000b756e636f6e6669726d656400000000"
+	const want = "00000001310000010b000000000000000133000000fe000000013200000083000000166d61696c746f3a62656e406578616d706c652e636f6d00000000000000440000001e00000001320000000130000000036d2d31000000013100000000000000000000001e00000001340000000133000000036d2d320000000000000001310000000000000015000000084143434550544544000000013200000000000000000000006e000000186d61696c746f3a6361726f6c406578616d706c652e636f6d0000000131000000220000001e00000001340000000134000000036d2d3300000000000000000000000131000000000000001f000000084445434c494e4544000000000000000b756e636f6e6669726d6564"
 	if hex.EncodeToString(enc) != want {
 		t.Fatalf("guest bytes changed:\n%x", enc)
 	}
@@ -32,6 +32,19 @@ func TestGuestsEncoding(t *testing.T) {
 	}
 	if again, _ := EncodeGuests(s); !bytes.Equal(again, enc) {
 		t.Fatal("the guests don't round-trip byte for byte")
+	}
+	if told := s.Instance("").Guests[0].Told; told != ToldInside {
+		t.Fatalf("whoever was told and has no sixth field is a colleague, not %q", told)
+	}
+	mailed := guestState()
+	mailed[0].Guests[0].Told = ToldOutside
+	longer, err := EncodeGuests(mailed)
+	if err != nil || len(longer) != len(enc)+4+len(ToldOutside) {
+		t.Fatalf("a guest by mail: %d bytes after %d, %v", len(longer), len(enc), err)
+	}
+	s = nil
+	if err := DecodeGuests(longer, &s); err != nil || s.Instance("").Guests[0].Told != ToldOutside {
+		t.Fatalf("a guest by mail doesn't come back: %v", err)
 	}
 	if none, err := EncodeGuests(State{{RecurrenceID: "x", Moved: 1}}); none != nil || err != nil {
 		t.Fatalf("no guests: %x, %v", none, err)
@@ -45,7 +58,7 @@ func TestGuestsEncoding(t *testing.T) {
 		return bindB([]byte(seq), []byte(since), []byte(id), nil, nil, nil)
 	}
 	guest := func(addr string, versions, answer []byte) []byte {
-		return bindB([]byte(addr), nil, versions, answer, nil, nil)
+		return bindB([]byte(addr), nil, versions, answer, nil)
 	}
 	if err := DecodeGuests(g(guest("a", bindB(v("1", "0", "m")), nil)), &State{}); err != nil {
 		t.Fatalf("a plain guest: %v", err)
@@ -61,6 +74,7 @@ func TestGuestsEncoding(t *testing.T) {
 		"a number with a zero":       g(guest("a", bindB(v("01", "0", "m")), nil)),
 		"an unknown answer":          g(guest("a", nil, bindB([]byte("MAYBE"), nil, nil))),
 		"told in an unknown way":     g(bindB([]byte("a"), nil, nil, nil, nil, []byte("fax"))),
+		"a colleague written out":    g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldInside))),
 		"an unknown source":          g(guest("a", nil, bindB([]byte("ACCEPTED"), nil, []byte("server")))),
 		"nine versions": g(guest("a", bindB(v("1", "0", "m"), v("2", "0", "m"), v("3", "0", "m"), v("4", "0", "m"), v("5", "0", "m"),
 			v("6", "0", "m"), v("7", "0", "m"), v("8", "0", "m"), v("9", "0", "m")), nil)),

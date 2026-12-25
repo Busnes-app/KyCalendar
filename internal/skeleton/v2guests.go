@@ -210,7 +210,7 @@ func decAnswer(b []byte) (*GuestAnswer, error) {
 
 // EncodeGuests is s's guests: the sorted list of bind(RECURRENCE-ID, moved, guests) over the
 // instances that have any, guests the sorted list of bind(address, removed, versions, answer,
-// earlier, told) and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
+// earlier), with told as a sixth field only for who isn't a colleague, and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
 // order. It is nil when there are none.
 func EncodeGuests(s State) ([]byte, error) {
 	var el [][]byte
@@ -224,7 +224,11 @@ func EncodeGuests(s State) ([]byte, error) {
 			for _, v := range g.Versions {
 				vs = append(vs, bindB(encUint(v.Sequence), encUint(v.Since), []byte(v.MessageID), encFlag(v.Arrived), encFlag(v.TimesOnly), encFlag(v.Cancel)))
 			}
-			gs = append(gs, bindB([]byte(g.Address), encFlag(g.Removed), bindB(vs...), encAnswer(g.Answer), encAnswer(g.Earlier), []byte(g.Told)))
+			f := [][]byte{[]byte(g.Address), encFlag(g.Removed), bindB(vs...), encAnswer(g.Answer), encAnswer(g.Earlier)}
+			if g.Told != "" && g.Told != ToldInside {
+				f = append(f, []byte(g.Told))
+			}
+			gs = append(gs, bindB(f...))
 		}
 		gl, err := sortedList(gs)
 		if err != nil {
@@ -280,13 +284,15 @@ func DecodeGuests(b []byte, s *State) error {
 }
 
 func decGuest(b []byte) (GuestState, error) {
-	f, err := unbindN(b, 6)
-	if err != nil || len(f[0]) == 0 {
+	f, err := unbindN(b, -1)
+	if err != nil || len(f) < 5 || len(f) > 6 || len(f[0]) == 0 {
 		return GuestState{}, ErrState
 	}
-	g := GuestState{Address: string(f[0]), Told: string(f[5])}
-	if g.Told != "" && g.Told != ToldInside && g.Told != ToldKrotri && g.Told != ToldOutside {
-		return GuestState{}, ErrState
+	g := GuestState{Address: string(f[0])}
+	if len(f) == 6 {
+		if g.Told = string(f[5]); g.Told != ToldKrotri && g.Told != ToldOutside {
+			return GuestState{}, ErrState
+		}
 	}
 	if g.Removed, err = decFlag(f[1]); err != nil {
 		return g, err
@@ -321,5 +327,8 @@ func decGuest(b []byte) (GuestState, error) {
 		return g, err
 	}
 	g.Earlier, err = decAnswer(f[4])
+	if g.Told == "" && (len(g.Versions) > 0 || g.Answer != nil || g.Earlier != nil) {
+		g.Told = ToldInside // five fields: a colleague, once there is any trace of a message
+	}
 	return g, err
 }

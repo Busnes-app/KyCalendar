@@ -38,7 +38,7 @@ your Krotri Emergency Kit). In the web app you can:
   booking stays off until a release pins KyPost's sending key.
 
 Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars,
-invitations to people outside your organization, and changing single dates of a repeating event that has
+answers and invitations that arrive by ordinary mail, and changing single dates of a repeating event that has
 guests. Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
@@ -48,7 +48,7 @@ guests. Also:
   is built or released yet, and the iPhone app is not planned for launch (web on iPhone instead).
   The web app is the client that works today on a single-tenant install.
 
-### Inviting colleagues to a hosted event
+### Inviting people to a hosted event
 
 - **Invite.** Add addresses under *People* in the event window. Before anything is saved, Calendar asks who
   is told. Somebody you leave out stays marked as not told. Guests get the event in their Calendar, not by
@@ -66,6 +66,11 @@ guests. Also:
   delivered within 24 hours is given up; *Send again* sends the event as it is now. *Times only* means that
   the guest hadn't set up encryption: use *Send details* once they have. *Delivery couldn't be confirmed* means
   that the server no longer knows the message; you can send it again.
+- **People outside**, once the operator has switched it on: they get an ordinary mail from your address, with
+  the event attached for their calendar program. Ordinary mail isn't end-to-end encrypted, so their mail
+  provider can read the invitation. Calendar shows you the whole mail before it goes. It names no other guest.
+  *Handed to their mail provider* means just that: it doesn't say that they read it. Until answers are filed by
+  Calendar, they arrive in your mailbox. Customers of Krotri in another organization can't be invited yet.
 - **Somebody who has left** can't be told. Leave them out when you save, or send again to the others one by
   one. An event whose organizer has left can be removed without telling them.
 - **"Not confirmed yet"** means that you haven't compared safety numbers with that person. **"Not
