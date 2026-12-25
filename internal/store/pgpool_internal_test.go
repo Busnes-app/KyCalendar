@@ -211,8 +211,8 @@ current_setting('idle_in_transaction_session_timeout')`).Scan(&lock, &statement,
 func TestTransactionsHaveLimits(t *testing.T) {
 	allowed := map[string]string{
 		"sqlstore.go: beginTx": "SQLite only", "sqlstore.go: beginTxOpts": "sets them",
-		"sqlstore.go: ResetAfterRestore": "an operator command", "sqlstore.go: CleanExpiredSessions": "a background job, under the connection's limits",
-		"calendars.go: PruneChanges": "allowLong", "snapshot.go: SnapshotToSQLite": "allowLong",
+		"sqlstore.go: ResetAfterRestore": "an operator command",
+		"calendars.go: PruneChanges":     "allowLong", "snapshot.go: SnapshotToSQLite": "allowLong",
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
