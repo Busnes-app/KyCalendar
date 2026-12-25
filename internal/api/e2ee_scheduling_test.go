@@ -446,7 +446,7 @@ func TestE2EEKyPostSealedHandoff(t *testing.T) {
 	refuse("an expiry passed", kypostBody("pat@partner.example", p5MessageID(t), time.Now().Add(-time.Minute)), "bad_kypost")
 	b = kypostBody("pat@partner.example", p5MessageID(t), exp)
 	b["method"] = "COUNTER"
-	refuse("another method", b, "bad_kypost")
+	refuse("another method", b, "guests_route")
 
 	id := p5MessageID(t)
 	if r := w.submit(w.alice, kypostBody("pat@partner.example", id, exp)); r.Code != http.StatusAccepted {
