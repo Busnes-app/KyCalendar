@@ -303,19 +303,21 @@ func TestInboxSkeletonsReadsOnlyWhatFreeBusyNeeds(t *testing.T) {
 	if err != nil || strings.Join(uids, ",") != "uid-big,uid-c,uid-held,uid-new,uid-x" {
 		t.Fatalf("InboxUIDs: %v, %v", uids, err)
 	}
-	items, err := st.E2EE().InboxSkeletons(ctx, u.ID, []string{"uid-held"}, 500)
 	var ids []string
-	for _, it := range items {
+	err = st.E2EE().InboxSkeletons(ctx, u.ID, []string{"uid-held"}, 500, func(it store.SchedulingInboxItem) bool {
 		ids = append(ids, it.ID)
 		if len(it.EnvelopeRecord) != 0 || len(it.Sealed) != 0 {
-			t.Fatalf("free/busy read a record or ciphertext: %+v", it)
+			t.Errorf("free/busy read a record or ciphertext: %+v", it)
 		}
-	}
-	sort.Strings(ids)
-	if err != nil || strings.Join(ids, ",") != "c-cancel,c-req,m-held" {
+		return true
+	})
+	if err != nil || strings.Join(ids, ",") != "m-held,c-cancel,c-req" {
 		t.Fatalf("InboxSkeletons: %v, %v", ids, err)
 	}
-	if items, err := st.E2EE().InboxSkeletons(ctx, u.ID, nil, 500); err != nil || len(items) != 2 {
-		t.Fatalf("with no held UID, mail is read: %d, %v", len(items), err)
+	for stop, want := range map[int]int{1: 1, 9: 2} { // with no held UID, no mail is read
+		n := 0
+		if err := st.E2EE().InboxSkeletons(ctx, u.ID, nil, 500, func(store.SchedulingInboxItem) bool { n++; return n < stop }); err != nil || n != want {
+			t.Fatalf("%d of colleagues' two messages are read, %v, want %d", n, err, want)
+		}
 	}
 }

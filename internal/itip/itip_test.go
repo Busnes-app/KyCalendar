@@ -212,6 +212,17 @@ func TestSignificantAndBumpSequence(t *testing.T) {
 	if BumpSequence(old, bumped) {
 		t.Error("a client that raised SEQUENCE itself is left alone")
 	}
+	whole := func(v string) *ical.Calendar {
+		cal := ics(t, "SEQUENCE:3")
+		p := ical.NewProp(ical.PropDateTimeStart)
+		p.Value = "20261110"
+		p.Params.Set(ical.ParamValue, v)
+		cal.Children[0].Props.Set(p)
+		return cal
+	}
+	if !Significant(whole("DATE"), whole("DATE-TIME")) || Significant(whole("DATE-TIME"), whole("")) {
+		t.Error("the same digits as a day and as a time are two times, and a kind left out is DATE-TIME")
+	}
 	if BumpSequence(nil, moved) {
 		t.Error("a create bumps nothing")
 	}

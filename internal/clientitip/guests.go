@@ -13,7 +13,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
-// The organizer's half of an event with guests on a hosted server: single events, colleagues only
+// The organizer's half of an event with guests on a hosted server: one event or a whole series, colleagues only
 // (Env.Colleagues). Everything here is planned before anything is sealed; the caller sends the event
 // and the messages in one request.
 
@@ -23,7 +23,9 @@ const MaxGuestText = 40 << 10
 var (
 	ErrTooManyGuests = errors.New("clientitip: too many guests")
 	ErrTextTooLong   = errors.New("clientitip: the event's text is too long to send to guests")
-	ErrRepeats       = errors.New("clientitip: a repeating event can't have guests")
+	// ErrRepeats is a series with single dates changed, or one that repeats in a way nobody is invited to
+	// (calendar.Shareable).
+	ErrRepeats = errors.New("clientitip: this repeating event can't have guests")
 	// ErrEnded is a change of a meeting that was called off: it can only be copied or removed.
 	ErrEnded = errors.New("clientitip: the event was cancelled")
 	// ErrNoGuests is a change of an event that has no guests and had none: an ordinary write.
@@ -288,7 +290,8 @@ func (e *Env) recipients(plan *GuestPlan, to ...string) (out []Recipient, err er
 // categories, where an import came from.
 var guestProps = map[string]bool{ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
 	ical.PropDuration: true, ical.PropStatus: true, ical.PropTransparency: true, ical.PropSummary: true, ical.PropDescription: true,
-	ical.PropLocation: true, ical.PropURL: true, "CONFERENCE": true, ical.PropOrganizer: true, ical.PropAttendee: true}
+	ical.PropLocation: true, ical.PropURL: true, "CONFERENCE": true, ical.PropOrganizer: true, ical.PropAttendee: true,
+	ical.PropRecurrenceRule: true, ical.PropExceptionDates: true}
 
 var guestParams = map[string]bool{ical.ParamParticipationStatus: true, ical.ParamRole: true, ical.ParamRSVP: true,
 	ical.ParamCommonName: true, ical.ParamCalendarUserType: true}
@@ -382,12 +385,12 @@ func (e *Env) forGuest(cal *ical.Calendar, method, address string, pair skeleton
 	return out
 }
 
-// ownEvent decodes one single event that self organizes or that has no organizer; nil for none.
+// ownEvent decodes one event, with all its dates, that self organizes or that has no organizer; nil for none.
 func (e *Env) ownEvent(raw []byte, self itip.Address) (*ical.Calendar, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	cal, err := singleEvent(raw)
+	cal, err := wholeEvent(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +400,9 @@ func (e *Env) ownEvent(raw []byte, self itip.Address) (*ical.Calendar, error) {
 	return cal, nil
 }
 
-func singleEvent(raw []byte) (*ical.Calendar, error) {
+// wholeEvent decodes one event with all its dates: every message carries them all, so a lost or late one
+// can't leave anybody with half a series.
+func wholeEvent(raw []byte) (*ical.Calendar, error) {
 	cal, err := itip.Decode(raw)
 	if err != nil {
 		return nil, ErrPlan
@@ -412,9 +417,9 @@ func singleEvent(raw []byte) (*ical.Calendar, error) {
 		if c.Props.Get(ical.PropRecurrenceID) != nil {
 			return nil, ErrRepeats
 		}
-	}
-	if calendar.Recurring(cal) {
-		return nil, ErrRepeats
+		if c.Name == ical.CompEvent && !calendar.Shareable(c) {
+			return nil, ErrRepeats
+		}
 	}
 	if n != 1 || uidOf(cal) == "" {
 		return nil, ErrPlan

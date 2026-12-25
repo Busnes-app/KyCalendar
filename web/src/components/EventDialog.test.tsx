@@ -58,6 +58,38 @@ describe('EventDialog', () => {
     expect(calls[0].body).not.toHaveProperty('scope');
   });
 
+  it('keeps the first date among the days of a weekly series', async () => {
+    const calls = capture();
+    render(<EventDialog calendars={cals} initial={emptyForm(new Date(2026, 9, 7, 9), new Date(2026, 9, 7, 10), false, 'cal_p')} onDone={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Repeat'), { target: { value: 'weekly' } });
+    const boxes = () => ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'].filter((d) => screen.getByLabelText<HTMLInputElement>(d).checked);
+    const wednesday = screen.getByLabelText<HTMLInputElement>('WE');
+    expect([boxes(), wednesday.disabled]).toEqual([['WE'], true]);
+    fireEvent.click(screen.getByLabelText('FR'));
+    expect(boxes()).toEqual(['WE', 'FR']);
+    fireEvent.click(screen.getByLabelText('FR'));
+    fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2026-10-06T09:00' } });
+    expect([boxes(), wednesday.disabled]).toEqual([['TU'], false]);
+    fireEvent.click(screen.getByLabelText('TH'));
+    fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2026-10-05T09:00' } });
+    expect(boxes()).toEqual(['MO', 'TU', 'TH']);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const { repeat } = calls[0].body as { repeat: { freq: string; weekdays: string[] } };
+    expect([repeat.freq, [...repeat.weekdays].sort()]).toEqual(['weekly', ['MO', 'TH', 'TU']]);
+  });
+
+  it('leaves a weekly series stored otherwise as it is', async () => {
+    const calls = capture();
+    const odd: EventInfo = { ...recurring, repeat: { freq: 'weekly', weekdays: ['TU'] } }; // it starts on a Monday
+    render(<EventDialog calendars={cals} event={odd} initial={formFromEvent(odd, 'all')} onDone={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('All events'));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'New name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ title: 'New name', repeat: { freq: 'weekly', weekdays: ['TU'] } });
+  });
+
   it('edits one occurrence or the series, keeping a custom rule, with If-Match', async () => {
     const calls = capture();
     render(<EventDialog calendars={cals} event={recurring} initial={formFromEvent(recurring, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
