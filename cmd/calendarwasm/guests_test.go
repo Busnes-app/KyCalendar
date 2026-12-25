@@ -568,17 +568,18 @@ func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 	}
 }
 
-// An address that is alice's only once it is tidied up is still taken for hers by the scheduling rules, so
-// it is never a first contact: not beside what bob remembers of her, and not to carol, who knows nobody.
+// An address that is mike's only once it is tidied up is still read as his by the scheduling rules, so
+// it is never a first contact: not beside what bob remembers of him, and not to carol, who knows nobody.
 func TestGuestsAddressAlmostSomebodyElses(t *testing.T) {
-	for what, email := range map[string]string{"a space after it": "alice@example.test ", "a letter that lower case turns into hers": "al\u0130ce@example.test"} {
+	for what, email := range map[string]string{"a space after it": "mike@example.test ", "a letter that lower case turns into theirs": "m\u0130ke@example.test",
+		"one that also counts as the same letter in another case": "mi\u212Ae@example.test"} {
 		t.Run(what, func(t *testing.T) {
 			defer wipeAccount()
-			w := newTown(t, "alice", "bob")
+			w := newTown(t, "mike", "bob")
 			bob := w.people["bob"]
-			w.people["alice"].do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+			w.people["mike"].do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
 			bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
-			delete(w.served, "alice")
+			delete(w.served, "mike")
 			mallory := w.join(t, enrollMemberAs(t, "mallory", email))
 			mallory.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 1)
 			mallory.do(saveGuests, guestRequest{Edit: edited(lunchAt(15, "SECRET trap")), Guests: at("bob")}, 0)
@@ -586,14 +587,14 @@ func TestGuestsAddressAlmostSomebodyElses(t *testing.T) {
 			delete(w.served, "carol")
 			for _, g := range []*guest{bob, carol} {
 				g.stored = personalItem{UID: lunch, Component: ical.CompEvent}
-				if out := g.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("alice")}); out["refused"] == nil || out["body"] != nil || out["steps"] != nil {
-					t.Errorf("%s invited somebody else as alice: %v", g.m.id, out)
+				if out := g.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("mike")}); out["refused"] == nil || out["body"] != nil || out["steps"] != nil {
+					t.Errorf("%s invited somebody else as mike: %v", g.m.id, out)
 				}
 			}
 			is(t, "mallory", bob.try(openInboxItem, bob.newest(guestRequest{})), map[string]any{"trust": clientcore.TrustChanged})
 			for _, r := range []guestRequest{{Auto: true}, {Answer: "ACCEPTED"}, {Quiet: true, Answer: "ACCEPTED"}, {Unconfirmed: true}} {
 				if out := bob.try(fileInboxItem, bob.newest(r)); out["refused"] == nil || out["body"] != nil {
-					t.Errorf("filed what somebody else signed as alice: %v", out)
+					t.Errorf("filed what somebody else signed as mike: %v", out)
 				}
 			}
 		})

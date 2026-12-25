@@ -324,3 +324,13 @@ func TestTaskInputIsCheckedAtTheBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainAddress(t *testing.T) {
+	for email, want := range map[string]bool{"kim@example.test": true, "Kim@Example.TEST": true, "j\u00F6rg@example.test": true,
+		"\u212Aim@example.test": false, "k\u0130m@example.test": false, "J\u00D6RG@example.test": false, // K and I of their own, and an upper case that isn't A to Z
+		"kim@example.test ": false, " kim@example.test": false, "kim": false, "": false} {
+		if got := PlainAddress(email); got != want {
+			t.Errorf("PlainAddress(%q) = %v", email, got)
+		}
+	}
+}
