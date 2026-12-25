@@ -326,7 +326,7 @@ func TestTheNameOfADeletedAccountIsReserved(t *testing.T) {
 	s.config.SSO.KySignOnHMACSecret = directorySecret
 	signIn := func(sub, name string) *store.User {
 		t.Helper()
-		idp.extra = map[string]any{"org_id": "org-a", "preferred_username": name}
+		idp.extra = map[string]any{"org_id": "org-a", "preferred_username": name, "mailbox_address": sub + "@a.example"}
 		_ = ssoLogin(t, s, idp, sub, "sid-"+sub)
 		u, err := s.store.Users().GetUserBySSO(ctx, "kysignon", sub)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -354,7 +354,7 @@ func TestTheNameOfADeletedAccountIsReserved(t *testing.T) {
 	if code := directoryEvent(t, s, "user.deleted", "e1", scimBody("anna", "org-a", false, "")); code != http.StatusNoContent {
 		t.Fatalf("the deletion: %d", code)
 	}
-	if u, err := s.store.Users().GetUserByID(ctx, anna.ID); err != nil || u.Username != "removed:"+anna.ID || u.DisplayName == "" {
+	if u, err := s.store.Users().GetUserByID(ctx, anna.ID); err != nil || u.Username != "removed:"+anna.ID || u.DisplayName != "anna@a.example" {
 		t.Fatalf("%+v %v", u, err)
 	}
 }
