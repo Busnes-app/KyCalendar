@@ -350,7 +350,7 @@ func TestEraseAfterRestoreClosesMeetingsWhileOrgStale(t *testing.T) {
 	t.Cleanup(idp.Close)
 	dir := &suitedir.Client{Issuer: idp.URL, ClientID: "kycalendar", ClientSecret: "sec", HTTP: idp.Client()}
 
-	if err := s.eraseAfterRestore(ctx, dir); err != nil {
+	if err := s.eraseAfterRestore(ctx, dir, "1"); err != nil {
 		t.Fatalf("eraseAfterRestore: %v", err)
 	}
 	if _, err := s.store.Users().GetUserByID(ctx, alice.ID); !errors.Is(err, store.ErrNotFound) {

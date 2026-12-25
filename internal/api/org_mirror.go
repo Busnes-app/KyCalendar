@@ -95,8 +95,8 @@ func (s *Server) syncOrgs(ctx context.Context) error {
 		return err
 	}
 	// After a restore, no org answers until every erased person is gone again.
-	if v[store.ErasedPendingSetting] != "" {
-		if err := s.eraseAfterRestore(ctx, dir); err != nil {
+	if pending := v[store.ErasedPendingSetting]; pending != "" {
+		if err := s.eraseAfterRestore(ctx, dir, pending); err != nil {
 			return err
 		}
 	}

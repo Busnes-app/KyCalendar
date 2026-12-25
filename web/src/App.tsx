@@ -8,6 +8,7 @@ import { driveOrigin } from './drivePicker';
 import { Dashboard } from './pages/Dashboard';
 import { Login, WebSSO } from './pages/Login';
 import { CalendarKeyScreen } from './pages/CalendarKeyScreen';
+import { OrgStopped } from './pages/OrgStopped';
 import { useCalendarUnlock } from './useCalendarUnlock';
 import { ChangePassword } from './pages/ChangePassword';
 import { Backup } from './pages/Backup';
@@ -27,12 +28,15 @@ import './ky-ui/navigation.css';
 import './ky-ui/shell.css';
 import './ky-ui/appearance.css';
 import './ky-ui/appearance-themes.css';
-import { endServerSession } from './api';
+import { ORG_NOT_ACTIVE, endServerSession, orgNotActive } from './api';
 import { names, profile } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
 const HostedCalendarPage = __KY_HOSTED_WEB__
   ? lazy(() => import('./pages/HostedCalendarPage').then(m => ({ default: m.HostedCalendarPage })))
+  : () => null;
+const ExportOnly = __KY_HOSTED_WEB__
+  ? lazy(() => import('./pages/ExportOnly').then(m => ({ default: m.ExportOnly })))
   : () => null;
 const HostedTasksPage = __KY_HOSTED_WEB__
   ? lazy(() => import('./pages/HostedTasksPage').then(m => ({ default: m.HostedTasksPage })))
@@ -82,6 +86,13 @@ export const App: React.FC = () => {
   // A retry keeps the unavailable view until it is answered. The busy button is aria-disabled,
   // not disabled: disabling the focused button would drop keyboard focus to the page.
   const [retrying, setRetrying] = useState(false);
+  // This browser's sign-in is from before the organisation stopped: said so, not shown as a sign-out.
+  const [stopped, setStopped] = useState(false);
+  useEffect(() => {
+    const stop = () => { setUser(null); setStopped(true); };
+    window.addEventListener(ORG_NOT_ACTIVE, stop);
+    return () => window.removeEventListener(ORG_NOT_ACTIVE, stop);
+  }, []);
   const checkAuth = async (retry = false) => {
     if (retry) setRetrying(true);
     else setLoading(true);
@@ -100,11 +111,15 @@ export const App: React.FC = () => {
         down = true;
         return;
       }
+      if (await orgNotActive(authResp)) {
+        setStopped(true);
+        return;
+      }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
       // Only the server's own word ends it. A 403 org_not_active or a proxy's refusal says nothing about the sign-in.
       if (__KY_HOSTED_WEB__ && kept && authResp.status === 200 && a.authenticated === false) await (await import('./calendarSession')).dropEndedKey(kept);
       if (a.authenticated) {
-        setUser(a.user);
+        setUser(a.exportOnly === true ? { ...a.user, exportOnly: true } : a.user);
       } else if (!setResp?.ok) {
         // Without install settings we don't know whether this browser may show a password form.
         down = true;
@@ -124,7 +139,7 @@ export const App: React.FC = () => {
   }, []);
 
   // The app rail: once per signed-in user, never for a pending password change.
-  const railUser = user && !user.must_change_password ? user.id : null;
+  const railUser = user && !user.must_change_password && !user.exportOnly ? user.id : null;
   useEffect(() => {
     setApps([]);
     if (!railUser) return;
@@ -217,6 +232,8 @@ export const App: React.FC = () => {
     );
   }
 
+  if (stopped) return <OrgStopped signIn={() => setStopped(false)} />;
+
   if (!user) {
     const hosted = settings?.sso_required === true;
     const failedSSO = location.pathname === '/login' && new URLSearchParams(location.search).get('sso_error') === '1';
@@ -245,9 +262,16 @@ export const App: React.FC = () => {
     return shown(<ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />);
   }
 
+  // A sign-in while the organisation waits for its deletion: the export, and nothing else.
+  if (keyringUser?.exportOnly && (keyring.state === 'unused' || keyring.session.current && keyring.state === 'open')) {
+    return shown(<Suspense fallback={<p className="app-loading">Loading…</p>}>
+      <ExportOnly session={keyring.state === 'open' ? keyring.session.current ?? undefined : undefined} signOut={handleLogout} />
+    </Suspense>);
+  }
+
   if (keyringUser && keyring.state !== 'open') {
     return shown(<CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
-      checking={keyring.state === 'checking'} />);
+      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} />);
   }
 
   // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking

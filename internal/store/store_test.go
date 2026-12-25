@@ -361,12 +361,43 @@ func TestResetAfterRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	db, _ := store.DBForTest(st)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO native_signin_flows (state_hash, nonce, code_challenge, keyring_pk_hash, fresh, created_ms, expires_ms) VALUES ('f', 'n', 'c', 'k', FALSE, 1, 2)`)
+	for _, status := range []string{"pending", "sent", "failed"} {
+		exec(`INSERT INTO scheduling_outbox (id, dedupe_key, sender_id, method, recipient, body, status, next_attempt_at, created_at)
+VALUES ('` + status + `', '` + status + `', 'restored', 'REQUEST', 'a@example.com', '', '` + status + `', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	}
+	for _, state := range []string{"open", "closing"} {
+		exec(`INSERT INTO video_meetings (id, user_id, calendar_id, name, state, rev, done_rev, refresh_at, next_attempt_at, created_at)
+VALUES ('` + state + `', 'restored', 'c', '` + state + `', '` + state + `', 3, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	}
+
 	before, err := st.Calendars().SyncEpoch(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ResetAfterRestore(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// Under way or queued: gone. What was sent is remembered, and only a room to be closed still goes out.
+	for _, c := range []struct {
+		table, where string
+		want         int
+	}{
+		{"native_signin_flows", "TRUE", 0},
+		{"scheduling_outbox", "status = 'pending'", 0}, {"scheduling_outbox", "TRUE", 2},
+		{"video_meetings", "id = 'open' AND done_rev = rev AND refresh_at IS NULL", 1},
+		{"video_meetings", "id = 'closing' AND rev > done_rev", 1},
+	} {
+		if n, err := store.RowCountForTest(st, c.table, c.where); err != nil || n != c.want {
+			t.Errorf("%s with %s: %d %v, want %d", c.table, c.where, n, err, c.want)
+		}
 	}
 	after, err := st.Calendars().SyncEpoch(ctx)
 	if err != nil {

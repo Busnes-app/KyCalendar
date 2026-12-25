@@ -24,6 +24,9 @@ func TestHostedBookingPruneHasSeparateSchedule(t *testing.T) {
 		if periods["outbox-expiry"] != time.Minute {
 			t.Errorf("multi=%t: outbox-expiry = %v", multi, periods["outbox-expiry"])
 		}
+		if raised, there := periods["restore-mark"]; there != multi || there && raised != store.RestoreMarkInterval {
+			t.Errorf("multi=%t: restore-mark = %v (present: %t)", multi, raised, there)
+		}
 		booking, separate := periods["booking-prune"]
 		if separate != multi || (separate && booking != time.Minute) || periods["subscriptions"] != time.Minute {
 			t.Errorf("multi=%t: subscriptions = %v, booking-prune = %v (present: %t)", multi, periods["subscriptions"], booking, separate)

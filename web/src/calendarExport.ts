@@ -6,7 +6,7 @@ import type { ZipEntry } from './zip';
 export interface ExportedCalendar {
   name: string; kind: ItemKind;
   /** This browser can't open the calendar now: it is named in the export, without its items. */
-  closed?: true;
+  closed?: { id: string; why: string };
   ics: Uint8Array[];
   /** Items the .ics can't take (more time zones than one file holds): each a file of its own. */
   separate: Uint8Array[];
@@ -140,6 +140,12 @@ function skeletonDay(item: PersonalItem) {
   return m ? keyDay(m[1]) : 'no date';
 }
 
+/** An event that is only changed dates, without their series. */
+const alone = (item: PersonalItem) => {
+  const events = item.wire.skeleton.split('BEGIN:VEVENT').slice(1);
+  return events.length > 0 && events.every((event) => /^RECURRENCE-ID[;:]/m.test(event));
+};
+
 const sortKey = (item: PersonalItem) => item.series_start ?? (item.task?.due || (item.date || '9999'));
 
 /** The export's page for people: every calendar and item as text, and first what is missing. It
@@ -147,9 +153,12 @@ const sortKey = (item: PersonalItem) => item.series_start ?? (item.task?.due || 
 export function overview(data: CalendarExport, files: string[], app: string, when: Date): string {
   const missing: string[] = [];
   data.calendars.forEach((c) => {
-    if (c.closed) missing.push(`A ${c.kind === 'VTODO' ? 'task list' : 'calendar'} of yours couldn't be opened in this browser. None of its items are here.`);
-    if (c.unreadable.length) {
-      missing.push(`${plural(c.unreadable.length, noun(c.kind))} in “${c.name}” couldn't be opened in this browser: ${c.unreadable.map(skeletonDay).join('; ')}.`);
+    if (c.closed) missing.push(`A ${c.kind === 'VTODO' ? 'task list' : 'calendar'} of yours couldn't be opened: ${c.closed.why}. None of its items are here. Its ID is ${c.closed.id}.`);
+    for (const [why, items] of [
+      ["it is a changed date of a repeating event without the event itself, which can't be opened yet", c.unreadable.filter(alone)],
+      ["its encrypted contents don't open with this calendar's key, or don't match the time saved beside them", c.unreadable.filter((item) => !alone(item))],
+    ] as const) {
+      if (items.length) missing.push(`${plural(items.length, noun(c.kind))} in “${c.name}” couldn't be opened: ${items.map(skeletonDay).join('; ')}. ${items.length === 1 ? 'The reason' : 'The reason for each'}: ${why}.`);
     }
   });
   if (data.leftOut.own) missing.push(`${plural(data.leftOut.own, 'other calendar')} of yours can't be exported here.`);

@@ -875,8 +875,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const read = async (c: PersonalCalendar, i: number, again: boolean) => {
         page.throwIfAborted();
         if (!again) onCalendar(c.name);
+        // Without an answer it may well open: the export stops, and never leaves the calendar out.
+        if (c.unanswered) throw new ApiError(0, 'unanswered', 'A calendar could not be read. Try again.');
         if (c.unreadable) {
-          calendars[i] = { name: c.name, kind: c.components[0], closed: true, ics: [], separate: [], items: [], unreadable: [] };
+          const why = c.changedMembers?.length ? "the key of somebody you share it with changed, and you haven't confirmed the new one"
+            : c.keyDue ? 'its key is due to be replaced' : "its key or its name doesn't open with your key";
+          calendars[i] = { name: c.name, kind: c.components[0], closed: { id: c.id, why }, ics: [], separate: [], items: [], unreadable: [] };
           return;
         }
         const asOf = new Date(), { token, items } = await sync(c);

@@ -56,6 +56,30 @@ it('one collection the browser cannot open is listed as read-only; the others st
   expect(rows[1].name).toBe('Work');
 });
 
+it.each(['an error', 'no connection', 'a broken answer', 'a session check that fails'])('tells a calendar the server gave no answer about (%s) from one that does not open', async (how) => {
+  let checks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars: ['damaged', 'late'].map(id =>
+      ({ id, role: 'owner', kind: 'personal', components: ['VEVENT'], sealed_metadata: 'AQ==' })) });
+    if (path.endsWith('/wraps')) return Response.json({ calendar_wraps: ['damaged', 'late'].map(id =>
+      ({ calendar_id: id, version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' })) });
+    if (path.includes('/late/chains/grant')) {
+      if (how === 'an error') return Response.json({}, { status: 503 });
+      if (how === 'no connection') throw new TypeError('Failed to fetch');
+      if (how === 'a broken answer') return new Response('{"records":');
+    }
+    return Response.json({ records: [{ seq: 1, record: 'AQ==' }] });
+  }));
+  vi.mocked(calendarCrypto.personalMetadata).mockImplementation(async snapshot => {
+    if ((snapshot as { ID: string }).ID === 'damaged') throw new Error('Calendar operation failed');
+    return 'Work';
+  });
+  vi.mocked(calendarCrypto.grantTargets).mockResolvedValue([]);
+  const guard = async () => { if (++checks === 3 && how.startsWith('a session')) throw new Error('Calendar session unavailable.'); };
+  const rows = await personalCalendars(new AbortController().signal, guard);
+  expect(rows.map(r => [r.id, r.unreadable, r.unanswered])).toEqual([['damaged', true, undefined], ['late', true, true]]);
+});
+
 it('fetches a member shared on several calendars once per load', async () => {
   vi.mocked(calendarCrypto.grantTargets).mockResolvedValue(['usr_bob', 'usr_carol']);
   vi.mocked(calendarCrypto.personalMetadata).mockResolvedValue('Shared');

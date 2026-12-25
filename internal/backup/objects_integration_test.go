@@ -16,10 +16,9 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/config"
 )
 
-// The real-artifact check of D15 copies: the KY_TEST_S3_* fixture is a disposable loopback,
-// signature-checking, versioned S3 server (CI: seaweedfs) behind a verified TLS proxy. Pruning
-// must leave no version or delete marker of an old copy.
-func TestMultiTenantRunAgainstVersionedS3(t *testing.T) {
+// realS3 is CI's versioned S3 fixture behind TLS, which the client insists on.
+func realS3(t *testing.T) (config.ObjectStorageConfig, *httptest.Server) {
+	t.Helper()
 	endpoint := os.Getenv("KY_TEST_S3_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("set KY_TEST_S3_* for the disposable versioned S3 fixture")
@@ -31,7 +30,14 @@ func TestMultiTenantRunAgainstVersionedS3(t *testing.T) {
 	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(u))
 	t.Cleanup(proxy.Close)
 	t.Cleanup(backup.SetObjectHTTPForTest(proxy.Client()))
-	objects := config.ObjectStorageConfig{Endpoint: proxy.URL, Bucket: os.Getenv("KY_TEST_S3_BUCKET"), AccessKey: os.Getenv("KY_TEST_S3_ACCESS_KEY"), SecretKey: os.Getenv("KY_TEST_S3_SECRET_KEY"), Prefix: "kycalendar"}
+	return config.ObjectStorageConfig{Endpoint: proxy.URL, Bucket: os.Getenv("KY_TEST_S3_BUCKET"), AccessKey: os.Getenv("KY_TEST_S3_ACCESS_KEY"), SecretKey: os.Getenv("KY_TEST_S3_SECRET_KEY"), Prefix: "kycalendar"}, proxy
+}
+
+// The real-artifact check of D15 copies: the KY_TEST_S3_* fixture is a disposable loopback,
+// signature-checking, versioned S3 server (CI: seaweedfs) behind a verified TLS proxy. Pruning
+// must leave no version or delete marker of an old copy.
+func TestMultiTenantRunAgainstVersionedS3(t *testing.T) {
+	objects, proxy := realS3(t)
 	c := objects.S3()
 	c.HTTP = proxy.Client()
 	client, err := s3.New(c)
