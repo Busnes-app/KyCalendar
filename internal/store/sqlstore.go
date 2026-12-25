@@ -45,7 +45,9 @@ type SQLStore struct {
 	hostedTimeoutsDefault bool
 	// limitSessions, once set, gives every connection of the pool the limits of limitSession.
 	limitSessions *atomic.Bool
-	keyLimits     keyLimits
+	// restore, if set, refuses a database that was restored and not fenced (restore_mark.go).
+	restore   *restoreGuard
+	keyLimits keyLimits
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -107,6 +109,13 @@ func (s *SQLStore) ResetAfterRestore(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.resetAfterRestore(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLStore) resetAfterRestore(ctx context.Context, tx *sql.Tx) error {
 	for _, table := range grantTables {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			return err
@@ -174,13 +183,7 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 	if n != 1 {
 		return fmt.Errorf("sync epoch: %d rows updated, want 1", n)
 	}
-	if err := s.insertAudit(ctx, tx, AuditRecord{UserID: "system", Action: "system.restore_reset", Resource: "store", Details: "sessions, MFA challenges, device pairings, app passwords revoked; scheduling outbox cleared; replica record and rate windows cleared; scheduled backups off; customer orgs stale; sync_epoch=" + epoch}); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+	return s.insertAudit(ctx, tx, AuditRecord{UserID: "system", Action: "system.restore_reset", Resource: "store", Details: "sessions, MFA challenges, device pairings, app passwords revoked; scheduling outbox cleared; replica record and rate windows cleared; scheduled backups off; customer orgs stale; sync_epoch=" + epoch})
 }
 
 // rebind converts '?' placeholders to '$1, $2, ...' for Postgres

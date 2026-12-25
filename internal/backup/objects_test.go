@@ -26,7 +26,7 @@ import (
 )
 
 // fakeS3 is a versioned bucket behind TLS: PUT, ListObjectsV2, ListObjectVersions and exact
-// version DELETE, which is what a backup run uses. failPut makes every PUT answer 500.
+// version DELETE, which is what a backup run uses, and plain DELETE for the restore marks. failPut makes every PUT answer 500.
 type fakeS3 struct {
 	mu       sync.Mutex
 	versions map[string][]fakeVersion // oldest first
@@ -67,6 +67,10 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.versions[key] = append(f.versions[key], v)
 		w.Header().Set("ETag", etag(b))
 		w.Header().Set("X-Amz-Version-Id", v.id)
+	case r.Method == http.MethodDelete && !q.Has("versionId"):
+		// ponytail: a delete marker, kept as a missing key, as the restore marks need no more.
+		delete(f.versions, key)
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodDelete:
 		vs := f.versions[key]
 		vs = slices.DeleteFunc(vs, func(v fakeVersion) bool { return v.id == q.Get("versionId") })

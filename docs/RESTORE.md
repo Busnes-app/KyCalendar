@@ -436,6 +436,55 @@ permissions and is removed when the drill returns.
 rely on its status.
 
 
+### A multi-tenant database that PostgreSQL's own backup brought back
+
+This is for a multi-tenant install whose PostgreSQL was restored to an earlier time (pgBackRest or a
+snapshot), or that failed over to a standby that had not received everything. In such a database,
+sign-ins that ended work again, invitations that were sent are queued again, and storage reports carry
+old numbers. **Run `fence-restored-database` after every such restore, also when nothing warns you.**
+
+1. Stop every KyCalendar server, and whatever else is connected to the database.
+2. Restore the database. Keep the same `KY_ENCRYPTION_KEY`, object storage and `KYCALENDAR_S3_PREFIX`.
+3. Look first, with the configuration of the servers. This changes nothing and exits with 1:
+
+   ```sh
+   kycalendar fence-restored-database
+   ```
+
+   It prints the cell, the time of the newest audit entry, what would end, and both restore marks. Check
+   that this is the database, and the time, that you expect.
+4. Fence it. `-confirm` takes the cells as `KY_CELLS` lists them, `-restore-id` a name of this restore,
+   such as the backup's label. Every restore needs a name of its own:
+
+   ```sh
+   kycalendar fence-restored-database -confirm <cells> -restore-id <name> -reason "<why>"
+   ```
+
+5. Start the servers. Each organization is served again once KyIdentity's lists were read from the start.
+
+In one transaction the command ends all sign-ins, device pairings, app passwords and queued
+invitations, moves every organization's storage reports past all earlier ones, makes the organizations
+wait for KyIdentity, and writes a new restore mark. It brings the schema up to date first, and it is audited
+(`platform.restore_fenced`). It refuses while anybody else is connected, after waiting up to two
+minutes. A connection pooler may keep connections of stopped servers for longer: close them there, or run the
+command on a direct connection. Run again with the same name it says "Already fenced" as long as no server
+has used the database since.
+
+**What it can't bring back:** the backup doesn't know what happened after it. Sharing that was stopped, devices
+and keys that were removed, and deleted events are there again; later changes are missing. Tell the
+organizations the time of the backup, so that they check their devices and whom they share with.
+
+**The restore mark.** Every four minutes, and at each start, a server writes a higher number into the
+database and then to `<prefix>/cells/<cell>/platform/restore/` in the object storage. A database whose
+number is below the one in the object storage was restored: a server refuses to start on it, and one that
+runs stops at its next new connection. A restore that goes back less than about five minutes may not show, hence the
+rule above. A server that starts also needs the object storage for this; one that runs doesn't.
+
+- A copy of the database for a test needs a `KYCALENDAR_S3_PREFIX` of its own. Never let it use the
+  prefix of the install that serves.
+- A new, empty database beside an old prefix starts normally. If its very first start was interrupted, the
+  next one may be refused: drop that database and create it again.
+
 ### Hosted pool report sequence recovery (startup still gated)
 
 A copied database cannot reuse its copied byte grant: restore invalidates that grant and its
@@ -450,7 +499,7 @@ After confirming this is the restored instance that should serve, the operator e
 kycalendar advance-storage-sequence -org <org-id> -past <latest-remote-sequence>
 ```
 
-After restoring a database with many organizations, repair them all in one step instead. Stop every
+`fence-restored-database` above does this for all organizations. To do only this for all of them, stop every
 server that still runs on the old database first, then run on the restored one:
 
 ```sh

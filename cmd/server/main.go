@@ -96,6 +96,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "fence-restored-database":
+			if err := runFenceRestored(os.Args[2:], os.Stdout); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
+				fmt.Fprintln(os.Stderr, "fence-restored-database:", err)
+				os.Exit(1)
+			}
+			return
 		case "export-org":
 			if err := runExportOrg(os.Args[2:]); err != nil {
 				if errors.Is(err, flag.ErrHelp) {
@@ -249,15 +258,20 @@ func runConfiguredServer(cfg *config.Config) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	st, err := store.Open(ctx, cfg.Database)
+	st, err := openDatabase(ctx, cfg)
 	if err != nil {
 		log.Fatalf("Failed to initialize database (%s): %v", cfg.Database.Driver, err)
 	}
 	defer st.Close()
+	go stopWhenRestored(st, os.Exit)
 	if err := loadInstallerConfiguration(ctx, cfg, st); err != nil {
 		log.Fatalf("Installer configuration unavailable: %v", err)
 	}
 	if err := prepareStart(ctx, cfg, st); err != nil {
+		log.Fatal(err)
+	}
+	// Before serving, so that a new database has its mark before it holds anything.
+	if err := st.RaiseRestoreMark(ctx); err != nil {
 		log.Fatal(err)
 	}
 
@@ -440,7 +454,12 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 		}},
 	}
 	if cfg.Tenancy.Multi {
-		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings})
+		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings},
+			worker.Job{Name: "restore-mark", Every: store.RestoreMarkInterval, Run: func(ctx context.Context) {
+				if err := st.RaiseRestoreMark(ctx); err != nil {
+					log.Printf("the restore mark was not raised: %s", store.Cause(err))
+				}
+			}})
 	}
 	if j, ok := backupJob(cfg, st, client, backupTick); ok {
 		jobs = append(jobs, j)

@@ -154,6 +154,11 @@ type Store interface {
 	MarkStorageRefresh(ctx context.Context, org OrgID) error
 	AdvanceStorageSequence(ctx context.Context, org OrgID, past int64) error
 	AdvanceAllStorageSequences(ctx context.Context) (int, error)
+	// RaiseRestoreMark, RestoreRefused and RestoreRefusal belong to a store from OpenGuarded
+	// (restore_mark.go); another one has no mark and is never refused.
+	RaiseRestoreMark(ctx context.Context) error
+	RestoreRefused() <-chan struct{}
+	RestoreRefusal() error
 	// OrgServes reports whether org id is mirrored, active and enabled.
 	OrgServes(ctx context.Context, id OrgID) (bool, error)
 	// OrgState is OrgServing, OrgStopped, OrgUnknown (an answer too old, or a restore) or OrgDeleted.

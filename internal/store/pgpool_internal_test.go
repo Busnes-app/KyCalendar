@@ -28,7 +28,7 @@ func TestPostgresPoolDialIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := openPGPool(pc, 1, 1, time.Hour, new(atomic.Bool))
+	db := openPGPool(pc, 1, 1, time.Hour, new(atomic.Bool), nil)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	held, err := db.Conn(ctx)
@@ -96,7 +96,7 @@ func TestPostgresPoolSpreadsConnectionLifetimes(t *testing.T) {
 	if pc.ConnectTimeout != pgConnectTimeout {
 		t.Fatalf("connect timeout %s, want %s", pc.ConnectTimeout, pgConnectTimeout)
 	}
-	db := openPGPool(pc, 1, 1, time.Hour, new(atomic.Bool))
+	db := openPGPool(pc, 1, 1, time.Hour, new(atomic.Bool), nil)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	pid := func(expire bool) int {
@@ -165,7 +165,7 @@ func TestPostgresPoolLimitsEveryConnection(t *testing.T) {
 	pc.RuntimeParams["statement_timeout"] = "7000"
 	pc.RuntimeParams["lock_timeout"] = "0"
 	limit := new(atomic.Bool)
-	db := openPGPool(pc, 1, 1, time.Hour, limit)
+	db := openPGPool(pc, 1, 1, time.Hour, limit, nil)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	get := func() (lock, statement, idle string) {
