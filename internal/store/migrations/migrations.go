@@ -1664,9 +1664,19 @@ func Run(ctx context.Context, db *sql.DB, driver string) error {
 // BootstrapLockSQL takes the bootstrap session lock, key space 3 scoped to the schema.
 const BootstrapLockSQL = `SELECT pg_advisory_lock(3, hashtext(current_schema() || ':bootstrap'))`
 
+type bootstrapLocked struct{}
+
+// BootstrapLocked is a context for Run by a caller whose own session holds the bootstrap lock already.
+func BootstrapLocked(ctx context.Context) context.Context {
+	return context.WithValue(ctx, bootstrapLocked{}, true)
+}
+
 // withBootstrapLock holds the bootstrap lock on a connection of its own, discarded afterwards
 // so the session lock can never return to the pool.
 func withBootstrapLock(ctx context.Context, db *sql.DB, work func() error) error {
+	if ctx.Value(bootstrapLocked{}) != nil {
+		return work()
+	}
 	return withSchemaAdvisoryLock(ctx, db, "bootstrap", work)
 }
 
