@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
@@ -610,7 +611,7 @@ func TestNotForThisAccount(t *testing.T) {
 	}
 	// Signed and sealed for carol, but the event invites only bob.
 	r := alice.env.Classify("mailto:carol@acme.example")
-	cal, _ := singleEvent(plan.Object)
+	cal, _ := wholeEvent(plan.Object)
 	pair := skeleton.Pair{Sequence: 0, DTStamp: tNow}
 	raw, err := encodeCal(alice.env.forGuest(cal, "REQUEST", "mailto:carol@acme.example", pair))
 	if err != nil {
@@ -645,8 +646,9 @@ func TestWhatCantBePlanned(t *testing.T) {
 		want error
 	}{
 		"26 guests":        {GuestEdit{New: lunch(), Guests: many}, ErrTooManyGuests},
-		"a series":         {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"), Guests: mails([]string{"bob"})}, ErrRepeats},
+		"every hour":       {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=HOURLY"), Guests: mails([]string{"bob"})}, ErrRepeats},
 		"more dates":       {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRDATE:20261211T090000Z"), Guests: mails([]string{"bob"})}, ErrRepeats},
+		"a date changed":   {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY", "END:VCALENDAR=>BEGIN:VEVENT\r\nUID:uid-lunch\r\nDTSTAMP:20261201T080000Z\r\nRECURRENCE-ID:20261211T090000Z\r\nDTSTART:20261211T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR"), Guests: mails([]string{"bob"})}, ErrRepeats},
 		"one date of it":   {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRECURRENCE-ID:20261211T090000Z"), Guests: mails([]string{"bob"})}, ErrRepeats},
 		"a very long text": {GuestEdit{New: lunch("DESCRIPTION:agenda=>DESCRIPTION:" + strings.Repeat("a", MaxGuestText)), Guests: mails([]string{"bob"})}, ErrTextTooLong},
 		"no address":       {GuestEdit{New: lunch(), Guests: []string{"bob"}}, ErrPlan},
@@ -666,7 +668,7 @@ func TestWhatCantBePlanned(t *testing.T) {
 }
 
 // Hostile content signed by a colleague: it can neither add to the guest's calendar what an invitation
-// doesn't carry, nor make one repeat.
+// doesn't carry, nor fill it with dates.
 func TestInvitationBringsOnlyItsOwnFields(t *testing.T) {
 	o := newOffice(t, "alice", "bob")
 	alice, bob := o.desk["alice"], o.desk["bob"]
@@ -697,8 +699,10 @@ func TestInvitationBringsOnlyItsOwnFields(t *testing.T) {
 		}
 	}
 	for edit, want := range map[string]error{
-		"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=SECONDLY": ErrRepeats,
-		"SEQUENCE:0=>SEQUENCE:0\r\nSTATUS:CANCELLED":    ErrEnvelope,
+		"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=SECONDLY":                      ErrRepeats,
+		"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY;BYHOUR=9,10":             ErrRepeats,
+		"DTEND:20261210T100000Z=>DTEND:20361210T100000Z\r\nRRULE:FREQ=DAILY": ErrRepeats,
+		"SEQUENCE:0=>SEQUENCE:0\r\nSTATUS:CANCELLED":                         ErrEnvelope,
 	} {
 		if inv, err := send(edited(raw, edit)); !errors.Is(err, want) {
 			t.Fatalf("%s: %+v, %v", edit, inv, err)
@@ -721,5 +725,121 @@ func TestZoneTravelsAndClockChange(t *testing.T) {
 	alice.save(edited(alice.copy.Base, "20270327T100000=>20270328T100000", "20270327T110000=>20270328T110000"), nil, "bob")
 	if g := alice.guest("bob"); !g.AnswerIsOld {
 		t.Fatalf("after moving across the clock change: %+v", g)
+	}
+}
+
+// datesOf is when an event happens in [from, from+days) for somebody in Berlin.
+func datesOf(t *testing.T, ics []byte, from string, days int) []string {
+	t.Helper()
+	cal, err := itip.Decode(ics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := time.ParseInLocation(time.DateOnly, from, berlin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ins, err := calendar.ExpandComplete(cal, start, start.AddDate(0, 0, days), berlin, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, in := range ins {
+		out = append(out, in.Start.In(berlin).Format("0102 15:04"))
+	}
+	return out
+}
+
+// Every way an event repeats reaches the guest whole: one invitation, one answer for all dates, one change
+// and one end, in whatever order the messages come.
+func TestWholeSeries(t *testing.T) {
+	const date = "DTSTART;VALUE=DATE:20251210"
+	for name, c := range map[string]struct {
+		edits      []string
+		from       string
+		days       int
+		want       []string
+		changeRule string
+	}{
+		"every day, without end": {[]string{"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"}, "2027-03-27", 3,
+			[]string{"0327 10:00", "0328 11:00", "0329 11:00"}, "FREQ=DAILY=>FREQ=WEEKLY"},
+		"weekly on two days, by count": {[]string{"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=WEEKLY;COUNT=4;BYDAY=TH,FR"}, "2026-12-01", 60,
+			[]string{"1210 10:00", "1211 10:00", "1217 10:00", "1218 10:00"}, "COUNT=4=>COUNT=3"},
+		"monthly, by date": {[]string{"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=MONTHLY;UNTIL=20270211T090000Z"}, "2026-12-01", 200,
+			[]string{"1210 10:00", "0110 10:00", "0210 10:00"}, "UNTIL=20270211T090000Z=>UNTIL=20270111T090000Z"},
+		"yearly": {[]string{"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=YEARLY"}, "2027-12-01", 31, []string{"1210 10:00"}, "FREQ=YEARLY=>FREQ=MONTHLY"},
+		"all day, since a year ago": {[]string{"DTSTART:20261210T090000Z=>" + date, "DTEND:20261210T100000Z=>DTEND;VALUE=DATE:20251211\r\nRRULE:FREQ=WEEKLY"}, "2026-12-09", 9,
+			[]string{"1209 00:00", "1216 00:00"}, "FREQ=WEEKLY=>FREQ=DAILY"},
+		"every other week, one date deleted": {[]string{"SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=WEEKLY;INTERVAL=2\r\nEXDATE:20261224T090000Z"}, "2026-12-01", 45,
+			[]string{"1210 10:00", "0107 10:00"}, "INTERVAL=2=>INTERVAL=3"},
+		// New York changes its clock three weeks before Berlin does.
+		"in another zone": {[]string{"DTSTART:20261210T090000Z=>DTSTART;TZID=America/New_York:20270311T090000", "DTEND:20261210T100000Z=>DTEND;TZID=America/New_York:20270311T100000\r\nRRULE:FREQ=WEEKLY"}, "2027-03-10", 25,
+			[]string{"0311 15:00", "0318 14:00", "0325 14:00", "0401 15:00"}, "FREQ=WEEKLY=>FREQ=DAILY"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOffice(t, "alice", "bob")
+			alice, bob := o.desk["alice"], o.desk["bob"]
+			first := msgTo(t, alice.save(lunch(c.edits...), nil, "bob"), "bob")
+			noMarker(t, first)
+			inv := bob.open(first)
+			if inv.Outcome != InvitationNew || !slices.Equal(datesOf(t, inv.Object, c.from, c.days), c.want) || !slices.Equal(datesOf(t, alice.copy.Base, c.from, c.days), c.want) {
+				t.Fatalf("%s, dates %v, want %v\n%s", inv.Outcome, datesOf(t, inv.Object, c.from, c.days), c.want, inv.Object)
+			}
+			yes := bob.answer(inv, "ACCEPTED")
+			if r := alice.reply(yes, "bob"); !r.Counts {
+				t.Fatalf("one answer for all dates: %+v", r)
+			}
+			// Another text keeps the answer; another rule asks again, and an answer to the old one is old.
+			bob.take(bob.open(msgTo(t, alice.save(edited(alice.copy.Base, "Quarterly layoffs=>Quarterly plans"), nil, "bob"), "bob")))
+			if g := alice.guest("bob"); g.AnswerIsOld || answerOf(bob.copy.Base, "bob@acme.example") != "ACCEPTED" {
+				t.Fatalf("after a new title: %+v", g)
+			}
+			plan, err := bob.env.PlanAnswer(AnswerEdit{Object: bob.copy.Base, State: bob.copy.State, Answer: "TENTATIVE"})
+			late := bob.keep(plan, err, "").Messages[0]
+			changed := msgTo(t, alice.save(edited(alice.copy.Base, c.changeRule), nil, "bob"), "bob")
+			if r := alice.reply(late, "bob"); r.Counts || !alice.guest("bob").AnswerIsOld {
+				t.Fatalf("an answer to the old rule: %+v", r)
+			}
+			off := msgTo(t, alice.save(nil, nil), "bob")
+			// The end comes before the change, which then has nothing to say any more.
+			bob.take(bob.open(off))
+			if again := bob.open(changed); again.Outcome != InvitationOld {
+				t.Fatalf("the change after the end: %s", again.Outcome)
+			}
+			if again := bob.open(first); again.Outcome != InvitationOld {
+				t.Fatalf("the invitation after the end: %s", again.Outcome)
+			}
+			// What stays of it knows nothing of the rule.
+			plan, err = bob.env.PlanAnswer(AnswerEdit{Object: bob.copy.Base, State: bob.copy.State, Remove: true})
+			bob.keep(plan, err, "")
+			if bytes.Contains(bob.copy.Base, []byte("RRULE")) || bytes.Contains(bob.copy.Base, []byte("EXDATE")) {
+				t.Fatalf("bob's mark: %s", bob.copy.Base)
+			}
+			if again := bob.open(changed); again.Outcome != InvitationOld {
+				t.Fatalf("the change after the mark: %s", again.Outcome)
+			}
+		})
+	}
+}
+
+// A repeating event becomes a single one and back: every guest is asked again, and nobody keeps dates that
+// are gone.
+func TestSeriesToSingleEvent(t *testing.T) {
+	o := newOffice(t, "alice", "bob")
+	alice, bob := o.desk["alice"], o.desk["bob"]
+	alice.reply(bob.answer(bob.open(msgTo(t, alice.save(lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"), nil, "bob"), "bob")), "ACCEPTED"), "bob")
+	for _, c := range []struct {
+		edit string
+		want int
+	}{{"RRULE:FREQ=DAILY\r\n=>", 1}, {"SEQUENCE:1=>SEQUENCE:1\r\nRRULE:FREQ=DAILY", 5}} {
+		up := bob.open(msgTo(t, alice.save(edited(alice.copy.Base, c.edit), nil, "bob"), "bob"))
+		if got := datesOf(t, up.Object, "2026-12-10", 5); len(got) != c.want || answerOf(up.Object, "bob@acme.example") != "NEEDS-ACTION" {
+			t.Fatalf("%q: %v\n%s", c.edit, got, up.Object)
+		}
+		alice.reply(bob.answer(up, "ACCEPTED"), "bob")
 	}
 }

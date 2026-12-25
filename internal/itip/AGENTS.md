@@ -35,7 +35,7 @@ Delivery, queues, credentials and storage belong to their callers; nothing here 
   self's ATTENDEE, so other attendees and the text never leave in a reply. Building a message
   never changes the stored object.
 - `Significant`: DTSTART, DTEND, DURATION, DUE, RRULE, RDATE, EXDATE, STATUS or LOCATION
-  changed, or an occurrence added or removed. `Changed` adds SUMMARY, DESCRIPTION, ORGANIZER,
+  changed (a value read as another type, such as a date for a time, too), or an occurrence added or removed. `Changed` adds SUMMARY, DESCRIPTION, ORGANIZER,
   CONFERENCE and the attendee set.
 - `BumpSequence` raises SEQUENCE past the old object's highest on a significant change the
   client did not number.

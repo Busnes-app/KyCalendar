@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyFromForm, emptyForm, formFromEvent, localDate, parseLocal, parseNewLink, validZone } from './eventForm';
+import { bodyFromForm, emptyForm, fixedDay, formFromEvent, localDate, localDateTime, moveStart, parseLocal, parseNewLink, startDay, validZone } from './eventForm';
 import type { EventInfo } from './calendarApi';
 
 const base: EventInfo = {
@@ -58,6 +58,27 @@ describe('eventForm', () => {
     if (typeof b === 'string') throw new Error(b);
     expect(b.repeat).toEqual({ freq: 'custom' });
     expect(b.scope).toBe('all');
+  });
+
+  it('keeps the first date among the days of a weekly series', () => {
+    const late = localDateTime(new Date('2026-10-05T23:30:00Z')); // Monday in London is Tuesday in Auckland
+    expect([startDay({ start: late, allDay: false }, 'UTC'), startDay({ start: late, allDay: false }, 'Pacific/Auckland')]).toEqual(['MO', 'TU']);
+    expect(startDay({ start: '2026-10-05', allDay: true }, 'Pacific/Auckland')).toBe('MO');
+    expect(startDay({ start: '', allDay: false }, 'UTC')).toBe('');
+
+    const mondays = formFromEvent(base, 'all');
+    expect(fixedDay(mondays, 'Europe/Berlin', mondays)).toBe('MO');
+    const tuesday = { start: mondays.start.replace('-05', '-06'), allDay: false };
+    expect(moveStart(mondays, tuesday, 'Europe/Berlin')).toEqual(['TU']);
+    expect(moveStart(mondays, { ...tuesday, start: '' }, 'Europe/Berlin')).toEqual(['MO']);
+    expect(moveStart({ ...mondays, weekdays: ['MO', 'WE'] }, tuesday, 'Europe/Berlin')).toEqual(['MO', 'WE']);
+    expect(moveStart({ ...mondays, weekdays: [] }, tuesday, 'Europe/Berlin')).toEqual([]);
+
+    // Stored otherwise: left alone until its start or its days change.
+    const stored = { ...mondays, weekdays: ['TH', 'TU'] };
+    expect(fixedDay({ ...stored, title: 'New', weekdays: ['TU', 'TH'] }, 'Europe/Berlin', stored)).toBe('');
+    expect(fixedDay({ ...stored, weekdays: ['TU'] }, 'Europe/Berlin', stored)).toBe('MO');
+    expect(fixedDay({ ...stored, ...tuesday }, 'Europe/Berlin', stored)).toBe('TU');
   });
 
   it('reads years 0-99 as themselves, not 19xx', () => {

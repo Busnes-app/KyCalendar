@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, browserZone, canAddEvents, chatLink, orgEmails, presenceOf, rsvp, searchPeople, shownText, type Answer, type CalendarInfo, type EventBody, type EventInfo, type Freq, type Person, type Presence } from '../calendarApi';
 import { CalendarOptions } from './CalendarOptions';
-import { WEEKDAYS, addDays, bodyFromForm, formFromEvent, parseLocal, validZone, type FormState } from '../eventForm';
+import { WEEKDAYS, addDays, bodyFromForm, fixedDay, formFromEvent, moveStart, parseLocal, validZone, type FormState } from '../eventForm';
 import { pickFromDrive, type DriveFile } from '../drivePicker';
 import { linkify } from '../linkify';
 import { FreeBusyStrip } from './FreeBusyStrip';
@@ -70,12 +70,19 @@ function message(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
 }
 
+/** A copy starts at the date that is open. A rule the form can't show stays behind. */
+function copied(event: EventInfo): FormState {
+  const form = formFromEvent(event, event.recurring ? 'this' : 'all');
+  return form.freq === 'custom' ? { ...form, freq: '', weekdays: [] } : form;
+}
+
 export function EventDialog({ calendars, event, initial, initialPeople = [], onDone, onClose, onCopy, invitations = false, scheduling = false, meetings = false, chat: chatOn = false, status: statusOn = false, me = '', drive = '' }: Props) {
   const data = useCalendarData();
-  // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope.
+  // An object with no recurrence_id cannot be edited per occurrence: no choice, series scope. Nor can one with
+  // guests, who are told about all its dates together.
   // A changed occurrence without its series has no choice either: it is all there is to edit.
   const alone = !!event?.alone;
-  const choose = !!event?.recurring && !!event.recurrence_id;
+  const choose = !!event?.recurring && !!event.recurrence_id && !event.invite;
   const [scope, setScope] = useState<'this' | 'all'>(choose || alone ? 'this' : 'all');
   const [form, setForm] = useState<FormState>(() => (event && !choose && !alone ? formFromEvent(event, 'all') : initial));
   const [start] = useState(form);
@@ -174,10 +181,17 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
   const writable = calendars.filter(canAddEvents);
   const zone = validZone(event?.zone) ? event!.zone! : browserZone();
   const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
+  const move = (to: Pick<FormState, 'start' | 'allDay'>) => ({ ...to, weekdays: moveStart(form, to, zone) });
+  const fixed = fixedDay(form, zone, event && formFromEvent(event, scope));
+  const withFixed = (days: string[]) => (!fixed || days.includes(fixed) ? days : [...days, fixed]);
 
   function chooseScope(next: 'this' | 'all') {
     setScope(next);
     if (!event) return;
+    if (next === 'this' && G) {
+      setGuests(had); // guests are for all dates
+      setInvitee('');
+    }
     const { start, end, allDay, freq, weekdays, title, location, description } = formFromEvent(event, next);
     // Text follows the scope too (a changed occurrence's differs from the series'), unless the user typed it.
     const was = formFromEvent(event, scope);
@@ -204,7 +218,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
       setError('Choose a calendar.');
       return;
     }
-    const body = bodyFromForm(form, zone, event ? scope : undefined, event?.recurrence_id);
+    const body = bodyFromForm({ ...form, weekdays: form.weekdays.length ? withFixed(form.weekdays) : [] }, zone, event ? scope : undefined, event?.recurrence_id);
     if (typeof body === 'string') {
       setError(body);
       return;
@@ -216,7 +230,6 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
     if (canInvite && invitee.trim()) return setError(`Add “${invitee.trim()}” under People first, or clear that field.`);
     if (withGuests) {
       if (!ownCalendar) return setError('Guests belong to an event in your own calendar. Choose one of yours.');
-      if (body.repeat.freq !== '') return setError("A repeating event can't have guests yet. Choose “Does not repeat”, or remove the guests.");
       setError(null);
       setTell({ body });
       return;
@@ -320,7 +333,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
           <RoomList rooms={event!.resources ?? []} place={form.location} series={event!.recurring} />
           {room}
           {invitation}
-          {G && event!.invite && <G.Details event={event!} own={ownCalendar} invitations={invitations} onSent={setSent} onDone={onDone} onCopy={onCopy && writable.length > 0 && invitations ? () => onCopy({ ...formFromEvent(event!, 'all'), freq: '', weekdays: [] }, had) : undefined} />}
+          {G && event!.invite && <G.Details event={event!} own={ownCalendar} invitations={invitations} onSent={setSent} onDone={onDone} onCopy={onCopy && writable.length > 0 && invitations ? () => onCopy(copied(event!), had) : undefined} />}
           <div className="modal-actions">
             <button type="button" className="btn-secondary" ref={closeBtn} onClick={onClose}>Close</button>
           </div>
@@ -336,17 +349,17 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
               <label className="kc-check"><input type="radio" name="scope" checked={scope === 'all'} onChange={() => chooseScope('all')} /> All events</label>
             </fieldset>
           )}
-          {event?.recurring && scope === 'all' && <p role="note">{MOVE_ALL_WARNING}</p>}
+          {event?.recurring && scope === 'all' && <p role="note">{event.invite ? 'This changes all dates of the event; start and end are those of the first one. While it has guests, single dates can\'t be changed. Moving it brings deleted dates back.' : MOVE_ALL_WARNING}</p>}
           {room}
           {invitation}
           {invited && <RoomList rooms={event!.resources ?? []} place={form.location} series={event!.recurring} />}
           <label htmlFor="kc-title">Title</label>
           <input id="kc-title" ref={first} value={form.title} maxLength={1000} onChange={(e) => set({ title: e.target.value })} />
-          <label className="kc-check"><input type="checkbox" checked={form.allDay} onChange={(e) => set({ allDay: e.target.checked, start: form.start.slice(0, 10) + (e.target.checked ? '' : 'T09:00'), end: form.end.slice(0, 10) + (e.target.checked ? '' : 'T10:00') })} /> All day</label>
+          <label className="kc-check"><input type="checkbox" checked={form.allDay} onChange={(e) => set({ ...move({ allDay: e.target.checked, start: form.start.slice(0, 10) + (e.target.checked ? '' : 'T09:00') }), end: form.end.slice(0, 10) + (e.target.checked ? '' : 'T10:00') })} /> All day</label>
           <div className="kc-pair">
             <div className="field">
               <label htmlFor="kc-start">Start</label>
-              <input id="kc-start" type={form.allDay ? 'date' : 'datetime-local'} value={form.start} required onChange={(e) => set({ start: e.target.value })} />
+              <input id="kc-start" type={form.allDay ? 'date' : 'datetime-local'} value={form.start} required onChange={(e) => set(move({ start: e.target.value, allDay: form.allDay }))} />
             </div>
             <div className="field">
               <label htmlFor="kc-end">End</label>
@@ -414,7 +427,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
             </>
           )}
           {scope === 'all' && (
-            had.length > 0 ? <p className="kc-hint">An event with guests can&apos;t repeat yet.</p> : form.freq === 'custom' ? (
+            form.freq === 'custom' ? (
               <p className="kc-hint">Repeats: <span>Custom (edit on your device)</span></p>
             ) : (
               <>
@@ -427,7 +440,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
                     <legend>On</legend>
                     {WEEKDAYS.map((d) => (
                       <label key={d} className="kc-check">
-                        <input type="checkbox" checked={form.weekdays.includes(d)} onChange={(e) => set({ weekdays: e.target.checked ? [...form.weekdays, d] : form.weekdays.filter((x) => x !== d) })} /> {d}
+                        <input type="checkbox" checked={d === fixed || form.weekdays.includes(d)} disabled={d === fixed} onChange={(e) => set({ weekdays: withFixed(e.target.checked ? [...form.weekdays, d] : form.weekdays.filter((x) => x !== d)) })} /> {d}
                       </label>
                     ))}
                   </fieldset>
@@ -468,8 +481,8 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
               <button type="button" className="btn-secondary btn-sm" onClick={() => { setGuests([]); setInvitee(''); }}>Remove guests</button>
             </div>
           )}
-          {canInvite && G && (form.freq !== '' && guests.length === 0
-            ? <p className="kc-hint">A repeating event can&apos;t have guests yet.</p>
+          {canInvite && G && (scope === 'this' ? <p className="kc-hint">To add guests, choose All events: they are invited to every date.</p>
+            : event?.changed_dates ? <p className="kc-hint">This event can&apos;t have guests, because single dates of it were changed on their own.</p>
             : <G.People guests={guests} onChange={setGuests} address={invitee} onAddress={setInvitee} me={me} event={event} invitations={invitations} dirty={dirty || guestsChanged} onSent={setSent} onDone={onDone} />)}
           {canMeet && scope === 'all' && (
             <>
