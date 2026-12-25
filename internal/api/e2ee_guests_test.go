@@ -1238,14 +1238,14 @@ func TestGuestsRequestsOfTheBrowser(t *testing.T) {
 			continue // not told, so no key of theirs is needed
 		}
 		people[name] = w.env.enrollUser(u)
-		people[name].createPersonalCalendar("cal-web-"+name, people[name].fetchDir(people[name]))
+		people[name].createPersonalCalendar(api.CalendarIDForTest("cal-web-"+name), people[name].fetchDir(people[name]))
 	}
 	for i, name := range []string{"alice", "bob", "alice", "alice", "alice", "alice"} {
 		c := people[name]
 		if bodies[i]["fold_inbox_id"] != nil {
 			bodies[i]["fold_inbox_id"] = w.inbox(c.user)[0].ID
 		}
-		r := c.putGuests("/api/e2ee/v1/calendars/cal-web-"+name+"/objects/lunch.ics", etags[name], bodies[i])
+		r := c.putGuests("/api/e2ee/v1/calendars/"+api.CalendarIDForTest("cal-web-"+name)+"/objects/lunch.ics", etags[name], bodies[i])
 		if r.Code != http.StatusOK && r.Code != http.StatusCreated {
 			t.Fatalf("request %d, %s: %d %s", i, name, r.Code, r.Body.String())
 		}
