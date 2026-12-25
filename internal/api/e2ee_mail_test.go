@@ -266,7 +266,7 @@ func TestMailQuestionsOfThePage(t *testing.T) {
 	settings := func() string {
 		return e2eeReq(t, w.srv, w.alice.sess, "GET", "/api/settings", nil, nil).Body.String()
 	}
-	if got := settings(); !strings.Contains(got, `"invitations":true`) || !strings.Contains(got, `"invitations_outside":true`) {
+	if got := settings(); !strings.Contains(got, `"invitations":true`) || !strings.Contains(got, `"invitations_outside":true`) || !strings.Contains(got, `"mail_cell":"us-east-1"`) {
 		t.Fatalf("settings: %s", got)
 	}
 	w.env.cfg.Tenancy.Invitations = config.InvitationsPlan
