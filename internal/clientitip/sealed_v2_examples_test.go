@@ -185,7 +185,7 @@ func TestSealedV2Examples(t *testing.T) {
 		own := slices.ContainsFunc(c.Attendees, func(a string) bool { return strings.EqualFold(a, "mailto:"+c.Account) })
 		stamp := min(c.DTStamp, c.Arrived)
 		older := c.Sequence < c.Held.Sequence || c.Sequence == c.Held.Sequence && stamp < c.Held.DTStamp
-		if c.Marks != (own && c.Proof != "provider" && c.From == c.InvitedBy && !older) {
+		if c.Marks != (own && c.Proof == "sender" && c.From == c.InvitedBy && !older) {
 			t.Errorf("%s: marks is wrong", c.Name)
 		}
 	}
