@@ -80,13 +80,6 @@
   page and ask whether that is right. After a "No" they warn and say how to allow the time zone for this
   site. Nothing changes in a browser that names its zone. No migration and no configuration change.
 
-- Multi-tenant, in the browser module: the second half of the groundwork for inviting colleagues, which no
-  page uses yet. It plans and seals invitations, changes, cancellations and answers, opens the ones that
-  arrive, and keeps for each guest what they were told and answered. The outbox route takes only answers
-  now, whether or not invitations are on (else 422 `guests_route`): the rest is stored with its event. A person whose safety number was compared is remembered as such. Events with guests keep one more
-  sealed field, which an older browser module refuses to open rather than lose; all other events keep their
-  format. No migration and no configuration change.
-
 - Multi-tenant: groundwork for inviting colleagues to an event, switched off. A new route stores an event
   with guests together with the messages that tell them, so a guest can't be forgotten: for each one the
   client says whether they are told, or that nothing changed for them. Up to 25 people of the same
