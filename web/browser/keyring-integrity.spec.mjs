@@ -913,7 +913,11 @@ for (const [who, answer] of Object.entries({
   test(`the kept key stays when ${who} answers instead`, async ({ page, context }) => {
     await enrolledBrowserAccount(context, page);
     const keys = await opensAfterItsSignInEnded(page, answer);
-    await expect(answer.status === 503 ? page.getByText('temporarily unavailable') : page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+    await expect({
+      403: page.getByRole('heading', { name: /isn’t available$/ }),
+      404: page.getByRole('heading', { name: "Couldn't sign in" }),
+      503: page.getByText('temporarily unavailable'),
+    }[answer.status]).toBeVisible();
     expect(keys().asked).toBe(1);
     expect(await keptKeys(page)).toBe(1);
     expect(await epochOf(page)).toBe(0);
