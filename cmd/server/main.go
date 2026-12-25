@@ -259,6 +259,11 @@ func runConfiguredServer(cfg *config.Config) {
 	defer cancel()
 
 	waiting := &storageWait{addr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)}
+	if cfg.Tenancy.Multi {
+		if err := waiting.listen(); err != nil {
+			log.Fatalf("HTTP server error: %v", err)
+		}
+	}
 	var st store.Store
 	if err := waiting.until(ctx, func() (err error) { st, err = openDatabase(ctx, cfg); return err }); err != nil {
 		log.Fatalf("Failed to initialize database (%s): %v", cfg.Database.Driver, err)
@@ -275,7 +280,6 @@ func runConfiguredServer(cfg *config.Config) {
 	if err := waiting.until(ctx, func() error { return st.RaiseRestoreMark(ctx) }); err != nil {
 		log.Fatal(err)
 	}
-	waiting.close()
 
 	srv := api.NewServer(cfg, st)
 	defer srv.Close()
@@ -325,6 +329,7 @@ func runConfiguredServer(cfg *config.Config) {
 	}
 	defer closeInstaller()
 
+	waiting.close()
 	ln, err := net.Listen("tcp", waiting.addr)
 	if err != nil {
 		log.Fatalf("HTTP server error: %v", err)

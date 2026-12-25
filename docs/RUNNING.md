@@ -224,7 +224,8 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   A capsule still carries at most 256 MiB, and the log warns at 80%.
 - Installer-managed deployments (`apply-setup`) are single-server SQLite; `apply-setup` is
   refused on PostgreSQL (`--check` still inspects).
-- A mixed-version rolling upgrade is not supported: stop every old replica first. In particular, turn
+- A mixed-version rolling upgrade is not supported: stop every old replica first
+  ([why](#stop-every-old-server-first)). In particular, turn
   KyCalendar off for an organization in KyIdentity only when every replica knows the `paused` account
   state, and let KyIdentity send `ky_reason` only after that. An older image takes a paused person
   for a disabled one: it ends their sessions and tells their phones to erase. So don't go back to an
@@ -241,6 +242,47 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   doesn't start with it), KyPost is linked and serves calendar mail of version 2, and the release you run
   pins KyPost's sending key. To go back, set `plan` or `off`; messages that KyPost has are still followed to
   their end.
+
+### Stop every old server first
+
+Stop every server of the old version before the first one of the new version starts. The new one brings the
+database up to date when it starts. An old server isn't refused on the newer database: it would run on, but it
+doesn't know what was added. The same holds for as long as you go back to an older version.
+
+What a server from before a migration does wrongly on a newer database, on every install:
+
+- **Sign-outs on purpose (65).** It doesn't record that somebody signed a phone out on purpose, or removed it.
+  The phone hears only that its session ended, and keeps its copy.
+- **People removed before their first sign-in (66).** It forgets the removal, so a sign-in under way can still
+  make an account.
+- **Backups (66).** The ones it takes fail.
+
+On a multi-tenant server also:
+
+- **Restored databases.** It neither checks nor writes the restore mark ([Restore](RESTORE.md)). It serves a
+  restored database that `fence-restored-database` hasn't been run on.
+- **Disabled people (62).** Somebody disabled through it doesn't come back when KyIdentity enables them again.
+- **Deleted people.** It doesn't free their username for the next person.
+- **Guests (63).** It sends queued messages about events with guests without checking again whom they go to.
+- **Phones of a deleted organization (64).** If it does the final deletion, the phones are never told to erase
+  their copy. This can't be repaired later.
+- **Subscribed calendars (67).** What it stores can be taken for unchanged later, until the feed changes again.
+- **Export while the plan is unpaid (68).** It reads the list of organizations without this permission. Organizations
+  that are already suspended then have no export until KyIdentity changes something about them.
+- **Guests outside (69).** It doesn't start while `KYCALENDAR_INVITATIONS` is `outside`. With another value it never
+  asks KyPost what became of mail to guests, so that stays open in the event.
+
+Two things can be repaired:
+
+- **Somebody disabled before the update, or by an old server, can't sign in after being enabled again.**
+  Multi-tenant: disable and enable them once more in KyIdentity. Single-tenant: an administrator enables them
+  under Settings, People, as always.
+- **No export for suspended organizations, because an old server ran after migration 68.** Stop every server, delete
+  the mark up to which KyIdentity's list was read, and start only the new version, which reads the whole list again:
+
+  ```sql
+  DELETE FROM server_settings WHERE key = 'tenancy_orgs_since';
+  ```
 
 ### Shared and per-host settings
 

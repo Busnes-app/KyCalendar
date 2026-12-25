@@ -1,5 +1,5 @@
 import { LoginLoader } from '../LoginLoader';
-import { profile } from '../brand';
+import { names, profile } from '../brand';
 import React, { useEffect, useState } from 'react';
 import { Key, AlertCircle, LogIn } from 'lucide-react';
 import { CaptchaWidget } from '../components/CaptchaWidget';
@@ -34,13 +34,16 @@ function ssoStart(stepUp: boolean, explicit: boolean, loginHint?: string): strin
 export function WebSSO({ hosted, stepUp, issuer }: { hosted: boolean; stepUp: boolean; issuer?: string }) {
   const query = new URLSearchParams(location.search);
   const failed = location.pathname === '/login' && query.get('sso_error') === '1';
-  const fresh = stepUp || (failed && query.get('step_up') === '1');
   const [attempt, setAttempt] = useState(0);
+  // An export-only sign-in of an account that has nothing here: only another one can bring anything else.
+  const otherAccount = location.pathname === '/login' && query.get('sso_error') === 'nothing_to_export';
+  const nothing = otherAccount && attempt === 0;
+  const fresh = stepUp || otherAccount || (failed && query.get('step_up') === '1');
   const [startFailed, setStartFailed] = useState(false);
   const showError = startFailed || (failed && attempt === 0);
   const landing = returnPath();
   useEffect(() => {
-    if (!hosted || showError) return;
+    if (!hosted || showError || nothing) return;
     if (!__KY_HOSTED_WEB__) {
       location.replace(ssoStart(fresh, stepUp || attempt > 0));
       return;
@@ -51,7 +54,19 @@ export function WebSSO({ hosted, stepUp, issuer }: { hosted: boolean; stepUp: bo
       return startCalendarLogin(issuer, landing, fresh, !stepUp && attempt === 0, controller.signal);
     }).catch(() => { if (!controller.signal.aborted) setStartFailed(true); });
     return () => controller.abort();
-  }, [hosted, showError, attempt, issuer, landing, fresh, stepUp]);
+  }, [hosted, showError, attempt, issuer, landing, fresh, stepUp, nothing]);
+  if (nothing) return (
+    <main className="ky-auth auth-page">
+      <div className="ky-auth-body">
+        <div className="ky-auth-card">
+          <h1>Nothing to export</h1>
+          <p>Your organisation isn’t active in {names.calendar}, and this account has no calendars or tasks here to take with you.</p>
+          <button type="button" className="ky-auth-submit" onClick={() => setAttempt(1)}>Sign in with another account</button>
+        </div>
+      </div>
+      <LegalFooter />
+    </main>
+  );
   if (!showError) return profile !== 'ky' ? <LoginLoader /> : null;
   return (
     <main className="ky-auth auth-page">

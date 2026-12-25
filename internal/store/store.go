@@ -165,8 +165,10 @@ type Store interface {
 	OrgState(ctx context.Context, id OrgID) (OrgState, error)
 	// OrgsSyncLate reports that no server has finished a mirror poll for five minutes, or none ever has.
 	OrgsSyncLate(ctx context.Context) (bool, error)
-	// OrgExportable is OrgServing while org id is mirrored deletion_scheduled and enabled.
+	// OrgExportable is OrgServing while org id is mirrored as leaving, or as suspended with the export allowed.
 	OrgExportable(ctx context.Context, id OrgID) (OrgState, error)
+	// OrgLeaving reports whether org id is mirrored as due for deletion.
+	OrgLeaving(ctx context.Context, id OrgID) (bool, error)
 	// ServingOrgs lists the orgs that are active and enabled now.
 	ServingOrgs(ctx context.Context) ([]OrgID, error)
 	// RecordTenancy records a multi-tenant first start's mode, staff org and storage cell, and
@@ -373,6 +375,9 @@ type SessionStore interface {
 	// EndSSOSession ends every session of an SSO login and fences its sid until fenceUntil;
 	// org and how are EndSSOSubject's.
 	EndSSOSession(ctx context.Context, sid string, org OrgID, fenceUntil time.Time, how LoginEnd) error
+	// EndExportSignIns expires and fences only the export-only sign-ins of the login sid or, if sid is
+	// "", those EndSSOSubject would end. Ordinary ones, also under way, go on.
+	EndExportSignIns(ctx context.Context, sid, issuer, subject string, cutoff, fenceUntil time.Time) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	CleanExpiredSessions(ctx context.Context) error

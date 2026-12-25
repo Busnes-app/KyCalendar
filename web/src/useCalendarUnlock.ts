@@ -3,7 +3,8 @@ import type { CalendarSession } from './calendarSession';
 import type { CalendarAccountUser } from './calendarUnlock';
 
 export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: string) {
-  const [state, setState] = useState<'checking' | 'locked' | 'open' | 'unused'>('checking');
+  const [state, setState] = useState<'checking' | 'locked' | 'open' | 'unused' | 'ended'>('checking');
+  // 'ended': an export-only sign-in that was in use is over (its hour, a paid plan, another sign-in).
   const session = useRef<CalendarSession | null>(null);
   const id = user?.id;
   const email = user?.email;
@@ -16,7 +17,7 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
       if (id && event.persisted) window.location.reload();
     };
     window.addEventListener('pageshow', restore);
-    let cancelled = false;
+    let cancelled = false, used = false;
     setState('checking');
     // StrictMode may unmount and remount once before the first paint. Claim the
     // single-use handoff only for the surviving mount.
@@ -25,13 +26,18 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
       try {
         const [{ CalendarSession }, { unlockCalendar }] = await Promise.all([import('./calendarSession'), import('./calendarUnlock')]);
         if (cancelled) return;
-        const current = new CalendarSession(() => { if (!cancelled) setState('locked'); });
+        const current = new CalendarSession(() => { if (!cancelled) setState(used && exportOnly ? 'ended' : 'locked'); });
         session.current = current;
         if (!issuer) throw new Error('Calendar keyring is unavailable.');
         await unlockCalendar(current, { id, email: email ?? '', exportOnly }, issuer);
-        if (!cancelled && !current.lifetime.signal.aborted) setState('open');
+        if (!cancelled && !current.lifetime.signal.aborted) {
+          used = true;
+          setState('open');
+        }
       } catch (error) {
-        if (!cancelled) setState(error instanceof Error && error.name === 'CalendarNotSetUp' ? 'unused' : 'locked');
+        if (cancelled) return;
+        used = error instanceof Error && error.name === 'CalendarNotSetUp';
+        setState(used ? 'unused' : 'locked');
       }
     });
     return () => {

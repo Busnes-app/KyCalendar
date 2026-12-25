@@ -100,8 +100,8 @@ const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calenda
 // `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
 // `town` (newTown) joins several accounts, each `as` somebody in a context of their own: they can look each
 // other up, and one's messages arrive in another's inbox. With `town.outside` guests by mail are on.
-// `exportOnly` is the sign-in of an organisation due for deletion: only its reads are answered.
-export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, as: who = scope, town, exportOnly = false } = {}) {
+// `exportOnly` is the sign-in of an organisation not paid for, or with `leaving` due for deletion: only its reads are answered.
+export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, as: who = scope, town, exportOnly = false, leaving = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
   const key = await crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
   const wasm = await enrollmentBindings();
@@ -145,7 +145,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
     ['/api/settings', { sso_required: true, keyring_issuer: issuer, ...(town?.invitations ? { invitations: true, ...(town.outside ? { invitations_outside: true } : {}) } : {}) }],
-    ['/api/auth/me', { authenticated: true, user: { id: who.Account, email: who.Email, role: 'user' }, ...(exportOnly ? { exportOnly } : {}) }],
+    ['/api/auth/me', { authenticated: true, user: { id: who.Account, email: who.Email, role: 'user' }, ...(exportOnly ? { exportOnly, orgLeaving: leaving } : {}) }],
     ['/api/auth/session', { org_id: who.Org, account_id: who.Account, subject: who.Subject, proof_binding: 'a'.repeat(64) }],
     [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
     [account + '/slots', { slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: batch.wrapped, account_wrap: batch.account_wrap,

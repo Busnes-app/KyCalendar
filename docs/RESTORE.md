@@ -490,7 +490,7 @@ was restored, so stop every server and run the command, which writes a new mark.
 than about five minutes may not show, hence the rule above. A server that starts also needs the object storage
 for this. While that doesn't answer (no connection, 429 or 5xx) it doesn't serve: it tries again every five
 seconds, writes "waiting for the object storage" to the log, and `/readyz` answers 503 with
-`"waiting_for":"object_storage"` while `/livez` stays 200. A refusal, such as 403 for a wrong key or 404 for a
+`"waiting_for":"object_storage"`. `/livez` answers 200 from the start on. A refusal, such as 403 for a wrong key or 404 for a
 bucket that isn't there, ends the start with the reason. The storage key should be allowed to delete below
 that path; if it isn't, old numbers only pile up. A running server goes on without the object storage.
 

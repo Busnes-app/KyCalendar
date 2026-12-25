@@ -686,8 +686,16 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 ` + nativeTombstoneByHandPostgres},
 	{Version: 66, Name: "sso_ended_subjects", SQLite: endedSubjects, Postgres: endedSubjects},
 	{Version: 67, Name: "subscription_feed_mark", SQLite: subscriptionFeedMark, Postgres: subscriptionFeedMark},
-	{Version: 68, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail},
+	{Version: 68, Name: "org_export_revision", SQLite: orgExportRevision, Postgres: orgExportRevision, PostgresLockTimeout: "5s"},
+	{Version: 69, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail},
 }
+
+// The revision whose answer admits export-only sign-ins of an org KyIdentity suspended
+// (suitedir.Org.Export), 0 for none. An older server that writes a newer answer leaves it behind, which
+// closes the export. An org answered before this column existed is not listed again by itself, so the
+// next poll reads all.
+const orgExportRevision = `ALTER TABLE orgs ADD COLUMN export_revision BIGINT NOT NULL DEFAULT 0;
+DELETE FROM server_settings WHERE key = 'tenancy_orgs_since';`
 
 // Whom the directory removed while they had no account here, so that a first sign-in under way makes none.
 // Opaque IDs only. No reference to orgs: the directory may name one that nobody has signed in to yet.
