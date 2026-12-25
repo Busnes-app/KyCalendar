@@ -151,11 +151,16 @@ func (w *guestWork) close() {
 	clear(w.copy.Base)
 }
 
+// names reports whether bundle is of somebody with the address addr.
+func names(bundle contentkey.Record, addr itip.Address) bool {
+	return clientitip.MemberAddress(string(bundle.Field("email"))) == string(addr)
+}
+
 // accountAt is the served account whose bundle names addr, "" for none or several.
 func (w *guestWork) accountAt(addr itip.Address) string {
 	found := ""
 	for id, ac := range w.dir {
-		if head, ok := ac.Bundles.Head(); ok && id != w.a.Account && strings.EqualFold(string(head.Field("email")), addr.Email()) {
+		if head, ok := ac.Bundles.Head(); ok && id != w.a.Account && names(head, addr) {
 			if found != "" {
 				return ""
 			}
@@ -180,13 +185,13 @@ func (w *guestWork) blocked(addr itip.Address) bool {
 		if ac == nil {
 			if slices.ContainsFunc(served.Bundles, func(b []byte) bool {
 				r, err := contentkey.DecodeRecord(b)
-				return err == nil && r.Type == contentkey.TypeBundle && strings.EqualFold(string(r.Field("email")), addr.Email())
+				return err == nil && r.Type == contentkey.TypeBundle && names(r, addr)
 			}) {
 				return true
 			}
 			continue
 		}
-		if head, _ := ac.Bundles.Head(); strings.EqualFold(string(head.Field("email")), addr.Email()) {
+		if head, _ := ac.Bundles.Head(); names(head, addr) {
 			if named++; named > 1 || clientcore.Trust(w.state, id, ac) == clientcore.TrustChanged {
 				return true
 			}
@@ -206,6 +211,10 @@ func (w *guestWork) meet(addrs []string) (refused []string, err error) {
 			continue
 		}
 		id := w.accountAt(addr)
+		if r := w.env.Classify(s); id == "" && r.Class == clientitip.Internal && r.Account != w.a.Account {
+			refused = append(refused, s) // sealed to an identity that nothing here would remember
+			continue
+		}
 		if id == "" || clientcore.Trust(w.state, id, w.dir[id]) != clientcore.TrustNew {
 			continue
 		}

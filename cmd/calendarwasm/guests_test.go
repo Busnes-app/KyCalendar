@@ -568,6 +568,38 @@ func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 	}
 }
 
+// An address that is alice's only once it is tidied up is still taken for hers by the scheduling rules, so
+// it is never a first contact: not beside what bob remembers of her, and not to carol, who knows nobody.
+func TestGuestsAddressAlmostSomebodyElses(t *testing.T) {
+	for what, email := range map[string]string{"a space after it": "alice@example.test ", "a letter that lower case turns into hers": "al\u0130ce@example.test"} {
+		t.Run(what, func(t *testing.T) {
+			defer wipeAccount()
+			w := newTown(t, "alice", "bob")
+			bob := w.people["bob"]
+			w.people["alice"].do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("bob")}, 1)
+			bob.do(fileInboxItem, bob.newest(guestRequest{Answer: "ACCEPTED"}), 1)
+			delete(w.served, "alice")
+			mallory := w.join(t, enrollMemberAs(t, "mallory", email))
+			mallory.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET trap"), Guests: at("bob")}, 1)
+			mallory.do(saveGuests, guestRequest{Edit: edited(lunchAt(15, "SECRET trap")), Guests: at("bob")}, 0)
+			carol := w.join(t, enrollMember(t, "carol"))
+			delete(w.served, "carol")
+			for _, g := range []*guest{bob, carol} {
+				g.stored = personalItem{UID: lunch, Component: ical.CompEvent}
+				if out := g.try(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: at("alice")}); out["refused"] == nil || out["body"] != nil || out["steps"] != nil {
+					t.Errorf("%s invited somebody else as alice: %v", g.m.id, out)
+				}
+			}
+			is(t, "mallory", bob.try(openInboxItem, bob.newest(guestRequest{})), map[string]any{"trust": clientcore.TrustChanged})
+			for _, r := range []guestRequest{{Auto: true}, {Answer: "ACCEPTED"}, {Quiet: true, Answer: "ACCEPTED"}, {Unconfirmed: true}} {
+				if out := bob.try(fileInboxItem, bob.newest(r)); out["refused"] == nil || out["body"] != nil {
+					t.Errorf("filed what somebody else signed as alice: %v", out)
+				}
+			}
+		})
+	}
+}
+
 // Somebody else with alice's address, served beside her: what they sign is theirs and refused, what she signs
 // is still hers, in both directions. Only sending to the address stops, since it isn't clear whose it is.
 func TestGuestsTwoAccountsAtOneAddress(t *testing.T) {

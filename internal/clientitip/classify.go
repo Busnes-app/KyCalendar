@@ -95,8 +95,12 @@ func domainOf(addr string) string {
 
 // bundleEmail is the normalized address a verified bundle names.
 func bundleEmail(b contentkey.Record) string {
-	return skeleton.NormalizeAddress("mailto:" + string(b.Field("email")))
+	return MemberAddress(string(b.Field("email")))
 }
+
+// MemberAddress is the calendar address of the email a bundle names, as Classify and the signer checks read
+// it. Whoever compares a bundle's email with an address compares this, or the two could disagree.
+func MemberAddress(email string) string { return skeleton.NormalizeAddress("mailto:" + email) }
 
 // accountsFor lists, sorted, every account whose verified bundle names addr. More than one
 // means the client can't tell which is meant (Classify then sends nothing to an org address).

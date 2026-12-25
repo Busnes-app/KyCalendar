@@ -38,7 +38,9 @@ const (
 func Trust(pins *contentkey.PinState, account string, served *contentkey.Account) string {
 	head, ok := served.Bundles.Head()
 	t := pins.Contact(account)
-	if !ok || AddressTaken(pins, account, string(head.Field("email"))) {
+	email := string(head.Field("email"))
+	// An address that only becomes one by being tidied up is nobody's: a letter's case is all that may differ.
+	if addr, plain := itip.ParseAddress("mailto:" + email); !ok || !plain || !strings.EqualFold(addr.Email(), email) || AddressTaken(pins, account, email) {
 		return TrustChanged
 	}
 	if len(t.Candidates) == 0 {
@@ -71,9 +73,10 @@ func PinnedAddress(pins *contentkey.PinState, account string) string {
 
 // AddressTaken reports whether another pinned member already has the address.
 func AddressTaken(pins *contentkey.PinState, account, email string) bool {
+	addr := clientitip.MemberAddress(email)
 	for id, bundles := range pins.ContactBundles() {
 		if id != account && slices.ContainsFunc(bundles, func(b contentkey.Record) bool {
-			return strings.EqualFold(string(b.Field("email")), email)
+			return clientitip.MemberAddress(string(b.Field("email"))) == addr
 		}) {
 			return true
 		}
