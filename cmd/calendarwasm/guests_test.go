@@ -489,6 +489,52 @@ func TestGuestsUnconfirmed(t *testing.T) {
 	}
 }
 
+// A signature never covers text that came unsigned before it: not when the organizer calls the event off or
+// changes only its times, also when the calendar files that by itself. Text the organizer signs is theirs.
+func TestSignedChangeOverUnconfirmedText(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice, bob := w.people["alice"], w.people["bob"]
+	nobody, unmet := map[string]contactChains{}, alice.pins
+	alice.do(saveGuests, guestRequest{Fields: lunchAt(9, "SECRET unsigned"), Guests: at("bob")}, 1)
+	bob.do(fileInboxItem, bob.newest(guestRequest{Contacts: nobody, Unconfirmed: true}), 0)
+	bob.do(answerGuests, guestRequest{Answer: "TENTATIVE"}, 1) // he remembers alice, so nothing asks from here on
+	aliceThen, bobThen := alice.stored, bob.stored
+
+	// onlyTimes is alice's change from a browser that never saw a key of bob's.
+	onlyTimes := func(hour int) {
+		alice.pins = unmet
+		if body := alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(hour, "SECRET other")), Guests: at("bob"), Contacts: nobody}, 0); len(body.Messages) != 1 || body.Messages[0].Sealed != nil {
+			t.Fatalf("more than the times: %+v", body.Messages)
+		}
+		bob.file()
+	}
+	onlyTimes(10)
+	if v := bob.view(); v["title"] != "SECRET unsigned" || !strings.Contains(fmt.Sprint(v["date"]), "T10:") {
+		t.Fatalf("the times change and the text stays: %v", v)
+	}
+	is(t, "new times over unsigned text", bob.meeting(), map[string]any{"signed_by": nil, "mine": false, "ended": false})
+	alice.do(saveGuests, guestRequest{Edit: edited(lunchAt(11, "SECRET signed")), Guests: at("bob")}, 1)
+	bob.file()
+	if v := bob.view(); v["title"] != "SECRET signed" {
+		t.Fatalf("alice's own text: %v", v)
+	}
+	is(t, "alice's own text", bob.meeting(), map[string]any{"signed_by": "alice"})
+	onlyTimes(12)
+	if v := bob.view(); v["title"] != "SECRET signed" {
+		t.Fatalf("alice's text stays: %v", v)
+	}
+	is(t, "new times over alice's text", bob.meeting(), map[string]any{"signed_by": "alice"})
+
+	alice.stored, bob.stored = aliceThen, bobThen
+	alice.do(saveGuests, guestRequest{Cancel: true}, 1)
+	bob.file()
+	if v := bob.view(); v["title"] != "SECRET unsigned" {
+		t.Fatalf("called off, and the text stays: %v", v)
+	}
+	is(t, "called off over unsigned text", bob.meeting(), map[string]any{"signed_by": nil, "mine": false, "ended": true})
+}
+
 // Another account that claims the address of somebody remembered is no first contact.
 func TestGuestsAddressOfSomebodyElse(t *testing.T) {
 	defer wipeAccount()

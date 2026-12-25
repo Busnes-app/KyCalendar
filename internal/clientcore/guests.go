@@ -105,7 +105,7 @@ func (o *OpenedItem) Copy() (clientitip.Copy, error) {
 	if err := skeleton.DecodeGuests(o.Merged.Guests, &st); err != nil {
 		return clientitip.Copy{}, err
 	}
-	return clientitip.Copy{Base: bytes.Clone(o.Merged.ICal), State: st}, nil
+	return clientitip.Copy{Base: bytes.Clone(o.Merged.ICal), State: st, Source: o.Source()}, nil
 }
 
 // Source is where the opened item's content came from: the holder, one signer, or, when it isn't all

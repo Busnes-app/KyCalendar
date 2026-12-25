@@ -35,11 +35,12 @@ type Inbound struct {
 	ReceivedAfterEnding bool
 }
 
-// Copy is the recipient's existing copy of the event: its base iCalendar (nil for none) and
-// scheduling state.
+// Copy is the recipient's existing copy of the event: its base iCalendar (nil for none), scheduling
+// state, and where all of its content came from ("mail" if that isn't one source).
 type Copy struct {
-	Base  []byte
-	State skeleton.State
+	Base   []byte
+	State  skeleton.State
+	Source skeleton.Source
 }
 
 // Received is what an envelope does to a copy.

@@ -59,6 +59,8 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     what arrives. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`; a repeating event is refused.
   - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
     counts. Nothing unsigned counts or changes a signed copy.
+    A signed CANCEL or times-only change keeps the copy's text, so `Copy.Source` decides whose it stays:
+    not one and the same signer's means "mail" (`TestSignedChangeOverUnconfirmedText`).
   - What was called off or removed doesn't come back by itself: `InvitationAgain` is the person's decision.
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 

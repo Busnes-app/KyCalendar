@@ -91,6 +91,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		}
 	}
 	over := have != nil && itip.Ended(have)
+	kept := false // the copy's text stays, whoever wrote it
 	var next *ical.Calendar
 	switch {
 	case f.method == itip.MethodCancel:
@@ -99,7 +100,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 			next = markOf(msg)
 			break
 		}
-		next = have
+		next, kept = have, true
 		setText(next, ical.PropStatus, "CANCELLED")
 		setSequence(next, max(itip.Sequence(have), itip.Sequence(msg)))
 	case f.method != itip.MethodRequest || itip.Ended(msg):
@@ -114,11 +115,17 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		out.Outcome = InvitationUpdate
 		if out.TimesOnly {
 			keepText(msg, have)
+			kept = true
 		}
 		next, err = itip.AttendeeCopy(msg, have, self)
 	}
 	if err != nil {
 		return nil, ErrEnvelope
+	}
+	if kept && cp.Source != out.Source {
+		// A signature covers what its message said, never text that was here before.
+		// ponytail: the whole copy loses its name, the signed times too; a source per item when a page shows them apart.
+		out.Source = "mail"
 	}
 	// Nothing unconfirmed changes a copy that was confirmed. After its end there is nothing left to
 	// protect but the end itself, and that the person decides.
