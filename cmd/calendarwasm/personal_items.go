@@ -38,6 +38,19 @@ func readPersonalItem(in [][]byte) (any, error) {
 	return view, nil
 }
 
+// lateParts is clientcore.LateParts for the page.
+func lateParts(in [][]byte) (any, error) {
+	late, err := clientcore.LateParts(in[0])
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, len(late))
+	for i, place := range late {
+		out[i] = place
+	}
+	return out, nil
+}
+
 func newPersonalItem(item personalItem, draft itemDraft) (string, []byte, error) {
 	cal := ical.NewCalendar()
 	cal.Props.SetText(ical.PropVersion, "2.0")
@@ -99,6 +112,9 @@ func writePersonalItem(in [][]byte) (any, error) {
 			return nil, err
 		}
 		defer opened.Clear()
+		if !opened.HolderOnly() {
+			return nil, errInput
+		}
 		var ops []skeleton.Op
 		for _, v := range []struct{ name, text string }{{ical.PropSummary, draft.Title}, {ical.PropDescription, draft.Notes}} {
 			prop := ical.NewProp(v.name)

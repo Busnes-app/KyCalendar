@@ -6,7 +6,7 @@ import { calendarCrypto } from './calendarWasm';
 
 vi.mock('./calendarWasm', () => ({ calendarCrypto: { writePersonalItem: vi.fn(), readPersonalItem: vi.fn() } }));
 const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', components: ['VEVENT'], readOnly: false,
-  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } };
+  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } };
 const draft = { title: 'Private title', notes: '', start: '', end: '' };
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
@@ -73,7 +73,7 @@ it('updates and deletes only the object as it was read', async () => {
   // A 409 is some other refusal, never "it changed" or "it exists".
   const rotate = () => new Response(JSON.stringify({ error: 'Calendar key rotation required', code: 'rotate_required' }), { status: 409 });
   fetch.mockResolvedValueOnce(rotate()).mockResolvedValueOnce(rotate());
-  await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toMatchObject({ status: 409, code: 'rotate_required', message: expect.stringContaining('delete') });
+  await expect(deletePersonalObject(calendar, session, signal, prior)).rejects.toMatchObject({ status: 409, code: 'rotate_required', message: expect.stringContaining('key changed') });
   const created = putPersonalObject(calendar, session, signal, 'n.ics', { skeleton: 'S', sealed: new Uint8Array([1]) });
   await expect(created).rejects.toBeInstanceOf(ItemWriteFailed);
   await expect(created).rejects.toMatchObject({ status: 409, code: 'rotate_required' });
@@ -82,7 +82,7 @@ it('updates and deletes only the object as it was read', async () => {
   expect(fetch).toHaveBeenCalledTimes(5);
 });
 
-it('hands the served worker keys to the browser only for a subscribed collection', async () => {
+it('hands the served worker keys to the browser, and marks a feed only in a subscribed collection', async () => {
   const { syncPersonalItems } = await import('./personalItems');
   const session = { guard: vi.fn().mockResolvedValue(undefined) } as unknown as CalendarSession;
   const obj = { name: 'o.ics', uid: 'u', component: 'VEVENT', etag: '"e"', parts_version: 1, skeleton: 'S', sealed: 'AQ==',
@@ -96,7 +96,7 @@ it('hands the served worker keys to the browser only for a subscribed collection
   await syncPersonalItems({ ...calendar, readOnly: true, subscribed: true }, session, new AbortController().signal);
   const wires = vi.mocked(calendarCrypto.readPersonalItem).mock.calls.map((c) => c[1]);
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  expect(wires[0]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==', zone });
+  expect(wires[0]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==', worker_keys: obj.worker_keys, zone });
   expect(wires[1]).toEqual({ uid: 'u', component: 'VEVENT', skeleton: 'S', sealed: 'AQ==', feed: true, worker_keys: obj.worker_keys, zone });
 });
 

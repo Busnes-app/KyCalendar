@@ -36,7 +36,25 @@ the formats and their checks.
   payload and returns an `UnlockedAccount` (account and inbox seeds, verified directory, pins; no signing
   seed and nothing of the payload). `OpenCollection` verifies a calendar's chain, grants, contacts
   and wrap, for the account's own calendars and for one another account owns and shares with it
-  (`Collection.Owner`, `Role`, `Writable`: from the owner's signed records, the owner pinned); `SharedBy` names the owner of a calendar whose grants give this account a role before that owner is pinned; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its key.
+  (`Collection.Owner`, `Role`, `Writable`: from the owner's signed records, the owner pinned); `SharedBy` names the owner of a calendar whose grants give this account a role before that owner is pinned; `Collection.Metadata`, `OpenItem` and `ReadItem` read with its keys.
+  `CollectionSnapshot.Older` carries the wraps of the versions before the newest: the newest must open, an older one that
+  doesn't only closes what is under it, and only the newest (`Collection.Key`) seals. `Due` (somebody who may no longer read
+  holds the newest version, or an ended key made it) leaves a collection readable and not writable
+  (`TestOlderWrapsOnlyAdd`, `internal/api` `TestEntriesUnderEarlierKeysOpen`).
+  `OpenItem` opens the parts the holder sealed and, by `workerSource`, three kinds the server or a visitor adds under a worker
+  key: a feed's base alone in a subscribed collection, a booking page's base as an event's first and only base (never beside a calendar-key part), and the link of a
+  meeting's room. Those, and parts under a doubted version (made by an ended key), read as their source and never as the holder's:
+  no scheduling state from them counts, and an item with one isn't `HolderOnly`, so it is shown and exported but not edited. Every
+  other part keeps the item closed (`TestPartsWithoutTheHoldersKeyOpenAsUntrusted`, `TestOtherPartsWithoutTheHoldersKeyStayClosed`).
+  Skeleton times must match the newest base except for a booking, whose moves change only the skeleton.
+  All calendar-key parts of an entry must be one hand's (`oneHand`, `TestOneHand`): the version never goes down in the order of
+  `seq`, and a doubted or late part beside a trusted one closes the entry. A room's link must be `https` with a host (`TestRoomLinks`).
+  A name under a doubted version is `ErrDoubted` (`Name` answers `""`), served a wrap of it or not, and never closes the calendar. `FeedMarker` counts only while
+  nobody but the owner ever held a key (`KeyChain.OnlyEver`); `Rename` drops it otherwise. A listing or rename opens `ForName()`, not every key.
+  `LateParts` finds the parts of an item that are new under a key the client knew to be replaced; `PersonalItem.Late` makes them read
+  like parts under a doubted version. Every client that reads items more than once keeps each item's last `Sealed` and late parts and the
+  newest key version it knew, also for an item that didn't open, and passes `Late` to every read, edit and export (`TestLateParts`).
+  When `LateParts` fails, ask again without the earlier reading; if that fails too, don't open the item.
   `ExportItem` returns an item's merged iCalendar for the member's own file, without the import key. `ReadItem`'s `overrides` hold a changed occurrence's text, its own times and the end the series gave it (`was_end`). `PersonalItem.Zone` is the viewer's IANA zone: a time without a zone (floating) reads as that zone's, the same instant `ExpandSkeleton` shows; without `zone` it reads as UTC, so every client passes it, or an edit moves such an event. An event object that holds only changed occurrences opens too (`alone`): its text and times are the first one's, and `EditEvent` scope `this` and `DeleteOccurrence` take each by its key.
   `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
   the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from

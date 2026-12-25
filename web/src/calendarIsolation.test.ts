@@ -10,7 +10,7 @@ vi.mock('./calendarWasm', () => ({
 }));
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', components: ['VEVENT'], readOnly: false,
-  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } };
+  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } };
 const session = { guard: vi.fn(async () => {}) } as unknown as CalendarSession;
 
 it('one item the browser cannot open becomes a placeholder; the others still show', async () => {
@@ -49,7 +49,7 @@ it('one collection the browser cannot open is listed as read-only; the others st
   }));
   vi.mocked(calendarCrypto.personalMetadata).mockImplementation(async snapshot => {
     if ((snapshot as { ID: string }).ID === 'bad') throw new Error('Calendar operation failed');
-    return 'Work';
+    return { name: 'Work', due: false, version: 1 };
   });
   const rows = await personalCalendars(new AbortController().signal, async () => {});
   expect(rows.map(r => [r.id, r.unreadable ?? false, r.readOnly])).toEqual([['bad', true, true], ['good', false, false]]);
@@ -72,7 +72,7 @@ it.each(['an error', 'no connection', 'a broken answer', 'a session check that f
   }));
   vi.mocked(calendarCrypto.personalMetadata).mockImplementation(async snapshot => {
     if ((snapshot as { ID: string }).ID === 'damaged') throw new Error('Calendar operation failed');
-    return 'Work';
+    return { name: 'Work', due: false, version: 1 };
   });
   vi.mocked(calendarCrypto.grantTargets).mockResolvedValue([]);
   const guard = async () => { if (++checks === 3 && how.startsWith('a session')) throw new Error('Calendar session unavailable.'); };
@@ -82,7 +82,7 @@ it.each(['an error', 'no connection', 'a broken answer', 'a session check that f
 
 it('fetches a member shared on several calendars once per load', async () => {
   vi.mocked(calendarCrypto.grantTargets).mockResolvedValue(['usr_bob', 'usr_carol']);
-  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValue('Shared');
+  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValue({ name: 'Shared', due: false, version: 1 });
   const fetches = vi.fn(async (path: string) => {
     if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars: ['a', 'b', 'c'].map(id =>
       ({ id, role: 'owner', kind: 'personal', components: ['VEVENT'], sealed_metadata: 'AQ==' })) });

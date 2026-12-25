@@ -129,11 +129,11 @@ it('shows a task\'s own fields', () => {
 it('says first what is missing, and says nothing when nothing is', () => {
   const { doc } = page([
     calendar({ unreadable: [item({ unreadable: true, wire: { uid: 'x', component: 'VEVENT', skeleton: 'BEGIN:VEVENT\r\nDTSTART;TZID=X:20261230T090000\r\n', sealed: '' } }), item({ unreadable: true })] }),
-    calendar({ name: 'Locked', closed: { id: 'cal-7', why: 'its key is due to be replaced' } }),
+    calendar({ name: 'Locked', closed: { id: 'cal-7', why: "its key or its name doesn't open with your key" } }),
   ], { shared: 2, own: 1, named: [{ name: '<b>Garden', owner: 'ann@example.test' }] });
   const missing = doc.querySelector('.missing')!.textContent!;
   expect(missing).toMatch(/2 events in “Work” couldn't be opened.*30.*; no date\. Their encrypted contents don't open/);
-  expect(missing).toContain("couldn't be opened: its key is due to be replaced. None of its items are here. Its ID is cal-7.");
+  expect(missing).toContain("couldn't be opened: its key or its name doesn't open with your key. None of its items are here. Its ID is cal-7.");
   expect(missing).toContain('1 other calendar of yours');
   expect(missing).toContain('2 calendars that other people share with you');
   expect(missing).toContain('Ask their owners');

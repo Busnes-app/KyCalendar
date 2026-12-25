@@ -114,6 +114,7 @@ func exports() map[string]any {
 		"enrollmentRequest":        operation(5, enrollmentRequest),
 		"createPersonalCalendar":   operation(1, createPersonalCalendar),
 		"readPersonalItem":         accountOperation(2, readPersonalItem),
+		"lateParts":                accountOperation(1, lateParts),
 		"writePersonalItem":        accountOperation(3, writePersonalItem),
 		"newPersonalEvent":         accountOperation(3, newPersonalEvent),
 		"editPersonalEvent":        accountOperation(3, editPersonalEvent),
