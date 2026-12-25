@@ -2,6 +2,7 @@ package clientitip
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"time"
 
@@ -39,11 +40,11 @@ func (e *Env) openMail(in MailIn) (*calpart.Object, skelFields, *skeleton.Pair, 
 	if err != nil {
 		return nil, skelFields{}, nil, ErrEnvelope
 	}
-	o, code := calpart.Parse(raw, f.Method)
+	o, code := calpart.Parse(context.Background(), raw, f.Method)
 	if code != calpart.None {
 		return nil, skelFields{}, nil, ErrEnvelope
 	}
-	if sk, code := o.Skeleton(); code != calpart.None || !bytes.Equal(sk, in.Skeleton) {
+	if sk, code := o.Skeleton(context.Background()); code != calpart.None || !bytes.Equal(sk, in.Skeleton) {
 		return nil, skelFields{}, nil, ErrEnvelope
 	}
 	sf, err := readSkeleton(in.Skeleton)

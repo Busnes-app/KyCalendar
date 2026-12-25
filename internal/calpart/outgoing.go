@@ -1,6 +1,7 @@
 package calpart
 
 import (
+	"context"
 	"regexp"
 	"slices"
 	"strings"
@@ -99,7 +100,7 @@ func CheckOutgoing(ics []byte, method, from, recipient string) (*Outgoing, Code)
 	if events == nil || len(ics) > MaxOutgoing || !strings.HasSuffix(string(ics), "\r\n") || strings.Contains(string(ics), "\r\n\r\n") {
 		return nil, BadICS
 	}
-	root, code := parse(ics)
+	root, code := parse(context.Background(), ics)
 	if code != None || !root.obeys(outCalendar) || root.values("METHOD")[0] != method {
 		return nil, BadICS
 	}

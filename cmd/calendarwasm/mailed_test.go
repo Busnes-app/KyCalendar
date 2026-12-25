@@ -71,11 +71,11 @@ func pinKyPost(t *testing.T) func(wireMessage, contentkey.KyPostMail) (ics, reco
 // mailed puts a message into g's inbox as KyPost and the server do.
 func (g *guest) mailed(object, method, from, proof string) {
 	g.t.Helper()
-	o, code := calpart.Parse([]byte(object), method)
+	o, code := calpart.Parse(g.t.Context(), []byte(object), method)
 	if code != calpart.None {
 		g.t.Fatalf("%s: %s", code, object)
 	}
-	sk, code := o.Skeleton()
+	sk, code := o.Skeleton(g.t.Context())
 	if code != calpart.None {
 		g.t.Fatal(code)
 	}

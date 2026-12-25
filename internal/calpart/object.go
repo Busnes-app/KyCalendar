@@ -1,12 +1,15 @@
 // Package calpart reads and writes the calendar objects that KyPost and KyCalendar hand each other for
 // guests outside Krotri (docs of KyPost-Server, calendar-sealed-send-v2.md): what may leave (2a), the
 // words of the mail around it (3d), and the readable skeleton of what arrives (4.4). skeleton.go,
-// outgoing.go and mailtext.go are the same files in both repositories; KyPost also finds the object in
+// outgoing.go and mailtext.go are the same files in both repositories (skeleton.go as of KyPost-Server 2e2a4e61, with
+// component.loose, which only outgoing.go needs); KyPost also finds the object in
 // a mail and checks who signed it.
 package calpart
 
 import (
 	"bytes"
+	"context"
+	"net/mail"
 	"strings"
 )
 
@@ -18,6 +21,7 @@ const (
 	TooLarge    Code = "too_large"
 	Unreadable  Code = "unreadable"
 	NotAMeeting Code = "not_a_meeting"
+	Busy        Code = "busy" // the time for the work ran out
 )
 
 // Bounds of an object (contract 4.2a).
@@ -28,6 +32,7 @@ const (
 	maxParamValue = 1 << 10
 	maxEvents     = 100
 	MaxSkeleton   = 64 << 10
+	maxAddress    = 254
 )
 
 // Object is the calendar object of a mail, checked for its shape but not for its sender.
@@ -49,24 +54,24 @@ const (
 )
 
 // Parse reads an object in the plain form.
-func Parse(ics []byte, method string) (*Object, Code) {
+func Parse(ctx context.Context, ics []byte, method string) (*Object, Code) {
 	if len(ics) > MaxObject {
 		return nil, TooLarge
 	}
-	return meeting(ics, method, false)
+	return meeting(ctx, ics, method, false)
 }
 
 // ReadSkeleton reads a skeleton somebody else cut. One that isn't in the exact form Skeleton gives, or
 // that says more than it may, is NotAMeeting.
-func ReadSkeleton(skeleton []byte, method string) (*Object, Code) {
+func ReadSkeleton(ctx context.Context, skeleton []byte, method string) (*Object, Code) {
 	if len(skeleton) > MaxSkeleton {
 		return nil, TooLarge
 	}
-	o, code := meeting(skeleton, method, true)
+	o, code := meeting(ctx, skeleton, method, true)
 	if code != None {
 		return nil, code
 	}
-	if again, code := o.Skeleton(); code != None || !bytes.Equal(again, skeleton) {
+	if again, code := o.Skeleton(ctx); code != None || !bytes.Equal(again, skeleton) {
 		return nil, NotAMeeting
 	}
 	return o, None
@@ -74,8 +79,8 @@ func ReadSkeleton(skeleton []byte, method string) (*Object, Code) {
 
 // meeting parses ics and checks that it is one iTIP message about one meeting. An answer's skeleton
 // doesn't say who answers.
-func meeting(ics []byte, method string, skeleton bool) (*Object, Code) {
-	root, code := parse(ics)
+func meeting(ctx context.Context, ics []byte, method string, skeleton bool) (*Object, Code) {
+	root, code := parse(ctx, ics)
 	if code != None {
 		return nil, code
 	}
@@ -130,8 +135,10 @@ func (o *Object) PartStat() string {
 	return ""
 }
 
-// mailto is the bare address of a CAL-ADDRESS in small letters, "" when it isn't a plain one.
+// mailto is the bare address of a CAL-ADDRESS in small letters, "" when it isn't a plain one. It
+// takes what itip.ParseAddress takes, and of that only ASCII.
 func mailto(value string) string {
+	value = strings.TrimSpace(value)
 	if len(value) < 7 || !strings.EqualFold(value[:7], "mailto:") || !BareAddress(value[7:]) {
 		return ""
 	}
@@ -140,9 +147,12 @@ func mailto(value string) string {
 
 // BareAddress reports whether a is one address without a name, quotes, spaces or controls.
 func BareAddress(a string) bool {
-	at := strings.IndexByte(a, '@')
-	return at > 0 && at < len(a)-1 && len(a) <= 320 && strings.Count(a, "@") == 1 &&
-		!strings.ContainsFunc(a, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`<>()[],;:"\`, r) })
+	if len(a) > maxAddress || strings.Count(a, "@") != 1 ||
+		strings.ContainsFunc(a, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`<>()[],;:"\`, r) }) {
+		return false
+	}
+	parsed, err := mail.ParseAddress(a)
+	return err == nil && parsed.Address == a && parsed.Name == ""
 }
 
 func lowerASCII(s string) string {

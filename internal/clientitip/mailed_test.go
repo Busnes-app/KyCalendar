@@ -24,11 +24,11 @@ func (d *desk) mailed(object, method, from, proof string) MailIn {
 	key := b.Field("inbox public key")
 	in := MailIn{Arrived: tNow, Fields: contentkey.KyPostInbound{Cell: tCell, Org: tOrg, Account: d.p.id, From: from, Method: method,
 		EventID: mailEvent + "1", InboxKeyVersion: b.FieldInt("inbox key version"), InboxKeyHash: contentkey.KyPostKeyHash(key), Proof: proof}}
-	o, code := calpart.Parse([]byte(object), method)
+	o, code := calpart.Parse(d.t.Context(), []byte(object), method)
 	if code != calpart.None {
 		d.t.Fatalf("%s: %s", code, object)
 	}
-	if in.Skeleton, code = o.Skeleton(); code != calpart.None {
+	if in.Skeleton, code = o.Skeleton(d.t.Context()); code != calpart.None {
 		d.t.Fatal(code)
 	}
 	var err error
