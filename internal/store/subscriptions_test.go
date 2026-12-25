@@ -333,7 +333,7 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 	}
 }
 
-// The subscriptions of a paused, disabled or removed owner aren't due and take no write; once the
+// The subscriptions of a paused, disabled or removed owner, or of one who became an administrator, aren't due and take no write; once the
 // owner is back they are due again and take the new version.
 func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 	t.Parallel()
@@ -365,6 +365,11 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 	}
 	resume := func() error { return users.ResumeSSOUser(ctx, "usr_a", next()) }
 	enable := func() error { return users.EnableKyIdentityUser(ctx, store.System, "usr_a", issuer) }
+	setRole := func(role string) error {
+		db, q := store.DBForTest(st)
+		_, err := db.ExecContext(ctx, q(`UPDATE users SET role = ? WHERE id = 'usr_a'`), role)
+		return err
+	}
 	if err := replace("start"); err != nil {
 		t.Fatal(err)
 	}
@@ -374,6 +379,7 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 		stop, back func() error
 	}{
 		{"paused", func() error { return users.PauseSSOUser(ctx, "usr_a", next()) }, resume},
+		{"administrator", func() error { return setRole("admin") }, func() error { return setRole("user") }},
 		{"disabled", func() error { return users.EndSSOUser(ctx, "usr_a", next()) }, resume},
 		{"removed", func() error { return users.RevokeSSOUser(ctx, "usr_a", true) }, enable},
 	} {
