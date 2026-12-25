@@ -92,7 +92,7 @@ export interface GuestHost {
 const PROBLEMS: Record<string, string> = {
   too_many_guests: `An event can have up to ${MAX_GUESTS} guests. Nothing was saved.`,
   text_too_long: 'The text is too long to send to guests. Shorten the description, then save again.',
-  event_repeats: "This repeating event can't have guests: single dates of it were changed on their own, or it repeats more than once a day. Nothing was saved.",
+  event_repeats: "This event can't have guests the way it repeats. It must repeat at most once a day and start on one of its own days, each date can last up to 7 days, at most 500 dates can be left out, and no single date can be changed on its own. Nothing was saved.",
   no_guests: 'This event has no guests any more, so there is nobody to tell.',
   not_attendee: "This person isn't invited to the event any more.",
   event_ended: 'This event was cancelled. You can copy it as a new event.',

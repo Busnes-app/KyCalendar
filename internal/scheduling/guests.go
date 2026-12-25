@@ -192,7 +192,7 @@ func whole(cal *ical.Calendar) error {
 		case c.Props.Get(ical.PropRecurrenceID) != nil:
 			return refuse("event_repeats", "A repeating event with single dates changed can't have guests yet")
 		case !calendar.Shareable(c):
-			return refuse("event_repeats", "An event with guests repeats by one rule, at most once a day")
+			return refuse("event_repeats", "An event with guests repeats by one rule, at most once a day and from its first date on, with dates of up to 7 days and at most 500 left out")
 		default:
 			events++
 		}

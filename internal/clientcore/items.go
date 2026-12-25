@@ -479,11 +479,20 @@ func itemView(item PersonalItem, top *ical.Component, object []byte, editable bo
 			// Somebody who is asked about all dates at once is told which: the rule, and when the last one ends.
 			view["rule"] = rule.Value
 			if end, ok := calendar.LastEnd(top, item.viewer()); ok {
-				view["last_end"] = viewTime(end, len(date) == len(time.DateOnly))
+				_, _, allDay, err := calendar.SeriesTimes(top, item.viewer())
+				view["last_end"] = viewTime(end, err == nil && allDay)
 			}
 		}
 		if p := top.Props.Get(ical.PropDateTimeStart); p != nil {
-			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
+			// A time in UTC has no zone of its own, whatever it is labelled, and one in a zone nobody knows is UTC.
+			zone := p.Params.Get(ical.ParamTimezoneID)
+			if strings.HasSuffix(p.Value, "Z") {
+				zone = ""
+			}
+			view["zone"] = zone
+			if _, ok := calendar.ResolveZone(zone); zone != "" && !ok {
+				view["unknown_zone"] = true
+			}
 		}
 		// Each changed occurrence's own text and times, by occurrence key (calendar.OccurrenceKey), so the
 		// form shows and keeps it rather than the series' text.

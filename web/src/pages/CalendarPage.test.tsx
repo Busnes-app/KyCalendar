@@ -289,6 +289,20 @@ describe('CalendarPage', () => {
     expect(ended).toHaveBeenCalledOnce();
   });
 
+  it('says so when not every invitation is shown', async () => {
+    let cut = true;
+    const data = { listCalendars: vi.fn(async () => [calendars[0]]), listEvents: vi.fn(async () => []), cutShort: () => cut, listTasks: vi.fn(async () => []), tasksPage: true, holds: ['events'], rooms: false } as unknown as CalendarData;
+    const slot = document.body.appendChild(document.createElement('div'));
+    render(<CalendarDataContext.Provider value={data}><CalendarPage sidebarSlot={slot} /></CalendarDataContext.Provider>);
+    await screen.findByLabelText('Show Mine');
+    const fetchNow = () => act(async () => { await new Promise((done) => (fcProps.at(-1)!.events as (i: unknown, ok: unknown, no: unknown) => void)({ start: new Date(0), end: new Date(1) }, done, done)); });
+    await fetchNow();
+    expect(screen.getByText(/^Not everything is shown/)).toBeTruthy();
+    cut = false;
+    await fetchNow();
+    expect(screen.queryByText(/^Not everything is shown/)).toBeNull();
+  });
+
   it('closes an open event when its calendar is no longer shared, and says why', async () => {
     let tell!: (what: 'calendars' | 'items') => void;
     const garden = { ...calendars[1], id: 'cal_g', name: 'Garden', kind: 'personal', role: 'editor', shared_by: 'ann@example.test' };

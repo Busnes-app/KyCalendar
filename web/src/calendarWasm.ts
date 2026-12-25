@@ -26,7 +26,7 @@ export interface PersonalItemView {
   /** An event with guests, or the mark of one that ended. */
   meeting?: SealedInvite;
   title: string; notes: string; date: string;
-  location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string;
+  location?: string; editable?: boolean; repeat?: { freq: string; weekdays: string[] }; zone?: string; unknown_zone?: boolean;
   series_start?: string; series_end?: string; all_day?: boolean;
   // A series with guests: its RRULE, and when its last date ends (none for one without end).
   rule?: string; last_end?: string;

@@ -39,11 +39,12 @@ export function repeatWords(ev: EventInfo): string {
   let last = '';
   if (ev.last_end) {
     // The end isn't part of it any more: an all-day one is the day after.
-    const end = ev.all_day ? addDays(parseLocal(ev.last_end), -1) : new Date(Date.parse(ev.last_end) - 1);
+    const end = ev.all_day ? addDays(parseLocal(ev.last_end), -1) : new Date(Date.parse(ev.last_end) - (ev.series_start === ev.series_end ? 0 : 1));
     last = ` until ${end.toLocaleDateString([], { dateStyle: 'medium' })}`;
   } else if (!rule.has('COUNT') && !rule.has('UNTIL')) last = ', without an end';
-  const zone = !ev.all_day && ev.zone && ev.zone !== browserZone() ? ` (time in ${ev.zone})` : '';
-  return (plain ? `Repeats every ${every === '1' ? unit : `${every} ${unit}s`}${days.length > 0 ? ' on ' + days.map(day).join(', ') : ''}` : 'Repeats in a pattern of its own') + last + zone;
+  // A time without a zone is the reader's own; one in UTC, or in a zone nobody knows, is counted in UTC.
+  const zone = ev.all_day || ev.floating ? '' : ev.unknown_zone || !ev.zone ? 'UTC' : shownText(ev.zone);
+  return (plain ? `Repeats every ${every === '1' ? unit : `${every} ${unit}s`}${days.length > 0 ? ' on ' + days.map(day).join(', ') : ''}` : 'Repeats in a pattern of its own') + last + (zone && zone !== browserZone() ? ` (time in ${zone})` : '');
 }
 
 /** What a guest answered, and what they said before that no longer counts. */

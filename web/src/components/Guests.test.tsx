@@ -274,6 +274,17 @@ describe('inviting', () => {
     expect(repeatWords(event(invite(), { ...extra }))).toBe('');
   });
 
+  it('names the zone the dates are counted in, and the day a series without a length ends', () => {
+    const says = (extra: Partial<EventInfo>) => repeatWords(event(invite(), { repeat: { freq: 'custom' }, rule: 'FREQ=DAILY', ...extra })).replace('Repeats every day', '');
+    expect(says({ zone: undefined })).toBe(', without an end' + zoneNote); // UTC has no zone of its own
+    expect(says({ zone: 'Nowhere/Else', unknown_zone: true })).toBe(', without an end' + zoneNote);
+    expect(says({ zone: undefined, floating: true })).toBe(', without an end');
+    expect(says({ zone: 'Pacific/\u202eApia' })).toBe(', without an end (time in Pacific/Apia)');
+    const midnight = new Date(2099, 9, 14).toISOString();
+    expect(says({ rule: 'FREQ=DAILY;COUNT=2', last_end: midnight })).toBe(' until Oct 13, 2099' + zoneNote);
+    expect(says({ rule: 'FREQ=DAILY;COUNT=2', last_end: midnight, series_end: '2099-10-12T09:00:00Z' })).toBe(' until Oct 14, 2099' + zoneNote);
+  });
+
   it('never invites the user, and takes guests only into a calendar of their own', async () => {
     const data = source();
     dialog(data, { me: 'me@x.test', initialPeople: ['ME@x.test', 'bob@x.test'], calendars: [...cals, { ...cals[0], id: 'ann', name: 'Garden', shared_by: 'ann@x.test', role: 'editor' }] });

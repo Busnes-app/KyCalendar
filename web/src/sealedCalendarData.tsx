@@ -112,6 +112,7 @@ export function eventView(calendarID: string, item: Omit<PersonalItem, 'partsVer
   const [start, end] = [Date.parse(item.series_start ?? ''), Date.parse(item.series_end ?? '')];
   if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined;
   return toEventInfo(calendarID, item, { uid: item.wire.uid, all_day: item.all_day === true,
+    floating: !item.all_day && !item.zone && !item.date.endsWith('Z') || undefined, unknown_zone: item.unknown_zone,
     ...(item.all_day ? { first_date: item.series_start, end_date: item.series_end } : { start_ms: start, end_ms: end }) });
 }
 
@@ -206,6 +207,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const find = (id: string) => collections.find((c) => c.id === id);
   // Calendars of others whose items could not be read last time, are being read for the first time,
   // or hold too much for the range shown; the user's own still show.
+  const cut = new WeakSet<EventInfo[]>(); // answers of listEvents that leave out invitations
   const missing = new Set<string>(), reading = new Set<string>(), crowded = new Set<string>();
 
   const listeners = new Set<(what: Late) => void>();
@@ -638,11 +640,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const subs = collections.some((c) => c.subscribed && !c.shared) ? await subscriptions() : new Map<string, SubscriptionInfo>();
       return collections.map((c) => toCalendarInfo(c, colors, subs.get(c.id)));
     },
+    cutShort: (events) => cut.has(events),
     async listEvents(start, end, tz, ids) {
       const out: EventInfo[] = [];
       let laidOut = 0, failed = 0;
-      const lay = async (c: PersonalCalendar, items: ItemSnapshot['items'], out: EventInfo[]) => {
-        const events = [...items.values()].filter((item) => item.wire.component === 'VEVENT' && item.wire.skeleton && !item.meeting?.mark);
+      // Lays out `events` until they are done, or until the next one's dates don't fit beside `kept`.
+      const layItems = async (c: PersonalCalendar, events: PersonalItem[], out: EventInfo[], kept = 0) => {
         // Each Wasm call waits on the browser's service-worker check, so a batch overlaps those
         // waits; results still land in item order.
         for (let i = 0; i < events.length; i += EXPAND_BATCH) {
@@ -650,12 +653,40 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
           // A skeleton that doesn't lay out (a damaged record) has no time to show it at.
           const expanded = await Promise.all(batch.map((item) => calendarCrypto.expandSkeleton(item.wire.skeleton, start, end, tz)
             .then((o) => { laidOut++; return o; }, () => { failed++; return []; })));
-          batch.forEach((item, k) => { for (const o of expanded[k]) out.push(toEventInfo(c.id, item, o, !c.readOnly)); });
-          if (out.length > MAX_INSTANCES) throw new ApiError(422, 'too_many_instances', 'Too many events in this range; choose a shorter range');
+          for (const [k, item] of batch.entries()) {
+            if (kept + out.length + expanded[k].length > MAX_INSTANCES) return false;
+            for (const o of expanded[k]) out.push(toEventInfo(c.id, item, o, !c.readOnly));
+          }
         }
+        return true;
+      };
+      const eventsOf = (items: ItemSnapshot['items']) => [...items.values()].filter((item) => item.wire.component === 'VEVENT' && item.wire.skeleton && !item.meeting?.mark);
+      const tooMany = () => new ApiError(422, 'too_many_instances', 'Too many events in this range; choose a shorter range');
+      const lay = async (c: PersonalCalendar, items: ItemSnapshot['items'], out: EventInfo[]) => {
+        if (!await layItems(c, eventsOf(items), out)) throw tooMany();
       };
       const shown = ids.map(find).filter((c) => c && !c.unreadable && c.components.includes('VEVENT')) as PersonalCalendar[];
-      for (const c of shown.filter((c) => !c.shared)) await lay(c, (await sync(c)).items, out);
+      // The user's own events come first and must all fit. What others invited them to follows, answered
+      // before unanswered, as far as there is room: nobody can fill the calendar by inviting.
+      const invited: [PersonalCalendar, PersonalItem][] = [];
+      for (const c of shown.filter((c) => !c.shared)) {
+        const own: PersonalItem[] = [];
+        for (const item of eventsOf((await sync(c)).items)) {
+          if (item.meeting && !item.meeting.mine) invited.push([c, item]);
+          else own.push(item);
+        }
+        if (!await layItems(c, own, out)) throw tooMany();
+      }
+      const answered = ([, item]: [PersonalCalendar, PersonalItem]) => ['ACCEPTED', 'TENTATIVE'].includes(item.meeting?.answer ?? '');
+      let all = true;
+      for (const some of [invited.filter(answered), invited.filter((i) => !answered(i))]) {
+        for (const c of new Set(some.map(([c]) => c))) {
+          const events: EventInfo[] = [];
+          all = all && await layItems(c, some.filter(([of]) => of === c).map(([, item]) => item), events, out.length);
+          out.push(...events);
+        }
+      }
+      if (!all) cut.add(out);
       const damaged = failed > 0 && laidOut === 0;
       await others(shown.filter((c) => c.shared), out, MAX_INSTANCES, lay);
       // When nothing lays out the fault is not one record's (the zone, the engine): say so rather
