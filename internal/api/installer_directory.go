@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"github.com/Busnes-app/ky-primitives/syncauth"
@@ -35,6 +37,16 @@ func (s *Server) directoryBodyFailed(w http.ResponseWriter, err error, tooLarge 
 		return
 	}
 	s.directoryUnavailable(w, "body not received")
+}
+
+// eventTime is a directory event's ky_event_at, KyIdentity's time of the change in whole seconds, the same
+// at every attempt. Zero when there is none, or something else: then no time spares anything.
+func eventTime(v any) time.Time {
+	n, ok := v.(float64)
+	if !ok || n < 1 || n != math.Trunc(n) || n > 1<<40 {
+		return time.Time{}
+	}
+	return time.Unix(int64(n), 0)
 }
 
 func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +95,7 @@ func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request
 	}
 	sum := sha256.Sum256(append([]byte(event.Type+"\x00"), raw...))
 	digest := hex.EncodeToString(sum[:])
-	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin, reason); err != nil {
+	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin, reason, eventTime(attrs["ky_event_at"])); err != nil {
 		switch {
 		case errors.Is(err, store.ErrDirectoryRefused):
 			s.writeError(w, 422, "Directory revision or assigned identity refused") // it can never apply

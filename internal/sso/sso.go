@@ -21,10 +21,13 @@ type HandoffClaim struct {
 
 // IdentityClaims holds the unified identity extracted from any SSO provider.
 type IdentityClaims struct {
-	Issuer            string `json:"-"`
-	Subject           string `json:"sub"`
-	Email             string `json:"email"`
-	EmailVerified     bool   `json:"-"` // the ID token's email_verified
+	Issuer        string `json:"-"`
+	Subject       string `json:"sub"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"-"` // the ID token's email_verified
+	// MailboxAddress is KyIdentity's mailbox_address, sent to a multi-tenant KyCalendar only: the person's
+	// KyPost address. Email is what they sign in with, which may be a private address elsewhere.
+	MailboxAddress    string `json:"-"`
 	Name              string `json:"name"`
 	PreferredUsername string `json:"preferred_username"`
 	// Roles are the token's `roles` claim: KyIdentity app roles for this client only.

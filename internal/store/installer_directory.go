@@ -29,8 +29,9 @@ func directoryState(why string) error { return fmt.Errorf("%w: %s", ErrDirectory
 // ApplyInstallerDirectory receives authenticated, narrowed directory desired state.
 // An inactive user.* update whose reason is ReasonOrgNotActive pauses an active account and revokes
 // nothing. It updates only an owned subject and preserves role, local credentials and calendar content.
+// A user.mfa_reset with at, KyIdentity's time of it, spares newer sign-ins (EndSSOSignIns).
 // Taking access away needs that subject alone; giving it also needs the role setup assigned.
-func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, administrator bool, reason string) error {
+func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, administrator bool, reason string, at time.Time) error {
 	revision, err := strconv.ParseUint(version, 10, 64)
 	if err != nil || revision == 0 || strconv.FormatUint(revision, 10) != version {
 		return refuseDirectory("invalid directory revision")
@@ -136,10 +137,11 @@ func (s *SQLStore) ApplyInstallerDirectory(ctx context.Context, issuer, subject,
 		}
 	}
 	if status == "inactive" || event == "user.mfa_reset" {
-		for _, table := range grantTables {
-			if _, err = tx.ExecContext(ctx, s.rebind("DELETE FROM "+table+" WHERE user_id=?"), owned.UserID); err != nil {
-				return err
-			}
+		if status == "inactive" {
+			at = time.Time{}
+		}
+		if err = s.revokeGrants(ctx, tx, owned.UserID, at); err != nil {
+			return err
 		}
 	}
 	if status == "inactive" {

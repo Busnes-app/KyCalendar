@@ -168,7 +168,12 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 			_ = os.RemoveAll(tmp)
 		}
 	}()
-	err := st.E2EEExport().Snapshot(ctx, func(snap store.E2EEExportReader) error {
+	ten, err := st.Tenancy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hosted := ten.Multi
+	err = st.E2EEExport().Snapshot(ctx, func(snap store.E2EEExportReader) error {
 		ok, err := snap.OrgExists(ctx, org)
 		if err != nil {
 			return err
@@ -195,6 +200,9 @@ func exportOrgWithOptions(ctx context.Context, st store.Store, org store.OrgID, 
 		}
 		userByID := make(map[string]*store.User, len(users))
 		for _, u := range users {
+			if hosted {
+				u.Username = u.Email // the username is the address they sign in with, and members get this export
+			}
 			userByID[u.ID] = u
 		}
 		m = &exportManifest{OrgID: org, ExportedAt: now, Calendars: []exportCalendar{}}

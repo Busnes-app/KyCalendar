@@ -79,7 +79,7 @@ func (w *exportWorld) signInAs(sub string, exportOnly, stepUp bool) (*httptest.R
 		w.t.Fatal(err)
 	}
 	w.idp.sub, w.idp.nonce, w.idp.roles = sub, target.Query().Get("nonce"), nil
-	w.idp.extra = map[string]any{"aud": "kycalendar", "email": sub + "@example.test", "auth_time": time.Now().Unix(), "org_id": "org-a",
+	w.idp.extra = map[string]any{"aud": "kycalendar", "email": sub + "@private.test", "mailbox_address": sub + "@example.test", "auth_time": time.Now().Unix(), "org_id": "org-a",
 		"keyring_handoff": map[string]any{"org_id": "org-a", "delivered": true, "key_version": 1}}
 	if exportOnly {
 		w.idp.extra["export_only"] = true

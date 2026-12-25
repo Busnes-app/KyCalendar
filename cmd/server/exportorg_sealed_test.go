@@ -2459,3 +2459,35 @@ func TestOpenExportKeepsObjectWithOverlongParameterToImportByHand(t *testing.T) 
 		t.Fatalf("report: %s", rb)
 	}
 }
+
+// On a multi-tenant server a username is what somebody signs in with, and the archive goes to every member:
+// it names people by their calendar address alone.
+func TestHostedExportNamesPeopleByAddress(t *testing.T) {
+	st := openBootstrapStore(t)
+	alice := enrollSealed(t, st, "alice").user
+	alice.Username = "alice@private.example"
+	if err := st.Users().UpdateUser(t.Context(), alice); err != nil {
+		t.Fatal(err)
+	}
+	for mode, named := range map[string]bool{"single": true, "multi": false} {
+		if err := st.Settings().SetSetting(t.Context(), store.TenancySetting, mode); err != nil {
+			t.Fatal(err)
+		}
+		out, _, _ := exportSealed(t, st)
+		found, address := false, false
+		if err := filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			raw, err := os.ReadFile(p)
+			found = found || strings.Contains(string(raw), "private.example")
+			address = address || strings.Contains(string(raw), "alice@example.com")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if found != named || !address {
+			t.Errorf("%s: the username is there %v, the address %v", mode, found, address)
+		}
+	}
+}
