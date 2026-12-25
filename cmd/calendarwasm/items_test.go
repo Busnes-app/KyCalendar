@@ -122,9 +122,9 @@ func TestPersonalItemFieldsStayEditable(t *testing.T) {
 	}
 }
 
-// W3 opens only client calendar-key parts. A server-added meeting patch (worker key) is
-// refused here, and the page shows the item as a placeholder instead of failing the view.
-func TestPersonalItemRefusesWorkerParts(t *testing.T) {
+// A server-added meeting link (worker key) opens with the key served beside it, and the browser never
+// writes such an item: sealing it again would make the link the holder's own.
+func TestPersonalItemWithAMeetingLinkIsReadOnly(t *testing.T) {
 	collection := itemSetup(t)
 	item, err := writeItem(t, collection, personalItem{UID: "u4", Component: ical.CompEvent},
 		itemDraft{Title: "t", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
@@ -141,7 +141,28 @@ func TestPersonalItemRefusesWorkerParts(t *testing.T) {
 	}
 	item.Sealed, _ = contentkey.EncodePartsV2(append(parts, p))
 	if _, err := readItem(t, collection, item); err == nil {
-		t.Fatal("opened a part this browser does not verify")
+		t.Fatal("opened a part without its key")
+	}
+	var row personalSnapshot
+	json.Unmarshal(collection, &row)
+	key, err := activeAccount.OpenCollection(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := wk.WrapForV2("org-a", "personal", 1, key.Key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.WorkerKeys = []workerKeyWire{{ID: wk.ID, KeyVersion: 1, Wrapped: wrapped}}
+	v, err := readItem(t, collection, item)
+	if err != nil || v["title"] != "t" || v["editable"] != false || !strings.Contains(v["notes"].(string), "https://meet.example/x") {
+		t.Fatalf("an event with a meeting link: %v %v", v, err)
+	}
+	if _, err := writeItem(t, collection, item, itemDraft{Title: "mine"}); err == nil {
+		t.Fatal("sealed the server's link as the holder's own")
+	}
+	if _, _, err := eventWrite(t, deletePersonalOccurrence, collection, item, "20261220T120000Z"); err == nil {
+		t.Fatal("rewrote an event with the server's link")
 	}
 }
 

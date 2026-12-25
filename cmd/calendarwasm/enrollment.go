@@ -121,7 +121,10 @@ func personalMetadata(in [][]byte) (any, error) {
 		return nil, errInput // never listed as the user's own (sharedMetadata)
 	}
 	name, _, err := collection.Metadata()
-	return name, err
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"name": name, "due": collection.Due}, nil
 }
 
 // sharedMetadata opens a calendar somebody else shares with this account: its name, and the

@@ -26,7 +26,7 @@ const sessions: AbortController[] = [];
 afterEach(() => { for (const s of sessions.splice(0)) s.abort(); sharing.SHARING = true; cleanup(); vi.resetAllMocks(); localStorage.clear(); });
 beforeEach(() => { vi.mocked(syncPersonalItems).mockResolvedValue({ token: '', items: new Map() }); });
 
-const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} };
+const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} };
 const work: PersonalCalendar = { id: 'work', name: 'Work', components: ['VEVENT'], readOnly: false, snapshot };
 const lists: PersonalCalendar = { id: 'tasks', name: 'Tasks', components: ['VTODO'], readOnly: false, snapshot };
 const closed: PersonalCalendar = { id: 'closed', name: "Calendar that can't be opened here", components: ['VEVENT'], readOnly: true, unreadable: true, snapshot,

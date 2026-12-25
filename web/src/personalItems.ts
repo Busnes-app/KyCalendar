@@ -5,12 +5,12 @@ import type { CalendarSession } from './calendarSession';
 import { calendarCrypto, type PersonalItemView } from './calendarWasm';
 
 type WorkerKey = { id: string; key_version: number; wrapped: string };
-// feed marks an item of a subscribed collection: only there does the browser open a base the
-// server's refresh sealed under a worker key (worker_keys, as served), as read-only content.
+// worker_keys are the keys, as served, of parts the calendar's holder didn't seal: a feed's base, a
+// booking, a meeting's link. They read, and are never edited here. feed marks an item of a subscribed
+// collection: only there does the browser open a feed's base.
 type ItemWire = { uid: string; component: ItemKind; skeleton: string; sealed: string; feed?: true; worker_keys?: WorkerKey[] };
 
 function workerKeys(value: unknown): WorkerKey[] {
-  if (value === undefined) return [];
   // The Go client core refuses more too (clientcore.MaxWorkerKeys).
   if (!Array.isArray(value) || value.length > 16) throw new Error('Invalid sealed item.');
   return value.map((w) => {
@@ -22,7 +22,7 @@ function workerKeys(value: unknown): WorkerKey[] {
 }
 export type PersonalItem = PersonalItemView & {
   name: string; etag: string; partsVersion: number; wire: ItemWire;
-  // Set when this browser cannot open the item (a server-added part, an older key, or a
+  // Set when this browser cannot open the item (a part it doesn't know, a key it wasn't given, or a
   // damaged record). It is shown as a placeholder and never edited here.
   unreadable?: true;
 };
@@ -83,7 +83,8 @@ async function readObject(calendar: PersonalCalendar, session: CalendarSession, 
         !Number.isSafeInteger(obj.parts_version) || obj.parts_version < 0 || typeof obj.uid !== 'string' || !obj.uid ||
         typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed) throw new Error('Invalid sealed item.');
     const wire: ItemWire = { uid: obj.uid, component: obj.component, skeleton: obj.skeleton, sealed: obj.sealed };
-    if (calendar.subscribed) Object.assign(wire, { feed: true, worker_keys: workerKeys(obj.worker_keys) });
+    if (calendar.subscribed) wire.feed = true;
+    if (obj.worker_keys !== undefined) wire.worker_keys = workerKeys(obj.worker_keys);
     const view = await calendarCrypto.readPersonalItem(calendar.snapshot, { ...wire, zone: browserZone() });
     return { ...view, name, wire, etag: obj.etag, partsVersion: obj.parts_version };
   } catch (error) {

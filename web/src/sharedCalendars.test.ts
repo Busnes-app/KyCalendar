@@ -5,7 +5,7 @@ import type { CalendarSession } from './calendarSession';
 import { calendarCrypto } from './calendarWasm';
 
 vi.mock('./calendarWasm', () => ({
-  calendarCrypto: { grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true), personalMetadata: vi.fn(async () => 'Mine'), sharedMetadata: vi.fn(),
+  calendarCrypto: { grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true), personalMetadata: vi.fn(async () => ({ name: 'Mine', due: false })), sharedMetadata: vi.fn(),
     chainOwner: vi.fn(async () => 'usr_ann'), contactStatus: vi.fn(async () => []), newSharedOwner: vi.fn(async () => null) },
   wipeCalendarAccount: vi.fn(),
 }));
@@ -35,8 +35,9 @@ it('opens a shared calendar from its owner\'s chains and the owner\'s signed gra
   const rows = await load();
   expect(rows.map((r) => [r.id, r.name, r.readOnly, r.shared])).toEqual([
     ['own', 'Mine', false, undefined], ['edit', 'Garden', false, { owner: 'ann@example.test' }], ['read', 'Garden', true, { owner: 'ann@example.test' }]]);
-  const snapshot = vi.mocked(calendarCrypto.sharedMetadata).mock.calls[0][0] as { WrapRecord: string; Contacts: object };
+  const snapshot = vi.mocked(calendarCrypto.sharedMetadata).mock.calls[0][0] as { WrapRecord: string; Older: object[]; Contacts: object };
   expect(snapshot.WrapRecord).toBe('Ag=='); // the newest key this account still holds
+  expect(snapshot.Older).toEqual([{ WrapRecord: 'AQ==', WrappedSeed: 'AQ==' }]);
   expect(Object.keys(snapshot.Contacts)).toEqual(['usr_ann']);
   expect(paths.filter((p) => p.startsWith('/api/e2ee/v1/accounts/usr_ann/chains/bundle'))).toHaveLength(1);
   expect(vi.mocked(calendarCrypto.loadPins)).toHaveBeenCalledOnce();
@@ -49,6 +50,22 @@ it('the owner\'s signature decides the right to write, not the role the server l
   vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: true });
   server([collection('a', 'editor', { rotate_required: true })]);
   expect((await load())[0].readOnly).toBe(true);
+});
+
+it('a calendar of the user\'s own whose key is due to change opens, for reading', async () => {
+  server([collection('a', 'owner'), collection('b', 'owner', { rotate_required: true })]);
+  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'Mine', due: true });
+  expect((await load()).map((r) => [r.name, r.unreadable, r.readOnly])).toEqual([['Mine', undefined, true], ['Mine', undefined, true]]);
+});
+
+it('a damaged older key closes nothing but what is under it', async () => {
+  server([collection('a', 'owner')]);
+  const wraps = [{ version: 2, wrap_record: 'Ag==', wrapped_seed: 'Ag==' }, { version: 1, wrap_record: 'AQ==', wrapped_seed: '' }, null];
+  const served = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (path, init) => (String(path).endsWith('/wraps')
+    ? Response.json({ calendar_wraps: wraps.map((w) => w && { calendar_id: 'a', ...w }) }) : served(path, init)));
+  expect((await load())[0].unreadable).toBeUndefined();
+  expect(vi.mocked(calendarCrypto.personalMetadata).mock.calls[0][0]).toMatchObject({ WrapRecord: 'Ag==', Older: [] });
 });
 
 it('a calendar listed as the user\'s own is opened as own only', async () => {
@@ -249,7 +266,7 @@ it('opens 50 shared calendars at most and says how many it left', async () => {
 
 it('shows names and owners without characters that turn the text around them', async () => {
   server([collection('own', 'owner'), collection('a', 'reader'), collection('b', 'reader')]);
-  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce('My\u200f plan');
+  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'My\u200f plan', due: false });
   vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ writable: false,
     ...((s as { ID: string }).ID === 'a' ? { name: 'Gar\u202eden\u2066', owner: 'ann\u200e@example.test' } : { name: '\u202e\u061c', owner: 'ann@example.test' }) }));
   expect((await load()).map((r) => [r.name, r.shared?.owner])).toEqual([['My plan', undefined], ['Garden', 'ann@example.test'], ['Shared calendar', 'ann@example.test']]);

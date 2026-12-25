@@ -9,6 +9,7 @@ import (
 	"syscall/js"
 	"testing"
 
+	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
@@ -383,5 +384,84 @@ func TestNewOwnerNeedsTheirGrant(t *testing.T) {
 	r.snap = served
 	if out := r.accept(t, true); out["error"] != nil {
 		t.Fatalf("a real share: %v", out)
+	}
+}
+
+// Once somebody's access ended and the key they hold is still the newest, the calendar opens for
+// reading and takes nothing new: no event, no name, and no further member gets that key.
+func TestCalendarWithADueKeyIsReadOnly(t *testing.T) {
+	defer wipeAccount()
+	o := newOwner(t)
+	const cal = "personal-alice"
+	bob := shareWith(t, o, "bob", "editor")
+	o.share(cal, "carol", "reader", -1)
+	o.contacts["dave"] = enrollMember(t, "dave").chains()
+	c := o.cals[cal]
+	snap := func() personalSnapshot {
+		s := c.snap
+		s.Metadata, s.Grants = o.m.batch.Calendar.Metadata, slices.Clone(c.grants)
+		s.Contacts = map[string]contactChains{"bob": o.contacts["bob"], "carol": o.contacts["carol"]}
+		return s
+	}
+	event := personalItem{UID: "u1", Component: "VEVENT"}
+	draft := mustJSON(t, itemDraft{Title: "Planning", Start: "2026-12-20T12:00:00Z", End: "2026-12-20T13:00:00Z"})
+	out, err := writePersonalItem([][]byte{mustJSON(t, snap()), mustJSON(t, event), draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.Skeleton, event.Sealed = out.(map[string]any)["skeleton"].(string), sealed(t, out)
+
+	a := &activeAccount
+	dev, err := a.device()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := a.Contacts(snap().Contacts)
+	records, err := clientcore.DecodeChain(c.grants, contentkey.TypeGrant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := contentkey.DecodeRecord(c.snap.Chain[len(c.snap.Chain)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := contentkey.PlanGrantRevoke(contentkey.GrantRevokeIn{Dev: dev, CalendarID: cal, Owner: "alice", Pins: a.Pins,
+		Grants:     contentkey.VerifyGrants("org-a", contentkey.Grants{Calendar: cal, Owner: "alice", Dir: dir}, records),
+		TargetKind: "account", TargetID: "carol", Cutoffs: []contentkey.Cutoff{{ChainID: contentkey.ChainID("calendar", cal), Head: last.Hash()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.grants = append(c.grants, end.Encode())
+
+	own := mustJSON(t, snap())
+	meta, err := personalMetadata([][]byte{own})
+	if err != nil || meta.(map[string]any)["due"] != true {
+		t.Fatalf("metadata: %v %v", meta, err)
+	}
+	if view, err := readPersonalItem([][]byte{own, mustJSON(t, event)}); err != nil || view.(map[string]any)["title"] != "Planning" {
+		t.Fatalf("the owner reads: %v %v", view, err)
+	}
+	if _, err := writePersonalItem([][]byte{own, mustJSON(t, event), mustJSON(t, itemDraft{Title: "Moved"})}); err == nil {
+		t.Fatal("wrote under a key somebody without access holds")
+	}
+	if _, err := sealPersonalMetadata([][]byte{own, []byte("Renamed")}); err == nil {
+		t.Fatal("sealed a name under a key somebody without access holds")
+	}
+	if out := invokeAccount(t, shareCalendar, o.request(cal, "dave", "reader")); out["error"] == nil {
+		t.Fatalf("gave a due key to somebody new: %v", out)
+	}
+
+	bob.who.unlock(t)
+	if out := bob.accept(t, true); out["error"] != nil {
+		t.Fatalf("accept: %v", out)
+	}
+	bob.snap.Chain, bob.snap.Grants = c.snap.Chain, c.grants
+	theirs := mustJSON(t, bob.snap)
+	meta, err = sharedMetadata([][]byte{theirs})
+	if err != nil || meta.(map[string]any)["writable"] != false {
+		t.Fatalf("an editor's view: %v %v", meta, err)
+	}
+	if view, err := readPersonalItem([][]byte{theirs, mustJSON(t, event)}); err != nil || view.(map[string]any)["title"] != "Planning" {
+		t.Fatalf("an editor reads: %v %v", view, err)
 	}
 }

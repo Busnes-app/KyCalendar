@@ -161,9 +161,8 @@ export type PersonalCalendar = {
   subscribed?: true;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
   unreadable?: true;
-  // Why, where that is known: the server didn't answer, or the collection's key is due to change.
+  // Why, where that is known: the server didn't answer.
   unanswered?: true;
-  keyDue?: true;
   // Members of an unreadable collection whose key changed and isn't confirmed yet.
   changedMembers?: ChangedMember[];
   // Somebody else's calendar, shared with this account: who owns it, by the address their verified
@@ -174,13 +173,26 @@ export type PersonalCalendar = {
   // The owner of an unreadable shared calendar, not accepted by this account yet.
   newOwner?: ChangedMember;
   snapshot: {
-    ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Metadata: string;
+    ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Older: Wrap[]; Metadata: string;
     Grants: string[]; Contacts: Contacts;
   };
 };
 type Contacts = Record<string, { Bundles: string[]; Devices: string[] }>;
 
 const accountID = /^[A-Za-z0-9_.:@-]{1,128}$/;
+
+type Wrap = { WrapRecord: string; WrappedSeed: string };
+
+/** The wraps of one calendar's keys served to this account: the newest version's, and the older ones,
+ * which open what was written before the key changed. */
+function keyWraps(wraps: unknown[], id: string) {
+  const [newest, ...older] = wraps
+    .filter((wrap): wrap is Record<string, unknown> & { version: number } => row(wrap) && wrap.calendar_id === id && !wrap.former)
+    .sort((a, b) => b.version - a.version)
+    .map((wrap) => ({ WrapRecord: wrap.wrap_record, WrappedSeed: wrap.wrapped_seed }));
+  const whole = (wrap?: { WrapRecord: unknown; WrappedSeed: unknown }): wrap is Wrap => base64(wrap?.WrapRecord) && base64(wrap?.WrappedSeed);
+  return whole(newest) ? { ...newest, Older: older.filter(whole) } : undefined;
+}
 
 /** Fetch members' public chains. The browser verifies them before sealing or pinning. */
 type Chains = { Bundles: string[]; Devices: string[] };
@@ -242,7 +254,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   type Row = { calendar: Record<string, unknown>; id: string; shared: boolean; components: ItemKind[] };
   const closed = ({ id, shared, components }: Row): PersonalCalendar => ({ id, name: shared ? 'Shared calendar' : "Calendar that can't be opened here", components,
     readOnly: true, unreadable: true, ...(shared ? { shared: { owner: '' } } : {}),
-    snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } });
+    snapshot: { ID: id, Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } });
   // `limited` ends with this one collection's time limit, and with it everything done here for it.
   const open = async (r: Row, limited = signal): Promise<PersonalCalendar> => {
     const { calendar, id, shared, components } = r;
@@ -253,11 +265,10 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     let snapshot: PersonalCalendar['snapshot'] | undefined;
     try {
       if (!Array.isArray(calendar.components)) throw new Error('Invalid Calendar collection.');
-      const candidates = calendarWraps.filter(wrap => row(wrap) && wrap.calendar_id === id && !wrap.former);
-      const newest = candidates.sort((a, b) => b.version - a.version)[0];
+      const keys = keyWraps(calendarWraps, id);
       // Another person's malformed calendar stays closed; it never keeps this account's own from opening.
       if (!base64(calendar.sealed_metadata)) throw new Error('Calendar name unavailable.');
-      if (!newest || !base64(newest.wrap_record) || !base64(newest.wrapped_seed)) throw new Error('Calendar key unavailable.');
+      if (!keys) throw new Error('Calendar key unavailable.');
       const path = '/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/';
       let chain: string[], sharing: { grants: string[]; contacts: Contacts };
       if (shared) {
@@ -275,14 +286,15 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       }
       await unless(limited, () => guard().catch((error) => { throw new Unanswered('Calendar session unavailable.', { cause: error }); }));
       snapshot = {
-        ID: id, Chain: chain, WrapRecord: newest.wrap_record, WrappedSeed: newest.wrapped_seed, Metadata: calendar.sealed_metadata,
+        ID: id, Chain: chain, ...keys, Metadata: calendar.sealed_metadata,
         Grants: sharing.grants, Contacts: sharing.contacts,
       };
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
-      const name = shownText(meta ? meta.name : await calendarCrypto.personalMetadata(snapshot)) || (shared ? 'Shared calendar' : '');
+      const own = meta ? undefined : await calendarCrypto.personalMetadata(snapshot);
+      const name = shownText((meta ?? own!).name) || (shared ? 'Shared calendar' : '');
       return { id, name, snapshot, components,
         ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
-        readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false,
+        readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false || own?.due === true,
         ...(meta ? { shared: { owner: shownText(meta.owner) } } : {}), ...(calendar.subscribed === true ? { subscribed: true as const } : {}) };
     } catch (error) {
       // One collection this browser can't open (a rotation in progress, a damaged record)
@@ -308,7 +320,6 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
         if (!known) newOwner = null;
       }
       return { ...closed(r), changedMembers, ...(error instanceof Unanswered ? { unanswered: true as const } : {}),
-        ...(calendar.rotate_required === true ? { keyDue: true as const } : {}),
         ...(shared ? { shared: { owner: shownText((newOwner ?? changedMembers[0])?.email ?? '') } } : {}), ...(newOwner ? { newOwner } : {}) };
     }
   };

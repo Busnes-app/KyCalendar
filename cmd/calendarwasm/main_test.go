@@ -123,8 +123,11 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 		return personalMetadata([][]byte{wire})
 	}
 	for id, c := range map[string]*contentkey.WebEnrollmentCalendar{"personal": batch.Calendar, "tasks": batch.Tasks} {
-		name, err := metadata(id, c)
-		if err != nil || (name != "Calendar" && name != "Tasks") {
+		opened, err := metadata(id, c)
+		if err != nil {
+			t.Fatalf("open collection %s: %v", id, err)
+		}
+		if name := opened.(map[string]any)["name"]; name != "Calendar" && name != "Tasks" {
 			t.Fatalf("open collection %s: %v", id, err)
 		}
 	}
@@ -190,8 +193,8 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if strings.Contains(body, "Private collection") || json.Unmarshal([]byte(body), &collection) != nil {
 		t.Fatal("invalid sealed collection")
 	}
-	name, err := metadata("additional", &contentkey.WebEnrollmentCalendar{Create: collection.Chain, WrapRecord: collection.Wrap, WrappedSeed: collection.Seed, Metadata: collection.Metadata})
-	if err != nil || name != "Private collection" {
+	opened, err := metadata("additional", &contentkey.WebEnrollmentCalendar{Create: collection.Chain, WrapRecord: collection.Wrap, WrappedSeed: collection.Seed, Metadata: collection.Metadata})
+	if err != nil || opened.(map[string]any)["name"] != "Private collection" {
 		t.Fatal("could not open created collection", err)
 	}
 	// Only a collection made for a subscription carries the sealed feed marker.

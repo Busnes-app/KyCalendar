@@ -7,7 +7,7 @@ import { calendarCrypto } from './calendarWasm';
 vi.mock('./calendarWasm', () => ({ calendarCrypto: { readPersonalItem: vi.fn() } }));
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllGlobals(); });
 const calendar: PersonalCalendar = { id: 'personal', name: 'Calendar', components: ['VEVENT'], readOnly: false,
-  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } };
+  snapshot: { ID: 'personal', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } };
 const tok = (seq: number, epoch = 'e1', id = 'personal') => `urn:kycalendar:sync:${epoch}:${id}:${seq}`;
 const session = { guard: vi.fn(async () => {}) } as unknown as CalendarSession;
 const object = (name: string) => Response.json({ name, component: 'VEVENT', etag: 'e-' + name, parts_version: 1, uid: name, skeleton: 'S ' + name, sealed: 'AQ==' });

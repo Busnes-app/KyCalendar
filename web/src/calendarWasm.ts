@@ -73,7 +73,7 @@ interface Exports {
   newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
-  personalMetadata(snapshot: Uint8Array): Result<string>;
+  personalMetadata(snapshot: Uint8Array): Result<{ name: string; due: boolean }>;
   sharedMetadata(snapshot: Uint8Array): Result<SharedMetadata>;
   chainOwner(chain: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;

@@ -99,6 +99,9 @@ func writePersonalItem(in [][]byte) (any, error) {
 			return nil, err
 		}
 		defer opened.Clear()
+		if !opened.HolderOnly() {
+			return nil, errInput
+		}
 		var ops []skeleton.Op
 		for _, v := range []struct{ name, text string }{{ical.PropSummary, draft.Title}, {ical.PropDescription, draft.Notes}} {
 			prop := ical.NewProp(v.name)

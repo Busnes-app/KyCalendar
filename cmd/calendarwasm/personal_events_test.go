@@ -109,7 +109,7 @@ func TestPersonalEventEditing(t *testing.T) {
 	}
 	row.Metadata = wasmBytes(t, meta.(js.Value))
 	renamed, _ := json.Marshal(row)
-	if name, err := personalMetadata([][]byte{renamed}); err != nil || name != "MARKER renamed" {
+	if name, err := personalMetadata([][]byte{renamed}); err != nil || name.(map[string]any)["name"] != "MARKER renamed" {
 		t.Fatalf("rename: %v %v", name, err)
 	}
 	if _, err := sealPersonalMetadata([][]byte{collection, []byte(" ")}); err == nil {

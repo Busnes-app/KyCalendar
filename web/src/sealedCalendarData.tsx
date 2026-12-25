@@ -863,7 +863,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         if (c.unanswered) throw new ApiError(0, 'unanswered', 'A calendar could not be read. Try again.');
         if (c.unreadable) {
           const why = c.changedMembers?.length ? "the key of somebody you share it with changed, and you haven't confirmed the new one"
-            : c.keyDue ? 'its key is due to be replaced' : "its key or its name doesn't open with your key";
+            : "its key or its name doesn't open with your key";
           calendars[i] = { name: c.name, kind: c.components[0], closed: { id: c.id, why }, ics: [], separate: [], items: [], unreadable: [] };
           return;
         }

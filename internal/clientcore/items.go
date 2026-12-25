@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +23,8 @@ type PersonalItem struct {
 	Sealed                   []byte
 	// Feed is set by the client only for a subscribed collection: there alone a feed's base,
 	// sealed by the server's refresh under a worker key wrapped to the collection (EE15), is
-	// opened, as read-only content of source "feed". WorkerKeys are the wraps the server served.
+	// opened, as read-only content of source "feed". WorkerKeys are the wraps the server served,
+	// for a feed's base, a booking or a meeting's link (workerSource).
 	Feed       bool        `json:"feed"`
 	WorkerKeys []WorkerKey `json:"worker_keys"`
 	// Zone is the viewer's IANA zone, in which a time without a zone is read, as ExpandSkeleton
@@ -58,8 +60,14 @@ type WorkerKey struct {
 	Wrapped    []byte `json:"wrapped"`
 }
 
-// feedSource is the trust of a subscribed calendar's content: never the holder's.
-const feedSource = skeleton.Source("feed")
+// The trust of content that no holder sealed, and of content under a key version nobody with the
+// authority vouches for (doubtedSource): never the holder's.
+const (
+	feedSource    = skeleton.Source("feed")
+	bookingSource = skeleton.Source("booking")
+	meetingSource = skeleton.Source("meeting")
+	doubtedSource = skeleton.Source("mail") // as OpenedItem.Source: nobody who can be named
+)
 
 // workerWrap finds worker key id's wrap for key version v among those served with the item.
 func (item PersonalItem) workerWrap(v uint64) func(id string) ([]byte, error) {
@@ -165,7 +173,41 @@ func (o *OpenedItem) HolderOnly() bool {
 	return true
 }
 
-// OpenItem opens every part of an item with the collection's key and merges them.
+// workerSource is where the content of part p came from if p is one of the parts somebody without
+// the calendar's key may write (EE15), and "" if it isn't. Anybody with the calendar's public key
+// could have sealed it, the server included, so it reads as that source and never as the holder's.
+//   - In a subscribed collection: the feed's base, alone.
+//   - Elsewhere: a booking page's base, the item's first part, and the link of a meeting's room,
+//     one patch of that one operation. Nothing the holder sealed may stand beside the
+//     booking's base: a base the server adds never hides the holder's.
+func workerSource(p contentkey.PartV2, parts []contentkey.PartV2, item PersonalItem) skeleton.Source {
+	if p.Ref != contentkey.RefWorker {
+		return ""
+	}
+	bases := 0
+	for _, q := range parts {
+		if q.Kind == contentkey.PartBase {
+			bases++
+		}
+	}
+	switch {
+	case item.Feed:
+		if p.Kind == contentkey.PartBase && p.Provenance == "feed" && len(parts) == 1 {
+			return feedSource
+		}
+	case item.Component != ical.CompEvent:
+	case p.Kind == contentkey.PartBase && p.Provenance == "booking" && p.Seq == 1 && !p.KeepAlarms && bases == 1:
+		return bookingSource
+	case p.Kind == contentkey.PartPatch && p.Provenance == "meeting" && p.Label == skeleton.Label(meetingLink):
+		return meetingSource
+	}
+	return ""
+}
+
+// meetingLink is the only operation the server adds to an event: the link of its room.
+var meetingLink = []skeleton.Op{{Op: "conference"}}
+
+// OpenItem opens every part of an item with the key version it names and merges them.
 func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	// The client marks a subscribed collection's items; the holder's sealed marker must agree.
 	item.Feed = item.Feed && c.Feed()
@@ -175,28 +217,28 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	}
 	o := &OpenedItem{}
 	seen := make(map[uint64]bool, len(parts))
-	ok := false
+	ok, booked := false, false
 	defer func() {
 		if !ok {
 			o.Clear()
 		}
 	}()
 	for _, p := range parts {
-		// A feed object is exactly one worker-sealed base, and only in a subscribed collection.
-		feed := p.Ref == contentkey.RefWorker && item.Feed && len(parts) == 1 && p.Kind == contentkey.PartBase && p.Provenance == "feed"
-		if (p.Ref != contentkey.RefCalendar || p.Provenance != "client") && !feed || p.Seq == 0 || seen[p.Seq] {
+		worker := workerSource(p, parts, item)
+		if (p.Ref != contentkey.RefCalendar || p.Provenance != "client") && worker == "" || p.Seq == 0 || seen[p.Seq] {
 			return nil, errInput
 		}
 		seen[p.Seq] = true
 		o.LastSeq = max(o.LastSeq, p.Seq)
-		plain, err := c.Key.OpenV2(c.Org, p, item.UID, item.workerWrap(p.KeyVersion))
+		key := c.keys[p.KeyVersion]
+		if key == nil {
+			return nil, contentkey.ErrOpen
+		}
+		plain, err := key.OpenV2(c.Org, p, item.UID, item.workerWrap(p.KeyVersion))
 		if err != nil {
 			return nil, err
 		}
 		layer := skeleton.LayerV2{Layer: skeleton.Layer{Base: p.Kind == contentkey.PartBase, KeepAlarms: p.KeepAlarms, Seq: p.Seq, Plaintext: plain}}
-		if feed {
-			layer.Source = feedSource
-		}
 		if p.Kind == contentkey.PartPatch {
 			layer.Source = skeleton.Holder
 			ops, err := skeleton.DecodePatchV2(plain)
@@ -205,15 +247,24 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 				return nil, errInput
 			}
 		}
+		if c.doubted[p.KeyVersion] {
+			layer.Source = doubtedSource
+		}
+		if worker != "" {
+			layer.Source = worker
+			booked = booked || worker == bookingSource
+		}
 		o.Layers = append(o.Layers, layer)
 	}
 	m, err := skeleton.MergeV2([]byte(item.Skeleton), o.Layers, nil)
-	if err != nil || len(m.Flags) != 0 {
+	// Scheduling notes in a base no holder vouches for are left out by the merge, and hide nothing else.
+	if err != nil || slices.ContainsFunc(m.Flags, func(f skeleton.Flag) bool { return f.Kind != "untrusted-state" }) {
 		clear(m.ICal)
 		return nil, errInput
 	}
-	// Times come from the readable skeleton: show them only where the sealed base agrees.
-	if !sameTimes(item.Skeleton, o.Layers) {
+	// Times come from the readable skeleton: show them only where the sealed base agrees. A booking
+	// that was moved keeps its base: its times were never the holder's, and only the skeleton moves.
+	if !booked && !sameTimes(item.Skeleton, o.Layers) {
 		clear(m.ICal)
 		return nil, errInput
 	}

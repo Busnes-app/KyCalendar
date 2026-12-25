@@ -11,16 +11,41 @@ type CollectionSnapshot struct {
 	ID                                string
 	Chain                             [][]byte
 	WrapRecord, WrappedSeed, Metadata []byte
+	// Older holds the served wraps of the versions before the newest: content written before the
+	// key changed stays under them.
+	Older []WrapSnapshot
 	// Grants and Contacts are present once the calendar is shared: the chain's holders and
 	// signers are verified against them.
 	Grants   [][]byte
 	Contacts map[string]ContactChains
 }
 
-// Collection is one verified calendar: its opened key and sealed metadata.
+// WrapSnapshot is one served wrap of a calendar key to this account.
+type WrapSnapshot struct{ WrapRecord, WrappedSeed []byte }
+
+// CalendarKeys are a calendar's opened keys by version.
+type CalendarKeys map[uint64]*contentkey.CalendarKey
+
+// Wipe clears every key.
+func (k CalendarKeys) Wipe() {
+	for _, key := range k {
+		key.Wipe()
+	}
+}
+
+// Collection is one verified calendar: its opened keys and sealed metadata.
 type Collection struct {
 	Org string
-	Key *contentkey.CalendarKey
+	// Key is the newest version, the only one content is sealed under. keys holds it and the
+	// older versions this account opened.
+	Key  *contentkey.CalendarKey
+	keys CalendarKeys
+	// doubted are the versions somebody without the authority may have made (contentkey's Rule 2):
+	// what is under them reads, and never counts as a holder's.
+	doubted map[uint64]bool
+	// Due reports that the newest version must be replaced before anything is written: somebody
+	// who holds it may no longer read here. What is there stays readable.
+	Due bool
 	// Owner is the account whose signature starts the calendar's chain. Role is what the owner's
 	// signed grants give this account: owner, manager, editor or reader. Neither is the server's word.
 	Owner, Role string
@@ -33,7 +58,12 @@ type Collection struct {
 
 // Metadata opens the collection's sealed name and description.
 func (c *Collection) Metadata() (name, description string, err error) {
-	return c.Key.OpenCalendarMeta(c.Org, c.metadata)
+	v, _ := contentkey.CalendarMetaVersion(c.metadata)
+	key := c.keys[v]
+	if key == nil {
+		return "", "", contentkey.ErrOpen
+	}
+	return key.OpenCalendarMeta(c.Org, c.metadata)
 }
 
 // Feed reports whether the collection's sealed metadata carries FeedMarker.
@@ -42,11 +72,11 @@ func (c *Collection) Feed() bool {
 	return err == nil && description == FeedMarker
 }
 
-// Wipe clears the collection's key. The collection must not be used afterwards.
-func (c *Collection) Wipe() { c.Key.Wipe() }
+// Wipe clears the collection's keys. The collection must not be used afterwards.
+func (c *Collection) Wipe() { c.keys.Wipe() }
 
 // Writable reports whether the account may write items here.
-func (c *Collection) Writable() bool { return c.Role != "reader" }
+func (c *Collection) Writable() bool { return c.Role != "reader" && !c.Due }
 
 // ChainOwner names the account that signed a served calendar chain's first record. It is
 // unverified: it only says whose public chains to fetch. OpenCollection verifies the signature.
@@ -72,7 +102,7 @@ func ChainOwner(rows [][]byte) (string, error) {
 }
 
 // OpenCollection verifies a served calendar against the unlocked account and its confirmed
-// contacts, and opens its current key. A calendar somebody else owns opens only with that owner's
+// contacts, and opens its keys. A calendar somebody else owns opens only with that owner's
 // confirmed identity, a grant they signed for this account and a wrap addressed to it. Its other
 // members are not contacts of this account: Contacts holds the owner alone.
 func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, error) {
@@ -94,11 +124,32 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 	if err != nil {
 		return nil, err
 	}
-	key, chain, err := a.OpenCalendarChain(owner, row, dir, grants)
+	chain, err := a.VerifyCalendarChain(owner, row, dir, grants)
 	if err != nil {
 		return nil, err
 	}
-	return &Collection{Org: a.Org, Key: key, Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, self: a.Address()}, nil
+	keys, doubted, err := a.OpenCalendarKeys(row, dir, chain)
+	if err != nil {
+		return nil, err
+	}
+	head := HeadVersion(chain)
+	return &Collection{Org: a.Org, Key: keys[head], keys: keys, doubted: doubted, Due: a.Due(chain, dir, a.Pins, grants),
+		Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, self: a.Address()}, nil
+}
+
+// Due reports whether chain's newest version must be replaced before a write (EE9(2)), as every
+// version made by an ended key must. The owner
+// knows every member, so a member's replaced key counts too; anyone else sees only the grants.
+func (a *UnlockedAccount) Due(chain *contentkey.KeyChain, dir contentkey.Directory, pins *contentkey.PinState, grants *contentkey.AuthChain) bool {
+	if chain.Owner != a.Account {
+		return chain.Due
+	}
+	return contentkey.ChainDueV2(contentkey.ChainDueIn{Chain: chain, Dir: dir, Pins: pins, SelfAccount: a.Account, Owner: a.Account, Authority: grants})
+}
+
+// HeadVersion is the newest key version of a chain VerifyCalendarChain accepted.
+func HeadVersion(chain *contentkey.KeyChain) uint64 {
+	return chain.Accepted[chain.Heads[0]].FieldInt("version")
 }
 
 // grants verifies the calendar's grant records as owner's and returns the role they give this
@@ -140,34 +191,57 @@ func (a *UnlockedAccount) SharedBy(row CollectionSnapshot) (string, error) {
 	return owner, err
 }
 
-// OpenCalendarChain verifies owner's calendar chain and opens its newest key from the wrap to this account.
-func (a *UnlockedAccount) OpenCalendarChain(owner string, row CollectionSnapshot, dir contentkey.Directory, grants *contentkey.AuthChain) (*contentkey.CalendarKey, *contentkey.KeyChain, error) {
+// VerifyCalendarChain verifies owner's served calendar chain: one head, every record accepted.
+func (a *UnlockedAccount) VerifyCalendarChain(owner string, row CollectionSnapshot, dir contentkey.Directory, grants *contentkey.AuthChain) (*contentkey.KeyChain, error) {
 	if a.Account == "" || owner == "" || row.ID == "" {
-		return nil, nil, errInput
+		return nil, errInput
 	}
 	records, err := DecodeChain(row.Chain, contentkey.TypeChain)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	org := a.Org
-	chain := contentkey.VerifyKeyChain(org, contentkey.KeyChainIn{Scope: "calendar", ID: row.ID, Owner: owner, Dir: dir, Authority: grants}, records)
+	chain := contentkey.VerifyKeyChain(a.Org, contentkey.KeyChainIn{Scope: "calendar", ID: row.ID, Owner: owner, Dir: dir, Authority: grants}, records)
 	if len(chain.Heads) != 1 || len(chain.Refused) != 0 {
-		return nil, nil, errInput
+		return nil, errInput
 	}
-	wrap, err := contentkey.DecodeRecord(row.WrapRecord)
-	if err != nil || wrap.Type != contentkey.TypeWrap || string(wrap.Field("target ID")) != a.Account {
-		return nil, nil, errInput
-	}
+	return chain, nil
+}
+
+// OpenCalendarKeys opens the keys served to this account under a verified chain, and names the
+// versions (doubted) nobody with the authority vouches for. The newest version must open. An older
+// one that doesn't is left out: only what is under it stays closed.
+func (a *UnlockedAccount) OpenCalendarKeys(row CollectionSnapshot, dir contentkey.Directory, chain *contentkey.KeyChain) (CalendarKeys, map[uint64]bool, error) {
 	account, err := contentkey.KeyPairFromSeed(a.AccountSeed)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer wipeKeyPair(account)
-	calendar, untrusted, err := contentkey.OpenCalendarKeyDirectV2(org, row.ID, chain, dir, map[uint64]*contentkey.KeyPair{a.AccountVersion: account}, wrap, row.WrappedSeed)
-	if err != nil || untrusted || chain.Due || chain.Accepted[chain.Heads[0]].FieldInt("version") != uint64(calendar.Version()) {
+	keys, doubted := CalendarKeys{}, map[uint64]bool{}
+	open := func(w WrapSnapshot) (uint64, error) {
+		wrap, err := contentkey.DecodeRecord(w.WrapRecord)
+		if err != nil || wrap.Type != contentkey.TypeWrap || string(wrap.Field("target ID")) != a.Account {
+			return 0, errInput
+		}
+		key, untrusted, err := contentkey.OpenCalendarKeyDirectV2(a.Org, row.ID, chain, dir, map[uint64]*contentkey.KeyPair{a.AccountVersion: account}, wrap, w.WrappedSeed)
+		if err != nil {
+			return 0, errInput
+		}
+		v := uint64(key.Version())
+		if keys[v] != nil {
+			key.Wipe()
+			return v, nil
+		}
+		keys[v], doubted[v] = key, untrusted
+		return v, nil
+	}
+	if v, err := open(WrapSnapshot{row.WrapRecord, row.WrappedSeed}); err != nil || v != HeadVersion(chain) {
+		keys.Wipe()
 		return nil, nil, errInput
 	}
-	return calendar, chain, nil
+	for _, w := range row.Older {
+		_, _ = open(w)
+	}
+	return keys, doubted, nil
 }
 
 // FeedMarker is the sealed description of a collection its holder made for a subscription. Feed

@@ -1,0 +1,217 @@
+package clientcore
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/emersion/go-ical"
+)
+
+const visit = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:visit\r\nDTSTAMP:20261201T000000Z\r\n" +
+	"DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:Visit\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
+// sealed builds the item "visit" from parts sealed as somebody without the calendar's key would
+// (w: a worker key anybody with the calendar's public key can make) or as its holder.
+type sealed struct {
+	t    *testing.T
+	a    *UnlockedAccount
+	c    *Collection
+	wk   *contentkey.WorkerKey
+	skel string
+	base []byte
+}
+
+func newSealed(t *testing.T) *sealed {
+	f := loadFixture(t)
+	s := &sealed{t: t, a: f.unlock(t)}
+	var err error
+	if s.c, err = s.a.OpenCollection(f.Calendar); err != nil {
+		t.Fatal(err)
+	}
+	if s.wk, err = contentkey.NewWorkerKey(); err != nil {
+		t.Fatal(err)
+	}
+	// Claiming to be the holder's: the key reference decides, never the claim.
+	skel, b, err := skeleton.SplitV2([]byte(visit), skeleton.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.State, err = skeleton.EncodeState(skeleton.State{{Moved: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.base, err = skeleton.EncodeBase(b, 0); err != nil {
+		t.Fatal(err)
+	}
+	s.skel = string(skel)
+	return s
+}
+
+func (s *sealed) worker(p contentkey.PartV2, plain []byte) contentkey.PartV2 {
+	s.t.Helper()
+	p, err := s.wk.SealV2(s.c.Org, p, "personal-alice", s.c.Key.Version(), "visit", plain)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return p
+}
+
+func (s *sealed) holder(p contentkey.PartV2, plain []byte) contentkey.PartV2 {
+	s.t.Helper()
+	p.Provenance = "client"
+	p, err := s.c.Key.SealV2(s.c.Org, p, "visit", plain)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return p
+}
+
+func (s *sealed) patch(op skeleton.Op) (string, []byte) {
+	s.t.Helper()
+	plain, err := skeleton.EncodePatchV2([]skeleton.Op{op})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return skeleton.Label([]skeleton.Op{op}), plain
+}
+
+func (s *sealed) item(parts ...contentkey.PartV2) PersonalItem {
+	s.t.Helper()
+	wire, err := contentkey.EncodePartsV2(parts)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	v := s.c.Key.Version()
+	wrap, err := s.wk.WrapForV2(s.c.Org, "personal-alice", v, s.c.Key.PublicKey())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return PersonalItem{UID: "visit", Component: ical.CompEvent, Skeleton: s.skel, Sealed: wire,
+		WorkerKeys: []WorkerKey{{ID: s.wk.ID, KeyVersion: uint64(v), Wrapped: wrap}}}
+}
+
+const (
+	base  = contentkey.PartBase
+	patch = contentkey.PartPatch
+)
+
+// A booking and a meeting's link read as what they are, whatever they claim: never the holder's.
+func TestPartsWithoutTheHoldersKeyOpenAsUntrusted(t *testing.T) {
+	s := newSealed(t)
+	label, link := s.patch(skeleton.Op{Op: "conference", URL: "https://meet.example/x"})
+	booking := s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "booking"}, s.base)
+	room := s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: label}, link)
+	own := s.holder(contentkey.PartV2{Kind: base, Seq: 1}, s.base)
+	for name, c := range map[string]struct {
+		item   PersonalItem
+		source skeleton.Source
+		link   bool
+	}{
+		"a booking":             {s.item(booking), "booking", false},
+		"a booking with a room": {s.item(booking, room), "mail", true},
+		"an event with a room":  {s.item(own, room), "mail", true},
+	} {
+		o, err := s.c.OpenItem(c.item)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if o.HolderOnly() || o.Source() != c.source || strings.Contains(string(o.Merged.ICal), "https://meet.example/x") != c.link {
+			t.Errorf("%s: holder's %v, source %q\n%s", name, o.HolderOnly(), o.Source(), o.Merged.ICal)
+		}
+		// Scheduling notes count only from a base the holder wrote.
+		if (len(o.Merged.State) > 0) != (name == "an event with a room") {
+			t.Errorf("%s: scheduling notes %q", name, o.Merged.State)
+		}
+		if v, err := s.c.ReadItem(c.item); err != nil || v["title"] != "Visit" || v["editable"] != false {
+			t.Errorf("%s: %v %v", name, v, err)
+		}
+	}
+	// A booking the booker moved keeps its sealed part; a holder's event never differs from its own.
+	moved := s.item(booking)
+	moved.Skeleton = strings.NewReplacer("20261214T09", "20261215T11", "20261214T10", "20261215T12").Replace(moved.Skeleton)
+	if v, err := s.c.ReadItem(moved); err != nil || v["series_start"] != "2026-12-15T11:00:00Z" {
+		t.Errorf("a moved booking: %v %v", v, err)
+	}
+	forged := s.item(own, room)
+	forged.Skeleton = moved.Skeleton
+	if _, err := s.c.ReadItem(forged); err == nil {
+		t.Error("an event of the holder's own opened at a time it was not sealed with")
+	}
+}
+
+// Anybody with the calendar's public key can seal a worker part: only the two the server has a
+// reason to add open, and none of them changes or hides what the holder wrote.
+func TestOtherPartsWithoutTheHoldersKeyStayClosed(t *testing.T) {
+	s := newSealed(t)
+	label, link := s.patch(skeleton.Op{Op: "conference", URL: "https://meet.example/x"})
+	setLabel, set := s.patch(skeleton.Op{Op: "set", Component: ical.CompEvent, Property: ical.PropSummary, Values: []skeleton.PropValue{{Value: "Changed"}}})
+	booking := s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "booking"}, s.base)
+	own := func(seq uint64) contentkey.PartV2 { return s.holder(contentkey.PartV2{Kind: base, Seq: seq}, s.base) }
+	room := s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: label}, link)
+	inTasks, noKey := s.item(booking), s.item(booking)
+	inTasks.Component, noKey.WorkerKeys = ical.CompToDo, nil
+	otherVersion := s.item(booking)
+	otherVersion.WorkerKeys[0].KeyVersion++
+	guest := s.item(booking)
+	guest.Skeleton = strings.Replace(guest.Skeleton, "END:VEVENT", "ATTENDEE:mailto:eve@example.test\r\nEND:VEVENT", 1)
+	for name, item := range map[string]PersonalItem{
+		"a booking before the holder's base": s.item(booking, own(2)),
+		"a booking after the holder's base":  s.item(own(1), s.worker(contentkey.PartV2{Kind: base, Seq: 2, Provenance: "booking"}, s.base)),
+		"a booking that is not first":        s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 2, Provenance: "booking"}, s.base)),
+		"a booking that keeps alarms":        s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "booking", KeepAlarms: true}, s.base)),
+		"a base from mail":                   s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "mail"}, s.base)),
+		"a base from a meeting":              s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "meeting"}, s.base)),
+		"a feed's base":                      s.item(s.worker(contentkey.PartV2{Kind: base, Seq: 1, Provenance: "feed"}, s.base)),
+		"a meeting that changes the title":   s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: setLabel}, set)),
+		"a meeting with a false label":       s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "meeting", Label: label}, set)),
+		"a link from a booking":              s.item(own(1), s.worker(contentkey.PartV2{Kind: patch, Seq: 2, Provenance: "booking", Label: label}, link)),
+		"a link without an event":            s.item(room),
+		"a booking among tasks":              inTasks,
+		"a booking without its key":          noKey,
+		"a key for another version":          otherVersion,
+		"a guest the booking doesn't name":   guest,
+	} {
+		if v, err := s.c.ReadItem(item); err == nil {
+			t.Errorf("%s: opened as %v", name, v["title"])
+		}
+		if _, err := s.c.ExportItem(item); err == nil {
+			t.Errorf("%s: exported", name)
+		}
+	}
+	// An outside calendar takes its feed's base and nothing else, and a task list none of them.
+	for _, p := range []contentkey.PartV2{booking, room} {
+		if src := workerSource(p, []contentkey.PartV2{p}, PersonalItem{Component: ical.CompToDo}); src != "" {
+			t.Errorf("%s in a task list reads as %q", p.Provenance, src)
+		}
+		if src := workerSource(p, []contentkey.PartV2{p}, PersonalItem{Component: ical.CompEvent, Feed: true}); src != "" {
+			t.Errorf("%s in an outside calendar reads as %q", p.Provenance, src)
+		}
+	}
+}
+
+// The wraps of older versions are extra: one that doesn't open closes nothing, and none of them
+// takes the newest one's place.
+func TestOlderWrapsOnlyAdd(t *testing.T) {
+	f := loadFixture(t)
+	a := f.unlock(t)
+	row, newest := f.Calendar, WrapSnapshot{f.Calendar.WrapRecord, f.Calendar.WrappedSeed}
+	other := WrapSnapshot{f.Tasks.WrapRecord, f.Tasks.WrappedSeed}
+	row.Older = []WrapSnapshot{{}, other, newest, {newest.WrapRecord, other.WrappedSeed}}
+	c, err := a.OpenCollection(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.ReadItem(f.Event); err != nil || v["title"] != "Dentist" || len(c.keys) != 1 || c.Due {
+		t.Fatalf("%v %v, %d keys, due %v", v, err, len(c.keys), c.Due)
+	}
+	key := c.Key
+	c.Wipe()
+	if *key != (contentkey.CalendarKey{}) {
+		t.Fatal("wipe kept a key")
+	}
+	row.WrapRecord, row.WrappedSeed = other.WrapRecord, other.WrappedSeed
+	if _, err := a.OpenCollection(row); err == nil {
+		t.Fatal("opened a calendar whose newest wrap is another calendar's")
+	}
+}

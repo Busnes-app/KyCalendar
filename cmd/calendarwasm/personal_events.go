@@ -143,8 +143,8 @@ func sealPersonalMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if collection.Owner != activeAccount.Account {
-		return nil, errInput // only the owner names a calendar
+	if collection.Owner != activeAccount.Account || !collection.Writable() {
+		return nil, errInput // only the owner names a calendar, and never under a key that is due
 	}
 	// The description stays as it was (a subscription's marker among others).
 	_, description, err := collection.Metadata()

@@ -70,7 +70,7 @@ async function sharedByAnn(wasm, key, member, { role, events = [] }) {
   const own = await enroll(wasm, ann, key);
   const { safetyNumber } = unlock(wasm, ann, own);
   const c = own.batch.calendar;
-  const snapshot = { ID: ann.CalendarID, Chain: [c.create], WrapRecord: c.wrap_record, WrappedSeed: c.wrapped_seed, Metadata: c.metadata, Grants: [], Contacts: {} };
+  const snapshot = { ID: ann.CalendarID, Chain: [c.create], WrapRecord: c.wrap_record, WrappedSeed: c.wrapped_seed, Older: [], Metadata: c.metadata, Grants: [], Contacts: {} };
   const metadata = Buffer.from(checked(wasm.sealPersonalMetadata(json(snapshot), new TextEncoder().encode('Garden')))).toString('base64');
   const items = sealEvents(wasm, json(snapshot), events, 'garden');
   const { steps } = checked(wasm.shareCalendar(json({
@@ -117,7 +117,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   if (!/^\d{5}( \d{5}){5}$/.test(identity.safetyNumber) || identity.defaultCalendarID !== 'personal') throw new Error('Invalid identity safety number.');
   const first = collections.get('personal');
   const personal = json({ ID: 'personal', Chain: [first.create], WrapRecord: first.wrap_record,
-    WrappedSeed: first.wrapped_seed, Metadata: first.metadata, Grants: [], Contacts: {} });
+    WrappedSeed: first.wrapped_seed, Older: [], Metadata: first.metadata, Grants: [], Contacts: {} });
   const objects = new Map([['personal', sealEvents(wasm, personal, events, 'fixture')], ['tasks', new Map()]]);
   if (theirs) {
     collections.set(ann.CalendarID, theirs.collection);

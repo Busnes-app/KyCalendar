@@ -6,7 +6,7 @@ vi.mock('./calendarWasm', () => ({ calendarCrypto: { grantTargets: vi.fn(async (
 afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 const calendar: PersonalCalendar = { id: 'cal-1', name: 'Work', components: ['VEVENT'], readOnly: false,
-  snapshot: { ID: 'cal-1', Chain: [], WrapRecord: 'AQ==', WrappedSeed: 'AQ==', Metadata: 'AQ==', Grants: [], Contacts: {} } };
+  snapshot: { ID: 'cal-1', Chain: [], WrapRecord: 'AQ==', WrappedSeed: 'AQ==', Older: [], Metadata: 'AQ==', Grants: [], Contacts: {} } };
 const steps = ['/api/e2ee/v1/accounts/me/chains/pins', '/api/e2ee/v1/calendars/cal-1/chains/grant', '/api/e2ee/v1/calendars/cal-1/chains/calendar']
   .map(path => ({ path, body: '{}', proof: 'proof-' + path }));
 

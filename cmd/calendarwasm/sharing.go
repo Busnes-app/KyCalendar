@@ -189,9 +189,19 @@ func shareCalendar(in [][]byte) (any, error) {
 			return nil, errInput
 		}
 	}
-	key, chain, err := a.OpenCalendarChain(a.Account, req.Calendar, dir, grants)
+	chain, err := a.VerifyCalendarChain(a.Account, req.Calendar, dir, grants)
 	if err != nil {
 		return nil, err
+	}
+	keys, _, err := a.OpenCalendarKeys(req.Calendar, dir, chain)
+	if err != nil {
+		return nil, err
+	}
+	defer keys.Wipe()
+	key := keys[clientcore.HeadVersion(chain)]
+	// Nobody gets a key that must be replaced first.
+	if a.Due(chain, dir, state, grants) {
+		return nil, errInput
 	}
 	shared, err := contentkey.CalendarSharedWith(a.Account, grants, chain, nil, nil, state, a.Account)
 	if err != nil {
