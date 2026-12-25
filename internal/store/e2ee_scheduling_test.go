@@ -49,7 +49,7 @@ func TestSchedulingInboxMailShapesAndCap(t *testing.T) {
 	if err := put(store.SchedulingInboxItem{MessageID: "ok2", Method: "REPLY", Provenance: "mail"}); err != nil {
 		t.Fatalf("skeleton-only answer: %v", err)
 	}
-	items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10)
+	items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, nil, 10)
 	if err != nil || len(items) != 2 || items[0].MailFrom != "pat@x.example" || items[0].InboxKeyVersion != 2 {
 		t.Fatalf("inbox: %+v, %v", items, err)
 	}
@@ -135,7 +135,7 @@ func TestFoldOnlyTheWritersOwnItem(t *testing.T) {
 	if err := put(u.ID); err != nil {
 		t.Fatalf("alice files her own item: %v", err)
 	}
-	if items, _ := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10); len(items) != 0 {
+	if items, _ := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, nil, 10); len(items) != 0 {
 		t.Fatalf("inbox after the fold: %d", len(items))
 	}
 }
@@ -172,7 +172,7 @@ func TestFoldOnlyAsItsOrganizersEvent(t *testing.T) {
 		if _, err := put(fold, etag, data); !errors.Is(err, store.ErrPreconditionFailed) {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10); err != nil || len(items) != 1 {
+		if items, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, nil, 10); err != nil || len(items) != 1 {
 			t.Fatalf("%s: the inbox holds %d items, %v", name, len(items), err)
 		}
 	}

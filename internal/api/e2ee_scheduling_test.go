@@ -218,7 +218,7 @@ func (w *p5World) deliver() {
 
 func (w *p5World) inbox(u *store.User) []store.SchedulingInboxItem {
 	w.t.Helper()
-	items, err := w.st.E2EE().ListSchedulingInbox(w.ctx, p5Org, u.ID, 100)
+	items, err := w.st.E2EE().ListSchedulingInbox(w.ctx, p5Org, u.ID, nil, 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}

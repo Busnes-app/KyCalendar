@@ -290,10 +290,17 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
 
   async function inbox(): Promise<InboxItem[]> {
     await session.guard();
-    const response = await request('/api/e2ee/v1/accounts/me/inbox');
-    const body = response.ok ? await response.json() : undefined;
-    if (!list(body?.items)) throw new Error('Calendar could not read your invitations.');
-    return (body.items as InboxItem[]).filter((m) => typeof m?.id === 'string' && typeof m.uid === 'string' && typeof m.skeleton === 'string' && !m.mail_from);
+    // Every page: ordinary mail, which this page leaves alone, may wait in front of a colleague's message.
+    const items: InboxItem[] = [];
+    for (let after = ''; ;) {
+      const response = await request('/api/e2ee/v1/accounts/me/inbox' + (after && '?after=' + encodeURIComponent(after)));
+      const body = response.ok ? await response.json() : undefined;
+      if (!list(body?.items)) throw new Error('Calendar could not read your invitations.');
+      items.push(...body.items as InboxItem[]);
+      if (typeof body.next !== 'string' || !body.next) break;
+      after = body.next;
+    }
+    return items.filter((m) => typeof m?.id === 'string' && typeof m.uid === 'string' && typeof m.skeleton === 'string' && !m.mail_from);
   }
 
   async function drop(id: string) {

@@ -24,7 +24,7 @@ const message = (id: string, method = 'REQUEST', uid = 'u9'): InboxItem => ({ id
   skeleton: `BEGIN:VCALENDAR\r\nORGANIZER;CN="A: B":mailto:an\r\n na@x.test\r\nATTENDEE:mailto:bob@x.test\r\nEND:VCALENDAR` });
 
 type Call = { path: string; method: string; body?: string; headers: Record<string, string> };
-let calls: Call[], items: PersonalItem[], inbox: InboxItem[], answers: (Response | Error)[];
+let calls: Call[], items: PersonalItem[], mailed: InboxItem[], inbox: InboxItem[], answers: (Response | Error)[];
 let lifetime: AbortController, request: ReturnType<typeof vi.fn>;
 const puts = () => calls.filter((c) => c.method === 'PUT');
 const changed = vi.fn();
@@ -40,13 +40,14 @@ function start(view: (item: object) => EventInfo = (item) => event(item as Perso
 }
 
 beforeEach(() => {
-  own = [mine]; calls = []; items = []; inbox = []; answers = [];
+  own = [mine]; calls = []; items = []; mailed = []; inbox = []; answers = [];
   lifetime = new AbortController();
   request = vi.fn(async (): Promise<object> => ({ body: '{"the":"bytes"}', steps: [] }));
   vi.mocked(secureFetch).mockImplementation(async (path, init = {}) => {
     calls.push({ path: String(path), method: init.method ?? 'GET', body: init.body as string, headers: init.headers as Record<string, string> });
     if (String(path).endsWith('/states')) return Response.json({ states: [{ message_id: 'm1', state: 'expired', reason: 'expired' }, { message_id: 'not asked for', state: 'delivered' }] });
-    if (String(path).endsWith('/inbox')) return Response.json({ items: inbox });
+    if (String(path).endsWith('/inbox') && mailed.length) return Response.json({ items: mailed, next: 'a time_id' });
+    if (/\/inbox(\?after=a%20time_id)?$/.test(String(path))) return Response.json({ items: inbox });
     if (init.method === 'DELETE') return new Response(null, { status: 204 });
     const next = answers.shift() ?? Response.json({});
     if (next instanceof Error) throw next;
@@ -120,6 +121,18 @@ it('names a guest who has left when the server refuses the message to them, and 
   await data.save(undefined, 'cal/1', { ...change, notTold: ['cleo@x.test'] });
   expect(request).toHaveBeenCalledTimes(3);
   expect(puts()).toHaveLength(3);
+});
+
+it('reads past the mail that waits in front of a colleague\'s message', async () => {
+  mailed = [{ ...message('mail'), mail_from: 'a@b.test' }];
+  inbox = [message('off', 'CANCEL')];
+  request.mockImplementation(async (op: string) => op === 'guestPeople' ? { people: [] } : { body: 'FILED' });
+  const data = start();
+  await data.refresh();
+  expect(puts().map((c) => c.body)).toEqual(['FILED']);
+  // Half an inbox is no inbox: the later page fails, and nothing is taken for gone.
+  vi.mocked(secureFetch).mockImplementation(async (path) => String(path).endsWith('/inbox') ? Response.json({ items: [], next: 'x' }) : new Response(null, { status: 503 }));
+  await expect(data.refresh()).rejects.toThrow('could not read your invitations');
 });
 
 it('files by itself what needs no decision and lists the rest', async () => {
