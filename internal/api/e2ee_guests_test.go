@@ -1339,7 +1339,7 @@ func TestInboxPages(t *testing.T) {
 	for i := range 7 {
 		it := &store.SchedulingInboxItem{ID: fmt.Sprintf("inb-%d", i), UserID: w.bob.user.ID, Method: "CANCEL", UID: "u",
 			MessageID: fmt.Sprintf("m-%d", i), Skeleton: []byte(p5Skeleton("CANCEL", "u", 0, "20261209T090000Z", "bob@example.com")), Provenance: "mail",
-			MailFrom: "pat@partner.example", InboxKeyVersion: 1, Sealed: []byte("ct"), CreatedAt: at.Add(time.Duration(i/3) * time.Millisecond)}
+			MailFrom: "pat@partner.example", InboxKeyVersion: 1, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("ct"), CreatedAt: at.Add(time.Duration(i/3) * time.Millisecond)}
 		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, it); err != nil {
 			t.Fatal(err)
 		}
