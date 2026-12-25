@@ -373,13 +373,17 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 	if out.Code != 302 || out.Header().Get("Location") != "/" || c == nil {
 		t.Fatalf("export-only sign-in: %d %q", out.Code, out.Header().Get("Location"))
 	}
-	for _, c := range out.Result().Cookies() {
+	me := w.as(out, "GET", "/api/auth/me", "")
+	if !strings.Contains(me.Body.String(), `"exportOnly":true`) {
+		t.Fatalf("/api/auth/me: %s", me.Body)
+	}
+	if len(me.Result().Cookies()) == 0 {
+		t.Fatal("/api/auth/me gives no CSRF token back")
+	}
+	for _, c := range append(out.Result().Cookies(), me.Result().Cookies()...) {
 		if c.Value != "" && (!c.Expires.IsZero() || c.MaxAge != 0) {
 			t.Fatalf("%s outlives the browser: %v", c.Name, c)
 		}
-	}
-	if me := w.as(out, "GET", "/api/auth/me", ""); !strings.Contains(me.Body.String(), `"exportOnly":true`) {
-		t.Fatalf("/api/auth/me: %s", me.Body)
 	}
 	if b := w.claim(out); !b.Expected || !b.ExportOnly || b.Delivered || b.Cap != "" {
 		t.Fatalf("export-only handoff: %+v", b)
