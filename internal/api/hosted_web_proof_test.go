@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -261,8 +262,15 @@ func checkTenantSigningAuthority(t *testing.T, transport string) {
 	}
 }
 
+func sendReset(t *testing.T, srv *api.Server, c e2eeSession, device string, key *hybridsig.PrivateKey) (code int, limited bool) {
+	const path = "/api/e2ee/v1/accounts/me/reset"
+	w := e2eeReq(t, srv, c, "POST", path, "[]", map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, c, device, key, "POST", path)})
+	return w.Code, w.Code == http.StatusTooManyRequests
+}
+
 // An account may write 300 records, slots and keys an hour, counted over all their routes together.
 // Reading goes on, and nobody else is held up.
+// What takes access away has a number of its own for each device.
 func TestHostedKeyWritesPerHour(t *testing.T) {
 	t.Parallel()
 	srv, st, cfg := newHostedTestServer(t)
@@ -287,13 +295,40 @@ func TestHostedKeyWritesPerHour(t *testing.T) {
 		return w.Code, w.Code == http.StatusTooManyRequests && strings.Contains(w.Body.String(), "rate_limited") && w.Header().Get("Retry-After") != ""
 	}
 	routes := [][2]string{
-		{"POST", "/api/e2ee/v1/calendars"}, {"POST", "/api/e2ee/v1/accounts/me/chains/pins"}, {"POST", "/api/e2ee/v1/accounts/me/reset"},
+		{"POST", "/api/e2ee/v1/calendars"}, {"POST", "/api/e2ee/v1/accounts/me/chains/pins"},
 		{"PUT", "/api/e2ee/v1/accounts/me/slots/keyring"}, {"PUT", "/api/e2ee/v1/accounts/me/previous-keys/1"},
 		{"POST", "/api/e2ee/v1/calendars/x/chains/calendar"}, {"POST", "/api/e2ee/v1/groups/x/chains/group"},
 		{"POST", "/api/e2ee/v1/org/root"}, {"POST", "/api/e2ee/v1/calendars/x/bootstrap-group-grant"},
 	}
 	alice, bob := member("alice"), member("bob")
-	for i := range 300 {
+	// record adds or revokes a device, as another device of the account signs it.
+	chainPath := "/api/e2ee/v1/accounts/me/chains/device"
+	post := func(c e2eeSession, by string, key *hybridsig.PrivateKey, record []byte) *httptest.ResponseRecorder {
+		return e2eeReq(t, srv, c, "POST", chainPath, map[string]any{"record": record}, map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, c, by, key, "POST", chainPath)})
+	}
+	record := func(c e2eeSession, by string, key *hybridsig.PrivateKey, action, id string, signer *hybridsig.PrivateKey) []byte {
+		t.Helper()
+		seq, head, err := st.E2EE().ChainHead(t.Context(), c.org, "device", c.user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kem, sign, kind []byte
+		cut, err := contentkey.EncodeCutoffs(contentkey.Cutoff{ChainID: contentkey.ChainID("device", c.user.ID), Head: [32]byte(head), Current: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if action == "add" {
+			kem, sign, kind, cut = e2eeKemPub(t, 7), signer.Public().Bytes(), []byte("bridge"), e2eeEmptyList(t)
+		}
+		_, raw := e2eeSignRec(t, contentkey.TypeDevice, string(c.org), contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: c.user.ID, Version: by}, key,
+			[]byte(c.user.ID), []byte(strconv.FormatUint(seq+1, 10)), e2eeBindList(head), []byte(action), []byte(id), kem, sign, kind, cut, e2eeEmptyList(t))
+		return raw
+	}
+	stolen := e2eeHybridKey(t)
+	if w := post(alice, device, keys["alice"], record(alice, device, keys["alice"], "add", "stolen", stolen)); w.Code != http.StatusCreated {
+		t.Fatalf("a second device: %d %s", w.Code, w.Body)
+	}
+	for i := range 299 { // and the device above
 		if code, _ := send(alice, routes[i%len(routes)]); code != 400 && code != 403 && code != 404 {
 			t.Fatalf("write %d %v: %d", i+1, routes[i%len(routes)], code)
 		}
@@ -302,6 +337,45 @@ func TestHostedKeyWritesPerHour(t *testing.T) {
 		if code, limited := send(alice, r); !limited {
 			t.Errorf("%v past the limit: %d, want 429 rate_limited", r, code)
 		}
+	}
+	// Neither they nor any other device use up what this one needs to take somebody's access away, whatever
+	// the other device calls its writes.
+	for i := range 301 {
+		w := post(alice, "stolen", stolen, record(alice, "stolen", stolen, "revoke", "nobody", nil))
+		if want := map[bool]int{false: http.StatusConflict, true: http.StatusTooManyRequests}[i == 300]; w.Code != want {
+			t.Fatalf("the stolen device's removal %d: %d %s, want %d", i+1, w.Code, w.Body, want)
+		}
+	}
+	if code, limited := sendReset(t, srv, alice, "stolen", stolen); !limited {
+		t.Errorf("the stolen device's reset past its removals: %d, want 429", code)
+	}
+	if code, limited := sendReset(t, srv, alice, device, keys["alice"]); limited {
+		t.Errorf("a reset by the other device: %d", code)
+	}
+	if w := post(alice, device, keys["alice"], record(alice, device, keys["alice"], "revoke", "stolen", nil)); w.Code != http.StatusCreated {
+		t.Errorf("revoking the stolen device: %d %s", w.Code, w.Body)
+	}
+	if revoked, err := st.E2EE().IsDeviceRevoked(t.Context(), alice.org, "alice", "stolen"); err != nil || !revoked {
+		t.Errorf("the stolen device is revoked: %v %v", revoked, err)
+	}
+	if w := post(alice, device, keys["alice"], record(alice, device, keys["alice"], "add", "d3", e2eeHybridKey(t))); w.Code != http.StatusTooManyRequests {
+		t.Errorf("another device past the limit: %d %s, want 429", w.Code, w.Body)
+	}
+	// A session alone has its own number too: a stolen cookie can't stop a device's writes.
+	carol := member("carol")
+	bare := func() int {
+		return e2eeReq(t, srv, carol, "POST", "/api/e2ee/v1/calendars", "[]", nil).Code
+	}
+	for i := range 300 {
+		if code := bare(); code == http.StatusTooManyRequests {
+			t.Fatalf("write %d of a session alone: %d", i+1, code)
+		}
+	}
+	if code := bare(); code != http.StatusTooManyRequests {
+		t.Errorf("a session alone past its limit: %d, want 429", code)
+	}
+	if code, limited := send(carol, routes[1]); limited {
+		t.Errorf("a device after them: %d", code)
 	}
 	if code, _ := send(bob, routes[0]); code != 400 {
 		t.Errorf("somebody else: %d", code)

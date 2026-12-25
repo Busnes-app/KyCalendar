@@ -71,6 +71,9 @@ func useOf(rec contentkey.Record) keyUse {
 	return usesSame
 }
 
+// TakesAccessAway reports whether rec is one the limits keep room for. It doesn't check it.
+func TakesAccessAway(rec contentkey.Record) bool { return useOf(rec) == usesLess }
+
 // limits are the most records in a chain of typ and the most bytes of an account for use.
 func (l keyLimits) limits(typ string, use keyUse) (records, bytes int64) {
 	soft, hard := l.Chain, l.HardChain
