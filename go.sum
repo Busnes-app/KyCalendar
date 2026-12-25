@@ -1,5 +1,5 @@
-github.com/Busnes-app/ky-primitives v0.14.0 h1:l5T8YRCxZ75Tg0n8HFRsvWWYEDejzczK3BFS8sYZPtA=
-github.com/Busnes-app/ky-primitives v0.14.0/go.mod h1:3yvQSesgFSMrOioSwVIQq00IUhKCbbRKTf8vEsOLlo4=
+github.com/Busnes-app/ky-primitives v0.15.0 h1:VTOLMwZy6GtfkQQcnZ8VuFl53xOz/dsbwBoBgY7woYE=
+github.com/Busnes-app/ky-primitives v0.15.0/go.mod h1:HNK8MHHIGrhBD2C8KmyNSIWXdViux/u6K+EPUTmL11o=
 github.com/coreos/go-oidc/v3 v3.22.0 h1:y8M77qLxyngarwgF2GyM8BNksxlcvofh5o/47cZNA+s=
 github.com/coreos/go-oidc/v3 v3.22.0/go.mod h1:hXahH/nlbP1Mi2E5FvVsIQVa6ZM2UlLSDizduhbtoDw=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
@@ -50,8 +50,8 @@ github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 github.com/teambition/rrule-go v1.8.2 h1:lIjpjvWTj9fFUZCmuoVDrKVOtdiyzbzc93qTmRVe/J8=
 github.com/teambition/rrule-go v1.8.2/go.mod h1:Ieq5AbrKGciP1V//Wq8ktsTXwSwJHDD5mD/wLBGl3p4=
-golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
-golang.org/x/crypto v0.61.0/go.mod h1:TGXmdml0XUWQoOrnHpTCpkjJrNiVRC+uPNmK7V7E5Zs=
+golang.org/x/crypto v0.62.0 h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=
+golang.org/x/crypto v0.62.0/go.mod h1:qywgRrkk8CUzHAezvsBJWGQjrBXHTAgebh8POubonFg=
 golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca h1:xz9MSnb3ndhg4O3h7V/FrtjNo3uAdCRSyzXHMwwViqk=
 golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca/go.mod h1:+kazAhJhRxq6BWlzw4l2nLuS4pCR/7hgitl6kwjvi+s=
 golang.org/x/mod v0.44.0 h1:hg0fDBZ88WVX4qybWUskhnZCKlW/QT+FsC6RL0a8DhQ=

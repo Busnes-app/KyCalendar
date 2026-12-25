@@ -2,6 +2,7 @@ import {
   consumeHandoff, encodeBytes, KeyringError, wipeSeed,
   type CachedKek, type HandoffBinding, type KeyringStore, type RawFragment, type XWingAdapter,
 } from './ky-ui/keyring';
+import { announceOrgNotActive } from './api';
 
 export type CalendarBinding = HandoffBinding & {
   handoff_expected: boolean;
@@ -23,6 +24,7 @@ export async function liveCalendarSession() {
     method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
   });
   if (response.status === 401) throw new KeyringError('binding_expired', 'Calendar session unavailable.');
+  await announceOrgNotActive(response);
   if (!response.ok) throw new Error('Calendar session unavailable.');
   const row: unknown = await response.json();
   if (typeof row !== 'object' || row === null ||
