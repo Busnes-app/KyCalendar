@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Sign-ins that ran out are now removed from the database once a day; until now they stayed. What a phone still
+  has to hear about its own sign-in is kept for 100 days after the last thing that happened to it: the end of
+  the sign-in, a sign-out at KyIdentity whatever its reason, the removal of the phone, or the disabling or
+  deletion of the account. The clean-up works in small steps, also through what has gathered until now. No
+  configuration change and no migration.
+
+- Multi-tenant: when a sign-in ended while no KyCalendar page was open, the browser now drops what it kept of
+  that sign-in before the sign-in page shows, and other open tabs of that sign-in lock. This happens only when
+  the server says that nobody is signed in, never during an outage or while the organization is suspended.
+  Signing in works as before.
+
 - Multi-tenant: an outside calendar whose content has not changed is no longer written again at every
   refresh, and the web page starts reading a calendar where it is now instead of from the beginning of its
   history. An outside calendar can be removed again: Unsubscribe in the calendar list, which also removes its events

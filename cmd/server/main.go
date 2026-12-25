@@ -485,6 +485,11 @@ func prune(ctx context.Context, st store.Store) {
 	if err := st.Tasks().PruneTasks(ctx, time.Now().Add(-400*24*time.Hour)); err != nil {
 		log.Printf("task log prune failed: %s", store.Cause(err))
 	}
+	// Sign-ins past their deadline. What a phone still has to hear about its own stays for
+	// store.NativeTombstoneTTL, counted again from each later sign-out.
+	if err := st.Sessions().CleanExpiredSessions(ctx); err != nil {
+		log.Printf("expired sign-ins not removed: %s", store.Cause(err))
+	}
 }
 
 // backupJob is the scheduled backup: each tick it takes the backup-run lock, then reads
