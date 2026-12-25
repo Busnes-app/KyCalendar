@@ -305,7 +305,8 @@ the newer version (Part trust). `clientcore.LateParts` decides that from two rea
 parts: the client keeps the parts of the last reading, which of them were late, and the newest version it
 knew then. Between two readings the change feed only moves forward, so what is new in the second arrived
 after the first. A client that starts anew has nothing to go by and takes what is there. The server takes no
-such part, so this is the client's own check that it didn't.
+such part, so this is the client's own check that it didn't. An entry it can't check stays closed; an earlier
+reading it can't compare with counts as none, so every calendar-key part under a superseded version is late.
 
 **Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per

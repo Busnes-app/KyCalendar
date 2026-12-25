@@ -251,3 +251,44 @@ it('remembers what was there when a key was replaced, and marks what is new unde
   s = await syncPersonalItems(at(1), session, signal, s);
   expect([s.newest, late(s)]).toEqual([3, ['b.ics', 'c.ics', 'd.ics', 'e.ics']]);
 });
+
+it('never opens an entry as the holder\'s when its parts could not be checked', async () => {
+  const signal = new AbortController().signal;
+  let sealed = 'A1';
+  const read = async (seq: number, prior?: Awaited<ReturnType<typeof syncPersonalItems>>) => {
+    const changes = prior ? [{ seq, name: 'a.ics', deleted: false }] : [];
+    server(() => Response.json({ changes, sync_token: tok(seq), has_more: false }), ['a.ics']);
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) =>
+      String(url).includes('/objects/') ? Response.json({ ...await object('a.ics').json(), sealed }) : plain(url, init));
+    vi.mocked(calendarCrypto.readPersonalItem).mockClear();
+    return syncPersonalItems({ ...calendar, keyVersion: 2 }, session, signal, prior);
+  };
+  const item = (s: Awaited<ReturnType<typeof read>>) => s.items.get('a.ics')!;
+  vi.mocked(calendarCrypto.readPersonalItem).mockResolvedValue({ title: 'T', notes: '', date: '' });
+
+  // The check fails altogether: closed, and the reading before stays the last one.
+  const first = await read(1);
+  expect([item(first).unreadable, item(first).wire.late]).toEqual([undefined, undefined]);
+  vi.mocked(calendarCrypto.lateParts).mockRejectedValue(new Error('Calendar operation failed'));
+  sealed = 'A2';
+  const failed = await read(2, first);
+  expect([item(failed).unreadable, item(failed).seen]).toEqual([true, { sealed: 'A1', late: [] }]);
+  expect(calendarCrypto.readPersonalItem).not.toHaveBeenCalled();
+
+  // Only the earlier reading can't be compared with: it opens, with its parts late.
+  vi.mocked(calendarCrypto.lateParts).mockImplementation(async ({ Before }) => {
+    if (Before) throw new Error('Calendar operation failed');
+    return [0];
+  });
+  const late = await read(3, failed);
+  expect([item(late).unreadable, item(late).wire.late]).toEqual([undefined, [0]]);
+
+  // An oversized first reading is closed and never what a later one is compared with.
+  sealed = 'A'.repeat((4 << 20) + 1);
+  const large = await read(1);
+  expect([item(large).unreadable, item(large).seen]).toEqual([true, { sealed: '', late: [] }]);
+  expect(calendarCrypto.readPersonalItem).not.toHaveBeenCalled();
+  sealed = 'A1';
+  expect(item(await read(2, large)).wire.late).toEqual([0]);
+});

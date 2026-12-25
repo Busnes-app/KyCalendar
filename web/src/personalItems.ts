@@ -76,17 +76,27 @@ async function listNames(path: string, session: CalendarSession, signal: AbortSi
   }
 }
 
+// An entry's sealed parts are larger than this only if the server made them so: they came in a write of at
+// most 2 MiB (internal/api e2eeMaxBody). Two readings of an entry always fit into one check.
+const maxSealed = 4 << 20;
+
 /** What this page knows of an object's parts, now that it is served as `sealed`. `prior` is the last
- * reading of the collection; the first one has nothing to go by. */
-async function seenParts(sealed: string, name: string, prior?: ItemSnapshot): Promise<Seen> {
-  const before = prior?.items.get(name)?.seen;
+ * reading of the collection; the first one has nothing to go by. Parts that couldn't be checked are not
+ * `checked`: they must not be opened, and the reading before them stays the last one. */
+async function seenParts(sealed: string, name: string, prior?: ItemSnapshot): Promise<{ seen: Seen; checked: boolean }> {
+  const none: Seen = { sealed: '', late: [] };
+  const before = prior?.items.get(name)?.seen ?? none;
   const newest = prior?.newest ?? 0;
-  if (newest <= 1) return { sealed, late: [] };
-  try {
-    return { sealed, late: await calendarCrypto.lateParts({ Sealed: sealed, Before: before?.sealed ?? '', Late: before?.late ?? [], Newest: newest }) };
-  } catch {
-    return before ?? { sealed: '', late: [] }; // nothing in it counts as read
+  if (sealed.length > maxSealed) return { seen: before, checked: false };
+  if (newest <= 1) return { seen: { sealed, late: [] }, checked: true };
+  // A reading that can't be compared with counts as none: then every part under a replaced key is late.
+  for (const was of [before, none]) {
+    try {
+      const late = await calendarCrypto.lateParts({ Sealed: sealed, Before: was.sealed, Late: was.late, Newest: newest });
+      return { seen: { sealed, late }, checked: true };
+    } catch { /* the next one, or not checked */ }
   }
+  return { seen: before, checked: false };
 }
 
 /** Fetch and open one object. One this browser can't open becomes a read-only placeholder that
@@ -97,11 +107,11 @@ async function readObject(calendar: PersonalCalendar, session: CalendarSession, 
   await session.guard();
   signal.throwIfAborted();
   const skeleton = typeof obj?.skeleton === 'string' ? obj.skeleton : '';
-  const seen = await seenParts(typeof obj?.sealed === 'string' ? obj.sealed : '', name, prior);
+  const { seen, checked } = await seenParts(typeof obj?.sealed === 'string' ? obj.sealed : '', name, prior);
   try {
     if (obj.name !== name || !calendar.components.includes(obj.component) || typeof obj.etag !== 'string' || !obj.etag ||
         !Number.isSafeInteger(obj.parts_version) || obj.parts_version < 0 || typeof obj.uid !== 'string' || !obj.uid ||
-        typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed) throw new Error('Invalid sealed item.');
+        typeof obj.skeleton !== 'string' || typeof obj.sealed !== 'string' || !obj.sealed || !checked) throw new Error('Invalid sealed item.');
     const wire: ItemWire = { uid: obj.uid, component: obj.component, skeleton: obj.skeleton, sealed: obj.sealed };
     if (seen.late.length) wire.late = seen.late;
     if (calendar.subscribed) wire.feed = true;

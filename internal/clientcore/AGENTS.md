@@ -54,6 +54,7 @@ the formats and their checks.
   `LateParts` finds the parts of an item that are new under a key the client knew to be replaced; `PersonalItem.Late` makes them read
   like parts under a doubted version. Every client that reads items more than once keeps each item's last `Sealed` and late parts and the
   newest key version it knew, also for an item that didn't open, and passes `Late` to every read, edit and export (`TestLateParts`).
+  When `LateParts` fails, ask again without the earlier reading; if that fails too, don't open the item.
   `ExportItem` returns an item's merged iCalendar for the member's own file, without the import key. `ReadItem`'s `overrides` hold a changed occurrence's text, its own times and the end the series gave it (`was_end`). `PersonalItem.Zone` is the viewer's IANA zone: a time without a zone (floating) reads as that zone's, the same instant `ExpandSkeleton` shows; without `zone` it reads as UTC, so every client passes it, or an edit moves such an event. An event object that holds only changed occurrences opens too (`alone`): its text and times are the first one's, and `EditEvent` scope `this` and `DeleteOccurrence` take each by its key.
   `ReadPersonalItem` is the browser's form, caching at most 32 collections by snapshot bytes. A key that leaves
   the cache is zeroed (`dropCollections`: a full cache, `SetPins` and `Wipe`), so a `Collection` from
