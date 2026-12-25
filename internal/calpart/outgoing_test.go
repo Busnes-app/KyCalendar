@@ -82,3 +82,43 @@ func TestCheckOutgoingRefusesHiddenText(t *testing.T) {
 		}
 	}
 }
+
+// The page shows the words that KyPost sends.
+func TestMailTextSharedExamples(t *testing.T) {
+	raw, err := os.ReadFile("../clientitip/testdata/calendar-sealed-send-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Mails []struct {
+			Name, Object, Record, Subject, Answer string
+			Changes                               []struct{ Find, Put string }
+			Text                                  []string
+		}
+	}
+	if err := json.Unmarshal(raw, &file); err != nil || len(file.Mails) != 30 {
+		t.Fatal(len(file.Mails), err)
+	}
+	objects := outgoingExamples(t)
+	for _, m := range file.Mails {
+		if m.Answer != "" {
+			continue // about the record alone (contentkey.SealKyPostMail)
+		}
+		x := objects[m.Object]
+		ics := strings.Join(x.Lines, "\r\n") + "\r\n"
+		for _, c := range m.Changes {
+			if strings.Count(ics, c.Find) != 1 {
+				t.Fatalf("%s: %q isn't there once", m.Name, c.Find)
+			}
+			ics = strings.Replace(ics, c.Find, c.Put, 1)
+		}
+		out, code := CheckOutgoing([]byte(ics), x.Method, x.From, x.Recipient)
+		if code != None {
+			t.Errorf("%s: %s", m.Name, code)
+			continue
+		}
+		if subject, text := out.Text(m.Record == "changed"); subject != m.Subject || text != strings.Join(m.Text, "\r\n")+"\r\n" {
+			t.Errorf("%s:\n%s\n%s\nwant\n%s\n%s", m.Name, subject, text, m.Subject, strings.Join(m.Text, "\n"))
+		}
+	}
+}
