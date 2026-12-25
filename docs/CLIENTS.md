@@ -131,7 +131,7 @@ running it again.
 
 The archive opens only with a recovery code. A member who set up Calendar in the browser with their
 suite key has none, and nothing opens their calendars from the archive. While the organization is due
-for deletion they sign in to Calendar as usual and download their calendars as readable files; make
+for deletion, or suspended because it wasn't paid, they sign in to Calendar as usual and download their calendars as readable files; make
 sure they do that before the purge.
 
 Before an org is purged (the purge deletes the only other copy):

@@ -119,7 +119,7 @@ export const App: React.FC = () => {
       // Only the server's own word ends it. A 403 org_not_active or a proxy's refusal says nothing about the sign-in.
       if (__KY_HOSTED_WEB__ && kept && authResp.status === 200 && a.authenticated === false) await (await import('./calendarSession')).dropEndedKey(kept);
       if (a.authenticated) {
-        setUser(a.exportOnly === true ? { ...a.user, exportOnly: true } : a.user);
+        setUser(a.exportOnly === true ? { ...a.user, exportOnly: true, orgLeaving: a.orgLeaving === true } : a.user);
       } else if (!setResp?.ok) {
         // Without install settings we don't know whether this browser may show a password form.
         down = true;
@@ -236,7 +236,7 @@ export const App: React.FC = () => {
 
   if (!user) {
     const hosted = settings?.sso_required === true;
-    const failedSSO = location.pathname === '/login' && new URLSearchParams(location.search).get('sso_error') === '1';
+    const failedSSO = location.pathname === '/login' && new URLSearchParams(location.search).get('sso_error') !== null;
     if (hosted || failedSSO) return <WebSSO hosted={hosted} stepUp={signedOut} issuer={settings?.keyring_issuer} />;
     return (
       <Login
@@ -262,16 +262,16 @@ export const App: React.FC = () => {
     return shown(<ChangePassword onLogout={handleLogout} onComplete={passwordChanged} />);
   }
 
-  // A sign-in while the organisation waits for its deletion: the export, and nothing else.
+  // A sign-in while the organisation waits for its deletion or its plan is paused: the export, and nothing else.
   if (keyringUser?.exportOnly && (keyring.state === 'unused' || keyring.session.current && keyring.state === 'open')) {
     return shown(<Suspense fallback={<p className="app-loading">Loading…</p>}>
-      <ExportOnly session={keyring.state === 'open' ? keyring.session.current ?? undefined : undefined} signOut={handleLogout} />
+      <ExportOnly leaving={keyringUser.orgLeaving === true} session={keyring.state === 'open' ? keyring.session.current ?? undefined : undefined} signOut={handleLogout} />
     </Suspense>);
   }
 
   if (keyringUser && keyring.state !== 'open') {
     return shown(<CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
-      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} />);
+      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} ended={keyring.state === 'ended'} />);
   }
 
   // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking
