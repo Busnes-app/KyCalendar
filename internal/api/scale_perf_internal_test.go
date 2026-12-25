@@ -16,6 +16,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 // TestE2EEChainCacheLRUEvictsOnlyOldest verifies the chain cache defaults to 16,384 entries and
@@ -157,7 +158,8 @@ func TestResolveE2EECalendarRoleShortCircuitsPersonalOwner(t *testing.T) {
 func TestE2EEPutObjectRetriesOnStorageGrantRefreshing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "retry.db")})
+	db := config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "retry.db")}
+	st, err := store.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +173,7 @@ func TestE2EEPutObjectRetriesOnStorageGrantRefreshing(t *testing.T) {
 	if err := st.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
 		t.Fatal(err)
 	}
+	testdb.CalendarKey(t, db, cal.ID)
 
 	wrapped := &countingRoleStore{
 		Store: st,

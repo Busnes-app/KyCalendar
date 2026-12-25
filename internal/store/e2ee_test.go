@@ -300,7 +300,7 @@ func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
 	}
 	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, subCal.ID, []*store.CalendarObject{
 		{Name: "f1.ics", Component: "VEVENT", UID: "f-1", Data: v2Skel("f-1"), Sealed: mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1,
-			Ref: contentkey.RefWorker, KeyVersion: 1, WorkerKey: "wk", Provenance: "feed", Sealed: []byte("ct")})},
+			Ref: contentkey.RefWorker, KeyVersion: 1, WorkerKey: strings.Repeat("0a", 16), Provenance: "feed", Sealed: []byte("ct")})},
 	}, store.OwnerLimits{}, []byte("feed-key")); err != nil {
 		t.Fatalf("sealed subscription replace: %v", err)
 	}
