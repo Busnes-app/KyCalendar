@@ -145,6 +145,57 @@ func PlanPinVerified(in PinChoiceIn) (*PinContactsPlan, error) {
 		Key: PinKey(PinVerified, s2b(in.Account), encInt(in.Version), in.Key), Op: "set", Value: bindB(number[:])}}})
 }
 
+// PlanPinReplay signs again, at the chain's current end (in, without Bundles), what the account's own unsaved
+// record with payload p said about a contact: another browser's record took its place in the chain. It is
+// never more than p said, and nothing the chain says meanwhile is put back: an identity pinned there isn't
+// pinned again, a choice stands only over the same candidates and while nobody has chosen among them, and a
+// comparison only for the identity the pins seal to. Anything else is dropped (nil), so the user is asked again.
+func PlanPinReplay(in PinContactsIn, p *PinPayload) (*PinContactsPlan, error) {
+	if in.State == nil || len(p.Changes) == 0 {
+		return nil, ErrLifecycle
+	}
+	ns, f, err := parsePinKey(p.Changes[0].Key)
+	if err != nil || p.Changes[0].Op != "set" {
+		return nil, err
+	}
+	switch ns {
+	case PinContact:
+		in.Bundles = nil
+		for _, e := range p.Evidence {
+			if _, b, ok := e.Head(); ok && b.Type == TypeBundle {
+				key := PinKey(PinContact, b.Field("account ID"), b.Field("identity key version"), b.Field("identity public key"))
+				if _, known := in.State.entries[string(key)]; !known {
+					in.Bundles = append(in.Bundles, b)
+				}
+			}
+		}
+		return PlanPinContacts(in)
+	case PinContactChoice:
+		account := string(f[0])
+		if t := in.State.Contact(account); !bytes.Equal(t.Root[:], f[1]) || in.State.chosen(account, f[1]) {
+			return nil, nil
+		}
+		return PlanPinChoice(PinChoiceIn{Dev: in.Dev, State: in.State, Parents: in.Parents, Seq: in.Seq, Account: account, Version: mustInt(f[2]), Key: f[3]})
+	case PinVerified:
+		c, ok := in.State.Contact(string(f[0])).SealTo()
+		if !ok || c.Version != mustInt(f[1]) || !bytes.Equal(c.Key, f[2]) {
+			return nil, nil
+		}
+		return PlanPinVerified(PinChoiceIn{Dev: in.Dev, State: in.State, Parents: in.Parents, Seq: in.Seq, Account: string(f[0]), Version: c.Version, Key: c.Key})
+	}
+	return nil, nil
+}
+
+// chosen reports whether the state holds any choice, a withdrawn one too, among account's candidates of root.
+func (s *PinState) chosen(account string, root []byte) bool {
+	for k := range s.entries {
+		if ns, f, _ := parsePinKey([]byte(k)); ns == PinContactChoice && string(f[0]) == account && bytes.Equal(f[1], root) {
+			return true
+		}
+	}
+	return false
+}
+
 // pinned reports whether key is a contact pin already holding head h.
 func (s *PinState) pinned(key []byte, h [32]byte) bool {
 	e, ok := s.entries[string(key)]

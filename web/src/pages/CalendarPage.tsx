@@ -80,16 +80,19 @@ export function saveHidden(s: Set<string>) {
 
 const eventId = (ev: EventInfo) => `${ev.calendar_id}|${ev.uid}|${ev.recurrence_id ?? ''}`;
 
+const declined = (ev: EventInfo) => !!ev.invite && !ev.invite.mine && ev.invite.answer === 'DECLINED';
+
 // toFcEvent hands FullCalendar an API instance; titles stay text (FullCalendar escapes them).
 export function toFcEvent(ev: EventInfo, color: string): EventInput {
   return {
     id: eventId(ev),
-    title: (ev.cancelled ? 'Cancelled: ' : '') + (ev.title || '(no title)'),
-    classNames: ev.cancelled ? ['kc-cancelled'] : [],
+    title: (ev.cancelled ? 'Cancelled: ' : declined(ev) ? 'Declined: ' : '') + (ev.title || '(no title)'),
+    classNames: ev.cancelled ? ['kc-cancelled'] : declined(ev) ? ['kc-declined'] : [],
     start: ev.start,
     end: ev.end,
     allDay: ev.all_day,
-    editable: ev.editable && !ev.partial,
+    // A new time is something its guests are told: the event window asks.
+    editable: ev.editable && !ev.partial && !ev.invite?.guests.some((g) => !g.removed),
     backgroundColor: color,
     borderColor: color,
     textColor: textOn(color),
@@ -139,8 +142,9 @@ export function zoneAbbr(date: Date): string {
 
 // scheduling and me (the user's email) let the event dialog offer invitations, meetings a video
 // meeting (KyMessages paired and in the user's suite apps). sidebarSlot is the
-// app sidebar's slot: the calendar list always renders there, never as a second column.
-export function CalendarPage({ scheduling = false, meetings = false, chat = false, status = false, me = '', drive = '', sidebarSlot = null }: { scheduling?: boolean; meetings?: boolean; chat?: boolean; status?: boolean; me?: string; drive?: string; sidebarSlot?: HTMLElement | null }) {
+// app sidebar's slot: the calendar list always renders there, never as a second column. invitations
+// says whether a source with guests of its own (data.guests) may invite new people.
+export function CalendarPage({ scheduling = false, meetings = false, chat = false, status = false, me = '', drive = '', sidebarSlot = null, invitations = false }: { invitations?: boolean; scheduling?: boolean; meetings?: boolean; chat?: boolean; status?: boolean; me?: string; drive?: string; sidebarSlot?: HTMLElement | null }) {
   const data = useCalendarData();
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
   const [hidden, setHidden] = useState<Set<string>>(loadHidden);
@@ -431,6 +435,7 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
         <ZoneNotice />
         {error && <p role="alert">{error}</p>}
         {notice && <p role="alert">{notice}</p>}
+        {data.guests && <data.guests.Invitations ready={calendars.length > 0} onOpen={openEvent} />}
         {/* No visible head: the active nav row names the page and the grid's corner names the zone. */}
         <h1 className="sr-only">Calendar</h1>
         <p className="sr-only">Times shown in {browserZone()}<span role="status">{loadingEvents ? ' · Loading events…' : ''}</span></p>
@@ -483,6 +488,8 @@ export function CalendarPage({ scheduling = false, meetings = false, chat = fals
             initialPeople={dialog.people}
             onClose={closeDialog}
             onDone={closeDialog}
+            onCopy={(initial, people) => setDialog({ key: ++opens.current, initial, people })}
+            invitations={invitations}
             scheduling={scheduling}
             meetings={meetings}
             chat={chat}

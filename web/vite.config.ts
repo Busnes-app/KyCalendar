@@ -40,7 +40,7 @@ export default defineConfig({
     outDir: suffix ? 'hosted/dist' : 'dist',
     emptyOutDir: true,
     // SRI covers one hosted entry, including the calendar UI and Go runtime.
-    ...(suffix ? { chunkSizeWarningLimit: 950, rolldownOptions: { output: { codeSplitting: false } } } : {}),
+    ...(suffix ? { chunkSizeWarningLimit: 1000, rolldownOptions: { output: { codeSplitting: false } } } : {}),
   },
   test: {
     include: ['src/**/*.test.{ts,tsx}'],

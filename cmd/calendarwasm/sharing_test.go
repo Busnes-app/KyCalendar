@@ -405,7 +405,7 @@ func TestSharingCapacity(t *testing.T) {
 	// Inviting somebody new does too. Somebody known can still be invited.
 	invite := func(id string) map[string]any {
 		return invokeAccount(t, saveGuests, mustJSON(t, ownSnapshot(o.m)), mustJSON(t, personalItem{UID: lunch, Component: "VEVENT"}),
-			mustJSON(t, guestRequest{Binding: strings.Repeat("d", 64), Pins: o.pins, Contacts: map[string]contactChains{id: o.contacts[id]}, Fields: lunchAt(9, "x"), Guests: at(id)}))
+			mustJSON(t, guestRequest{Binding: strings.Repeat("d", 64), Pins: o.pins, Contacts: map[string]contactChains{id: o.contacts[id]}, Named: map[string]string{id + "@example.test": id}, Fields: lunchAt(9, "x"), Guests: at(id)}))
 	}
 	if out := invite("over"); out["full"] != true || out["steps"] != nil {
 		t.Fatalf("inviting contact %d: %v", maxContacts+1, out["full"])

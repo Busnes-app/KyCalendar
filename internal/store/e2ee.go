@@ -136,6 +136,12 @@ type SchedulingInboxItem struct {
 	InboxKeyVersion uint64
 }
 
+// InboxCursor is where a page of the inbox ended.
+type InboxCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
 // KyPostExpirySlack is how far past E2EEOutboxTTL a KyPost payload's bound expiry may be: KyPost's
 // contract allows a client clock 5 minutes ahead.
 const KyPostExpirySlack = 5 * time.Minute
@@ -252,7 +258,9 @@ type E2EEStore interface {
 	ListAccountWraps(ctx context.Context, org OrgID, userID string, includeFormerHandover bool) (E2EEWraps, error)
 	ListPendingShares(ctx context.Context, org OrgID, userID string) (E2EEPendingShares, error)
 
-	ListSchedulingInbox(ctx context.Context, org OrgID, userID string, limit int) ([]SchedulingInboxItem, error)
+	// ListSchedulingInbox is a page of the inbox, oldest first: what follows the item after, or the
+	// start for nil. after may be gone by now.
+	ListSchedulingInbox(ctx context.Context, org OrgID, userID string, after *InboxCursor, limit int) ([]SchedulingInboxItem, error)
 	// InboxMethod is the method of userID's inbox item id, ErrPreconditionFailed when it isn't there.
 	InboxMethod(ctx context.Context, userID, id string) (string, error)
 	PutSchedulingInbox(ctx context.Context, org OrgID, item *SchedulingInboxItem) error
@@ -2121,12 +2129,12 @@ ORDER BY p.queued_at, p.calendar_id, p.group_id, p.version`), org, userID, userI
 	return out, cgrows.Err()
 }
 
-func (e *e2eeStore) ListSchedulingInbox(ctx context.Context, org OrgID, userID string, limit int) ([]SchedulingInboxItem, error) {
+func (e *e2eeStore) ListSchedulingInbox(ctx context.Context, org OrgID, userID string, after *InboxCursor, limit int) ([]SchedulingInboxItem, error) {
 	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
 		return nil, err
 	}
 	limit = clampLimit(limit)
-	return e.listInbox(ctx, userID, limit)
+	return e.listInbox(ctx, userID, after, limit)
 }
 
 func (e *e2eeStore) InboxMethod(ctx context.Context, userID, id string) (method string, err error) {
@@ -2137,9 +2145,13 @@ func (e *e2eeStore) InboxMethod(ctx context.Context, userID, id string) (method 
 	return method, err
 }
 
-func (e *e2eeStore) listInbox(ctx context.Context, userID string, limit int) ([]SchedulingInboxItem, error) {
+func (e *e2eeStore) listInbox(ctx context.Context, userID string, after *InboxCursor, limit int) ([]SchedulingInboxItem, error) {
+	from, args := "", []any{userID}
+	if after != nil {
+		from, args = ` AND (created_at > ? OR (created_at = ? AND id > ?))`, append(args, after.CreatedAt.UTC(), after.CreatedAt.UTC(), after.ID)
+	}
 	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version
-FROM scheduling_inbox WHERE user_id = ? ORDER BY created_at ASC, id ASC LIMIT ?`), userID, limit)
+FROM scheduling_inbox WHERE user_id = ?`+from+` ORDER BY created_at ASC, id ASC LIMIT ?`), append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

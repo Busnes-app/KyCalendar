@@ -361,6 +361,10 @@ func TestGuestsEveryoneIsAccountedFor(t *testing.T) {
 	outside := w.event(1, []string{bob, dave, "eve@other.example"})
 	refused("somebody outside", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave), req(outside, 1, "eve@other.example", nil)}), 422, "guest_outside", "eve@other.example")
 	refused("somebody outside, not told", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave)}, w.notTold("eve@other.example")), 422, "guest_outside", "eve@other.example")
+	// Members, somebody at another domain and an address of ours nobody has: refused as a whole, and named.
+	mixed := w.event(1, []string{bob, dave, "eve@other.example", "nobody@example.com"})
+	refused("mixed guests", w.save(mixed, []map[string]any{req(mixed, 1, bob, w.bob), req(mixed, 1, dave, w.dave), req(mixed, 1, "eve@other.example", nil), req(mixed, 1, "nobody@example.com", nil)}),
+		422, "guest_outside", "eve@other.example", "nobody@example.com")
 	forged := req(moved, 1, dave, w.dave)
 	forged["recipient"] = "mailto:" + bob
 	refused("a message sealed for somebody else", w.save(moved, []map[string]any{forged, req(moved, 1, dave, w.dave)}), 422, "bad_record")
@@ -639,6 +643,14 @@ func TestOutboxTakesNoOrganizersMessage(t *testing.T) {
 		}
 		if r := w.submit(w.bob, w.reply(w.bob, "ACCEPTED", 0)); r.Code != http.StatusAccepted {
 			t.Errorf("an answer: %d %s", r.Code, r.Body.String())
+		}
+		// Its reader looks up whom an answer names, so it names nobody but its sender.
+		for _, named := range []string{"mailto:dave@example.com", "mailto:alice@example.com", "mailto:" + bob + "\r\nATTENDEE:mailto:dave@example.com"} {
+			forged := w.reply(w.bob, "ACCEPTED", 0)
+			forged["skeleton"] = strings.Replace(forged["skeleton"].(string), "mailto:"+bob, named, 1)
+			if r := w.submit(w.bob, forged); r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), `"bad_record"`) {
+				t.Errorf("an answer that names %q: %d %s", named, r.Code, r.Body.String())
+			}
 		}
 	}
 	w.deliver()
@@ -1034,6 +1046,42 @@ func TestGuestsMessageToARecipientWhoStopsDuringDelivery(t *testing.T) {
 	}
 }
 
+// A guest whose account is gone: a message to them is refused with their address, for a change and for a
+// cancellation, and the organizer can still save by leaving them out.
+func TestGuestsMessageToSomebodyWhoLeft(t *testing.T) {
+	const bob, dave = "bob@example.com", "dave@example.com"
+	for _, method := range []string{"REQUEST", "CANCEL"} {
+		t.Run(method, func(t *testing.T) {
+			w := newGuestWorld(t)
+			w.invite()
+			etag, n := w.stored().ETag, len(w.due())
+			u, err := w.st.Users().GetUserByID(w.ctx, w.bob.user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.Status = "suspended"
+			if err := w.st.Users().UpdateUser(w.ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			ev := w.event(1, []string{bob, dave}, "DTSTART:20261214T09=>DTSTART:20261214T08")
+			if method == "CANCEL" {
+				ev = w.event(1, []string{bob, dave}, "SEQUENCE:=>STATUS:CANCELLED\r\nSEQUENCE:")
+			}
+			toBob, toDave := w.message(w.alice, bob, w.bob, method, ev, 1), w.message(w.alice, dave, w.dave, method, ev, 1)
+			r := w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{toBob, toDave}))
+			if r.Code != 422 || !strings.Contains(r.Body.String(), `"code":"unknown_recipient"`) || !strings.Contains(r.Body.String(), `"guests":["`+bob+`"]`) {
+				t.Fatalf("a message to somebody who left: %d %s", r.Code, r.Body.String())
+			}
+			if w.stored().ETag != etag || len(w.due()) != n {
+				t.Fatal("something was stored")
+			}
+			if r := w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{toDave}, w.notTold(bob))); r.Code != 200 {
+				t.Fatalf("leaving them out: %d %s", r.Code, r.Body.String())
+			}
+		})
+	}
+}
+
 // A refused change leaves nothing: no event, no message, nothing spent of the hour's budget.
 func TestGuestsLimits(t *testing.T) {
 	w := newGuestWorld(t)
@@ -1214,6 +1262,48 @@ func TestInboxNamesTheMailSenderAndKey(t *testing.T) {
 	}
 }
 
+// However much mail waits in front of it, a colleague's message is on one of the pages.
+func TestInboxPages(t *testing.T) {
+	w := newP5World(t)
+	at := time.Now().UTC().Truncate(time.Second)
+	for i := range 7 {
+		it := &store.SchedulingInboxItem{ID: fmt.Sprintf("inb-%d", i), UserID: w.bob.user.ID, Method: "CANCEL", UID: "u",
+			MessageID: fmt.Sprintf("m-%d", i), Skeleton: []byte(p5Skeleton("CANCEL", "u", 0, "20261209T090000Z", "bob@example.com")), Provenance: "mail",
+			MailFrom: "pat@partner.example", InboxKeyVersion: 1, Sealed: []byte("ct"), CreatedAt: at.Add(time.Duration(i/3) * time.Millisecond)}
+		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "CANCEL", "u2", 0, p5MessageID(t), nil)); r.Code >= 300 {
+		t.Fatalf("a colleague's message: %d %s", r.Code, r.Body.String())
+	}
+	w.deliver()
+	var got []string
+	for after, pages := "", 0; pages == 0 || after != ""; pages++ {
+		r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox?limit=2&after="+after, nil, nil)
+		var page struct {
+			Items []struct{ ID, UID string }
+			Next  string
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &page); r.Code != http.StatusOK || err != nil || pages > 8 {
+			t.Fatalf("page %d: %d %s", pages, r.Code, r.Body.String())
+		}
+		for _, it := range page.Items {
+			got = append(got, cmp.Or(strings.TrimPrefix(it.UID, "u"), it.ID))
+			if err := w.st.E2EE().DeleteSchedulingInbox(w.ctx, p5Org, w.bob.user.ID, it.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		after = page.Next
+	}
+	if strings.Join(got, " ") != "inb-0 inb-1 inb-2 inb-3 inb-4 inb-5 inb-6 2" {
+		t.Fatalf("pages gave %v", got)
+	}
+	if r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox?after=nonsense", nil, nil); r.Code != http.StatusBadRequest {
+		t.Fatalf("a made-up cursor: %d", r.Code)
+	}
+}
+
 // The requests are the browser module's own (cmd/calendarwasm TestGuestsFixture -update-fixture): alice
 // invites bob, bob accepts, alice files that and calls the event off.
 func TestGuestsRequestsOfTheBrowser(t *testing.T) {
@@ -1261,5 +1351,35 @@ func TestGuestsRequestsOfTheBrowser(t *testing.T) {
 	slices.Sort(methods)
 	if !slices.Equal(methods, []string{"CANCEL", "CANCEL", "REQUEST"}) || len(in[0].Sealed) == 0 || len(w.inbox(people["alice"].user)) != 0 {
 		t.Fatalf("bob's inbox: %+v", in)
+	}
+}
+
+// The page offers guests only where they can be invited, and a sign-in page learns nothing of it.
+func TestSettingsSayWhetherInvitationsAreOpen(t *testing.T) {
+	w := newGuestWorld(t)
+	says := func(sess e2eeSession) bool {
+		t.Helper()
+		r := e2eeReq(t, w.env.srv, sess, "GET", "/api/settings", nil, nil)
+		var out map[string]any
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || r.Code != http.StatusOK {
+			t.Fatalf("settings: %d %v", r.Code, err)
+		}
+		open, there := out["invitations"]
+		if there && open != true {
+			t.Fatalf("invitations is %v", open)
+		}
+		return there
+	}
+	if !says(w.alice.sess) || says(e2eeSession{}) {
+		t.Error("a member isn't told, or a visitor is")
+	}
+	w.env.cfg.Tenancy.Invitations = config.InvitationsOff
+	if says(w.alice.sess) {
+		t.Error("told while it is off")
+	}
+	inviting(w.env.cfg)
+	w.env.cfg.Tenancy.Multi = false // which the configuration refuses with invitations; the page is told nothing either way
+	if says(w.alice.sess) {
+		t.Error("told on a self-hosted server")
 	}
 }

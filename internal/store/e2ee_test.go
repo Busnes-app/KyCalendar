@@ -821,7 +821,7 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutSchedulingInbox: %v", err)
 	}
-	inbox, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, 10)
+	inbox, err := st.E2EE().ListSchedulingInbox(ctx, store.DefaultOrg, u.ID, nil, 10)
 	if err != nil || len(inbox) != 1 || inbox[0].MessageID != "msg-inv-1" {
 		t.Fatalf("ListSchedulingInbox: %+v err=%v", inbox, err)
 	}
