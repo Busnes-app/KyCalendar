@@ -51,18 +51,22 @@ function capabilityPacket(value: string): Uint8Array {
 }
 
 /** Use the ephemeral recipient seed before the suite helper consumes it. The callback owns
- * enrollment or reconciliation for this attempt. Only the KEK can outlive the callback. */
+ * enrollment or reconciliation for this attempt. Only the KEK can outlive the callback, and with
+ * keepKey false only in this page's memory. */
 export async function withCalendarHandoff(
   session: CalendarSession, binding: CalendarBinding, fragment: RawFragment | null,
   adapter: XWingAdapter, store: KeyringStore,
   useKey: (kek: CachedKek, capability: Uint8Array | undefined, proofSession: WebProofSession) => Promise<void>,
+  keepKey = true,
 ): Promise<void> {
   let capability: Uint8Array | undefined;
   try {
     if (binding.issuer !== session.issuer || binding.org_id !== session.orgId ||
         binding.user_id !== session.subject || binding.client_id !== 'kycalendar' ||
         binding.redirect_uri !== session.redirectUri) throw new KeyringError('decrypt_failed');
-    if (binding.handoff_expected !== true || (binding.delivered !== true && binding.export_only !== true) || !fragment?.kh) throw new KeyringError('continued_without_key');
+    // A sign-in for an export sets nothing up, so one that says it could is not what it claims.
+    const usable = binding.export_only === true ? binding.delivered === false && binding.enrollment_cap_sealed === undefined : binding.delivered === true;
+    if (binding.handoff_expected !== true || !usable || !fragment?.kh) throw new KeyringError('continued_without_key');
     const proofSession = await readWebProofSession(session);
     if (binding.enrollment_cap_sealed !== undefined) {
       const packet = capabilityPacket(binding.enrollment_cap_sealed);
@@ -77,7 +81,7 @@ export async function withCalendarHandoff(
       }
     }
     const kek = await consumeHandoff({
-      binding, fragment, adapter, store,
+      binding, fragment, adapter, store, persistKek: keepKey,
       expected: { issuer: session.issuer, clientId: 'kycalendar', redirectUri: session.redirectUri },
     });
     await useKey(kek, capability, proofSession);

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
@@ -14,9 +15,9 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/ky-primitives/xwing"
-	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -146,8 +147,8 @@ func random(t *testing.T, n int) []byte {
 	return b
 }
 
-// enroll sets alice's browser up with payload's keys, as her first sign-in does.
-func (w *exportWorld) enroll(landing *httptest.ResponseRecorder, handoff xwing.PrivateKey) (payload []byte, u *store.User) {
+// setup is what alice's browser sends to set her account up with payload's keys, at her first sign-in.
+func (w *exportWorld) setup(landing *httptest.ResponseRecorder, handoff xwing.PrivateKey) (payload []byte, u *store.User, batch *contentkey.WebEnrollment, c contentkey.EnrollmentCommitment) {
 	w.t.Helper()
 	t := w.t
 	b := w.claim(landing)
@@ -176,20 +177,26 @@ func (w *exportWorld) enroll(landing *httptest.ResponseRecorder, handoff xwing.P
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := contentkey.BuildWebEnrollment(contentkey.WebEnrollmentInput{Org: "org-a", Account: u.ID, Email: u.Email,
+	batch, err = contentkey.BuildWebEnrollment(contentkey.WebEnrollmentInput{Org: "org-a", Account: u.ID, Email: u.Email,
 		Device:     contentkey.Device{ID: clientcore.WebDeviceID, Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: signer.Public().Bytes()},
 		SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, random(t, 64)...),
 		CalendarID: CalendarIDForTest("cal-alice"), TaskListID: CalendarIDForTest("tasks-alice")}, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := batch.SignCommitment(identity, secret, "org-a", "alice", "spent", w.pk)
+	c, err = batch.SignCommitment(identity, secret, "org-a", "alice", "spent", w.pk)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return payload, u, batch, c
+}
+
+func (w *exportWorld) enroll(landing *httptest.ResponseRecorder, handoff xwing.PrivateKey) ([]byte, *store.User) {
+	w.t.Helper()
+	payload, u, batch, c := w.setup(landing, handoff)
 	body, _ := json.Marshal(map[string]any{"batch": batch, "enrollment_proof": c.Proof, "enrollment_commit_sig": c.Signature})
 	if got := w.as(landing, "POST", "/api/e2ee/v1/accounts/me/enroll", string(body)); got.Code != 201 {
-		t.Fatalf("enroll: %d %s", got.Code, got.Body)
+		w.t.Fatalf("enroll: %d %s", got.Code, got.Body)
 	}
 	return payload, u
 }
@@ -366,11 +373,17 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 	if out.Code != 302 || out.Header().Get("Location") != "/" || c == nil {
 		t.Fatalf("export-only sign-in: %d %q", out.Code, out.Header().Get("Location"))
 	}
-	if time.Until(c.Expires) > auth.ExportOnlyTTL+time.Minute {
-		t.Fatalf("export-only session lives until %v", c.Expires)
-	}
-	if me := w.as(out, "GET", "/api/auth/me", ""); !strings.Contains(me.Body.String(), `"exportOnly":true`) {
+	me := w.as(out, "GET", "/api/auth/me", "")
+	if !strings.Contains(me.Body.String(), `"exportOnly":true`) {
 		t.Fatalf("/api/auth/me: %s", me.Body)
+	}
+	if len(me.Result().Cookies()) == 0 {
+		t.Fatal("/api/auth/me gives no CSRF token back")
+	}
+	for _, c := range append(out.Result().Cookies(), me.Result().Cookies()...) {
+		if c.Value != "" && (!c.Expires.IsZero() || c.MaxAge != 0) {
+			t.Fatalf("%s outlives the browser: %v", c.Name, c)
+		}
 	}
 	if b := w.claim(out); !b.Expected || !b.ExportOnly || b.Delivered || b.Cap != "" {
 		t.Fatalf("export-only handoff: %+v", b)
@@ -466,16 +479,53 @@ func TestExportOnlySignInNeverSetsUp(t *testing.T) {
 	}
 }
 
+// The store asks again whose session sets an account up: with everything else right, not one for an export.
+func TestExportOnlySessionSetsNothingUp(t *testing.T) {
+	w := newExportWorld(t)
+	landing, handoff := w.signIn("alice", false)
+	_, u, batch, c := w.setup(landing, handoff)
+	session := crypto.SHA256Hex([]byte(ssoSession(landing).Value))
+	for _, exportOnly := range []bool{true, false} {
+		if _, err := rawSQL(t, w.s).Exec(fmt.Sprintf(`UPDATE sessions SET export_only = %v`, exportOnly)); err != nil {
+			t.Fatal(err)
+		}
+		err := w.s.store.E2EE().EnrollWebAccount(t.Context(), "org-a", u.ID, session, w.s.config.Security.SessionSecret, batch, c, 0)
+		if exportOnly && !errors.Is(err, store.ErrEnrollmentProof) || !exportOnly && err != nil {
+			t.Fatalf("export-only %v: %v", exportOnly, err)
+		}
+	}
+}
+
+// Only a session that is not for an export can act as its organisation's administrator, whatever KyIdentity
+// says about the person.
+func TestExportOnlySessionIsNoOrgAdmin(t *testing.T) {
+	w := newExportWorld(t)
+	landing, handoff := w.signIn("alice", false)
+	_, u := w.enroll(landing, handoff)
+	SetOrgAdminClaimForTest(w.s, "org-a", u.ID, "hash")
+	for _, exportOnly := range []bool{false, true} {
+		r := withSessionUser(httptest.NewRequest("GET", "/", nil), u, &store.Session{TokenHash: "hash", UserID: u.ID, ExportOnly: exportOnly})
+		if admin, err := w.s.isOrgAdmin(r.Context(), "org-a", u); err != nil || admin == exportOnly {
+			t.Errorf("export-only %v: administrator %v, %v", exportOnly, admin, err)
+		}
+	}
+}
+
 // rows counts what a write would add to.
 func (w *exportWorld) rows() string {
 	w.t.Helper()
 	var out []string
-	for _, table := range []string{"calendars", "calendar_objects", "calendar_changes", "account_chain_records", "key_slots", "account_previous_keys", "calendar_subscriptions", "booking_types", "calendar_initial_key_setup", "users"} {
+	for _, table := range []string{"kypost_replay", "calendars", "calendar_objects", "calendar_changes", "account_chain_records", "key_slots", "account_previous_keys", "calendar_subscriptions", "booking_types", "calendar_initial_key_setup", "users"} {
 		var n int
 		if err := rawSQL(w.t, w.s).QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
 			w.t.Fatalf("%s: %v", table, err)
 		}
 		out = append(out, fmt.Sprintf("%s=%d", table, n))
+	}
+	if r, ok := w.s.e2eeReplay.(*kypostReplay); ok { // one process remembers spent device proofs itself
+		r.mu.Lock()
+		out = append(out, fmt.Sprintf("proofs=%d", len(r.seen)))
+		r.mu.Unlock()
 	}
 	return strings.Join(out, " ")
 }
@@ -496,7 +546,7 @@ var (
 		nativeStartPattern: true, nativeExchangePattern: true, "GET " + androidCallbackPath: true, "GET " + androidAssetLinksPath: true,
 		"GET /api/book/{slug}": true, "POST /api/book/{slug}/hold": true, "POST /api/book/confirm/view": true, "POST /api/book/confirm": true,
 		"POST /api/book/manage": true, "POST /api/book/manage/cancel": true, "POST /api/book/manage/reschedule": true,
-		"POST /api/itip/inbound": true, "POST /api/kypost/out-of-office": true, "POST /api/kypost/inbox-key": true, "POST /api/presence": true,
+		"POST /api/itip/inbound": true, "POST /api/kypost/out-of-office": true, "POST /api/kypost/inbox-key": true,
 		"/api/auth/logout": true, "POST /api/auth/sso/keyring-binding": true, // the two it may post to, tried above and below
 	}
 )

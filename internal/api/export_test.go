@@ -242,6 +242,9 @@ func SetKyMessagesForTest(s *Server, url string, secret []byte, c *http.Client) 
 	s.kymessages.Set(&kymessages.Peer{URL: url, Secret: secret, Source: kymessages.SourceEnvironment})
 }
 
+// AllowSealedMeetingsForTest lets hosted events take a video meeting, which no server does yet.
+func AllowSealedMeetingsForTest(s *Server) { s.sealedMeetings = true }
+
 // This source models the result of claim verification for one live session.
 type testOrgAdminGrant struct {
 	org               store.OrgID
