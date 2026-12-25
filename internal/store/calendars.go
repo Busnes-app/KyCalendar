@@ -631,7 +631,7 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 	var stored sealedWrite
 	if opts.forceV2 || c.store.requireSealed.Load() || o.SkeletonOnly || len(o.Sealed) > 0 || existingSealed {
 		var maxKeyVer int64
-		if rotReq && len(o.Sealed) > 0 {
+		if len(o.Sealed) > 0 {
 			if err := tx.QueryRowContext(ctx, c.q(`SELECT COALESCE(MAX(version), 0) FROM calendar_keys WHERE calendar_id = ?`), o.CalendarID).Scan(&maxKeyVer); err != nil {
 				return false, err
 			}

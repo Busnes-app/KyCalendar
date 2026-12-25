@@ -273,3 +273,17 @@ func SeedSQLite(t testing.TB, dsn string) {
 		t.Fatalf("testdb: seed %s: %v", path, err)
 	}
 }
+
+// CalendarKey gives a calendar the first version of a key, as a browser's create does, so that a store
+// takes entries sealed under it.
+func CalendarKey(t testing.TB, cfg config.DatabaseConfig, calendarID string) {
+	t.Helper()
+	db, err := sql.Open(map[string]string{"sqlite": "sqlite", "postgres": "pgx"}[cfg.Driver], cfg.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO calendar_keys (calendar_id, version, public_key) VALUES ($1, 1, $2)`, calendarID, []byte{1}); err != nil {
+		t.Fatalf("testdb: calendar key: %v", err)
+	}
+}

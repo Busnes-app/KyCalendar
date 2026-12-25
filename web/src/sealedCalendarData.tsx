@@ -11,8 +11,8 @@ import { createCollection, listedCalendars, otherCalendars, personalCalendars, t
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
-import { deletePersonalObject, encodeBase64, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type ItemSnapshot,
-  type PersonalItem } from './personalItems';
+import { deletePersonalObject, encodeBase64, errorCode, ItemConflict, ItemWriteFailed, keyChanged, keyChangedText, putPersonalObject, syncPersonalItems,
+  type ItemSnapshot, type PersonalItem } from './personalItems';
 import { wipe, type CalendarExport, type ExportedCalendar } from './calendarExport';
 import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
@@ -48,7 +48,7 @@ export function savedColors(): Record<string, string> {
 export function toCalendarInfo(c: PersonalCalendar, colors: Record<string, string>, subscription?: SubscriptionInfo): CalendarInfo {
   return {
     id: c.id, name: c.name, color: colors[c.id] ?? '', description: '', kind: 'personal',
-    role: c.shared ? (c.readOnly ? 'reader' : 'editor') : c.readOnly && !(c.subscribed && !c.unreadable) ? 'reader' : 'owner', components: c.components,
+    role: c.shared ? (c.readOnly ? 'reader' : 'editor') : c.readOnly && !(c.subscribed && !c.due && !c.unreadable) ? 'reader' : 'owner', components: c.components,
     ...(c.shared ? { shared_by: c.shared.owner } : {}),
     ...(c.subscribed && !c.shared ? { subscription: subscription ?? { host: '', refreshed_at: null, checked_at: null } } : {}),
   };
@@ -324,7 +324,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     if (c?.shared && !c.unreadable && reading.has(c.id) && !good.has(c.id)) return <div className="kc-sub"><span role="status">Still loading…</span></div>;
     if (c?.shared && crowded.has(c.id)) return <div className="kc-sub"><span role="status">Holds too much to show here. Choose a shorter range.</span></div>;
     if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now.{good.has(c.id) ? ' This is how it was last read.' : ''}</span></div>;
-    if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.readOnly ? ' · view only' : ''}</span></div> : null;
+    if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.due ? ' · view only until its encryption key is replaced' : c.readOnly ? ' · view only' : ''}</span></div>
+      : c?.due ? <div className="kc-sub"><span role="status">View only until its encryption key is replaced.</span></div> : null;
     if (c.newOwner) {
       const owner = c.newOwner;
       return (
@@ -428,8 +429,15 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       if (out.delete) await deletePersonalObject(c, session, signal, prior!);
       else await putPersonalObject(c, session, signal, name, out, prior);
     } catch (error) {
+      if (error instanceof ItemWriteFailed && error.code === keyChanged) readAgain();
       throw error instanceof ItemConflict ? conflict() : error;
     }
+  }
+
+  // A key this page didn't know was refused: the page lists the calendars again, with their keys.
+  function readAgain() {
+    tell('calendars');
+    tell('items');
   }
 
   // A create whose answer was lost is sent again under the same UID, so a retry never adds the
@@ -583,6 +591,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         return '';
       }
       if (signal.aborted) throw error;
+      if (error instanceof ItemWriteFailed && error.code === keyChanged) readAgain();
       if (error instanceof ItemWriteFailed && error.status === 507) return 'your storage is full. Rows already imported stay';
       return 'Calendar could not confirm the save. Import the file again to finish; rows already imported are not duplicated';
     }
@@ -688,7 +697,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       const c = find(id);
       if (!c || c.unreadable) throw new ApiError(404, 'not_found', 'This calendar is no longer here.');
       if (b.name !== undefined && b.name !== c.name) {
-        if (c.shared || (c.readOnly && !c.subscribed)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
+        if (c.shared || c.due || (c.readOnly && !c.subscribed)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
         await session.guard(true);
         const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
         const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata');
@@ -696,6 +705,10 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
           method: 'PUT', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
           headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
         });
+        if (!response.ok && await errorCode(response) === keyChanged) {
+          readAgain();
+          throw new ApiError(409, keyChanged, keyChangedText);
+        }
         if (!response.ok) throw new ApiError(response.status, 'rename_failed', 'Calendar could not confirm the new name. Reopen the calendar to check it.');
       }
       saveColor(id, b.color);
@@ -881,7 +894,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         if (c.unanswered) throw new ApiError(0, 'unanswered', 'A calendar could not be read. Try again.');
         if (c.unreadable) {
           const why = c.changedMembers?.length ? "the key of somebody you share it with changed, and you haven't confirmed the new one"
-            : c.keyDue ? 'its key is due to be replaced' : "its key or its name doesn't open with your key";
+            : "its key or its name doesn't open with your key";
           calendars[i] = { name: c.name, kind: c.components[0], closed: { id: c.id, why }, ics: [], separate: [], items: [], unreadable: [] };
           return;
         }
@@ -920,6 +933,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     fields: eventFields,
     view: eventView,
     conflict,
+    readAgain,
     changed: () => tell('items'),
   });
 

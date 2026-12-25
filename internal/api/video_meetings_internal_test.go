@@ -24,6 +24,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
+	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
 var meetSecret = []byte("kymessages-pair-secret-0123456789abcdef")
@@ -813,6 +814,7 @@ func TestMeetingSyncKeepsSealedParts(t *testing.T) {
 	r := newMeetRig(t)
 	ctx := context.Background()
 	r.s.store.RequireSealed(false)
+	testdb.CalendarKey(t, r.s.config.Database, r.cal.ID)
 
 	kcp2, err := contentkey.EncodePartsV2([]contentkey.PartV2{{
 		Kind:       contentkey.PartBase,

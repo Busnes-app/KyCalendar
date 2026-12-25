@@ -6,6 +6,12 @@ ways, auth, answers, delete rules and the inbound deferral. This file says where
 implements each part and records the one piece KyCalendar owns alone: the release pin file. When
 the two differ, KyPost's file wins and this one is fixed.
 
+Version 2, for guests outside, is agreed and **not built**: KyPost's
+`docs/calendar-sealed-send-v2.md`. Its shared examples are
+`internal/clientitip/testdata/calendar-sealed-send-v2.json`, the same bytes as KyPost's
+`testdata/calendar-sealed-send-v2.json`; a change goes to both repositories. Everything below describes
+version 1.
+
 Design: the E2EE spec (`docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md`, EE8,
 EE10, EE15, EE23). Formats: `docs/CONTENT-ENCRYPTION-FORMAT.md`.
 

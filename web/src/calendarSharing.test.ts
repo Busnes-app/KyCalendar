@@ -6,7 +6,7 @@ vi.mock('./calendarWasm', () => ({ calendarCrypto: { grantTargets: vi.fn(async (
 afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 const calendar: PersonalCalendar = { id: 'cal-1', name: 'Work', components: ['VEVENT'], readOnly: false,
-  snapshot: { ID: 'cal-1', Chain: [], WrapRecord: 'AQ==', WrappedSeed: 'AQ==', Metadata: 'AQ==', Grants: [], Contacts: {} } };
+  snapshot: { ID: 'cal-1', Chain: [], WrapRecord: 'AQ==', WrappedSeed: 'AQ==', Older: [], Metadata: 'AQ==', Grants: [], Contacts: {} } };
 const steps = ['/api/e2ee/v1/accounts/me/chains/pins', '/api/e2ee/v1/calendars/cal-1/chains/grant', '/api/e2ee/v1/calendars/cal-1/chains/calendar']
   .map(path => ({ path, body: '{}', proof: 'proof-' + path }));
 
@@ -75,8 +75,10 @@ it('reports a lookup outage as retryable, not as a missing member', async () => 
 it('sends grants and contacts once, outside the calendar snapshot', async () => {
   server();
   const s = session({ steps: [], safetyNumber: 'x' });
-  await shareCalendar(s, calendar, 'bob@example.test', 'reader');
-  const request = vi.mocked(s.shareRequest).mock.calls[0][0] as { Calendar: { Grants: unknown[]; Contacts: object }; Contacts: object };
+  const older = { ...calendar, snapshot: { ...calendar.snapshot, Older: [{ WrapRecord: 'Ag==', WrappedSeed: 'Ag==' }] } };
+  await shareCalendar(s, older, 'bob@example.test', 'reader');
+  const request = vi.mocked(s.shareRequest).mock.calls[0][0] as { Calendar: { Grants: unknown[]; Contacts: object; Older: unknown[] }; Contacts: object };
+  expect(request.Calendar.Older).toEqual([]);
   expect(request.Calendar.Grants).toEqual([]);
   expect(request.Calendar.Contacts).toEqual({});
   expect(Object.keys(request.Contacts)).toEqual(['usr_bob']);

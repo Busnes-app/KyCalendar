@@ -33,7 +33,8 @@ func sealedKCP2(t *testing.T) []byte {
 func TestSchedulerDeliveryRefusesOverwritingSealedObject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Seeded(t))
+	db := testdb.Seeded(t)
+	st, err := store.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +56,7 @@ func TestSchedulerDeliveryRefusesOverwritingSealedObject(t *testing.T) {
 		t.Fatalf("att calendars: %v %v", attCals, err)
 	}
 
+	testdb.CalendarKey(t, db, attCals[0].ID)
 	kcp2 := sealedKCP2(t)
 	skel := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//KyCalendar//E2EE//EN\r\nBEGIN:VEVENT\r\n" +
 		"UID:sealed-sched-1\r\nDTSTAMP:20261206T090000Z\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\n" +

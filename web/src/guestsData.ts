@@ -4,7 +4,7 @@ import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type G
 import type { CalendarSession } from './calendarSession';
 import { type GuestOperation, type GuestPerson, type GuestResult, type SealedInvite } from './calendarWasm';
 import { parseLocal } from './eventForm';
-import type { ItemSnapshot, PersonalItem } from './personalItems';
+import { keyChanged, keyChangedText, type ItemSnapshot, type PersonalItem } from './personalItems';
 
 /** Events with guests in a sealed calendar: the browser plans, signs and seals every message, and sends the
  * event and its messages in one request (`PUT …/objects/<name>/guests`). */
@@ -83,6 +83,8 @@ export interface GuestHost {
   /** An event as the views show it. */
   view(calendarID: string, item: Pick<PersonalItem, 'etag' | 'wire' | 'name'> & NonNullable<GuestResult['event']>): EventInfo | undefined;
   conflict(): Error;
+  /** The calendar's key isn't the one this page knew: the calendars are listed again. */
+  readAgain(): void;
   /** Events changed without the page asking for it. */
   changed(): void;
 }
@@ -210,6 +212,10 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       const why = await response.json().catch(() => undefined) as { code?: unknown; error?: unknown; guests?: unknown } | undefined;
       const code = typeof why?.code === 'string' ? why.code : '';
       if (response.status === 412 || code === 'uid_conflict') throw host.conflict();
+      if (code === keyChanged) {
+        host.readAgain();
+        throw new ApiError(response.status, code, keyChangedText);
+      }
       const about = list(why?.guests) ? why.guests.filter((g) => typeof g === 'string') : [];
       // Somebody who has left: the page then offers to go on without telling them.
       if (code === 'unknown_recipient' && about.length > 0) throw new GuestsRefused(about.map((email) => ({ email, gone: true })));
@@ -389,6 +395,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     }
     // Filed already, and not answered yet.
     for (const [c, { items }] of all) {
+      if (c.readOnly) continue; // no answer can be saved until its key is replaced
       const open = [...items.values()].flatMap((item) => {
         const invite = item.meeting;
         if (!invite || invite.mine || invite.ended || item.unreadable || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];

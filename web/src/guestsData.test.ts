@@ -12,7 +12,7 @@ vi.mock('./calendarAccount', () => ({ StepConflict: class extends Error {}, conf
   guestContacts: vi.fn(async (about: string[]) => ({ ids: new Map(about.map((a) => a.toLowerCase()).map((a) => [a, 'usr_' + a.split('@')[0]])), absent: [], contacts: { served: about } })) }));
 
 const mine: PersonalCalendar = { id: 'cal/1', name: 'Mine', components: ['VEVENT'], readOnly: false,
-  snapshot: { ID: 'cal/1', Chain: [], WrapRecord: '', WrappedSeed: '', Metadata: '', Grants: [], Contacts: {} } };
+  snapshot: { ID: 'cal/1', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } };
 const invite = (extra: Partial<SealedInvite> = {}): SealedInvite => ({ organizer: 'me@x.test', mine: true, ended: false, mark: false, answer: '',
   guests: [{ address: 'bob@x.test', message_id: 'm1' }, { address: 'cleo@x.test', message_id: 'm2', delivered: true }], ...extra });
 const stored = (meeting: SealedInvite, uid = 'u1'): PersonalItem => ({ name: uid + '.ics', etag: '"4"', partsVersion: 7, title: 'Lunch', notes: '', date: '', meeting,
@@ -27,7 +27,7 @@ type Call = { path: string; method: string; body?: string; headers: Record<strin
 let calls: Call[], items: PersonalItem[], mailed: InboxItem[], inbox: InboxItem[], answers: (Response | Error)[];
 let lifetime: AbortController, request: ReturnType<typeof vi.fn>;
 const puts = () => calls.filter((c) => c.method === 'PUT');
-const changed = vi.fn();
+const changed = vi.fn(), readAgain = vi.fn();
 
 let own: PersonalCalendar[] = [];
 function start(view: (item: object) => EventInfo = (item) => event(item as PersonalItem)) {
@@ -35,7 +35,7 @@ function start(view: (item: object) => EventInfo = (item) => event(item as Perso
   return guestsData(session, {
     own: () => own, sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
     item: async (ev) => ({ c: mine, item: items.find((i) => i.wire.uid === ev.uid)! }),
-    fields: (b) => ({ fields: b.title }), view: (_c, item) => view(item), conflict: () => new Error('changed meanwhile'), changed,
+    fields: (b) => ({ fields: b.title }), view: (_c, item) => view(item), conflict: () => new Error('changed meanwhile'), readAgain, changed,
   }, 0);
 }
 
@@ -109,6 +109,25 @@ it.each([
   answers = [answer];
   await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toThrow(words);
   expect(puts()).toHaveLength(1);
+});
+
+it('has the calendars read again when the calendar got a newer key meanwhile', async () => {
+  answers = [Response.json({ code: 'rotate_required' }, { status: 409 })];
+  await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toThrow('encryption key changed');
+  expect(puts()).toHaveLength(1);
+  expect(readAgain).toHaveBeenCalledOnce();
+});
+
+it('lists no invitation to answer in a calendar that takes no change', async () => {
+  items = [stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), 'u5')];
+  request.mockResolvedValue({ people: [{ account: 'usr_anna', email: 'anna@x.test', trust: 'verified' }] });
+  own = [{ ...mine, readOnly: true }];
+  const data = start();
+  await data.refresh();
+  expect(data.waiting()).toEqual([]);
+  own = [mine];
+  await data.refresh();
+  expect(data.waiting()).toHaveLength(1);
 });
 
 it('names a guest who has left when the server refuses the message to them, and then goes on without it', async () => {
