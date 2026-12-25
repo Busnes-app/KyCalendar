@@ -229,8 +229,8 @@ func TestHostedExportOnlyRemainsOneHourFixed(t *testing.T) {
 		t.Fatalf("export_only expires=(%v, hard %v), want %v", sess.ExpiresAt, sess.HardExpiresAt, t0.Add(auth.ExportOnlyTTL))
 	}
 	sc := cookieByName(w, auth.SessionCookieName)
-	if !sc.Expires.Equal(t0.Add(auth.ExportOnlyTTL)) || sc.MaxAge != 3600 {
-		t.Fatalf("export_only cookie Expires=%v MaxAge=%d, want +1h and 3600", sc.Expires, sc.MaxAge)
+	if !sc.Expires.IsZero() || sc.MaxAge != 0 {
+		t.Fatalf("export_only cookie Expires=%v MaxAge=%d, want it to end with the browser", sc.Expires, sc.MaxAge)
 	}
 
 	// Active request at +30m does NOT slide export-only past 1 h.

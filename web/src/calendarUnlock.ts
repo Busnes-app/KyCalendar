@@ -4,7 +4,7 @@ import { withCalendarHandoff, type CalendarBinding } from './calendarHandoff';
 import { CalendarNotSetUp, isCalendarSetUp, openCalendarAccount } from './calendarAccount';
 import { CalendarSession } from './calendarSession';
 import { calendarXWing } from './calendarWasm';
-import { captureFragment, loadCachedKek, restoreReturnHash, type RawFragment } from './ky-ui/keyring';
+import { captureFragment, loadCachedKek, restoreReturnHash, wipeSeed, type RawFragment } from './ky-ui/keyring';
 
 let fragment: RawFragment | null = null;
 export function captureCalendarHandoff() {
@@ -12,7 +12,7 @@ export function captureCalendarHandoff() {
   if (fragment) restoreReturnHash();
 }
 
-export type CalendarAccountUser = { id: string; email: string };
+export type CalendarAccountUser = { id: string; email: string; exportOnly?: boolean };
 
 function parseBinding(row: unknown): CalendarBinding {
   if (!row || typeof row !== 'object' || !('handoff_expected' in row) || typeof row.handoff_expected !== 'boolean' ||
@@ -42,6 +42,8 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
   sessionStorage.removeItem(pendingHandoffKey);
   if (!captured && !pending) {
     const key = await loadCachedKek(session.store, scope);
+    // Somebody with nothing to export would only come back here from another sign-in.
+    if (!key && user.exportOnly && !(await isCalendarSetUp(signal))) throw new CalendarNotSetUp();
     if (!key) throw new Error('Sign in with your encryption key to unlock Calendar.');
     session.use(key);
     session.identity = await openCalendarAccount(account, key, undefined, signal, () => session.guard());
@@ -54,7 +56,11 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
   if (reply.ok) {
     const binding = parseBinding(await reply.json());
     // KyIdentity brings no key to an export for somebody who never had one.
-    if (binding.export_only && !(await isCalendarSetUp(signal))) throw new CalendarNotSetUp();
+    if (binding.export_only) {
+      let setUp = false;
+      try { setUp = await isCalendarSetUp(signal); } finally { if (!setUp) await wipeSeed(session.store, binding.keyring_pk); }
+      if (!setUp) throw new CalendarNotSetUp();
+    }
     if (!captured || !binding.handoff_expected || !(binding.delivered || binding.export_only)) {
       await session.revoke();
       throw new Error('Calendar encryption key was not delivered.');

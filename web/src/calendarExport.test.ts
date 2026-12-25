@@ -26,7 +26,7 @@ it('writes one file per calendar, in order, under names that are safe and never 
     calendar({ name: 'Overview.html' }),
     calendar({ name: '…', kind: 'VTODO' }),
     calendar({ name: ' . ', kind: 'VTODO' }),
-    calendar({ name: 'Closed', closed: true }),
+    calendar({ name: 'Closed', closed: { id: 'c', why: '' } }),
   ] }, 'Calendar', when);
   expect(files.map((f) => f.path)).toEqual([OVERVIEW, 'Work.ics', 'work (2).ics', 'work (2) - separate/1.ics', '_.._etc_passwd.ics',
     'Overview.html.ics', '….ics', 'Tasks.ics']);
@@ -125,11 +125,13 @@ it('shows a task\'s own fields', () => {
 it('says first what is missing, and says nothing when nothing is', () => {
   const { doc } = page([
     calendar({ unreadable: [item({ unreadable: true, wire: { uid: 'x', component: 'VEVENT', skeleton: 'BEGIN:VEVENT\r\nDTSTART;TZID=X:20261230T090000\r\n', sealed: '' } }), item({ unreadable: true })] }),
-    calendar({ name: 'Locked', closed: true }),
+    calendar({ name: 'Moved', unreadable: [item({ unreadable: true, wire: { uid: 'y', component: 'VEVENT', skeleton: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRECURRENCE-ID:20261221T090000Z\r\nDTSTART:20261222T090000Z\r\nEND:VEVENT\r\n', sealed: '' } })] }),
+    calendar({ name: 'Locked', closed: { id: 'cal-7', why: 'its key is due to be replaced' } }),
   ], { shared: 2, own: 1, named: [{ name: '<b>Garden', owner: 'ann@example.test' }] });
   const missing = doc.querySelector('.missing')!.textContent!;
   expect(missing).toMatch(/2 events in “Work” couldn't be opened.*30.*; no date/);
-  expect(missing).toContain("couldn't be opened in this browser. None of its items are here.");
+  expect(missing).toMatch(/1 event in “Moved” couldn't be opened: .*22.* a changed date of a repeating event without the event itself/);
+  expect(missing).toContain("couldn't be opened: its key is due to be replaced. None of its items are here. Its ID is cal-7.");
   expect(missing).toContain('1 other calendar of yours');
   expect(missing).toContain('2 calendars that other people share with you');
   expect(missing).toContain('Ask their owners');

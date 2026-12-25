@@ -64,7 +64,9 @@ export async function withCalendarHandoff(
     if (binding.issuer !== session.issuer || binding.org_id !== session.orgId ||
         binding.user_id !== session.subject || binding.client_id !== 'kycalendar' ||
         binding.redirect_uri !== session.redirectUri) throw new KeyringError('decrypt_failed');
-    if (binding.handoff_expected !== true || (binding.delivered !== true && binding.export_only !== true) || !fragment?.kh) throw new KeyringError('continued_without_key');
+    // A sign-in for an export sets nothing up, so one that says it could is not what it claims.
+    const usable = binding.export_only === true ? binding.delivered === false && binding.enrollment_cap_sealed === undefined : binding.delivered === true;
+    if (binding.handoff_expected !== true || !usable || !fragment?.kh) throw new KeyringError('continued_without_key');
     const proofSession = await readWebProofSession(session);
     if (binding.enrollment_cap_sealed !== undefined) {
       const packet = capabilityPacket(binding.enrollment_cap_sealed);

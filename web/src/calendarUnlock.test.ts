@@ -2,12 +2,14 @@
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { pendingHandoffKey } from './calendarLogin';
+import { CalendarNotSetUp } from './calendarAccount';
 import { CalendarSession } from './calendarSession';
 import { captureCalendarHandoff, unlockCalendar } from './calendarUnlock';
 import { encodeBytes, type CachedKek, type SeedRow } from './ky-ui/keyring';
 
 // The browser's store, which outlives a page.
 const kept = vi.hoisted(() => ({ kek: undefined as unknown, seeds: new Map<string, unknown>(), puts: 0 }));
+const server = vi.hoisted(() => ({ setUp: async () => true }));
 vi.mock('./ky-ui/keyring', async importActual => ({
   ...await importActual<typeof import('./ky-ui/keyring')>(),
   openKeyringStore: () => ({
@@ -23,7 +25,7 @@ vi.mock('./calendarWasm', () => ({
 }));
 vi.mock('./calendarAccount', async importActual => ({
   ...await importActual<typeof import('./calendarAccount')>(),
-  isCalendarSetUp: async () => true,
+  isCalendarSetUp: () => server.setUp(),
   openCalendarAccount: async (_a: unknown, _k: unknown, _c: unknown, _s: unknown, check: () => Promise<void>) => {
     await check();
     return { safetyNumber: '', defaultCalendarID: 'personal' };
@@ -31,7 +33,7 @@ vi.mock('./calendarAccount', async importActual => ({
 }));
 
 const issuer = 'https://id.example';
-const user = { id: 'account', email: 'a@example.org' };
+const user = { id: 'account', email: 'a@example.org', exportOnly: true };
 let exportOnly = true;
 let session: CalendarSession;
 
@@ -43,6 +45,7 @@ beforeEach(async () => {
   kept.kek = undefined;
   kept.puts = 0;
   exportOnly = true;
+  server.setUp = async () => true;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(String(url).endsWith('/keyring-binding')
     ? { issuer, org_id: 'org-a', user_id: 'member', client_id: 'kycalendar', code: 'code', nonce: 'nonce', keyring_pk: 'pk',
       redirect_uri: location.origin + '/api/sso/kysignon/callback', handoff_expected: true, delivered: !exportOnly, export_only: exportOnly }
@@ -68,9 +71,39 @@ it('an export in a browser without the key works and leaves none behind, so a re
   await session.guard(true);
   expect(kept).toMatchObject({ kek: undefined, puts: 0 });
   expect(kept.seeds.size).toBe(0);
+  expect(localStorage).toHaveLength(0);
   session.close(); // a closed or reloaded page says nothing to the browser
   session = new CalendarSession(vi.fn());
   await expect(unlockCalendar(session, user, issuer)).rejects.toThrow('Sign in with your encryption key');
+});
+
+it('signing out of such an export tells the other tabs and leaves nothing either', async () => {
+  const set = vi.spyOn(Storage.prototype, 'setItem');
+  await returned();
+  set.mockClear();
+  await session.revoke();
+  expect(set.mock.calls).toEqual([['ky-calendar-revocation-epoch', '1']]);
+  set.mockRestore();
+  expect(localStorage).toHaveLength(0);
+  localStorage.setItem('ky-calendar-revocation-epoch', '4'); // somebody signed out here before
+  await returned();
+  await session.revoke();
+  expect(localStorage.getItem('ky-calendar-revocation-epoch')).toBe('5');
+});
+
+it.each([['nothing set up', async () => false], ['no answer', async () => { throw new Error('offline'); }]])('drops the sign-in\'s one-time seed at once with %s', async (_, setUp) => {
+  server.setUp = setUp;
+  await expect(returned()).rejects.toThrow();
+  expect(kept.seeds.size).toBe(0);
+});
+
+it('a reload with nothing to export says so again instead of asking for another sign-in', async () => {
+  server.setUp = async () => false;
+  await expect(returned()).rejects.toThrow(CalendarNotSetUp);
+  session.close();
+  session = new CalendarSession(vi.fn());
+  await expect(unlockCalendar(session, user, issuer)).rejects.toThrow(CalendarNotSetUp);
+  await expect(unlockCalendar(session, { ...user, exportOnly: false }, issuer)).rejects.toThrow('Sign in with your encryption key');
 });
 
 it('a sign-out in another tab ends such an export too', async () => {
