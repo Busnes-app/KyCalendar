@@ -12,6 +12,8 @@ export interface CalendarData {
   listCalendars(): Promise<CalendarInfo[]>;
   /** Instances over [start, end) in the viewer's zone, for the given calendars. */
   listEvents(start: Date, end: Date, tz: string, ids: string[]): Promise<EventInfo[]>;
+  /** Whether what listEvents gave leaves out invitations, for want of room. */
+  cutShort?: (events: EventInfo[]) => boolean;
   /** Tasks with a time, shown on the calendar as "Task: …" items. */
   listTasks(lists: string[]): Promise<Task[]>;
   /** The Tasks page reads this source too, so a task list links to it. */
