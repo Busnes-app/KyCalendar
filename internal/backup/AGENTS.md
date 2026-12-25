@@ -9,7 +9,7 @@ checks (`Checks`).
 
 ## Ownership
 Owns the settings adapter (`settings.go`), payload collection (`payload.go`), and restore-drill
-checks (`drill.go`) and serialized drill entry point (`run_drill.go`). It holds no private key, no share, and no pairing state of its own — those
+checks (`drill.go`), the restore marks (`restore_marks.go`) and serialized drill entry point (`run_drill.go`). It holds no private key, no share, and no pairing state of its own — those
 live in `recoveryclient` and in the settings rows it reads and writes through the adapter.
 
 ## Local Contracts
@@ -44,6 +44,7 @@ live in `recoveryclient` and in the settings rows it reads and writes through th
   prefix, so a rename in the lib cannot leak. An admin sees the paired `kyrecovery_url`,
   never the credential.
 - Multi-tenant copies (`objects.go`, tenancy spec D15): when the store records multi-tenant mode, `Run` refuses without `cfg.ObjectStorage`, points the lib's `BackupDir` at a `NewScratch` directory with keep 1, PUTs the copy to `ObjectPrefix` (`<KYCALENDAR_S3_PREFIX>/cells/<cell>/platform/backups/<20-digit unix ns>-<lib copy name>`, so key order is write order) through `ky-primitives/s3`, then erases every version of this service's copies beyond `KYCALENDAR_BACKUP_KEEP` (`DeleteAllVersions`, never a plain DELETE that leaves a marker); it never prunes the key just written or a key it did not write. The scratch goes when `Run` returns, so nothing the run made survives under the data directory. `Result.LocalPath` is the object key; a failed copy sets `LocalError` and fails the run only when nothing was deposited, as the lib does for a local copy. `TestMultiTenantRun*` pin it; `TestMultiTenantRunAgainstVersionedS3` runs on CI's seaweedfs fixture (`KY_TEST_S3_*`).
+- Restore marks (`restore_marks.go`, `store.RestoreMarks`): one empty object per mark, `<KYCALENDAR_S3_PREFIX>/cells/<cell>/platform/restore/<database>/<mark>`; the highest counts, whichever arrived last. Lower ones go with a plain DELETE, because a hosted key may not delete versions; what that leaves in a versioned bucket is its lifecycle rule's. Clearing is best effort: a refused delete doesn't fail the mark. Only no connection, a timeout, 429 and 5xx are `store.ErrRestoreMarks`, which a start waits for; a refusal (403, 404) or a key that isn't a number ends it. `TestRestoreMarksAgainstS3` runs on CI's fixture.
 - `Run` (`run.go`) is the only caller of `recoveryclient.Run` in the server, scheduler and
   CLI. Cancelling its context (shutdown, or a lost `backup-run` lock) aborts the snapshot and
   the upload; the lib's seal and local-copy write are not cancellable mid-call; settings writes use

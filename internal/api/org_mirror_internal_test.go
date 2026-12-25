@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -426,6 +427,54 @@ func TestRestoreDeletesErasedSubjectsBeforeServing(t *testing.T) {
 	s.SyncOrgs(ctx)
 	if erasedReads != 2 {
 		t.Fatalf("%d erased reads, want 2: one failed, one after the restore, none once done", erasedReads)
+	}
+}
+
+// A poll's time is too short for a long list of the erased: the next poll goes on where the last one ended, a later
+// restore starts over, and no org serves before the list is through.
+func TestTheErasedListGoesOnWhereItStopped(t *testing.T) {
+	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active"})
+	var mu sync.Mutex
+	var asked []string
+	up := false
+	idp.suite = func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/api/suite/erased" {
+			fmt.Fprint(w, `{"orgs":[{"id":"org-a","status":"active","revision":1,"enabled":true,"quotas":{}}]}`)
+			return
+		}
+		since := r.URL.Query().Get("since")
+		asked = append(asked, since)
+		switch {
+		case since == "0":
+			fmt.Fprint(w, `{"subjects":[{"sub":"ann","org_id":"org-a","revision":3},{"sub":"ben","org_id":"org-a","revision":7}],"next":"7"}`)
+		case up:
+			fmt.Fprint(w, `{"subjects":[{"sub":"cleo","org_id":"org-a","revision":9}]}`)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}
+	for range 2 { // two restores
+		mu.Lock()
+		asked, up = nil, false
+		mu.Unlock()
+		if err := s.store.ResetAfterRestore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s.SyncOrgs(t.Context())
+		s.SyncOrgs(t.Context())
+		if serves(t, s, "org-a") {
+			t.Fatal("serves with half the list")
+		}
+		mu.Lock()
+		up = true
+		mu.Unlock()
+		s.SyncOrgs(t.Context())
+		s.SyncOrgs(t.Context())
+		if got := strings.Join(asked, " "); got != "0 7 7 7" || !serves(t, s, "org-a") {
+			t.Fatalf("asked since %s, want 0 7 7 7; serves %t", got, serves(t, s, "org-a"))
+		}
 	}
 }
 
