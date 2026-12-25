@@ -71,6 +71,7 @@ var hostedRouteAllowlist = map[string]bool{
 	"POST /api/kypost/inbox-key":                             true,
 	"POST /api/subscriptions":                                true,
 	"PATCH /api/subscriptions/{id}":                          true,
+	"DELETE /api/subscriptions/{id}":                         true,
 	"POST /api/calendars/{id}/refresh":                       true,
 	"GET /api/e2ee/v1/calendars":                             true,
 	"POST /api/e2ee/v1/calendars":                            true,
@@ -200,6 +201,7 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("POST /api/kypost/inbox-key", http.HandlerFunc(s.handleKyPostInboxKey))
 	s.handleHosted("POST /api/subscriptions", s.requireEnrolledEveryday(s.handleCreateSubscription))
 	s.handleHosted("PATCH /api/subscriptions/{id}", s.requireEnrolledEveryday(s.handlePatchSubscription))
+	s.handleHosted("DELETE /api/subscriptions/{id}", s.requireEnrolledEveryday(s.handleDeleteSubscription))
 	s.handleHosted("POST /api/calendars/{id}/refresh", s.requireEnrolledEveryday(s.handleRefreshSubscription))
 
 	s.handleHosted(enrollWebPattern, s.requireE2EE(false, s.handleEnrollWebAccount))

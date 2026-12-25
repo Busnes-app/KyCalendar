@@ -60,6 +60,30 @@ it('an expired token, or a delta over one page, reads everything again', async (
   }
 });
 
+it('a first read starts at the head the listing gave, and from the beginning once that expired', async () => {
+  vi.mocked(calendarCrypto.readPersonalItem).mockResolvedValue({ title: 'T', notes: '', date: '' });
+  const listed = { ...calendar, head: tok(900) };
+  const asked = (calls: string[]) => calls.filter((c) => c.includes('/changes')).map((c) => new URL(c, 'https://calendar.test').searchParams.get('sync_token'));
+  let calls = server((token) => token === tok(900)
+    ? Response.json({ changes: [{ seq: 901, name: 'a.ics', deleted: false }], sync_token: tok(901), has_more: false }) : new Response(null, { status: 500 }), ['a.ics']);
+  const first = await syncPersonalItems(listed, session, new AbortController().signal);
+  expect([first.token, [...first.items.keys()], asked(calls)]).toEqual([tok(901), ['a.ics'], [tok(900)]]);
+  // A head ahead of what was seen is where the full read after an expired delta starts too.
+  calls = server((token) => token === tok(900) ? Response.json({ changes: [], sync_token: tok(900), has_more: false }) : new Response(null, { status: 410 }), ['a.ics']);
+  await syncPersonalItems(listed, session, new AbortController().signal, { token: tok(2), items: new Map() });
+  expect(asked(calls)).toEqual([tok(2), tok(900)]);
+  calls = server((token) => token ? new Response(null, { status: 410 }) : Response.json({ changes: [], sync_token: tok(3, 'e2'), has_more: false }), ['a.ics']);
+  expect((await syncPersonalItems(listed, session, new AbortController().signal)).token).toBe(tok(3, 'e2'));
+  expect(asked(calls)).toEqual([tok(900), null]);
+  // Gone at the beginning too: refused, not asked for ever.
+  calls = server(() => new Response(null, { status: 410 }), []);
+  await expect(syncPersonalItems(listed, session, new AbortController().signal)).rejects.toThrow('Could not read');
+  expect(calls).toHaveLength(2);
+  // A token of another calendar is refused like any other.
+  server(() => Response.json({ changes: [], sync_token: tok(5), has_more: false }), []);
+  await expect(syncPersonalItems({ ...calendar, head: tok(5, 'e1', 'other') }, session, new AbortController().signal)).rejects.toThrow('Invalid change listing');
+});
+
 it('a server that never finishes its change list is refused', async () => {
   server(() => Response.json({ changes: [], sync_token: tok(0), has_more: true }), []);
   await expect(syncPersonalItems(calendar, session, new AbortController().signal)).rejects.toThrow('Could not read');

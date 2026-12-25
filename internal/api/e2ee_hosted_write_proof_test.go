@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
@@ -13,7 +14,8 @@ import (
 // nothing.
 func TestE2EEHostedWritesNeedADeviceProof(t *testing.T) {
 	w := newP6World(t)
-	const calID, uid = "cal_proof", "proof-1@example.test"
+	const uid = "proof-1@example.test"
+	calID := api.CalendarIDForTest("cal_proof")
 	ck := w.createFeedCalendar(w.alice, calID, "Work", "")
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261201T000000Z\r\n" +
 		"DTSTART:20301215T090000Z\r\nDTEND:20301215T100000Z\r\nSUMMARY:x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"

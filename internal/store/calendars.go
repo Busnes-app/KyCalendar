@@ -1007,6 +1007,9 @@ func (c *calendarStore) PruneChanges(ctx context.Context, before time.Time) erro
 		return err
 	}
 	defer tx.Rollback()
+	if err := c.store.allowLong(ctx, tx, 10*time.Minute); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, c.q(`UPDATE calendars SET min_sync_seq = (
 SELECT MAX(seq) FROM calendar_changes WHERE calendar_changes.calendar_id = calendars.id AND changed_at < ?)
 WHERE EXISTS (SELECT 1 FROM calendar_changes WHERE calendar_changes.calendar_id = calendars.id AND changed_at < ?)`),

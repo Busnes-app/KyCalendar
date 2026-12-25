@@ -864,6 +864,23 @@ it('changes the link and refreshes with the hosted shapes, and only on a subscri
   ]);
 });
 
+it('unsubscribes only from an outside calendar of its own, and takes one already gone as done', async () => {
+  const theirs = { ...feed, id: 'theirs', shared: { owner: 'bob@example.test' } };
+  const closed = { ...feed, id: 'closed', unreadable: true as const };
+  vi.mocked(personalCalendars).mockResolvedValue([work, feed, closed, theirs]);
+  vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []))
+    .mockResolvedValueOnce(reply(204, undefined)).mockResolvedValueOnce(reply(404, { error: 'No such subscription' }))
+    .mockResolvedValueOnce(reply(500, { error: 'Failed to remove the subscription' }));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await data.unsubscribeCalendar!('feed');
+  await data.unsubscribeCalendar!('closed');
+  await expect(data.unsubscribeCalendar!('feed')).rejects.toMatchObject({ status: 500, message: 'Failed to remove the subscription' });
+  for (const id of ['work', 'theirs', 'none']) await expect(data.unsubscribeCalendar!(id)).rejects.toMatchObject({ status: 404 });
+  expect(vi.mocked(secureFetch).mock.calls.slice(1).map((c) => [c[0], c[1]?.method, c[1]?.body])).toEqual(
+    ['feed', 'closed', 'feed'].map((id) => ['/api/subscriptions/' + id, 'DELETE', undefined]));
+});
+
 it('imports a file row by row through the sealed create path, reporting duplicates, skips and a stop', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   const row = (n: number) => ({ row: n, uid: 'csv-' + n, name: 'csv-' + n + '.ics', component: 'VEVENT' as const, fields: { title: 'Row ' + n } });

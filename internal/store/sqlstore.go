@@ -43,6 +43,9 @@ type SQLStore struct {
 	// hostedTimeoutsDefault is true when PostgreSQL connections already inherit lock_timeout='2s'
 	// and statement_timeout='10s' from the DSN or role defaults, avoiding a per-tx set_config RTT.
 	hostedTimeoutsDefault bool
+	// limitSessions, once set, gives every connection of the pool the limits of limitSession.
+	limitSessions *atomic.Bool
+	keyLimits     keyLimits
 }
 
 // newSQLStore creates and initializes a SQLStore, running migrations automatically.
@@ -61,6 +64,8 @@ func newSQLStore(ctx context.Context, db *sql.DB, driver, lockPath string) (*SQL
 		driver:   driver,
 		lockPath: lockPath,
 		wakes:    newWakes(),
+
+		keyLimits: hostedKeyLimits,
 	}
 	if err := s.ensureOrgs(ctx); err != nil {
 		return nil, fmt.Errorf("org setup: %w", err)
@@ -207,7 +212,25 @@ func (s *SQLStore) beginTx(ctx context.Context) (*sql.Tx, error) {
 	if s.driver != "postgres" {
 		return s.db.BeginTx(ctx, nil)
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	return s.beginTxOpts(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
+// allowLong lets tx, a background job's, run longer than limitSession allows: each statement up to d
+// (0 is no end) and no end between them. Lock waits stay bounded.
+func (s *SQLStore) allowLong(ctx context.Context, tx *sql.Tx, d time.Duration) error {
+	if s.limitSessions == nil || !s.limitSessions.Load() {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', '0', true)`,
+		strconv.FormatInt(d.Milliseconds(), 10))
+	return err
+}
+
+// beginTxOpts is beginTx with the caller's options. Every transaction of a request begins here: on a
+// hosted server it waits at most 2 s for a lock and 10 s for a statement. TestTransactionsHaveLimits
+// lists the few that begin elsewhere, which have the connection's limits (limitSession).
+func (s *SQLStore) beginTxOpts(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil || len(s.cells) == 0 || s.hostedTimeoutsDefault {
 		return tx, err
 	}
@@ -898,7 +921,7 @@ func (s *SQLStore) withCredentials(ctx context.Context, userID string, c Credent
 // withLockedUser runs apply in a transaction that first write-locks the one user row where
 // matches, or returns ErrNotFound.
 func (s *SQLStore) withLockedUser(ctx context.Context, where string, args []any, apply func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -2008,7 +2031,7 @@ func (s *SQLStore) GetSessionWithUser(ctx context.Context, tokenHash string) (*S
 
 func (s *sessionStore) DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
 	nowUTC := now.UTC()
-	tx, err := s.store.db.BeginTx(ctx, nil)
+	tx, err := s.store.beginTx(ctx)
 	if err != nil {
 		return false, err
 	}

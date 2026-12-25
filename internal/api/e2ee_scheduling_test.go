@@ -791,7 +791,7 @@ func TestE2EEFoldKeepsTheSenderCharged(t *testing.T) {
 	}
 	w.deliver()
 	item, aliceItem := w.inbox(w.bob.user)[0], w.inbox(w.alice.user)[0]
-	bobCal := "cal-bob-p5"
+	bobCal := api.CalendarIDForTest("cal-bob-p5")
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.pinContacts(dir, w.alice)
 	w.bob.createPersonalCalendar(bobCal, dir)
@@ -862,7 +862,7 @@ func TestE2EEFreeBusyKeepsACopysOrganizer(t *testing.T) {
 	}
 	w.deliver()
 	item := w.inbox(w.bob.user)[0]
-	bobCal := "cal-bob-fb"
+	bobCal := api.CalendarIDForTest("cal-bob-fb")
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.pinContacts(dir, w.alice)
 	w.bob.createPersonalCalendar(bobCal, dir)
@@ -1019,7 +1019,7 @@ func TestE2EEFreeBusyCountsMailOnlyForAHeldMeeting(t *testing.T) {
 	mail("inb-new", 0, "20261209T100000Z", "20261214T090000Z")
 	busyAt() // nobody outside can mark bob busy by mailing him
 	// bob files pat's invitation: his copy counts, and pat's later mail moves it.
-	bobCal := "cal-bob-pat"
+	bobCal := api.CalendarIDForTest("cal-bob-pat")
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.createPersonalCalendar(bobCal, dir)
 	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")}
@@ -1056,7 +1056,7 @@ func TestE2EEFreeBusyBindsCopiesOutsideTheRange(t *testing.T) {
 			"ORGANIZER:mailto:alice@example.com", "ORGANIZER:mailto:"+organizer, 1)
 		return strings.Replace(sk, "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z", "DTSTART:"+at+"\r\nDTEND:"+at[:9]+"230000Z", 1)
 	}
-	bobCal := "cal-bob-far"
+	bobCal := api.CalendarIDForTest("cal-bob-far")
 	dir := w.bob.fetchDir(w.alice, w.bob)
 	w.bob.createPersonalCalendar(bobCal, dir)
 	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Ref: contentkey.RefCalendar, KeyVersion: 1, Provenance: "client", Sealed: []byte("ct")}

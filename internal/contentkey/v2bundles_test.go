@@ -170,7 +170,7 @@ func TestV2BundleMergeFanout(t *testing.T) {
 	if len(bc.Accepted) != 1 || len(bc.Refused) != 59 {
 		t.Fatalf("accepted %d, refused %d", len(bc.Accepted), len(bc.Refused))
 	}
-	many := make([]Record, maxChainRecords+1)
+	many := make([]Record, MaxChainRecords+1)
 	for i := range many {
 		many[i] = b1
 	}

@@ -224,6 +224,23 @@ describe('CalendarSidebar', () => {
     expect(calls).toEqual(['POST /api/calendars/cal_s/refresh', 'PATCH /api/subscriptions/cal_s']);
   });
 
+  it('offers Unsubscribe on an outside calendar where calendars cannot be deleted, after a question', async () => {
+    const unsubscribeCalendar = vi.fn(async () => undefined);
+    const hosted: CalendarData = {
+      listCalendars: vi.fn(), listEvents: vi.fn(), listTasks: vi.fn(), tasksPage: false, holds: ['events'], rooms: false, unsubscribeCalendar,
+    };
+    const onChanged = vi.fn();
+    const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    render(<CalendarDataContext.Provider value={hosted}><CalendarSidebar calendars={[...cals, sub]} hidden={new Set()} onToggle={vi.fn()} onChanged={onChanged} /></CalendarDataContext.Provider>);
+    expect(screen.getAllByRole('button', { name: /^Unsubscribe from/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Unsubscribe from Work' }));
+    expect(unsubscribeCalendar).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Unsubscribe from Work' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(unsubscribeCalendar).toHaveBeenCalledExactlyOnceWith('cal_s');
+    expect(ask.mock.calls[0][0]).toContain('Its publisher keeps the original');
+  });
+
   it('closes an open link form with the edit panel', () => {
     render(<CalendarSidebar calendars={[{ ...sub, subscription: { ...sub.subscription!, error: undefined } }]} hidden={new Set()} onToggle={vi.fn()} onChanged={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Edit Work' }));
