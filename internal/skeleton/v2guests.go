@@ -55,7 +55,8 @@ type GuestState struct {
 	Earlier  *GuestAnswer // the last one that doesn't
 	Told     string       // ToldInside, ToldKrotri or ToldOutside; "" for never
 	// Invited is the version that invited them: while the newest one's Since is the same, they were never told
-	// another time or place (Unmoved). For a colleague 0 also stands for not known: older clients didn't keep it.
+	// another time or place (Unmoved), and no answer from before it counts (AnsweredOn). For a colleague 0 also
+	// stands for not known: older clients didn't keep it.
 	Invited uint64
 }
 
@@ -118,7 +119,7 @@ func (g *GuestState) Settle(delivered, failed []string) {
 // Answered files a, an answer that came in, and reports whether it counts for the newest version:
 // the rest is about an earlier time, or can't be trusted, and is only kept to be shown.
 func (g *GuestState) Answered(a GuestAnswer) bool {
-	if !g.heard(a) {
+	if has := g.heard(a); has == nil || a.Sequence < has.Since {
 		g.Earlier = &a
 		return false
 	}
@@ -126,8 +127,9 @@ func (g *GuestState) Answered(a GuestAnswer) bool {
 	return a.Sequence >= g.Newest().Since
 }
 
-// heard takes what a proves about the versions, and reports whether it is an answer to the one g has.
-func (g *GuestState) heard(a GuestAnswer) bool {
+// heard takes what a proves about the versions, and returns the one g has: nil when a is no answer to anything g
+// was sent since they were invited, or can't be trusted.
+func (g *GuestState) heard(a GuestAnswer) *GuestVersion {
 	if a.Named && (a.By == "" || a.By == AnswerMail) { // it proves which version arrived
 		if i := slices.IndexFunc(g.Versions, func(v GuestVersion) bool { return v.Sequence == a.Sequence }); i >= 0 {
 			g.arrived(i)
@@ -137,7 +139,7 @@ func (g *GuestState) heard(a GuestAnswer) bool {
 	// Before a cancellation it was an answer to an invitation that is over, also when a new one followed.
 	over := slices.ContainsFunc(g.Versions, func(v GuestVersion) bool { return v.Cancel && v.Sequence > a.Sequence })
 	if n == nil || !a.Named || a.By == AnswerUnconfirmed || g.Removed || over || a.Sequence > n.Sequence {
-		return false
+		return nil
 	}
 	has := n
 	for i := range g.Versions {
@@ -145,29 +147,32 @@ func (g *GuestState) heard(a GuestAnswer) bool {
 			has = &g.Versions[i] // at most one: arrived drops the older ones
 		}
 	}
-	return a.Sequence >= has.Since
+	return has
 }
 
 // A single date of a series has an entry of its own only for what differs from the series: Moved, the version
 // since which its time and place are what they are, and the guests' answers to that date alone. What each guest
 // was sent, and when, stays with the series: every message carries all of it.
 
-// AnsweredOn is Answered for an answer to date rid alone, by a guest of the series. One from before a change of
-// that date, or of the whole series, isn't counted, even for who hasn't got the change yet. For a date with a
-// time and place of its own a change of the series makes no difference, so what was filed before it stays; one
-// that arrives after it is only kept as an earlier one until the guest answers that date again.
+// AnsweredOn is Answered for an answer to date rid alone, by a guest of the series. It counts if it is about a
+// version since which that date is what it is, also for who hasn't got a later one yet. A date that was changed on
+// its own says so itself (Moved), and a change of the series makes no difference to it; any other date goes with
+// the series. An answer from before the guest was invited, or invited again, never counts: where that version
+// isn't known (Invited is 0), one from before the last change of the series doesn't either.
 func (s *State) AnsweredOn(rid, address string, a GuestAnswer) bool {
 	g := s.Instance("").Guest(address)
-	heard, newest := g.heard(a), g.Newest()
-	told := g.Told
-	moved := s.Instance("").Moved
-	if newest != nil {
-		moved = max(moved, newest.Since)
+	heard := g.heard(a) != nil
+	told, invited, since := g.Told, g.Invited, s.Instance("").Moved
+	if n := g.Newest(); n != nil {
+		since = max(since, n.Since)
 	}
 	in := s.Instance(rid) // g may be a stale pointer from here on
+	if in.Moved > 0 && invited > 0 {
+		since = invited
+	}
 	d := in.Guest(address)
 	d.Told = told
-	if !heard || a.Sequence < max(moved, in.Moved) {
+	if !heard || a.Sequence < max(since, in.Moved) {
 		d.Earlier = &a
 		return false
 	}

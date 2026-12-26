@@ -224,13 +224,15 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   marked, or it was taken back.
 - The **guests** are a fourth header field that only the organizer's copy of a hosted event with guests
   has: `bind(trust map, sidecars, scheduling state, guests)`, the sorted list of `bind(RECURRENCE-ID,
-  moved, guests)`. `moved` is the SEQUENCE since which time and place are what they are; a guest is
+  moved, guests)`. `moved` is the SEQUENCE since which time and place are what they are: 0, or no entry, for a
+  single date means it goes with the series, and a date that stays when the series changes has its own. A guest is
   `bind(address, removed, versions, answer, earlier)`, a version `bind(sequence, since, message ID,
   arrived, times only, cancel)`, at most 8 per guest, and an answer `bind(PARTSTAT, sequence, by)`
   or zero bytes, the sequence empty when the answer named none. An answer `by` `mail` has the version of the arrival
   key as a fourth field if it was filed on that key's word. A guest who isn't a colleague has two more fields: how they were told last, `outside` (ordinary
   mail) or `krotri` (reserved: in the calendar of somebody in another organization), and the sequence of the version
-  that invited them; a colleague has them, with the value for a colleague, only when that sequence isn't 0. An answer's `by` is empty for a signed one, else `unconfirmed`,
+  that invited them; a colleague has them, with the value for a colleague, only when that sequence isn't 0. No answer
+  from before it counts; without it, none to a single date from before the last change of the series does. An answer's `by` is empty for a signed one, else `unconfirmed`,
   `mail` or `organizer`. A base without guests keeps the three-field header, byte for byte. A reader that knows
   only three fields refuses a base with four, so it can't drop what it doesn't know. The field follows the
   scheduling state's rules in a merge and a fold.

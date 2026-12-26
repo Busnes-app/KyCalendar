@@ -615,7 +615,7 @@ func TestNotForThisAccount(t *testing.T) {
 	// Signed and sealed for carol, but the event invites only bob.
 	r := alice.env.Classify("mailto:carol@acme.example")
 	cal, _ := wholeEvent(plan.Object)
-	pair := skeleton.Pair{Sequence: 0, DTStamp: tNow}
+	pair := skeleton.Pair{Sequence: 1, DTStamp: tNow}
 	raw, err := encodeCal(alice.env.forGuest(cal, "REQUEST", "mailto:carol@acme.example", pair))
 	if err != nil {
 		t.Fatal(err)
@@ -838,7 +838,7 @@ func TestSeriesToSingleEvent(t *testing.T) {
 	for _, c := range []struct {
 		edit string
 		want int
-	}{{"RRULE:FREQ=DAILY\r\n=>", 1}, {"SEQUENCE:1=>SEQUENCE:1\r\nRRULE:FREQ=DAILY", 5}} {
+	}{{"RRULE:FREQ=DAILY\r\n=>", 1}, {"SEQUENCE:2=>SEQUENCE:2\r\nRRULE:FREQ=DAILY", 5}} {
 		up := bob.open(msgTo(t, alice.save(edited(alice.copy.Base, c.edit), nil, "bob"), "bob"))
 		if got := datesOf(t, up.Object, "2026-12-10", 5); len(got) != c.want || answerOf(up.Object, "bob@acme.example") != "NEEDS-ACTION" {
 			t.Fatalf("%q: %v\n%s", c.edit, got, up.Object)

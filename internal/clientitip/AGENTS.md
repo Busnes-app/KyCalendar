@@ -69,14 +69,15 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     the rest (`itip.OneList`), on both sides.
   - An answer is for the series or for one date, never both: a REPLY has exactly one component. The state keeps one
     per date (`State.Instance(rid)`; the versions sent stay on the series), and one for an unchanged date stays
-    there: the other guests aren't told. One that arrives counts if neither the series nor that date moved since
-    the version it names (`AnsweredOn`), else it is `Earlier`. One already filed for a changed date stays
-    for as long as that date's own time, place and status stay, also when the series gets another end or place
-    (`askAgain`, `TestSeriesChangesAroundADate`); for an unchanged date it goes with the series. An answer to
-    the series leaves an answer to a date as it is.
-    Known limit: an answer to a changed date that crosses a change of the series is filed as `Earlier`, though
-    that date is what it was. The guest's own copy keeps it, the organizer sees "Said … before" and, for that
-    date, what the guest says to the series. Answering that date again puts it right (same test). An
+    there: the other guests aren't told. One that arrives counts if it names a
+    version since which that date is what it is, else it is `Earlier` (`AnsweredOn`). A date changed on its own compares with its own last move only,
+    also after the series got another end or place, and an answer already filed for it stays
+    (`TestSeriesChangesAroundADate`); `askAgain` gives such a date the series' old `Moved` when the series moves and
+    it has none yet (`TestSeriesChangesAfterItsDates`). Any other date goes with the series. No answer from
+    before the guest was invited, or invited again, counts for anything (`Invited`, `TestDatesOfAGuestInvitedAgain`,
+    `TestDatesOfAMailedGuestInvitedAgain`); where `Invited` is 0, none from before the last change of the series does.
+    So the first version of an event with guests is 1, never 0. An answer to
+    the series leaves an answer to a date as it is. An
     answer for a date the event doesn't have (cancelled, never there) is dropped. A guest's own copy holds
     their answer to one date as an override, and `SeriesCopy` carries it over an update (`TestSingleDates`,
     `TestSingleDatesMeet`, `TestSingleDatesByMail`).

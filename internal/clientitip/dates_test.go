@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -251,8 +252,8 @@ func TestSingleDatesMeet(t *testing.T) {
 }
 
 // The series ends later or meets elsewhere, one of its dates was changed on its own and stays as it is: an answer
-// already filed for that date stays, at both. One still under way is filed as an earlier one, while the guest's
-// own copy keeps it; answering the date again brings the two together.
+// already filed for that date stays, and one still under way counts, so both have the same. That holds for a date at
+// another time and for one that only got a text of its own.
 func TestSeriesChangesAroundADate(t *testing.T) {
 	const day, plain = "20261211T090000Z", "20261212T090000Z"
 	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
@@ -260,60 +261,171 @@ func TestSeriesChangesAroundADate(t *testing.T) {
 	longer, elsewhere := was, was
 	longer.End = start.Add(90 * time.Minute)
 	elsewhere.Location = "Room 2"
-	for name, in := range map[string]calendar.EventInput{"another end": longer, "another place": elsewhere} {
-		for _, underWay := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, answer under way %v", name, underWay), func(t *testing.T) {
-				o := newOffice(t, "alice", "bob")
-				alice, bob := o.desk["alice"], o.desk["bob"]
-				both := func(series, date string) {
-					t.Helper()
-					for _, d := range []*desk{alice, bob} {
-						if s, one := on(t, d.copy.Base, "", "bob"), on(t, d.copy.Base, day, "bob"); s != series || one != date {
-							t.Fatalf("%s has %s and %s for the date, want %s and %s", d.p.id, s, one, series, date)
-						}
-					}
-				}
-				alice.reply(bob.answer(bob.open(msgTo(t, alice.save(encoded(t, calendar.NewEvent("uid-lunch", was, tNow)), nil, "bob"), "bob")), "ACCEPTED"), "bob")
-				bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 2), nil, "bob"), "bob")))
-				no := bob.says(day, "DECLINED")
-				if !underWay {
-					alice.reply(no, "bob")
-				}
-				alice.reply(bob.says(plain, "TENTATIVE"), "bob") // a date like the rest goes with the series
-				cal := calOf(t, alice.copy.Base)
-				if err := calendar.EditAll(cal, in, tNow); err != nil {
-					t.Fatal(err)
-				}
-				changed := alice.save(encoded(t, cal), nil, "bob")
-				if underWay {
-					if r := alice.reply(no, "bob"); r.Counts || r.Old {
-						t.Fatalf("an answer from before the series changed: %+v", r)
-					}
-				}
-				bob.take(bob.open(msgTo(t, changed, "bob")))
-				if a, b := on(t, alice.copy.Base, plain, "bob"), on(t, bob.copy.Base, plain, "bob"); a != "NEEDS-ACTION" || b != a {
-					t.Fatalf("a date like the rest: alice has %s, bob %s", a, b)
-				}
-				if d := alice.guest("bob").Dates; underWay {
-					if len(d) != 2 || d[0].Date != day || d[0].Answer != "" || d[0].Earlier != "DECLINED" || on(t, bob.copy.Base, day, "bob") != "DECLINED" {
-						t.Fatalf("alice sees %+v, bob has\n%s", d, bob.copy.Base)
-					}
-					if r := alice.reply(bob.says(day, "DECLINED"), "bob"); !r.Counts {
-						t.Fatalf("the date answered again: %+v", r)
-					}
-				}
-				both("NEEDS-ACTION", "DECLINED")
-				alice.reply(bob.says("", "ACCEPTED"), "bob")
-				both("ACCEPTED", "DECLINED")
-				if d := alice.guest("bob").Dates; len(d) != 2 || d[0].Answer != "DECLINED" || d[1].Answer != "ACCEPTED" {
-					t.Fatalf("alice sees %+v", d)
-				}
-
-				// The date itself at another time asks again.
-				bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 1), nil, "bob"), "bob")))
-				both("ACCEPTED", "NEEDS-ACTION")
-			})
+	for i := range 8 {
+		name, in, underWay, hours := "another end", longer, i&2 != 0, 0
+		if i&1 != 0 {
+			name, in = "another place", elsewhere
 		}
+		if i&4 != 0 {
+			hours = 2
+		}
+		t.Run(fmt.Sprintf("%s, answer under way %v, date %d hours later", name, underWay, hours), func(t *testing.T) {
+			o := newOffice(t, "alice", "bob")
+			alice, bob := o.desk["alice"], o.desk["bob"]
+			both := func(series, date string) {
+				t.Helper()
+				for _, d := range []*desk{alice, bob} {
+					if s, one := on(t, d.copy.Base, "", "bob"), on(t, d.copy.Base, day, "bob"); s != series || one != date {
+						t.Fatalf("%s has %s and %s for the date, want %s and %s", d.p.id, s, one, series, date)
+					}
+				}
+			}
+			alice.reply(bob.answer(bob.open(msgTo(t, alice.save(encoded(t, calendar.NewEvent("uid-lunch", was, tNow)), nil, "bob"), "bob")), "ACCEPTED"), "bob")
+			bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, hours), nil, "bob"), "bob")))
+			no := bob.says(day, "DECLINED")
+			if !underWay {
+				alice.reply(no, "bob")
+			}
+			alice.reply(bob.says(plain, "TENTATIVE"), "bob") // a date like the rest goes with the series
+			cal := calOf(t, alice.copy.Base)
+			if err := calendar.EditAll(cal, in, tNow); err != nil {
+				t.Fatal(err)
+			}
+			changed := alice.save(encoded(t, cal), nil, "bob")
+			if underWay {
+				if r := alice.reply(no, "bob"); !r.Counts {
+					t.Fatalf("an answer to a date that is what it was: %+v", r)
+				}
+			}
+			bob.take(bob.open(msgTo(t, changed, "bob")))
+			if a, b := on(t, alice.copy.Base, plain, "bob"), on(t, bob.copy.Base, plain, "bob"); a != "NEEDS-ACTION" || b != a {
+				t.Fatalf("a date like the rest: alice has %s, bob %s", a, b)
+			}
+			both("NEEDS-ACTION", "DECLINED")
+			alice.reply(bob.says("", "ACCEPTED"), "bob")
+			both("ACCEPTED", "DECLINED")
+			if d := alice.guest("bob").Dates; len(d) != 2 || d[0].Answer != "DECLINED" || d[1].Answer != "ACCEPTED" {
+				t.Fatalf("alice sees %+v", d)
+			}
+
+			// The date itself at another time asks again.
+			bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 1), nil, "bob"), "bob")))
+			both("ACCEPTED", "NEEDS-ACTION")
+		})
+	}
+}
+
+// When the series changes, a date changed on its own keeps the version it changed at. One that had none takes that of
+// the series before the change, which is 0 only in a state from an older client.
+func TestSeriesChangesAfterItsDates(t *testing.T) {
+	const day, other = "20261211T090000Z", "20261212T090000Z"
+	alice := newOffice(t, "alice", "bob").desk["alice"]
+	alice.save(lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"), nil, "bob")
+	alice.save(alice.oneDate(day, 2), nil, "bob")
+	alice.save(alice.oneDate(other, 0), nil, "bob")
+	old, next := calOf(t, alice.copy.Base), calOf(t, alice.copy.Base)
+	for _, ev := range events(next) {
+		if ridOf(ev) == "" {
+			ev.Props.SetText(ical.PropLocation, "Room 2")
+		}
+	}
+	for before, want := range map[uint64]uint64{0: 1, 1: 1, 4: 4} {
+		st := alice.copy.State.Clone()
+		st.Instance("").Moved = before
+		askAgain(&st, old, next, 9, "mailto:alice@acme.example")
+		got := map[string]uint64{}
+		for _, in := range st {
+			got[in.RecurrenceID] = in.Moved
+		}
+		if !reflect.DeepEqual(got, map[string]uint64{"": 9, day: 2, other: want}) {
+			t.Fatalf("the series moved at %d before: %v", before, got)
+		}
+	}
+}
+
+// A guest is removed and invited again while answers are under way: none of them counts, neither for the series
+// nor for a date, changed on its own or not, also once the series changed around that date.
+func TestDatesOfAGuestInvitedAgain(t *testing.T) {
+	const day, plain = "20261211T090000Z", "20261212T090000Z"
+	for _, seriesToo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("series changed %v", seriesToo), func(t *testing.T) {
+			o := newOffice(t, "alice", "bob", "carol")
+			alice, bob := o.desk["alice"], o.desk["bob"]
+			bob.take(bob.open(msgTo(t, alice.save(lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"), nil, "bob", "carol"), "bob")))
+			bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 2), nil, "bob", "carol"), "bob")))
+			late := map[string]Message{day: bob.says(day, "ACCEPTED"), plain: bob.says(plain, "ACCEPTED"), "": bob.says("", "ACCEPTED")}
+			alice.save(alice.copy.Base, nil, "carol")
+			back := alice.save(alice.copy.Base, nil, "bob", "carol")
+			if seriesToo {
+				cal := calOf(t, alice.copy.Base)
+				for _, ev := range events(cal) {
+					if ridOf(ev) == "" {
+						ev.Props.SetText(ical.PropLocation, "Room 2")
+					}
+				}
+				back = alice.save(encoded(t, cal), nil, "bob", "carol")
+			}
+			for key, m := range late {
+				if r := alice.reply(m, "bob"); r.Counts {
+					t.Fatalf("%q from before the removal: %+v", key, r)
+				}
+				if got := on(t, alice.copy.Base, key, "bob"); got != "NEEDS-ACTION" {
+					t.Fatalf("alice has %s for %q", got, key)
+				}
+			}
+			bob.take(bob.open(msgTo(t, back, "bob")))
+			for _, key := range []string{day, plain, ""} {
+				if r := alice.reply(bob.says(key, "TENTATIVE"), "bob"); !r.Counts {
+					t.Fatalf("%q after the new invitation: %+v", key, r)
+				}
+			}
+		})
+	}
+}
+
+// The same by mail, where every answer names its version.
+func TestDatesOfAMailedGuestInvitedAgain(t *testing.T) {
+	const day, plain = "20261211T090000Z", "20261212T090000Z"
+	for _, seriesToo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("series changed %v", seriesToo), func(t *testing.T) {
+			alice, _, _ := withPat(t)
+			alice.approved(lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"), patAddr)
+			alice.approved(alice.oneDate(day, 2), patAddr)
+			seq := func() string { return strconv.Itoa(itip.Sequence(calOf(t, alice.copy.Base))) }
+			answer := func(seq, key string) *MailAnswer {
+				about := "COMMENT:x"
+				if key != "" {
+					about = "RECURRENCE-ID:" + key
+				}
+				in := alice.mailed(answerMail(uidOf(calOf(t, alice.copy.Base)), "mailto:alice@acme.example", patAddr, "ACCEPTED", seq, "20261209T100000Z", about), "REPLY", patAddr, "sender")
+				return alice.mailReply(in, false)
+			}
+			before := seq()
+			for _, key := range []string{day, plain, ""} {
+				if a := answer(before, key); a.Outcome != MailOffered || !a.Current {
+					t.Fatalf("%q before the removal: %+v", key, a)
+				}
+			}
+			alice.approved(alice.copy.Base)
+			alice.approved(alice.copy.Base, patAddr)
+			if seriesToo {
+				cal := calOf(t, alice.copy.Base)
+				for _, ev := range events(cal) {
+					if ridOf(ev) == "" {
+						ev.Props.SetText(ical.PropLocation, "Room 2")
+					}
+				}
+				alice.approved(encoded(t, cal), patAddr)
+			}
+			for _, key := range []string{day, plain, ""} {
+				if a := answer(before, key); a.Current {
+					t.Fatalf("%q from before the removal: %+v", key, a)
+				}
+				if a := answer(seq(), key); a.Outcome != MailOffered || !a.Current {
+					t.Fatalf("%q after the new invitation: %+v", key, a)
+				}
+			}
+		})
 	}
 }
 
