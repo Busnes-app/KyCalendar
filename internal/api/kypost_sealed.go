@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Busnes-app/ky-primitives/syncauth"
+	"github.com/Busnes-app/kycalendar/internal/calpart"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/scheduling"
@@ -22,9 +23,9 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// KyPost's half of E2EE scheduling (its docs/calendar-sealed-send.md; KyCalendar's side is
-// docs/KYPOST-SEALED-SCHEDULING.md): which inbox key KyPost seals a mailed invitation to (4a),
-// the sealed invitation itself (4b), and the hand-off when an account enrolls (4d).
+// KyPost's half of E2EE scheduling (its docs/calendar-sealed-send-v2.md; KyCalendar's side is
+// docs/KYPOST-SEALED-SCHEDULING.md): which inbox key KyPost seals a mailed message to (4a), the
+// sealed message itself (4b), and the hand-off when an account's key is set or replaced (4d).
 
 // inboxKeyPerUser bounds KyPost's inbox-key lookups for one account per hour: one per mailed
 // invitation and one per 15-minute safety-net tick.
@@ -38,6 +39,7 @@ type inboxKeyAnswer struct {
 	Account         string `json:"account,omitempty"`
 	InboxKeyVersion uint64 `json:"inbox_key_version,omitempty"`
 	InboxKey        []byte `json:"inbox_key,omitempty"`
+	InboxKeyHash    string `json:"inbox_key_hash,omitempty"`
 }
 
 // currentInboxKey is the inbox key version and public key of the account's single verified head
@@ -90,64 +92,64 @@ func (s *Server) handleKyPostInboxKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, http.StatusOK, inboxKeyAnswer{Enrolled: true, Cell: cell, OrgID: string(org), Account: u.ID,
-		InboxKeyVersion: v, InboxKey: key})
+		InboxKeyVersion: v, InboxKey: key, InboxKeyHash: contentkey.KyPostKeyHash(key)})
 }
 
-// handleSealedInbound files a mailed invitation KyPost sealed at its edge (4b) in the account's
-// scheduling inbox: the readable skeleton KyPost cut, and the whole object sealed to the
-// account's inbox key, which only the account's clients open. It is unsigned mail to every
-// client (EE8). Nothing here reads, keeps or logs more than the skeleton.
-func (s *Server) handleSealedInbound(w http.ResponseWriter, r *http.Request, u *store.User, in *kypost.InboundRequest, from itip.Address) {
-	if !s.hosted() {
-		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "End-to-end encryption is off", "code": "e2ee_off"})
+// handleSealedInbound files a calendar message that arrived by mail and that KyPost sealed at its edge
+// (4b) in the account's scheduling inbox: the readable skeleton KyPost cut, and the whole object sealed
+// to the account's inbox key, which only the account's clients open. It is unsigned mail to every client
+// (EE8). Nothing here reads, keeps or logs more than the skeleton. Filing is idempotent by the event ID.
+func (s *Server) handleSealedInbound(w http.ResponseWriter, r *http.Request) {
+	var in kypost.SealedInbound
+	u, ok := s.kypostRequest(w, r, kypost.EventInbound, &in, func() kypost.User { return in.User })
+	if !ok {
 		return
+	}
+	bad := func(text string) {
+		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": text, "code": "bad_itip"})
 	}
 	sk := []byte(in.Skeleton)
-	method := strings.ToUpper(in.Method)
-	cal, err := ical.NewDecoder(bytes.NewReader(sk)).Decode()
-	if err != nil || skeleton.ValidateV2(sk) != nil || in.InboxKeyVersion == 0 {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Not a valid sealed scheduling message", "code": "bad_itip"})
+	o, code := calpart.ReadSkeleton(r.Context(), sk, in.Method)
+	if code == calpart.Busy {
+		s.retryKyPost(r)
+		s.writeUnavailable(w, r.Context().Err())
 		return
 	}
-	p := cal.Props.Get(ical.PropMethod)
-	uid := skeletonUID(cal)
-	if p == nil || strings.ToUpper(p.Value) != method || uid == "" ||
-		(method != itip.MethodRequest && method != itip.MethodCancel && method != itip.MethodReply) {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Not a valid sealed scheduling message", "code": "bad_itip"})
+	cal, _, err := skeleton.ParseAndValidateV2(sk)
+	if code != calpart.None || err != nil {
+		bad("Not a valid sealed scheduling message")
 		return
 	}
-	// Only an organizer speaks for their meeting (as Scheduler.Inbound for plaintext mail): a
-	// REQUEST or CANCEL must come from its one ORGANIZER, never naming this account; a REPLY
-	// answers this account's own meeting.
-	self, _ := itip.ParseAddress("mailto:" + u.Email)
-	organizer := scheduling.OrganizerOf(cal)
-	if organizer == "" || (method == itip.MethodReply) != (organizer == string(self)) ||
-		(method != itip.MethodReply && organizer != string(from)) {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an organizer speaks for their meeting", "code": "bad_itip"})
+	// Only an organizer speaks for their meeting: a REQUEST or CANCEL comes from its ORGANIZER, never
+	// naming this account; a REPLY answers this account's own meeting.
+	mine := o.Organizer == strings.ToLower(u.Email)
+	if mine != (in.Method == itip.MethodReply) || (!mine && o.Organizer != in.From) {
+		bad("Only an organizer speaks for their meeting")
 		return
 	}
 	org := store.OrgOf(u)
-	v, _, err := s.currentInboxKey(r.Context(), org, u.ID)
+	v, key, err := s.currentInboxKey(r.Context(), org, u.ID)
 	if err != nil {
 		s.retryKyPost(r)
 		s.writeUnavailable(w, err)
 		return
 	}
-	if v == 0 || v != in.InboxKeyVersion {
-		// KyPost asks 4a again and re-seals: nothing sealed to an old key is filed.
-		s.retryKyPost(r)
+	// ponytail: the contract lets the key before the current one count for 7 days, but no client can
+	// replace an inbox key today, except by a reset that loses the old one. Take it here, with
+	// "refresh_key", in the change that adds rotation.
+	if v == 0 || v != in.InboxKeyVersion || contentkey.KyPostKeyHash(key) != in.InboxKeyHash {
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Not the account's current inbox key", "code": "stale_key"})
 		return
 	}
-	eventID := syncauth.FromRequest(r).EventID
-	item := &store.SchedulingInboxItem{ID: "inb_" + uuid.NewString(), UserID: u.ID, Method: method, UID: uid,
-		RecurrenceID: skeletonRID(cal), MessageID: eventID, Skeleton: sk, Sealed: in.Sealed, Provenance: "mail",
-		MailFrom: from.Email(), InboxKeyVersion: v}
+	item := &store.SchedulingInboxItem{ID: "inb_" + uuid.NewString(), UserID: u.ID, Method: in.Method, UID: o.UID,
+		RecurrenceID: skeletonRID(cal), MessageID: syncauth.FromRequest(r).EventID, Skeleton: sk, Sealed: in.Sealed, Provenance: "mail",
+		MailFrom: in.From, InboxKeyVersion: v, InboxKeyHash: in.InboxKeyHash, Proof: in.Proof}
 	switch err := s.store.E2EE().PutSchedulingInbox(r.Context(), org, item); {
 	case errors.Is(err, store.ErrQuotaExceeded):
+		s.retryKyPost(r)
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "The account's scheduling inbox is full", "code": "inbox_full"})
 	case errors.Is(err, store.ErrInvalidSkeleton), errors.Is(err, store.ErrInvalidParts):
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Not a valid sealed scheduling message", "code": "bad_itip"})
+		bad("Not a valid sealed scheduling message")
 	case err != nil:
 		s.retryKyPost(r)
 		s.writeUnavailable(w, err)
@@ -175,13 +177,12 @@ func skeletonRID(cal *ical.Calendar) string {
 	return rid
 }
 
-// enrolledRetries are the waits before each attempt to tell KyPost an account enrolled. KyPost
-// also asks 4a every 15 minutes for accounts it holds invitations for, so a lost hand-off only
-// delays delivery.
+// enrolledRetries are the waits before each attempt to tell KyPost about a new key. KyPost also asks
+// 4a by itself for accounts that mail arrives for, so a lost hand-off only delays.
 var enrolledRetries = []time.Duration{0, 10 * time.Second, time.Minute, 5 * time.Minute}
 
-// notifyEnrolled tells KyPost, in the background, that u's first inbox key was accepted (4d), so
-// it delivers the invitations it held. The call carries no key; a forged or repeated one only
+// notifyEnrolled tells KyPost, in the background, that a new inbox key of u was accepted (4d), so
+// it asks for it. The call carries no key; a forged or repeated one only
 // makes KyPost ask 4a sooner.
 func (s *Server) notifyEnrolled(u *store.User, bundleHash []byte) {
 	if s.kypost == nil || s.kypost.Peer() == nil {
@@ -214,7 +215,7 @@ func (s *Server) notifyEnrolled(u *store.User, bundleHash []byte) {
 			}
 		}
 		if err != nil {
-			log.Printf("[KYPOST] enrollment hand-off not delivered (KyPost's 15-minute check still delivers): %v", err)
+			log.Printf("[KYPOST] enrollment hand-off not delivered (KyPost asks by itself later): %v", err)
 		}
 	}()
 }

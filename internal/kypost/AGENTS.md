@@ -11,11 +11,13 @@ kypost-server's `docs/` once written.
   secret (`internal/api/kypost_link.go`). The event type names route and direction:
   - `kycalendar.itip.send`: KyCalendar to KyPost, `POST /api/calendar/itip/send`;
   - `kypost.itip.inbound`, `kypost.itip.respond`, `kypost.ooo.set`: KyPost to KyCalendar.
-  - E2EE P5 (KyPost's `docs/calendar-sealed-send.md`): `kycalendar.itip.sealed`
+  - Multi-tenant only (`sealed.go`; KyPost's `docs/calendar-sealed-send-v2.md`): `kycalendar.itip.sealed`
     (`SendSealed`, `POST /api/calendar/itip/sealed`, event ID `kycal-sealed-<message ID>`),
-    `kycalendar.account.enrolled` (`SendEnrolled`, `POST /api/calendar/enrolled`) and
-    `kypost.calendar.inbox_key` (KyPost to KyCalendar, `POST /api/kypost/inbox-key`). A sealed
-    `InboundRequest` carries `skeleton`, `sealed` and `inbox_key_version`, never `ics`.
+    `kycalendar.recipients` (`AskRecipients`), `kycalendar.itip.states` (`AskStates`),
+    `kycalendar.account.enrolled` (`SendEnrolled`, `POST /api/calendar/enrolled`, at every new inbox key) and
+    `kypost.calendar.inbox_key` (KyPost to KyCalendar, `POST /api/kypost/inbox-key`). Mail that arrives is a
+    `SealedInbound`: its strict JSON takes the contract's fields and values and nothing else. `InboundRequest`
+    is the plain one of single-tenant servers.
 
   A request is never accepted under another type, so one cannot be reflected back at its sender.
 - **The event ID** is stable across retries of one message (the outbox dedupe key). A verified
@@ -33,12 +35,16 @@ kypost-server's `docs/` once written.
   - Anything else: `Refused{Code}`. Only a 1-64 character `[a-z0-9_]` code from the peer is
     kept, else `status_<n>`.
   - At most 64 KiB of the reply is read.
+- **`SendSealed` outcomes** follow the contract's closed tables, status and code together: `sealedFinal` is
+  `Refused`, `sealedAgain` is `Later` (an `ErrRetry` that names the reason), and an answer in neither is
+  `Later{unknown_answer}`, never final. `TestSendSealedSharedExamples` goes through every row of the shared examples.
 - **`Verify`** reads at most 2 MiB, checks the event type, then the signature and replay window.
 - **`Link`** (`link.go`) is the live connection: a `Peer` (URL, secret, source `environment` or
   `kyidentity`) swapped atomically, nil while unlinked. `Send` with no peer is `ErrNotConnected`
-  (the scheduler's `no_transport`). On a `kyidentity` peer a `bad_signature`/`status_401`
-  refusal calls `Rotated` (a lookup soon) and is `ErrRetry`; on an environment peer it stays
-  `Refused`.
+  (the scheduler's `no_transport`; for sealed mail a retry, `kypost_not_connected`, until the
+  payload expires). On a `kyidentity` peer a `bad_signature`/`status_401` refusal calls `Rotated`
+  (a lookup soon) and is `ErrRetry`, a `Later` keeping its reason and never a `Refused`, which
+  would end the message; on an environment peer it stays `Refused`.
 - **What KyPost must enforce** (its half of the contract):
   - **Sender:** mail only for a user who turned calendar sending on, only from their own address
     or a verified send-as alias.

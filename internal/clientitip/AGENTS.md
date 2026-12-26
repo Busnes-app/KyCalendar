@@ -5,9 +5,10 @@ The client's half of scheduling under client-side E2EE (E2EE spec EE8, EE10, EE2
 classify recipients, plan and seal the messages an edit produces, complete or re-send
 skeleton-only messages, and check, order and file the envelopes and replies that arrive. Design:
 `docs/superpowers/specs/2026-11-29-calendar-client-e2ee-design.md`; formats:
-`docs/CONTENT-ENCRYPTION-FORMAT.md`; the KyPost contract is KyPost's `docs/calendar-sealed-send.md`,
-KyCalendar's side `docs/KYPOST-SEALED-SCHEDULING.md`. `testdata/calendar-sealed-send-v2.json` is the agreed
-version 2's example file, byte for byte KyPost's; `TestSealedV2Examples` keeps it sound until the code uses it.
+`docs/CONTENT-ENCRYPTION-FORMAT.md`; the KyPost contract is KyPost's `docs/calendar-sealed-send-v2.md`,
+KyCalendar's side `docs/KYPOST-SEALED-SCHEDULING.md`. `testdata/calendar-sealed-send-v2.json` is its example
+file, byte for byte KyPost's, read by the tests of `internal/calpart`, `contentkey` and `kypost` too;
+`TestSealedV2Examples` keeps the file itself sound.
 
 ## Ownership
 Owns `Env` (what the client verified), `Classify`/`DroppedDomains` (EE23, EE22), `PlanEdit`

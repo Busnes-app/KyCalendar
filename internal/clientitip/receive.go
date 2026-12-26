@@ -332,7 +332,7 @@ func (e *Env) ReceiveReply(in ReplyIn, cp Copy) (*ReplyResult, error) {
 }
 
 // MailIn is an invitation that came from outside by mail and that KyPost sealed at its edge to
-// this account's inbox key (KyPost's docs/calendar-sealed-send.md, section 4b): the readable
+// this account's inbox key (KyPost's docs/calendar-sealed-send-v2.md, section 4.5): the readable
 // skeleton KyPost cut, and the whole object as mailed, sealed.
 type MailIn struct {
 	Fields   contentkey.KyPostInbound

@@ -222,6 +222,8 @@ func (s *Scheduler) DeliverDue(ctx context.Context) (int, error) {
 		switch {
 		case err == nil:
 			err = s.Store.Calendars().FinishOutbox(ctx, m.ID, "delivered", s.now(), "")
+		case errors.Is(err, errWithMail):
+			err = s.Store.Calendars().FinishOutbox(ctx, m.ID, store.OutboxWithMail, s.now().Add(mailStateEvery), "")
 		case errors.As(err, &perm) || errors.Is(err, errNoTransport) || s.now().Sub(m.CreatedAt) > outboxGiveUp:
 			err = s.Store.Calendars().FinishOutbox(ctx, m.ID, "failed", s.now(), reason(err))
 		default:
@@ -238,9 +240,12 @@ func (s *Scheduler) DeliverDue(ctx context.Context) (int, error) {
 // reason is a fixed code for the outbox row: never a message body or an address.
 func reason(err error) string {
 	var perm errPermanent
+	var later kypost.Later
 	switch {
 	case errors.As(err, &perm):
 		return perm.reason
+	case errors.As(err, &later):
+		return "kypost_" + later.Code
 	case errors.Is(err, errNoTransport):
 		return "no_transport"
 	case errors.Is(err, errGuestPending):

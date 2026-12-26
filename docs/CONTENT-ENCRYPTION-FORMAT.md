@@ -426,15 +426,18 @@ RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphe
   parse refuse the whole file, and a malformed embedded file pins nothing. The repository's file
   pins no cell; a release replaces it. Until Krotri Verify ships, the web bundle that carries it
   is only as trustworthy as the server that serves the bundle.
-- **External mail** (EE10, `SealKyPostMail`) is the plain iMIP object sealed to a pinned sending
-  key with HPKE info `kycalendar/e2ee/v2/kypost-mail` and AAD `bind(cell, org_id, sender account,
-  sender address, recipient address, method, message ID, key version, expires)`, addresses as
-  lower-case addr-specs without `mailto:`, the message ID 22 to 64 base64url characters, and
-  `expires` Unix seconds at most 24 hours after sealing.
+- **External mail** (EE10, `SealKyPostMail`) is `bind(object, record)` sealed to a pinned sending key with
+  HPKE info `kycalendar/e2ee/v3/kypost-mail` and AAD `bind("2", cell, org_id, sender account, sender
+  address, recipient address, class, method, message ID, key version, expires)`: the object for this one
+  recipient (at most 40,960 bytes), `record` empty or, for a REQUEST to somebody invited before, `changed`,
+  addresses as lower-case addr-specs without `mailto:`, `class` `outside`, the message ID 22 to 64
+  base64url characters, and `expires` Unix seconds at most 24 hours after sealing.
 - **Inbound mail** (EE23, `OpenKyPostInbound`) is the whole mailed object KyPost sealed at its
-  edge to the recipient's inbox key with info `kycalendar/e2ee/v2/kypost-inbound` and AAD
-  `bind(cell, org_id, account, from, event ID, inbox key version)`. The contract for both is
-  KyPost's `docs/calendar-sealed-send.md`; KyCalendar's side is `docs/KYPOST-SEALED-SCHEDULING.md`.
+  edge to the recipient's inbox key with info `kycalendar/e2ee/v3/kypost-inbound` and AAD
+  `bind("2", cell, org_id, account, from, method, event ID, inbox key version, inbox key hash, proof)`,
+  the hash being SHA-256 of the public key in small hex letters and `proof` how far KyPost checked the
+  sender (`sender`, `sender_partly`, `provider`). The contract for both is
+  KyPost's `docs/calendar-sealed-send-v2.md`; KyCalendar's side is `docs/KYPOST-SEALED-SCHEDULING.md`.
 
 **The pin store** (E2EE P2, `v2pins.go`, spec "Launch trust", Signed records "Sealed state",
 Chain core item 3):

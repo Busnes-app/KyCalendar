@@ -443,6 +443,11 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 			}
 		}},
 		{Name: "deliveries", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeOutbox), Poll: srv.DeliverScheduled},
+		{Name: "mail-states", Every: time.Minute, Run: func(ctx context.Context) {
+			if err := srv.AskMail(ctx); err != nil {
+				log.Printf("what became of calendar mail not recorded: %s", store.Cause(err))
+			}
+		}},
 		{Name: "meetings", Every: 5 * time.Second, Idle: idlePoll, Wake: st.Wake(store.WakeMeetings), Poll: func(ctx context.Context) bool {
 			meetings := srv.SyncMeetings(ctx)
 			return srv.SyncPresence(ctx) || meetings
@@ -485,6 +490,10 @@ func prune(ctx context.Context, st store.Store) {
 	// Finished scheduling messages keep their dedupe keys for 30 days, never their bodies.
 	if err := st.Calendars().PruneOutbox(ctx, time.Now().Add(-30*24*time.Hour)); err != nil {
 		log.Printf("scheduling outbox prune failed: %s", store.Cause(err))
+	}
+	// What came by mail and no browser ever filed.
+	if err := st.Calendars().PruneInboxMail(ctx, time.Now().Add(-90*24*time.Hour)); err != nil {
+		log.Printf("old calendar mail prune failed: %s", store.Cause(err))
 	}
 	// The completion log feeds streaks and insights (12 weeks); search rows of deleted lists go too.
 	if err := st.Tasks().PruneTasks(ctx, time.Now().Add(-400*24*time.Hour)); err != nil {

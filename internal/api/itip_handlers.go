@@ -54,7 +54,7 @@ func (s *Server) kypostPeerRequest(w http.ResponseWriter, r *http.Request, event
 		return nil, false
 	}
 	body, replayed, err := kypost.Verify(r, peer.Secret, event, s.kypostReplay)
-	if replayed {
+	if replayed && !(event == kypost.EventInbound && s.hosted()) { // filing sealed mail twice is harmless, losing it isn't
 		s.writeJSON(w, http.StatusOK, map[string]string{"outcome": "duplicate"})
 		return nil, false
 	}
@@ -78,6 +78,14 @@ func (s *Server) kypostPeerRequest(w http.ResponseWriter, r *http.Request, event
 		return nil, false
 	}
 	u, err := s.kypostUser(r, who())
+	if errors.Is(err, errNotServed) {
+		if (event == kypost.EventInbound || event == kypost.EventInboxKey) && s.hosted() {
+			s.retryKyPost(r)
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "The organization isn't active", "code": "org_not_active"})
+			return nil, false
+		}
+		err = nil
+	}
 	if err != nil {
 		// No answer yet: KyPost retries the same event, which must not be a duplicate then.
 		s.retryKyPost(r)
@@ -213,9 +221,14 @@ func (g sharedReplay) Forget(id string) {
 	}
 }
 
+// errNotServed: the account exists, and its organization is suspended or the account paused with it.
+// Mail for it waits at KyPost.
+var errNotServed = errors.New("account not served now")
+
 // kypostUser is the one active everyday account bound to who's KyIdentity subject and issuer,
 // or nil when there is none. It fails, so KyPost retries, when a lookup fails or when the only
-// such account's org state is unknown (auth.ErrOrgUnknown): neither is a final no_user.
+// such account's org state is unknown (auth.ErrOrgUnknown) or stops it for now (errNotServed): none
+// is a final no_user.
 func (s *Server) kypostUser(r *http.Request, who kypost.User) (*store.User, error) {
 	if who.Sub == "" || who.Issuer == "" {
 		return nil, nil
@@ -228,12 +241,14 @@ func (s *Server) kypostUser(r *http.Request, who kypost.User) (*store.User, erro
 		} else if err != nil {
 			return nil, err
 		}
-		if _, issuer, _ := strings.Cut(u.SSOIssuer, " "); issuer == who.Issuer && u.Role == "user" && u.Status == "active" {
-			if u.OrgActive {
+		if _, issuer, _ := strings.Cut(u.SSOIssuer, " "); issuer == who.Issuer && u.Role == "user" && (u.Status == "active" || u.Status == store.AccountPaused) {
+			switch {
+			case u.OrgActive && u.Status == "active":
 				return u, nil
-			}
-			if u.OrgUnknown {
+			case u.OrgUnknown:
 				unknown = auth.ErrOrgUnknown
+			case unknown == nil:
+				unknown = errNotServed
 			}
 		}
 	}
@@ -242,6 +257,10 @@ func (s *Server) kypostUser(r *http.Request, who kypost.User) (*store.User, erro
 
 // handleITIPInbound applies an iTIP message KyPost found in a user's mailbox.
 func (s *Server) handleITIPInbound(w http.ResponseWriter, r *http.Request) {
+	if s.hosted() { // EE1, EE23: nothing readable but the skeleton
+		s.handleSealedInbound(w, r)
+		return
+	}
 	var in kypost.InboundRequest
 	u, ok := s.kypostRequest(w, r, kypost.EventInbound, &in, func() kypost.User { return in.User })
 	if !ok {
@@ -250,16 +269,6 @@ func (s *Server) handleITIPInbound(w http.ResponseWriter, r *http.Request) {
 	from, okFrom := itip.ParseAddress("mailto:" + in.From)
 	if !in.DKIMAligned || !okFrom {
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only mail with an aligned DKIM signature is applied", "code": "unverified_sender"})
-		return
-	}
-	if len(in.Sealed) > 0 {
-		s.handleSealedInbound(w, r, u, &in, from)
-		return
-	}
-	if s.hosted() && skeleton.ValidateV2([]byte(in.ICS)) != nil {
-		// EE1, EE23: hosted inbound iTIP refuses any plaintext iCalendar body outside EE3's
-		// skeleton allowlist; KyPost seals the object at its edge (handleSealedInbound).
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Plaintext iCalendar content is refused in hosted mode", "code": "plaintext_refused"})
 		return
 	}
 	msg, err := itip.Decode([]byte(in.ICS))

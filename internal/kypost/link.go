@@ -47,8 +47,21 @@ func (l *Link) Send(ctx context.Context, id string, req SendRequest) error {
 }
 
 // SendSealed is Client.SendSealed to the linked KyPost, with Send's rotation handling.
-func (l *Link) SendSealed(ctx context.Context, req SealedRequest) error {
-	return l.do(func(c *Client) error { return c.SendSealed(ctx, req) })
+func (l *Link) SendSealed(ctx context.Context, req SealedRequest) (outcome string, err error) {
+	err = l.do(func(c *Client) (err error) { outcome, err = c.SendSealed(ctx, req); return err })
+	return outcome, err
+}
+
+// AskRecipients is Client.AskRecipients to the linked KyPost, with Send's rotation handling.
+func (l *Link) AskRecipients(ctx context.Context, id string, req RecipientsRequest) (out Recipients, err error) {
+	err = l.do(func(c *Client) (err error) { out, err = c.AskRecipients(ctx, id, req); return err })
+	return out, err
+}
+
+// AskStates is Client.AskStates to the linked KyPost, with Send's rotation handling.
+func (l *Link) AskStates(ctx context.Context, id string, req StatesRequest) (out States, err error) {
+	err = l.do(func(c *Client) (err error) { out, err = c.AskStates(ctx, id, req); return err })
+	return out, err
 }
 
 // SendEnrolled is Client.SendEnrolled to the linked KyPost, with Send's rotation handling.
@@ -67,12 +80,15 @@ func (l *Link) do(send func(*Client) error) error {
 		return ErrNotConnected
 	}
 	err := send(&Client{BaseURL: p.URL, Secret: p.Secret, HTTP: l.HTTP})
-	var refused Refused
-	if p.Source == SourceKyIdentity && errors.As(err, &refused) && (refused.Code == "bad_signature" || refused.Code == "status_401") {
+	if p.Source == SourceKyIdentity && badSignature(err) {
 		if l.Rotated != nil {
 			l.Rotated()
 		}
-		return fmt.Errorf("%w: %v", ErrRetry, err)
+		var later Later
+		if errors.As(err, &later) {
+			return err // a retry already, with its reason
+		}
+		return fmt.Errorf("%w: %v", ErrRetry, err) // %v: whoever finds the Refused would end the message
 	}
 	return err
 }

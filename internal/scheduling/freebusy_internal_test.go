@@ -21,7 +21,7 @@ func (f *fullInbox) E2EE() store.E2EEStore { return f }
 func (f *fullInbox) InboxUIDs(context.Context, string) ([]string, error) {
 	return []string{f.items[0].UID}, nil
 }
-func (f *fullInbox) InboxSkeletons(_ context.Context, _ string, _ []string, _ int, each func(store.SchedulingInboxItem) bool) error {
+func (f *fullInbox) InboxSkeletons(_ context.Context, _ string, _ int, each func(store.SchedulingInboxItem) bool) error {
 	for f.read = 0; f.read < len(f.items) && each(f.items[f.read]); f.read++ {
 	}
 	return nil

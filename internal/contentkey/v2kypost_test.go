@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -71,24 +72,27 @@ func TestV2KyPostPinFile(t *testing.T) {
 }
 
 // EE10: external mail sealed to KyPost binds the cell, org, sender, recipient, method, message ID,
-// key version and expiry (KyPost's docs/calendar-sealed-send.md, section 2); changing any of
+// key version and expiry (KyPost's docs/calendar-sealed-send-v2.md, section 2); changing any of
 // them fails to open, and a payload outside the contract's shape is never sealed.
 func TestV2KyPostMailAAD(t *testing.T) {
 	kp, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x61}, 32))
 	const id = "q0Zx9Lm2Hc7TbWkP4rVn8A"
 	m := KyPostMail{Cell: tCell, Org: tOrg, SenderAccount: "alice", Sender: "alice@acme.example", Recipient: "pat@partner.example",
-		Method: "REQUEST", MessageID: id, Expires: 1797000000}
+		Class: ClassOutside, Method: "REQUEST", MessageID: id, Expires: 1797000000}
 	key := KyPostKey{Version: 7, PublicKey: kp.PublicKey(), NotAfter: 1}
-	got, ct, err := SealKyPostMail(m, key, []byte("BEGIN:VCALENDAR"))
+	got, ct, err := SealKyPostMail(m, key, []byte("BEGIN:VCALENDAR"), true)
 	if err != nil || got.KeyVersion != 7 {
 		t.Fatalf("seal: %v", err)
 	}
-	if !bytes.Equal(got.AAD(), bindB(s(tCell), s(tOrg), s("alice"), s("alice@acme.example"), s("pat@partner.example"), s("REQUEST"),
+	if !bytes.Equal(got.AAD(), bindB(s("2"), s(tCell), s(tOrg), s("alice"), s("alice@acme.example"), s("pat@partner.example"), s("outside"), s("REQUEST"),
 		s(id), u(7), u(1797000000))) {
 		t.Fatal("AAD layout")
 	}
 	open := func(m KyPostMail) error {
-		_, err := xwing.Open(kp.priv, s2b(infoV2KyPostMail), m.AAD(), ct)
+		pt, err := xwing.Open(kp.priv, s2b(infoKyPostMail), m.AAD(), ct)
+		if err == nil && !bytes.Equal(pt, bindB(s("BEGIN:VCALENDAR"), s("changed"))) {
+			t.Errorf("plaintext %q", pt)
+		}
 		return err
 	}
 	if open(got) != nil {
@@ -99,7 +103,7 @@ func TestV2KyPostMailAAD(t *testing.T) {
 		"sender account": func(m *KyPostMail) { m.SenderAccount = "x" }, "sender": func(m *KyPostMail) { m.Sender = "x" },
 		"recipient": func(m *KyPostMail) { m.Recipient = "x" }, "method": func(m *KyPostMail) { m.Method = "CANCEL" },
 		"message ID": func(m *KyPostMail) { m.MessageID = "x" }, "key version": func(m *KyPostMail) { m.KeyVersion = 8 },
-		"expires": func(m *KyPostMail) { m.Expires++ },
+		"expires": func(m *KyPostMail) { m.Expires++ }, "class": func(m *KyPostMail) { m.Class = ClassKrotri },
 	} {
 		c := got
 		f(&c)
@@ -116,12 +120,24 @@ func TestV2KyPostMailAAD(t *testing.T) {
 		"padded message ID": func(m *KyPostMail) { m.MessageID = id + "==" },
 		"long message ID":   func(m *KyPostMail) { m.MessageID = strings.Repeat("A", 65) },
 		"method":            func(m *KyPostMail) { m.Method = "COUNTER" },
+		"no class":          func(m *KyPostMail) { m.Class = "" },
+		"guest elsewhere":   func(m *KyPostMail) { m.Class = ClassKrotri },
 	} {
 		c := m
 		f(&c)
-		if _, _, err := SealKyPostMail(c, key, nil); err == nil {
+		if _, _, err := SealKyPostMail(c, key, nil, false); err == nil {
 			t.Errorf("%s: sealed", name)
 		}
+	}
+	if _, _, err := SealKyPostMail(m, key, make([]byte, MaxKyPostObject+1), false); err == nil {
+		t.Error("sealed an object KyPost refuses")
+	}
+	if _, ct, err := SealKyPostMail(m, key, make([]byte, MaxKyPostObject), true); err != nil || len(ct) > MaxKyPostSealed {
+		t.Errorf("the largest object: %d bytes, %v", len(ct), err)
+	}
+	m.Method = "CANCEL"
+	if _, _, err := SealKyPostMail(m, key, nil, true); err == nil {
+		t.Error("a cancellation sealed as a change")
 	}
 }
 
@@ -130,8 +146,9 @@ func TestV2KyPostMailAAD(t *testing.T) {
 func TestV2KyPostInbound(t *testing.T) {
 	inbox, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x62}, 32))
 	other, _ := KeyPairFromSeed(bytes.Repeat([]byte{0x63}, 32))
-	in := KyPostInbound{Cell: tCell, Org: tOrg, Account: "bob", From: "pat@partner.example", EventID: "kypost-inbound-1", InboxKeyVersion: 4}
-	if !bytes.Equal(in.AAD(), bindB(s(tCell), s(tOrg), s("bob"), s("pat@partner.example"), s("kypost-inbound-1"), u(4))) {
+	in := KyPostInbound{Cell: tCell, Org: tOrg, Account: "bob", From: "pat@partner.example", Method: "REPLY",
+		EventID: "kypost-inbound-1", InboxKeyVersion: 4, InboxKeyHash: KyPostKeyHash(inbox.PublicKey()), Proof: ProofSender}
+	if !bytes.Equal(in.AAD(), bindB(s("2"), s(tCell), s(tOrg), s("bob"), s("pat@partner.example"), s("REPLY"), s("kypost-inbound-1"), u(4), s(in.InboxKeyHash), s("sender"))) {
 		t.Fatal("AAD layout")
 	}
 	ct, err := SealKyPostInbound(inbox.PublicKey(), in, []byte("BEGIN:VCALENDAR"))
@@ -148,11 +165,76 @@ func TestV2KyPostInbound(t *testing.T) {
 		"cell": func(m *KyPostInbound) { m.Cell = "x" }, "org": func(m *KyPostInbound) { m.Org = "x" },
 		"account": func(m *KyPostInbound) { m.Account = "x" }, "from": func(m *KyPostInbound) { m.From = "x" },
 		"event ID": func(m *KyPostInbound) { m.EventID = "x" }, "version": func(m *KyPostInbound) { m.InboxKeyVersion = 5 },
+		"method": func(m *KyPostInbound) { m.Method = "REQUEST" }, "key hash": func(m *KyPostInbound) { m.InboxKeyHash = "x" },
+		"proof": func(m *KyPostInbound) { m.Proof = ProofProvider },
 	} {
 		c := in
 		f(&c)
 		if _, err := OpenKyPostInbound(inbox, c, ct); err == nil {
 			t.Errorf("changing %s still opens", name)
 		}
+	}
+}
+
+// The payload and the hand-over in the examples shared with KyPost open with this package's own fields,
+// info and layout, so what one side seals the other opens.
+func TestV2KyPostSharedExamples(t *testing.T) {
+	raw, err := os.ReadFile("../clientitip/testdata/calendar-sealed-send-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Payload struct {
+			Seed []byte
+			Body struct {
+				Cell, From, Recipient, Class, Method string
+				Org                                  string `json:"org_id"`
+				Account                              string `json:"sender_account"`
+				MessageID                            string `json:"message_id"`
+				KeyVersion                           uint64 `json:"key_version"`
+				Expires                              uint64
+				Sealed                               []byte
+			}
+		}
+		Inbound struct {
+			Seed     []byte
+			InboxKey struct {
+				Cell, Account string
+				Key           []byte `json:"inbox_key"`
+			} `json:"inbox_key"`
+			EventID string `json:"event_id"`
+			Body    struct {
+				Org                 string `json:"org_id"`
+				From, Method, Proof string
+				Version             uint64 `json:"inbox_key_version"`
+				Hash                string `json:"inbox_key_hash"`
+				Sealed              []byte
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	p, b := file.Payload, file.Payload.Body
+	kp, err := KeyPairFromSeed(p.Seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := KyPostMail{Cell: b.Cell, Org: b.Org, SenderAccount: b.Account, Sender: b.From, Recipient: b.Recipient, Class: b.Class,
+		Method: b.Method, MessageID: b.MessageID, KeyVersion: b.KeyVersion, Expires: b.Expires}
+	if pt, err := xwing.Open(kp.priv, s2b(infoKyPostMail), m.AAD(), b.Sealed); err != nil || !bytes.Contains(pt, []byte("BEGIN:VCALENDAR")) {
+		t.Fatalf("the payload: %v", err)
+	}
+	in, ib := file.Inbound, file.Inbound.Body
+	if kp, err = KeyPairFromSeed(in.Seed); err != nil {
+		t.Fatal(err)
+	}
+	f := KyPostInbound{Cell: in.InboxKey.Cell, Org: ib.Org, Account: in.InboxKey.Account, From: ib.From, Method: ib.Method, EventID: in.EventID,
+		InboxKeyVersion: ib.Version, InboxKeyHash: KyPostKeyHash(in.InboxKey.Key), Proof: ib.Proof}
+	if f.InboxKeyHash != ib.Hash || !bytes.Equal(kp.PublicKey(), in.InboxKey.Key) {
+		t.Fatal("the inbox key's hash")
+	}
+	if ics, err := OpenKyPostInbound(kp, f, ib.Sealed); err != nil || !bytes.HasPrefix(ics, []byte("BEGIN:VCALENDAR")) {
+		t.Fatalf("the hand-over: %v", err)
 	}
 }

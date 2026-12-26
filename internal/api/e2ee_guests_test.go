@@ -1406,7 +1406,7 @@ func TestInboxNamesTheMailSenderAndKey(t *testing.T) {
 	w := newP5World(t)
 	if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, &store.SchedulingInboxItem{ID: "inb-pat", UserID: w.bob.user.ID, Method: "REQUEST",
 		UID: "uid-pat", MessageID: "kycal-mail-pat", Skeleton: []byte(p5Skeleton("REQUEST", "uid-pat", 0, "20261209T090000Z", "bob@example.com")),
-		Provenance: "mail", MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, Sealed: []byte("sealed")}); err != nil {
+		Provenance: "mail", MailFrom: "pat@partner.example", InboxKeyVersion: w.bob.dev.InboxVer, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("sealed")}); err != nil {
 		t.Fatal(err)
 	}
 	r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox", nil, nil)
@@ -1428,7 +1428,7 @@ func TestInboxPages(t *testing.T) {
 	for i := range 7 {
 		it := &store.SchedulingInboxItem{ID: fmt.Sprintf("inb-%d", i), UserID: w.bob.user.ID, Method: "CANCEL", UID: "u",
 			MessageID: fmt.Sprintf("m-%d", i), Skeleton: []byte(p5Skeleton("CANCEL", "u", 0, "20261209T090000Z", "bob@example.com")), Provenance: "mail",
-			MailFrom: "pat@partner.example", InboxKeyVersion: 1, Sealed: []byte("ct"), CreatedAt: at.Add(time.Duration(i/3) * time.Millisecond)}
+			MailFrom: "pat@partner.example", InboxKeyVersion: 1, InboxKeyHash: "h", Proof: "sender", Sealed: []byte("ct"), CreatedAt: at.Add(time.Duration(i/3) * time.Millisecond)}
 		if err := w.st.E2EE().PutSchedulingInbox(w.ctx, p5Org, it); err != nil {
 			t.Fatal(err)
 		}

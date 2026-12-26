@@ -371,8 +371,8 @@ func (s *Server) handleE2EEAppendAccountChain(w http.ResponseWriter, r *http.Req
 		s.writeE2EEStoreError(w, err)
 		return
 	}
-	if kind == "bundle" && len(bundles) == 0 {
-		// The account's first inbox key: KyPost may deliver the invitations it held (EE23).
+	if kind == "bundle" {
+		// A new inbox key: KyPost seals what arrives by mail to it from now on (EE23).
 		h := sha256.Sum256(body.Record)
 		s.notifyEnrolled(caller, h[:])
 	}
@@ -510,6 +510,11 @@ func (s *Server) handleE2EEIdentityReset(w http.ResponseWriter, r *http.Request)
 	if err := s.store.E2EE().CommitIdentityReset(r.Context(), org, caller.ID, req); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
+	}
+	if caller.Role == "user" {
+		// A new inbox key, as after a new bundle record.
+		h := sha256.Sum256(body.BundleRecord)
+		s.notifyEnrolled(caller, h[:])
 	}
 	s.writeJSON(w, http.StatusCreated, map[string]any{"status": "reset_committed"})
 }

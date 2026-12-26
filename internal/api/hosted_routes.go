@@ -86,6 +86,8 @@ var hostedRouteAllowlist = map[string]bool{
 	"DELETE /api/e2ee/v1/accounts/me/inbox/{id}":             true,
 	"POST /api/e2ee/v1/outbox":                               true,
 	"POST /api/e2ee/v1/outbox/states":                        true,
+	"POST /api/e2ee/v1/mail/recipients":                      true,
+	"GET /api/e2ee/v1/mail/missed":                           true,
 	"GET /api/e2ee/v1/accounts/lookup":                       true,
 	"GET /api/e2ee/v1/accounts/{userId}/chains/{kind}":       true,
 	"POST /api/e2ee/v1/accounts/me/chains/{kind}":            true,

@@ -172,17 +172,6 @@ func OrganizerOf(cal *ical.Calendar) string {
 	return org
 }
 
-// mailFromOrganizer reports whether an inbox item may speak for organizer: always for a client
-// envelope (its sender was bound to ORGANIZER at submit), and for mail only when the mail's
-// DKIM-aligned sender is that organizer: only an organizer speaks for their meeting.
-func mailFromOrganizer(it store.SchedulingInboxItem, organizer string) bool {
-	if it.MailFrom == "" {
-		return true
-	}
-	a, ok := itip.ParseAddress("mailto:" + it.MailFrom)
-	return ok && string(a) == organizer
-}
-
 // inboxLatest is the newest whole-series message for one UID and organizer in a scheduling inbox that counts,
 // with the busy times it asks for.
 type inboxLatest struct {
@@ -231,18 +220,11 @@ func readInbox(ctx context.Context, st store.Store, u *store.User, cals []*store
 			held[o.UID] = append(held[o.UID], o.Data)
 		}
 	}
-	// Mail is a new invitation until the account files it, as plaintext mail stays pending: it is
-	// read only for a meeting the account holds, and below counts only from that copy's organizer,
-	// so an outside sender can't mark anyone busy or make free/busy read what it sends.
-	mailUIDs := make([]string, 0, len(held))
-	for uid := range held {
-		mailUIDs = append(mailUIDs, uid)
-	}
 	copies := map[string]map[string]heldCopy{} // per UID and organizer, decoded when a message needs it
 	latest := map[uidOrganizer]*inboxLatest{}
 	var dates []inboxDate
 	read, room := 0, maxInboxInstances
-	err = st.E2EE().InboxSkeletons(ctx, u.ID, mailUIDs, maxFreeBusySkeleton, func(it store.SchedulingInboxItem) bool {
+	err = st.E2EE().InboxSkeletons(ctx, u.ID, maxFreeBusySkeleton, func(it store.SchedulingInboxItem) bool {
 		if read++; read > minInboxItems && time.Now().After(deadline) {
 			return false
 		}
@@ -251,7 +233,7 @@ func readInbox(ctx context.Context, st store.Store, u *store.User, cals []*store
 			return true
 		}
 		org := OrganizerOf(cal)
-		if org == "" || !mailFromOrganizer(it, org) {
+		if org == "" {
 			return true
 		}
 		if copies[it.UID] == nil {

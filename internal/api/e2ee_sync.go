@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-ical"
 	"github.com/google/uuid"
@@ -107,6 +108,8 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	if s.hosted() {
 		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(true, s.handleE2EEPutGuests))
 		handle("POST /api/e2ee/v1/outbox/states", s.requireE2EE(false, s.handleE2EEOutboxStates))
+		handle("POST /api/e2ee/v1/mail/recipients", s.requireE2EE(false, s.handleMailRecipients))
+		handle("GET /api/e2ee/v1/mail/missed", s.requireE2EE(false, s.handleMailMissed))
 		handle("GET /api/e2ee/v1/calendars/{id}/objects", s.requireE2EE(false, s.handleE2EEListObjects))
 	}
 	handle("GET /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEGetObject))
@@ -789,10 +792,12 @@ type e2eeInboxView struct {
 	Sealed         []byte    `json:"sealed,omitempty"`
 	Provenance     string    `json:"provenance"`
 	CreatedAt      time.Time `json:"created_at"`
-	// MailFrom and InboxKeyVersion are a mailed message's: the sender the mail proved, and the inbox
-	// key version it is sealed to. A client needs both to open it and to say whose it is.
+	// A mailed message's: its sender, how far KyPost checked that (contentkey.ProofSender and the
+	// others), and the inbox key it is sealed to. A client needs all of it to open the message.
 	MailFrom        string `json:"mail_from,omitempty"`
+	Proof           string `json:"proof,omitempty"`
 	InboxKeyVersion uint64 `json:"inbox_key_version,omitempty"`
+	InboxKeyHash    string `json:"inbox_key_hash,omitempty"`
 }
 
 func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
@@ -834,7 +839,9 @@ func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:      it.CreatedAt,
 
 			MailFrom:        it.MailFrom,
+			Proof:           it.Proof,
 			InboxKeyVersion: it.InboxKeyVersion,
+			InboxKeyHash:    it.InboxKeyHash,
 		}
 	}
 	page := map[string]any{"items": out}
@@ -859,6 +866,9 @@ func (s *Server) handleE2EEDeleteInbox(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// maxEventUID bounds the UID (with the date) a mailed answer names; RFC 7986 asks for less than 256.
+const maxEventUID = 1024
+
 type e2eeOutboxRequest struct {
 	Recipient      string `json:"recipient"`
 	Method         string `json:"method"`
@@ -877,6 +887,7 @@ type e2eeOutboxRequest struct {
 type e2eeKyPostFields struct {
 	Cell       string `json:"cell"`
 	KeyVersion uint64 `json:"key_version"`
+	Class      string `json:"class"`
 	Expires    int64  `json:"expires"`
 }
 
@@ -1059,8 +1070,21 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 		ExpiresAt:   &exp,
 	}
 	if req.KyPost != nil {
-		if !s.checkKyPostSubmit(w, r.Context(), org, &req, msg, now) {
+		to, err := mailMessage(&req, msg, now)
+		if event := req.UID + req.RecurrenceID; err == nil && (strings.TrimSpace(req.UID) == "" || len(event) > maxEventUID || strings.ContainsFunc(event, unicode.IsControl)) {
+			err = outboxRefused("bad_kypost", "The UID of the event is required")
+		}
+		if err == nil {
+			err = s.outsideOrg(r.Context(), org, to)
+		}
+		if err != nil {
+			s.writeOutboxError(w, err)
 			return
+		}
+		// A newer answer replaces one that still waits; an answer for one date is about that date alone.
+		msg.EventUID = req.UID
+		if req.RecurrenceID != "" {
+			msg.EventUID += "\n" + req.RecurrenceID
 		}
 	} else {
 		if err := s.envelopeMessage(r.Context(), org, user, &req, msg); err != nil {
@@ -1079,46 +1103,47 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// checkKyPostSubmit checks external mail sealed to KyPost (EE10): sealed bytes and nothing
-// readable, a pinned key version, an expiry at most 24 hours (and KyPost's 5 minutes) ahead,
-// one of KyPost's methods, and a recipient outside this org. The server never re-seals; KyPost
-// refuses the payload if any field the client bound changes.
-func (s *Server) checkKyPostSubmit(w http.ResponseWriter, ctx context.Context, org store.OrgID, req *e2eeOutboxRequest, msg *store.OutboxMessage, now time.Time) bool {
+// mailMessage checks external mail sealed to KyPost (EE10) and completes msg with it: sealed bytes and
+// nothing readable, a pinned key version, an expiry at most 24 hours (and KyPost's 5 minutes) ahead and
+// one of KyPost's methods. The server never re-seals; KyPost refuses the payload if any field the client
+// bound changes. The caller checks that the recipient is outside (outsideOrg).
+func mailMessage(req *e2eeOutboxRequest, msg *store.OutboxMessage, now time.Time) (itip.Address, error) {
 	k := req.KyPost
-	bad := func(code, text string) bool {
-		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": text, "code": code})
-		return false
-	}
 	if len(req.Sealed) == 0 || req.Skeleton != "" || len(req.EnvelopeRecord) != 0 {
-		return bad("plaintext_refused", "External mail is sealed to KyPost and carries nothing readable")
+		return "", outboxRefused("plaintext_refused", "External mail is sealed to KyPost and carries nothing readable")
 	}
-	if k.Cell == "" || k.KeyVersion == 0 || k.KeyVersion > 1<<53 {
-		return bad("bad_kypost", "A KyPost cell and key version are required")
+	if k.Cell == "" || k.KeyVersion == 0 || k.KeyVersion > 1<<53 || k.Class != contentkey.ClassOutside || len(req.Sealed) > contentkey.MaxKyPostSealed {
+		return "", outboxRefused("bad_kypost", "A KyPost cell, key version and class are required")
 	}
 	expires := time.Unix(k.Expires, 0).UTC()
 	if !expires.After(now) || expires.After(now.Add(store.E2EEOutboxTTL+store.KyPostExpirySlack)) {
-		return bad("bad_kypost", "The expiry must be in the next 24 hours")
+		return "", outboxRefused("bad_kypost", "The expiry must be in the next 24 hours")
 	}
 	switch req.Method {
 	case itip.MethodRequest, itip.MethodCancel, itip.MethodReply:
 	default:
-		return bad("bad_kypost", "KyPost sends REQUEST, CANCEL and REPLY")
+		return "", outboxRefused("bad_kypost", "KyPost sends REQUEST, CANCEL and REPLY")
 	}
 	to, ok := itip.ParseAddress(req.Recipient)
 	if !ok {
-		return bad("bad_recipient", "The recipient is not a calendar address")
+		return "", outboxRefused("bad_recipient", "The recipient is not a calendar address")
 	}
-	// An org address is never external mail, whatever a client says (EE23): only a lookup that
-	// finds no account lets the message out, and a failed one refuses it for a retry.
-	if _, err := s.store.Users().CalendarUser(ctx, org, to.Email()); err == nil {
-		return bad("internal_recipient", "The recipient is in this organization: send an envelope")
-	} else if !errors.Is(err, store.ErrNotFound) {
-		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The recipient could not be checked; try again", "code": "unavailable"})
-		return false
+	msg.Kind, msg.Recipient, msg.Cell, msg.KeyVersion, msg.Class, msg.ExpiresAt = store.OutboxKyPost, string(to), k.Cell, k.KeyVersion, k.Class, &expires
+	msg.Method, msg.Sealed, msg.Body = req.Method, req.Sealed, []byte{} // nothing readable
+	return to, nil
+}
+
+// outsideOrg refuses an org's own address as external mail, whatever a client says (EE23): only a lookup
+// that finds no account lets the message out, and a failed one refuses it for a retry.
+func (s *Server) outsideOrg(ctx context.Context, org store.OrgID, to itip.Address) error {
+	_, err := s.store.Users().CalendarUser(ctx, org, to.Email())
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
 	}
-	msg.Kind, msg.Recipient, msg.Cell, msg.KeyVersion, msg.ExpiresAt = store.OutboxKyPost, string(to), k.Cell, k.KeyVersion, &expires
-	msg.Body = []byte{} // nothing readable
-	return true
+	if err != nil {
+		return err
+	}
+	return outboxRefused("internal_recipient", "The recipient is in this organization: send an envelope")
 }
 
 // isGroupMember checks whether userID is currently a member of groupID in org.

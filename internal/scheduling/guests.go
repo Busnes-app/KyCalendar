@@ -10,7 +10,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/itip"
 )
 
-// GuestMessage is one message of a GuestWrite: what it says it is, and the event it carries.
+// GuestMessage is one message of a GuestWrite: what it says it is, and the event it carries. Calendar is
+// nil for mail to somebody outside: it is sealed to KyPost, which reads and checks it.
 type GuestMessage struct {
 	To       itip.Address
 	Method   string
@@ -86,6 +87,9 @@ func (w GuestWrite) Check() (added []itip.Address, err error) {
 			return nil, refuse("guest_twice", "A guest is accounted for twice", m.To)
 		}
 		seen[m.To] = true
+		if m.Calendar == nil {
+			continue
+		}
 		if err := whole(m.Calendar); err != nil {
 			return nil, err
 		}
@@ -113,11 +117,11 @@ func (w GuestWrite) checkOrganizer(after []itip.Address, told map[itip.Address]b
 		if invited(m.To) {
 			want = itip.MethodRequest
 		}
-		// A cancellation to someone long removed is one sent again.
-		if m.Method != want || m.To == w.Self {
+		// A cancellation to someone long removed is one sent again; a new event has nobody to cancel.
+		if m.Method != want || m.To == w.Self || (want == itip.MethodCancel && w.Prev == nil) {
 			return nil, refuse("bad_message", "A message doesn't fit the guest list", m.To)
 		}
-		if want == itip.MethodRequest && (itip.Sequence(m.Calendar) != itip.Sequence(w.Next) || itip.Significant(w.Next, m.Calendar)) {
+		if want == itip.MethodRequest && m.Calendar != nil && (itip.Sequence(m.Calendar) != itip.Sequence(w.Next) || itip.Significant(w.Next, m.Calendar)) {
 			return nil, refuse("bad_message", "An invitation isn't for the event as saved", m.To)
 		}
 	}
@@ -158,6 +162,9 @@ func (w GuestWrite) checkAnswer(organizer itip.Address) error {
 	for _, m := range w.Messages {
 		if m.Method != itip.MethodReply || m.To != organizer {
 			return refuse("not_organizer", "Only the organizer can invite people or cancel", m.To)
+		}
+		if m.Calendar == nil {
+			return nil // the organizer is outside; KyPost reads the answer
 		}
 		from, err := itip.Guests(m.Calendar)
 		if err != nil || len(from) != 1 || from[0] != w.Self || itip.Answer(m.Calendar, w.Self) != answer {

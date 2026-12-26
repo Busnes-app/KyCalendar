@@ -78,7 +78,7 @@ func pinned(t *testing.T, path string, now time.Time) []contentkey.KyPostKey {
 func opens(t *testing.T, key contentkey.KyPostKey, secrets *sendingKeys) {
 	t.Helper()
 	m, sealed, err := contentkey.SealKyPostMail(contentkey.KyPostMail{Cell: "cell-1", Org: "org-1", SenderAccount: "anna",
-		Sender: "anna@example.com", Recipient: "bob@example.net", Method: "REQUEST", MessageID: strings.Repeat("A", 22), Expires: 1}, key, []byte("mail"))
+		Sender: "anna@example.com", Recipient: "bob@example.net", Class: contentkey.ClassOutside, Method: "REQUEST", MessageID: strings.Repeat("A", 22), Expires: 1}, key, []byte("mail"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func opens(t *testing.T, key contentkey.KyPostKey, secrets *sendingKeys) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := xwing.Open(priv, []byte("kycalendar/e2ee/v2/kypost-mail"), m.AAD(), sealed); err != nil || string(got) != "mail" {
+		if got, err := xwing.Open(priv, []byte("kycalendar/e2ee/v3/kypost-mail"), m.AAD(), sealed); err != nil || !strings.Contains(string(got), "mail") {
 			t.Fatalf("version %d doesn't open: %v", key.Version, err)
 		}
 		return
