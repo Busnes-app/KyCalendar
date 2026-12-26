@@ -56,10 +56,11 @@ type signingJSON struct {
 	Sealed []byte `json:"sealed"`
 }
 
-// sendingKeys is KyPost's secret file.
+// sendingKeys is KyPost's secret file. This command never writes rooms, and KyPost checks them.
 type sendingKeys struct {
 	Format string                  `json:"format"`
 	Cells  map[string][]sendingKey `json:"cells"`
+	Rooms  map[string]string       `json:"rooms,omitempty"`
 }
 
 type sendingKey struct {
@@ -136,12 +137,22 @@ func nextKey(key *signingKey, old contentkey.KyPostPinFile, now time.Time) (made
 		return made{}, err
 	}
 	var keep [][]byte
-	if len(valid) > 0 {
-		for _, rec := range old.Cells[key.cell].SendingKeys {
-			if r, err := contentkey.DecodeRecord(rec); err == nil && r.FieldInt("key version") == valid[0].Version {
-				keep = append(keep, rec)
-			}
+	for _, rec := range old.Cells[key.cell].SendingKeys {
+		r, err := contentkey.DecodeRecord(rec)
+		if err != nil || r.Type != contentkey.TypeKyPostKey {
+			return made{}, fmt.Errorf("%s: the pin file has a record that is not a sending key", key.cell)
 		}
+		version := r.FieldInt("key version")
+		// Browsers take the highest version, so the new key's must be above every old one.
+		if uint64(now.Unix()) <= version {
+			return made{}, fmt.Errorf("%s: sending key %d was made later than now, %s; check this computer's clock and try again", key.cell, version, now.UTC().Format(time.RFC3339))
+		}
+		if len(valid) > 0 && version == valid[0].Version {
+			keep = append(keep, rec)
+		}
+	}
+	if len(keep) == 0 {
+		return made{}, fmt.Errorf("%s: no sending key of the pin file can be used today, so the next one would have no reserve; make new keys with \"new\"", key.cell)
 	}
 	m := made{key: key}
 	if err := m.fill(keep, now, newestMonths); err != nil {
@@ -210,10 +221,10 @@ func (m *made) fill(keep [][]byte, now time.Time, months ...int) error {
 func dec(n uint64) []byte { return strconv.AppendUint(nil, n, 10) }
 
 // check says which keys a browser would take in every cell of the pin file. It fails unless all of
-// them are usable today, the signing key (if given) is the one the file names for its cell, and each
-// secret sending key (if given) belongs to a public one. With ownCell it looks only at the signing
-// key's cell and says so.
-func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ownCell bool, now time.Time, w io.Writer) error {
+// them are usable today, the signing key (if given) is the one the file names for its cell, and the
+// secrets (if given) hold every one of them. With added, the number of keys a run just made, it looks
+// only at the signing key's cell, says so, and wants the secrets of those newest keys alone.
+func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, added int, now time.Time, w io.Writer) error {
 	if len(f.Cells) == 0 {
 		return errors.New("the pin file names no keys")
 	}
@@ -229,7 +240,7 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ow
 	slices.Sort(cells)
 	result := "OK"
 	for _, cell := range cells {
-		if ownCell && cell != key.cell {
+		if added > 0 && cell != key.cell {
 			fmt.Fprintf(w, "\nCell %s\n  Not checked\n", cell)
 			result = "OK for " + key.cell + " only"
 			continue
@@ -249,6 +260,15 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ow
 			}
 			ids = append(ids, shortNumber(id))
 		}
+		if secrets != nil {
+			need := keys
+			if added > 0 {
+				need = keys[:added]
+			}
+			if err := secrets.cover(cell, need); err != nil {
+				return err
+			}
+		}
 		slices.Sort(ids)
 		fmt.Fprintf(w, "\nCell %s\n  Signing key: %s\n", cell, strings.Join(ids, ", "))
 		if key != nil && cell != key.cell {
@@ -265,32 +285,19 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ow
 		}
 		fmt.Fprintf(w, "  Make the next key by %s\n", date(first).AddDate(0, -renewMonths, 0).Format(time.DateOnly))
 	}
-	if secrets != nil {
-		if err := secrets.match(f, now); err != nil {
-			return err
-		}
-	}
 	fmt.Fprintln(w, "\n"+result)
 	return nil
 }
 
-// match reports a secret key that belongs to no public key of the file.
-func (s *sendingKeys) match(f contentkey.KyPostPinFile, now time.Time) error {
-	for cell, secrets := range s.Cells {
-		keys, err := usable(f, cell, now)
-		if err != nil {
-			return err
-		}
-		for _, sec := range secrets {
+// cover reports a pinned key whose secret is missing. More secrets than pinned keys are fine: KyPost
+// keeps a retired one for browsers that still have an older build.
+func (s *sendingKeys) cover(cell string, keys []contentkey.KyPostKey) error {
+	for _, k := range keys {
+		if !slices.ContainsFunc(s.Cells[cell], func(sec sendingKey) bool {
 			priv, err := xwing.FromSeed(sec.Seed)
-			if err != nil {
-				return fmt.Errorf("%s: sending key %d is damaged", cell, sec.Version)
-			}
-			if !slices.ContainsFunc(keys, func(k contentkey.KyPostKey) bool {
-				return k.Version == sec.Version && k.NotAfter == uint64(sec.NotAfter) && bytes.Equal(k.PublicKey, priv.Public().Bytes())
-			}) {
-				return fmt.Errorf("%s: secret sending key %d has no public key in the pin file", cell, sec.Version)
-			}
+			return err == nil && sec.Version == k.Version && uint64(sec.NotAfter) == k.NotAfter && bytes.Equal(priv.Public().Bytes(), k.PublicKey)
+		}) {
+			return fmt.Errorf("%s: the secret of sending key %d is missing in KyPost's file", cell, k.Version)
 		}
 	}
 	return nil
@@ -322,6 +329,7 @@ func readPins(path string) (f contentkey.KyPostPinFile, err error) {
 	return f, decodeStrict(raw, &f)
 }
 
+// readSendingKeys refuses what KyPost refuses at its start (its ParseSealedKeys).
 func readSendingKeys(path string) (*sendingKeys, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -330,6 +338,21 @@ func readSendingKeys(path string) (*sendingKeys, error) {
 	var s sendingKeys
 	if err := decodeStrict(raw, &s); err != nil || s.Format != sendingFormat || len(s.Cells) == 0 {
 		return nil, errors.New("this is not a file with KyPost's sending keys")
+	}
+	for cell, keys := range s.Cells {
+		if len(keys) == 0 {
+			return nil, fmt.Errorf("%s: KyPost's file has no sending keys for this cell", cell)
+		}
+		seen := map[uint64]bool{}
+		for _, k := range keys {
+			if _, err := xwing.FromSeed(k.Seed); err != nil || k.Version == 0 || k.NotAfter <= 0 {
+				return nil, fmt.Errorf("%s: sending key %d in KyPost's file is damaged", cell, k.Version)
+			}
+			if seen[k.Version] {
+				return nil, fmt.Errorf("%s: KyPost's file has sending key %d twice", cell, k.Version)
+			}
+			seen[k.Version] = true
+		}
 	}
 	return &s, nil
 }

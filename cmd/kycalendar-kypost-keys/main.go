@@ -50,7 +50,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer, now time.Time)
 	out := fs.String("out", "", "new directory for the files")
 	pins := fs.String("pins", "", "public pin file")
 	signing := fs.String("signing-key", "", "signing key file, sealed with its passphrase")
-	sending := fs.String("sending-keys", "", "KyPost's secret sending keys, as this command wrote them")
+	sending := fs.String("sending-keys", "", "KyPost's file with its secret sending keys")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer, now time.Time)
 				return err
 			}
 		}
-		return check(file, key, secrets, false, now, stdout)
+		return check(file, key, secrets, 0, now, stdout)
 	}
 	return errors.New(usage)
 }
@@ -222,7 +222,7 @@ func (m made) write(dir, pass string, now time.Time, stdout io.Writer) (err erro
 		}
 		fmt.Fprintf(stdout, "%s  %s\n", kind, filepath.Join(dir, n))
 	}
-	return check(pins, key, secrets, true, now, stdout)
+	return check(pins, key, secrets, len(m.secrets.Cells[key.cell]), now, stdout)
 }
 
 // writeNew writes v as JSON to a file that doesn't exist yet and only its owner can read.

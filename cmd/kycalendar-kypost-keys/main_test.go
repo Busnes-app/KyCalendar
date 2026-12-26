@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +147,22 @@ func TestKeysFromNewToNext(t *testing.T) {
 	if _, err := keys(t, later, passphrase, "check", "-pins", filepath.Join(second, pinsFile), "-signing-key", signing); err != nil {
 		t.Fatalf("the signing key doesn't belong to the new file: %v", err)
 	}
+	// KyPost needs the new key beside those it has. The retired one, no longer pinned, may stay.
+	merged := secretsIn(t, sending)
+	merged.Cells["cell-1"] = append(merged.Cells["cell-1"], added.Cells["cell-1"]...)
+	merged.Rooms = map[string]string{"cell-1": "https://chat.example.com"}
+	mergedFile := filepath.Join(dir, "merged.json")
+	if err := writeNew(mergedFile, merged); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		file string
+		ok   bool
+	}{"merged": {mergedFile, true}, "only the old ones": {sending, false}, "only the new one": {filepath.Join(second, sendingFile), false}} {
+		if out, err := keys(t, later, "", "check", "-pins", filepath.Join(second, pinsFile), "-sending-keys", tc.file); (err == nil) != tc.ok || strings.Contains(out, "OK") != tc.ok {
+			t.Errorf("KyPost's file, %s: %v\n%s", name, err, out)
+		}
+	}
 	// The first file has a key that ended by now.
 	if _, err := keys(t, start.AddDate(1, 1, 0), "", "check", "-pins", pins); err == nil {
 		t.Fatal("check passed a file with an ended key")
@@ -211,6 +228,91 @@ func TestCheckRefusesKeysThatDontBelongTogether(t *testing.T) {
 	}
 	if _, err := openSigning(bytes.Replace(raw, []byte("cell-1"), []byte("cell-2"), 1), passphrase); err == nil {
 		t.Error("the signing key opened under another cell's name")
+	}
+}
+
+// What KyPost would refuse, or what lacks a pinned key, is never OK.
+func TestCheckRefusesKyPostFilesItCantUse(t *testing.T) {
+	dir := t.TempDir()
+	m, err := newKeys("cell-1", start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := newKeys("cell-1", start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins := filepath.Join(dir, "pins.json")
+	if err := writeNew(pins, m.pins); err != nil {
+		t.Fatal(err)
+	}
+	good := m.secrets.Cells["cell-1"]
+	with := func(change func(k *sendingKey)) map[string][]sendingKey {
+		c := slices.Clone(good)
+		change(&c[1])
+		return map[string][]sendingKey{"cell-1": c}
+	}
+	extra := with(func(*sendingKey) {})
+	extra["cell-2"] = other.secrets.Cells["cell-1"]
+	for name, tc := range map[string]struct {
+		cells map[string][]sendingKey
+		ok    bool
+	}{
+		"as made":            {with(func(*sendingKey) {}), true},
+		"another cell too":   {extra, true},
+		"no cells":           {map[string][]sendingKey{}, false},
+		"a cell without any": {map[string][]sendingKey{"cell-1": {}}, false},
+		"an empty cell too":  {map[string][]sendingKey{"cell-1": good, "cell-2": {}}, false},
+		"another cell":       {map[string][]sendingKey{"cell-2": good}, false},
+		"one missing":        {map[string][]sendingKey{"cell-1": good[:1]}, false},
+		"one twice":          {map[string][]sendingKey{"cell-1": append(slices.Clone(good), good[0])}, false},
+		"another version":    {with(func(k *sendingKey) { k.Version++ }), false},
+		"another end":        {with(func(k *sendingKey) { k.NotAfter++ }), false},
+		"another seed":       {with(func(k *sendingKey) { k.Seed = other.secrets.Cells["cell-1"][1].Seed }), false},
+		"a damaged extra":    {map[string][]sendingKey{"cell-1": append(slices.Clone(good), sendingKey{Version: 1, Seed: []byte("x"), NotAfter: 1})}, false},
+	} {
+		file := filepath.Join(t.TempDir(), "keys.json")
+		if err := writeNew(file, sendingKeys{Format: sendingFormat, Cells: tc.cells}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := keys(t, start, "", "check", "-pins", pins, "-sending-keys", file); (err == nil) != tc.ok || strings.Contains(out, "OK") != tc.ok {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+	}
+}
+
+func TestNextNeedsAReserveAndARightClock(t *testing.T) {
+	m, err := newKeys("cell-1", start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		now  time.Time
+		want string
+	}{
+		"every key ended":      {start.AddDate(2, 0, 1), "no reserve"},
+		"the same second":      {start, "clock"},
+		"the second key's":     {start.Add(time.Second), "clock"},
+		"an hour behind":       {start.Add(-time.Hour), "clock"},
+		"a year behind":        {start.AddDate(-1, 0, 0), "clock"},
+		"right after the last": {start.Add(2 * time.Second), ""},
+	} {
+		_, err := nextKey(m.key, m.pins, tc.now)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Another kind of record among the keys is an error, not a panic.
+	rec, err := contentkey.NewRecord(contentkey.TypeReply, "org", []byte("anna"), nil, []byte("bob"), nil, []byte("uid"), nil, dec(0),
+		[]byte("20270115T120000Z"), []byte("ACCEPTED"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := m.pins.Cells["cell-1"]
+	c.SendingKeys = append(slices.Clone(c.SendingKeys), rec.Encode())
+	m.pins.Cells["cell-1"] = c
+	if _, err := nextKey(m.key, m.pins, start.AddDate(0, 10, 0)); err == nil || !strings.Contains(err.Error(), "not a sending key") {
+		t.Errorf("another record: %v", err)
 	}
 }
 
