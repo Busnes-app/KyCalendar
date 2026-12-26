@@ -241,6 +241,9 @@ the `kymessage-chat` launch URL's origin.
   again until that person's own update has come. Two people's addresses can't be swapped directly, as each update
   waits for the other and KyIdentity shows both as failed: move one person to a third address and wait for its delivery first.
   An ID token issued no later than the directory's last event about the person only fills an empty address.
+  **Usernames** follow KyIdentity as well (`preferred_username`, `userName`), also for a disabled person. A taken
+  one answers 503 too, unless the event ends access, but the account then goes by `member-` and its ID, so two
+  people can swap names directly.
 - **Who gets the action.** `GET /api/suite/people?email=…` (repeated, 1 to 100 addresses) answers
   which addresses are organisation people, with the search's rate limit, minute cache and
   empty-list-on-failure rules. The event view asks it once for the organizer and attendees but
