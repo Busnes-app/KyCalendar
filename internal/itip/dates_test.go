@@ -1,7 +1,9 @@
 package itip
 
 import (
+	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -162,7 +164,7 @@ func TestSeriesCopy(t *testing.T) {
 		"every day":            {weekly(t, "WEEKLY=>DAILY"), map[string]string{"": ask, d18: no, "20261219T090000": ask}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := SeriesCopy(c.request, have(), benA)
+			got, err := SeriesCopy(c.request, have(), benA, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -172,7 +174,18 @@ func TestSeriesCopy(t *testing.T) {
 			}
 		})
 	}
-	first, err := SeriesCopy(moveTo(t, weekly(t, "PARTSTAT=NEEDS-ACTION=>PARTSTAT=ACCEPTED"), d18, "20261218T120000"), nil, benA)
+	// The same answer as to the series: only for a date answered on its own does the copy go on saying so.
+	same := weekly(t)
+	if err := errors.Join(AnswerSeries(same, benA, yes, nil), AnswerDate(same, d18, benA, yes)); err != nil {
+		t.Fatal(err)
+	}
+	for own, want := range map[bool][]string{false: {""}, true: {"", d18}} {
+		got, err := SeriesCopy(weekly(t), same, benA, map[string]bool{d18: own})
+		if err != nil || !slices.Equal(Dates(got), want) {
+			t.Errorf("own %v: %v, %v", own, Dates(got), err)
+		}
+	}
+	first, err := SeriesCopy(moveTo(t, weekly(t, "PARTSTAT=NEEDS-ACTION=>PARTSTAT=ACCEPTED"), d18, "20261218T120000"), nil, benA, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

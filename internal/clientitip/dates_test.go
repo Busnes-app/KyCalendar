@@ -429,6 +429,84 @@ func TestDatesOfAMailedGuestInvitedAgain(t *testing.T) {
 	}
 }
 
+// By mail it is the same: a proven answer to a date that was changed on its own counts by itself, also when the
+// series changed after it was written. Any other date goes with the series, and an answer from before the guest was
+// invited again counts for none.
+func TestAMailedAnswerToAChangedDate(t *testing.T) {
+	const day, plain = "20261211T090000Z", "20261212T090000Z"
+	alice, _, _ := withPat(t)
+	alice.approved(lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"), patAddr)
+	first := itip.Sequence(calOf(t, alice.copy.Base))
+	alice.approved(alice.oneDate(day, 2), patAddr)
+	seq := itip.Sequence(calOf(t, alice.copy.Base))
+	series := func(place string) []byte {
+		cal := calOf(t, alice.copy.Base)
+		for _, ev := range events(cal) {
+			if ridOf(ev) == "" {
+				ev.Props.SetText(ical.PropLocation, place)
+			}
+		}
+		return encoded(t, cal)
+	}
+	alice.approved(series("Room 2"), patAddr)
+	changed := alice.copy
+	if g := changed.State.Instance("").Guest("mailto:" + patAddr); g.Newest().Since <= uint64(seq) || changed.State.Instance(day).Moved != uint64(seq) {
+		t.Fatalf("not the case: %+v", g)
+	}
+	answer := func(seq int, key, proof string, more ...string) (*MailAnswer, string) {
+		t.Helper()
+		in := alice.mailed(answerMail(uidOf(calOf(t, alice.copy.Base)), "mailto:alice@acme.example", patAddr, "TENTATIVE", strconv.Itoa(seq), "20261209T083000Z", append(more, "RECURRENCE-ID:"+key)...), "REPLY", patAddr, proof)
+		in.Arrived = tNow.Add(time.Hour)
+		a := alice.mailReply(alice.signed(in, ""), false)
+		said := ""
+		if d, _, _ := alice.copy.State.AnswerOn(key, "mailto:"+patAddr); d != nil {
+			said = d.PartStat
+		}
+		return a, said
+	}
+	for name, c := range map[string]struct {
+		seq        int
+		key, proof string
+		more       []string
+		counts     bool
+	}{
+		"the date":                      {seq, day, "sender", nil, true},
+		"before the date was changed":   {first, day, "sender", nil, false},
+		"a version nobody sent":         {seq + 9, day, "sender", nil, false},
+		"another start":                 {seq, day, "sender", []string{"DTSTART:20261211T090000Z"}, false},
+		"not proven":                    {seq, day, "provider", nil, false},
+		"names no version":              {0, day, "sender", nil, false},
+		"a date without its own change": {seq, plain, "sender", nil, false},
+	} {
+		alice.copy = Copy{Base: changed.Base, State: changed.State.Clone()}
+		a, said := answer(c.seq, c.key, c.proof, c.more...)
+		if counted := a.State != nil; counted != c.counts || c.counts && said != "TENTATIVE" {
+			t.Errorf("%s: %+v, says %q", name, a, said)
+		}
+	}
+	// Where it isn't known since when the guest is invited, the stricter rule stays.
+	alice.copy = Copy{Base: changed.Base, State: changed.State.Clone()}
+	alice.copy.State.Instance("").Guest("mailto:" + patAddr).Invited = 0
+	if a, _ := answer(seq, day, "sender"); a.State != nil || a.Current {
+		t.Errorf("invited nobody knows when: %+v", a)
+	}
+	// Invited again, the older version among those sent or not.
+	for _, kept := range []bool{false, true} {
+		alice.copy = Copy{Base: changed.Base, State: changed.State.Clone()}
+		alice.approved(alice.copy.Base)
+		alice.approved(alice.copy.Base, patAddr)
+		if g := alice.copy.State.Instance("").Guest("mailto:" + patAddr); kept {
+			g.Versions = append([]skeleton.GuestVersion{{Sequence: uint64(seq), Since: uint64(first)}}, g.Versions...)
+		}
+		if a, _ := answer(seq, day, "sender"); a.State != nil || a.Current {
+			t.Errorf("from before the new invitation: %+v", a)
+		}
+		if a, said := answer(itip.Sequence(calOf(t, alice.copy.Base)), day, "sender"); a.State == nil || said != "TENTATIVE" {
+			t.Errorf("after the new invitation: %+v, says %q", a, said)
+		}
+	}
+}
+
 // Every message says all there is to say about the series: an older one that arrives late changes nothing, and
 // one that never arrived is made good by the next, also for a date that was cancelled.
 func TestSingleDatesOutOfOrder(t *testing.T) {
@@ -691,6 +769,192 @@ func TestSingleDatesByMail(t *testing.T) {
 	for _, about := range []string{"COMMENT:x", "RECURRENCE-ID:" + day, "RECURRENCE-ID:20261212T090000Z"} {
 		if a := answer("DECLINED", "20261209T123000Z", about); a.Outcome != MailHistory || a.Object != nil {
 			t.Fatalf("%s after a signed answer: %+v", about, a)
+		}
+	}
+}
+
+// answeredSeries is alice's daily series with day at another time, which bob answered yes as a whole.
+func answeredSeries(t *testing.T, day string) (alice, bob *desk, change func(title, place string) Message) {
+	t.Helper()
+	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	in := calendar.EventInput{Title: marker, Description: "agenda", Start: start, End: start.Add(time.Hour), Zone: time.UTC, Repeat: calendar.Repeat{Freq: "daily"}}
+	o := newOffice(t, "alice", "bob")
+	alice, bob = o.desk["alice"], o.desk["bob"]
+	bob.take(bob.open(msgTo(t, alice.save(encoded(t, calendar.NewEvent("uid-lunch", in, tNow)), nil, "bob"), "bob")))
+	bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 2), nil, "bob"), "bob")))
+	alice.reply(bob.says("", "ACCEPTED"), "bob")
+	return alice, bob, func(title, place string) Message {
+		t.Helper()
+		cal := calOf(t, alice.copy.Base)
+		in.Title, in.Location = title, place
+		if err := calendar.EditAll(cal, in, tNow); err != nil {
+			t.Fatal(err)
+		}
+		return msgTo(t, alice.save(encoded(t, cal), nil, "bob"), "bob")
+	}
+}
+
+// planned is what d's answer for date key would make of copy at, told or not. It files nothing.
+func (d *desk) planned(at Copy, key, partstat string, quiet bool) *GuestPlan {
+	d.t.Helper()
+	plan, err := d.env.PlanAnswer(AnswerEdit{Object: at.Base, State: at.State, Answer: partstat, Date: key, Quiet: quiet})
+	if err != nil || quiet == (len(plan.Messages) > 0) {
+		d.t.Fatalf("%+v, %v", plan, err)
+	}
+	return plan
+}
+
+func notes(st skeleton.State) map[string]skeleton.DateAnswer {
+	out := map[string]skeleton.DateAnswer{}
+	for _, in := range st {
+		if in.Answered != 0 {
+			out[in.RecurrenceID] = in.Answered
+		}
+	}
+	return out
+}
+
+func sameAnswers(t *testing.T, when, day, series, date string, desks ...*desk) {
+	t.Helper()
+	for _, d := range desks {
+		if s, one := on(t, d.copy.Base, "", "bob"), on(t, d.copy.Base, day, "bob"); s != series || one != date {
+			t.Fatalf("%s: %s has %s and %s for the date, want %s and %s", when, d.p.id, s, one, series, date)
+		}
+	}
+}
+
+// A changed date that only has the answer to the series goes with the next one to the series, however often the
+// series asks again before that, and whether or not the organizer is told.
+func TestDatesGoWithTheSeries(t *testing.T) {
+	const day = "20261211T090000Z"
+	for _, times := range []int{1, 3} {
+		for _, quiet := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d changes, quiet %v", times, quiet), func(t *testing.T) {
+				alice, bob, change := answeredSeries(t, day)
+				if n := notes(bob.copy.State); len(n) != 0 {
+					t.Fatalf("a note without a question: %v", n)
+				}
+				for i := range times {
+					bob.take(bob.open(change(marker, fmt.Sprint("Room ", i))))
+					sameAnswers(t, "asked again", day, "NEEDS-ACTION", "ACCEPTED", alice, bob)
+					if n := notes(bob.copy.State); !reflect.DeepEqual(n, map[string]skeleton.DateAnswer{day: skeleton.WithSeries}) {
+						t.Fatalf("after change %d: %v", i, n)
+					}
+				}
+				plan := bob.keep(bob.planned(bob.copy, "", "TENTATIVE", quiet), nil, "")
+				if n := notes(bob.copy.State); len(n) != 0 {
+					t.Fatalf("a note after the answer: %v", n)
+				}
+				sameAnswers(t, "answered", day, "TENTATIVE", "TENTATIVE", bob)
+				if !quiet {
+					alice.reply(plan.Messages[0], "bob")
+					sameAnswers(t, "answered", day, "TENTATIVE", "TENTATIVE", alice)
+				}
+				// And so does the next one, without a question in between.
+				alice.reply(bob.says("", "DECLINED"), "bob")
+				sameAnswers(t, "answered twice", day, "DECLINED", "DECLINED", alice, bob)
+			})
+		}
+	}
+}
+
+// Where the answers alone say it, the copy stays as it was: nothing is noted while the date has the series' answer, or
+// none.
+func TestNoNoteWithoutNeed(t *testing.T) {
+	const day = "20261211T090000Z"
+	alice, bob, change := answeredSeries(t, day)
+	bob.take(bob.open(change("another title", "")))
+	sameAnswers(t, "another title", day, "ACCEPTED", "ACCEPTED", alice, bob)
+	if n := notes(bob.copy.State); len(n) != 0 {
+		t.Fatalf("the series wasn't asked again: %v", n)
+	}
+	o := newOffice(t, "alice", "bob")
+	alice, bob = o.desk["alice"], o.desk["bob"]
+	bob.take(bob.open(msgTo(t, alice.save(lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY"), nil, "bob"), "bob")))
+	bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 2), nil, "bob"), "bob")))
+	alice.reply(bob.says("", "DECLINED"), "bob")
+	bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 4), nil, "bob"), "bob")))
+	sameAnswers(t, "the date asks again", day, "DECLINED", "NEEDS-ACTION", alice, bob)
+	if n := notes(bob.copy.State); len(n) != 0 {
+		t.Fatalf("a note about no answer: %v", n)
+	}
+}
+
+// An answer to the date itself stays, before and after the series asks again, also when it is the one to the series
+// and when the organizer isn't told. Of two devices of the guest the one that saves second is refused and does its work
+// again on what is stored, so that holds in either order.
+func TestDatesAnsweredAloneStay(t *testing.T) {
+	const day = "20261211T090000Z"
+	for i := range 16 {
+		first, quiet, partstat, places := i&1 != 0, i&2 != 0, "ACCEPTED", []string{"Room 2", "Room 3"}
+		if i&4 != 0 {
+			partstat = "DECLINED"
+		}
+		if i&8 != 0 {
+			places[1] = places[0] // the second change is only one of the title, which asks nobody
+		}
+		t.Run(fmt.Sprintf("%s, answered first %v, quiet %v, then %s", partstat, first, quiet, places[1]), func(t *testing.T) {
+			alice, bob, change := answeredSeries(t, day)
+			ask := change(marker, places[0])
+			before := bob.copy // on both devices
+			update := func() *GuestPlan {
+				inv := bob.open(ask)
+				plan, err := bob.env.PlanAnswer(AnswerEdit{Object: inv.Object, State: inv.State})
+				if err != nil || notes(plan.State)[day] == skeleton.WithSeries == (bob.copy.State.Instance(day).Sent != nil || notes(bob.copy.State)[day] == skeleton.Alone) {
+					t.Fatalf("%v, %v", notes(plan.State), err)
+				}
+				return plan
+			}
+			var one *GuestPlan
+			if first {
+				update() // on the other device, which is refused
+				one = bob.keep(bob.planned(before, day, partstat, quiet), nil, "")
+				bob.keep(update(), nil, itip.MethodRequest)
+			} else {
+				bob.keep(update(), nil, itip.MethodRequest)
+				bob.planned(before, day, partstat, quiet) // on the other device, which is refused
+				one = bob.keep(bob.planned(bob.copy, day, partstat, quiet), nil, "")
+			}
+			want := map[string]skeleton.DateAnswer{}
+			desks := []*desk{bob}
+			if quiet {
+				want[day] = skeleton.Alone
+			} else {
+				alice.reply(one.Messages[0], "bob")
+				desks = append(desks, alice)
+			}
+			check := func(when, series string) {
+				t.Helper()
+				sameAnswers(t, when, day, series, partstat, desks...)
+				if n := notes(bob.copy.State); !reflect.DeepEqual(n, want) {
+					t.Fatalf("%s: %v", when, n)
+				}
+			}
+			check("answered alone", "NEEDS-ACTION")
+			alice.reply(bob.says("", "ACCEPTED"), "bob")
+			check("the series answered", "ACCEPTED")
+			bob.take(bob.open(change("Another title", places[1])))
+			alice.reply(bob.says("", "TENTATIVE"), "bob")
+			check("after the next change", "TENTATIVE")
+		})
+	}
+}
+
+// The same for a date only the guest says something about: the organizer's next version doesn't have it.
+func TestADateAnsweredLikeTheSeriesStays(t *testing.T) {
+	const plain = "20261214T090000Z"
+	for _, quiet := range []bool{false, true} {
+		alice, bob, change := answeredSeries(t, "20261211T090000Z")
+		one := bob.keep(bob.planned(bob.copy, plain, "ACCEPTED", quiet), nil, "")
+		desks := []*desk{bob}
+		if !quiet {
+			alice.reply(one.Messages[0], "bob")
+		}
+		bob.take(bob.open(change("Another title", "")))
+		alice.reply(bob.says("", "DECLINED"), "bob")
+		sameAnswers(t, fmt.Sprint("quiet ", quiet), plain, "DECLINED", "ACCEPTED", desks...)
+		if counts, _, _ := alice.copy.State.AnswerOn(plain, "mailto:bob@acme.example"); counts == nil || (counts.PartStat == "ACCEPTED") == quiet {
+			t.Fatalf("quiet %v: alice counts %+v", quiet, counts)
 		}
 	}
 }

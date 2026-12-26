@@ -135,6 +135,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 func (out *Invitation) next(method string, msg, have *ical.Calendar, foreign bool, self itip.Address) (next *ical.Calendar, kept bool, err error) {
 	over := have != nil && itip.Ended(have)
 	stays := have // what of the copy goes on in the next one
+	var own map[string]bool
 	if foreign {
 		stays = nil
 	}
@@ -155,14 +156,17 @@ func (out *Invitation) next(method string, msg, have *ical.Calendar, foreign boo
 		if over {
 			out.Outcome = InvitationAgain
 		}
-		next, err = itip.SeriesCopy(msg, nil, self)
+		next, err = itip.SeriesCopy(msg, nil, self, nil)
 	default:
 		out.Outcome = InvitationUpdate
 		if out.TimesOnly && stays != nil {
 			keepText(msg, stays)
 			kept = true
 		}
-		next, err = itip.SeriesCopy(msg, stays, self)
+		if stays != nil {
+			own = ownDates(stays, out.State, self)
+		}
+		next, err = itip.SeriesCopy(msg, stays, self, own)
 	}
 	if err != nil {
 		return nil, false, ErrEnvelope
@@ -170,6 +174,15 @@ func (out *Invitation) next(method string, msg, have *ical.Calendar, foreign boo
 	for _, rid := range out.State.Dates() {
 		if itip.AnswerOn(next, rid, self) == "NEEDS-ACTION" {
 			out.State.DateGone(rid) // asked again, or gone: the answer to it is no longer one of its own
+		}
+	}
+	if own != nil {
+		// Such a date keeps an answer that only came from the series, which asks again. The copy notes it: from the
+		// answers alone it would be one of its own now.
+		for _, rid := range itip.Dates(next) {
+			if a := itip.AnswerOn(next, rid, self); !own[rid] && a != "NEEDS-ACTION" && a != itip.Answer(next, self) {
+				out.State.Instance(rid).Answered = skeleton.WithSeries
+			}
 		}
 	}
 	return next, kept, nil
@@ -292,6 +305,11 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 			err = itip.AnswerDate(next, rid, self, answer)
 		} else {
 			err = itip.AnswerSeries(next, self, answer, ownDates(next, plan.State, self))
+			for i := range plan.State {
+				if plan.State[i].Answered == skeleton.WithSeries {
+					plan.State[i].Answered = 0
+				}
+			}
 		}
 		if err != nil {
 			return nil, ErrPlan
@@ -302,6 +320,9 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 				return nil, err
 			}
 			plan.NotTold = []Untold{{string(org), id}}
+			if rid != "" {
+				plan.State.Instance(rid).Answered = skeleton.Alone
+			}
 		} else if err := e.answer(plan, next, rid, self, org); err != nil {
 			return nil, err
 		}
@@ -315,14 +336,15 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 }
 
 // ownDates are the changed dates of the account's copy that it answered on their own: the organizer was told so, or
-// the answer isn't the one to the series.
+// the answer isn't the one to the series, unless the copy has a note that says which it is.
 func ownDates(cal *ical.Calendar, st skeleton.State, self itip.Address) map[string]bool {
-	own := map[string]bool{}
+	own, with := map[string]bool{}, map[string]bool{}
 	for _, in := range st {
-		own[in.RecurrenceID] = in.Sent != nil
+		own[in.RecurrenceID] = in.Sent != nil || in.Answered == skeleton.Alone
+		with[in.RecurrenceID] = in.Answered == skeleton.WithSeries
 	}
 	for _, rid := range itip.Dates(cal) {
-		own[rid] = own[rid] || itip.AnswerOn(cal, rid, self) != itip.Answer(cal, self)
+		own[rid] = own[rid] || !with[rid] && itip.AnswerOn(cal, rid, self) != itip.Answer(cal, self)
 	}
 	return own
 }
@@ -377,7 +399,7 @@ func (e *Env) answer(plan *GuestPlan, cal *ical.Calendar, rid string, self, org 
 	if err != nil {
 		return err
 	}
-	plan.Messages, in.Sent = []Message{*msg}, &pair
+	plan.Messages, in.Sent, in.Answered = []Message{*msg}, &pair, 0
 	return nil
 }
 

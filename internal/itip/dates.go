@@ -162,8 +162,9 @@ func AnswerDate(cal *ical.Calendar, rid string, self Address, partstat string) e
 
 // SeriesCopy is AttendeeCopy for a series: self's answer is kept date by date. The one to the series stays
 // unless SeriesMoved; one to a date stays while that date is what it was, also where only self's copy says
-// something about it. A date that is new or changed asks again.
-func SeriesCopy(request, existing *ical.Calendar, self Address) (*ical.Calendar, error) {
+// something about it. A date that is new or changed asks again. own are the dates self answered on their own: the
+// copy goes on saying so where the answer is the one to the series, too.
+func SeriesCopy(request, existing *ical.Calendar, self Address, own map[string]bool) (*ical.Calendar, error) {
 	out, err := clone(request)
 	if err != nil {
 		return nil, err
@@ -206,7 +207,7 @@ func SeriesCopy(request, existing *ical.Calendar, self Address) (*ical.Calendar,
 			continue // gone, or no longer the date that was answered
 		}
 		ps := AnswerOf(had, self)
-		if ps == AnswerOf(c, self) {
+		if ps == AnswerOf(c, self) && !own[rid] {
 			continue
 		}
 		setAnswer(c, self, ps)
