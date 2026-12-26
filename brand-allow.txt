@@ -6,3 +6,5 @@ web/src/vite-env\.d\.ts:^declare const __KY_BRAND__: 'ky' \| 'krotri';$  # the b
 web/playwright\.config\.mjs:^\s+command: process\.env\.KY_BROWSER_BRAND === 'krotri' \? 'node browser/hosted-server\.mjs' : 'node browser/server\.mjs',$  # the exact test-only build profile selector, not display copy
 web/src/components/AppHeader\.tsx:^\s+const role = user\?\.role === 'admin' \? 'Administrator' : profile === 'krotri' \? null : 'Everyday account';$  # the build profile ID, not copy
 web/src/pages/PersonalSettings\.tsx:^\s+const role = ROLE\[user\.role\] \?\? \(profile === 'krotri' \? null : 'Everyday account'\);$  # the build profile ID, not copy
+web/src/calendarWasm\.ts:^\s+told\?: 'inside' \| 'krotri' \| 'outside';$  # a value the wasm module reports and events store, not copy
+web/src/components/Guests\.tsx:^\s+kypost_krotri_no_key: `  # an error code of the mail server, not copy

@@ -78,7 +78,7 @@ export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'd
 export type GuestResult = {
   steps?: ShareStep[]; body?: string; notSetUp?: string[];
   /** `gone`: the server knows nobody with this address any more. `krotri`: it is in another organization. */
-  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true; krotri?: true })[]; mail?: MailPreview[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
+  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true; elsewhere?: true })[]; mail?: MailPreview[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
   people?: GuestPerson[];
   /** `mail`: it came by ordinary mail from `mailFrom`. `proven`: their own mail domain signed all of it. */
   kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed' | 'mail'; from?: GuestPerson; mailFrom?: string; proven?: boolean; answerable?: boolean;

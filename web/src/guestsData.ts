@@ -26,7 +26,7 @@ export class MailUnseen extends Error {
 }
 
 /** Who has an address: somebody in this organization, somebody in another one on Krotri, or nobody on Krotri. */
-export type Reach = 'inside' | 'krotri' | 'outside';
+export type Reach = 'inside' | 'elsewhere' | 'outside';
 /** `mail`: people outside can be told by ordinary mail. `approved`: exactly these mails were seen. */
 export type Mailing = { mail?: boolean; approved?: MailPreview[] };
 
@@ -177,7 +177,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       if (!response.ok) throw new ApiError(response.status, 'outside', typeof body?.error === 'string' ? body.error : 'Calendar could not look up that address. Try again.');
       if (!list(body?.recipients)) throw new Error(UNCLEAR);
       for (const r of body.recipients as { address?: unknown; class?: unknown }[]) {
-        if (typeof r?.address === 'string') map.set(r.address.toLowerCase(), r.class === 'outside' ? 'outside' : 'krotri');
+        if (typeof r?.address === 'string') map.set(r.address.toLowerCase(), r.class === 'outside' ? 'outside' : 'elsewhere');
       }
     }
     for (const a of addresses) if (map.has(a)) reaches.set(a, map.get(a)!);
@@ -194,8 +194,8 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       if (signal.aborted || about.some((a) => !before.includes(a))) throw error;
       return new Map<string, Reach>();
     });
-    const krotri = about.filter((a) => found.get(a) === 'krotri');
-    if (krotri.length > 0) throw new GuestsRefused(krotri.map((email) => ({ email, krotri: true })));
+    const elsewhere = about.filter((a) => found.get(a) === 'elsewhere');
+    if (elsewhere.length > 0) throw new GuestsRefused(elsewhere.map((email) => ({ email, elsewhere: true })));
     return absent.filter((a) => found.get(a) === 'outside' || before.includes(a));
   }
 

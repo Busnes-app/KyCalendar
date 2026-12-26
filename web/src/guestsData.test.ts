@@ -287,8 +287,8 @@ describe('people outside', () => {
     const data = start();
     expect(await data.known('Pat@Y.test', false)).toBeUndefined();
     expect(lookups()).toEqual([]);
-    expect([await data.known('Pat@Y.test', true), await data.known('kim@y.test', true), await data.known('bob@x.test', true)]).toEqual(['outside', 'krotri', 'inside']);
-    expect([data.reach(pat), data.reach('kim@y.test'), data.reach('BOB@x.test'), data.reach('new@x.test')]).toEqual(['outside', 'krotri', 'inside', undefined]);
+    expect([await data.known('Pat@Y.test', true), await data.known('kim@y.test', true), await data.known('bob@x.test', true)]).toEqual(['outside', 'elsewhere', 'inside']);
+    expect([data.reach(pat), data.reach('kim@y.test'), data.reach('BOB@x.test'), data.reach('new@x.test')]).toEqual(['outside', 'elsewhere', 'inside', undefined]);
   });
 
   it('shows the mail first and sends nothing, then sends what was approved', async () => {
@@ -311,7 +311,7 @@ describe('people outside', () => {
     absent(pat);
     const data = start();
     const refused = await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [], mail: true }).catch((e: unknown) => e);
-    expect((refused as GuestsRefused).people).toEqual([{ email: pat, krotri: true }]);
+    expect((refused as GuestsRefused).people).toEqual([{ email: pat, elsewhere: true }]);
     expect(request).not.toHaveBeenCalled();
     await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [pat], mail: true });
     expect(request.mock.calls[0][3].Outside).toBeUndefined();

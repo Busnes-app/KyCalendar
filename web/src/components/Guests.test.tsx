@@ -12,7 +12,7 @@ vi.mock('./ZoneNotice', () => ({ ZoneNotice: () => null })); // asks its own yes
 afterEach(cleanup);
 
 const bob: GuestPerson = { account: 'usr_bob', email: 'bob@x.test', safetyNumber: '11111 22222', head: 'h', trust: 'changed' };
-const reach = (a: string) => (a.startsWith('nobody') ? undefined : a.endsWith('@y.test') ? (a.startsWith('kim') ? 'krotri' as const : 'outside' as const) : 'inside' as const);
+const reach = (a: string) => (a.startsWith('nobody') ? undefined : a.endsWith('@y.test') ? (a.startsWith('kim') ? 'elsewhere' as const : 'outside' as const) : 'inside' as const);
 function source(extra: Partial<GuestData> = {}): GuestData {
   return { known: vi.fn(async (a: string) => reach(a)), reach, save: vi.fn(async () => []), remind: vi.fn(async () => []), discard: vi.fn(async () => {}),
     answer: vi.fn(async () => {}), deliveries: vi.fn(async () => new Map()), people: vi.fn(async () => new Map()), compared: vi.fn(async () => {}),
@@ -89,7 +89,7 @@ describe('inviting', () => {
     const { onDone } = dialog(source({ save }), { invitations: 'outside' });
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Lunch' } });
     await add('kim@y.test');
-    expect(screen.getByRole('alert').textContent).toContain('uses Krotri in another organization');
+    expect(screen.getByRole('alert').textContent).toContain('uses Ky in another organization');
     await add('bob@x.test');
     await add('pat@y.test');
     expect(screen.getByText('Outside, ordinary mail. Invited when you save')).toBeTruthy();
