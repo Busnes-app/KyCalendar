@@ -216,7 +216,7 @@ type MirroredOrgView struct {
 	Revision int64  `json:"revision"`
 	Enabled  bool   `json:"enabled"`
 	Quotas   string `json:"quotas"`  // a JSON object, as KyIdentity sent it
-	SeenAt   int64  `json:"seen_at"` // unix seconds of the last poll that listed it
+	SeenAt   int64  `json:"seen_at"` // unix seconds of the last poll that reached the end of the listing, 0 before the first
 	Bytes    int64  `json:"bytes"`
 }
 
@@ -281,76 +281,68 @@ type MirroredOrg struct {
 	HomeRegion string
 }
 
-// ApplyOrgs writes one mirror poll (tenancy spec D6) and its next cursor in one transaction. A
-// row moves only forward in revision, a tombstone never serves again, and the staff and default
-// orgs come from configuration, so a poll never touches them. A new org gets its usage row here,
-// and a deleted org loses its sessions. A listing that reached the end (no orgs, or
-// a cursor at its last revision) vouches for every org, so it stamps them all seen (orgServes).
+// orgPortion is about how many orgs one transaction of ApplyOrgs writes: a listing of every org is written in
+// portions, so a poll that is cut off keeps the ones it wrote and the next one goes on behind them.
+const orgPortion = 200
+
+// ApplyOrgs writes one mirror poll (tenancy spec D6) in portions, each in one transaction with the
+// cursor behind it. A row moves only forward in revision, a tombstone never serves again, and the
+// staff and default orgs come from configuration, so a poll never touches them. A new org gets its
+// usage row here, and a deleted org loses its sessions. A listing that reached the end (no orgs, or
+// a cursor at its last revision) vouches for every org, so its last portion stamps them all seen
+// (orgServes). Before that, an org keeps the age it had, and a new one is OrgUnknown.
 func (s *SQLStore) ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error {
+	end := len(orgs) == 0 || next >= orgs[len(orgs)-1].Revision
+	for {
+		n := min(orgPortion, len(orgs))
+		// The cursor can't stand inside a revision that several orgs share.
+		for n < len(orgs) && orgs[n].Revision == orgs[n-1].Revision {
+			n++
+		}
+		if n == len(orgs) {
+			return s.applyPortion(ctx, staff, orgs, next, end)
+		}
+		if err := s.applyPortion(ctx, staff, orgs[:n], orgs[n-1].Revision, false); err != nil {
+			return err
+		}
+		orgs = orgs[n:]
+	}
+}
+
+func (s *SQLStore) applyPortion(ctx context.Context, staff OrgID, orgs []MirroredOrg, cursor int64, end bool) error {
 	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	now := time.Now().UTC()
+	// One statement writes a row only once and takes so many values. An org that changed while its listing was
+	// read is in it twice, so the second state starts the next batch.
+	batch := make([]MirroredOrg, 0, orgPortion)
+	in := make(map[OrgID]bool, orgPortion)
 	for _, o := range orgs {
 		if o.ID == staff || o.ID == DefaultOrg {
 			continue
 		}
-		serving := `SELECT ` + s.orgActive("?")
-		var before, after bool
-		if err := tx.QueryRowContext(ctx, s.rebind(serving), o.ID).Scan(&before); err != nil {
-			return err
-		}
-		var export int64 // the revision that allows it, so an answer an older server writes takes it back
-		if o.Export {
-			export = o.Revision
-		}
-		// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, seen_at, pool_since, home_region, export_revision) VALUES (?, ?, ?, ?, ?, `+s.dbNow()+`, `+s.dbNow()+`, ?, ?)
-ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, seen_at = excluded.seen_at, home_region = excluded.home_region, export_revision = excluded.export_revision,
- pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
-WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion, export); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES (?, 0, 0) ON CONFLICT (org_id, bucket) DO NOTHING`), o.ID); err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx, s.rebind(serving), o.ID).Scan(&after); err != nil {
-			return err
-		}
-		// An org that stops serving is refused everywhere and keeps its sessions, so a resume
-		// needs no new sign-in (tenancy spec, Lifecycle).
-		if before && !after {
-			if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.org_stopped", Resource: "org:" + string(o.ID), Details: "status=" + o.Status + " enabled=" + strconv.FormatBool(o.Enabled)}); err != nil {
+		if in[o.ID] || len(batch) == orgPortion {
+			if err := s.writeOrgs(ctx, tx, batch); err != nil {
 				return err
 			}
+			batch = batch[:0]
+			clear(in)
 		}
-		if o.Status == "active" {
-			// An export ends when the org serves again, also if it stops once more before the session is used.
-			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE export_only AND user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'active')`), o.ID); err != nil {
-				return err
-			}
-		}
-		if o.Status == "deleted" {
-			// KyIdentity's own word, the only deletion phones are told of, also if an operator deleted the
-			// org here first (TombstoneOrg). Its revision is where the purge asks for the word again.
-			if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = ?, revision = ? WHERE id = ? AND status = 'deleted' AND erase_phones <> ? AND purged_at IS NULL`), erasePhonesOncePurging, o.Revision, o.ID, erasePhonesNow); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`), o.ID); err != nil {
-				return err
-			}
-			if err := s.calendars.closeMeetings(ctx, tx, `user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id = ? AND o.status = 'deleted')`, o.ID); err != nil {
-				return err
-			}
-		}
+		batch, in[o.ID] = append(batch, o), true
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO server_settings (key, value, updated_at) VALUES (?, ?, ?)
-ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`), OrgsCursorSetting, strconv.FormatInt(next, 10), now); err != nil {
+	if err := s.writeOrgs(ctx, tx, batch); err != nil {
 		return err
 	}
-	if len(orgs) == 0 || next >= orgs[len(orgs)-1].Revision {
+	now := time.Now().UTC()
+	// Forward only: another server's poll may be further on already.
+	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO server_settings (key, value, updated_at) VALUES (?, ?, ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+WHERE CAST(server_settings.value AS BIGINT) < CAST(excluded.value AS BIGINT)`), OrgsCursorSetting, strconv.FormatInt(cursor, 10), now); err != nil {
+		return err
+	}
+	if end {
 		if _, err := tx.ExecContext(ctx, `UPDATE orgs SET seen_at = `+s.dbNow()+` WHERE status <> 'deleted'`); err != nil {
 			return err
 		}
@@ -360,6 +352,110 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 		}
 	}
 	return tx.Commit()
+}
+
+// writeOrgs writes orgs, none of them twice, with one statement for all of them wherever an org needs none of
+// its own.
+func (s *SQLStore) writeOrgs(ctx context.Context, tx *sql.Tx, orgs []MirroredOrg) error {
+	if len(orgs) == 0 {
+		return nil
+	}
+	ids := make([]any, len(orgs))
+	usage := make([]any, 0, len(orgs))
+	row := make([]any, 0, 7*len(orgs))
+	for i, o := range orgs {
+		ids[i] = o.ID
+		usage = append(usage, o.ID)
+		var export int64 // the revision that allows it, so an answer an older server writes takes it back
+		if o.Export {
+			export = o.Revision
+		}
+		row = append(row, o.ID, o.Status, o.Revision, o.Enabled, o.Quotas, o.HomeRegion, export)
+	}
+	list := `(?` + strings.Repeat(", ?", len(ids)-1) + `)`
+	// which returns those of orgs whose row meets cond.
+	which := func(cond string, args ...any) (map[OrgID]bool, error) {
+		rows, err := tx.QueryContext(ctx, s.rebind(`SELECT orgs.id FROM orgs WHERE orgs.id IN `+list+` AND `+cond), append(slices.Clone(ids), args...)...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[OrgID]bool{}
+		for rows.Next() {
+			var id OrgID
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			out[id] = true
+		}
+		return out, rows.Err()
+	}
+	before, err := which(s.active())
+	if err != nil {
+		return err
+	}
+	// home_region follows KyIdentity: an org moved to another cell stops serving here (C5).
+	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO orgs (id, status, revision, enabled, quotas_json, pool_since, home_region, export_revision) VALUES `+
+		strings.Repeat(`, (?, ?, ?, ?, ?, `+s.dbNow()+`, ?, ?)`, len(orgs))[2:]+`
+ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.revision, enabled = excluded.enabled, quotas_json = excluded.quotas_json, home_region = excluded.home_region, export_revision = excluded.export_revision,
+ pool_refresh = orgs.pool_refresh OR orgs.revision < excluded.revision
+WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), row...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES `+
+		strings.Repeat(`, (?, 0, 0)`, len(orgs))[2:]+` ON CONFLICT (org_id, bucket) DO NOTHING`), usage...); err != nil {
+		return err
+	}
+	after, err := which(s.active())
+	if err != nil {
+		return err
+	}
+	var active, deleted []any
+	for _, o := range orgs {
+		// An org that stops serving is refused everywhere and keeps its sessions, so a resume
+		// needs no new sign-in (tenancy spec, Lifecycle).
+		if before[o.ID] && !after[o.ID] {
+			if err := s.insertAudit(ctx, tx, AuditRecord{Action: "platform.org_stopped", Resource: "org:" + string(o.ID), Details: "status=" + o.Status + " enabled=" + strconv.FormatBool(o.Enabled)}); err != nil {
+				return err
+			}
+		}
+		switch o.Status {
+		case "active":
+			active = append(active, o.ID)
+		case "deleted":
+			deleted = append(deleted, o.ID)
+		}
+	}
+	members := func(ids []any, status string) string {
+		return `user_id IN (SELECT u.id FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.org_id IN (?` + strings.Repeat(", ?", len(ids)-1) + `) AND o.status = '` + status + `')`
+	}
+	if len(active) != 0 {
+		// An export ends when the org serves again, also if it stops once more before the session is used.
+		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE export_only AND `+members(active, "active")), active...); err != nil {
+			return err
+		}
+	}
+	if len(deleted) == 0 {
+		return nil
+	}
+	// KyIdentity's own word, the only deletion phones are told of, also if an operator deleted the
+	// org here first (TombstoneOrg). Its revision is where the purge asks for the word again.
+	untold, err := which(`orgs.status = 'deleted' AND orgs.erase_phones <> ? AND orgs.purged_at IS NULL`, erasePhonesNow)
+	if err != nil {
+		return err
+	}
+	for _, o := range orgs {
+		if o.Status != "deleted" || !untold[o.ID] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE orgs SET erase_phones = ?, revision = ? WHERE id = ? AND status = 'deleted' AND erase_phones <> ? AND purged_at IS NULL`), erasePhonesOncePurging, o.Revision, o.ID, erasePhonesNow); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE `+members(deleted, "deleted")), deleted...); err != nil {
+		return err
+	}
+	return s.calendars.closeMeetings(ctx, tx, members(deleted, "deleted"), deleted...)
 }
 
 // OrgFresh is how long a customer org serves on its last poll answer: 24 hours in every suite
@@ -416,12 +512,15 @@ func (s *SQLStore) orgState(col string) string {
 		" WHEN EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'deleted') THEN 3 ELSE 0 END"
 }
 
-// orgActive is orgServes without the age bound: whether KyIdentity's last answer serves. ApplyOrgs
+// orgActive is orgServes without the age bound: whether KyIdentity's last answer serves. writeOrgs
 // compares it before and after a write, so an org already stale that turns suspended, or that
 // moves to another cell, is still audited as stopped.
 func (s *SQLStore) orgActive(col string) string {
-	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND orgs.status = 'active' AND orgs.enabled" + s.inCell() + ")"
+	return "EXISTS (SELECT 1 FROM orgs WHERE orgs.id = " + col + " AND " + s.active() + ")"
 }
+
+// active is orgActive's condition on the orgs row in scope.
+func (s *SQLStore) active() string { return "orgs.status = 'active' AND orgs.enabled" + s.inCell() }
 
 // unpaused is a SQL condition: the user whose ID is col is not AccountPaused. A worker that acts
 // for one person picks only such rows, so the work waits as for an org that does not serve.

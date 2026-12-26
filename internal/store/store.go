@@ -181,7 +181,7 @@ type Store interface {
 	ServeCells(cells []string) error
 	// ListMirroredOrgs is the org mirror for staff (GET /api/admin/orgs), by ID.
 	ListMirroredOrgs(ctx context.Context) ([]MirroredOrgView, error)
-	// ApplyOrgs writes one /api/suite/orgs poll and the cursor after it (orgs.go).
+	// ApplyOrgs writes one /api/suite/orgs poll in portions, each with the cursor after it (orgs.go).
 	ApplyOrgs(ctx context.Context, staff OrgID, orgs []MirroredOrg, next int64) error
 	// OrgsToPurge, PurgeOrg and TombstoneOrg delete a deleted org's data, and PurgedPhonesErase says
 	// what its phones hear afterwards (org_purge.go).

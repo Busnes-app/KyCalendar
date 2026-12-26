@@ -676,7 +676,7 @@ func TestAnOrgThatStopsServingIsHeld(t *testing.T) {
 }
 
 // A customer org serves only while KyIdentity's answer for it is at most OrgFresh old. Only a
-// listing that reached its end vouches for every org; the default and staff orgs never age; and
+// listing that reached its end vouches for its orgs, and for every other; the default and staff orgs never age; and
 // an org already stale that turns suspended still loses its sessions.
 func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 	t.Parallel()
@@ -770,11 +770,15 @@ func TestAnOrgServesOnlyWhileItsAnswerIsFresh(t *testing.T) {
 			t.Errorf("after an empty complete poll: serving %s, ua active %t", got, active("ua"))
 		}
 
-		// A listing cut short (cursor below its last revision) vouches only for what it listed.
+		// A listing cut short (cursor below its last revision) vouches for no org yet, not even one it
+		// listed: the rest may say more about it.
 		age()
 		poll([]MirroredOrg{{ID: "org-b", Status: "active", Revision: 5, Enabled: true, Quotas: `{}`}}, 4)
-		if got := serving(); got != fmt.Sprint([]OrgID{DefaultOrg, "org-b", staff}) {
+		if got := serving(); got != fmt.Sprint([]OrgID{DefaultOrg, staff}) {
 			t.Errorf("after a partial poll: serving %s", got)
+		}
+		if st, err := s.OrgState(ctx, "org-b"); err != nil || st != OrgUnknown {
+			t.Errorf("an org of a partial poll: state %d %v, want unknown", st, err)
 		}
 
 		now := time.Now().UTC()
