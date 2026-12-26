@@ -82,7 +82,7 @@ func forOutside(cal *ical.Calendar, method string, organizer, guest itip.Address
 	if method == itip.MethodCancel {
 		cal = oneEvent(cal, "")
 	}
-	out := onlyProperties(cal, outsideProps[method])
+	out := onlyProperties(newestFirst(cal), outsideProps[method])
 	out.Props.SetText(ical.PropMethod, method)
 	for _, ev := range events(out) {
 		for name, ps := range ev.Props {
@@ -93,7 +93,9 @@ func forOutside(cal *ical.Calendar, method string, organizer, guest itip.Address
 					ps[i].Params = ical.Params{}
 				}
 			}
-			if name != ical.PropExceptionDates {
+			if name == ical.PropExceptionDates {
+				slices.Reverse(ps) // the last one deleted was added last
+			} else {
 				ev.Props[name] = ps[:1]
 			}
 		}
@@ -122,6 +124,22 @@ func forOutside(cal *ical.Calendar, method string, organizer, guest itip.Address
 		}
 	}
 	return out
+}
+
+// newestFirst is cal with the dates changed last before the others: the mail's text names only so many.
+func newestFirst(cal *ical.Calendar) *ical.Calendar {
+	key := func(c *ical.Component) string {
+		if p := c.Props.Get(ical.PropLastModified); p != nil && ridOf(c) != "" {
+			return p.Value // in UTC, as calendar.EditOne writes it
+		}
+		return ""
+	}
+	series := oneEvent(cal, "")
+	dates := slices.DeleteFunc(slices.Clone(cal.Children), func(c *ical.Component) bool { return slices.Contains(series.Children, c) })
+	slices.Reverse(dates)
+	slices.SortStableFunc(dates, func(a, b *ical.Component) int { return strings.Compare(key(b), key(a)) })
+	series.Children = append(series.Children, dates...)
+	return series
 }
 
 // oneEvent is cal with one of its events, date rid or "" for the series.

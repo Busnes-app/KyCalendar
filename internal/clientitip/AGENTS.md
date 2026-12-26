@@ -69,11 +69,21 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     the rest (`itip.OneList`), on both sides.
   - An answer is for the series or for one date, never both: a REPLY has exactly one component. The state keeps one
     per date (`State.Instance(rid)`; the versions sent stay on the series), and one for an unchanged date stays
-    there: the other guests aren't told. It counts if neither the series nor that date moved since
-    (`askAgain`), else it is `Earlier`; an answer to the series leaves an answer to a date as it is. An
+    there: the other guests aren't told. One that arrives counts if neither the series nor that date moved since
+    the version it names (`AnsweredOn`), else it is `Earlier`. One already filed for a changed date stays
+    for as long as that date's own time, place and status stay, also when the series gets another end or place
+    (`askAgain`, `TestSeriesChangesAroundADate`); for an unchanged date it goes with the series. An answer to
+    the series leaves an answer to a date as it is.
+    Known limit: an answer to a changed date that crosses a change of the series is filed as `Earlier`, though
+    that date is what it was. The guest's own copy keeps it, the organizer sees "Said … before" and, for that
+    date, what the guest says to the series. Answering that date again puts it right (same test). An
     answer for a date the event doesn't have (cancelled, never there) is dropped. A guest's own copy holds
     their answer to one date as an override, and `SeriesCopy` carries it over an update (`TestSingleDates`,
     `TestSingleDatesMeet`, `TestSingleDatesByMail`).
+  - An older message that arrives late changes nothing, for one date or the series; the next one, or a
+    reminder, makes good one that never arrived, with the dates cancelled since (`TestSingleDatesOutOfOrder`).
+    The mail to a guest outside puts what was changed last first (`newestFirst`): its text names ten dates
+    at most, and at least one of each kind (`TestMailNamesTheDateItIsAbout`).
   - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
     counts, and so is one from before a removal or to an event that was called off (`TestAnswerFromBefore`).
     Somebody invited again after a removal starts over (`TestAnswerFromBeforeARemoval`).
