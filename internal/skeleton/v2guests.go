@@ -149,8 +149,10 @@ func (g *GuestState) heard(a GuestAnswer) bool {
 // since which its time and place are what they are, and the guests' answers to that date alone. What each guest
 // was sent, and when, stays with the series: every message carries all of it.
 
-// AnsweredOn is Answered for an answer to date rid alone, by a guest of the series. Before a change of that date,
-// or of the whole series, it was an answer to another time, even for who hasn't got the change yet.
+// AnsweredOn is Answered for an answer to date rid alone, by a guest of the series. One from before a change of
+// that date, or of the whole series, isn't counted, even for who hasn't got the change yet. For a date with a
+// time and place of its own a change of the series makes no difference, so what was filed before it stays; one
+// that arrives after it is only kept as an earlier one until the guest answers that date again.
 func (s *State) AnsweredOn(rid, address string, a GuestAnswer) bool {
 	g := s.Instance("").Guest(address)
 	heard, newest := g.heard(a), g.Newest()

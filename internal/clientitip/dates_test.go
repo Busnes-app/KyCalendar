@@ -3,6 +3,7 @@ package clientitip
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/emersion/go-ical"
 
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/calpart"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
@@ -222,7 +224,6 @@ func TestSingleDates(t *testing.T) {
 	}
 }
 
-// A guest who joins later, is removed and comes back answers anew, on single dates too.
 // A date moved onto the day and time of another one stays a date of its own, and changing the other one too
 // leaves its answers alone.
 func TestSingleDatesMeet(t *testing.T) {
@@ -249,6 +250,181 @@ func TestSingleDatesMeet(t *testing.T) {
 	}
 }
 
+// The series ends later or meets elsewhere, one of its dates was changed on its own and stays as it is: an answer
+// already filed for that date stays, at both. One still under way is filed as an earlier one, while the guest's
+// own copy keeps it; answering the date again brings the two together.
+func TestSeriesChangesAroundADate(t *testing.T) {
+	const day, plain = "20261211T090000Z", "20261212T090000Z"
+	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	was := calendar.EventInput{Title: marker, Description: "agenda", Start: start, End: start.Add(time.Hour), Zone: time.UTC, Repeat: calendar.Repeat{Freq: "daily"}}
+	longer, elsewhere := was, was
+	longer.End = start.Add(90 * time.Minute)
+	elsewhere.Location = "Room 2"
+	for name, in := range map[string]calendar.EventInput{"another end": longer, "another place": elsewhere} {
+		for _, underWay := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, answer under way %v", name, underWay), func(t *testing.T) {
+				o := newOffice(t, "alice", "bob")
+				alice, bob := o.desk["alice"], o.desk["bob"]
+				both := func(series, date string) {
+					t.Helper()
+					for _, d := range []*desk{alice, bob} {
+						if s, one := on(t, d.copy.Base, "", "bob"), on(t, d.copy.Base, day, "bob"); s != series || one != date {
+							t.Fatalf("%s has %s and %s for the date, want %s and %s", d.p.id, s, one, series, date)
+						}
+					}
+				}
+				alice.reply(bob.answer(bob.open(msgTo(t, alice.save(encoded(t, calendar.NewEvent("uid-lunch", was, tNow)), nil, "bob"), "bob")), "ACCEPTED"), "bob")
+				bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 2), nil, "bob"), "bob")))
+				no := bob.says(day, "DECLINED")
+				if !underWay {
+					alice.reply(no, "bob")
+				}
+				alice.reply(bob.says(plain, "TENTATIVE"), "bob") // a date like the rest goes with the series
+				cal := calOf(t, alice.copy.Base)
+				if err := calendar.EditAll(cal, in, tNow); err != nil {
+					t.Fatal(err)
+				}
+				changed := alice.save(encoded(t, cal), nil, "bob")
+				if underWay {
+					if r := alice.reply(no, "bob"); r.Counts || r.Old {
+						t.Fatalf("an answer from before the series changed: %+v", r)
+					}
+				}
+				bob.take(bob.open(msgTo(t, changed, "bob")))
+				if a, b := on(t, alice.copy.Base, plain, "bob"), on(t, bob.copy.Base, plain, "bob"); a != "NEEDS-ACTION" || b != a {
+					t.Fatalf("a date like the rest: alice has %s, bob %s", a, b)
+				}
+				if d := alice.guest("bob").Dates; underWay {
+					if len(d) != 2 || d[0].Date != day || d[0].Answer != "" || d[0].Earlier != "DECLINED" || on(t, bob.copy.Base, day, "bob") != "DECLINED" {
+						t.Fatalf("alice sees %+v, bob has\n%s", d, bob.copy.Base)
+					}
+					if r := alice.reply(bob.says(day, "DECLINED"), "bob"); !r.Counts {
+						t.Fatalf("the date answered again: %+v", r)
+					}
+				}
+				both("NEEDS-ACTION", "DECLINED")
+				alice.reply(bob.says("", "ACCEPTED"), "bob")
+				both("ACCEPTED", "DECLINED")
+				if d := alice.guest("bob").Dates; len(d) != 2 || d[0].Answer != "DECLINED" || d[1].Answer != "ACCEPTED" {
+					t.Fatalf("alice sees %+v", d)
+				}
+
+				// The date itself at another time asks again.
+				bob.take(bob.open(msgTo(t, alice.save(alice.oneDate(day, 1), nil, "bob"), "bob")))
+				both("ACCEPTED", "NEEDS-ACTION")
+			})
+		}
+	}
+}
+
+// Every message says all there is to say about the series: an older one that arrives late changes nothing, and
+// one that never arrived is made good by the next, also for a date that was cancelled.
+func TestSingleDatesOutOfOrder(t *testing.T) {
+	const first, second = "20261211T090000Z", "20261212T090000Z"
+	o := newOffice(t, "alice", "bob")
+	alice, bob := o.desk["alice"], o.desk["bob"]
+	late := func(what string, ms ...Message) {
+		t.Helper()
+		for _, m := range ms {
+			if inv := bob.open(m); inv.Outcome != InvitationOld {
+				t.Fatalf("after %s an older message is %s:\n%s", what, inv.Outcome, inv.Object)
+			}
+		}
+		if g, w := datesOf(t, bob.copy.Base, "2026-12-10", 6), datesOf(t, alice.copy.Base, "2026-12-10", 6); !slices.Equal(g, w) {
+			t.Fatalf("after %s bob has %v, alice %v", what, g, w)
+		}
+	}
+	bob.take(bob.open(msgTo(t, alice.save(lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY;COUNT=6"), nil, "bob"), "bob")))
+	moved := msgTo(t, alice.save(alice.oneDate(first, 2), nil, "bob"), "bob")
+	again := msgTo(t, alice.save(alice.oneDate(first, 1), nil, "bob"), "bob")
+	bob.take(bob.open(again))
+	late("a newer time for the date", moved)
+	bob.take(bob.open(msgTo(t, alice.save(edited(alice.copy.Base, "DTEND:20261210T100000Z=>DTEND:20261210T103000Z"), nil, "bob"), "bob")))
+	late("a change of the series", moved, again)
+
+	off := alice.save(alice.without(second), nil, "bob")
+	alice.copy.State = Settle(alice.copy.State, nil, []string{msgTo(t, off, "bob").MessageID})
+	if g := alice.guest("bob"); g.Behind != BehindText {
+		t.Fatalf("the cancellation failed: %+v", g)
+	}
+	re, err := alice.env.Remind(alice.copy.Base, alice.copy.State, mails([]string{"bob"}))
+	bob.take(bob.open(msgTo(t, alice.keep(re, err, ""), "bob")))
+	late("a reminder", moved, again)
+	if n := len(datesOf(t, bob.copy.Base, "2026-12-10", 6)); n != 5 {
+		t.Fatalf("bob has %d dates", n)
+	}
+	if g := alice.guest("bob"); g.Behind != "" {
+		t.Fatalf("bob was told: %+v", g)
+	}
+}
+
+// The mail names only some of many dates: the one it is about is always one of them, for the organizer before it
+// goes out and in what KyPost writes, and so is it in a reminder. The series goes along whole.
+func TestMailNamesTheDateItIsAbout(t *testing.T) {
+	alice, _, read := withPat(t)
+	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	alice.approved(encoded(t, calendar.NewEvent("uid-lunch", calendar.EventInput{Title: marker, Start: at, End: at.Add(time.Hour), Zone: time.UTC,
+		Repeat: calendar.Repeat{Freq: "daily"}}, tNow)), patAddr)
+	names := func(plan *GuestPlan, shown MailPreview, line string, dates int) {
+		t.Helper()
+		ics, _ := read(only(t, &Plan{Messages: plan.Messages}, patAddr))
+		out, code := calpart.CheckOutgoing(t.Context(), []byte(ics), "REQUEST", "alice@acme.example", patAddr)
+		if code != calpart.None {
+			t.Fatalf("KyPost refuses it: %s", code)
+		}
+		if _, text := out.Text(true); text != shown.Text || !strings.Contains(text, line) {
+			t.Fatalf("no %q in the mail:\n%s\nshown:\n%s", line, text, shown.Text)
+		}
+		if !strings.Contains(ics, "RRULE:FREQ=DAILY") || strings.Count(ics, "EXDATE")+strings.Count(ics, "RECURRENCE-ID") != dates {
+			t.Fatalf("not the whole series:\n%s", ics)
+		}
+		// As the calendar stores and reads it.
+		sk, base, err := skeleton.SplitV2(alice.copy.Base, skeleton.Holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := skeleton.EncodeBase(base, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := skeleton.MergeV2(sk, []skeleton.LayerV2{{Layer: skeleton.Layer{Base: true, Seq: 1, Plaintext: content}, Source: skeleton.Holder}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alice.copy.Base = m.ICal
+	}
+	day := func(n int) string { return at.AddDate(0, 0, n).Format("20060102T150405Z") }
+	for n := 1; n <= 11; n++ {
+		plan, shown := alice.approved(alice.without(day(n)), patAddr)
+		names(plan, shown, "\n  Not on "+at.AddDate(0, 0, n).Format("Monday 2 January 2006"), n)
+	}
+	for n := 12; n <= 23; n++ {
+		plan, shown := alice.approved(alice.oneDate(day(n), 2), patAddr)
+		names(plan, shown, at.AddDate(0, 0, n).Format("Monday 2 January 2006")+", 09:00 (UTC) is now ", n)
+	}
+	// One that was changed before is changed again, in its old place among the others.
+	alice.env.Now = func() time.Time { return tNow.Add(time.Hour) }
+	cal := calOf(t, alice.copy.Base)
+	to := at.AddDate(0, 0, 12).Add(5 * time.Hour)
+	if err := calendar.EditOne(cal, day(12), calendar.EventInput{Title: marker, Start: to, End: to.Add(time.Hour), Zone: time.UTC}, tNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	const line = "Tuesday 22 December 2026, 09:00 (UTC) is now Tuesday 22 December 2026, 14:00 to 15:00"
+	plan, shown := alice.approved(encoded(t, cal), patAddr)
+	names(plan, shown, line, 23)
+
+	alice.copy.State = Settle(alice.copy.State, nil, []string{plan.Messages[0].MessageID})
+	alice.env.Approved = nil
+	asked, err := alice.env.Remind(alice.copy.Base, alice.copy.State, []string{patAddr})
+	if err != nil || len(asked.Mail) != 1 || len(asked.Messages) != 0 {
+		t.Fatalf("a reminder: %+v, %v", asked, err)
+	}
+	alice.env.Approved = asked.Mail
+	re, err := alice.env.Remind(alice.copy.Base, alice.copy.State, []string{patAddr})
+	names(alice.keep(re, err, ""), asked.Mail[0], line, 23)
+}
+
+// A guest who joins later, is removed and comes back answers anew, on single dates too.
 func TestSingleDatesOfARemovedGuest(t *testing.T) {
 	o := newOffice(t, "alice", "bob", "carol")
 	alice, bob := o.desk["alice"], o.desk["bob"]
