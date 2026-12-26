@@ -49,3 +49,12 @@ it('refuses setup on a failed slot read', async () => {
   await expect(openCalendarAccount(account, key, allowance, new AbortController().signal, async () => {})).rejects.toThrow();
   expect(calendarCrypto.enrollmentRequest).not.toHaveBeenCalled();
 });
+
+it('makes no keys for somebody without an address, however they signed in', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ slots: [] })));
+  for (const leave of [allowance, undefined]) {
+    await expect(openCalendarAccount({ ...account, email: '' }, key, leave, new AbortController().signal, async () => {})).rejects.toThrow('address');
+  }
+  expect(calendarCrypto.enrollmentIdentity).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

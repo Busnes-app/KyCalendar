@@ -28,8 +28,12 @@ func TestLinkSend(t *testing.T) {
 	}
 	// KyIdentity's may have: ask again and retry the message.
 	l.Set(&Peer{URL: refuse.URL, Secret: secret, Source: SourceKyIdentity})
-	if err := l.Send(context.Background(), "id", SendRequest{}); !errors.Is(err, ErrRetry) || rotated != 1 {
+	if err := l.Send(context.Background(), "id", SendRequest{}); !errors.Is(err, ErrRetry) || errors.As(err, &refused) || rotated != 1 {
 		t.Errorf("KyIdentity peer: %v, rotated %d", err, rotated)
+	}
+	var later Later
+	if _, err := l.SendSealed(context.Background(), SealedRequest{}); !errors.As(err, &later) || later.Code != "bad_signature" || rotated != 2 {
+		t.Errorf("sealed, KyIdentity peer: %v, rotated %d", err, rotated)
 	}
 	l.Set(nil)
 	if l.Peer() != nil {

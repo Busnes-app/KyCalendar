@@ -1,6 +1,6 @@
 //go:build darwin || freebsd || openbsd || netbsd || dragonfly
 
-package main
+package readsecret
 
 import "golang.org/x/sys/unix"
 

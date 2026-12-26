@@ -51,6 +51,8 @@ Also readable by the server, beyond the properties:
 - the object name is random, never the app's href;
 - suite group calendar names, which KyIdentity already holds. Every other calendar name and
   description is sealed;
+- members' names and mailbox addresses. On a multi-tenant server the username KyIdentity sent is
+  kept too; it is not shown to other members and not in the `export-org` archive;
 - booking visitors' email addresses and times (not their name or note, which the visitor's browser
   seals);
 - subscription links and the content of feeds the server fetches (below).

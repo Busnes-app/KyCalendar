@@ -143,7 +143,8 @@ func (s *Scheduler) sendSealed(ctx context.Context, m *store.OutboxMessage, send
 	var refused kypost.Refused
 	switch {
 	case errors.Is(err, kypost.ErrNotConnected):
-		return errNoTransport
+		// KyIdentity links KyPost, and unlinks it while it can't say: the payload waits for its expiry.
+		return kypost.Later{Code: "not_connected"}
 	case errors.As(err, &refused):
 		return errPermanent{"kypost_" + refused.Code}
 	case err == nil && outcome != kypost.OutcomeSent:

@@ -751,6 +751,45 @@ func TestE2EEEnrollmentTellsKyPost(t *testing.T) {
 	}
 }
 
+// An identity reset makes a new inbox key: KyPost is told, or it would go on sealing to the old one.
+func TestE2EEResetTellsKyPost(t *testing.T) {
+	srv, st, cfg := setupTestServerWith(t, func(c *config.Config) {
+		c.Calendar.Scheduling = config.SchedulingOn
+		c.Calendar.KyPostURL = "https://kypost.example"
+		c.Calendar.KyPostSecret = kypostSecret
+	})
+	st.RequireSealed(true)
+	kp := &sealedKyPost{}
+	ts := httptest.NewTLSServer(kp)
+	t.Cleanup(ts.Close)
+	t.Cleanup(api.SetKyPostPeerForTest(srv, ts.URL, kypostSecret, ts.Client()))
+	env := &p4Env{t: t, srv: srv, st: st, cfg: cfg, org: store.DefaultOrg}
+	u := &store.User{ID: "usr_alice", Username: "alice", Email: "alice@example.com", Role: "user", Status: "active",
+		SSOProvider: "kysignon", SSOSubject: "sub-alice", SSOIssuer: "kyidentity https://id.example", OrgID: store.DefaultOrg}
+	if err := st.Users().CreateUser(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+	alice := env.enrollUser(u)
+	told := func(want int) {
+		t.Helper()
+		var n int
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			kp.mu.Lock()
+			n = len(kp.enrolled)
+			kp.mu.Unlock()
+			if n >= want {
+				break
+			}
+		}
+		if n != want {
+			t.Fatalf("KyPost told %d times, want %d", n, want)
+		}
+	}
+	told(1)
+	alice.resetIdentity(alice.fetchDir(alice), nil)
+	told(2)
+}
+
 // P5: in hosted mode an RSVP card answer, an out-of-office auto-tentative and an out-of-office
 // event store no text beyond the skeleton.
 func TestE2EEHostedAnswersStoreNoText(t *testing.T) {

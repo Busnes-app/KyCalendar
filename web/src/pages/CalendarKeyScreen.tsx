@@ -2,12 +2,14 @@ import { names } from '../brand';
 import { useEffect, useRef, useState } from 'react';
 import { LegalFooter } from '../components/LegalFooter';
 
-export function CalendarKeyScreen({ issuer, signOut, checking, exporting = false, ended = false }: {
+export function CalendarKeyScreen({ issuer, signOut, checking, exporting = false, ended = false, unaddressed = false }: {
   issuer?: string; signOut: () => Promise<void>; checking: boolean;
   /** An export-only sign-in, which can't open the keyring settings. */
   exporting?: boolean;
   /** It was in use and is over: what the next sign-in opens isn’t known here. */
   ended?: boolean;
+  /** The member has no mailbox address yet, and their keys are made for one. */
+  unaddressed?: boolean;
 }) {
   const settingsURL = issuer && URL.canParse(issuer) ? new URL(issuer) : undefined;
   const keyringSettings = settingsURL?.protocol === 'https:' ? settingsURL.origin + '/#/settings/keyring' : undefined;
@@ -37,13 +39,13 @@ export function CalendarKeyScreen({ issuer, signOut, checking, exporting = false
     <main className="ky-auth auth-page">
       <div className="ky-auth-body">
         <div className="ky-auth-card">
-          <h1>{ended ? 'Your session ended' : 'Unlock Calendar'}</h1>
-          <p role="status">{ended ? 'Sign in again to go on.' : checking ? 'Opening your Calendar key…' : `Sign in with your encryption key to ${exporting ? 'export your calendars' : 'open your calendar'}.`}</p>
-          {!checking && !ended && <p>If you lose your Emergency Kit and access to every trusted browser, you’ll permanently lose access to your encrypted calendar.</p>}
+          <h1>{ended ? 'Your session ended' : unaddressed ? 'Your address isn’t ready yet' : 'Unlock Calendar'}</h1>
+          <p role="status">{unaddressed ? `Calendar needs your ${names.mail} address before it can be set up. Ask your administrator to add it, then sign in again.` : ended ? 'Sign in again to go on.' : checking ? 'Opening your Calendar key…' : `Sign in with your encryption key to ${exporting ? 'export your calendars' : 'open your calendar'}.`}</p>
+          {!checking && !ended && !unaddressed && <p>If you lose your Emergency Kit and access to every trusted browser, you’ll permanently lose access to your encrypted calendar.</p>}
           {!checking && !exporting && keyringSettings && <a href={keyringSettings} referrerPolicy="no-referrer">Suite keyring settings</a>}
           {failed && <p role="alert">Sign-in could not start. Try again.</p>}
           {!checking && <button className="ky-auth-submit" type="button" aria-disabled={busy} onClick={() => void unlock()}>
-            {busy ? 'Starting sign-in…' : ended ? 'Sign in again' : 'Unlock with ' + names.account}
+            {busy ? 'Starting sign-in…' : ended || unaddressed ? 'Sign in again' : 'Unlock with ' + names.account}
           </button>}
           <button className="ky-auth-link" type="button" onClick={() => {
             attempt.current?.abort();

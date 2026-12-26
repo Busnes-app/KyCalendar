@@ -120,6 +120,15 @@ func SetKyPostPeerForTest(s *Server, url string, secret []byte, c *http.Client) 
 	return func() { enrolledRetries = old }
 }
 
+// UnlinkKyPostForTest sends scheduling through the live link and takes its KyPost away; the returned
+// func links it again.
+func UnlinkKyPostForTest(s *Server) func() {
+	p := s.kypost.Peer()
+	s.sched.KyPost = s.kypost
+	s.kypost.Set(nil)
+	return func() { s.kypost.Set(p) }
+}
+
 // SetKyPostTimingForTest shortens the KyIdentity lookup's waits and returns the restore func.
 func SetKyPostTimingForTest(firstWait, refresh, retry, minGap time.Duration) func() {
 	old := []time.Duration{kypostFirstWait, kypostRefresh, kypostRetry, kypostMinGap, kypostStartupWait}
