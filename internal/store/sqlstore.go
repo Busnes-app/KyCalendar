@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -593,11 +594,12 @@ INSERT INTO users (
 	return tx.Commit()
 }
 
-// reservedUsername says that no person may have name: it is what a deleted person's account gets
-// (revokeSSOUser). Their bare ID would not do: others can see it, so somebody could be given it as a
-// username, and then the deletion could never be applied.
+// reservedUsername says that no person may be given name: it is what a deleted person's account gets
+// (revokeSSOUser), or one whose own name is taken (UpdateHostedProfile). Their bare ID would not do: others can
+// see it, so somebody could be given it as a username, and then the deletion could never be applied.
 func reservedUsername(name string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "removed:")
+	name = strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(name, "removed:") || strings.HasPrefix(name, "member-usr_")
 }
 
 // refuseDeleted is ErrSubjectEnded for the account of somebody the directory deleted that is still here: its
@@ -1839,15 +1841,18 @@ func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayNa
 	return nil
 }
 
-func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName, address string, tokenAt int64) (string, error) {
-	tx, err := u.store.lockedTx(ctx, "user-names") // two people can't be given one address side by side
+func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, username, displayName, address string, tokenAt, revision int64) (string, error) {
+	if revision == 0 {
+		revision = math.MaxInt64
+	}
+	tx, err := u.store.lockedTx(ctx, "user-names") // two people can't be given one name or address side by side
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
 	// The write comes before the reads: on SQLite a second process that wrote in between would fail it.
 	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = COALESCE(NULLIF(?, ''), display_name), updated_at = ?
- WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`), displayName, time.Now().UTC(), userID)
+ WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id AND pause_revision <= ?`), displayName, time.Now().UTC(), userID, revision)
 	if err != nil {
 		return "", err
 	}
@@ -1855,22 +1860,35 @@ func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName
 		return "", ErrNotFound
 	}
 	if tokenAt != 0 {
-		var older int // the directory has spoken since: its own write follows ResumeSSOUser's, so it wins either way
-		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND email <> '' AND pause_signed >= ?`), userID, tokenAt).Scan(&older); err != nil {
+		var older, known bool // the directory has spoken since: its own write follows ResumeSSOUser's, so it wins either way
+		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT pause_signed >= ?, email <> '' FROM users WHERE id = ?`), tokenAt, userID).Scan(&older, &known); err != nil {
 			return "", err
 		}
-		if older > 0 {
-			address = ""
+		if older {
+			username = ""
+			if known {
+				address = ""
+			}
 		}
 	}
 	var taken error
+	if username != "" {
+		if err := u.refuseTwin(ctx, tx, userID, username); errors.Is(err, ErrAlreadyExists) {
+			username, taken = "member-"+userID, err
+		} else if err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET username = ? WHERE id = ?`), username, userID); err != nil {
+			return "", err
+		}
+	}
 	if address != "" {
 		var others int
 		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE LOWER(email) = LOWER(?) AND id <> ? AND username <> 'removed:' || id`), address, userID).Scan(&others); err != nil {
 			return "", err
 		}
 		if others > 0 {
-			address, taken = "", ErrAddressTaken
+			address, taken = "", errors.Join(taken, ErrAddressTaken)
 		}
 	}
 	if address != "" {

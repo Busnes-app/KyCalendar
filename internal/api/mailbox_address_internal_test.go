@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -100,6 +101,107 @@ func TestHostedAddressIsTheMailbox(t *testing.T) {
 	s.config.Tenancy.Multi = true
 	if name := s.hostName(&store.User{Username: "bob@private.example", Email: "bob@example.com"}); name != "bob@example.com" {
 		t.Errorf("a booking page names its host %q", name)
+	}
+}
+
+// In multi-tenant mode an account goes by the username KyIdentity gives the person now, at a sign-in and in the
+// directory, also once it is disabled. A name somebody else has leaves no old one behind and stops nothing.
+func TestHostedUsernameFollowsKyIdentity(t *testing.T) {
+	s, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
+	s.config.SSO.Enabled, s.config.SSO.KySignOnHMACSecret = true, directorySecret
+	at := time.Now().Add(-time.Minute)
+	signInAt := func(iat time.Time, sub, username string) {
+		t.Helper()
+		idp.extra = map[string]any{"org_id": "org-a", "email": sub + "@private.example", "email_verified": true, "name": sub, "mailbox_address": sub + "@example.com", "preferred_username": username}
+		if ssoSession(ssoLoginAt(t, s, idp, sub, "sid-"+sub, iat)) == nil {
+			t.Fatalf("%s isn't signed in", sub)
+		}
+	}
+	signIn := func(sub, username string) { t.Helper(); at = at.Add(time.Second); signInAt(at, sub, username) }
+	user := func(sub string) *store.User {
+		t.Helper()
+		u, err := s.store.Users().GetUserBySSO(t.Context(), "kysignon", sub)
+		if err != nil {
+			t.Fatal(sub, err)
+		}
+		return u
+	}
+	goesBy := func(sub, want string) {
+		t.Helper()
+		if want == "" {
+			want = "member-" + user(sub).ID
+		}
+		if got := user(sub).Username; got != want {
+			t.Errorf("%s goes by %q, want %q", sub, got, want)
+		}
+	}
+	revision := 1
+	feed := func(want int, event, sub, username string, active bool, reason string) {
+		t.Helper()
+		at = at.Add(time.Second)
+		revision++
+		body := scimBody(sub, "org-a", active, sub)
+		body["userName"], body["ky_reason"] = username, reason
+		body["meta"] = map[string]any{"version": fmt.Sprintf(`W/"%d"`, revision)}
+		if code := directoryEventAt(t.Context(), t, s, at, event, fmt.Sprint("u", at.UnixNano()), body); code != want {
+			t.Errorf("%s %s as %q: %d, want %d", event, sub, username, code, want)
+		}
+	}
+	const ok, again = http.StatusNoContent, http.StatusServiceUnavailable
+
+	// Accounts from before go by what the person signs in with, until the directory or a sign-in names them anew.
+	for _, sub := range []string{"alice", "bob", "carol", "dave", "erin"} {
+		signIn(sub, sub+"@private.example")
+		goesBy(sub, sub+"@private.example")
+	}
+	feed(ok, "user.updated", "alice", "alice@example.com", true, "")
+	goesBy("alice", "alice@example.com")
+	signIn("bob", "bob@example.com")
+	goesBy("bob", "bob@example.com")
+	signIn("bob", "") // a token without a username says nothing of it
+	signIn("bob", "bob@private.example")
+	feed(ok, "user.updated", "bob", "", true, "")
+	signInAt(at, "bob", "robert@example.com") // from before the directory's word
+	goesBy("bob", "bob@example.com")
+
+	// Two people swap names: the first waits without the old one, and is sent again.
+	feed(again, "user.updated", "alice", "Bob@example.com", true, "")
+	goesBy("alice", "")
+	feed(ok, "user.updated", "bob", "alice@example.com", true, "")
+	feed(ok, "user.updated", "alice", "bob@example.com", true, "")
+	goesBy("alice", "bob@example.com")
+	goesBy("bob", "alice@example.com")
+
+	// Neither a sign-in, a pause, a disabling nor a deletion waits for a name, a reserved one included.
+	signIn("carol", "bob@example.com")
+	goesBy("carol", "")
+	feed(ok, "user.updated", "carol", "carol@example.com", false, store.ReasonOrgNotActive)
+	goesBy("carol", "carol@example.com")
+	revision -= 2
+	feed(ok, "user.updated", "carol", "carol@private.example", false, store.ReasonOrgNotActive) // numbered before that one
+	goesBy("carol", "carol@example.com")
+	revision += 2
+	feed(ok, "user.updated", "carol", "removed:"+user("alice").ID, false, "")
+	goesBy("carol", "")
+	feed(ok, "user.updated", "dave", "alice@example.com", false, store.ReasonOrgNotActive)
+	goesBy("dave", "")
+	if carol, dave := user("carol"), user("dave"); carol.Status != "inactive" || dave.Status != store.AccountPaused {
+		t.Errorf("carol is %s, dave %s", carol.Status, dave.Status)
+	}
+
+	// Nobody is given the name that another account would get in place of a taken one.
+	signIn("erin", "Member-"+user("bob").ID)
+	goesBy("erin", "")
+	signIn("bob", "bob@example.com")
+	goesBy("bob", "")
+	feed(ok, "user.updated", "bob", "bob@example.com", false, store.ReasonOrgNotActive)
+	goesBy("bob", "")
+	feed(ok, "user.deleted", "erin", "alice@example.com", false, "")
+	goesBy("erin", "removed:"+user("erin").ID)
+	feed(ok, "user.updated", "erin", "erin@example.com", false, "")
+	goesBy("erin", "removed:"+user("erin").ID)
+	if got := auditDetails(t, s, "sso.username_refused"); len(got) != 7 || !strings.HasSuffix(got[0], " reason=taken") {
+		t.Errorf("audit: %q", got)
 	}
 }
 
