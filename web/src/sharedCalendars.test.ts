@@ -53,6 +53,20 @@ it('the owner\'s signature decides the right to write, not the role the server l
   expect((await load())[0].readOnly).toBe(true);
 });
 
+it('somebody else\'s calendar is for reading while its key must be replaced, the owner\'s account key too', async () => {
+  server([collection('a', 'editor')]);
+  // The module says so once the owner's account key has another version than the one it was sealed under.
+  vi.mocked(calendarCrypto.sharedMetadata).mockResolvedValue({ name: 'Garden', owner: 'ann@example.test', writable: true, due: true, version: 1 });
+  expect((await load()).map((r) => [r.name, r.unreadable, r.readOnly, r.due])).toEqual([['Garden', undefined, true, true]]);
+});
+
+it('reads one calendar alone when asked to', async () => {
+  const paths = server([collection('a', 'owner'), collection('b', 'owner'), collection('c', 'editor')]);
+  const rows = await personalCalendars(new AbortController().signal, async () => {}, undefined, 'b');
+  expect(rows.map((r) => r.id)).toEqual(['b']);
+  expect(paths.filter((p) => /calendars\/(a|c)\//.test(p))).toEqual([]);
+});
+
 it('a calendar of the user\'s own whose key is due to change opens, for reading', async () => {
   server([collection('a', 'owner'), collection('b', 'owner', { rotate_required: true })]);
   vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'Mine', due: true, version: 1 });

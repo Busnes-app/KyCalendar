@@ -49,7 +49,7 @@ func refuse(code, msg string, about ...itip.Address) error {
 // text can change without anything the server reads. Anyone else changes only their own copy, and
 // tells the organizer their answer or says that they don't.
 func (w GuestWrite) Check() (added []itip.Address, err error) {
-	if err := single(w.Next); err != nil {
+	if err := whole(w.Next); err != nil {
 		return nil, err
 	}
 	if !itip.Shared(w.Next) && (w.Prev == nil || !itip.Shared(w.Prev)) {
@@ -86,7 +86,7 @@ func (w GuestWrite) Check() (added []itip.Address, err error) {
 			return nil, refuse("guest_twice", "A guest is accounted for twice", m.To)
 		}
 		seen[m.To] = true
-		if err := single(m.Calendar); err != nil {
+		if err := whole(m.Calendar); err != nil {
 			return nil, err
 		}
 		if eventUID(m.Calendar) != eventUID(w.Next) {
@@ -180,8 +180,9 @@ func (w GuestWrite) checkAnswer(organizer itip.Address) error {
 	return nil
 }
 
-// single refuses what doesn't happen exactly once: series with guests come later.
-func single(cal *ical.Calendar) error {
+// whole refuses what isn't one event with all its dates: a series goes out whole, by one rule
+// (calendar.Shareable), and single dates changed on their own come later.
+func whole(cal *ical.Calendar) error {
 	events := 0
 	for _, c := range cal.Children {
 		switch {
@@ -189,13 +190,12 @@ func single(cal *ical.Calendar) error {
 		case c.Name != ical.CompEvent:
 			return refuse("bad_event", "Only an event has guests")
 		case c.Props.Get(ical.PropRecurrenceID) != nil:
-			return refuse("event_repeats", "A repeating event can't have guests yet")
+			return refuse("event_repeats", "A repeating event with single dates changed can't have guests yet")
+		case !calendar.Shareable(c):
+			return refuse("event_repeats", "An event with guests repeats by one rule, at most once a day and from its first date on, with dates of up to 7 days and at most 500 left out")
 		default:
 			events++
 		}
-	}
-	if calendar.Recurring(cal) {
-		return refuse("event_repeats", "A repeating event can't have guests yet")
 	}
 	if events != 1 {
 		return refuse("bad_event", "One event at a time")

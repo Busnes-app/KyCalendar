@@ -92,11 +92,12 @@ export interface GuestHost {
 const PROBLEMS: Record<string, string> = {
   too_many_guests: `An event can have up to ${MAX_GUESTS} guests. Nothing was saved.`,
   text_too_long: 'The text is too long to send to guests. Shorten the description, then save again.',
-  event_repeats: "A repeating event can't have guests yet. Nothing was saved.",
+  event_repeats: "This event can't have guests the way it repeats. It must repeat at most once a day and start on one of its own days, each date can last up to 7 days, at most 500 dates can be left out, and no single date can be changed on its own. Nothing was saved.",
   no_guests: 'This event has no guests any more, so there is nobody to tell.',
   not_attendee: "This person isn't invited to the event any more.",
   event_ended: 'This event was cancelled. You can copy it as a new event.',
   not_invited: 'This invitation is for somebody else.',
+  not_holders: "This event holds text that isn't from the people of your calendar, so it can't be answered here. You can remove it.",
   guest_outside: 'Only people in your organization can be invited for now. Nothing was saved and nobody was told.',
   invitations_unavailable: "Inviting people isn't available yet. Nothing was saved. You can save without telling them.",
   quota: 'Your storage is full. Nothing was saved.',
@@ -232,6 +233,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     const sending: Sending = { c, name, etag: item?.etag, body, notSetUp };
     if (key === undefined) await send(sending);
     else {
+      signal.throwIfAborted();
       lost = { key, sending };
       await finish(sending);
     }
@@ -398,11 +400,12 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       if (c.readOnly) continue; // no answer can be saved until its key is replaced
       const open = [...items.values()].flatMap((item) => {
         const invite = item.meeting;
-        if (!invite || invite.mine || invite.ended || item.unreadable || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
+        if (!invite || invite.mine || invite.ended || item.unreadable || item.origin || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
         const event = host.view(c.id, item);
-        if (!event || event.repeat?.freq) return []; // a series can't be answered yet
-        // An all-day event is over at midnight here, not at midnight in UTC.
-        const end = event.all_day ? parseLocal(event.end).getTime() : Date.parse(event.end);
+        if (!event) return [];
+        // A series is over after its last date. An all-day event is over at midnight here, not at midnight in UTC.
+        const last = event.repeat?.freq ? event.last_end : event.end;
+        const end = last === undefined ? Infinity : event.all_day ? parseLocal(last).getTime() : Date.parse(last);
         return end > Date.now() ? [{ item, invite, event }] : [];
       });
       if (open.length === 0) continue;
@@ -421,6 +424,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
           trust: invite.signed_by !== undefined && absent.includes(invite.organizer.toLowerCase()) ? 'left' : 'unconfirmed', ...(theirs ? { from, trust: from.trust } : {}) });
       }
     }
+    signal.throwIfAborted();
     show(next);
     if (filed) host.changed();
   }
@@ -435,7 +439,14 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   window.addEventListener('focus', look, { signal });
   document.addEventListener('visibilitychange', look, { signal });
   const checks = setInterval(look, 5 * 60_000);
-  signal.addEventListener('abort', () => clearInterval(checks), { once: true });
+  // Nothing that was read stays once the session is locked or has ended.
+  signal.addEventListener('abort', () => {
+    clearInterval(checks);
+    waiting = [];
+    lost = undefined;
+    ids = undefined;
+    last = Promise.resolve(); // it holds what the last operation answered
+  }, { once: true });
 
   return {
     known: async (address) => {

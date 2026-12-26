@@ -163,9 +163,9 @@ func periods(opt *rrule.ROption, d time.Duration) int {
 // zonedUntil re-reads a date or floating UNTIL as wall time in loc; go-ical parses it as UTC.
 // On an all-day series a UTC UNTIL counts by its UTC date, so every viewer gets the same days.
 func zonedUntil(rule ical.Prop, loc *time.Location, allDay bool) (time.Time, bool) {
-	for _, part := range strings.Split(rule.Value, ";") {
+	for _, part := range strings.Split(strings.ToUpper(rule.Value), ";") {
 		k, v, _ := strings.Cut(part, "=")
-		if !strings.EqualFold(k, "UNTIL") {
+		if k != "UNTIL" {
 			continue
 		}
 		if !strings.HasSuffix(v, "Z") {

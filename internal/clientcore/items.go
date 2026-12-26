@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Busnes-app/kycalendar/internal/booking"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
@@ -158,6 +159,18 @@ type OpenedItem struct {
 	Merged  skeleton.Merged
 	Master  *ical.Component // see master: maybe a changed occurrence without its series
 	LastSeq uint64
+	Origin  Origin
+}
+
+// Origin says where an item, or a part of it, came from when that isn't its holder. A client shows
+// it with the item and in an export's page: what is written there is nobody's word here.
+type Origin struct {
+	// Booked: a visitor of the member's booking page wrote it.
+	Booked bool
+	// Room: the server added the link of a meeting's room.
+	Room bool
+	// Ended: written with a key of somebody whose access had ended, or changed with one.
+	Ended bool
 }
 
 // Clear zeroes the opened plaintext.
@@ -295,7 +308,7 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	}
 	o := &OpenedItem{}
 	seen := make(map[uint64]bool, len(parts))
-	ok, booked := false, false
+	ok := false
 	defer func() {
 		if !ok {
 			o.Clear()
@@ -327,10 +340,12 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 		}
 		if doubted(i) {
 			layer.Source = doubtedSource
+			o.Origin.Ended = o.Origin.Ended || worker == ""
 		}
 		if worker != "" {
 			layer.Source = worker
-			booked = booked || worker == bookingSource
+			o.Origin.Booked = o.Origin.Booked || worker == bookingSource
+			o.Origin.Room = o.Origin.Room || worker == meetingSource
 		}
 		o.Layers = append(o.Layers, layer)
 	}
@@ -342,9 +357,16 @@ func (c *Collection) OpenItem(item PersonalItem) (*OpenedItem, error) {
 	}
 	// Times come from the readable skeleton: show them only where the sealed base agrees. A booking
 	// that was moved keeps its base: its times were never the holder's, and only the skeleton moves.
-	if !booked && !sameTimes(item.Skeleton, o.Layers) {
+	if !o.Origin.Booked && !sameTimes(item.Skeleton, o.Layers) {
 		clear(m.ICal)
 		return nil, errInput
+	}
+	// Whoever sealed a booking, it holds what a booking page makes and nothing more.
+	if o.Origin.Booked {
+		if cal, err := decodeCalendar(m.ICal); err != nil || !booking.Plain(cal, o.Origin.Room) {
+			clear(m.ICal)
+			return nil, errInput
+		}
 	}
 	top, err := master(m.ICal, item)
 	if err != nil {
@@ -376,8 +398,9 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 }
 
 // overrideTexts is each changed occurrence's own text and, where they read, its own times
-// and the end the series gave it (was_end). A time without a zone is read in viewer.
-func overrideTexts(raw []byte, uid string, viewer *time.Location) map[string]any {
+// and the end the series gave it (was_end). A time without a zone is read in viewer, and the text
+// goes through shown.
+func overrideTexts(raw []byte, uid string, viewer *time.Location, shown func(string) string) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil
@@ -392,7 +415,7 @@ func overrideTexts(raw []byte, uid string, viewer *time.Location) map[string]any
 		title, _ := c.Props.Text(ical.PropSummary)
 		notes, _ := c.Props.Text(ical.PropDescription)
 		location, _ := c.Props.Text(ical.PropLocation)
-		own := map[string]any{"title": title, "notes": notes, "location": location}
+		own := map[string]any{"title": shown(title), "notes": shown(notes), "location": shown(location)}
 		if start, end, allDay, err := calendar.SeriesTimes(c, viewer); err == nil {
 			p := c.Props.Get(ical.PropDateTimeStart)
 			zone := p.Params.Get(ical.ParamTimezoneID)
@@ -426,6 +449,9 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 	defer opened.Clear()
 	top := opened.Master
 	view := itemView(item, top, opened.Merged.ICal, opened.HolderOnly())
+	if from := opened.origin(); from != nil {
+		view["origin"] = from
+	}
 	if item.Component == ical.CompEvent {
 		if m, err := c.meeting(opened); err != nil {
 			return nil, err
@@ -436,10 +462,57 @@ func (c *Collection) ReadItem(item PersonalItem) (map[string]any, error) {
 	return view, nil
 }
 
-// itemView is what a client shows of item's component top, one of object's.
+// origin is Origin as a view shows it, nil when everything is the holder's. A booking names its
+// visitor: the address the server sent the confirmation to, and the name they gave, as long as a booking
+// page takes one and without the curly quotes a client may set around it.
+func (o *OpenedItem) origin() map[string]any {
+	if o.Origin == (Origin{}) {
+		return nil
+	}
+	from := map[string]any{"booked": o.Origin.Booked, "room": o.Origin.Room, "ended": o.Origin.Ended}
+	if o.Origin.Booked {
+		organizer := ""
+		if p := o.Master.Props.Get(ical.PropOrganizer); p != nil {
+			organizer = skeleton.NormalizeAddress(p.Value)
+		}
+		for _, p := range o.Master.Props[ical.PropAttendee] {
+			if a := skeleton.NormalizeAddress(p.Value); a != organizer {
+				name := []rune(strings.TrimSpace(strings.Map(func(r rune) rune {
+					if strings.ContainsRune("“”„‟", r) {
+						return -1
+					}
+					return r
+				}, harmless(p.Params.Get(ical.ParamCommonName)))))
+				from["name"], from["email"] = string(name[:min(len(name), booking.MaxName)]), harmless(strings.TrimPrefix(a, "mailto:"))
+			}
+		}
+	}
+	return from
+}
+
+// harmless is s without the characters that change the direction of the text around them: a
+// stranger's words could otherwise make a line read as something else.
+func harmless(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// itemView is what a client shows of item's component top, one of object's. Text that isn't the
+// holder's is shown as harmless leaves it; the holder's own stays as it is, for the editor.
 func itemView(item PersonalItem, top *ical.Component, object []byte, editable bool) map[string]any {
-	title, _ := top.Props.Text(ical.PropSummary)
-	notes, _ := top.Props.Text(ical.PropDescription)
+	shown := harmless
+	if editable {
+		shown = func(s string) string { return s }
+	}
+	text := func(name string) string {
+		s, _ := top.Props.Text(name)
+		return shown(s)
+	}
+	title, notes := text(ical.PropSummary), text(ical.PropDescription)
 	date := ""
 	prop := ical.PropDateTimeStart
 	if item.Component == ical.CompToDo {
@@ -462,12 +535,12 @@ func itemView(item PersonalItem, top *ical.Component, object []byte, editable bo
 	}
 	if item.Component == ical.CompToDo {
 		// What the Tasks page needs, read by the Tasks API's own rules.
-		view["task"] = taskView(object, item.viewer())
+		view["task"] = taskView(object, item.viewer(), shown)
 		view["editable"] = editable
 	}
 	if item.Component == ical.CompEvent {
 		// What the event form needs: the series' own times, rule and zone.
-		view["location"], _ = top.Props.Text(ical.PropLocation)
+		view["location"] = text(ical.PropLocation)
 		view["editable"] = editable
 		repeat := calendar.RepeatOf(top)
 		days := []any{}
@@ -475,12 +548,28 @@ func itemView(item PersonalItem, top *ical.Component, object []byte, editable bo
 			days = append(days, weekdayCodes[d])
 		}
 		view["repeat"] = map[string]any{"freq": repeat.Freq, "weekdays": days}
+		if rule := top.Props.Get(ical.PropRecurrenceRule); rule != nil && len(top.Props[ical.PropAttendee]) > 0 {
+			// Somebody who is asked about all dates at once is told which: the rule, and when the last one ends.
+			view["rule"] = rule.Value
+			if end, ok := calendar.LastEnd(top, item.viewer()); ok {
+				_, _, allDay, err := calendar.SeriesTimes(top, item.viewer())
+				view["last_end"] = viewTime(end, err == nil && allDay)
+			}
+		}
 		if p := top.Props.Get(ical.PropDateTimeStart); p != nil {
-			view["zone"] = p.Params.Get(ical.ParamTimezoneID)
+			// A time in UTC has no zone of its own, whatever it is labelled, and one in a zone nobody knows is UTC.
+			zone := p.Params.Get(ical.ParamTimezoneID)
+			if strings.HasSuffix(p.Value, "Z") {
+				zone = ""
+			}
+			view["zone"] = zone
+			if _, ok := calendar.ResolveZone(zone); zone != "" && !ok {
+				view["unknown_zone"] = true
+			}
 		}
 		// Each changed occurrence's own text and times, by occurrence key (calendar.OccurrenceKey), so the
 		// form shows and keeps it rather than the series' text.
-		if overrides := overrideTexts(object, item.UID, item.viewer()); len(overrides) > 0 {
+		if overrides := overrideTexts(object, item.UID, item.viewer(), shown); len(overrides) > 0 {
 			view["overrides"] = overrides
 		}
 		if start, end, allDay, err := calendar.SeriesTimes(top, item.viewer()); err == nil {
@@ -516,8 +605,9 @@ func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// taskView is the Tasks page's task, as the Tasks API answers it for a viewer (times in UTC).
-func taskView(raw []byte, viewer *time.Location) map[string]any {
+// taskView is the Tasks page's task, as the Tasks API answers it for a viewer (times in
+// UTC), its tags through shown.
+func taskView(raw []byte, viewer *time.Location, shown func(string) string) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
 	if err != nil {
 		return nil
@@ -536,7 +626,7 @@ func taskView(raw []byte, viewer *time.Location) map[string]any {
 	}
 	tags := []any{}
 	for _, tag := range t.Tags {
-		tags = append(tags, tag)
+		tags = append(tags, shown(tag))
 	}
 	return map[string]any{
 		"status": t.Status, "completed_at": formatTime(t.CompletedAt), "percent": t.Percent, "priority": t.Priority,

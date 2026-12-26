@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // These assertions name the hosted (Krotri) products; brand.test.ts covers the public Ky profile.
 vi.mock('../ky-ui/brand.json', async () => ({ default: (await import('../ky-ui/brand-krotri.json')).default }));
 import { EventDialog } from './EventDialog';
+import { CalendarDataContext, apiCalendarData } from '../calendarData';
 import { emptyForm, formFromEvent } from '../eventForm';
 import type { CalendarInfo, EventInfo } from '../calendarApi';
 
@@ -56,6 +57,38 @@ describe('EventDialog', () => {
     expect(calls[0]).toMatchObject({ method: 'POST', url: '/api/calendars/cal_p/events' });
     expect(calls[0].body).toMatchObject({ repeat: { freq: 'daily' } });
     expect(calls[0].body).not.toHaveProperty('scope');
+  });
+
+  it('keeps the first date among the days of a weekly series', async () => {
+    const calls = capture();
+    render(<EventDialog calendars={cals} initial={emptyForm(new Date(2026, 9, 7, 9), new Date(2026, 9, 7, 10), false, 'cal_p')} onDone={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Repeat'), { target: { value: 'weekly' } });
+    const boxes = () => ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'].filter((d) => screen.getByLabelText<HTMLInputElement>(d).checked);
+    const wednesday = screen.getByLabelText<HTMLInputElement>('WE');
+    expect([boxes(), wednesday.disabled]).toEqual([['WE'], true]);
+    fireEvent.click(screen.getByLabelText('FR'));
+    expect(boxes()).toEqual(['WE', 'FR']);
+    fireEvent.click(screen.getByLabelText('FR'));
+    fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2026-10-06T09:00' } });
+    expect([boxes(), wednesday.disabled]).toEqual([['TU'], false]);
+    fireEvent.click(screen.getByLabelText('TH'));
+    fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2026-10-05T09:00' } });
+    expect(boxes()).toEqual(['MO', 'TU', 'TH']);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const { repeat } = calls[0].body as { repeat: { freq: string; weekdays: string[] } };
+    expect([repeat.freq, [...repeat.weekdays].sort()]).toEqual(['weekly', ['MO', 'TH', 'TU']]);
+  });
+
+  it('leaves a weekly series stored otherwise as it is', async () => {
+    const calls = capture();
+    const odd: EventInfo = { ...recurring, repeat: { freq: 'weekly', weekdays: ['TU'] } }; // it starts on a Monday
+    render(<EventDialog calendars={cals} event={odd} initial={formFromEvent(odd, 'all')} onDone={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('All events'));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'New name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ title: 'New name', repeat: { freq: 'weekly', weekdays: ['TU'] } });
   });
 
   it('edits one occurrence or the series, keeping a custom rule, with If-Match', async () => {
@@ -158,6 +191,40 @@ describe('EventDialog', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
     expect(container.querySelector('img')).toBeNull();
     expect([...container.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['https://example.com']);
+  });
+
+  it('says who booked an event and what the server added to it', () => {
+    const ro = { ...recurring, editable: false, origin: { booked: true, room: true, ended: false, name: 'Eve', email: 'eve@example.test' } };
+    const { unmount } = render(<EventDialog calendars={cals} event={ro} initial={formFromEvent(ro, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual(['Booked on a booking page by eve@example.test (name given: Eve).', 'The server added the video link.']);
+    unmount();
+    const late = { ...ro, origin: { booked: false, room: false, ended: true } };
+    render(<EventDialog calendars={cals} event={late} initial={formFromEvent(late, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole('note').textContent).toBe('Written by somebody whose access had ended.');
+  });
+
+  it('removes a booking from a calendar the user may change, and says that nobody is told', async () => {
+    const booked = { ...recurring, recurring: false, recurrence_id: undefined, editable: false, origin: { booked: true, room: false, ended: false, email: 'eve@example.test' } };
+    const deleteEvent = vi.fn(async () => {}), onDone = vi.fn();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const open = (event: EventInfo) => render(<CalendarDataContext.Provider value={{ ...apiCalendarData, deleteEvent }}>
+      <EventDialog calendars={cals} event={event} initial={formFromEvent(event, 'all')} onDone={onDone} onClose={vi.fn()} />
+    </CalendarDataContext.Provider>);
+    const { unmount } = open(booked);
+    const remove = screen.getByRole('button', { name: 'Remove from calendar' });
+    fireEvent.click(remove);
+    expect(confirm.mock.calls[0][0]).toContain('No mail is sent');
+    expect(deleteEvent).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(deleteEvent.mock.calls).toEqual([[booked, 'all']]);
+    unmount();
+    // Not in a calendar the user only reads, and not where the guests' own part removes it.
+    for (const other of [{ ...booked, calendar_id: 'cal_r' }, { ...booked, invite: { organizer: 'a@x.test', mine: false, ended: false, mark: false, answer: '', guests: [] } }]) {
+      const view = open(other);
+      expect(screen.queryByRole('button', { name: 'Remove from calendar' })).toBeNull();
+      view.unmount();
+    }
   });
 
   it('focuses Title when editing, Close when read-only, and Escape closes', () => {

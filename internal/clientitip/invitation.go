@@ -79,7 +79,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		}
 		shown = m.ICal
 	}
-	cal, err := singleEvent(shown)
+	cal, err := wholeEvent(shown)
 	if err != nil {
 		return nil, err
 	}
@@ -95,21 +95,25 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 	}
 	var have *ical.Calendar
 	if cp.Base != nil {
-		if have, err = singleEvent(cp.Base); err != nil {
+		if have, err = wholeEvent(cp.Base); err != nil {
 			return nil, err
 		}
 	}
 	over := have != nil && itip.Ended(have)
+	stays := have // what of the copy goes on in the next one
+	if cp.Foreign {
+		stays = nil
+	}
 	kept := false // the copy's text stays, whoever wrote it
 	var next *ical.Calendar
 	switch {
 	case f.method == itip.MethodCancel:
 		out.Outcome = InvitationCancel
-		if have == nil {
+		if stays == nil {
 			next = markOf(msg)
 			break
 		}
-		next, kept = have, true
+		next, kept = stays, true
 		setText(next, ical.PropStatus, "CANCELLED")
 		setSequence(next, max(itip.Sequence(have), itip.Sequence(msg)))
 	case f.method != itip.MethodRequest || itip.Ended(msg):
@@ -122,11 +126,11 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 		next, err = itip.AttendeeCopy(msg, nil, self)
 	default:
 		out.Outcome = InvitationUpdate
-		if out.TimesOnly {
-			keepText(msg, have)
+		if out.TimesOnly && stays != nil {
+			keepText(msg, stays)
 			kept = true
 		}
-		next, err = itip.AttendeeCopy(msg, have, self)
+		next, err = itip.AttendeeCopy(msg, stays, self)
 	}
 	if err != nil {
 		return nil, ErrEnvelope
@@ -211,7 +215,7 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 	if !ok {
 		return nil, ErrPlan
 	}
-	cal, err := singleEvent(a.Object)
+	cal, err := wholeEvent(a.Object)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +299,7 @@ func decodeEncoded(cal *ical.Calendar) (*ical.Calendar, error) {
 	if err != nil {
 		return nil, err
 	}
-	return singleEvent(raw)
+	return wholeEvent(raw)
 }
 
 // FiledReply is an answer on the organizer's copy.
@@ -322,7 +326,7 @@ func (e *Env) FileReply(in ReplyIn, cp Copy, trusted bool) (*FiledReply, error) 
 	if _, ok := itip.Organizer(cal); !ok {
 		return nil, skeleton.ErrNotAttendee // the last guest was removed while this was under way
 	}
-	if _, err := singleEvent(in.Skeleton); err != nil || len(in.Comment) > maxSealed {
+	if _, err := wholeEvent(in.Skeleton); err != nil || len(in.Comment) > maxSealed {
 		return nil, ErrEnvelope
 	}
 	f, err := readSkeleton(in.Skeleton)

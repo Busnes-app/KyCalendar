@@ -130,6 +130,17 @@ it('lists no invitation to answer in a calendar that takes no change', async () 
   expect(data.waiting()).toHaveLength(1);
 });
 
+it('lists no invitation that holds text of others, and says why it takes no answer', async () => {
+  items = [{ ...stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), 'u5'), origin: { booked: false, room: true, ended: false } }];
+  request.mockResolvedValue({ people: [{ account: 'usr_anna', email: 'anna@x.test', trust: 'verified' }] });
+  const data = start();
+  await data.refresh();
+  expect(data.waiting()).toEqual([]);
+  request.mockResolvedValue({ problem: 'not_holders' });
+  await expect(data.answer(event(items[0]), { answer: 'ACCEPTED' })).rejects.toThrow("can't be answered here");
+  expect(puts()).toEqual([]);
+});
+
 it('names a guest who has left when the server refuses the message to them, and then goes on without it', async () => {
   answers = [Response.json({ code: 'unknown_recipient', guests: ['cleo@x.test'] }, { status: 422 })];
   const data = start();
@@ -257,19 +268,20 @@ it('asks who has an address once a minute, and anew after a refusal or for someb
   expect(ids.size).toBe(0);
 });
 
-it('lists an invitation until its day is over here, never a series, and says when the organizer has left', async () => {
+it('lists an invitation until its day is over here, a series until its last date is, and says when the organizer has left', async () => {
   const invited = (uid: string, extra: object) => Object.assign(stored(invite({ mine: false, organizer: 'gone@x.test', signed_by: 'usr_gone', guests: [] }), uid), extra);
-  items = [invited('today', { end: '2026-12-26' }), invited('yesterday', { end: '2026-12-25' }), invited('series', { freq: 'daily' })];
+  items = [invited('today', { end: '2026-12-26' }), invited('yesterday', { end: '2026-12-25' }), invited('endless', { end: '2025-01-02', freq: 'daily' }),
+    invited('lasting', { end: '2025-01-02', freq: 'custom', last_end: '2026-12-26' }), invited('past', { end: '2025-01-02', freq: 'custom', last_end: '2026-12-25' })];
   vi.mocked(guestContacts).mockResolvedValue({ ids: new Map(), absent: ['gone@x.test'], contacts: {} });
   request.mockResolvedValue({ people: [] });
   const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 11, 25, 23, 30).getTime());
   const data = start((item) => {
-    const own = item as PersonalItem & { end?: string; freq?: string };
-    return { ...event(own), all_day: !!own.end, end: own.end ?? '2099-01-01T11:00:00Z', repeat: { freq: own.freq ?? '' } } as EventInfo;
+    const own = item as PersonalItem & { end?: string; freq?: string; last_end?: string };
+    return { ...event(own), all_day: !!own.end, end: own.end ?? '2099-01-01T11:00:00Z', repeat: { freq: own.freq ?? '' }, last_end: own.last_end } as EventInfo;
   });
   await data.refresh();
   now.mockRestore();
-  expect(data.waiting().map((w) => [w.key, w.trust])).toEqual([['event/cal/1/today.ics', 'left']]);
+  expect(data.waiting().map((w) => [w.key, w.trust])).toEqual([['event/cal/1/today.ics', 'left'], ['event/cal/1/endless.ics', 'left'], ['event/cal/1/lasting.ics', 'left']]);
 });
 
 it('says when an answer comes from somebody who is no longer invited, and leaves the event', async () => {
@@ -334,7 +346,7 @@ it('goes on with the other messages when a lookup fails or an event has times no
   expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/busy']);
 });
 
-it('keeps unanswered events listed while nobody can say who sent them, and stops with the session', async () => {
+it('keeps unanswered events listed while nobody can say who sent them, and keeps none once the session is locked', async () => {
   const theirs = (uid: string) => stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', guests: [] }), uid);
   items = [theirs('a')];
   request.mockResolvedValue({ people: [] });
@@ -348,5 +360,5 @@ it('keeps unanswered events listed while nobody can say who sent them, and stops
   expect(data.waiting().map((w) => w.key)).toEqual(['inbox/later', 'event/cal/1/a.ics']);
   vi.mocked(guestContacts).mockImplementation(async () => { lifetime.abort(); throw new Error('stopped'); });
   await expect(data.refresh()).rejects.toThrow();
-  expect(data.waiting()).toHaveLength(2);
+  expect(data.waiting()).toEqual([]);
 });
