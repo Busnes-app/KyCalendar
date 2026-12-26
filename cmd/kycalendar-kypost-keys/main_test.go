@@ -45,6 +45,13 @@ func keys(t *testing.T, now time.Time, pass string, args ...string) (string, err
 				t.Fatal("a secret was printed")
 			}
 		}
+		for _, k := range arrivalsIn(t, filepath.Join(args[i+1], arrivalFile)).Cells["cell-1"] {
+			for _, seed := range [][]byte{k.MLDSASeed, k.Ed25519Seed} {
+				if strings.Contains(out.String(), base64.StdEncoding.EncodeToString(seed)) {
+					t.Fatal("a secret was printed")
+				}
+			}
+		}
 	}
 	if pass != "" && strings.Contains(out.String(), pass) {
 		t.Fatal("the passphrase was printed")
@@ -105,7 +112,7 @@ func TestKeysFromNewToNext(t *testing.T) {
 	if err != nil || !strings.HasSuffix(out, "\nOK\n") || !strings.Contains(out, "Make the next key by 2027-11-15") {
 		t.Fatalf("new: %v\n%s", err, out)
 	}
-	for _, name := range []string{signingFile, sendingFile, pinsFile} {
+	for _, name := range []string{signingFile, sendingFile, arrivalFile, pinsFile} {
 		if fi, err := os.Stat(filepath.Join(first, name)); err != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("%s: %v %v", name, fi, err)
 		}

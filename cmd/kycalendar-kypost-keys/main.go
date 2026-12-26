@@ -1,5 +1,6 @@
 // Command kycalendar-kypost-keys makes the keys that a browser seals mail for guests outside
-// Krotri with (docs/KYPOST-SEALED-SCHEDULING.md, section 1). It runs offline: it opens no network
+// Krotri with, and those that KyPost signs arriving calendar mail with
+// (docs/KYPOST-SEALED-SCHEDULING.md, section 1). It runs offline: it opens no network
 // connection, writes secrets only to new files that their owner alone can read, and prints none.
 package main
 
@@ -20,13 +21,14 @@ import (
 
 const usage = `usage:
   kycalendar-kypost-keys new   -cell <cell> -out <new directory>
-  kycalendar-kypost-keys check -pins <file> [-signing-key <file>] [-sending-keys <file>]
+  kycalendar-kypost-keys check -pins <file> [-signing-key <file>] [-sending-keys <file>] [-arrival-keys <file>]
   kycalendar-kypost-keys next  -signing-key <file> -pins <file> -out <new directory>`
 
-// The files a run writes. The first two are secret.
+// The files a run writes. All but the last are secret.
 const (
 	signingFile = "signing-key.json"
 	sendingFile = "calendar-sending-keys.json"
+	arrivalFile = "calendar-arrival-keys.json"
 	pinsFile    = "kypost-pins.json"
 )
 
@@ -51,6 +53,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer, now time.Time)
 	pins := fs.String("pins", "", "public pin file")
 	signing := fs.String("signing-key", "", "signing key file, sealed with its passphrase")
 	sending := fs.String("sending-keys", "", "KyPost's file with its secret sending keys")
+	arrival := fs.String("arrival-keys", "", "KyPost's file with its secret arrival keys")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -95,7 +98,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer, now time.Time)
 			return err
 		}
 		return made.write(*out, pass, now, stdout)
-	case args[0] == "check" && exactly("pins", "signing-key", "sending-keys"):
+	case args[0] == "check" && exactly("pins", "signing-key", "sending-keys", "arrival-keys"):
 		file, err := readPins(*pins)
 		if err != nil {
 			return err
@@ -112,7 +115,13 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer, now time.Time)
 				return err
 			}
 		}
-		return check(file, key, secrets, 0, now, stdout)
+		var arrivals *arrivalKeys
+		if *arrival != "" {
+			if arrivals, err = readArrivalKeys(*arrival); err != nil {
+				return err
+			}
+		}
+		return check(file, key, secrets, arrivals, false, now, stdout)
 	}
 	return errors.New(usage)
 }
@@ -181,7 +190,7 @@ func (m made) write(dir, pass string, now time.Time, stdout io.Writer) (err erro
 			err = errors.Join(err, os.RemoveAll(dir))
 		}
 	}()
-	names := []string{sendingFile, pinsFile}
+	names := []string{sendingFile, arrivalFile, pinsFile}
 	if m.newSigning {
 		sealed, err := m.key.seal(pass)
 		if err != nil {
@@ -192,7 +201,7 @@ func (m made) write(dir, pass string, now time.Time, stdout io.Writer) (err erro
 		}
 		names = append([]string{signingFile}, names...)
 	}
-	for name, v := range map[string]any{sendingFile: m.secrets, pinsFile: m.pins} {
+	for name, v := range map[string]any{sendingFile: m.secrets, arrivalFile: m.arrivals, pinsFile: m.pins} {
 		if err := writeNew(filepath.Join(dir, name), v); err != nil {
 			return err
 		}
@@ -215,6 +224,10 @@ func (m made) write(dir, pass string, now time.Time, stdout io.Writer) (err erro
 	if err != nil {
 		return err
 	}
+	arrivals, err := readArrivalKeys(filepath.Join(dir, arrivalFile))
+	if err != nil {
+		return err
+	}
 	for _, n := range names {
 		kind := "SECRET"
 		if n == pinsFile {
@@ -222,7 +235,7 @@ func (m made) write(dir, pass string, now time.Time, stdout io.Writer) (err erro
 		}
 		fmt.Fprintf(stdout, "%s  %s\n", kind, filepath.Join(dir, n))
 	}
-	return check(pins, key, secrets, len(m.secrets.Cells[key.cell]), now, stdout)
+	return check(pins, key, secrets, arrivals, true, now, stdout)
 }
 
 // writeNew writes v as JSON to a file that doesn't exist yet and only its owner can read.

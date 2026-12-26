@@ -74,6 +74,7 @@ type made struct {
 	key        *signingKey
 	newSigning bool
 	secrets    sendingKeys
+	arrivals   arrivalKeys
 	pins       contentkey.KyPostPinFile
 }
 
@@ -119,18 +120,22 @@ func openSigning(raw []byte, pass string) (*signingKey, error) {
 	return &signingKey{f.Cell, priv}, nil
 }
 
-// newKeys makes a signing key and two sending keys for a cell.
+// newKeys makes a signing key, two sending keys and two arrival keys for a cell.
 func newKeys(cell string, now time.Time) (made, error) {
 	priv, err := hybridsig.Generate()
 	if err != nil {
 		return made{}, err
 	}
 	m := made{key: &signingKey{cell, priv}, newSigning: true}
-	return m, m.fill(nil, now, reserveMonths, newestMonths)
+	if err := m.fill(nil, now, reserveMonths, newestMonths); err != nil {
+		return made{}, err
+	}
+	return m, m.fillArrivals(nil, true, now)
 }
 
-// nextKey makes one more sending key. The newest of the old ones stays as the reserve, and other
-// cells stay as they are.
+// nextKey makes one more sending key and one more arrival key. The newest of the old sending keys stays
+// as the reserve, every arrival key stays while something it signed may count, and other cells stay as
+// they are.
 func nextKey(key *signingKey, old contentkey.KyPostPinFile, now time.Time) (made, error) {
 	valid, err := key.verified(old, now)
 	if err != nil {
@@ -145,7 +150,7 @@ func nextKey(key *signingKey, old contentkey.KyPostPinFile, now time.Time) (made
 		version := r.FieldInt("key version")
 		// Browsers take the highest version, so the new key's must be above every old one.
 		if uint64(now.Unix()) <= version {
-			return made{}, fmt.Errorf("%s: sending key %d was made later than now, %s; check this computer's clock and try again", key.cell, version, now.UTC().Format(time.RFC3339))
+			return made{}, key.clock("sending", version, now)
 		}
 		if len(valid) > 0 && version == valid[0].Version {
 			keep = append(keep, rec)
@@ -154,8 +159,15 @@ func nextKey(key *signingKey, old contentkey.KyPostPinFile, now time.Time) (made
 	if len(keep) == 0 {
 		return made{}, fmt.Errorf("%s: no sending key of the pin file can be used today, so the next one would have no reserve; make new keys with \"new\"", key.cell)
 	}
+	arrivals, err := key.keptArrivals(old, now)
+	if err != nil {
+		return made{}, err
+	}
 	m := made{key: key}
 	if err := m.fill(keep, now, newestMonths); err != nil {
+		return made{}, err
+	}
+	if err := m.fillArrivals(arrivals, len(old.Cells[key.cell].ArrivalKeys) == 0, now); err != nil {
 		return made{}, err
 	}
 	for cell, c := range old.Cells {
@@ -176,17 +188,37 @@ func (k *signingKey) verified(f contentkey.KyPostPinFile, now time.Time) ([]cont
 	return usable(f, k.cell, now)
 }
 
-// usable reads the file the way a browser's build does.
-func usable(f contentkey.KyPostPinFile, cell string, now time.Time) ([]contentkey.KyPostKey, error) {
+func (k *signingKey) clock(kind string, version uint64, now time.Time) error {
+	return fmt.Errorf("%s: %s key %d was made later than now, %s; check this computer's clock and try again", k.cell, kind, version, now.UTC().Format(time.RFC3339))
+}
+
+// parsed reads the file the way a browser's build does.
+func parsed(f contentkey.KyPostPinFile) (*contentkey.KyPostPins, error) {
 	raw, err := json.Marshal(f)
 	if err != nil {
 		return nil, err
 	}
-	p, err := contentkey.ParseKyPostPins(raw)
+	return contentkey.ParseKyPostPins(raw)
+}
+
+func usable(f contentkey.KyPostPinFile, cell string, now time.Time) ([]contentkey.KyPostKey, error) {
+	p, err := parsed(f)
 	if err != nil {
 		return nil, err
 	}
 	return p.SendingKeys(cell, now), nil
+}
+
+// record is a public key of the signing key's cell, signed by it.
+func (k *signingKey) record(typ string, version uint64, public []byte, start, end int64) ([]byte, error) {
+	rec, err := contentkey.NewRecord(typ, k.cell, dec(version), public, dec(uint64(start)), dec(uint64(end)))
+	if err != nil {
+		return nil, err
+	}
+	if err := rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerKyPostRelease, ID: k.id()}, k.priv); err != nil {
+		return nil, err
+	}
+	return rec.Encode(), nil
 }
 
 // fill adds a new sending key per lifetime to the kept records. A version is the time it was made,
@@ -201,15 +233,11 @@ func (m *made) fill(keep [][]byte, now time.Time, months ...int) error {
 		}
 		version, end := uint64(now.Unix())+uint64(i), now.AddDate(0, n, 0).Unix()
 		// A day back, for browsers whose clock is behind.
-		start := now.AddDate(0, 0, -1).Unix()
-		rec, err := contentkey.NewRecord(contentkey.TypeKyPostKey, k.cell, dec(version), pair.Public().Bytes(), dec(uint64(start)), dec(uint64(end)))
+		rec, err := k.record(contentkey.TypeKyPostKey, version, pair.Public().Bytes(), now.AddDate(0, 0, -1).Unix(), end)
 		if err != nil {
 			return err
 		}
-		if err := rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerKyPostRelease, ID: k.id()}, k.priv); err != nil {
-			return err
-		}
-		keep = append(keep, rec.Encode())
+		keep = append(keep, rec)
 		m.secrets.Cells[k.cell] = append(m.secrets.Cells[k.cell], sendingKey{version, pair.Seed(), end})
 	}
 	m.pins = contentkey.KyPostPinFile{Format: contentkey.KyPostPinFormat, Cells: map[string]contentkey.KyPostPinCell{
@@ -222,9 +250,9 @@ func dec(n uint64) []byte { return strconv.AppendUint(nil, n, 10) }
 
 // check says which keys a browser would take in every cell of the pin file. It fails unless all of
 // them are usable today, the signing key (if given) is the one the file names for its cell, and the
-// secrets (if given) hold every one of them. With added, the number of keys a run just made, it looks
-// only at the signing key's cell, says so, and wants the secrets of those newest keys alone.
-func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, added int, now time.Time, w io.Writer) error {
+// secrets (if given) hold every one of them. For the files a run just made (fresh) it looks only at the
+// signing key's cell, says so, and wants the secrets of the newest keys alone.
+func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, arrivals *arrivalKeys, fresh bool, now time.Time, w io.Writer) error {
 	if len(f.Cells) == 0 {
 		return errors.New("the pin file names no keys")
 	}
@@ -240,16 +268,17 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ad
 	slices.Sort(cells)
 	result := "OK"
 	for _, cell := range cells {
-		if added > 0 && cell != key.cell {
+		if fresh && cell != key.cell {
 			fmt.Fprintf(w, "\nCell %s\n  Not checked\n", cell)
 			result = "OK for " + key.cell + " only"
 			continue
 		}
 		c := f.Cells[cell]
-		keys, err := usable(f, cell, now)
+		p, err := parsed(f)
 		if err != nil {
 			return err
 		}
+		keys := p.SendingKeys(cell, now)
 		if len(keys) != len(c.SendingKeys) || len(keys) == 0 {
 			return fmt.Errorf("%s: %d of %d keys can be used today", cell, len(keys), len(c.SendingKeys))
 		}
@@ -262,8 +291,8 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ad
 		}
 		if secrets != nil {
 			need := keys
-			if added > 0 {
-				need = keys[:added]
+			if fresh {
+				need = keys[:len(secrets.Cells[cell])]
 			}
 			if err := secrets.cover(cell, need); err != nil {
 				return err
@@ -284,6 +313,9 @@ func check(f contentkey.KyPostPinFile, key *signingKey, secrets *sendingKeys, ad
 			first = min(first, k.NotAfter)
 		}
 		fmt.Fprintf(w, "  Make the next key by %s\n", date(first).AddDate(0, -renewMonths, 0).Format(time.DateOnly))
+		if err := checkArrivals(p, c, cell, arrivals, fresh, now, w); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(w, "\n"+result)
 	return nil
