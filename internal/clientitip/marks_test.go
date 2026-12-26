@@ -257,6 +257,12 @@ func TestProvenCancellationMarks(t *testing.T) {
 	if _, err := bob.env.PlanAnswer(AnswerEdit{Object: bob.copy.Base, State: bob.copy.State, Date: day, Answer: "ACCEPTED"}); !errors.Is(err, ErrEnded) {
 		t.Fatalf("an answer to a date that was called off: %v", err)
 	}
+	for name, a := range map[string]AnswerEdit{"with an answer": {Date: day, Answer: "ACCEPTED"}, "with a removal": {Remove: true}} {
+		a.Object, a.State, a.Undo = bob.copy.Base, bob.copy.State, true
+		if plan, err := bob.env.PlanAnswer(a); !errors.Is(err, ErrPlan) {
+			t.Fatalf("taken back %s: %+v, %v", name, plan, err)
+		}
+	}
 	if err := bob.undo(day); err != nil {
 		t.Fatal(err)
 	}
@@ -329,6 +335,12 @@ func TestProvenCancellationMarks(t *testing.T) {
 			t.Errorf("%s: %+v", name, inv)
 		}
 	}
+	// Eve is proven, and names pat as the organizer.
+	eve := bob.mailed(cancelDay, "CANCEL", "eve@partner.example", "sender")
+	eve.Arrived = tNow.Add(12 * time.Hour)
+	if inv := open(bob.signed(eve, "")); inv.Outcome != InvitationBeside || inv.Object != nil || inv.Proven {
+		t.Errorf("in the organizer's name: %+v", inv)
+	}
 	for name, o := range map[string]string{
 		"two dates":              series("CANCEL", 0, "20261209T100000Z", rid(day), rid(other)),
 		"this and all following": series("CANCEL", 0, "20261209T100000Z", "RECURRENCE-ID;RANGE=THISANDFUTURE:"+day),
@@ -366,5 +378,78 @@ func TestSignedMessageReplacesMarks(t *testing.T) {
 	}
 	if c, err := calendar.Date(cal, day); err != nil || cancelled(c) || len(events(cal)) != 1 {
 		t.Fatal("the mark is still there")
+	}
+}
+
+// Taking a mark back restores the status that was there, on the event and on a date that had its own entry.
+func TestUndoRestoresTheStatus(t *testing.T) {
+	const day = "20261212T090000Z"
+	cal := calOf(t, []byte(strings.Replace(string(event(patAddr, "u", 0, "x", "bob@acme.example")), "DTSTART", "RRULE:FREQ=DAILY\r\nSTATUS:TENTATIVE\r\nDTSTART", 1)))
+	c, err := calendar.AddOverride(cal, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Props.SetText(ical.PropStatus, "CONFIRMED")
+	marks := crossAll(cal, nil)
+	if !itip.Ended(cal) || !cancelled(c) || len(marks) != 2 {
+		t.Fatalf("%+v", marks)
+	}
+	uncross(cal, marks)
+	for i, want := range []string{"TENTATIVE", "CONFIRMED"} {
+		if got := events(cal)[i].Props.Get(ical.PropStatus); got == nil || got.Value != want {
+			t.Errorf("entry %d: %+v, want %s", i, got, want)
+		}
+	}
+}
+
+// A colleague who invited by mail before signs for the event now: nothing of what mail called off stays.
+func TestSignedChangeForgetsMailedCancellations(t *testing.T) {
+	const day = "20261212T090000Z"
+	alice, bob, _ := withPat(t)
+	byAlice := func(method, stamp string, dates ...string) *Invitation {
+		t.Helper()
+		in := bob.mailed(strings.ReplaceAll(series(method, 0, stamp, dates...), patAddr, "alice@acme.example"), method, "alice@acme.example", "sender")
+		in.Arrived = tNow
+		inv, err := bob.env.OpenMailInvitation(bob.signed(in, ""), bob.copy)
+		if err != nil || inv.Object == nil {
+			t.Fatalf("%+v, %v", inv, err)
+		}
+		return inv
+	}
+	bob.answer(byAlice("REQUEST", "20261201T080000Z"), "ACCEPTED")
+	bob.take(byAlice("CANCEL", "20261201T090000Z", "RECURRENCE-ID:"+day))
+	if got := bob.crossed(); !slices.Equal(got, []string{day}) {
+		t.Fatalf("crossed out: %v", got)
+	}
+	own := strings.Replace(string(event("alice@acme.example", "uid-pat", 0, "agenda")), "DTSTART:", "RRULE:FREQ=DAILY;COUNT=9\r\nDTSTART:", 1)
+	inv := bob.open(alice.save([]byte(own), nil, "bob").Messages[0])
+	if inv.Outcome != InvitationUpdate || inv.Signer == "" {
+		t.Fatalf("%+v", inv)
+	}
+	bob.take(inv)
+	if len(bob.status()) != 1 || bob.crossed() != nil || bob.copy.State.Instance(day).Unsigned != nil {
+		t.Fatalf("still called off: %v %+v", bob.status(), bob.copy.State.Instance(day))
+	}
+}
+
+// An answer to one date that moved is about that date's start, not the series'.
+func TestProvenAnswerToOneDate(t *testing.T) {
+	const day = "20261211T090000Z"
+	alice, _, _ := withPat(t)
+	berlin, _ := time.LoadLocation("Europe/Berlin")
+	start := time.Date(2026, 12, 10, 10, 0, 0, 0, berlin)
+	alice.approved(encoded(t, calendar.NewEvent("uid-lunch", calendar.EventInput{Title: marker, Start: start, End: start.Add(time.Hour),
+		Zone: berlin, Repeat: calendar.Repeat{Freq: "daily"}}, tNow)), patAddr)
+	alice.approved(alice.oneDate(day, 2), patAddr)
+	cal := calOf(t, alice.copy.Base)
+	seq := fmt.Sprint(alice.copy.State.Instance("").Guest("mailto:" + patAddr).Newest().Sequence)
+	before := alice.copy
+	for at, filed := range map[string]bool{"DTSTART:20261211T110000Z": true, "DTSTART:20261211T090000Z": false, "DTSTART:20261210T090000Z": false} {
+		alice.copy = before
+		in := alice.mailed(answerMail(uidOf(cal), "mailto:alice@acme.example", patAddr, "ACCEPTED", seq, "20261209T100000Z", "RECURRENCE-ID:"+day, at), "REPLY", patAddr, "sender")
+		in.Arrived = tNow.Add(12 * time.Hour)
+		if a := alice.mailReply(alice.signed(in, ""), false); a.Outcome != MailOffered || a.Date != day || a.Current != filed || (a.Object != nil) != filed {
+			t.Errorf("%s: %+v", at, a)
+		}
 	}
 }
