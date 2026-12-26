@@ -42,7 +42,7 @@ type RestoredReport struct {
 	Schema, Known int // the database's schema and this version's
 	Tenancy       Tenancy
 	ReplicaConfig string // config.ReplicaConfigSetting as stored
-	LastEvent     string // the newest audit row, to compare with the time of the backup
+	LastWrite     string // the last write with a time, to compare with the time of the backup
 	Customers     int    // orgs but the staff's and deleted ones
 	Ends          []string
 	Mark, Bucket  int64          // the restore marks here and in the bucket, 0 for none
@@ -101,12 +101,14 @@ func ReadRestored(ctx context.Context, cfg config.DatabaseConfig, marks RestoreM
 	setting := func(key string) string {
 		return `COALESCE((SELECT value FROM server_settings WHERE key = '` + key + `'), '')`
 	}
+	// The audit log may be short or empty. A running server renews the restore mark's row every
+	// RestoreMarkInterval, so the settings tell the time also when nobody did anything.
 	if err := tx.QueryRow(ctx, `SELECT (SELECT COALESCE(MAX(version), 0) FROM schema_migrations), `+
 		setting(TenancySetting)+`, `+setting(StaffOrgSetting)+`, `+setting(StorageCellSetting)+`, `+
 		setting(config.ReplicaConfigSetting)+`, `+setting(restoredFenceSetting)+`,
-COALESCE((SELECT MAX(created_at)::text FROM audit_records), ''),
+COALESCE(GREATEST((SELECT MAX(created_at) FROM audit_records), (SELECT MAX(updated_at) FROM server_settings))::text, ''),
 (SELECT COUNT(*) FROM orgs WHERE status <> 'deleted' AND id <> $1 AND id <> `+setting(StaffOrgSetting)+`)`, string(DefaultOrg)).
-		Scan(&r.Schema, &mode, &staff, &r.Tenancy.Cell, &r.ReplicaConfig, &fence, &r.LastEvent, &r.Customers); err != nil {
+		Scan(&r.Schema, &mode, &staff, &r.Tenancy.Cell, &r.ReplicaConfig, &fence, &r.LastWrite, &r.Customers); err != nil {
 		return r, err
 	}
 	r.Tenancy.Multi, r.Tenancy.Staff = mode == "multi", OrgID(staff)

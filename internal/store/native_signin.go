@@ -290,7 +290,7 @@ func (s *sessionStore) markExpired(ctx context.Context, ex interface {
 	return err
 }
 
-// cleanUpBatch is how many rows one transaction of the daily clean-up removes.
+// cleanUpBatch is how many rows one transaction of the clean-up jobs removes.
 var cleanUpBatch = 1000
 
 // inBatches removes the rows whose token hashes due selects, cleanUpBatch in a transaction, so that a large

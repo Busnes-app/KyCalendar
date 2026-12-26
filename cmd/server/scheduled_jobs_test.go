@@ -94,3 +94,34 @@ func TestTheDailyJobRemovesExpiredSignIns(t *testing.T) {
 		t.Errorf("the phone hears %v (%v), want that its sign-in ran out", end, err)
 	}
 }
+
+// The job keeps what the setting says, runs hourly for a day's records, and keeps a year without a setting.
+func TestTheAuditLogIsKeptAsLongAsConfigured(t *testing.T) {
+	const day = 24 * time.Hour
+	st := openStore(t, serverConfig(t, testdb.Config(t)))
+	for _, c := range []struct {
+		keep, every time.Duration
+		left        int
+	}{{0, day, 2}, {365 * day, day, 2}, {day, time.Hour, 1}} {
+		for _, age := range []time.Duration{23 * time.Hour, 25 * time.Hour, 366 * day} {
+			if err := st.Audit().LogAudit(t.Context(), &store.AuditRecord{Action: "x", CreatedAt: time.Now().Add(-age).UTC()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, job := range scheduledJobs(&config.Config{AuditRetention: c.keep}, st, &api.Server{}, nil, time.Minute) {
+			if job.Name != "audit-prune" {
+				continue
+			}
+			if job.Every != c.every || !job.AtStart {
+				t.Errorf("keep %v: every %v, at the start: %t", c.keep, job.Every, job.AtStart)
+			}
+			job.Run(t.Context())
+		}
+		if _, n, err := st.Audit().ListAuditRecords(t.Context(), 0, 1); err != nil || n != c.left {
+			t.Errorf("keep %v: %d records left (%v), want %d", c.keep, n, err, c.left)
+		}
+		if err := st.Audit().PruneAudit(t.Context(), time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

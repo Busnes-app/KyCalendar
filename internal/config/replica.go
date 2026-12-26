@@ -62,6 +62,9 @@ var replicaFields = map[string]replicaField{
 		return string(b)
 	}},
 
+	// Only the elected server prunes, so replicas may differ while a change of it rolls out.
+	"AuditRetention": perHost("KY_AUDIT_RETENTION_DAYS"),
+
 	"Server.Host":         perHost("KY_HOST"),
 	"Server.Port":         perHost("KY_PORT"),
 	"Server.AppURL":       {"KY_APP_URL", func(c *Config) string { return c.Server.AppURL }},

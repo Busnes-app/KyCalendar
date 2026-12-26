@@ -2794,8 +2794,22 @@ ORDER BY created_at DESC LIMIT ? OFFSET ?
 }
 
 func (a *auditStore) PruneAudit(ctx context.Context, before time.Time) error {
-	_, err := a.store.db.ExecContext(ctx, a.store.rebind("DELETE FROM audit_records WHERE created_at < ?"), before.UTC())
-	return err
+	// By id, which follows the time closely: the primary key finds the oldest rows, so a batch of a large
+	// backlog doesn't read the whole table.
+	due := `SELECT id FROM audit_records WHERE created_at < ? ORDER BY id LIMIT ?`
+	if a.store.driver == "postgres" {
+		due += ` FOR UPDATE SKIP LOCKED`
+	}
+	q := a.store.rebind(`DELETE FROM audit_records WHERE id IN (` + due + `)`)
+	for {
+		res, err := a.store.db.ExecContext(ctx, q, before.UTC(), cleanUpBatch)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n < int64(cleanUpBatch) {
+			return err
+		}
+	}
 }
 
 // ---------------------------------------------------------------------

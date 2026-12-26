@@ -417,6 +417,16 @@ func TestFenceRestoredDatabase(t *testing.T) {
 		return n
 	}
 	before := setting(t, cfg, "restore_mark")
+	// Without any audit record the settings still date the last write; a newer record wins.
+	query(t, cfg, `DELETE FROM audit_records`)
+	query(t, cfg, `UPDATE server_settings SET updated_at = '2020-01-01Z'`)
+	query(t, cfg, `UPDATE server_settings SET updated_at = '2020-01-02Z' WHERE key = 'restore_mark'`)
+	for _, year := range []string{"2020", "2021"} {
+		if r, err := store.ReadRestored(t.Context(), cfg, marks, "cell-1", fenceApp); err != nil || !strings.HasPrefix(r.LastWrite, year+"-01-0") {
+			t.Fatalf("last write %q (%v), want %s", r.LastWrite, err, year)
+		}
+		query(t, cfg, `INSERT INTO audit_records (action, created_at) VALUES ('t.newer', '2021-01-03Z')`)
+	}
 	r, err := store.ReadRestored(t.Context(), cfg, marks, "cell-1", fenceApp)
 	if err != nil {
 		t.Fatal(err)

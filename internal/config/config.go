@@ -41,6 +41,24 @@ type Config struct {
 	// ObjectStorage is the S3 bucket a multi-tenant install keeps its backup copies in
 	// (tenancy spec D15). Empty Endpoint: none configured.
 	ObjectStorage ObjectStorageConfig `json:"-"`
+	// AuditRetention is KY_AUDIT_RETENTION_DAYS: how long audit records are kept.
+	AuditRetention time.Duration `json:"-"`
+}
+
+// DefaultAuditRetentionDays is a year: it covers an annual access review and a late-found incident.
+const DefaultAuditRetentionDays = 365
+
+// maxAuditRetentionDays is a hundred years; far more would overflow a time.Duration.
+const maxAuditRetentionDays = 36500
+
+// auditRetention refuses what it cannot read: falling back to a year would silently keep records longer
+// than the operator asked for.
+func auditRetention() (time.Duration, error) {
+	days, err := strconv.Atoi(getEnv("KY_AUDIT_RETENTION_DAYS", strconv.Itoa(DefaultAuditRetentionDays)))
+	if err != nil || days < 1 || days > maxAuditRetentionDays {
+		return 0, fmt.Errorf("KY_AUDIT_RETENTION_DAYS: must be a whole number of days from 1 to %d", maxAuditRetentionDays)
+	}
+	return time.Duration(days) * 24 * time.Hour, nil
 }
 
 // TenancyConfig is the install's mode. Multi-tenant only: StaffOrg is KYCALENDAR_STAFF_ORG_ID
@@ -605,6 +623,11 @@ func LoadFromEnv() (*Config, error) {
 		}
 	}
 
+	auditKept, err := auditRetention()
+	if err != nil {
+		return nil, err
+	}
+
 	// SCIM is on only with a token the operator chose and gave the IdP.
 	scimToken := getEnv("KY_SCIM_TOKEN", "")
 	scimOn := getEnv("KY_SCIM_ENABLED", "") == "" || getEnvBool("KY_SCIM_ENABLED", true)
@@ -692,6 +715,8 @@ func LoadFromEnv() (*Config, error) {
 		Calendar:      calCfg,
 		ObjectStorage: objects,
 		Tenancy:       ten,
+
+		AuditRetention: auditKept,
 	}
 
 	return cfg, nil
